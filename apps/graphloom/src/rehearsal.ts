@@ -95,6 +95,7 @@ import {
 } from "@graphloom/executor-coding-agent";
 import { commandRehearsalModule } from "@graphloom/executor-command";
 import { GITHUB_API_URL_ENV, githubRehearsalModule } from "@graphloom/executor-github";
+import { hubMaintenanceRehearsalModule } from "@graphloom/executor-hub-maintenance";
 import type { Runner } from "@graphloom/runner";
 import { probeHarnessCapabilities, type CapabilityProbeResult } from "./capability-probe.js";
 import { createCliRunner } from "./cli-runner.js";
@@ -772,6 +773,7 @@ function standInSubstitutions(options: RehearsalHarnessOptions): { substituted: 
     `claude-code: rehearsal stand-in (${claudeRehearsalStandIn})`,
     `codex: rehearsal stand-in (${codexRehearsalStandIn})`,
     ...(stubCommands ? [`command: rehearsal stand-in (${commandRehearsalModule}), quick mode's default`] : []),
+    `hub-maintenance: rehearsal stand-in (${hubMaintenanceRehearsalModule}), replaying recorded reads; the host, Docker and the hub are never touched`,
     ...(offline ? [`github: rehearsal stand-in (${githubRehearsalModule}), replaying recorded reads (--offline)`] : []),
     ...(options.synthesized === true ? ["every agent reply: schema-synthesized, ignoring the scenario's own scripted replies (--synthesized)"] : []),
     ...(options.adversarial === true ? ["every agent reply: adversarially corrupted before submission, to prove the robustness machinery is wired (--adversarial)"] : []),
@@ -889,6 +891,8 @@ async function rehearsalHarness(
       stubCommands ? commandRehearsalModule : undefined,
       environmentCommands,
       offline ? githubRehearsalModule : undefined,
+      // Unconditional: a rehearsal never reads the host it runs on, so the hub maintenance ids are always the stand-in's.
+      hubMaintenanceRehearsalModule,
     );
     return { runner, ...standInSubstitutions(options), restore };
   } catch (err) {

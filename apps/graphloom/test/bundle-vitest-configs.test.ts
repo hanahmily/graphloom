@@ -24,6 +24,7 @@ const bundles = [
   "executors/coding-agent",
   "executors/command",
   "executors/github",
+  "executors/hub-maintenance",
 ];
 
 async function globalSetupOf(dir: string): Promise<unknown> {

@@ -18,6 +18,7 @@ import {
 } from "@graphloom/executor-coding-agent";
 import { commandBinding, commandExecutorPackage, type CommandBindingOptions } from "@graphloom/executor-command";
 import { githubBinding, githubExecutorPackage } from "@graphloom/executor-github";
+import { hubMaintenanceBinding, hubMaintenanceExecutorPackage } from "@graphloom/executor-hub-maintenance";
 import { enabledHarnesses, withoutLauncher, type HarnessName, type RunnerConfig } from "./runner-config.js";
 
 const INSTALLED_HARNESSES: Record<HarnessName, string> = {
@@ -52,6 +53,11 @@ export function createCliRunner(
   environmentCommands?: ReadonlyMap<string, readonly string[]>,
   /** GitHub executor module to load instead of the installed one (`--offline`'s stand-in; tests). */
   githubModule?: string,
+  /**
+   * Hub maintenance stand-in module (a rehearsal's, always): serves the package from the scenario's
+   * recorded reads, touches no host, and needs no `hubMaintenance` grant (tests too).
+   */
+  hubMaintenanceModule?: string,
 ): Runner {
   const fallback: Runner = {
     managed: {
@@ -63,7 +69,7 @@ export function createCliRunner(
         ctx,
         config === undefined
           ? "CLI agent runner is not configured; set GRAPHLOOM_RUNNER_CONFIG or ~/.config/graphloom/runner.json with a harness and allowUnrestricted: true"
-          : `CLI runner does not serve executor ${job.executor?.id ?? job.kind}`,
+          : `CLI runner does not serve executor ${job.executor?.id ?? job.kind}${job.executor?.id?.startsWith("graphloom.hub-maintenance/") ? ": set hubMaintenance.allowUnrestricted to true in the runner config to serve the hub maintenance executors" : ""}`,
       );
     },
   };
@@ -119,6 +125,23 @@ export function createCliRunner(
         ...(githubModule !== undefined ? { allowUnrestricted: true as const } : {}),
       }]
     : [];
+  // The hub maintenance package reaches the host's Docker and the hub's socket, so it runs unrestricted
+  // and is built into the runner ONLY on the operator's grant (`hubMaintenance.allowUnrestricted`): the
+  // builtin runner refuses an unrestricted package without consent at build time, and without the grant
+  // its ids are simply unserved (a job for one fails, and its message names `hubMaintenance.allowUnrestricted` in the runner config). A rehearsal's stand-in
+  // is shipped code that only reads the scenario file, so it needs no grant. `allowWrites` is passed
+  // through for the write operations; no write executor exists yet, so it changes nothing today.
+  const hubMaintenance = config.hubMaintenance;
+  const hubMaintenancePackages =
+    hubMaintenanceModule !== undefined || hubMaintenance?.allowUnrestricted === true
+      ? [{
+          manifest: hubMaintenanceModule !== undefined ? { ...hubMaintenanceExecutorPackage, entryModule: hubMaintenanceModule } : hubMaintenanceExecutorPackage,
+          ...hubMaintenanceBinding({
+            ...(hubMaintenanceModule === undefined && hubMaintenance?.allowWrites === true ? { allowWrites: true } : {}),
+            ...(hubMaintenance?.timeoutMs !== undefined ? { timeoutMs: hubMaintenance.timeoutMs } : {}),
+          }),
+        }]
+      : [];
   // The operator's ceiling on docker-confined containers, which run outside the hub's launch cgroup.
   const dockerOptions = config.docker?.maxMemory !== undefined ? { docker: { maxMemory: config.docker.maxMemory } } : {};
   const commandPackage = (module: string) => ({
@@ -127,10 +150,10 @@ export function createCliRunner(
   });
   const others =
     commandModule === undefined
-      ? createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandExecutorPackage.entryModule), ...githubPackages], fallback })
+      ? createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandExecutorPackage.entryModule), ...githubPackages, ...hubMaintenancePackages], fallback })
       : routeEnvironmentChecks(
-          createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandExecutorPackage.entryModule), ...githubPackages], fallback }),
-          createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandModule), ...githubPackages], fallback }),
+          createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandExecutorPackage.entryModule), ...githubPackages, ...hubMaintenancePackages], fallback }),
+          createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandModule), ...githubPackages, ...hubMaintenancePackages], fallback }),
           environmentCommands ?? new Map(),
         );
   const defaultAgent = agents.get(config.harness)!;

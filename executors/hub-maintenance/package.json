@@ -1,0 +1,36 @@
+{
+  "name": "@graphloom/executor-hub-maintenance",
+  "version": "0.1.0",
+  "description": "Built-in hub maintenance executors (graphloom.hub-maintenance/*): typed, bounded reads of the run hub, the disk and GraphLoom's Docker containers",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./executors": {
+      "types": "./dist/executors.d.ts",
+      "import": "./dist/executors.js"
+    },
+    "./rehearsal/hub-maintenance-standin": {
+      "types": "./dist/rehearsal/hub-maintenance-standin.d.ts",
+      "import": "./dist/rehearsal/hub-maintenance-standin.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/fakes.d.ts",
+      "import": "./dist/testing/fakes.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "test": "tsc -p tsconfig.json && vitest run"
+  },
+  "dependencies": {
+    "@graphloom/sdk": "0.2.0"
+  }
+}
