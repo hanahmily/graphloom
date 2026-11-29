@@ -119,6 +119,22 @@ describe("evaluateRehearsal", () => {
     expect(report.verdict).toBe("inconclusive");
   });
 
+  it("passes B5, with a note, for a graph that declares no result contracts and scripts no reply", () => {
+    const state = baseState({ status: "succeeded" });
+    const report = evaluateRehearsal(state, { results: {}, expect: { status: "succeeded" } }, { B2: { status: "passed", notes: [] } });
+    expect(report.boundaries.B5.status).toBe("passed");
+    expect(report.boundaries.B5.notes[0]).toContain("declares no result contracts");
+    expect(report.verdict).toBe("ready");
+  });
+
+  it("stays unexercised when the graph declares result contracts but no agent result named one", () => {
+    const contract = { name: "review-verdict-v1", schema: { type: "object" } } as unknown as NonNullable<GraphDefinition["resultContracts"]>[number];
+    const state = baseState({ status: "succeeded", definition: { ...definition, resultContracts: [contract] } });
+    const report = evaluateRehearsal(state, { results: {}, expect: { status: "succeeded" } }, { B2: { status: "passed", notes: [] } });
+    expect(report.boundaries.B5.status).toBe("unexercised");
+    expect(report.verdict).toBe("inconclusive");
+  });
+
   it("is inconclusive, not ready, when a boundary is unverified even though the scenario otherwise converges", () => {
     // Regression: an unreadable/missing configured Claude or Codex binary
     // (B2's capability probe) left B2 "unverified," but nothing in the

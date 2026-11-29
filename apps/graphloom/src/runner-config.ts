@@ -71,6 +71,11 @@ export interface RunnerConfig {
    * requests, labels) are allowed too. A graph asks for a write by name; it never sees either token.
    */
   github?: { tokenEnv?: string; writeTokenEnv?: string; baseUrl?: string };
+  /**
+   * The hub-maintenance executor (a janitor graph that inspects the machine; not yet wired): `allowUnrestricted` lets it run with
+   * the user's permissions, `allowWrites` additionally lets it change things (needs `allowUnrestricted`), `timeoutMs` bounds one run.
+   */
+  hubMaintenance?: { allowUnrestricted?: boolean; allowWrites?: boolean; timeoutMs?: number };
   /** Settings for command jobs, which run as the user in the job's workspace. */
   command?: { timeoutMs?: number };
   /**
@@ -179,7 +184,7 @@ function expandHome(p: string): string {
 }
 
 export function parseRunnerConfig(value: unknown, source = "runner config"): RunnerConfig {
-  const obj = settings(value, source, ["harness", "harnesses", "allowUnrestricted", "timeoutMs", "maxTimeoutMs", "maxConversationBytes", "claude", "codex", "pi", "github", "command", "docker", "notify", "autoUpdate"]);
+  const obj = settings(value, source, ["harness", "harnesses", "allowUnrestricted", "timeoutMs", "maxTimeoutMs", "maxConversationBytes", "claude", "codex", "pi", "github", "hubMaintenance", "command", "docker", "notify", "autoUpdate"]);
   if (!isHarness(obj.harness)) throw new Error(`${source}: harness must be one of ${HARNESS_NAMES.join(", ")}`);
   if (obj.allowUnrestricted !== true) throw new Error(`${source}: allowUnrestricted must be true to run an agent with your user permissions`);
   const config: RunnerConfig = { harness: obj.harness, allowUnrestricted: true };
@@ -217,6 +222,18 @@ export function parseRunnerConfig(value: unknown, source = "runner config"): Run
       ...(g.tokenEnv !== undefined ? { tokenEnv: g.tokenEnv } : {}),
       ...(g.writeTokenEnv !== undefined ? { writeTokenEnv: g.writeTokenEnv } : {}),
       ...(g.baseUrl !== undefined ? { baseUrl: nonempty(g.baseUrl, `${nested}.baseUrl`) } : {}),
+    };
+  }
+  if (obj.hubMaintenance !== undefined) {
+    const m = settings(obj.hubMaintenance, `${source}: hubMaintenance`, ["allowUnrestricted", "allowWrites", "timeoutMs"]);
+    for (const key of ["allowUnrestricted", "allowWrites"] as const) {
+      if (m[key] !== undefined && typeof m[key] !== "boolean") throw new Error(`${source}: hubMaintenance.${key} must be a boolean`);
+    }
+    if (m.allowWrites === true && m.allowUnrestricted !== true) throw new Error(`${source}: hubMaintenance.allowWrites needs hubMaintenance.allowUnrestricted`);
+    config.hubMaintenance = {
+      ...(m.allowUnrestricted !== undefined ? { allowUnrestricted: m.allowUnrestricted as boolean } : {}),
+      ...(m.allowWrites !== undefined ? { allowWrites: m.allowWrites as boolean } : {}),
+      ...(m.timeoutMs !== undefined ? { timeoutMs: milliseconds(m.timeoutMs, `${source}: hubMaintenance.timeoutMs`, false) } : {}),
     };
   }
   if (obj.command !== undefined) {

@@ -18,7 +18,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { HubEnvironmentSummary } from "@graphloom/sdk";
 import type { DoctorReport } from "../src/doctor.js";
 import { hubCommand } from "../src/hub-cli.js";
-import { CAPTURED_GRAPHLOOM_VARIABLES, capturedVariable, environmentDropIn, parseCapturedEnvironment } from "../src/hub-environment.js";
+import { CAPTURED_GRAPHLOOM_VARIABLES, capturedVariable, environmentDropIn, hubLaunchEnvironment, parseCapturedEnvironment } from "../src/hub-environment.js";
 import { repoRoot } from "./cli-env.js";
 import { makeDoctorEnv, removeDoctorBase } from "./doctor-env.js";
 import { socketEnvironment } from "./hub-test-env.js";
@@ -292,5 +292,20 @@ exec /bin/sh -c "$4"
     expect(text).toContain("[Service]\nEnvironment=");
     expect(text).toContain('Environment="GOFLAGS=50%% \\"x\\" \\\\y"');
     expect(() => parseCapturedEnvironment("PATH=/a\0")).toThrow(/no marker/);
+  });
+});
+
+describe("hubLaunchEnvironment", () => {
+  it("gives a launched run the socket the hub listens on and its state directory, overriding inherited values, and no token", () => {
+    const inherited = { PATH: "/bin", GRAPHLOOM_HUB_SOCKET: "/inherited.sock", GRAPHLOOM_HUB_STATE: "/inherited", GITHUB_TOKEN: "t" };
+    const env = hubLaunchEnvironment(inherited, { socket: "/run/hub-configured.sock", directory: "/state/hub" });
+    expect(env).toMatchObject({ PATH: "/bin", GRAPHLOOM_HUB_SOCKET: "/run/hub-configured.sock", GRAPHLOOM_HUB_STATE: "/state/hub" });
+    expect(inherited.GRAPHLOOM_HUB_SOCKET).toBe("/inherited.sock");
+    expect(Object.keys(env).filter((name) => name.startsWith("GRAPHLOOM_HUB_")).sort()).toEqual(["GRAPHLOOM_HUB_SOCKET", "GRAPHLOOM_HUB_STATE"]);
+  });
+
+  it("is not a captured setting, so hub.env never carries it", () => {
+    expect(capturedVariable("GRAPHLOOM_HUB_SOCKET")).toBe(false);
+    expect(capturedVariable("GRAPHLOOM_HUB_STATE")).toBe(false);
   });
 });

@@ -84,7 +84,7 @@ export function evaluateRehearsal(
     B2: given.B2 ?? { status: "unverified", notes: ["no capability probe was supplied"] },
     B3: given.B3 ?? checkB3(state),
     B4: given.B4 ?? checkB4(state),
-    B5: given.B5 ?? checkB5(state),
+    B5: given.B5 ?? checkB5(state, scenario),
     B6: given.B6 ?? checkB6(state),
     B7: given.B7 ?? checkB789(state, scenario),
     B8: given.B8 ?? { status: "passed", notes: [] },
@@ -177,7 +177,7 @@ function checkB4(state: DurableRunState): BoundaryResult {
  * for a side visit those of the node it was entered from, are pending on the
  * operator, not stuck (docs/design-graph-rehearsal.md §4.7).
  */
-function checkB5(state: DurableRunState): BoundaryResult {
+function checkB5(state: DurableRunState, scenario: RehearsalScenario): BoundaryResult {
   const validByStage = new Map<string, number>();
   for (const record of state.evidence) {
     if (record.contract === undefined || record.contract.status === "invalid") continue;
@@ -185,7 +185,12 @@ function checkB5(state: DurableRunState): BoundaryResult {
     if (stageId === undefined) continue;
     validByStage.set(stageId, (validByStage.get(stageId) ?? 0) + 1);
   }
-  if (validByStage.size === 0) return { status: "unexercised", notes: ["no agent result named a declared contract"] };
+  if (validByStage.size === 0) {
+    // A graph that declares no result contracts (and whose scenario scripts no reply) has nothing here to exercise:
+    // the boundary is satisfied, not unexercised.
+    if ((state.definition.resultContracts ?? []).length === 0 && Object.keys(scenario.results).length === 0) return { status: "passed", notes: ["the graph declares no result contracts, so there is no agent result to exercise"] };
+    return { status: "unexercised", notes: ["no agent result named a declared contract"] };
+  }
   const accepted = new Set(validReceiptStages(state.receipts));
   const unminted = [...validByStage.keys()].filter((stageId) => !accepted.has(stageId));
   if (unminted.length === 0 || state.status === "running") return { status: "passed", notes: [] };

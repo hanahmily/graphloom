@@ -37,10 +37,10 @@ describe("check, rehearse and the gate for a graph without a repository", () => 
   it("rehearses on stand-ins to the converged run, leaving nothing beside the task and no repository behind", async () => {
     const f = await fixture();
     const verdict = await rehearse(f.taskPath);
-    // The fixture graph runs no agent job, so the one boundary nothing exercised (B5) keeps the verdict from `ready`.
+    // The fixture graph runs no agent job and declares no result contracts, so B5 passes (nothing to exercise) and the verdict is `ready`.
     expect(verdict.convergence).toMatchObject({ met: true, actual: { status: "succeeded", receipts: ["survey"] } });
-    expect(Object.entries(verdict.boundaries).filter(([, b]) => b.status !== "passed").map(([id, b]) => `${id}:${b.status}`)).toEqual(["B5:unexercised"]);
-    expect(verdict.verdict).toBe("inconclusive");
+    expect(Object.entries(verdict.boundaries).filter(([, b]) => b.status !== "passed").map(([id, b]) => `${id}:${b.status}`)).toEqual([]);
+    expect(verdict.verdict).toBe("ready");
     // The temporary task the rehearsal writes beside the task is gone; no repository or state appeared there.
     expect((await readdir(f.taskDir)).sort()).toEqual(["plugins", "task.yaml"]);
     expect(await readFile(f.taskPath, "utf8")).not.toMatch(/^repo:/m);
@@ -51,7 +51,7 @@ describe("check, rehearse and the gate for a graph without a repository", () => 
     await expect(runGate(f.taskPath)).rejects.toThrow("graph tidy works without a repository, so its runs have no default state root; pass --state-root <dir>");
     const first = await runGate(f.taskPath, { stateRoot: f.stateRoot });
     expect(first.fingerprint).not.toBe("");
-    expect(first.notes.join("; ")).toContain("B5");
+    expect(first.notes).toEqual([]); // ready: no unexercised boundary left to note
     const second = await runGate(f.taskPath, { stateRoot: f.stateRoot });
     expect(second.fingerprint).toBe(first.fingerprint);
   }, 90_000);

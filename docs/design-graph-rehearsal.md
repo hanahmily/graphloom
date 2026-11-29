@@ -915,6 +915,13 @@ boundary it exercises, not against B2/B3:
 | B7–B9 | recovery entered only with the triggers `expect.recovery` names, in order; no `plugin_*` trigger; the scripted supervisor was never asked for a decision it did not have | — |
 | B10 | max `dispatchesSinceReceipt[*].agent` ≤ `maxAgentDispatches`; `budgets.agentInvocations ≥ recoveryReserve` at the end unless the scenario drove the budget down on purpose; no unexpected `stalled` | — |
 
+B5 has nothing to exercise in a graph that declares no result contracts (its
+`resultContracts` is empty) and whose scenario scripts no agent reply, such as a
+graph with only command jobs. B5 then passes with a note (`the graph declares no
+result contracts, so there is no agent result to exercise`) and the graph can
+reach `ready`; a graph that declares contracts and never has an agent result
+named one stays `unexercised`, so `inconclusive`.
+
 A run that waits for an operator approval has not reached the validate that
 would mint the receipt, so B5 does not count what it holds back as stuck. The
 run waits for one when all of these hold, read from durable state with no

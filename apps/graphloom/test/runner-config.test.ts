@@ -75,8 +75,32 @@ describe("operator runner configuration", () => {
     expect(await requireRunnerConfig({ GRAPHLOOM_RUNNER_CONFIG: file, PATH: dir })).toEqual({ harness: "codex", allowUnrestricted: true });
   });
 
+  it("accepts hubMaintenance: allowUnrestricted, allowWrites with it, and a timeout", () => {
+    const base = { harness: "claude-code", allowUnrestricted: true } as const;
+    expect(parseRunnerConfig(base).hubMaintenance).toBeUndefined();
+    expect(parseRunnerConfig({ ...base, hubMaintenance: {} }).hubMaintenance).toEqual({});
+    expect(parseRunnerConfig({ ...base, hubMaintenance: { allowUnrestricted: true, allowWrites: true, timeoutMs: 600_000 } }).hubMaintenance)
+      .toEqual({ allowUnrestricted: true, allowWrites: true, timeoutMs: 600_000 });
+    expect(parseRunnerConfig({ ...base, hubMaintenance: { allowUnrestricted: false, allowWrites: false } }).hubMaintenance).toEqual({ allowUnrestricted: false, allowWrites: false });
+  });
+
+  it("refuses hubMaintenance.allowWrites without hubMaintenance.allowUnrestricted", () => {
+    const base = { harness: "claude-code", allowUnrestricted: true } as const;
+    for (const hubMaintenance of [{ allowWrites: true }, { allowWrites: true, allowUnrestricted: false }]) {
+      expect(() => parseRunnerConfig({ ...base, hubMaintenance })).toThrow("hubMaintenance.allowWrites needs hubMaintenance.allowUnrestricted");
+    }
+  });
+
   it.each([
     null, [], { harness: "other", allowUnrestricted: true },
+    { harness: "claude-code", allowUnrestricted: true, hubMaintenance: null },
+    { harness: "claude-code", allowUnrestricted: true, hubMaintenance: [] },
+    { harness: "claude-code", allowUnrestricted: true, hubMaintenance: { token: "secret" } },
+    { harness: "claude-code", allowUnrestricted: true, hubMaintenance: { allowUnrestricted: "yes" } },
+    { harness: "claude-code", allowUnrestricted: true, hubMaintenance: { allowUnrestricted: true, allowWrites: 1 } },
+    { harness: "claude-code", allowUnrestricted: true, hubMaintenance: { timeoutMs: 0 } },
+    { harness: "claude-code", allowUnrestricted: true, hubMaintenance: { timeoutMs: 1.5 } },
+    { harness: "claude-code", allowUnrestricted: true, hubMaintenance: { timeoutMs: "60" } },
     { harness: "claude-code", allowUnrestricted: true, harnesses: [] },
     { harness: "claude-code", allowUnrestricted: true, harnesses: ["gemini"] },
     { harness: "codex", allowUnrestricted: true, codex: { reasoningEffort: "extreme" } },
