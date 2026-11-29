@@ -32,6 +32,16 @@ export function hubRunEnvironment(env: NodeJS.ProcessEnv, config: Pick<HubServic
   };
 }
 
+/**
+ * What a managed launch adds to the environment every run it starts inherits: where the hub that
+ * launched it actually listens (`config.socket`, which hub.json may set) and its state directory,
+ * so an unrestricted executor can find the hub. Paths only, never a token. Not a captured
+ * setting: the hub sets them per launch, so `--capture-env` and `hub.env` never carry them.
+ */
+export function hubLaunchEnvironment(env: NodeJS.ProcessEnv, config: Pick<HubServiceConfig, "socket" | "directory">): NodeJS.ProcessEnv {
+  return { ...env, GRAPHLOOM_HUB_SOCKET: config.socket, GRAPHLOOM_HUB_STATE: config.directory };
+}
+
 async function resolve(command: string, env: NodeJS.ProcessEnv): Promise<string | null> {
   const expanded = command === "~" || command.startsWith("~/") ? path.join(env.HOME ?? os.homedir(), command.slice(1)) : command;
   const candidates = expanded.includes("/") ? [path.resolve(expanded)] : (env.PATH ?? "").split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, expanded));

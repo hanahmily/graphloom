@@ -365,7 +365,7 @@ write token and no model:
   Docker daemon reachable, `doctor` for the hub's captured environment. A
   failed probe is recorded as a finding in the report; it is not a graph failure.
 - **Plan and Apply nodes**, report first, then removal only with `apply: true`:
-  GraphLoom-**labelled** containers, volumes and images older than a threshold
+  GraphLoom-**labelled** containers older than a threshold
   that belong to no non-terminal run, and archives terminal hub submissions past
   a per-state age so loops cannot fill the hub's queue (design-hub-janitor 7;
   archiving keeps the idempotency tombstone, so a loop key stays reserved).

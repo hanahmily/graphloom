@@ -21,16 +21,21 @@ the code when it is built.
 
 ## 2. The real constraint: where the effects run
 
-A graph plugin is pure, and ordinary command jobs run confined in a run's own
-worktree. They cannot see the host's Docker socket or other runs' worktrees,
-which is the point of the confinement. So the janitor cannot be "a graph of
+A graph plugin is pure, and ordinary command jobs are meant to run confined in a
+run's own worktree, with no host authority (Docker, the hub, other runs'
+worktrees). **Today that is only partly true:** the bubblewrap confinement binds
+`/` read-only and masks nothing under `/run`, so a confined job can reach the
+host Docker socket and the hub's socket (verified here; issue #378). The design
+does not rely on that being fixed, and does not rely on it staying broken: host
+authority is given to one explicitly granted executor and is never something an
+ordinary job is expected to have. So the janitor is not "a graph of
 `docker system prune` command jobs". The split is:
 
 | Part | Owns |
 |---|---|
 | Graph plugin `hub-janitor` | Decides, from observations, what is a candidate and what to remove; records the plan; checks the apply matched it. Pure |
 | Executor `graphloom.hub-maintenance` (new, built-in package) | Performs a small set of **typed, fixed operations** on the host. No arbitrary argv |
-| Runner config | Grants the executor: it needs `isolation: "unrestricted"` and the operator's `allowUnrestricted` (the existing gate in `packages/runner/src/builtin.ts`) |
+| Runner config | Grants the executor. There is no per-package grant today (one top-level `allowUnrestricted` in the runner config, `builtin.ts`); this design adds a section `hubMaintenance: { allowUnrestricted?, allowWrites?, timeoutMs? }` (the executor is served only when `allowUnrestricted` is true) (parsed in `runner-config.ts`; `allowWrites` needs `allowUnrestricted`), served only when present, with write operations only when `allowWrites` is set |
 
 The executor's narrowness is the safety property. The graph cannot ask it to run
 a command or to delete a path outside the hub's own directories.
@@ -42,9 +47,9 @@ a command or to delete a path outside the hub's own directories.
 | `hub-health` | Reads hub status and `doctor`-equivalent facts | Read only |
 | `docker-health` | CLI present, daemon reachable | Read only; absent Docker is a result, not an error |
 | `disk-usage` | Bytes and free space for the hub dir and run dirs | Read only |
-| `docker-list` | GraphLoom-labelled containers, volumes, images (`graphloom.run` label), with age and run id | Read only |
+| `docker-list` | GraphLoom-labelled **containers** (`graphloom.run` label), with age and run id | Read only. Images are pinned by digest and never pulled by the runner, so removing one breaks docker-confined jobs; volumes are bind mounts. v1 cleans up containers only |
 | `run-inventory` | Runs known to the hub and their state, from the hub's read API (open point 2), not by scanning files | Read only |
-| `hub-archive` | Archive one named submission through the hub's typed `archive` command (`POST /v1/submissions/:id/commands`) | Section 7: the hub itself refuses a submission that is not terminal and drained; the executor re-reads its state first; the command id is derived from the run id and plan so a retry is idempotent |
+| `hub-archive` | Archive one named submission through the hub's `POST /v1/submissions/:id/archive` (`hub archive`; the server ignores a `commandId`, and archiving an already archived id returns its tombstone, so a retry is safe) | Section 7: the hub itself refuses a submission that is not terminal and drained; the executor re-reads its state first; the command id is derived from the run id and plan so a retry is idempotent |
 | `docker-remove` | Remove the named objects | Refuses any object lacking the GraphLoom label, or whose run is not terminal, re-checked at the moment of removal |
 | `hub-purge` | Purge one archived submission's run files through `POST /v1/submissions/:id/purge` (`hub purge`), `dryRun` unless the plan is applied; never `force` | Section 7, layer 2: the hub refuses a live submission, a run a live controller owns, a worktree with uncommitted changes or a branch with extra commits |
 | `versions-prune` | The installer's `self prune` rules | Deferred to a later version of the janitor; not in v1 |
@@ -72,9 +77,19 @@ Linear, four nodes, `Report` terminal. No edges back, no supervisor-only node.
 operator as a report, not as a stopped run that wakes the supervisor to "repair"
 a plugin that did nothing wrong. A run stops only for what stops any graph: the
 executor is not granted (`allowUnrestricted` missing; the operator fixes the
-runner config), budgets exhausted, or an executor protocol fault. Budgets are
-set to zero agent invocations, so the supervisor has nothing to spend and an
-unexpected stop goes to the operator.
+runner config), budgets exhausted, or an executor protocol fault. The graph has
+no agent jobs, but budgets cannot be zero: every budget is a positive integer and
+`recoveryReserve` must be smaller than `agentInvocations`, so the smallest
+declaration is `{ agentInvocations: 2, recoveryReserve: 1 }` (the janitor also
+sets a `jobs` budget for its operations). A plugin cannot turn the supervisor
+off, only state a preference; with no agent job nothing spends the allowance, so
+an unexpected stop reaches the operator. **Rehearsal:** a graph that declares no
+result contracts and scripts no agent replies passes boundary B5 with a note, so
+it can rehearse `ready` (design-graph-rehearsal 4.7; the rule was added with this
+design). **Finding the hub:** every launched run gets `GRAPHLOOM_HUB_SOCKET` and
+`GRAPHLOOM_HUB_STATE` (paths only, never captured into `hub.env`). **The clock:**
+the plan, validators and hook have none, so "now" is the `observedAt` the
+`run-inventory` operation returns.
 
 ## 4. Profile
 
@@ -174,9 +189,9 @@ next day gets a fresh one; it is not rerun (loop design, decision 4).
    `stateDir`. It does **not** give a live submission's worktree path or its
    age beyond timestamps. For v1 this is enough: Docker candidates are matched
    to runs by the `graphloom.run` label's run id and the run's scheduling
-   state, and worktree candidates are reported by run id and `settledAt`, with
-   no path needed because v1 removes nothing there. Removal later needs the
-   path from a controller operation (point 3), not from scanning files.
+   state. Archiving and purging (which remove the worktree, branch and state
+   directory) go by submission id through the hub, so no path is needed and
+   nothing scans files.
 3. **Removing a worktree (resolved).** A run's worktree is a registered git
    worktree plus a branch in the task repository, not a plain directory, and
    `graphloom delete` refuses hub-managed runs. `hub purge` (#373, run hub §4.3)

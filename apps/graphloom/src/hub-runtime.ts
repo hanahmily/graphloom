@@ -9,6 +9,7 @@ import { isClaimStale, readOwnerClaim, releaseManagedRun } from "@graphloom/cont
 import { createLinuxHubDriver, formatBytes, launchCgroupPath, parseCgroupLimit, parseMemoryEvents, type HubDriver } from "@graphloom/hub";
 import type { HubLaunch, HubSubmission, HubObservation, MonitorSnapshot, MonitorSeries } from "@graphloom/sdk";
 import type { HubServiceConfig } from "./hub-config.js";
+import { hubLaunchEnvironment } from "./hub-environment.js";
 import { boundedText, verifyHubInput, verifyHubTaskInput } from "./hub-input.js";
 import { createCliRunner } from "./cli-runner.js";
 import { loadRunnerConfig } from "./runner-config.js";
@@ -80,7 +81,7 @@ export function createHubRuntime(config: HubServiceConfig, wake: () => void): { 
       }
       // Before the child starts: an accepted --update-plugin moves the run's private plugin link.
       await preparePluginLink(launch, submission);
-      return { ...command, args: [...command.args, "__hub-managed", config.directory, submission.id], cwd: config.directory, env: { ...process.env } };
+      return { ...command, args: [...command.args, "__hub-managed", config.directory, submission.id], cwd: config.directory, env: hubLaunchEnvironment(process.env, config) };
     },
   });
   return { driver, cache, async monitor(submission) {

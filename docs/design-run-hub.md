@@ -1163,6 +1163,16 @@ without a login is an operator deployment choice.
 
 ### 9.1 The service's environment
 
+Besides what it inherits, the hub sets two variables on every run it launches
+(initial, resume, reconcile, upgrade and rehearsal launches alike):
+`GRAPHLOOM_HUB_SOCKET`, the socket this hub listens on, and `GRAPHLOOM_HUB_STATE`,
+its state directory. They are paths only (never a token), they override any
+inherited value, and they are not captured into the service's saved
+environment. An executor that talks to the hub (the janitor's
+`graphloom.hub-maintenance`, see [the janitor design](design-hub-janitor.md))
+finds it through them, since a `socket` set in `hub.json` is otherwise unknown to
+a run. Any process of the run sees them, command jobs included.
+
 A systemd user service reads no shell profile. Its runs inherit the unit's
 environment, so a toolchain the profile puts on `PATH` (a Go or nvm Node, say),
 `CLAUDE_CONFIG_DIR` or `CODEX_HOME` (without which an agent job gets a `401`
