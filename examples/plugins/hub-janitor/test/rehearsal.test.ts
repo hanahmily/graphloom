@@ -25,7 +25,7 @@ describe("rehearsal scenarios", () => {
       it(`${label} ${name}: drives the graph to its expected end, calling each executor as often as the scenario says`, () => {
         const driven = drive({ config, reads: scenario.reads as Reads });
         expect(driven.last.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
-        expect(driven.receipts.map((r) => r.stageId)).toEqual(scenario.expect.receipts!.flatMap((s) => [s]));
+        expect([...new Set(driven.receipts.map((r) => r.stageId))]).toEqual(scenario.expect.receipts!.flatMap((s) => [s]));
         const calls: Record<string, number> = {};
         for (const job of driven.jobs) calls[job.executor!.id] = (calls[job.executor!.id] ?? 0) + 1;
         expect(calls).toEqual(scenario.expect.executorCalls);

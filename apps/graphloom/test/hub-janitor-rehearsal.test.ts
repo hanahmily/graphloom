@@ -35,7 +35,7 @@ describe("rehearsing the hub-janitor graph on the stand-ins, offline, with no ho
     it(`${scenario}: reaches the expected end and the verdict is ready`, async () => {
       const f = await fixture(false);
       const report = await rehearse(f.taskPath, { scenario, offline: true });
-      expect(report.convergence).toMatchObject({ met: true, actual: { status: "succeeded", receipts: ["inspect", "plan", "apply", "report"] } });
+      expect(report.convergence).toMatchObject({ met: true, actual: { status: "succeeded", receipts: ["housekeeping"] } });
       expect(unready(report.boundaries)).toEqual([]);
       expect(report.verdict).toBe("ready");
       expect((await readdir(f.taskDir)).sort()).toEqual(["plugins", "profile.json", "task.yaml"]);

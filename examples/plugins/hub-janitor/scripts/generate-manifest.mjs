@@ -56,7 +56,7 @@ if (definition.version !== pkg.version) throw new Error(`package.json version ${
 const manifest = {
   graphId: GRAPH_ID,
   version: GRAPH_VERSION,
-  // The graph declares a topology (four nodes, forward edges): docs/design-graph-topology.md §11.1.
+  // The graph declares a topology (one node, no edges): docs/design-graph-topology.md §11.1.
   sdkProtocol: 2,
   taskConfig: pkg.graphloom.taskConfig,
   repository: pkg.graphloom.repository,

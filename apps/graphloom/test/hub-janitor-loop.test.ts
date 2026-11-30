@@ -98,7 +98,7 @@ describe.skipIf(unsupported !== undefined)("the janitor as the first loop on a r
     await writeFile(runnerConfig, JSON.stringify(fakeRunnerConfig(agents)));
     vi.stubEnv(RUNNER_CONFIG_ENV, runnerConfig);
     const report = await rehearse(path.join(tasks, taskName!, "task.yaml"), { scenario: "happy", offline: true });
-    expect(report.convergence).toMatchObject({ met: true, actual: { status: "succeeded", receipts: ["inspect", "plan", "apply", "report"] } });
+    expect(report.convergence).toMatchObject({ met: true, actual: { status: "succeeded", receipts: ["housekeeping"] } });
     expect(report.verdict).toBe("ready");
   }, 240_000);
 });

@@ -59,7 +59,7 @@ describe("observations-complete", () => {
     expect(evaluate("observations-complete", noPreview, REPORT_ONLY)).toMatchObject({ status: "inconclusive", reason: expect.stringContaining("still needs purge-preview-1") });
   });
   it("reads only this package's executors' evidence for its stage", () => {
-    const stray: EvidenceRecord = { ref: "x", kind: "other", payload: { hubMaintenance: { operation: "hub-health" }, producer: { stageId: "inspect", executorId: "some.other/executor" } } };
+    const stray: EvidenceRecord = { ref: "x", kind: "other", payload: { hubMaintenance: { operation: "hub-health" }, producer: { stageId: "housekeeping", executorId: "some.other/executor" } } };
     expect(evaluate("observations-complete", [stray], REPORT_ONLY).status).toBe("inconclusive");
   });
 });
@@ -68,7 +68,7 @@ describe("plan-recorded", () => {
   it("names the first thing that differs", () => {
     const tampered = fullEvidence(reportOnly).map((e) => {
       const m = maintenanceOf(e);
-      return m?.payload["label"] === "plan" ? recordEvidence("plan", "plan", { ...(m.payload["data"] as object), purge: [] }) : e;
+      return m?.payload["label"] === "plan" ? recordEvidence("plan", { ...(m.payload["data"] as object), purge: [] }) : e;
     });
     const result = evaluate("plan-recorded", tampered, REPORT_ONLY);
     expect(result.status).toBe("failed");
@@ -83,7 +83,7 @@ describe("plan-recorded", () => {
   });
 
   it("is not satisfied by an earlier record once a later plan record differs", () => {
-    const evidence = [...fullEvidence(reportOnly), recordEvidence("plan", "plan", { findings: [], archive: [], purge: [], dockerRemove: [], notes: [], candidates: {} })];
+    const evidence = [...fullEvidence(reportOnly), recordEvidence("plan", { findings: [], archive: [], purge: [], dockerRemove: [], notes: [], candidates: {} })];
     expect(evaluate("plan-recorded", evidence, REPORT_ONLY).status).toBe("failed");
   });
 });
@@ -96,7 +96,7 @@ describe("apply-matches-plan", () => {
   };
 
   it("fails on a write job when the profile is report-only", () => {
-    const evidence = [...fullEvidence(reportOnly), evidenceOf("apply", "hub-archive", applying.writes[1]!)];
+    const evidence = [...fullEvidence(reportOnly), evidenceOf("housekeeping", "hub-archive", applying.writes[1]!)];
     const result = evaluate("apply-matches-plan", evidence, REPORT_ONLY);
     expect(result).toMatchObject({ status: "failed", reason: "the profile is report-only, but 1 write job(s) ran" });
   });
@@ -141,7 +141,7 @@ describe("report", () => {
   it("fails on a report whose numbers differ from the evidence, naming the key", () => {
     const evidence = fullEvidence(reportOnly).map((e) => {
       const m = maintenanceOf(e);
-      return m?.payload["label"] === "report" ? recordEvidence("report", "report", { ...(m.payload["data"] as object), headline: "all is well" }) : e;
+      return m?.payload["label"] === "report" ? recordEvidence("report", { ...(m.payload["data"] as object), headline: "all is well" }) : e;
     });
     const result = evaluate("report", evidence, REPORT_ONLY);
     expect(result.status).toBe("failed");
@@ -151,7 +151,7 @@ describe("report", () => {
   it("fails on a report over the record's bound", () => {
     const evidence = fullEvidence(reportOnly).map((e) => {
       const m = maintenanceOf(e);
-      return m?.payload["label"] === "report" ? recordEvidence("report", "report", { ...(m.payload["data"] as object), padding: "x".repeat(12_000) }) : e;
+      return m?.payload["label"] === "report" ? recordEvidence("report", { ...(m.payload["data"] as object), padding: "x".repeat(12_000) }) : e;
     });
     expect(evaluate("report", evidence, REPORT_ONLY).reason).toMatch(/over the 11500 a record carries/);
   });

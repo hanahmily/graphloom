@@ -3,7 +3,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import type { ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
-import { APPLY_STAGE, MAX_RECORD_BYTES, PLAN_STAGE, REPORT_STAGE } from "./constants.js";
+import { MAX_RECORD_BYTES } from "./constants.js";
 import { bytesOf } from "./plan.js";
 import { REPORT_ONLY_NOTE, applyRecord, buildReport } from "./report.js";
 import { asRecorded, firstDifference, hasRecord, loadApplied, loadInspected, recordedData } from "./run-data.js";
@@ -28,13 +28,13 @@ export const observationsCompleteValidator: Validator = {
   },
 };
 
-/** The plan the plan stage recorded is the plan recomputed from the inspect evidence and the profile. */
+/** The recorded plan is the plan recomputed from the inspect evidence and the profile. */
 export const planRecordedValidator: Validator = {
   evaluate(input: ValidationInput): ValidationResult {
     const loaded = loadInspected(input.evidence, input.config);
     if (!loaded.ok) return { status: loaded.status, reason: loaded.reason };
-    if (!hasRecord(input.evidence, PLAN_STAGE, "plan")) return { status: "inconclusive", reason: "the plan has not been recorded" };
-    const recorded = recordedData(input.evidence, PLAN_STAGE, "plan");
+    if (!hasRecord(input.evidence, "plan")) return { status: "inconclusive", reason: "the plan has not been recorded" };
+    const recorded = recordedData(input.evidence, "plan");
     const expected = asRecorded(loaded.value.plan);
     if (!isDeepStrictEqual(expected, recorded)) {
       return { status: "failed", reason: `the recorded plan differs from the plan recomputed from the inspect evidence (first difference: ${firstDifference(expected, recorded)})`, evidenceRefs: refer(input) };
@@ -67,9 +67,9 @@ export const applyMatchesPlanValidator: Validator = {
         if (problem !== undefined) return { status: "failed", reason: problem, evidenceRefs: refer(input) };
       }
     }
-    if (!hasRecord(input.evidence, APPLY_STAGE, "apply")) return { status: "inconclusive", reason: "the apply stage has not recorded its outcome" };
+    if (!hasRecord(input.evidence, "apply")) return { status: "inconclusive", reason: "the apply outcome has not been recorded its outcome" };
     const expected = asRecorded(applyRecord(plan, profile, applied.batches, applied.results));
-    const recorded = recordedData(input.evidence, APPLY_STAGE, "apply");
+    const recorded = recordedData(input.evidence, "apply");
     if (!isDeepStrictEqual(expected, recorded)) return { status: "failed", reason: `the recorded apply outcome differs from the one recomputed from the executors' results (first difference: ${firstDifference(expected, recorded)})`, evidenceRefs: refer(input) };
     return {
       status: "passed",
@@ -86,8 +86,8 @@ export const reportValidator: Validator = {
     if (!loaded.ok) return { status: loaded.status, reason: loaded.reason };
     const { profile, observations, plan } = loaded.value;
     const applied = loadApplied(input.evidence, plan);
-    if (!hasRecord(input.evidence, REPORT_STAGE, "report")) return { status: "inconclusive", reason: "the report has not been recorded" };
-    const recorded = recordedData(input.evidence, REPORT_STAGE, "report");
+    if (!hasRecord(input.evidence, "report")) return { status: "inconclusive", reason: "the report has not been recorded" };
+    const recorded = recordedData(input.evidence, "report");
     if (recorded === null || typeof recorded !== "object" || Array.isArray(recorded)) return { status: "failed", reason: "the recorded report is not an object", evidenceRefs: refer(input) };
     const size = bytesOf(recorded);
     if (size > MAX_RECORD_BYTES) return { status: "failed", reason: `the report is ${size} bytes, over the ${MAX_RECORD_BYTES} a record carries`, evidenceRefs: refer(input) };

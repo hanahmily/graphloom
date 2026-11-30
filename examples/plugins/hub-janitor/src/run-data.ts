@@ -9,8 +9,8 @@
  */
 import { isDeepStrictEqual } from "node:util";
 import type { EvidenceRecord } from "@graphloom/sdk";
-import { APPLY_STAGE, INSPECT_STAGE, WRITE_OPERATIONS } from "./constants.js";
-import { inspectState, parseObservations, stagePayloads, type Observations, type Payload, isRecord } from "./observations.js";
+import { HOUSEKEEPING_STAGE, WRITE_OPERATIONS } from "./constants.js";
+import { inspectState, observationPayloads, parseObservations, stagePayloads, type Observations, type Payload, isRecord } from "./observations.js";
 import { plan as makePlan, type Plan } from "./plan.js";
 import { ProfileError, parseProfile, type Profile } from "./profile.js";
 import { batchesOf, parseWrite, type Batch, type WriteResult } from "./writes.js";
@@ -28,26 +28,26 @@ export function loadProfile(config: unknown): Loaded<Profile> {
 
 export interface Inspected { profile: Profile; observations: Observations; plan: Plan }
 
-/** The profile, the completed inspect stage's observations and the plan they make. */
+/** The profile, the completed observations's observations and the plan they make. */
 export function loadInspected(evidence: readonly EvidenceRecord[], config: unknown): Loaded<Inspected> {
   const profile = loadProfile(config);
   if (!profile.ok) return profile;
-  const payloads = stagePayloads(evidence, INSPECT_STAGE);
+  const payloads = observationPayloads(evidence, HOUSEKEEPING_STAGE);
   const state = inspectState(profile.value, payloads);
   if (state.kind === "problem") return { ok: false, status: "failed", reason: state.problem };
-  if (state.kind === "next") return { ok: false, status: "inconclusive", reason: `the inspect stage has run ${payloads.length} job(s) and still needs ${state.step.key}` };
+  if (state.kind === "next") return { ok: false, status: "inconclusive", reason: `the inspection has run ${payloads.length} job(s) and still needs ${state.step.key}` };
   const observations = parseObservations(payloads, profile.value);
   return { ok: true, value: { profile: profile.value, observations, plan: makePlan(observations, profile.value) } };
 }
 
-/** What a stage's `record` job wrote under `label`, newest first. */
-export function recordedData(evidence: readonly EvidenceRecord[], stageId: string, label: string): unknown {
-  const records = stagePayloads(evidence, stageId).filter((p) => p["operation"] === "record" && p["label"] === label);
+/** What the node's `record` job wrote under `label`, the newest. */
+export function recordedData(evidence: readonly EvidenceRecord[], label: string): unknown {
+  const records = stagePayloads(evidence, HOUSEKEEPING_STAGE).filter((p) => p["operation"] === "record" && p["label"] === label);
   return records.length === 0 ? undefined : records[records.length - 1]!["data"];
 }
 
-export const hasRecord = (evidence: readonly EvidenceRecord[], stageId: string, label: string): boolean =>
-  stagePayloads(evidence, stageId).some((p) => p["operation"] === "record" && p["label"] === label);
+export const hasRecord = (evidence: readonly EvidenceRecord[], label: string): boolean =>
+  stagePayloads(evidence, HOUSEKEEPING_STAGE).some((p) => p["operation"] === "record" && p["label"] === label);
 
 /** What `value` is once it has been through JSON, as a record carries it. */
 export const asRecorded = (value: unknown): unknown => JSON.parse(JSON.stringify(value)) as unknown;
@@ -63,7 +63,7 @@ export function firstDifference(expected: unknown, actual: unknown): string {
 
 export interface Applied {
   batches: Batch[];
-  /** The apply stage's write payloads, in order. */
+  /** The write payloads, in order. */
   payloads: Payload[];
   /** Each parsed in order; a payload that does not parse is a problem. */
   results: WriteResult[];
@@ -72,7 +72,7 @@ export interface Applied {
 
 /** The write results the apply stage has recorded, against the batches the plan means. */
 export function loadApplied(evidence: readonly EvidenceRecord[], plan: Plan): Applied {
-  const payloads = stagePayloads(evidence, APPLY_STAGE).filter((p) => (WRITE_OPERATIONS as readonly string[]).includes(String(p["operation"])));
+  const payloads = stagePayloads(evidence, HOUSEKEEPING_STAGE).filter((p) => (WRITE_OPERATIONS as readonly string[]).includes(String(p["operation"])));
   const results: WriteResult[] = [];
   const problems: string[] = [];
   for (const payload of payloads) {

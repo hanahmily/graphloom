@@ -7,7 +7,7 @@
  * are built from these, so a world is described once. Nothing here reads a clock or a host.
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
-import { APPLY_STAGE, EXECUTOR_PREFIX, GIB, INSPECT_STAGE, PLAN_STAGE, REPORT_STAGE, type WriteOperation } from "./constants.js";
+import { EXECUTOR_PREFIX, GIB, HOUSEKEEPING_STAGE, type WriteOperation } from "./constants.js";
 import { inspectState, type CandidateCategory, type Payload, type RunState, type State } from "./observations.js";
 import { plan as makePlan, type Plan } from "./plan.js";
 import { applyRecord, buildReport } from "./report.js";
@@ -190,7 +190,7 @@ export function lookupPayload(world: World, runIds: readonly string[]): Payload 
   return { operation: "run-lookup", observedAt: at, hub: { reachable: true }, counts, items, notAttempted: 0 };
 }
 
-/** The inspect stage's payloads for a world, in the order the stage's jobs run (the sequence is the plugin's own `inspectState`). */
+/** The observing payloads for a world, in the order the jobs run (the sequence is the plugin's own `inspectState`). */
 export function inspectPayloads(world: World, profile: Profile = DEFAULT_PROFILE): Payload[] {
   const at = world.observedAt ?? OBSERVED_AT;
   const docker = world.docker ?? { up: true, containers: [] };
@@ -266,8 +266,8 @@ export function evidenceOf(stageId: string, executorOperation: string, payload: 
   };
 }
 
-export const inspectEvidence = (payloads: Payload[]): EvidenceRecord[] => payloads.map((p) => evidenceOf(INSPECT_STAGE, String(p["operation"]), p));
-export const recordEvidence = (stageId: string, label: string, data: unknown): EvidenceRecord => evidenceOf(stageId, "record", { operation: "record", label, data: JSON.parse(JSON.stringify(data)) as unknown });
+export const inspectEvidence = (payloads: Payload[]): EvidenceRecord[] => payloads.map((p) => evidenceOf(HOUSEKEEPING_STAGE, String(p["operation"]), p));
+export const recordEvidence = (label: string, data: unknown): EvidenceRecord => evidenceOf(HOUSEKEEPING_STAGE, "record", { operation: "record", label, data: JSON.parse(JSON.stringify(data)) as unknown });
 
 export interface Run {
   profile: Profile;
@@ -299,9 +299,9 @@ export function fullEvidence(run: Run): EvidenceRecord[] {
   const observations = parseObservations(run.payloads, run.profile);
   return [
     ...inspectEvidence(run.payloads),
-    recordEvidence(PLAN_STAGE, "plan", run.plan),
-    ...run.writes.map((w) => evidenceOf(APPLY_STAGE, String(w["operation"]), w)),
-    recordEvidence(APPLY_STAGE, "apply", applyRecord(run.plan, run.profile, run.batches, run.results)),
-    recordEvidence(REPORT_STAGE, "report", buildReport(observations, run.plan, run.profile, run.results)),
+    recordEvidence("plan", run.plan),
+    ...run.writes.map((w) => evidenceOf(HOUSEKEEPING_STAGE, String(w["operation"]), w)),
+    recordEvidence("apply", applyRecord(run.plan, run.profile, run.batches, run.results)),
+    recordEvidence("report", buildReport(observations, run.plan, run.profile, run.results)),
   ];
 }

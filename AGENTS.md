@@ -88,7 +88,7 @@ a copy, then `npm run vendor -w @graphloom/plugin-pr-review` and
 manifests; each plugin's `kit-drift.test.ts` fails, naming the file, when they differ.
 
 The `hub-janitor` graph (`examples/plugins/hub-janitor`) is the hub's housekeeping,
-a four-stage graph with no model and no repository (its manifest declares
+a single-node graph (`housekeeping`: inspect, plan, apply, report as jobs) with no model and no repository (its manifest declares
 `repository: "none"`, so its task names no `repo:`): it inspects the hub, Docker and
 the disk, plans, and reports, and with `apply: true` archives old runs, purges
 archived runs' files and removes finished containers. Every host effect goes
