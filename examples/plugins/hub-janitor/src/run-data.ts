@@ -36,7 +36,7 @@ export function loadInspected(evidence: readonly EvidenceRecord[], config: unkno
   const state = inspectState(profile.value, payloads);
   if (state.kind === "problem") return { ok: false, status: "failed", reason: state.problem };
   if (state.kind === "next") return { ok: false, status: "inconclusive", reason: `the inspect stage has run ${payloads.length} job(s) and still needs ${state.step.key}` };
-  const observations = parseObservations(payloads);
+  const observations = parseObservations(payloads, profile.value);
   return { ok: true, value: { profile: profile.value, observations, plan: makePlan(observations, profile.value) } };
 }
 

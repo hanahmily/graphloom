@@ -614,7 +614,7 @@ const hubPurgePreview = operation<PurgePreviewInput>("hub-purge-preview", PURGE_
       break;
     }
     if (!reply.ok) {
-      items.push({ id, outcome: "refused", status: reply.status, reason: reply.problem.replace(/^hub answered \d+(: )?/, "") || reply.problem });
+      items.push({ id, outcome: "refused", status: reply.status, reason: clip(neverForces(reply.problem.replace(/^hub answered \d+(: )?/, "") || reply.problem), MAX_FINDING_CHARS) });
       continue;
     }
     const report = reply.body;
@@ -735,6 +735,123 @@ function itemObjects(value: Record<string, unknown>, allowed: readonly string[])
     for (const key of Object.keys(item)) if (!allowed.includes(key)) return `items[${index}].${key}: unknown property`;
   }
   return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// The run lookup: one implementation for `run-lookup` and for `docker-remove`
+
+/** What the hub says a run is, as a container's `graphloom.run` label names it. */
+export const RUN_STATES = ["live-terminal-drained", "live-terminal-undrained", "live-nonterminal", "archived", "purged", "unknown"] as const;
+type RunState = (typeof RUN_STATES)[number];
+/** The states of a run that is over: nothing will launch again, so a container of it may go. */
+const FINAL_RUN_STATES: readonly RunState[] = ["live-terminal-drained", "archived", "purged"];
+
+/** One run, looked up: its state (with the hub's own state word for a live one, or why it is `unknown`), or the hub could not be relied on. */
+type RunFound = { state: RunState; hubState?: string; reason?: string } | { stop: HubFinding; timedOut?: true };
+
+/**
+ * The hub's answer about runs, asked through its detail route (`GET /v1/submissions/<runId>`, which resolves a run id)
+ * and, for a run that route does not hold, the archive index (read once per lookup object): a live submission is
+ * terminal and drained, terminal with a launch still held, or not terminal; a run that was archived answers 404 like an
+ * unknown id (the index tells them apart), and a purged one 410. A purged or archived run is over. Every question
+ * is asked afresh, so a run resumed meanwhile is seen as live; only the archive index is kept, an archived run being final.
+ */
+function runLookup(socket: string, ctx: ExecutorContext, deadline: number): (run: string) => Promise<RunFound> {
+  const wait = (ceiling: number): number => Math.max(100, Math.min(ceiling, deadline - Date.now()));
+  const signal = ctx.signal !== undefined ? { signal: ctx.signal } : {};
+  let archivedRuns: Set<string> | { stop: HubFinding; timedOut?: true } | { incomplete: Set<string> } | undefined;
+
+  const archivedRunIds = async (): Promise<NonNullable<typeof archivedRuns>> => {
+    if (archivedRuns !== undefined) return archivedRuns;
+    const query = new URLSearchParams({ archived: "true", limit: String(HUB_LIST_WINDOW) });
+    for (const state of TERMINAL_STATES) query.append("state", state);
+    const answer = classify(await hubCall({ socket, method: "GET", route: `/v1/submissions?${query}`, timeoutMs: wait(DEFAULT_HUB_REQUEST_TIMEOUT_MS), ...signal }), ctx);
+    if (answer.kind === "refused") throw new Error(`the hub refused the archive index query (${answer.reason}); this is a fault in the executor's query, not in the host`);
+    if (answer.kind === "timedOut") return (archivedRuns = { stop: { reachable: false, problem: answer.reason }, timedOut: true });
+    if (answer.kind === "transport") return (archivedRuns = { stop: answer.finding });
+    if (!isRecord(answer.body) || !Array.isArray(answer.body["archived"])) return (archivedRuns = { stop: { reachable: true, problem: "hub list reply has an unexpected shape (no archived list)" } });
+    const runs = new Set<string>();
+    for (const entry of answer.body["archived"]) if (isRecord(entry) && typeof entry["runId"] === "string") runs.add(entry["runId"]);
+    const matched = numberOf(answer.body["matched"]);
+    const returned = answer.body["archived"].length + (Array.isArray(answer.body["submissions"]) ? answer.body["submissions"].length : 0);
+    return (archivedRuns = matched !== undefined && matched <= returned ? runs : { incomplete: runs });
+  };
+
+  return async (run) => {
+    const answer = classify(await hubCall({ socket, method: "GET", route: `/v1/submissions/${encodeURIComponent(run)}`, timeoutMs: wait(DEFAULT_HUB_REQUEST_TIMEOUT_MS), ...signal }), ctx);
+    if (answer.kind === "timedOut") return { stop: { reachable: false, problem: answer.reason }, timedOut: true };
+    if (answer.kind === "transport") return { stop: answer.finding };
+    if (answer.kind === "ok") {
+      const submission = answer.body;
+      if (!isRecord(submission) || submission["runId"] !== run || typeof submission["state"] !== "string") return { state: "unknown", reason: `the hub's reply for run ${run} has an unexpected shape` };
+      const hubState = clip(submission["state"], 40);
+      if (!(TERMINAL_STATES as readonly string[]).includes(submission["state"])) return { state: "live-nonterminal", hubState };
+      return holdsLaunch(submission) ? { state: "live-terminal-undrained", hubState } : { state: "live-terminal-drained", hubState };
+    }
+    // Not in the queue. Purged runs answer 410 (they are archived, so terminal). An archived one that is not
+    // purged answers a 404 like an unknown id does, so the archive index tells them apart.
+    if (answer.status === 410) return { state: "purged" };
+    if (answer.status !== 404) return { state: "unknown", reason: `the hub refused the lookup of run ${run}: ${answer.reason}` };
+    const runs = await archivedRunIds();
+    if ("stop" in runs) return { stop: runs.stop, ...("timedOut" in runs ? { timedOut: true as const } : {}) };
+    if (runs instanceof Set) return runs.has(run) ? { state: "archived" } : { state: "unknown", reason: `run ${run} is not known to this hub (the container may belong to another hub)` };
+    return runs.incomplete.has(run) ? { state: "archived" } : { state: "unknown", reason: `run ${run} is not known to this hub (its archive index window may hide it)` };
+  };
+}
+
+// ---------------------------------------------------------------------------
+// run-lookup
+
+const MAX_LOOKUP_RUNS = 50;
+
+interface RunLookupInput {
+  runIds: string[];
+}
+
+const RUN_LOOKUP = strictShape(
+  { runIds: { type: "array", minItems: 1, maxItems: MAX_LOOKUP_RUNS, items: { type: "string", pattern: SAFE_ID, maxLength: 128 }, description: "Run ids, as a container's graphloom.run label names them (not submission ids)." } },
+  ["runIds"],
+  { runIds: ["run-0f3c"] },
+  (value) => (new Set(value["runIds"] as string[]).size === (value["runIds"] as string[]).length ? undefined : "runIds: must be distinct"),
+);
+
+/**
+ * What the hub says each named run is: `live-terminal-drained`, `live-terminal-undrained` (a launch still holds it),
+ * `live-nonterminal`, `archived`, `purged` or `unknown` (the hub does not hold it, or its answer cannot be read; `reason`
+ * says which). `known` is false only for `unknown`. It asks the hub exactly as `docker-remove` does before a removal
+ * (the same `runLookup`), so a run reported here as drained, archived or purged is one `docker-remove` accepts. A hub that
+ * cannot be relied on is the result's `hub` finding and the runs not asked about are `notAttempted`.
+ */
+const runLookupOperation = operation<RunLookupInput>("run-lookup", RUN_LOOKUP, "GET /v1/submissions/:runId (+ the archive index)", async (input, ctx) => {
+  const at = observedAt();
+  const target = hubSocket();
+  if ("finding" in target) {
+    return ok("run-lookup", `run lookup: ${target.finding.problem}`, { observedAt: at, hub: target.finding, counts: lookupCounts([]), items: [], notAttempted: input.runIds.length });
+  }
+  const deadline = Date.now() + waitMs(ctx, Number.MAX_SAFE_INTEGER);
+  const lookup = runLookup(target.socket, ctx, deadline);
+  const items: Payload[] = [];
+  let hub: Payload = { reachable: true };
+  for (const runId of input.runIds) {
+    if (deadline - Date.now() <= 0) {
+      hub = { reachable: true, problem: "ran out of time before every run was asked about" };
+      break;
+    }
+    const found = await lookup(runId);
+    if ("stop" in found) {
+      hub = found.stop;
+      break;
+    }
+    items.push({ runId, known: found.state !== "unknown", state: found.state, ...(found.hubState !== undefined ? { hubState: found.hubState } : {}), ...(found.reason !== undefined ? { reason: clip(found.reason, 160) } : {}) });
+  }
+  const payload = fitLists({ observedAt: at, hub, counts: lookupCounts(items), notAttempted: input.runIds.length - items.length }, { items });
+  return ok("run-lookup", `run lookup: ${describeCounts(lookupCounts(items))} of ${input.runIds.length} run(s)`, payload);
+});
+
+function lookupCounts(items: readonly Payload[]): Record<string, number> {
+  const counts: Record<string, number> = Object.fromEntries(RUN_STATES.map((state) => [state, 0]));
+  for (const item of items) counts[item["state"] as string] = (counts[item["state"] as string] ?? 0) + 1;
+  return counts;
 }
 
 // ---------------------------------------------------------------------------
@@ -966,6 +1083,7 @@ const hubPurge = operation<PurgeInput>("hub-purge", PURGE, "GET /v1/submissions?
       continue;
     }
     // The body is always exactly `{}`: no force, no dryRun, and never empty.
+    const sentAt = Date.now();
     const answer = classify(await hubCall({ socket: target.socket, method: "POST", route: `/v1/submissions/${encodeURIComponent(wanted.id)}/purge`, body: {}, timeoutMs: requestWait(left, WRITE_REQUEST_TIMEOUT_MS), ...signal }), ctx);
     if (answer.kind === "timedOut") {
       rows.push(row(wanted.id, "timedOut", `${answer.reason}; the purge may still have happened, so re-read before concluding`));
@@ -994,12 +1112,18 @@ const hubPurge = operation<PurgeInput>("hub-purge", PURGE, "GET /v1/submissions?
     const bytes = numberOf(report["bytes"]) ?? 0;
     const purgedAt = stringOf(report["purgedAt"]);
     const indexError = stringOf(report["indexError"]);
-    if (report["alreadyPurged"] === true) {
-      rows.push(row(wanted.id, "already", undefined, { ...(purgedAt !== undefined ? { purgedAt } : {}) }));
+    // `alreadyPurged` in the hub's reply means the run's state directory is gone, not that the entry was purged before:
+    // the hub marks `purgedAt` on every purge and keeps the FIRST time. The index read above showed this entry unpurged,
+    // so the item is `already` only when the reply's purgedAt is older than this request (another purge got there between
+    // the read and the request); otherwise this call set it, and a purge with nothing on disk is still a purge.
+    const priorPurge = report["alreadyPurged"] === true && purgedAt !== undefined && Number.isFinite(instant(purgedAt)) && instant(purgedAt) < sentAt;
+    if (priorPurge) {
+      rows.push(row(wanted.id, "already", undefined, { purgedAt }));
       continue;
     }
+    const noFiles = report["alreadyPurged"] === true;
     bytesFreed += bytes;
-    rows.push(row(wanted.id, "purged", undefined, { bytes, ...(purgedAt !== undefined ? { purgedAt } : {}), ...(indexError !== undefined ? { indexError: clip(indexError, 200) } : {}) }));
+    rows.push(row(wanted.id, "purged", noFiles ? "no files on disk; the entry is now marked purged" : undefined, { bytes, ...(purgedAt !== undefined ? { purgedAt } : {}), ...(indexError !== undefined ? { indexError: clip(indexError, 200) } : {}) }));
   }
   return finish(rows, hub);
 }, "write");
@@ -1017,8 +1141,6 @@ const REMOVE = strictShape(
   { ids: ["gl-run-1-exec"] },
   (value) => (new Set(value["ids"] as string[]).size === (value["ids"] as string[]).length ? undefined : "ids: must be distinct"),
 );
-
-type RunLookup = { known: true } | { refusal: string } | { stop: HubFinding; timedOut?: true };
 
 /**
  * Removes each named container with `docker rm -v <id>` (never `-f`, never an image or volume) after
@@ -1043,52 +1165,22 @@ const dockerRemove = operation<RemoveInput>("docker-remove", REMOVE, "docker ins
   if ("finding" in target) return finish([], target.finding);
   const deadline = Date.now() + waitMs(ctx, Number.MAX_SAFE_INTEGER);
   const wait = (ceiling: number): number => Math.max(100, Math.min(ceiling, deadline - Date.now()));
-  const signal = ctx.signal !== undefined ? { signal: ctx.signal } : {};
-  let archivedRuns: Set<string> | { stop: HubFinding; timedOut?: true } | { incomplete: Set<string> } | undefined;
-
-  const archivedRunIds = async (): Promise<NonNullable<typeof archivedRuns>> => {
-    if (archivedRuns !== undefined) return archivedRuns;
-    const query = new URLSearchParams({ archived: "true", limit: String(HUB_LIST_WINDOW) });
-    for (const state of TERMINAL_STATES) query.append("state", state);
-    const answer = classify(await hubCall({ socket: target.socket, method: "GET", route: `/v1/submissions?${query}`, timeoutMs: wait(DEFAULT_HUB_REQUEST_TIMEOUT_MS), ...signal }), ctx);
-    if (answer.kind === "refused") throw new Error(`the hub refused the archive index query (${answer.reason}); this is a fault in the executor's query, not in the host`);
-    if (answer.kind === "timedOut") return (archivedRuns = { stop: { reachable: false, problem: answer.reason }, timedOut: true });
-    if (answer.kind === "transport") return (archivedRuns = { stop: answer.finding });
-    if (!isRecord(answer.body) || !Array.isArray(answer.body["archived"])) return (archivedRuns = { stop: { reachable: true, problem: "hub list reply has an unexpected shape (no archived list)" } });
-    const runs = new Set<string>();
-    for (const entry of answer.body["archived"]) if (isRecord(entry) && typeof entry["runId"] === "string") runs.add(entry["runId"]);
-    const matched = numberOf(answer.body["matched"]);
-    const returned = answer.body["archived"].length + (Array.isArray(answer.body["submissions"]) ? answer.body["submissions"].length : 0);
-    return (archivedRuns = matched !== undefined && matched <= returned ? runs : { incomplete: runs });
-  };
+  const lookup = runLookup(target.socket, ctx, deadline);
 
   /**
-   * Whether the hub knows `run` as a terminal, drained submission, asked afresh for every container just before its
-   * `docker rm`: a run resumed since an earlier container of the batch was checked must stop its other containers
-   * being removed. Only the archive index is kept for the batch: an archived run is final.
+   * Whether the hub holds `run` as an over run (terminal and drained, archived or purged), asked afresh for every
+   * container just before its `docker rm`: a run resumed since an earlier container of the batch was checked must stop
+   * its other containers being removed. The question is `run-lookup`'s.
    */
-  const lookupRun = async (run: string): Promise<RunLookup> => {
-    return await (async (): Promise<RunLookup> => {
-      if (run === ctx.runId) return { refusal: `the container belongs to ${OWN_RUN}` };
-      if (!new RegExp(SAFE_ID).test(run)) return { refusal: "its graphloom.run label is not a run id" };
-      const answer = classify(await hubCall({ socket: target.socket, method: "GET", route: `/v1/submissions/${encodeURIComponent(run)}`, timeoutMs: wait(DEFAULT_HUB_REQUEST_TIMEOUT_MS), ...signal }), ctx);
-      if (answer.kind === "timedOut") return { stop: { reachable: false, problem: answer.reason }, timedOut: true };
-      if (answer.kind === "transport") return { stop: answer.finding };
-      if (answer.kind === "ok") {
-        const submission = answer.body;
-        if (!isRecord(submission) || submission["runId"] !== run || typeof submission["state"] !== "string") return { refusal: `the hub's reply for run ${run} has an unexpected shape` };
-        if (!(TERMINAL_STATES as readonly string[]).includes(submission["state"])) return { refusal: `run ${run} is ${clip(submission["state"], 40)}, not terminal` };
-        return holdsLaunch(submission) ? { refusal: `run ${run} has a launch that is not drained` } : { known: true };
-      }
-      // Not in the queue. Purged runs answer 410 (they are archived, so terminal). An archived one that is not
-      // purged answers a 404 like an unknown id does, so the archive index tells them apart.
-      if (answer.status === 410) return { known: true };
-      if (answer.status !== 404) return { refusal: `the hub refused the lookup of run ${run}: ${answer.reason}` };
-      const runs = await archivedRunIds();
-      if ("stop" in runs) return { stop: runs.stop, ...("timedOut" in runs ? { timedOut: true as const } : {}) };
-      if (runs instanceof Set) return runs.has(run) ? { known: true } : { refusal: `run ${run} is not known to this hub (the container may belong to another hub)` };
-      return runs.incomplete.has(run) ? { known: true } : { refusal: `run ${run} is not known to this hub (its archive index window may hide it)` };
-    })();
+  const lookupRun = async (run: string): Promise<{ known: true } | { refusal: string } | { stop: HubFinding; timedOut?: true }> => {
+    if (run === ctx.runId) return { refusal: `the container belongs to ${OWN_RUN}` };
+    if (!new RegExp(SAFE_ID).test(run)) return { refusal: "its graphloom.run label is not a run id" };
+    const found = await lookup(run);
+    if ("stop" in found) return found;
+    if (FINAL_RUN_STATES.includes(found.state)) return { known: true };
+    if (found.state === "live-nonterminal") return { refusal: `run ${run} is ${found.hubState ?? "live"}, not terminal` };
+    if (found.state === "live-terminal-undrained") return { refusal: `run ${run} has a launch that is not drained` };
+    return { refusal: found.reason ?? `run ${run} is not known to this hub` };
   };
 
   const rows: Payload[] = [];
@@ -1179,4 +1271,4 @@ const record = operation<RecordInput>("record", RECORD, "echo", async (input) =>
   ok("record", `recorded ${input.label}`, { label: input.label, data: input.data }),
 );
 
-export const executors = [hubHealth, dockerHealth, diskUsage, dockerList, runInventory, hubPurgePreview, record, hubArchive, hubPurge, dockerRemove];
+export const executors = [hubHealth, dockerHealth, diskUsage, dockerList, runInventory, hubPurgePreview, runLookupOperation, record, hubArchive, hubPurge, dockerRemove];

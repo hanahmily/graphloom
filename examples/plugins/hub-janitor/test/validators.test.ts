@@ -55,6 +55,8 @@ describe("observations-complete", () => {
   it("names what is still needed", () => {
     const partial = inspectEvidence(runOf(HAPPY_WORLD).payloads.slice(0, 5));
     expect(evaluate("observations-complete", partial, REPORT_ONLY)).toMatchObject({ status: "inconclusive", reason: expect.stringContaining("still needs canceled") });
+    const noPreview = inspectEvidence(runOf(HAPPY_WORLD).payloads.slice(0, 10));
+    expect(evaluate("observations-complete", noPreview, REPORT_ONLY)).toMatchObject({ status: "inconclusive", reason: expect.stringContaining("still needs purge-preview-1") });
   });
   it("reads only this package's executors' evidence for its stage", () => {
     const stray: EvidenceRecord = { ref: "x", kind: "other", payload: { hubMaintenance: { operation: "hub-health" }, producer: { stageId: "inspect", executorId: "some.other/executor" } } };
@@ -111,7 +113,7 @@ describe("apply-matches-plan", () => {
       w[0]!["acted"] = [];
       w[0]!["items"] = [];
     });
-    expect(evaluate("apply-matches-plan", evidence, APPLYING).reason).toMatch(/0 outcome\(s\) counted for 1 planned item\(s\)/);
+    expect(evaluate("apply-matches-plan", evidence, APPLYING).reason).toMatch(/0 outcome\(s\) counted for 2 planned item\(s\)/);
   });
 
   it("accepts cut item rows when the counts and the acted list are whole", () => {

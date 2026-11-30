@@ -86,7 +86,8 @@ export async function treeBytes(root: string): Promise<number> {
 }
 
 /**
- * Removes (or with `dryRun` measures) an archived submission's run files. Idempotent:
+ * Removes (or with `dryRun` measures) an archived submission's run files; a dry run refuses exactly
+ * what the purge would, so its answer is what the purge will do. Idempotent:
  * a missing state directory reports `alreadyPurged`, and a purge interrupted after the
  * worktree went is finished by the next one. Refusals (uncommitted changes or unpushed
  * commits without `force`, a live controller, a run another hub or submission owns) throw.
@@ -111,11 +112,12 @@ export async function purgeRunFiles(target: PurgeTarget, options: PurgeOptions =
     ...(facts.branch !== undefined ? { branch: facts.branch } : {}),
     bytes, ...(present ? {} : { alreadyPurged: true }),
   };
-  if (options.dryRun) return { ...base, dryRun: true };
   if (present) {
     if (repoPath === undefined || !path.isAbsolute(repoPath)) throw new Error(`cannot purge run ${runId}: its repository is unknown`);
-    await deleteManagedRun(stateDir, { hubStateDir: hubDirectory, submissionId: target.submissionId, runId, repoPath, ...(options.force ? { force: true } : {}) });
+    // A dry run makes every check the purge makes (it throws the same refusals) and removes nothing.
+    await deleteManagedRun(stateDir, { hubStateDir: hubDirectory, submissionId: target.submissionId, runId, repoPath, ...(options.force ? { force: true } : {}), ...(options.dryRun ? { dryRun: true } : {}) });
   }
+  if (options.dryRun) return { ...base, dryRun: true };
   // The run's ownership record pins its version (and its plugin link's) while the state
   // exists; remove it too, from every home that may hold it, only where it names this run.
   const removed: string[] = [];

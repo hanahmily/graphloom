@@ -8,11 +8,14 @@
  */
 import { HUB_QUEUE_CAP, MAX_RECORD_BYTES } from "./constants.js";
 import type { Observations } from "./observations.js";
-import { bytesOf, type Finding, type Plan } from "./plan.js";
+import { bytesOf, purgePreviewOf, type Finding, type Plan } from "./plan.js";
 import type { Profile } from "./profile.js";
 import { outcomesOf, type Batch, type WriteResult } from "./writes.js";
 
 export const REPORT_ONLY_NOTE = "report-only: nothing archived, purged or removed";
+
+/** Said once in the report beside the blocked purges: the janitor never forces, an operator may, deliberately. */
+export const PURGE_BLOCKED_NOTE = "the hub refuses these purges and the janitor never forces; an operator who has looked can run `graphloom hub purge <id> --force` deliberately";
 
 export interface PlannedCounts { archive: number; purge: number; dockerRemove: number }
 const plannedOf = (plan: Plan): PlannedCounts => ({ archive: plan.archive.length, purge: plan.purge.length, dockerRemove: plan.dockerRemove.length });
@@ -59,11 +62,15 @@ export function buildReport(obs: Observations, plan: Plan, profile: Profile, res
   const queue = queueOf(obs, applied ? archivedCount : planned.archive);
   const nothingHappened = applied && results.every((r) => Object.values(r.counts).reduce((a, b) => a + b, 0) === (r.counts["notAttempted"] ?? 0));
 
+  const blocked = purgePreviewOf(obs, profile).blocked;
+  const codes = [...new Set(plan.findings.map((f) => f.code))];
+  const findingsText = codes.length === 0 ? "no findings" : `findings: ${codes.slice(0, 5).join(", ")}${codes.length > 5 ? `, +${codes.length - 5} more` : ""}`;
+  const blockedText = blocked.length > 0 ? `; ${blocked.length} purge(s) blocked by the hub` : "";
   const headline = !applied
-    ? `report-only: would archive ${planned.archive}, purge ${planned.purge} and remove ${planned.dockerRemove} container(s); ${plan.findings.length} finding(s)`
+    ? `report-only: would archive ${planned.archive}, purge ${planned.purge} and remove ${planned.dockerRemove} container(s)${blockedText}; ${findingsText}`
     : results.length === 0
-      ? `apply on, nothing planned; ${plan.findings.length} finding(s)`
-      : `applied: archived ${archivedCount}, purged ${outcomes.acted["hub-purge"].length}, removed ${outcomes.acted["docker-remove"].length} container(s)${nothingHappened ? " (nothing happened: nothing was attempted)" : ""}; ${outcomes.unknown.length} unknown, ${outcomes.refused.length} refused, ${outcomes.failed.length} failed; ${plan.findings.length} finding(s)`;
+      ? `apply on, nothing planned${blockedText}; ${findingsText}`
+      : `applied: archived ${archivedCount}, purged ${outcomes.acted["hub-purge"].length}, removed ${outcomes.acted["docker-remove"].length} container(s)${nothingHappened ? " (nothing happened: nothing was attempted)" : ""}; ${outcomes.unknown.length} unknown, ${outcomes.refused.length} refused, ${outcomes.failed.length} failed${blockedText}; ${findingsText}`;
 
   const build = (limit: number, keep: { findings: number; notes: number }): Record<string, unknown> => {
     const cut: Record<string, number> = {};
@@ -77,6 +84,13 @@ export function buildReport(obs: Observations, plan: Plan, profile: Profile, res
       planned,
       ...(queue !== undefined ? { queue } : {}),
     };
+    if (blocked.length > 0) {
+      base["purgeBlocked"] = {
+        total: blocked.length,
+        note: PURGE_BLOCKED_NOTE,
+        items: limited(blocked.map((b) => ({ id: b.id, reason: b.reason.length > 120 ? `${b.reason.slice(0, 119)}…` : b.reason })), limit, cut, "purgeBlocked.items"),
+      };
+    }
     if (!applied) {
       base["wouldDo"] = {
         archive: limited(plan.archive.map((i) => i.id), limit, cut, "wouldDo.archive"),

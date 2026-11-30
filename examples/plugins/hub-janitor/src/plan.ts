@@ -8,10 +8,10 @@
  * plan is advice; its job is to be small, ordered, explained and the same every
  * time it is computed, which is how the validator checks it.
  */
-import { DAY_MS, GIB, HOUR_MS, MAX_RECORD_BYTES } from "./constants.js";
+import { DAY_MS, GIB, HOUR_MS, LOOKUP_FACTOR, MAX_RECORD_BYTES, SAFE_RUN_ID } from "./constants.js";
 import {
-  CANDIDATE_CATEGORIES, CATEGORIES, LOOKUP_CATEGORIES, cutoffOf, instantMs, dockerTimeMs,
-  type CandidateCategory, type CategoryDef, type InventoryEntry, type InventoryObs, type Observations, type State,
+  CANDIDATE_CATEGORIES, CATEGORIES, FINAL_RUN_STATES, STOPPED_STATES, belongs, byAt, cutoffOf, dockerTimeMs, instantMs, previewLimit, purgeCandidates,
+  type CandidateCategory, type CategoryDef, type InventoryObs, type Observations, type RunState, type State,
 } from "./observations.js";
 import type { Profile } from "./profile.js";
 
@@ -31,6 +31,11 @@ export interface CandidateSummary {
   /** What the plan accepted after re-checking each entry against the category's rule. */
   eligible: number;
   oldestAgeDays?: number;
+  /** Purge only: how the hub's own dry run judged the oldest candidates (`previewed` of them). */
+  previewed?: number;
+  wouldPurge?: number;
+  blocked?: number;
+  unknown?: number;
 }
 
 export interface Plan {
@@ -50,26 +55,12 @@ const MAX_FINDINGS = 20;
 const MAX_NOTES = 12;
 const MAX_TEXT = 200;
 const MAX_HUB_WARNINGS = 5;
-const STOPPED = ["exited", "created", "dead"];
 
 const clip = (s: string, max = MAX_TEXT): string => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
-const byAt = (a: { at: number; id: string }, b: { at: number; id: string }): number => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const days = (ms: number): number => Math.max(0, Math.floor(ms / DAY_MS));
 
 function emptyPlan(findings: Finding[], notes: string[], observedAt?: string): Plan {
   return { ...(observedAt !== undefined ? { observedAt } : {}), findings, archive: [], purge: [], dockerRemove: [], notes, candidates: {} };
-}
-
-/** An inventory entry that really belongs to the category: the executor filtered it, and the plan checks again. */
-function belongs(def: CategoryDef, entry: InventoryEntry, beforeMs: number): boolean {
-  if (!(def.states as readonly string[]).includes(entry.state)) return false;
-  if (def.rehearsal !== undefined && entry.rehearsal !== def.rehearsal) return false;
-  if (def.graph !== undefined && entry.graph !== def.graph) return false;
-  // The janitor never archives a run of its own graph that is younger than its own age.
-  if (def.notGraph !== undefined && entry.graph === def.notGraph) return false;
-  if (def.scope === "live" && !entry.drained) return false;
-  const at = instantMs(entry.at);
-  return at !== undefined && at < beforeMs;
 }
 
 export function plan(observations: Observations, profile: Profile): Plan {
@@ -103,13 +94,7 @@ export function plan(observations: Observations, profile: Profile): Plan {
 
   const candidates: Plan["candidates"] = {};
   const archiveFound: { at: number; id: string; item: ArchiveItem }[] = [];
-  const purgeFound: { at: number; id: string; item: PurgeItem }[] = [];
   let purgeBefore: string | undefined;
-  // The runs a container may belong to: terminal, and (live) drained. A live run still launching owns its containers.
-  const terminalRuns = new Set<string>();
-  const noteTerminal = (def: CategoryDef, entries: readonly InventoryEntry[]): void => {
-    for (const entry of entries) if ((TERMINAL_STATES as readonly string[]).includes(entry.state) && (def.scope === "archived" || entry.drained)) terminalRuns.add(entry.runId);
-  };
   const seen = new Set<string>();
 
   const usable = (def: CategoryDef, inv: InventoryObs | undefined): InventoryObs | undefined => {
@@ -134,55 +119,70 @@ export function plan(observations: Observations, profile: Profile): Plan {
     if (inv === undefined) continue;
     const beforeMs = instantMs(inv.before)!;
     const accepted = inv.entries.filter((e) => belongs(def, e, beforeMs));
-    noteTerminal(def, inv.entries);
     const ages = accepted.map((e) => observedMs - instantMs(e.at)!);
     candidates[category] = {
       matched: inv.matched, returned: inv.returned, eligible: accepted.length,
       ...(ages.length > 0 ? { oldestAgeDays: days(Math.max(...ages)) } : {}),
     };
+    if (category === "purge") {
+      if (accepted.length > 0) purgeBefore = inv.before!;
+      continue;
+    }
     for (const entry of accepted) {
       if (seen.has(entry.id)) continue;
       seen.add(entry.id);
-      const at = instantMs(entry.at)!;
-      if (category === "purge") {
-        purgeBefore = inv.before!;
-        purgeFound.push({ at, id: entry.id, item: { id: entry.id } });
-      } else {
-        archiveFound.push({ at, id: entry.id, item: { id: entry.id, expectState: entry.state as State, expectUpdatedAt: entry.at } });
-      }
+      archiveFound.push({ at: instantMs(entry.at)!, id: entry.id, item: { id: entry.id, expectState: entry.state as State, expectUpdatedAt: entry.at } });
     }
   }
-  for (const category of LOOKUP_CATEGORIES) {
-    const def = CATEGORIES[category];
-    const inv = usable(def, obs.inventories[category]);
-    if (inv !== undefined) noteTerminal(def, inv.entries);
+
+  // Purges: only what the hub's own dry run says it would purge. The oldest candidates were previewed (the hub refuses a
+  // dirty worktree, extra branch commits or a live controller, and the janitor never forces), so a candidate the hub
+  // refuses cannot take a slot every day; one whose preview did not answer is not planned this run.
+  const purgeVerdicts = purgePreviewOf(obs, profile, observedMs);
+  if (candidates.purge !== undefined) {
+    candidates.purge = { ...candidates.purge, previewed: purgeVerdicts.previewed, wouldPurge: purgeVerdicts.ok.length, blocked: purgeVerdicts.blocked.length, unknown: purgeVerdicts.unknown.length };
   }
+  if (obs.previews.problem !== undefined) add("purge-preview-unavailable", `the hub's purge preview: ${obs.previews.problem}`);
+  if (purgeVerdicts.previewed > 0 && purgeVerdicts.previewed > purgeVerdicts.ok.length) {
+    notes.push(`purge: ${purgeVerdicts.previewed} previewed, ${purgeVerdicts.ok.length} the hub would purge, ${purgeVerdicts.blocked.length} blocked by the hub, ${purgeVerdicts.unknown.length} unknown (not planned)`);
+  }
+  const unpreviewed = purgeVerdicts.candidates - purgeVerdicts.previewed;
+  if (unpreviewed > 0) notes.push(`purge: ${unpreviewed} older-than-cutoff candidate(s) beyond the ${previewLimit(profile)} oldest were not previewed this run`);
 
   archiveFound.sort(byAt);
-  purgeFound.sort(byAt);
   const maxArchives = profile.history.maxArchivesPerRun;
   const maxPurges = profile.history.maxPurgesPerRun;
 
   const removeFound: { at: number; id: string; item: string }[] = [];
   if (obs.docker.available && obs.containers.available) {
     const minAge = profile.docker.minAgeHours * HOUR_MS;
-    const skipped = { running: 0, unreadableAge: 0, young: 0, unknownRun: 0 };
+    const skipped = { running: 0, unreadableAge: 0, young: 0, notLooked: 0, badLabel: 0 };
+    const byState: Partial<Record<RunState, number>> = {};
     for (const container of obs.containers.items) {
-      if (container.state === undefined || !STOPPED.includes(container.state)) { skipped.running += 1; continue; }
+      if (container.state === undefined || !STOPPED_STATES.includes(container.state)) { skipped.running += 1; continue; }
       const created = dockerTimeMs(container.createdAt);
       if (created === undefined) { skipped.unreadableAge += 1; continue; }
       if (observedMs - created < minAge) { skipped.young += 1; continue; }
-      if (!terminalRuns.has(container.run)) { skipped.unknownRun += 1; continue; }
-      removeFound.push({ at: created, id: container.id, item: container.id });
+      if (!SAFE_RUN_ID.test(container.run)) { skipped.badLabel += 1; continue; }
+      // Its run is over only if the hub's own lookup of that run says so (the lookup `docker-remove` repeats before every removal).
+      const lookup = obs.lookups.states[container.run];
+      if (lookup === undefined) { skipped.notLooked += 1; continue; }
+      byState[lookup.state] = (byState[lookup.state] ?? 0) + 1;
+      if (FINAL_RUN_STATES.includes(lookup.state)) removeFound.push({ at: created, id: container.id, item: container.id });
     }
     removeFound.sort(byAt);
     const parts = [
       skipped.running > 0 ? `${skipped.running} not stopped` : "",
       skipped.young > 0 ? `${skipped.young} younger than ${profile.docker.minAgeHours}h` : "",
       skipped.unreadableAge > 0 ? `${skipped.unreadableAge} with an unreadable creation time` : "",
-      skipped.unknownRun > 0 ? `${skipped.unknownRun} whose run the hub does not list as terminal` : "",
     ].filter((p) => p !== "");
     if (parts.length > 0) notes.push(`containers skipped: ${parts.join(", ")}`);
+    const looked = RUN_STATES_ORDER.filter((state) => (byState[state] ?? 0) > 0).map((state) => `${byState[state]} ${state}`);
+    if (looked.length > 0 || skipped.notLooked > 0) {
+      notes.push(`container runs by hub lookup: ${[...looked, ...(skipped.notLooked > 0 ? [`${skipped.notLooked} not looked up (beyond the cap of ${LOOKUP_FACTOR * profile.limits.maxRemovalsPerRun} runs)`] : [])].join(", ")}`);
+    }
+    if (skipped.badLabel > 0) notes.push(`${skipped.badLabel} container(s) with a label that is not a valid run id: never removed`);
+    if (obs.lookups.problem !== undefined) add("run-lookup-unavailable", `the hub's run lookup: ${obs.lookups.problem}`);
     if (obs.containers.truncated) notes.push("docker-list cut its list: more containers exist than were read");
   }
   const maxRemovals = profile.limits.maxRemovalsPerRun;
@@ -192,21 +192,51 @@ export function plan(observations: Observations, profile: Profile): Plan {
       observedAt: obs.observedAt!,
       findings: capFindings(findings),
       archive: archiveFound.slice(0, maxArchives).map((f) => f.item),
-      purge: purgeFound.slice(0, maxPurges).map((f) => f.item),
-      ...(purgeFound.length > 0 && purgeBefore !== undefined ? { purgeBefore } : {}),
+      purge: purgeVerdicts.ok.slice(0, maxPurges).map((id) => ({ id })),
+      ...(purgeVerdicts.ok.length > 0 && purgeBefore !== undefined ? { purgeBefore } : {}),
       dockerRemove: removeFound.slice(0, maxRemovals).map((f) => f.item),
       notes: capNotes(notes),
       candidates,
     },
     {
       archive: { candidates: archiveFound.length, cap: maxArchives },
-      purge: { candidates: purgeFound.length, cap: maxPurges },
+      purge: { candidates: purgeVerdicts.ok.length, cap: maxPurges },
       dockerRemove: { candidates: removeFound.length, cap: maxRemovals },
     },
   );
 }
 
-const TERMINAL_STATES: readonly string[] = ["succeeded", "failed", "canceled"];
+const RUN_STATES_ORDER: readonly RunState[] = ["live-terminal-drained", "archived", "purged", "live-terminal-undrained", "live-nonterminal", "unknown"];
+
+/** What the hub's dry run said about the previewed purge candidates, oldest first. */
+export interface PurgePreviewResult {
+  /** Candidates the purge inventory listed and the plan accepted. */
+  candidates: number;
+  /** How many of them were previewed (the oldest). */
+  previewed: number;
+  /** Ids the hub would purge. */
+  ok: string[];
+  blocked: { id: string; reason: string }[];
+  unknown: { id: string; reason: string }[];
+}
+
+/**
+ * The oldest purge candidates (the ones a preview was asked about) sorted into what the hub would purge, what it refuses
+ * (with its reason) and what is not known (no answer, a timeout, a hub that could not be relied on). Pure; a candidate
+ * with no verdict is unknown, never purgeable.
+ */
+export function purgePreviewOf(obs: Observations, profile: Profile, observedMs: number | undefined = instantMs(obs.observedAt)): PurgePreviewResult {
+  const candidates = observedMs === undefined ? [] : purgeCandidates(obs.inventories.purge, profile, observedMs);
+  const window = candidates.slice(0, previewLimit(profile));
+  const result: PurgePreviewResult = { candidates: candidates.length, previewed: window.length, ok: [], blocked: [], unknown: [] };
+  for (const { id } of window) {
+    const verdict = obs.previews.verdicts[id];
+    if (verdict?.kind === "ok") result.ok.push(id);
+    else if (verdict?.kind === "blocked") result.blocked.push({ id, reason: verdict.reason });
+    else result.unknown.push({ id, reason: verdict?.reason ?? "no preview answered for it" });
+  }
+  return result;
+}
 
 function capFindings(findings: Finding[]): Finding[] {
   if (findings.length <= MAX_FINDINGS) return findings;

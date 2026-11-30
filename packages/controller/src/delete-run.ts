@@ -39,6 +39,13 @@ export interface DeleteOptions {
    * hub has drained the run, so a `running` label a killed controller left is no refusal.
    */
   managed?: { hubStateDir: string; submissionId: string };
+  /**
+   * Run every check a delete makes (the managed binding, a live controller, uncommitted changes, extra branch
+   * commits) and remove nothing: it throws what those checks would throw and returns the report of what it would
+   * remove. Failures AFTER the checks (removing the worktree, an `update-ref` race, permissions while removing the
+   * tree) cannot be previewed. A hub's purge preview uses it, so a preview does not promise a purge the hub would refuse.
+   */
+  dryRun?: boolean;
 }
 
 export async function deleteRun(stateDir: string, options: DeleteOptions = {}): Promise<DeleteReport> {
@@ -64,7 +71,10 @@ export async function deleteRun(stateDir: string, options: DeleteOptions = {}): 
     const isPrivate = path.resolve(repo) === path.join(path.resolve(stateDir), PRIVATE_REPOSITORY_DIRECTORY);
     // Only a private repository that is still whole (GraphLoom's marker and its fixed commit) is asked about branches and
     // worktrees; one a crash left half-removed has no owner record to read, and everything in it goes with the state directory.
-    if (!isPrivate || (await isGitRepository(repo) && await isPrivateRepository(repo))) await withDirectoryLock(repo, ".graphloom-repo.lock", async () => {
+    // A repository directory that no longer exists (a task repository under /tmp after a reboot) has nothing to unregister either,
+    // and the lock must not create it: the git steps are skipped, for a dry run and a real delete alike.
+    const gitSteps = isPrivate ? await isGitRepository(repo) && await isPrivateRepository(repo) : existsSync(path.join(repo, ".git"));
+    if (gitSteps) await withDirectoryLock(repo, ".graphloom-repo.lock", async () => {
       const hasWorktree = existsSync(worktreePath);
       const tip = await git(repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`).catch(() => undefined);
       if (hasWorktree || tip !== undefined) {
@@ -86,6 +96,7 @@ export async function deleteRun(stateDir: string, options: DeleteOptions = {}): 
           if (ahead > 0) throw refuse(`branch ${branch} has ${ahead} commit(s) beyond the pinned head; pass force to discard them`);
         }
       }
+      if (options.dryRun === true) return;
       // git refuses a path that is not one of this repo's worktrees, so nothing else is removed.
       if (hasWorktree) await removeWorktree(repo, worktreePath);
       await git(repo, "worktree", "prune");
@@ -98,6 +109,7 @@ export async function deleteRun(stateDir: string, options: DeleteOptions = {}): 
       await git(repo, "config", "--unset", runStateDirKey(branch)).catch(() => undefined);
     });
 
+    if (options.dryRun === true) return { runId, stateDir, worktreePath, branch };
     // The private repository goes last, just before `state.json`: until then it is whole for a retry.
     for (const entry of await readdir(stateDir)) {
       if (entry !== "state.json" && entry !== "run.exec.lock" && entry !== PRIVATE_REPOSITORY_DIRECTORY) await removeTree(path.join(stateDir, entry));
@@ -106,7 +118,7 @@ export async function deleteRun(stateDir: string, options: DeleteOptions = {}): 
     await removeTree(path.join(stateDir, "state.json"));
     return { runId, stateDir, worktreePath, branch };
   });
-  await removeTree(stateDir);
+  if (options.dryRun !== true) await removeTree(stateDir);
   return report;
 }
 
@@ -118,12 +130,12 @@ export async function deleteRun(stateDir: string, options: DeleteOptions = {}): 
  * records for this state directory is removed only with `force`. Returns undefined
  * when the state directory is already gone.
  */
-export async function deleteManagedRun(stateDir: string, options: { hubStateDir: string; submissionId: string; runId: string; repoPath: string; force?: boolean }): Promise<DeleteReport | undefined> {
+export async function deleteManagedRun(stateDir: string, options: { hubStateDir: string; submissionId: string; runId: string; repoPath: string; force?: boolean; dryRun?: boolean }): Promise<DeleteReport | undefined> {
   const runId = assertSafeRunId(options.runId);
   if (path.basename(stateDir) !== runId) throw new Error(`cannot delete run ${runId}: its state directory ${stateDir} is not named for it`);
   if (!existsSync(stateDir)) return undefined;
   const managed = { hubStateDir: options.hubStateDir, submissionId: options.submissionId };
-  if (existsSync(path.join(stateDir, "state.json"))) return deleteRun(stateDir, { managed, ...(options.force === true ? { force: true } : {}) });
+  if (existsSync(path.join(stateDir, "state.json"))) return deleteRun(stateDir, { managed, ...(options.force === true ? { force: true } : {}), ...(options.dryRun === true ? { dryRun: true } : {}) });
   // A run of a graph that works without a repository keeps a private one inside its state directory.
   const privateRepository = path.join(stateDir, PRIVATE_REPOSITORY_DIRECTORY);
   const repo = existsSync(path.join(privateRepository, ".git")) ? privateRepository : options.repoPath;
@@ -143,15 +155,17 @@ export async function deleteManagedRun(stateDir: string, options: { hubStateDir:
         if ((hasWorktree || tip !== undefined) && options.force !== true) {
           throw new Error(`cannot delete run ${runId}: it has no saved state but ${repo} still has its ${hasWorktree ? "worktree" : "branch"}; pass force to discard it`);
         }
+        if (options.dryRun === true) return;
         if (hasWorktree) await removeWorktree(repo, worktreePath);
         await git(repo, "worktree", "prune");
         if (tip !== undefined) await git(repo, "update-ref", "-d", `refs/heads/${branch}`, tip);
         await git(repo, "config", "--unset", runStateDirKey(branch)).catch(() => undefined);
       });
     }
+    if (options.dryRun === true) return;
     for (const entry of await readdir(stateDir)) if (entry !== "run.exec.lock") await removeTree(path.join(stateDir, entry));
   });
-  await removeTree(stateDir);
+  if (options.dryRun !== true) await removeTree(stateDir);
   return { runId, stateDir, worktreePath, branch };
 }
 

@@ -156,8 +156,10 @@ export function fakeArchiveEntry(fields: { id: string; state: string; archivedAt
 export interface FakeHubModelOptions {
   /** The clock `archivedAt` and `purgedAt` are stamped with. */
   now?: () => string;
-  /** Purge refusals by submission id: what the hub's purge answers (409) unless the request carries `force: true`. */
+  /** Purge refusals by submission id: what the hub's purge, and its dry run, answers (409) unless the request carries `force: true`. */
   purgeRefusals?: Record<string, string>;
+  /** Submission ids whose run files are already gone from the disk (the hub answers `alreadyPurged`, and a first purge still marks `purgedAt`). */
+  purgeNoFiles?: string[];
   /** Bytes a real purge of an id frees (default 4096). */
   purgeBytes?: Record<string, number>;
   /** Submission ids whose list/detail/archive/purge calls fail with a 503, as a hub shutting down answers. */
@@ -175,7 +177,9 @@ export interface FakeHubModelOptions {
  * - `POST /v1/submissions/:id/purge`: body keys `dryRun` and `force` only, both boolean (else 400); a live
  *   submission is a 409, an unknown id a 404; an archived one is purged (or, with `dryRun`, measured), marks
  *   `purgedAt` in the index and a repeat answers `alreadyPurged` with the first time; a refusal in
- *   `purgeRefusals` is a 409 unless `force` is true.
+ *   `purgeRefusals` is a 409 unless `force` is true, for a dry run too (the real hub's dry run makes the same
+ *   checks); an id in `purgeNoFiles` has no files on disk: a dry run and a first purge answer `alreadyPurged`
+ *   (the first purge with the `purgedAt` it has just set).
  * An empty request body is `{}`, as it is on the real hub (so an empty purge body is a REAL purge).
  */
 export function fakeHubModel(data: FakeHubData, options: FakeHubModelOptions = {}): (request: FakeHubRequest) => FakeHubReply {
@@ -230,10 +234,18 @@ export function fakeHubModel(data: FakeHubData, options: FakeHubModelOptions = {
       }
       const report = { id: entry.id, runId: entry.runId, stateDir: `/hub/runs/${entry.runId}` };
       if (entry.purgedAt !== undefined) return { body: { ...report, bytes: 0, alreadyPurged: true, ...(body["dryRun"] === true ? { dryRun: true } : {}), purgedAt: entry.purgedAt } };
+      const dry = body["dryRun"] === true;
+      // No state directory: nothing to refuse and nothing to remove. A dry run says so; a real purge still marks the entry.
+      if (options.purgeNoFiles?.includes(entry.id) === true) {
+        if (dry) return { body: { ...report, bytes: 0, alreadyPurged: true, dryRun: true } };
+        entry.purgedAt = now();
+        return { body: { ...report, bytes: 0, alreadyPurged: true, purgedAt: entry.purgedAt } };
+      }
       const bytes = options.purgeBytes?.[entry.id] ?? 4096;
-      if (body["dryRun"] === true) return { body: { ...report, bytes, dryRun: true } };
+      // A dry run makes the checks the purge makes (a dirty worktree, extra commits, a live controller): the hub refuses it too.
       const refusal = options.purgeRefusals?.[entry.id];
       if (refusal !== undefined && body["force"] !== true) return err(409, refusal);
+      if (dry) return { body: { ...report, bytes, dryRun: true } };
       entry.purgedAt = now();
       return { body: { ...report, bytes, purgedAt: entry.purgedAt } };
     }

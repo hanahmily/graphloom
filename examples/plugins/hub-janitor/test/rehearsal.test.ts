@@ -45,7 +45,7 @@ describe("rehearsal scenarios", () => {
 
   it("calls no write executor in a report-only scenario", () => {
     for (const scenario of Object.values(rehearsalFor(parseProfile(REPORT_ONLY)).scenarios)) {
-      expect(Object.keys(scenario.reads!).filter((id) => /hub-archive|hub-purge|docker-remove/.test(id))).toEqual([]);
+      expect(Object.keys(scenario.reads!).filter((id) => /\/(hub-archive|hub-purge|docker-remove)$/.test(id))).toEqual([]);
     }
   });
 });

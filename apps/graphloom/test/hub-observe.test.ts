@@ -69,6 +69,39 @@ describe("owning-runtime monitoring projection", () => {
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
+  it("shows what a graph said when a run completed (its stop's blocker, a succeeded run's one free line) as the activity panel's last line", async () => {
+    const run = await state(); run.status = "succeeded"; run.stopReason = "complete";
+    run.blocker = "janitor: report-only: would archive 5, purge 2 and remove 3 container(s); 1 purge(s) blocked by the hub; findings: docker-unavailable";
+    const frame = snapshotOf(run, observedAt);
+    expect(frame.run.blocker).toBeNull();
+    expect(frame.activity!.find((x) => x.id === "run-settled")).toEqual({ id: "run-settled", observedAt: expect.any(String), kind: "run-complete", summary: `complete: ${run.blocker}` });
+    const [panel] = projectPanels(frame, { kinds: ["activity"] }) as unknown as [{ content: { events: { summary: string }[] } }];
+    expect(panel.content.events.map((e) => e.summary).join("\n")).toContain("1 purge(s) blocked by the hub");
+    // A completion that says nothing ("none", or no blocker at all) adds no line.
+    for (const blocker of ["none", undefined]) {
+      const quiet = await state(); quiet.status = "succeeded"; quiet.stopReason = "complete";
+      if (blocker === undefined) delete quiet.blocker; else quiet.blocker = blocker;
+      expect(snapshotOf(quiet, observedAt).activity!.some((a) => a.id === "run-settled")).toBe(false);
+    }
+    // A run that is not complete shows its blocker in the overview already, not twice.
+    const stopped = await state(); stopped.status = "stopped"; stopped.stopReason = "budgets exhausted"; stopped.blocker = "no jobs left";
+    expect(snapshotOf(stopped, observedAt).activity!.some((a) => a.id === "run-settled")).toBe(false);
+  });
+
+  it("dates the run-complete line by a stable time, not by when the panel was drawn", async () => {
+    const run = await state(); run.status = "succeeded"; run.stopReason = "complete"; run.blocker = "janitor: report-only: would archive 1";
+    const dateOf = (frame: ReturnType<typeof snapshotOf>) => frame.activity!.find((a) => a.id === "run-settled")!.observedAt;
+    // From the run state alone: its latest recorded settle time, the same whenever it is observed.
+    const latest = [...(run.agentSessions ?? []).map((x) => x.settledAt), ...(run.remedies ?? []).map((x) => x.at)].sort().at(-1)!;
+    expect(dateOf(snapshotOf(run, "2026-11-21T00:00:00.000Z"))).toBe(latest);
+    expect(dateOf(snapshotOf(run, "2027-01-01T00:00:00.000Z"))).toBe(latest);
+    // Through the hub: the submission's own updatedAt, the moment the hub recorded it succeeded.
+    const item = submission(); item.state = "succeeded"; item.updatedAt = "2026-11-20T11:59:00.000Z";
+    for (const now of ["2026-11-21T00:00:00.000Z", "2027-02-02T00:00:00.000Z"]) {
+      expect(dateOf(withHubSnapshot(snapshotOf(run, now), item, hub(item), now))).toBe("2026-11-20T11:59:00.000Z");
+    }
+  });
+
   it("separates accepted receipts from running work and preserves recorded operation attempts", async () => {
     const run = await state();
     run.status = "running";
