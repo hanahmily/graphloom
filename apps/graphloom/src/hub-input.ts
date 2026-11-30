@@ -2,16 +2,19 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { createHash, randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, symlink, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { parseTaskYaml, readTaskIntake } from "@graphloom/controller";
+import { MAX_TASK_CONFIG_BYTES, parseTaskYaml, readTaskIntake, resolveUnderBase } from "@graphloom/controller";
 import { digestExecutorSource } from "@graphloom/runner";
 import type { HubInput, HubRehearsal, HubStoredInput } from "@graphloom/sdk";
 import { stableHash } from "@graphloom/sdk";
 import type { HubServiceConfig } from "./hub-config.js";
 import { runnerConfigPath } from "./runner-config.js";
 import { selfInstall } from "./ownership.js";
+import { readRegularFile, UnreadableFileError } from "./safe-read.js";
+import { MAX_MANIFEST_BYTES } from "./task-new.js";
 
 const MAX_TASK_BYTES = 256 * 1024;
 
@@ -19,6 +22,7 @@ const MAX_TASK_BYTES = 256 * 1024;
 export async function captureHubInput(taskPath: string, config: Pick<HubServiceConfig, "runnerConfig" | "supervisorConfig">, env: NodeJS.ProcessEnv = process.env, rehearsal?: HubRehearsal): Promise<HubInput> {
   const absolute = await realpath(taskPath);
   const task = await boundedText(absolute, MAX_TASK_BYTES);
+  await refuseUnreadableInputs(absolute, task);
   const intake = await readTaskIntake(absolute);
   if (task !== await boundedText(absolute, MAX_TASK_BYTES) || JSON.stringify(parseTaskYaml(task)) !== JSON.stringify(intake.task)) throw new Error("task changed during submission; submit again");
   const self = selfInstall();
@@ -43,6 +47,23 @@ export async function captureHubInput(taskPath: string, config: Pick<HubServiceC
     runtimeConfig: { ...(runner !== undefined ? { runner } : {}), ...(supervisor !== undefined ? { supervisor } : {}) },
     ...(rehearsal !== undefined ? { rehearsal } : {}),
   };
+}
+
+/**
+ * The controller's intake reads the task's config and the bundle's manifest with plain reads, which a FIFO would hold
+ * forever; look at both first, bounded and without blocking, so a non-regular file is refused here. A missing or
+ * unparsable file is left for intake to report in its own words.
+ */
+async function refuseUnreadableInputs(taskFile: string, taskText: string): Promise<void> {
+  let parsed: ReturnType<typeof parseTaskYaml>;
+  try { parsed = parseTaskYaml(taskText); } catch { return; }
+  const directory = path.dirname(taskFile);
+  const check = async (file: () => string, max: number, what: string) => {
+    try { await readRegularFile(file(), max, { follow: true, what }); }
+    catch (error) { if (error instanceof UnreadableFileError) throw error; }
+  };
+  if (parsed.config !== undefined && parsed.config !== "") await check(() => resolveUnderBase(directory, parsed.config!, "config"), MAX_TASK_CONFIG_BYTES, "task config");
+  await check(() => path.join(resolveUnderBase(path.join(directory, "plugins"), parsed.graph, "graph bundle"), "graphloom.manifest.json"), MAX_MANIFEST_BYTES, "bundle manifest");
 }
 
 export function inputDigest(input: HubInput): string { return stableHash(input); }
@@ -102,9 +123,12 @@ async function checkedLink(target: string, link: string): Promise<void> {
 }
 
 export async function boundedText(file: string, max: number): Promise<string> {
-  const handle = await open(file, "r");
+  // O_NONBLOCK: a FIFO with no writer must not hold a threadpool thread; it is refused as not a regular file.
+  const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
-    if ((await handle.stat()).size > max) throw new Error(`${file} exceeds ${max} bytes`);
+    const opened = await handle.stat();
+    if (!opened.isFile()) throw new Error(`${file} is not a regular file`);
+    if (opened.size > max) throw new Error(`${file} exceeds ${max} bytes`);
     const bytes = Buffer.alloc(max + 1);
     let size = 0;
     while (size <= max) {

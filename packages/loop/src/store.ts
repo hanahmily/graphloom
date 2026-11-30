@@ -2,7 +2,8 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { randomUUID } from "node:crypto";
-import { open, readFile, rename, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { acquireFileLock, type FileLock } from "./lock.js";
 import { DAY, INSTANT, realDay, validInstant } from "./instant.js";
@@ -55,6 +56,39 @@ export async function atomicWrite(file: string, bytes: string): Promise<void> {
     await rm(temporary, { force: true });
     throw error;
   }
+}
+
+/** The largest state.json a store reads. */
+const MAX_STATE_BYTES = 16 * 1024 * 1024;
+
+/**
+ * state.json's text, or undefined when it is absent. Opened O_NONBLOCK and O_NOFOLLOW and checked on the open
+ * descriptor, so a FIFO (which would hold a threadpool thread forever), a device, a link or an oversized file is
+ * refused before anything is read or allocated.
+ */
+async function readStateFile(file: string): Promise<string | undefined> {
+  let handle;
+  try { handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    if (code === "ELOOP") throw new LoopStoreError("state.json is a symbolic link; refusing to read it");
+    throw error;
+  }
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new LoopStoreError("state.json is not a regular file");
+    if (stat.size > MAX_STATE_BYTES) throw new LoopStoreError(`state.json is ${stat.size} bytes, more than ${MAX_STATE_BYTES}`);
+    const buffer = Buffer.alloc(stat.size + 1);
+    let length = 0;
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+      if (length > stat.size) throw new LoopStoreError("state.json grew while it was read");
+    }
+    return buffer.toString("utf8", 0, length);
+  } finally { await handle.close(); }
 }
 
 function requireInstant(now: string, what: string): void {
@@ -146,15 +180,27 @@ export class LoopStore {
     const lock = await acquireFileLock(directory, "state.lock", () => { health.lost = true; });
     try {
       const file = path.join(lock.directory, "state.json");
-      const text = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return undefined;
-        throw error;
-      });
+      const text = await readStateFile(file);
       return new LoopStore(file, lock, text === undefined ? emptyData() : parse(text), health);
     } catch (error) {
       await lock.release();
       throw error;
     }
+  }
+
+  /**
+   * The state as last written, read without taking the lock and without keeping anything open: for status
+   * views that must not contend with the loop's writer. A missing file is an empty state; a malformed one throws
+   * LoopStoreError. The file is replaced by rename, so a read sees one whole write or the one before it.
+   */
+  static async peek(directory: string): Promise<LoopState> {
+    const text = await readStateFile(path.join(directory, "state.json"));
+    const data = text === undefined ? emptyData() : parse(text);
+    const generations: Record<string, number> = Object.create(null);
+    for (const [k, v] of data.generations) generations[k] = v;
+    const submissions: Record<string, LoopSubmissionRecord> = Object.create(null);
+    for (const [k, v] of data.submissions) submissions[k] = { ...v };
+    return { schema: LOOP_STATE_SCHEMA, generations, submissions };
   }
 
   /**
@@ -199,10 +245,7 @@ export class LoopStore {
         await atomicWrite(this.file, serialise(next));
       } catch (error) {
         try {
-          const text = await readFile(this.file, "utf8").catch((e: NodeJS.ErrnoException) => {
-            if (e.code === "ENOENT") return undefined; // nothing was ever durable
-            throw e;
-          });
+          const text = await readStateFile(this.file); // undefined: nothing was ever durable
           this.data = text === undefined ? emptyData() : parse(text);
         } catch {
           this.broken = error as Error;
