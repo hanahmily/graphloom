@@ -22,6 +22,14 @@ const KILL_WAIT_MS = 10_000;
  * the kernel did OOM-kill. After an exit 137 the wrapper therefore re-reads, every
  * OOM_POLL_MS, until the flag is true, or the container is final (`exited`/`dead`) and the flag read
  * false OOM_STABLE_READS times in a row, or OOM_WAIT_MS has passed. Only exit 137 pays this wait.
+ *
+ * The flag can also never be set (#371): containerd's shim publishes the OOM event only when it reads a
+ * higher `oom_kill` count in the container cgroup's `memory.events`, whose change notifications the
+ * kernel sends at most once per 10 ms, and a container whose last process dies soon after the kill
+ * has its cgroup removed before the shim reads it. Exit 137 is SIGKILL, which only the kernel or the
+ * host can send to a container's PID 1, and the wrapper's own kills (a stop, the wall clock) end it
+ * with 143 or 124 before this point. So a container with a memory limit whose `docker run` exited 137
+ * is reported as killed at that limit even when the flag stays false, marked as inferred.
  */
 const OOM_WAIT_MS = 2_000;
 const OOM_POLL_MS = 100;
@@ -132,10 +140,14 @@ child.once("exit", (code, signal) => {
     process.exit(stopping === "wall-clock" ? 124 : 143);
   }
   const exitCode = code ?? (signal !== null ? 128 + (signal === "SIGKILL" ? 9 : 15) : 1);
-  const oom = exitCode === 137 && oomKilled();
-  if (oom) process.stderr.write(`graphloom: container ${spec.name} was killed at its memory limit (--memory ${spec.memory ?? "unknown"}; OOMKilled)\n`);
+  // The client itself killed (no exit code) says nothing about the container.
+  const flagged = code === 137 && oomKilled();
+  const inferred = !flagged && code === 137 && spec.memory !== undefined;
+  const oom = flagged || inferred;
+  if (flagged) process.stderr.write(`graphloom: container ${spec.name} was killed at its memory limit (--memory ${spec.memory ?? "unknown"}; OOMKilled)\n`);
+  if (inferred) process.stderr.write(`graphloom: container ${spec.name} was killed at its memory limit (--memory ${spec.memory}; inferred: exit 137 with a memory limit and no stop requested; Docker did not record OOMKilled)\n`);
   try {
-    writeFileSync(`${specFile}.end.json`, JSON.stringify({ exitCode, oomKilled: oom }));
+    writeFileSync(`${specFile}.end.json`, JSON.stringify({ exitCode, oomKilled: oom, ...(oom ? { oomBasis: flagged ? "docker" : "inferred-exit-137" } : {}) }));
   } catch {
     /* The job reports the exit code alone. */
   }

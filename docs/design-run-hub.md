@@ -788,9 +788,29 @@ declaring more runs with the ceiling, and its command evidence records both
 so that once one exits on its own the wrapper reads Docker's `OOMKilled`; a
 container that exited 137 with `OOMKilled` is reported as `<command>: the
 container was killed at its memory limit (--memory <size>; exit 137,
-OOMKilled)` in the job's summary and as `sandbox.oomKilled` in its evidence,
-then removed (as before, the runner removes the job's containers afterwards,
-and resume cleanup removes any the run left).
+OOMKilled)` in the job's summary and as `sandbox.oomKilled` with
+`sandbox.oomBasis: "docker"` in its evidence, then removed (as before, the
+runner removes the job's containers afterwards, and resume cleanup removes any
+the run left).
+
+Docker can miss an OOM kill (#371). containerd's shim records one only when it
+reads a higher `oom_kill` count in the container cgroup's `memory.events`; the
+kernel sends that file's change notifications at most once per 10 ms, and a
+container whose last process dies soon after the kill has its cgroup removed
+before the shim reads it, so the container ends 137 with `OOMKilled` false. Exit
+137 means SIGKILL, which only the kernel or the host can send to a container's
+PID 1, and the wrapper's own kills (a stop, the wall clock) end with 143 or 124
+before it reads anything. So a container with a memory limit whose `docker run`
+exited 137 while `OOMKilled` stayed false after the wrapper's re-reads is
+reported as `<command>: the container was killed at its memory limit (--memory
+<size>; inferred: exit 137 with a memory limit and no stop requested; Docker
+did not record OOMKilled)`, with `sandbox.oomBasis: "inferred-exit-137"`. The
+inference has false positives: a SIGKILL from the host (an operator's `kill -9`
+or `docker kill`), or the host's own OOM killer taking the container's process,
+is reported as a memory kill too, and so is a PID 1 that itself exits with
+status 137 (a shell whose last command was SIGKILLed). The basis tells the two
+apart, and a `docker run` client that was itself killed, with no exit code,
+infers nothing.
 
 ## 7. Automatic continuation
 
