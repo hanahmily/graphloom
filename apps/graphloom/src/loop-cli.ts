@@ -11,7 +11,7 @@ import { createChildPluginHost, type PluginHost } from "@graphloom/plugin-host";
 import { LoopReplyError, validateLoopManifest, type LoopCandidatesInput, type LoopManifest } from "@graphloom/sdk";
 import { hubPaths } from "./hub-config.js";
 import { hubRequest } from "./hub-client.js";
-import type { LoopAddReply, LoopRemoveReply, LoopStatusReply, LoopSummary } from "./hub-loops.js";
+import { LIVE_TICKS_REFUSED, type LoopAddReply, type LoopDecisionsReply, type LoopRemoveReply, type LoopStatusReply, type LoopSummary, type LoopUnparkReply, type TickReport, type TickStatusReply } from "./hub-loops.js";
 import { confinedHookLauncher, defaultConfinementProbe, type ConfinementProbe } from "./loop-confine.js";
 import { createLoopReadHost, type LoopReadHost } from "./loop-read-host.js";
 import { loadRunnerConfig, RUNNER_CONFIG_ENV, type RunnerConfig } from "./runner-config.js";
@@ -23,7 +23,15 @@ export const LOOP_USAGE = [
   "graphloom loop list [--socket <path>] [--json]",
   "graphloom loop status <name> [--socket <path>] [--json]",
   "graphloom loop rm <name> [--socket <path>] [--json]",
+  "graphloom loop tick <name> --dry-run [--socket <path>] [--json]",
+  "graphloom loop decisions <name> [--limit <n>] [--socket <path>] [--json]",
+  "graphloom loop unpark <name> <subject> [--socket <path>] [--json]",
 ];
+
+const HUB_SUBCOMMANDS = ["add", "list", "status", "rm", "tick", "decisions", "unpark"];
+/** How `loop tick` waits for the hub's answer: it polls the tick's route and gives up after a minute. */
+export interface LoopCliTiming { pollMs: number; timeoutMs: number }
+const DEFAULT_TIMING: LoopCliTiming = { pollMs: 500, timeoutMs: 60_000 };
 
 /** Exit codes of `graphloom loop evaluate` (docs/design-loop.md section 14). */
 export const LOOP_EXIT = {
@@ -134,9 +142,16 @@ const LOOP_HELP = [
   "is disabled, and nothing ticks it yet. Adding the same file again changes nothing; a different file for the same name is refused",
   "unless --replace, which also repairs a loop whose earlier add did not finish and keeps the loop's state.json. list shows the hub's",
   "loops; status shows one loop's definition digest, whether its bundle link still resolves to the captured manifest (unchanged,",
-  "changed or missing), today's starts and its subjects' generations; rm forgets a loop and keeps its state.json, so a loop added",
-  "again does not reuse a generation. These four talk to the hub's socket (default: the hub's own; --socket names another);",
+  "changed or missing), today's starts, live runs, its subjects' generations and their latest decision; rm forgets a loop and keeps its state.json, so a loop added",
+  "again does not reuse a generation. These talk to the hub's socket (default: the hub's own; --socket names another);",
   "--json prints the hub's JSON reply. Exit 0 ok, 1 an error (the message is on stderr).",
+  "",
+  "tick --dry-run asks the hub to evaluate a loop once and print what it would do (each candidate, started or skipped and why, or",
+  "the refused, blocked or deferred outcome) without writing a state intent or submitting anything; the hub keeps the decision log",
+  "(decisions.ndjson) and the tick's file under <hub dir>/loops/<name>/. A tick without --dry-run is not available yet (the hub",
+  "has no loop evaluator wired and nothing ticks on a schedule). decisions prints the newest log entries (--limit 1 to 50, default",
+  "10). unpark bumps a subject's generation so its next run key is new: it is refused while the subject's current run is live",
+  "(queued, running or waiting) and for a subject the loop never recorded; the next tick may then start it again.",
   "",
   "evaluate runs the hook (the manifest's loop key names the reads it may ask for, run with the runner config's read token) in a",
   "sandbox with no network, no home and no credentials, and prints the candidates it found. It refuses to run where the sandbox",
@@ -147,15 +162,15 @@ const LOOP_HELP = [
 ];
 
 /** `graphloom loop <subcommand>`: `add`, `list`, `status` and `rm` talk to the hub; `evaluate` runs the hook here. */
-export async function loopCommand(argv: string[], out: (line: string) => void = console.log, err: (line: string) => void = console.error): Promise<number> {
+export async function loopCommand(argv: string[], out: (line: string) => void = console.log, err: (line: string) => void = console.error, timing: LoopCliTiming = DEFAULT_TIMING): Promise<number> {
   const json = argv.includes("--json");
   const help = (rest: string[]) => rest.some((a) => a === "--help" || a === "-h");
-  if (argv[0] === "add" || argv[0] === "list" || argv[0] === "status" || argv[0] === "rm") {
+  if (HUB_SUBCOMMANDS.includes(argv[0] ?? "")) {
     if (help(argv.slice(1))) {
       for (const line of LOOP_HELP) out(line);
       return LOOP_EXIT.ok;
     }
-    return loopHubCommand(argv, out, err);
+    return loopHubCommand(argv, out, err, timing);
   }
   if (argv.length === 0 || (argv[0] !== "evaluate" && help(argv)) || (argv[0] === "evaluate" && help(argv.slice(1)))) {
     if (argv.length === 0) {
@@ -177,7 +192,7 @@ export async function loopCommand(argv: string[], out: (line: string) => void = 
 }
 
 /** `loop add|list|status|rm`: one request to the hub, its reply printed. */
-async function loopHubCommand(argv: string[], out: (line: string) => void, err: (line: string) => void): Promise<number> {
+async function loopHubCommand(argv: string[], out: (line: string) => void, err: (line: string) => void, timing: LoopCliTiming): Promise<number> {
   const sub = argv[0]!;
   const json = argv.includes("--json");
   const fail = (message: string): number => {
@@ -187,15 +202,25 @@ async function loopHubCommand(argv: string[], out: (line: string) => void, err: 
   };
   let parsed;
   try {
-    parsed = parseArgs({ args: argv.slice(1), allowPositionals: true, strict: true, options: { json: { type: "boolean" }, socket: { type: "string" }, replace: { type: "boolean" } } });
+    parsed = parseArgs({ args: argv.slice(1), allowPositionals: true, strict: true, options: { json: { type: "boolean" }, socket: { type: "string" }, replace: { type: "boolean" }, "dry-run": { type: "boolean" }, limit: { type: "string" } } });
   } catch (e) {
     return fail(`${e instanceof Error ? e.message : String(e)}\nusage: ${LOOP_USAGE.find((line) => line.startsWith(`graphloom loop ${sub} `))}`);
   }
   const usage = `usage: ${LOOP_USAGE.find((line) => line.startsWith(`graphloom loop ${sub} `))}`;
   if (parsed.values.replace === true && sub !== "add") return fail(`--replace is only for add\n${usage}`);
+  if (parsed.values["dry-run"] === true && sub !== "tick") return fail(`--dry-run is only for tick\n${usage}`);
+  if (parsed.values.limit !== undefined && sub !== "decisions") return fail(`--limit is only for decisions\n${usage}`);
   if (parsed.values.socket !== undefined && parsed.values.socket === "") return fail("--socket needs a nonempty value");
   const operands = parsed.positionals;
-  if (sub === "list" ? operands.length !== 0 : operands.length !== 1) return fail(`${sub === "list" ? "takes no arguments" : `needs one ${sub === "add" ? "definition file" : "loop name"}`}\n${usage}`);
+  const wanted = sub === "list" ? 0 : sub === "unpark" ? 2 : 1;
+  if (operands.length !== wanted) return fail(`${wanted === 0 ? "takes no arguments" : sub === "unpark" ? "needs a loop name and a subject" : `needs one ${sub === "add" ? "definition file" : "loop name"}`}\n${usage}`);
+  // No hub is asked: a live tick is not available yet.
+  if (sub === "tick" && parsed.values["dry-run"] !== true) return fail(LIVE_TICKS_REFUSED);
+  let limit: number | undefined;
+  if (parsed.values.limit !== undefined) {
+    if (!/^\d{1,3}$/.test(parsed.values.limit) || Number(parsed.values.limit) < 1 || Number(parsed.values.limit) > 50) return fail(`--limit must be a whole number from 1 to 50\n${usage}`);
+    limit = Number(parsed.values.limit);
+  }
   const socket = parsed.values.socket !== undefined ? path.resolve(parsed.values.socket) : hubPaths().socket;
   const name = operands[0] ?? "";
   try {
@@ -208,6 +233,23 @@ async function loopHubCommand(argv: string[], out: (line: string) => void, err: 
     } else if (sub === "rm") {
       const reply = await hubRequest<LoopRemoveReply>("POST", `/v1/loops/${encodeURIComponent(name)}/remove`, {}, socket);
       out(json ? JSON.stringify(reply) : `removed loop ${reply.name}${reply.stateKept ? " (its state.json is kept, so its generations are not reused)" : ""}`);
+    } else if (sub === "tick") {
+      const started = await hubRequest<{ tickId: string }>("POST", `/v1/loops/${encodeURIComponent(name)}/tick`, { dryRun: true }, socket);
+      const deadline = Date.now() + timing.timeoutMs;
+      let reply: TickStatusReply = { status: "running", tickId: started.tickId, startedAt: "" };
+      while (reply.status === "running") {
+        if (Date.now() >= deadline) return fail(`tick ${started.tickId} has not finished after ${Math.round(timing.timeoutMs / 1000)} s; it keeps running in the hub (graphloom loop decisions ${name} shows it when it is done)`);
+        await new Promise((resolve) => setTimeout(resolve, timing.pollMs));
+        reply = await hubRequest<TickStatusReply>("GET", `/v1/loops/${encodeURIComponent(name)}/ticks/${encodeURIComponent(started.tickId)}`, undefined, socket);
+      }
+      if (reply.status === "failed") return fail(`tick ${reply.tickId} failed: ${reply.error}`);
+      out(json ? JSON.stringify(reply) : formatTick(name, reply));
+    } else if (sub === "decisions") {
+      const reply = await hubRequest<LoopDecisionsReply>("GET", `/v1/loops/${encodeURIComponent(name)}/decisions${limit !== undefined ? `?limit=${limit}` : ""}`, undefined, socket);
+      out(json ? JSON.stringify(reply) : reply.entries.length === 0 ? "no decisions logged" : reply.entries.map((e) => formatLogEntry(e as Partial<TickReport> & { at?: string })).join("\n"));
+    } else if (sub === "unpark") {
+      const reply = await hubRequest<LoopUnparkReply>("POST", `/v1/loops/${encodeURIComponent(name)}/unpark`, { subject: operands[1] }, socket);
+      out(json ? JSON.stringify(reply) : `unparked ${reply.subject} in loop ${reply.name}: generation ${reply.generation}, the next run key is ${reply.key} (was ${reply.previousKey})${(reply.warnings ?? []).map((w) => `\nwarning: ${w}`).join("")}`);
     } else {
       const reply = await hubRequest<LoopAddReply>("POST", "/v1/loops", { definitionPath: path.resolve(name), ...(parsed.values.replace === true ? { replace: true } : {}) }, socket);
       out(json ? JSON.stringify(reply) : `${reply.unchanged ? "unchanged" : reply.replaced ? "replaced" : "added"} loop ${reply.loop.name} (${reply.loop.enabled ? "enabled" : "disabled"}, ${reply.loop.graph}/${reply.loop.profile} every ${reply.loop.every}, definition ${reply.loop.definitionDigest.slice(0, 12)})${reply.disabled === true ? `\nDISABLED: ${reply.reason}` : ""}`);
@@ -225,6 +267,29 @@ function formatLoopList(loops: LoopSummary[]): string {
     : `${l.name}  incomplete: ${l.reason} (graphloom loop add <file> --replace repairs it, graphloom loop rm ${l.name} removes it)`)).join("\n");
 }
 
+/** The one-line summary of a tick's outcome. */
+function formatOutcome(result: TickReport["result"], decisions: TickReport["decisions"]): string {
+  if (result.kind === "decided") return `decided: ${decisions.filter((d) => d.action === "start").length} to start, ${decisions.filter((d) => d.action === "skip").length} skipped`;
+  if (result.kind === "deferred") return `deferred until ${result.until}: ${result.reason}`;
+  return `${result.kind}: ${result.reason}`;
+}
+
+function formatTick(name: string, t: TickReport): string {
+  const lines = [`dry-run tick ${t.tickId} of loop ${name} at ${t.now}: ${formatOutcome(t.result, t.decisions)}`];
+  if (t.bundleDigest !== undefined) lines.push(`bundle version ${t.version}, manifest ${t.bundleDigest.slice(0, 12)}`);
+  if (t.detail !== undefined) lines.push(`bundle: ${t.detail}`);
+  for (const d of t.decisions) lines.push(`  ${d.action === "start" ? "would start" : "skip       "} ${d.subject} (${d.key})${d.reason !== undefined ? `: ${d.reason}` : ""}`);
+  if (t.droppedDecisions > 0) lines.push(`  and ${t.droppedDecisions} more decisions not shown`);
+  lines.push("nothing was written to the loop's state or submitted");
+  return lines.join("\n");
+}
+
+function formatLogEntry(e: Partial<TickReport> & { at?: string; candidates?: number }): string {
+  const decisions = e.decisions ?? [];
+  const head = `${e.at ?? "?"} ${e.tickId ?? "?"}${e.dryRun === true ? " (dry run)" : ""}: ${e.result !== undefined ? formatOutcome(e.result, decisions) : "unreadable entry"}`;
+  return [head, ...decisions.map((d) => `    ${d.action} ${d.subject}${d.reason !== undefined ? `: ${d.reason}` : ""}`)].join("\n");
+}
+
 function formatLoopStatus(l: LoopStatusReply): string {
   if (!l.complete) return `loop ${l.name}: incomplete: ${l.reason}\nrepair it with graphloom loop add <file> --replace, or remove it with graphloom loop rm ${l.name}`;
   const lines = [
@@ -233,10 +298,15 @@ function formatLoopStatus(l: LoopStatusReply): string {
     `definition ${l.definitionDigest.slice(0, 12)} from ${l.source}, captured ${l.capturedAt}`,
     `plugin link ${l.pluginLink}`,
     `bundle: ${l.bundle.state} (captured version ${l.bundle.captured.version}, manifest ${l.bundle.captured.manifestDigest.slice(0, 12)}${l.bundle.current ? `; now version ${l.bundle.current.version}, manifest ${l.bundle.current.manifestDigest.slice(0, 12)}` : ""}${l.bundle.reason ? `; ${l.bundle.reason}` : ""})`,
-    `starts today: ${l.startsToday ?? "unknown"}`,
+    `starts today: ${l.startsToday ?? "unknown"}, live runs: ${l.liveRuns ?? "unknown"}`,
     `generations: ${Object.keys(l.generations).length === 0 ? "none" : Object.entries(l.generations).map(([k, v]) => `${k}=${v}`).join(", ")}`,
   ];
   if (l.stateError !== undefined) lines.push(`state.json: ${l.stateError}`);
+  const latest = Object.entries(l.latest);
+  if (latest.length > 0) {
+    lines.push("latest decision per subject:");
+    for (const [subject, d] of latest) lines.push(`  ${subject}: ${d.action}${d.reason !== undefined ? ` (${d.reason})` : ""} at ${d.at}, tick ${d.tickId}`);
+  }
   return lines.join("\n");
 }
 

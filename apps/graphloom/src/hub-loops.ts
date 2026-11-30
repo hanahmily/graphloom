@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { createHash } from "node:crypto";
-import { lstat, mkdir, readdir, rmdir, unlink } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { lstat, mkdir, readdir, realpath, rmdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { IntakeError, parseTaskYaml } from "@graphloom/controller";
-import { atomicWrite, hasControlCharacter, LoopDefinitionError, LoopStore, parseLoopDefinition, type LoopDefinition } from "@graphloom/loop";
+import { atomicWrite, hasControlCharacter, LoopDefinitionError, LoopStore, mapHubState, parseLoopDefinition, runKey, tickDecisions, type Decision, type EvaluateOutcome, type LoopDefinition, type TickResult } from "@graphloom/loop";
+import type { HubKeyLookup } from "@graphloom/sdk";
 import { HubHttpError } from "./hub-client.js";
+import { appendDecisionLog, clip, KEPT_TICK_FILES, MAX_LOG_LINE_BYTES, MAX_LOGGED_DECISIONS, prepareTicksDirectory, readDecisionLog, readTickFile, removeTickFile, TICK_ID, UnsafeLoopDirectoryError, writeTickFile } from "./loop-log.js";
 import { loopManifest } from "./loop-cli.js";
 import { readRegularFile, UnreadableFileError } from "./safe-read.js";
 import { composeTask, loadBundle, Refused, resolveProfile } from "./task-new.js";
@@ -94,13 +96,16 @@ export interface LoopStatus extends LoopSummaryComplete {
     current?: { manifestDigest: string; version: string };
     reason?: string;
   };
-  /** Submissions whose intent was written on today's UTC date; null when state.json could not be read. */
+  /** Submissions whose intent was written on today's UTC date (the clock's); null when state.json could not be read. */
   startsToday: number | null;
   generations: Record<string, number>;
   stateError?: string;
-  /** Not computed in this release. */
-  live: null;
+  /** Live hub submissions whose key starts with `loop:<name>:`; null when this host has no hub to ask. */
+  liveRuns: number | null;
+  /** The newest decision per subject, from the tail of the decision log (at most 100 subjects, newest first). */
+  latest: Record<string, LatestDecision>;
 }
+export interface LatestDecision { tickId: string; at: string; action: "start" | "skip"; key: string; generation: number; reason?: string }
 export type LoopStatusReply = LoopStatus | LoopSummaryIncomplete;
 
 export interface LoopAddReply {
@@ -118,10 +123,65 @@ export interface HubLoopsOptions {
   /** The hub's directory; loops live under `<directory>/loops`. */
   directory: string;
   now?: () => Date;
-  /** A tick is in flight for this loop: `loop rm` is refused. No tick exists yet, so the hub passes nothing. */
+  /** More reasons `loop rm` is refused for this loop (the host's own in-flight tick is always one). */
   busy?: (name: string) => boolean;
+  /** The hub's key view: what a run key is in the hub, and how many of a loop's submissions are live. Without it a tick is refused. */
+  hub?: { lookupKey(key: string, rehearsal: boolean): HubKeyLookup | undefined; countLive(prefix: string, rehearsal?: boolean): number };
+  /**
+   * The evaluator: what one tick asks the loop's bundle for. Slice 3 supplies the real one (a contained child); until then a
+   * host built without it answers a tick with 503, and tests inject a stand-in.
+   */
+  evaluate?: (loop: LoopEvaluationRequest, now: string) => Promise<EvaluateOutcome>;
+  /** Test seam for the tick id's random part. */
+  random?: () => string;
   /** Test seam: called after each capture file is durable, so a test can stop the capture between files. */
   afterWrite?: (file: CaptureFile, name: string) => void | Promise<void>;
+}
+
+/** What the evaluator is given about a loop. */
+export interface LoopEvaluationRequest {
+  name: string;
+  definition: LoopDefinition;
+  /** `<hub dir>/loops/<name>`. */
+  directory: string;
+  loopDir: string;
+  /** `<directory>/profile.json`, the profile as captured. */
+  profileFile: string;
+  /**
+   * The bundle this tick checked and pinned: `path` is the plugin link resolved once (realpath) at the start of the tick,
+   * `manifestDigest` and `version` are those of the manifest read from that resolved directory, and the digest equals the
+   * one captured at `loop add`. An evaluator MUST evaluate this path and never the link: the link may move at any time.
+   * The tick resolves the link again when the evaluator returns, and discards the candidates if the path or the digest
+   * differs.
+   */
+  bundle: { path: string; manifestDigest: string; version: string };
+}
+
+export const EVALUATOR_UNWIRED = "the loop evaluator is not wired yet (slice 3)";
+const notWired = async (): Promise<EvaluateOutcome> => { throw new Error(EVALUATOR_UNWIRED); };
+
+/** A tick's result as reported and logged (no decisions: they are reported next to it). */
+export interface TickResultView { kind: TickResult["kind"]; reason?: string; until?: string }
+export interface LoggedDecision { subject: string; action: "start" | "skip"; key: string; generation: number; reason?: string }
+export interface TickReport {
+  tickId: string;
+  dryRun: boolean;
+  now: string;
+  result: TickResultView;
+  /** At most 500 (the evaluator's candidate cap) and shortened to fit a log line; `droppedDecisions` counts the rest. */
+  decisions: LoggedDecision[];
+  droppedDecisions: number;
+  bundleDigest?: string;
+  version?: string;
+  /** Why the bundle could not be used, when `result` is the bundle's. */
+  detail?: string;
+}
+export type TickStatusReply = ({ status: "running"; tickId: string; startedAt: string }) | ({ status: "done" } & TickReport) | { status: "failed"; tickId: string; error: string };
+export interface LoopDecisionsReply { entries: unknown[] }
+export interface LoopUnparkReply {
+  name: string; subject: string; previousKey: string; key: string; generation: number;
+  /** Present when the old key's submission is not finished for good (a blocked run can still be resumed). */
+  warnings?: string[];
 }
 
 export interface HubLoops {
@@ -129,7 +189,19 @@ export interface HubLoops {
   listLoops(): Promise<{ loops: LoopSummary[] }>;
   loopStatus(name: string): Promise<LoopStatusReply>;
   removeLoop(name: string): Promise<LoopRemoveReply>;
+  /** One tick, awaited. Slice 2 runs dry only: a call without `dryRun: true` is refused. */
+  tickLoop(name: string, options: { dryRun: boolean; now?: string }): Promise<TickReport>;
+  /** Starts a tick and returns its id; the result is read with `tickStatus`. One tick per loop: a second is 409. */
+  startTick(name: string, options: { dryRun: boolean }): Promise<{ tickId: string }>;
+  tickStatus(name: string, tickId: string): Promise<TickStatusReply>;
+  decisions(name: string, limit: number): Promise<LoopDecisionsReply>;
+  /** Bumps a subject's generation so its next run key is new (docs/design-loop.md section 7). */
+  unpark(name: string, subject: string): Promise<LoopUnparkReply>;
 }
+
+const MAX_TICK_RECORDS = 200;
+const MAX_SUBJECT_CHARS = 512;
+export const LIVE_TICKS_REFUSED = "live ticks need the evaluator (not available yet)";
 
 const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 const errno = (error: unknown) => (error as NodeJS.ErrnoException).code;
@@ -366,11 +438,32 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       startsToday = Object.values(state.submissions).filter((r) => r.intentAt.startsWith(today)).length;
       generations = { ...state.generations };
     } catch (error) { stateError = (error instanceof Error ? error.message : String(error)).slice(0, 1024); }
+    let liveRuns: number | null = null;
+    try { liveRuns = options.hub?.countLive(`loop:${name}:`) ?? null; } catch { liveRuns = null; }
     return {
       ...(summary(name, loaded) as LoopSummaryComplete), definition, source: record.source, loopDir: record.loopDir, pluginLink: record.pluginLink,
       profileDigest: record.profile.digest, profileSource: record.profile.source, capturedAt: record.capturedAt, bundle, startsToday, generations,
-      ...(stateError !== undefined ? { stateError } : {}), live: null,
+      ...(stateError !== undefined ? { stateError } : {}), liveRuns, latest: await latestDecisions(path.join(root, name)),
     };
+  }
+
+  /** The newest decision per subject from the log's tail (the newest 50 entries, at most 1 MiB read); a log that cannot be read shows none. */
+  async function latestDecisions(directory: string): Promise<Record<string, LatestDecision>> {
+    const latest: Record<string, LatestDecision> = Object.create(null);
+    let entries: unknown[];
+    try { entries = await readDecisionLog(directory, 50, 1024 * 1024); } catch { return latest; }
+    let subjects = 0;
+    for (const entry of entries) {
+      if (!plain(entry) || typeof entry.tickId !== "string" || typeof entry.at !== "string" || !Array.isArray(entry.decisions)) continue;
+      for (const d of entry.decisions as unknown[]) {
+        if (!plain(d) || typeof d.subject !== "string" || (d.action !== "start" && d.action !== "skip") || typeof d.key !== "string" || typeof d.generation !== "number") continue;
+        if (d.subject in latest) continue;
+        if (subjects >= 100) return latest;
+        subjects++;
+        latest[d.subject] = { tickId: entry.tickId, at: entry.at, action: d.action, key: d.key, generation: d.generation, ...(typeof d.reason === "string" ? { reason: d.reason } : {}) };
+      }
+    }
+    return latest;
   }
 
   async function strayTemporaries(directory: string): Promise<void> {
@@ -379,7 +472,220 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     }
   }
 
+  // ---- ticks (docs/design-loop.md section 6.1): dry-run only in this slice ----
+  const evaluator = options.evaluate ?? notWired;
+  const wired = options.evaluate !== undefined;
+  const random = options.random ?? (() => randomBytes(4).toString("hex"));
+  /** Loops with a tick in flight, by name: one at a time. */
+  const inflight = new Map<string, { tickId: string; startedAt: string }>();
+  type TickRecord = { loop: string; value: TickStatusReply };
+  /** The newest finished ticks (50 per loop, 200 in all) and the running ones, by `<loop>/<tickId>`; a restart forgets them, the tick files stay. */
+  const ticks = new Map<string, TickRecord>();
+  const remember = (name: string, value: TickStatusReply) => {
+    const id = `${name}/${value.tickId}`;
+    ticks.delete(id);
+    ticks.set(id, { loop: name, value });
+    const own = [...ticks.entries()].filter(([, r]) => r.loop === name && r.value.status !== "running");
+    for (const [key] of own.slice(0, Math.max(0, own.length - KEPT_TICK_FILES))) ticks.delete(key);
+    const finished = [...ticks.entries()].filter(([, r]) => r.value.status !== "running");
+    for (const [key] of finished.slice(0, Math.max(0, finished.length - MAX_TICK_RECORDS))) ticks.delete(key);
+  };
+  const instant = (date: Date): string => date.toISOString().replace(/\.\d{3}Z$/, "Z");
+
+  /** A decision as logged: bounded strings, no task arguments. */
+  const logged = (d: Decision): LoggedDecision => ({ subject: clip(d.subject, MAX_SUBJECT_CHARS), action: d.action, key: clip(d.key, 600), generation: d.generation, ...(d.action === "skip" ? { reason: clip(d.reason) } : {}) });
+
+  /** The plugin link resolved to a directory, with the manifest read from that directory (bounded, not through a link). */
+  type PinnedBundle = { path: string; manifestDigest: string; version: string };
+  async function pinBundle(link: string, graph: string): Promise<PinnedBundle> {
+    const resolved = await realpath(link).catch(() => { throw new Error(`no graph bundle ${graph}: ${link} does not resolve`); });
+    let manifest: string;
+    try { manifest = (await readRegularFile(path.join(resolved, "graphloom.manifest.json"), 1024 * 1024, { follow: false, what: "manifest" })).toString("utf8"); }
+    catch (error) { throw new Error(error instanceof UnreadableFileError ? error.message : `no graph bundle ${graph}: ${path.join(resolved, "graphloom.manifest.json")} was not found`); }
+    let parsed: unknown;
+    try { parsed = JSON.parse(manifest); } catch { throw new Error("the bundle's manifest is not valid JSON"); }
+    if (!plain(parsed) || parsed.graphId !== graph || typeof parsed.version !== "string") throw new Error(`the bundle's manifest does not name graph ${graph} with a version`);
+    return { path: resolved, manifestDigest: sha256(manifest), version: parsed.version };
+  }
+
+  /** Claims the loop's one tick slot, checks the loop can tick, and returns the tick's id and its run. */
+  async function begin(name: string, tickOptions: { dryRun: boolean; now?: string }): Promise<{ tickId: string; startedAt: string; run: () => Promise<TickReport> }> {
+    checkedName(name);
+    if (tickOptions.dryRun !== true) bad(LIVE_TICKS_REFUSED);
+    if (inflight.has(name)) bad(`loop ${name} already has a tick in flight (${inflight.get(name)!.tickId})`, 409);
+    const startedAt = tickOptions.now ?? instant(now());
+    const tickId = `t-${startedAt.replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")}-${random()}`;
+    inflight.set(name, { tickId, startedAt });
+    let loaded: Loaded;
+    try {
+      loaded = await withLock(name, () => load(name));
+      if (loaded.kind === "absent") bad(`unknown loop ${name}`, 404);
+      if (loaded.kind === "incomplete") bad(`loop ${name} is incomplete (${loaded.reason}); add it again with --replace to repair it`, 409);
+      if (!wired) bad(EVALUATOR_UNWIRED, 503);
+      if (options.hub === undefined) bad("this host has no hub to look run keys up in", 503);
+    } catch (error) { inflight.delete(name); throw error; }
+    const complete = loaded as Extract<Loaded, { kind: "complete" }>;
+    return { tickId, startedAt, run: async () => { try { return await runTick(name, complete, tickId, startedAt); } finally { inflight.delete(name); } } };
+  }
+
+  async function runTick(name: string, loaded: Extract<Loaded, { kind: "complete" }>, tickId: string, at: string): Promise<TickReport> {
+    const { record, definition } = loaded;
+    const directory = path.join(root, name);
+    const hub = options.hub!;
+    let unsafe: string | undefined;
+    try { await prepareTicksDirectory(directory); }
+    catch (error) { if (error instanceof UnsafeLoopDirectoryError) unsafe = clip(error.message); else throw error; }
+    // The plugin link is resolved once per tick (realpath) and what is checked here is what the evaluator is handed: the
+    // resolved directory, whose manifest must hash to the captured digest. It is resolved again after the evaluator.
+    let bundle: PinnedBundle | undefined;
+    let detail: string | undefined;
+    try { bundle = await pinBundle(record.pluginLink, definition.graph); }
+    catch (error) { detail = clip(error instanceof Error ? error.message : String(error)); }
+    let result: TickResultView = { kind: "blocked", reason: "no result" };
+    let decisions: Decision[] = [];
+    let transcript: unknown;
+    let candidates = 0;
+    if (unsafe !== undefined) result = { kind: "blocked", reason: unsafe };
+    else if (bundle === undefined) result = { kind: "blocked", reason: "bundle missing" };
+    else if (bundle.manifestDigest !== record.bundle.manifestDigest) result = { kind: "blocked", reason: "bundle changed since add (loop add --replace to accept)" };
+    else {
+      let outcome: EvaluateOutcome | undefined;
+      try {
+        outcome = await evaluator({ name, definition, directory, loopDir: record.loopDir, profileFile: path.join(directory, "profile.json"), bundle }, at);
+      } catch (error) { result = { kind: "blocked", reason: clip(`evaluator failed: ${error instanceof Error ? error.message : String(error)}`) }; }
+      if (outcome !== undefined) {
+        // Candidates found under another bundle than the one approved are never decided.
+        const again = await pinBundle(record.pluginLink, definition.graph).catch(() => undefined);
+        if (again === undefined || again.path !== bundle.path || again.manifestDigest !== bundle.manifestDigest) {
+          outcome = undefined;
+          result = { kind: "blocked", reason: "bundle changed during the tick" };
+          detail = clip(again === undefined ? "the plugin link no longer resolves" : `the plugin link now resolves to ${again.path} (manifest ${again.manifestDigest.slice(0, 12)}), was ${bundle.path} (manifest ${bundle.manifestDigest.slice(0, 12)})`);
+        }
+      }
+      if (outcome !== undefined) {
+        transcript = outcome.transcript;
+        if (outcome.kind === "candidates") candidates = outcome.candidates.length;
+        const peeked = await LoopStore.peek(directory).then((state) => ({ state }), (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
+        if ("error" in peeked) result = { kind: "blocked", reason: clip(`state.json unreadable: ${peeked.error}`) };
+        else {
+          const today = at.slice(0, 10);
+          const startsToday = Object.values(peeked.state.submissions).filter((r) => r.intentAt.startsWith(today)).length;
+          const decided: TickResult = tickDecisions({
+            loop: definition, now: at, outcome,
+            lookup: (key) => { const found = hub.lookupKey(key, false); return found === undefined ? undefined : { ...(found.state !== undefined ? { state: found.state } : {}), archived: found.archived }; },
+            generations: peeked.state.generations, liveRunCount: hub.countLive(`loop:${name}:`), startsToday,
+          });
+          if (decided.kind === "decided") { decisions = decided.decisions; result = { kind: "decided" }; }
+          else if (decided.kind === "deferred") result = { kind: "deferred", reason: clip(decided.reason), until: decided.until };
+          else result = { kind: decided.kind, reason: clip(decided.reason) };
+        }
+      }
+    }
+    // The log line stays within 64 KiB: at most 500 decisions, fewer when their text is long.
+    const all = decisions.map(logged);
+    let kept = all.slice(0, MAX_LOGGED_DECISIONS);
+    const entry = (shown: LoggedDecision[]) => ({
+      tickId, at, dryRun: true, result, candidates, started: decisions.filter((d) => d.action === "start").length, skipped: decisions.filter((d) => d.action === "skip").length,
+      decisions: shown, droppedDecisions: all.length - shown.length,
+      ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
+    });
+    while (kept.length > 0 && Buffer.byteLength(JSON.stringify(entry(kept))) + 1 > MAX_LOG_LINE_BYTES) kept = kept.slice(0, Math.floor(kept.length / 2));
+    const line = entry(kept);
+    // The tick's file first, so the log never names a transcript that is not there.
+    let file: unknown = { ...line, decisions: all, droppedDecisions: 0, ...(transcript !== undefined ? { transcript } : {}) };
+    if (Buffer.byteLength(JSON.stringify(file)) > 1024 * 1024) file = { ...line, transcript: { omitted: "over 1 MiB" } };
+    const wroteFile = unsafe === undefined;
+    if (wroteFile) await writeTickFile(directory, tickId, file);
+    // A tick whose log line could not be written did not happen: its file goes too, so a restart never reads it back as done.
+    try { await appendDecisionLog(directory, line); }
+    catch (error) { if (wroteFile) await removeTickFile(directory, tickId); throw error; }
+    const report: TickReport = {
+      tickId, dryRun: true, now: at, result, decisions: kept, droppedDecisions: all.length - kept.length,
+      ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
+    };
+    return report;
+  }
+
   return {
+    async tickLoop(name, tickOptions) {
+      const { tickId, startedAt, run } = await begin(name, tickOptions);
+      remember(name, { status: "running", tickId, startedAt });
+      try {
+        const report = await run();
+        remember(name, { status: "done", ...report });
+        return report;
+      } catch (error) {
+        remember(name, { status: "failed", tickId, error: clip(error instanceof Error ? error.message : String(error), 1024) });
+        throw error;
+      }
+    },
+
+    async startTick(name, tickOptions) {
+      const { tickId, startedAt, run } = await begin(name, tickOptions);
+      remember(name, { status: "running", tickId, startedAt });
+      void run().then(
+        (report) => remember(name, { status: "done", ...report }),
+        (error: unknown) => remember(name, { status: "failed", tickId, error: clip(error instanceof Error ? error.message : String(error), 1024) }),
+      );
+      return { tickId };
+    },
+
+    async tickStatus(name, tickId) {
+      checkedName(name);
+      if (!TICK_ID.test(tickId)) return bad("invalid tick id", 400);
+      const known = ticks.get(`${name}/${tickId}`);
+      if (known !== undefined) return known.value;
+      // A restart forgets the memory, not the file.
+      const stored = await readTickFile(path.join(root, name), tickId).catch(() => undefined);
+      if (plain(stored) && stored.tickId === tickId) {
+        const { transcript: _transcript, ...report } = stored;
+        return { status: "done", ...report } as unknown as TickStatusReply;
+      }
+      return bad(`unknown tick ${tickId} for loop ${name}`, 404);
+    },
+
+    async decisions(name, limit) {
+      checkedName(name);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 50) bad("limit must be an integer from 1 to 50");
+      return withLock(name, async () => {
+        if ((await load(name)).kind === "absent") return bad(`unknown loop ${name}`, 404);
+        return { entries: await readDecisionLog(path.join(root, name), limit) };
+      });
+    },
+
+    async unpark(name, subject) {
+      checkedName(name);
+      if (typeof subject !== "string" || subject === "" || subject.length > MAX_SUBJECT_CHARS || subject.includes("\0")) bad(`subject must be a non-empty string of at most ${MAX_SUBJECT_CHARS} characters`);
+      if (options.hub === undefined) bad("this host has no hub to look run keys up in", 503);
+      const hub = options.hub!;
+      return withLock(name, async () => {
+        const loaded = await load(name);
+        if (loaded.kind === "absent") return bad(`unknown loop ${name}`, 404);
+        if (loaded.kind === "incomplete") return bad(`loop ${name} is incomplete (${loaded.reason}); add it again with --replace to repair it`, 409);
+        if (inflight.has(name)) return bad(`loop ${name} has a tick in flight; unpark when it has finished`, 409);
+        let store: LoopStore;
+        try { store = await LoopStore.open(path.join(root, name)); }
+        catch (error) { return bad(`loop ${name}: its state cannot be opened: ${error instanceof Error ? error.message : String(error)}`, 409); }
+        try {
+          const state = store.snapshot();
+          if (!(subject in state.generations) && !Object.values(state.submissions).some((r) => r.subject === subject)) return bad(`unknown subject ${JSON.stringify(subject)} for loop ${name}: the loop has never recorded it`, 404);
+          const previousKey = runKey(name, subject, store.generation(subject));
+          const found = hub.lookupKey(previousKey, false);
+          if (found !== undefined) {
+            const mapped = mapHubState(found.state, { archived: found.archived });
+            if (mapped === "queued" || mapped === "running" || mapped === "waiting") return bad(`${previousKey} is still live (${found.state ?? mapped}); unpark applies to a blocked, failed or finished key`, 409);
+          }
+          let generation: number;
+          try { generation = await store.unpark(subject); }
+          catch (error) { return bad(error instanceof Error ? error.message : String(error), 409); }
+          // A blocked run is not finished: the operator can still resume it, so it may run beside the new generation's.
+          const warnings = found !== undefined && !found.archived && found.state === "blocked"
+            ? [`${previousKey} is blocked in the hub and can still be resumed; run hub cancel ${found.id} first if it should not continue beside the new key`] : [];
+          return { name, subject, previousKey, key: runKey(name, subject, generation), generation, ...(warnings.length > 0 ? { warnings } : {}) };
+        } finally { await store.close(); }
+      });
+    },
+
     async addLoop(definitionPath, addOptions = {}) {
       if (typeof definitionPath !== "string" || !path.isAbsolute(definitionPath)) bad("definitionPath must be absolute on the hub's machine");
       const replace = addOptions.replace === true;
@@ -506,7 +812,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       return withLock(name, async () => {
         const loaded = await load(name);
         if (loaded.kind === "absent") return bad(`unknown loop ${name}`, 404);
-        if (options.busy?.(name) === true) bad(`loop ${name} has a tick in flight; remove it when the tick has finished`, 409);
+        if (inflight.has(name) || options.busy?.(name) === true) bad(`loop ${name} has a tick in flight; remove it when the tick has finished`, 409);
         // The control file goes first and the definition record second: from then on the directory reads as incomplete, never as a loop.
         for (const file of ["loop.json", "definition.json", "profile.json"] as const) await unlink(path.join(directory, file)).catch((error: unknown) => { if (errno(error) !== "ENOENT") throw error; });
         await strayTemporaries(directory);

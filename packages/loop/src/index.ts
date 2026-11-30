@@ -11,3 +11,5 @@ export type { EvaluateDeps, EvaluateLimits, EvaluateOptions, EvaluateOutcome, Re
 export { DEFAULT_EVALUATE_LIMITS, deepEqual, evaluate, replay } from "./evaluate.js";
 export { validInstant } from "./instant.js";
 export { checkTaskRequestTemplate, expandTaskRequest, hasControlCharacter, MAX_EXPANDED_REQUEST_CHARS, TaskRequestError } from "./task-request.js";
+export type { KeyView, TickDecisionsInput, TickOutcome, TickResult } from "./tick.js";
+export { mapHubState, MAX_RUN_KEY_BYTES, tickDecisions } from "./tick.js";

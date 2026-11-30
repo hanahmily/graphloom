@@ -23,7 +23,7 @@ import { hubRunEnvironment, runHubDoctor, summarizeHubEnvironment, type HubDocto
 import { environmentFingerprint, PreflightCache, preflightNote, preflightRefusal, preflightVerdict } from "./hub-preflight.js";
 import { runnerConfigPath } from "./runner-config.js";
 import { supervisorConfigPath } from "./supervisor-config.js";
-import { createHubLoops } from "./hub-loops.js";
+import { createHubLoops, type HubLoopsOptions } from "./hub-loops.js";
 import { memoryChecks, summarizeHubMemory, withMemoryChecks } from "./hub-memory.js";
 
 export interface HubService {
@@ -55,6 +55,11 @@ export interface HubServiceOptions {
    * state names). Production: this installation's home; a test hub with a synthetic driver: none.
    */
   installHomes?: readonly string[];
+  /**
+   * The loop evaluator a tick asks (docs/design-loop.md section 6.1). Production passes none until the real evaluator exists
+   * (slice 3), so a tick answers 503; tests inject a stand-in.
+   */
+  loopEvaluate?: HubLoopsOptions["evaluate"];
 }
 
 /** Owner-only HTTP over Unix: no network listener or arbitrary command endpoint. */
@@ -221,8 +226,8 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     if (entry?.purgedAt !== undefined) return new HubHttpError(`submission ${tombstone.id} (run ${tombstone.runId}) is archived and its run files were purged at ${entry.purgedAt}; hub list --archived shows its archive entry`, 410);
     return new HubHttpError(`submission ${tombstone.id} is archived; its run stays at ${path.join(config.directory, "runs", tombstone.runId)} (graphloom inspect ${tombstone.runId}); hub list --archived shows its archive entry`, 404);
   };
-  // Loop definitions are captured and reported here; nothing ticks them yet (docs/design-loop.md section 4).
-  const loops = createHubLoops({ directory: config.directory });
+  // Loop definitions are captured and reported here; a dry-run tick can be asked for, nothing ticks on a schedule yet (docs/design-loop.md section 4).
+  const loops = createHubLoops({ directory: config.directory, hub: scheduler, ...(options.loopEvaluate !== undefined ? { evaluate: options.loopEvaluate } : {}) });
   const server = createServer((request, response) => {
     void (async () => {
       const url = new URL(request.url ?? "/", "http://hub.local");
@@ -307,10 +312,11 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
         const result = await scheduler.setLimit(integer(body.limit, "limit", 0, 1024));
         await capture(); return respond(response, 200, result);
       }
-      const loopMatch = /^\/v1\/loops(?:\/([^/]+)(?:\/(remove))?)?$/.exec(url.pathname);
+      const loopMatch = /^\/v1\/loops(?:\/([^/]+)(?:\/(remove|tick|decisions|unpark)|\/ticks\/([^/]+))?)?$/.exec(url.pathname);
       if (loopMatch) {
         const name = loopMatch[1] === undefined ? undefined : decodeURIComponent(loopMatch[1]);
         const action = loopMatch[2];
+        const tickId = loopMatch[3] === undefined ? undefined : decodeURIComponent(loopMatch[3]);
         if (name === undefined && request.method === "GET") return respond(response, 200, await loops.listLoops());
         if (name === undefined && request.method === "POST") {
           const body = await payload(request, ["definitionPath", "replace"]);
@@ -320,10 +326,26 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
           const result = await loops.addLoop(file, { replace: body.replace === true });
           return respond(response, result.created ? 201 : 200, result);
         }
-        if (name !== undefined && action === undefined && request.method === "GET") return respond(response, 200, await loops.loopStatus(name));
+        if (name !== undefined && action === undefined && tickId === undefined && request.method === "GET") return respond(response, 200, await loops.loopStatus(name));
         if (name !== undefined && action === "remove" && request.method === "POST") {
           await payload(request, []);
           return respond(response, 200, await loops.removeLoop(name));
+        }
+        // A tick runs in the host and is read back by id: it can outlast the request's 30 s.
+        if (name !== undefined && action === "tick" && request.method === "POST") {
+          const body = await payload(request, ["dryRun"]);
+          if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") throw new HubHttpError("dryRun must be a boolean", 400);
+          return respond(response, 202, await loops.startTick(name, { dryRun: body.dryRun === true }));
+        }
+        if (name !== undefined && tickId !== undefined && request.method === "GET") return respond(response, 200, await loops.tickStatus(name, tickId));
+        if (name !== undefined && action === "decisions" && request.method === "GET") {
+          const raw = url.searchParams.get("limit");
+          const limit = raw === null ? 10 : /^\d{1,3}$/.test(raw) ? Number(raw) : 0;
+          return respond(response, 200, await loops.decisions(name, limit));
+        }
+        if (name !== undefined && action === "unpark" && request.method === "POST") {
+          const body = await payload(request, ["subject"]);
+          return respond(response, 200, await loops.unpark(name, text(body.subject, "subject", 2048)));
         }
       }
       if (url.pathname === "/v1/events" && request.method === "GET") {

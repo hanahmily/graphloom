@@ -50,7 +50,7 @@ describe("loop routes on a real hub", () => {
     const listed = await hubRequest<{ loops: LoopSummary[] }>("GET", "/v1/loops", undefined, socket);
     expect(listed.loops).toEqual([expect.objectContaining({ name: "hub-housekeeping", complete: true, enabled: false })]);
     const one = await hubRequest<LoopStatusReply>("GET", "/v1/loops/hub-housekeeping", undefined, socket);
-    expect(one).toMatchObject({ complete: true, startsToday: 0, generations: {}, live: null });
+    expect(one).toMatchObject({ complete: true, startsToday: 0, generations: {}, liveRuns: 0, latest: {} });
 
     const removed = await hubRequest<LoopRemoveReply>("POST", "/v1/loops/hub-housekeeping/remove", {}, socket);
     expect(removed).toEqual({ name: "hub-housekeeping", removed: true, stateKept: false });
@@ -194,7 +194,7 @@ describe("graphloom loop add|list|status|rm", () => {
     expect(r.out).toEqual([expect.stringMatching(/^hub-housekeeping  hub-janitor\/default  every 1d  disabled  [0-9a-f]{12}$/)]);
     r = await cli(["status", "hub-housekeeping"], socket);
     expect(r.code).toBe(0);
-    expect(r.out.join("\n")).toMatch(/loop hub-housekeeping: disabled \(live\)\n.*graph hub-janitor, profile default.*\n.*definition [0-9a-f]{12} from .*\n.*plugin link .*plugins\/hub-janitor\nbundle: unchanged .*\nstarts today: 0\ngenerations: none/);
+    expect(r.out.join("\n")).toMatch(/loop hub-housekeeping: disabled \(live\)\n.*graph hub-janitor, profile default.*\n.*definition [0-9a-f]{12} from .*\n.*plugin link .*plugins\/hub-janitor\nbundle: unchanged .*\nstarts today: 0, live runs: 0\ngenerations: none/);
     await writeFile(file, JSON.stringify({ name: "hub-housekeeping", every: "3h", graph: "hub-janitor", profile: "default", sink: "hub", limits: { maxLiveRuns: 1, maxStartsPerDay: 1 } }));
     r = await cli(["add", file], socket);
     expect(r.code).toBe(1);
@@ -229,7 +229,7 @@ describe("graphloom loop add|list|status|rm", () => {
     const added = await cli(["add", file, "--json"], socket);
     expect(JSON.parse(added.out[0]!)).toMatchObject({ created: true, loop: { name: "hub-housekeeping", enabled: false } });
     expect(JSON.parse((await cli(["list", "--json"], socket)).out[0]!).loops).toHaveLength(1);
-    expect(JSON.parse((await cli(["status", "hub-housekeeping", "--json"], socket)).out[0]!)).toMatchObject({ complete: true, live: null });
+    expect(JSON.parse((await cli(["status", "hub-housekeeping", "--json"], socket)).out[0]!)).toMatchObject({ complete: true, liveRuns: 0 });
     const missing = await cli(["status", "nope", "--json"], socket);
     expect(missing.code).toBe(1);
     expect(JSON.parse(missing.out[0]!)).toEqual({ error: "unknown loop nope" });

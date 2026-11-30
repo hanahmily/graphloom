@@ -261,6 +261,11 @@ export interface HubSubmission {
   lastLaunchMemory?: HubLaunchMemoryRecord;
 }
 export interface HubArchivedSubmission { archived: true; id: string; runId: string; requestDigest: string; contentDigest: string; key?: string; }
+/**
+ * What a key lookup finds (`Hub.lookupKey`): a live submission, or the tombstone of an archived one. `state` is the live
+ * submission's scheduling state, or an archived one's final state while the archive index still holds its entry.
+ */
+export interface HubKeyLookup { id: string; runId: string; state?: HubSchedulingState; archived: boolean; purged?: true; }
 /** What a task asked for, read from its captured task file: never authority, only search text. */
 export interface HubRequestSummary {
   /** The task's graph id, when the captured task could be read. */
