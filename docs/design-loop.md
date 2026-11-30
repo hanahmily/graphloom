@@ -1,15 +1,19 @@
 # GraphLoom loop (research and proposal)
 
-Status: research draft. Implemented so far: the SDK's `validateLoopReply`,
-the `packages/loop` skeleton (definition, pure engine, durable store), the
-evaluator core, the runner-backed read host, the plugin-host `loopCandidates`
-callback and `graphloom loop evaluate` (the last three are on the
-`loop-read-host` branch); nothing else (no hub timer, janitor graph or
-issue-fix hook). It extends the
+Status: research draft, partly implemented. Implemented: the SDK's
+`validateLoopReply`, the `packages/loop` skeleton (definition, pure engine,
+durable store), the evaluator core, the runner-backed read host, the
+plugin-host `loopCandidates` callback and `graphloom loop evaluate` with its
+confined hook, and the first loop's graph, the [hub janitor](design-hub-janitor.md)
+(plugin `hub-janitor`, executors `graphloom.hub-maintenance`, repository mode
+`none`). Not built: the hub timer that ticks loops (the janitor is scheduled
+by an operator's systemd timer for now, see the janitor design's
+[operating section](design-hub-janitor.md#9-operating-the-janitor)), the
+issue-fix hook, the loop file's `add`/`tick` commands and sink. It extends the
 [run hub](design-run-hub.md) and [`task new`](design-typescript-core.md#16-preparing-a-task-graphloom-task-new)
-without changing graph topology, acceptance or supervisor authority. Companion
-drafts: [hub janitor](design-hub-janitor.md) (the first loop) and the
-[issue-fix "Looping" section](design-issue-fix-graph.md#looping-designed-not-implemented).
+without changing graph topology, acceptance or supervisor authority. Companions:
+[hub janitor](design-hub-janitor.md) (the first loop, implemented) and the
+[issue-fix "Looping" section](design-issue-fix-graph.md#looping-designed-not-implemented) (a draft).
 Prior-art notes are from memory, not re-verified. Open items are collected in
 [section 15](#15-open-items).
 
@@ -119,8 +123,8 @@ needs the forge belongs to the graph and its profile.
 knowingly: an item the graph will refuse still costs a hub submission, a run
 record and a slot while the step runs. The step needs no model, but the run is initialised first, which creates a
 worktree and a branch in the task repository, so a refused issue leaves one
-worktree behind until cleanup exists (the janitor defers worktree removal in
-v1, see its open point 3). The key stays reserved, so it is one per issue, not
+worktree behind until the janitor archives and purges its run (janitor design,
+open point 3). The key stays reserved, so it is one per issue, not
 one per tick. The cost is otherwise small, and it means one implementation of "is
 this delivered" that also protects a hand-started `graphloom run`. The loop
 must then treat the refusal as a terminal, successful no-op: the key stays
@@ -189,9 +193,10 @@ profile cannot be looped.
 | `issues.*`, `loop.*` (assignee, labels, state), PR check | issue-fix profile and graph |
 
 **A loop is not bound to a repository**, because a graph is not (the janitor
-needs none; see its design, which has the bundle declare `repository:
-"required" | "optional" | "none"`; `optional` also accepts a plain folder,
-snapshotted at intake). For a graph that needs one, the local checkout is not in
+needs none: the bundle's manifest declares `repository: "required" |
+"none"`, built; `"optional"` (a plain folder snapshotted at intake) is refused
+until a graph needs it, see the
+[janitor design](design-hub-janitor.md#6-decisions-and-open-points)). For a graph that needs one, the local checkout is not in
 the profile: a profile names the GitHub
 `project`, which is shared and checked in; a local path differs per machine. The
 loop resolves the task repository in order: the loop file's optional `repo`;
@@ -336,7 +341,13 @@ So a loop is a producer of ordinary submissions, each pinned on its own.
 (`--update-plugin`), and per-run canarying of a new bundle. Both stay operator
 actions.
 
-## 12. First loop: hub housekeeping (proposal)
+## 12. First loop: hub housekeeping
+
+Status: the graph, its executors and its rehearsals are built and shipped
+([hub janitor](design-hub-janitor.md)); the loop around it is not. What a loop
+would add, the daily key, is done by an operator's systemd timer until the hub
+timer exists. The text below is the design; where the code differs the janitor
+design is the authority.
 
 Finding (checked in the code and `design-run-hub.md`): the hub has **no Docker
 daemon of its own**. It uses the host's `docker` from the service `PATH`, only
@@ -352,7 +363,7 @@ code in the sources.
 So the first loop should be a **housekeeping loop**, which needs no GitHub, no
 write token and no model:
 
-- **Graph**: `hub-janitor` ([draft](design-hub-janitor.md)), no agent; the host
+- **Graph**: `hub-janitor` ([design](design-hub-janitor.md)), no agent; the host
   effects run in a narrow built-in executor, since ordinary command jobs are
   confined to a run worktree and cannot reach host Docker. It has the
   same shape as any graph, so the loop needs no special case.
@@ -361,19 +372,22 @@ write token and no model:
   candidate per day, from `now`, instead of one per issue.
   This means a candidate need not be a forge item; the key is whatever the
   plugin says, so the loop stays generic.
-- **Inspect node** (health): hub reachable (`hub status`), snapshot and disk headroom,
-  Docker daemon reachable, `doctor` for the hub's captured environment. A
-  failed probe is recorded as a finding in the report; it is not a graph failure.
+- **Inspect node** (health): the hub's health reply (reachable, submission
+  counts and slots), disk headroom where the hub keeps its state, Docker CLI
+  and daemon reachable, GraphLoom-labelled containers, and per-category lists of
+  terminal and archived submissions. (The first draft also read `doctor` for the
+  hub's captured environment; it does not.) A failed probe is recorded as a
+  finding in the report; it is not a graph failure.
 - **Plan and Apply nodes**, report first, then removal only with `apply: true`:
-  GraphLoom-**labelled** containers older than a threshold
-  that belong to no non-terminal run, and archives terminal hub submissions past
-  a per-state age so loops cannot fill the hub's queue (design-hub-janitor 7;
-  archiving keeps the idempotency tombstone, so a loop key stays reserved).
-  It then purges archived runs' files (state directory, worktree and branch)
-  through the hub's `hub purge` after a longer age; old installed versions are
-  reported as candidates only in v1. Defaults to report-only until
-  the profile sets `apply: true`. Never touches unlabelled Docker objects, a
-  run that is live, blocked or waiting, or a failed run's evidence.
+  stopped GraphLoom-**labelled** containers older than a threshold whose run the
+  hub lists as terminal, and terminal hub submissions archived past a per-state
+  age so loops cannot fill the hub's queue (design-hub-janitor 7; archiving
+  keeps the idempotency tombstone, so a loop key stays reserved). It then purges
+  archived runs' files (state directory, worktree and branch) through the hub's
+  `hub purge` after a longer age. Old installed versions are not handled
+  (`versions-prune` is not built). Defaults to report-only until the profile
+  sets `apply: true`. Never touches unlabelled Docker objects, a run that is
+  live, blocked or waiting, or a failed run's evidence before its age.
 
 Decided (operator): (1) a housekeeping run takes one of the hub's run slots like
 any run, with no exemption; with limit 2 it queues behind a full hub, and the
@@ -632,20 +646,31 @@ SIGTERM and SIGINT close both hosts and exit 143 or 130.
 
 ## 15. Open items
 
-1. **Hook protocol follow-ups**: generate the manifest `loop` key from
+Done: the hook protocol (`validateLoopReply`, the stateless multi-round
+`loopCandidates`), the evaluator and `graphloom loop evaluate`, the runner-backed
+read host, the hook's bubblewrap confinement, repository mode `none` with the
+controller-owned private repository, worktree release by archive followed by
+`hub purge`, and the first loop's graph, the hub janitor, with its executors,
+runner grant and rehearsals.
+
+Remaining:
+
+1. **Hub-hosted timer**: the hub schedules ticks and `graphloom loop` talks to
+   the hub socket; the hub-side API is not specified yet. Until then the
+   janitor runs from an operator's systemd timer that submits the day's key
+   ([operating the janitor](design-hub-janitor.md#9-operating-the-janitor)).
+2. **The issue-fix hook** (`loopCandidates` for issue-fix, with the `assignee`
+   read) and the loop file, `graphloom loop add`, the run ledger and the sink.
+3. **Hook protocol follow-ups**: generate the manifest `loop` key from
    `describe()` (today a bundle author writes it; only the CLI validates it, the
    controller and intake do not), and harden the hook sandbox with memory and
    process limits (section 14.9). A sandboxed read needs no mounted scratch
    directory (checked).
-2. **Repository modes** (`required | optional | none`, folder snapshot) and the
-   controller-owned private repository: janitor design, open point 1.
-3. **Worktree release** for finished managed runs: resolved by archive followed
-   by `hub purge` (#373); the janitor does both on age (janitor design, open
-   point 3). Every Triage-refused issue still leaves a worktree until its run is
-   purged.
-4. **New `graphloom.github` reads**: `assignee` on `list-issues`, an issue
+4. **Repository mode `optional`** (a folder as the workspace, snapshotted):
+   refused until a graph needs it, janitor design open point 1.
+5. **New `graphloom.github` reads**: `assignee` on `list-issues`, an issue
    timeline read (issue-fix "Looping").
-5. **Runner config `repositories` map** (slug to local path) and the loop file
+6. **Runner config `repositories` map** (slug to local path) and the loop file
    `version` guard.
-6. **Hub-hosted timer**: the hub schedules ticks and `graphloom loop` talks to the
-   hub socket; the hub-side API is not specified yet.
+7. **Worktree of a Triage-refused issue** stays until its run is purged by the
+   janitor on age.

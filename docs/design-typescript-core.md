@@ -157,6 +157,65 @@ and pins that commit instead of `HEAD`: the run's worktree starts at it, and the
 digest, `git diff <pinned>` and checkouts all measure the change from it. Absent means `HEAD`.
 `inspect` shows the request and the pinned commit as `base`.
 
+**A graph that needs no repository.** Whether a task names `repo:` is the
+bundle's say, not the task parser's. The manifest declares
+`repository: "required" | "none"`, as it declares `taskConfig`; absent means
+`"required"`, so every graph written before the key keeps its behavior.
+`"optional"` (a task's own folder, snapshotted) is reserved and refused until a
+folder stage exists: `manifest repository must be "required" or "none", got
+"optional"` (the same sentence for any other value). `parseTaskYaml` accepts a
+task with no `repo:`, and intake decides after reading the bundle's manifest
+(`manifestRepository`, `packages/controller/src/intake.ts`):
+
+- `required`: `repo:` must name a directory in a git repository, as above. A
+  task without one is refused with `graph <id> needs a repository: name it
+  with repo: in the task file`.
+- `none`: `repo:` and `base:` are refused, with `graph <id> works without a
+  repository; remove repo: from the task file` and `graph <id> works without a
+  repository, so base: names nothing; remove it`. The controller makes the
+  run's private repository at `<stateDir>/repository`
+  (`createPrivateRepository`, `packages/controller/src/private-repository.ts`)
+  and pins it. It holds one fixed empty commit, `PRIVATE_REPOSITORY_COMMIT`
+  (`92fb572e8a9f58f9d4b978ea898bf900181c8be0`, the empty tree authored and
+  committed by `GraphLoom <graphloom@invalid>` at time 0), written with
+  `git hash-object` rather than `git commit`, so no user, signing, hook or
+  object-format configuration can change its hash, and git runs with no user or
+  system configuration. The run, its resume, the hub's request digest and the
+  gate fingerprint can therefore depend on that hash. `/graphloom/` (where run
+  worktrees go) is excluded in `.git/info/exclude` so the checkout reads as
+  clean; a repository marked by the local config key `graphloom.privateRepository`
+  is the only kind the creator accepts again (idempotent), and anything else at
+  that path is refused as not made by GraphLoom. Downstream code sees an
+  ordinary repository, so the persisted formats do not change.
+
+The private repository lives in the run's state directory, so a standalone run
+of a `none` graph has no default state root (the default is
+`<repo>/graphloom-state`, and there is no repo): `graphloom run` refuses with
+`graph <id> works without a repository, so its runs have no default state root;
+pass --state-root <dir>`. The hub always supplies one. Through the hub, the
+submission records the task file's directory as its `repoPath` and
+`PRIVATE_REPOSITORY_COMMIT` as its `baseCommit`, and links no `repo` into the
+submission's directory (`apps/graphloom/src/hub-input.ts`).
+The mode is fixed at intake like the other pins: `resume --update-plugin` (and
+the hub's `--update-plugin` remedy, which is the same resume) refuses a bundle
+whose manifest declares another mode, with `the installed bundle declares
+repository "<new>" but this run was started with "<old>"; a plugin update
+cannot change it`. A repair never re-runs intake, so the run keeps the
+repository it started with.
+`graphloom task new` refuses a `none` graph (`graph <id> works without a
+repository; write task.yaml by hand`, [section 16](#16-preparing-a-task-graphloom-task-new)),
+and `graphloom loop evaluate` accepts one, since it reads the bundle and has no
+use for a task.
+
+Three messages change for graphs that already existed, with no change of
+behavior: a required graph's task without `repo:` now says `graph <id> needs a
+repository: name it with repo: in the task file` (a task missing `graph` or
+`request` says `task.yaml must declare graph and request`; both were
+`task.yaml must declare graph, repo, and request`); an empty or blank `repo:`
+counts as absent, so it gets that same message; and a manifest whose JSON is
+not an object (`[]`, say) is refused with `manifest is not valid JSON` instead
+of a graph id mismatch.
+
 Intake pins the task, repository HEAD (or its `base`), graph definition, plugin bundle, runtime
 profile, grants, and finite budgets. A task may also name a JSON `config:` file
 relative to it; intake pins its bytes and digest, and the plugin host hands that
@@ -1850,6 +1909,12 @@ where a repeated `task new` updates them. On success the CLI prints the
 summary, the task's path, and the next command (`graphloom check <path>`).
 Exit codes: 0 written (or printed, with `--dry-run`), 1 a step failed, 2 a
 usage error, a refusal or an invalid plan.
+
+**Graphs without a repository.** `task new` composes `repo:` from `--repo`, so
+it refuses a bundle whose manifest declares `repository: "none"` before it asks
+for a plan: `graph <id> works without a repository; write task.yaml by hand`
+([section 2](#2-task-and-operator-experience)). The refusal is `task new`'s
+only; `graphloom loop evaluate` reads the same bundle and accepts it.
 
 **Adoption.** A graph implements the hook when its task needs such
 preparation. The [PR review graphs](design-pr-review-graph.md#31-task),

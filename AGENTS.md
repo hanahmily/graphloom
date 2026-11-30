@@ -87,6 +87,20 @@ a copy, then `npm run vendor -w @graphloom/plugin-pr-review` and
 `npm run vendor -w @graphloom/plugin-pr-design-review` and regenerate both
 manifests; each plugin's `kit-drift.test.ts` fails, naming the file, when they differ.
 
+The `hub-janitor` graph (`examples/plugins/hub-janitor`) is the hub's housekeeping,
+a four-stage graph with no model and no repository (its manifest declares
+`repository: "none"`, so its task names no `repo:`): it inspects the hub, Docker and
+the disk, plans, and reports, and with `apply: true` archives old runs, purges
+archived runs' files and removes finished containers. Every host effect goes
+through the unrestricted `graphloom.hub-maintenance` executors
+(`executors/hub-maintenance`), served only on the runner config's `hubMaintenance`
+grant (`allowUnrestricted` for the reads, plus `allowWrites` for the writes,
+`timeoutMs` 120000 recommended); the janitor starts report-only and never forces
+a purge ([design](docs/design-hub-janitor.md), operating notes in its section 9).
+Its rehearsal scenarios replay the executors' stand-in and are part of the
+shipped-graph hub-rehearsal suite; the hub timer that would run it daily is not
+built, so a systemd timer submits it.
+
 Installable releases (tarball, install layout, upgrade, local release
 procedure) follow the [release design](docs/design-release.md).
 `scripts/release.sh build <version>` builds the release assets locally into

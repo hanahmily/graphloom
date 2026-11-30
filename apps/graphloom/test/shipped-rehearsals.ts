@@ -5,7 +5,9 @@
  * The shipped graphs' rehearsal scenarios, each on a task a user could write
  * for it: hello and release on an empty repository, issue-fix on the banyandb
  * profile's fixture module and its issue, pr-design-review and pr-review on the
- * banyandb profile and the pull request their scenarios replay. Each task runs
+ * banyandb profile and the pull request their scenarios replay, hub-janitor on
+ * its shipped default profile and a task with no `repo:` (it declares
+ * `repository: "none"`). Each task runs
  * as the operator runs it, through the compiled CLI in its own process, on a
  * temporary HOME, with no GitHub at all: `--offline` replays every read the
  * scenario recorded (docs/design-graph-rehearsal.md §4.6).
@@ -32,7 +34,7 @@ export interface ShippedTask {
   scenarios: string[];
 }
 
-export const SHIPPED_GRAPHS = ["hello", "release", "issue-fix", "pr-design-review", "pr-review"] as const;
+export const SHIPPED_GRAPHS = ["hello", "release", "issue-fix", "pr-design-review", "pr-review", "hub-janitor"] as const;
 export type ShippedGraph = (typeof SHIPPED_GRAPHS)[number];
 
 /** The environment without GraphLoom or Claude settings, on `home`, with `bins` first on PATH. */
@@ -114,6 +116,16 @@ export async function shippedTask(scope: TestScope, graph: ShippedGraph): Promis
     taskPath = path.join(dir, "task.yaml");
     const request = graph === "hello" ? "Create GREETING.txt." : "Release version 1.0.0: record it in VERSION and add a CHANGELOG.md entry.";
     await writeFile(taskPath, `graph: ${graph}\nrepo: ./repo\nrequest: ${JSON.stringify(request)}\n`);
+  } else if (graph === "hub-janitor") {
+    // A repo-less task: the graph declares `repository: "none"`, so the task names no `repo:`. The shipped default
+    // profile (report-only), beside the task, and the bundle linked as the plugin a task directory carries.
+    dir = await scope.tempDir("gl-shipped-hub-janitor-");
+    await mkdir(path.join(dir, "plugins"));
+    await symlink(exampleBundle(graph), path.join(dir, "plugins", graph));
+    config = JSON.parse(await readFile(path.join(exampleBundle(graph), "profiles", "default.json"), "utf8"));
+    await writeFile(path.join(dir, "profile.json"), JSON.stringify(config));
+    taskPath = path.join(dir, "task.yaml");
+    await writeFile(taskPath, 'graph: hub-janitor\nconfig: profile.json\nrequest: "Hub housekeeping: report what is stale."\n');
   } else if (graph === "issue-fix") {
     // The testkit's module shaped like BanyanDB with the real CONTRIBUTING.md (the shipped profile pins its digest), the
     // shipped profile unmodified, and the issue the scenarios replay, as the plugin names it.
