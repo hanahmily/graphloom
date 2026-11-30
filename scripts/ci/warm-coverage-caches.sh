@@ -13,7 +13,10 @@
 #   Go   the fixture's module (github.com/google/uuid v1.2.0), by running the fixture's own `go mod tidy` online.
 #   npm  vitest and @vitest/coverage-v8 at the version installed in this repository's node_modules (as the test
 #        reads it), with every tarball of their dependency tree, by a real install in a throwaway directory;
-#        then an offline lockfile and an offline `npm ci` in a fresh directory must succeed.
+#        then an offline lockfile in a fresh directory, as the test makes it, and an install from that lockfile for
+#        the sandbox container's platform (linux, the Docker daemon's architecture, glibc), so the native optional
+#        bindings it needs (such as @rolldown/binding-linux-x64-gnu) are cached even when this host is another
+#        platform; `npm ci` would skip a missing one silently. Last, the offline `npm ci` must succeed.
 #
 # Usage (after `npm ci` at the repository root, with `go` and `npm` on PATH):
 #   scripts/ci/warm-coverage-caches.sh
@@ -47,5 +50,16 @@ printf '{"name":"fx","private":true,"type":"module","devDependencies":{"vitest":
 mkdir "$work/npm-offline"
 cp "$work/npm/package.json" "$work/npm-offline/"
 (cd "$work/npm-offline" && npm install --package-lock-only --offline --include=dev --ignore-scripts)
+# The sandbox image's platform: linux, glibc, and the daemon's architecture in Node's terms (else this host's).
+arch=$(docker version --format '{{.Server.Arch}}' 2>/dev/null || uname -m)
+case "$arch" in
+  amd64 | x86_64) cpu=x64 ;;
+  arm64 | aarch64) cpu=arm64 ;;
+  *) cpu=$arch ;;
+esac
+echo "warm: npm packages for the sandbox platform linux-$cpu-glibc"
+mkdir "$work/npm-platform"
+cp "$work/npm-offline/package.json" "$work/npm-offline/package-lock.json" "$work/npm-platform/"
+(cd "$work/npm-platform" && npm ci --os=linux --cpu="$cpu" --libc=glibc --include=dev --ignore-scripts --no-audit --no-fund)
 (cd "$work/npm-offline" && npm ci --offline --include=dev --ignore-scripts --no-audit --no-fund)
 echo "warm: caches ready"
