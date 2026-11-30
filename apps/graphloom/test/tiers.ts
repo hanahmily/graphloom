@@ -62,6 +62,7 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
       ...["hello", "release", "issue-fix", "pr-design-review", "pr-review"].map((plugin) => `examples/plugins/${plugin}/src/rehearsal*`),
       "executors/github/src/rehearsal/",
       "executors/command/src/rehearsal/",
+      "executors/hub-maintenance/src/rehearsal/",
       "apps/graphloom/src/rehearsal*",
       "apps/graphloom/src/hub-rehearsal*",
       "packages/sdk/src/rehearsal*",

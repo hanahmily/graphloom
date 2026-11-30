@@ -56,7 +56,7 @@ describe("graphloom doctor in an installed version", () => {
     expect(sb.installer(["--from", built.tarball]).status).toBe(0);
 
     const { report } = doctor(sb);
-    expect(row(report, "install integrity")).toMatchObject({ status: "pass", detail: expect.stringMatching(/^read-only; bundled Node .*; 3 executors and 1 plugin match release\.json$/) });
+    expect(row(report, "install integrity")).toMatchObject({ status: "pass", detail: expect.stringMatching(/^read-only; bundled Node .*; 4 executors and 1 plugin match release\.json$/) });
     expect(row(report, "platform")).toMatchObject({ status: "pass", detail: "linux-x64" });
     // gh is logged in and can read the repository, and the version carries a release key.
     expect(row(report, "gh").status).toBe("pass");

@@ -26,6 +26,7 @@ const bundles = [
   "executors/coding-agent",
   "executors/command",
   "executors/github",
+  "executors/hub-maintenance",
 ];
 
 async function readJson(file: string): Promise<any> {
