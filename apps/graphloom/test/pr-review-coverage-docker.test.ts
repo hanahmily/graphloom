@@ -5,11 +5,13 @@
  * pr-review's measured coverage under real Docker (design-pr-review-graph.md §12.2, §18 P1): the plugin's own
  * coverage state machine drives the real command executor and the real docker confinement, against a Go module
  * and a vitest project built as temporary fixtures. Skipped (with a warning) where Docker, an image, the Go
- * toolchain, or an offline npm cache is missing; nothing here pulls on its own initiative except test setup,
- * which pulls the pinned images once, as a run's Fetch does.
+ * toolchain or npm is missing; nothing here pulls on its own initiative except test setup, which pulls the pinned
+ * images once, as a run's Fetch does.
  *
  * With GRAPHLOOM_REQUIRE_DOCKER_TESTS=1 (set by CI) nothing is skipped: each of those conditions fails the file with
- * the message the skip would have warned. CI fills the two offline caches first (scripts/ci/warm-coverage-caches.sh).
+ * the message the skip would have warned. The offline Go module and npm caches are never a reason to skip: a fixture
+ * they cannot build fails, naming what is missing (for npm, every package of the fixture's lockfile the container's
+ * platform installs, native bindings included) and the fix, scripts/ci/warm-coverage-caches.sh, which CI runs first.
  */
 import { spawnSync } from "node:child_process";
 import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -22,6 +24,7 @@ import { commandBinding, commandExecutorPackage } from "@graphloom/executor-comm
 import type { EvidenceRecord, JobSpec } from "@graphloom/sdk";
 import { exampleBundle, repoRoot } from "@graphloom/testkit";
 import { buildOnce } from "./build-once.js";
+import { imageNpmPlatform, offlineLockfile, WARM_FIX, type NpmPlatform } from "./npm-offline-cache.js";
 
 const bundle = exampleBundle("pr-review");
 
@@ -101,7 +104,8 @@ beforeAll(async () => {
 afterAll(async () => {
   spawnSync("sh", ["-c", `docker ps -aq --filter label=graphloom.run=${runId} | xargs -r docker rm -f`], { stdio: "ignore" });
   if (tmp !== undefined) await rm(tmp, { recursive: true, force: true });
-});
+  // The fixtures' installed node_modules make the removal slow on a busy disk.
+}, 120_000);
 
 // ---------------------------------------------------------------- the pull request's evidence, as the graph's loop gathers it
 
@@ -322,8 +326,7 @@ describe("measured coverage, Go, under real Docker", () => {
     const tidy = spawnSync("go", ["mod", "tidy"], { cwd: work, encoding: "utf8", env: { ...process.env, GOFLAGS: "-mod=mod", GOPROXY: "off", GOTOOLCHAIN: "local" } });
     if (tidy.status !== 0) {
       goReady = false;
-      skipOrFail(`pr-review coverage docker tests: the go fixture was skipped (go mod tidy offline failed: ${tidy.stderr.split("\n")[0]})`);
-      return;
+      throw new Error(`pr-review coverage docker tests: the go fixture cannot be built from the Go module cache offline (go mod tidy: ${tidy.stderr.split("\n")[0]}); ${WARM_FIX}`);
     }
     await write(work, { "pkg/broken/broken.go": brokenSource!, "pkg/broken/broken_test.go": brokenTest! });
     git(work, "init", "-q");
@@ -454,6 +457,8 @@ describe("measured coverage, TypeScript, under real Docker", () => {
   let ok = false;
   let result: Measured;
   let vitestVersion: string;
+  /** The platform the sandbox image's `npm ci` installs for, which the npm cache must hold every package of. */
+  let platform: NpmPlatform | undefined;
   const MATH = "export function classify(n: number): string {\n  if (n < 0) {\n    return \"negative\";\n  }\n  if (n === 0) {\n    return \"zero\";\n  }\n  return \"positive\";\n}\n\nexport function unused(n: number): number {\n  return n * 2;\n}\n";
   const TEST = "import { expect, it } from \"vitest\";\nimport { classify } from \"./math\";\n\nit(\"classifies\", () => {\n  expect(classify(-1)).toBe(\"negative\");\n  expect(classify(5)).toBe(\"positive\");\n});\n";
   const INDEX: Record<string, Fn[]> = { "src/math.ts": [["src/math.classify", 1, 9], ["src/math.unused", 11, 13]] };
@@ -462,10 +467,7 @@ describe("measured coverage, TypeScript, under real Docker", () => {
   const fixture = async (name: string, packageJson: unknown, lock: boolean, extra: Record<string, string> = {}): Promise<string> => {
     const dir = path.join(tmp, name);
     await write(dir, { "package.json": `${JSON.stringify(packageJson)}\n`, "src/math.ts": MATH, "src/math.test.ts": TEST, ".gitignore": "node_modules\n", ...extra });
-    if (lock) {
-      const r = spawnSync("npm", ["install", "--package-lock-only", "--offline", "--include=dev", "--ignore-scripts"], { cwd: dir, encoding: "utf8" });
-      if (r.status !== 0) return "";
-    }
+    if (lock) offlineLockfile(dir, (platform ??= imageNpmPlatform(tsImage!)));
     git(dir, "init", "-q");
     git(dir, "add", "-A");
     git(dir, "commit", "-q", "-m", "fixture");
@@ -475,11 +477,8 @@ describe("measured coverage, TypeScript, under real Docker", () => {
   beforeAll(async () => {
     if (!tsReady) return;
     vitestVersion = (JSON.parse(await readFile(path.join(repoRoot, "node_modules/vitest/package.json"), "utf8")) as { version: string }).version;
+    // Fails, naming the missing packages, when the npm cache cannot install the fixture offline in the container.
     work = await fixture("ts-work", { name: "fx", private: true, type: "module", devDependencies: { vitest: vitestVersion, "@vitest/coverage-v8": vitestVersion } }, true);
-    if (work === "") {
-      skipOrFail("pr-review coverage docker tests: the typescript fixture was skipped (the offline npm cache lacks vitest and @vitest/coverage-v8)");
-      return;
-    }
     ok = true;
     scratch = path.join(tmp, "ts-scratch");
     await mkdir(scratch, { recursive: true });
@@ -522,7 +521,7 @@ describe("measured coverage, TypeScript, under real Docker", () => {
     if (!ok) return;
     const dir = path.join(tmp, "ts-nested");
     await write(dir, { "frontend/package.json": `${JSON.stringify({ name: "fx", private: true, type: "module", devDependencies: { vitest: vitestVersion, "@vitest/coverage-v8": vitestVersion } })}\n`, "frontend/src/math.ts": MATH, "frontend/src/math.test.ts": TEST, ".gitignore": "node_modules\n" });
-    expect(spawnSync("npm", ["install", "--package-lock-only", "--offline", "--include=dev", "--ignore-scripts"], { cwd: path.join(dir, "frontend") }).status).toBe(0);
+    offlineLockfile(path.join(dir, "frontend"), (platform ??= imageNpmPlatform(tsImage!)));
     git(dir, "init", "-q");
     git(dir, "add", "-A");
     git(dir, "commit", "-q", "-m", "fixture");
