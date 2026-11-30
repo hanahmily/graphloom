@@ -8,7 +8,7 @@ import type { ExecutorDefinition } from "@graphloom/sdk";
 import { GITHUB_API_URL_ENV } from "./client.js";
 import { executors, GITHUB_EXECUTOR_VERSION } from "./executors.js";
 import { GITHUB_CREDENTIAL, GITHUB_EXECUTOR_IDS, githubBinding, githubExecutorPackage } from "./package.js";
-import { FAKE_VIEWER, startFakeGitHub, type FakeGitHub, type FakeIssue } from "./testing/fake-github.js";
+import { FAKE_VIEWER, startFakeGitHub, type FakeGitHub, type FakeIssue, type FakeTimelineEvent } from "./testing/fake-github.js";
 
 // Executors are exercised through the SDK contract only. Process isolation,
 // effect grants, and credential redaction belong to the host and are tested there.
@@ -151,6 +151,106 @@ describe("graphloom.github reads", () => {
     const result = await run(runner(server, { token: TOKEN }), "get-issue", { owner: "acme", repo: "app", number: 1 });
     expect(result.status).toBe("ok");
     expect(server.requests[0]?.authorization).toBe(`Bearer ${TOKEN}`);
+  });
+});
+
+describe("graphloom.github/list-issues assignee", () => {
+  const assigned: FakeIssue[] = [
+    { number: 1, title: "mine", state: "open", labels: [], assignee: "hanahmily" },
+    { number: 2, title: "theirs", state: "open", labels: [], assignee: "other" },
+    { number: 3, title: "nobody", state: "open", labels: [] },
+    { number: 4, title: "a pull", state: "open", labels: [], assignee: "hanahmily", pullRequest: true },
+  ];
+  const numbers = (r: Output) => (github(r).items as { number: number }[]).map((i) => i.number);
+
+  it("sends the login as GitHub's assignee filter and records it in the query", async () => {
+    const server = await fake({ issues: assigned });
+    const r = await run(runner(server), "list-issues", { owner: "acme", repo: "app", assignee: "hanahmily" });
+    expect(r.status).toBe("ok");
+    expect(numbers(r)).toEqual([1]);
+    expect(github(r).query).toMatchObject({ assignee: "hanahmily" });
+    expect(server.requests[0]?.path).toContain("assignee=hanahmily");
+  });
+
+  it("passes none and * through, and sends no filter when absent", async () => {
+    const server = await fake({ issues: assigned });
+    expect(numbers(await run(runner(server), "list-issues", { owner: "acme", repo: "app", assignee: "none" }))).toEqual([3]);
+    expect(numbers(await run(runner(server), "list-issues", { owner: "acme", repo: "app", assignee: "*" }))).toEqual([1, 2]);
+    const all = await run(runner(server), "list-issues", { owner: "acme", repo: "app" });
+    expect(numbers(all)).toEqual([1, 2, 3]);
+    expect(github(all).query).not.toHaveProperty("assignee");
+    expect(server.requests.at(-1)?.path).not.toContain("assignee");
+  });
+
+  it("rejects a malformed assignee before any request", async () => {
+    const server = await fake({ issues: assigned });
+    for (const assignee of ["", "a b", "-x", "x/y", "a&labels=b", "x".repeat(40), 7]) {
+      const r = await run(runner(server), "list-issues", { owner: "acme", repo: "app", assignee });
+      expect(r.summary, String(assignee)).toMatch(/input failed schema validation/);
+    }
+    const def = executors.find((e) => e.id === "graphloom.github/list-issues") as ExecutorDefinition;
+    expect(def.inputProblem!({ owner: "o", repo: "r", assignee: "a b" })).toMatch(/^assignee: /);
+    expect(def.inputProblem!({ owner: "o", repo: "r", assignee: "dependabot[bot]" })).toBeUndefined();
+    expect(server.requests).toHaveLength(0);
+  });
+});
+
+describe("graphloom.github/list-issue-timeline", () => {
+  const crossRef = (n: number, state: string, extra: Record<string, unknown> = {}) => ({
+    event: "cross-referenced",
+    created_at: "2026-09-02T00:00:00Z",
+    actor: { login: "octo" },
+    source: { type: "issue", issue: { number: n, state, html_url: `https://github.com/acme/app/pull/${n}`, repository: { full_name: "acme/app" }, ...extra } },
+  });
+  const events: FakeTimelineEvent[] = [
+    { event: "labeled", created_at: "2026-09-01T00:00:00Z" },
+    crossRef(10, "open", { pull_request: { merged_at: null } }),
+    crossRef(11, "closed", { pull_request: { merged_at: "2026-09-03T00:00:00Z" } }),
+    crossRef(12, "open"),
+    { event: "commented", created_at: "2026-09-03T00:00:00Z" },
+    { event: "closed", created_at: "2026-09-04T00:00:00Z", actor: { login: "octo" }, commit_id: "abc", state_reason: "completed" },
+  ];
+
+  it("returns only cross-reference and closed events, bounded to what a caller decides on", async () => {
+    const server = await fake({ issues });
+    server.timeline.set(1, events);
+    const r = await run(runner(server), "list-issue-timeline", { owner: "acme", repo: "app", number: 1 });
+    expect(r.status).toBe("ok");
+    const out = github(r);
+    expect(out.items).toEqual([
+      { event: "cross-referenced", createdAt: "2026-09-02T00:00:00Z", actor: "octo", source: { number: 10, repository: "acme/app", url: "https://github.com/acme/app/pull/10", state: "open", pullRequest: { merged: false, headRef: null } } },
+      { event: "cross-referenced", createdAt: "2026-09-02T00:00:00Z", actor: "octo", source: { number: 11, repository: "acme/app", url: "https://github.com/acme/app/pull/11", state: "closed", pullRequest: { merged: true, headRef: null } } },
+      { event: "cross-referenced", createdAt: "2026-09-02T00:00:00Z", actor: "octo", source: { number: 12, repository: "acme/app", url: "https://github.com/acme/app/pull/12", state: "open", pullRequest: null } },
+      { event: "closed", createdAt: "2026-09-04T00:00:00Z", actor: "octo", commitId: "abc", stateReason: "completed" },
+    ]);
+    expect(out.page).toMatchObject({ complete: true, nextCursor: null, excludedEvents: 2 });
+    expect(out.query).toEqual({ owner: "acme", repo: "app", number: 1, perPage: 30 });
+    expect(server.requests[0]?.path).toMatch(/^\/repos\/acme\/app\/issues\/1\/timeline\?/);
+  });
+
+  it("pages with cursors and reports the next one", async () => {
+    const server = await fake({ issues });
+    server.timeline.set(1, events);
+    const first = await run(runner(server), "list-issue-timeline", { owner: "acme", repo: "app", number: 1, perPage: 2, maxPages: 1 });
+    expect(github(first).page).toMatchObject({ complete: false, nextCursor: "2", pagesFetched: 1, perPage: 2 });
+    expect((github(first).items as unknown[]).length).toBe(1);
+    const rest = await run(runner(server), "list-issue-timeline", { owner: "acme", repo: "app", number: 1, perPage: 2, cursor: "2", maxPages: 10 });
+    expect(github(rest).page).toMatchObject({ complete: true });
+    expect((github(rest).items as unknown[]).length).toBe(3);
+  });
+
+  it("fails on an unknown issue, surfaces rate limits, and rejects malformed input", async () => {
+    const server = await fake({ issues });
+    const missing = await run(runner(server), "list-issue-timeline", { owner: "acme", repo: "app", number: 99 });
+    expect(missing.status).toBe("failed");
+    server.rateLimitNext(1, 120);
+    const limited = await run(runner(server), "list-issue-timeline", { owner: "acme", repo: "app", number: 1 });
+    expect(github(limited)).toMatchObject({ outcome: "rate-limited" });
+    const before = server.requests.length;
+    for (const input of [{ owner: "acme", repo: "app" }, { owner: "acme", repo: "app", number: "1" }, { owner: "acme", repo: "app", number: 0 }]) {
+      expect((await run(runner(server), "list-issue-timeline", input)).summary).toMatch(/input failed schema validation/);
+    }
+    expect(server.requests).toHaveLength(before);
   });
 });
 
@@ -634,7 +734,7 @@ describe("read executors declare their input shape", () => {
   const reads = executors.filter((e) => e.effect === "read") as ExecutorDefinition[];
 
   it("declares a shape, with an example its predicate accepts, for every read", () => {
-    expect(reads).toHaveLength(15);
+    expect(reads).toHaveLength(16);
     for (const def of reads) {
       expect(def.inputShape?.schema, def.id).toBeDefined();
       expect(def.inputSchema!(def.inputShape!.example), def.id).toBe(true);

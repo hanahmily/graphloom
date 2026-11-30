@@ -913,12 +913,15 @@ what a loop may read is visible to the operator.
 
 - **hub-janitor:** round 0 replies `{ candidates: [{ key: "day:<date from now>",
   taskArgs: [] }] }`. No reads.
-- **issue-fix:** round 0 replies `reads: [{ id: "p1", executor:
-  "graphloom.github/list-issues", input: { owner, repo, state, labels,
-  assignee, page: 1 } }]` from the profile's `issues` and `loop` sections.
-  Round 1 receives page 1; if full, asks page 2, else replies candidates
-  (pull requests dropped, issues older than `since` dropped, oldest first, key
-  `github:<owner>/<repo>#<n>`, `taskArgs` the issue reference).
+- **issue-fix:** round 0 replies `reads: [{ id: "first", executor:
+  "graphloom.github/list-issues", input: { owner, repo, state, assignee, perPage: 100,
+  maxPages: 1 } }]` from the profile's `issues` and `loop` sections (`labels` only when
+  `loop.labels.any` has one label). A round sees only the previous round's results, so
+  pages cannot be accumulated one a round: round 1 replies candidates when the first page
+  is complete, else reads pages 1 to 8 afresh (four reads of two pages), and round 2
+  replies with them all, or refuses a listing that still is not complete. Candidates:
+  pull requests dropped, `labels.any`/`none` and `since` applied, oldest first, key
+  `github:<owner>/<repo>#<n>`, `taskArgs` the issue reference `owner/repo#N`.
 - **Refusal:** a profile with no `loop.assignee` replies `{ refused: "profile
   <p> has no loop.assignee" }`.
 
@@ -1071,8 +1074,12 @@ Remaining:
    key's idempotency: the loop sees the key and starts nothing, the timer's
    submit is refused as a key conflict), after which the timer is removed.
    Decided: loops for repository graphs are deferred.
-2. **The issue-fix hook** (`loopCandidates` for issue-fix, with the `assignee`
-   read) and the loop file, `graphloom loop add`, the run ledger and the sink.
+2. **The issue-fix hook** (partly done: `loopCandidates` for issue-fix, with the
+   profile `loop` section and the `assignee` read, in issue-fix 0.19.0, tested
+   through the real evaluator against a fake GitHub). Remaining: the loop file and
+   `graphloom loop add` for issue-fix, which stays refused (loops for repository
+   graphs are deferred) until item 6's repositories map exists, then the run
+   ledger and the sink.
 3. **Hook protocol follow-ups**: generate the manifest `loop` key from
    `describe()` (today a bundle author writes it; only the CLI validates it, the
    controller and intake do not), and harden the hook sandbox with memory and
@@ -1080,8 +1087,8 @@ Remaining:
    directory (checked).
 4. **Repository mode `optional`** (a folder as the workspace, snapshotted):
    refused until a graph needs it, janitor design open point 1.
-5. **New `graphloom.github` reads**: `assignee` on `list-issues`, an issue
-   timeline read (issue-fix "Looping").
+5. **New `graphloom.github` reads** (done): `assignee` on `list-issues` and
+   `list-issue-timeline`, for the issue-fix Triage step (issue-fix "Looping").
 6. **Runner config `repositories` map** (slug to local path), which a loop for a
    repository graph needs, and enforcement of the loop file's `version` guard.
 7. **Worktree of a Triage-refused issue** stays until its run is purged by the
