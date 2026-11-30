@@ -21,7 +21,7 @@ import { clipKeep } from "./kit/escape.js";
 import { neutralize } from "./kit/post.js";
 import type { PullFile } from "./kit/snapshot.js";
 import { draftLedgerMeta, MAX_ITEM_TEXT } from "./publish.js";
-import type { FindingProof } from "./repro.js";
+import type { FindingProof, Repro } from "./repro.js";
 
 /** This head's entry in the review section, before its review is posted. */
 export interface ReviewHead {
@@ -81,6 +81,10 @@ export interface DraftedFinding {
   bucket?: "comment" | "judgment";
   proof?: FindingProof;
   proofHead?: string;
+  /** A proven finding's test, so a run on the same head that drafts it again shows the test that proves it. */
+  repro?: Repro;
+  /** The draft entry this finding is linked into (another aspect's finding on overlapping lines): it is posted, or not, with that one. */
+  linkedTo?: string;
   declared?: string;
   lead?: string;
   leadKind?: string;
@@ -91,6 +95,7 @@ export function draftedFindings(draft: Pick<Draft, "head" | "comments" | "judgme
   const { meta, closed } = draftLedgerMeta(draft, files);
   const entries = new Map([...draft.comments, ...draft.judgment].map((e) => [e.id, e] as const));
   const inComments = new Set(draft.comments.flatMap((e) => [e.id, ...(e.linked ?? [])]));
+  const linkedTo = new Map([...draft.comments, ...draft.judgment].flatMap((e) => (e.linked ?? []).map((id) => [id, e.id] as const)));
   const out: DraftedFinding[] = [];
   for (const f of draft.review.findings) {
     if (f.state === "dismissed") {
@@ -118,6 +123,8 @@ export function draftedFindings(draft: Pick<Draft, "head" | "comments" | "judgme
       text: clipKeep(neutralize(f.content), MAX_ITEM_TEXT),
       bucket: inComments.has(f.id) ? "comment" : "judgment",
       ...(f.kind === "behavioral" && f.proof !== undefined ? { proof: f.proof, proofHead: draft.head } : {}),
+      ...(f.kind === "behavioral" && f.proof?.state === "proven" && f.repro !== undefined ? { repro: f.repro } : {}),
+      ...(linkedTo.has(f.id) ? { linkedTo: linkedTo.get(f.id)! } : {}),
       declared: f.aspect,
       ...(f.lead !== undefined && f.leadKind !== undefined ? { lead: f.lead, leadKind: f.leadKind } : {}),
     });

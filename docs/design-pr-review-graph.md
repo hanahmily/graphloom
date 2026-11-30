@@ -2344,7 +2344,9 @@ review/ledger.md
   corrections; no label). A drafted entry also keeps what a later run needs to draft it
   again: `bucket` (`comment` or `judgment`, where the draft put it), `proof` and
   `proofHead` (a behavioral finding's proof and the head whose draft recorded it),
-  `declared` (the aspect the comment declared), and `lead` and `leadKind`. Publish makes
+  `repro` (a proven finding's test), `linkedTo` (the entry another aspect's finding on
+  overlapping lines was linked into), `declared` (the aspect the comment declared), and
+  `lead` and `leadKind`. Publish makes
   a posted one `open` and removes those fields; a "Needs your judgment" one stays
   `drafted` after the post. A drafted finding was never raised: no review lists it as
   an earlier item or counts it ([§9.3](#93-re-checking-earlier-findings)). Readers of
@@ -2473,8 +2475,11 @@ It was never raised, so its outcome is not an earlier item's:
 | `still_present` and confirmed, or disputed | one of this head's findings under its id (the aspect record's `carried`), drafted by the rules of [§8.4](#84-draft) from its recorded priority, kind, proof and lead and this verdict: a comment is posted as a **new** comment (not under "Earlier items", counted as a new open finding, its `head` becomes this one), a judgment entry stays `drafted` | its comment, like a new finding's |
 | Its file left the change or lies outside the scope, or it records no claim | not given and not recorded: it stays `drafted`, and its place (when found) still suppresses a new comment | not listed |
 
-A drafted proof is kept only on the head whose draft recorded it (the test is not run
-again): on another head a proven finding is unproven, "proven on `<sha7>` by a failing
+A drafted finding linked into another aspect's entry (`linkedTo`) that was posted is
+covered by the posted one: it is not given or posted on its own, and only suppresses
+its place; when that entry was not posted either, it is re-checked like any drafted
+finding. A drafted proof is kept, with its test (`repro`), only on the head whose draft
+recorded it (the test is not run again): on another head a proven finding is unproven, "proven on `<sha7>` by a failing
 test that was not run again on this head". A drafted finding of another aspect, like an
 open one, suppresses a new comment over its place. So a finding once drafted, a "Needs
 your judgment" one included, never comes back as a new finding with a new id (say a

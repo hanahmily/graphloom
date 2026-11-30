@@ -344,6 +344,8 @@ export interface DraftedPrior {
   /** Its proof as it was last drafted, and the head that draft was of: a proven one stays proven only on that head (the test is not run again). */
   proof?: FindingProof;
   proofHead?: string;
+  /** A proven finding's test: restored with its proof, so the comment still shows the test that proves it. */
+  repro?: Repro;
   /** The aspect the comment declared. */
   aspect?: Aspect;
   lead?: string;
@@ -977,7 +979,7 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
               : d.proof;
       const { proof: _settled, ...unproved } = rest;
       const settled = f.state === "pending" ? { state: "disputed" as const, notes: [note, ...f.notes, "it was not settled on this head"] } : { notes: [note, ...f.notes] };
-      return [{ ...unproved, carried: { head: d.head }, ...settled, ...(proof !== undefined ? { proof } : {}) }];
+      return [{ ...unproved, carried: { head: d.head }, ...settled, ...(proof !== undefined ? { proof } : {}), ...(proof?.state === "proven" && d.repro !== undefined ? { repro: d.repro } : {}) }];
     });
   if (phase === "verify") {
     if (verdicts === undefined) {

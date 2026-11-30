@@ -15,7 +15,7 @@ import { LEDGER_V1, LEDGER_V2, migrateV1 } from "./kit/ledgerv2.js";
 import { lineText, parsePatch } from "./kit/patch.js";
 import type { PullFile } from "./kit/snapshot.js";
 import type { EvidenceRecord } from "@graphloom/sdk";
-import type { FindingProof } from "./repro.js";
+import type { FindingProof, Repro } from "./repro.js";
 
 /**
  * The status an item carries in the ledger: open until a later head fixes it or a verifier withdraws it; `moved` and `superseded`
@@ -68,6 +68,10 @@ export interface DraftedItem {
   proof?: FindingProof;
   /** The head whose draft recorded `proof`. */
   proofHead?: string;
+  /** A proven finding's test. */
+  repro?: Repro;
+  /** The draft entry it was linked into: posted or not with that one. */
+  linkedTo?: string;
   /** The aspect the comment declared (`aspect` is the sweep's that raised it). */
   declared?: string;
   lead?: string;
@@ -169,6 +173,8 @@ function draftedOf(raw: Record<string, unknown>): DraftedItem {
     ...(raw.bucket === "comment" || raw.bucket === "judgment" ? { bucket: raw.bucket } : {}),
     ...(proof !== undefined ? { proof } : {}),
     ...(str(raw.proofHead) !== undefined ? { proofHead: str(raw.proofHead)! } : {}),
+    ...(isObject(raw.repro) && typeof raw.repro.text === "string" && typeof raw.repro.name === "string" && typeof raw.repro.dir === "string" ? { repro: raw.repro as unknown as Repro } : {}),
+    ...(str(raw.linkedTo) !== undefined ? { linkedTo: str(raw.linkedTo)! } : {}),
     ...(str(raw.declared) !== undefined ? { declared: str(raw.declared)! } : {}),
     ...(str(raw.lead) !== undefined ? { lead: str(raw.lead)! } : {}),
     ...(str(raw.leadKind) !== undefined ? { leadKind: str(raw.leadKind)! } : {}),

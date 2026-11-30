@@ -9,7 +9,8 @@
  * A drafted finding (an earlier run drafted it and did not post it) is given to its aspect's first pass like an open one, with what
  * its draft recorded, so that when it still holds it is drafted again under its id. One that cannot be judged on this head (its file
  * left the change or lies outside the scope, or it records no claim) is neither given nor settled: it was never raised, so nothing is
- * said of it, and it stays drafted in the ledger.
+ * said of it, and it stays drafted in the ledger. One linked into another aspect's entry that was posted is covered by the posted one:
+ * it only suppresses its place.
  */
 import { isAspect, type Aspect } from "./kit/aspects.js";
 import { LEAD_KINDS, type LeadKind } from "./leads.js";
@@ -44,6 +45,12 @@ export function aspectPrior(registry: PriorRegistry, aspect: Aspect, files: read
       continue;
     }
     const base = at(item);
+    // Linked into an entry that was posted: the posted one stands for it (re-checked, listed and counted as that one), so it is never posted on its own.
+    const by = drafted && item.drafted?.linkedTo !== undefined ? registry.items.find((x) => x.id === item.drafted!.linkedTo) : undefined;
+    if (by !== undefined && by.status !== "drafted") {
+      if (where.state === "found") out.suppress.push({ path: item.path, side: base.side, start: where.line, end: where.endLine });
+      continue;
+    }
     if (drafted) {
       // Never raised: judged only where it can be, and otherwise left as it is.
       if (where.state === "gone" || (item.text ?? "").trim() === "" || !scope.has(item.path)) {
@@ -80,6 +87,7 @@ function draftedPrior(item: PriorItem): DraftedPrior {
     head: item.head,
     ...(d.proof !== undefined ? { proof: d.proof } : {}),
     ...(d.proofHead !== undefined ? { proofHead: d.proofHead } : {}),
+    ...(d.repro !== undefined ? { repro: d.repro } : {}),
     ...(isAspect(d.declared) ? { aspect: d.declared } : {}),
     ...(d.lead !== undefined && isLeadKind(d.leadKind) ? { lead: d.lead, leadKind: d.leadKind } : {}),
   };

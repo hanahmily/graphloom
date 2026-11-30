@@ -202,6 +202,31 @@ describe("the registry and the sweeps read a drafted finding", () => {
     expect(other.suppress).toContainEqual({ path: "pkg/a.go", side: "RIGHT", start: 2, end: 2 });
   });
 
+  it("covers a drafted finding linked into an entry that was posted: it only suppresses its place, and is re-judged when that entry was not posted either", () => {
+    const posted = { id: "F1", origin: "round2", state: "open", path: "pkg/a.go", line: 2, aspect: "security", text: "posted", history: [] };
+    const linked = drafted("F2", { linkedTo: "F1" });
+    const covered = aspectPrior(registryOf({ schema: "graphloom-pr-ledger-v2", review: { findings: [posted, linked] } }), "correctness", [file("pkg/a.go")], new Set(["pkg/a.go"]));
+    expect(covered.given).toEqual([]);
+    expect(covered.suppress).toContainEqual({ path: "pkg/a.go", side: "RIGHT", start: 2, end: 2 });
+    const both = aspectPrior(registryOf({ schema: "graphloom-pr-ledger-v2", review: { findings: [drafted("F1", { aspect: "security" }), linked] } }), "correctness", [file("pkg/a.go")], new Set(["pkg/a.go"]));
+    expect(both.given.map((g) => g.id)).toEqual(["F2"]);
+  });
+
+  it("records a linked finding with the entry it is linked into, and a proven one with its test", async () => {
+    const { draftedFindings } = await import("../src/reviewledger.js");
+    const repro = { dir: "pkg", name: "TestX", text: "package pkg", expect: "assertion" as const, oracle: "the docs" };
+    const proof = { state: "proven" as const, record: { language: "go" as const, dir: "pkg", name: "TestX", expect: "assertion" as const, sha256: "s", runs: ["failed", "failed"] } };
+    const f = (id: string, aspect: string, over: Record<string, unknown> = {}) => ({ id, aspect, raisedBy: aspect, pass: 1, path: "pkg/a.go", side: "RIGHT", startLine: 2, endLine: 2, severity: "P1", kind: "behavioral", content: `claim ${id}`, suggestion: "", evidence: "", distinct: false, state: "confirmed", reaffirmed: [], notes: [], ...over });
+    const entry = { id: "F1", kind: "finding", aspects: ["correctness", "security"], severity: "P1", path: "pkg/a.go", side: "RIGHT", line: 2, anchored: true, body: "b", linked: ["F2"] };
+    const draft = { head: "h".repeat(40), comments: [entry], judgment: [], review: { findings: [f("F1", "correctness", { proof, repro }), f("F2", "security")] } } as never;
+    const out = draftedFindings(draft, [file("pkg/a.go")]);
+    expect(out[0]).toMatchObject({ id: "F1", bucket: "comment", proof: { state: "proven" }, proofHead: "h".repeat(40), repro });
+    expect(out[0]).not.toHaveProperty("linkedTo");
+    expect(out[1]).toMatchObject({ id: "F2", bucket: "comment", linkedTo: "F1" });
+    expect(out[1]).not.toHaveProperty("repro");
+    expect(registryOf({ schema: "graphloom-pr-ledger-v2", review: { findings: out.map((d) => ({ head: "h".repeat(40), ...d, history: [] })) } }).items[0]!.drafted).toMatchObject({ repro, proofHead: "h".repeat(40) });
+  });
+
   it("merges a draft into the section: new ones appended, a drafted one updated for this head, a posted one never rewritten", () => {
     const head = { sha: "b".repeat(40), context: { source: "prelude" as const }, round1: null, leads: { given: 0, raised: 0 } };
     const prior = { heads: [], findings: [drafted("F1"), { id: "F2", origin: "round2", state: "open", text: "posted", history: [] }] };

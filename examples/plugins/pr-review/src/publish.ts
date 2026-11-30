@@ -442,7 +442,7 @@ const note=(f,status,extra)=>{const keep=(Array.isArray(f.history)?f.history:[])
 for(const it of p.items){
 const fields=Object.assign({origin:it.origin,path:it.path,line:it.line,text:it.text},it.endLine?{endLine:it.endLine}:{},it.body?{body:it.body}:{},it.meta||{});
 let f=findings.find((x)=>x.id===it.id);
-if(f&&f.state==="drafted"){f.head=p.head;for(const k of ["bucket","proof","proofHead","declared","lead","leadKind"])delete f[k]}
+if(f&&f.state==="drafted"){f.head=p.head;for(const k of ["bucket","proof","proofHead","repro","linkedTo","declared","lead","leadKind"])delete f[k]}
 if(f){if(it.meta){delete f.anchorText;delete f.patchId;delete f.hunk;delete f.outdated}Object.assign(f,fields)}else{f=Object.assign({head:p.head,id:it.id},fields);findings.push(f)}
 f.state="open";f.github=gh(it);note(f,"open",it.repost?{reposted:true}:{});
 }
