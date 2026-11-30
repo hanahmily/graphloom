@@ -25,8 +25,8 @@ describe.skipIf(GO === undefined)("graphloom rehearse (L1) of issue-fix's Arbitr
       const env = await rehearsal.ready();
       const report = await rehearse(env.taskPath, { commands: "run", scenario });
       expect(report.verdict, JSON.stringify({ blocker: report.blocker, convergence: report.convergence })).toBe("ready");
-      expect(report.convergence.actual.path).toEqual(["fix", "review"]);
-      expect(report.convergence.actual.receipts.sort()).toEqual(["arbitrate", "fix", "review"]);
+      expect(report.convergence.actual.path).toEqual(["triage", "fix", "review"]);
+      expect(report.convergence.actual.receipts.sort()).toEqual(["arbitrate", "fix", "review", "triage"]);
       // B7: the recovery entries were the scenario's own, the hand-over and the settle, and nothing else.
       expect(report.boundaries.B7.status, JSON.stringify(report.boundaries.B7)).toBe("passed");
     }, 300_000);
@@ -39,7 +39,7 @@ describe.skipIf(GO === undefined)("graphloom rehearse (L1) of issue-fix's Arbitr
     // The run waits inside Arbitrate as the scenario expects: a final stop for the declared design-ruling approval.
     // B5 lists the review passes and the arbiter's result as pending on the operator, not stuck, so the verdict is ready.
     expect(report.convergence.met, JSON.stringify(report.convergence)).toBe(true);
-    expect(report.convergence.actual).toMatchObject({ status: "stopped", stopReason: "design ruling needs the operator", path: ["fix", "review"] });
+    expect(report.convergence.actual).toMatchObject({ status: "stopped", stopReason: "design ruling needs the operator", path: ["triage", "fix", "review"] });
     expect(report.boundaries.B5).toEqual({
       status: "passed",
       notes: [

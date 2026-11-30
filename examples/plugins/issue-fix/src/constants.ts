@@ -4,11 +4,21 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 
+/** The first node: reads GitHub and skips an issue that already has a pull request (docs/design-issue-fix-graph.md, "The delivery step"). */
+export const TRIAGE_STAGE = "triage";
 export const FIX_STAGE = "fix";
 export const REVIEW_STAGE = "review";
 /** The supervisor-only node that rules on a design conflict (docs/design-issue-fix-graph.md, "Arbitrate"). */
 export const ARBITRATE_STAGE = "arbitrate";
 
+/** Triage's requirement: the evidence that decides skip or proceed was read, and the decision recomputes from it. */
+export const REQUIREMENT_TRIAGE = "triaged";
+/**
+ * The result contract name Triage's pull request listing is recorded under. It exists only to anchor Triage's
+ * receipt to that read's content (`identityArtifactSchema`): without it a receipt over command-kind environment
+ * evidence anchors to the whole workspace candidate, and the first change Fix makes would invalidate Triage.
+ */
+export const TRIAGE_READ_CONTRACT = "triage-read-v1";
 export const REQUIREMENT_DECISIONS = "decisions-recorded";
 export const REQUIREMENT_REPRODUCES = "reproduces";
 export const REQUIREMENT_PASSES = "passes";
@@ -34,6 +44,8 @@ export const CODING_AGENT: ExecutorPin = { id: "graphloom.coding-agent/run", ver
 export const GET_ISSUE: ExecutorPin = { id: "graphloom.github/get-issue", version: "1" };
 export const LIST_ISSUE_COMMENTS: ExecutorPin = { id: "graphloom.github/list-issue-comments", version: "1" };
 export const GET_FILE: ExecutorPin = { id: "graphloom.github/get-file", version: "1" };
+export const LIST_ISSUE_TIMELINE: ExecutorPin = { id: "graphloom.github/list-issue-timeline", version: "1" };
+export const LIST_PULLS: ExecutorPin = { id: "graphloom.github/list-pulls", version: "1" };
 
 /** Corrections the graph dispatches itself in Fix before it asks the supervisor. */
 export const MAX_FIX_CORRECTIONS = 2;

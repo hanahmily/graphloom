@@ -100,6 +100,21 @@ function fixRunner(env: IssueFixFixture) {
 }
 
 describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go repository", () => {
+  it("skips an issue that a pull request already references: the run succeeds at Triage with no agent job, on the real controller (0.20.0)", async () => {
+    const env = await makeEnv();
+    env.github.timeline.set(14111, [
+      { event: "cross-referenced", created_at: "2026-11-01T00:00:00Z", actor: { login: "dev" }, source: { issue: { number: 77, state: "open", html_url: "https://github.com/apache/skywalking/pull/77", pull_request: { merged_at: null }, repository: { full_name: "apache/skywalking" } } } },
+    ]);
+    const { runner, agentJobs } = fixRunner(env);
+    const report = await createController().run({ taskPath: env.taskPath, runner, stateRoot: env.stateRoot, runId: "bydb-14111-skip" });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded", stopReason: "complete" });
+    const state = await loadRunState(report.stateDir);
+    expect(state.receipts.filter((r) => r.valid).map((r) => `${r.stageId}/${r.requirementId}`)).toEqual(["triage/triaged"]);
+    expect(agentJobs).toEqual([]);
+    // The run's result names the pull request.
+    expect(report.blocker).toBe("skipped: pull request #77 (open, cross-reference) already exists for apache/skywalking#14111");
+  }, 60_000);
+
   it("checks the environment, plans and fixes the issue with RED and GREEN proof, reviews the code, and delivers a local branch", async () => {
     const env = await makeEnv();
     const { runner, agentJobs } = fixRunner(env);
@@ -118,6 +133,7 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
     expect(state.intake.config).toMatchObject({ path: "banyandb-fixture.json", sha256: createHash("sha256").update(await readFile(env.configPath!)).digest("hex") });
     expect(state.definition.environment!.pinnedFiles).toEqual([{ path: "CONTRIBUTING.md", sha256: env.contributingSha256 }]);
     expect(state.receipts.filter((r) => r.valid).map((r) => `${r.stageId}/${r.requirementId}`)).toEqual([
+      "triage/triaged",
       "fix/decisions-recorded",
       "fix/reproduces",
       "fix/passes",
@@ -126,7 +142,8 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
       "fix/changelog-entry",
       "review/code-review",
     ]);
-    expect(new Set(state.receipts.map((r) => r.candidateDigest))).toEqual(new Set([state.candidateDigest]));
+    // Triage's receipt rests on GitHub reads made before Fix changed anything: it names the base, and stays valid.
+    expect(new Set(state.receipts.filter((r) => r.stageId !== "triage").map((r) => r.candidateDigest))).toEqual(new Set([state.candidateDigest]));
     // The preflight checked the agents runner.json names, in the login directories it names.
     expect([...new Set((await readFile(env.agentCalls, "utf8")).trim().split("\n"))]).toEqual([
       `codex --version CODEX_HOME=${env.agentConfig.codex.codexHome}`,
@@ -258,7 +275,8 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
     });
     expect(paused, `${paused.stopReason}: ${paused.blocker}`).toMatchObject({ status: "stopped", stopReason: "paused", blocker: "before implementing" });
     expect(first.agentJobs.map((j) => j.purpose)).toEqual(["diagnostic"]);
-    expect(paused.receipts.filter((r) => r.valid)).toEqual([]);
+    // Only Triage's receipt: no Fix requirement is accepted yet.
+    expect(paused.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["triage"]);
 
     const second = fixRunner(env);
     const resumed = await createController().resume({
@@ -379,7 +397,7 @@ describe("the shipped issue-fix example tasks", () => {
     });
     try {
       const described = await host.describe({ runId: "example", operationId: "describe", expectedStateRevision: 0 });
-      expect(described.ok && described.value.stages[0]!.requirementIds).toEqual(fix);
+      expect(described.ok && described.value.stages.find((s) => s.id === "fix")!.requirementIds).toEqual(fix);
       // The task names no budgets: the run starts with the profile's own (#150).
       expect(intake.task.budgets).toBeUndefined();
       const shipped = (JSON.parse(intake.config!.text) as { budgets: Record<string, number> }).budgets;

@@ -639,3 +639,10 @@ export function listAnd(items: readonly string[]): string {
   if (items.length <= 1) return items.join("");
   return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
+
+/** The issue the request names: `owner/repo#N` for the profile's issue repository, or the first `#N`. */
+export function requestedIssue(request: string, profile: Profile): number | undefined {
+  const repo = `${profile.issues.owner}/${profile.issues.repo}`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`${repo}#(\\d+)`).exec(request) ?? /#(\d+)\b/.exec(request);
+  return match !== null ? Number(match[1]) : undefined;
+}

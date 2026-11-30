@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
+import { triageQueries } from "../src/triage.js";
 import type { AgentSessionView, EvidenceRecord, GraphDecision, JobSpec, Receipt, RunView, Validator } from "@graphloom/sdk";
 import {
   acceptanceItems,
@@ -167,6 +168,14 @@ interface Scenario {
    */
   supervisorWorkAfterFix?: boolean;
   issueBody?: string;
+  /** Triage's fake GitHub: the issue's state, its timeline's events and the repository's pull requests (the executors' item shapes). */
+  issueState?: string;
+  timeline?: Array<Record<string, unknown>>;
+  timelineComplete?: boolean;
+  pulls?: Array<Record<string, unknown>>;
+  pullsComplete?: boolean;
+  /** The first this many reads by each executor id fail, as a rate limit or a network error does. */
+  failTriageReads?: Record<string, number>;
   /** What a fake GitHub serves for a context document, by "owner/name:path"; a file not listed (or null) is not found. */
   contextFiles?: Record<string, string | null>;
   comments?: Array<{ author: string; createdAt: string; body: string }>;
@@ -237,7 +246,9 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
   // decisions-recorded anchors to the plan's own content (identityArtifactSchema
   // in the real graph), not the workspace candidate — an implementer edit must
   // not invalidate an already-accepted plan.
-  const identityFor = (requirementId: string): string => (requirementId === "decisions-recorded" ? planDigest : digest);
+  // The triage receipt rests on GitHub reads, not the workspace: it never goes stale.
+  const identityFor = (requirementId: string): string => (requirementId === "decisions-recorded" ? planDigest : requirementId === "triaged" ? "d0" : digest);
+  const failedTriage: Record<string, number> = {};
   let implemented = 0;
   let changed = 0;
   let candidates = 0;
@@ -296,8 +307,22 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
   function run(job: JobSpec, op: string): void {
     jobs.push(job);
     const input = job.input as { commands?: Array<{ id: string; argv: string[] }>; number?: number } | undefined;
+    const triageId = job.executor?.id;
+    if (job.stageId === "triage" && triageId !== undefined && (failedTriage[triageId] ?? 0) < (scenario.failTriageReads?.[triageId] ?? 0)) {
+      failedTriage[triageId] = (failedTriage[triageId] ?? 0) + 1;
+      record("other", { executorFailure: { operationId: op, stageId: job.stageId, attempt: 1, executor: job.executor, status: "failed", summary: "GitHub answered 403: rate limit exceeded" } }, job, op);
+      return;
+    }
+    if (triageId === "graphloom.github/list-issue-timeline") {
+      record("other", { github: { operation: "list-issue-timeline", query: job.input, items: scenario.timeline ?? [], page: { complete: scenario.timelineComplete ?? true } } }, job, op);
+      return;
+    }
+    if (triageId === "graphloom.github/list-pulls") {
+      record("other", { github: { operation: "list-pulls", query: job.input, items: scenario.pulls ?? [], page: { complete: scenario.pullsComplete ?? true } } }, job, op);
+      return;
+    }
     if (job.executor?.id === "graphloom.github/get-issue") {
-      record("other", { github: { item: { number: input!.number, title: "Scheduler reports long actions as timed out", state: "open", url: "u", labels: [], body: scenario.issueBody ?? "Backups longer than five minutes are reported as action timed out." } } }, job, op);
+      record("other", { github: { query: job.input, item: { number: input!.number, title: "Scheduler reports long actions as timed out", state: scenario.issueState ?? "open", url: "u", labels: [], body: scenario.issueBody ?? "Backups longer than five minutes are reported as action timed out." } } }, job, op);
       return;
     }
     if (job.executor?.id === "graphloom.github/get-file") {
@@ -485,11 +510,11 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       const history = evidence.filter((e) => e.candidateDigest !== undefined && e.candidateDigest !== digest);
       const results = stage.requirementIds.map((requirementId) => {
         const binding = definition.defaultValidators.find((b) => b.requirementId === requirementId)!;
-        return { requirementId, binding, result: validatorById(binding.validatorId)!.evaluate({ requirementId, statement: "s", evidence: visible, history, candidateDigest: digest, config }) };
+        return { requirementId, binding, result: validatorById(binding.validatorId)!.evaluate({ requirementId, statement: "s", evidence: visible, history, candidateDigest: digest, config, request }) };
       });
       const failure = results.find((r) => r.result.status !== "passed");
       if (failure !== undefined) throw new Error(`validate ${stage.id} failed: ${failure.requirementId}: ${failure.result.reason}`);
-      for (const r of results) receipts.push({ id: `rcpt-${receipts.length + 1}`, stageId: stage.id, requirementId: r.requirementId, validatorBinding: r.binding, candidateFingerprint: "fp", evidenceRefs: [], valid: true, candidateDigest: identityFor(r.requirementId) });
+      for (const r of results) receipts.push({ id: `rcpt-${receipts.length + 1}`, stageId: stage.id, requirementId: r.requirementId, validatorBinding: r.binding, candidateFingerprint: "fp", evidenceRefs: stage.id === "triage" ? visible.filter((e) => (e.payload as { producer?: { stageId?: string } }).producer?.stageId === "triage").map((e) => e.ref) : [], valid: true, candidateDigest: identityFor(r.requirementId) });
       if (scenario.resumeAfterFix === true && stage.id === "fix") resumeAt();
       if (scenario.supervisorWorkAfterFix === true && stage.id === "fix") {
         const free: JobSpec = { stageId: "fix", kind: "agent", purpose: "work", instruction: "supervisor work", readOnly: false };
@@ -564,7 +589,7 @@ const assignment = (job: JobSpec | undefined) => (job!.input as { assignment: st
 describe("issue-fix graph under the banyandb profile", () => {
   it("declares the contributor checklist the controller checks before any job", () => {
     const definition = createGraph().describe(BANYANDB);
-    expect(definition.stages.map((s) => s.id)).toEqual(["fix", "review", "arbitrate"]);
+    expect(definition.stages.map((s) => s.id)).toEqual(["triage", "fix", "review", "arbitrate"]);
     expect(definition.environment).toEqual(ENVIRONMENT);
     expect(ENVIRONMENT.checks!.map((c) => c.id)).toEqual(["go", "git", "ocr", "codex", "claude", "make", "check-req", "node"]);
     // `make generate` split per project so each output is cached on its own inputs (#174).
@@ -629,9 +654,14 @@ describe("issue-fix graph under the banyandb profile", () => {
     const { decision, jobs } = simulate({});
     expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
 
-    const [issue, comments, plan, implement, candidate, red, full, codeReview, deliver] = jobs;
+    const [issue, timeline, pulls, comments, plan, implement, candidate, red, full, codeReview, deliver] = jobs;
     expect(issue!.executor!.id).toBe("graphloom.github/get-issue");
     expect(issue!.input).toMatchObject({ owner: "apache", repo: "skywalking", number: ISSUE });
+    // Triage reads before Fix: the issue (Fix reuses it), its timeline, and the repository's pull requests of every state.
+    expect([issue, timeline, pulls].map((j) => j!.stageId)).toEqual(["triage", "triage", "triage"]);
+    expect(timeline!.executor!.id).toBe("graphloom.github/list-issue-timeline");
+    expect(pulls!.executor!.id).toBe("graphloom.github/list-pulls");
+    expect(pulls!.input).toMatchObject({ state: "all", owner: "apache", repo: "skywalking-banyandb" });
     expect(comments!.executor!.id).toBe("graphloom.github/list-issue-comments");
 
     expect(plan).toMatchObject({ jobId: "implementer", kind: "agent", purpose: "diagnostic", readOnly: true, input: { harness: "claude-code" } });
@@ -639,7 +669,7 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(assignment(plan)).toContain("It should not be an error.");
     expect(assignment(plan)).toContain("names each caller and lifecycle path that depends on the old behaviour");
 
-    expect(implement).toMatchObject({ jobId: "implementer", purpose: "work", continueFrom: "op-2", input: { harness: "claude-code" } });
+    expect(implement).toMatchObject({ jobId: "implementer", purpose: "work", continueFrom: "op-5", input: { harness: "claude-code" } });
     expect(implement!.writeScope).toEqual([".", "!api/proto", "!go.mod", "!go.sum", "!.github"]);
 
     expect(candidate).toMatchObject({ kind: "command", readOnly: true, checkout: { from: "candidate" } });
@@ -984,7 +1014,7 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(work).toHaveLength(2);
     // The reentry asks the implementer's own session for a fresh pass, carrying
     // code review's confirmed findings, instead of a plan revision in between.
-    expect(work[1]!.continueFrom).toBe(`op-${jobs.indexOf(work[0]!)}`);
+    expect(work[1]!.continueFrom).toBe(`op-${jobs.indexOf(work[0]!) + 1}`);
     const correction = assignment(work[1]);
     expect(correction).toContain("Code review of your previous change found 1 critical or high defect(s), each confirmed by an independent verifier:");
     expect(correction).toContain("I1 [open] pkg/timestamp/scheduler.go:88-95 (high, bug): Close now waits forever");
@@ -1158,8 +1188,8 @@ describe("issue-fix graph under the banyandb profile", () => {
     const correction = (work[1]!.input as { assignment: string }).assignment;
     expect(correction).toContain("lint exited 2");
     expect(correction).toContain("scheduler.go:12: unused variable");
-    expect(work[0]!.continueFrom).toBe("op-2");
-    expect(work[1]!.continueFrom).toBe("op-3");
+    expect(work[0]!.continueFrom).toBe("op-5");
+    expect(work[1]!.continueFrom).toBe("op-6");
     // The cheap tier failed, so the first round never reached the full tier; the corrected change runs both.
     expect(candidateJobs(jobs).map(jobTier)).toEqual(["cheap", "cheap", "full"]);
   });
@@ -2307,7 +2337,7 @@ describe("the issues file", () => {
     const run = simulate({ codeReviews: [reviewed([HANG]), priorPass({ I1: "still_present" })] });
     expect(run.decision.action).toMatchObject({ type: "supervise" });
     const definition = createGraph().describe(BANYANDB);
-    const receipts = run.receipts.filter((r) => r.stageId === "fix");
+    const receipts = run.receipts.filter((r) => r.stageId === "fix" || r.stageId === "triage");
     const view = (generation: number, evidence: EvidenceRecord[]): RunView => ({
       runId: "run",
       task: { request: `Fix apache/skywalking#${ISSUE}.`, repo: "../skywalking-banyandb" },
@@ -3118,5 +3148,288 @@ describe("the banyandb-ql profile and its benchmark gates (#197)", () => {
     expect(deliverArgs(passing.jobs).body).toContain("## Benchmark");
     const failing = run([{ "bench-gates": { stdout: envelope(benchReport((r) => void (gates(r).failedTimedCalls!.count = 1))) } }]);
     expect(failing.decision.action.type).toBe("supervise");
+  });
+});
+
+describe("Triage, the graph's first node (0.20.0)", () => {
+  const SKIPPED = (decision: GraphDecision) => decision.action as { type: string; stop?: { reason: string; blocker?: string; evidenceRefs?: string[] } };
+  /** A timeline event: `number` cross-references the issue, from a pull request or a plain issue. */
+  const crossRef = (number: number, state: string, o: { merged?: boolean; plain?: boolean; repository?: string } = {}) => ({
+    event: "cross-referenced",
+    createdAt: "2026-11-01T00:00:00Z",
+    actor: "dev",
+    source: {
+      number,
+      repository: o.repository ?? "apache/skywalking",
+      url: `https://github.com/apache/skywalking/pull/${number}`,
+      state,
+      pullRequest: o.plain === true ? null : { merged: o.merged === true, headRef: null },
+    },
+  });
+  const pull = (number: number, ref: string, state = "open", merged = false, owner = "apache") => ({ number, state, merged, head: { ref, sha: "abc", label: `${owner}:${ref}` }, base: { ref: "main", sha: "def", label: "apache:main" } });
+  const reads = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "triage").map((j) => j.executor!.id.split("/")[1]);
+  const skipped = (scenario: Scenario) => {
+    const run = simulate(scenario);
+    expect(SKIPPED(run.decision)).toMatchObject({ type: "stop", stop: { reason: "complete", blocker: run.decision.reason } });
+    // No agent ran and nothing was delivered: three reads and the validation.
+    expect(run.jobs.map((j) => j.executor!.id)).toEqual(["graphloom.github/get-issue", "graphloom.github/list-issue-timeline", "graphloom.github/list-pulls"]);
+    expect(run.receipts.map((r) => `${r.stageId}/${r.requirementId}`)).toEqual(["triage/triaged"]);
+    return run;
+  };
+
+  it("reads the issue, its timeline and every pull request before Fix, and proceeds when there is none", () => {
+    const run = simulate({ pulls: [pull(5, "someone/else")], timeline: [crossRef(9, "open", { plain: true })] });
+    expect(reads(run.jobs)).toEqual(["get-issue", "list-issue-timeline", "list-pulls"]);
+    expect(run.jobs[1]!.input).toEqual({ owner: "apache", repo: "skywalking", number: ISSUE, perPage: 100, maxPages: 5 });
+    // The pull requests are read where the delivered one is opened: the task repository (profile project), not the tracker.
+    expect(run.jobs[2]!.input).toEqual({ owner: "apache", repo: "skywalking-banyandb", state: "all", perPage: 100, maxPages: 3 });
+    expect(run.jobs.every((j) => j.executor === undefined || j.executor.id.startsWith("graphloom.github/") || j.executor.id === "graphloom.coding-agent/run")).toBe(true);
+    expect(run.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(run.receipts.map((r) => r.stageId)).toContain("fix");
+    // The receipt says what it decided, from the evidence.
+    expect(run.receipts[0]).toMatchObject({ stageId: "triage", requirementId: "triaged" });
+  });
+
+  it("skips an issue with an open pull request that cross-references it, naming the pull request", () => {
+    const run = skipped({ timeline: [crossRef(77, "open")] });
+    expect(run.decision.reason).toBe("skipped: pull request #77 (open, cross-reference) already exists for apache/skywalking#14111");
+    expect(SKIPPED(run.decision).stop!.evidenceRefs).toHaveLength(3);
+  });
+
+  it("skips an issue whose pull request is merged", () => {
+    expect(skipped({ timeline: [crossRef(78, "closed", { merged: true })] }).decision.reason).toContain("pull request #78 (merged, cross-reference)");
+  });
+
+  it("skips an issue whose pull request was closed without merging", () => {
+    expect(skipped({ timeline: [crossRef(79, "closed")] }).decision.reason).toContain("pull request #79 (closed, cross-reference)");
+  });
+
+  it("skips an issue with a pull request on the branch the graph delivers, with no cross-reference (a private reference keeps the number out)", () => {
+    const run = skipped({ pulls: [pull(80, `fix/${ISSUE}`)] });
+    expect(run.decision.reason).toBe("skipped: pull request #80 (open, head-branch) already exists for apache/skywalking#14111");
+    // A branch for another issue is not this issue's pull request.
+    expect(simulate({ pulls: [pull(81, `fix/${ISSUE + 1}`), pull(82, `rehearsal/x/fix-${ISSUE}`)] }).receipts.map((r) => r.stageId)).toContain("fix");
+  });
+
+  it("names one pull request found both ways once, and counts the rest", () => {
+    const run = skipped({ timeline: [crossRef(80, "open"), crossRef(81, "open"), crossRef(82, "open"), crossRef(83, "closed", { merged: true }), crossRef(90, "open", { plain: true })], pulls: [pull(80, `fix/${ISSUE}`)] });
+    expect(run.decision.reason).toBe("skipped: pull requests #80 (open, cross-reference and head-branch), #81 (open, cross-reference), #82 (open, cross-reference) and 1 more already exist for apache/skywalking#14111");
+  });
+
+  it("skips a closed issue, and says so beside a pull request", () => {
+    expect(skipped({ issueState: "closed" }).decision.reason).toBe("skipped: apache/skywalking#14111 is closed");
+    expect(skipped({ issueState: "closed", timeline: [crossRef(77, "closed", { merged: true })] }).decision.reason).toContain("; the issue is closed");
+  });
+
+  it("ignores a cross-reference from a plain issue, and names a pull request from another repository by it", () => {
+    expect(simulate({ timeline: [crossRef(9, "open", { plain: true })] }).receipts.map((r) => r.stageId)).toContain("fix");
+    expect(skipped({ timeline: [crossRef(12, "open", { repository: "someone/fork" })] }).decision.reason).toContain("pull request someone/fork#12 (open, cross-reference)");
+  });
+
+  it("never proceeds on a read it did not get: a failed read is retried, then handed to the supervisor", () => {
+    const once = simulate({ failTriageReads: { "graphloom.github/list-pulls": 1 } });
+    expect(reads(once.jobs)).toEqual(["get-issue", "list-issue-timeline", "list-pulls", "list-pulls"]);
+    expect(once.receipts.map((r) => r.stageId)).toContain("fix");
+    const twice = simulate({ failTriageReads: { "graphloom.github/list-issue-timeline": 2 } });
+    expect(reads(twice.jobs)).toEqual(["get-issue", "list-issue-timeline", "list-issue-timeline"]);
+    expect(twice.decision.action).toMatchObject({ type: "supervise" });
+    expect(JSON.stringify(twice.decision.action)).toContain("rate limit exceeded");
+    expect(twice.receipts).toEqual([]);
+    expect(twice.jobs.some((j) => j.kind === "agent")).toBe(false);
+  });
+
+  it("retries a failure from before the operator's resume rather than stopping on it", () => {
+    const view = (evidence: EvidenceRecord[], resume?: RunView["resume"]): RunView => ({
+      runId: "run",
+      task: { request: `Fix apache/skywalking#${ISSUE}.`, repo: "../r" },
+      current: { stageId: "triage", attempt: 1 },
+      receipts: [],
+      evidence,
+      outstanding: [],
+      budgets: { agentInvocations: 8, jobs: 8, decisions: 8, corrections: 8 },
+      validatorBindings: [],
+      generation: 3,
+      stateRevision: 1,
+      activeVersion: "issue-fix@0.20.0",
+      config: BANYANDB,
+      ...(resume !== undefined ? { resume } : {}),
+    });
+    const failure = (ref: string, generation: number): EvidenceRecord => ({
+      ref,
+      kind: "other",
+      generation,
+      payload: { executorFailure: { operationId: ref, stageId: "triage", attempt: 1, executor: { id: "graphloom.github/get-issue", version: "1" }, status: "failed", summary: "GitHub answered 502" }, producer: { operationId: ref, stageId: "triage", purpose: "diagnostic", readOnly: true, kind: "command", executorId: "graphloom.github/get-issue" } },
+    });
+    const failures = [failure("f1", 1), failure("f2", 1)];
+    expect(advanceFix(view(failures)).action).toMatchObject({ type: "supervise" });
+    expect(advanceFix(view(failures, { generation: 3, at: "2026-11-30T00:00:00.000Z", pluginUpdated: false })).action).toMatchObject({ type: "dispatch", job: { stageId: "triage" } });
+  });
+
+  it("escalates a timeline that stopped before its last page when no pull request was found, but skips on one it did find", () => {
+    const partial = simulate({ timelineComplete: false });
+    expect(partial.decision.action).toMatchObject({ type: "supervise" });
+    expect(JSON.stringify(partial.decision.action)).toContain("stopped before its last page");
+    expect(partial.receipts).toEqual([]);
+    skipped({ timelineComplete: false, timeline: [crossRef(77, "open")] });
+  });
+
+  it("notes a pull request listing that stopped early, but proceeds on it", () => {
+    const run = simulate({ pullsComplete: false });
+    expect(run.receipts.find((r) => r.stageId === "triage")).toBeDefined();
+    expect(run.receipts.map((r) => r.stageId)).toContain("fix");
+  });
+
+  it("is never repeated once accepted: a resumed run goes on without reading again, and a skip stays a skip", () => {
+    const run = simulate({ timeline: [crossRef(77, "open")] });
+    const definition = createGraph().describe(BANYANDB);
+    const view = (receipts: Receipt[]): RunView => ({
+      runId: "run",
+      task: { request: `Fix apache/skywalking#${ISSUE}.`, repo: "../r" },
+      current: { stageId: "triage", attempt: 1 },
+      receipts,
+      evidence: run.evidence,
+      outstanding: [],
+      budgets: { agentInvocations: 8, jobs: 8, decisions: 8, corrections: 8 },
+      validatorBindings: definition.defaultValidators,
+      generation: 4,
+      stateRevision: 9,
+      activeVersion: "issue-fix@0.20.0",
+      config: BANYANDB,
+      resume: { generation: 4, at: "2026-11-30T00:00:00.000Z", pluginUpdated: false },
+      topology: { start: "triage", terminal: ["triage", "review"], edges: definition.edges!, implicit: false, path: [{ stageId: "triage", attempt: 1 }] },
+    });
+    expect(advanceFix(view(run.receipts)).action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    // Not accepted yet: the reads already made are used, not repeated.
+    expect(advanceFix(view([])).action).toMatchObject({ type: "validate", validate: { stageId: "triage" } });
+  });
+
+  it("proceeds from an accepted Triage to Fix on a topology view", () => {
+    const run = simulate({});
+    const definition = createGraph().describe(BANYANDB);
+    const view: RunView = {
+      runId: "run",
+      task: { request: `Fix apache/skywalking#${ISSUE}.`, repo: "../r" },
+      current: { stageId: "triage", attempt: 1 },
+      receipts: run.receipts.filter((r) => r.stageId === "triage"),
+      evidence: run.evidence.filter((e) => (e.payload as { producer?: { stageId?: string } }).producer?.stageId === "triage"),
+      outstanding: [],
+      budgets: { agentInvocations: 8, jobs: 8, decisions: 8, corrections: 8 },
+      validatorBindings: definition.defaultValidators,
+      generation: 1,
+      stateRevision: 4,
+      activeVersion: "issue-fix@0.20.0",
+      config: BANYANDB,
+      topology: { start: "triage", terminal: ["triage", "review"], edges: definition.edges!, implicit: false, path: [{ stageId: "triage", attempt: 1 }] },
+    };
+    const decision = advanceFix(view);
+    expect(decision.action).toMatchObject({ type: "dispatch", job: { stageId: "fix", executor: { id: "graphloom.github/list-issue-comments" } } });
+  });
+
+  it("reads the pull requests from the task repository, the timeline and the issue from the tracker; a project that is no slug falls back to the tracker", () => {
+    const q = triageQueries(PROFILE, ISSUE);
+    expect(q.issue).toMatchObject({ owner: "apache", repo: "skywalking" });
+    expect(q.timeline).toMatchObject({ owner: "apache", repo: "skywalking" });
+    expect(q.pulls).toMatchObject({ owner: "apache", repo: "skywalking-banyandb" });
+    expect(triageQueries({ ...PROFILE, project: "not a slug" }, ISSUE).pulls).toMatchObject({ owner: "apache", repo: "skywalking" });
+  });
+
+  it("does not count a pull request on fix/<issue> from another owner's fork", () => {
+    expect(simulate({ pulls: [pull(83, `fix/${ISSUE}`, "open", false, "someone")] }).receipts.map((r) => r.stageId)).toContain("fix");
+    expect(skipped({ pulls: [pull(84, `fix/${ISSUE}`)] }).decision.reason).toContain("#84 (open, head-branch)");
+  });
+
+  it("restarts at Triage on a new candidate identity by reading again, instead of looping on stale reads", () => {
+    const stale = simulate({}).evidence.filter((e) => (e.payload as { producer?: { stageId?: string } }).producer?.stageId === "triage").map((e) => ({ ...e, candidateDigest: "old" }));
+    const view: RunView = {
+      runId: "run",
+      task: { request: `Fix apache/skywalking#${ISSUE}.`, repo: "../r" },
+      current: { stageId: "triage", attempt: 1 },
+      receipts: [],
+      evidence: stale,
+      outstanding: [],
+      budgets: { agentInvocations: 8, jobs: 8, decisions: 8, corrections: 8 },
+      validatorBindings: createGraph().describe(BANYANDB).defaultValidators,
+      generation: 2,
+      stateRevision: 4,
+      activeVersion: "issue-fix@0.20.0",
+      config: BANYANDB,
+      candidateDigest: "new",
+    };
+    expect(advanceFix(view).action).toMatchObject({ type: "dispatch", job: { stageId: "triage", executor: { id: "graphloom.github/get-issue" } } });
+    expect(advanceFix({ ...view, candidateDigest: "old" }).action).toMatchObject({ type: "validate", validate: { stageId: "triage" } });
+  });
+
+  it("decides a skip from the accepted receipt's evidence: a later read cannot turn an accepted proceed into a skip", () => {
+    const run = simulate({});
+    const definition = createGraph().describe(BANYANDB);
+    const triageEvidence = run.evidence.filter((e) => (e.payload as { producer?: { stageId?: string } }).producer?.stageId === "triage");
+    const receipt = run.receipts.find((r) => r.stageId === "triage")!;
+    expect(receipt.evidenceRefs).toHaveLength(3);
+    const later: EvidenceRecord = {
+      ref: "ev-later",
+      kind: "other",
+      generation: 2,
+      payload: { github: { query: { owner: "apache", repo: "skywalking", number: ISSUE }, items: [crossRef(77, "open")], page: { complete: true } }, producer: { operationId: "op-later", stageId: "triage", purpose: "diagnostic", readOnly: true, kind: "command", executorId: "graphloom.github/list-issue-timeline" } },
+    };
+    const view: RunView = {
+      runId: "run",
+      task: { request: `Fix apache/skywalking#${ISSUE}.`, repo: "../r" },
+      current: { stageId: "triage", attempt: 1 },
+      receipts: [receipt],
+      evidence: [...triageEvidence, later],
+      outstanding: [],
+      budgets: { agentInvocations: 8, jobs: 8, decisions: 8, corrections: 8 },
+      validatorBindings: definition.defaultValidators,
+      generation: 2,
+      stateRevision: 4,
+      activeVersion: "issue-fix@0.20.0",
+      config: BANYANDB,
+      topology: { start: "triage", terminal: ["triage", "review"], edges: definition.edges!, implicit: false, path: [{ stageId: "triage", attempt: 1 }] },
+    };
+    expect(advanceFix(view).action).toMatchObject({ type: "dispatch", job: { stageId: "fix" } });
+  });
+
+  describe("the triage-decision validator", () => {
+    const validator = validatorById("triage-decision")!;
+    const evidence = (o: { timeline?: unknown[]; pulls?: unknown[]; state?: string; complete?: boolean } = {}): EvidenceRecord[] => {
+      const rec = (id: string, github: Record<string, unknown>): EvidenceRecord => ({
+        ref: `t-${id}`,
+        kind: "other",
+        payload: { github, producer: { operationId: `op-${id}`, stageId: "triage", purpose: "diagnostic", readOnly: true, kind: "command", executorId: `graphloom.github/${id}` } },
+      });
+      const query = { owner: "apache", repo: "skywalking" };
+      return [
+        rec("get-issue", { query: { ...query, number: ISSUE }, item: { number: ISSUE, state: o.state ?? "open" } }),
+        rec("list-issue-timeline", { query: { ...query, number: ISSUE }, items: o.timeline ?? [], page: { complete: o.complete ?? true } }),
+        rec("list-pulls", { query: { owner: "apache", repo: "skywalking-banyandb", state: "all" }, items: o.pulls ?? [], page: { complete: true } }),
+      ];
+    };
+    const run = (records: EvidenceRecord[], request = `Fix apache/skywalking#${ISSUE}.`) => validator.evaluate({ requirementId: "triaged", statement: "s", evidence: records, config: BANYANDB, request }) as { status: string; reason: string };
+
+    it("passes a proceed and a skip, recomputing each from the evidence and naming it", () => {
+      expect(run(evidence())).toMatchObject({ status: "passed", reason: expect.stringContaining("proceed: no pull request references apache/skywalking#14111") });
+      expect(run(evidence({ timeline: [crossRef(77, "open")] }))).toMatchObject({ status: "passed", reason: expect.stringContaining("skip: skipped: pull request #77") });
+    });
+
+    it("is inconclusive while a read is missing, for another issue or repository, or incomplete without a pull request", () => {
+      expect(run(evidence().slice(0, 2)).status).toBe("inconclusive");
+      expect(run([])).toMatchObject({ status: "inconclusive", reason: expect.stringContaining("get-issue has not been read") });
+      expect(run(evidence(), "Fix apache/skywalking#1.").status).toBe("inconclusive");
+      expect(run(evidence(), "no issue").status).toBe("inconclusive");
+      expect(run(evidence({ complete: false })).status).toBe("inconclusive");
+      expect(run(evidence({ state: "weird" })).status).toBe("inconclusive");
+      const foreign = evidence().map((e) => (e.ref === "t-list-pulls" ? { ...e, payload: { ...(e.payload as object), github: { query: { owner: "x", repo: "y", state: "all" }, items: [], page: { complete: true } } } } : e));
+      expect(run(foreign).status).toBe("inconclusive");
+      // The issue read must be of this repository's issue too: the same number elsewhere is not it.
+      const otherIssue = evidence().map((e) => (e.ref === "t-get-issue" ? { ...e, payload: { ...(e.payload as object), github: { query: { owner: "x", repo: "y", number: ISSUE }, item: { number: ISSUE, state: "open" } } } } : e));
+      expect(run(otherIssue)).toMatchObject({ status: "inconclusive", reason: expect.stringContaining("get-issue has not been read") });
+      // Pull requests of the tracker repository are not those of the task repository.
+      const tracker = evidence().map((e) => (e.ref === "t-list-pulls" ? { ...e, payload: { ...(e.payload as object), github: { query: { owner: "apache", repo: "skywalking", state: "all" }, items: [], page: { complete: true } } } } : e));
+      expect(run(tracker).status).toBe("inconclusive");
+    });
+
+    it("cannot be passed off a cross-reference that is not a pull request, nor a head branch of another issue", () => {
+      expect(run(evidence({ timeline: [crossRef(9, "open", { plain: true })], pulls: [pull(5, "fix/1")] })).reason).toContain("proceed");
+    });
   });
 });

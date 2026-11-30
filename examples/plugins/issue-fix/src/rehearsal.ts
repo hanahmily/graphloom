@@ -30,7 +30,8 @@ import type { GraphDecision, GraphRehearsal, RehearsalAnswer, RehearsalExpectati
 import { exampleBenchReport } from "./bench.js";
 import { createHash } from "node:crypto";
 import { parseProfile, type Profile } from "./profile.js";
-import { ARBITRATE_STAGE, DESIGN_RULING_APPROVAL, FIX_STAGE, REVIEW_STAGE } from "./constants.js";
+import { ARBITRATE_STAGE, DESIGN_RULING_APPROVAL, FIX_STAGE, REVIEW_STAGE, TRIAGE_STAGE } from "./constants.js";
+import { pullsRepository } from "./triage.js";
 import { descriptionOf, ISSUES_FILE, ISSUES_SCHEMA, severityOf, titleOf } from "./issues.js";
 
 const CHANGES_AFTER = "# Changes by Version\n\n## 0.12.0\n\n### Bug Fixes\n\n- Report long-running scheduled actions (e.g. backups) as `running` instead of incorrectly logging them as `timed out`.\n- Older fix.\n\n## 0.11.0\n\n- Old.\n";
@@ -395,7 +396,7 @@ function arbitrationScenarios(): GraphRehearsal["scenarios"] {
   // (docs/design-issue-fix-graph.md, "Leaving Arbitrate"): review-stands sends Fix back, where the
   // fixer fixes the confirmed finding and the next pass resolves it; implementation-stands and a
   // decline leave to Review, whose next pass is clean.
-  const settled = { status: "succeeded" as const, receipts: [FIX_STAGE, REVIEW_STAGE, ARBITRATE_STAGE], path: [FIX_STAGE, REVIEW_STAGE], recovery: ["supervise", "supervisor_node_settled"] };
+  const settled = { status: "succeeded" as const, receipts: [FIX_STAGE, REVIEW_STAGE, ARBITRATE_STAGE], path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE], recovery: ["supervise", "supervisor_node_settled"] };
   const operatorAnswers: RehearsalAnswer[] = [
     {
       approval: DESIGN_RULING_APPROVAL,
@@ -416,7 +417,7 @@ function arbitrationScenarios(): GraphRehearsal["scenarios"] {
     "arbitrate-review": reviewRaised(IMPLEMENTATION_STANDS, [SUPERVISE_ENTER, BACK, leave(REVIEW_STAGE), BACK], {
       status: "succeeded",
       receipts: [FIX_STAGE, REVIEW_STAGE, ARBITRATE_STAGE],
-      path: [FIX_STAGE, REVIEW_STAGE],
+      path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE],
       recovery: ["supervise", "supervisor_node_settled"],
     }),
     "arbitrate-operator": reviewRaised(
@@ -435,7 +436,7 @@ function arbitrationScenarios(): GraphRehearsal["scenarios"] {
       },
       // Up to the stop; each answer the blocker names scripts the leave it fits (answers below).
       [SUPERVISE_ENTER, BACK],
-      { status: "stopped", stopReason: "design ruling needs the operator", path: [FIX_STAGE, REVIEW_STAGE], recovery: ["supervise"] },
+      { status: "stopped", stopReason: "design ruling needs the operator", path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE], recovery: ["supervise"] },
       operatorAnswers,
     ),
     "arbitrate-fixer": fixerRaised(
@@ -450,14 +451,14 @@ function arbitrationScenarios(): GraphRehearsal["scenarios"] {
       ],
       [clean([resolved("I1"), resolved("I2")])],
       [SUPERVISE_ENTER, BACK, leave(FIX_STAGE), BACK],
-      { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE, ARBITRATE_STAGE], path: [FIX_STAGE, REVIEW_STAGE], recovery: ["supervise", "supervisor_node_settled"] },
+      { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE, ARBITRATE_STAGE], path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE], recovery: ["supervise", "supervisor_node_settled"] },
     ),
     "arbitrate-fixer-stands": fixerRaised(
       FIXER_STANDS,
       [],
       [clean([resolved("I1")])],
       [SUPERVISE_ENTER, BACK, leave(REVIEW_STAGE), BACK],
-      { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE, ARBITRATE_STAGE], path: [FIX_STAGE, REVIEW_STAGE], recovery: ["supervise", "supervisor_node_settled"] },
+      { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE, ARBITRATE_STAGE], path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE], recovery: ["supervise", "supervisor_node_settled"] },
     ),
   };
 }
@@ -741,6 +742,15 @@ export function rehearsalRequest(config: unknown): string {
   return `Fix ${owner}/${repo}#${REHEARSAL_ISSUE.number}.`;
 }
 
+/** The repository the delivered pull request is opened against (the profile's `project`), as Triage's pull request read names it. */
+function pullsRepositoryOf(config: unknown): { owner: string; repo: string } {
+  try {
+    return pullsRepository(parseProfile(config));
+  } catch {
+    return { owner: "apache", repo: "skywalking" };
+  }
+}
+
 function issueRepository(config: unknown): Profile["issues"] {
   try {
     return parseProfile(config).issues;
@@ -759,7 +769,7 @@ const contextStandIn = (path: string): string => `# ${path}\n\nA rehearsal stand
  * repository, in the profile's order. Every scenario replays them offline;
  * online, the real reads answer instead.
  */
-function issueReads(config: unknown): NonNullable<RehearsalScenario["reads"]> {
+function issueReads(config: unknown, triage: TriageStandIn = {}): NonNullable<RehearsalScenario["reads"]> {
   const { owner, repo, context } = issueRepository(config);
   const query = { owner, repo, number: REHEARSAL_ISSUE.number };
   const url = `https://github.com/${owner}/${repo}/issues/${REHEARSAL_ISSUE.number}`;
@@ -769,9 +779,16 @@ function issueReads(config: unknown): NonNullable<RehearsalScenario["reads"]> {
       {
         operation: "get-issue",
         query,
-        item: { number: REHEARSAL_ISSUE.number, title: REHEARSAL_ISSUE.title, state: "open", url, author: "reporter", labels: ["bug"], milestone: null, comments: 1, createdAt: null, updatedAt: null, closedAt: null, body: REHEARSAL_ISSUE.body },
+        item: { number: REHEARSAL_ISSUE.number, title: REHEARSAL_ISSUE.title, state: triage.state ?? "open", url, author: "reporter", labels: ["bug"], milestone: null, comments: 1, createdAt: null, updatedAt: null, closedAt: null, body: REHEARSAL_ISSUE.body },
         rateLimit: {},
       },
+    ],
+    // Triage's reads (the first node): by default no pull request references the issue and none sits on its delivered branch.
+    "graphloom.github/list-issue-timeline": [
+      { operation: "list-issue-timeline", query: { ...query, perPage: 100 }, items: triage.timeline ?? [], page: { complete: true, excludedEvents: 0 }, rateLimit: {} },
+    ],
+    "graphloom.github/list-pulls": [
+      { operation: "list-pulls", query: { ...pullsRepositoryOf(config), state: "all", perPage: 100 }, items: triage.pulls ?? [], page: { complete: true, excludedPullRequests: 0 }, rateLimit: {} },
     ],
     "graphloom.github/list-issue-comments": [
       {
@@ -798,8 +815,34 @@ function issueReads(config: unknown): NonNullable<RehearsalScenario["reads"]> {
   return reads;
 }
 
-/** Every scenario of `rehearsal` with the issue reads, under any reads the scenario records itself. */
+/** What Triage's stand-in GitHub serves: the issue's state, its timeline's events and the repository's pull requests. */
+interface TriageStandIn {
+  state?: string;
+  timeline?: unknown[];
+  pulls?: unknown[];
+}
+
+/**
+ * Triage's rehearsal scenario: a plain issue cross-reference (not a pull request) and no pull request go on to Fix and
+ * Review, with Triage's reads counted. The decisions that end a run at Triage (an open, merged or closed pull request,
+ * a closed issue, a cross-reference alone) have no scenario: they script no agent reply, so B5 has nothing to exercise
+ * and the verdict is `inconclusive` for a graph that declares result contracts (docs/design-graph-rehearsal.md §4.7),
+ * which the shipped rehearsal suites do not accept. Unit tests, qualification cases and the controller e2e cover them.
+ */
+function triageScenarios(config: unknown, happy: RehearsalScenario): Record<string, RehearsalScenario> {
+  const { owner, repo } = issueRepository(config);
+  return {
+    "triage-no-pull-request-proceeds": {
+      ...happy,
+      reads: { ...happy.reads, ...issueReads(config, { timeline: [{ event: "cross-referenced", createdAt: null, actor: "someone", source: { number: 9, repository: `${owner}/${repo}`, url: `https://github.com/${owner}/${repo}/issues/9`, state: "open", pullRequest: null } }] }) },
+      expect: { ...happy.expect, receipts: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE], path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE], executorCalls: { "graphloom.github/list-issue-timeline": 1, "graphloom.github/list-pulls": 1 } },
+    },
+  };
+}
+
+/** Every scenario of `rehearsal` with the issue reads, under any reads the scenario records itself, and Triage's scenarios. */
 function withIssueReads(rehearsal: GraphRehearsal, config: unknown): GraphRehearsal {
   const reads = issueReads(config);
-  return { scenarios: Object.fromEntries(Object.entries(rehearsal.scenarios).map(([name, scenario]) => [name, { ...scenario, reads: { ...reads, ...scenario.reads } }])) };
+  const scenarios = Object.fromEntries(Object.entries(rehearsal.scenarios).map(([name, scenario]) => [name, { ...scenario, reads: { ...reads, ...scenario.reads } }]));
+  return { scenarios: { ...scenarios, ...triageScenarios(config, scenarios.happy!) } };
 }

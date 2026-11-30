@@ -410,19 +410,20 @@ const assignmentOf = (job: JobSpec) => (job.input as { assignment: string }).ass
 const arbiterJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "arbitrate" && j.kind === "agent");
 
 describe("issue-fix 0.17.0 topology", () => {
-  it("declares Fix ⇄ Review as edges and the supervisor-only Arbitrate with its approval and contracts", async () => {
+  it("declares Triage → Fix ⇄ Review as edges and the supervisor-only Arbitrate with its approval and contracts", async () => {
     const d = createGraph().describe(BANYANDB);
     expect(() => assertGraphDefinition(d)).not.toThrow();
     // The graph's version comes from its one source of truth, which `release.sh prepare` may bump (docs/design-release.md §3).
     expect(d.version).toBe(GRAPH_VERSION);
     expect(d.stages.find((s) => s.id === "arbitrate")).toEqual({ id: "arbitrate", name: "Arbitrate", requirementIds: ["design-ruling"], entry: "supervisor", maxVisits: 6 });
     expect(d.edges).toEqual([
+      { from: "triage", to: "fix" },
       { from: "fix", to: "review" },
       { from: "review", to: "fix" },
       { from: "arbitrate", to: "fix" },
       { from: "arbitrate", to: "review" },
     ]);
-    expect(d).toMatchObject({ start: "fix", terminal: ["review"] });
+    expect(d).toMatchObject({ start: "triage", terminal: ["triage", "review"] });
     expect(d.approvals).toEqual([
       {
         id: "design-ruling",
@@ -436,6 +437,8 @@ describe("issue-fix 0.17.0 topology", () => {
       },
     ]);
     expect(d.resultContracts!.map((c) => [c.name, c.evidenceKind])).toEqual([
+      // 0.20.0: only anchors Triage's receipt to its last read.
+      ["triage-read-v1", "other"],
       ["decision-record-v2", "other"],
       ["finding-verification-v2", "other"],
       ["code-review-v2", "review"],
@@ -903,7 +906,7 @@ describe("the rehearsal scenarios", () => {
   it("declare the Arbitrate scenarios with their expected paths", () => {
     const { scenarios } = rehearsal(BANYANDB);
     for (const name of ["arbitrate-review", "arbitrate-fixer", "arbitrate-fixer-stands"]) {
-      expect(scenarios[name]!.expect, name).toMatchObject({ status: "succeeded", path: ["fix", "review"] });
+      expect(scenarios[name]!.expect, name).toMatchObject({ status: "succeeded", path: ["triage", "fix", "review"] });
     }
     expect(scenarios["arbitrate-operator"]!.expect).toMatchObject({ status: "stopped", stopReason: "design ruling needs the operator" });
     // Every verification reply carries finding-verification-v2's design fields.

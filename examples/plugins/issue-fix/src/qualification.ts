@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { checkoutWriteDigest, type EvidenceRecord, type ValidationStatus, type Validator } from "@graphloom/sdk";
 import { exampleBenchReport } from "./bench.js";
-import { ARBITRATE_STAGE, CODING_AGENT, COMMAND, DESIGN_RULING_APPROVAL, FIX_STAGE, GET_ISSUE, LIST_ISSUE_COMMENTS, REVIEW_STAGE } from "./constants.js";
+import { ARBITRATE_STAGE, CODING_AGENT, COMMAND, DESIGN_RULING_APPROVAL, FIX_STAGE, GET_ISSUE, LIST_ISSUE_COMMENTS, LIST_ISSUE_TIMELINE, LIST_PULLS, REVIEW_STAGE, TRIAGE_STAGE } from "./constants.js";
 import type { DecisionRecord } from "./decision-record.js";
 import { definitionFor } from "./graph.js";
 import { parseProfile } from "./profile.js";
@@ -32,6 +32,8 @@ export interface QualificationCase {
   evidence: EvidenceRecord[];
   /** Earlier generations' evidence, as the controller passes it. */
   history?: EvidenceRecord[];
+  /** The task's request, for a validator that reads the issue it names. */
+  request?: string;
   expected: ValidationStatus;
 }
 
@@ -363,8 +365,47 @@ const approvalRecord = (decision: "approve" | "decline", inputs?: Record<string,
 });
 const dr = (name: string, evidence: EvidenceRecord[], expected: ValidationStatus): QualificationCase => c("design-ruling", name, evidence, expected);
 
+/** The issue the triage cases judge: the banyandb profile's repository, issue 14111. */
+const TRIAGE_REQUEST = "Fix apache/skywalking#14111.";
+const TRIAGE_REPO = { owner: "apache", repo: "skywalking" };
+/** The repository the pull request is opened against: the profile's `project`. */
+const TRIAGE_PULLS_REPO = { owner: "apache", repo: "skywalking-banyandb" };
+const githubRead = (id: string, executorId: string, github: Record<string, unknown>): EvidenceRecord => ({
+  ref: `${id}-${ref()}`,
+  kind: "other",
+  payload: { github, producer: { operationId: `op-${id}`, stageId: TRIAGE_STAGE, purpose: "diagnostic", readOnly: true, kind: "command", executorId } },
+});
+/** Triage's three reads: the issue (`state`), its timeline events and the repository's pull requests. */
+const triageReads = (o: { state?: string; timeline?: unknown[]; pulls?: unknown[]; timelineComplete?: boolean; number?: number; repo?: { owner: string; repo: string } } = {}): EvidenceRecord[] => [
+  githubRead("issue", GET_ISSUE.id, { query: { ...(o.repo ?? TRIAGE_REPO), number: 14111 }, item: { number: o.number ?? 14111, state: o.state ?? "open" } }),
+  githubRead("timeline", LIST_ISSUE_TIMELINE.id, { query: { ...(o.repo ?? TRIAGE_REPO), number: 14111 }, items: o.timeline ?? [], page: { complete: o.timelineComplete ?? true } }),
+  githubRead("pulls", LIST_PULLS.id, { query: { ...(o.repo ?? TRIAGE_PULLS_REPO), state: "all" }, items: o.pulls ?? [], page: { complete: true } }),
+];
+const crossReference = (number: number, state: string, merged = false, plain = false) => ({
+  event: "cross-referenced",
+  source: { number, repository: "apache/skywalking", state, pullRequest: plain ? null : { merged, headRef: null } },
+});
+const tr = (name: string, evidence: EvidenceRecord[], expected: ValidationStatus, request: string = TRIAGE_REQUEST): QualificationCase => ({ ...c("triage-decision", name, evidence, expected), request });
+
 /** Positive and negative cases for every shipped validator. */
 export const QUALIFICATION_CASES: readonly QualificationCase[] = [
+  tr("no pull request and an open issue: proceeds", triageReads(), "passed"),
+  tr("an open pull request that cross-references the issue: skips", triageReads({ timeline: [crossReference(77, "open")] }), "passed"),
+  tr("a merged pull request: skips", triageReads({ timeline: [crossReference(78, "closed", true)] }), "passed"),
+  tr("a pull request on the delivered branch: skips", triageReads({ pulls: [{ number: 80, state: "closed", merged: false, head: { ref: "fix/14111", label: "apache:fix/14111" } }] }), "passed"),
+  tr("a pull request on the delivered branch name from another owner's fork: proceeds", triageReads({ pulls: [{ number: 81, state: "open", merged: false, head: { ref: "fix/14111", label: "someone:fix/14111" } }] }), "passed"),
+  tr("a closed issue: skips", triageReads({ state: "closed" }), "passed"),
+  tr("a timeline that stopped early and found nothing", triageReads({ timelineComplete: false }), "inconclusive"),
+  tr("a timeline that stopped early after finding a pull request: skips", triageReads({ timelineComplete: false, timeline: [crossReference(77, "open")] }), "passed"),
+  tr("the issue read is missing", triageReads().slice(1), "inconclusive"),
+  tr("the pull request listing is missing", triageReads().slice(0, 2), "inconclusive"),
+  tr("no reads", [], "inconclusive"),
+  tr("the reads are of another issue than the request names", triageReads(), "inconclusive", "Fix apache/skywalking#1."),
+  tr("the reads are of another repository", triageReads({ repo: { owner: "someone", repo: "else" } }), "inconclusive"),
+  tr("the issue read is of another repository's issue with the same number", [triageReads({ repo: { owner: "someone", repo: "else" } })[0]!, ...triageReads().slice(1)], "inconclusive"),
+  tr("the pull requests are the tracker's, not the task repository's", [...triageReads().slice(0, 2), githubRead("pulls", LIST_PULLS.id, { query: { ...TRIAGE_REPO, state: "all" }, items: [], page: { complete: true } })], "inconclusive"),
+  tr("an issue state that is neither open nor closed", triageReads({ state: "" }), "inconclusive"),
+
   dr("a verified ruling", [...disputedPoint(), arbiterRun(RULING), scheduler()], "passed"),
   dr("a design quote not in the pinned text", [...disputedPoint(), arbiterRun({ ...RULING, design: [{ ...RULING.design[0]!, quote: "Close may wait as long as it likes" }] }), scheduler()], "failed"),
   dr("a design quote from a source the run did not pin", [...disputedPoint(), arbiterRun({ ...RULING, design: [{ ...RULING.design[0]!, source: "doc:design.md" }] }), scheduler()], "failed"),
@@ -584,7 +625,7 @@ function outcome(lookup: ValidatorLookup, q: QualificationCase): string {
   const requirementId = binding.requirementId;
   const statement = definition.requirements.find((r) => r.id === requirementId)!.statement;
   try {
-    return validator.evaluate({ requirementId, statement, evidence: q.evidence, ...(q.history !== undefined ? { history: q.history } : {}), candidateDigest: DIGEST, config: q.config }).status;
+    return validator.evaluate({ requirementId, statement, evidence: q.evidence, ...(q.history !== undefined ? { history: q.history } : {}), ...(q.request !== undefined ? { request: q.request } : {}), candidateDigest: DIGEST, config: q.config }).status;
   } catch (err) {
     return `a throw (${err instanceof Error ? err.message : String(err)})`;
   }

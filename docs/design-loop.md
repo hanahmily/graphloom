@@ -1130,7 +1130,9 @@ Remaining:
    Loops for repository graphs: built (section 6, runner config `repositories`).
 2. **The issue-fix hook** (partly done: `loopCandidates` for issue-fix, with the
    profile `loop` section and the `assignee` read, in issue-fix 0.19.0, tested
-   through the real evaluator against a fake GitHub). The loop file and `graphloom loop add`
+   through the real evaluator against a fake GitHub; and the Triage step, in
+   issue-fix 0.20.0, which ends a run for an issue with a pull request, open,
+   merged or closed, as a successful skip, decision 1). The loop file and `graphloom loop add`
    for issue-fix work now (item 6); remaining: the run ledger and the sink.
 3. **Hook protocol follow-ups**: generate the manifest `loop` key from
    `describe()` (today a bundle author writes it; only the CLI validates it, the
@@ -1143,5 +1145,5 @@ Remaining:
    `list-issue-timeline`, for the issue-fix Triage step (issue-fix "Looping").
 6. **Runner config `repositories` map** (done: slug to local path, section 6).
    Remaining: enforcement of the loop file's `version` guard.
-7. **Worktree of a Triage-refused issue** stays until its run is purged by the
+7. **Worktree of a Triage-skipped issue** stays until its run is purged by the
    janitor on age.

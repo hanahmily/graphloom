@@ -64,6 +64,10 @@ request: "Fix acme/widgets#42."                   # what to do; issue-fix names 
   (`sourceDirtyBefore`/`sourceDirtyAfter`); the run never uses them.
 - A worked example ships with the install:
   `$(graphloom version --root)/examples/issue-fix-banyandb-task.yaml`.
+- issue-fix first reads the issue and its pull requests from GitHub (Triage).
+  An issue that is closed, or already has a pull request (open, merged or
+  closed), ends the run as `succeeded` with a `skipped: pull request #N ...`
+  decision and no agent work: report that as the result, not as a failure.
 
 ### Start from a fresh base
 
