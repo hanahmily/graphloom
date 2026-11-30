@@ -14,7 +14,7 @@ import { execFileAsync, repoRoot } from "./cli-env.js";
 const cli = path.join(repoRoot, "apps/graphloom/dist/main.js");
 const skillsDir = path.join(repoRoot, "skills");
 /** Commands whose second word is a subcommand. */
-const WITH_SUB = new Set(["self", "skills", "hub"]);
+const WITH_SUB = new Set(["self", "skills", "hub", "loop"]);
 
 export interface Invocation {
   key: string;

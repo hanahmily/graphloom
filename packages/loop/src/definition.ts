@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import { checkTaskRequestTemplate, TaskRequestError } from "./task-request.js";
+
 export interface LoopLimits { maxStartsPerTick: number; maxLiveRuns: number; maxStartsPerDay: number }
+
+/** How a tick turns a candidate into a submission's task: the request text and the grants the task carries. */
+export interface LoopTask {
+  /** 1 to 2000 characters; `{key}` and `{args}` are replaced, `{{` and `}}` are literal braces, no control character (newline included) and no other brace is allowed; see expandTaskRequest. */
+  request: string;
+  grants?: { sourceRepair?: boolean; validatorSubstitution?: boolean };
+}
 
 export interface LoopDefinition {
   name: string;
@@ -14,6 +23,7 @@ export interface LoopDefinition {
   limits: LoopLimits;
   version?: string;
   repo?: string;
+  task?: LoopTask;
 }
 
 export class LoopDefinitionError extends Error {
@@ -24,12 +34,16 @@ export class LoopDefinitionError extends Error {
 }
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const PROFILE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const EVERY = /^([1-9][0-9]{0,6})([smhd])$/;
 const UNIT_MS = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
 /** setTimeout's largest delay is 2^31-1 ms (about 24.8 days); an interval must stay below it. */
 const MIN_EVERY_MS = 60_000;
 const MAX_EVERY_MS = 2_147_483_647;
-const TOP = ["name", "every", "graph", "profile", "sink", "limits", "version", "repo"];
+const TOP = ["name", "every", "graph", "profile", "sink", "limits", "version", "repo", "task"];
+const TASK = ["request", "grants"];
+const GRANTS = ["sourceRepair", "validatorSubstitution"];
+export const MAX_REQUEST_CHARS = 2000;
 const LIMITS = ["maxStartsPerTick", "maxLiveRuns", "maxStartsPerDay"];
 
 function fail(rule: string): never {
@@ -49,6 +63,31 @@ function count(value: Record<string, unknown>, field: string, fallback?: number)
   return v;
 }
 
+function parseTask(value: unknown): LoopTask {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) fail("task must be an object");
+  const t = value as Record<string, unknown>;
+  for (const key of Object.keys(t)) if (!TASK.includes(key)) fail(`unknown task property ${JSON.stringify(key)}`);
+  const request = t.request;
+  if (typeof request !== "string" || request.trim() === "") fail("task.request must be a non-empty string");
+  const text = request as string;
+  if (text.length > MAX_REQUEST_CHARS) fail(`task.request must be at most ${MAX_REQUEST_CHARS} characters`);
+  try { checkTaskRequestTemplate(text); }
+  catch (error) { if (error instanceof TaskRequestError) fail(error.message); throw error; }
+  const task: LoopTask = { request: text };
+  if (t.grants !== undefined) {
+    const g = t.grants;
+    if (g === null || typeof g !== "object" || Array.isArray(g)) fail("task.grants must be an object");
+    const grants: NonNullable<LoopTask["grants"]> = {};
+    for (const [key, flag] of Object.entries(g as Record<string, unknown>)) {
+      if (!GRANTS.includes(key)) fail(`unknown task.grants property ${JSON.stringify(key)}`);
+      if (typeof flag !== "boolean") fail(`task.grants.${key} must be a boolean`);
+      grants[key as keyof typeof grants] = flag as boolean;
+    }
+    task.grants = grants;
+  }
+  return task;
+}
+
 /** Validate a parsed loop definition (from YAML or JSON); pure. */
 export function parseLoopDefinition(value: unknown): LoopDefinition {
   if (value === null || typeof value !== "object" || Array.isArray(value)) fail("must be an object");
@@ -64,7 +103,7 @@ export function parseLoopDefinition(value: unknown): LoopDefinition {
   const graph = text(o, "graph");
   if (!NAME.test(graph)) fail("graph must be a graph id");
   const profile = text(o, "profile");
-  if (!NAME.test(profile)) fail("profile must be a profile name");
+  if (!PROFILE.test(profile)) fail("profile must be a plain profile name: 1 to 64 characters from [A-Za-z0-9_-], starting alphanumeric, with no dot or extension");
   if (o.sink !== "hub") fail('sink must be "hub"');
   const rawLimits = o.limits;
   if (rawLimits === null || typeof rawLimits !== "object" || Array.isArray(rawLimits)) fail("limits must be an object");
@@ -85,5 +124,6 @@ export function parseLoopDefinition(value: unknown): LoopDefinition {
   };
   if (o.version !== undefined) definition.version = text(o, "version");
   if (o.repo !== undefined) definition.repo = text(o, "repo");
+  if (o.task !== undefined) definition.task = parseTask(o.task);
   return definition;
 }

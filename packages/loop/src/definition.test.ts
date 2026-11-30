@@ -26,6 +26,16 @@ describe("parseLoopDefinition", () => {
     expect(d).toMatchObject({ version: ">=0.17 <0.18", repo: "/r" });
     expect(d.limits.maxStartsPerTick).toBe(3);
   });
+  it("keeps a task with placeholders and grants", () => {
+    const d = parseLoopDefinition({ ...good, task: { request: "Handle {key} with {args}, then {key} again.", grants: { sourceRepair: true, validatorSubstitution: false } } });
+    expect(d.task).toEqual({ request: "Handle {key} with {args}, then {key} again.", grants: { sourceRepair: true, validatorSubstitution: false } });
+    expect(parseLoopDefinition({ ...good, task: { request: "x" } }).task).toEqual({ request: "x" });
+    expect(parseLoopDefinition({ ...good, task: { request: "a".repeat(2000) } }).task!.request).toHaveLength(2000);
+    expect(parseLoopDefinition(good).task).toBeUndefined();
+  });
+  it("accepts the literal-brace escapes", () => {
+    expect(parseLoopDefinition({ ...good, task: { request: "a {{literal}} {key}" } }).task!.request).toBe("a {{literal}} {key}");
+  });
   const refusals: Array<[string, unknown, RegExp]> = [
     ["non-object", "x", /must be an object/],
     ["unknown property", { ...good, extra: 1 }, /unknown property "extra"/],
@@ -48,6 +58,29 @@ describe("parseLoopDefinition", () => {
     ["missing maxLiveRuns", { ...good, limits: { maxStartsPerDay: 1 } }, /maxLiveRuns must be/],
     ["empty version", { ...good, version: "" }, /version must be/],
     ["empty repo", { ...good, repo: " " }, /repo must be/],
+    ["task not an object", { ...good, task: "x" }, /task must be an object/],
+    ["task array", { ...good, task: [] }, /task must be an object/],
+    ["task without request", { ...good, task: {} }, /task.request must be a non-empty string/],
+    ["task empty request", { ...good, task: { request: " " } }, /task.request must be a non-empty string/],
+    ["task request not a string", { ...good, task: { request: 3 } }, /task.request must be a non-empty string/],
+    ["task request too long", { ...good, task: { request: "a".repeat(2001) } }, /at most 2000 characters/],
+    ["task request with NUL", { ...good, task: { request: "a\0b" } }, /control character.*U\+0000 at position 1/],
+    ["task request with a newline", { ...good, task: { request: "x\ngrants:\n  hostRepair: true" } }, /control character.*U\+000A at position 1/],
+    ["task request with a tab", { ...good, task: { request: "a\tb" } }, /control character/],
+    ["task request with DEL", { ...good, task: { request: "a\u007fb" } }, /control character.*U\+007F/],
+    ["task request with nested braces", { ...good, task: { request: "{ar{key}gs}" } }, /unbalanced "\{" at position 0/],
+    ["task request with an unclosed brace", { ...good, task: { request: "ab {key" } }, /unbalanced "\{" at position 3/],
+    ["task request with a stray close", { ...good, task: { request: "a } b" } }, /unbalanced "\}" at position 2/],
+    ["a profile name with a dot", { ...good, profile: "p.json" }, /plain profile name/],
+    ["a profile name with a slash", { ...good, profile: "../p" }, /plain profile name/],
+    ["task unknown placeholder", { ...good, task: { request: "do {issue}" } }, /placeholder "\{issue\}"/],
+    ["task empty placeholder", { ...good, task: { request: "do {}" } }, /placeholder "\{\}"/],
+    ["task cased placeholder", { ...good, task: { request: "do {Key}" } }, /placeholder "\{Key\}"/],
+    ["task spaced placeholder", { ...good, task: { request: "do { key }" } }, /placeholder "\{ key \}"/],
+    ["task unknown property", { ...good, task: { request: "x", base: "main" } }, /unknown task property "base"/],
+    ["task grants not an object", { ...good, task: { request: "x", grants: true } }, /task.grants must be an object/],
+    ["task unknown grant", { ...good, task: { request: "x", grants: { hostRepair: true } } }, /unknown task.grants property "hostRepair"/],
+    ["task grant not boolean", { ...good, task: { request: "x", grants: { sourceRepair: "yes" } } }, /task.grants.sourceRepair must be a boolean/],
   ];
   it.each(refusals)("refuses %s", (_n, value, rule) => {
     expect(() => parseLoopDefinition(value)).toThrow(LoopDefinitionError);

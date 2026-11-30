@@ -1116,17 +1116,18 @@ its authentication remain a separately designed feature.
 
 | Request | Meaning |
 | --- | --- |
-| `POST /v1/submissions` | Durable task submission; `Idempotency-Key` supported |
+| `POST /v1/submissions` | Durable task submission; body `{taskPath, key?, rehearsal?, preflight?}`; the optional body `key` is the idempotency key (a repeat answers with the existing submission) |
 | `GET /v1/submissions` and `GET /v1/submissions/:id` | Bounded list and detail; search parameters `state` (repeatable), `graph`, `repo`, `key`, `since`, `until`, `grep`, `limit`, `archived` (§3.1) |
-| `POST /v1/submissions/:id/commands` | Typed pause, resume, cancel, policy-update or archive command |
+| `POST /v1/submissions/:id/{pause,resume,cancel,archive,policy}` | One route per typed command; body `{commandId?}`, and `remedy` for resume, `retry`/`renew` for policy; `GET /v1/submissions/:id/snapshot` is the monitor snapshot |
 | `POST /v1/submissions/:id/purge` | Remove an archived submission's run files, or report them with `dryRun`; body `{"dryRun"?, "force"?}` (§4.3) |
-| `PATCH /v1/settings` | Change global concurrency limit |
+| `POST /v1/limit` | Change the global concurrency limit; body `{limit}` |
+| `GET /v1/loops`, `POST /v1/loops`, `GET /v1/loops/:name`, `POST /v1/loops/:name/remove` | Loop definitions: capture (`{definitionPath, replace?}`), list, status, remove; a loop is captured and reported only, nothing ticks it yet ([loop design §6.1](design-loop.md#61-storage-capture-and-routes-slice-1)) |
 | `GET /v1/health` | Health and aggregate scheduling state: version, socket, counts, faults, archive index size, the hub's environment summary (§3.1) |
 | `POST /v1/doctor` | Doctor's checks run by the hub in its own environment; body `{"taskPath"?}` (absolute); one at a time (§3.1) |
 | `GET /v1/events?since=<cursor>` | Bounded NDJSON observation stream; reconnect cursor and explicit retention gaps |
 | `GET /v1/submissions/:id/logs` | Bounded log read/follow with offset |
 
-All mutations support command idempotency. Resume remedies use a command ID
+Submissions are idempotent by their body `key` and submission commands by their body `commandId`. Resume remedies use a command ID
 persisted both by the hub and the controller under the run lock, so a crash after
 applying an approval/upgrade cannot apply it twice. `202 Accepted` means queued
 or being drained, never that a controller already completed the requested action.

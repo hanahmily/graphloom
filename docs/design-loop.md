@@ -6,10 +6,13 @@ durable store), the evaluator core, the runner-backed read host, the
 plugin-host `loopCandidates` callback and `graphloom loop evaluate` with its
 confined hook, and the first loop's graph, the [hub janitor](design-hub-janitor.md)
 (plugin `hub-janitor`, executors `graphloom.hub-maintenance`, repository mode
-`none`). Not built: the hub timer that ticks loops (the janitor is scheduled
-by an operator's systemd timer for now, see the janitor design's
-[operating section](design-hub-janitor.md#9-operating-the-janitor)), the
-issue-fix hook, the loop file's `add`/`tick` commands and sink. It extends the
+`none`), and slice 1 of the hub-hosted timer ([section 15](#15-open-items)
+item 1): `graphloom loop add|list|status|rm`, which capture a definition in the
+hub and report it ([section 6.1](#61-storage-capture-and-routes-slice-1)).
+Not built: ticking (the janitor is scheduled by an operator's systemd timer
+for now, see the janitor design's
+[operating section](design-hub-janitor.md#9-operating-the-janitor)), `enable`,
+`disable`, `tick`, `unpark`, the sink, and the issue-fix hook. It extends the
 [run hub](design-run-hub.md) and [`task new`](design-typescript-core.md#16-preparing-a-task-graphloom-task-new)
 without changing graph topology, acceptance or supervisor authority. Companions:
 [hub janitor](design-hub-janitor.md) (the first loop, implemented) and the
@@ -65,7 +68,7 @@ the bundle and its profile.
 
 | # | Mode | Description | Verdict |
 |---|---|---|---|
-| A | Hub component | Loop definitions are stored in the hub's `scheduler.json`; the daemon ticks them and submits internally | Gets durable state, one serialized writer, the existing idempotency keys and concurrency for free. Not usable without a daemon |
+| A | Hub component | Loop definitions are stored by the hub, one directory per loop, `<hub dir>/loops/<name>/` (not in `scheduler.json`, whose validator and capacity rules count submissions only; section 6.1); the daemon ticks them and submits internally | Gets durable state, one serialized writer, the existing idempotency keys and concurrency for free. Not usable without a daemon |
 | B | Standalone executable | `graphloom loop run ./loop.yaml` polls, triages, and starts `graphloom run` directly, with its own state file | Works anywhere, but needs its own lock, state, capacity accounting and duplicate guard, and it bypasses the hub limit |
 | C | Standalone core, hub as a sink | One loop engine library with a pluggable **sink**: `hub` (submit) or `direct` (spawn `graphloom run`). Run as `graphloom loop tick/run` externally, or hosted by the hub | Both of your ideas, one implementation |
 | D | External scheduler drives one-shot ticks | systemd timer or cron runs `graphloom loop tick` and exits; no long-lived loop process | Simplest operationally; state lives in the loop's file, the timer lives in the OS |
@@ -93,7 +96,7 @@ apply(decisions, sink)                               // the only side effect
 - **Sink `hub`**: `hub submit` with key `loop:<name>:<subjectKey>:<generation>`.
   The hub's existing idempotency makes a repeated tick harmless. Hub hosts the
   timer (mode A) so `hub serve` ticks enabled loops; `graphloom loop` talks to the
-  hub socket for create/enable/disable/status.
+  hub socket for add/list/status/rm (built) and enable/disable/tick/unpark (not built).
 - **Sink `direct`** (later, not in the first release): spawns `graphloom run` detached with the same key recorded
   in the loop store, for machines with no hub. It needs the loop's own duplicate
   guard (the run directory for that key exists, so refuse). This keeps B/D usable
@@ -164,10 +167,43 @@ limits:
   maxStartsPerTick: 1
   maxLiveRuns: 2
   maxStartsPerDay: 5
-version: ">=0.17 <0.18"          # optional guard on the bundle (section 11)
+version: ">=0.17 <0.18"          # optional guard on the bundle (parsed, not checked yet; section 11)
+task:                           # how a tick builds a submission's task
+  request: "Fix {key} ({args})"  # 1 to 2000 characters; one line; {key} and {args} only
+  grants: { sourceRepair: true } # optional: sourceRepair, validatorSubstitution
 ```
 
-The graph is found through `<loop dir>/plugins/issue-fix` (section 11).
+`loop add` reads the definition as JSON in this release (the YAML above shows the
+fields; there is no YAML parser yet), at most 64 KiB, and refuses an unknown
+property anywhere in it.
+
+The graph is found through `<loop dir>/plugins/issue-fix` (section 11), where the
+loop dir is the directory of the definition file.
+
+**`task`** is how a tick turns a candidate into a submission's task. `request`
+is the task's request text, written on one line: no control character (a
+newline or tab included) is allowed. `{key}` is replaced by the candidate's
+subject key and `{args}` by its `taskArgs` joined with spaces; `{{` and `}}` are
+a literal `{` and `}`; any other brace, nested or unbalanced, is refused when
+the definition is read, naming its position. `expandTaskRequest` in
+`packages/loop` expands a template in one left-to-right pass: substituted text is
+inserted literally and never scanned again, a key or argument with a control
+character throws (the tick records that candidate as blocked), and an expansion
+over 4000 characters is refused. `grants` are the grants
+the task carries (`sourceRepair`, `validatorSubstitution`). A graph's
+`prepareTask` is not the route: `task new` refuses a graph that needs no
+repository, issue-fix has no `prepareTask`, and a task plan cannot set grants.
+The field is captured now; nothing builds a task from it until ticking exists.
+
+**Safety requirement for the tick that does.** `taskArgs` are bundle-controlled
+text, and intake's `parseTaskYaml` is line-based with the last value winning, so
+a request that reached `task.yaml` by string concatenation could write fields
+(`grants:`, `repo:`). The request must therefore reach the task only through
+`composeLoopTask` (`apps/graphloom/src/hub-loops.ts`), which writes it through
+`composeTask` (quoted, or a block scalar), parses the text again, and refuses
+unless the task has exactly the expected fields (graph, the config, the grants,
+the request) and the parsed request equals the expanded string. The tick never
+builds a task any other way.
 
 ```jsonc
 // profiles/banyandb.json          (owned by issue-fix; documented in its design)
@@ -204,15 +240,109 @@ else the runner config's per-machine `repositories` map keyed by the profile's
 `project` (new, generic: slug to path); else the loop file's directory, as
 `task new --repo .` does. `loop add` refuses when none resolves.
 
-`loop` commands: `loop add|list|status|enable|disable|tick [--dry-run]|unpark|rm`.
-`loop status` prints, per key, its latest decision and reason.
+`loop` commands: `loop add|list|status|rm` are built; `enable|disable|tick
+[--dry-run]|unpark` are not. When ticking exists, `loop status` also prints, per
+key, its latest decision and reason; today it prints the capture (section 6.1).
+
+**`loop add` refuses a graph that needs a repository** for now ("graph `<g>`
+needs a repository: loops for graphs that need a repository are not supported
+yet"): only graphs whose manifest declares `repository: "none"` can be looped,
+so the resolution order above (the loop file's `repo`, the runner config's
+`repositories` map, the loop file's directory) is design, not behaviour. A
+manifest that declares `"optional"` is refused by the manifest check itself
+(only `required` and `none` exist).
+
+### 6.1 Storage, capture and routes (slice 1)
+
+The hub keeps each loop in `<hub dir>/loops/<name>/` (mode 0700, every file
+written temp, fsync, rename):
+
+| File | Holds |
+|---|---|
+| `definition.json` | The capture record: the definition as written, the sha256 of the source bytes, the source path, the loop dir, the **unresolved** plugin link `<loop dir>/plugins/<graph>`, the profile's name, source path and sha256, the bundle's manifest sha256 and version, the capture time |
+| `profile.json` | The profile's bytes as they were at `loop add` (at most 256 KiB, a JSON object) |
+| `loop.json` | The control file, schema `graphloom-loop-control-v1`: `enabled` (false when added) and `mode` (`live`); read strictly, no unknown property |
+| `state.json` | The loop store (generations, run ledger); `loop add` never writes it, `loop rm` keeps it |
+
+Every file the hub reads for a caller (the definition, the profile, the bundle's
+manifest, `state.json`, the files above) is opened without blocking, `fstat`ed on
+the open descriptor, and refused unless it is a regular file within its bound (the
+definition 64 KiB, the profile 256 KiB, the manifest 1 MiB, `state.json` 16 MiB),
+before a byte is read: a FIFO, a device such as `/dev/zero`, or a huge sparse file
+is a clear error, never a wait or a large allocation. The same reader guards
+`hub submit`'s task, config and manifest. A profile must be UTF-8 without a byte
+order mark, and the definition's `profile` is a plain name (no dot), so
+`profiles/<name>.json` is the only file it can name.
+
+`loop add <file>` resolves the profile as `task new --profile` does (the loop
+dir's `profiles/<name>.json`, then the bundle's own `profiles/`), and refuses,
+before writing anything, a missing bundle, a manifest without a `loop` key (or
+at a protocol other than 1), a repository graph, a missing profile, or one that
+is not a JSON object. The profile and the definition are therefore pinned at
+add; changing either needs `loop add --replace`. The same bytes for an existing
+loop change nothing (`unchanged`); different bytes are refused with 409 unless
+`--replace`, which keeps `state.json` (generations must survive) and replaces the
+definition, profile and bundle record. A new loop starts disabled. A replace keeps
+the control file (enabled, mode) unless it widened the loop: a different `graph`,
+loop directory, profile name or contents, `task` (request or grants) or `sink`, a
+limit raised, `every` made shorter, or a different bundle manifest. Then the
+control file is written back to `enabled: false`, mode `live`, before anything else
+is written, and the reply says `disabled: true` with the reason (the CLI prints
+it), so a loop never goes live without passing through disabled. A repair of an
+incomplete loop, a longer interval or lowered limits keep the control file.
+
+**The ledger.** The first add writes `ledger.json` (`graphloom-loop-ledger-v1`: the
+loop's graph and creation time) beside `state.json`; `loop rm` keeps both. An add
+for a name whose ledger names another graph is refused (409): the old ledger holds
+that graph's keys and generations (issue-fix and pr-review would both use
+`github:owner/repo#N`), so the operator picks a new loop name. The same graph may
+be added again; a missing ledger is created from the new definition.
+
+**Authority.** The socket is owner-only and a caller with it has the operator's
+authority: the hub reads any file the caller names, as `hub submit` does, and a
+hand-edited `loop.json` with `enabled: true` is accepted as the operator's
+decision. Error text may quote the first keys of a JSON file the hub could not
+accept, so do not name a file you would not show the operator.
+
+A capture is written profile, then definition, then control. A loop is complete
+only when the definition record parses and names the loop, `profile.json` hashes
+to the digest the record holds, and the control file parses; anything else (a
+crash between files, a file removed or edited by hand) reads as **incomplete**:
+`loop list` and `loop status` show the reason, `loop add` without `--replace`
+refuses it, and `loop add --replace` or `loop rm` repairs or clears it. A crash
+therefore never leaves a loop that looks valid with a missing or mismatched
+profile.
+
+`loop status` reports the definition digest, `enabled` and `mode`, the captured
+bundle, and whether the plugin link still resolves to the captured manifest
+(`bundle: unchanged`, `changed` or `missing`; never an error), the starts whose
+intent was written today (UTC) and the per-subject generations, both read from
+`state.json` without its lock (`LoopStore.peek`). Live run counts are `null`
+until ticking exists. `loop rm` forgets the loop and keeps `state.json`, so a
+loop added again does not reuse a generation; it is refused while a tick is in
+flight (no tick exists yet).
+
+Routes, on the hub's socket (bodies are JSON, at most 64 KiB):
+
+| Route | Does |
+|---|---|
+| `GET /v1/loops` | `{ loops }`: each complete loop's summary or an incomplete one's reason |
+| `POST /v1/loops` `{ definitionPath, replace? }` | Capture; `definitionPath` is absolute on the hub's machine and the hub reads it itself. 201 new, 200 unchanged or replaced, 400 refused, 404 no such file, 409 different definition or incomplete |
+| `GET /v1/loops/:name` | The status above |
+| `POST /v1/loops/:name/remove` | `{ name, removed, stateKept }`; 404 unknown, 409 tick in flight |
+
+A name that is not a plain directory name (a path, a `.`-leading name, more than
+64 characters) is 400, and a loop directory that is a symbolic link or a file is
+409. A hub holds at most 256 loops; the count and the directory it raises are one
+step under a short hub-wide lock, so concurrent adds cannot pass the cap.
 
 ## 7. Dedup and idempotency
 
 Reuse the hub's semantics: the same key and task returns the same submission.
 
 - **Subject key**: chosen by the bundle, stable (`github:owner/repo#N`).
-- **Run key**: `loop:<name>:<subject>:<n>`, where `n` is a *generation* that
+- **Run key**: `loop:<name>:<subject>:<n>` (the hub's key limit is 256 bytes, so
+  a candidate whose key would exceed it is skipped, not truncated), where `n` is a *generation* that
   increases only when an operator unparks the subject. Same generation means the
   same hub submission, so a crashed or doubled tick cannot create a second run.
 - **Never auto-resubmit** a key whose last submission is `blocked` or `failed`:
@@ -248,7 +378,8 @@ Reuse the hub's semantics: the same key and task returns the same submission.
   Polling shares the frozen token in `hub.env`, so cap GitHub requests per tick,
   honour rate-limit headers, and back off.
 - **issue-fix tasks the loop writes carry `grants: sourceRepair: true`** (owner
-  rule), supplied by the bundle's task plan.
+  rule), supplied by the loop definition's `task.grants` (a task plan cannot set
+  grants).
 - A new loop starts **disabled** and defaults to `--dry-run` until enabled.
 - Hard caps: `maxStartsPerTick`, `maxLiveRuns`, `maxStartsPerDay`; also a global
   kill switch (`loop disable --all`).
@@ -296,7 +427,10 @@ Reuse the hub's semantics: the same key and task returns the same submission.
 
 A **loop refers to a graph the way a task does**: by the plugin link
 `<loop dir>/plugins/<graph>`, a directory or symlink to a bundle version. It
-never names a version by itself, and the loop does not pin a bundle. Pinning
+never names a version by itself, and the loop does not pin a bundle: `loop add`
+records the manifest digest and version it saw, and `loop status` says whether
+the link still resolves to them (`unchanged`, `changed`, `missing`), but a tick
+follows the link. Pinning
 stays where it is: at acceptance, the hub resolves the link and pins that
 bundle's digest into the submission ([hub §4.2](design-run-hub.md#42-moving-a-run-to-a-newer-plugin)).
 So a loop is a producer of ordinary submissions, each pinned on its own.
@@ -305,7 +439,7 @@ So a loop is a producer of ordinary submissions, each pinned on its own.
 |---|---|---|
 | A started run | Bundle digest at its submission | Only by the operator's `hub resume --update-plugin`; the loop never does this |
 | A tick's new submissions | The bundle the link resolves to, resolved **once per tick**, so one tick never mixes versions | The operator repoints the link or installs a newer bundle |
-| The profile | An immutable copy captured per submission (hub captures task and config bytes) | Edits affect future submissions only |
+| The profile and the definition | An immutable copy captured at `loop add` (`profile.json`, `definition.json`), then again per submission by the hub | Only `loop add --replace`; edits to the source files affect nothing until then |
 | The loop store and definition | `schema: graphloom-loop-v1`; migrations run exclusively before ticks, unknown newer format refuses to start, as the hub's `scheduler.json` | A GraphLoom upgrade |
 
 **Upgrade strategy**
@@ -324,7 +458,9 @@ So a loop is a producer of ordinary submissions, each pinned on its own.
    state `blocked: <the bundle's reason>`, visible in `loop status`. It does not
    disable itself; fixing the profile or repointing the link clears it on the
    next tick.
-4. *Optional guard against surprise upgrades.* A loop file may say
+4. *Optional guard against surprise upgrades* (parsed by the definition, not
+   checked by anything yet, and the repository has no semver range code). A
+   loop file may say
    `version: ">=0.17 <0.18"` (a range over the bundle's manifest version). A
    resolved bundle outside it blocks the tick the same way, so an unattended
    loop does not begin using an unreviewed major change when a link is
@@ -453,8 +589,9 @@ interface LoopCandidate { key: string; taskArgs: string[]; observedState?: strin
 
 - `key`: at most 200 characters from `[A-Za-z0-9:._#/@-]`, unique in the reply.
   The loop treats it as opaque; it is the `<subject>` of the run key.
-- `taskArgs`: at most 16 strings of at most 512 characters, passed to
-  `prepareTask` for the chosen item, as `task new <graph> <args>` would.
+- `taskArgs`: at most 16 strings of at most 512 characters, substituted for
+  `{args}` (joined with spaces) in the definition's `task.request`. They are not
+  passed to `prepareTask`, which cannot serve a graph that needs no repository.
 - `observedState`: reserved, ignored in v1 (section 7).
 - **Order is priority.** The engine starts the first survivors up to
   `maxStartsPerTick`; the hook should return the oldest work first.
@@ -534,8 +671,9 @@ a later optimisation.
 ### 14.6 Transcript and replay
 
 The evaluator records, per tick, `rounds: [{ reads, results (bounded), reply }]`
-in the loop's decision log with the bundle digest and `now`. It is what
-`loop status` cites for a skip or a block.
+and `now` in its transcript; the transcript does not hold the bundle digest. The
+hub's per-tick log entry will, with the manifest version, and it is what
+`loop status` will cite for a skip or a block (not built).
 
 - `loop evaluate --replay <transcript>` runs the hook on recorded results with no
   network and fails if its replies differ, which is how a plugin update's effect
@@ -571,9 +709,14 @@ what a loop may read is visible to the operator.
 
 ### 14.9 Where it runs
 
-The evaluator is a CLI subcommand, so the hub runs it as it runs other CLI
-children, with the same memory limit and containment, and receives one JSON
-result. The hub core stays free of plugin code and GitHub vocabulary.
+The evaluator is a CLI subcommand, so the hub runs it as a child and receives
+one JSON result. The hub core stays free of plugin code and GitHub vocabulary.
+Its containment is new work, not a reuse: the hub's other CLI children (the
+doctor, observe) are plain `execFile` calls inside the hub's own cgroup, and a
+launch child is spawned and then moved into its cgroup, which is safe only
+because its bootstrap waits for the hub's grant. The evaluator child needs its
+own cgroup with a memory limit (default 512M, a hub setting) and a kill on
+timeout.
 
 **A host for read executors outside a run exists** (checked in
 `apps/graphloom/src/cli-runner.ts`, `apps/graphloom/test/github-runner.ts`):
@@ -655,10 +798,19 @@ runner grant and rehearsals.
 
 Remaining:
 
-1. **Hub-hosted timer**: the hub schedules ticks and `graphloom loop` talks to
-   the hub socket; the hub-side API is not specified yet. Until then the
-   janitor runs from an operator's systemd timer that submits the day's key
+1. **Hub-hosted timer** (slice 1 of 5 built). Built: the definition's `task`
+   field, the on-disk layout, capture and status, and `loop add|list|status|rm`
+   through the hub's routes (section 6.1). Next, in order: (2) a tick with a
+   stub evaluator and `--dry-run`, the decision log, `Hub.lookupKey`; (3) the real
+   evaluator child, task building, preflight, the submit sink and intent
+   recovery; (4) the scheduler, `enable`/`disable`, the kill switch and
+   rehearsal mode; (5) the janitor as the first loop and its migration off the
+   systemd timer. Until then the janitor runs from an operator's systemd timer
+   that submits the day's key
    ([operating the janitor](design-hub-janitor.md#9-operating-the-janitor)).
+   Decided: loops for repository graphs are deferred; a loop and the systemd
+   timer on the same day skip whichever submits second (the key idempotency
+   returns the existing submission), after which the timer is disabled.
 2. **The issue-fix hook** (`loopCandidates` for issue-fix, with the `assignee`
    read) and the loop file, `graphloom loop add`, the run ledger and the sink.
 3. **Hook protocol follow-ups**: generate the manifest `loop` key from
@@ -670,7 +822,7 @@ Remaining:
    refused until a graph needs it, janitor design open point 1.
 5. **New `graphloom.github` reads**: `assignee` on `list-issues`, an issue
    timeline read (issue-fix "Looping").
-6. **Runner config `repositories` map** (slug to local path) and the loop file
-   `version` guard.
+6. **Runner config `repositories` map** (slug to local path), which a loop for a
+   repository graph needs, and enforcement of the loop file's `version` guard.
 7. **Worktree of a Triage-refused issue** stays until its run is purged by the
    janitor on age.

@@ -23,6 +23,7 @@ import { hubRunEnvironment, runHubDoctor, summarizeHubEnvironment, type HubDocto
 import { environmentFingerprint, PreflightCache, preflightNote, preflightRefusal, preflightVerdict } from "./hub-preflight.js";
 import { runnerConfigPath } from "./runner-config.js";
 import { supervisorConfigPath } from "./supervisor-config.js";
+import { createHubLoops } from "./hub-loops.js";
 import { memoryChecks, summarizeHubMemory, withMemoryChecks } from "./hub-memory.js";
 
 export interface HubService {
@@ -220,6 +221,8 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     if (entry?.purgedAt !== undefined) return new HubHttpError(`submission ${tombstone.id} (run ${tombstone.runId}) is archived and its run files were purged at ${entry.purgedAt}; hub list --archived shows its archive entry`, 410);
     return new HubHttpError(`submission ${tombstone.id} is archived; its run stays at ${path.join(config.directory, "runs", tombstone.runId)} (graphloom inspect ${tombstone.runId}); hub list --archived shows its archive entry`, 404);
   };
+  // Loop definitions are captured and reported here; nothing ticks them yet (docs/design-loop.md section 4).
+  const loops = createHubLoops({ directory: config.directory });
   const server = createServer((request, response) => {
     void (async () => {
       const url = new URL(request.url ?? "/", "http://hub.local");
@@ -303,6 +306,25 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
         const body = await payload(request, ["limit"]);
         const result = await scheduler.setLimit(integer(body.limit, "limit", 0, 1024));
         await capture(); return respond(response, 200, result);
+      }
+      const loopMatch = /^\/v1\/loops(?:\/([^/]+)(?:\/(remove))?)?$/.exec(url.pathname);
+      if (loopMatch) {
+        const name = loopMatch[1] === undefined ? undefined : decodeURIComponent(loopMatch[1]);
+        const action = loopMatch[2];
+        if (name === undefined && request.method === "GET") return respond(response, 200, await loops.listLoops());
+        if (name === undefined && request.method === "POST") {
+          const body = await payload(request, ["definitionPath", "replace"]);
+          const file = text(body.definitionPath, "definitionPath");
+          if (!path.isAbsolute(file)) throw new HubHttpError("definitionPath must be absolute on the hub's machine", 400);
+          if (body.replace !== undefined && typeof body.replace !== "boolean") throw new HubHttpError("replace must be a boolean", 400);
+          const result = await loops.addLoop(file, { replace: body.replace === true });
+          return respond(response, result.created ? 201 : 200, result);
+        }
+        if (name !== undefined && action === undefined && request.method === "GET") return respond(response, 200, await loops.loopStatus(name));
+        if (name !== undefined && action === "remove" && request.method === "POST") {
+          await payload(request, []);
+          return respond(response, 200, await loops.removeLoop(name));
+        }
       }
       if (url.pathname === "/v1/events" && request.method === "GET") {
         await capture();

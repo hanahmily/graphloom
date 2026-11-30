@@ -1,0 +1,549 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import { createHash } from "node:crypto";
+import { lstat, mkdir, readdir, rmdir, unlink } from "node:fs/promises";
+import path from "node:path";
+import { IntakeError, parseTaskYaml } from "@graphloom/controller";
+import { atomicWrite, hasControlCharacter, LoopDefinitionError, LoopStore, parseLoopDefinition, type LoopDefinition } from "@graphloom/loop";
+import { HubHttpError } from "./hub-client.js";
+import { loopManifest } from "./loop-cli.js";
+import { readRegularFile, UnreadableFileError } from "./safe-read.js";
+import { composeTask, loadBundle, Refused, resolveProfile } from "./task-new.js";
+
+/**
+ * The hub's loop definitions (docs/design-loop.md section 4, mode A): captured, stored and reported here; nothing is
+ * scheduled yet. One directory per loop under `<hub dir>/loops/<name>/`:
+ *
+ * - `definition.json`: the capture record (the definition as written, the digest of its source bytes, the profile's
+ *   digest, the loop directory, the unresolved plugin link and the bundle's manifest digest and version);
+ * - `profile.json`: the profile's bytes as they were at `loop add`;
+ * - `loop.json`: the control file (enabled, mode);
+ * - `state.json`: the loop store (generations, run ledger); this module only reads it, and `rm` keeps it.
+ *
+ * A capture is written in the order profile, definition, control. A loop is complete only when the definition record
+ * parses, `profile.json` hashes to the digest the record names and the control file parses, so a crash between files
+ * leaves a directory that reads as incomplete (never a loop with a missing or mismatched profile), and
+ * `loop add --replace` repairs it.
+ */
+
+export const LOOP_RECORD_SCHEMA = "graphloom-loop-definition-v1";
+export const LOOP_CONTROL_SCHEMA = "graphloom-loop-control-v1";
+export const LOOP_LEDGER_SCHEMA = "graphloom-loop-ledger-v1";
+export const MAX_LOOP_DEFINITION_BYTES = 64 * 1024;
+export const MAX_LOOP_PROFILE_BYTES = 256 * 1024;
+const MAX_RECORD_BYTES = 320 * 1024;
+const MAX_CONTROL_BYTES = 16 * 1024;
+const MAX_LEDGER_BYTES = 4 * 1024;
+/** Loops a hub holds; a new name beyond this is refused. */
+export const MAX_LOOPS = 256;
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const HEX = /^[0-9a-f]{64}$/;
+const MODES = ["live", "dry-run", "rehearsal"] as const;
+const FILES = ["definition.json", "profile.json", "loop.json"] as const;
+/** Every file this module writes; the last is the ledger sidecar, which `loop rm` keeps. */
+const WRITTEN = [...FILES, "ledger.json"] as const;
+type CaptureFile = typeof WRITTEN[number];
+
+export type LoopMode = typeof MODES[number];
+
+export interface LoopControl { schema: typeof LOOP_CONTROL_SCHEMA; enabled: boolean; mode: LoopMode }
+
+interface CaptureRecord {
+  schema: typeof LOOP_RECORD_SCHEMA;
+  /** The definition as written in the source file (validated again on every read). */
+  definition: Record<string, unknown>;
+  /** sha256 of the source file's bytes. */
+  definitionDigest: string;
+  source: string;
+  loopDir: string;
+  /** `<loopDir>/plugins/<graph>`, never resolved here: a tick follows it to the bundle it names then. */
+  pluginLink: string;
+  profile: { name: string; source: string; digest: string };
+  bundle: { manifestDigest: string; version: string };
+  capturedAt: string;
+}
+
+export interface LoopSummaryComplete {
+  name: string;
+  complete: true;
+  graph: string;
+  profile: string;
+  every: string;
+  enabled: boolean;
+  mode: LoopMode;
+  definitionDigest: string;
+}
+export interface LoopSummaryIncomplete { name: string; complete: false; reason: string }
+export type LoopSummary = LoopSummaryComplete | LoopSummaryIncomplete;
+
+export type LoopBundleState = "unchanged" | "changed" | "missing";
+
+export interface LoopStatus extends LoopSummaryComplete {
+  definition: LoopDefinition;
+  source: string;
+  loopDir: string;
+  pluginLink: string;
+  profileDigest: string;
+  profileSource: string;
+  capturedAt: string;
+  bundle: {
+    state: LoopBundleState;
+    captured: { manifestDigest: string; version: string };
+    /** What the link resolves to now; absent when it does not resolve. */
+    current?: { manifestDigest: string; version: string };
+    reason?: string;
+  };
+  /** Submissions whose intent was written on today's UTC date; null when state.json could not be read. */
+  startsToday: number | null;
+  generations: Record<string, number>;
+  stateError?: string;
+  /** Not computed in this release. */
+  live: null;
+}
+export type LoopStatusReply = LoopStatus | LoopSummaryIncomplete;
+
+export interface LoopAddReply {
+  loop: LoopStatus;
+  created: boolean;
+  replaced: boolean;
+  unchanged: boolean;
+  /** A replace that widened the loop went back to disabled (and the default mode); `reason` says what changed. */
+  disabled?: true;
+  reason?: string;
+}
+export interface LoopRemoveReply { name: string; removed: true; stateKept: boolean }
+
+export interface HubLoopsOptions {
+  /** The hub's directory; loops live under `<directory>/loops`. */
+  directory: string;
+  now?: () => Date;
+  /** A tick is in flight for this loop: `loop rm` is refused. No tick exists yet, so the hub passes nothing. */
+  busy?: (name: string) => boolean;
+  /** Test seam: called after each capture file is durable, so a test can stop the capture between files. */
+  afterWrite?: (file: CaptureFile, name: string) => void | Promise<void>;
+}
+
+export interface HubLoops {
+  addLoop(definitionPath: string, options?: { replace?: boolean }): Promise<LoopAddReply>;
+  listLoops(): Promise<{ loops: LoopSummary[] }>;
+  loopStatus(name: string): Promise<LoopStatusReply>;
+  removeLoop(name: string): Promise<LoopRemoveReply>;
+}
+
+const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+const errno = (error: unknown) => (error as NodeJS.ErrnoException).code;
+const bad = (message: string, status = 400): never => { throw new HubHttpError(message, status); };
+
+export function validLoopName(name: unknown): name is string { return typeof name === "string" && NAME.test(name); }
+
+/**
+ * A regular file's bytes through the non-blocking, bounded reader (safe-read.ts): a FIFO, a device or a file over `max` is
+ * a 400 before anything is read. Files this module wrote are not followed through links; ones a caller named are.
+ */
+async function readBounded(file: string, max: number, what: string, followLinks: boolean): Promise<Buffer> {
+  try { return await readRegularFile(file, max, { follow: followLinks, what }); }
+  catch (error) {
+    if (error instanceof UnreadableFileError) throw new HubHttpError(error.message, 400);
+    throw error;
+  }
+}
+
+/** The bytes as text, refused unless they are UTF-8 without a byte order mark (what is written back must hash the same). */
+function utf8(bytes: Buffer, what: string): string {
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) bad(`${what} starts with a byte order mark; save it as plain UTF-8`);
+  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
+  catch { return bad(`${what} is not valid UTF-8`); }
+}
+
+function plain(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === "object" && !Array.isArray(value); }
+
+function parseJson(text: string, what: string): unknown {
+  try { return JSON.parse(text) as unknown; } catch { throw new Error(`${what} is not valid JSON`); }
+}
+
+function str(value: Record<string, unknown>, key: string, max = 4096): string {
+  const v = value[key];
+  if (typeof v !== "string" || v === "" || v.length > max || v.includes("\0")) throw new Error(`${key} must be a non-empty string of at most ${max} characters`);
+  return v;
+}
+function digest(value: Record<string, unknown>, key: string): string {
+  const v = value[key];
+  if (typeof v !== "string" || !HEX.test(v)) throw new Error(`${key} must be a sha256 digest`);
+  return v;
+}
+function exact(value: Record<string, unknown>, allowed: readonly string[], what: string): void {
+  for (const key of Object.keys(value)) if (!allowed.includes(key)) throw new Error(`${what} has an unknown property ${JSON.stringify(key)}`);
+}
+
+/** The control file, strictly: a malformed or unknown field is an error, not a default. */
+export function parseControl(text: string): LoopControl {
+  const value = parseJson(text, "loop.json");
+  if (!plain(value)) throw new Error("loop.json must be an object");
+  exact(value, ["schema", "enabled", "mode"], "loop.json");
+  if (value.schema !== LOOP_CONTROL_SCHEMA) throw new Error(`loop.json has schema ${JSON.stringify(value.schema)}, expected ${LOOP_CONTROL_SCHEMA}`);
+  if (typeof value.enabled !== "boolean") throw new Error("loop.json enabled must be a boolean");
+  if (!MODES.includes(value.mode as LoopMode)) throw new Error(`loop.json mode must be one of ${MODES.join(", ")}`);
+  return { schema: LOOP_CONTROL_SCHEMA, enabled: value.enabled, mode: value.mode as LoopMode };
+}
+
+function parseRecord(text: string): CaptureRecord {
+  const value = parseJson(text, "definition.json");
+  if (!plain(value)) throw new Error("definition.json must be an object");
+  exact(value, ["schema", "definition", "definitionDigest", "source", "loopDir", "pluginLink", "profile", "bundle", "capturedAt"], "definition.json");
+  if (value.schema !== LOOP_RECORD_SCHEMA) throw new Error(`definition.json has schema ${JSON.stringify(value.schema)}, expected ${LOOP_RECORD_SCHEMA}`);
+  if (!plain(value.definition)) throw new Error("definition must be an object");
+  const profile = value.profile;
+  const bundle = value.bundle;
+  if (!plain(profile)) throw new Error("profile must be an object");
+  if (!plain(bundle)) throw new Error("bundle must be an object");
+  exact(profile, ["name", "source", "digest"], "profile");
+  exact(bundle, ["manifestDigest", "version"], "bundle");
+  return {
+    schema: LOOP_RECORD_SCHEMA,
+    definition: value.definition,
+    definitionDigest: digest(value, "definitionDigest"),
+    source: str(value, "source"),
+    loopDir: str(value, "loopDir"),
+    pluginLink: str(value, "pluginLink"),
+    profile: { name: str(profile, "name"), source: str(profile, "source"), digest: digest(profile, "digest") },
+    bundle: { manifestDigest: digest(bundle, "manifestDigest"), version: str(bundle, "version", 256) },
+    capturedAt: str(value, "capturedAt", 64),
+  };
+}
+
+type Loaded =
+  | { kind: "absent" }
+  /** `previous`: what an unfinished capture left that still parses (its definition, and its control file), so a repair can tell what it changes. */
+  | { kind: "incomplete"; reason: string; previous?: { record: CaptureRecord; definition: LoopDefinition; control?: LoopControl } }
+  | { kind: "complete"; record: CaptureRecord; definition: LoopDefinition; control: LoopControl };
+
+/** What a replace widened: each is something a loop must not do live without passing through disabled again. */
+function widenings(old: { record: CaptureRecord; definition: LoopDefinition }, next: { record: CaptureRecord; definition: LoopDefinition }): string[] {
+  const a = old.definition, b = next.definition;
+  const changed: string[] = [];
+  if (a.graph !== b.graph) changed.push("graph");
+  if (old.record.loopDir !== next.record.loopDir) changed.push("the loop directory");
+  if (a.profile !== b.profile) changed.push("the profile name");
+  if (old.record.profile.digest !== next.record.profile.digest) changed.push("the profile contents");
+  if (JSON.stringify([a.task?.request, a.task?.grants?.sourceRepair, a.task?.grants?.validatorSubstitution]) !== JSON.stringify([b.task?.request, b.task?.grants?.sourceRepair, b.task?.grants?.validatorSubstitution])) changed.push("the task");
+  if (a.sink !== b.sink) changed.push("sink");
+  if (b.everyMs < a.everyMs) changed.push("every (shorter)");
+  for (const limit of ["maxStartsPerTick", "maxLiveRuns", "maxStartsPerDay"] as const) if (b.limits[limit] > a.limits[limit]) changed.push(`${limit} (raised)`);
+  if (old.record.bundle.manifestDigest !== next.record.bundle.manifestDigest) changed.push("the bundle's manifest");
+  return changed;
+}
+
+export function createHubLoops(options: HubLoopsOptions): HubLoops {
+  const root = path.join(options.directory, "loops");
+  const now = options.now ?? (() => new Date());
+  const locks = new Map<string, Promise<unknown>>();
+  /** Reads and writes of one loop run one at a time; the hub is the only writer of its loops directory. */
+  const withLock = <T>(name: string, run: () => Promise<T>): Promise<T> => {
+    const next = (locks.get(name) ?? Promise.resolve()).then(run, run);
+    const tail = next.catch(() => undefined);
+    locks.set(name, tail);
+    void tail.then(() => { if (locks.get(name) === tail) locks.delete(name); });
+    return next;
+  };
+
+  let globalChain: Promise<unknown> = Promise.resolve();
+  /** One short step at a time across all loops (the loop count and the directory that raises it). Never taken while waiting for a name lock. */
+  const withGlobal = <T>(run: () => Promise<T>): Promise<T> => {
+    const next = globalChain.then(run, run);
+    globalChain = next.catch(() => undefined);
+    return next;
+  };
+
+  /** The ledger sidecar: which graph this loop name's state.json belongs to. Undefined when there is none yet. */
+  async function readLedger(directory: string, name: string): Promise<{ graph: string } | undefined> {
+    let bytes: Buffer;
+    try { bytes = await readBounded(path.join(directory, "ledger.json"), MAX_LEDGER_BYTES, "ledger.json", false); }
+    catch (error) {
+      if (errno(error) === "ENOENT" || errno(error) === "ENOTDIR") return undefined;
+      return bad(`loop ${name}: ${(error as Error).message}; remove ledger.json by hand only if you are sure no other graph used this name`, 409);
+    }
+    try {
+      const value = parseJson(bytes.toString("utf8"), "ledger.json");
+      if (!plain(value)) throw new Error("ledger.json must be an object");
+      exact(value, ["schema", "graph", "createdAt"], "ledger.json");
+      if (value.schema !== LOOP_LEDGER_SCHEMA) throw new Error(`ledger.json has schema ${JSON.stringify(value.schema)}, expected ${LOOP_LEDGER_SCHEMA}`);
+      str(value, "createdAt", 64);
+      return { graph: str(value, "graph", 64) };
+    } catch (error) {
+      return bad(`loop ${name}: ledger.json is unreadable (${(error as Error).message}); fix or remove it by hand only if you are sure no other graph used this name`, 409);
+    }
+  }
+
+  /** The loops directory, a plain directory this user owns with mode 0700 (created when `create`). */
+  async function ensureRoot(create: boolean): Promise<boolean> {
+    if (create) await mkdir(root, { recursive: true, mode: 0o700 });
+    const stat = await lstat(root).catch((error: unknown) => { if (errno(error) === "ENOENT") return undefined; throw error; });
+    if (stat === undefined) return false;
+    if (!stat.isDirectory() || stat.isSymbolicLink()) bad(`${root} is not a plain directory`, 500);
+    return true;
+  }
+
+  /** `<root>/<name>` when the name is a plain directory name; a symlink or non-directory there is refused. */
+  function checkedName(name: unknown): string {
+    if (!validLoopName(name)) return bad(`invalid loop name ${JSON.stringify(typeof name === "string" ? name.slice(0, 80) : name)}: 1 to 64 characters from [A-Za-z0-9._-], starting alphanumeric`);
+    const directory = path.join(root, name);
+    if (path.dirname(directory) !== root || path.basename(directory) !== name) bad(`invalid loop name ${JSON.stringify(name)}`);
+    return directory;
+  }
+  async function entryKind(directory: string, name: string): Promise<"absent" | "directory"> {
+    const stat = await lstat(directory).catch((error: unknown) => { if (errno(error) === "ENOENT") return undefined; throw error; });
+    if (stat === undefined) return "absent";
+    if (stat.isSymbolicLink() || !stat.isDirectory()) bad(`loop ${name}: ${directory} is not a plain directory (a symbolic link or a file); remove it by hand`, 409);
+    return "directory";
+  }
+
+  async function load(name: string): Promise<Loaded> {
+    const directory = checkedName(name);
+    if (!await ensureRoot(false) || await entryKind(directory, name) === "absent") return { kind: "absent" };
+    const read = async (file: CaptureFile, max: number): Promise<string | undefined> => {
+      try { return (await readBounded(path.join(directory, file), max, file, false)).toString("utf8"); }
+      catch (error) {
+        if (errno(error) === "ENOENT") return undefined;
+        if (error instanceof HubHttpError) throw new Error(error.message);
+        throw error;
+      }
+    };
+    let recordText: string | undefined, profileBytes: string | undefined, controlText: string | undefined;
+    try {
+      recordText = await read("definition.json", MAX_RECORD_BYTES);
+      profileBytes = await read("profile.json", MAX_LOOP_PROFILE_BYTES);
+      controlText = await read("loop.json", MAX_CONTROL_BYTES);
+    } catch (error) { return { kind: "incomplete", reason: (error as Error).message }; }
+    if (recordText === undefined && profileBytes === undefined && controlText === undefined) return { kind: "absent" };
+    let previous: { record: CaptureRecord; definition: LoopDefinition; control?: LoopControl } | undefined;
+    try {
+      if (recordText !== undefined) {
+        const record = parseRecord(recordText);
+        const definition = parseLoopDefinition(record.definition);
+        let control: LoopControl | undefined;
+        try { control = controlText === undefined ? undefined : parseControl(controlText); } catch { control = undefined; }
+        previous = { record, definition, ...(control !== undefined ? { control } : {}) };
+      }
+    } catch { previous = undefined; }
+    const missing = FILES.filter((file) => (file === "definition.json" ? recordText : file === "profile.json" ? profileBytes : controlText) === undefined);
+    if (missing.length > 0) return { kind: "incomplete", reason: `${missing.join(", ")} missing: a previous add did not finish`, ...(previous !== undefined ? { previous } : {}) };
+    try {
+      const record = parseRecord(recordText!);
+      const definition = parseLoopDefinition(record.definition);
+      if (definition.name !== name) throw new Error(`definition.json names loop ${JSON.stringify(definition.name)}`);
+      if (sha256(profileBytes!) !== record.profile.digest) throw new Error("profile.json does not match the digest definition.json recorded: a previous add did not finish");
+      return { kind: "complete", record, definition, control: parseControl(controlText!) };
+    } catch (error) {
+      return { kind: "incomplete", reason: error instanceof LoopDefinitionError || error instanceof Error ? error.message : String(error), ...(previous !== undefined ? { previous } : {}) };
+    }
+  }
+
+  const summary = (name: string, loaded: Loaded): LoopSummary => {
+    if (loaded.kind === "complete") {
+      return { name, complete: true, graph: loaded.definition.graph, profile: loaded.definition.profile, every: loaded.definition.every, enabled: loaded.control.enabled, mode: loaded.control.mode, definitionDigest: loaded.record.definitionDigest };
+    }
+    return { name, complete: false, reason: loaded.kind === "incomplete" ? loaded.reason : "absent" };
+  };
+
+  async function statusOf(name: string, loaded: Extract<Loaded, { kind: "complete" }>): Promise<LoopStatus> {
+    const { record, definition, control } = loaded;
+    const captured = record.bundle;
+    let bundle: LoopStatus["bundle"];
+    try {
+      const current = await loadBundle(record.loopDir, definition.graph);
+      const found = { manifestDigest: sha256(current.manifestRaw), version: current.version };
+      bundle = found.manifestDigest === captured.manifestDigest ? { state: "unchanged", captured, current: found } : { state: "changed", captured, current: found };
+    } catch (error) {
+      bundle = { state: "missing", captured, reason: (error instanceof Error ? error.message : String(error)).slice(0, 1024) };
+    }
+    let startsToday: number | null = null;
+    let generations: Record<string, number> = {};
+    let stateError: string | undefined;
+    try {
+      const state = await LoopStore.peek(path.join(root, name));
+      const today = now().toISOString().slice(0, 10);
+      startsToday = Object.values(state.submissions).filter((r) => r.intentAt.startsWith(today)).length;
+      generations = { ...state.generations };
+    } catch (error) { stateError = (error instanceof Error ? error.message : String(error)).slice(0, 1024); }
+    return {
+      ...(summary(name, loaded) as LoopSummaryComplete), definition, source: record.source, loopDir: record.loopDir, pluginLink: record.pluginLink,
+      profileDigest: record.profile.digest, profileSource: record.profile.source, capturedAt: record.capturedAt, bundle, startsToday, generations,
+      ...(stateError !== undefined ? { stateError } : {}), live: null,
+    };
+  }
+
+  async function strayTemporaries(directory: string): Promise<void> {
+    for (const entry of await readdir(directory).catch(() => [] as string[])) {
+      if (entry.endsWith(".tmp") && WRITTEN.some((file) => entry.startsWith(`${file}.`))) await unlink(path.join(directory, entry)).catch(() => undefined);
+    }
+  }
+
+  return {
+    async addLoop(definitionPath, addOptions = {}) {
+      if (typeof definitionPath !== "string" || !path.isAbsolute(definitionPath)) bad("definitionPath must be absolute on the hub's machine");
+      const replace = addOptions.replace === true;
+      // The source: read once, bounded, as bytes, before any lock, so the digest is of exactly what was parsed.
+      let bytes: Buffer;
+      try { bytes = await readBounded(definitionPath, MAX_LOOP_DEFINITION_BYTES, "loop definition", true); }
+      catch (error) { if (errno(error) === "ENOENT") return bad(`loop definition ${definitionPath} was not found`, 404); throw error; }
+      let written: unknown;
+      try { written = JSON.parse(utf8(bytes, `loop definition ${definitionPath}`)) as unknown; }
+      catch (error) { if (error instanceof HubHttpError) throw error; return bad(`loop definition ${definitionPath} is not valid JSON (a definition is a JSON file in this release)`); }
+      let definition: LoopDefinition;
+      try { definition = parseLoopDefinition(written); }
+      catch (error) { return bad(error instanceof LoopDefinitionError ? error.message : String(error)); }
+      const name = definition.name;
+      const definitionDigest = sha256(bytes);
+      const directory = checkedName(name);
+
+      return withLock(name, async () => {
+        await ensureRoot(true);
+        const existing = await load(name);
+        if (existing.kind === "complete" && !replace && existing.record.definitionDigest === definitionDigest) {
+          return { loop: await statusOf(name, existing), created: false, replaced: false, unchanged: true };
+        }
+        if (existing.kind === "complete" && !replace) bad(`loop ${name} exists with a different definition (digest ${existing.record.definitionDigest.slice(0, 12)}, this file ${definitionDigest.slice(0, 12)}); add it again with --replace to change it`, 409);
+        if (existing.kind === "incomplete" && !replace) bad(`loop ${name} is incomplete (${existing.reason}); add it again with --replace to repair it`, 409);
+        // The ledger (state.json) belongs to the graph that created it: a name is never handed to another graph.
+        const ledger = await readLedger(directory, name);
+        if (ledger !== undefined && ledger.graph !== definition.graph) {
+          bad(`loop ${name}: its ledger belongs to graph ${ledger.graph} (it kept the keys and generations of that graph's runs), and this definition is for graph ${definition.graph}; pick a new loop name`, 409);
+        }
+
+        // Everything that can refuse is checked before the first byte is written.
+        const loopDir = path.dirname(definitionPath);
+        let bundle: Awaited<ReturnType<typeof loadBundle>>;
+        let profileBytes: Buffer;
+        let profileFile: string;
+        try {
+          bundle = await loadBundle(loopDir, definition.graph);
+          loopManifest(bundle, definition.graph);
+          if (bundle.repository !== "none") throw new Refused(`graph ${definition.graph} needs a repository: loops for graphs that need a repository are not supported yet`);
+          profileFile = await resolveProfile(definition.profile, loopDir, loopDir, bundle.bundle);
+          profileBytes = await readBounded(profileFile, MAX_LOOP_PROFILE_BYTES, "profile", true).catch((error: unknown) => {
+            if (errno(error) === "ENOENT") throw new Refused(`profile ${profileFile} was not found`);
+            throw error;
+          });
+        } catch (error) {
+          if (error instanceof Refused || error instanceof IntakeError) return bad(error.message);
+          throw error;
+        }
+        const profileText = utf8(profileBytes, `profile ${profileFile}`);
+        let profileValue: unknown;
+        try { profileValue = JSON.parse(profileText) as unknown; } catch { return bad(`profile ${profileFile} is not valid JSON`); }
+        if (!plain(profileValue)) bad(`profile ${profileFile} must be a JSON object`);
+
+        const record: CaptureRecord = {
+          schema: LOOP_RECORD_SCHEMA,
+          definition: written as Record<string, unknown>,
+          definitionDigest,
+          source: definitionPath,
+          loopDir,
+          pluginLink: path.join(loopDir, "plugins", definition.graph),
+          profile: { name: definition.profile, source: profileFile, digest: sha256(profileBytes) },
+          bundle: { manifestDigest: sha256(bundle.manifestRaw), version: bundle.version },
+          capturedAt: now().toISOString(),
+        };
+        // What a replace widened (graph, task, limits, interval, bundle ...) sends the loop back to disabled.
+        const old = existing.kind === "complete" ? existing : existing.kind === "incomplete" ? existing.previous : undefined;
+        const kept = existing.kind === "complete" ? existing.control : existing.kind === "incomplete" ? existing.previous?.control : undefined;
+        const widened = old !== undefined ? widenings(old, { record, definition }) : [];
+        const control: LoopControl = { schema: LOOP_CONTROL_SCHEMA, enabled: false, mode: "live" };
+        const reset = kept !== undefined && widened.length > 0 && (kept.enabled || kept.mode !== "live");
+
+        // The count of loops and the directory that raises it are one step, so concurrent adds cannot pass the cap together.
+        await withGlobal(async () => {
+          if (await entryKind(directory, name) !== "absent") return;
+          if ((await readdir(root)).filter((entry) => NAME.test(entry)).length >= MAX_LOOPS) bad(`the hub holds ${MAX_LOOPS} loops, the most it keeps; remove one first`, 409);
+          await mkdir(directory, { mode: 0o700 });
+        });
+        await strayTemporaries(directory);
+        const write = async (file: CaptureFile, text: string) => {
+          await atomicWrite(path.join(directory, file), text);
+          await options.afterWrite?.(file, name);
+        };
+        if (ledger === undefined) await write("ledger.json", `${JSON.stringify({ schema: LOOP_LEDGER_SCHEMA, graph: definition.graph, createdAt: now().toISOString() }, null, 2)}\n`);
+        // Disabled first: a crash after this leaves the old, disabled loop, never the old enabled loop on a new definition.
+        if (reset) await write("loop.json", `${JSON.stringify(control, null, 2)}\n`);
+        await write("profile.json", profileText);
+        await write("definition.json", `${JSON.stringify(record, null, 2)}\n`);
+        // A replace keeps the control file (enabled, mode, later the schedule), also when it repairs an unfinished add; it is written only when there is none that parses.
+        if (kept === undefined) await write("loop.json", `${JSON.stringify(control, null, 2)}\n`);
+        const stored = await load(name);
+        if (stored.kind !== "complete") return bad(`loop ${name} was written but does not read back: ${stored.kind === "incomplete" ? stored.reason : "absent"}`, 500);
+        return {
+          loop: await statusOf(name, stored), created: existing.kind === "absent", replaced: existing.kind !== "absent", unchanged: false,
+          ...(reset ? { disabled: true as const, reason: `the replace changed ${widened.join(", ")}, so the loop is disabled again (mode live); enable it when you have checked the change` } : {}),
+        };
+      });
+    },
+
+    async listLoops() {
+      if (!await ensureRoot(false)) return { loops: [] };
+      const names = (await readdir(root)).filter((entry) => NAME.test(entry)).sort();
+      const loops: LoopSummary[] = [];
+      for (const name of names) {
+        const loaded = await withLock(name, async () => {
+          try { return await load(name); } catch (error) { return { kind: "incomplete", reason: error instanceof Error ? error.message : String(error) } as Loaded; }
+        });
+        if (loaded.kind !== "absent") loops.push(summary(name, loaded));
+      }
+      return { loops };
+    },
+
+    async loopStatus(name) {
+      checkedName(name);
+      return withLock(name, async () => {
+        const loaded = await load(name);
+        if (loaded.kind === "absent") return bad(`unknown loop ${name}`, 404);
+        return loaded.kind === "complete" ? statusOf(name, loaded) : (summary(name, loaded) as LoopSummaryIncomplete);
+      });
+    },
+
+    async removeLoop(name) {
+      const directory = checkedName(name);
+      return withLock(name, async () => {
+        const loaded = await load(name);
+        if (loaded.kind === "absent") return bad(`unknown loop ${name}`, 404);
+        if (options.busy?.(name) === true) bad(`loop ${name} has a tick in flight; remove it when the tick has finished`, 409);
+        // The control file goes first and the definition record second: from then on the directory reads as incomplete, never as a loop.
+        for (const file of ["loop.json", "definition.json", "profile.json"] as const) await unlink(path.join(directory, file)).catch((error: unknown) => { if (errno(error) !== "ENOENT") throw error; });
+        await strayTemporaries(directory);
+        const stateKept = await lstat(path.join(directory, "state.json")).then(() => true, () => false);
+        // state.json stays, so a loop added again does not reuse a generation; a directory with nothing else in it goes.
+        await rmdir(directory).catch(() => undefined);
+        return { name, removed: true as const, stateKept };
+      });
+    },
+  };
+}
+
+/**
+ * The task.yaml text for a loop's submission: graph, an optional config, the grants and the request, written so that
+ * intake reads back exactly these fields. The request is one line of printable text (a control character is refused), and
+ * it is quoted or written as a block scalar by `composeTask`; the result is parsed again and must hold the expected
+ * fields and nothing else, with the request equal to the input. Never build a task by string concatenation.
+ */
+export function composeLoopTask(input: { graph: string; request: string; config?: string; grants?: { sourceRepair?: boolean; validatorSubstitution?: boolean } }): string {
+  const { graph, request, config, grants } = input;
+  if (!NAME.test(graph)) throw new Refused(`graph ${JSON.stringify(graph)} is not a plain graph id`);
+  if (hasControlCharacter(request)) throw new Refused("the request contains a control character (a newline would let it write task fields)");
+  if (config !== undefined && (config === "" || config.trim() !== config || hasControlCharacter(config))) throw new Refused("the config must name one file, as plain text");
+  let text = composeTask(graph, undefined, config, { request });
+  if (grants !== undefined) {
+    const lines = ["grants:", ...(["sourceRepair", "validatorSubstitution"] as const).filter((key) => grants[key] !== undefined).map((key) => `  ${key}: ${grants[key] === true}`)];
+    const at = text.indexOf("\nrequest:");
+    if (lines.length > 1) text = `${text.slice(0, at + 1)}${lines.join("\n")}\n${text.slice(at + 1)}`;
+  }
+  const parsed = parseTaskYaml(text);
+  const expected: Record<string, unknown> = {
+    graph, ...(config !== undefined ? { config } : {}), request,
+    ...(grants !== undefined && (grants.sourceRepair !== undefined || grants.validatorSubstitution !== undefined) ? { grants: { sourceRepair: grants.sourceRepair ?? false, validatorSubstitution: grants.validatorSubstitution ?? false } } : {}),
+  };
+  const a = parsed as unknown as Record<string, unknown>;
+  if (Object.keys(a).sort().join() !== Object.keys(expected).sort().join() || Object.keys(expected).some((key) => JSON.stringify(a[key]) !== JSON.stringify(expected[key]))) {
+    throw new Refused("the task cannot be written so that intake reads back exactly the graph, config, grants and request given");
+  }
+  return text;
+}

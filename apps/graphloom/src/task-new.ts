@@ -27,7 +27,11 @@ import {
   type TaskPlanStep,
 } from "@graphloom/sdk";
 
+import { readRegularFile, UnreadableFileError } from "./safe-read.js";
+
 const execFileAsync = promisify(execFile);
+/** The largest manifest a bundle may have. */
+export const MAX_MANIFEST_BYTES = 1024 * 1024;
 
 export const TASK_NEW_USAGE =
   "graphloom task new <graph> <args...> [--repo <dir>] [--profile <name|path>] [--out <dir>] [--dry-run] [--force]";
@@ -167,8 +171,11 @@ export interface Loaded {
 
 export async function loadBundle(out: string, graph: string): Promise<Loaded> {
   const bundle = resolveUnderBase(path.join(out, "plugins"), graph, "graph bundle");
-  const manifestRaw = await readFile(path.join(bundle, "graphloom.manifest.json"), "utf8").catch(() => {
-    throw new Refused(`no graph bundle ${graph}: ${path.join(bundle, "graphloom.manifest.json")} was not found (the bundle is plugins/${graph}/ in --out ${out})`);
+  // Bounded and regular-file only: a FIFO or a device named as the manifest is refused, never waited on or buffered.
+  const manifestFile = path.join(bundle, "graphloom.manifest.json");
+  const manifestRaw = await readRegularFile(manifestFile, MAX_MANIFEST_BYTES, { follow: true, what: "manifest" }).then((bytes) => bytes.toString("utf8"), (error: unknown) => {
+    if (error instanceof UnreadableFileError) throw new Refused(`graph ${graph}: ${error.message}`);
+    throw new Refused(`no graph bundle ${graph}: ${manifestFile} was not found (the bundle is plugins/${graph}/ in --out ${out})`);
   });
   let manifest: { graphId?: unknown; version?: unknown; sdkProtocol?: unknown; taskConfig?: unknown; loop?: unknown };
   try {
@@ -211,11 +218,13 @@ export async function resolveProfile(value: string, cwd: string, out: string, bu
 }
 
 export async function readProfile(file: string): Promise<unknown> {
-  // The size is checked before the file is read, so a huge or endless file is never loaded; the message is the same one.
-  const size = await stat(file).then((s) => (s.isFile() ? s.size : 0), () => 0);
-  if (size > MAX_TASK_CONFIG_BYTES) throw new Refused(`profile ${file} is ${size} bytes, more than ${MAX_TASK_CONFIG_BYTES}`);
-  const bytes = await readFile(file);
-  if (bytes.length > MAX_TASK_CONFIG_BYTES) throw new Refused(`profile ${file} is ${bytes.length} bytes, more than ${MAX_TASK_CONFIG_BYTES}`);
+  // Bounded, regular files only, checked on the opened file before it is read; the messages are the same ones as before.
+  let bytes: Buffer;
+  try { bytes = await readRegularFile(file, MAX_TASK_CONFIG_BYTES, { follow: true, what: "profile" }); }
+  catch (e) {
+    if (e instanceof UnreadableFileError) throw new Refused(e.message);
+    throw e;
+  }
   try {
     return JSON.parse(bytes.toString("utf8")) as unknown;
   } catch (e) {
@@ -240,8 +249,8 @@ async function repoInput(repoDir: string, env: NodeJS.ProcessEnv): Promise<{ top
 }
 
 /** A new `task.yaml`'s text: `graph`, `repo` and `config` from the CLI, then the plan's fields. */
-export function composeTask(graph: string, repo: string, config: string | undefined, fields: Record<string, string>): string {
-  const lines = [`graph: ${graph}`, `repo: ${repo}`];
+export function composeTask(graph: string, repo: string | undefined, config: string | undefined, fields: Record<string, string>): string {
+  const lines = [`graph: ${graph}`, ...(repo !== undefined ? [`repo: ${repo}`] : [])];
   if (config !== undefined) lines.push(`config: ${config}`);
   const ordered = Object.keys(fields).sort((a, b) => (a === "request" ? 1 : b === "request" ? -1 : a.localeCompare(b)));
   for (const key of ordered) {
@@ -257,7 +266,7 @@ export function composeTask(graph: string, repo: string, config: string | undefi
   const text = `${lines.join("\n")}\n`;
   // What intake will read must be what the plan said.
   const parsed = parseTaskYaml(text) as unknown as Record<string, string>;
-  for (const [key, value] of Object.entries({ graph, repo, ...(config !== undefined ? { config } : {}), ...fields })) {
+  for (const [key, value] of Object.entries({ graph, ...(repo !== undefined ? { repo } : {}), ...(config !== undefined ? { config } : {}), ...fields })) {
     if (parsed[key] !== value.replace(/\r\n/g, "\n").replace(/\n+$/, "")) throw new Refused(`the task's ${key} cannot be written so that intake reads it back unchanged`);
   }
   return text;

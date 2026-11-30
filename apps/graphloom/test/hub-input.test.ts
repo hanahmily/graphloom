@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -140,5 +141,37 @@ describe("hub immutable input capture", () => {
     expect(await readFile(oldTemp, "utf8")).toBe("unrelated file");
     await expect(boundedText(file, 100)).rejects.toThrow("exceeds");
     await writeFile(file, Buffer.from([0xff, 0xfe])); await expect(boundedText(file, 100)).rejects.toThrow("UTF-8");
+  });
+});
+
+describe("hub submit never waits on a FIFO", () => {
+  const fifo = (file: string) => { expect(spawnSync("mkfifo", [file]).status).toBe(0); return file; };
+
+  it("boundedText refuses a FIFO, a device and a directory", { timeout: 5000 }, async () => {
+    const f = await captured();
+    await expect(boundedText(fifo(path.join(f.directory, "pipe")), 1024)).rejects.toThrow(/not a regular file/);
+    await expect(boundedText("/dev/zero", 1024)).rejects.toThrow(/not a regular file/);
+    await expect(boundedText(f.directory, 1024)).rejects.toThrow(/not a regular file/);
+  });
+
+  it("a FIFO as the task, as its config or as the bundle manifest is refused by captureHubInput", { timeout: 5000 }, async () => {
+    const env = await makeCliEnv(cleanups); const runner = path.join(env.dir, "runner.json"); await writeFile(runner, "{}\n");
+    const taskPath = path.join(env.dir, "task.yaml");
+    const text = await readFile(taskPath, "utf8");
+    // The config.
+    await writeFile(taskPath, `${text.trimEnd()}\nconfig: cfg.json\n`);
+    fifo(path.join(env.dir, "cfg.json"));
+    await expect(captureHubInput(taskPath, { runnerConfig: runner }, env.env)).rejects.toThrow(/task config .* is not a regular file/);
+    await rm(path.join(env.dir, "cfg.json")); await writeFile(taskPath, text);
+    // The bundle's manifest.
+    const manifest = path.join(env.dir, "plugins", "hello", "graphloom.manifest.json");
+    const kept = await readFile(manifest);
+    await rm(manifest); fifo(manifest);
+    await expect(captureHubInput(taskPath, { runnerConfig: runner }, env.env)).rejects.toThrow(/bundle manifest .* is not a regular file/);
+    await rm(manifest); await writeFile(manifest, kept);
+    // The task itself.
+    const pipe = fifo(path.join(env.dir, "pipe.yaml"));
+    await expect(captureHubInput(pipe, { runnerConfig: runner }, env.env)).rejects.toThrow(/not a regular file/);
+    expect((await captureHubInput(taskPath, { runnerConfig: runner }, env.env)).task).toBe(text);
   });
 });

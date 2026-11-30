@@ -857,6 +857,14 @@ request: pr-review owner/repo#N --repo <clone> --profile <name>), validates the 
 the refs under refs/graphloom/<graph>/ over https with no hook or user configuration, and writes the task.
 --dry-run prints the plan and the task and changes nothing; --force replaces an existing task file.
 
+loop add|list|status|rm keep a loop's definition in the run hub (they talk to its socket; --socket names another). add captures a
+JSON definition file: the definition, a copy of its profile, and the manifest digest and version of the bundle at <the file's
+directory>/plugins/<graph>, which must declare a loop key and repository "none". A new loop is disabled and nothing ticks it yet.
+The same file again changes nothing; a different one for the same name needs --replace, which also repairs an add that did not
+finish. status shows the definition digest, whether the bundle is unchanged, changed or missing since the capture, today's starts
+and the subjects' generations. rm keeps the loop's state.json, so a loop added again does not reuse a generation. --json prints
+the hub's reply. See graphloom loop --help.
+
 loop evaluate runs a graph's loopCandidates hook (the manifest's loop key names the reads it may ask for, run with the runner
 config's read token) in a bubblewrap sandbox (no network, no home, no credentials; it refuses where bubblewrap is not usable)
 and prints the candidates it found. Exits 0 candidates (or a replay that reproduced), 1 the evaluator could

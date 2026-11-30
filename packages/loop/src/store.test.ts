@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { chmod, truncate, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -312,5 +313,57 @@ describe("LoopStore review fixes", () => {
   it.each([0o750, 0o705, 0o777])("refuses a directory with mode %o", async (mode) => {
     await chmod(dir, mode);
     try { await expect(LoopStore.open(dir)).rejects.toThrow(/mode 0700/); } finally { await chmod(dir, 0o700); }
+  });
+});
+
+describe("LoopStore.peek", () => {
+  it("reads a missing file as an empty state without creating anything", async () => {
+    const state = await LoopStore.peek(dir);
+    expect(state).toEqual({ schema: LOOP_STATE_SCHEMA, generations: {}, submissions: {} });
+    expect(await readdir(dir)).toEqual([]);
+    expect(await LoopStore.peek(path.join(dir, "absent"))).toEqual({ schema: LOOP_STATE_SCHEMA, generations: {}, submissions: {} });
+  });
+
+  it("reads what the writer wrote while the writer holds the lock", async () => {
+    const s = await LoopStore.open(dir);
+    await s.intent("a", "loop:L:a:0", NOW);
+    await s.started("loop:L:a:0", "run-a");
+    await s.unpark("a");
+    const state = await LoopStore.peek(dir);
+    expect(state.generations).toEqual({ a: 1 });
+    expect(state.submissions["loop:L:a:0"]).toMatchObject({ subject: "a", intentAt: NOW });
+    await s.close();
+    expect((await readdir(dir)).sort()).toEqual(["state.json", "state.lock"]);
+  });
+
+  it("takes no lock: a writer can still open after a peek", async () => {
+    await LoopStore.peek(dir);
+    const s = await LoopStore.open(dir);
+    await s.close();
+  });
+
+  it("refuses a malformed or newer file the way open does", async () => {
+    await writeFile(path.join(dir, "state.json"), "{nope");
+    await expect(LoopStore.peek(dir)).rejects.toThrow(LoopStoreError);
+    await writeFile(path.join(dir, "state.json"), JSON.stringify({ schema: "graphloom-loop-v2", generations: {}, submissions: {} }));
+    await expect(LoopStore.peek(dir)).rejects.toThrow(/newer than this graphloom/);
+  });
+});
+
+describe("LoopStore reads of state.json are bounded and never wait", () => {
+  it("peek refuses a FIFO promptly, and open does too", { timeout: 5000 }, async () => {
+    expect(spawnSync("mkfifo", [path.join(dir, "state.json")]).status).toBe(0);
+    await expect(LoopStore.peek(dir)).rejects.toThrow(/not a regular file/);
+    await expect(LoopStore.open(dir)).rejects.toThrow(/not a regular file/);
+    await writeFile(path.join(dir, "probe"), "ok");
+  });
+
+  it("peek refuses a device, a link and a sparse file over the bound before reading", { timeout: 5000 }, async () => {
+    await symlink("/dev/zero", path.join(dir, "state.json"));
+    await expect(LoopStore.peek(dir)).rejects.toThrow(/symbolic link/);
+    await rm(path.join(dir, "state.json"));
+    await writeFile(path.join(dir, "state.json"), "");
+    await truncate(path.join(dir, "state.json"), 20 * 1024 ** 3);
+    await expect(LoopStore.peek(dir)).rejects.toThrow(/more than 16777216/);
   });
 });

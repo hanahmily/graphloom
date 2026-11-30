@@ -4,10 +4,14 @@
 import { randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
 import path from "node:path";
+import { parseArgs } from "node:util";
 import { IntakeError } from "@graphloom/controller";
 import { evaluate, replay, validInstant, DEFAULT_EVALUATE_LIMITS, type EvaluateDeps, type EvaluateOutcome, type Transcript } from "@graphloom/loop";
 import { createChildPluginHost, type PluginHost } from "@graphloom/plugin-host";
 import { LoopReplyError, validateLoopManifest, type LoopCandidatesInput, type LoopManifest } from "@graphloom/sdk";
+import { hubPaths } from "./hub-config.js";
+import { hubRequest } from "./hub-client.js";
+import type { LoopAddReply, LoopRemoveReply, LoopStatusReply, LoopSummary } from "./hub-loops.js";
 import { confinedHookLauncher, defaultConfinementProbe, type ConfinementProbe } from "./loop-confine.js";
 import { createLoopReadHost, type LoopReadHost } from "./loop-read-host.js";
 import { loadRunnerConfig, RUNNER_CONFIG_ENV, type RunnerConfig } from "./runner-config.js";
@@ -15,6 +19,10 @@ import { loadBundle, readProfile, Refused, resolveProfile, type Loaded } from ".
 
 export const LOOP_USAGE = [
   "graphloom loop evaluate <graph> [--out <dir>] [--profile <name|path>] [--runner-config <path>] [--now <iso>] [--replay <transcript.json>] [--json]",
+  "graphloom loop add <file> [--replace] [--socket <path>] [--json]",
+  "graphloom loop list [--socket <path>] [--json]",
+  "graphloom loop status <name> [--socket <path>] [--json]",
+  "graphloom loop rm <name> [--socket <path>] [--json]",
 ];
 
 /** Exit codes of `graphloom loop evaluate` (docs/design-loop.md section 14). */
@@ -116,9 +124,19 @@ function nowError(value: string): string {
 }
 
 const LOOP_HELP = [
-  "graphloom loop: discover work with a graph's loopCandidates hook.",
+  "graphloom loop: keep a graph's work discovered by its loopCandidates hook (docs/design-loop.md).",
   "",
   `usage: ${LOOP_USAGE.join("\n       ")}`,
+  "",
+  "add captures a loop definition (a JSON file) in the run hub: the definition, a copy of its profile and the bundle's manifest digest",
+  "and version, kept under <hub dir>/loops/<name>/. The graph is found through <the file's directory>/plugins/<graph>, which must be a",
+  "bundle whose manifest has a loop key and declares repository \"none\" (graphs that need a repository are not supported yet). A new loop",
+  "is disabled, and nothing ticks it yet. Adding the same file again changes nothing; a different file for the same name is refused",
+  "unless --replace, which also repairs a loop whose earlier add did not finish and keeps the loop's state.json. list shows the hub's",
+  "loops; status shows one loop's definition digest, whether its bundle link still resolves to the captured manifest (unchanged,",
+  "changed or missing), today's starts and its subjects' generations; rm forgets a loop and keeps its state.json, so a loop added",
+  "again does not reuse a generation. These four talk to the hub's socket (default: the hub's own; --socket names another);",
+  "--json prints the hub's JSON reply. Exit 0 ok, 1 an error (the message is on stderr).",
   "",
   "evaluate runs the hook (the manifest's loop key names the reads it may ask for, run with the runner config's read token) in a",
   "sandbox with no network, no home and no credentials, and prints the candidates it found. It refuses to run where the sandbox",
@@ -128,10 +146,17 @@ const LOOP_HELP = [
   "failure { error }. --replay <file> re-runs the hook on a recorded transcript with no reads.",
 ];
 
-/** `graphloom loop <subcommand>`; only `evaluate` exists. */
+/** `graphloom loop <subcommand>`: `add`, `list`, `status` and `rm` talk to the hub; `evaluate` runs the hook here. */
 export async function loopCommand(argv: string[], out: (line: string) => void = console.log, err: (line: string) => void = console.error): Promise<number> {
   const json = argv.includes("--json");
   const help = (rest: string[]) => rest.some((a) => a === "--help" || a === "-h");
+  if (argv[0] === "add" || argv[0] === "list" || argv[0] === "status" || argv[0] === "rm") {
+    if (help(argv.slice(1))) {
+      for (const line of LOOP_HELP) out(line);
+      return LOOP_EXIT.ok;
+    }
+    return loopHubCommand(argv, out, err);
+  }
   if (argv.length === 0 || (argv[0] !== "evaluate" && help(argv)) || (argv[0] === "evaluate" && help(argv.slice(1)))) {
     if (argv.length === 0) {
       err(`usage: ${LOOP_USAGE.join("\n       ")}`);
@@ -151,8 +176,72 @@ export async function loopCommand(argv: string[], out: (line: string) => void = 
   return loopEvaluate(parsed.options, out, err);
 }
 
+/** `loop add|list|status|rm`: one request to the hub, its reply printed. */
+async function loopHubCommand(argv: string[], out: (line: string) => void, err: (line: string) => void): Promise<number> {
+  const sub = argv[0]!;
+  const json = argv.includes("--json");
+  const fail = (message: string): number => {
+    err(`graphloom loop ${sub}: ${message}`);
+    if (json) out(JSON.stringify({ error: message.split("\n")[0] }));
+    return LOOP_EXIT.failed;
+  };
+  let parsed;
+  try {
+    parsed = parseArgs({ args: argv.slice(1), allowPositionals: true, strict: true, options: { json: { type: "boolean" }, socket: { type: "string" }, replace: { type: "boolean" } } });
+  } catch (e) {
+    return fail(`${e instanceof Error ? e.message : String(e)}\nusage: ${LOOP_USAGE.find((line) => line.startsWith(`graphloom loop ${sub} `))}`);
+  }
+  const usage = `usage: ${LOOP_USAGE.find((line) => line.startsWith(`graphloom loop ${sub} `))}`;
+  if (parsed.values.replace === true && sub !== "add") return fail(`--replace is only for add\n${usage}`);
+  if (parsed.values.socket !== undefined && parsed.values.socket === "") return fail("--socket needs a nonempty value");
+  const operands = parsed.positionals;
+  if (sub === "list" ? operands.length !== 0 : operands.length !== 1) return fail(`${sub === "list" ? "takes no arguments" : `needs one ${sub === "add" ? "definition file" : "loop name"}`}\n${usage}`);
+  const socket = parsed.values.socket !== undefined ? path.resolve(parsed.values.socket) : hubPaths().socket;
+  const name = operands[0] ?? "";
+  try {
+    if (sub === "list") {
+      const reply = await hubRequest<{ loops: LoopSummary[] }>("GET", "/v1/loops", undefined, socket);
+      out(json ? JSON.stringify(reply) : formatLoopList(reply.loops));
+    } else if (sub === "status") {
+      const reply = await hubRequest<LoopStatusReply>("GET", `/v1/loops/${encodeURIComponent(name)}`, undefined, socket);
+      out(json ? JSON.stringify(reply) : formatLoopStatus(reply));
+    } else if (sub === "rm") {
+      const reply = await hubRequest<LoopRemoveReply>("POST", `/v1/loops/${encodeURIComponent(name)}/remove`, {}, socket);
+      out(json ? JSON.stringify(reply) : `removed loop ${reply.name}${reply.stateKept ? " (its state.json is kept, so its generations are not reused)" : ""}`);
+    } else {
+      const reply = await hubRequest<LoopAddReply>("POST", "/v1/loops", { definitionPath: path.resolve(name), ...(parsed.values.replace === true ? { replace: true } : {}) }, socket);
+      out(json ? JSON.stringify(reply) : `${reply.unchanged ? "unchanged" : reply.replaced ? "replaced" : "added"} loop ${reply.loop.name} (${reply.loop.enabled ? "enabled" : "disabled"}, ${reply.loop.graph}/${reply.loop.profile} every ${reply.loop.every}, definition ${reply.loop.definitionDigest.slice(0, 12)})${reply.disabled === true ? `\nDISABLED: ${reply.reason}` : ""}`);
+    }
+    return LOOP_EXIT.ok;
+  } catch (e) {
+    return fail(e instanceof Error ? e.message : String(e));
+  }
+}
+
+function formatLoopList(loops: LoopSummary[]): string {
+  if (loops.length === 0) return "no loops";
+  return loops.map((l) => (l.complete
+    ? `${l.name}  ${l.graph}/${l.profile}  every ${l.every}  ${l.enabled ? `enabled (${l.mode})` : "disabled"}  ${l.definitionDigest.slice(0, 12)}`
+    : `${l.name}  incomplete: ${l.reason} (graphloom loop add <file> --replace repairs it, graphloom loop rm ${l.name} removes it)`)).join("\n");
+}
+
+function formatLoopStatus(l: LoopStatusReply): string {
+  if (!l.complete) return `loop ${l.name}: incomplete: ${l.reason}\nrepair it with graphloom loop add <file> --replace, or remove it with graphloom loop rm ${l.name}`;
+  const lines = [
+    `loop ${l.name}: ${l.enabled ? "enabled" : "disabled"} (${l.mode})`,
+    `graph ${l.graph}, profile ${l.profile} (digest ${l.profileDigest.slice(0, 12)}), every ${l.every}`,
+    `definition ${l.definitionDigest.slice(0, 12)} from ${l.source}, captured ${l.capturedAt}`,
+    `plugin link ${l.pluginLink}`,
+    `bundle: ${l.bundle.state} (captured version ${l.bundle.captured.version}, manifest ${l.bundle.captured.manifestDigest.slice(0, 12)}${l.bundle.current ? `; now version ${l.bundle.current.version}, manifest ${l.bundle.current.manifestDigest.slice(0, 12)}` : ""}${l.bundle.reason ? `; ${l.bundle.reason}` : ""})`,
+    `starts today: ${l.startsToday ?? "unknown"}`,
+    `generations: ${Object.keys(l.generations).length === 0 ? "none" : Object.entries(l.generations).map(([k, v]) => `${k}=${v}`).join(", ")}`,
+  ];
+  if (l.stateError !== undefined) lines.push(`state.json: ${l.stateError}`);
+  return lines.join("\n");
+}
+
 /** The manifest's `loop` key, checked: this bundle can be looped at protocol 1, with these reads. */
-function loopManifest(loaded: Loaded, graph: string): LoopManifest {
+export function loopManifest(loaded: Loaded, graph: string): LoopManifest {
   if (loaded.loop === undefined) throw new Refused(`graph ${graph} does not discover work: its manifest has no loop key`);
   let manifest: LoopManifest;
   try {
