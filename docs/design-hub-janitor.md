@@ -31,8 +31,8 @@ exist, see [section 9](#9-operating-the-janitor)). The confinement gap of issue
   hub's terminal run records from piling up (section 7).
 - The loop is meant to start it daily: run key
   `loop:hub-housekeeping:day:<yyyy-mm-dd>:0` (the loop's `<subject>` is
-  `day:<yyyy-mm-dd>`). The hub timer that ticks loops is not built yet; until it
-  is, an operator's systemd timer submits that key ([section 9](#9-operating-the-janitor)).
+  `day:<yyyy-mm-dd>`). The hub's loop scheduler is built (loop design §6.1) but the janitor is not yet
+  added as a loop on the hub (slice 5); until it is, an operator's systemd timer submits that key ([section 9](#9-operating-the-janitor)).
 
 ## 2. The real constraint: where the effects run
 
@@ -543,9 +543,10 @@ hub socket and state variables are unset, so every operation reports a finding.
 
 ### Daily, today
 
-The hub timer that ticks loops is **not built yet**: `graphloom loop evaluate
+The hub's loop scheduler is built, but the janitor is **not yet added as a loop**
+on the hub (the next slice): `graphloom loop evaluate
 hub-janitor --profile default` prints the day's candidate, but nothing starts it.
-Until it exists, a systemd user timer submits the same key the loop will use,
+Until it is, a systemd user timer submits the same key the loop will use,
 `loop:hub-housekeeping:day:<yyyy-mm-dd>:0`. A second submit with the same key and
 the same task on a day returns the same submission, so a retry or a catch-up cannot run a day
 twice, and a failed day stays reserved, as the loop's rule is.

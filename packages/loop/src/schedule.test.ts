@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import { describe, expect, it } from "vitest";
+import { jitterMs, nextDue, nextTickAfter } from "./schedule.js";
+
+const every = (everyMs: number) => ({ everyMs });
+const HOUR = 3_600_000;
+const T0 = "2026-11-30T10:00:00.000Z";
+const at = (ms: number) => new Date(Date.parse(T0) + ms);
+
+describe("jitterMs", () => {
+  it.each([
+    [HOUR, 0, 0],
+    [HOUR, 0.5, 150_000],
+    [HOUR, 0.999999, 299_999],
+    [24 * HOUR, 0.5, 150_000],
+    [60_000, 0.5, 3_000],
+    [HOUR, -1, 0],
+    [HOUR, 7, 299_999],
+    [HOUR, Number.NaN, 0],
+  ])("every %i, random %f gives %i", (ms, random, expected) => { expect(jitterMs(ms, random)).toBe(expected); });
+});
+
+describe("nextTickAfter", () => {
+  it("is the start plus the interval plus the jitter", () => {
+    expect(nextTickAfter(every(HOUR), T0, () => 0.5)).toBe("2026-11-30T11:02:30.000Z");
+  });
+});
+
+describe("nextDue", () => {
+  const never = () => { throw new Error("random must not be asked"); };
+  it("a disabled loop is never due", () => {
+    expect(nextDue(every(HOUR), { enabled: false, lastTickStartedAt: T0 }, at(10 * HOUR), () => 0)).toEqual({ due: false });
+  });
+  it("a never-ticked enabled loop is due now", () => {
+    expect(nextDue(every(HOUR), { enabled: true }, at(0), never)).toEqual({ due: true, at: T0 });
+  });
+  it("is not due before start + every + jitter and due at it", () => {
+    const control = { enabled: true, lastTickStartedAt: T0 };
+    expect(nextDue(every(HOUR), control, at(HOUR + 149_999), () => 0.5)).toEqual({ due: false, at: "2026-11-30T11:02:30.000Z" });
+    expect(nextDue(every(HOUR), control, at(HOUR + 150_000), () => 0.5)).toEqual({ due: true, at: "2026-11-30T11:02:30.000Z" });
+  });
+  it("uses the persisted next time and does not ask for randomness", () => {
+    const control = { enabled: true, lastTickStartedAt: T0, nextTickAt: "2026-11-30T10:30:00.000Z" };
+    expect(nextDue(every(HOUR), control, at(29 * 60_000), never).due).toBe(false);
+    expect(nextDue(every(HOUR), control, at(30 * 60_000), never).due).toBe(true);
+  });
+  it("a loop overdue after downtime is due once, and rescheduling from that tick's start is one interval ahead (no burst)", () => {
+    const control = { enabled: true, lastTickStartedAt: T0, nextTickAt: "2026-11-30T11:00:00.000Z" };
+    const now = at(30 * HOUR);
+    expect(nextDue(every(HOUR), control, now, never).due).toBe(true);
+    const next = nextTickAfter(every(HOUR), now.toISOString(), () => 0);
+    expect(nextDue(every(HOUR), { enabled: true, lastTickStartedAt: now.toISOString(), nextTickAt: next }, now, never).due).toBe(false);
+    expect(Date.parse(next) - now.getTime()).toBe(HOUR);
+  });
+  it("deferredUntil suppresses ticks before it and releases them at it", () => {
+    const control = { enabled: true, lastTickStartedAt: T0, nextTickAt: "2026-11-30T11:00:00.000Z", deferredUntil: "2026-11-30T12:00:00.000Z" };
+    expect(nextDue(every(HOUR), control, at(HOUR + 1), never)).toEqual({ due: false, at: "2026-11-30T12:00:00.000Z" });
+    expect(nextDue(every(HOUR), control, at(2 * HOUR), never).due).toBe(true);
+  });
+  it("a deferral earlier than the next time changes nothing; one on a never-ticked loop holds it", () => {
+    expect(nextDue(every(HOUR), { enabled: true, lastTickStartedAt: T0, nextTickAt: "2026-11-30T11:00:00.000Z", deferredUntil: "2026-11-30T10:10:00.000Z" }, at(30 * 60_000), never).due).toBe(false);
+    expect(nextDue(every(HOUR), { enabled: true, deferredUntil: "2026-11-30T10:10:00.000Z" }, at(0), never).due).toBe(false);
+  });
+  it("an unparseable stored time is treated as absent", () => {
+    expect(nextDue(every(HOUR), { enabled: true, lastTickStartedAt: T0, nextTickAt: "garbage" }, at(HOUR), () => 0).due).toBe(true);
+  });
+});

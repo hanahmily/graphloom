@@ -194,7 +194,7 @@ describe("graphloom loop add|list|status|rm", () => {
     expect(r.out).toEqual([expect.stringMatching(/^hub-housekeeping  hub-janitor\/default  every 1d  disabled  [0-9a-f]{12}$/)]);
     r = await cli(["status", "hub-housekeeping"], socket);
     expect(r.code).toBe(0);
-    expect(r.out.join("\n")).toMatch(/loop hub-housekeeping: disabled \(live\)\n.*graph hub-janitor, profile default.*\n.*definition [0-9a-f]{12} from .*\n.*plugin link .*plugins\/hub-janitor\nbundle: unchanged .*\nstarts today: 0, live runs: 0\ngenerations: none/);
+    expect(r.out.join("\n")).toMatch(/loop hub-housekeeping: disabled \(live\)\n.*graph hub-janitor, profile default.*\n.*definition [0-9a-f]{12} from .*\n.*plugin link .*plugins\/hub-janitor\nbundle: unchanged .*\nstarts today: 0, live runs: 0\nschedule: not scheduled \(disabled\), never ticked\ngenerations: none/);
     await writeFile(file, JSON.stringify({ name: "hub-housekeeping", every: "3h", graph: "hub-janitor", profile: "default", sink: "hub", limits: { maxLiveRuns: 1, maxStartsPerDay: 1 } }));
     r = await cli(["add", file], socket);
     expect(r.code).toBe(1);

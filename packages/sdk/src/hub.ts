@@ -367,6 +367,21 @@ export interface HubHealth extends HubStatus {
   memory?: HubMemorySummary;
   /** A requested restart when idle (docs/design-run-hub.md §9.2): when, why, and which version is installed now. */
   restart?: { requestedAt: string; reason: string };
+  /** The hub's loops (docs/design-loop.md section 6.1): how many, in which mode, and the earliest next scheduled tick. */
+  loops?: HubLoopsSummary;
+}
+/** The `loops` summary of `GET /v1/health`. */
+export interface HubLoopsSummary {
+  total: number;
+  incomplete: number;
+  enabled: number;
+  live: number;
+  dryRun: number;
+  rehearsal: number;
+  /** Ticks in flight now. */
+  ticking: number;
+  scheduler: "running" | "stopped";
+  next?: { loop: string; at: string };
 }
 /**
  * Memory containment as the hub reads it from its cgroups (docs/design-run-hub.md

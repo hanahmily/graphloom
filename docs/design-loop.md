@@ -6,15 +6,15 @@ durable store), the evaluator core, the runner-backed read host, the
 plugin-host `loopCandidates` callback and `graphloom loop evaluate` with its
 confined hook, and the first loop's graph, the [hub janitor](design-hub-janitor.md)
 (plugin `hub-janitor`, executors `graphloom.hub-maintenance`, repository mode
-`none`), and slices 1 to 3 of the hub-hosted timer ([section 15](#15-open-items)
+`none`), and slices 1 to 4 of the hub-hosted timer ([section 15](#15-open-items)
 item 1): `graphloom loop add|list|status|rm|enable|disable|tick|decisions|unpark`, which
 capture a definition in the hub, evaluate it in a contained child on request, and
 (for a loop enabled live) submit its starts to the hub
-([section 6.1](#61-storage-capture-routes-and-the-tick-path-slices-1-to-3)).
-Not built: the scheduler (nothing ticks on its own: the janitor is scheduled by an
-operator's systemd timer for now, see the janitor design's
-[operating section](design-hub-janitor.md#9-operating-the-janitor)), the global
-kill switch, rehearsal mode, and the issue-fix hook. It extends the
+([section 6.1](#61-storage-capture-routes-and-the-tick-path-slices-1-to-4)),
+tick enabled loops on a schedule, disable them all with one switch and run them in
+rehearsal mode. Not built: the janitor as a loop on the hub (the janitor is still
+scheduled by an operator's systemd timer, see the janitor design's
+[operating section](design-hub-janitor.md#9-operating-the-janitor)) and the issue-fix hook. It extends the
 [run hub](design-run-hub.md) and [`task new`](design-typescript-core.md#16-preparing-a-task-graphloom-task-new)
 without changing graph topology, acceptance or supervisor authority. Companions:
 [hub janitor](design-hub-janitor.md) (the first loop, implemented) and the
@@ -98,7 +98,7 @@ apply(decisions, sink)                               // the only side effect
 - **Sink `hub`**: `hub submit` with key `loop:<name>:<subjectKey>:<generation>`.
   The hub's existing idempotency makes a repeated tick harmless. Hub hosts the
   timer (mode A) so `hub serve` ticks enabled loops; `graphloom loop` talks to the
-  hub socket for add/list/status/rm (built) and enable/disable/tick/unpark (not built).
+  hub socket for add/list/status/rm (built) and enable/disable/tick/decisions/unpark (built).
 - **Sink `direct`** (later, not in the first release): spawns `graphloom run` detached with the same key recorded
   in the loop store, for machines with no hub. It needs the loop's own duplicate
   guard (the run directory for that key exists, so refuse). This keeps B/D usable
@@ -254,7 +254,7 @@ so the resolution order above (the loop file's `repo`, the runner config's
 manifest that declares `"optional"` is refused by the manifest check itself
 (only `required` and `none` exist).
 
-### 6.1 Storage, capture, routes and the tick path (slices 1 to 3)
+### 6.1 Storage, capture, routes and the tick path (slices 1 to 4)
 
 The hub keeps each loop in `<hub dir>/loops/<name>/` (mode 0700, every file
 written temp, fsync, rename):
@@ -263,8 +263,9 @@ written temp, fsync, rename):
 |---|---|
 | `definition.json` | The capture record: the definition as written, the sha256 of the source bytes, the source path, the loop dir, the **unresolved** plugin link `<loop dir>/plugins/<graph>`, the profile's name, source path and sha256, the bundle's manifest sha256 and version, the capture time |
 | `profile.json` | The profile's bytes as they were at `loop add` (at most 256 KiB, a JSON object) |
-| `loop.json` | The control file, schema `graphloom-loop-control-v1`: `enabled` (false when added) and `mode` (`live`, or `dry-run`; `rehearsal` is slice 4's); read strictly, no unknown property. `loop enable` and `loop disable` rewrite it atomically and change nothing else |
+| `loop.json` | The control file, schema `graphloom-loop-control-v1`: `enabled` (false when added), `mode` (`live`, `dry-run` or `rehearsal`) and the schedule: `lastTickStartedAt`, `nextTickAt`, `deferredUntil` and `lastTick` (`tickId`, `at`, `dryRun`, `result`, `reason?`), all optional; read strictly, no other property. `loop enable` and `loop disable` rewrite it atomically and change nothing else; the scheduler and a finished tick write only the schedule fields (and a pending kill switch's `enabled: false`) |
 | `state.json` | The loop store (generations, run ledger of intents and runs); `loop add` and a dry-run tick never write it, a live tick, intent recovery and `unpark` do, `loop rm` keeps it |
+| `rehearsal/` | A loop in `rehearsal` mode uses `rehearsal/state.json` (and its lock) and `rehearsal/tasks/` instead of `state.json` and `tasks/`: its generations and ledger are apart from the real ones, as the hub keeps rehearsal keys apart; `loop rm` keeps it |
 | `eval/` | Rebuilt for each evaluator run: `plugins/<graph>` linked to the tick's **resolved** bundle and a copy of `profile.json`; the evaluator child's `--out` |
 | `tasks/<sha256(key)[:16]>/` | One per start: `task.yaml`, `profile.json` (the config it names) and `plugins/<graph>` linked to the resolved bundle (0700; at most 5000 per loop); a graph with no repository takes this directory as its input, so the task has no `repo:` line |
 | `decisions.ndjson`, `ticks/` | The decision log and the tick files (below); `loop rm` keeps them |
@@ -341,7 +342,7 @@ only dry-run ticks; 503 when the host cannot submit. The tick is read back at
 "done", tickId, dryRun, now, result, decisions, droppedDecisions, submissions?,
 bundleDigest, version }` (or `failed` with an error). The host keeps the newest 50
 finished ticks per loop (200 in all) in memory; after a restart a tick is read from
-its file. Nothing ticks on a schedule yet (slice 4). One tick:
+its file. One tick:
 
 0. (live only) **recover** the loop's unfinished intents first (below);
 1. resolve the plugin link **once** (`realpath`; a link that does not resolve is
@@ -448,7 +449,7 @@ previousKey, key, generation, warnings? }`. The hub never resubmits the old key.
 When the old key's submission is `blocked` it can still be resumed, so the reply
 (and the CLI) warns and names `hub cancel <id>` to run first.
 
-**Still to keep for slice 4 (the scheduler):**
+**Still to keep (not built):**
 
 - build one key-to-submission map per tick from the hub's snapshot instead of a
   linear `lookupKey` scan per candidate;
@@ -456,14 +457,75 @@ When the old key's submission is `blocked` it can still be resumed, so the reply
   random suffix and, if ids must order, add a monotonic counter (pruning already
   orders by file age, not by id).
 
+**The schedule (slice 4).** The hub starts one timer, after startup recovery has
+finished and the socket is up, and stops it at close. Every 30 seconds it looks at
+each loop (a pass never overlaps the next beat) and, for each **enabled** loop, asks
+the pure `nextDue(definition, control, now, random)` (`packages/loop/src/schedule.ts`)
+whether a tick is due:
+
+- a loop that never ticked is due at once;
+- otherwise a loop is due at `nextTickAt`, fixed when its last tick started as
+  `lastTickStartedAt + every + jitter`, jitter being `random` times
+  `min(10% of every, 5 minutes)`; the jitter is drawn once, so it does not move the
+  time at every beat;
+- after downtime an overdue loop is due **once**: the tick records its own start,
+  and the next time is one interval after that start, so there is no burst of
+  catch-up ticks;
+- `deferredUntil` (a tick's `deferred` outcome) holds scheduled ticks back until that
+  instant; a later tick that is not deferred clears it. A manual `loop tick` is not
+  held back.
+
+A due loop ticks in the mode it is enabled in: `dry-run` records decisions only,
+`live` and `rehearsal` submit. The tick is the same code as a manual one (an
+asynchronous tick with an id, `ticks/<id>.json`, a decision log entry), with these
+rules: at most one tick per loop is in flight (the loop's in-flight slot); no
+scheduled tick starts while the hub is closing or has a persistence fault; a scheduler
+pass waits for startup recovery; the hub's `loopEvaluators` setting (default 1) caps
+the evaluator children at once across all loops, first come, first served (the
+evaluator's own semaphore, so a manual tick queues in the same line); a tick's failure
+is recorded in `loop.json` (`lastTick`) and its tick status and never reaches the hub,
+and a tick that cannot even start (for example a host that cannot submit) is recorded
+as `lastTick` `failed` and the schedule moves on, so it is not retried at every beat.
+Scheduled ticks, live ticks and a manual tick of a loop enabled live count for the
+schedule (they write `lastTickStartedAt` and `nextTickAt` when they start and
+`lastTick` when they end); a manual `--dry-run` tick of a loop that is not itself
+dry-run does not. Enabling a loop that has ticked before does not reset its times: a
+loop that was disabled for longer than its interval ticks on the next beat, once.
+`loop status` shows `nextTickAt`, `lastTickStartedAt`, `deferredUntil`, `lastTick` and
+`disablePending` under `schedule`; `GET /v1/health` carries
+`loops: { total, incomplete, enabled, live, dryRun, rehearsal, ticking, scheduler,
+next? }`, `next` being the loop with the earliest next tick.
+
+**The kill switch.** `POST /v1/loops-all/disable` (a route of its own: `/v1/loops/disable`
+would be the loop named `disable`) and `loop disable --all` disable every loop and
+answer `{ disabled, alreadyDisabled, pending, incomplete }` (loop names). A tick in
+flight is **not** interrupted and the request does not wait for it: its loop is listed
+as `pending`, no scheduled tick starts for it, and the loop is disabled under its lock
+when that tick finishes (its submissions are made and recorded as usual). The pending
+mark is memory only: if the hub restarts first the loop is still enabled, and running
+the switch again settles it. An incomplete loop is reported and not changed (it
+cannot tick).
+
+**Rehearsal mode.** `loop enable --rehearsal` (body `{ rehearsal: true }`, exclusive
+with `dryRun`, and like live it needs a `task`) sets mode `rehearsal`. Its ticks
+are live in every respect (the evaluator and its reads, decisions, preflight, intents,
+task files, the in-process submit) except that the loop's store is `rehearsal/state.json`
+(its own generations, intents and ledger, never the real `state.json`), tasks are written
+under `rehearsal/tasks/`, and every submission carries rehearsal settings (`{}`: the
+bundle's default scenario on the stand-ins, no model calls), so the hub keeps its key
+apart: `lookupKey(key, true)` and `countLive(prefix, true)` see only rehearsal submissions
+and a real run of the same subject is not blocked by, and does not block, its rehearsal.
+Recovery covers both stores; `unpark` acts on the store of the loop's current mode.
+Tick reports and log entries carry `rehearsal: true`. Switching a loop between rehearsal
+and live changes which store and which hub scope it uses; nothing is copied between them.
+
 **Enable and disable.** `POST /v1/loops/<name>/enable {dryRun?}` sets `enabled: true`
-and mode `live` (plain) or `dry-run` (`dryRun: true`: the scheduler will tick the
-loop but only record decisions); `POST /v1/loops/<name>/disable` sets `enabled:
-false`. Both change only `loop.json`, atomically, are refused (409) for an incomplete
-loop and while a tick of the loop is in flight, and answer the loop's status. A loop
-without a `task` cannot be enabled live. `rehearsal` in the enable body is refused
-(`rehearsal mode comes in slice 4`). `loop add --replace` still sends a widened loop
-back to disabled.
+and mode `live` (plain), `dry-run` (`dryRun: true`: the scheduler ticks the loop but
+only records decisions) or `rehearsal` (`rehearsal: true`, above); `POST
+/v1/loops/<name>/disable` sets `enabled: false`. Both change only `loop.json`,
+atomically, are refused (409) for an incomplete loop and while a tick of the loop is in
+flight, and answer the loop's status. A loop without a `task` cannot be enabled live or
+as a rehearsal. `loop add --replace` still sends a widened loop back to disabled.
 
 Routes, on the hub's socket (bodies are JSON, at most 64 KiB):
 
@@ -474,10 +536,11 @@ Routes, on the hub's socket (bodies are JSON, at most 64 KiB):
 | `GET /v1/loops/:name` | The status above |
 | `POST /v1/loops/:name/remove` | `{ name, removed, stateKept }`; 404 unknown, 409 tick in flight |
 | `POST /v1/loops/:name/tick` `{ dryRun? }` | 202 `{ tickId }`; a live tick (`dryRun` false or absent) needs the loop enabled live; 404 unknown, 409 incomplete, disabled, not live or a tick in flight, 503 no evaluator or no submit path |
-| `POST /v1/loops/:name/enable` `{ dryRun? }` | The loop's status with `enabled: true`, mode `live` or `dry-run`; 400 `rehearsal` (slice 4), 404 unknown, 409 incomplete, a tick in flight, or no `task` for a live enable |
+| `POST /v1/loops/:name/enable` `{ dryRun?, rehearsal? }` | The loop's status with `enabled: true`, mode `live`, `dry-run` or `rehearsal`; 400 both flags or a non-boolean, 404 unknown, 409 incomplete, a tick in flight, or no `task` for a live or rehearsal enable |
 | `POST /v1/loops/:name/disable` | The loop's status with `enabled: false`; 404 unknown, 409 incomplete or a tick in flight |
 | `GET /v1/loops/:name/ticks/:tickId` | The tick's status or result (above); 404 unknown, 400 a malformed id |
 | `GET /v1/loops/:name/decisions?limit=n` | `{ entries }`: the newest `n` log entries, newest first (`n` from 1 to 50, default 10), across the rotated file |
+| `POST /v1/loops-all/disable` | The kill switch: `{ disabled, alreadyDisabled, pending, incomplete }`; a tick in flight is not interrupted (`pending`: disabled when it finishes) |
 | `POST /v1/loops/:name/unpark` `{ subject }` | `{ name, subject, previousKey, key, generation }`; 404 unknown loop or subject, 409 live key, tick in flight or incomplete |
 
 A name that is not a plain directory name (a path, a `.`-leading name, more than
@@ -532,7 +595,7 @@ Reuse the hub's semantics: the same key and task returns the same submission.
   grants).
 - A new loop starts **disabled**; `loop enable --dry-run` records decisions only, and a plain `loop enable` makes it live (its ticks submit runs).
 - Hard caps: `maxStartsPerTick`, `maxLiveRuns`, `maxStartsPerDay`; also a global
-  kill switch (`loop disable --all`, slice 4: not built).
+  kill switch (`loop disable --all`: it does not interrupt a tick in flight).
 - The loop never answers a run's approvals, resumes, or raises budgets. Stopped
   runs stay the supervisor's and operator's concern; the loop only counts them as
   live.
@@ -563,7 +626,7 @@ Reuse the hub's semantics: the same key and task returns the same submission.
 - Same-key double tick against a fake hub.
 - Two loops with overlapping subjects (same issue, two graphs) are independent by
   design (decision 13.2); the key includes the loop name.
-- Rehearsal: loop-created submissions use `hub submit --rehearsal` first (every
+- Rehearsal: a loop enabled with `--rehearsal` submits rehearsals into its own store and key scope (every
   shipped scenario rehearses offline through the hub, #359/#363); no model calls
   before any real run.
 - Preflight failure produces a recorded skip, not a submission.
@@ -989,18 +1052,21 @@ runner grant and rehearsals.
 
 Remaining:
 
-1. **Hub-hosted timer** (slice 3 of 5 built). Built: the definition's `task`
+1. **Hub-hosted timer** (slice 4 of 5 built). Built: the definition's `task`
    field, the on-disk layout, capture and status, and `loop add|list|status|rm`
    through the hub's routes (slice 1); the dry-run tick path with an injected
    evaluator, `Hub.lookupKey` and `Hub.countLive`, the decision log and tick
    files, `loop tick --dry-run|decisions|unpark` (slice 2, section 6.1); the real
    evaluator as a contained child (`runContained`, `__loop-evaluate`, section
    14.9), live ticks with write-ahead intents, task building, preflight, the
-   in-process submit and startup recovery, and a flag-only `loop enable|disable`
-   (slice 3). Next, in order: (4) the scheduler, the kill switch and rehearsal
-   mode (a separate store `loops/<name>/rehearsal/state.json`, submitting with
-   rehearsal settings); (5) the janitor as the first loop and its migration off the
-   systemd timer. Until then the janitor runs from an operator's systemd timer
+   in-process submit and startup recovery, and `loop enable|disable`
+   (slice 3); the scheduler (`nextDue`, a 30 s timer, the evaluator cap, the
+   schedule in `loop.json`), the kill switch (`loop disable --all`, `POST
+   /v1/loops-all/disable`), rehearsal mode (`loop enable --rehearsal`, a separate
+   store `loops/<name>/rehearsal/state.json`, rehearsal submissions) and the
+   `loops` summary of `/v1/health` (slice 4, section 6.1). Next: (5) the janitor
+   as the first loop and its migration off the systemd timer. Until then the
+   janitor runs from an operator's systemd timer
    that submits the day's key
    ([operating the janitor](design-hub-janitor.md#9-operating-the-janitor)).
    Decided: loops for repository graphs are deferred; a loop and the systemd

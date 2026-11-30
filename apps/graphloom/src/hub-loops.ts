@@ -5,8 +5,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { copyFile, lstat, mkdir, readdir, readlink, realpath, rmdir, symlink, unlink } from "node:fs/promises";
 import path from "node:path";
 import { IntakeError, parseTaskYaml } from "@graphloom/controller";
-import { atomicWrite, expandTaskRequest, hasControlCharacter, LoopDefinitionError, LoopStore, mapHubState, parseLoopDefinition, runKey, TaskRequestError, tickDecisions, type Decision, type EvaluateOutcome, type LoopDefinition, type TickResult } from "@graphloom/loop";
-import type { HubInput, HubKeyLookup } from "@graphloom/sdk";
+import { atomicWrite, expandTaskRequest, hasControlCharacter, LoopDefinitionError, LoopStore, mapHubState, nextDue, nextTickAfter, parseLoopDefinition, runKey, TaskRequestError, tickDecisions, type Decision, type EvaluateOutcome, type LoopDefinition, type TickResult } from "@graphloom/loop";
+import type { HubInput, HubKeyLookup, HubRehearsal } from "@graphloom/sdk";
 import { HubHttpError } from "./hub-client.js";
 import { appendDecisionLog, clip, KEPT_TICK_FILES, MAX_LOG_LINE_BYTES, MAX_LOGGED_DECISIONS, prepareTicksDirectory, readDecisionLog, readTickFile, removeTickFile, TICK_ID, UnsafeLoopDirectoryError, writeTickFile } from "./loop-log.js";
 import { loopManifest } from "./loop-cli.js";
@@ -14,14 +14,15 @@ import { readRegularFile, UnreadableFileError } from "./safe-read.js";
 import { composeTask, loadBundle, Refused, resolveProfile } from "./task-new.js";
 
 /**
- * The hub's loop definitions (docs/design-loop.md section 4, mode A): captured, stored and reported here; nothing is
- * scheduled yet. One directory per loop under `<hub dir>/loops/<name>/`:
+ * The hub's loop definitions (docs/design-loop.md section 4, mode A): captured, stored, reported, ticked on request and ticked
+ * on a schedule (one 30 s poll over the enabled loops, see `startScheduler`). One directory per loop under `<hub dir>/loops/<name>/`:
  *
  * - `definition.json`: the capture record (the definition as written, the digest of its source bytes, the profile's
  *   digest, the loop directory, the unresolved plugin link and the bundle's manifest digest and version);
  * - `profile.json`: the profile's bytes as they were at `loop add`;
- * - `loop.json`: the control file (enabled, mode);
- * - `state.json`: the loop store (generations, run ledger); this module only reads it, and `rm` keeps it.
+ * - `loop.json`: the control file (enabled, mode, and the schedule: when the last tick started, when the next is due, a
+ *   deferral, the last tick's result);
+ * - `state.json`: the loop store (generations, run ledger), and `rehearsal/state.json` for a loop in rehearsal mode; `rm` keeps them.
  *
  * A capture is written in the order profile, definition, control. A loop is complete only when the definition record
  * parses, `profile.json` hashes to the digest the record names and the control file parses, so a crash between files
@@ -49,7 +50,20 @@ type CaptureFile = typeof WRITTEN[number];
 
 export type LoopMode = typeof MODES[number];
 
-export interface LoopControl { schema: typeof LOOP_CONTROL_SCHEMA; enabled: boolean; mode: LoopMode }
+/** The latest tick that counted for the schedule (scheduled, or live): what became of it. */
+export interface LastTick { tickId: string; at: string; dryRun: boolean; result: string; reason?: string }
+export interface LoopControl {
+  schema: typeof LOOP_CONTROL_SCHEMA;
+  enabled: boolean;
+  mode: LoopMode;
+  /** When the latest scheduled or live tick started; absent for a loop that never ticked (it is due at once when enabled). */
+  lastTickStartedAt?: string;
+  /** When the next scheduled tick is due: `lastTickStartedAt` plus the interval plus jitter, fixed when that tick started. */
+  nextTickAt?: string;
+  /** A tick's `deferred` outcome: scheduled ticks before this instant do not run. */
+  deferredUntil?: string;
+  lastTick?: LastTick;
+}
 
 interface CaptureRecord {
   schema: typeof LOOP_RECORD_SCHEMA;
@@ -104,6 +118,16 @@ export interface LoopStatus extends LoopSummaryComplete {
   liveRuns: number | null;
   /** The newest decision per subject, from the tail of the decision log (at most 100 subjects, newest first). */
   latest: Record<string, LatestDecision>;
+  schedule: LoopSchedule;
+}
+/** Where a loop is in its schedule; `nextTickAt` is absent for a disabled loop. */
+export interface LoopSchedule {
+  nextTickAt?: string;
+  lastTickStartedAt?: string;
+  deferredUntil?: string;
+  lastTick?: LastTick;
+  /** A tick is in flight and the kill switch asked for the loop to be disabled when it finishes. */
+  disablePending: boolean;
 }
 export interface LatestDecision { tickId: string; at: string; action: "start" | "skip"; key: string; generation: number; reason?: string }
 export type LoopStatusReply = LoopStatus | LoopSummaryIncomplete;
@@ -137,13 +161,19 @@ export interface HubLoopsOptions {
    * does, `preflight` is the hub's submit preflight for a task (it answers the failing checks, or a passing note), and
    * `submit` is the hub's own submit with the loop's key (in process). A host without all three answers a live tick with 503.
    */
-  captureInput?: (taskFile: string) => Promise<HubInput>;
-  preflight?: (taskFile: string) => Promise<{ ok: true; note: string } | { ok: false; failures: string[] }>;
+  captureInput?: (taskFile: string, rehearsal?: HubRehearsal) => Promise<HubInput>;
+  preflight?: (taskFile: string, rehearsal?: HubRehearsal) => Promise<{ ok: true; note: string } | { ok: false; failures: string[] }>;
   submit?: (input: HubInput, key: string) => Promise<{ id: string; runId: string }>;
   /** Test seam: called after each step of a live start (`intent`, `task`, `captured`, `submitted`, `started`); a throw there stops the tick as a crash at that point would. */
   afterStep?: (step: LiveStep, key: string) => void | Promise<void>;
   /** Test seam for the tick id's random part. */
   random?: () => string;
+  /** The scheduler's jitter source, in [0, 1); defaults to Math.random. */
+  jitter?: () => number;
+  /** The scheduler's timer: `every(poll, ms)` repeats `poll` and returns the function that stops it. Defaults to an unref'd setInterval. */
+  timer?: { every(poll: () => void, ms: number): () => void };
+  /** False while the hub is closing or has a fault: no scheduled tick starts then. Defaults to true. */
+  canTick?: () => boolean;
   /** Test seam: called after each capture file is durable, so a test can stop the capture between files. */
   afterWrite?: (file: CaptureFile, name: string) => void | Promise<void>;
 }
@@ -169,6 +199,11 @@ export interface LoopEvaluationRequest {
   bundle: { path: string; manifestDigest: string; version: string };
 }
 
+/** How often the scheduler looks at the enabled loops. */
+export const SCHEDULER_POLL_MS = 30_000;
+/** The settings a rehearsal-mode loop's submissions carry: the bundle's default scenario on the stand-ins. */
+export const LOOP_REHEARSAL: HubRehearsal = {};
+
 export const EVALUATOR_UNWIRED = "the loop evaluator is not wired yet (slice 3)";
 const notWired = async (): Promise<EvaluateOutcome> => { throw new Error(EVALUATOR_UNWIRED); };
 
@@ -178,6 +213,8 @@ export interface LoggedDecision { subject: string; action: "start" | "skip"; key
 export interface TickReport {
   tickId: string;
   dryRun: boolean;
+  /** The loop was in rehearsal mode: the tick used the loop's rehearsal store and its submissions were rehearsals. */
+  rehearsal?: boolean;
   now: string;
   result: TickResultView;
   /** At most 500 (the evaluator's candidate cap) and shortened to fit a log line; `droppedDecisions` counts the rest. */
@@ -195,6 +232,22 @@ export interface LiveSubmission { subject: string; key: string; submissionId: st
 export interface RecoveryEntry { loop: string; key: string; action: "started" | "abandoned"; runId?: string; submissionId?: string }
 export interface RecoveryReport { recovered: RecoveryEntry[]; errors: Array<{ loop: string; error: string }> }
 export type TickStatusReply = ({ status: "running"; tickId: string; startedAt: string }) | ({ status: "done" } & TickReport) | { status: "failed"; tickId: string; error: string };
+/** One scheduler pass: the loops it started a tick for (with the tick's mode), and why a loop's tick could not start. */
+export interface ScheduleReport { started: Array<{ loop: string; tickId: string; dryRun: boolean }>; failed: Array<{ loop: string; error: string }> }
+export interface DisableAllReply { disabled: string[]; alreadyDisabled: string[]; pending: string[]; incomplete: string[] }
+export interface LoopsHealth {
+  total: number;
+  incomplete: number;
+  enabled: number;
+  live: number;
+  dryRun: number;
+  rehearsal: number;
+  /** Ticks in flight now. */
+  ticking: number;
+  scheduler: "running" | "stopped";
+  /** The earliest next tick among the enabled loops. */
+  next?: { loop: string; at: string };
+}
 export interface LoopDecisionsReply { entries: unknown[] }
 export interface LoopUnparkReply {
   name: string; subject: string; previousKey: string; key: string; generation: number;
@@ -211,12 +264,26 @@ export interface HubLoops {
   tickLoop(name: string, options: { dryRun: boolean; now?: string }): Promise<TickReport>;
   /** Starts a tick and returns its id; the result is read with `tickStatus`. One tick per loop: a second is 409. */
   startTick(name: string, options: { dryRun: boolean }): Promise<{ tickId: string }>;
+  /** One scheduler pass (what the 30 s timer runs): starts a tick for every enabled loop that is due; never throws. Resolves when the ticks are started, not finished. */
+  pollSchedule(): Promise<ScheduleReport>;
+  /** Starts the 30 s timer (a second call does nothing). Call it after `recover()`. */
+  startScheduler(): void;
+  /** Stops the timer and any further scheduled tick; a tick already in flight finishes on its own (its unfinished intents are recovered at the next start if the hub stops first). */
+  stopScheduler(): void;
+  /**
+   * The kill switch: every loop is disabled. A loop with a tick in flight is not interrupted: it is reported as `pending` and is
+   * disabled when that tick finishes (and no scheduled tick starts for it meanwhile). The pending mark is memory only: a hub that
+   * restarts first forgets it, and the loop is still enabled; run the switch again.
+   */
+  disableAll(): Promise<DisableAllReply>;
+  /** The loops summary of `/v1/health`. */
+  health(): Promise<LoopsHealth>;
   tickStatus(name: string, tickId: string): Promise<TickStatusReply>;
   decisions(name: string, limit: number): Promise<LoopDecisionsReply>;
   /** Bumps a subject's generation so its next run key is new (docs/design-loop.md section 7). */
   unpark(name: string, subject: string): Promise<LoopUnparkReply>;
-  /** Flag-only: `live` (plain) or `dry-run` mode. Refused for an incomplete loop and while a tick is in flight. */
-  enableLoop(name: string, options: { dryRun: boolean }): Promise<LoopStatusReply>;
+  /** Flag-only: `live` (plain), `dry-run` or `rehearsal` mode (the last two exclude each other). Refused for an incomplete loop and while a tick is in flight. */
+  enableLoop(name: string, options: { dryRun: boolean; rehearsal?: boolean }): Promise<LoopStatusReply>;
   disableLoop(name: string): Promise<LoopStatusReply>;
   /**
    * Startup recovery: for every loop's unfinished intents, a key the hub holds (live or archived) is recorded as started, and a
@@ -280,11 +347,25 @@ function exact(value: Record<string, unknown>, allowed: readonly string[], what:
 export function parseControl(text: string): LoopControl {
   const value = parseJson(text, "loop.json");
   if (!plain(value)) throw new Error("loop.json must be an object");
-  exact(value, ["schema", "enabled", "mode"], "loop.json");
+  exact(value, ["schema", "enabled", "mode", "lastTickStartedAt", "nextTickAt", "deferredUntil", "lastTick"], "loop.json");
   if (value.schema !== LOOP_CONTROL_SCHEMA) throw new Error(`loop.json has schema ${JSON.stringify(value.schema)}, expected ${LOOP_CONTROL_SCHEMA}`);
   if (typeof value.enabled !== "boolean") throw new Error("loop.json enabled must be a boolean");
   if (!MODES.includes(value.mode as LoopMode)) throw new Error(`loop.json mode must be one of ${MODES.join(", ")}`);
-  return { schema: LOOP_CONTROL_SCHEMA, enabled: value.enabled, mode: value.mode as LoopMode };
+  const control: LoopControl = { schema: LOOP_CONTROL_SCHEMA, enabled: value.enabled, mode: value.mode as LoopMode };
+  for (const field of ["lastTickStartedAt", "nextTickAt", "deferredUntil"] as const) {
+    if (value[field] === undefined) continue;
+    const text = str(value, field, 64);
+    if (Number.isNaN(Date.parse(text))) throw new Error(`loop.json ${field} must be an instant`);
+    control[field] = text;
+  }
+  if (value.lastTick !== undefined) {
+    const t = value.lastTick;
+    if (!plain(t)) throw new Error("loop.json lastTick must be an object");
+    exact(t, ["tickId", "at", "dryRun", "result", "reason"], "lastTick");
+    if (typeof t.dryRun !== "boolean") throw new Error("loop.json lastTick.dryRun must be a boolean");
+    control.lastTick = { tickId: str(t, "tickId", 128), at: str(t, "at", 64), dryRun: t.dryRun, result: str(t, "result", 64), ...(t.reason !== undefined ? { reason: str(t, "reason", 1024) } : {}) };
+  }
+  return control;
 }
 
 function parseRecord(text: string): CaptureRecord {
@@ -439,6 +520,11 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     }
   }
 
+  /** The directory of the loop store (`state.json`): a loop in rehearsal mode keeps its own under `rehearsal/`, apart from the real one. */
+  const storeDirectory = (name: string, rehearsal: boolean): string => (rehearsal ? path.join(root, name, "rehearsal") : path.join(root, name));
+  /** Loops whose disabling the kill switch deferred to the end of their tick in flight. */
+  const pendingDisable = new Set<string>();
+
   const summary = (name: string, loaded: Loaded): LoopSummary => {
     if (loaded.kind === "complete") {
       return { name, complete: true, graph: loaded.definition.graph, profile: loaded.definition.profile, every: loaded.definition.every, enabled: loaded.control.enabled, mode: loaded.control.mode, definitionDigest: loaded.record.definitionDigest };
@@ -461,17 +547,25 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     let generations: Record<string, number> = {};
     let stateError: string | undefined;
     try {
-      const state = await LoopStore.peek(path.join(root, name));
+      const state = await LoopStore.peek(storeDirectory(name, control.mode === "rehearsal"));
       const today = now().toISOString().slice(0, 10);
       startsToday = Object.values(state.submissions).filter((r) => r.abandonedAt === undefined && r.intentAt.startsWith(today)).length;
       generations = { ...state.generations };
     } catch (error) { stateError = (error instanceof Error ? error.message : String(error)).slice(0, 1024); }
     let liveRuns: number | null = null;
-    try { liveRuns = options.hub?.countLive(`loop:${name}:`) ?? null; } catch { liveRuns = null; }
+    try { liveRuns = options.hub?.countLive(`loop:${name}:`, control.mode === "rehearsal") ?? null; } catch { liveRuns = null; }
+    const due = nextDue(definition, control, now(), () => 0);
+    const schedule: LoopSchedule = {
+      ...(due.at !== undefined ? { nextTickAt: due.at } : {}),
+      ...(control.lastTickStartedAt !== undefined ? { lastTickStartedAt: control.lastTickStartedAt } : {}),
+      ...(control.deferredUntil !== undefined ? { deferredUntil: control.deferredUntil } : {}),
+      ...(control.lastTick !== undefined ? { lastTick: control.lastTick } : {}),
+      disablePending: pendingDisable.has(name),
+    };
     return {
       ...(summary(name, loaded) as LoopSummaryComplete), definition, source: record.source, loopDir: record.loopDir, pluginLink: record.pluginLink,
       profileDigest: record.profile.digest, profileSource: record.profile.source, capturedAt: record.capturedAt, bundle, startsToday, generations,
-      ...(stateError !== undefined ? { stateError } : {}), liveRuns, latest: await latestDecisions(path.join(root, name)),
+      ...(stateError !== undefined ? { stateError } : {}), liveRuns, latest: await latestDecisions(path.join(root, name)), schedule,
     };
   }
 
@@ -504,6 +598,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
   const evaluator = options.evaluate ?? notWired;
   const wired = options.evaluate !== undefined;
   const random = options.random ?? (() => randomBytes(4).toString("hex"));
+  const jitter = options.jitter ?? Math.random;
   /** Loops with a tick in flight, by name: one at a time. */
   const inflight = new Map<string, { tickId: string; startedAt: string }>();
   type TickRecord = { loop: string; value: TickStatusReply };
@@ -537,7 +632,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
   }
 
   /** Claims the loop's one tick slot, checks the loop can tick, and returns the tick's id and its run. */
-  async function begin(name: string, tickOptions: { dryRun: boolean; now?: string }): Promise<{ tickId: string; startedAt: string; run: () => Promise<TickReport> }> {
+  async function begin(name: string, tickOptions: { dryRun: boolean; now?: string; scheduled?: boolean }): Promise<{ tickId: string; startedAt: string; run: () => Promise<TickReport> }> {
     checkedName(name);
     const live = tickOptions.dryRun !== true;
     if (inflight.has(name)) bad(`loop ${name} already has a tick in flight (${inflight.get(name)!.tickId})`, 409);
@@ -555,13 +650,74 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       if (live) {
         const control = (loaded as Extract<Loaded, { kind: "complete" }>).control;
         if (!control.enabled) bad(`loop ${name} is disabled: a live tick needs graphloom loop enable ${name} (graphloom loop tick --dry-run ${name} works on a disabled loop)`, 409);
-        if (control.mode === "rehearsal") bad("rehearsal mode comes in slice 4", 409);
-        if (control.mode !== "live") bad(`loop ${name} is enabled in ${control.mode} mode, which only records decisions: a live tick needs graphloom loop enable ${name} without --dry-run`, 409);
+        if (control.mode !== "live" && control.mode !== "rehearsal") bad(`loop ${name} is enabled in ${control.mode} mode, which only records decisions: a live tick needs graphloom loop enable ${name} without --dry-run`, 409);
         if (options.submit === undefined || options.captureInput === undefined || options.preflight === undefined) bad("this host cannot submit runs, so it cannot run a live tick", 503);
       }
-    } catch (error) { inflight.delete(name); throw error; }
+      const control = (loaded as Extract<Loaded, { kind: "complete" }>).control;
+      // A scheduled tick runs the mode the loop is in now; a loop changed since the scheduler looked at it waits for the next pass.
+      if (tickOptions.scheduled === true && (!control.enabled || (control.mode === "dry-run") !== !live)) bad(`loop ${name} was changed (disabled or switched mode) since the scheduler looked at it`, 409);
+    } catch (error) { await release(name); throw error; }
     const complete = loaded as Extract<Loaded, { kind: "complete" }>;
-    return { tickId, startedAt, run: async () => { try { return await runTick(name, complete, tickId, startedAt, live); } finally { inflight.delete(name); } } };
+    const rehearsal = complete.control.mode === "rehearsal";
+    // Scheduled and live ticks count for the schedule (a manual dry run does not move it): the start is recorded first, so a hub that
+    // stops mid-tick does not start the tick again at once.
+    const counts = tickOptions.scheduled === true || live;
+    return {
+      tickId, startedAt,
+      run: async () => {
+        let record: ((control: LoopControl) => LoopControl) | undefined;
+        try {
+          if (counts) await updateControl(name, (c) => ({ ...c, lastTickStartedAt: startedAt, nextTickAt: nextTickAfter(complete.definition, startedAt, jitter) }));
+          const report = await runTick(name, complete, tickId, startedAt, live, rehearsal);
+          if (counts) record = (c) => finished(c, { tickId, at: startedAt, dryRun: !live, result: report.result.kind, ...(report.result.reason !== undefined ? { reason: clip(report.result.reason, 1024) } : {}) }, report.result.until);
+          return report;
+        } catch (error) {
+          if (counts) record = (c) => finished(c, { tickId, at: startedAt, dryRun: !live, result: "failed", reason: clip(error instanceof Error ? error.message : String(error), 1024) }, undefined);
+          throw error;
+        } finally { await release(name, record); }
+      },
+    };
+  }
+
+  /** `control` with the tick recorded: its last result, and a deferral when the tick was deferred (a later tick that was not clears it). */
+  function finished(control: LoopControl, last: LastTick, until: string | undefined): LoopControl {
+    const { deferredUntil: _old, ...rest } = control;
+    return { ...rest, lastTick: last, ...(until !== undefined ? { deferredUntil: until } : {}) };
+  }
+
+  async function writeControl(name: string, control: LoopControl): Promise<void> {
+    await atomicWrite(path.join(root, name, "loop.json"), `${JSON.stringify(control, null, 2)}\n`);
+  }
+
+  /** The control file changed by `change`, under the loop's lock, whether or not a tick is in flight (the tick's own bookkeeping; `setControl` is the operator's). */
+  async function updateControl(name: string, change: (control: LoopControl) => LoopControl): Promise<void> {
+    await withLock(name, async () => {
+      const loaded = await load(name);
+      if (loaded.kind !== "complete") return;
+      const next = change(loaded.control);
+      if (JSON.stringify(next) !== JSON.stringify(loaded.control)) await writeControl(name, next);
+    });
+  }
+
+  /**
+   * Ends a tick's hold on the loop: its result is recorded and a kill switch that arrived meanwhile is applied, and only then is the
+   * slot freed, all under the loop's lock, so `disableAll` sees either the slot (and marks the loop pending) or the finished write.
+   * A write that fails leaves the pending mark for the next release.
+   */
+  async function release(name: string, record?: (control: LoopControl) => LoopControl): Promise<void> {
+    try {
+      await withLock(name, async () => {
+        try {
+          const loaded = await load(name);
+          if (loaded.kind === "complete") {
+            let next = record !== undefined ? record(loaded.control) : loaded.control;
+            if (pendingDisable.has(name)) next = { ...next, enabled: false };
+            if (JSON.stringify(next) !== JSON.stringify(loaded.control)) await writeControl(name, next);
+          }
+          pendingDisable.delete(name);
+        } finally { inflight.delete(name); }
+      });
+    } catch { inflight.delete(name); }
   }
 
   /** The request and the task.yaml text for one start, checked and not written: a candidate with a control character (or an oversized request) is `unsafe`. */
@@ -581,9 +737,9 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
    * so intake reads the task like any other (a graph with no repository takes the directory as its input). Written again to
    * the same bytes when a retry builds it twice.
    */
-  async function writeTask(name: string, definition: LoopDefinition, bundle: PinnedBundle, key: string, text: string): Promise<string> {
+  async function writeTask(name: string, definition: LoopDefinition, bundle: PinnedBundle, key: string, text: string, rehearsal: boolean): Promise<string> {
     const directory = path.join(root, name);
-    const tasks = path.join(directory, "tasks");
+    const tasks = path.join(storeDirectory(name, rehearsal), "tasks");
     await mkdir(tasks, { recursive: true, mode: 0o700 });
     const stat = await lstat(tasks);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`${tasks} is not a plain directory`);
@@ -606,11 +762,11 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
    * What recovery found for each unfinished intent of `name`, with the store already open: a key the hub holds is recorded as
    * started, a key it does not hold is abandoned (its submit never landed). Never submits.
    */
-  async function recoverStore(name: string, store: LoopStore, at: string): Promise<RecoveryEntry[]> {
+  async function recoverStore(name: string, store: LoopStore, at: string, rehearsal: boolean): Promise<RecoveryEntry[]> {
     const hub = options.hub!;
     const entries: RecoveryEntry[] = [];
     for (const intent of store.recover()) {
-      const found = hub.lookupKey(intent.key, false);
+      const found = hub.lookupKey(intent.key, rehearsal);
       if (found !== undefined) {
         await store.started(intent.key, found.runId);
         entries.push({ loop: name, key: intent.key, action: "started", runId: found.runId, submissionId: found.id });
@@ -621,10 +777,10 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     }
     return entries;
   }
-  async function logRecovery(name: string, at: string, entries: RecoveryEntry[]): Promise<void> {
+  async function logRecovery(name: string, at: string, entries: RecoveryEntry[], rehearsal: boolean): Promise<void> {
     const tickId = `t-${at.replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")}-${random()}`;
     await appendDecisionLog(path.join(root, name), {
-      tickId, at, dryRun: false, result: { kind: "recovered" }, candidates: 0, started: 0, skipped: 0, decisions: [], droppedDecisions: 0,
+      tickId, at, dryRun: false, ...(rehearsal ? { rehearsal: true } : {}), result: { kind: "recovered" }, candidates: 0, started: 0, skipped: 0, decisions: [], droppedDecisions: 0,
       recovery: entries.slice(0, 200).map((e) => ({ key: clip(e.key, 600), action: e.action, ...(e.runId !== undefined ? { runId: e.runId } : {}) })),
     });
   }
@@ -638,8 +794,8 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
    * submit with the loop's key -> started. A failure after an intent leaves it for recovery and ends the tick; nothing is
    * submitted after a failed preflight or a blocked tick.
    */
-  async function liveStarts(args: { name: string; loaded: Extract<Loaded, { kind: "complete" }>; bundle: PinnedBundle; store: LoopStore; decisions: Decision[]; at: string }): Promise<{ decisions: Decision[]; result: TickResultView; submissions: LiveSubmission[] }> {
-    const { name, loaded, bundle, store, at } = args;
+  async function liveStarts(args: { name: string; loaded: Extract<Loaded, { kind: "complete" }>; bundle: PinnedBundle; store: LoopStore; decisions: Decision[]; at: string; rehearsal: boolean }): Promise<{ decisions: Decision[]; result: TickResultView; submissions: LiveSubmission[] }> {
+    const { name, loaded, bundle, store, at, rehearsal } = args;
     const { definition, record } = loaded;
     const blocked = (reason: string, decisions: Decision[], why: string): { decisions: Decision[]; result: TickResultView; submissions: LiveSubmission[] } => ({ decisions: skipStarts(decisions, why), result: { kind: "blocked", reason: clip(reason) }, submissions: [] });
     let decisions = args.decisions;
@@ -659,10 +815,10 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
 
     // Preflight, once, against the first start's task, before any intent.
     let firstFile: string;
-    try { firstFile = await writeTask(name, definition, bundle, starts[0]!.key, texts.get(starts[0]!.key)!); }
+    try { firstFile = await writeTask(name, definition, bundle, starts[0]!.key, texts.get(starts[0]!.key)!, rehearsal); }
     catch (error) { return blocked(`could not write the task: ${error instanceof Error ? error.message : String(error)}`, decisions, "not started: the task could not be written"); }
     let verdict: Awaited<ReturnType<NonNullable<HubLoopsOptions["preflight"]>>>;
-    try { verdict = await options.preflight!(firstFile); }
+    try { verdict = await options.preflight!(firstFile, rehearsal ? LOOP_REHEARSAL : undefined); }
     catch (error) { return blocked(`preflight: ${error instanceof Error ? error.message : String(error)}`, decisions, "not started: preflight could not run"); }
     if (!verdict.ok) return blocked(`preflight: ${verdict.failures.join("; ")}`, decisions, "not started: preflight failed");
 
@@ -677,9 +833,10 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       try {
         await store.intent(d.subject, d.key, at);
         await step("intent", d.key);
-        const file = await writeTask(name, definition, bundle, d.key, texts.get(d.key)!);
+        const file = await writeTask(name, definition, bundle, d.key, texts.get(d.key)!, rehearsal);
         await step("task", d.key);
-        const input = await options.captureInput!(file);
+        const captured = await options.captureInput!(file, rehearsal ? LOOP_REHEARSAL : undefined);
+        const input: HubInput = rehearsal ? { ...captured, rehearsal: LOOP_REHEARSAL } : captured;
         await step("captured", d.key);
         submitted = await options.submit!(input, d.key);
         await step("submitted", d.key);
@@ -699,9 +856,11 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     return { decisions: out, result: failure === undefined ? { kind: "decided" } : { kind: "blocked", reason: clip(`start failed for ${failure}`) }, submissions: created };
   }
 
-  async function runTick(name: string, loaded: Extract<Loaded, { kind: "complete" }>, tickId: string, at: string, live: boolean): Promise<TickReport> {
+  async function runTick(name: string, loaded: Extract<Loaded, { kind: "complete" }>, tickId: string, at: string, live: boolean, rehearsal: boolean): Promise<TickReport> {
     const { record, definition } = loaded;
     const directory = path.join(root, name);
+    /** Where this tick's store and task directories live: the loop's own, or `rehearsal/` apart from it. */
+    const base = storeDirectory(name, rehearsal);
     const hub = options.hub!;
     let unsafe: string | undefined;
     try { await prepareTicksDirectory(directory); }
@@ -721,10 +880,10 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     let recoveryFailed: string | undefined;
     if (live && unsafe === undefined && bundle !== undefined && bundle.manifestDigest === record.bundle.manifestDigest) {
       try {
-        const store = await LoopStore.open(directory);
+        const store = await LoopStore.open(base);
         try {
-          const entries = await recoverStore(name, store, at);
-          if (entries.length > 0) await logRecovery(name, at, entries).catch(() => undefined);
+          const entries = await recoverStore(name, store, at, rehearsal);
+          if (entries.length > 0) await logRecovery(name, at, entries, rehearsal).catch(() => undefined);
         } finally { await store.close(); }
       } catch (error) { recoveryFailed = clip(`recovery failed: ${error instanceof Error ? error.message : String(error)}`); }
     }
@@ -753,22 +912,22 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
         let store: LoopStore | undefined;
         try {
           const read = live
-            ? await LoopStore.open(directory).then((opened) => { store = opened; return { state: opened.snapshot() }; }, (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
-            : await LoopStore.peek(directory).then((state) => ({ state }), (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
+            ? await LoopStore.open(base).then((opened) => { store = opened; return { state: opened.snapshot() }; }, (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
+            : await LoopStore.peek(base).then((state) => ({ state }), (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
           if ("error" in read) result = { kind: "blocked", reason: clip(`state.json unreadable: ${read.error}`) };
           else {
             const today = at.slice(0, 10);
             const startsToday = Object.values(read.state.submissions).filter((r) => r.abandonedAt === undefined && r.intentAt.startsWith(today)).length;
             const decided: TickResult = tickDecisions({
               loop: definition, now: at, outcome,
-              lookup: (key) => { const found = hub.lookupKey(key, false); return found === undefined ? undefined : { ...(found.state !== undefined ? { state: found.state } : {}), archived: found.archived }; },
-              generations: read.state.generations, liveRunCount: hub.countLive(`loop:${name}:`), startsToday,
+              lookup: (key) => { const found = hub.lookupKey(key, rehearsal); return found === undefined ? undefined : { ...(found.state !== undefined ? { state: found.state } : {}), archived: found.archived }; },
+              generations: read.state.generations, liveRunCount: hub.countLive(`loop:${name}:`, rehearsal), startsToday,
             });
             if (decided.kind === "decided") {
               decisions = decided.decisions;
               result = { kind: "decided" };
               if (store !== undefined) {
-                const done = await liveStarts({ name, loaded, bundle, store, decisions, at });
+                const done = await liveStarts({ name, loaded, bundle, store, decisions, at, rehearsal });
                 decisions = done.decisions; result = done.result; submissions = done.submissions;
               } else if (definition.task !== undefined) {
                 // A dry run reports a candidate that a live tick would skip as unsafe, with nothing written.
@@ -789,7 +948,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     const all = decisions.map(logged);
     let kept = all.slice(0, MAX_LOGGED_DECISIONS);
     const entry = (shown: LoggedDecision[]) => ({
-      tickId, at, dryRun: !live, result, candidates, started: decisions.filter((d) => d.action === "start").length, skipped: decisions.filter((d) => d.action === "skip").length,
+      tickId, at, dryRun: !live, ...(rehearsal ? { rehearsal: true } : {}), result, candidates, started: decisions.filter((d) => d.action === "start").length, skipped: decisions.filter((d) => d.action === "skip").length,
       decisions: shown, droppedDecisions: all.length - shown.length, ...(live ? { submissions: submissions.slice(0, 100) } : {}),
       ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
     });
@@ -804,7 +963,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     try { await appendDecisionLog(directory, line); }
     catch (error) { if (wroteFile && !live) await removeTickFile(directory, tickId); throw error; }
     const report: TickReport = {
-      tickId, dryRun: !live, now: at, result, decisions: kept, droppedDecisions: all.length - kept.length, ...(live ? { submissions } : {}),
+      tickId, dryRun: !live, ...(rehearsal ? { rehearsal: true } : {}), now: at, result, decisions: kept, droppedDecisions: all.length - kept.length, ...(live ? { submissions } : {}),
       ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
     };
     return report;
@@ -825,6 +984,118 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       if (stored.kind !== "complete") return bad(`loop ${name} was written but does not read back: ${stored.kind === "incomplete" ? stored.reason : "absent"}`, 500);
       return statusOf(name, stored);
     });
+  }
+
+  async function recoverAll(): Promise<RecoveryReport> {
+    const report: RecoveryReport = { recovered: [], errors: [] };
+    if (options.hub === undefined || !await ensureRoot(false)) return report;
+    for (const name of (await readdir(root)).filter((entry) => NAME.test(entry)).sort()) {
+      try {
+        await withLock(name, async () => {
+          if (inflight.has(name)) return;
+          const directory = path.join(root, name);
+          if (await entryKind(directory, name) === "absent") return;
+          // The loop's own store and its rehearsal store: whichever mode the loop is in now, both may hold an unfinished intent.
+          for (const rehearsal of [false, true]) {
+            const base = storeDirectory(name, rehearsal);
+            const state = await LoopStore.peek(base);
+            if (Object.values(state.submissions).every((r) => r.runId !== undefined || r.abandonedAt !== undefined)) continue;
+            const store = await LoopStore.open(base);
+            let entries: RecoveryEntry[];
+            const at = instant(now());
+            try { entries = await recoverStore(name, store, at, rehearsal); } finally { await store.close(); }
+            report.recovered.push(...entries);
+            if (entries.length > 0) await logRecovery(name, at, entries, rehearsal).catch(() => undefined);
+          }
+        });
+      } catch (error) { report.errors.push({ loop: name, error: clip(error instanceof Error ? error.message : String(error), 1024) }); }
+    }
+    return report;
+}
+
+  // ---- the schedule (docs/design-loop.md section 6.1) ----
+  /** Settled when startup recovery has; a scheduled tick waits for it. */
+  let recovering: Promise<void> | undefined;
+  let stopTimer: (() => void) | undefined;
+  let stopped = false;
+  let polling = false;
+  const canTick = options.canTick ?? (() => true);
+  const loopNames = async (): Promise<string[]> => (await ensureRoot(false) ? (await readdir(root)).filter((entry) => NAME.test(entry)).sort() : []);
+
+  /** What a tick of `name` would be, started now: the tick runs in the background and is read back with `tickStatus` like a manual one. */
+  async function startScheduled(name: string, dryRun: boolean): Promise<string> {
+    const { tickId, startedAt, run } = await begin(name, { dryRun, scheduled: true });
+    remember(name, { status: "running", tickId, startedAt });
+    void run().then(
+      (report) => remember(name, { status: "done", ...report }),
+      (error: unknown) => remember(name, { status: "failed", tickId, error: clip(error instanceof Error ? error.message : String(error), 1024) }),
+    );
+    return tickId;
+  }
+
+  async function pollSchedule(): Promise<ScheduleReport> {
+    const report: ScheduleReport = { started: [], failed: [] };
+    // One pass at a time; a slow pass is not overlapped by the next timer beat.
+    if (polling || stopped) return report;
+    polling = true;
+    try {
+      // Recovery settles every unfinished intent first: a tick never looks up keys a crashed tick left half done.
+      await recovering;
+      for (const name of await loopNames()) {
+        if (stopped || !canTick()) break;
+        if (inflight.has(name) || pendingDisable.has(name)) continue;
+        try {
+          const loaded = await withLock(name, () => load(name));
+          if (loaded.kind !== "complete" || !loaded.control.enabled) continue;
+          const dryRun = loaded.control.mode === "dry-run";
+          const due = nextDue(loaded.definition, loaded.control, now(), jitter);
+          if (!due.due) continue;
+          try {
+            report.started.push({ loop: name, tickId: await startScheduled(name, dryRun), dryRun });
+          } catch (error) {
+            // A tick that could not even start is recorded and the schedule moves on, so it is not retried every 30 seconds.
+            const message = clip(error instanceof Error ? error.message : String(error), 1024);
+            report.failed.push({ loop: name, error: message });
+            if (inflight.has(name)) continue;
+            const at = instant(now());
+            await updateControl(name, (c) => ({ ...c, lastTickStartedAt: at, nextTickAt: nextTickAfter(loaded.definition, at, jitter), lastTick: { tickId: "none", at, dryRun, result: "failed", reason: message } }));
+          }
+        } catch (error) { report.failed.push({ loop: name, error: clip(error instanceof Error ? error.message : String(error), 1024) }); }
+      }
+    } finally { polling = false; }
+    return report;
+  }
+
+  async function disableAll(): Promise<DisableAllReply> {
+    const reply: DisableAllReply = { disabled: [], alreadyDisabled: [], pending: [], incomplete: [] };
+    for (const name of await loopNames()) {
+      await withLock(name, async () => {
+        const loaded = await load(name);
+        if (loaded.kind !== "complete") { if (loaded.kind === "incomplete") reply.incomplete.push(name); return; }
+        if (!loaded.control.enabled) { reply.alreadyDisabled.push(name); return; }
+        // Not interrupted: the tick finishes, and `release` disables the loop under this same lock.
+        if (inflight.has(name)) { pendingDisable.add(name); reply.pending.push(name); return; }
+        await writeControl(name, { ...loaded.control, enabled: false });
+        reply.disabled.push(name);
+      });
+    }
+    return reply;
+  }
+
+  async function health(): Promise<LoopsHealth> {
+    const out: LoopsHealth = { total: 0, incomplete: 0, enabled: 0, live: 0, dryRun: 0, rehearsal: 0, ticking: inflight.size, scheduler: stopTimer !== undefined ? "running" : "stopped" };
+    for (const name of await loopNames()) {
+      const loaded = await withLock(name, () => load(name)).catch(() => ({ kind: "incomplete" }) as Loaded);
+      if (loaded.kind === "absent") continue;
+      out.total++;
+      if (loaded.kind !== "complete") { out.incomplete++; continue; }
+      if (!loaded.control.enabled) continue;
+      out.enabled++;
+      if (loaded.control.mode === "live") out.live++; else if (loaded.control.mode === "dry-run") out.dryRun++; else out.rehearsal++;
+      const due = nextDue(loaded.definition, loaded.control, now(), () => 0);
+      if (due.at !== undefined && (out.next === undefined || due.at < out.next.at)) out.next = { loop: name, at: due.at };
+    }
+    return out;
   }
 
   return {
@@ -884,18 +1155,20 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
         if (loaded.kind === "absent") return bad(`unknown loop ${name}`, 404);
         if (loaded.kind === "incomplete") return bad(`loop ${name} is incomplete (${loaded.reason}); add it again with --replace to repair it`, 409);
         if (inflight.has(name)) return bad(`loop ${name} has a tick in flight; unpark when it has finished`, 409);
+        // A loop in rehearsal mode keeps its generations apart from the real ones, and so does its unpark.
+        const rehearsal = loaded.control.mode === "rehearsal";
         let store: LoopStore;
-        try { store = await LoopStore.open(path.join(root, name)); }
+        try { store = await LoopStore.open(storeDirectory(name, rehearsal)); }
         catch (error) { return bad(`loop ${name}: its state cannot be opened: ${error instanceof Error ? error.message : String(error)}`, 409); }
         try {
           // A dangling intent (a crash or a failed submit) would block the unpark; settling it never submits.
           const at = instant(now());
-          const recovered = await recoverStore(name, store, at);
-          if (recovered.length > 0) await logRecovery(name, at, recovered).catch(() => undefined);
+          const recovered = await recoverStore(name, store, at, rehearsal);
+          if (recovered.length > 0) await logRecovery(name, at, recovered, rehearsal).catch(() => undefined);
           const state = store.snapshot();
           if (!(subject in state.generations) && !Object.values(state.submissions).some((r) => r.subject === subject)) return bad(`unknown subject ${JSON.stringify(subject)} for loop ${name}: the loop has never recorded it`, 404);
           const previousKey = runKey(name, subject, store.generation(subject));
-          const found = hub.lookupKey(previousKey, false);
+          const found = hub.lookupKey(previousKey, rehearsal);
           if (found !== undefined) {
             const mapped = mapHubState(found.state, { archived: found.archived });
             if (mapped === "queued" || mapped === "running" || mapped === "waiting") return bad(`${previousKey} is still live (${found.state ?? mapped}); unpark applies to a blocked, failed or finished key`, 409);
@@ -913,8 +1186,9 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
 
     async enableLoop(name, enableOptions) {
       return setControl(name, ({ definition, control }) => {
-        if (!enableOptions.dryRun && definition.task === undefined) bad(`loop ${name} has no task template (task.request in its definition), so it cannot run live; enable it with --dry-run, or add a task and add the loop again with --replace`, 409);
-        return { ...control, enabled: true, mode: enableOptions.dryRun ? "dry-run" : "live" };
+        if (enableOptions.dryRun && enableOptions.rehearsal === true) bad("--dry-run and --rehearsal exclude each other: a loop is live, dry-run or rehearsal");
+        if (!enableOptions.dryRun && definition.task === undefined) bad(`loop ${name} has no task template (task.request in its definition), so it cannot run live or as a rehearsal; enable it with --dry-run, or add a task and add the loop again with --replace`, 409);
+        return { ...control, enabled: true, mode: enableOptions.dryRun ? "dry-run" : enableOptions.rehearsal === true ? "rehearsal" : "live" };
       });
     },
 
@@ -922,27 +1196,27 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       return setControl(name, ({ control }) => ({ ...control, enabled: false }));
     },
 
+    pollSchedule,
+    disableAll,
+    health,
+
+    startScheduler() {
+      if (stopTimer !== undefined) return;
+      stopped = false;
+      const poll = () => { void pollSchedule().catch(() => undefined); };
+      stopTimer = options.timer !== undefined ? options.timer.every(poll, SCHEDULER_POLL_MS) : (() => { const handle = setInterval(poll, SCHEDULER_POLL_MS); handle.unref(); return () => clearInterval(handle); })();
+    },
+
+    stopScheduler() {
+      stopped = true;
+      stopTimer?.();
+      stopTimer = undefined;
+    },
+
     async recover() {
-      const report: RecoveryReport = { recovered: [], errors: [] };
-      if (options.hub === undefined || !await ensureRoot(false)) return report;
-      for (const name of (await readdir(root)).filter((entry) => NAME.test(entry)).sort()) {
-        try {
-          await withLock(name, async () => {
-            if (inflight.has(name)) return;
-            const directory = path.join(root, name);
-            if (await entryKind(directory, name) === "absent") return;
-            const state = await LoopStore.peek(directory);
-            if (Object.values(state.submissions).every((r) => r.runId !== undefined || r.abandonedAt !== undefined)) return;
-            const store = await LoopStore.open(directory);
-            let entries: RecoveryEntry[];
-            const at = instant(now());
-            try { entries = await recoverStore(name, store, at); } finally { await store.close(); }
-            report.recovered.push(...entries);
-            if (entries.length > 0) await logRecovery(name, at, entries).catch(() => undefined);
-          });
-        } catch (error) { report.errors.push({ loop: name, error: clip(error instanceof Error ? error.message : String(error), 1024) }); }
-      }
-      return report;
+      const done = recoverAll();
+      recovering = done.then(() => undefined, () => undefined);
+      return done;
     },
 
     async addLoop(definitionPath, addOptions = {}) {
