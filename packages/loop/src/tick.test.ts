@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import { describe, expect, it } from "vitest";
+import { MAX_RUN_KEY_BYTES, mapHubState, parseLoopDefinition, tickDecisions, type KeyView, type TickDecisionsInput } from "./index.js";
+
+const loop = (limits: object = {}, name = "L") => parseLoopDefinition({ name, every: "1m", graph: "g", profile: "p", sink: "hub", limits: { maxStartsPerTick: 10, maxLiveRuns: 10, maxStartsPerDay: 10, ...limits } });
+const cand = (key: string) => ({ key, taskArgs: [`arg-${key}`] });
+const input = (over: Partial<TickDecisionsInput> & { limits?: object } = {}): TickDecisionsInput => {
+  const { limits, ...rest } = over;
+  return { loop: loop(limits), now: "2026-01-01T00:00:00Z", outcome: { kind: "candidates", candidates: [cand("a")] }, lookup: () => undefined, liveRunCount: 0, startsToday: 0, ...rest };
+};
+const reasons = (result: ReturnType<typeof tickDecisions>) => (result.kind === "decided" ? result.decisions.map((d) => [d.subject, d.action, "reason" in d ? d.reason : ""]) : result);
+
+describe("mapHubState", () => {
+  it.each([
+    ["queued", false, "queued"], ["starting", false, "running"], ["running", false, "running"], ["stopping", false, "running"],
+    ["paused", false, "waiting"], ["waiting", false, "waiting"], ["blocked", false, "blocked"], ["failed", false, "failed"],
+    ["succeeded", false, "succeeded"], ["canceled", false, "canceled"],
+    ["succeeded", true, "archived"], ["failed", true, "archived"], [undefined, true, "archived"],
+    ["something-new", false, "running"], [undefined, false, "running"],
+  ])("%s (archived %s) is %s", (hub, archived, expected) => {
+    expect(mapHubState(hub, { archived })).toBe(expected);
+  });
+});
+
+describe("tickDecisions", () => {
+  it("starts a new subject", () => {
+    expect(tickDecisions(input())).toEqual({ kind: "decided", decisions: [{ action: "start", subject: "a", key: "loop:L:a:0", generation: 0, taskArgs: ["arg-a"] }] });
+  });
+
+  it.each<[KeyView, RegExp]>([
+    [{ state: "running", archived: false }, /^live: already running/],
+    [{ state: "starting", archived: false }, /^live: already running/],
+    [{ state: "paused", archived: false }, /^live: already waiting/],
+    [{ state: "queued", archived: false }, /^live: already queued/],
+    [{ state: "blocked", archived: false }, /needs the operator/],
+    [{ state: "failed", archived: false }, /needs the operator/],
+    [{ state: "succeeded", archived: false }, /already succeeded/],
+    [{ state: "canceled", archived: false }, /already canceled/],
+    [{ state: "succeeded", archived: true }, /archived/],
+    [{ archived: true }, /archived/],
+  ])("skips a key the hub knows as %j", (view, reason) => {
+    const asked: string[] = [];
+    const result = tickDecisions(input({ lookup: (key) => { asked.push(key); return view; } }));
+    expect(result.kind).toBe("decided");
+    const [d] = (result as { decisions: Array<{ action: string; reason: string }> }).decisions;
+    expect(d!.action).toBe("skip");
+    expect(d!.reason).toMatch(reason);
+    expect(asked).toEqual(["loop:L:a:0"]);
+  });
+
+  it("looks a key up with the subject's current generation", () => {
+    const asked: string[] = [];
+    const result = tickDecisions(input({ generations: { a: 2 }, lookup: (key) => { asked.push(key); return key === "loop:L:a:1" ? { state: "failed", archived: false } : undefined; } }));
+    expect(asked).toEqual(["loop:L:a:2"]);
+    expect(result).toMatchObject({ decisions: [{ action: "start", key: "loop:L:a:2", generation: 2 }] });
+  });
+
+  it("applies the caps through decide()", () => {
+    const many = { kind: "candidates" as const, candidates: ["a", "b", "c"].map(cand) };
+    expect(reasons(tickDecisions(input({ outcome: many, limits: { maxStartsPerTick: 1 } })))).toEqual([["a", "start", ""], ["b", "skip", "maxStartsPerTick reached"], ["c", "skip", "maxStartsPerTick reached"]]);
+    expect(reasons(tickDecisions(input({ outcome: many, liveRunCount: 9, limits: { maxLiveRuns: 10 } })))).toEqual([["a", "start", ""], ["b", "skip", "maxLiveRuns reached"], ["c", "skip", "maxLiveRuns reached"]]);
+    expect(reasons(tickDecisions(input({ outcome: many, startsToday: 10 })))).toEqual([["a", "skip", "maxStartsPerDay reached"], ["b", "skip", "maxStartsPerDay reached"], ["c", "skip", "maxStartsPerDay reached"]]);
+  });
+
+  it("does not start a duplicate subject twice", () => {
+    const outcome = { kind: "candidates" as const, candidates: [cand("a"), cand("a"), cand("b")] };
+    expect(reasons(tickDecisions(input({ outcome })))).toEqual([["a", "start", ""], ["a", "skip", "duplicate subject in this tick"], ["b", "start", ""]]);
+  });
+
+  it("skips a candidate whose run key exceeds the hub's key limit, never truncates it, and spends no cap on it", () => {
+    const room = MAX_RUN_KEY_BYTES - "loop:L::0".length;
+    const exact = "x".repeat(room);
+    const over = "y".repeat(room + 1);
+    const multibyte = "é".repeat(Math.floor(room / 2) + 1); // fewer characters than the limit, more bytes
+    const outcome = { kind: "candidates" as const, candidates: [cand(over), cand(multibyte), cand(exact), cand("b")] };
+    const result = tickDecisions(input({ outcome, limits: { maxStartsPerTick: 1 } }));
+    expect(reasons(result)).toEqual([[over, "skip", "run key too long"], [multibyte, "skip", "run key too long"], [exact, "start", ""], ["b", "skip", "maxStartsPerTick reached"]]);
+    const decisions = (result as { decisions: Array<{ key: string }> }).decisions;
+    expect(decisions[0]!.key).toBe(`loop:L:${over}:0`);
+    expect(Buffer.byteLength(decisions[2]!.key)).toBe(MAX_RUN_KEY_BYTES);
+  });
+
+  it("counts a bigger generation's digits toward the limit", () => {
+    const subject = "x".repeat(MAX_RUN_KEY_BYTES - "loop:L::0".length);
+    expect(reasons(tickDecisions(input({ outcome: { kind: "candidates", candidates: [cand(subject)] }, generations: { [subject]: 10 } })))).toEqual([[subject, "skip", "run key too long"]]);
+  });
+
+  it("an empty candidate list decides nothing", () => {
+    expect(tickDecisions(input({ outcome: { kind: "candidates", candidates: [] } }))).toEqual({ kind: "decided", decisions: [] });
+  });
+
+  it("mirrors the evaluator's other outcomes and asks the hub nothing", () => {
+    const lookup = () => { throw new Error("must not be called"); };
+    expect(tickDecisions(input({ lookup, outcome: { kind: "refused", reason: "bad profile" } }))).toEqual({ kind: "refused", reason: "bad profile" });
+    expect(tickDecisions(input({ lookup, outcome: { kind: "blocked", reason: "hook failed" } }))).toEqual({ kind: "blocked", reason: "hook failed" });
+    expect(tickDecisions(input({ lookup, outcome: { kind: "deferred", until: "2026-01-01T01:00:00Z", reason: "rate limit" } }))).toEqual({ kind: "deferred", until: "2026-01-01T01:00:00Z", reason: "rate limit" });
+  });
+
+  it("treats __proto__ as an ordinary subject", () => {
+    expect(reasons(tickDecisions(input({ outcome: { kind: "candidates", candidates: [cand("__proto__")] }, generations: Object.create(null) })))).toEqual([["__proto__", "start", ""]]);
+  });
+});

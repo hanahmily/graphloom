@@ -325,7 +325,7 @@ describe("status and the bundle pin", () => {
     const s = await status(loops);
     expect(s).toMatchObject({
       name: "nightly", complete: true, graph: "g", profile: "p", every: "1d", enabled: false, mode: "live", definitionDigest: sha(await readFile(file)),
-      loopDir, source: file, live: null, startsToday: 0, generations: {}, capturedAt: NOW.toISOString(),
+      loopDir, source: file, liveRuns: null, latest: {}, startsToday: 0, generations: {}, capturedAt: NOW.toISOString(),
     });
     expect(s.definition.everyMs).toBe(86_400_000);
     expect(s.bundle).toMatchObject({ state: "unchanged", captured: { version: "1.0.0" }, current: { version: "1.0.0" } });

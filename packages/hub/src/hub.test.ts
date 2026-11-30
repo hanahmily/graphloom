@@ -274,6 +274,49 @@ describe("input and command durability", () => {
     expect(f.hub.knowsKey("fix-1", false)).toBe(true);
     expect(f.hub.knowsKey("fix-1", true)).toBe(false);
   });
+  it("looks a key up as submit scopes it: live state, tombstone, purge, rehearsal apart", async () => {
+    const f = await fixture(1);
+    expect(f.hub.lookupKey("loop:a:x:0", false)).toBeUndefined();
+    const s = await accepted(f.hub, "loop:a:x:0");
+    expect(f.hub.lookupKey("loop:a:x:0", false)).toEqual({ id: s.id, runId: s.runId, state: "queued", archived: false });
+    expect(f.hub.lookupKey("loop:a:x:0", true)).toBeUndefined();
+    await f.hub.tick();
+    expect(f.hub.lookupKey("loop:a:x:0", false)).toMatchObject({ id: s.id, state: "running", archived: false });
+    f.driver.finish(f.hub.inspect(s.id));
+    await f.hub.tick();
+    expect(f.hub.lookupKey("loop:a:x:0", false)).toMatchObject({ state: "succeeded", archived: false });
+    await f.hub.archive(s.id);
+    expect(f.hub.lookupKey("loop:a:x:0", false)).toEqual({ id: s.id, runId: s.runId, state: "succeeded", archived: true });
+    await f.hub.markPurged(s.id);
+    expect(f.hub.lookupKey("loop:a:x:0", false)).toEqual({ id: s.id, runId: s.runId, state: "succeeded", archived: true, purged: true });
+    expect(f.hub.knowsKey("loop:a:x:0", false)).toBe(true);
+    // The same scoping as knowsKey for every key, including a rehearsal's.
+    const r = await f.hub.submit({ ...request("rk"), input: { ...request().input, rehearsal: { scenario: "operator" } } });
+    expect("archived" in r).toBe(false);
+    expect(f.hub.lookupKey("rk", true)).toMatchObject({ id: r.id, archived: false });
+    expect(f.hub.lookupKey("rk", false)).toBeUndefined();
+    expect(f.hub.knowsKey("rk", true)).toBe(true);
+  });
+  it("counts live submissions by key prefix: queued submissions count, terminal and archived and other prefixes and rehearsals do not", async () => {
+    const f = await fixture(0);
+    expect(f.hub.countLive("loop:a:")).toBe(0);
+    const q = await accepted(f.hub, "loop:a:1:0");
+    await accepted(f.hub, "loop:a:2:0");
+    await accepted(f.hub, "loop:ab:1:0");
+    await accepted(f.hub, "other");
+    await accepted(f.hub);
+    expect(f.hub.countLive("loop:a:")).toBe(2);
+    await f.hub.cancel(q.id, { commandId: "c" });
+    expect(f.hub.inspect(q.id).state).toBe("canceled");
+    expect(f.hub.countLive("loop:a:")).toBe(1);
+    await f.hub.archive(q.id);
+    expect(f.hub.countLive("loop:a:")).toBe(1);
+    expect(f.hub.countLive("loop:a:", true)).toBe(0);
+    await f.hub.submit({ ...request("loop:a:9:0"), input: { ...request().input, rehearsal: { scenario: "operator" } } });
+    expect(f.hub.countLive("loop:a:")).toBe(1);
+    expect(f.hub.countLive("loop:a:", true)).toBe(1);
+    expect(f.hub.countLive("")).toBe(4); // the empty prefix matches every keyed submission, rehearsals included
+  });
   it("keeps a failed startup reservation until containment is verified then blocks instead of looping", async () => {
     const { hub, driver } = await fixture();
     driver.prepareFailure = true;

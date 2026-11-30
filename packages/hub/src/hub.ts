@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { mkdir, readFile } from "node:fs/promises";
 import { HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT } from "@graphloom/sdk";
-import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubContinuation, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubStatus, HubSubmission } from "@graphloom/sdk";
+import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubContinuation, HubKeyLookup, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubStatus, HubSubmission } from "@graphloom/sdk";
 import { acquireHubLock } from "./lock.js";
 import { latestLaunchMemoryRecord, launchMemoryEnd, launchMemoryRecord, validLaunchMemory, type HubLaunchMemory } from "./memory.js";
 import { HubArchiveIndex } from "./archive.js";
@@ -140,9 +140,29 @@ export class Hub {
     this.held = reason.slice(0, 1024);
   }
   /** Whether a submit with this key (scoped as `submit` scopes it) would return an existing submission or conflict. */
-  knowsKey(key: string, rehearsal: boolean): boolean {
+  knowsKey(key: string, rehearsal: boolean): boolean { return this.lookupKey(key, rehearsal) !== undefined; }
+  /**
+   * What `submit` would return for this key, scoped as `submit` scopes it (a rehearsal's key lives apart): a live
+   * submission's state, or an archived one's tombstone (its final state while the archive index holds the entry, and
+   * `purged` once its run files were purged). Undefined when no submission or tombstone holds the key.
+   */
+  lookupKey(key: string, rehearsal: boolean): HubKeyLookup | undefined {
     const scoped = rehearsal ? `${HUB_REHEARSAL_KEY_PREFIX}${key}` : key;
-    return Object.values(this.snapshot.submissions).some((s) => s.key === scoped) || this.snapshot.tombstones.some((s) => s.key === scoped);
+    const live = Object.values(this.snapshot.submissions).find((s) => s.key === scoped);
+    if (live) return { id: live.id, runId: live.runId, state: live.state, archived: false };
+    const tombstone = this.snapshot.tombstones.find((s) => s.key === scoped);
+    if (!tombstone) return undefined;
+    const entry = this.archiveIndex.get(tombstone.id);
+    return { id: tombstone.id, runId: tombstone.runId, archived: true, ...(entry ? { state: entry.state } : {}), ...(entry?.purgedAt !== undefined ? { purged: true as const } : {}) };
+  }
+  /**
+   * How many live (not yet succeeded, failed or canceled) submissions have a key starting with `prefix`, scoped as
+   * `submit` scopes keys. A blocked, paused or waiting submission is live: it still needs someone. Archived
+   * submissions are terminal and never counted.
+   */
+  countLive(prefix: string, rehearsal = false): number {
+    const scoped = rehearsal ? `${HUB_REHEARSAL_KEY_PREFIX}${prefix}` : prefix;
+    return Object.values(this.snapshot.submissions).filter((s) => s.key !== undefined && s.key.startsWith(scoped) && !["succeeded", "failed", "canceled"].includes(s.state)).length;
   }
   inspect(id: string): HubSubmission { return copy(this.get(id)); }
   /**
