@@ -1,0 +1,9 @@
+{
+  "name": "hub-housekeeping",
+  "every": "1d",
+  "graph": "hub-janitor",
+  "profile": "default",
+  "sink": "hub",
+  "limits": { "maxStartsPerTick": 1, "maxLiveRuns": 1, "maxStartsPerDay": 1 },
+  "task": { "request": "Hub housekeeping for {key}." }
+}

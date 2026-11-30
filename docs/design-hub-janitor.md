@@ -18,8 +18,8 @@ executors on that fake hub and fake `docker`, the rehearsal scenarios (`happy`,
 `ready` directly, and the same verdict through `graphloom hub submit
 --rehearsal` on a temporary hub (the shipped-graph hub-rehearsal suite).
 **Not verified here:** removal against a live Docker daemon and a live hub (a
-separate end-to-end run reports that), a daily schedule (the hub timer does not
-exist, see [section 9](#9-operating-the-janitor)). The confinement gap of issue
+separate end-to-end run reports that), a long unattended daily schedule (the hub loop
+is built and tested in rehearsal, see [section 9](#9-operating-the-janitor)). The confinement gap of issue
 #378 is narrowed, not closed; section 2 lists what is masked and what is not.
 
 ## 1. Decisions already made
@@ -31,8 +31,8 @@ exist, see [section 9](#9-operating-the-janitor)). The confinement gap of issue
   hub's terminal run records from piling up (section 7).
 - The loop is meant to start it daily: run key
   `loop:hub-housekeeping:day:<yyyy-mm-dd>:0` (the loop's `<subject>` is
-  `day:<yyyy-mm-dd>`). The hub's loop scheduler is built (loop design §6.1) but the janitor is not yet
-  added as a loop on the hub (slice 5); until it is, an operator's systemd timer submits that key ([section 9](#9-operating-the-janitor)).
+  `day:<yyyy-mm-dd>`). The hub's loop scheduler (loop design §6.1) starts it from the shipped definition
+  `loops/hub-housekeeping.json` ([section 9](#9-operating-the-janitor)); a systemd timer that submitted the same key before it is replaced by the loop.
 
 ## 2. The real constraint: where the effects run
 
@@ -541,15 +541,45 @@ hub socket and state variables are unset, so every operation reports a finding.
    the profile as you see fit; a first apply is bounded by the caps (50 archives,
    20 purges, 50 removals per run), and the rest waits for the next day.
 
-### Daily, today
+### Daily: the hub loop
 
-The hub's loop scheduler is built, but the janitor is **not yet added as a loop**
-on the hub (the next slice): `graphloom loop evaluate
-hub-janitor --profile default` prints the day's candidate, but nothing starts it.
-Until it is, a systemd user timer submits the same key the loop will use,
-`loop:hub-housekeeping:day:<yyyy-mm-dd>:0`. A second submit with the same key and
-the same task on a day returns the same submission, so a retry or a catch-up cannot run a day
-twice, and a failed day stays reserved, as the loop's rule is.
+The hub starts the janitor itself, from the loop definition the plugin ships,
+`examples/plugins/hub-janitor/loops/hub-housekeeping.json` (every `1d`, graph `hub-janitor`,
+profile `default`, sink `hub`, at most one start per tick, one live run and one start per
+day, request `Hub housekeeping for {key}.`; its task names the profile as its config and
+needs no grants of its own: the runner config's `hubMaintenance` grant above is what the
+run needs). Its run key is `loop:hub-housekeeping:day:<yyyy-mm-dd>:0`. A day with a run of
+that key is never started again, so a restart, a second tick or a catch-up cannot run a day
+twice, and a failed day stays reserved (the loop's rule; use `:1` by hand for a retry).
+
+A definition is captured from the directory that holds `plugins/<graph>` (the hub's `--out`
+directory: `loop add` reads the bundle at `<definition dir>/plugins/hub-janitor` and the
+profile from the dir's `profiles/` or the bundle's), so copy the file next to the bundle:
+
+```sh
+cp <install>/examples/plugins/hub-janitor/loops/hub-housekeeping.json ~/graphloom-janitor/
+graphloom loop add ~/graphloom-janitor/hub-housekeeping.json   # captures definition, profile and bundle
+graphloom loop enable hub-housekeeping --dry-run               # ticks daily, decides, starts nothing
+graphloom loop decisions hub-housekeeping                      # the day's decision: start day:<date>
+graphloom loop enable hub-housekeeping                         # live: submits the run
+```
+
+`graphloom loop enable hub-housekeeping --rehearsal` instead submits rehearsals under their
+own key scope (no Docker, no write), to see the schedule work first. The loop is report-only
+because the profile is (`apply: false`); edit the profile and add the loop again with
+`--replace` to change it (a replace sends the loop back to disabled).
+
+**Migrating off the systemd timer.** (1) `loop add`. (2) `loop enable --dry-run` and read
+`loop decisions` for a day or run `loop tick --dry-run`. (3) `loop enable`. (4) Once a day's
+run exists under the loop's key, `systemctl --user disable --now graphloom-hub-janitor.timer`
+and remove the two units. Until step 4 both may submit the same day, and the day is skipped
+by whichever submits second: the key is the same but the task is not, so the hub refuses
+the timer's later submit as an idempotency key conflict (the unit fails once, harmlessly), and
+the loop's later tick sees the key, skips it (`live: already queued`) and starts nothing.
+One run per day either way. `loop disable hub-housekeeping` (or `loop disable --all`)
+stops the loop at once; a hub restart resumes an enabled loop and ticks once if it is overdue.
+
+The retired timer, kept for a hub without the loop (a hub older than the loop scheduler):
 
 `~/.config/systemd/user/graphloom-hub-janitor.service`:
 
@@ -617,7 +647,7 @@ does not start it: a submit while it is down fails and the next day tries again.
   by default (issue #378), but not every socket (section 2 lists the rest).
   The janitor does not rely on the mask being complete, but the grant's safety is the
   executors' narrowness, not the sockets' privacy.
-- There is no hub timer yet: the daily run needs the systemd timer above.
+- The loop is new: it has had rehearsal and a temporary-hub test, not a long unattended history on a live hub; keep the first weeks report-only.
 - A `loop` file for the janitor, the manifest `loop` key's generation from
   `describe()`, and sandbox memory limits for the hook are open in the loop
   design ([section 15](design-loop.md#15-open-items)).

@@ -69,7 +69,7 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
     ],
   },
   "hub-janitor": {
-    files: ["test/hub-janitor-rehearsal.test.ts"],
+    files: ["test/hub-janitor-rehearsal.test.ts", "test/hub-janitor-loop.test.ts"],
     paths: ["examples/plugins/hub-janitor/", "executors/hub-maintenance/src/rehearsal/"],
   },
   session: {
