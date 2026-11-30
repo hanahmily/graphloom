@@ -2,6 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import type { ExecutorBinding, ExecutorPackageManifest } from "@graphloom/sdk";
+import type { HostSocketGroup } from "./host-sockets.js";
 import { BUILTIN_EXECUTOR_NAMESPACE, createChildExecutorRunner } from "./registry.js";
 import { assertSandboxSupported, packageRootOf } from "./sandbox.js";
 import type { DockerSandboxOptions } from "./sandbox-docker.js";
@@ -26,6 +27,8 @@ export interface BuiltinExecutorRunnerOptions {
   workerModule?: string;
   /** The operator's limits on docker-confined command jobs (runner config `docker`). */
   docker?: DockerSandboxOptions;
+  /** Host control socket groups bwrap-confined jobs may reach (runner config `confinement.exposeHostSockets`); default none. */
+  exposeHostSockets?: readonly HostSocketGroup[];
 }
 
 /**
@@ -91,6 +94,7 @@ export function createBuiltinExecutorRunner(options: BuiltinExecutorRunnerOption
       ...(options.stopGraceMs !== undefined ? { stopGraceMs: options.stopGraceMs } : {}),
       ...(options.workerModule !== undefined ? { workerModule: options.workerModule } : {}),
       ...(options.docker !== undefined ? { docker: options.docker } : {}),
+      ...(options.exposeHostSockets !== undefined ? { exposeHostSockets: options.exposeHostSockets } : {}),
     });
   }, options.fallback);
 }

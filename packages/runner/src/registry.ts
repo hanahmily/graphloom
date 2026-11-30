@@ -38,6 +38,7 @@ import {
   sandboxSetupHitTransientMount,
 } from "./confine.js";
 import { digestExecutorSource } from "./digest.js";
+import type { HostSocketGroup } from "./host-sockets.js";
 import { withDockerConfinement, type DockerSandboxOptions } from "./sandbox-docker.js";
 import { assertSandboxSupported, packageClosure, packageRootOf, sandboxNodeArgs } from "./sandbox.js";
 import type { ExecutorDescriptor, ExecutorSourceOverride, JobContext, JobEvidenceItem, JobResult, Runner } from "./types.js";
@@ -123,6 +124,8 @@ export interface ChildExecutorRunnerOptions {
   allowedEffects?: readonly ExecutorEffect[];
   /** The operator's limits on the built-in command executor's docker-confined jobs (runner config `docker`). */
   docker?: DockerSandboxOptions;
+  /** Host control socket groups a bwrap-confined job may reach (runner config `confinement.exposeHostSockets`); default none. */
+  exposeHostSockets?: readonly HostSocketGroup[];
   /**
    * Run the executor under Node's permission model: it may read only its own
    * package and dependencies, and cannot write files, spawn processes or
@@ -745,6 +748,7 @@ export function createChildExecutorRunner(
             ...(own?.kind === "bwrap" ? { sandbox: own } : {}),
             keepUserState: options.ownState !== undefined,
             ...(goSettings !== undefined ? { operatorGo: goSettings } : {}),
+            ...(options.exposeHostSockets !== undefined ? { exposeHostSockets: options.exposeHostSockets } : {}),
           });
           // Set only here, where the workspace really was mounted read-only under the job's own bwrap sandbox, and
           // the sandbox adds no writable bind of its own (a declared read-write bind could reopen the workspace).

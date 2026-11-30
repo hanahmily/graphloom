@@ -37,6 +37,18 @@ describe("operator runner configuration", () => {
     expect(parseRunnerConfig({ harness: "claude-code", allowUnrestricted: true, github: { tokenEnv: "GITHUB_TOKEN", writeTokenEnv: "GRAPHLOOM_GITHUB_WRITE_TOKEN" } }).github).toEqual({ tokenEnv: "GITHUB_TOKEN", writeTokenEnv: "GRAPHLOOM_GITHUB_WRITE_TOKEN" });
   });
 
+  it("accepts confinement.exposeHostSockets from docker, hub and bus only, and exposes nothing by default", () => {
+    const base = { harness: "claude-code", allowUnrestricted: true };
+    expect(parseRunnerConfig(base).confinement).toBeUndefined();
+    expect(parseRunnerConfig({ ...base, confinement: {} }).confinement).toEqual({});
+    expect(parseRunnerConfig({ ...base, confinement: { exposeHostSockets: [] } }).confinement).toEqual({ exposeHostSockets: [] });
+    expect(parseRunnerConfig({ ...base, confinement: { exposeHostSockets: ["docker", "hub", "bus", "docker"] } }).confinement).toEqual({ exposeHostSockets: ["docker", "hub", "bus"] });
+    expect(() => parseRunnerConfig({ ...base, confinement: { exposeHostSockets: ["dbus"] } })).toThrow(/"dbus" is not one of docker, hub, bus/);
+    expect(() => parseRunnerConfig({ ...base, confinement: { exposeHostSockets: "docker" } })).toThrow(/expected a list of docker, hub, bus/);
+    expect(() => parseRunnerConfig({ ...base, confinement: { exposeHostSockets: [1] } })).toThrow(/exposeHostSockets/);
+    expect(() => parseRunnerConfig({ ...base, confinement: { exposeSockets: ["docker"] } })).toThrow();
+  });
+
   it("accepts docker.maxMemory, the ceiling on each docker-confined container's memory", () => {
     expect(parseRunnerConfig({ harness: "claude-code", allowUnrestricted: true, docker: { maxMemory: "6g" } }).docker).toEqual({ maxMemory: "6g" });
     for (const maxMemory of ["6 GB", "lots", 6, "0g"]) expect(() => parseRunnerConfig({ harness: "claude-code", allowUnrestricted: true, docker: { maxMemory } })).toThrow(/docker\.maxMemory/);

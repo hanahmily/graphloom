@@ -75,11 +75,14 @@ export function createCliRunner(
   };
   if (config === undefined) return fallback;
   if (config.allowUnrestricted !== true) throw new Error("CLI runner requires allowUnrestricted: true");
+  // The host sockets bwrap-confined jobs and agents may still reach; none unless the operator listed them.
+  const hostSocketOptions = config.confinement?.exposeHostSockets !== undefined ? { exposeHostSockets: config.confinement.exposeHostSockets } : {};
   const agents = new Map<HarnessName, Runner>(
     enabledHarnesses(config).map((harness) => [
       harness,
       createBuiltinExecutorRunner({
         managedProcessOnly: true,
+        ...hostSocketOptions,
         packages: [{
           manifest: {
             ...codingAgentExecutorPackage,
@@ -150,7 +153,10 @@ export function createCliRunner(
         }]
       : [];
   // The operator's ceiling on docker-confined containers, which run outside the hub's launch cgroup.
-  const dockerOptions = config.docker?.maxMemory !== undefined ? { docker: { maxMemory: config.docker.maxMemory } } : {};
+  const dockerOptions = {
+    ...(config.docker?.maxMemory !== undefined ? { docker: { maxMemory: config.docker.maxMemory } } : {}),
+    ...hostSocketOptions,
+  };
   const commandPackage = (module: string) => ({
     manifest: { ...commandExecutorPackage, entryModule: module },
     ...commandBinding(commandOptions(config)),

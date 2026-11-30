@@ -19,8 +19,8 @@ executors on that fake hub and fake `docker`, the rehearsal scenarios (`happy`,
 --rehearsal` on a temporary hub (the shipped-graph hub-rehearsal suite).
 **Not verified here:** removal against a live Docker daemon and a live hub (a
 separate end-to-end run reports that), a daily schedule (the hub timer does not
-exist, see [section 9](#9-operating-the-janitor)), and the confinement gap of
-issue #378 (section 2).
+exist, see [section 9](#9-operating-the-janitor)). The confinement gap of issue
+#378 is narrowed, not closed; section 2 lists what is masked and what is not.
 
 ## 1. Decisions already made
 
@@ -38,11 +38,19 @@ issue #378 (section 2).
 
 A graph plugin is pure, and ordinary command jobs are meant to run confined in a
 run's own worktree, with no host authority (Docker, the hub, other runs'
-worktrees). **Today that is only partly true:** the bubblewrap confinement binds
-`/` read-only and masks nothing under `/run`, so a confined job can reach the
-host Docker socket and the hub's socket (verified here; issue #378). The design
-does not rely on that being fixed, and does not rely on it staying broken: host
-authority is given to one explicitly granted executor and is never something an
+worktrees). **That is only partly true, and less so than it was** (issue #378): the bubblewrap
+confinement now masks the host's container-runtime sockets (Docker, containerd, Podman,
+LXD), the hub's control socket (`$GRAPHLOOM_HUB_SOCKET` and the default location), and the
+session and system buses and systemd's private sockets (a job that reached the session bus
+could start a unit outside the sandbox), unless the runner config's
+`confinement.exposeHostSockets` lists `docker`, `hub` or `bus`
+([core design](design-typescript-core.md#3-plugin-package-and-trust)). Not masked:
+`gpg-agent`, `ssh-agent`, `dirmngr`, `keyboxd`, `snapd` and other sockets under
+`$XDG_RUNTIME_DIR`; other tools' sockets in `/tmp`; abstract Unix sockets and localhost TCP
+services when a job has network; sockets at paths no list names. A mask binds the file that
+exists when the job starts, so a socket created or replaced during a job is not covered.
+Supervisor and `session open` launches are masked without an opt-out. The design does not
+rely on the mask for correctness: host authority is given to one explicitly granted executor and is never something an
 ordinary job is expected to have. So the janitor is not "a graph of
 `docker system prune` command jobs". The split is:
 
@@ -290,9 +298,9 @@ decision 4).
 5. **Docker rootless vs rootful (open).** Rootful needs the `docker` group, which
    is root-equivalent; the executor's grant is then as strong as that. Prefer
    rootless.
-6. **Confinement gap (open, issue #378).** Bubblewrap-confined jobs can reach the
-   host Docker and hub sockets (section 2). The janitor does not depend on that
-   being fixed; it does mean the two-key grant protects the janitor's own
+6. **Confinement gap (narrowed, issue #378).** Bubblewrap-confined jobs have the
+   Docker, hub and bus sockets masked by default, but other sockets stay reachable
+   (section 2). The janitor does not depend on that being complete; it does mean the two-key grant protects the janitor's own
    executors, not the sockets they use.
 
 ## 7. Run history cleanup
@@ -604,9 +612,9 @@ does not start it: a submit while it is down fails and the next day tries again.
 - Removal has been verified against a fake hub and fake `docker`, and by a
   separate end-to-end run reported elsewhere; it has not had a long unattended
   history on a live Docker daemon. Start report-only.
-- Bubblewrap-confined jobs can reach the host's Docker and hub sockets (issue
-  #378): the confinement binds `/` read-only and masks nothing under `/run`.
-  The janitor does not rely on it being fixed, but the grant's safety is the
+- Bubblewrap-confined jobs have the Docker, hub and session-bus sockets masked
+  by default (issue #378), but not every socket (section 2 lists the rest).
+  The janitor does not rely on the mask being complete, but the grant's safety is the
   executors' narrowness, not the sockets' privacy.
 - There is no hub timer yet: the daily run needs the systemd timer above.
 - A `loop` file for the janitor, the manifest `loop` key's generation from
