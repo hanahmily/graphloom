@@ -98,10 +98,11 @@ const definition: GraphDefinition = {
     { requirementId: REQUIREMENT_REPORT, validatorId: "report", version: "1" },
   ],
   // No agent job exists, so the allowance is the smallest legal declaration (every budget is positive and the
-  // reserve is below the allowance). The jobs budget covers the longest run: 15 inspect jobs (4 probes, 6 inventories,
-  // up to 3 purge previews, up to 2 run lookups), the plan record, up to three write batches, the apply record and the
-  // report record: 21 jobs, with room for retries after a resume.
-  defaultBudgets: { agentInvocations: 2, recoveryReserve: 1, jobs: 64 },
+  // reserve is below the allowance). The jobs budget covers the longest run: at most about 55 inspect jobs (4 probes, 5 inventories,
+  // up to 10 pages of purge candidates, about 34 purge previews at the largest `purgePreviewLimit` of 500 (25 full batches and up to 9 partial ones, one per later page), 2 run lookups;
+  // 30 at the default limit of 200), the plan record, up to three write batches, the apply record and the report record:
+  // about 61 jobs at the worst, with room for retries after a resume.
+  defaultBudgets: { agentInvocations: 2, recoveryReserve: 1, jobs: 96 },
 };
 
 export function createGraph(): GraphPlugin {
@@ -286,14 +287,15 @@ function onFailure(view: RunView, stageId: string, failure: { record: EvidenceRe
  * The stop for executors the runner does not serve. The stop is FINAL (`retryable: false`): a hub pins runner.json
  * (its digest) when it accepts a submission and refuses `hub resume` once the file changed ("pinned runtime
  * configuration changed"), and no resume flag lifts that, so a retryable stop would promise a resume that cannot
- * succeed. The remedy is a new run: fix runner.json, then submit again under a different key.
+ * succeed, and the submission stays `blocked` (non-terminal): fix runner.json, cancel the submission, then submit again under a different key.
  */
 function grantStop(keys: readonly string[], ids: readonly string[], evidenceRefs: string[] = [], detail = ""): GraphDecision {
   const keysText = keys.join(" and ");
   const blocker =
-    `Set ${keysText} to true in the runner config (runner.json), then submit a NEW run: a hub pins runner.json when it accepts a submission and refuses to resume one after the file changes ` +
-    `("pinned runtime configuration changed"), so resuming this run cannot work. For a same-day retry of the daily housekeeping run use a different key suffix ` +
-    `(loop:hub-housekeeping:day:<date>:1 instead of :0).${ids.length > 0 ? ` Not served: ${ids.map((id) => id.replace(EXECUTOR_PREFIX, "")).join(", ")}.` : ""}${detail !== "" ? ` ${detail}` : ""}`;
+    `Set ${keysText} to true in the runner config (runner.json). A hub pins runner.json when it accepts a submission and refuses to resume one after the file changes ` +
+    `("pinned runtime configuration changed"), so resuming this run cannot work, and the blocked submission stays non-terminal, so the janitor never archives it: ` +
+    `cancel it with graphloom hub cancel <submission>, then submit a NEW run with a different key suffix ` +
+    `(for the daily housekeeping run loop:hub-housekeeping:day:<date>:1 instead of :0).${ids.length > 0 ? ` Not served: ${ids.map((id) => id.replace(EXECUTOR_PREFIX, "")).join(", ")}.` : ""}${detail !== "" ? ` ${detail}` : ""}`;
   return stop(
     { reason: `the runner config does not serve the hub maintenance executors: ${keysText} not set in runner.json`, blocker, ...(evidenceRefs.length > 0 ? { evidenceRefs } : {}), retryable: false },
     `stop before any job: ${keysText} not granted`,
@@ -316,12 +318,12 @@ function unservedStop(view: RunView, profile: Profile): GraphDecision | undefine
   return grantStop(keys, [...missingReads, ...missingWrites].map((operation) => executorPin(operation).id));
 }
 
-/** `janitor: ` and the report's headline, for the run's last decision, or `complete` when the evidence cannot be read. */
+/** `janitor report: ` and the report's headline, for the run's last decision, or `complete` when the evidence cannot be read. */
 function completionHeadline(view: RunView): string {
   const inspected = loadInspected(view.evidence, view.config);
   if (!inspected.ok) return "complete";
   const { profile, observations, plan } = inspected.value;
-  return `janitor: ${String(buildReport(observations, plan, profile, loadApplied(view.evidence, plan).results)["headline"])}`;
+  return `janitor report: ${String(buildReport(observations, plan, profile, loadApplied(view.evidence, plan).results)["headline"])}`;
 }
 
 export type { Payload, WriteOperation };

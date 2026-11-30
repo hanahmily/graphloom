@@ -254,8 +254,8 @@ describe("the hub-janitor graph with the real hub-maintenance executors", () => 
       "removal cap reached: 50 planned, 10 more container(s) wait for a later run",
     ]);
     expect(recordedPlan.findings.map((f: { code: string }) => f.code)).toEqual(["more-remains"]);
-    // 30 purge candidates previewed in two calls, 60 container runs looked up in two calls.
-    expect(o.jobs.filter((j) => j.executor.id.endsWith("/hub-purge-preview")).map((j) => (j.input as { ids: string[] }).ids.length)).toEqual([20, 10]);
+    // The first 20 purge candidates are all purgeable, so one preview call is enough; 60 container runs looked up in two calls.
+    expect(o.jobs.filter((j) => j.executor.id.endsWith("/hub-purge-preview")).map((j) => (j.input as { ids: string[] }).ids.length)).toEqual([20]);
     expect(o.jobs.filter((j) => j.executor.id.endsWith("/run-lookup")).map((j) => (j.input as { runIds: string[] }).runIds.length)).toEqual([50, 10]);
     expect(o.records["report"].cut).toBeUndefined();
   });
@@ -277,6 +277,26 @@ describe("the hub-janitor graph with the real hub-maintenance executors", () => 
     // Every run reports it: the refused candidate is blocked, with the hub's reason, and the janitor never forced.
     expect(second.records["report"].purgeBlocked.items.map((i: { id: string }) => i.id)).toEqual(["a-dirty"]);
     expect(second.jobs.filter((j) => j.effect === "write").every((j) => !JSON.stringify(j.input).includes("force"))).toBe(true);
+  });
+
+  it("pages past 100 refused rehearsals in front of clean entries through the real executors (the inventory itself is cut to 16 KiB), and purges the first clean one", async () => {
+    const dirty = Array.from({ length: 100 }, (_, i) => fakeArchiveEntry({ id: submissionId(500 + i), state: "succeeded", archivedAt: ago(300 - i / 100), acceptedAt: ago(310), rehearsal: { scenario: "happy" }, graph: "hello" }));
+    const clean = Array.from({ length: 30 }, (_, i) => fakeArchiveEntry({ id: submissionId(700 + i), state: "succeeded", archivedAt: ago(200 - i), acceptedAt: ago(210), graph: "release" }));
+    const refusal = "cannot delete run hub-x: its worktree has uncommitted changes (GREETING.txt); pass force to discard them";
+    const world: World = { data: { submissions: [], archive: [...dirty, ...clean] }, containers: [], hubOptions: { purgeRefusals: Object.fromEntries(dirty.map((e) => [e.id as string, refusal])) } };
+    const profile = { ...APPLYING, history: { maxPurgesPerRun: 1 } };
+    const o = await runJanitor(world, profile);
+    expect(o.last.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    for (const id of REQUIREMENTS) expect(evaluate(id, o), id).toMatchObject({ status: "passed" });
+    // The first page cannot hold all 130 entries (16 KiB), so at least one more page was read, by cursor.
+    const pages = o.jobs.filter((j) => j.executor.id.endsWith("/run-inventory") && (j.input as { scope: string }).scope === "archived");
+    expect(pages.length).toBeGreaterThanOrEqual(2);
+    expect(pages[1]!.input).toHaveProperty("notBefore");
+    expect(o.records["report"].result.purged).toEqual([clean[0]!.id]);
+    expect(o.records["report"].purgeBlocked.total).toBe(100);
+    expect(o.records["report"].purgeBlocked.items.length).toBeLessThanOrEqual(100);
+    for (const e of dirty) expect(world.data.archive.find((a) => a.id === e.id)!.purgedAt).toBeUndefined();
+    expect(Buffer.byteLength(JSON.stringify(o.records["report"]))).toBeLessThanOrEqual(MAX_RECORD_BYTES);
   });
 
   it("removes the container of a newly archived run that the hub's list windows would have hidden, and of a purged one", async () => {
@@ -304,6 +324,13 @@ describe("the hub-janitor graph with the real hub-maintenance executors", () => 
     expect(rmCalls(o)).toEqual([hexId(1)]);
     expect(o.records["plan"].notes).toContain("2 container(s) with a label that is not a valid run id: never removed");
     expect(o.jobs.filter((j) => j.executor.id.endsWith("/run-lookup")).map((j) => (j.input as { runIds: string[] }).runIds)).toEqual([[`run-${submissionId(1)}`]]);
+  });
+
+  it("the plugin's preview limit ceiling is the executor's run-inventory limit maximum, and the inventory takes the notBefore cursor", async () => {
+    const inventory = executors.find((e) => e.id.endsWith("/run-inventory"))! as unknown as { inputShape: { schema: { properties: { limit: { maximum: number }; notBefore: { type: string } } } } };
+    const { MAX_PREVIEW_LIMIT } = (await import(dist("constants.js"))) as { MAX_PREVIEW_LIMIT: number };
+    expect(MAX_PREVIEW_LIMIT).toBe(inventory.inputShape.schema.properties.limit.maximum);
+    expect(inventory.inputShape.schema.properties.notBefore.type).toBe("string");
   });
 
   it("the plugin's run id pattern is the executor schema's (the plugin may not import the executor package)", () => {

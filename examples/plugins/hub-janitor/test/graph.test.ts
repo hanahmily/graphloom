@@ -34,7 +34,7 @@ describe("a report-only run on a world with candidates", () => {
   });
 
   it("ends with a decision whose reason and blocker carry the report's headline, which `graphloom inspect` and the hub's activity panel show", () => {
-    const headline = "janitor: report-only: would archive 7, purge 2 and remove 2 container(s); 1 purge(s) blocked by the hub; no findings";
+    const headline = "janitor report: report-only: would archive 7, purge 2 and remove 2 container(s); 1 purge(s) blocked by the hub; no findings";
     expect(decided(driven.last).stop).toEqual({ reason: "complete", blocker: headline });
     expect(driven.last.reason).toBe(headline);
   });
@@ -72,8 +72,8 @@ describe("a report-only run on a world with candidates", () => {
       { scope: "live", before: before(30), states: ["failed"], rehearsal: false, limit: 50 },
       { scope: "live", before: before(1), states: ["succeeded", "canceled", "failed"], rehearsal: true, limit: 50 },
       { scope: "live", before: before(7), states: ["succeeded", "canceled"], rehearsal: false, graph: "hub-janitor", limit: 50 },
-      // The purge inventory is asked for the oldest 3 x maxPurgesPerRun candidates, which are then previewed.
-      { scope: "archived", before: before(90), states: ["succeeded", "canceled", "failed"], limit: 60 },
+      // The purge inventory is asked for up to purgePreviewLimit (200) candidates, oldest first, which are then previewed.
+      { scope: "archived", before: before(90), states: ["succeeded", "canceled", "failed"], limit: 200 },
     ]);
   });
 
@@ -91,6 +91,44 @@ describe("a report-only run on a world with candidates", () => {
       // No write executor is ever given `force` or `dryRun`; the report's note to the operator may name the flag in prose.
       expect(JSON.stringify(job.input)).not.toMatch(/"(force|dryRun)"\s*:/i);
     }
+  });
+});
+
+describe("a backlog of purge candidates the hub refuses (the end-to-end repro)", () => {
+  const profileOf = (apply: boolean) => ({ name: "hub-janitor", apply, history: { maxPurgesPerRun: 1 } });
+  const entries = Array.from({ length: 41 }, (_, i) => ({ id: `a-${String(i).padStart(3, "0")}`, runId: `run-a-${i}`, state: "succeeded" as const, archivedAt: new Date(Date.parse(OBSERVED_AT) - (200 - i) * 86_400_000).toISOString(), graph: "hello", rehearsal: i < 24 }));
+  const world: World = {
+    hub: { reachable: true }, docker: { up: true, containers: [] }, freeGiB: 100, pageSize: 10, inventories: { purge: entries },
+    previews: Object.fromEntries(entries.slice(0, 24).map((e) => [e.id, { refused: `cannot delete run ${e.runId}: its worktree has uncommitted changes (GREETING.txt); the janitor never forces` }])),
+  };
+
+  it("pages past 24 refused heads, plans the one clean purge, and reports the blocked ones", () => {
+    for (const apply of [false, true]) {
+      const config = profileOf(apply);
+      const run = runOf(world, parseProfile(config));
+      const driven = drive({ config, reads: readsOf(run) });
+      expect(decided(driven.last).stop).toMatchObject({ reason: "complete" });
+      expect(run.plan.purge).toEqual([{ id: "a-024" }]);
+      expect(ops(driven.jobs).filter((o) => o === "hub-purge-preview")).toHaveLength(3);
+      const inventories = driven.jobs.filter((j) => j.executor!.id === `${P}run-inventory`).map((j) => j.input as Record<string, unknown>).filter((i) => i["scope"] === "archived");
+      expect(inventories).toHaveLength(3);
+      expect(inventories[0]).not.toHaveProperty("notBefore");
+      expect(inventories[1]!["notBefore"]).toBe(entries[9]!.archivedAt);
+      const report = driven.jobs.filter((j) => j.executor!.id === `${P}record`).map((j) => j.input as { label: string; data: Record<string, any> }).find((r) => r.label === "report")!.data;
+      expect(report["purgeBlocked"].total).toBe(24);
+      expect(String(report["headline"])).toContain("24 purge(s) blocked by the hub");
+    }
+  });
+
+  it("stays within the job budget with the largest preview limit", () => {
+    const config = { name: "hub-janitor", apply: true, history: { maxPurgesPerRun: 1, purgePreviewLimit: 500 } };
+    const many = Array.from({ length: 500 }, (_, i) => ({ id: `a-${String(i).padStart(3, "0")}`, runId: `run-a-${i}`, state: "succeeded" as const, archivedAt: new Date(Date.parse(OBSERVED_AT) - (900 - i) * 86_400_000).toISOString() }));
+    const refuseAll: World = { ...world, pageSize: 60, inventories: { purge: many }, previews: Object.fromEntries(many.map((e) => [e.id, { refused: "its worktree has uncommitted changes" }])) };
+    const run = runOf(refuseAll, parseProfile(config));
+    const driven = drive({ config, reads: readsOf(run), budgets: { jobs: 96 } });
+    expect(decided(driven.last).stop).toMatchObject({ reason: "complete" });
+    expect(driven.jobs.length).toBeLessThanOrEqual(61);
+    expect(run.plan.purge).toEqual([]);
   });
 });
 
@@ -255,10 +293,14 @@ describe("an executor the runner does not serve", () => {
     expect(driven.jobs).toEqual([]);
     expect(stop.reason).toContain("hubMaintenance.allowUnrestricted");
     expect(stop.reason).not.toContain("allowWrites");
-    expect(stop.blocker).toContain("Set hubMaintenance.allowUnrestricted to true in the runner config (runner.json), then submit a NEW run");
+    expect(stop.blocker).toContain("Set hubMaintenance.allowUnrestricted to true in the runner config (runner.json). A hub pins runner.json");
     expect(stop.blocker).toContain("pinned runtime configuration changed");
     expect(stop.blocker).toContain("loop:hub-housekeeping:day:<date>:1 instead of :0");
     expect(stop.blocker).not.toMatch(/then resume/);
+    // The blocked submission stays non-terminal (so the janitor never archives it): the operator cancels it, then submits anew.
+    expect(stop.blocker).toContain("graphloom hub cancel <submission>");
+    expect(stop.blocker.indexOf("graphloom hub cancel")).toBeLessThan(stop.blocker.indexOf("submit a NEW run"));
+    expect(stop.blocker).toContain("a different key suffix");
     // The ids it names are the ones the runner does not serve.
     expect(stop.blocker).toContain("hub-health");
   });
@@ -343,18 +385,21 @@ describe("an executor the runner does not serve", () => {
 describe("budgets and the profile", () => {
   it("declares the smallest legal agent budget and a sufficient jobs budget", () => {
     const budgets = createGraph().describe(REPORT_ONLY).defaultBudgets!;
-    expect(budgets).toEqual({ agentInvocations: 2, recoveryReserve: 1, jobs: 64 });
+    expect(budgets).toEqual({ agentInvocations: 2, recoveryReserve: 1, jobs: 96 });
     expect(budgets.recoveryReserve!).toBeLessThan(budgets.agentInvocations!);
-    // The longest run: 15 inspect jobs (4 probes, 6 inventories, 3 purge previews, 2 run lookups), the plan record, three
-    // write batches, the apply record and the report record: 21.
-    expect(budgets.jobs!).toBeGreaterThanOrEqual(15 + 1 + 3 + 1 + 1);
+    // The longest run, at the largest purgePreviewLimit (500): about 55 inspect jobs (4 probes, 5 inventories, up to 10 pages of
+    // purge candidates, about 34 previews (25 full batches, up to 9 partial), 2 run lookups), the plan record, three write batches, the apply record and the
+    // report record: 61. At the default limit of 200 it is about 40. Both fit with margin.
+    const worst = 4 + 5 + 10 + 34 + 2 + 1 + 3 + 1 + 1;
+    expect(worst).toBe(61);
+    expect(budgets.jobs!).toBeGreaterThanOrEqual(worst + 30);
   });
 
   it("completes a run under exactly the declared jobs budget", () => {
     const run = runOf(HAPPY_WORLD, parseProfile(APPLYING));
-    const driven = drive({ config: APPLYING, reads: readsOf(run), budgets: { jobs: 64 } });
+    const driven = drive({ config: APPLYING, reads: readsOf(run), budgets: { jobs: 96 } });
     expect(decided(driven.last).stop).toMatchObject({ reason: "complete" });
-    expect(driven.jobs.length).toBeLessThan(64);
+    expect(driven.jobs.length).toBeLessThan(96);
   });
 
   it("stops, non-retryably, when no jobs are left", () => {

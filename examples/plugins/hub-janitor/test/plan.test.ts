@@ -3,8 +3,12 @@
 
 import { describe, expect, it } from "vitest";
 import { parseObservations, parseProfile, plan, type Plan } from "../src/index.js";
+import { drive, type Reads } from "./driver.js";
+import { scenarioOf } from "../src/rehearsal.js";
+import { MAX_PURGE_PAGES } from "../src/constants.js";
+import { purgeCandidates } from "../src/observations.js";
 import { CATEGORIES } from "../src/observations.js";
-import { DEFAULT_PROFILE, HAPPY_WORLD, HUB_DOWN_WORLD, OBSERVED_AT, inspectPayloads, type ArchivedEntry, type LiveEntry, type World } from "../src/samples.js";
+import { DEFAULT_PROFILE, HAPPY_WORLD, HUB_DOWN_WORLD, OBSERVED_AT, inspectPayloads, runOf, type ArchivedEntry, type LiveEntry, type World } from "../src/samples.js";
 import { bytesOf } from "../src/plan.js";
 import { MAX_RECORD_BYTES } from "../src/constants.js";
 import type { Payload } from "../src/observations.js";
@@ -407,13 +411,14 @@ describe("purges the hub refuses do not take slots (its own dry run decides)", (
     expect(p.candidates.purge).toMatchObject({ eligible: 6, previewed: 6, wouldPurge: 4, blocked: 2, unknown: 0 });
   });
 
-  it("previews the oldest 3 x maxPurgesPerRun candidates, at most 60, and says how many were not previewed", () => {
+  it("stops previewing as soon as maxPurgesPerRun purgeable candidates are found, and previews no more than needed", () => {
     const profile = parseProfile({ name: "x", history: { maxPurgesPerRun: 2 } });
-    const p = planOf(only({ purge: many(10) }), profile);
-    expect(p.candidates.purge).toMatchObject({ eligible: 10, previewed: 6 });
-    expect(p.notes).toContain("purge: 4 older-than-cutoff candidate(s) beyond the 6 oldest were not previewed this run");
-    const big = planOf(only({ purge: many(100) }, { cut: {} }), DEFAULT_PROFILE);
-    expect(big.candidates.purge).toMatchObject({ previewed: 60 });
+    const payloads = inspectPayloads(only({ purge: many(100) }), profile);
+    // The first two previewed are purgeable: one batch of 20 is enough.
+    expect(payloads.filter((x) => x["operation"] === "hub-purge-preview")).toHaveLength(1);
+    const p = plan(parseObservations(payloads, profile), profile);
+    expect(p.purge).toHaveLength(2);
+    expect(p.candidates.purge).toMatchObject({ previewed: 20, wouldPurge: 20, blocked: 0 });
   });
 
   it("starvation cannot happen while an eligible candidate is within the previewed window", () => {
@@ -445,11 +450,111 @@ describe("purges the hub refuses do not take slots (its own dry run decides)", (
     expect(p.purgeBefore).toBeUndefined();
   });
 
-  it("asks for as many preview calls as the candidates need, 20 ids each", () => {
-    const profile = parseProfile({ name: "x", history: { maxPurgesPerRun: 20 } });
-    const payloads = inspectPayloads(only({ purge: many(50) }), profile);
-    const calls = payloads.filter((x) => x["operation"] === "hub-purge-preview");
-    expect(calls.map((c) => (c["items"] as unknown[]).length)).toEqual([20, 20, 10]);
-    expect(payloads).toHaveLength(4 + 6 + 3);
+  it("pages through refused heads: 24 refused entries in front of clean ones still yields the one purge (the end-to-end repro)", () => {
+    const profile = parseProfile({ name: "x", history: { maxPurgesPerRun: 1 } });
+    const candidates = many(41);
+    const previews = Object.fromEntries(candidates.slice(0, 24).map((c) => [c.id, { refused: refusal(c.id) }]));
+    const payloads = inspectPayloads(only({ purge: candidates }, { previews, pageSize: 10 }), profile);
+    // Inventory pages of 10 (each after the first starts at the newest candidate so far, inclusive, so it adds 9 new ones) are read as the candidates in hand run out.
+    expect(payloads.filter((x) => x["operation"] === "hub-purge-preview").map((c) => (c["items"] as unknown[]).length)).toEqual([10, 9, 9]);
+    expect(payloads.filter((x) => x["operation"] === "run-inventory" && x["scope"] === "archived")).toHaveLength(3);
+    const p = plan(parseObservations(payloads, profile), profile);
+    expect(ids(p.purge)).toEqual(["s-24"]);
+    expect(p.candidates.purge).toMatchObject({ matched: 41, previewed: 28, wouldPurge: 4, blocked: 24, unknown: 0 });
   });
+
+  it("with no limit in the way, pages until the candidates are exhausted and plans nothing when every one is refused", () => {
+    const profile = parseProfile({ name: "x", history: { maxPurgesPerRun: 1 } });
+    const candidates = many(35);
+    const previews = Object.fromEntries(candidates.map((c) => [c.id, { refused: refusal(c.id) }]));
+    const p = planOf(only({ purge: candidates }, { previews, pageSize: 10 }), profile);
+    expect(p.purge).toEqual([]);
+    expect(p.purgeBefore).toBeUndefined();
+    expect(p.candidates.purge).toMatchObject({ previewed: 35, blocked: 35, wouldPurge: 0 });
+    // Every candidate was asked about, so nothing is "not previewed".
+    expect(p.notes.some((n) => /not previewed/.test(n))).toBe(false);
+  });
+
+  it("stops at history.purgePreviewLimit and says how many candidates were not previewed", () => {
+    const profile = parseProfile({ name: "x", history: { maxPurgesPerRun: 1, purgePreviewLimit: 12 } });
+    const candidates = many(40);
+    const previews = Object.fromEntries(candidates.map((c) => [c.id, { refused: refusal(c.id) }]));
+    const p = planOf(only({ purge: candidates }, { previews, pageSize: 10 }), profile);
+    expect(p.purge).toEqual([]);
+    expect(p.candidates.purge).toMatchObject({ previewed: 12, blocked: 12 });
+    expect(p.notes).toContain("28 purge candidates were not previewed; if blocked entries persist, review them with `graphloom hub purge <id> --dry-run` and purge them deliberately with --force");
+  });
+
+  it("does not count a candidate whose preview timed out or never answered as blocked, and does not plan it", () => {
+    const profile = parseProfile({ name: "x", history: { maxPurgesPerRun: 2 } });
+    const p = planOf(only({ purge: many(5) }, { previews: { "s-00": { timedOut: true }, "s-01": { refused: refusal("s-01") } } }), profile);
+    expect(ids(p.purge)).toEqual(["s-02", "s-03"]);
+    expect(p.candidates.purge).toMatchObject({ blocked: 1, unknown: 1 });
+  });
+
+  /** Drives the graph over `world` with the executors' reads given by `reads` (the last read of an id repeats). */
+  const driveWith = (world: World, profile: ReturnType<typeof parseProfile>, config: unknown, edit: (reads: Record<string, unknown[]>) => void = () => undefined) => {
+    const reads = structuredClone(scenarioOf(runOf(world, profile)).reads) as Record<string, unknown[]>;
+    edit(reads);
+    return drive({ config, reads: reads as Reads });
+  };
+  const sequence = (jobs: { executor?: { id: string }; input?: unknown }[]): string[] =>
+    jobs.map((j) => j.executor!.id.replace("graphloom.hub-maintenance/", "") + ((j.input as Record<string, unknown>)?.["scope"] === "archived" ? ((j.input as Record<string, unknown>)["notBefore"] !== undefined ? "(page)" : "(purge)") : ""));
+
+  it("a hub that keeps returning the same page ends the paging after that page: the graph terminates with the exact job sequence", () => {
+    const config = { name: "x", history: { maxPurgesPerRun: 1 } };
+    const profile = parseProfile(config);
+    const candidates = many(40);
+    const previews = Object.fromEntries(candidates.map((c) => [c.id, { refused: refusal(c.id) }]));
+    // A hub that ignores the cursor: every page after the purge list's first is that first page again.
+    const driven = driveWith(only({ purge: candidates }, { previews, pageSize: 2, repeatFirstPage: true }), profile, config);
+    expect(driven.last.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(sequence(driven.jobs)).toEqual([
+      "hub-health", "docker-health", "disk-usage", "docker-list", "run-inventory", "run-inventory", "run-inventory", "run-inventory", "run-inventory", "run-inventory(purge)",
+      "hub-purge-preview", "run-inventory(page)", "record", "record", "record",
+    ]);
+  });
+
+  it("a page that repeats the cursor entry or entries already in hand adds each candidate once: no id is previewed twice", () => {
+    const config = { name: "x", history: { maxPurgesPerRun: 1 } };
+    const profile = parseProfile(config);
+    const candidates = many(9);
+    const previews = Object.fromEntries(candidates.map((c) => [c.id, { refused: refusal(c.id) }]));
+    const driven = driveWith(only({ purge: candidates }, { previews, pageSize: 4 }), profile, config);
+    const asked = driven.jobs.filter((j) => j.executor!.id.endsWith("/hub-purge-preview")).flatMap((j) => (j.input as { ids: string[] }).ids);
+    expect(asked).toEqual(candidates.map((c) => c.id));
+    expect(new Set(asked).size).toBe(asked.length);
+  });
+
+  it("reads at most MAX_PURGE_PAGES pages of candidates, then stops, with candidates left", () => {
+    const config = { name: "x", history: { maxPurgesPerRun: 1 } };
+    const profile = parseProfile(config);
+    const candidates = many(200);
+    const previews = Object.fromEntries(candidates.map((c) => [c.id, { refused: refusal(c.id) }]));
+    const driven = driveWith(only({ purge: candidates }, { previews, pageSize: 5 }), profile, config);
+    expect(driven.last.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const pages = sequence(driven.jobs).filter((x) => x.startsWith("run-inventory(")).length;
+    expect(pages).toBe(MAX_PURGE_PAGES);
+    const p = planOf(only({ purge: candidates }, { previews, pageSize: 5 }), profile);
+    expect(p.notes.some((n) => /purge candidates were not previewed/.test(n))).toBe(true);
+  });
+
+  it("stops sending preview batches once a preview says the hub cannot be relied on", () => {
+    const config = { name: "x", history: { maxPurgesPerRun: 1 } };
+    const profile = parseProfile(config);
+    const candidates = many(60);
+    const down = driveWith(only({ purge: candidates }, { previewHubProblem: "hub answered 503" }), profile, config);
+    expect(sequence(down.jobs).filter((x) => x === "hub-purge-preview")).toHaveLength(1);
+    const p = planOf(only({ purge: candidates }, { previewHubProblem: "hub answered 503" }), profile);
+    expect(p.purge).toEqual([]);
+    expect(p.candidates.purge).toMatchObject({ blocked: 0, unknown: 20 });
+  });
+
+  it("orders entries that share an archive instant by id in code-point order, as the executor does", () => {
+    const same = at(100);
+    const entriesTied = [archived("s-a", same), archived("s-B", same), archived("s-C", same)];
+    const obs = parseObservations(inspectPayloads(only({ purge: entriesTied }), DEFAULT_PROFILE), DEFAULT_PROFILE);
+    expect(purgeCandidates(obs.inventories.purge, DEFAULT_PROFILE, Date.parse(OBSERVED_AT)).map((e) => e.id)).toEqual(["s-B", "s-C", "s-a"]);
+  });
+
 });

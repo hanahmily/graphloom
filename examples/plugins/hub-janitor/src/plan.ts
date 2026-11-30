@@ -10,7 +10,7 @@
  */
 import { DAY_MS, GIB, HOUR_MS, LOOKUP_FACTOR, MAX_RECORD_BYTES, SAFE_RUN_ID } from "./constants.js";
 import {
-  CANDIDATE_CATEGORIES, CATEGORIES, FINAL_RUN_STATES, STOPPED_STATES, belongs, byAt, cutoffOf, dockerTimeMs, instantMs, previewLimit, purgeCandidates,
+  CANDIDATE_CATEGORIES, CATEGORIES, FINAL_RUN_STATES, STOPPED_STATES, belongs, byAt, cutoffOf, dockerTimeMs, instantMs, purgeCandidates,
   type CandidateCategory, type CategoryDef, type InventoryObs, type Observations, type RunState, type State,
 } from "./observations.js";
 import type { Profile } from "./profile.js";
@@ -146,8 +146,7 @@ export function plan(observations: Observations, profile: Profile): Plan {
   if (purgeVerdicts.previewed > 0 && purgeVerdicts.previewed > purgeVerdicts.ok.length) {
     notes.push(`purge: ${purgeVerdicts.previewed} previewed, ${purgeVerdicts.ok.length} the hub would purge, ${purgeVerdicts.blocked.length} blocked by the hub, ${purgeVerdicts.unknown.length} unknown (not planned)`);
   }
-  const unpreviewed = purgeVerdicts.candidates - purgeVerdicts.previewed;
-  if (unpreviewed > 0) notes.push(`purge: ${unpreviewed} older-than-cutoff candidate(s) beyond the ${previewLimit(profile)} oldest were not previewed this run`);
+  if (purgeVerdicts.notPreviewed > 0) notes.push(notPreviewedText(purgeVerdicts.notPreviewed));
 
   archiveFound.sort(byAt);
   const maxArchives = profile.history.maxArchivesPerRun;
@@ -200,13 +199,17 @@ export function plan(observations: Observations, profile: Profile): Plan {
     },
     {
       archive: { candidates: archiveFound.length, cap: maxArchives },
-      purge: { candidates: purgeVerdicts.ok.length, cap: maxPurges },
+      // Candidates not previewed because the cap was already met still wait for a later run (otherwise the not-previewed note says so).
+      purge: { candidates: purgeVerdicts.ok.length + (purgeVerdicts.ok.length >= maxPurges ? purgeVerdicts.unasked : 0), cap: maxPurges },
       dockerRemove: { candidates: removeFound.length, cap: maxRemovals },
     },
   );
 }
 
 const RUN_STATES_ORDER: readonly RunState[] = ["live-terminal-drained", "archived", "purged", "live-terminal-undrained", "live-nonterminal", "unknown"];
+
+/** Said when the preview limit (or the end of the pages) left purge candidates unasked and fewer than `maxPurgesPerRun` purgeable ones were found. */
+export const notPreviewedText = (n: number): string => `${n} purge candidates were not previewed; if blocked entries persist, review them with \`graphloom hub purge <id> --dry-run\` and purge them deliberately with --force`;
 
 /** What the hub's dry run said about the previewed purge candidates, oldest first. */
 export interface PurgePreviewResult {
@@ -218,23 +221,32 @@ export interface PurgePreviewResult {
   ok: string[];
   blocked: { id: string; reason: string }[];
   unknown: { id: string; reason: string }[];
+  /** Candidates left unasked when the run ended without finding `maxPurgesPerRun` purgeable ones. */
+  notPreviewed: number;
+  /** Candidates not previewed, whatever the reason (the cap stopped the previews, or the limit did). */
+  unasked: number;
 }
 
 /**
- * The oldest purge candidates (the ones a preview was asked about) sorted into what the hub would purge, what it refuses
- * (with its reason) and what is not known (no answer, a timeout, a hub that could not be relied on). Pure; a candidate
- * with no verdict is unknown, never purgeable.
+ * The purge candidates the hub was asked about (oldest first), sorted into what the hub would purge, what it refuses (with
+ * its reason) and what is not known (no answer, a timeout, a hub that could not be relied on). Pure; a previewed candidate
+ * with no verdict is unknown, never purgeable. `notPreviewed` counts the candidates the preview limit (or the end of the
+ * pages) left unasked, which matters only when fewer than `maxPurgesPerRun` purgeable ones were found.
  */
 export function purgePreviewOf(obs: Observations, profile: Profile, observedMs: number | undefined = instantMs(obs.observedAt)): PurgePreviewResult {
   const candidates = observedMs === undefined ? [] : purgeCandidates(obs.inventories.purge, profile, observedMs);
-  const window = candidates.slice(0, previewLimit(profile));
-  const result: PurgePreviewResult = { candidates: candidates.length, previewed: window.length, ok: [], blocked: [], unknown: [] };
+  const asked = new Set(obs.previews.asked);
+  const window = candidates.filter((e) => asked.has(e.id));
+  const result: PurgePreviewResult = { candidates: candidates.length, previewed: window.length, ok: [], blocked: [], unknown: [], notPreviewed: 0, unasked: 0 };
   for (const { id } of window) {
     const verdict = obs.previews.verdicts[id];
     if (verdict?.kind === "ok") result.ok.push(id);
     else if (verdict?.kind === "blocked") result.blocked.push({ id, reason: verdict.reason });
     else result.unknown.push({ id, reason: verdict?.reason ?? "no preview answered for it" });
   }
+  const matched = obs.inventories.purge?.matched ?? candidates.length;
+  result.unasked = Math.max(0, Math.max(candidates.length, matched) - window.length);
+  if (result.ok.length < profile.history.maxPurgesPerRun) result.notPreviewed = result.unasked;
   return result;
 }
 

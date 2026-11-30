@@ -19,7 +19,7 @@ describe("the shipped default profile", () => {
       docker: { minAgeHours: 24 },
       health: { minFreeDiskGiB: 10 },
       limits: { maxRemovalsPerRun: 50 },
-      history: { archiveSucceededAfterDays: 14, archiveCanceledAfterDays: 14, archiveFailedAfterDays: 30, archiveRehearsalsAfterDays: 1, archiveJanitorRunsAfterDays: 7, purgeAfterDays: 90, maxArchivesPerRun: 50, maxPurgesPerRun: 20 },
+      history: { archiveSucceededAfterDays: 14, archiveCanceledAfterDays: 14, archiveFailedAfterDays: 30, archiveRehearsalsAfterDays: 1, archiveJanitorRunsAfterDays: 7, purgeAfterDays: 90, maxArchivesPerRun: 50, maxPurgesPerRun: 20, purgePreviewLimit: 200 },
     });
     expect(shipped["loop"]).toEqual({});
   });
@@ -63,6 +63,10 @@ describe("parseProfile", () => {
     ["a byte cap, which nothing enforces", { name: "x", limits: { maxBytesPerRun: "20g" } }, /limits\.maxBytesPerRun is not supported: nothing enforces a byte cap; use history\.maxPurgesPerRun/],
     ["a malformed byte cap, refused the same way", { name: "x", limits: { maxBytesPerRun: "lots" } }, /limits\.maxBytesPerRun is not supported/],
     ["a non-positive disk floor", { name: "x", health: { minFreeDiskGiB: 0 } }, /minFreeDiskGiB must be a positive number/],
+    ["a preview limit of zero", { name: "x", history: { purgePreviewLimit: 0 } }, /purgePreviewLimit must be a whole number from 1 to 500/],
+    ["a preview limit over 500", { name: "x", history: { purgePreviewLimit: 501 } }, /purgePreviewLimit must be a whole number from 1 to 500/],
+    ["a fractional preview limit", { name: "x", history: { purgePreviewLimit: 2.5 } }, /whole number/],
+    ["a preview limit below the purge cap", { name: "x", history: { maxPurgesPerRun: 20, purgePreviewLimit: 19 } }, /purgePreviewLimit \(19\) must be at least history\.maxPurgesPerRun \(20\)/],
     ["a loop section with settings", { name: "x", loop: { every: "1d" } }, /loop must be empty/],
   ];
   for (const [name, config, message] of refused) {
@@ -71,6 +75,12 @@ describe("parseProfile", () => {
       expect(() => parseProfile(config)).toThrow(message);
     });
   }
+
+  it("takes a preview limit from the purge cap to 500, defaulting to 200", () => {
+    expect(parseProfile({ name: "x" }).history.purgePreviewLimit).toBe(200);
+    expect(parseProfile({ name: "x", history: { purgePreviewLimit: 500 } }).history.purgePreviewLimit).toBe(500);
+    expect(parseProfile({ name: "x", history: { maxPurgesPerRun: 5, purgePreviewLimit: 5 } }).history.purgePreviewLimit).toBe(5);
+  });
 
   it("lets a purge wait exactly one day past the longest archive age", () => {
     expect(parseProfile({ name: "x", history: { purgeAfterDays: 31 } }).history.purgeAfterDays).toBe(31);

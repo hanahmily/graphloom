@@ -8,7 +8,7 @@
  * `observedAt` of `hub-health`.
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
-import { DAY_MS, EXECUTOR_PREFIX, HOUR_MS, LOOKUP_FACTOR, SAFE_RUN_ID, MAX_LOOKUP_BATCH, MAX_PREVIEWED, MAX_PREVIEW_BATCH, PREVIEW_FACTOR, type ReadOperation } from "./constants.js";
+import { DAY_MS, EXECUTOR_PREFIX, HOUR_MS, LOOKUP_FACTOR, MAX_LOOKUP_BATCH, MAX_PREVIEW_BATCH, MAX_PURGE_PAGES, SAFE_RUN_ID, type ReadOperation } from "./constants.js";
 import type { Profile } from "./profile.js";
 
 export type Payload = Record<string, unknown>;
@@ -158,8 +158,8 @@ export function purgeCandidates(inv: InventoryObs | undefined, profile: Profile,
   return found.sort(byAt).map((f) => f.entry);
 }
 
-/** The ids previewed: the oldest purge candidates, three times the purge cap at most (and at most 60). */
-export const previewLimit = (profile: Profile): number => Math.min(MAX_PREVIEWED, PREVIEW_FACTOR * profile.history.maxPurgesPerRun);
+/** Most purge candidates previewed (the hub's dry run) in one run: `history.purgePreviewLimit`. */
+export const previewLimit = (profile: Profile): number => profile.history.purgePreviewLimit;
 
 const chunk = <T>(items: readonly T[], size: number): T[][] => {
   const out: T[][] = [];
@@ -376,7 +376,7 @@ export function parseInventory(payload: Payload | undefined, label: string, prob
 // ---------------------------------------------------------------------------
 // The inspect sequence
 
-export type InspectKey = "hub-health" | "docker-health" | "disk-usage" | "docker-list" | CandidateCategory | `purge-preview-${number}` | `run-lookup-${number}`;
+export type InspectKey = "hub-health" | "docker-health" | "disk-usage" | "docker-list" | CandidateCategory | `purge-page-${number}` | `purge-preview-${number}` | `run-lookup-${number}`;
 
 export interface InspectStep {
   key: InspectKey;
@@ -390,18 +390,103 @@ const BASE_KEYS: readonly InspectKey[] = ["hub-health", "docker-health", "disk-u
 export function operationOf(key: InspectKey): ReadOperation {
   if (key === "hub-health" || key === "docker-health" || key === "disk-usage" || key === "docker-list") return key;
   if (key.startsWith("purge-preview-")) return "hub-purge-preview";
+  if (key.startsWith("purge-page-")) return "run-inventory";
   if (key.startsWith("run-lookup-")) return "run-lookup";
   return "run-inventory";
 }
 
-/** The ids each preview call asks about, in order: the oldest purge candidates in batches of at most 20. Empty until the purge inventory is read. */
-export function previewBatches(profile: Profile, payloads: readonly Payload[]): string[][] {
+/** Where the purge inventory's first page sits among the payloads: after the four probes and the five other inventories. */
+const PURGE_INDEX = BASE_KEYS.length + CANDIDATE_CATEGORIES.indexOf("purge");
+
+/**
+ * The purge phase of the inspect stage, replayed from the payloads. The oldest purge candidates are previewed (the hub's
+ * dry run) in batches of 20, oldest first, until `maxPurgesPerRun` of them are ones the hub would purge, the candidates
+ * run out, or `purgePreviewLimit` have been previewed; when the page of candidates a run-inventory call returned is used
+ * up and the hub listed more, the next page is read (`notBefore` the newest candidate so far, inclusive). Each step
+ * depends on the payloads before it, so this is a state machine; the validator replays it from the evidence.
+ */
+export interface PurgeWalk {
+  /** The purge phase's keys so far, with the next step's key last when its payload is not in yet. */
+  keys: InspectKey[];
+  /** The input of each step key (previews and pages). */
+  inputs: Record<string, Payload>;
+  /** No step is left in the purge phase (when false, the last key is the next job). */
+  done: boolean;
+  /** The first page as the plan reads it, with the entries of every valid page merged in. */
+  merged: InventoryObs | undefined;
+  /** Ids previewed (asked about, whose payload is in), oldest first. */
+  asked: string[];
+  verdicts: Record<string, PreviewVerdict>;
+  problem?: string;
+}
+
+export function walkPurge(profile: Profile, payloads: readonly Payload[]): PurgeWalk {
+  const walk: PurgeWalk = { keys: [], inputs: {}, done: false, merged: undefined, asked: [], verdicts: {} };
   const observedMs = instantMs(payloads[0]?.["observedAt"]);
-  const purgeIndex = BASE_KEYS.length + CANDIDATE_CATEGORIES.indexOf("purge");
-  const payload = payloads[purgeIndex];
-  if (observedMs === undefined || payload === undefined) return [];
-  const candidates = purgeCandidates(parseInventory(payload, "purge", []), profile, observedMs);
-  return chunk(candidates.slice(0, previewLimit(profile)).map((e) => e.id), MAX_PREVIEW_BATCH);
+  const first = payloads[PURGE_INDEX];
+  if (observedMs === undefined || first === undefined) return walk;
+  const ignore: string[] = [];
+  const firstInv = parseInventory(first, "purge", ignore);
+  const def = CATEGORIES.purge;
+  const usable = usableInventory(def, firstInv, profile, observedMs);
+  if (usable === undefined) return { ...walk, done: true, merged: firstInv };
+  const limit = previewLimit(profile);
+  const cap = profile.history.maxPurgesPerRun;
+  const entries = [...usable.entries];
+  const known = new Set(entries.map((e) => e.id));
+  const mergedOf = (): InventoryObs => ({ ...usable, entries: [...entries], returned: entries.length, cut: usable.matched > entries.length });
+  let lastCut = usable.cut;
+  let pages = 1;
+  let previewN = 0;
+  let found = 0;
+  const previewed = new Set<string>();
+  let index = PURGE_INDEX + 1;
+  for (;;) {
+    walk.merged = mergedOf();
+    if (found >= cap || previewed.size >= limit) return { ...walk, done: true };
+    const candidates = purgeCandidates(walk.merged, profile, observedMs);
+    const next = candidates.filter((e) => !previewed.has(e.id)).slice(0, Math.min(MAX_PREVIEW_BATCH, limit - previewed.size)).map((e) => e.id);
+    if (next.length > 0) {
+      previewN += 1;
+      const key: InspectKey = `purge-preview-${previewN}`;
+      walk.keys.push(key);
+      walk.inputs[key] = { ids: next };
+      const payload = payloads[index];
+      if (payload === undefined) return walk;
+      const parsed = parsePreview(payload, next, []);
+      for (const id of next) {
+        previewed.add(id);
+        walk.asked.push(id);
+        walk.verdicts[id] = parsed.verdicts[id]!;
+        if (parsed.verdicts[id]!.kind === "ok") found += 1;
+      }
+      if (parsed.problem !== undefined && walk.problem === undefined) walk.problem = parsed.problem;
+      index += 1;
+      // A preview that says the hub cannot be relied on has nothing more to teach: no further batches or pages.
+      if (parsed.problem !== undefined) return { ...walk, merged: mergedOf(), done: true };
+      continue;
+    }
+    // Every candidate in hand is previewed: read the next page when the hub listed more and the limits allow it.
+    if (!lastCut || pages >= MAX_PURGE_PAGES || candidates.length === 0) return { ...walk, done: true };
+    const newest = Math.max(...candidates.map((e) => instantMs(e.at)!));
+    const key: InspectKey = `purge-page-${pages}`;
+    walk.keys.push(key);
+    walk.inputs[key] = { ...inventoryInput(def, profile, observedMs), notBefore: isoOf(newest) };
+    const payload = payloads[index];
+    if (payload === undefined) return walk;
+    const pageInv = usableInventory(def, parseInventory(payload, "purge", ignore), profile, observedMs);
+    let added = 0;
+    for (const entry of pageInv?.entries ?? []) {
+      if (known.has(entry.id)) continue;
+      known.add(entry.id);
+      entries.push(entry);
+      added += 1;
+    }
+    // A page that adds nothing new, or is not a usable answer, ends the paging (no loop on a hub that repeats itself).
+    lastCut = pageInv !== undefined && pageInv.cut && added > 0;
+    pages += 1;
+    index += 1;
+  }
 }
 
 /** The runs each lookup call asks about, in order: the runs of the containers that could go, in batches of at most 50. */
@@ -413,9 +498,10 @@ export function lookupBatches(profile: Profile, payloads: readonly Payload[]): s
 
 /**
  * The jobs the inspect stage runs, in order, as far as the payloads so far decide them: the four host probes, then
- * (hub reachable) the six candidate inventories, then the previews of the oldest purge candidates (batches of 20) and
- * the lookups of the runs of the containers that could go (batches of 50). The sequence is a function of the payloads
- * and the profile alone, so the validator recomputes it. At most 4 + 6 + 3 + 2 = 15 jobs.
+ * (hub reachable) the six candidate inventories, then the purge phase (`walkPurge`: previews of the oldest purge
+ * candidates, and further inventory pages) and the lookups of the runs of the containers that could go (batches of 50).
+ * The sequence is a function of the payloads and the profile alone, so the validator recomputes it. At most
+ * 4 + 5 + 10 pages + about 34 previews (a partial batch per page) + 2 lookups = about 55 jobs.
  */
 export function expectedKeys(profile: Profile, payloads: readonly Payload[]): InspectKey[] {
   const keys: InspectKey[] = [...BASE_KEYS];
@@ -423,9 +509,11 @@ export function expectedKeys(profile: Profile, payloads: readonly Payload[]): In
   const hub = payloads[0] !== undefined && isRecord(payloads[0]["hub"]) ? payloads[0]["hub"] : undefined;
   if (hub === undefined || hub["reachable"] !== true) return keys;
   keys.push(...CANDIDATE_CATEGORIES);
-  // What the previews and lookups ask about is decided by the payloads before them: wait until they are all in.
+  // What the previews, pages and lookups ask about is decided by the payloads before them: wait until they are in.
   if (payloads.length < keys.length) return keys;
-  keys.push(...previewBatches(profile, payloads).map((_, i): InspectKey => `purge-preview-${i + 1}`));
+  const purge = walkPurge(profile, payloads);
+  keys.push(...purge.keys);
+  if (!purge.done) return keys;
   keys.push(...lookupBatches(profile, payloads).map((_, i): InspectKey => `run-lookup-${i + 1}`));
   return keys;
 }
@@ -461,8 +549,11 @@ export function inspectState(profile: Profile, payloads: readonly Payload[]): In
   if (key === undefined) return { kind: "done", keys };
   const operation = operationOf(key);
   if (operation === "hub-purge-preview") {
-    const ids = previewBatches(profile, payloads)[Number(key.slice("purge-preview-".length)) - 1]!;
-    return { kind: "next", step: { key, operation, input: { ids }, instruction: `Ask the hub, as a dry run, whether it would purge ${ids.length} archived run(s) (${key.slice("purge-preview-".length)} of ${previewBatches(profile, payloads).length})` } };
+    const ids = walkPurge(profile, payloads).inputs[key]!["ids"] as string[];
+    return { kind: "next", step: { key, operation, input: { ids }, instruction: `Ask the hub, as a dry run, whether it would purge ${ids.length} archived run(s) (preview ${key.slice("purge-preview-".length)})` } };
+  }
+  if (key.startsWith("purge-page-")) {
+    return { kind: "next", step: { key, operation, input: walkPurge(profile, payloads).inputs[key]!, instruction: `List the next page of archived runs old enough to purge (page ${Number(key.slice("purge-page-".length)) + 1})` } };
   }
   if (operation === "run-lookup") {
     const runIds = lookupBatches(profile, payloads)[Number(key.slice("run-lookup-".length)) - 1]!;
@@ -539,13 +630,10 @@ export function parseObservations(payloads: readonly Payload[], profile: Profile
     const payload = byKey.get(category);
     if (payload !== undefined) inventories[category] = parseInventory(payload, category, problems);
   }
-  const previews: PreviewObs = { asked: [], verdicts: {} };
-  for (const [i, ids] of previewBatches(profile, payloads).entries()) {
-    previews.asked.push(...ids);
-    const parsed = parsePreview(byKey.get(`purge-preview-${i + 1}`), ids, problems);
-    Object.assign(previews.verdicts, parsed.verdicts);
-    if (parsed.problem !== undefined && previews.problem === undefined) previews.problem = parsed.problem;
-  }
+  // The purge phase is replayed from the payloads; its pages are merged into the purge inventory.
+  const purge = walkPurge(profile, payloads);
+  if (purge.merged !== undefined) inventories.purge = purge.merged;
+  const previews: PreviewObs = { asked: purge.asked, verdicts: purge.verdicts, ...(purge.problem !== undefined ? { problem: purge.problem } : {}) };
   const lookups: LookupObs = { asked: [], states: {} };
   for (const [i, runs] of lookupBatches(profile, payloads).entries()) {
     lookups.asked.push(...runs);

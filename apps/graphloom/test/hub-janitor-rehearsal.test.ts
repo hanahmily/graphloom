@@ -31,7 +31,7 @@ async function fixture(apply: boolean) {
 const unready = (boundaries: Record<string, { status: string }>) => Object.entries(boundaries).filter(([, b]) => b.status !== "passed").map(([id, b]) => `${id}:${b.status}`);
 
 describe("rehearsing the hub-janitor graph on the stand-ins, offline, with no host access", () => {
-  for (const scenario of ["happy", "degraded", "hub-down"]) {
+  for (const scenario of ["happy", "degraded", "hub-down", "blocked-backlog"]) {
     it(`${scenario}: reaches the expected end and the verdict is ready`, async () => {
       const f = await fixture(false);
       const report = await rehearse(f.taskPath, { scenario, offline: true });
@@ -42,7 +42,7 @@ describe("rehearsing the hub-janitor graph on the stand-ins, offline, with no ho
     }, 120_000);
   }
 
-  for (const scenario of ["happy", "apply"]) {
+  for (const scenario of ["happy", "apply", "blocked-backlog"]) {
     it(`with apply on, ${scenario}: the write executors are served by the stand-in and the verdict is ready`, async () => {
       const f = await fixture(true);
       const report = await rehearse(f.taskPath, { scenario, offline: true });

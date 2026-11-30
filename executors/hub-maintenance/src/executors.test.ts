@@ -369,6 +369,28 @@ describe("run-inventory", () => {
     expect(second!.searchParams.getAll("state")).toEqual(["failed"]);
   });
 
+  it("pages the archived scope: notBefore keeps records at or after an instant (inclusive, so ties are not lost), echoes it, and refuses a bad one", async () => {
+    await serve(data([], [entry(1), entry(2), entry(3), entry(4)]));
+    const all = payload(await run("run-inventory", { scope: "archived", before: at(1_000), limit: 500 }));
+    expect(ids(all)).toEqual(["a-00001", "a-00002", "a-00003", "a-00004"]);
+    const from = all["entries"][2]["archivedAt"] as string;
+    const page = payload(await run("run-inventory", { scope: "archived", before: at(1_000), notBefore: from, limit: 500 }));
+    expect(ids(page)).toEqual(["a-00003", "a-00004"]);
+    expect(page["notBefore"]).toBe(from);
+    expect(page["counts"]).toEqual({ matched: 2, returned: 2 });
+    expect(all).not.toHaveProperty("notBefore");
+    expect(refused("run-inventory", { scope: "archived", before: BEFORE, notBefore: "yesterday" })).toMatch(/notBefore/);
+  });
+
+  it("orders entries that share a time by id in code-point order (not locale order), so a limit cut keeps the same subset a plan computes", async () => {
+    const same = at(5);
+    await serve(data([], [entry(1, { id: "s-a", archivedAt: same }), entry(2, { id: "s-B", archivedAt: same }), entry(3, { id: "s-C", archivedAt: same })]));
+    const all = payload(await run("run-inventory", { scope: "archived", before: at(1_000), limit: 500 }));
+    expect(ids(all)).toEqual(["s-B", "s-C", "s-a"]);
+    const cut = payload(await run("run-inventory", { scope: "archived", before: at(1_000), limit: 2 }));
+    expect(ids(cut)).toEqual(["s-B", "s-C"]);
+  });
+
   it("maps a live submission to the facts the plan needs: terminal, drained, older than the cutoff, oldest first", async () => {
     await serve(data(
       [
@@ -570,6 +592,14 @@ describe("hub-purge-preview", () => {
     expect(items[1]!["reason"]).toContain("beyond the pinned head; the janitor never forces");
     expect(items[2]!["reason"]).toContain("live controller pid 4242");
     expect(JSON.stringify(out)).not.toMatch(/pass force/);
+  });
+
+  it("a 5xx answer (a hub shutting down) is not a refusal: the hub is the finding, nothing is blocked, the rest are not asked about", async () => {
+    await hub((r) => (r.url.includes("/a-2/") ? { status: 503, body: { error: "hub is shutting down" } } : { body: { id: r.url.split("/")[3], runId: "r", bytes: 1, dryRun: true } }));
+    const out = payload(await run("hub-purge-preview", { ids: ["a-1", "a-2", "a-3"] }));
+    expect(out["items"].map((i: any) => [i.id, i.outcome])).toEqual([["a-1", "would-remove"]]);
+    expect(out["hub"].problem).toMatch(/shutting down|503/);
+    expect(out["notAttempted"]).toBe(2);
   });
 
   it("stops at the first unreachable answer and says how many ids it did not ask about", async () => {

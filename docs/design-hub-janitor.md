@@ -92,10 +92,10 @@ Stage ids are `inspect`, `plan`, `apply` and `report`.
 
 | Node | Requirement | Behaviour |
 |---|---|---|
-| Inspect | `observations-complete` | At most fifteen read jobs: `hub-health` first (its `observedAt` is the only clock), `docker-health`, `disk-usage`, `docker-list`, then, with the hub reachable, one `run-inventory` per category (succeeded, canceled, failed, rehearsal, the janitor's own, archived for purge; the purge inventory asks for the oldest `3 x maxPurgesPerRun` entries, at most 60), then one to three `hub-purge-preview` calls (20 ids each) for those oldest purge candidates, then one or two `run-lookup` calls (50 runs each) for the runs of the stopped containers old enough to go (at most `2 x maxRemovalsPerRun` runs). A failed probe (daemon down, disk low) is recorded **as a finding**, not a graph failure; the run still advances |
-| Plan | `plan-recorded` | One `record` of the plan, a pure function of the observations and the profile (`plan(observations, profile)`): archive candidates by state and age, archived runs older than `history.purgeAfterDays` that the hub's own purge preview says it would purge (the first `maxPurgesPerRun` of the oldest `3 x maxPurgesPerRun` previewed), and stopped containers older than `docker.minAgeHours` whose run the hub's lookup says is over (terminal and drained, archived or purged), each capped. The validator recomputes the plan from the inspect evidence and compares |
+| Inspect | `observations-complete` | At most about 55 read jobs (about 33 at the default limits): `hub-health` first (its `observedAt` is the only clock), `docker-health`, `disk-usage`, `docker-list`, then, with the hub reachable, one `run-inventory` per category (succeeded, canceled, failed, rehearsal, the janitor's own, archived for purge, asked for up to `history.purgePreviewLimit` entries, oldest first), then the purge phase: `hub-purge-preview` calls (20 ids each) for the oldest purge candidates, one after another, with a further `run-inventory` page (`notBefore` the newest candidate so far) whenever the candidates in hand are all previewed and the hub listed more, until `maxPurgesPerRun` purgeable candidates are found, the candidates run out or `purgePreviewLimit` have been previewed; then one or two `run-lookup` calls (50 runs each) for the runs of the stopped containers old enough to go (at most `2 x maxRemovalsPerRun` runs). A failed probe (daemon down, disk low) is recorded **as a finding**, not a graph failure; the run still advances |
+| Plan | `plan-recorded` | One `record` of the plan, a pure function of the observations and the profile (`plan(observations, profile)`): archive candidates by state and age, archived runs older than `history.purgeAfterDays` that the hub's own purge preview says it would purge (the first `maxPurgesPerRun` of the oldest-first candidates previewed, paging past refused ones), and stopped containers older than `docker.minAgeHours` whose run the hub's lookup says is over (terminal and drained, archived or purged), each capped. The validator recomputes the plan from the inspect evidence and compares |
 | Apply | `apply-matches-plan` | `apply: false`: one `record` saying "report-only: nothing archived, purged or removed", and the requirement fails if any write job ran. `apply: true`: `docker-remove`, then `hub-archive`, then `hub-purge` (planned ids only, in batches within the executors' caps, purges only with the plan's cutoff), then one `record`. The requirement passes when every planned item has exactly one outcome in the executor's own vocabulary (acted on, already, refused, timed out, failed, not attempted) and nothing outside the plan was touched; an item that was refused, failed or has an unknown outcome is reported, not a failed requirement |
-| Report | `report` | One `record` of the report, at most 11,500 bytes: the headline, the hub's reachability, findings, candidate counts per category (matched, listed, eligible and the category's oldest age in days; the purge category also how many were previewed, would be purged, are blocked and are unknown), what is planned, in report-only the ids it would archive, purge and remove, otherwise the ids archived, purged and removed and the unknown, refused and failed ones with reasons, `bytesFreed` of purges, the queue figures (retained, the 10,000 cap, headroom, afterwards) and notes (containers skipped and why, container runs counted by lookup state, what a cap cut). `purgeBlocked` lists the purges the hub refused, each an id and the hub's reason (clipped), with one note that an operator who has looked can run `graphloom hub purge <id> --force` deliberately; the janitor never forces. The report carries ids and the oldest age per category, **not an age per item**: with real-length ids and up to 200 listed ids per list an age each would not fit the record. It has no duration, and no byte estimate in report-only |
+| Report | `report` | One `record` of the report, at most 11,500 bytes: the headline, the hub's reachability, findings, candidate counts per category (matched, listed, eligible and the category's oldest age in days; the purge category also how many were previewed, would be purged, are blocked and are unknown), what is planned, in report-only the ids it would archive, purge and remove, otherwise the ids archived, purged and removed and the unknown, refused and failed ones with reasons, `bytesFreed` of purges, the queue figures (retained, the 10,000 cap, headroom, afterwards) and notes (containers skipped and why, container runs counted by lookup state, what a cap cut). `purgeBlocked` lists the purges the hub refused, each an id and the hub's reason (clipped), with one note that an operator who has looked can run `graphloom hub purge <id> --force` deliberately; the janitor never forces. The report carries ids and the oldest age per category, **not an age per item**: with real-length ids and up to 200 listed ids per list an age each would not fit the record. When the record is over 11,500 bytes the informational lists (`purgeBlocked.items`, the would-do ids, refusals) are cut first, their counts kept; ids that were archived, purged, removed or have an unknown outcome are never cut unless nothing else is left to cut, and then the report says so (`actedCut`). It has no duration, and no byte estimate in report-only |
 
 **Findings are results.** A degraded hub (Docker down, low disk) should reach the
 operator as a report, not as a stopped run that wakes the supervisor to "repair"
@@ -108,9 +108,10 @@ profile the plugin refuses. Any other failed job
 goes to the supervisor. The graph has
 no agent jobs, but budgets cannot be zero: every budget is a positive integer and
 `recoveryReserve` must be smaller than `agentInvocations`, so the smallest
-declaration is `{ agentInvocations: 2, recoveryReserve: 1 }` (the janitor declares `{ agentInvocations: 2, recoveryReserve: 1, jobs: 64 }`
-as its default budgets: at most 15 inspect jobs (4 probes, 6 inventories, 3 purge previews, 2 run lookups), the plan record, up to three write
-batches, the apply record and the report record: 21 jobs at the worst, with room after a resume). A plugin cannot turn the supervisor
+declaration is `{ agentInvocations: 2, recoveryReserve: 1 }` (the janitor declares `{ agentInvocations: 2, recoveryReserve: 1, jobs: 96 }`
+as its default budgets: at most about 55 inspect jobs (4 probes, 5 inventories, up to 10 pages of purge candidates, about 34 previews at the largest
+`purgePreviewLimit` of 500, 2 run lookups; about 33 at the default of 200), the plan record, up to three write
+batches, the apply record and the report record: about 61 jobs at the worst (a partial preview batch per page: 25 full batches plus up to 9 partial ones) and about 40 at the defaults; the budget of 96 holds, with room after a resume). A plugin cannot turn the supervisor
 off, only state a preference; with no agent job nothing spends the allowance, so
 an unexpected stop reaches the operator. **Rehearsal:** a graph that declares no
 result contracts and scripts no agent replies passes boundary B5 with a note, so
@@ -131,8 +132,9 @@ the write ids with apply on) in `runner.json`. The stop is **not retryable**
 submission and refuses `hub resume` once the file changed (`pinned runtime
 configuration changed`); no resume flag lifts that (`--update-executors` re-pins
 executor code, not the runner config), so a retryable stop would promise a resume
-that cannot succeed. The remedy is to fix `runner.json`, cancel or ignore the
-blocked submission and **submit a new run**; for the daily housekeeping run use a
+that cannot succeed. A stopped submission stays `blocked` (non-terminal), so the
+janitor never archives it. The remedy is to fix `runner.json`, run
+`graphloom hub cancel <submission>` on the blocked run and **submit a new run**; for the daily housekeeping run use a
 different key suffix (`loop:hub-housekeeping:day:<yyyy-mm-dd>:1` instead of
 `:0`) for a same-day retry. A runner that describes no executors says nothing
 about them, and the controller's own refusal then applies.
@@ -140,7 +142,7 @@ about them, and the controller's own refusal then applies.
 **Where the operator reads the result.** The run completes with the controller's
 reason `complete` (the controller keys completion on that word), so the
 graph's final decision carries the report's one-line headline in its stop
-`blocker` and its own reason, for example `janitor: report-only: would archive 5,
+`blocker` and its own reason, prefixed `janitor report:`, for example `janitor report: report-only: would archive 5,
 purge 2 and remove 3 container(s); 1 purge(s) blocked by the hub; findings:
 docker-unavailable`. `graphloom inspect` prints it as the run's `blocker`. A
 succeeded run's blocker is hidden in the hub's overview panel (nothing blocks
@@ -148,7 +150,11 @@ it), so the hub's activity panel ends with one line, `complete: <headline>`
 (a generic line for any run that completed with a stop blocker other than
 `none`). The `record` jobs' instructions state their counts. The full report is
 the report record's data in the run's evidence (`hub logs --stream stdout` shows
-the raw JSON).
+the raw JSON). **Limitation:** a completed run has no summary field of its own
+(the stop spec has `reason`, `blocker`, `evidenceRefs` and `retryable`, and a decision's reason is not
+persisted), so the headline shares the stop's `blocker` field, which `graphloom inspect` prints as
+`"blocker": "janitor report: ..."`. It is not an error: the run succeeded, and the marker
+`janitor report:` says so. Core API was not extended for it.
 
 ## 4. Profile
 
@@ -170,7 +176,8 @@ manifest's `taskConfig` is `"required"`):
     "archiveJanitorRunsAfterDays": 7,
     "purgeAfterDays": 90,                 // layer 2: an archived run's files, counted from archivedAt; 2 to 3650
     "maxArchivesPerRun": 50,              // 1 to 50
-    "maxPurgesPerRun": 20                 // 1 to 20
+    "maxPurgesPerRun": 20,                // 1 to 20
+    "purgePreviewLimit": 200              // 1 to 500, at least maxPurgesPerRun: most oldest-first purge candidates previewed (the hub's dry run) while looking for maxPurgesPerRun purgeable ones
   },
   "loop": {}                              // present, so the profile can be looped; it must be empty: the schedule is the loop file's `every: 1d`
 }
@@ -342,18 +349,35 @@ their run says it is over.
 a worktree with uncommitted changes (a rehearsal's worktree always has one:
 `GREETING.txt`), a branch with extra commits and a run a live controller owns,
 and the janitor never forces. The hub's dry run (`hub-purge-preview`) makes the
-same checks, so Inspect previews the oldest `N = 3 x maxPurgesPerRun` purge
-candidates (at most 60, in calls of at most 20 ids), and the plan takes the first
-`maxPurgesPerRun` of them the hub says it would purge, oldest first. A candidate
-the hub refuses is not planned; the report's `purgeBlocked` section lists each
-with the hub's reason, and says that an operator who has looked can run
-`graphloom hub purge <id> --force` deliberately. A preview that timed out, or a
-hub that did not answer, makes that candidate unknown: it is not planned this run
-(counted in the report). A run files-less entry (state directory already gone)
-previews as `already-purged` and is planned, since the purge only marks it.
-Known limit: more than `N` permanently refused candidates at the front of the
-queue would still stall the ones behind them until an operator deals with them;
-`purgeBlocked` is how the operator finds out.
+same checks, so Inspect previews the purge candidates oldest first, in calls of
+at most 20 ids, and the plan takes the first `maxPurgesPerRun` of them the hub says
+it would purge. Refused ones at the front must not hide the clean ones behind
+them (a rehearsal archive is purged after 90 days and its worktree is always dirty, so
+dozens can pile up), so the graph **pages**: after each preview it decides the next
+job from the evidence. It previews the next 20 candidates while fewer than
+`maxPurgesPerRun` purgeable ones are found; when the candidates in hand are all
+previewed and the hub listed more (a `run-inventory` call lists what fits 16 KiB,
+about 75 entries), it reads the next page (`notBefore` the newest candidate so far,
+inclusive, so entries sharing a time are not lost, duplicates dropped); it stops
+when enough purgeable ones are found, the candidates run out, a page adds nothing
+new, ten pages are read, or `history.purgePreviewLimit` (default 200, at most
+500) candidates have been previewed. The `observations-complete` validator
+replays this state machine from the evidence, and `plan-recorded` recomputes the
+plan including the paging. A candidate the hub refuses is not planned; the
+report's `purgeBlocked` section lists them (the list is cut like the others, the
+`total` is the count of all blocked) with the hub's reason, and says that an operator
+who has looked can run `graphloom hub purge <id> --force` deliberately. A preview
+that timed out, or a hub that did not answer, makes that candidate unknown: it is
+not planned this run and not counted as blocked. A files-less entry (state
+directory already gone) previews as `already-purged` and is planned, since the
+purge only marks it. When the limit is reached with candidates left and fewer than
+`maxPurgesPerRun` purgeable ones, the plan and the report (`purgeNotPreviewed`) say
+"N purge candidates were not previewed; if blocked entries persist, review them with
+`graphloom hub purge <id> --dry-run` and purge them deliberately with --force".
+Known limit: the cursor is inclusive and a page that adds nothing new ends the paging,
+so more entries sharing one archive instant than a page holds (dozens) would stop it.
+Time: previews cost about 3.5 s per 60 worktrees of 21 MB (measured), so the default
+limit of 200 is about 12 s at the worst, and 500 about 30 s.
 
 **Containers and purged runs.** The plan used to find a container's run in the
 two inventories (live and archived), which drop purged runs and cut their lists
@@ -447,8 +471,9 @@ of 20 purges, so 120000 is recommended.
 before any job, naming the key in `runner.json`. A hub pins `runner.json` (its
 digest) when it accepts a submission and refuses `hub resume` after the file
 changes (`pinned runtime configuration changed`), and no resume flag lifts that.
-So: fix `runner.json`, cancel or ignore the blocked submission, and **submit a new
-run**. The daily key is `loop:hub-housekeeping:day:<yyyy-mm-dd>:0`; for a same-day
+So: fix `runner.json`, cancel the blocked submission (`graphloom hub cancel
+<submission>`: it stays `blocked`, so the janitor never archives it), and **submit a
+new run**. The daily key is `loop:hub-housekeeping:day:<yyyy-mm-dd>:0`; for a same-day
 retry submit with a different key suffix such as `:1`.
 
 ### A task and a profile
@@ -488,10 +513,10 @@ hub socket and state variables are unset, so every operation reports a finding.
 
 1. Grant only `allowUnrestricted`, submit the task with `apply: false`.
 2. Read the report. The run's last decision carries the report's headline
-   (`janitor: report-only: would archive N, purge M and remove K container(s); B
+   (`janitor report: report-only: would archive N, purge M and remove K container(s); B
    purge(s) blocked by the hub; findings: <codes>`): `graphloom inspect <run>`
    prints it as the `blocker`, and `graphloom hub inspect <submission> --panel
-   activity` ends with a `run-complete` line (`complete: janitor: ...`). The full report is the
+   activity` ends with a `run-complete` line (`complete: janitor report: ...`). The full report is the
    evidence of the report stage's `record` job (label `report`), kept in the run's
    state under the hub's runs directory (`<hub directory>/runs/<runId>`:
    `state.json`, and `evidence/` for large parts); `hub inspect <submission>`

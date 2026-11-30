@@ -430,6 +430,7 @@ type InventoryState = (typeof TERMINAL_STATES)[number];
 interface InventoryInput {
   scope: "live" | "archived";
   before: string;
+  notBefore?: string;
   states?: InventoryState[];
   rehearsal?: boolean;
   graph?: string;
@@ -453,6 +454,7 @@ const INVENTORY = strictShape(
   {
     scope: { enum: ["live", "archived"], description: "Which records: live (still in the hub queue) or archived (in the archive index)." },
     before: { type: "string", description: "ISO UTC instant; only records whose last update (live) or archive time (archived) is strictly before it." },
+    notBefore: { type: "string", description: "ISO UTC instant; only records updated (live) or archived (archived) at or after it: the cursor for the next page of an oldest-first list (inclusive, so records sharing the instant are not lost; a caller drops the ones it has)." },
     states: { type: "array", minItems: 1, uniqueItems: true, items: { enum: [...TERMINAL_STATES] }, description: "Final states to keep; default all three terminal states." },
     rehearsal: { type: "boolean", description: "true: only rehearsal submissions; false: only the others; absent: both." },
     graph: { type: "string", minLength: 1, maxLength: 128, description: "Only submissions of this graph id." },
@@ -464,6 +466,10 @@ const INVENTORY = strictShape(
   (value) => {
     const problem = instantProblem(value["before"] as string);
     if (problem !== undefined) return problem;
+    if (value["notBefore"] !== undefined) {
+      const later = instantProblem(value["notBefore"] as string, "notBefore");
+      if (later !== undefined) return later;
+    }
     const states = value["states"] as string[] | undefined;
     return states !== undefined && new Set(states).size !== states.length ? "states: must be distinct" : undefined;
   },
@@ -479,7 +485,8 @@ const instant = (text: string): number => Date.parse(text);
  * and to 16 KiB. `windowComplete` says whether the hub returned every row it matched.
  */
 const runInventory = operation<InventoryInput>("run-inventory", INVENTORY, "GET /v1/submissions", async (input, ctx) => {
-  const empty = (extra: Payload): Payload => ({ scope: input.scope, before: input.before, entries: [], windowComplete: false, ...extra });
+  const empty = (extra: Payload): Payload => ({ scope: input.scope, before: input.before, ...(input.notBefore !== undefined ? { notBefore: input.notBefore } : {}), entries: [], windowComplete: false, ...extra });
+  const notBefore = input.notBefore === undefined ? undefined : instant(input.notBefore);
   const target = hubSocket();
   if ("finding" in target) return ok("run-inventory", `run inventory: ${target.finding.problem}`, empty({ observedAt: observedAt(), hub: target.finding }));
   const before = instant(input.before);
@@ -513,7 +520,7 @@ const runInventory = operation<InventoryInput>("run-inventory", INVENTORY, "GET 
         skipped += 1;
         continue;
       }
-      if (!wanted.includes(item["state"]) || !(instant(item["updatedAt"]) < before)) continue;
+      if (!wanted.includes(item["state"]) || !(instant(item["updatedAt"]) < before) || (notBefore !== undefined && instant(item["updatedAt"]) < notBefore)) continue;
       // A submission is drained when no launch holds it any more.
       if (item["launch"] !== undefined && item["launch"] !== null) continue;
       const summary = summaries[item["id"]];
@@ -533,7 +540,7 @@ const runInventory = operation<InventoryInput>("run-inventory", INVENTORY, "GET 
       }
       // A purged entry has nothing left to archive or purge; it stays in the hub's index but is never a candidate.
       if (item["purgedAt"] !== undefined) continue;
-      if (!wanted.includes(item["state"]) || !(instant(item["archivedAt"]) < before)) continue;
+      if (!wanted.includes(item["state"]) || !(instant(item["archivedAt"]) < before) || (notBefore !== undefined && instant(item["archivedAt"]) < notBefore)) continue;
       const graph = stringOf(item["graph"]);
       const rehearsal = item["rehearsal"] !== undefined;
       if (!graphOk(graph) || !rehearsalOk(rehearsal)) continue;
@@ -544,7 +551,8 @@ const runInventory = operation<InventoryInput>("run-inventory", INVENTORY, "GET 
     }
   }
   // The hub answers newest first; a cleanup wants the oldest.
-  found.sort((a, b) => a.sortAt - b.sortAt || String(a.entry["id"]).localeCompare(String(b.entry["id"])));
+  // Ties by id in code-point (UTF-16) order, the comparison the janitor's plan uses, so a cut by `limit` keeps the same subset.
+  found.sort((a, b) => a.sortAt - b.sortAt || (String(a.entry["id"]) < String(b.entry["id"]) ? -1 : String(a.entry["id"]) > String(b.entry["id"]) ? 1 : 0));
   const matched = found.length;
   const limit = input.limit ?? DEFAULT_INVENTORY_LIMIT;
   const limited = found.slice(0, limit).map((row) => row.entry);
@@ -553,6 +561,7 @@ const runInventory = operation<InventoryInput>("run-inventory", INVENTORY, "GET 
     hub: { reachable: true },
     scope: input.scope,
     before: input.before,
+    ...(input.notBefore !== undefined ? { notBefore: input.notBefore } : {}),
     windowComplete,
     hubWindow: { ...(hubMatched !== undefined ? { matched: hubMatched } : {}), returned: returnedRows },
     ...(skipped > 0 ? { skipped } : {}),
@@ -609,7 +618,8 @@ const hubPurgePreview = operation<PurgePreviewInput>("hub-purge-preview", PURGE_
       items.push({ id, outcome: "refused", timedOut: true, reason: reply.problem });
       continue;
     }
-    if (!reply.ok && (reply.status === undefined || reply.status < 400)) {
+    // A 4xx is the hub's answer about this id; no answer, a 5xx (a hub shutting down) or an unusable reply is the hub, not a refusal.
+    if (!reply.ok && (reply.status === undefined || reply.status < 400 || reply.status >= 500)) {
       hub = finding(reply);
       break;
     }
