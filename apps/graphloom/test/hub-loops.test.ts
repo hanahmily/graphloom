@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LoopStore } from "@graphloom/loop";
 import { parseTaskYaml } from "@graphloom/controller";
 import { HubHttpError } from "../src/hub-client.js";
+import { runtimeProtectedDirectories } from "../src/hub-server.js";
 import { composeLoopTask, createHubLoops, parseControl, MAX_LOOP_DEFINITION_BYTES, MAX_LOOP_PROFILE_BYTES, type HubLoops, type LoopStatus } from "../src/hub-loops.js";
 
 const NOW = new Date("2026-11-30T10:00:00Z");
@@ -942,6 +943,21 @@ describe("a loop for a graph that needs a repository", () => {
     gitRepo(path.dirname(loopDir), path.basename(loopDir));
     await make({ repositories: async () => ({}) }).addLoop(await definition());
     expect(await record()).toMatchObject({ repository: { path: await realpath(loopDir), source: "loop-directory" } });
+  });
+
+  it("the loop file's directory is accepted only when it is the repository's top level, not inside an enclosing one", async () => {
+    await required("acme/widgets");
+    const enclosing = gitRepo(path.dirname(outside()), path.basename(outside()));
+    const message = (await refusal(make({ repositories: async () => ({}) }).addLoop(await definition())))!.message;
+    expect(message).toContain(`is inside repository ${await realpath(enclosing)} but is not its top level`);
+    expect(message).toMatch(/no task repository resolves; tried: the loop file has no repo/);
+  });
+
+  it("protects the runtime root only when it is an installed version or a checkout, never a shared root", () => {
+    expect(runtimeProtectedDirectories({ record: { version: "1.0.0", root: "/h/graphloom/versions/1.0.0" }, home: "/h/graphloom" })).toEqual(["/h/graphloom/versions/1.0.0"]);
+    expect(runtimeProtectedDirectories({ record: { version: "dev", root: "/usr" } })).toEqual([]);
+    expect(runtimeProtectedDirectories({ record: { version: "dev", root: "/" }, home: "/x" })).toEqual([]);
+    expect(runtimeProtectedDirectories({ record: { version: "dev", root: "/usr/lib/node_modules/graphloom" } })).toEqual([]);
   });
 
   it("a named source that is invalid is refused, not passed over for the next", async () => {

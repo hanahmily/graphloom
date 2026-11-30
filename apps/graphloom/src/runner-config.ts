@@ -96,6 +96,8 @@ export interface RunnerConfig {
   /**
    * Local checkouts by project slug (the profile's top-level `project`, e.g. `apache/skywalking-banyandb`), absolute paths or `~/`
    * paths: the per-machine place a hub loop for a graph that needs a repository finds its task repository (docs/design-loop.md section 6).
+   * Hazard: every hub submission pins this file's digest, so editing it (adding an entry included) makes unfinished runs unresumable
+   * (`pinned runtime configuration changed`); edit it when no run is unfinished, and keep looped projects' entries stable.
    */
   repositories?: Record<string, string>;
   /** Shell command run once when a run leaves `running`; `run --on-stop` and `resume --on-stop` override it. */

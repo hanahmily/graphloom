@@ -102,9 +102,9 @@ async function gitOutput(dir: string, args: string[]): Promise<string> {
 
 /**
  * A candidate task repository, checked as intake checks one: the directory exists, is inside a git repository (the top level is
- * taken), which has a commit, and is not inside the hub's own directories. Returns the top level's real path.
+ * taken, unless `mustBeTopLevel`: then the directory must be that top level), which has a commit, and is not inside the hub's own directories. Returns the top level's real path.
  */
-async function checkRepository(candidate: string, what: string, hubDirectories: string[]): Promise<string> {
+async function checkRepository(candidate: string, what: string, hubDirectories: string[], mustBeTopLevel = false): Promise<string> {
   let real: string;
   try {
     real = await realpath(candidate);
@@ -113,6 +113,7 @@ async function checkRepository(candidate: string, what: string, hubDirectories: 
   let top: string;
   try { top = await realpath(await gitOutput(real, ["rev-parse", "--show-toplevel"])); }
   catch { throw new Refused(`${what} ${candidate} is not inside a git repository`); }
+  if (mustBeTopLevel && top !== real) throw new Refused(`${what} ${candidate} is inside repository ${top} but is not its top level`);
   try { await gitOutput(top, ["rev-parse", "--verify", "HEAD^{commit}"]); }
   catch { throw new Refused(`${what} ${candidate}: the repository ${top} has no commit`); }
   for (const hub of hubDirectories) {
@@ -508,7 +509,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       if (mapped !== undefined) return { path: await checkRepository(mapped, `the runner config's repositories entry for ${project}`, hubDirectories), source: "runner-config", project };
       tried.push(`the runner config's repositories map has no entry for project ${JSON.stringify(project)}`);
     }
-    try { return { path: await checkRepository(loopDir, "the loop file's directory", hubDirectories), source: "loop-directory" }; }
+    try { return { path: await checkRepository(loopDir, "the loop file's directory", hubDirectories, true), source: "loop-directory" }; }
     catch (error) {
       if (error instanceof Refused) throw new Refused(`no task repository resolves; tried: ${[...tried, error.message].join("; ")}; set repo in the loop file or the project's path in the runner config's repositories`);
       throw error;

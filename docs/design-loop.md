@@ -250,8 +250,30 @@ passed over for the next):
    profile JSON and knows nothing else about it; a profile without a string
    `project` has no key and skips this step. The runner config is read again at
    every tick (the hub's own run environment);
-3. the loop file's directory, if it is a git repository, as `task new --repo .`
-   does.
+3. the loop file's directory, only when it is itself a git repository's top
+   level (not merely inside one), as `task new --repo .` does; inside an
+   enclosing repository it is refused ("the loop directory is inside repository
+   X but is not its top level").
+
+> **Hazard: editing the runner config.** Adding or changing a `repositories`
+> entry edits the runner config file, whose digest every hub submission pins
+> (`hub-input.ts`). Any edit therefore makes every unfinished run unresumable
+> (`pinned runtime configuration changed`). This is true of every runner-config
+> edit, not only this map. Edit it when no run is unfinished, or cancel the
+> unfinished runs and resubmit after; keep the map entries of looped projects
+> stable, and add them before the loop's first run.
+
+**Known deviation and open item.** The profile key `project` that looks up
+`repositories` is a conventional key read by the host: the one place the CLI
+interprets a profile field. The plugin-owned alternative is a manifest-declared
+key; it is not built.
+
+Protected directories: besides the hub's state directory, a repository inside the
+runtime GraphLoom runs from (an installed version's directory, or a git checkout)
+is refused. The socket's directory is not added (it may be a shared one such as
+`/tmp`), and a runtime root that is neither an install nor a checkout, or is a
+shared root such as `/usr`, is not derived. A hub run from a clone therefore
+cannot loop that same clone.
 
 `loop add` refuses when none resolves, naming what it tried. Every candidate is
 checked as intake checks a repository (the directory exists, is inside a git
