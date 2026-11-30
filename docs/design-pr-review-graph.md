@@ -2478,8 +2478,12 @@ It was never raised, so its outcome is not an earlier item's:
 A drafted finding linked into another aspect's entry (`linkedTo`) that was posted is
 covered by the posted one: it is not given or posted on its own, and only suppresses
 its place; when that entry was not posted either, it is re-checked like any drafted
-finding. A drafted proof is kept, with its test (`repro`), only on the head whose draft
-recorded it (the test is not run again): on another head a proven finding is unproven, "proven on `<sha7>` by a failing
+finding. A drafted proof is used, with its test (`repro`), only on the head whose draft
+recorded it (the test is not run again): the verifier is given the test and its recorded
+runs with the finding, and its verdict settles the proof as for a new finding (a proof
+it does not confirm, or whose test it does not judge to demonstrate the bug, is
+unproven). A carried finding clusters with another aspect's finding on overlapping lines
+like a new one. On another head a proven finding is unproven, "proven on `<sha7>` by a failing
 test that was not run again on this head". A drafted finding of another aspect, like an
 open one, suppresses a new comment over its place. So a finding once drafted, a "Needs
 your judgment" one included, never comes back as a new finding with a new id (say a

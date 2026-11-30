@@ -672,7 +672,9 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
   const passes: PassRecord[] = [];
   const given = spec.prior ?? [];
   // The earlier findings are judged beside the new ones, but are never among them: they keep their ids and leave the sweep's numbering and saturation alone.
-  const priors: Finding[] = given.map((p) => ({ id: p.id, aspect: p.drafted?.aspect ?? spec.aspect, raisedBy: spec.aspect, pass: 1, path: p.path, side: p.side, startLine: p.startLine, endLine: p.endLine, severity: p.severity, kind: p.kind, content: p.text, suggestion: "", evidence: "", distinct: true, prior: true, ...(p.drafted?.lead !== undefined ? { lead: p.drafted.lead } : {}), ...(p.drafted?.leadKind !== undefined ? { leadKind: p.drafted.leadKind } : {}), state: "pending", reaffirmed: [], notes: [] }));
+  /** A drafted finding's proof is checked again only on the head whose draft recorded it: its test and record go to the verifier with it. */
+  const keptProof = (d: DraftedPrior | undefined): boolean => d?.proof?.state === "proven" && d.proofHead !== undefined && d.proofHead === spec.head;
+  const priors: Finding[] = given.map((p) => ({ id: p.id, aspect: p.drafted?.aspect ?? spec.aspect, raisedBy: spec.aspect, pass: 1, path: p.path, side: p.side, startLine: p.startLine, endLine: p.endLine, severity: p.severity, kind: p.kind, content: p.text, suggestion: "", evidence: "", distinct: true, prior: true, ...(p.drafted?.lead !== undefined ? { lead: p.drafted.lead } : {}), ...(p.drafted?.leadKind !== undefined ? { leadKind: p.drafted.leadKind } : {}), ...(keptProof(p.drafted) && p.kind === "behavioral" ? { proof: p.drafted!.proof!, ...(p.drafted!.repro !== undefined ? { repro: p.drafted!.repro } : {}) } : {}), state: "pending", reaffirmed: [], notes: [] }));
   const said = new Map<string, { status: PriorStatus; reason: string }>();
   const allLeads = spec.leads ?? [];
   const givenLeads = allLeads.filter((l) => l.given);
@@ -695,6 +697,8 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
   /** The latest pass's behavioral findings that carry a test: they run before they are verified. */
   let reproFor: Finding[] = [];
   let passRef = "";
+  /** The recorded proof a carried drafted finding was given with (its own head's), which this verdict settles like a new one. */
+  const priorProof = (f: Finding): FindingProof | undefined => (f.prior === true && f.proof?.state === "proven" ? f.proof : undefined);
   const noTest = (f: Finding): FindingProof => ({ state: "unproven", reason: hasTest(f.repro) ? "inconclusive (the test was not run)" : "no test" });
   /** What each test's recorded run says (design §8.2 conditions 1 to 3), and the next run still to make, in the order P0 first. */
   const reproProofs = (): { proofs: Map<string, FindingProof>; next?: { finding: Finding; plan: ReproPlan; run: ReproRunSpec } } => {
@@ -750,7 +754,7 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
       if (v === undefined) {
         f.state = "disputed";
         f.notes.push("the verifier gave no verdict for it");
-        if (f.kind === "behavioral") f.proof = settledProof(ran.proofs.get(f.id) ?? noTest(f), undefined, false);
+        if (f.kind === "behavioral") f.proof = settledProof(ran.proofs.get(f.id) ?? priorProof(f) ?? noTest(f), undefined, false);
         continue;
       }
       f.verdict = v;
@@ -758,7 +762,7 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
         f.kind = "behavioral";
         f.notes.push("the verifier reclassified it as behavioral: it claims wrong behavior");
       }
-      if (f.kind === "behavioral") f.proof = settledProof(ran.proofs.get(f.id) ?? noTest(f), v, v.verdict === "confirmed" && WITNESS.test(v.witness));
+      if (f.kind === "behavioral") f.proof = settledProof(ran.proofs.get(f.id) ?? priorProof(f) ?? noTest(f), v, v.verdict === "confirmed" && WITNESS.test(v.witness));
       if (v.verdict === "confirmed") {
         if (WITNESS.test(v.witness)) f.state = "confirmed";
         else {
@@ -974,12 +978,17 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
           ? undefined
           : d.proof === undefined
             ? { state: "unproven", reason: "no test" }
-            : d.proof.state === "proven" && d.proofHead !== spec.head
-              ? { state: "unproven", reason: `proven on ${(d.proofHead ?? d.head).slice(0, 7)} by a failing test that was not run again on this head` }
+            : d.proof.state === "proven"
+              ? keptProof(d)
+                ? f.verdict === undefined
+                  ? settledProof(d.proof, undefined, false)
+                  : (f.proof ?? d.proof)
+                : { state: "unproven", reason: `proven on ${(d.proofHead ?? d.head).slice(0, 7)} by a failing test that was not run again on this head` }
               : d.proof;
-      const { proof: _settled, ...unproved } = rest;
+      const { proof: _settled, repro: _test, ...unproved } = rest;
       const settled = f.state === "pending" ? { state: "disputed" as const, notes: [note, ...f.notes, "it was not settled on this head"] } : { notes: [note, ...f.notes] };
-      return [{ ...unproved, carried: { head: d.head }, ...settled, ...(proof !== undefined ? { proof } : {}), ...(proof?.state === "proven" && d.repro !== undefined ? { repro: d.repro } : {}) }];
+      // A carried finding keeps the clustering of a new one: linked again with another aspect's finding on overlapping lines.
+      return [{ ...unproved, distinct: false, carried: { head: d.head }, ...settled, ...(proof !== undefined ? { proof } : {}), ...(keptProof(d) && d.repro !== undefined ? { repro: d.repro } : {}) }];
     });
   if (phase === "verify") {
     if (verdicts === undefined) {

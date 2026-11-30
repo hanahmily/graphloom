@@ -16,7 +16,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "83b81456b663a889498a3cadaddbdbdc0ccea3193d6b4e347cac3df018bb7c22",
+    "sourceTree": "deabd7b23d270b3d9ccd07c4051ccc94bd608981253869debd6e11bc0a26e8ca",
     "packageLock": "1123e4e7d6011e4d012ec8a7d176b90952dd9efc98c832e27e3c856aad263108",
     "files": {
       "package.json": "e8e4d60c03f8a48316e6087e7e1b9d5fa720b490019ed6afd136efb92873ffcb",
@@ -155,7 +155,7 @@
       "src/rehearsal.ts": "99eb5ee14e964f48f82a6e88f59cfd9b10582dfd8df267ccc5fac4c947564e56",
       "src/repro.ts": "c1d2bf48897add28353ee40c5a7020f7b27f1d5b4f488e5f66e5d519a4e41aa6",
       "src/reproplan.ts": "a3cfea73d201b20af94f2009ccc683494f97d44401b59497e5256e4063796c30",
-      "src/review.ts": "2b8fb60f7863b80b03e6156fb4c06764e0d7cf0c3335eea757c47be926ff6cb0",
+      "src/review.ts": "bbb86bdf077ca23341f8eac96fdc124efd325a1815a9be0dafe9486d5109aa50",
       "src/reviewdraft.ts": "5106f06157bd5f9c01d63b8ee0c1509daef12f2e34313e8c2e601583c52544ec",
       "src/reviewledger.ts": "0b83e67a542937648316a6fee4b87d08a1aefc0f67ca8dc4aab8647b84cfff9d",
       "src/reviewprompts.ts": "09fffe9fbe355ee6cf78f4cc6d2562525ad94b3770abb780843186f7513fcc1e",
@@ -171,7 +171,7 @@
       "test/briefing-large.test.ts": "66860e0ad187734b94bd222f278dcdaf28c22cbfae1509d33ea9896ee13cee66",
       "test/briefing.test.ts": "967482a394f92849bb8ec159077aa9d6258e3901752493cf106532103cda6496",
       "test/cards.test.ts": "9574c83725988c8d62f1f8c31eca813b9ac5ab0a5cbfaee99c0cda3a6adccbba",
-      "test/carry-forward.test.ts": "0694d15944d37566b6cbb892d655cea14b4ae81b63fa013765b0af0f45f7beb9",
+      "test/carry-forward.test.ts": "e710903c52a15a6e66e781f654b863cd817b8f8f5db547f44df11bf1f33c161f",
       "test/claims.test.ts": "8ddb31d8aef749f62e723fd10a17f9e4e7bcf0a01c5c56e51b43ff40d8934b2e",
       "test/command-bounds.test.ts": "b0dade20e78958cb40e28e16e8c42a8b46f0ac8905315df315c1a3e5d9d41087",
       "test/compare-drafts.test.ts": "10e84fa0a86e3d234eb9bce7373a5a5c49aa1e5490412bbee8b17e319c511f64",

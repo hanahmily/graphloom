@@ -106,7 +106,7 @@ describe("a draft that was never posted is carried to the next run (design §9.1
     expect(asked).toMatch(/F1 \[behavioral, P2\] pkg\/schema\/ttl\.go:26-30 \(head\) \(drafted by an earlier review and not posted\)/);
     expect(aspectOf(c, "correctness")).toMatchObject({ findings: [], passes: [{ raised: [], suppressed: 2 }], carried: [{ id: "F1", state: "confirmed", carried: { head: HEAD1 } }] });
     expect(aspectOf(c, "correctness").prior).toBeUndefined();
-    expect(aspectOf(c, "maintainability")).toMatchObject({ findings: [{ id: "F4", state: "confirmed" }], passes: [{ raised: ["F4"], suppressed: 1 }, { raised: [] }], carried: [{ id: "F3", state: "confirmed" }] });
+    expect(aspectOf(c, "maintainability")).toMatchObject({ findings: [{ id: "F4", state: "confirmed" }], passes: [{ raised: ["F4"], suppressed: 1 }, { raised: [] }], carried: [{ id: "F3", state: "confirmed", distinct: false }] });
     // F3 still holds: it is posted now, as a new comment under its id, at its final priority; F1 is still for the maintainer's judgment.
     const body = String(c.github.creates[0]!.body);
     expect(body.split("\n")[0]).toBe("Changes requested: 2 open");
