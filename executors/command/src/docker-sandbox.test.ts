@@ -383,15 +383,26 @@ describe.skipIf(unavailable !== undefined)("a command job in a docker confinemen
   }, 60_000);
 
   it("reports a container the kernel OOM-killed at its memory limit, and leaves none behind", async () => {
-    // dd's one 64 MiB block cannot fit a 16 MiB container with no swap beyond it. `exec` makes dd the container's own
-    // PID 1: when the OOM killer takes only a child and the init survives (a `sh -c` wrapper), the container exits 137 without
-    // Docker setting State.OOMKilled on some daemons, which made this test fail intermittently in CI.
+    // dd's one 64 MiB block cannot fit a 16 MiB container with no swap beyond it, and dd is the container's PID 1, so the
+    // container ends at once. Docker can then miss the kill (#371): containerd's shim may read the kill count only after
+    // the emptied cgroup is gone. So the kill is either Docker's OOMKilled or inferred from the exit 137. A failure prints
+    // the job's evidence.
     const result = await runner.runJob(job([{ id: "hungry", argv: sh("exec dd if=/dev/zero of=/dev/null bs=64M count=1") }], { memory: "16m" }), ctx());
-    expect(result.summary).toContain("hungry: the container was killed at its memory limit (--memory 16m; exit 137, OOMKilled)");
     const command = (result.evidence![0]!.payload as { command: CommandOutcome & { sandbox: Record<string, unknown> } }).command;
+    expect(result.summary, JSON.stringify({ stderrTail: command.stderrTail, sandbox: command.sandbox })).toContain("hungry: the container was killed at its memory limit (--memory 16m; ");
     expect(command.exitCode).toBe(137);
     expect(command.sandbox).toMatchObject({ kind: "docker", memory: "16m", oomKilled: true });
+    expect(["docker", "inferred-exit-137"]).toContain(command.sandbox.oomBasis);
     expect(spawnSync("docker", ["ps", "-aq", "--filter", `label=graphloom.run=${runId}`], { encoding: "utf8" }).stdout.trim()).toBe("");
+  }, 60_000);
+
+  it("reads Docker's own OOMKilled for a container that outlives the kill", async () => {
+    // The OOM killer takes dd, the shell's child; the shell lives on for half a second, long past the 10 ms in which
+    // containerd's shim reads the kill count, so Docker records the kill (one ending at once may be missed, #371).
+    const result = await runner.runJob(job([{ id: "hungry", argv: sh("dd if=/dev/zero of=/dev/null bs=64M count=1; sleep 0.5; exit 137") }], { memory: "16m" }), ctx());
+    const command = (result.evidence![0]!.payload as { command: CommandOutcome & { sandbox: Record<string, unknown> } }).command;
+    expect(result.summary, JSON.stringify({ stderrTail: command.stderrTail, sandbox: command.sandbox })).toContain("hungry: the container was killed at its memory limit (--memory 16m; exit 137, OOMKilled)");
+    expect(command.sandbox).toMatchObject({ oomKilled: true, oomBasis: "docker" });
   }, 60_000);
 
   it("kills the container by name when the run stops", async () => {

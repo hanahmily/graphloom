@@ -51,7 +51,14 @@ export interface DockerRunSpec {
 export interface DockerRunEnd {
   exitCode: number;
   oomKilled: boolean;
+  /**
+   * What said so: Docker's `OOMKilled`, or, when Docker did not record it (#371), the exit 137 of a
+   * container with a memory limit that GraphLoom did not stop or time out.
+   */
+  oomBasis?: DockerOomBasis;
 }
+
+export type DockerOomBasis = "docker" | "inferred-exit-137";
 
 /** The operator's limits on docker-confined jobs (the runner config's `docker`). */
 export interface DockerSandboxOptions {
@@ -404,15 +411,19 @@ async function readRunEnds(specFiles: ReadonlyMap<string, string>): Promise<Map<
   for (const [id, file] of specFiles) {
     try {
       const value = JSON.parse(await readFile(`${file}.end.json`, "utf8")) as Partial<DockerRunEnd>;
-      if (typeof value.exitCode === "number" && typeof value.oomKilled === "boolean") ends.set(id, { exitCode: value.exitCode, oomKilled: value.oomKilled });
+      if (typeof value.exitCode === "number" && typeof value.oomKilled === "boolean") {
+        const basis = value.oomBasis === "inferred-exit-137" ? value.oomBasis : "docker";
+        ends.set(id, { exitCode: value.exitCode, oomKilled: value.oomKilled, ...(value.oomKilled ? { oomBasis: basis } : {}) });
+      }
     } catch { /* No end report: the wrapper was stopped or never ran. */ }
   }
   return ends;
 }
 
 /** Why a container was OOM-killed, as the job's summary and evidence say it. */
-export function containerOomReason(id: string, memory: string, capped: string | undefined): string {
-  return `${id}: the container was killed at its memory limit (--memory ${memory}${capped !== undefined ? `, the runner config's docker.maxMemory in place of the declared ${capped}` : ""}; exit 137, OOMKilled)`;
+export function containerOomReason(id: string, memory: string, capped: string | undefined, basis: DockerOomBasis = "docker"): string {
+  const seen = basis === "docker" ? "exit 137, OOMKilled" : "inferred: exit 137 with a memory limit and no stop requested; Docker did not record OOMKilled";
+  return `${id}: the container was killed at its memory limit (--memory ${memory}${capped !== undefined ? `, the runner config's docker.maxMemory in place of the declared ${capped}` : ""}; ${seen})`;
 }
 
 /**
@@ -426,8 +437,9 @@ function restoreEvidence(evidence: JobEvidenceItem[] | undefined, spec: DockerCo
     const command = (item.payload as { command?: { id?: unknown } } | undefined)?.command;
     const original = typeof command?.id === "string" ? originals.get(command.id) : undefined;
     if (item.kind !== "command" || command === undefined || original === undefined) return item;
-    const oomKilled = ends.get(original.id)?.oomKilled === true;
-    const sandbox = { kind: "docker", image: spec.image, memory, ...(capped ? { declaredMemory: spec.memory } : {}), ...(oomKilled ? { oomKilled: true, failure: containerOomReason(original.id, memory, capped ? spec.memory : undefined) } : {}) };
+    const end = ends.get(original.id);
+    const oom = end?.oomKilled === true ? { oomKilled: true, oomBasis: end.oomBasis ?? "docker", failure: containerOomReason(original.id, memory, capped ? spec.memory : undefined, end.oomBasis) } : {};
+    const sandbox = { kind: "docker", image: spec.image, memory, ...(capped ? { declaredMemory: spec.memory } : {}), ...oom };
     return { ...item, payload: { ...(item.payload as object), command: { ...command, argv: original.argv, sandbox } } };
   });
 }
@@ -502,7 +514,7 @@ export function withDockerConfinement(inner: Runner, options: DockerSandboxOptio
         // A container the kernel killed at its memory limit is a recognised failure, not a bare exit 137.
         const ends = await readRunEnds(prepared.specFiles);
         const { memory, capped } = containerMemory(found.spec.memory, options);
-        const oom = [...ends].filter(([, end]) => end.oomKilled).map(([id]) => containerOomReason(id, memory, capped ? found.spec.memory : undefined));
+        const oom = [...ends].filter(([, end]) => end.oomKilled).map(([id, end]) => containerOomReason(id, memory, capped ? found.spec.memory : undefined, end.oomBasis));
         const evidence = restoreEvidence(result.evidence, found.spec, prepared.originals, ends, options);
         return {
           ...result,
