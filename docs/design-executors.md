@@ -205,6 +205,96 @@ How the package behaves:
   review. The refusal is a definite failure: nothing is posted, and a retry
   fails the same way.
 
+`@graphloom/executor-hub-maintenance` (`executors/hub-maintenance`) serves the
+[hub-janitor graph](design-hub-janitor.md) with ten typed operations on the host
+a run hub lives on. None takes a command, a path or a query; every id is
+`graphloom.hub-maintenance/<operation>` at version `1`, with capabilities
+`host:hub` and `host:docker`. The package talks to the host's Docker and to the
+hub's Unix socket, so it declares `isolation: "unrestricted"` and is served only
+on the operator's grant, in two keys:
+
+- `hubMaintenance.allowUnrestricted` in the runner config serves the seven read
+  ids. Without it a job for any of them fails with `CLI runner does not serve
+  executor <id>: set hubMaintenance.allowUnrestricted to true in the runner
+  config to serve the hub maintenance executors`.
+- `hubMaintenance.allowWrites` additionally serves the three write ids
+  (`hub-archive`, `hub-purge`, `docker-remove`) and puts the `write` effect in
+  the binding. It needs `allowUnrestricted` (the runner config refuses
+  `allowWrites` alone). Without it a write job fails with `... set
+  hubMaintenance.allowWrites to true in the runner config to serve the hub
+  maintenance write executors (hub-archive, hub-purge, docker-remove)`.
+- `hubMaintenance.timeoutMs` is the binding's wall clock for one job (a whole
+  batch of removals). The runner's default is 30 seconds, which is too short for
+  a batch of 20 purges; **120000 is recommended**. Each hub request gets at
+  most 30 seconds, and an executor waits no more than three quarters of the
+  job's own clock, so a slow hub leaves `timedOut` items, not a killed job.
+
+| Operation | Effect | Reports | Per-call cap |
+|---|---|---|---|
+| `hub-health` | read | The hub's health reply (`GET /v1/health`) summarized, and `observedAt`, the only clock a graph has | none |
+| `docker-health` | read | Whether the `docker` CLI is present and the daemon answers (`docker info`); absent Docker is a result, not a failure | none |
+| `disk-usage` | read | Total and free bytes of the file system holding the hub's state directory (`GRAPHLOOM_HUB_STATE`, `statfs`) | none |
+| `docker-list` | read | Containers carrying the runner's `graphloom.run` label (`docker ps -a`), with state, creation time and run id | cut to the 16 KiB payload |
+| `run-inventory` | read | Hub submissions (`scope: "live"`) or archive entries (`"archived"`) last updated or archived before an instant, filtered by state, rehearsal, `graph`/`notGraph`, oldest first, with whether the hub's window was complete | `limit` 500 (default 100) |
+| `hub-purge-preview` | read | A dry run of a purge (`{ dryRun: true }`) per id: `would-remove`, `already-purged` or `refused`, and bytes | 20 ids |
+| `record` | read | Echoes a label and a JSON value into evidence, so a graph can record a computed plan or report | 12,000 bytes, 8 levels |
+| `hub-archive` | write | Archives each named submission (`POST /v1/submissions/:id/archive`) after re-reading it: still in the state and at the `updatedAt` the plan saw, terminal, launch drained, and not the janitor's own run | 50 items |
+| `hub-purge` | write | Purges each named archived submission's run files (`POST /v1/submissions/:id/purge`, always the body `{}`) when its archive entry exists, is unpurged and was archived before the plan's cutoff | 20 items |
+| `docker-remove` | write | `docker rm -v <id>` of each named container after inspecting it: labelled `graphloom.run`, stopped (exited, created or dead), its run known to the hub as terminal with no live launch, and not the janitor's own | 50 ids |
+
+Every result payload is bounded to 16 KiB; a list that does not fit is cut
+keeping its first items, and each cut list is counted under `truncated` so a
+graph never mistakes a short list for the whole. A problem with the host (no
+Docker, a stopped daemon, no `GRAPHLOOM_HUB_SOCKET`, a hub that does not answer)
+is an `ok` result that says so, which the graph reports as a finding; only an
+input the schema refuses (unknown properties are refused), or a fault in the
+package, fails the job.
+
+The write executors are the authority, not the graph's plan: each re-verifies
+every item at the moment of the write, refuses it per item with a reason, and
+is idempotent on retry. One item's refusal never stops the others; a hub that
+cannot be relied on (a transport fault, or any timeout) stops the batch and the
+rest are `notAttempted`. Outcomes, by operation:
+
+| Operation | Outcomes |
+|---|---|
+| `hub-archive` | `archived`, `already`, `refused`, `timedOut`, `failed`, `notAttempted` |
+| `hub-purge` | `purged`, `already`, `refused`, `inProgress`, `timedOut`, `failed`, `notAttempted` |
+| `docker-remove` | `removed`, `already`, `refused`, `timedOut`, `failed`, `notAttempted` |
+
+A batch's evidence has the per-outcome counts (always whole), `acted` (every id
+the write was done to) and `unknown` (every id whose outcome is not known:
+`timedOut`, `inProgress`, or `failed` after the request was sent), which stay
+whole when per-item rows are cut. `notAttempted` and an unreachable hub mean
+nothing was done; `timedOut` means the write may still have happened, so a
+caller reads the host again before concluding and never retries blindly.
+
+**The never-force rule.** No executor accepts or forwards `force`. A purge the
+hub refuses for a worktree with uncommitted changes, a branch with extra
+commits or a live controller stays a `refused` item; the hub's advice to pass
+`force` is replaced in the reason by "the janitor never forces". `docker-remove`
+never uses `-f` and never removes an image or a volume.
+
+**Finding the hub.** A launched run gets `GRAPHLOOM_HUB_SOCKET` and
+`GRAPHLOOM_HUB_STATE` from the hub ([run hub](design-run-hub.md)); a run started
+by `graphloom run` has neither, and the operations report that as a finding.
+
+**Rehearsal stand-in.** `hubMaintenanceRehearsalModule` (the package's
+`rehearsal/hub-maintenance-standin`) serves every id, writes included, from the
+active scenario's own recorded `reads[id]`: no hub socket is opened, no `docker`
+runs and no file is read. It keeps each real id, version, effect and input
+check, so a graph's inputs are checked in a rehearsal as for real, and a read
+the scenario has no recording for fails the job and is logged. It needs no
+`hubMaintenance` grant.
+
+`createCliRunner` (`apps/graphloom/src/cli-runner.ts`) takes it as its last
+parameter, `hubMaintenanceModule`: the stand-in's module path, which a
+rehearsal always passes. Given one, the runner serves all ten ids from it,
+unrestricted, whatever the runner config says; without one it serves the real
+package only per the two keys above. The earlier module parameters
+(`commandModule`, `githubModule`) are supported parameters in the same way,
+not test hooks ([graph rehearsal §5](design-graph-rehearsal.md#5-interfaces-and-seams)).
+
 `@graphloom/executor-coding-agent` (`executors/coding-agent`) serves
 `graphloom.coding-agent/run`. It adapts an agent harness to the executor
 protocol:

@@ -985,6 +985,7 @@ verdict is read next to the list of what it did not prove.
 | `RunReport`/`InspectReport` | `rehearsalGate` summary, present whenever a caller supplied one; `run` no longer does (§3.5) | controller |
 | Stand-in binaries | shipped under `@graphloom/executor-coding-agent/rehearsal`, same protocols as today's fakes, refuse to run without a scenario | executors |
 | `@graphloom/executor-github` | `githubRehearsalModule`: `--offline`'s stand-in, serving read-only ids from `scenario.reads` and declaring the write ids it never runs; runs unrestricted (§4.6), unlike the real sandboxed package | executors |
+| `@graphloom/executor-hub-maintenance` | `hubMaintenanceRehearsalModule`: serves every id, the three write ids included, from `scenario.reads[id]` and touches no host, Docker or hub; keeps each real id, effect and input check; needs no `hubMaintenance` grant ([executors](design-executors.md)); `createCliRunner`'s `hubMaintenanceModule` parameter | executors |
 | `packages/sdk/src/rehearsal-client.ts` | `nextRead`/`recordUnverifiedRead`/`readUnverifiedReads`, the `reads` analog of `nextReply`/`nextCommandOutcome`; `synthesizedRepliesOnly()`/`REHEARSAL_SYNTHESIZED_ENV` for `--synthesized`; `adversarialMutationOnly()`/`REHEARSAL_ADVERSARIAL_ENV` for `--adversarial` | sdk |
 | `packages/sdk/src/rehearsal.ts` | `mutateAdversarially`: picks and applies one of the three generic mutations (§4.4) to a reply | sdk |
 | `packages/sdk/src/rehearsal-client.ts` | `recordCall`/`readCallLog` (§4.1, §4.7): the per-dispatch call log B3's provenance check reads | sdk |
@@ -1275,6 +1276,14 @@ each graph's `happy`, the full tier every scenario).
   whose output the graph reads back. Quick mode answers each command id with
   one canned result, so it cannot stand in for them; with `--offline
   --commands run` on the testkit's fixture module every scenario is `ready`.
+- hub-janitor is a shipped graph with a repo-less task (its manifest declares
+  `repository: "none"`, [core design §2](design-typescript-core.md#2-task-and-operator-experience)):
+  the CLI suite's task for it names no `repo:`, only the shipped default
+  profile (report-only) and the bundle. Its scenarios (`happy`, `degraded`,
+  `hub-down`) replay the `graphloom.hub-maintenance` stand-in's recorded
+  reads, need no Docker, Go or `docker` stand-in, and reach `ready` directly
+  and through `hub submit --rehearsal` like the others
+  (`apps/graphloom/test/shipped-rehearsals.ts`).
 - `hub submit --rehearsal --stop-at <stage>` takes `rehearse --stop-at`
   ([run hub §12](design-run-hub.md#12-rehearsal-submissions)): stored with the
   settings, honoured by the initial launch, and the verdict is the stop's.

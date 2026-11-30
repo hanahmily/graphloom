@@ -59,7 +59,7 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
     files: ["test/hub-rehearsal-shipped.full.test.ts"],
     paths: [
       // Every shipped graph's rehearsal entry and the scenario data beside it.
-      ...["hello", "release", "issue-fix", "pr-design-review", "pr-review"].map((plugin) => `examples/plugins/${plugin}/src/rehearsal*`),
+      ...["hello", "release", "issue-fix", "pr-design-review", "pr-review", "hub-janitor"].map((plugin) => `examples/plugins/${plugin}/src/rehearsal*`),
       "executors/github/src/rehearsal/",
       "executors/command/src/rehearsal/",
       "executors/hub-maintenance/src/rehearsal/",
