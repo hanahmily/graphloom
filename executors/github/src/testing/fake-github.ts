@@ -11,6 +11,8 @@ export interface FakeIssue {
   state: "open" | "closed";
   labels: string[];
   pullRequest?: boolean;
+  /** Login of the assignee; none when absent. */
+  assignee?: string;
   body?: string;
   milestone?: number | null;
   updatedAt?: string;
@@ -20,6 +22,9 @@ export interface FakeComment {
   id: number;
   body: string;
 }
+
+/** A timeline event as GitHub's REST API returns it (`event`, `created_at`, `source`, ...). */
+export type FakeTimelineEvent = Record<string, unknown> & { event: string };
 
 export interface FakePull {
   number: number;
@@ -124,6 +129,8 @@ export interface FakeGitHub {
   requests: FakeRequest[];
   issues: FakeIssue[];
   comments: Map<number, FakeComment[]>;
+  /** Per issue number, served at `/issues/:n/timeline`. */
+  timeline: Map<number, FakeTimelineEvent[]>;
   pulls: FakePull[];
   reviews: Map<number, FakeReview[]>;
   /** Per pull request number. */
@@ -165,6 +172,7 @@ export async function startFakeGitHub(
   const milestones = [...(seed.milestones ?? [])];
   const files = [...(seed.files ?? [])];
   const comments = new Map<number, FakeComment[]>();
+  const timeline = new Map<number, FakeTimelineEvent[]>();
   const reviews = new Map<number, FakeReview[]>();
   const pullFiles = new Map<number, FakePullFile[]>();
   const pullCommits = new Map<number, FakeCommit[]>();
@@ -299,8 +307,12 @@ export async function startFakeGitHub(
     if (resource === "issues" && id === undefined && method === "GET") {
       const state = url.searchParams.get("state") ?? "open";
       const wanted = url.searchParams.get("labels")?.split(",").filter(Boolean) ?? [];
+      const assignee = url.searchParams.get("assignee");
       const matching = issues.filter(
-        (i) => (state === "all" || i.state === state) && wanted.every((l) => i.labels.includes(l)),
+        (i) =>
+          (state === "all" || i.state === state) &&
+          wanted.every((l) => i.labels.some((x) => x.toLowerCase() === l.toLowerCase())) &&
+          (assignee === null || (assignee === "none" ? i.assignee === undefined : assignee === "*" ? i.assignee !== undefined : i.assignee === assignee)),
       );
       paginate(res, url, matching.map((i) => rawIssue(owner, repo, i, milestoneOf)));
       return;
@@ -356,6 +368,11 @@ export async function startFakeGitHub(
       item.updatedAt = touch();
       if (interruptWrite(req)) return;
       send(res, 200, item.labels.map(rawLabel));
+      return;
+    }
+    if (resource === "issues" && sub === "timeline" && method === "GET") {
+      if (!issueLike(Number(id))) return send(res, 404, { message: "Not Found" });
+      paginate(res, url, timeline.get(Number(id)) ?? []);
       return;
     }
     if (resource === "issues" && sub === "comments") {
@@ -470,6 +487,7 @@ export async function startFakeGitHub(
     requests,
     issues,
     comments,
+    timeline,
     pulls,
     reviews,
     pullFiles,

@@ -195,9 +195,10 @@ import {
   type FindingTest,
 } from "./test-first.js";
 import { cleanRun, codeReview, finalRun, implementerRecord, latestImplementerRecord, plannerRecord, reportText, validatorById, verifiedChecks } from "./validators.js";
+import { loopCandidates } from "./loop.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.18.0";
+export const GRAPH_VERSION = "0.19.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -397,6 +398,7 @@ export function createGraph(): GraphPlugin {
   return {
     describe: (config?: unknown) => definitionFor(parseProfile(config)),
     advance: advanceFix,
+    loopCandidates,
   };
 }
 

@@ -37,6 +37,7 @@ Version 0.17.0, 2026-11-19, adds [Arbitrate](#arbitrate-designed-for-0170), a su
 Version 0.17.2, 2026-11-24, records the GitHub reads every rehearsal scenario makes, so `graphloom rehearse --offline` asks no GitHub: the issue the scenarios replay (`REHEARSAL_ISSUE`, apache/skywalking#14111 in the profile's issue repository), its comments, and a stand-in text for each context document the profile names in another repository; `rehearsalRequest(config)` in the rehearsal entry is the request a rehearsal task carries. The scenarios are designed for `--commands run` ([rehearsal design §8](design-graph-rehearsal.md#8-decisions-and-open-questions)).
 Version 0.17.3, 2026-11-24, rehearses every answer `arbitrate-operator`'s blocker names: `ruling=review-stands` (back to Fix), `ruling=implementation-stands` (to Review) and a decline (to Review), each a scenario answer ([rehearsal design §4.4](design-graph-rehearsal.md#44-scenarios)) that runs to a `ready` verdict; before, only implementation-stands was scripted, and the first answer the blocker suggests exhausted the scripted supervisor.
 Version 0.18.0, 2026-11-28, fixes behavioral review findings [test-first](#test-first-fixes-of-behavioral-findings-0180): the verifier judges whether a finding is behavioral; before Fix changes code for a confirmed behavioral finding, the implementer's test must fail on the reviewed change, and the fix must carry it unchanged and pass it; a finding the implementer cannot reproduce goes to the arbiter. A 0.17 run moved onto it with `--update-plugin` keeps its pinned verification schema, and so today's handling.
+Version 0.19.0, 2026-11-30, adds the [`loopCandidates` hook and the profile `loop` section](#looping-listing-built-in-0190-triage-designed); the graph is unchanged (no Triage step yet).
 
 ## Purpose
 
@@ -1706,7 +1707,12 @@ with the reason.
    the correction count, and set each profile's `budgets` and `timeBudgetMs`
    from them, in [budgets](budgets.md).
 
-## Looping (designed, not implemented)
+## Looping (listing built in 0.19.0; Triage designed)
+
+Built: the profile `loop` section, the `loopCandidates` hook (`src/loop.ts`), the
+`assignee` input of `list-issues` and the `list-issue-timeline` read. Not built: the
+Triage step and `loop add` for a repository graph
+([loop design, section 15](design-loop.md#15-open-items)).
 
 A [loop](design-loop.md) starts issue-fix runs on a schedule. The loop knows
 nothing about issues; everything below belongs to issue-fix and its profile.
@@ -1735,7 +1741,14 @@ read token, under the [hook protocol](design-loop.md#14-the-loopcandidates-hook-
 `graphloom.github` today (`executors/github/src/executors.ts`): `list-issues`
 filters by `state` and `labels` only, with no `assignee`, and GitHub's issue
 list includes pull requests. So v1 adds an `assignee` input to `list-issues`
-(additive, read-only) and drops items that are pull requests.
+(additive, read-only; a login, `none` or `*`) and drops items that are pull requests
+(the executor already excludes them and counts them in `excludedPullRequests`; the hook
+drops any that remain). The hook is stateless and sees only the previous round's reads,
+so it reads page 1, and for a longer listing re-reads pages 1 to 8 in one wide round
+(four reads of two pages), and refuses a listing of more than 800 issues and pull requests (pull requests count;
+only a single `labels.any` label or fewer assigned issues narrows it, not `since`)
+instead of cutting it. A reply is at most 500 candidates, the oldest; the engine skips
+keys it already started.
 
 **The delivery step.** A new first step in the graph, *Triage*, runs before
 Plan and needs no model. It refuses an issue that already has a pull request,
@@ -1750,11 +1763,11 @@ refusal. Evidence it reads:
    the delivery marker the graph writes.
 3. The issue's own state (closed).
 
-`graphloom.github` has no read that lists an issue's cross-references or
-linked pull requests: `list-pulls` filters by `state` and `base` only. Triage
-therefore needs one new read executor, for example `list-issue-timeline` (the
-cross-reference and `closed` events), plus `list-pulls` for the head-branch
-marker. Both read-only; the write token is not involved.
+`graphloom.github/list-issue-timeline` (built) lists an issue's `cross-referenced`
+and `closed` events: for a cross-reference, the source's number, state and, for a pull
+request, whether it merged; the head ref is null, because the timeline's source does
+not carry it, so Triage uses `list-pulls` for the head-branch marker. Both read-only;
+the write token is not involved.
 
 The refusal is a terminal, successful no-op: the run ends `succeeded` with a
 "skipped: pull request #N exists" result. It is not a failure, so the loop

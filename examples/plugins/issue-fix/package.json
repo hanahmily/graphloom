@@ -1,6 +1,6 @@
 {
   "name": "@graphloom/plugin-issue-fix",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "description": "Fix → Review graph plugin for bug issues in any repository, driven by a repository profile",
   "license": "Apache-2.0",
   "type": "module",
@@ -45,6 +45,12 @@
     "graphId": "issue-fix",
     "repairContract": "source-repairable",
     "entry": "./dist/index.js",
-    "taskConfig": "required"
+    "taskConfig": "required",
+    "loop": {
+      "protocol": 1,
+      "reads": [
+        "graphloom.github/list-issues"
+      ]
+    }
   }
 }

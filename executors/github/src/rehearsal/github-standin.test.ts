@@ -75,7 +75,7 @@ describe("github rehearsal stand-in (--offline, §4.6)", () => {
   });
 
   it("serves every pull request snapshot read from the scenario's recordings", async () => {
-    const ids = ["list-pull-files", "list-pull-commits", "list-pull-reviews", "list-pull-review-comments", "list-review-threads", "list-check-runs", "get-pull"].map((n) => `graphloom.github/${n}`);
+    const ids = ["list-pull-files", "list-pull-commits", "list-pull-reviews", "list-pull-review-comments", "list-review-threads", "list-check-runs", "get-pull", "list-issue-timeline"].map((n) => `graphloom.github/${n}`);
     const reads = Object.fromEntries(ids.map((id) => [id, [{ operation: id, items: [{ id }], page: { complete: true } }]]));
     await withScenario({ results: {}, reads, expect: { status: "succeeded" } });
     for (const id of ids) {

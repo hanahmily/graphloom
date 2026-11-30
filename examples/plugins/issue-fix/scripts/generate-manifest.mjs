@@ -9,7 +9,8 @@
  *
  * issue-fix describes itself only for a repository profile (the task's
  * config), so its stages and requirements depend on the run: the manifest
- * declares `taskConfig: "required"` and pins no requirements. A run pins the
+ * declares `taskConfig: "required"` and pins no requirements, and `loop`, copied
+ * from package.json's `graphloom` field (the `loopCandidates` hook's reads). A run pins the
  * definition `describe(config)` returns at intake; see
  * docs/design-issue-fix-graph.md.
  */
@@ -63,6 +64,7 @@ const manifest = {
   // The graph declares a topology (Fix ⇄ Review, the supervisor-only Arbitrate): docs/design-graph-topology.md §11.1.
   sdkProtocol: 2,
   taskConfig: pkg.graphloom.taskConfig,
+  loop: pkg.graphloom.loop,
   entryPoints: {
     createGraph: "./dist/index.js",
     // docs/design-graph-rehearsal.md §4.4: declared only when the plugin ships one.

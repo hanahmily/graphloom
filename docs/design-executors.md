@@ -147,8 +147,12 @@ described below, but not effects elsewhere on the machine.
 `@graphloom/executor-github` (`executors/github`) is the first built-in package:
 
 - Reads (effect `read`): `graphloom.github/list-issues`, `list-pulls`,
-  `get-issue`, `get-pull`, `get-viewer` (the authenticated login), `get-file`, `list-issue-comments`, `list-labels`, and
-  `list-milestones`. The pull request snapshot reads are `list-pull-files`
+  `get-issue`, `get-pull`, `get-viewer` (the authenticated login), `get-file`, `list-issue-comments`, `list-issue-timeline` (the
+  `cross-referenced` and `closed` events of an issue, bounded: a cross-reference
+  names its source number, state and, for a pull request, whether it merged;
+  other events are counted in `excludedEvents`), `list-labels`, and
+  `list-milestones`. `list-issues` also takes an `assignee` (a login, `none` or
+  `*`, GitHub's own filter). The pull request snapshot reads are `list-pull-files`
   (status, previous path of a rename, counts, patch, and `patchOmitted` when
   GitHub dropped a patch for size), `list-pull-commits`, `list-pull-reviews`,
   `list-pull-review-comments`, `list-check-runs` (for a commit sha), and

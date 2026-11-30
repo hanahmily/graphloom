@@ -170,6 +170,40 @@ request's "Design rulings"; deferred points under "Open design questions".
 The go-test profiles' rehearsal adds the scenarios `arbitrate-review`,
 `arbitrate-fixer`, `arbitrate-fixer-stands` and `arbitrate-operator`.
 
+## The loop hook (0.19.0)
+
+A profile may carry a `loop` section, and the plugin then answers
+`loopCandidates` for a [loop](../../../docs/design-loop.md) (the manifest's
+`loop` key declares protocol 1 and the one read it may ask for,
+`graphloom.github/list-issues`):
+
+```jsonc
+"loop": {
+  "assignee": "hanahmily",   // required: a GitHub login; the loop runs only for this user's issues
+  "state": "open",           // open (default), closed or all
+  "labels": { "any": [], "none": ["wontfix", "needs-design"] },  // at least one of any (when non-empty); none of none
+  "since": "2026-11-01"      // optional: ignore issues created before this date or UTC instant
+}
+```
+
+The issue repository is the profile's `issues`. `graphloom check` refuses a bad
+section (`loop` with no `assignee`, an unknown key, a malformed `since`); a
+profile with no `loop` is as valid as before, and the shipped profiles have
+none. `issues.owner` and `issues.repo` must be plain names (letters, digits,
+`_`, `.`, `-`). The hook lists the first page, and a longer listing (more than
+100 matches) as eight pages in one wide round; it drops pull requests, applies
+the label and `since` rules, and returns the oldest issues first (at most 500,
+the protocol's limit; the engine skips issues it already started, so later ones
+follow as earlier ones leave the selection) as
+`github:<owner>/<repo>#<n>` with the issue reference as the task argument. It
+refuses a profile with no `loop.assignee`, and a listing of more than 800
+issues and pull requests (pull requests count toward the 800; only a single
+`labels.any` label, or fewer open issues assigned to the user, narrows what
+GitHub lists; `since` and `labels.none` apply after listing) rather than cut it. Try it with
+`graphloom loop evaluate issue-fix --profile <file> --runner-config <file>`.
+The graph itself is unchanged (no Triage step yet), and `loop add` still refuses
+a graph that needs a repository.
+
 ## Test-first fixes of behavioral findings (0.18.0)
 
 The verifier also judges whether a finding is **behavioral**: about runtime

@@ -43,6 +43,8 @@ interface RepoInput {
 interface ListIssuesInput extends RepoInput {
   state?: "open" | "closed" | "all";
   labels?: string[];
+  /** A login, `none` (unassigned) or `*` (assigned to anyone), as GitHub's `assignee` filter. */
+  assignee?: string;
   perPage?: number;
   cursor?: string;
   maxPages?: number;
@@ -191,6 +193,25 @@ interface RawContent {
   content?: string;
 }
 
+interface RawTimelineEvent {
+  event?: string;
+  created_at?: string;
+  actor?: { login?: string } | null;
+  commit_id?: string | null;
+  state_reason?: string | null;
+  source?: {
+    type?: string;
+    issue?: {
+      number?: number;
+      state?: string;
+      html_url?: string;
+      repository?: { full_name?: string } | null;
+      pull_request?: { merged_at?: string | null } | null;
+      head?: { ref?: string } | null;
+    } | null;
+  } | null;
+}
+
 interface RawComment {
   id: number;
   html_url: string;
@@ -209,6 +230,8 @@ const PAGE_PROPERTIES = {
   maxPages: { type: "integer", minimum: 1, maximum: MAX_PAGES_PER_CALL },
   cursor: { type: "string", pattern: "^[1-9][0-9]{0,6}$", description: "The nextCursor of an earlier incomplete page." },
 };
+/** A GitHub login (alphanumerics and hyphens, up to 39, an optional `[bot]` suffix), or `*`; `none` already has a login's shape. */
+const ASSIGNEE_PATTERN = "^([A-Za-z0-9][A-Za-z0-9-]{0,38}(\\[bot\\])?|\\*)$";
 const STATE = { type: "string", enum: ["open", "closed", "all"] };
 const NUMBER = { type: "integer", minimum: 1 };
 const EXAMPLE_REPO = { owner: "apache", repo: "skywalking-banyandb" };
@@ -229,11 +252,21 @@ export const listIssues = defineExecutor<ListIssuesInput, JobOutput>({
   version: GITHUB_EXECUTOR_VERSION,
   effect: "read",
   capabilities: ["network:github"],
-  ...readShape([], { state: STATE, labels: { type: "array", maxItems: 20, items: { type: "string", maxLength: 100 } }, ...PAGE_PROPERTIES }, { state: "open" }),
+  ...readShape(
+    [],
+    {
+      state: STATE,
+      labels: { type: "array", maxItems: 20, items: { type: "string", maxLength: 100 } },
+      assignee: { type: "string", pattern: ASSIGNEE_PATTERN, description: "A login, `none` for unassigned issues, or `*` for any assignee." },
+      ...PAGE_PROPERTIES,
+    },
+    { state: "open" },
+  ),
   inputSchema: (v): v is ListIssuesInput =>
     isRepoInput(v) &&
     optionalEnum(v, "state", ["open", "closed", "all"]) &&
     optionalStringArray(v, "labels") &&
+    optionalAssignee(v) &&
     isPageInput(v),
   async execute(input, ctx) {
     const query = {
@@ -242,10 +275,12 @@ export const listIssues = defineExecutor<ListIssuesInput, JobOutput>({
       state: input.state ?? "open",
       labels: input.labels ?? [],
       perPage: input.perPage ?? 30,
+      ...(input.assignee !== undefined ? { assignee: input.assignee } : {}),
     };
     return runRead(ctx, "list-issues", query, async (client) => {
       const params = new URLSearchParams({ state: query.state, per_page: String(query.perPage) });
       if (query.labels.length > 0) params.set("labels", query.labels.join(","));
+      if (input.assignee !== undefined) params.set("assignee", input.assignee);
       const pages = await fetchPages<RawIssue>(
         client,
         `/repos/${repoPath(input)}/issues`,
@@ -878,6 +913,45 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
   },
 });
 
+export const listIssueTimeline = defineExecutor<ListCommentsInput, JobOutput>({
+  id: "graphloom.github/list-issue-timeline",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...readShape(["number"], { number: NUMBER, ...PAGE_PROPERTIES }, { number: 1 }),
+  inputSchema: (v): v is ListCommentsInput =>
+    isRepoInput(v) && isPositiveInt(field(v, "number")) && isPageInput(v),
+  async execute(input, ctx) {
+    const query = {
+      owner: input.owner,
+      repo: input.repo,
+      number: input.number,
+      perPage: input.perPage ?? 30,
+    };
+    return runRead(ctx, "list-issue-timeline", query, async (client) => {
+      const params = new URLSearchParams({ per_page: String(query.perPage) });
+      const pages = await fetchPages<RawTimelineEvent>(
+        client,
+        `/repos/${repoPath(input)}/issues/${input.number}/timeline`,
+        params,
+        input,
+      );
+      // Only the events that say whether a pull request exists or the issue was closed; the rest of the timeline is not read.
+      const items = pages.items.flatMap((e) => {
+        const item = summarizeTimelineEvent(e);
+        return item === undefined ? [] : [item];
+      });
+      const excludedEvents = pages.items.length - items.length;
+      return {
+        summary: `listed ${items.length} cross-reference and closed events on #${input.number}; ${
+          pages.page.complete ? "complete" : `more after cursor ${pages.page.nextCursor}`
+        }`,
+        github: { items, page: { ...pages.page, excludedEvents }, rateLimit: pages.rateLimit },
+      };
+    });
+  },
+});
+
 export const listLabels = defineExecutor<RepoInput & PageInput, JobOutput>({
   id: "graphloom.github/list-labels",
   version: GITHUB_EXECUTOR_VERSION,
@@ -1426,6 +1500,7 @@ export const executors = [
   getViewer,
   getFile,
   listIssueComments,
+  listIssueTimeline,
   listLabels,
   listMilestones,
   listPullFiles,
@@ -1657,6 +1732,47 @@ function summarizePull(pull: RawPull) {
   };
 }
 
+/**
+ * A `cross-referenced` or `closed` event, bounded to the fields a caller decides on; undefined for any other event.
+ * A cross-reference from a pull request names it (number, state, merged, repository, and the head ref when the API
+ * exposes it: the timeline's source issue carries none today, so `headRef` is then null); one from a plain issue
+ * is reported with `pullRequest: null`.
+ */
+function summarizeTimelineEvent(e: RawTimelineEvent) {
+  if (e.event === "closed") {
+    return {
+      event: "closed",
+      createdAt: e.created_at ?? null,
+      actor: e.actor?.login ?? null,
+      commitId: e.commit_id ?? null,
+      stateReason: e.state_reason ?? null,
+    };
+  }
+  if (e.event === "cross-referenced") {
+    const source = e.source?.issue;
+    const pull = source?.pull_request;
+    return {
+      event: "cross-referenced",
+      createdAt: e.created_at ?? null,
+      actor: e.actor?.login ?? null,
+      source:
+        source === undefined || source === null || typeof source.number !== "number"
+          ? null
+          : {
+              number: source.number,
+              repository: source.repository?.full_name ?? null,
+              url: source.html_url ?? null,
+              state: source.state ?? null,
+              pullRequest:
+                pull === undefined || pull === null
+                  ? null
+                  : { merged: pull.merged_at !== undefined && pull.merged_at !== null, headRef: source.head?.ref ?? null },
+            },
+    };
+  }
+  return undefined;
+}
+
 function labelNames(issue: RawIssue): string[] {
   return (issue.labels ?? [])
     .map((l) => (typeof l === "string" ? l : l.name))
@@ -1803,6 +1919,10 @@ function optionalStringArray(v: unknown, key: string): boolean {
   );
 }
 
+function optionalAssignee(v: unknown): boolean {
+  const value = field(v, "assignee");
+  return value === undefined || (typeof value === "string" && new RegExp(ASSIGNEE_PATTERN).test(value));
+}
 function optionalRef(v: unknown, key: string): boolean {
   const value = field(v, key);
   return value === undefined || isRef(value);

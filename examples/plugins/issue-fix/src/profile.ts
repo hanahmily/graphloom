@@ -77,6 +77,18 @@ export interface ContextDocumentRef {
   ref?: string;
 }
 
+/** The `loop` section of a profile: which issues the `loopCandidates` hook lists. */
+export interface LoopSelection {
+  /** The login whose assigned issues the loop runs for. */
+  assignee: string;
+  /** Default `open`. */
+  state?: "open" | "closed" | "all";
+  /** `any`: the issue carries at least one of these labels (when non-empty); `none`: it carries none of these. */
+  labels?: { any?: string[]; none?: string[] };
+  /** Ignore issues created before this date (`YYYY-MM-DD`) or instant (`YYYY-MM-DDTHH:MM:SSZ`). */
+  since?: string;
+}
+
 /** The profile JSON, as the task's config file holds it. */
 export interface ProfileData {
   /** A short name for messages, such as `banyandb`. */
@@ -90,6 +102,11 @@ export interface ProfileData {
    * implementer and the code reviewers.
    */
   issues: { owner: string; repo: string; context?: ContextDocumentRef[] };
+  /**
+   * Which issues a loop may start runs for (docs/design-issue-fix-graph.md, "Looping"); absent means the profile
+   * cannot be looped. The issue repository is `issues`.
+   */
+  loop?: LoopSelection;
   /** What the run's workspace needs, checked by the controller; must include an `ocr` check printing open-code-review's path. */
   environment: EnvironmentDeclaration;
   /** The built-in regression runner, and how long one regression run may take. */
@@ -339,6 +356,7 @@ export function parseProfile(config: unknown): Profile {
   need(isString(p.project), "project is required");
   need(isObject(p.issues) && isString(p.issues.owner) && isString(p.issues.repo), "issues needs owner and repo");
   checkContext((p.issues as Record<string, unknown>).context);
+  checkLoop(p.loop, p.issues as Record<string, unknown>);
   checkEnvironment(p.environment);
   need(isObject(p.regression), "regression is required");
   const regression = p.regression as Record<string, unknown>;
@@ -451,6 +469,41 @@ export function parseProfile(config: unknown): Profile {
     timeoutContinuations: (a.timeoutContinuations as number | undefined) ?? DEFAULT_TIMEOUT_CONTINUATIONS,
     supervisorPreference,
   };
+}
+
+/** A GitHub login: what the `assignee` filter takes, not its `none` and `*` wildcards. */
+const NAME_PART = /^[A-Za-z0-9_.-]{1,100}$/;
+const LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
+const SINCE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z)?$/;
+
+/** The instant `since` names in milliseconds, or undefined when it is not a real calendar date or UTC instant. */
+export function sinceMs(since: string): number | undefined {
+  if (!SINCE.test(since)) return undefined;
+  const ms = Date.parse(since.length === 10 ? `${since}T00:00:00Z` : since);
+  if (Number.isNaN(ms)) return undefined;
+  // A rolled-over date such as 2026-02-30 parses; it is not a date.
+  return new Date(ms).toISOString().slice(0, 10) === since.slice(0, 10) ? ms : undefined;
+}
+
+/** `loop`, checked: an optional section, but with one the assignee is required. */
+function checkLoop(raw: unknown, issues: Record<string, unknown>): void {
+  if (raw === undefined) return;
+  for (const key of ["owner", "repo"]) need(typeof issues[key] === "string" && NAME_PART.test(issues[key] as string), `issues.${key} must match ${NAME_PART} for a loop`);
+  need(isObject(raw), 'loop must be an object such as { "assignee": "<login>" }');
+  const l = raw as Record<string, unknown>;
+  for (const key of Object.keys(l)) need(["assignee", "state", "labels", "since"].includes(key), `loop.${key} is not a loop setting; they are assignee, state, labels and since`);
+  need(typeof l.assignee === "string" && LOGIN.test(l.assignee) && l.assignee !== "none", "loop.assignee is required: a GitHub login (the loop runs only for that user's issues)");
+  need(l.state === undefined || l.state === "open" || l.state === "closed" || l.state === "all", "loop.state must be open, closed or all");
+  if (l.labels !== undefined) {
+    need(isObject(l.labels), 'loop.labels must be { "any": [...], "none": [...] }');
+    const labels = l.labels as Record<string, unknown>;
+    for (const key of Object.keys(labels)) {
+      need(key === "any" || key === "none", `loop.labels.${key} is not a label rule; they are any and none`);
+      const list = labels[key];
+      need(Array.isArray(list) && list.length <= 20 && list.every((x) => isString(x) && (x as string).length <= 100), `loop.labels.${key} must be a list of at most 20 label names`);
+    }
+  }
+  need(l.since === undefined || (typeof l.since === "string" && sinceMs(l.since) !== undefined), "loop.since must be a date such as 2026-11-01 or an instant such as 2026-11-01T00:00:00Z");
 }
 
 /** `review.arbiter`, checked, or the default model and effort. */
