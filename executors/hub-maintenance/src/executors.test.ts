@@ -553,6 +553,25 @@ describe("hub-purge-preview", () => {
     expect(out["notAttempted"]).toBe(0);
   });
 
+  it("reports what the real hub's dry run refuses (a dirty worktree, extra commits, a live controller) with the janitor's own advice, not the hub's `pass force`", async () => {
+    const refusals: Record<string, string> = {
+      "a-1": "cannot delete run hub-a1: its worktree has uncommitted changes (GREETING.txt); pass force to discard them",
+      "a-2": "cannot delete run hub-a2: branch graphloom/hub-a2 has 1 commit(s) beyond the pinned head; pass force to discard them",
+      "a-3": "cannot delete run hub-a3: it is owned by live controller pid 4242; stop it first",
+    };
+    await hub((r) => {
+      const id = r.url.split("/")[3]!;
+      return refusals[id] !== undefined ? { status: 409, body: { error: refusals[id] } } : { body: { id, runId: `hub-${id}`, bytes: 5, dryRun: true } };
+    });
+    const out = payload(await run("hub-purge-preview", { ids: ["a-1", "a-2", "a-3", "a-4"] }));
+    const items = out["items"] as Array<Record<string, any>>;
+    expect(items.map((i) => [i["id"], i["outcome"], i["status"]])).toEqual([["a-1", "refused", 409], ["a-2", "refused", 409], ["a-3", "refused", 409], ["a-4", "would-remove", undefined]]);
+    expect(items[0]!["reason"]).toBe("cannot delete run hub-a1: its worktree has uncommitted changes (GREETING.txt); the janitor never forces");
+    expect(items[1]!["reason"]).toContain("beyond the pinned head; the janitor never forces");
+    expect(items[2]!["reason"]).toContain("live controller pid 4242");
+    expect(JSON.stringify(out)).not.toMatch(/pass force/);
+  });
+
   it("stops at the first unreachable answer and says how many ids it did not ask about", async () => {
     await hub(() => ({ raw: "{broken" }));
     const out = payload(await run("hub-purge-preview", { ids: ["a-1", "a-2", "a-3"] }));

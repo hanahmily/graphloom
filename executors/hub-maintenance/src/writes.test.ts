@@ -393,6 +393,25 @@ describe("hub-purge", () => {
     expect(outcomes(out)).toEqual({ "s-1": "already" });
   });
 
+  it("a first purge of an entry with no files on disk is `purged` (this call sets purgedAt), noted as having no files; a repeat is `already`", async () => {
+    const model = data([], [entry("s-1")]);
+    await modelHub(model, { purgeNoFiles: ["s-1"] });
+    const first = payload(await run("hub-purge", { items: [purgeItem("s-1")] }));
+    expect(outcomes(first)).toEqual({ "s-1": "purged" });
+    expect(reasonOf(first, "s-1")).toMatch(/no files on disk/);
+    expect(first["counts"]).toMatchObject({ purged: 1, already: 0 });
+    expect(first["acted"]).toEqual(["s-1"]);
+    expect(model.archive[0]!["purgedAt"]).toBeTypeOf("string");
+    const second = payload(await run("hub-purge", { items: [purgeItem("s-1")] }));
+    expect(outcomes(second)).toEqual({ "s-1": "already" });
+  });
+
+  it("a reply that carries a purgedAt older than this request is `already`, even though the index read showed none", async () => {
+    await modelHub(data([], [entry("s-1")]), undefined, (request, next) =>
+      request.method === "POST" ? { body: { id: "s-1", runId: "run-s-1", stateDir: "/x", bytes: 0, alreadyPurged: true, purgedAt: T0 } } : next());
+    expect(outcomes(payload(await run("hub-purge", { items: [purgeItem("s-1")] })))).toEqual({ "s-1": "already" });
+  });
+
   it("archivedBefore is exclusive: an entry archived AT the cutoff, or after it, is refused and never purged", async () => {
     const model = data([], [entry("s-before", { archivedAt: "2026-11-09T23:59:59.999Z" }), entry("s-at", { archivedAt: CUTOFF }), entry("s-after", { archivedAt: "2026-11-10T00:00:00.001Z" })]);
     const fake = await modelHub(model);
@@ -460,6 +479,118 @@ describe("hub-purge", () => {
     const out = payload(await run("hub-purge", { items: [purgeItem("s-1")] }));
     expect(outcomes(out)).toEqual({ "s-1": "refused" });
     expect(reasonOf(out, "s-1")).toMatch(/window/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("run-lookup", () => {
+  const lookup = async (runIds: string[], timeoutMs?: number) => payload(await run("run-lookup", { runIds }, timeoutMs));
+  const states = (out: Record<string, any>): Record<string, string> => Object.fromEntries(out["items"].map((i: any) => [i.runId, i.state]));
+  const world = () =>
+    data(
+      [sub("s-drained", "succeeded"), sub("s-failed", "failed"), sub("s-running", "running"), sub("s-launch", "succeeded", { launch: { id: "l-1" } })],
+      [fakeArchiveEntry({ id: "s-arch", state: "succeeded", archivedAt: T0 }), fakeArchiveEntry({ id: "s-purged", state: "canceled", archivedAt: T0, purgedAt: T1 })],
+    );
+
+  it("reports each run's state as the hub's detail route and archive index say it", async () => {
+    const fake = await modelHub(world());
+    const out = await lookup(["run-s-drained", "run-s-failed", "run-s-running", "run-s-launch", "run-s-arch", "run-s-purged", "run-nobody"]);
+    expect(states(out)).toEqual({
+      "run-s-drained": "live-terminal-drained", "run-s-failed": "live-terminal-drained", "run-s-running": "live-nonterminal", "run-s-launch": "live-terminal-undrained",
+      "run-s-arch": "archived", "run-s-purged": "purged", "run-nobody": "unknown",
+    });
+    expect(out["items"].map((i: any) => [i.runId, i.known])).toEqual([
+      ["run-s-drained", true], ["run-s-failed", true], ["run-s-running", true], ["run-s-launch", true], ["run-s-arch", true], ["run-s-purged", true], ["run-nobody", false],
+    ]);
+    expect(out["counts"]).toEqual({ "live-terminal-drained": 2, "live-terminal-undrained": 1, "live-nonterminal": 1, archived: 1, purged: 1, unknown: 1 });
+    expect(out["hub"]).toEqual({ reachable: true });
+    // Read only: GETs, and the archive index at most once for the whole call.
+    expect(fake.requests.every((r) => r.method === "GET")).toBe(true);
+    expect(fake.requests.filter((r) => r.url.startsWith("/v1/submissions?"))).toHaveLength(1);
+  });
+
+  it("does not read the archive index when no run needs it", async () => {
+    const fake = await modelHub(world());
+    await lookup(["run-s-drained", "run-s-purged"]);
+    expect(fake.requests.filter((r) => r.url.startsWith("/v1/submissions?"))).toEqual([]);
+  });
+
+  it("a run the hub's window may hide is unknown, with the reason", async () => {
+    await modelHub(world(), undefined, (request, next) => {
+      const reply = next();
+      if (request.method === "GET" && request.url.startsWith("/v1/submissions?") && "body" in reply) (reply.body as Record<string, unknown>)["matched"] = 20_000;
+      return reply;
+    });
+    const out = await lookup(["run-nobody"]);
+    expect(states(out)).toEqual({ "run-nobody": "unknown" });
+    expect(out["items"][0].reason).toMatch(/window/);
+  });
+
+  it("agrees with docker-remove: the states it calls known are the runs docker-remove accepts, and no others", async () => {
+    const model = world();
+    await modelHub(model);
+    const ids = ["run-s-drained", "run-s-running", "run-s-launch", "run-s-arch", "run-s-purged", "run-nobody"];
+    const looked = states(await lookup(ids));
+    const containers = ids.map((runId, n): FakeContainer => ({ id: `c${n}`.padEnd(12, "0"), name: `gl-${n}`, status: "exited", labels: { "graphloom.run": runId, "graphloom.op": "op" } }));
+    await dockerContainers(containers);
+    const removed = payload(await run("docker-remove", { ids: containers.map((c) => c.name) }));
+    for (const [n, runId] of ids.entries()) {
+      const removable = ["live-terminal-drained", "archived", "purged"].includes(looked[runId]!);
+      expect(outcomes(removed)[`gl-${n}`], runId).toBe(removable ? "removed" : "refused");
+    }
+  });
+
+  it("a hub that does not answer is a finding, the lookups not made are notAttempted", async () => {
+    vi.stubEnv(HUB_SOCKET_ENV, "/nonexistent/hub.sock");
+    const out = await lookup(["run-a", "run-b"]);
+    expect(out["hub"].reachable).toBe(false);
+    expect(out["items"]).toEqual([]);
+    expect(out["notAttempted"]).toBe(2);
+  });
+
+  it("without GRAPHLOOM_HUB_SOCKET says so", async () => {
+    const out = await lookup(["run-a"]);
+    expect(out["hub"].problem).toMatch(new RegExp(HUB_SOCKET_ENV));
+    expect(out["notAttempted"]).toBe(1);
+  });
+
+  it("a hub that dies partway keeps what it answered and reports the rest notAttempted", async () => {
+    await modelHub(world(), { unavailableAfter: { requests: 1 } });
+    const out = await lookup(["run-s-drained", "run-s-failed", "run-s-arch"]);
+    expect(states(out)).toEqual({ "run-s-drained": "live-terminal-drained" });
+    expect(out["hub"].problem).toMatch(/shutting down/);
+    expect(out["notAttempted"]).toBe(2);
+  });
+
+  it("a hub that never answers ends within the job's clock", async () => {
+    await hub(() => ({ hang: true }));
+    const out = await lookup(["run-a", "run-b"], 400);
+    expect(out["hub"].problem).toMatch(/timed out/);
+    expect(out["notAttempted"]).toBe(2);
+  }, 20_000);
+
+  it("a reply that is not this run's is unknown, never a state", async () => {
+    await modelHub(world(), undefined, (request, next) => (request.url === "/v1/submissions/run-s-drained" ? { body: { id: "s-x", runId: "run-other", state: "succeeded" } } : next()));
+    const out = await lookup(["run-s-drained"]);
+    expect(states(out)).toEqual({ "run-s-drained": "unknown" });
+    expect(out["items"][0].reason).toMatch(/unexpected shape/);
+  });
+
+  it("takes 1..50 safe, distinct run ids and no other property; its evidence stays bounded for 50 long ids", async () => {
+    const refused = (input: unknown) => checkExecutorInput(executor("run-lookup"), input);
+    expect(refused({ runIds: ["run-1"] })).toBeUndefined();
+    expect(refused({ runIds: Array.from({ length: 50 }, (_, i) => `r-${i}`) })).toBeUndefined();
+    expect(refused({ runIds: Array.from({ length: 51 }, (_, i) => `r-${i}`) })).toMatch(/schema validation/);
+    expect(refused({ runIds: [] })).toMatch(/schema validation/);
+    expect(refused({})).toMatch(/runIds/);
+    for (const bad of ["", "a/b", "a b", "x".repeat(129), "../x", 5]) expect(refused({ runIds: [bad] }), String(bad)).toMatch(/schema validation/);
+    expect(refused({ runIds: ["r-1", "r-1"] })).toMatch(/distinct|duplicate/);
+    expect(refused({ runIds: ["r-1"], force: true })).toMatch(/force/);
+    expect(executor("run-lookup").effect).toBe("read");
+    await modelHub(world());
+    const out = await lookup(Array.from({ length: 50 }, (_, i) => `run-${String(i).padStart(3, "0")}-${"x".repeat(110)}`));
+    expect(out["counts"].unknown).toBe(50);
   });
 });
 

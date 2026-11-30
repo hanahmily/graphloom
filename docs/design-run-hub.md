@@ -495,6 +495,14 @@ directory reports `alreadyPurged` and still removes a leftover ownership record 
 marks the entry. When the index no longer lists the submission the files are
 removed anyway and the reply carries `indexError`. `--dry-run` removes nothing and
 reports, per submission, the state directory, worktree, branch and their disk use;
+it makes every check the purge makes, so a worktree with uncommitted changes, a
+branch with extra commits or a live controller is refused in a dry run as it would
+be in the purge (with `--force` it reports what a forced purge would remove). A
+dry run can therefore print `refused` lines and exit 1, as the purge does.
+Failures after those checks (removing the worktree, an update-ref race,
+permissions while removing the tree) cannot be previewed. A run whose repository
+directory no longer exists has nothing to unregister: the dry run and the purge
+skip the git steps and never recreate the directory;
 `--json` prints the replies.
 
 After a purge, `hub inspect` (and `GET /v1/submissions/:id`) answers `410` with

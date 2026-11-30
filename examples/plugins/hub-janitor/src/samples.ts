@@ -8,12 +8,12 @@
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { APPLY_STAGE, EXECUTOR_PREFIX, GIB, INSPECT_STAGE, PLAN_STAGE, REPORT_STAGE, type WriteOperation } from "./constants.js";
-import { inspectState, type InventoryCategory, type Payload, type State } from "./observations.js";
+import { inspectState, type CandidateCategory, type Payload, type RunState, type State } from "./observations.js";
 import { plan as makePlan, type Plan } from "./plan.js";
 import { applyRecord, buildReport } from "./report.js";
 import { parseProfile, type Profile } from "./profile.js";
 import { batchesOf, OUTCOMES, parseWrite, type Batch, type WriteResult } from "./writes.js";
-import { parseObservations } from "./observations.js";
+import { RUN_STATES, parseObservations } from "./observations.js";
 
 export const OBSERVED_AT = "2026-11-30T03:00:00.000Z";
 export const DEFAULT_PROFILE: Profile = parseProfile({ name: "hub-janitor", apply: false });
@@ -29,12 +29,26 @@ export interface World {
   freeGiB?: number;
   diskProblem?: string;
   /** Entries by inventory category; absent means none. */
-  inventories?: Partial<Record<InventoryCategory, (LiveEntry | ArchivedEntry)[]>>;
+  inventories?: Partial<Record<CandidateCategory, (LiveEntry | ArchivedEntry)[]>>;
   /** Categories whose hub window was not complete. */
-  incompleteWindows?: InventoryCategory[];
+  incompleteWindows?: CandidateCategory[];
   /** Categories the executor cut (what matched is more than what is listed). */
-  cut?: Partial<Record<InventoryCategory, number>>;
+  cut?: Partial<Record<CandidateCategory, number>>;
+  /** What the hub's purge dry run says per submission id (absent: it would purge it, 4096 bytes). */
+  previews?: Record<string, PreviewSpec>;
+  /** The hub could not be relied on during the preview calls: nothing is answered, with this problem. */
+  previewHubProblem?: string;
+  /** What the hub says each run is, by run id (absent: unknown, not held by the hub). */
+  runStates?: Record<string, RunState>;
+  /** The hub could not be relied on during the run lookups: nothing is answered, with this problem. */
+  lookupHubProblem?: string;
 }
+
+/** How the hub's purge dry run answers one id, in the executor's own words. */
+export type PreviewSpec =
+  | { outcome: "would-remove" | "already-purged"; bytes?: number }
+  | { refused: string; status?: number }
+  | { timedOut: true };
 
 /** Some candidates in every category, a container to remove and two to leave. */
 export const HAPPY_WORLD: World = {
@@ -45,6 +59,7 @@ export const HAPPY_WORLD: World = {
       { id: "c0ffee01", name: "gl-run-succ-1-exec", run: "run-succ-1", createdAt: "2026-11-27 10:15:32 +0000 UTC", state: "exited" },
       { id: "c0ffee02", name: "gl-run-live-exec", run: "run-live-1", createdAt: "2026-11-27 11:00:00 +0000 UTC", state: "exited" },
       { id: "c0ffee03", name: "gl-run-succ-2-exec", run: "run-succ-2", createdAt: "2026-11-27 12:00:00 +0000 UTC", state: "running" },
+      { id: "c0ffee04", name: "gl-run-old-1-exec", run: "run-old-1", createdAt: "2026-11-27 13:00:00 +0000 UTC", state: "exited" },
     ],
   },
   freeGiB: 120,
@@ -63,13 +78,14 @@ export const HAPPY_WORLD: World = {
     purge: [
       { id: "s-old-1", runId: "run-old-1", state: "succeeded", archivedAt: "2026-08-15T00:00:00.000Z", graph: "release" },
       { id: "s-old-2", runId: "run-old-2", state: "failed", archivedAt: "2026-08-20T00:00:00.000Z", graph: "release" },
+      { id: "s-old-3", runId: "run-old-3", state: "succeeded", archivedAt: "2026-08-25T00:00:00.000Z", graph: "hello", rehearsal: true },
     ],
-    dockerLive: [
-      { id: "s-succ-1", runId: "run-succ-1", state: "succeeded", updatedAt: "2026-11-01T10:00:00.000Z", graph: "release" },
-      { id: "s-succ-2", runId: "run-succ-2", state: "succeeded", updatedAt: "2026-11-10T08:30:00.000Z", graph: "pr-review" },
-    ],
-    dockerArchived: [{ id: "s-old-1", runId: "run-old-1", state: "succeeded", archivedAt: "2026-08-15T00:00:00.000Z", graph: "release" }],
   },
+  // The oldest two purge candidates the hub would purge; the third has a rehearsal's dirty worktree, which the hub refuses.
+  previews: {
+    "s-old-3": { refused: "cannot delete run run-old-3: its worktree has uncommitted changes (GREETING.txt); the janitor never forces", status: 409 },
+  },
+  runStates: { "run-succ-1": "live-terminal-drained", "run-succ-2": "live-terminal-drained", "run-live-1": "live-nonterminal", "run-old-1": "archived" },
 };
 
 /** Docker down, a hub window that hides older runs, a low disk, and a hub that warns. */
@@ -102,7 +118,7 @@ const hubOf = (world: World): Payload => {
     : { reachable: false, problem: hub.problem ?? "the hub did not answer" };
 };
 
-function inventoryPayload(world: World, key: InventoryCategory, input: Payload): Payload {
+function inventoryPayload(world: World, key: CandidateCategory, input: Payload): Payload {
   const at = world.observedAt ?? OBSERVED_AT;
   const scope = input["scope"] as string;
   const entries = (world.inventories?.[key] ?? []).map((e) => ({ ...e, rehearsal: e.rehearsal === true, ...(scope === "live" ? { drained: true } : {}) }));
@@ -115,6 +131,35 @@ function inventoryPayload(world: World, key: InventoryCategory, input: Payload):
     counts: { matched: entries.length + cut, returned: entries.length },
     ...(cut > 0 ? { truncated: { matched: entries.length + cut, returned: entries.length, reasons: ["limit"] } } : {}),
   };
+}
+
+/** A hub-purge-preview result for `ids`, as the executor words it (`items` in the order asked). */
+export function previewPayload(world: World, ids: readonly string[]): Payload {
+  const at = world.observedAt ?? OBSERVED_AT;
+  if (world.previewHubProblem !== undefined) return { operation: "hub-purge-preview", observedAt: at, hub: { reachable: false, problem: world.previewHubProblem }, items: [], totalBytes: 0, notAttempted: ids.length };
+  let totalBytes = 0;
+  const items = ids.map((id): Payload => {
+    const spec = world.previews?.[id] ?? { outcome: "would-remove" as const };
+    if ("timedOut" in spec) return { id, outcome: "refused", timedOut: true, reason: "hub timed out after 30000 ms" };
+    if ("refused" in spec) return { id, outcome: "refused", status: spec.status ?? 409, reason: spec.refused };
+    const bytes = spec.bytes ?? (spec.outcome === "already-purged" ? 0 : 4096);
+    totalBytes += bytes;
+    return { id, outcome: spec.outcome, runId: `run-${id}`, bytes, worktree: spec.outcome === "would-remove" };
+  });
+  return { operation: "hub-purge-preview", observedAt: at, hub: { reachable: true }, totalBytes, notAttempted: 0, items };
+}
+
+/** A run-lookup result for `runIds`, as the executor words it. */
+export function lookupPayload(world: World, runIds: readonly string[]): Payload {
+  const at = world.observedAt ?? OBSERVED_AT;
+  const counts: Record<string, number> = Object.fromEntries(RUN_STATES.map((state) => [state, 0]));
+  if (world.lookupHubProblem !== undefined) return { operation: "run-lookup", observedAt: at, hub: { reachable: false, problem: world.lookupHubProblem }, counts, items: [], notAttempted: runIds.length };
+  const items = runIds.map((runId): Payload => {
+    const state = world.runStates?.[runId] ?? "unknown";
+    counts[state] = (counts[state] ?? 0) + 1;
+    return { runId, known: state !== "unknown", state, ...(state === "unknown" ? { reason: `run ${runId} is not known to this hub (the container may belong to another hub)` } : {}) };
+  });
+  return { operation: "run-lookup", observedAt: at, hub: { reachable: true }, counts, items, notAttempted: 0 };
 }
 
 /** The inspect stage's payloads for a world, in the order the stage's jobs run (the sequence is the plugin's own `inspectState`). */
@@ -147,7 +192,9 @@ export function inspectPayloads(world: World, profile: Profile = DEFAULT_PROFILE
           : { operation: "docker-list", observedAt: at, docker: { available: false, problem: docker.problem ?? "docker not found on PATH" }, containers: [], total: 0 });
         break;
       default:
-        out.push(inventoryPayload(world, key, input));
+        if (key.startsWith("purge-preview-")) out.push(previewPayload(world, input["ids"] as string[]));
+        else if (key.startsWith("run-lookup-")) out.push(lookupPayload(world, input["runIds"] as string[]));
+        else out.push(inventoryPayload(world, key as CandidateCategory, input));
     }
   }
 }
@@ -207,7 +254,7 @@ export interface Run {
 /** Everything a run of `world` under `profile` produces, for a write behaviour (`outcomes` per batch index). */
 export function runOf(world: World, profile: Profile = DEFAULT_PROFILE, outcomes: Record<number, ItemOutcome[]> = {}, writeHub?: Payload): Run {
   const payloads = inspectPayloads(world, profile);
-  const observations = parseObservations(payloads);
+  const observations = parseObservations(payloads, profile);
   const plan = makePlan(observations, profile);
   const batches = profile.apply ? batchesOf(plan) : [];
   const writes = batches.map((b, i) => writePayload(b, outcomes[i], writeHub));
@@ -221,7 +268,7 @@ export function runOf(world: World, profile: Profile = DEFAULT_PROFILE, outcomes
 
 /** A complete evidence list for a run: inspect, plan record, writes, apply record and report record. */
 export function fullEvidence(run: Run): EvidenceRecord[] {
-  const observations = parseObservations(run.payloads);
+  const observations = parseObservations(run.payloads, run.profile);
   return [
     ...inspectEvidence(run.payloads),
     recordEvidence(PLAN_STAGE, "plan", run.plan),

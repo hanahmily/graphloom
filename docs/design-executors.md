@@ -206,14 +206,14 @@ How the package behaves:
   fails the same way.
 
 `@graphloom/executor-hub-maintenance` (`executors/hub-maintenance`) serves the
-[hub-janitor graph](design-hub-janitor.md) with ten typed operations on the host
+[hub-janitor graph](design-hub-janitor.md) with eleven typed operations on the host
 a run hub lives on. None takes a command, a path or a query; every id is
 `graphloom.hub-maintenance/<operation>` at version `1`, with capabilities
 `host:hub` and `host:docker`. The package talks to the host's Docker and to the
 hub's Unix socket, so it declares `isolation: "unrestricted"` and is served only
 on the operator's grant, in two keys:
 
-- `hubMaintenance.allowUnrestricted` in the runner config serves the seven read
+- `hubMaintenance.allowUnrestricted` in the runner config serves the eight read
   ids. Without it a job for any of them fails with `CLI runner does not serve
   executor <id>: set hubMaintenance.allowUnrestricted to true in the runner
   config to serve the hub maintenance executors`.
@@ -236,10 +236,11 @@ on the operator's grant, in two keys:
 | `disk-usage` | read | Total and free bytes of the file system holding the hub's state directory (`GRAPHLOOM_HUB_STATE`, `statfs`) | none |
 | `docker-list` | read | Containers carrying the runner's `graphloom.run` label (`docker ps -a`), with state, creation time and run id | cut to the 16 KiB payload |
 | `run-inventory` | read | Hub submissions (`scope: "live"`) or archive entries (`"archived"`) last updated or archived before an instant, filtered by state, rehearsal, `graph`/`notGraph`, oldest first, with whether the hub's window was complete | `limit` 500 (default 100) |
-| `hub-purge-preview` | read | A dry run of a purge (`{ dryRun: true }`) per id: `would-remove`, `already-purged` or `refused`, and bytes | 20 ids |
+| `hub-purge-preview` | read | A dry run of a purge (`{ dryRun: true }`) per id: `would-remove`, `already-purged` or `refused` (the hub's dry run makes the purge's own checks, so a worktree with uncommitted changes, extra branch commits or a live controller is `refused`, its reason with the hub's `pass force` advice replaced as for `hub-purge`), and bytes | 20 ids |
+| `run-lookup` | read | What the hub says each run id is: `live-terminal-drained`, `live-terminal-undrained`, `live-nonterminal`, `archived`, `purged` or `unknown` (with `known` and, for `unknown`, a `reason`), per-state `counts`, `notAttempted` when the hub could not be relied on. The same lookup `docker-remove` makes before every removal (the hub's detail route, which resolves run ids: a live submission, 404 for an archived one and 410 once purged, then the archive index read once per call), so a state it calls drained, archived or purged is one `docker-remove` accepts | 50 run ids |
 | `record` | read | Echoes a label and a JSON value into evidence, so a graph can record a computed plan or report | 12,000 bytes, 8 levels |
 | `hub-archive` | write | Archives each named submission (`POST /v1/submissions/:id/archive`) after re-reading it: still in the state and at the `updatedAt` the plan saw, terminal, launch drained, and not the janitor's own run | 50 items |
-| `hub-purge` | write | Purges each named archived submission's run files (`POST /v1/submissions/:id/purge`, always the body `{}`) when its archive entry exists, is unpurged and was archived before the plan's cutoff | 20 items |
+| `hub-purge` | write | Purges each named archived submission's run files (`POST /v1/submissions/:id/purge`, always the body `{}`) when its archive entry exists, is unpurged and was archived before the plan's cutoff; a purge of an entry whose files are already gone is `purged` (reason "no files on disk"), and `already` only for an earlier `purgedAt` | 20 items |
 | `docker-remove` | write | `docker rm -v <id>` of each named container after inspecting it: labelled `graphloom.run`, stopped (exited, created or dead), its run known to the hub as terminal with no live launch, and not the janitor's own | 50 ids |
 
 Every result payload is bounded to 16 KiB; a list that does not fit is cut
@@ -289,7 +290,7 @@ the scenario has no recording for fails the job and is logged. It needs no
 
 `createCliRunner` (`apps/graphloom/src/cli-runner.ts`) takes it as its last
 parameter, `hubMaintenanceModule`: the stand-in's module path, which a
-rehearsal always passes. Given one, the runner serves all ten ids from it,
+rehearsal always passes. Given one, the runner serves all eleven ids from it,
 unrestricted, whatever the runner config says; without one it serves the real
 package only per the two keys above. The earlier module parameters
 (`commandModule`, `githubModule`) are supported parameters in the same way,

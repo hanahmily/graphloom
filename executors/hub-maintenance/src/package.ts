@@ -12,6 +12,7 @@ export const HUB_MAINTENANCE_READ_EXECUTOR_IDS = [
   "graphloom.hub-maintenance/docker-list",
   "graphloom.hub-maintenance/run-inventory",
   "graphloom.hub-maintenance/hub-purge-preview",
+  "graphloom.hub-maintenance/run-lookup",
   "graphloom.hub-maintenance/record",
 ] as const;
 

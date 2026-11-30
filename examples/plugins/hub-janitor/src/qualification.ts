@@ -81,6 +81,11 @@ const swapped = (() => {
   const payloads = inspectPayloads(HAPPY_WORLD);
   return [payloads[0]!, payloads[2]!, payloads[1]!, ...payloads.slice(3)];
 })();
+// The preview of the purge candidates must come after the inventories, so a swapped pair of observations is a wrong sequence.
+const previewBeforeInventory = (() => {
+  const payloads = inspectPayloads(HAPPY_WORLD);
+  return [...payloads.slice(0, 9), payloads[10]!, payloads[9]!, ...payloads.slice(11)];
+})();
 const unreachableHealth = (() => {
   const payloads = inspectPayloads(HAPPY_WORLD).map((p) => ({ ...p }));
   delete payloads[0]!["observedAt"];
@@ -95,6 +100,9 @@ export const QUALIFICATION_CASES: readonly QualificationCase[] = [
   observed("nothing observed yet", [], "inconclusive"),
   observed("inventories still to run", inspectEvidence(inspectPayloads(HAPPY_WORLD).slice(0, 6)), "inconclusive"),
   observed("probes out of order", inspectEvidence(swapped), "failed"),
+  observed("the purge preview and the run lookup still to run", inspectEvidence(inspectPayloads(HAPPY_WORLD).slice(0, 10)), "inconclusive"),
+  observed("the preview taken before the inventory it previews", inspectEvidence(previewBeforeInventory), "failed"),
+  observed("a hub that refuses every purge and cannot answer the lookups is an observation", inspectEvidence(inspectPayloads({ ...HAPPY_WORLD, previewHubProblem: "hub answered 503", lookupHubProblem: "hub answered 503" })), "passed"),
   observed("hub-health without a clock", inspectEvidence(unreachableHealth), "failed"),
   observed("a profile the plugin refuses", inspectEvidence(inspectPayloads(HAPPY_WORLD)), "failed", { name: "x", docker: { minAgeHour: 1 } }),
   { validatorId: "observations-complete", name: "no profile", evidence: inspectEvidence(inspectPayloads(HAPPY_WORLD)), expected: "inconclusive" },
@@ -105,6 +113,11 @@ export const QUALIFICATION_CASES: readonly QualificationCase[] = [
   planned("a run archived that no inventory listed", rewrite(full(reportOnly), PLAN_STAGE, "plan", (d) => ({ ...d, archive: [...(d["archive"] as unknown[]), { id: "s-not-listed", expectState: "succeeded", expectUpdatedAt: "2026-11-01T00:00:00.000Z" }] })), "failed"),
   planned("a planned archive missing", rewrite(full(reportOnly), PLAN_STAGE, "plan", (d) => ({ ...d, archive: (d["archive"] as unknown[]).slice(1) })), "failed"),
   planned("a container no run owns", rewrite(full(reportOnly), PLAN_STAGE, "plan", (d) => ({ ...d, dockerRemove: [...(d["dockerRemove"] as unknown[]), "c0ffee02"] })), "failed"),
+  planned("a purge the hub's own dry run refuses, taking a slot", rewrite(full(reportOnly), PLAN_STAGE, "plan", (d) => ({ ...d, purge: [...(d["purge"] as unknown[]), { id: "s-old-3" }] })), "failed"),
+  planned("a refused purge skipped and the next candidate taken is the plan", full(runOf({ ...HAPPY_WORLD, previews: { "s-old-1": { refused: "cannot delete run run-old-1: its worktree has uncommitted changes (a); the janitor never forces" } } }, parseProfile(REPORT_ONLY))), "passed"),
+  planned("a purge dropped although the hub would do it", rewrite(full(reportOnly), PLAN_STAGE, "plan", (d) => ({ ...d, purge: (d["purge"] as unknown[]).slice(1) })), "failed"),
+  planned("a container whose run the lookup says is still live", rewrite(full(reportOnly), PLAN_STAGE, "plan", (d) => ({ ...d, dockerRemove: [...(d["dockerRemove"] as unknown[]), "c0ffee02"] })), "failed"),
+  planned("a container of an archived run the lookup found (it is in no inventory)", full(runOf({ ...HAPPY_WORLD, runStates: { ...HAPPY_WORLD.runStates, "run-succ-1": "purged" } }, parseProfile(REPORT_ONLY))), "passed"),
   planned("a purge cutoff moved, which would let the executor purge younger runs", rewrite(full(reportOnly), PLAN_STAGE, "plan", (d) => ({ ...d, purgeBefore: "2099-01-01T00:00:00.000Z" })), "failed"),
   planned("a plan over the cap", rewrite(full(reportOnly), PLAN_STAGE, "plan", (d) => ({ ...d, purge: [...(d["purge"] as unknown[]), ...(d["purge"] as unknown[])] })), "failed"),
   planned("the plan not recorded", without(full(reportOnly), PLAN_STAGE, "plan"), "inconclusive"),
@@ -129,6 +142,8 @@ export const QUALIFICATION_CASES: readonly QualificationCase[] = [
   reported("the report recomputed from the evidence", full(reportOnly), "passed", REPORT_ONLY),
   reported("an applied run's report", full(mixed(applying)), "passed", APPLYING),
   reported("a degraded world's report", full(runOf(DEGRADED_WORLD, parseProfile(REPORT_ONLY))), "passed"),
+  reported("a report that hides the purge the hub refused", rewrite(full(reportOnly), REPORT_STAGE, "report", (d) => { const { purgeBlocked: _p, ...rest } = d; void _p; return rest; }), "failed", REPORT_ONLY),
+  reported("a report whose headline says nothing was blocked", rewrite(full(reportOnly), REPORT_STAGE, "report", (d) => ({ ...d, headline: "report-only: would archive 7, purge 2 and remove 2 container(s); no findings" })), "failed", REPORT_ONLY),
   reported("the report not recorded", without(full(reportOnly), REPORT_STAGE, "report"), "inconclusive"),
   reported("a report that says nothing was archived when the executor did", rewrite(full(mixed(applying)), REPORT_STAGE, "report", (d) => ({ ...d, result: { ...(d["result"] as Record<string, unknown>), archived: [] } })), "failed", APPLYING),
   reported("a report missing its findings", rewrite(full(reportOnly), REPORT_STAGE, "report", (d) => { const { findings: _f, ...rest } = d; void _f; return rest; }), "failed", REPORT_ONLY),

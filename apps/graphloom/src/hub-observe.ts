@@ -66,6 +66,12 @@ export function snapshotOf(state: DurableRunState, observedAt: string): MonitorS
   for (const session of state.agentSessions ?? []) activity.push({
     id: `session:${session.operationId}`, observedAt: session.settledAt, kind: "job-settled", summary: `${session.stageId}: ${session.status}${session.summary ? ` — ${session.summary}` : ""}`,
   });
+  // A succeeded run hides its blocker (nothing blocks it), yet what the graph said as it completed (a headline of what it
+  // did, for a graph that has no agent to speak) is the one line an operator wants: show it as the run's last line.
+  const completion = state.status === "succeeded" && state.blocker !== undefined && state.blocker.trim() !== "" && state.blocker !== "none" ? state.blocker : undefined;
+  // Dated by the run's latest recorded settle time (the hub's merge uses the submission's own `updatedAt`), never by when it is drawn.
+  const settledAt = [...(state.agentSessions ?? []).map((session) => session.settledAt), ...(state.remedies ?? []).map((remedy) => remedy.at)].sort().at(-1) ?? observedAt;
+  if (completion !== undefined) activity.push({ id: "run-settled", observedAt: settledAt, kind: "run-complete", summary: `${state.stopReason ?? "complete"}: ${completion}` });
   activity.sort((a, b) => a.observedAt.localeCompare(b.observedAt));
   const metrics: MonitorMetric[] = [{
     id: "model-calls", label: "Recorded model calls", value: stats.agentInvocations.total ?? null,
@@ -201,8 +207,10 @@ export function withHubSnapshot(snapshot: MonitorSnapshot | undefined, submissio
   // What the latest finished launch's cgroup recorded at its end (§6.2): its peak once the live cgroup is gone.
   const usage = withRecordedMemory(base.usage, submission);
   const record = submission.lastLaunchMemory;
+  // The run-complete line is dated by the hub's own record of when the submission succeeded.
+  const activity = base.activity?.map((event) => (event.id === "run-settled" && submission.state === "succeeded" ? { ...event, observedAt: submission.updatedAt } : event));
   return {
-    ...base, frameId: `${base.frameId}:hub:${submission.updatedAt}`, observedAt: now,
+    ...base, ...(activity !== undefined ? { activity } : {}), frameId: `${base.frameId}:hub:${submission.updatedAt}`, observedAt: now,
     ...(usage !== undefined ? { usage } : {}),
     run: { ...base.run, ...(base.run.graph === undefined && request.graph !== undefined ? { graph: request.graph } : {}), ...(superseded !== undefined ? { status: submission.state } : {}), submissionId: submission.id, nextEligibleAt: submission.eligibleAt ?? null, blocker },
     sources: [

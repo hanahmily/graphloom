@@ -24,13 +24,16 @@ import {
   INSPECT_STAGE,
   PLAN_STAGE,
   PRIVATE_STATE_SCHEMA,
+  EXECUTOR_PREFIX,
   READ_GRANT,
+  READ_OPERATIONS,
   REPORT_STAGE,
   REQUIREMENT_APPLY,
   REQUIREMENT_OBSERVATIONS,
   REQUIREMENT_PLAN,
   REQUIREMENT_REPORT,
   WRITE_GRANT,
+  WRITE_OPERATIONS,
   executorPin,
   type ReadOperation,
   type WriteOperation,
@@ -41,6 +44,7 @@ import { parseProfile, type Profile } from "./profile.js";
 import { applyRecord, buildReport } from "./report.js";
 import { asRecorded, hasRecord, loadApplied, loadInspected, loadProfile } from "./run-data.js";
 import { stagePayloads } from "./observations.js";
+import { outcomesOf } from "./writes.js";
 import { applyMatchesPlanValidator, observationsCompleteValidator, planRecordedValidator, reportValidator } from "./validators.js";
 import type { Batch } from "./writes.js";
 
@@ -94,8 +98,9 @@ const definition: GraphDefinition = {
     { requirementId: REQUIREMENT_REPORT, validatorId: "report", version: "1" },
   ],
   // No agent job exists, so the allowance is the smallest legal declaration (every budget is positive and the
-  // reserve is below the allowance). The jobs budget covers the longest run: 12 inspect jobs, the plan record, up
-  // to three write batches, the apply record and the report record, with room for retries after a resume.
+  // reserve is below the allowance). The jobs budget covers the longest run: 15 inspect jobs (4 probes, 6 inventories,
+  // up to 3 purge previews, up to 2 run lookups), the plan record, up to three write batches, the apply record and the
+  // report record: 21 jobs, with room for retries after a resume.
   defaultBudgets: { agentInvocations: 2, recoveryReserve: 1, jobs: 64 },
 };
 
@@ -142,7 +147,17 @@ export function advanceJanitor(view: RunView): GraphDecision {
     return stop({ reason: "incompatible task", blocker: profile.reason, retryable: false }, "reject a task without a usable profile");
   }
   const stage = definition.stages.find((s) => !s.requirementIds.every((id) => view.receipts.some((r) => r.stageId === s.id && r.requirementId === id && r.valid)) || view.openAttempt?.[s.id] === true);
-  if (stage === undefined) return stop({ reason: "complete", blocker: "none" }, "every stage holds valid receipts");
+  if (stage === undefined) {
+    // The controller keys a completion on the reason "complete", so the headline rides in the blocker, the one free-text
+    // field a succeeded run keeps (`graphloom inspect` shows it, and the hub's activity panel as the run's last line).
+    const headline = completionHeadline(view);
+    return stop({ reason: "complete", blocker: headline }, headline);
+  }
+
+  // The first decision of a run, and every one after: the executors the profile needs must be served. A hub pins
+  // runner.json at submission, so a missing grant cannot be mended by a resume: say so before any job.
+  const unserved = unservedStop(view, profile.value);
+  if (unserved !== undefined) return unserved;
 
   const failed = lastFailure(view, stage.id);
   if (failed !== undefined) return onFailure(view, stage.id, failed);
@@ -174,7 +189,9 @@ function advancePlan(view: RunView): GraphDecision {
   if (!inspected.ok) return supervise({ reason: `cannot plan: ${inspected.reason}`, evidenceRefs: refs(view) }, "escalate a plan with no usable observations");
   if (!hasRecord(view.evidence, PLAN_STAGE, "plan")) {
     const p = inspected.value.plan;
-    return send(view, readJob(PLAN_STAGE, "record", `Record the plan: ${p.archive.length} archive, ${p.purge.length} purge, ${p.dockerRemove.length} container removal(s)`, { label: "plan", data: asRecorded(p) }), "record the plan");
+    const blocked = p.candidates.purge?.blocked ?? 0;
+    const what = `${p.archive.length} archive, ${p.purge.length} purge${blocked > 0 ? ` (${blocked} more blocked by the hub)` : ""}, ${p.dockerRemove.length} container removal(s), ${p.findings.length} finding(s)`;
+    return send(view, readJob(PLAN_STAGE, "record", `Record the plan: ${what}`, { label: "plan", data: asRecorded(p) }), `record the plan: ${what}`);
   }
   return settle(view, PLAN_STAGE, REQUIREMENT_PLAN);
 }
@@ -191,7 +208,11 @@ function advanceApply(view: RunView): GraphDecision {
   }
   if (!hasRecord(view.evidence, APPLY_STAGE, "apply")) {
     const data = applyRecord(plan, profile, applied.batches, applied.results);
-    return send(view, readJob(APPLY_STAGE, "record", profile.apply ? "Record what the write executors reported" : "Record that this run is report-only", { label: "apply", data: asRecorded(data) }), "record the apply outcome");
+    const outcomes = outcomesOf(applied.results);
+    const what = profile.apply
+      ? `archived ${outcomes.acted["hub-archive"].length}, purged ${outcomes.acted["hub-purge"].length}, removed ${outcomes.acted["docker-remove"].length} container(s); ${outcomes.unknown.length} unknown, ${outcomes.refused.length} refused, ${outcomes.failed.length} failed`
+      : `report-only: would archive ${plan.archive.length}, purge ${plan.purge.length}, remove ${plan.dockerRemove.length} container(s)`;
+    return send(view, readJob(APPLY_STAGE, "record", `Record the apply outcome: ${what}`, { label: "apply", data: asRecorded(data) }), `record the apply outcome: ${what}`);
   }
   return settle(view, APPLY_STAGE, REQUIREMENT_APPLY);
 }
@@ -203,7 +224,7 @@ function advanceReport(view: RunView): GraphDecision {
   if (!hasRecord(view.evidence, REPORT_STAGE, "report")) {
     const applied = loadApplied(view.evidence, plan);
     const data = buildReport(observations, plan, profile, applied.results);
-    return send(view, readJob(REPORT_STAGE, "record", "Record the report", { label: "report", data: asRecorded(data) }), "record the report");
+    return send(view, readJob(REPORT_STAGE, "record", `Record the report: ${String(data["headline"])}`, { label: "report", data: asRecorded(data) }), "record the report");
   }
   return settle(view, REPORT_STAGE, REQUIREMENT_REPORT);
 }
@@ -224,10 +245,6 @@ function writeJob(batch: Batch): JobSpec {
 function send(view: RunView, job: JobSpec, summary: string): GraphDecision {
   if (view.budgets.jobs <= 0) return stop({ reason: "budgets exhausted", blocker: "no jobs left", retryable: false }, `cannot ${summary}`);
   const known = view.executors?.find((e) => e.id === job.executor?.id);
-  if (known !== undefined && known.effectGranted === false) {
-    const grant = job.effect === "write" ? WRITE_GRANT : READ_GRANT;
-    return stop({ reason: `the runner config does not grant ${job.executor!.id}: ${grant} is not set`, blocker: `set ${grant} to true in the runner config, then resume the run`, retryable: true }, `stop: ${grant} is not granted`);
-  }
   const problem = known?.inputShape !== undefined ? jsonSchemaProblem(known.inputShape.schema, job.input) : undefined;
   if (problem !== undefined) {
     return supervise({ reason: `the input to ${summary} does not fit what ${job.executor!.id} declares: ${problem}`, evidenceRefs: refs(view) }, `escalate: the input to ${summary} does not fit`);
@@ -253,17 +270,58 @@ function lastFailure(view: RunView, stageId: string): { record: EvidenceRecord; 
   return undefined;
 }
 
-/** An unserved executor stops the run naming the runner config key (a resume asks again); any other failed job goes to the supervisor. */
+/** An unserved executor stops the run naming the runner config key; any other failed job goes to the supervisor. */
 function onFailure(view: RunView, stageId: string, failure: { record: EvidenceRecord; summary: string }): GraphDecision {
-  const grant = /hubMaintenance\.(allowUnrestricted|allowWrites)/.exec(failure.summary)?.[0];
   if (/does not serve executor/.test(failure.summary)) {
-    const key = grant ?? READ_GRANT;
-    return stop(
-      { reason: `the runner does not serve the hub maintenance executors: ${key} is not set`, blocker: `set ${key} to true in the runner config, then resume the run. ${clip(failure.summary, 240)}`, evidenceRefs: [failure.record.ref], retryable: true },
-      `stop: ${key} is not granted`,
-    );
+    const named = /hubMaintenance\.(allowUnrestricted|allowWrites)/.exec(failure.summary)?.[0] ?? READ_GRANT;
+    return grantStop([named], [], [failure.record.ref], clip(failure.summary, 200));
   }
   return supervise({ reason: `a ${stageId} job failed: ${clip(failure.summary)}`, evidenceRefs: [failure.record.ref] }, `escalate a failed ${stageId} job`);
+}
+
+// ---------------------------------------------------------------------------
+// Grants
+
+/**
+ * The stop for executors the runner does not serve. The stop is FINAL (`retryable: false`): a hub pins runner.json
+ * (its digest) when it accepts a submission and refuses `hub resume` once the file changed ("pinned runtime
+ * configuration changed"), and no resume flag lifts that, so a retryable stop would promise a resume that cannot
+ * succeed. The remedy is a new run: fix runner.json, then submit again under a different key.
+ */
+function grantStop(keys: readonly string[], ids: readonly string[], evidenceRefs: string[] = [], detail = ""): GraphDecision {
+  const keysText = keys.join(" and ");
+  const blocker =
+    `Set ${keysText} to true in the runner config (runner.json), then submit a NEW run: a hub pins runner.json when it accepts a submission and refuses to resume one after the file changes ` +
+    `("pinned runtime configuration changed"), so resuming this run cannot work. For a same-day retry of the daily housekeeping run use a different key suffix ` +
+    `(loop:hub-housekeeping:day:<date>:1 instead of :0).${ids.length > 0 ? ` Not served: ${ids.map((id) => id.replace(EXECUTOR_PREFIX, "")).join(", ")}.` : ""}${detail !== "" ? ` ${detail}` : ""}`;
+  return stop(
+    { reason: `the runner config does not serve the hub maintenance executors: ${keysText} not set in runner.json`, blocker, ...(evidenceRefs.length > 0 ? { evidenceRefs } : {}), retryable: false },
+    `stop before any job: ${keysText} not granted`,
+  );
+}
+
+/** The executors the profile needs that the run's executor view does not serve (absent, or present with its effect withheld): the read ids always, the write ids with apply on. */
+function unservedStop(view: RunView, profile: Profile): GraphDecision | undefined {
+  // A runner that describes no executors says nothing about any: the controller's own refusal then applies.
+  if (view.executors === undefined) return undefined;
+  const served = (operation: ReadOperation | WriteOperation): boolean => {
+    const found = view.executors!.find((e) => e.id === executorPin(operation).id);
+    return found !== undefined && found.effectGranted !== false;
+  };
+  const missingReads = READ_OPERATIONS.filter((operation) => !served(operation));
+  const missingWrites = profile.apply ? WRITE_OPERATIONS.filter((operation) => !served(operation)) : [];
+  if (missingReads.length === 0 && missingWrites.length === 0) return undefined;
+  // allowWrites needs allowUnrestricted: with the read ids unserved both keys are named for an applying profile.
+  const keys = [...(missingReads.length > 0 ? [READ_GRANT] : []), ...(missingWrites.length > 0 ? [WRITE_GRANT] : [])];
+  return grantStop(keys, [...missingReads, ...missingWrites].map((operation) => executorPin(operation).id));
+}
+
+/** `janitor: ` and the report's headline, for the run's last decision, or `complete` when the evidence cannot be read. */
+function completionHeadline(view: RunView): string {
+  const inspected = loadInspected(view.evidence, view.config);
+  if (!inspected.ok) return "complete";
+  const { profile, observations, plan } = inspected.value;
+  return `janitor: ${String(buildReport(observations, plan, profile, loadApplied(view.evidence, plan).results)["headline"])}`;
 }
 
 export type { Payload, WriteOperation };

@@ -3,7 +3,7 @@
 
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,6 +91,21 @@ async function stoppedRun(env: Env, runId: string) {
   return report;
 }
 
+/** Every file under `dir` (relative path -> bytes as text; a directory is `null`), so a test sees names and contents. */
+async function tree(dir: string): Promise<Record<string, string | null>> {
+  const out: Record<string, string | null> = {};
+  const walk = async (current: string): Promise<void> => {
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      const rel = path.relative(dir, full);
+      if (entry.isDirectory()) { out[rel] = null; await walk(full); }
+      else out[rel] = await readFile(full, "latin1").catch(() => "(unreadable)");
+    }
+  };
+  await walk(dir);
+  return out;
+}
+
 async function branches(env: Env): Promise<string> {
   return (await env.git("branch", "--list", "graphloom/*")).stdout.trim();
 }
@@ -141,6 +156,85 @@ describe("deleting a run", () => {
     expect(await branches(env)).toContain("graphloom/committed");
     await createController().delete(committed.stateDir, { force: true });
     expect(await branches(env)).toBe("");
+  });
+
+  it("a dry run refuses what a real delete would refuse, and removes nothing", async () => {
+    const env = await makeEnv();
+    const hubStateDir = path.join(path.dirname(env.stateRoot), "hub");
+    const options = (runId: string) => ({ hubStateDir, submissionId: "s-1", runId, repoPath: env.repoPath });
+    const dirty = await stoppedRun(env, "dry-dirty");
+    await writeFile(path.join(dirty.worktreePath, "notes.md"), "unsaved\n", "utf8");
+    await expect(deleteManagedRun(dirty.stateDir, { ...options("dry-dirty"), dryRun: true })).rejects.toThrow("cannot delete run dry-dirty: its worktree has uncommitted changes (notes.md); pass force to discard them");
+    // With force a dry run reports what a forced delete would remove, and still removes nothing.
+    expect(await deleteManagedRun(dirty.stateDir, { ...options("dry-dirty"), dryRun: true, force: true })).toMatchObject({ runId: "dry-dirty", worktreePath: dirty.worktreePath });
+    expect(existsSync(dirty.stateDir) && existsSync(dirty.worktreePath)).toBe(true);
+    expect(await branches(env)).toContain("graphloom/dry-dirty");
+
+    const committed = await stoppedRun(env, "dry-committed");
+    await writeFile(path.join(committed.worktreePath, "work.md"), "work\n", "utf8");
+    await execFileAsync("git", ["add", "work.md"], { cwd: committed.worktreePath });
+    await execFileAsync("git", ["commit", "-m", "agent work"], { cwd: committed.worktreePath });
+    await expect(deleteManagedRun(committed.stateDir, { ...options("dry-committed"), dryRun: true })).rejects.toThrow("branch graphloom/dry-committed has 1 commit(s) beyond the pinned head; pass force to discard them");
+
+    const clean = await stoppedRun(env, "dry-clean");
+    expect(await deleteManagedRun(clean.stateDir, { ...options("dry-clean"), dryRun: true })).toMatchObject({ runId: "dry-clean" });
+    expect(existsSync(clean.stateDir) && existsSync(clean.worktreePath)).toBe(true);
+    expect(await branches(env)).toContain("graphloom/dry-clean");
+    // The same run is then really deleted.
+    expect(await deleteManagedRun(clean.stateDir, options("dry-clean"))).toMatchObject({ runId: "dry-clean" });
+    expect(existsSync(clean.stateDir)).toBe(false);
+  });
+
+  it("a dry run of a run whose repository directory is gone succeeds, creates nothing, and the real delete then succeeds the same way", async () => {
+    const env = await makeEnv();
+    const hubStateDir = path.join(path.dirname(env.stateRoot), "hub");
+    const options = (runId: string) => ({ hubStateDir, submissionId: "s-1", runId, repoPath: env.repoPath });
+    for (const withState of [true, false]) {
+      const runId = withState ? "repo-gone" : "repo-gone-stateless";
+      const run = await stoppedRun(env, runId);
+      if (!withState) await rm(path.join(run.stateDir, "state.json"));
+      await rm(env.repoPath, { recursive: true, force: true });
+      const before = await tree(path.dirname(env.repoPath));
+      expect(await deleteManagedRun(run.stateDir, { ...options(runId), dryRun: true })).toMatchObject({ runId });
+      expect(await deleteManagedRun(run.stateDir, { ...options(runId), dryRun: true, force: true })).toMatchObject({ runId });
+      // Nothing was created or changed: not the repository directory, not a lock file in it, not the state directory.
+      expect(existsSync(env.repoPath)).toBe(false);
+      expect(await tree(path.dirname(env.repoPath))).toEqual(before);
+      expect(await deleteManagedRun(run.stateDir, options(runId))).toMatchObject({ runId });
+      expect(existsSync(run.stateDir)).toBe(false);
+      expect(existsSync(env.repoPath)).toBe(false);
+      await mkdir(env.repoPath, { recursive: true });
+      await execFileAsync("git", ["init", "-q"], { cwd: env.repoPath });
+      await execFileAsync("git", ["-c", "user.email=t@e", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "i"], { cwd: env.repoPath });
+    }
+  });
+
+  it("a dry run of a run that never saved state removes nothing from its state directory, with or without force", async () => {
+    const env = await makeEnv();
+    const hubStateDir = path.join(path.dirname(env.stateRoot), "hub");
+    const run = await stoppedRun(env, "stateless-dry");
+    await rm(path.join(run.stateDir, "state.json"));
+    await mkdir(path.join(run.stateDir, "scratch"), { recursive: true });
+    await writeFile(path.join(run.stateDir, "scratch", "evidence.txt"), "keep me\n", "utf8");
+    await writeFile(path.join(run.stateDir, "notes.json"), "{\"a\":1}", "utf8");
+    const before = await tree(run.stateDir);
+    expect(Object.keys(before).length).toBeGreaterThan(2);
+    const options = { hubStateDir, submissionId: "s-1", runId: "stateless-dry", repoPath: env.repoPath };
+    // Without force the worktree the repository still records is a refusal, and nothing moved.
+    await expect(deleteManagedRun(run.stateDir, { ...options, dryRun: true })).rejects.toThrow("pass force to discard it");
+    expect(await tree(run.stateDir)).toEqual(before);
+    expect(await deleteManagedRun(run.stateDir, { ...options, dryRun: true, force: true })).toMatchObject({ runId: "stateless-dry" });
+    expect(await tree(run.stateDir)).toEqual(before);
+    expect(existsSync(run.worktreePath)).toBe(true);
+    expect(await branches(env)).toContain("graphloom/stateless-dry");
+    // A clean variant: no worktree or branch recorded at all, so the dry run has nothing to refuse and still touches no file.
+    const clean = await stoppedRun(env, "stateless-clean");
+    await createController().delete(clean.stateDir, { force: true });
+    await mkdir(path.join(clean.stateDir, "scratch"), { recursive: true });
+    await writeFile(path.join(clean.stateDir, "scratch", "x.txt"), "x", "utf8");
+    const cleanBefore = await tree(clean.stateDir);
+    expect(await deleteManagedRun(clean.stateDir, { ...options, runId: "stateless-clean", dryRun: true })).toMatchObject({ runId: "stateless-clean" });
+    expect(await tree(clean.stateDir)).toEqual(cleanBefore);
   });
 
   it("preserves ignored files unless deletion is explicitly forced", async () => {

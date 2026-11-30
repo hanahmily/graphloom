@@ -5,8 +5,9 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import type { EvidenceRecord, GraphDecision } from "@graphloom/sdk";
+import type { GraphDecision, RunView } from "@graphloom/sdk";
 import { advanceJanitor, batchesOf, createGraph, parseProfile, plan as makePlan, parseObservations, type Plan } from "../src/index.js";
+import { READ_OPERATIONS, WRITE_OPERATIONS } from "../src/constants.js";
 import { DEFAULT_PROFILE, DEGRADED_WORLD, HAPPY_WORLD, HUB_DOWN_WORLD, OBSERVED_AT, inspectPayloads, runOf, type Run, type World } from "../src/samples.js";
 import { scenarioOf } from "../src/rehearsal.js";
 import { drive, viewOf, type Reads } from "./driver.js";
@@ -28,15 +29,31 @@ describe("a report-only run on a world with candidates", () => {
 
   it("runs inspect, plan, apply and report and completes", () => {
     expect(decided(driven.last).type).toBe("stop");
-    expect(decided(driven.last).stop).toMatchObject({ reason: "complete", blocker: "none" });
+    expect(decided(driven.last).stop).toMatchObject({ reason: "complete" });
     expect(driven.receipts.map((r) => r.stageId)).toEqual(["inspect", "plan", "apply", "report"]);
   });
 
-  it("asks the host probes first (the hub's clock before everything), then one inventory per category, then the container lookups", () => {
+  it("ends with a decision whose reason and blocker carry the report's headline, which `graphloom inspect` and the hub's activity panel show", () => {
+    const headline = "janitor: report-only: would archive 7, purge 2 and remove 2 container(s); 1 purge(s) blocked by the hub; no findings";
+    expect(decided(driven.last).stop).toEqual({ reason: "complete", blocker: headline });
+    expect(driven.last.reason).toBe(headline);
+  });
+
+  it("asks the host probes first (the hub's clock before everything), then one inventory per category, the purge preview and the run lookup", () => {
     expect(ops(driven.jobs).slice(0, 4)).toEqual(["hub-health", "docker-health", "disk-usage", "docker-list"]);
-    expect(ops(driven.jobs).slice(4, 12)).toEqual(Array(8).fill("run-inventory"));
+    expect(ops(driven.jobs).slice(4, 10)).toEqual(Array(6).fill("run-inventory"));
+    expect(ops(driven.jobs).slice(10, 12)).toEqual(["hub-purge-preview", "run-lookup"]);
     expect(driven.jobs.filter((j) => j.stageId === "inspect")).toHaveLength(12);
     expect(ops(driven.jobs).slice(12)).toEqual(["record", "record", "record"]);
+  });
+
+  it("previews the oldest purge candidates by id (never force, never a purge), and looks up the run of each container that could go", () => {
+    const preview = driven.jobs.find((j) => j.executor!.id === `${P}hub-purge-preview`)!;
+    expect(preview.input).toEqual({ ids: ["s-old-1", "s-old-2", "s-old-3"] });
+    expect(preview).toMatchObject({ effect: "read", readOnly: true });
+    const lookup = driven.jobs.find((j) => j.executor!.id === `${P}run-lookup`)!;
+    // The stopped containers old enough (the running one is not asked about), oldest first, one run each.
+    expect(lookup.input).toEqual({ runIds: ["run-succ-1", "run-live-1", "run-old-1"] });
   });
 
   it("dispatches no write executor", () => {
@@ -55,23 +72,24 @@ describe("a report-only run on a world with candidates", () => {
       { scope: "live", before: before(30), states: ["failed"], rehearsal: false, limit: 50 },
       { scope: "live", before: before(1), states: ["succeeded", "canceled", "failed"], rehearsal: true, limit: 50 },
       { scope: "live", before: before(7), states: ["succeeded", "canceled"], rehearsal: false, graph: "hub-janitor", limit: 50 },
-      { scope: "archived", before: before(90), states: ["succeeded", "canceled", "failed"], limit: 20 },
-      { scope: "live", before: before(0), states: ["succeeded", "canceled", "failed"], limit: 500 },
-      { scope: "archived", before: before(0), states: ["succeeded", "canceled", "failed"], limit: 500 },
+      // The purge inventory is asked for the oldest 3 x maxPurgesPerRun candidates, which are then previewed.
+      { scope: "archived", before: before(90), states: ["succeeded", "canceled", "failed"], limit: 60 },
     ]);
   });
 
   it("records the plan, then that it is report-only with the would-do counts, then the report", () => {
     const records = driven.jobs.filter((j) => j.executor!.id === `${P}record`).map((j) => j.input as { label: string; data: Record<string, unknown> });
     expect(records.map((r) => r.label)).toEqual(["plan", "apply", "report"]);
-    expect(records[1]!.data).toEqual({ mode: "report-only", note: "report-only: nothing archived, purged or removed", wouldDo: { archive: 7, purge: 2, dockerRemove: 1 } });
-    expect(records[2]!.data["headline"]).toBe("report-only: would archive 7, purge 2 and remove 1 container(s); 0 finding(s)");
+    expect(records[1]!.data).toEqual({ mode: "report-only", note: "report-only: nothing archived, purged or removed", wouldDo: { archive: 7, purge: 2, dockerRemove: 2 } });
+    expect(records[2]!.data["headline"]).toBe("report-only: would archive 7, purge 2 and remove 2 container(s); 1 purge(s) blocked by the hub; no findings");
+    expect((records[2]!.data["purgeBlocked"] as { items: { id: string }[] }).items.map((i) => i.id)).toEqual(["s-old-3"]);
   });
 
   it("sends only inputs the executors' schemas allow: a bounded label, JSON data under 12,000 bytes, ISO cutoffs, no force", () => {
     for (const job of driven.jobs) {
       expect(Buffer.byteLength(JSON.stringify(job.input), "utf8")).toBeLessThan(12_300);
-      expect(JSON.stringify(job.input)).not.toMatch(/force|dryRun/i);
+      // No write executor is ever given `force` or `dryRun`; the report's note to the operator may name the flag in prose.
+      expect(JSON.stringify(job.input)).not.toMatch(/"(force|dryRun)"\s*:/i);
     }
   });
 });
@@ -110,7 +128,7 @@ describe("an applying run", () => {
 });
 
 describe("batches", () => {
-  const base = makePlan(parseObservations(inspectPayloads(HAPPY_WORLD)), DEFAULT_PROFILE);
+  const base = makePlan(parseObservations(inspectPayloads(HAPPY_WORLD), DEFAULT_PROFILE), DEFAULT_PROFILE);
   it("splits a long plan into executor-sized batches, each within its per-call cap", () => {
     const big: Plan = {
       ...base,
@@ -222,19 +240,89 @@ describe("what the executors report is what happened", () => {
 describe("an executor the runner does not serve", () => {
   const run = runOf(HAPPY_WORLD, DEFAULT_PROFILE);
   const summary = "CLI runner does not serve executor graphloom.hub-maintenance/hub-health: set hubMaintenance.allowUnrestricted to true in the runner config to serve the hub maintenance executors";
+  const allIds = [...READ_OPERATIONS, ...WRITE_OPERATIONS].map((o) => `${P}${o}`);
+  /** The executor view a runner reports: the ids it serves (and an unrelated command executor, always). */
+  const served = (ids: string[], granted = true): NonNullable<RunView["executors"]> => [
+    { id: "graphloom.command/run", effect: "write", effectGranted: true },
+    ...ids.map((id) => ({ id, effect: (WRITE_IDS.includes(id) ? "write" : "read") as "write" | "read", effectGranted: granted })),
+  ];
+  const READS = allIds.filter((id) => !WRITE_IDS.includes(id));
 
-  it("stops with a retryable stop that names the runner config key", () => {
+  it("stops before ANY job when the runner serves no hub maintenance id: the stop names the key and the remedy is a new run", () => {
+    const driven = drive({ config: REPORT_ONLY, reads: readsOf(run), executors: served([]) });
+    const stop = decided(driven.last).stop!;
+    expect(driven.last.action.type).toBe("stop");
+    expect(driven.jobs).toEqual([]);
+    expect(stop.reason).toContain("hubMaintenance.allowUnrestricted");
+    expect(stop.reason).not.toContain("allowWrites");
+    expect(stop.blocker).toContain("Set hubMaintenance.allowUnrestricted to true in the runner config (runner.json), then submit a NEW run");
+    expect(stop.blocker).toContain("pinned runtime configuration changed");
+    expect(stop.blocker).toContain("loop:hub-housekeeping:day:<date>:1 instead of :0");
+    expect(stop.blocker).not.toMatch(/then resume/);
+    // The ids it names are the ones the runner does not serve.
+    expect(stop.blocker).toContain("hub-health");
+  });
+
+  it("is a FINAL stop: a hub refuses to resume once runner.json changed, so no resume can succeed", () => {
+    const driven = drive({ config: REPORT_ONLY, reads: readsOf(run), executors: served([]) });
+    expect(decided(driven.last).stop!.retryable).toBe(false);
+  });
+
+  it("with apply on and only the write ids missing, names allowWrites and not allowUnrestricted", () => {
+    const applying = runOf(HAPPY_WORLD, parseProfile(APPLYING));
+    const driven = drive({ config: APPLYING, reads: readsOf(applying), executors: served(READS) });
+    const stop = decided(driven.last).stop!;
+    expect(driven.jobs).toEqual([]);
+    expect(stop.reason).toContain("hubMaintenance.allowWrites");
+    expect(stop.reason).not.toContain("allowUnrestricted");
+    expect(stop.blocker).toContain("Not served: docker-remove, hub-archive, hub-purge.");
+    expect(stop.retryable).toBe(false);
+  });
+
+  it("with apply on and nothing served, names both keys", () => {
+    const driven = drive({ config: APPLYING, reads: readsOf(runOf(HAPPY_WORLD, parseProfile(APPLYING))), executors: served([]) });
+    expect(decided(driven.last).stop!.reason).toContain("hubMaintenance.allowUnrestricted and hubMaintenance.allowWrites");
+  });
+
+  it("report-only does not need the write ids: with the read ids served the run completes", () => {
+    const driven = drive({ config: REPORT_ONLY, reads: readsOf(run), executors: served(READS) });
+    expect(decided(driven.last).stop).toMatchObject({ reason: "complete" });
+    expect(driven.jobs.some((j) => j.effect === "write")).toBe(false);
+  });
+
+  it("a missing read id the plugin needs (the run lookup) is a missing grant too", () => {
+    const driven = drive({ config: REPORT_ONLY, reads: readsOf(run), executors: served(READS.filter((id) => id !== `${P}run-lookup`)) });
+    expect(driven.jobs).toEqual([]);
+    expect(decided(driven.last).stop!.blocker).toContain("Not served: run-lookup");
+  });
+
+  it("stops before dispatching when the run view shows the executor present with its effect withheld", () => {
+    const view = viewOf({ config: REPORT_ONLY, executors: served(allIds, false) });
+    const d = advanceJanitor(view);
+    expect(decided(d).stop!.blocker).toContain("hubMaintenance.allowUnrestricted");
+    expect(decided(d).stop!.retryable).toBe(false);
+  });
+
+  it("says nothing when the runner describes no executors: the controller's own refusal applies", () => {
+    expect(advanceJanitor(viewOf({ config: REPORT_ONLY })).action.type).toBe("dispatch");
+  });
+
+  it("the stop's blocker never tells the operator to resume", () => {
+    const driven = drive({ config: APPLYING, reads: readsOf(runOf(HAPPY_WORLD, parseProfile(APPLYING))), executors: served([]) });
+    expect(decided(driven.last).stop!.blocker.toLowerCase()).not.toContain("resume the run");
+  });
+
+  it("a job the runner still refuses (no executor view at all) stops the same way, naming the key", () => {
     const driven = drive({ config: REPORT_ONLY, reads: readsOf(run), override: () => ({ status: "failed", summary }) });
     const stop = decided(driven.last).stop!;
     expect(driven.last.action.type).toBe("stop");
     expect(stop.reason).toContain("hubMaintenance.allowUnrestricted");
-    expect(stop.blocker).toContain("set hubMaintenance.allowUnrestricted to true in the runner config, then resume");
-    // A resume asks the graph again, so the operator can fix the config and resume.
-    expect(stop.retryable).toBe(true);
+    expect(stop.blocker).toContain("submit a NEW run");
+    expect(stop.retryable).toBe(false);
     expect(driven.jobs).toHaveLength(1);
   });
 
-  it("names hubMaintenance.allowWrites when a write executor is the one unserved, and only with apply on", () => {
+  it("names hubMaintenance.allowWrites when a write executor is the one the runner refuses, and only with apply on", () => {
     const writeSummary = "CLI runner does not serve executor graphloom.hub-maintenance/docker-remove: set hubMaintenance.allowWrites to true in the runner config to serve the hub maintenance write executors (hub-archive, hub-purge, docker-remove)";
     const applying = runOf(HAPPY_WORLD, parseProfile(APPLYING));
     const driven = drive({ config: APPLYING, reads: readsOf(applying), override: (job) => (job.effect === "write" ? { status: "failed", summary: writeSummary } : undefined) });
@@ -243,22 +331,6 @@ describe("an executor the runner does not serve", () => {
     const reportOnly = drive({ config: REPORT_ONLY, reads: readsOf(run) });
     expect(decided(reportOnly.last).stop).toMatchObject({ reason: "complete" });
     expect(reportOnly.jobs.some((j) => j.effect === "write")).toBe(false);
-  });
-
-  it("stops before dispatching when the run view shows the executor withheld", () => {
-    const view = viewOf({ config: REPORT_ONLY, executors: [{ id: `${P}hub-health`, effect: "read", effectGranted: false }] });
-    const d = advanceJanitor(view);
-    expect(decided(d).stop!.blocker).toContain("hubMaintenance.allowUnrestricted");
-    expect(decided(d).stop!.retryable).toBe(true);
-  });
-
-  it("asks again after the operator resumes: a failure before the resume is retried", () => {
-    const failure: EvidenceRecord = { ref: "f1", kind: "other", generation: 1, payload: { executorFailure: { operationId: "o1", stageId: "inspect", attempt: 1, status: "failed", summary }, producer: { stageId: "inspect" } } };
-    const before = advanceJanitor(viewOf({ config: REPORT_ONLY, evidence: [failure], generation: 1 }));
-    expect(before.action.type).toBe("stop");
-    const resumed = advanceJanitor(viewOf({ config: REPORT_ONLY, evidence: [failure], generation: 2, resume: { generation: 2, at: "2026-11-30T04:00:00.000Z", pluginUpdated: false } }));
-    expect(resumed.action.type).toBe("dispatch");
-    expect((resumed.action as { job: { executor: { id: string } } }).job.executor.id).toBe(`${P}hub-health`);
   });
 
   it("sends any other failed job to the supervisor", () => {
@@ -273,8 +345,9 @@ describe("budgets and the profile", () => {
     const budgets = createGraph().describe(REPORT_ONLY).defaultBudgets!;
     expect(budgets).toEqual({ agentInvocations: 2, recoveryReserve: 1, jobs: 64 });
     expect(budgets.recoveryReserve!).toBeLessThan(budgets.agentInvocations!);
-    // The longest run: 12 inspect jobs, the plan record, three write batches, the apply record and the report record.
-    expect(budgets.jobs!).toBeGreaterThanOrEqual(12 + 1 + 3 + 1 + 1);
+    // The longest run: 15 inspect jobs (4 probes, 6 inventories, 3 purge previews, 2 run lookups), the plan record, three
+    // write batches, the apply record and the report record: 21.
+    expect(budgets.jobs!).toBeGreaterThanOrEqual(15 + 1 + 3 + 1 + 1);
   });
 
   it("completes a run under exactly the declared jobs budget", () => {

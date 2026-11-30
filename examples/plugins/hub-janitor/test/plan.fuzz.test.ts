@@ -7,8 +7,9 @@
  * world. The generator is a fixed-seed LCG, so a failure names a case that reproduces.
  */
 import { describe, expect, it } from "vitest";
-import { MAX_RECORD_BYTES } from "../src/constants.js";
-import { CANDIDATE_CATEGORIES, CATEGORIES, LOOKUP_CATEGORIES, cutoffOf, dockerTimeMs, instantMs, type InventoryCategory, type InventoryEntry, type InventoryObs, type Observations } from "../src/observations.js";
+import { MAX_RECORD_BYTES, SAFE_RUN_ID } from "../src/constants.js";
+import { lookupRuns } from "../src/observations.js";
+import { CANDIDATE_CATEGORIES, CATEGORIES, FINAL_RUN_STATES, RUN_STATES, cutoffOf, dockerTimeMs, instantMs, previewLimit, purgeCandidates, type CandidateCategory, type InventoryEntry, type InventoryObs, type Observations, type PreviewVerdict } from "../src/observations.js";
 import { bytesOf, plan } from "../src/plan.js";
 import { parseProfile, type Profile } from "../src/profile.js";
 
@@ -48,18 +49,19 @@ function makeWorld(seed: number): World {
   const ids = Array.from({ length: 30 }, (_, i) => `s${i}`);
   const runIds = ids.map((i) => `r-${i}`);
 
-  const entry = (): InventoryEntry => {
+  // A submission is live or archived, never both: the archived scope has its own ids.
+  const entry = (archivedScope = false): InventoryEntry => {
     const k = int(ids.length);
     const at = new Date(observedMs - pick([0, 1, 2, 6, 7, 8, 13, 14, 15, 29, 30, 31, 40, 89, 90, 91, 120]) * DAY + pick([-1, 0, 1, -1000, 1000, 0])).toISOString();
     const graph = pick(["hub-janitor", "issue-fix", undefined]);
-    return { id: ids[k]!, runId: runIds[k]!, state: pick(STATES), at, ...(graph !== undefined ? { graph } : {}), rehearsal: rnd() < 0.3, drained: rnd() < 0.85 };
+    return { id: `${archivedScope ? "a" : ""}${ids[k]!}`, runId: `${archivedScope ? "a" : ""}${runIds[k]!}`, state: pick(STATES), at, ...(graph !== undefined ? { graph } : {}), rehearsal: rnd() < 0.3, drained: rnd() < 0.85 };
   };
-  const inventories: Partial<Record<InventoryCategory, InventoryObs>> = {};
-  for (const c of [...CANDIDATE_CATEGORIES, ...LOOKUP_CATEGORIES]) {
+  const inventories: Partial<Record<CandidateCategory, InventoryObs>> = {};
+  for (const c of CANDIDATE_CATEGORIES) {
     if (rnd() < 0.1) continue;
     const def = CATEGORIES[c];
     const n = int(25);
-    const entries = Array.from({ length: n }, entry);
+    const entries = Array.from({ length: n }, () => entry(def.scope === "archived"));
     inventories[c] = { reachable: rnd() > 0.05, scope: def.scope, before: rnd() < 0.95 ? cutoffOf(def, profile, observedMs) : observedAt, windowComplete: rnd() < 0.8, entries, matched: n, returned: n, cut: rnd() < 0.2 };
   }
   const items = Array.from({ length: int(60) }, (_, i) => {
@@ -67,11 +69,22 @@ function makeWorld(seed: number): World {
     const iso = t.toISOString();
     return {
       id: `c${i}`,
-      run: rnd() < 0.8 ? pick(runIds) : "r-unknown",
+      run: rnd() < 0.1 ? pick(["my app:v1", "x".repeat(199) + "…", "a/b", "", "run:1", "é"]) : rnd() < 0.8 ? pick(runIds) : "r-unknown",
       createdAt: rnd() < 0.95 ? (rnd() < 0.5 ? iso : `${iso.slice(0, 10)} ${iso.slice(11, 19)} +0000 UTC`) : "garbage",
       state: pick(["exited", "running", "created", "dead", "paused", "restarting", undefined]),
     };
   }) as Observations["containers"]["items"];
+  // The hub's dry run of the oldest purge candidates: it would purge, refuses or did not say, each with some probability.
+  const previews: Observations["previews"] = { asked: [], verdicts: {} };
+  const lookups: Observations["lookups"] = { asked: [], states: {} };
+  const purgeInv = inventories.purge;
+  for (const e of purgeCandidates(purgeInv, profile, observedMs).slice(0, previewLimit(profile))) {
+    previews.asked.push(e.id);
+    const roll = rnd();
+    const verdict: PreviewVerdict | undefined = roll < 0.55 ? { kind: "ok", outcome: rnd() < 0.8 ? "would-remove" : "already-purged" } : roll < 0.8 ? { kind: "blocked", reason: "its worktree has uncommitted changes" } : roll < 0.95 ? { kind: "unknown", reason: "timed out" } : undefined;
+    if (verdict !== undefined) previews.verdicts[e.id] = verdict;
+  }
+  for (const run of [...runIds, ...runIds.map((r) => `a${r}`), "r-unknown", "my app:v1", "a/b", "run:1", "é", "x".repeat(199) + "…"]) if (rnd() < 0.8) lookups.states[run] = { state: pick(RUN_STATES) };
   const obs: Observations = {
     ...(rnd() < 0.97 ? { observedAt } : pick([{}, { observedAt: "1970-01-01" }, { observedAt: "2026-02-30T00:00:00Z" }, { observedAt: "garbage" }])),
     hub: { reachable: rnd() > 0.05, warnings: [], errors: {} },
@@ -79,6 +92,8 @@ function makeWorld(seed: number): World {
     disk: { ok: true, freeBytes: 1e12 },
     containers: { available: rnd() > 0.05, items, total: items.length, truncated: false },
     inventories,
+    previews,
+    lookups,
     problems: [],
   };
   return { obs, profile, observedMs };
@@ -104,7 +119,7 @@ describe(`plan invariants over ${CASES} random worlds`, () => {
       }
       check(om === observedMs || obs.observedAt !== undefined, "clock", seed);
 
-      const usable = (c: InventoryCategory): InventoryObs | undefined => {
+      const usable = (c: CandidateCategory): InventoryObs | undefined => {
         const inv = obs.inventories[c];
         return inv !== undefined && inv.reachable && inv.before === cutoffOf(CATEGORIES[c], profile, om) && inv.scope === CATEGORIES[c].scope ? inv : undefined;
       };
@@ -120,33 +135,42 @@ describe(`plan invariants over ${CASES} random worlds`, () => {
         check(sources.some((e) => TERMINAL.includes(e.state) && e.drained && instantMs(e.at)! < om - ageFor(e)! * DAY), `archive ${item.id} breaks a rule`, seed);
         check(!(item.expectState === "failed" && sources.every((e) => !e.rehearsal && instantMs(e.at)! >= om - h.archiveFailedAfterDays * DAY)), `failed ${item.id} archived early`, seed);
       }
-      // Purges: only from the purge inventory, strictly older than purgeAfterDays, with the cutoff the executor re-checks.
+      // Purges: only from the purge inventory, strictly older than purgeAfterDays, with the cutoff the executor re-checks,
+      // and only what the hub's own dry run said it would purge: a refused or unknown candidate is never planned.
       const purgeInv = usable("purge");
+      const window = new Set(purgeCandidates(obs.inventories.purge, profile, om).slice(0, previewLimit(profile)).map((e) => e.id));
       for (const item of out.purge) {
         check(purgeInv !== undefined && purgeInv.entries.some((e) => e.id === item.id && TERMINAL.includes(e.state) && instantMs(e.at)! < om - h.purgeAfterDays * DAY), `purge ${item.id} breaks a rule`, seed);
+        check(window.has(item.id) && obs.previews.verdicts[item.id]?.kind === "ok", `purge ${item.id} is not one the hub would purge`, seed);
       }
+      // ... and it is the FIRST maxPurgesPerRun of those the hub would purge, so a refused candidate never takes a slot.
+      const wouldPurge = purgeCandidates(obs.inventories.purge, profile, om).slice(0, previewLimit(profile)).filter((e) => obs.previews.verdicts[e.id]?.kind === "ok").map((e) => e.id);
+      const cutForSize = out.notes.some((n) => n.includes("dropped to fit"));
+      const planned = out.purge.map((i) => i.id);
+      check(JSON.stringify(planned) === JSON.stringify(wouldPurge.slice(0, planned.length)) && planned.length <= h.maxPurgesPerRun, "the plan's purges are not the first the hub would purge", seed);
+      check(cutForSize || planned.length === Math.min(h.maxPurgesPerRun, wouldPurge.length), "a purge the hub would do was left out without a size cut", seed);
       if (out.purge.length > 0) check(out.purgeBefore === cutoffOf(CATEGORIES.purge, profile, om), "purgeBefore is not the cutoff", seed);
       else check(out.purgeBefore === undefined, "a purgeBefore without a purge", seed);
 
-      // Containers: stopped, old enough, readable, and of a drained terminal run (an archived row needs no launch).
-      const terminal = new Set<string>();
-      for (const c of [...CANDIDATE_CATEGORIES, ...LOOKUP_CATEGORIES]) {
-        const inv = usable(c);
-        if (inv !== undefined) for (const e of inv.entries) if (TERMINAL.includes(e.state) && (CATEGORIES[c].scope === "archived" || e.drained)) terminal.add(e.runId);
-      }
+      // Containers: stopped, old enough, readable, and of a run the hub's lookup says is over.
       let lastCreated = -Infinity;
       for (const id of out.dockerRemove) {
         const container = obs.containers.items.find((x) => x.id === id)!;
         const created = dockerTimeMs(container.createdAt);
         check(["exited", "created", "dead"].includes(container.state ?? ""), `container ${id} is not stopped`, seed);
         check(created !== undefined && om - created >= profile.docker.minAgeHours * HOUR, `container ${id} is too young or unreadable`, seed);
-        check(terminal.has(container.run), `container ${id} belongs to no drained terminal run`, seed);
+        check(SAFE_RUN_ID.test(container.run), `container ${id} has a label run-lookup refuses`, seed);
+        check(FINAL_RUN_STATES.includes(obs.lookups.states[container.run]?.state as never), `container ${id} belongs to no run the hub says is over`, seed);
         check(obs.docker.available && obs.containers.available, "containers planned without Docker", seed);
         if (created !== undefined) {
           check(created >= lastCreated, "removals are not oldest first", seed);
           lastCreated = created;
         }
       }
+
+      // Every run asked about is one run-lookup's schema accepts.
+      const looked = lookupRuns(obs.containers, profile, om);
+      check(looked.every((r) => SAFE_RUN_ID.test(r)) && new Set(looked).size === looked.length && looked.length <= 100, "a lookup asks about an id the executor refuses", seed);
 
       // Caps, no duplicates, oldest first.
       check(out.archive.length <= h.maxArchivesPerRun && out.purge.length <= h.maxPurgesPerRun && out.dockerRemove.length <= profile.limits.maxRemovalsPerRun, "a cap is broken", seed);

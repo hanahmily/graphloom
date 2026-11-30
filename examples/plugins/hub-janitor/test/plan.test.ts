@@ -15,7 +15,7 @@ const at = (daysAgo: number, extraMs = 0): string => new Date(Date.parse(OBSERVE
 function planOf(world: World, profile = DEFAULT_PROFILE, tweak?: (payloads: Payload[]) => void): Plan {
   const payloads = inspectPayloads(world, profile);
   tweak?.(payloads);
-  return plan(parseObservations(payloads), profile);
+  return plan(parseObservations(payloads, profile), profile);
 }
 
 const live = (id: string, state: LiveEntry["state"], updatedAt: string, over: Partial<LiveEntry> = {}): LiveEntry => ({ id, runId: `run-${id}`, state, updatedAt, graph: "release", ...over });
@@ -31,14 +31,21 @@ describe("plan on a world with candidates in every category", () => {
     expect(p.archive[0]).toEqual({ id: "s-fail-1", expectState: "failed", expectUpdatedAt: "2026-10-15T12:00:00.000Z" });
   });
 
-  it("purges archived runs old enough, with the cutoff the executor re-checks", () => {
+  it("purges archived runs old enough that the hub's own dry run says it would purge, with the cutoff the executor re-checks", () => {
     expect(p.purge).toEqual([{ id: "s-old-1" }, { id: "s-old-2" }]);
     expect(p.purgeBefore).toBe("2026-09-01T03:00:00.000Z");
   });
 
-  it("removes only the stopped container whose run is terminal and which is old enough", () => {
-    expect(p.dockerRemove).toEqual(["c0ffee01"]);
-    expect(p.notes).toEqual(["containers skipped: 1 not stopped, 1 whose run the hub does not list as terminal"]);
+  it("does not plan the purge the hub refuses, and says how the previews came out", () => {
+    expect(ids(p.purge)).not.toContain("s-old-3");
+    expect(p.candidates.purge).toEqual({ matched: 3, returned: 3, eligible: 3, oldestAgeDays: 107, previewed: 3, wouldPurge: 2, blocked: 1, unknown: 0 });
+    expect(p.notes).toContain("purge: 3 previewed, 2 the hub would purge, 1 blocked by the hub, 0 unknown (not planned)");
+  });
+
+  it("removes only the stopped containers whose run the hub says is over and which are old enough, and counts the rest by lookup state", () => {
+    expect(p.dockerRemove).toEqual(["c0ffee01", "c0ffee04"]);
+    expect(p.notes).toContain("containers skipped: 1 not stopped");
+    expect(p.notes).toContain("container runs by hub lookup: 1 live-terminal-drained, 1 archived, 1 live-nonterminal");
   });
 
   it("summarises every candidate category with its oldest age", () => {
@@ -176,7 +183,7 @@ describe("caps", () => {
 
   it("applies the container removal cap", () => {
     const containers = Array.from({ length: 3 }, (_, i) => ({ id: `c${i}`, run: "run-t", createdAt: "2026-11-20 10:00:00 +0000 UTC", state: "exited" }));
-    const world = only({ dockerLive: [live("s-t", "succeeded", at(2), { runId: "run-t" })] }, { docker: { up: true, containers } });
+    const world = only({}, { docker: { up: true, containers }, runStates: { "run-t": "live-terminal-drained" } });
     const p = planOf(world, parseProfile({ name: "x", limits: { maxRemovalsPerRun: 2 } }));
     expect(p.dockerRemove).toEqual(["c0", "c1"]);
     expect(p.notes).toContain("removal cap reached: 2 planned, 1 more container(s) wait for a later run");
@@ -194,14 +201,16 @@ describe("the plan fits the record", () => {
     const archives = Array.from({ length: 60 }, (_, i) => live(FULL_ID(i), "succeeded", at(20 + i)));
     const purges = Array.from({ length: 30 }, (_, i) => archived(FULL_ID(100 + i), at(100 + i)));
     const containers = Array.from({ length: 60 }, (_, i) => ({ id: hex64(i), run: "run-t", createdAt: "2026-11-20 10:00:00 +0000 UTC", state: "exited" }));
-    return only({ succeeded: archives, purge: purges, dockerLive: [live("s-t", "succeeded", at(2), { runId: "run-t" })] }, { docker: { up: true, containers } });
+    return only({ succeeded: archives, purge: purges }, { docker: { up: true, containers }, runStates: { "run-t": "live-terminal-drained" } });
   };
 
   it("holds all 50 archives, 20 purges and 50 removals with real-length ids, with margin, and no contradicting notes", () => {
     const p = planOf(fullCapsWorld());
     expect([p.archive.length, p.purge.length, p.dockerRemove.length]).toEqual([50, 20, 50]);
-    expect(bytesOf(p)).toBeLessThanOrEqual(MAX_RECORD_BYTES - 500);
+    // 11,108 bytes of the record's 11,500 (the previews' counts and the lookup note added about 190 to the earlier plan).
+    expect(bytesOf(p)).toBeLessThanOrEqual(MAX_RECORD_BYTES - 300);
     expect(p.notes).toEqual([
+      "container runs by hub lookup: 60 live-terminal-drained",
       "archive cap reached: 50 planned, 10 more candidate(s) wait for a later run",
       "purge cap reached: 20 planned, 10 more candidate(s) wait for a later run",
       "removal cap reached: 50 planned, 10 more container(s) wait for a later run",
@@ -213,7 +222,7 @@ describe("the plan fits the record", () => {
     const many = Array.from({ length: 50 }, (_, i) => live(longId(i), "succeeded", at(20 + i)));
     const purges = Array.from({ length: 20 }, (_, i) => archived(longId(100 + i), at(100 + i)));
     const containers = Array.from({ length: 50 }, (_, i) => ({ id: `${i.toString(16).padStart(3, "0")}${"c".repeat(100)}`, run: "run-t", createdAt: "2026-11-20 10:00:00 +0000 UTC", state: "exited" }));
-    const p = planOf(only({ succeeded: many, purge: purges, dockerLive: [live("s-t", "succeeded", at(2), { runId: "run-t" })] }, { docker: { up: true, containers } }));
+    const p = planOf(only({ succeeded: many, purge: purges }, { docker: { up: true, containers }, runStates: { "run-t": "live-terminal-drained" } }));
     expect(bytesOf(p)).toBeLessThanOrEqual(MAX_RECORD_BYTES);
     // No category is starved or dropped entirely, and the counts differ by at most one round.
     expect(p.archive.length).toBeGreaterThan(0);
@@ -306,11 +315,11 @@ describe("a host that is not healthy is a finding, never a failure", () => {
 });
 
 describe("containers", () => {
-  const run = live("s-t", "succeeded", at(3), { runId: "run-t" });
   const container = (over: Record<string, string>) => ({ id: "c1", run: "run-t", createdAt: "2026-11-20 10:00:00 +0000 UTC", state: "exited", ...over });
-  const planFor = (c: ReturnType<typeof container>, inv: NonNullable<World["inventories"]> = { dockerLive: [run] }) => planOf(only(inv, { docker: { up: true, containers: [c] } }));
+  const planFor = (c: ReturnType<typeof container>, runStates: World["runStates"] = { "run-t": "live-terminal-drained" }, profile = DEFAULT_PROFILE) =>
+    planOf(only({}, { docker: { up: true, containers: [c] }, ...(runStates !== undefined ? { runStates } : {}) }), profile);
 
-  it("removes a stopped container of a terminal run past docker.minAgeHours", () => {
+  it("removes a stopped container of a run the hub says is over, past docker.minAgeHours", () => {
     expect(planFor(container({})).dockerRemove).toEqual(["c1"]);
   });
   it("accepts every stopped state", () => {
@@ -327,30 +336,52 @@ describe("containers", () => {
     expect(planFor(container({ createdAt: "2026-11-29 05:00:00 +0200 UTC" })).dockerRemove).toHaveLength(1);
     expect(planFor(container({ createdAt: "2026-11-29 05:00:01 +0200 UTC" })).dockerRemove).toEqual([]);
   });
-  it("skips a container whose run the hub does not list, which the executor would refuse anyway", () => {
-    expect(planFor(container({ run: "run-unknown" })).dockerRemove).toEqual([]);
+  it("removes a container whose run was archived or purged, which the inventories no longer list", () => {
+    expect(planFor(container({ run: "run-a" }), { "run-a": "archived" }).dockerRemove).toEqual(["c1"]);
+    expect(planFor(container({ run: "run-p" }), { "run-p": "purged" }).dockerRemove).toEqual(["c1"]);
   });
-  it("takes the run from an archived inventory too", () => {
-    const p = planFor(container({ run: "run-old" }), { dockerArchived: [archived("s-old", at(40), { runId: "run-old" })] });
-    expect(p.dockerRemove).toHaveLength(1);
+  it("keeps the container of a run that is not over, or that the hub does not know, and counts each by its lookup state", () => {
+    for (const state of ["live-terminal-undrained", "live-nonterminal", "unknown"] as const) {
+      const p = planFor(container({}), { "run-t": state });
+      expect(p.dockerRemove, state).toEqual([]);
+      expect(p.notes, state).toContain(`container runs by hub lookup: 1 ${state}`);
+    }
+    expect(planFor(container({}), {}).notes).toContain("container runs by hub lookup: 1 unknown");
   });
-  it("never lets a run whose inventory row is undrained make its container removable", () => {
-    const undrain = (payloads: Payload[]): void => {
-      for (const payload of payloads) if (payload["operation"] === "run-inventory" && payload["scope"] === "live") for (const e of payload["entries"] as Payload[]) e["drained"] = false;
-    };
-    const p = planOf(only({ dockerLive: [run] }, { docker: { up: true, containers: [container({})] } }), DEFAULT_PROFILE, undrain);
+  it("counts exactly, by lookup state, across containers", () => {
+    const containers = [container({ id: "c1" }), container({ id: "c2" }), container({ id: "c3", run: "run-b" }), container({ id: "c4", run: "run-c" }), container({ id: "c5", run: "run-d" })];
+    const p = planOf(only({}, { docker: { up: true, containers }, runStates: { "run-t": "live-terminal-drained", "run-b": "live-nonterminal", "run-c": "purged" } }));
+    expect(p.dockerRemove).toEqual(["c1", "c2", "c4"]);
+    expect(p.notes).toContain("container runs by hub lookup: 2 live-terminal-drained, 1 purged, 1 live-nonterminal, 1 unknown");
+  });
+  it("never looks up or removes a container whose run label is not a valid run id (a space, a colon, over 128 characters), and counts them", () => {
+    const labels = ["my app:v1", "x".repeat(130), "a/b", ""];
+    const containers = [container({ id: "ok" }), ...labels.map((run, i) => container({ id: `bad${i}`, run }))];
+    const world = only({}, { docker: { up: true, containers }, runStates: { "run-t": "live-terminal-drained" } });
+    const payloads = inspectPayloads(world, DEFAULT_PROFILE);
+    const lookups = payloads.filter((x) => x["operation"] === "run-lookup");
+    // The inspect stage finishes: the only run asked about is the valid one (so the executor's schema accepts the input).
+    expect(lookups).toHaveLength(1);
+    expect((lookups[0]!["items"] as { runId: string }[]).map((i) => i.runId)).toEqual(["run-t"]);
+    const p = plan(parseObservations(payloads, DEFAULT_PROFILE), DEFAULT_PROFILE);
+    expect(p.dockerRemove).toEqual(["ok"]);
+    expect(p.notes).toContain("4 container(s) with a label that is not a valid run id: never removed");
+  });
+  it("a container with an illegal label alone asks no lookup at all", () => {
+    const payloads = inspectPayloads(only({}, { docker: { up: true, containers: [container({ run: "my app:v1" })] } }), DEFAULT_PROFILE);
+    expect(payloads.some((x) => x["operation"] === "run-lookup")).toBe(false);
+  });
+  it("reports a hub that could not be relied on during the lookups, and removes nothing", () => {
+    const p = planOf(only({}, { docker: { up: true, containers: [container({})] }, lookupHubProblem: "hub answered 503" }));
     expect(p.dockerRemove).toEqual([]);
-    expect(p.notes).toContain("containers skipped: 1 whose run the hub does not list as terminal");
-    // The same run in a candidate inventory that is undrained does not count either.
-    const q = planOf(only({ succeeded: [live("s-t", "succeeded", at(20), { runId: "run-t" })], dockerLive: [] }, { docker: { up: true, containers: [container({})] } }), DEFAULT_PROFILE, undrain);
-    expect(q.dockerRemove).toEqual([]);
+    expect(p.findings).toContainEqual({ code: "run-lookup-unavailable", detail: "the hub's run lookup: hub answered 503" });
   });
-  it("still removes a container of a drained terminal run, and of an archived one whatever its drained flag", () => {
-    expect(planFor(container({})).dockerRemove).toEqual(["c1"]);
-    const p = planOf(only({ dockerArchived: [archived("s-old", at(40), { runId: "run-old" })] }, { docker: { up: true, containers: [container({ run: "run-old" })] } }), DEFAULT_PROFILE, (payloads) => {
-      for (const payload of payloads) if (payload["operation"] === "run-inventory" && payload["scope"] === "archived") for (const e of payload["entries"] as Payload[]) e["drained"] = false;
-    });
+  it("a container beyond the lookup cap (twice the removal cap) is not removed, and the count says so", () => {
+    const profile = parseProfile({ name: "x", limits: { maxRemovalsPerRun: 1 } });
+    const containers = [1, 2, 3].map((n) => container({ id: `c${n}`, run: `run-${n}`, createdAt: `2026-11-2${n} 10:00:00 +0000 UTC` }));
+    const p = planOf(only({}, { docker: { up: true, containers }, runStates: { "run-1": "live-terminal-drained", "run-2": "live-terminal-drained", "run-3": "live-terminal-drained" } }), profile);
     expect(p.dockerRemove).toEqual(["c1"]);
+    expect(p.notes).toContain("container runs by hub lookup: 2 live-terminal-drained, 1 not looked up (beyond the cap of 2 runs)");
   });
   it("skips a container whose creation time cannot be read, and counts it", () => {
     const p = planFor(container({ createdAt: "last week" }));
@@ -359,6 +390,66 @@ describe("containers", () => {
   });
   it("follows docker.minAgeHours", () => {
     const profile = parseProfile({ name: "x", docker: { minAgeHours: 1000 } });
-    expect(planOf(only({ dockerLive: [run] }, { docker: { up: true, containers: [container({})] } }), profile).dockerRemove).toEqual([]);
+    expect(planFor(container({}), undefined, profile).dockerRemove).toEqual([]);
+  });
+});
+
+describe("purges the hub refuses do not take slots (its own dry run decides)", () => {
+  const refusal = (id: string): string => `cannot delete run run-${id}: its worktree has uncommitted changes (GREETING.txt); the janitor never forces`;
+  const many = (n: number) => Array.from({ length: n }, (_, i) => archived(`s-${String(i).padStart(2, "0")}`, at(100 + n - i)));
+
+  it("plans the first candidates the hub would purge, skipping the refused ones at the front", () => {
+    const profile = parseProfile({ name: "x", history: { maxPurgesPerRun: 2 } });
+    const candidates = many(6);
+    const previews = { "s-00": { refused: refusal("s-00") }, "s-01": { refused: refusal("s-01") } };
+    const p = planOf(only({ purge: candidates }, { previews }), profile);
+    expect(ids(p.purge)).toEqual(["s-02", "s-03"]);
+    expect(p.candidates.purge).toMatchObject({ eligible: 6, previewed: 6, wouldPurge: 4, blocked: 2, unknown: 0 });
+  });
+
+  it("previews the oldest 3 x maxPurgesPerRun candidates, at most 60, and says how many were not previewed", () => {
+    const profile = parseProfile({ name: "x", history: { maxPurgesPerRun: 2 } });
+    const p = planOf(only({ purge: many(10) }), profile);
+    expect(p.candidates.purge).toMatchObject({ eligible: 10, previewed: 6 });
+    expect(p.notes).toContain("purge: 4 older-than-cutoff candidate(s) beyond the 6 oldest were not previewed this run");
+    const big = planOf(only({ purge: many(100) }, { cut: {} }), DEFAULT_PROFILE);
+    expect(big.candidates.purge).toMatchObject({ previewed: 60 });
+  });
+
+  it("starvation cannot happen while an eligible candidate is within the previewed window", () => {
+    const profile = parseProfile({ name: "x", history: { maxPurgesPerRun: 1 } });
+    const previews = { "s-00": { refused: refusal("s-00") }, "s-01": { refused: refusal("s-01") } };
+    expect(ids(planOf(only({ purge: many(5) }, { previews }), profile).purge)).toEqual(["s-02"]);
+  });
+
+  it("does not plan a candidate whose preview timed out or never answered: it is unknown", () => {
+    const profile = parseProfile({ name: "x", history: { maxPurgesPerRun: 2 } });
+    const p = planOf(only({ purge: many(4) }, { previews: { "s-00": { timedOut: true } } }), profile);
+    expect(ids(p.purge)).toEqual(["s-01", "s-02"]);
+    expect(p.candidates.purge).toMatchObject({ blocked: 0, unknown: 1 });
+    const down = planOf(only({ purge: many(4) }, { previewHubProblem: "hub answered 503" }), profile);
+    expect(down.purge).toEqual([]);
+    expect(down.purgeBefore).toBeUndefined();
+    expect(down.candidates.purge).toMatchObject({ wouldPurge: 0, unknown: 4 });
+    expect(down.findings).toContainEqual({ code: "purge-preview-unavailable", detail: "the hub's purge preview: hub answered 503" });
+  });
+
+  it("treats a candidate with no files on disk (the preview says already-purged) as purgeable: the purge marks it", () => {
+    const p = planOf(only({ purge: many(2) }, { previews: { "s-00": { outcome: "already-purged" } } }));
+    expect(ids(p.purge)).toEqual(["s-00", "s-01"]);
+  });
+
+  it("plans no purge, and no cutoff, when every previewed candidate is refused", () => {
+    const p = planOf(only({ purge: many(2) }, { previews: { "s-00": { refused: refusal("s-00") }, "s-01": { refused: refusal("s-01") } } }));
+    expect(p.purge).toEqual([]);
+    expect(p.purgeBefore).toBeUndefined();
+  });
+
+  it("asks for as many preview calls as the candidates need, 20 ids each", () => {
+    const profile = parseProfile({ name: "x", history: { maxPurgesPerRun: 20 } });
+    const payloads = inspectPayloads(only({ purge: many(50) }), profile);
+    const calls = payloads.filter((x) => x["operation"] === "hub-purge-preview");
+    expect(calls.map((c) => (c["items"] as unknown[]).length)).toEqual([20, 20, 10]);
+    expect(payloads).toHaveLength(4 + 6 + 3);
   });
 });

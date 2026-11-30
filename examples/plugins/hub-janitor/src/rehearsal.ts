@@ -32,7 +32,7 @@ export function scenarioOf(run: Run): RehearsalScenario {
   push("record", { operation: "record", label: "plan", data: asRecorded(run.plan) });
   for (const payload of run.writes) push(String(payload["operation"]), payload);
   push("record", { operation: "record", label: "apply", data: asRecorded(applyRecord(run.plan, run.profile, run.batches, run.results)) });
-  push("record", { operation: "record", label: "report", data: asRecorded(buildReport(parseObservations(run.payloads), run.plan, run.profile, run.results)) });
+  push("record", { operation: "record", label: "report", data: asRecorded(buildReport(parseObservations(run.payloads, run.profile), run.plan, run.profile, run.results)) });
   return { results: {}, reads, expect: { status: "succeeded", receipts: [INSPECT_STAGE, PLAN_STAGE, APPLY_STAGE, REPORT_STAGE], executorCalls } };
 }
 

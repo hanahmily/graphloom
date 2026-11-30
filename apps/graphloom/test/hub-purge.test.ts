@@ -9,7 +9,7 @@
  */
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -104,6 +104,20 @@ async function finishedAndArchived(hub: Awaited<ReturnType<typeof purgeHub>>, ke
   return item;
 }
 
+/** Every file under a directory, by relative path, with its bytes. */
+async function stateContents(dir: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const walk = async (current: string): Promise<void> => {
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) await walk(full);
+      else out[path.relative(dir, full)] = await readFile(full, "latin1").catch(() => "(unreadable)");
+    }
+  };
+  await walk(dir);
+  return out;
+}
+
 const purge = (socket: string, id: string, body: Record<string, unknown> = {}) => hubRequest<HubPurgeReport>("POST", `/v1/submissions/${encodeURIComponent(id)}/purge`, body, socket);
 
 describe("hub purge", () => {
@@ -179,6 +193,38 @@ describe("hub purge", () => {
     expect(existsSync(run.stateDir) || existsSync(run.worktreePath)).toBe(false);
   });
 
+  it("a dry run refuses what the purge would refuse, so a preview never promises a purge the hub will not do", async () => {
+    const hub = await purgeHub();
+    const item = await finishedAndArchived(hub, "dry-dirty");
+    const run = await runFor(hub, item);
+    await writeFile(path.join(run.worktreePath, "notes.txt"), "work\n");
+    await expect(purge(hub.socket, item.id, { dryRun: true })).rejects.toThrow(`cannot delete run ${item.runId}: its worktree has uncommitted changes (notes.txt); pass force to discard them`);
+    // With force the dry run says what a forced purge would remove, and still removes nothing.
+    const forced = await purge(hub.socket, item.id, { dryRun: true, force: true });
+    expect(forced).toMatchObject({ id: item.id, dryRun: true, worktreePath: run.worktreePath });
+    expect(existsSync(run.stateDir) && existsSync(run.worktreePath)).toBe(true);
+    expect(hub.service.hub.archived()[0]!.purgedAt).toBeUndefined();
+    const cli = await invoke(["purge", item.id, "--dry-run", "--socket", hub.socket]);
+    expect(cli.code).toBe(1);
+    expect(cli.out).toContain(`refused ${item.id}: cannot delete run ${item.runId}: its worktree has uncommitted changes`);
+  });
+
+  it("a dry run of a run whose repository directory is gone says would-purge only because the real purge then succeeds, and recreates nothing", async () => {
+    const hub = await purgeHub();
+    const item = await finishedAndArchived(hub, "repo-gone");
+    const run = await runFor(hub, item);
+    const repo = hub.repo;
+    await rm(repo, { recursive: true, force: true });
+    const dry = await purge(hub.socket, item.id, { dryRun: true });
+    expect(dry).toMatchObject({ id: item.id, dryRun: true });
+    expect(existsSync(repo)).toBe(false);
+    expect(existsSync(run.stateDir)).toBe(true);
+    const report = await purge(hub.socket, item.id);
+    expect(report).toMatchObject({ id: item.id, purgedAt: expect.any(String) });
+    expect(existsSync(run.stateDir)).toBe(false);
+    expect(existsSync(repo)).toBe(false);
+  });
+
   it("finishes a purge that failed partway (worktree and state.json gone, files left)", async () => {
     const hub = await purgeHub();
     const item = await finishedAndArchived(hub, "partial");
@@ -198,7 +244,14 @@ describe("hub purge", () => {
     const item = await finishedAndArchived(hub, "stateless");
     const run = await runFor(hub, item);
     await rm(path.join(run.stateDir, "state.json"));
+    await writeFile(path.join(run.stateDir, "evidence.txt"), "keep me\n");
+    const before = await stateContents(run.stateDir);
+    expect(Object.keys(before).length).toBeGreaterThan(1);
+    // Without force the dry run refuses; with force it reports; either way every file of the state directory is still there, byte for byte.
+    await expect(purge(hub.socket, item.id, { dryRun: true })).rejects.toThrow("pass force to discard it");
+    expect(await stateContents(run.stateDir)).toEqual(before);
     const dry = await purge(hub.socket, item.id, { dryRun: true, force: true });
+    expect(await stateContents(run.stateDir)).toEqual(before);
     expect(dry).toMatchObject({ worktreePath: run.worktreePath, branch: run.branch, dryRun: true });
     await expect(purge(hub.socket, item.id)).rejects.toThrow(`cannot delete run ${item.runId}: it has no saved state but ${hub.repo} still has its worktree; pass force to discard it`);
     expect(existsSync(run.worktreePath)).toBe(true);
@@ -258,7 +311,9 @@ describe("hub purge", () => {
     await writeFile(path.join(stateDir, "managed-run.json"), JSON.stringify({ protocolVersion: 1, hubId: "h-test", hubStateDir: hub.directory, submissionId: item.id, runId: item.runId, generation: 1, launchId: "l-test" }));
     await writeFile(path.join(worktreePath, "report.txt"), "unsaved\n");
 
-    const dry = await purge(hub.socket, item.id, { dryRun: true });
+    // The worktree is dirty, so a dry run refuses as the purge does; with force it measures what a forced purge would remove.
+    await expect(purge(hub.socket, item.id, { dryRun: true })).rejects.toThrow(/uncommitted changes \(report\.txt\)/);
+    const dry = await purge(hub.socket, item.id, { dryRun: true, force: true });
     expect(dry).toMatchObject({ stateDir, worktreePath, branch, dryRun: true });
     await expect(purge(hub.socket, item.id)).rejects.toThrow(/uncommitted changes \(report\.txt\)/);
     expect(existsSync(worktreePath)).toBe(true);
@@ -281,7 +336,7 @@ describe("hub purge", () => {
     await git(repository, "config", `branch.${branch}.graphloomStateDir`, stateDir);
     await writeFile(path.join(worktreePath, "big.txt"), "x".repeat(200_000));
     await writeFile(path.join(stateDir, "state.json"), JSON.stringify({ runId: item.runId, status: "succeeded", intake: { repoPath: repository, pinnedHead: PRIVATE_REPOSITORY_COMMIT }, worktreePath, worktreeBranch: branch }));
-    const dry = await purge(hub.socket, item.id, { dryRun: true });
+    const dry = await purge(hub.socket, item.id, { dryRun: true, force: true });
     expect(dry.worktreePath).toBe(worktreePath);
     expect(dry.bytes).toBe(await treeBytes(stateDir));
   });

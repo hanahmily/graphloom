@@ -8,7 +8,7 @@
  * `observedAt` of `hub-health`.
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
-import { DAY_MS, EXECUTOR_PREFIX, MAX_INVENTORY_LIMIT, type ReadOperation } from "./constants.js";
+import { DAY_MS, EXECUTOR_PREFIX, HOUR_MS, LOOKUP_FACTOR, SAFE_RUN_ID, MAX_LOOKUP_BATCH, MAX_PREVIEWED, MAX_PREVIEW_BATCH, PREVIEW_FACTOR, type ReadOperation } from "./constants.js";
 import type { Profile } from "./profile.js";
 
 export type Payload = Record<string, unknown>;
@@ -78,34 +78,30 @@ export const isoOf = (ms: number): string => new Date(ms).toISOString();
 // Inventory categories
 
 export type CandidateCategory = "succeeded" | "canceled" | "failed" | "rehearsal" | "janitor" | "purge";
-export type LookupCategory = "dockerLive" | "dockerArchived";
-export type InventoryCategory = CandidateCategory | LookupCategory;
 
 export const CANDIDATE_CATEGORIES: readonly CandidateCategory[] = ["succeeded", "canceled", "failed", "rehearsal", "janitor", "purge"];
-export const LOOKUP_CATEGORIES: readonly LookupCategory[] = ["dockerLive", "dockerArchived"];
 
 export interface CategoryDef {
-  id: InventoryCategory;
+  id: CandidateCategory;
   scope: "live" | "archived";
   states: readonly State[];
   rehearsal?: boolean;
   graph?: string;
   notGraph?: string;
-  /** The age in days a record must exceed; 0 for a lookup, which takes every terminal run. */
+  /** The age in days a record must exceed. */
   ageDays(profile: Profile): number;
+  /** Most entries the inventory asks for: the caps for archives, and for the purge inventory the number of candidates previewed. */
   limit(profile: Profile): number;
   label: string;
 }
 
-export const CATEGORIES: Record<InventoryCategory, CategoryDef> = {
+export const CATEGORIES: Record<CandidateCategory, CategoryDef> = {
   succeeded: { id: "succeeded", scope: "live", states: ["succeeded"], rehearsal: false, notGraph: JANITOR_GRAPH, ageDays: (p) => p.history.archiveSucceededAfterDays, limit: (p) => p.history.maxArchivesPerRun, label: "succeeded runs to archive" },
   canceled: { id: "canceled", scope: "live", states: ["canceled"], rehearsal: false, notGraph: JANITOR_GRAPH, ageDays: (p) => p.history.archiveCanceledAfterDays, limit: (p) => p.history.maxArchivesPerRun, label: "canceled runs to archive" },
   failed: { id: "failed", scope: "live", states: ["failed"], rehearsal: false, ageDays: (p) => p.history.archiveFailedAfterDays, limit: (p) => p.history.maxArchivesPerRun, label: "failed runs to archive" },
   rehearsal: { id: "rehearsal", scope: "live", states: TERMINAL, rehearsal: true, ageDays: (p) => p.history.archiveRehearsalsAfterDays, limit: (p) => p.history.maxArchivesPerRun, label: "rehearsal runs to archive" },
   janitor: { id: "janitor", scope: "live", states: ["succeeded", "canceled"], rehearsal: false, graph: JANITOR_GRAPH, ageDays: (p) => p.history.archiveJanitorRunsAfterDays, limit: (p) => p.history.maxArchivesPerRun, label: "the janitor's own succeeded and canceled runs to archive" },
-  purge: { id: "purge", scope: "archived", states: TERMINAL, ageDays: (p) => p.history.purgeAfterDays, limit: (p) => p.history.maxPurgesPerRun, label: "archived runs to purge" },
-  dockerLive: { id: "dockerLive", scope: "live", states: TERMINAL, ageDays: () => 0, limit: () => MAX_INVENTORY_LIMIT, label: "terminal runs the hub holds (container lookup)" },
-  dockerArchived: { id: "dockerArchived", scope: "archived", states: TERMINAL, ageDays: () => 0, limit: () => MAX_INVENTORY_LIMIT, label: "archived runs (container lookup)" },
+  purge: { id: "purge", scope: "archived", states: TERMINAL, ageDays: (p) => p.history.purgeAfterDays, limit: (p) => previewLimit(p), label: "archived runs to purge" },
 };
 
 /** The `before` cutoff a category's inventory is asked for, from the hub's own clock. */
@@ -124,6 +120,80 @@ export function inventoryInput(def: CategoryDef, profile: Profile, observedMs: n
     ...(def.notGraph !== undefined ? { notGraph: def.notGraph } : {}),
     limit: def.limit(profile),
   };
+}
+
+/** An inventory entry that really belongs to the category: the executor filtered it, and the plan checks again. */
+export function belongs(def: CategoryDef, entry: InventoryEntry, beforeMs: number): boolean {
+  if (!(def.states as readonly string[]).includes(entry.state)) return false;
+  if (def.rehearsal !== undefined && entry.rehearsal !== def.rehearsal) return false;
+  if (def.graph !== undefined && entry.graph !== def.graph) return false;
+  // The janitor never archives a run of its own graph that is younger than its own age.
+  if (def.notGraph !== undefined && entry.graph === def.notGraph) return false;
+  if (def.scope === "live" && !entry.drained) return false;
+  const at = instantMs(entry.at);
+  return at !== undefined && at < beforeMs;
+}
+
+/** The inventory as the plan may use it: it answered, it answered the question that was asked, and (the caller's own check) the clock exists. */
+export function usableInventory(def: CategoryDef, inv: InventoryObs | undefined, profile: Profile, observedMs: number): InventoryObs | undefined {
+  if (inv === undefined || !inv.reachable) return undefined;
+  if (inv.before !== cutoffOf(def, profile, observedMs) || (inv.scope !== undefined && inv.scope !== def.scope)) return undefined;
+  return inv;
+}
+
+export const byAt = (a: { at: number; id: string }, b: { at: number; id: string }): number => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** The purge candidates the purge inventory lists and the plan accepts, oldest first (by archive time, then id), each once. */
+export function purgeCandidates(inv: InventoryObs | undefined, profile: Profile, observedMs: number): InventoryEntry[] {
+  const usable = usableInventory(CATEGORIES.purge, inv, profile, observedMs);
+  if (usable === undefined) return [];
+  const beforeMs = instantMs(usable.before)!;
+  const seen = new Set<string>();
+  const found: { at: number; id: string; entry: InventoryEntry }[] = [];
+  for (const entry of usable.entries) {
+    if (!belongs(CATEGORIES.purge, entry, beforeMs) || seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    found.push({ at: instantMs(entry.at)!, id: entry.id, entry });
+  }
+  return found.sort(byAt).map((f) => f.entry);
+}
+
+/** The ids previewed: the oldest purge candidates, three times the purge cap at most (and at most 60). */
+export const previewLimit = (profile: Profile): number => Math.min(MAX_PREVIEWED, PREVIEW_FACTOR * profile.history.maxPurgesPerRun);
+
+const chunk = <T>(items: readonly T[], size: number): T[][] => {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+};
+
+export const STOPPED_STATES: readonly string[] = ["exited", "created", "dead"];
+
+/** The containers that could be removed if their run is over: stopped, with a readable creation time at least `docker.minAgeHours` old, oldest first. */
+export function removableContainers(containers: ContainersObs, profile: Profile, observedMs: number): Container[] {
+  if (!containers.available) return [];
+  const minAge = profile.docker.minAgeHours * HOUR_MS;
+  const found: { at: number; id: string; container: Container }[] = [];
+  for (const container of containers.items) {
+    if (container.state === undefined || !STOPPED_STATES.includes(container.state)) continue;
+    const created = dockerTimeMs(container.createdAt);
+    if (created === undefined || observedMs - created < minAge) continue;
+    found.push({ at: created, id: container.id, container });
+  }
+  return found.sort(byAt).map((f) => f.container);
+}
+
+/** The runs looked up for the containers: those of the oldest removable containers, at most twice the removal cap, distinct. */
+export function lookupRuns(containers: ContainersObs, profile: Profile, observedMs: number): string[] {
+  const runs: string[] = [];
+  const seen = new Set<string>();
+  for (const container of removableContainers(containers, profile, observedMs)) {
+    // A label run-lookup's schema refuses would stall the whole inspect stage: it is never asked about (and never removed).
+    if (!SAFE_RUN_ID.test(container.run) || seen.has(container.run)) continue;
+    seen.add(container.run);
+    runs.push(container.run);
+  }
+  return runs.slice(0, LOOKUP_FACTOR * profile.limits.maxRemovalsPerRun);
 }
 
 // ---------------------------------------------------------------------------
@@ -156,13 +226,27 @@ export interface InventoryObs {
   cut: boolean;
 }
 
+/** What a purge preview said about one candidate: the hub would purge it, the hub refuses it (with its reason), or it is not known. */
+export type PreviewVerdict = { kind: "ok"; outcome: "would-remove" | "already-purged" } | { kind: "blocked"; reason: string } | { kind: "unknown"; reason: string };
+/** The previews of the oldest purge candidates: the ids asked about (oldest first) and a verdict for each. */
+export interface PreviewObs { asked: string[]; verdicts: Record<string, PreviewVerdict>; problem?: string }
+
+export type RunState = "live-terminal-drained" | "live-terminal-undrained" | "live-nonterminal" | "archived" | "purged" | "unknown";
+export const RUN_STATES: readonly RunState[] = ["live-terminal-drained", "live-terminal-undrained", "live-nonterminal", "archived", "purged", "unknown"];
+/** The states of a run that is over: nothing will launch again, so its container may go (the same set docker-remove accepts). */
+export const FINAL_RUN_STATES: readonly RunState[] = ["live-terminal-drained", "archived", "purged"];
+/** What the hub said about the runs the containers name: the runs asked about and the state of each. */
+export interface LookupObs { asked: string[]; states: Record<string, { state: RunState; reason?: string }>; problem?: string }
+
 export interface Observations {
   observedAt?: string;
   hub: HubObs;
   docker: DockerObs;
   disk: DiskObs;
   containers: ContainersObs;
-  inventories: Partial<Record<InventoryCategory, InventoryObs>>;
+  inventories: Partial<Record<CandidateCategory, InventoryObs>>;
+  previews: PreviewObs;
+  lookups: LookupObs;
   /** Things an executor said that could not be read; each is reported as a finding. */
   problems: string[];
 }
@@ -292,7 +376,7 @@ export function parseInventory(payload: Payload | undefined, label: string, prob
 // ---------------------------------------------------------------------------
 // The inspect sequence
 
-export type InspectKey = "hub-health" | "docker-health" | "disk-usage" | "docker-list" | InventoryCategory;
+export type InspectKey = "hub-health" | "docker-health" | "disk-usage" | "docker-list" | CandidateCategory | `purge-preview-${number}` | `run-lookup-${number}`;
 
 export interface InspectStep {
   key: InspectKey;
@@ -303,22 +387,46 @@ export interface InspectStep {
 
 const BASE_KEYS: readonly InspectKey[] = ["hub-health", "docker-health", "disk-usage", "docker-list"];
 
-const operationOf = (key: InspectKey): ReadOperation => (key === "hub-health" || key === "docker-health" || key === "disk-usage" || key === "docker-list" ? key : "run-inventory");
+export function operationOf(key: InspectKey): ReadOperation {
+  if (key === "hub-health" || key === "docker-health" || key === "disk-usage" || key === "docker-list") return key;
+  if (key.startsWith("purge-preview-")) return "hub-purge-preview";
+  if (key.startsWith("run-lookup-")) return "run-lookup";
+  return "run-inventory";
+}
+
+/** The ids each preview call asks about, in order: the oldest purge candidates in batches of at most 20. Empty until the purge inventory is read. */
+export function previewBatches(profile: Profile, payloads: readonly Payload[]): string[][] {
+  const observedMs = instantMs(payloads[0]?.["observedAt"]);
+  const purgeIndex = BASE_KEYS.length + CANDIDATE_CATEGORIES.indexOf("purge");
+  const payload = payloads[purgeIndex];
+  if (observedMs === undefined || payload === undefined) return [];
+  const candidates = purgeCandidates(parseInventory(payload, "purge", []), profile, observedMs);
+  return chunk(candidates.slice(0, previewLimit(profile)).map((e) => e.id), MAX_PREVIEW_BATCH);
+}
+
+/** The runs each lookup call asks about, in order: the runs of the containers that could go, in batches of at most 50. */
+export function lookupBatches(profile: Profile, payloads: readonly Payload[]): string[][] {
+  const observedMs = instantMs(payloads[0]?.["observedAt"]);
+  if (observedMs === undefined || payloads[3] === undefined) return [];
+  return chunk(lookupRuns(parseContainers(payloads[3], []), profile, observedMs), MAX_LOOKUP_BATCH);
+}
 
 /**
- * The jobs the inspect stage runs, in order, as far as the payloads so far decide them: the four host probes,
- * then (hub reachable) the six candidate inventories, then (Docker answered with containers) the two lookups
- * that say which containers' runs are terminal. The sequence is a function of the payloads alone, so the
- * validator recomputes it.
+ * The jobs the inspect stage runs, in order, as far as the payloads so far decide them: the four host probes, then
+ * (hub reachable) the six candidate inventories, then the previews of the oldest purge candidates (batches of 20) and
+ * the lookups of the runs of the containers that could go (batches of 50). The sequence is a function of the payloads
+ * and the profile alone, so the validator recomputes it. At most 4 + 6 + 3 + 2 = 15 jobs.
  */
-export function expectedKeys(payloads: readonly Payload[]): InspectKey[] {
+export function expectedKeys(profile: Profile, payloads: readonly Payload[]): InspectKey[] {
   const keys: InspectKey[] = [...BASE_KEYS];
   if (payloads.length < BASE_KEYS.length) return keys;
   const hub = payloads[0] !== undefined && isRecord(payloads[0]["hub"]) ? payloads[0]["hub"] : undefined;
   if (hub === undefined || hub["reachable"] !== true) return keys;
   keys.push(...CANDIDATE_CATEGORIES);
-  const containers = parseContainers(payloads[3], []);
-  if (containers.available && containers.total > 0) keys.push(...LOOKUP_CATEGORIES);
+  // What the previews and lookups ask about is decided by the payloads before them: wait until they are all in.
+  if (payloads.length < keys.length) return keys;
+  keys.push(...previewBatches(profile, payloads).map((_, i): InspectKey => `purge-preview-${i + 1}`));
+  keys.push(...lookupBatches(profile, payloads).map((_, i): InspectKey => `run-lookup-${i + 1}`));
   return keys;
 }
 
@@ -327,7 +435,7 @@ export type InspectState =
   | { kind: "done"; keys: InspectKey[] }
   | { kind: "problem"; problem: string };
 
-const INSTRUCTIONS: Record<InspectKey, string> = {
+const INSTRUCTIONS: Record<CandidateCategory | "hub-health" | "docker-health" | "disk-usage" | "docker-list", string> = {
   "hub-health": "Read the hub's health and the hub's own clock",
   "docker-health": "Check that Docker is installed and its daemon answers",
   "disk-usage": "Read the free space where the hub keeps its state",
@@ -338,13 +446,11 @@ const INSTRUCTIONS: Record<InspectKey, string> = {
   rehearsal: "List rehearsal runs old enough to archive",
   janitor: "List the janitor's own runs old enough to archive",
   purge: "List archived runs old enough to purge",
-  dockerLive: "List the terminal runs the hub still holds, to match containers to runs",
-  dockerArchived: "List archived runs, to match containers to runs",
 };
 
 /** What the inspect stage does next, given the payloads its jobs have recorded. */
 export function inspectState(profile: Profile, payloads: readonly Payload[]): InspectState {
-  const keys = expectedKeys(payloads);
+  const keys = expectedKeys(profile, payloads);
   for (const [i, payload] of payloads.entries()) {
     const key = keys[i];
     if (key === undefined) return { kind: "problem", problem: `${payloads.length} observations recorded, but the inspect stage has only ${keys.length} jobs` };
@@ -354,26 +460,98 @@ export function inspectState(profile: Profile, payloads: readonly Payload[]): In
   const key = keys[payloads.length];
   if (key === undefined) return { kind: "done", keys };
   const operation = operationOf(key);
-  if (operation !== "run-inventory") return { kind: "next", step: { key, operation, input: {}, instruction: INSTRUCTIONS[key] } };
+  if (operation === "hub-purge-preview") {
+    const ids = previewBatches(profile, payloads)[Number(key.slice("purge-preview-".length)) - 1]!;
+    return { kind: "next", step: { key, operation, input: { ids }, instruction: `Ask the hub, as a dry run, whether it would purge ${ids.length} archived run(s) (${key.slice("purge-preview-".length)} of ${previewBatches(profile, payloads).length})` } };
+  }
+  if (operation === "run-lookup") {
+    const runIds = lookupBatches(profile, payloads)[Number(key.slice("run-lookup-".length)) - 1]!;
+    return { kind: "next", step: { key, operation, input: { runIds }, instruction: `Look up ${runIds.length} run(s) the containers name (${key.slice("run-lookup-".length)} of ${lookupBatches(profile, payloads).length})` } };
+  }
+  if (operation !== "run-inventory") return { kind: "next", step: { key, operation, input: {}, instruction: INSTRUCTIONS[key as keyof typeof INSTRUCTIONS] } };
   const observedMs = instantMs(payloads[0]?.["observedAt"]);
   if (observedMs === undefined) return { kind: "problem", problem: "hub-health reported no usable observedAt" };
-  return { kind: "next", step: { key, operation, input: inventoryInput(CATEGORIES[key as InventoryCategory], profile, observedMs), instruction: INSTRUCTIONS[key] } };
+  return { kind: "next", step: { key, operation, input: inventoryInput(CATEGORIES[key as CandidateCategory], profile, observedMs), instruction: INSTRUCTIONS[key as CandidateCategory] } };
+}
+
+// ---------------------------------------------------------------------------
+// Purge previews and run lookups
+
+export function parsePreview(payload: Payload | undefined, asked: readonly string[], problems: string[]): { verdicts: Record<string, PreviewVerdict>; problem?: string } {
+  const verdicts: Record<string, PreviewVerdict> = {};
+  const unknown = (reason: string): void => {
+    for (const id of asked) verdicts[id] = { kind: "unknown", reason: clip(reason, 160) };
+  };
+  const hub = payload !== undefined && isRecord(payload["hub"]) ? payload["hub"] : undefined;
+  if (hub === undefined || typeof hub["reachable"] !== "boolean" || !Array.isArray(payload!["items"])) {
+    problems.push("hub-purge-preview reported no hub.reachable and items");
+    unknown("the preview reported no usable answer");
+    return { verdicts, problem: "hub-purge-preview reported no usable answer" };
+  }
+  const problem = text(hub["problem"]) !== undefined ? clip(text(hub["problem"])!) : undefined;
+  const rows = new Map<string, Payload>();
+  for (const row of payload!["items"] as unknown[]) if (isRecord(row) && typeof row["id"] === "string") rows.set(row["id"], row);
+  for (const id of asked) {
+    const row = rows.get(id);
+    const outcome = row === undefined ? undefined : text(row["outcome"]);
+    if (row === undefined) verdicts[id] = { kind: "unknown", reason: clip(problem ?? "the hub did not answer for it", 160) };
+    else if (outcome === "would-remove" || outcome === "already-purged") verdicts[id] = { kind: "ok", outcome };
+    else if (outcome === "refused" && row["timedOut"] === true) verdicts[id] = { kind: "unknown", reason: clip(text(row["reason"]) ?? "the preview timed out", 160) };
+    else if (outcome === "refused") verdicts[id] = { kind: "blocked", reason: clip(text(row["reason"]) ?? "the hub refused it", 160) };
+    else verdicts[id] = { kind: "unknown", reason: "the preview reported an outcome the plugin does not know" };
+  }
+  return { verdicts, ...(problem !== undefined ? { problem } : {}) };
+}
+
+export function parseLookup(payload: Payload | undefined, asked: readonly string[], problems: string[]): { states: LookupObs["states"]; problem?: string } {
+  const states: LookupObs["states"] = {};
+  const hub = payload !== undefined && isRecord(payload["hub"]) ? payload["hub"] : undefined;
+  if (hub === undefined || typeof hub["reachable"] !== "boolean" || !Array.isArray(payload!["items"])) {
+    problems.push("run-lookup reported no hub.reachable and items");
+    for (const run of asked) states[run] = { state: "unknown", reason: "the lookup reported no usable answer" };
+    return { states, problem: "run-lookup reported no usable answer" };
+  }
+  const problem = text(hub["problem"]) !== undefined ? clip(text(hub["problem"])!) : undefined;
+  const rows = new Map<string, Payload>();
+  for (const row of payload!["items"] as unknown[]) if (isRecord(row) && typeof row["runId"] === "string") rows.set(row["runId"], row);
+  for (const run of asked) {
+    const row = rows.get(run);
+    const state = row === undefined ? undefined : text(row["state"]);
+    if (row === undefined) states[run] = { state: "unknown", reason: clip(problem ?? "the hub did not answer for it", 160) };
+    else if (RUN_STATES.includes(state as RunState)) states[run] = { state: state as RunState, ...(text(row["reason"]) !== undefined ? { reason: clip(text(row["reason"])!, 160) } : {}) };
+    else states[run] = { state: "unknown", reason: "the lookup reported a state the plugin does not know" };
+  }
+  return { states, ...(problem !== undefined ? { problem } : {}) };
 }
 
 /** The observations a completed (or partial) inspect stage holds. */
-export function parseObservations(payloads: readonly Payload[]): Observations {
+export function parseObservations(payloads: readonly Payload[], profile: Profile): Observations {
   const problems: string[] = [];
-  const keys = expectedKeys(payloads);
+  const keys = expectedKeys(profile, payloads);
   const byKey = new Map<InspectKey, Payload>();
   for (const [i, payload] of payloads.entries()) {
     const key = keys[i];
     if (key !== undefined && payload["operation"] === operationOf(key)) byKey.set(key, payload);
   }
   const health = byKey.get("hub-health");
-  const inventories: Partial<Record<InventoryCategory, InventoryObs>> = {};
-  for (const category of [...CANDIDATE_CATEGORIES, ...LOOKUP_CATEGORIES]) {
+  const inventories: Partial<Record<CandidateCategory, InventoryObs>> = {};
+  for (const category of CANDIDATE_CATEGORIES) {
     const payload = byKey.get(category);
     if (payload !== undefined) inventories[category] = parseInventory(payload, category, problems);
+  }
+  const previews: PreviewObs = { asked: [], verdicts: {} };
+  for (const [i, ids] of previewBatches(profile, payloads).entries()) {
+    previews.asked.push(...ids);
+    const parsed = parsePreview(byKey.get(`purge-preview-${i + 1}`), ids, problems);
+    Object.assign(previews.verdicts, parsed.verdicts);
+    if (parsed.problem !== undefined && previews.problem === undefined) previews.problem = parsed.problem;
+  }
+  const lookups: LookupObs = { asked: [], states: {} };
+  for (const [i, runs] of lookupBatches(profile, payloads).entries()) {
+    lookups.asked.push(...runs);
+    const parsed = parseLookup(byKey.get(`run-lookup-${i + 1}`), runs, problems);
+    Object.assign(lookups.states, parsed.states);
+    if (parsed.problem !== undefined && lookups.problem === undefined) lookups.problem = parsed.problem;
   }
   const observedAt = health !== undefined && instantMs(health["observedAt"]) !== undefined ? (health["observedAt"] as string) : undefined;
   return {
@@ -383,6 +561,8 @@ export function parseObservations(payloads: readonly Payload[]): Observations {
     disk: parseDisk(byKey.get("disk-usage"), problems),
     containers: parseContainers(byKey.get("docker-list"), problems),
     inventories,
+    previews,
+    lookups,
     problems,
   };
 }

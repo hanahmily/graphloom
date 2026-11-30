@@ -21,8 +21,9 @@ export const REQUIREMENT_REPORT = "report";
 export const EXECUTOR_PREFIX = "graphloom.hub-maintenance/";
 export const EXECUTOR_VERSION = "1";
 
-export type ReadOperation = "hub-health" | "docker-health" | "disk-usage" | "docker-list" | "run-inventory" | "record";
+export type ReadOperation = "hub-health" | "docker-health" | "disk-usage" | "docker-list" | "run-inventory" | "hub-purge-preview" | "run-lookup" | "record";
 export type WriteOperation = "hub-archive" | "hub-purge" | "docker-remove";
+export const READ_OPERATIONS: readonly ReadOperation[] = ["hub-health", "docker-health", "disk-usage", "docker-list", "run-inventory", "hub-purge-preview", "run-lookup", "record"];
 export const WRITE_OPERATIONS: readonly WriteOperation[] = ["docker-remove", "hub-archive", "hub-purge"];
 
 export function executorPin(operation: ReadOperation | WriteOperation): ExecutorPin {
@@ -37,6 +38,21 @@ export const WRITE_GRANT = "hubMaintenance.allowWrites";
 export const MAX_ARCHIVE_BATCH = 50;
 export const MAX_PURGE_BATCH = 20;
 export const MAX_REMOVE_BATCH = 50;
+/**
+ * The run ids `run-lookup` accepts (its input schema's pattern in executors/hub-maintenance/src/executors.ts, SAFE_ID). A
+ * plugin may not import the executor package, so the pattern is spelled here; apps/graphloom/test/hub-janitor-integration.test.ts
+ * asserts the two are equal. A container label that does not match is never looked up and never removed.
+ */
+export const SAFE_RUN_ID = /^[A-Za-z0-9._-]{1,128}$/;
+export const SAFE_RUN_ID_SOURCE = "^[A-Za-z0-9._-]{1,128}$";
+/** Ids one hub-purge-preview call takes, and runs one run-lookup call takes. */
+export const MAX_PREVIEW_BATCH = 20;
+export const MAX_LOOKUP_BATCH = 50;
+/** The oldest purge candidates previewed are this many times the purge cap, at most MAX_PREVIEWED. */
+export const PREVIEW_FACTOR = 3;
+export const MAX_PREVIEWED = 60;
+/** Runs looked up for the containers are at most this many times the removal cap. */
+export const LOOKUP_FACTOR = 2;
 /** Most entries one run-inventory call returns. */
 export const MAX_INVENTORY_LIMIT = 500;
 

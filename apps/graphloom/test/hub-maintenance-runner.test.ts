@@ -87,6 +87,19 @@ describe("hub maintenance runner grant", () => {
     expect(hub.requests.map((r) => r.url.split("?")[0])).toEqual(["/v1/health", "/v1/submissions"]);
   });
 
+  it("serves run-lookup on the read grant alone and answers from the hub, through the real runner", async () => {
+    const model = { submissions: [fakeSubmission({ id: "s-1", state: "succeeded", updatedAt: "2026-11-01T10:00:00.000Z" })], archive: [fakeArchiveEntry({ id: "s-0", state: "failed", archivedAt: "2026-11-02T00:00:00.000Z", purgedAt: "2026-11-03T00:00:00.000Z" })] };
+    const hub = await startFakeHub(fakeHubModel(model));
+    hubs.push(hub);
+    vi.stubEnv(HUB_SOCKET_ENV, hub.socket);
+    const runner = createCliRunner(parseRunnerConfig({ ...BASE, hubMaintenance: { allowUnrestricted: true } }), {});
+    const lookup = (await runner.describeExecutors!()).find((e) => e.id === "graphloom.hub-maintenance/run-lookup");
+    expect(lookup).toMatchObject({ effect: "read", effectGranted: true });
+    const result = await job(runner, "graphloom.hub-maintenance/run-lookup", { runIds: ["run-s-1", "run-s-0", "run-nobody"] });
+    expect(result.status).toBe("ok");
+    expect(result.evidence?.[0]?.payload).toMatchObject({ hubMaintenance: { operation: "run-lookup", hub: { reachable: true }, items: [{ runId: "run-s-1", state: "live-terminal-drained" }, { runId: "run-s-0", state: "purged" }, { runId: "run-nobody", state: "unknown", known: false }] } });
+  });
+
   it("refuses an input the executor's schema refuses, before running it", async () => {
     await fakeHub();
     const runner = createCliRunner(parseRunnerConfig({ ...BASE, hubMaintenance: { allowUnrestricted: true } }), {});

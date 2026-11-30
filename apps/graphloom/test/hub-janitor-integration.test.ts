@@ -12,7 +12,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EvidenceRecord, ValidationResult } from "@graphloom/sdk";
 import { executors } from "@graphloom/executor-hub-maintenance/executors";
-import { fakeArchiveEntry, fakeHubModel, fakeSubmission, startFakeHub, writeFakeDocker, type FakeHubData } from "@graphloom/executor-hub-maintenance/testing";
+import { fakeArchiveEntry, fakeHubModel, fakeSubmission, startFakeHub, writeFakeDocker, type FakeHubData, type FakeHubModelOptions } from "@graphloom/executor-hub-maintenance/testing";
 import { createScope, exampleBundle } from "@graphloom/testkit";
 
 const scope = createScope();
@@ -24,13 +24,13 @@ interface Decision { action: { type: string; job?: Job; validate?: { stageId: st
 const { advanceJanitor, createGraph } = (await import(dist("graph.js"))) as { advanceJanitor: (view: unknown) => Decision; createGraph: () => { describe(config: unknown): { defaultValidators: unknown } } };
 const { validatorById } = (await import(dist("validators.js"))) as { validatorById: (id: string) => { evaluate(input: unknown): ValidationResult } | undefined };
 const { loadInspected } = (await import(dist("run-data.js"))) as { loadInspected: (evidence: EvidenceRecord[], config: unknown) => { ok: boolean; value: { plan: { archive: { id: string }[]; purge: { id: string }[]; dockerRemove: string[]; notes: string[] } } } };
-const { MAX_RECORD_BYTES } = (await import(dist("constants.js"))) as { MAX_RECORD_BYTES: number };
+const { MAX_RECORD_BYTES, SAFE_RUN_ID, SAFE_RUN_ID_SOURCE } = (await import(dist("constants.js"))) as { MAX_RECORD_BYTES: number; SAFE_RUN_ID: RegExp; SAFE_RUN_ID_SOURCE: string };
 
 const DAY = 86_400_000;
 const REQUIREMENTS = ["observations-complete", "plan-recorded", "apply-matches-plan", "report"];
 
 interface Container { id: string; run: string; state: string; createdAt: string; name?: string }
-interface World { data: FakeHubData; containers: Container[] }
+interface World { data: FakeHubData; containers: Container[]; /** How the hub answers a purge (and its dry run): refusals by submission id. */ hubOptions?: FakeHubModelOptions }
 
 const ago = (days: number, hours = 0): string => new Date(Date.now() - days * DAY - hours * 3_600_000).toISOString();
 const dockerTime = (days: number, hours = 0): string => { const t = ago(days, hours); return `${t.slice(0, 10)} ${t.slice(11, 19)} +0000 UTC`; };
@@ -58,6 +58,8 @@ function smallWorld(): World {
       A({ id: "a-old", state: "succeeded", archivedAt: ago(100), acceptedAt: ago(120) }),
       A({ id: "a-young", state: "failed", archivedAt: ago(50), acceptedAt: ago(80) }),
       A({ id: "a-purged", state: "succeeded", archivedAt: ago(100), acceptedAt: ago(130), purgedAt: ago(5) }),
+      // The oldest candidate, and one the hub refuses: a rehearsal's worktree is dirty.
+      A({ id: "a-dirty", state: "succeeded", archivedAt: ago(130), acceptedAt: ago(150) }),
     ],
     summaries: {
       "s-jan-old": { graph: "hub-janitor" }, "s-jan-young": { graph: "hub-janitor" }, "s-jan-failed": { graph: "hub-janitor" },
@@ -72,8 +74,10 @@ function smallWorld(): World {
     { id: "c5eeee", run: "run-s-succ-young", state: "exited", createdAt: dockerTime(0, 2) },
     { id: "c6ffff", run: "run-s-undrained", state: "exited", createdAt: dockerTime(3) },
     { id: "c7aaaa", run: "run-s-fail-young", state: "running", createdAt: dockerTime(3) },
+    // The run was purged: the hub's inventories no longer list it, but its detail route answers 410 and docker-remove accepts it.
+    { id: "c8gggg", run: "run-a-purged", state: "exited", createdAt: dockerTime(3) },
   ];
-  return { data, containers };
+  return { data, containers, hubOptions: { purgeRefusals: { "a-dirty": "cannot delete run run-a-dirty: its worktree has uncommitted changes (GREETING.txt); pass force to discard them" } } };
 }
 
 interface Outcome {
@@ -90,7 +94,7 @@ interface Outcome {
 }
 
 async function runJanitor(world: World, config: Record<string, unknown>): Promise<Outcome> {
-  const model = fakeHubModel(world.data);
+  const model = fakeHubModel(world.data, world.hubOptions);
   const hub = await startFakeHub((req) => (req.url.startsWith("/v1/health") ? { body: { hubId: "fake", maxConcurrentRuns: 2, occupiedSlots: 1, counts: { succeeded: world.data.submissions.length } } } : model(req)));
   const dir = world.containers.length >= 0 ? await scope.tempDir("gl-janitor-docker-") : "";
   const rows = world.containers.map((c) => JSON.stringify({ ID: c.id, Names: c.name ?? `gl-${c.id}`, Labels: `graphloom.run=${c.run},graphloom.op=op1`, CreatedAt: c.createdAt, State: c.state, Status: c.state }));
@@ -185,8 +189,12 @@ describe("the hub-janitor graph with the real hub-maintenance executors", () => 
     expect(o.dockerCalls.filter((l) => l.startsWith("rm"))).toEqual([]);
     expect(snapshot(world.data)).toBe(before);
     for (const id of REQUIREMENTS) expect(evaluate(id, o), id).toMatchObject({ status: "passed" });
-    expect(o.records["report"].headline).toBe("report-only: would archive 4, purge 1 and remove 2 container(s); 0 finding(s)");
-    expect(o.records["report"].wouldDo).toEqual({ archive: ["s-fail-old", "s-succ-old", "s-jan-old", "s-reh"], purge: ["a-old"], dockerRemove: ["c1aaaa", "c4dddd"] });
+    expect(o.records["report"].headline).toBe("report-only: would archive 4, purge 1 and remove 3 container(s); 1 purge(s) blocked by the hub; no findings");
+    expect(o.records["report"].wouldDo).toEqual({ archive: ["s-fail-old", "s-succ-old", "s-jan-old", "s-reh"], purge: ["a-old"], dockerRemove: ["c1aaaa", "c4dddd", "c8gggg"] });
+    // The hub's own dry run refused the oldest candidate: it is reported, with the hub's reason (and the hub's advice to force replaced), never planned.
+    expect(o.records["report"].purgeBlocked.items).toEqual([{ id: "a-dirty", reason: "cannot delete run run-a-dirty: its worktree has uncommitted changes (GREETING.txt); the janitor never forces" }]);
+    // The container notes count the runs by what the hub's lookup said.
+    expect(o.records["plan"].notes).toContain("container runs by hub lookup: 1 live-terminal-drained, 1 archived, 1 purged, 1 live-terminal-undrained, 1 live-nonterminal, 1 unknown");
   });
 
   it("apply: archives exactly the old eligible runs, purges only eligible archived entries, removes only eligible containers", async () => {
@@ -200,16 +208,18 @@ describe("the hub-janitor graph with the real hub-maintenance executors", () => 
     // Old enough for their rule, terminal and drained: a failed run waits 30 days (the janitor's own failed run too: s-jan-failed is 10 days old), the janitor's own succeeded run 7, a rehearsal 1.
     expect(plan.archive.map((i) => i.id).sort()).toEqual(["s-fail-old", "s-jan-old", "s-reh", "s-succ-old"]);
     expect(plan.purge.map((i) => i.id)).toEqual(["a-old"]);
-    expect(plan.dockerRemove).toEqual(["c1aaaa", "c4dddd"]);
+    expect(plan.dockerRemove).toEqual(["c1aaaa", "c4dddd", "c8gggg"]);
 
     // The hub: the archived runs left the queue and are in the archive; the young, running, undrained and the janitor's own stayed.
     expect(world.data.submissions.map((s) => s.id).sort()).toEqual(["s-fail-young", "s-jan-failed", "s-jan-young", "s-running", "s-self", "s-succ-young", "s-undrained"]);
     expect(world.data.archive.filter((a) => a.purgedAt !== undefined && a.id !== "a-purged").map((a) => a.id)).toEqual(["a-old"]);
     expect(world.data.archive.find((a) => a.id === "a-young")!.purgedAt).toBeUndefined();
     expect(world.data.archive.map((a) => a.id)).toEqual(expect.arrayContaining(["s-fail-old", "s-succ-old", "s-jan-old", "s-reh"]));
-    // Docker: only the two eligible containers were removed.
-    expect(rmCalls(o)).toEqual(["c1aaaa", "c4dddd"]);
-    expect(o.records["report"].result).toMatchObject({ archived: expect.arrayContaining(["s-succ-old"]), purged: ["a-old"], removed: ["c1aaaa", "c4dddd"], unknown: [], refused: [], failed: [] });
+    // The refused candidate was never sent to the purge executor, and stays archived and unpurged.
+    expect(world.data.archive.find((a) => a.id === "a-dirty")!.purgedAt).toBeUndefined();
+    // Docker: only the three eligible containers were removed (live and drained, archived, and purged runs).
+    expect(rmCalls(o)).toEqual(["c1aaaa", "c4dddd", "c8gggg"]);
+    expect(o.records["report"].result).toMatchObject({ archived: expect.arrayContaining(["s-succ-old"]), purged: ["a-old"], removed: ["c1aaaa", "c4dddd", "c8gggg"], unknown: [], refused: [], failed: [] });
   });
 
   it("a hub with nothing old and Docker down plans nothing and still completes", async () => {
@@ -232,14 +242,74 @@ describe("the hub-janitor graph with the real hub-maintenance executors", () => 
     const plan = loadInspected(o.evidence, o.config).value.plan;
     expect([plan.archive.length, plan.purge.length, plan.dockerRemove.length]).toEqual([50, 20, 50]);
     const recordedPlan = o.records["plan"];
-    expect(Buffer.byteLength(JSON.stringify(recordedPlan))).toBeLessThanOrEqual(MAX_RECORD_BYTES - 400);
+    // Measured: 11,143 bytes of the plugin's 11,500 (the record executor takes 12,000); fitPlan cuts items before it could pass.
+    expect(Buffer.byteLength(JSON.stringify(recordedPlan))).toBeLessThanOrEqual(MAX_RECORD_BYTES - 300);
     expect(Buffer.byteLength(JSON.stringify(o.records["report"]))).toBeLessThanOrEqual(MAX_RECORD_BYTES);
     for (const id of REQUIREMENTS) expect(evaluate(id, o), id).toMatchObject({ status: "passed" });
-    // Nothing the record carried was cut. The executor lists at most the per-run cap, so the archive and purge
-    // inventories say more remains (findings); only the container list, which has no limit, runs past its cap (a note).
-    expect(recordedPlan.notes).toEqual(["removal cap reached: 50 planned, 10 more container(s) wait for a later run"]);
-    expect(recordedPlan.findings.map((f: { code: string }) => f.code)).toEqual(["more-remains", "more-remains"]);
+    // Nothing the record carried was cut. The executor lists at most the per-run cap of archives, so that inventory says
+    // more remains (a finding); the purge inventory is asked for 60 (3 x the cap) and lists all 30, the container list has no limit.
+    expect(recordedPlan.notes).toEqual([
+      "container runs by hub lookup: 60 live-terminal-drained",
+      "purge cap reached: 20 planned, 10 more candidate(s) wait for a later run",
+      "removal cap reached: 50 planned, 10 more container(s) wait for a later run",
+    ]);
+    expect(recordedPlan.findings.map((f: { code: string }) => f.code)).toEqual(["more-remains"]);
+    // 30 purge candidates previewed in two calls, 60 container runs looked up in two calls.
+    expect(o.jobs.filter((j) => j.executor.id.endsWith("/hub-purge-preview")).map((j) => (j.input as { ids: string[] }).ids.length)).toEqual([20, 10]);
+    expect(o.jobs.filter((j) => j.executor.id.endsWith("/run-lookup")).map((j) => (j.input as { runIds: string[] }).runIds.length)).toEqual([50, 10]);
     expect(o.records["report"].cut).toBeUndefined();
+  });
+
+  it("a refused purge never takes a slot: with one purge per run, the oldest candidate the hub refuses is skipped, run after run", async () => {
+    const archived = [
+      fakeArchiveEntry({ id: "a-dirty", state: "succeeded", archivedAt: ago(130), acceptedAt: ago(150) }),
+      fakeArchiveEntry({ id: "a-next-1", state: "succeeded", archivedAt: ago(120), acceptedAt: ago(150) }),
+      fakeArchiveEntry({ id: "a-next-2", state: "succeeded", archivedAt: ago(110), acceptedAt: ago(150) }),
+    ];
+    const world: World = { data: { submissions: [], archive: archived }, containers: [], hubOptions: { purgeRefusals: { "a-dirty": "cannot delete run run-a-dirty: its worktree has uncommitted changes (GREETING.txt); pass force to discard them" } } };
+    const profile = { ...APPLYING, history: { maxPurgesPerRun: 1 } };
+    const first = await runJanitor(world, profile);
+    expect(loadInspected(first.evidence, first.config).value.plan.purge.map((i) => i.id)).toEqual(["a-next-1"]);
+    expect(first.records["report"].result.purged).toEqual(["a-next-1"]);
+    const second = await runJanitor(world, profile);
+    expect(second.records["report"].result.purged).toEqual(["a-next-2"]);
+    expect(world.data.archive.find((a) => a.id === "a-dirty")!.purgedAt).toBeUndefined();
+    // Every run reports it: the refused candidate is blocked, with the hub's reason, and the janitor never forced.
+    expect(second.records["report"].purgeBlocked.items.map((i: { id: string }) => i.id)).toEqual(["a-dirty"]);
+    expect(second.jobs.filter((j) => j.effect === "write").every((j) => !JSON.stringify(j.input).includes("force"))).toBe(true);
+  });
+
+  it("removes the container of a newly archived run that the hub's list windows would have hidden, and of a purged one", async () => {
+    // 150 terminal runs on the hub, so the old two inventories (cut to 16 KiB, about 80 rows) could not list the newest.
+    const live = Array.from({ length: 150 }, (_, i) => fakeSubmission({ id: submissionId(i), state: "succeeded", updatedAt: ago(1 + i / 10), acceptedAt: ago(2 + i / 10) }));
+    const newest = submissionId(0);
+    const containers: Container[] = [{ id: hexId(1), run: `run-${newest}`, state: "exited", createdAt: dockerTime(3) }, { id: hexId(2), run: "run-gone-for-good", state: "exited", createdAt: dockerTime(3) }];
+    const world: World = { data: { submissions: live, archive: [fakeArchiveEntry({ id: "s-gone", runId: "run-gone-for-good", state: "succeeded", archivedAt: ago(200), acceptedAt: ago(220), purgedAt: ago(100) })] }, containers };
+    const o = await runJanitor(world, APPLYING);
+    expect(rmCalls(o)).toEqual([hexId(1), hexId(2)]);
+    expect(loadInspected(o.evidence, o.config).value.plan.notes).toContain("container runs by hub lookup: 1 live-terminal-drained, 1 purged");
+  });
+
+  it("a stopped container with a label run-lookup's schema refuses does not stall the run: it is counted and never removed", async () => {
+    const live = [fakeSubmission({ id: submissionId(1), state: "succeeded", updatedAt: ago(20), acceptedAt: ago(21) })];
+    const containers: Container[] = [
+      { id: hexId(1), run: `run-${submissionId(1)}`, state: "exited", createdAt: dockerTime(3) },
+      { id: hexId(2), run: "my app:v1", state: "exited", createdAt: dockerTime(3) },
+      { id: hexId(3), run: "x".repeat(250), state: "exited", createdAt: dockerTime(3) },
+    ];
+    const world: World = { data: { submissions: live, archive: [] }, containers };
+    const o = await runJanitor(world, APPLYING);
+    expect(o.last.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    for (const id of REQUIREMENTS) expect(evaluate(id, o), id).toMatchObject({ status: "passed" });
+    expect(rmCalls(o)).toEqual([hexId(1)]);
+    expect(o.records["plan"].notes).toContain("2 container(s) with a label that is not a valid run id: never removed");
+    expect(o.jobs.filter((j) => j.executor.id.endsWith("/run-lookup")).map((j) => (j.input as { runIds: string[] }).runIds)).toEqual([[`run-${submissionId(1)}`]]);
+  });
+
+  it("the plugin's run id pattern is the executor schema's (the plugin may not import the executor package)", () => {
+    const lookup = executors.find((e) => e.id.endsWith("/run-lookup"))! as unknown as { inputShape: { schema: { properties: { runIds: { items: { pattern: string } } } } } };
+    expect(SAFE_RUN_ID_SOURCE).toBe(lookup.inputShape.schema.properties.runIds.items.pattern);
+    expect(SAFE_RUN_ID.source).toBe(SAFE_RUN_ID_SOURCE);
   });
 
   it("applies a full plan of 50 archives, 20 purges and 50 removals end to end", async () => {
@@ -250,7 +320,7 @@ describe("the hub-janitor graph with the real hub-maintenance executors", () => 
     const o = await runJanitor(world, APPLYING);
     expect(o.last.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
     for (const id of REQUIREMENTS) expect(evaluate(id, o), id).toMatchObject({ status: "passed" });
-    expect(o.records["report"].headline).toBe("applied: archived 50, purged 20, removed 50 container(s); 0 unknown, 0 refused, 0 failed; 0 finding(s)");
+    expect(o.records["report"].headline).toBe("applied: archived 50, purged 20, removed 50 container(s); 0 unknown, 0 refused, 0 failed; no findings");
     expect(rmCalls(o)).toHaveLength(50);
     expect(world.data.submissions).toEqual([]);
   });
