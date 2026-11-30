@@ -11,6 +11,7 @@ executors, which the operator grants in the runner config. Design: [docs/design-
 examples/plugins/hub-janitor/
   package.json, tsconfig*.json, vitest.config.ts, graphloom.manifest.json
   profiles/default.json   # report-only, the design's ages and caps
+  loops/hub-housekeeping.json   # the daily loop definition the hub's `loop add` captures
   src/constants.ts        # ids, executor pins, caps
   src/profile.ts          # profile parsing and validation (unknown keys refused)
   src/observations.ts     # the inspect sequence and what the read executors reported
@@ -53,6 +54,16 @@ key (`hubMaintenance.allowUnrestricted`, and `hubMaintenance.allowWrites` for an
 stop: a hub pins `runner.json` when it accepts a submission and refuses to resume after the file changes, so the remedy
 is to fix `runner.json`, `graphloom hub cancel <run id>` on the blocked run (the stop text names the run's own id, which the hub resolves like a submission id) (it stays `blocked`, so the janitor never archives it) and **submit a new run** (the daily key is
 `loop:hub-housekeeping:day:<date>:0`; use a different suffix such as `:1` for a same-day retry).
+
+## Daily loop
+
+`loops/hub-housekeeping.json` is the loop that starts the janitor once a day on the hub
+(run key `loop:hub-housekeeping:day:<yyyy-mm-dd>:0`, at most one run at a time, report-only
+with the default profile). Copy it next to `plugins/hub-janitor` (the hub's `--out`
+directory), then `graphloom loop add <file>`, `graphloom loop enable hub-housekeeping --dry-run`,
+read `graphloom loop decisions hub-housekeeping`, and `graphloom loop enable hub-housekeeping`.
+It replaces the systemd timer: [operating the janitor](../../../docs/design-hub-janitor.md#daily-the-hub-loop)
+has the migration.
 
 ## Runner config
 

@@ -6,15 +6,15 @@ durable store), the evaluator core, the runner-backed read host, the
 plugin-host `loopCandidates` callback and `graphloom loop evaluate` with its
 confined hook, and the first loop's graph, the [hub janitor](design-hub-janitor.md)
 (plugin `hub-janitor`, executors `graphloom.hub-maintenance`, repository mode
-`none`), and slices 1 to 4 of the hub-hosted timer ([section 15](#15-open-items)
+`none`), and the hub-hosted timer (all five slices) ([section 15](#15-open-items)
 item 1): `graphloom loop add|list|status|rm|enable|disable|tick|decisions|unpark`, which
 capture a definition in the hub, evaluate it in a contained child on request, and
 (for a loop enabled live) submit its starts to the hub
 ([section 6.1](#61-storage-capture-routes-and-the-tick-path-slices-1-to-4)),
 tick enabled loops on a schedule, disable them all with one switch and run them in
-rehearsal mode. Not built: the janitor as a loop on the hub (the janitor is still
-scheduled by an operator's systemd timer, see the janitor design's
-[operating section](design-hub-janitor.md#9-operating-the-janitor)) and the issue-fix hook. It extends the
+rehearsal mode. The janitor runs as a loop on the hub (the shipped
+`hub-housekeeping` definition, which replaces the operator's systemd timer, see the janitor design's
+[operating section](design-hub-janitor.md#9-operating-the-janitor)). Not built: the issue-fix hook. It extends the
 [run hub](design-run-hub.md) and [`task new`](design-typescript-core.md#16-preparing-a-task-graphloom-task-new)
 without changing graph topology, acceptance or supervisor authority. Companions:
 [hub janitor](design-hub-janitor.md) (the first loop, implemented) and the
@@ -695,10 +695,9 @@ actions.
 
 ## 12. First loop: hub housekeeping
 
-Status: the graph, its executors and its rehearsals are built and shipped
-([hub janitor](design-hub-janitor.md)); the loop around it is not. What a loop
-would add, the daily key, is done by an operator's systemd timer until the hub
-timer exists. The text below is the design; where the code differs the janitor
+Status: the graph, its executors, its rehearsals and its loop definition
+(`examples/plugins/hub-janitor/loops/hub-housekeeping.json`) are built and shipped
+([hub janitor](design-hub-janitor.md)); the hub's timer starts it daily. The text below is the design; where the code differs the janitor
 design is the authority.
 
 Finding (checked in the code and `design-run-hub.md`): the hub has **no Docker
@@ -1052,7 +1051,7 @@ runner grant and rehearsals.
 
 Remaining:
 
-1. **Hub-hosted timer** (slice 4 of 5 built). Built: the definition's `task`
+1. **Hub-hosted timer** (done: all five slices). The definition's `task`
    field, the on-disk layout, capture and status, and `loop add|list|status|rm`
    through the hub's routes (slice 1); the dry-run tick path with an injected
    evaluator, `Hub.lookupKey` and `Hub.countLive`, the decision log and tick
@@ -1064,14 +1063,14 @@ Remaining:
    schedule in `loop.json`), the kill switch (`loop disable --all`, `POST
    /v1/loops-all/disable`), rehearsal mode (`loop enable --rehearsal`, a separate
    store `loops/<name>/rehearsal/state.json`, rehearsal submissions) and the
-   `loops` summary of `/v1/health` (slice 4, section 6.1). Next: (5) the janitor
-   as the first loop and its migration off the systemd timer. Until then the
-   janitor runs from an operator's systemd timer
-   that submits the day's key
-   ([operating the janitor](design-hub-janitor.md#9-operating-the-janitor)).
-   Decided: loops for repository graphs are deferred; a loop and the systemd
-   timer on the same day skip whichever submits second (the key idempotency
-   returns the existing submission), after which the timer is disabled.
+   `loops` summary of `/v1/health` (slice 4, section 6.1); and the janitor as the
+   first loop, the shipped definition `hub-housekeeping.json` (slice 5, section 12;
+   the operator's migration off the systemd timer is in the
+   [janitor design](design-hub-janitor.md#daily-the-hub-loop)). A loop and a
+   systemd timer submitting the same day skip whichever submits second (the
+   key's idempotency: the loop sees the key and starts nothing, the timer's
+   submit is refused as a key conflict), after which the timer is removed.
+   Decided: loops for repository graphs are deferred.
 2. **The issue-fix hook** (`loopCandidates` for issue-fix, with the `assignee`
    read) and the loop file, `graphloom loop add`, the run ledger and the sink.
 3. **Hook protocol follow-ups**: generate the manifest `loop` key from

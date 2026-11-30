@@ -99,8 +99,10 @@ grant (`allowUnrestricted` for the reads, plus `allowWrites` for the writes,
 a purge ([design](docs/design-hub-janitor.md), operating notes in its section 9).
 Its rehearsal scenarios replay the executors' stand-in and are part of the
 shipped-graph hub-rehearsal suite; the hub's loop scheduler
-(`loop enable`, a 30 s timer) exists but the janitor is not yet added as a loop, so a systemd timer
-submits it.
+(`loop enable`, a 30 s timer) runs it daily as the shipped loop
+`examples/plugins/hub-janitor/loops/hub-housekeeping.json` (`graphloom loop add`, then
+`loop enable --dry-run` and `loop enable`; it replaces the operator's systemd timer, see the
+design's section 9).
 
 Installable releases (tarball, install layout, upgrade, local release
 procedure) follow the [release design](docs/design-release.md).

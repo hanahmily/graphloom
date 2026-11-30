@@ -21,10 +21,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "c0eded877635d7accfe1b25cead24e4678ea724dfab5534b28563ae8433c0745",
+    "sourceTree": "bbb4b037c780d183f209b24c506bfdc51b4278b9976efd55cd8ed1104dc69904",
     "packageLock": "c63082c6d5e1301da371813b8b7d443106ad71631ce0e5c5510705cea535afc5",
     "files": {
-      "package.json": "63a109eeb50325272555fe1aa81f73342b594966d901b24179d4e6aa0f2ee8dd",
+      "package.json": "e90919dab9e41594288666345b51135af5297b80b2eb4cf147b9027fbc0b0a51",
       "package-lock.json": "c63082c6d5e1301da371813b8b7d443106ad71631ce0e5c5510705cea535afc5",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/default.json": "21433460b3cfcc5ce75e83f23dcafa4cfe2ac250e99c767eb62c78939d8c134c",
@@ -45,7 +45,7 @@
       "test/driver.ts": "194b7127026927266f31598d1f17877b5ef6a49435b2e187e2d7d2f4efff2a74",
       "test/graph.test.ts": "d6393a1e92d99e415303cb3c2713b25f20e7517e4b97e249d98149b1cb517d6f",
       "test/loop.test.ts": "9a438a9015a5d320b0b33a0f9822675b720204aaf1b2b16044b2aeaf4bf32ffa",
-      "test/plan.fuzz.test.ts": "d5c37432ee34b32aa36bfa36fd7f8553a03a216badca5eade75080ddd3ebd898",
+      "test/plan.fuzz.test.ts": "5eff37d6552df6776c0c09bc5ded906ea0941c87b3c77b9d6eddb71238e4883d",
       "test/plan.test.ts": "8d6596a16e3cb13b604e3d235a6c8ba8f5612801a32a3f992c23c6d7cf1688b9",
       "test/profile.test.ts": "d90256316bd91fe52f5e1900a4571d96b04b662513c5d3193c7b976feb21eaf1",
       "test/rehearsal.test.ts": "7565a27ababf801d95588ba794246df0b04dbbb43af3ec094221a2c42159cff9",

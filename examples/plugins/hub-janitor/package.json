@@ -19,6 +19,7 @@
     "test",
     "scripts",
     "profiles",
+    "loops",
     "graphloom.manifest.json",
     "package-lock.json",
     "tsconfig.json"
