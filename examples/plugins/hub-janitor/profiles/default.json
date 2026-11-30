@@ -12,7 +12,8 @@
     "archiveJanitorRunsAfterDays": 7,
     "purgeAfterDays": 90,
     "maxArchivesPerRun": 50,
-    "maxPurgesPerRun": 20
+    "maxPurgesPerRun": 20,
+    "purgePreviewLimit": 200
   },
   "loop": {}
 }

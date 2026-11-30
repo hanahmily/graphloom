@@ -71,7 +71,7 @@ describe("owning-runtime monitoring projection", () => {
 
   it("shows what a graph said when a run completed (its stop's blocker, a succeeded run's one free line) as the activity panel's last line", async () => {
     const run = await state(); run.status = "succeeded"; run.stopReason = "complete";
-    run.blocker = "janitor: report-only: would archive 5, purge 2 and remove 3 container(s); 1 purge(s) blocked by the hub; findings: docker-unavailable";
+    run.blocker = "janitor report: report-only: would archive 5, purge 2 and remove 3 container(s); 1 purge(s) blocked by the hub; findings: docker-unavailable";
     const frame = snapshotOf(run, observedAt);
     expect(frame.run.blocker).toBeNull();
     expect(frame.activity!.find((x) => x.id === "run-settled")).toEqual({ id: "run-settled", observedAt: expect.any(String), kind: "run-complete", summary: `complete: ${run.blocker}` });
@@ -89,7 +89,7 @@ describe("owning-runtime monitoring projection", () => {
   });
 
   it("dates the run-complete line by a stable time, not by when the panel was drawn", async () => {
-    const run = await state(); run.status = "succeeded"; run.stopReason = "complete"; run.blocker = "janitor: report-only: would archive 1";
+    const run = await state(); run.status = "succeeded"; run.stopReason = "complete"; run.blocker = "janitor report: report-only: would archive 1";
     const dateOf = (frame: ReturnType<typeof snapshotOf>) => frame.activity!.find((a) => a.id === "run-settled")!.observedAt;
     // From the run state alone: its latest recorded settle time, the same whenever it is observed.
     const latest = [...(run.agentSessions ?? []).map((x) => x.settledAt), ...(run.remedies ?? []).map((x) => x.at)].sort().at(-1)!;

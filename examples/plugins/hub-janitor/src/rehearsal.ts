@@ -16,7 +16,7 @@ import type { GraphRehearsal, RehearsalScenario } from "@graphloom/sdk";
 import { APPLY_STAGE, EXECUTOR_PREFIX, INSPECT_STAGE, PLAN_STAGE, REPORT_STAGE } from "./constants.js";
 import { parseObservations } from "./observations.js";
 import { ProfileError, parseProfile, type Profile } from "./profile.js";
-import { DEGRADED_WORLD, HAPPY_WORLD, HUB_DOWN_WORLD, runOf, type ItemOutcome, type Run, type World } from "./samples.js";
+import { BACKLOG_WORLD, DEGRADED_WORLD, HAPPY_WORLD, HUB_DOWN_WORLD, runOf, type ItemOutcome, type Run, type World } from "./samples.js";
 import { applyRecord, buildReport } from "./report.js";
 import { asRecorded } from "./run-data.js";
 
@@ -58,6 +58,8 @@ export function rehearsalFor(profile: Profile): GraphRehearsal {
     happy: scenarioOf(runOf(HAPPY_WORLD, profile)),
     degraded: scenarioOf(runOf(DEGRADED_WORLD, profile)),
     "hub-down": scenarioOf(runOf(HUB_DOWN_WORLD, profile)),
+    // Purge candidates the hub refuses sit in front of clean ones: the janitor pages past them (and never forces).
+    "blocked-backlog": scenarioOf(runOf(BACKLOG_WORLD, profile)),
   };
   if (profile.apply) {
     const happy: World = HAPPY_WORLD;

@@ -80,6 +80,61 @@ describe("the report", () => {
     expect(r.purgeBlocked.items.length + (r.cut?.["purgeBlocked.items"] ?? 0)).toBe(60);
   });
 
+  it("names purgeNotPreviewed exactly when the preview limit left candidates unasked and too few purgeable ones were found", () => {
+    const entries = Array.from({ length: 40 }, (_, i) => ({ id: `s-${String(i).padStart(3, "0")}`, runId: `run-${i}`, state: "succeeded" as const, archivedAt: new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString() }));
+    const refusedAll = Object.fromEntries(entries.map((e) => [e.id, { refused: "its worktree has uncommitted changes" }]));
+    const base = { hub: { reachable: true }, docker: { up: true, containers: [] }, freeGiB: 100, inventories: { purge: entries } };
+    const limited = report(runOf({ ...base, previews: refusedAll }, parseProfile({ name: "x", history: { maxPurgesPerRun: 1, purgePreviewLimit: 15 } })));
+    expect(limited.purgeNotPreviewed).toEqual({
+      count: 25,
+      note: "25 purge candidates were not previewed; if blocked entries persist, review them with `graphloom hub purge <id> --dry-run` and purge them deliberately with --force",
+    });
+    // Absent: every candidate was asked about (the limit covers them all) ...
+    expect(report(runOf({ ...base, previews: refusedAll }, parseProfile({ name: "x", history: { maxPurgesPerRun: 1, purgePreviewLimit: 100 } })))).not.toHaveProperty("purgeNotPreviewed");
+    // ... or enough purgeable ones were found, though candidates remain unasked.
+    expect(report(runOf({ ...base }, parseProfile({ name: "x", history: { maxPurgesPerRun: 2, purgePreviewLimit: 15 } })))).not.toHaveProperty("purgeNotPreviewed");
+    // ... or there is nothing to purge at all.
+    expect(report(runOf(HAPPY_WORLD))).not.toHaveProperty("purgeNotPreviewed");
+  });
+
+  it("never cuts what was acted on: 400 blocked purges are cut (their count kept) before a single archived, purged or removed id", () => {
+    const id = (kind: string, i: number): string => `${kind}-${String(i).padStart(4, "0")}-${"x".repeat(128 - 7 - String(i).padStart(4, "0").length)}`;
+    const live = Array.from({ length: 40 }, (_, i) => ({ id: id("s", i), runId: `run-${id("s", i)}`.slice(0, 128), state: "succeeded" as const, updatedAt: new Date(Date.UTC(2026, 9, 1) + i * 1000).toISOString(), graph: "release" }));
+    const blockedEntries = Array.from({ length: 400 }, (_, i) => ({ id: id("b", i), runId: `r-b-${i}`, state: "succeeded" as const, archivedAt: new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString() }));
+    const cleanEntries = Array.from({ length: 20 }, (_, i) => ({ id: id("c", i), runId: `r-c-${i}`, state: "succeeded" as const, archivedAt: new Date(Date.UTC(2026, 3, 1) + i * 1000).toISOString() }));
+    const containers = Array.from({ length: 20 }, (_, i) => ({ id: `${i.toString(16).padStart(2, "0")}${"c".repeat(62)}`, run: "run-t", createdAt: "2026-11-20 10:00:00 +0000 UTC", state: "exited" }));
+    const world = {
+      hub: { reachable: true }, docker: { up: true, containers }, freeGiB: 100, runStates: { "run-t": "live-terminal-drained" as const },
+      inventories: { succeeded: live, purge: [...blockedEntries, ...cleanEntries] },
+      previews: Object.fromEntries(blockedEntries.map((e) => [e.id, { refused: `cannot delete run ${e.runId}: its worktree has uncommitted changes (GREETING.txt, notes/x.md); the janitor never forces` }])),
+    };
+    const run = runOf(world, parseProfile({ name: "x", apply: true, history: { purgePreviewLimit: 500 } }));
+    const r = report(run);
+    expect(bytesOf(r)).toBeLessThanOrEqual(MAX_RECORD_BYTES);
+    const acted = run.results.flatMap((x) => x.acted);
+    expect(acted.length).toBeGreaterThan(60);
+    // Every acted id is in the report, whole; the blocked list is what was cut, and its total is kept.
+    expect([...r.result.archived, ...r.result.purged, ...r.result.removed].sort()).toEqual([...acted].sort());
+    expect(r.result.unknown).toEqual([]);
+    expect(r.purgeBlocked.total).toBe(400);
+    expect(r.cut?.["purgeBlocked.items"]).toBeGreaterThan(0);
+    expect(r.cut?.["result.archived"]).toBeUndefined();
+    expect(r.cut?.["result.purged"]).toBeUndefined();
+    expect(r.cut?.["result.removed"]).toBeUndefined();
+    expect(r.actedCut).toBeUndefined();
+  });
+
+  it("says loudly when even the acted lists must be cut, after every informational list is emptied", () => {
+    const longId = (i: number): string => `s-${String(i).padStart(4, "0")}-${"y".repeat(100)}`;
+    const run = runOf(HAPPY_WORLD, parseProfile({ name: "x", apply: true }));
+    // Doctor the results so the acted ids alone are over the record: 200 ids of 108 characters.
+    const results = run.results.map((x) => (x.operation === "hub-archive" ? { ...x, acted: Array.from({ length: 200 }, (_, i) => longId(i)) } : x));
+    const r = buildReport(parseObservations(run.payloads, run.profile), run.plan, run.profile, results) as Record<string, any>;
+    expect(bytesOf(r)).toBeLessThanOrEqual(MAX_RECORD_BYTES);
+    expect(r.actedCut).toMatch(/acted/i);
+    expect(r.cut["result.archived"]).toBeGreaterThan(0);
+  });
+
   it("is deterministic and JSON-clean", () => {
     const run = runOf(HAPPY_WORLD);
     expect(report(run)).toEqual(report(run));

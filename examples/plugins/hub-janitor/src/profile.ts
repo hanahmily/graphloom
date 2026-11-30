@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { MAX_ARCHIVE_BATCH, MAX_PURGE_BATCH, MAX_REMOVE_BATCH } from "./constants.js";
+import { MAX_ARCHIVE_BATCH, MAX_PREVIEW_LIMIT, MAX_PURGE_BATCH, MAX_REMOVE_BATCH } from "./constants.js";
 
 /** The janitor's profile (the task's config), checked and with its defaults applied. */
 export interface Profile {
@@ -20,6 +20,8 @@ export interface Profile {
     purgeAfterDays: number;
     maxArchivesPerRun: number;
     maxPurgesPerRun: number;
+    /** Most oldest-first purge candidates previewed (the hub's dry run) while looking for `maxPurgesPerRun` purgeable ones. */
+    purgePreviewLimit: number;
   };
 }
 
@@ -77,7 +79,7 @@ export function parseProfile(config: unknown): Profile {
   const limits = section(config, "limits", ["maxRemovalsPerRun"]);
   const history = section(config, "history", [
     "archiveSucceededAfterDays", "archiveCanceledAfterDays", "archiveFailedAfterDays", "archiveRehearsalsAfterDays",
-    "archiveJanitorRunsAfterDays", "purgeAfterDays", "maxArchivesPerRun", "maxPurgesPerRun",
+    "archiveJanitorRunsAfterDays", "purgeAfterDays", "maxArchivesPerRun", "maxPurgesPerRun", "purgePreviewLimit",
   ]);
 
   if (health.minFreeDiskGiB !== undefined) {
@@ -101,10 +103,12 @@ export function parseProfile(config: unknown): Profile {
       purgeAfterDays: integer("history.purgeAfterDays", history.purgeAfterDays, 90, 2, MAX_DAYS),
       maxArchivesPerRun: integer("history.maxArchivesPerRun", history.maxArchivesPerRun, MAX_ARCHIVE_BATCH, 1, MAX_ARCHIVE_BATCH),
       maxPurgesPerRun: integer("history.maxPurgesPerRun", history.maxPurgesPerRun, MAX_PURGE_BATCH, 1, MAX_PURGE_BATCH),
+      purgePreviewLimit: integer("history.purgePreviewLimit", history.purgePreviewLimit, 200, 1, MAX_PREVIEW_LIMIT),
     },
   };
   // A purge counts from the archive time, so it must wait longer than any archive age: a run is never purged sooner than it could have been archived.
   const h = resolved.history;
+  need(h.purgePreviewLimit >= h.maxPurgesPerRun, `history.purgePreviewLimit (${h.purgePreviewLimit}) must be at least history.maxPurgesPerRun (${h.maxPurgesPerRun}): the janitor must be able to preview as many candidates as it may purge`);
   for (const key of ["archiveSucceededAfterDays", "archiveCanceledAfterDays", "archiveFailedAfterDays", "archiveRehearsalsAfterDays", "archiveJanitorRunsAfterDays"] as const) {
     need(h.purgeAfterDays > h[key], `history.purgeAfterDays (${h.purgeAfterDays}) must be greater than history.${key} (${h[key]}): a purge comes after the archive`);
   }

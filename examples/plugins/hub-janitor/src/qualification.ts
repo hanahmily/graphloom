@@ -7,7 +7,7 @@ import { createGraph } from "./graph.js";
 import { maintenanceOf } from "./observations.js";
 import { parseProfile } from "./profile.js";
 import {
-  DEGRADED_WORLD, HAPPY_WORLD, HUB_DOWN_WORLD, fullEvidence, inspectEvidence, inspectPayloads, recordEvidence, runOf,
+  BACKLOG_WORLD, DEGRADED_WORLD, HAPPY_WORLD, HUB_DOWN_WORLD, fullEvidence, inspectEvidence, inspectPayloads, recordEvidence, runOf,
   type ItemOutcome, type Run,
 } from "./samples.js";
 
@@ -75,6 +75,10 @@ function mixed(run: Run): Run {
   return runOf(HAPPY_WORLD, parseProfile(APPLYING), outcomes);
 }
 
+const BACKLOG = { name: "hub-janitor", apply: false, history: { maxPurgesPerRun: 1 } };
+const backlog = runOf(BACKLOG_WORLD, parseProfile(BACKLOG));
+const backlogPayloads = inspectPayloads(BACKLOG_WORLD, parseProfile(BACKLOG));
+const firstPreview = backlogPayloads.findIndex((p) => p["operation"] === "hub-purge-preview");
 const hubDownApplying = runOf(HUB_DOWN_WORLD, parseProfile(APPLYING));
 const planOf = (run: Run) => run.plan as unknown as Record<string, unknown>;
 const swapped = (() => {
@@ -102,6 +106,9 @@ export const QUALIFICATION_CASES: readonly QualificationCase[] = [
   observed("probes out of order", inspectEvidence(swapped), "failed"),
   observed("the purge preview and the run lookup still to run", inspectEvidence(inspectPayloads(HAPPY_WORLD).slice(0, 10)), "inconclusive"),
   observed("the preview taken before the inventory it previews", inspectEvidence(previewBeforeInventory), "failed"),
+  observed("a backlog of refused purges is paged through: previews and further inventory pages as the evidence decides", inspectEvidence(backlogPayloads), "passed", BACKLOG),
+  observed("paging still owed: every preview so far was refused and the hub listed more", inspectEvidence(backlogPayloads.slice(0, firstPreview + 1)), "inconclusive", BACKLOG),
+  observed("a preview where the next page of candidates is due", inspectEvidence([...backlogPayloads.slice(0, firstPreview + 2), backlogPayloads[firstPreview]!]), "failed", BACKLOG),
   observed("a hub that refuses every purge and cannot answer the lookups is an observation", inspectEvidence(inspectPayloads({ ...HAPPY_WORLD, previewHubProblem: "hub answered 503", lookupHubProblem: "hub answered 503" })), "passed"),
   observed("hub-health without a clock", inspectEvidence(unreachableHealth), "failed"),
   observed("a profile the plugin refuses", inspectEvidence(inspectPayloads(HAPPY_WORLD)), "failed", { name: "x", docker: { minAgeHour: 1 } }),
@@ -115,6 +122,8 @@ export const QUALIFICATION_CASES: readonly QualificationCase[] = [
   planned("a container no run owns", rewrite(full(reportOnly), PLAN_STAGE, "plan", (d) => ({ ...d, dockerRemove: [...(d["dockerRemove"] as unknown[]), "c0ffee02"] })), "failed"),
   planned("a purge the hub's own dry run refuses, taking a slot", rewrite(full(reportOnly), PLAN_STAGE, "plan", (d) => ({ ...d, purge: [...(d["purge"] as unknown[]), { id: "s-old-3" }] })), "failed"),
   planned("a refused purge skipped and the next candidate taken is the plan", full(runOf({ ...HAPPY_WORLD, previews: { "s-old-1": { refused: "cannot delete run run-old-1: its worktree has uncommitted changes (a); the janitor never forces" } } }, parseProfile(REPORT_ONLY))), "passed"),
+  planned("a backlog plan recomputed through the paging", full(backlog), "passed", BACKLOG),
+  planned("a backlog plan that gave up on the refused heads and purges nothing", rewrite(full(backlog), PLAN_STAGE, "plan", (d) => ({ ...d, purge: [], purgeBefore: undefined })), "failed", BACKLOG),
   planned("a purge dropped although the hub would do it", rewrite(full(reportOnly), PLAN_STAGE, "plan", (d) => ({ ...d, purge: (d["purge"] as unknown[]).slice(1) })), "failed"),
   planned("a container whose run the lookup says is still live", rewrite(full(reportOnly), PLAN_STAGE, "plan", (d) => ({ ...d, dockerRemove: [...(d["dockerRemove"] as unknown[]), "c0ffee02"] })), "failed"),
   planned("a container of an archived run the lookup found (it is in no inventory)", full(runOf({ ...HAPPY_WORLD, runStates: { ...HAPPY_WORLD.runStates, "run-succ-1": "purged" } }, parseProfile(REPORT_ONLY))), "passed"),
@@ -144,6 +153,7 @@ export const QUALIFICATION_CASES: readonly QualificationCase[] = [
   reported("a degraded world's report", full(runOf(DEGRADED_WORLD, parseProfile(REPORT_ONLY))), "passed"),
   reported("a report that hides the purge the hub refused", rewrite(full(reportOnly), REPORT_STAGE, "report", (d) => { const { purgeBlocked: _p, ...rest } = d; void _p; return rest; }), "failed", REPORT_ONLY),
   reported("a report whose headline says nothing was blocked", rewrite(full(reportOnly), REPORT_STAGE, "report", (d) => ({ ...d, headline: "report-only: would archive 7, purge 2 and remove 2 container(s); no findings" })), "failed", REPORT_ONLY),
+  reported("a backlog report that hides how many purges the hub refused", rewrite(full(backlog), REPORT_STAGE, "report", (d) => ({ ...d, purgeBlocked: { ...(d["purgeBlocked"] as Record<string, unknown>), total: 1 } })), "failed", BACKLOG),
   reported("the report not recorded", without(full(reportOnly), REPORT_STAGE, "report"), "inconclusive"),
   reported("a report that says nothing was archived when the executor did", rewrite(full(mixed(applying)), REPORT_STAGE, "report", (d) => ({ ...d, result: { ...(d["result"] as Record<string, unknown>), archived: [] } })), "failed", APPLYING),
   reported("a report missing its findings", rewrite(full(reportOnly), REPORT_STAGE, "report", (d) => { const { findings: _f, ...rest } = d; void _f; return rest; }), "failed", REPORT_ONLY),

@@ -62,7 +62,7 @@ describe("graphloom check on a task for the hub-janitor graph", () => {
     expect(report.definition?.stages.map((s) => s.id)).toEqual(["inspect", "plan", "apply", "report"]);
     const described = await describeTask(f.taskPath);
     expect(described.environment).toEqual([]);
-    expect(described.definition.defaultBudgets).toEqual({ agentInvocations: 2, recoveryReserve: 1, jobs: 64 });
+    expect(described.definition.defaultBudgets).toEqual({ agentInvocations: 2, recoveryReserve: 1, jobs: 96 });
   }, 60_000);
 
   it("refuses a profile the plugin refuses, with its message", async () => {
@@ -179,7 +179,7 @@ describe("what an operator reads of a finished run, through the real controller 
     const controller = createController();
     const report = await controller.run({ taskPath: f.taskPath, plugin: createGraph(), runner, validators: validatorsWith({ name: "hub-janitor", apply: false }), stateRoot, runId: "headline-run" });
     if (report.status !== "succeeded") throw new Error(`${report.stopReason}: ${report.blocker}`);
-    const headline = "janitor: report-only: would archive 7, purge 2 and remove 2 container(s); 1 purge(s) blocked by the hub; no findings";
+    const headline = "janitor report: report-only: would archive 7, purge 2 and remove 2 container(s); 1 purge(s) blocked by the hub; no findings";
     expect(report.stopReason).toBe("complete");
     expect(report.blocker).toBe(headline);
 

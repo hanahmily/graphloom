@@ -12,6 +12,8 @@ import { lookupRuns } from "../src/observations.js";
 import { CANDIDATE_CATEGORIES, CATEGORIES, FINAL_RUN_STATES, RUN_STATES, cutoffOf, dockerTimeMs, instantMs, previewLimit, purgeCandidates, type CandidateCategory, type InventoryEntry, type InventoryObs, type Observations, type PreviewVerdict } from "../src/observations.js";
 import { bytesOf, plan } from "../src/plan.js";
 import { parseProfile, type Profile } from "../src/profile.js";
+import { OBSERVED_AT, inspectPayloads, type PreviewSpec } from "../src/samples.js";
+import { parseObservations } from "../src/observations.js";
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -27,6 +29,8 @@ function rng(seed: number): () => number {
   };
 }
 
+const pick3 = (rnd: () => number): number => [0, 0.3, 0.8, 0.97][Math.floor(rnd() * 4)]!;
+
 interface World { obs: Observations; profile: Profile; observedMs: number }
 
 function makeWorld(seed: number): World {
@@ -41,7 +45,7 @@ function makeWorld(seed: number): World {
     limits: { maxRemovalsPerRun: 1 + int(50) },
     history: {
       archiveSucceededAfterDays: ageDay(), archiveCanceledAfterDays: ageDay(), archiveFailedAfterDays: ageDay(), archiveRehearsalsAfterDays: ageDay(), archiveJanitorRunsAfterDays: ageDay(),
-      purgeAfterDays: 41 + int(60), maxArchivesPerRun: 1 + int(50), maxPurgesPerRun: 1 + int(20),
+      purgeAfterDays: 41 + int(60), maxArchivesPerRun: 1 + int(50), maxPurgesPerRun: 1 + int(20), purgePreviewLimit: 20 + int(481),
     },
   });
   const observedMs = pick([Date.UTC(2028, 1, 29, 0, 0, 0), Date.UTC(2026, 2, 29, 1, 30, 0), Date.UTC(2026, 9, 25, 0, 59, 59, 999), Date.UTC(2026, 11, 31, 23, 59, 59), Date.UTC(2027, 0, 1, 0, 0, 0)]) + int(3);
@@ -192,6 +196,44 @@ describe(`plan invariants over ${CASES} random worlds`, () => {
     expect(failures).toEqual([]);
     // The generator must actually exercise the rules.
     expect(nonEmpty).toBeGreaterThan(CASES / 4);
+  });
+
+  it("pages through random refusal patterns and finds exactly the purges a full preview would: only previewed-purgeable ones, at most the cap, oldest first, strictly older than purgeAfterDays", () => {
+    const failures: string[] = [];
+    for (let seed = 1; seed <= 400; seed++) {
+      const rnd = rng(seed * 7919);
+      const int = (n: number): number => Math.floor(rnd() * n);
+      const cap = 1 + int(20);
+      const limit = cap + int(300);
+      const profile = parseProfile({ name: "x", history: { maxPurgesPerRun: cap, purgePreviewLimit: Math.min(500, limit) } });
+      const n = int(250);
+      const refusedShare = pick3(rnd);
+      const entries = Array.from({ length: n }, (_, i) => ({ id: `a-${String(i).padStart(4, "0")}`, runId: `run-a-${i}`, state: "succeeded" as const, archivedAt: new Date(Date.parse(OBSERVED_AT) - (91 + int(40)) * DAY - int(3) * 1000 * 60 - int(100_000) * 17 + (i % 2) * 0).toISOString() }));
+      // Entries sharing one archive instant are rare and few (a page holds dozens): the cursor is inclusive, so up to a page of ties is safe.
+      const previews: Record<string, PreviewSpec> = {};
+      for (const e of entries) {
+        const roll = rnd();
+        if (roll < refusedShare) previews[e.id] = { refused: "its worktree has uncommitted changes" };
+        else if (roll < refusedShare + 0.05) previews[e.id] = { timedOut: true };
+      }
+      // A page of 1/8 of the limit at least, so the ten pages a run may read can cover it; ties on archivedAt are real.
+      const pageSize = Math.max(2, Math.ceil(profile.history.purgePreviewLimit / 8) + int(40));
+      const payloads = inspectPayloads({ hub: { reachable: true }, docker: { up: true, containers: [] }, freeGiB: 100, inventories: { purge: entries }, previews, pageSize }, profile);
+      const obs = parseObservations(payloads, profile);
+      const out = plan(obs, profile);
+      const cutoff = Date.parse(OBSERVED_AT) - profile.history.purgeAfterDays * DAY;
+      const oracle = [...entries].filter((e) => Date.parse(e.archivedAt) < cutoff).sort((a, b) => Date.parse(a.archivedAt) - Date.parse(b.archivedAt) || (a.id < b.id ? -1 : 1))
+        .slice(0, profile.history.purgePreviewLimit).filter((e) => previews[e.id] === undefined || !("refused" in previews[e.id]!) && !("timedOut" in previews[e.id]!)).slice(0, cap).map((e) => e.id);
+      const planned = out.purge.map((i) => i.id);
+      const ok = (cond: boolean, what: string): void => { if (!cond && failures.length < 10) failures.push(`seed ${seed}: ${what}`); };
+      ok(JSON.stringify(planned) === JSON.stringify(oracle.slice(0, planned.length)) && planned.length <= cap, `planned ${planned.length} is not the oracle's prefix (${oracle.length})`);
+      ok(planned.every((id) => previews[id] === undefined || (!("refused" in previews[id]!) && !("timedOut" in previews[id]!))), "a refused or unknown candidate was planned");
+      ok(planned.every((id) => Date.parse(entries.find((e) => e.id === id)!.archivedAt) < cutoff), "a candidate not older than purgeAfterDays was planned");
+      ok(payloads.length <= 4 + 5 + 10 + 25 + 2, `${payloads.length} inspect jobs`);
+      ok(!obs.problems.length, "problems");
+      if (!out.notes.some((x) => x.includes("dropped to fit"))) ok(planned.length === oracle.length, `the plan has ${planned.length} purges, a full preview ${oracle.length}`);
+    }
+    expect(failures).toEqual([]);
   });
 
   it("is a pure function of its inputs: the profile and observations are left as they were", () => {

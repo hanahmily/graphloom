@@ -34,6 +34,10 @@ export interface World {
   incompleteWindows?: CandidateCategory[];
   /** Categories the executor cut (what matched is more than what is listed). */
   cut?: Partial<Record<CandidateCategory, number>>;
+  /** Most entries one inventory call lists (the executor cuts a list to what fits 16 KiB); absent: all of them. */
+  pageSize?: number;
+  /** A hub that ignores the cursor: every further page of the purge candidates is the first page again. */
+  repeatFirstPage?: boolean;
   /** What the hub's purge dry run says per submission id (absent: it would purge it, 4096 bytes). */
   previews?: Record<string, PreviewSpec>;
   /** The hub could not be relied on during the preview calls: nothing is answered, with this problem. */
@@ -88,6 +92,20 @@ export const HAPPY_WORLD: World = {
   runStates: { "run-succ-1": "live-terminal-drained", "run-succ-2": "live-terminal-drained", "run-live-1": "live-nonterminal", "run-old-1": "archived" },
 };
 
+/**
+ * A backlog: 60 archived rehearsals older than every clean candidate, each refused by the hub (a rehearsal's worktree is
+ * always dirty), and 30 clean candidates behind them; the hub lists 25 entries per call, so the janitor must page.
+ */
+export const BACKLOG_WORLD: World = (() => {
+  const entry = (i: number): ArchivedEntry => ({ id: `s-bk-${String(i).padStart(3, "0")}`, runId: `run-bk-${i}`, state: "succeeded", archivedAt: new Date(Date.parse(OBSERVED_AT) - (300 - i) * 86_400_000).toISOString(), graph: i < 60 ? "hello" : "release", rehearsal: i < 60 });
+  const entries = Array.from({ length: 90 }, (_, i) => entry(i));
+  return {
+    hub: { reachable: true, counts: { succeeded: 3 } }, docker: { up: true, containers: [] }, freeGiB: 120, pageSize: 25,
+    inventories: { purge: entries },
+    previews: Object.fromEntries(entries.slice(0, 60).map((e) => [e.id, { refused: `cannot delete run ${e.runId}: its worktree has uncommitted changes (GREETING.txt); the janitor never forces` }])),
+  };
+})();
+
 /** Docker down, a hub window that hides older runs, a low disk, and a hub that warns. */
 export const DEGRADED_WORLD: World = {
   hub: { reachable: true, counts: { succeeded: 9_300, failed: 400, running: 2 }, warnings: ["the hub's archive index is 90% full"] },
@@ -118,18 +136,28 @@ const hubOf = (world: World): Payload => {
     : { reachable: false, problem: hub.problem ?? "the hub did not answer" };
 };
 
-function inventoryPayload(world: World, key: CandidateCategory, input: Payload): Payload {
+function inventoryPayload(world: World, key: string, input: Payload): Payload {
   const at = world.observedAt ?? OBSERVED_AT;
   const scope = input["scope"] as string;
-  const entries = (world.inventories?.[key] ?? []).map((e) => ({ ...e, rehearsal: e.rehearsal === true, ...(scope === "live" ? { drained: true } : {}) }));
-  const cut = world.cut?.[key] ?? 0;
+  const category = (key.startsWith("purge-page-") ? "purge" : key) as CandidateCategory;
+  const stamp = (e: LiveEntry | ArchivedEntry): string => ("archivedAt" in e ? e.archivedAt : e.updatedAt);
+  const cursor = typeof input["notBefore"] === "string" ? Date.parse(input["notBefore"]) : undefined;
+  const notBefore = world.repeatFirstPage === true ? undefined : cursor;
+  // As the executor lists them: oldest first, from the cursor (inclusive), cut to the limit and to what fits.
+  const all = (world.inventories?.[category] ?? []).filter((e) => notBefore === undefined || Date.parse(stamp(e)) >= notBefore).sort((a, b) => Date.parse(stamp(a)) - Date.parse(stamp(b)) || (a.id < b.id ? -1 : 1));
+  const cutExtra = notBefore === undefined ? (world.cut?.[category] ?? 0) : 0;
+  // The sample lists everything unless the world sets a page size (the real executor also honours `limit`; worlds do not need it).
+  const listed = all.slice(0, world.pageSize ?? Infinity);
+  const entries = listed.map((e) => ({ ...e, rehearsal: e.rehearsal === true, ...(scope === "live" ? { drained: true } : {}) }));
+  const matched = all.length + cutExtra;
   return {
     operation: "run-inventory", observedAt: at, hub: { reachable: true }, scope, before: input["before"],
-    windowComplete: !(world.incompleteWindows ?? []).includes(key),
-    hubWindow: { matched: entries.length + cut, returned: entries.length },
+    ...(cursor !== undefined ? { notBefore: input["notBefore"] } : {}),
+    windowComplete: !(world.incompleteWindows ?? []).includes(category),
+    hubWindow: { matched, returned: all.length },
     entries,
-    counts: { matched: entries.length + cut, returned: entries.length },
-    ...(cut > 0 ? { truncated: { matched: entries.length + cut, returned: entries.length, reasons: ["limit"] } } : {}),
+    counts: { matched, returned: entries.length },
+    ...(matched > entries.length ? { truncated: { matched, returned: entries.length, reasons: ["limit"] } } : {}),
   };
 }
 
@@ -194,7 +222,7 @@ export function inspectPayloads(world: World, profile: Profile = DEFAULT_PROFILE
       default:
         if (key.startsWith("purge-preview-")) out.push(previewPayload(world, input["ids"] as string[]));
         else if (key.startsWith("run-lookup-")) out.push(lookupPayload(world, input["runIds"] as string[]));
-        else out.push(inventoryPayload(world, key as CandidateCategory, input));
+        else out.push(inventoryPayload(world, key, input));
     }
   }
 }

@@ -10,9 +10,9 @@ const REPORT_ONLY = { name: "hub-janitor", apply: false };
 const APPLYING = { name: "hub-janitor", apply: true };
 
 describe("rehearsal scenarios", () => {
-  it("are happy, degraded and hub-down for a report-only profile, and gain apply for an applying one", () => {
-    expect(Object.keys(rehearsal(REPORT_ONLY)!.scenarios)).toEqual(["happy", "degraded", "hub-down"]);
-    expect(Object.keys(rehearsal(APPLYING)!.scenarios)).toEqual(["happy", "degraded", "hub-down", "apply"]);
+  it("are happy, degraded, hub-down and blocked-backlog for a report-only profile, and gain apply for an applying one", () => {
+    expect(Object.keys(rehearsal(REPORT_ONLY)!.scenarios)).toEqual(["happy", "degraded", "hub-down", "blocked-backlog"]);
+    expect(Object.keys(rehearsal(APPLYING)!.scenarios)).toEqual(["happy", "degraded", "hub-down", "blocked-backlog", "apply"]);
   });
 
   it("have none for a profile the plugin refuses", () => {

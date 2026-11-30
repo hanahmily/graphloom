@@ -36,10 +36,10 @@ examples/plugins/hub-janitor/
 
 | Stage | Jobs | Requirement |
 |---|---|---|
-| inspect | `hub-health` first (its `observedAt` is the only clock), `docker-health`, `disk-usage`, `docker-list`, then, with the hub reachable, one `run-inventory` per category (succeeded, canceled, failed, rehearsal, the janitor's own, archived for purge: the oldest `3 x maxPurgesPerRun`, at most 60), one to three `hub-purge-preview` calls (the hub's own dry run of those oldest purge candidates) and one or two `run-lookup` calls (the run of each stopped container old enough to go); at most 15 jobs | `observations-complete` |
+| inspect | `hub-health` first (its `observedAt` is the only clock), `docker-health`, `disk-usage`, `docker-list`, then, with the hub reachable, one `run-inventory` per category (succeeded, canceled, failed, rehearsal, the janitor's own, archived for purge, up to `history.purgePreviewLimit`), then `hub-purge-preview` calls (the hub's own dry run, 20 ids each, oldest candidates first) with a further inventory page whenever the candidates in hand are all previewed, until `maxPurgesPerRun` purgeable ones are found, the candidates run out or the limit is reached, and one or two `run-lookup` calls (the run of each stopped container old enough to go); at most about 55 jobs (about 33 at the defaults) | `observations-complete` |
 | plan | one `record` of the plan, computed by `plan(observations, profile)`: the first `maxPurgesPerRun` candidates the hub's preview says it would purge (the ones it refuses are reported as `purgeBlocked`, never forced), containers whose run the hub's lookup says is over (a `graphloom.run` label that is not a valid run id is counted and never removed) | `plan-recorded`: recomputes the plan from the inspect evidence and compares |
 | apply | report-only: one `record` saying so. Applying: `docker-remove`, `hub-archive`, `hub-purge` (planned ids only, in batches within the executors' caps), then one `record` | `apply-matches-plan` |
-| report | one `record` of the report (at most 11,500 bytes, under the record executor's 12,000): the headline, findings, candidates, what is planned, `purgeBlocked`, notes. Ids and the oldest age per category, not an age per item. The run's last decision carries the headline (`janitor: report-only: would archive N, purge M and remove K container(s); B purge(s) blocked by the hub; findings: ...`), which `graphloom inspect` prints as the blocker and the hub's activity panel ends with | `report` |
+| report | one `record` of the report (at most 11,500 bytes, under the record executor's 12,000): the headline, findings, candidates, what is planned, `purgeBlocked`, notes. Ids and the oldest age per category, not an age per item. The run's last decision carries the headline (`janitor report: report-only: would archive N, purge M and remove K container(s); B purge(s) blocked by the hub; findings: ...`), which `graphloom inspect` prints as the blocker (it is not an error: a completed run has no summary field, so the headline shares the stop's `blocker`, marked `janitor report:`) and the hub's activity panel ends with | `report` |
 
 A host problem (hub down, Docker down, low disk, a hub window that hides older runs) is a finding in the report,
 never a failed run. What the write executors did is what their `acted` and `unknown` lists and counts say:
@@ -51,7 +51,7 @@ A run stops only for what stops any graph: an unserved executor, an exhausted bu
 Any other failed job goes to the supervisor. A missing grant stops the run **before any job**, naming the runner config
 key (`hubMaintenance.allowUnrestricted`, and `hubMaintenance.allowWrites` for an `apply: true` profile). It is a final
 stop: a hub pins `runner.json` when it accepts a submission and refuses to resume after the file changes, so the remedy
-is to fix `runner.json`, cancel or ignore the blocked submission and **submit a new run** (the daily key is
+is to fix `runner.json`, `graphloom hub cancel <submission>` the blocked run (it stays `blocked`, so the janitor never archives it) and **submit a new run** (the daily key is
 `loop:hub-housekeeping:day:<date>:0`; use a different suffix such as `:1` for a same-day retry).
 
 ## Runner config
@@ -72,11 +72,12 @@ prints the day's candidate. Unknown keys are refused; ages are whole days; the p
 executors' per-call caps (50 archives, 20 purges, 50 removals); `history.purgeAfterDays` must exceed every archive age.
 `limits.maxBytesPerRun` is refused: nothing reads a byte figure per candidate, so nothing could enforce it; `history.maxPurgesPerRun` bounds how much one run purges.
 The recorded plan is compact (archive items `{id, expectState, expectUpdatedAt}`, purge ids with one `purgeBefore`, container ids, no per-item reasons) so the full caps (50, 20, 50) fit the plugin's 11,500-byte bound (about 11,100 to 11,300 measured) under the 12,000-byte record; a plan still too long is cut round-robin across the three lists and its notes say what was dropped.
+`history.purgePreviewLimit` (default 200, 1 to 500, at least `maxPurgesPerRun`) bounds how many oldest-first purge candidates are previewed while looking for `maxPurgesPerRun` purgeable ones: refused entries (a rehearsal's worktree is always dirty) at the front are paged past, never forced, and listed in the report as `purgeBlocked` (with the count of all). Previews cost about 3.5 s per 60 worktrees of 21 MB, so the default limit is about 12 s at the worst, 500 about 30 s. The jobs budget is 96 (the worst run is about 61 jobs because each page leaves a partial preview batch, about 40 at the defaults).
 The janitor's own `succeeded` and `canceled` runs follow `archiveJanitorRunsAfterDays`; a failed janitor run follows `archiveFailedAfterDays` like any failed run.
 
 ## Rehearsal
 
-`graphloom rehearse <task> --scenario happy|degraded|hub-down --offline` replays recorded executor reads and never
+`graphloom rehearse <task> --scenario happy|degraded|hub-down|blocked-backlog --offline` replays recorded executor reads and never
 touches the host. The `record` reads are computed by the plugin from the other reads, so a wrong plan fails the
 validators in a rehearsal as it would in a real run. With an `apply: true` profile the scenarios carry write results,
 and `apply` adds mixed outcomes (acted, already, refused, timed out).
