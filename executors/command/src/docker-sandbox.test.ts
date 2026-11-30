@@ -383,8 +383,10 @@ describe.skipIf(unavailable !== undefined)("a command job in a docker confinemen
   }, 60_000);
 
   it("reports a container the kernel OOM-killed at its memory limit, and leaves none behind", async () => {
-    // dd's one 64 MiB block cannot fit a 16 MiB container with no swap beyond it.
-    const result = await runner.runJob(job([{ id: "hungry", argv: sh("dd if=/dev/zero of=/dev/null bs=64M count=1") }], { memory: "16m" }), ctx());
+    // dd's one 64 MiB block cannot fit a 16 MiB container with no swap beyond it. `exec` makes dd the container's own
+    // PID 1: when the OOM killer takes only a child and the init survives (a `sh -c` wrapper), the container exits 137 without
+    // Docker setting State.OOMKilled on some daemons, which made this test fail intermittently in CI.
+    const result = await runner.runJob(job([{ id: "hungry", argv: sh("exec dd if=/dev/zero of=/dev/null bs=64M count=1") }], { memory: "16m" }), ctx());
     expect(result.summary).toContain("hungry: the container was killed at its memory limit (--memory 16m; exit 137, OOMKilled)");
     const command = (result.evidence![0]!.payload as { command: CommandOutcome & { sandbox: Record<string, unknown> } }).command;
     expect(command.exitCode).toBe(137);
