@@ -109,7 +109,7 @@ the plan, validators and hook have none, so "now" is the `observedAt` the
     "maxArchivesPerRun": 50,
     "maxPurgesPerRun": 20
   },
-  "limits": { "maxRemovalsPerRun": 50, "maxBytesPerRun": "20g" },
+  "limits": { "maxRemovalsPerRun": 50 },                 // a byte cap is refused: nothing enforces one
   "loop": {}                              // present, so the profile can be looped; the schedule is the loop file's `every: 1d`
 }
 ```
@@ -128,8 +128,11 @@ next day gets a fresh one; it is not rerun (loop design, decision 4).
   paused and **failed** runs keep their worktrees until archived and then
   purged on age; failed evidence is for the operator's triage, so a failed run is
   archived after 30 days and purged `purgeAfterDays` later, never sooner.
-- **Caps** per run (`maxRemovalsPerRun`, `maxBytesPerRun`); exceeding one stops
-  applying and reports "more remains".
+- **Caps** per run (`maxRemovalsPerRun`, `history.maxArchivesPerRun`,
+  `history.maxPurgesPerRun`), enforced in the plan; a plan over a cap is cut and
+  the report says "more remains". There is no byte cap: `limits.maxBytesPerRun`
+  is refused by the profile validator, because nothing enforces it and a limit
+  that only looks like protection misleads an operator.
 - **Two keys to delete.** Removal needs `apply: true` in the profile *and* the
   executor grant; either alone does nothing.
 - **Idempotent and re-runnable.** Removal of an already-gone object is a success
@@ -241,13 +244,24 @@ cleanup to keep running. Three layers, by risk:
 
 **Per-state ages** (profile `history`): succeeded and canceled 14 days, **failed
 30 days** (its evidence is what triage reads; the longest), rehearsal
-submissions 1 day (they exist to be thrown away), the janitor's own runs 7 days.
-Age is `settledAt`, the terminal record's last update. Failed runs that an
+submissions 1 day (they exist to be thrown away), the janitor's own **succeeded or
+canceled** runs 7 days (a failed janitor run follows the failed rule, 30 days; a
+run whose summary names no graph counts as "everything else"). Age is the
+submission's `updatedAt` (live) or `archivedAt` (archived), which
+`run-inventory` compares as instants; the terminal record's last update. Failed runs that an
 operator has not looked at are the case to watch: 30 days is a default, and an
 operator who wants failed runs kept longer raises it.
 
-**How it runs.** Plan lists the candidates from `run-inventory` (state,
-`settledAt`, graph, rehearsal flag, drained) with a reason each. Apply calls
+**How it runs.** Plan lists the candidates from `run-inventory`, called once per
+category with its own cutoff (`before`), so each call returns only what the
+graph can act on, oldest first. The recorded plan is compact (archive items
+`{id, expectState, expectUpdatedAt}`, purge ids with one `purgeBefore`, container
+ids; reasons are recomputed, not stored) so that the full caps (50 archives, 20
+purges, 50 container removals, with 38-character submission ids and 64-hex
+container ids) fit the `record` executor's 12,000-byte input: the worst case
+measures 11,066 bytes. A plan that still cannot fit is cut round-robin across
+the three lists, oldest first, with notes written after the cut. Containers are
+removal candidates only when their run is a drained terminal run. Apply calls
 `hub-archive` for each planned id, at most `maxArchivesPerRun` per run; the
 executor re-reads the submission's state immediately before and the hub refuses
 anything not terminal and drained, so a plan made earlier cannot archive a run

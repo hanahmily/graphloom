@@ -271,6 +271,7 @@ describe("the shipped plugins as implicit chains", () => {
   /** Plugins that declare their own topology (edges), so they are not implicit chains. */
   const declared: Record<string, string[]> = {
     "issue-fix": ["fix", "review", "arbitrate"],
+    "hub-janitor": ["inspect", "plan", "apply", "report"],
   };
 
   it("covers every shipped graph plugin", () => {

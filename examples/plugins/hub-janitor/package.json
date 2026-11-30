@@ -1,0 +1,54 @@
+{
+  "name": "@graphloom/plugin-hub-janitor",
+  "version": "0.1.0",
+  "description": "Hub housekeeping graph: inspect, plan, apply and report, with no model and no repository",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "src",
+    "test",
+    "scripts",
+    "profiles",
+    "graphloom.manifest.json",
+    "package-lock.json",
+    "tsconfig.json"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "test": "tsc -p tsconfig.json && vitest run",
+    "manifest": "node ./scripts/generate-manifest.mjs"
+  },
+  "dependencies": {
+    "@graphloom/sdk": "file:../../../packages/sdk"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "typescript": "^5.8.2",
+    "vitest": "^4.1.12"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "graphloom": {
+    "graphId": "hub-janitor",
+    "repairContract": "source-repairable",
+    "entry": "./dist/index.js",
+    "taskConfig": "required",
+    "repository": "none",
+    "loop": {
+      "protocol": 1,
+      "reads": []
+    }
+  }
+}

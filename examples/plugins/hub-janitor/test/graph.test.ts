@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import type { EvidenceRecord, GraphDecision } from "@graphloom/sdk";
+import { advanceJanitor, batchesOf, createGraph, parseProfile, plan as makePlan, parseObservations, type Plan } from "../src/index.js";
+import { DEFAULT_PROFILE, DEGRADED_WORLD, HAPPY_WORLD, HUB_DOWN_WORLD, OBSERVED_AT, inspectPayloads, runOf, type Run, type World } from "../src/samples.js";
+import { scenarioOf } from "../src/rehearsal.js";
+import { drive, viewOf, type Reads } from "./driver.js";
+
+const REPORT_ONLY = { name: "hub-janitor", apply: false };
+const APPLYING = { name: "hub-janitor", apply: true };
+const P = "graphloom.hub-maintenance/";
+const WRITE_IDS = [`${P}hub-archive`, `${P}hub-purge`, `${P}docker-remove`];
+
+/** The canned reads of a run: the scenario the rehearsal would replay for it. */
+const readsOf = (run: Run): Reads => scenarioOf(run).reads as Reads;
+
+const ops = (jobs: { executor?: { id: string } }[]): string[] => jobs.map((j) => j.executor!.id.replace(P, ""));
+const decided = (d: GraphDecision) => d.action as { type: string; stop?: { reason: string; blocker: string; retryable?: boolean }; supervise?: { reason: string } };
+
+describe("a report-only run on a world with candidates", () => {
+  const run = runOf(HAPPY_WORLD, DEFAULT_PROFILE);
+  const driven = drive({ config: REPORT_ONLY, reads: readsOf(run) });
+
+  it("runs inspect, plan, apply and report and completes", () => {
+    expect(decided(driven.last).type).toBe("stop");
+    expect(decided(driven.last).stop).toMatchObject({ reason: "complete", blocker: "none" });
+    expect(driven.receipts.map((r) => r.stageId)).toEqual(["inspect", "plan", "apply", "report"]);
+  });
+
+  it("asks the host probes first (the hub's clock before everything), then one inventory per category, then the container lookups", () => {
+    expect(ops(driven.jobs).slice(0, 4)).toEqual(["hub-health", "docker-health", "disk-usage", "docker-list"]);
+    expect(ops(driven.jobs).slice(4, 12)).toEqual(Array(8).fill("run-inventory"));
+    expect(driven.jobs.filter((j) => j.stageId === "inspect")).toHaveLength(12);
+    expect(ops(driven.jobs).slice(12)).toEqual(["record", "record", "record"]);
+  });
+
+  it("dispatches no write executor", () => {
+    for (const job of driven.jobs) {
+      expect(WRITE_IDS).not.toContain(job.executor!.id);
+      expect(job.effect).toBe("read");
+    }
+  });
+
+  it("computes every cutoff from the hub's observedAt, with the categories' own filters", () => {
+    const inventories = driven.jobs.filter((j) => j.executor!.id === `${P}run-inventory`).map((j) => j.input as Record<string, unknown>);
+    const before = (days: number) => new Date(Date.parse(OBSERVED_AT) - days * 86_400_000).toISOString();
+    expect(inventories).toEqual([
+      { scope: "live", before: before(14), states: ["succeeded"], rehearsal: false, notGraph: "hub-janitor", limit: 50 },
+      { scope: "live", before: before(14), states: ["canceled"], rehearsal: false, notGraph: "hub-janitor", limit: 50 },
+      { scope: "live", before: before(30), states: ["failed"], rehearsal: false, limit: 50 },
+      { scope: "live", before: before(1), states: ["succeeded", "canceled", "failed"], rehearsal: true, limit: 50 },
+      { scope: "live", before: before(7), states: ["succeeded", "canceled"], rehearsal: false, graph: "hub-janitor", limit: 50 },
+      { scope: "archived", before: before(90), states: ["succeeded", "canceled", "failed"], limit: 20 },
+      { scope: "live", before: before(0), states: ["succeeded", "canceled", "failed"], limit: 500 },
+      { scope: "archived", before: before(0), states: ["succeeded", "canceled", "failed"], limit: 500 },
+    ]);
+  });
+
+  it("records the plan, then that it is report-only with the would-do counts, then the report", () => {
+    const records = driven.jobs.filter((j) => j.executor!.id === `${P}record`).map((j) => j.input as { label: string; data: Record<string, unknown> });
+    expect(records.map((r) => r.label)).toEqual(["plan", "apply", "report"]);
+    expect(records[1]!.data).toEqual({ mode: "report-only", note: "report-only: nothing archived, purged or removed", wouldDo: { archive: 7, purge: 2, dockerRemove: 1 } });
+    expect(records[2]!.data["headline"]).toBe("report-only: would archive 7, purge 2 and remove 1 container(s); 0 finding(s)");
+  });
+
+  it("sends only inputs the executors' schemas allow: a bounded label, JSON data under 12,000 bytes, ISO cutoffs, no force", () => {
+    for (const job of driven.jobs) {
+      expect(Buffer.byteLength(JSON.stringify(job.input), "utf8")).toBeLessThan(12_300);
+      expect(JSON.stringify(job.input)).not.toMatch(/force|dryRun/i);
+    }
+  });
+});
+
+describe("an applying run", () => {
+  const run = runOf(HAPPY_WORLD, parseProfile(APPLYING));
+  const driven = drive({ config: APPLYING, reads: readsOf(run) });
+  const writes = driven.jobs.filter((j) => WRITE_IDS.includes(j.executor!.id));
+
+  it("dispatches docker-remove, then hub-archive, then hub-purge, each one write job with effect write", () => {
+    expect(ops(writes)).toEqual(["docker-remove", "hub-archive", "hub-purge"]);
+    for (const job of writes) {
+      expect(job.effect).toBe("write");
+      expect(job.stageId).toBe("apply");
+    }
+    expect(decided(driven.last).stop).toMatchObject({ reason: "complete" });
+  });
+
+  it("sends only the planned ids, in the plan's order, with the state and time the plan saw", () => {
+    const plan = run.plan;
+    expect(writes[0]!.input).toEqual({ ids: plan.dockerRemove });
+    expect(writes[1]!.input).toEqual({ items: plan.archive.map((i) => ({ id: i.id, expectState: i.expectState, expectUpdatedAt: i.expectUpdatedAt })) });
+    expect(writes[2]!.input).toEqual({ items: plan.purge.map((i) => ({ id: i.id, archivedBefore: plan.purgeBefore })) });
+  });
+
+  it("never purges a run it archives in the same run: purge candidates come from the inventory read before", () => {
+    const archived = new Set(run.plan.archive.map((i) => i.id));
+    for (const item of run.plan.purge) expect(archived.has(item.id)).toBe(false);
+  });
+
+  it("records what the executors reported, not what it asked", () => {
+    const record = driven.jobs.filter((j) => j.executor!.id === `${P}record`).map((j) => j.input as { label: string; data: Record<string, unknown> }).find((r) => r.label === "apply")!;
+    expect(record.data["mode"]).toBe("applied");
+    expect(record.data["batches"]).toHaveLength(3);
+  });
+});
+
+describe("batches", () => {
+  const base = makePlan(parseObservations(inspectPayloads(HAPPY_WORLD)), DEFAULT_PROFILE);
+  it("splits a long plan into executor-sized batches, each within its per-call cap", () => {
+    const big: Plan = {
+      ...base,
+      archive: Array.from({ length: 120 }, (_, i) => ({ id: `s-${i}`, expectState: "succeeded" as const, expectUpdatedAt: "2026-11-01T00:00:00.000Z" })),
+      purge: Array.from({ length: 45 }, (_, i) => ({ id: `p-${i}` })),
+      purgeBefore: "2026-09-01T00:00:00.000Z",
+      dockerRemove: Array.from({ length: 101 }, (_, i) => `c${i}`),
+    };
+    const batches = batchesOf(big);
+    expect(batches.map((b) => `${b.operation}:${b.ids.length}`)).toEqual(["docker-remove:50", "docker-remove:50", "docker-remove:1", "hub-archive:50", "hub-archive:50", "hub-archive:20", "hub-purge:20", "hub-purge:20", "hub-purge:5"]);
+    expect(batches.flatMap((b) => b.ids).sort()).toEqual([...big.dockerRemove, ...big.archive.map((i) => i.id), ...big.purge.map((i) => i.id)].sort());
+  });
+  it("carries the plan's one purge cutoff on every purge item, and sends no purge without it", () => {
+    const withCutoff: Plan = { ...base, archive: [], dockerRemove: [], purge: [{ id: "p-1" }, { id: "p-2" }], purgeBefore: "2026-09-01T00:00:00.000Z" };
+    expect(batchesOf(withCutoff)[0]!.input).toEqual({ items: [{ id: "p-1", archivedBefore: "2026-09-01T00:00:00.000Z" }, { id: "p-2", archivedBefore: "2026-09-01T00:00:00.000Z" }] });
+    const { purgeBefore: _dropped, ...without } = withCutoff;
+    expect(batchesOf(without)).toEqual([]);
+  });
+  it("has no batch for an empty plan", () => {
+    expect(batchesOf({ ...base, archive: [], purge: [], dockerRemove: [] })).toEqual([]);
+  });
+});
+
+describe("findings are results", () => {
+  for (const [name, world] of [["degraded", DEGRADED_WORLD], ["hub unreachable", HUB_DOWN_WORLD]] as [string, World][]) {
+    it(`${name}: the run still completes, and the report carries the findings`, () => {
+      const run = runOf(world, DEFAULT_PROFILE);
+      const driven = drive({ config: REPORT_ONLY, reads: readsOf(run) });
+      expect(decided(driven.last).stop).toMatchObject({ reason: "complete" });
+      expect(driven.decisions.some((d) => d.action.type === "supervise")).toBe(false);
+      const report = driven.jobs.filter((j) => j.executor!.id === `${P}record`).map((j) => j.input as { label: string; data: { findings: unknown[] } }).find((r) => r.label === "report")!;
+      expect(report.data.findings.length).toBeGreaterThan(0);
+    });
+  }
+
+  it("an unreachable hub needs only the four probes, and plans nothing", () => {
+    const run = runOf(HUB_DOWN_WORLD, DEFAULT_PROFILE);
+    const driven = drive({ config: REPORT_ONLY, reads: readsOf(run) });
+    expect(ops(driven.jobs)).toEqual(["hub-health", "docker-health", "disk-usage", "docker-list", "record", "record", "record"]);
+  });
+
+  it("an applying run against an unreachable hub writes nothing", () => {
+    const run = runOf(HUB_DOWN_WORLD, parseProfile(APPLYING));
+    const driven = drive({ config: APPLYING, reads: readsOf(run) });
+    expect(driven.jobs.filter((j) => WRITE_IDS.includes(j.executor!.id))).toEqual([]);
+    expect(decided(driven.last).stop).toMatchObject({ reason: "complete" });
+  });
+});
+
+describe("what the executors report is what happened", () => {
+  const profile = parseProfile(APPLYING);
+  const clean = runOf(HAPPY_WORLD, profile);
+
+  function reportOf(run: Run, reads: Reads) {
+    const driven = drive({ config: APPLYING, reads });
+    const report = driven.jobs.filter((j) => j.executor!.id === `${P}record`).map((j) => j.input as { label: string; data: Record<string, unknown> }).find((r) => r.label === "report")!.data;
+    return { driven, report, result: report["result"] as Record<string, unknown> };
+  }
+
+  it("treats items not attempted by an unreachable hub as nothing done, never as archived", () => {
+    const outcomes: Record<number, { id: string; outcome: string }[]> = {};
+    for (const [i, b] of clean.batches.entries()) outcomes[i] = b.ids.map((id) => ({ id, outcome: "notAttempted" }));
+    const run = runOf(HAPPY_WORLD, profile, outcomes, { reachable: false, problem: "connect ENOENT" });
+    const { driven, report, result } = reportOf(run, readsOf(run));
+    expect(decided(driven.last).stop).toMatchObject({ reason: "complete" });
+    expect(result["archived"]).toEqual([]);
+    expect(result["purged"]).toEqual([]);
+    expect(result["removed"]).toEqual([]);
+    expect(result["notAttempted"]).toBe(run.plan.archive.length + run.plan.purge.length + run.plan.dockerRemove.length);
+    expect(String(report["headline"])).toMatch(/nothing happened/);
+    expect(result["unreliable"]).toBeDefined();
+  });
+
+  it("reports timedOut and inProgress as unknown, and does not retry them in the same run", () => {
+    const archive = clean.batches.find((b) => b.operation === "hub-archive")!;
+    const purge = clean.batches.find((b) => b.operation === "hub-purge")!;
+    const run = runOf(HAPPY_WORLD, profile, {
+      [clean.batches.indexOf(archive)]: archive.ids.map((id, i) => ({ id, outcome: i === 0 ? "timedOut" : "archived" })),
+      [clean.batches.indexOf(purge)]: purge.ids.map((id, i) => ({ id, outcome: i === 0 ? "inProgress" : "purged" })),
+    });
+    const { driven, result } = reportOf(run, readsOf(run));
+    expect(result["unknown"]).toEqual([archive.ids[0], purge.ids[0]]);
+    expect(result["archived"]).toEqual(archive.ids.slice(1));
+    expect(driven.jobs.filter((j) => j.executor!.id === `${P}hub-archive`)).toHaveLength(1);
+    expect(driven.jobs.filter((j) => j.executor!.id === `${P}hub-purge`)).toHaveLength(1);
+    expect(decided(driven.last).stop).toMatchObject({ reason: "complete" });
+  });
+
+  it("lists refusals with the executor's reason", () => {
+    const archive = clean.batches.find((b) => b.operation === "hub-archive")!;
+    const run = runOf(HAPPY_WORLD, profile, { [clean.batches.indexOf(archive)]: archive.ids.map((id, i) => (i === 0 ? { id, outcome: "refused", reason: "updatedAt changed since the plan" } : { id, outcome: "archived" })) });
+    const { result } = reportOf(run, readsOf(run));
+    expect(result["refused"]).toEqual([{ id: archive.ids[0], reason: "updatedAt changed since the plan" }]);
+  });
+
+  it("supervises, rather than finishing, when the executor reports an id it was never given", () => {
+    const run = runOf(HAPPY_WORLD, profile);
+    const reads = readsOf(run);
+    const archiveRead = structuredClone(reads[`${P}hub-archive`]![0] as Record<string, unknown>);
+    archiveRead["acted"] = [...(archiveRead["acted"] as string[]), "s-not-in-plan"];
+    reads[`${P}hub-archive`] = [archiveRead];
+    const driven = drive({ config: APPLYING, reads });
+    expect(driven.last.action.type).toBe("supervise");
+    expect(decided(driven.last).supervise!.reason).toMatch(/s-not-in-plan, which is not in the plan/);
+    expect(driven.receipts.map((r) => r.stageId)).toEqual(["inspect", "plan"]);
+  });
+});
+
+describe("an executor the runner does not serve", () => {
+  const run = runOf(HAPPY_WORLD, DEFAULT_PROFILE);
+  const summary = "CLI runner does not serve executor graphloom.hub-maintenance/hub-health: set hubMaintenance.allowUnrestricted to true in the runner config to serve the hub maintenance executors";
+
+  it("stops with a retryable stop that names the runner config key", () => {
+    const driven = drive({ config: REPORT_ONLY, reads: readsOf(run), override: () => ({ status: "failed", summary }) });
+    const stop = decided(driven.last).stop!;
+    expect(driven.last.action.type).toBe("stop");
+    expect(stop.reason).toContain("hubMaintenance.allowUnrestricted");
+    expect(stop.blocker).toContain("set hubMaintenance.allowUnrestricted to true in the runner config, then resume");
+    // A resume asks the graph again, so the operator can fix the config and resume.
+    expect(stop.retryable).toBe(true);
+    expect(driven.jobs).toHaveLength(1);
+  });
+
+  it("names hubMaintenance.allowWrites when a write executor is the one unserved, and only with apply on", () => {
+    const writeSummary = "CLI runner does not serve executor graphloom.hub-maintenance/docker-remove: set hubMaintenance.allowWrites to true in the runner config to serve the hub maintenance write executors (hub-archive, hub-purge, docker-remove)";
+    const applying = runOf(HAPPY_WORLD, parseProfile(APPLYING));
+    const driven = drive({ config: APPLYING, reads: readsOf(applying), override: (job) => (job.effect === "write" ? { status: "failed", summary: writeSummary } : undefined) });
+    expect(decided(driven.last).stop!.reason).toContain("hubMaintenance.allowWrites");
+    // Report-only never needs the write grant: the same run with apply off completes.
+    const reportOnly = drive({ config: REPORT_ONLY, reads: readsOf(run) });
+    expect(decided(reportOnly.last).stop).toMatchObject({ reason: "complete" });
+    expect(reportOnly.jobs.some((j) => j.effect === "write")).toBe(false);
+  });
+
+  it("stops before dispatching when the run view shows the executor withheld", () => {
+    const view = viewOf({ config: REPORT_ONLY, executors: [{ id: `${P}hub-health`, effect: "read", effectGranted: false }] });
+    const d = advanceJanitor(view);
+    expect(decided(d).stop!.blocker).toContain("hubMaintenance.allowUnrestricted");
+    expect(decided(d).stop!.retryable).toBe(true);
+  });
+
+  it("asks again after the operator resumes: a failure before the resume is retried", () => {
+    const failure: EvidenceRecord = { ref: "f1", kind: "other", generation: 1, payload: { executorFailure: { operationId: "o1", stageId: "inspect", attempt: 1, status: "failed", summary }, producer: { stageId: "inspect" } } };
+    const before = advanceJanitor(viewOf({ config: REPORT_ONLY, evidence: [failure], generation: 1 }));
+    expect(before.action.type).toBe("stop");
+    const resumed = advanceJanitor(viewOf({ config: REPORT_ONLY, evidence: [failure], generation: 2, resume: { generation: 2, at: "2026-11-30T04:00:00.000Z", pluginUpdated: false } }));
+    expect(resumed.action.type).toBe("dispatch");
+    expect((resumed.action as { job: { executor: { id: string } } }).job.executor.id).toBe(`${P}hub-health`);
+  });
+
+  it("sends any other failed job to the supervisor", () => {
+    const driven = drive({ config: REPORT_ONLY, reads: readsOf(run), override: (_job, i) => (i === 2 ? { status: "failed", summary: "disk-usage: input failed schema validation" } : undefined) });
+    expect(driven.last.action.type).toBe("supervise");
+    expect(decided(driven.last).supervise!.reason).toMatch(/a inspect job failed: disk-usage: input failed schema validation/);
+  });
+});
+
+describe("budgets and the profile", () => {
+  it("declares the smallest legal agent budget and a sufficient jobs budget", () => {
+    const budgets = createGraph().describe(REPORT_ONLY).defaultBudgets!;
+    expect(budgets).toEqual({ agentInvocations: 2, recoveryReserve: 1, jobs: 64 });
+    expect(budgets.recoveryReserve!).toBeLessThan(budgets.agentInvocations!);
+    // The longest run: 12 inspect jobs, the plan record, three write batches, the apply record and the report record.
+    expect(budgets.jobs!).toBeGreaterThanOrEqual(12 + 1 + 3 + 1 + 1);
+  });
+
+  it("completes a run under exactly the declared jobs budget", () => {
+    const run = runOf(HAPPY_WORLD, parseProfile(APPLYING));
+    const driven = drive({ config: APPLYING, reads: readsOf(run), budgets: { jobs: 64 } });
+    expect(decided(driven.last).stop).toMatchObject({ reason: "complete" });
+    expect(driven.jobs.length).toBeLessThan(64);
+  });
+
+  it("stops, non-retryably, when no jobs are left", () => {
+    const d = advanceJanitor(viewOf({ config: REPORT_ONLY, budgets: { agentInvocations: 2, jobs: 0, decisions: 10, corrections: 1 } }));
+    expect(decided(d).stop).toMatchObject({ reason: "budgets exhausted", retryable: false });
+  });
+
+  it("uses no agent, no repository file and no observe", () => {
+    const run = runOf(HAPPY_WORLD, parseProfile(APPLYING));
+    const driven = drive({ config: APPLYING, reads: readsOf(run) });
+    expect(driven.jobs.every((j) => j.kind === "command")).toBe(true);
+    expect(driven.decisions.some((d) => d.action.type === "observe")).toBe(false);
+    expect(createGraph().describe(REPORT_ONLY).resultContracts).toBeUndefined();
+  });
+
+  it("stops on a profile it refuses", () => {
+    const d = advanceJanitor(viewOf({ config: { name: "x", history: { purgeAfterDays: 1 } } }));
+    expect(decided(d).stop).toMatchObject({ reason: "incompatible task", retryable: false });
+    expect(decided(d).stop!.blocker).toMatch(/purgeAfterDays/);
+  });
+
+  it("declares four forward-linked nodes, Report terminal, one requirement each", () => {
+    const definition = createGraph().describe(REPORT_ONLY);
+    expect(definition.stages.map((s) => s.id)).toEqual(["inspect", "plan", "apply", "report"]);
+    expect(definition.edges).toEqual([{ from: "inspect", to: "plan" }, { from: "plan", to: "apply" }, { from: "apply", to: "report" }]);
+    expect(definition.start).toBe("inspect");
+    expect(definition.terminal).toEqual(["report"]);
+    expect(definition.defaultValidators.map((b) => b.validatorId)).toEqual(["observations-complete", "plan-recorded", "apply-matches-plan", "report"]);
+  });
+});
+
+describe("source hygiene", () => {
+  const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src");
+  const files = readdirSync(src).filter((f) => f.endsWith(".ts"));
+
+  it("imports only the SDK and node built-ins", () => {
+    for (const file of files) {
+      for (const match of readFileSync(path.join(src, file), "utf8").matchAll(/from "([^"]+)"/g)) {
+        const spec = match[1]!;
+        expect(spec.startsWith(".") || spec.startsWith("node:") || spec === "@graphloom/sdk", `${file} imports ${spec}`).toBe(true);
+      }
+    }
+  });
+
+  it("uses no forge vocabulary and never mentions force as something to pass", () => {
+    for (const file of files) {
+      const text = readFileSync(path.join(src, file), "utf8");
+      expect(text, file).not.toMatch(new RegExp(`\\b(${["iss" + "ue", "iss" + "ues", "assig" + "nee", "git" + "hub"].join("|")})\\b`, "i"));
+      expect(text, file).not.toMatch(/force:/);
+    }
+  });
+
+  it("reaches no host: no process, network, file or clock", () => {
+    for (const file of files) {
+      const text = readFileSync(path.join(src, file), "utf8");
+      expect(text, file).not.toMatch(/child_process|node:fs|node:net|node:http|fetch\(|Date\.now|new Date\(\)|process\.env|Math\.random/);
+    }
+  });
+});

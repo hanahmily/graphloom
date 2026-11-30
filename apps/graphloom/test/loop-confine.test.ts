@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { spawn, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -175,6 +175,16 @@ describe.skipIf(unsupported !== undefined)(`the hook child's confinement${unsupp
     expect(seen.writeUsr).toBe("EROFS");
     expect(seen.writeEtc).toMatch(/^(ENOENT|EROFS|EACCES)$/);
     expect(seen.writeTmp).toBe("ok");
+    expect(seen.cwd).toBe("/tmp");
+  });
+
+  it("runs a hook whose bundle is installed as a symlink (the way `plugins/<graph>` links to a bundle)", async () => {
+    const a = await arena();
+    await mkdir(path.join(a.out, "linked"));
+    const alias = path.join(a.out, "linked", "spy");
+    await symlink(a.bundleDir, alias);
+    const seen = await viaHost({ ...a, bundleDir: alias }, true);
+    expect(seen.writeBundle).toBe("EROFS");
     expect(seen.cwd).toBe("/tmp");
   });
 
