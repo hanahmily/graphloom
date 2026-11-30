@@ -52,7 +52,13 @@ export function nextDue(definition: Pick<LoopDefinition, "everyMs">, control: Sc
   const last = instant(control.lastTickStartedAt);
   let at: number;
   if (last === undefined) at = t;
-  else at = instant(control.nextTickAt) ?? last + definition.everyMs + jitterMs(definition.everyMs, random());
+  else {
+    // A stored time further ahead than any schedule could put it means the clock went backwards: due now.
+    const horizon = t + definition.everyMs + MAX_JITTER_MS;
+    const stored = instant(control.nextTickAt);
+    at = stored ?? last + definition.everyMs + jitterMs(definition.everyMs, random());
+    if (last > horizon || at > horizon) at = t;
+  }
   const deferred = instant(control.deferredUntil);
   if (deferred !== undefined && deferred > at) at = deferred;
   return { due: t >= at, at: new Date(at).toISOString() };

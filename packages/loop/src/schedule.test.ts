@@ -66,4 +66,11 @@ describe("nextDue", () => {
   it("an unparseable stored time is treated as absent", () => {
     expect(nextDue(every(HOUR), { enabled: true, lastTickStartedAt: T0, nextTickAt: "garbage" }, at(HOUR), () => 0).due).toBe(true);
   });
+  it("a stored next time far past any schedule (the clock went backwards) is due now", () => {
+    const far = { enabled: true, lastTickStartedAt: at(HOUR).toISOString(), nextTickAt: at(3 * HOUR).toISOString() };
+    expect(nextDue(every(HOUR), far, at(0), never).due).toBe(true);
+    expect(nextDue(every(HOUR), { enabled: true, lastTickStartedAt: at(10 * HOUR).toISOString() }, at(0), () => 0).due).toBe(true);
+    const near = { enabled: true, lastTickStartedAt: T0, nextTickAt: at(HOUR + 60_000).toISOString() };
+    expect(nextDue(every(HOUR), near, at(0), never).due).toBe(false);
+  });
 });

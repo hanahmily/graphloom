@@ -334,6 +334,11 @@ function str(value: Record<string, unknown>, key: string, max = 4096): string {
   if (typeof v !== "string" || v === "" || v.length > max || v.includes("\0")) throw new Error(`${key} must be a non-empty string of at most ${max} characters`);
   return v;
 }
+/** A tick's reason as loop.json stores it: control characters stripped, never empty, at most 1024 characters. */
+function sanitizeReason(value: unknown): string {
+  const text = (typeof value === "string" ? value : String(value ?? "")).replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+  return text === "" ? "no reason given" : text.length > 1024 ? text.slice(0, 1024) : text;
+}
 function digest(value: Record<string, unknown>, key: string): string {
   const v = value[key];
   if (typeof v !== "string" || !HEX.test(v)) throw new Error(`${key} must be a sha256 digest`);
@@ -363,7 +368,7 @@ export function parseControl(text: string): LoopControl {
     if (!plain(t)) throw new Error("loop.json lastTick must be an object");
     exact(t, ["tickId", "at", "dryRun", "result", "reason"], "lastTick");
     if (typeof t.dryRun !== "boolean") throw new Error("loop.json lastTick.dryRun must be a boolean");
-    control.lastTick = { tickId: str(t, "tickId", 128), at: str(t, "at", 64), dryRun: t.dryRun, result: str(t, "result", 64), ...(t.reason !== undefined ? { reason: str(t, "reason", 1024) } : {}) };
+    control.lastTick = { tickId: str(t, "tickId", 128), at: str(t, "at", 64), dryRun: t.dryRun, result: str(t, "result", 64), ...(t.reason !== undefined ? { reason: sanitizeReason(t.reason) } : {}) };
   }
   return control;
 }
@@ -565,18 +570,19 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     return {
       ...(summary(name, loaded) as LoopSummaryComplete), definition, source: record.source, loopDir: record.loopDir, pluginLink: record.pluginLink,
       profileDigest: record.profile.digest, profileSource: record.profile.source, capturedAt: record.capturedAt, bundle, startsToday, generations,
-      ...(stateError !== undefined ? { stateError } : {}), liveRuns, latest: await latestDecisions(path.join(root, name)), schedule,
+      ...(stateError !== undefined ? { stateError } : {}), liveRuns, latest: await latestDecisions(path.join(root, name), control.mode === "rehearsal"), schedule,
     };
   }
 
   /** The newest decision per subject from the log's tail (the newest 50 entries, at most 1 MiB read); a log that cannot be read shows none. */
-  async function latestDecisions(directory: string): Promise<Record<string, LatestDecision>> {
+  async function latestDecisions(directory: string, rehearsal: boolean): Promise<Record<string, LatestDecision>> {
     const latest: Record<string, LatestDecision> = Object.create(null);
     let entries: unknown[];
     try { entries = await readDecisionLog(directory, 50, 1024 * 1024); } catch { return latest; }
     let subjects = 0;
     for (const entry of entries) {
       if (!plain(entry) || typeof entry.tickId !== "string" || typeof entry.at !== "string" || !Array.isArray(entry.decisions)) continue;
+      if ((entry.rehearsal === true) !== rehearsal) continue;
       for (const d of entry.decisions as unknown[]) {
         if (!plain(d) || typeof d.subject !== "string" || (d.action !== "start" && d.action !== "skip") || typeof d.key !== "string" || typeof d.generation !== "number") continue;
         if (d.subject in latest) continue;
@@ -682,7 +688,8 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
   /** `control` with the tick recorded: its last result, and a deferral when the tick was deferred (a later tick that was not clears it). */
   function finished(control: LoopControl, last: LastTick, until: string | undefined): LoopControl {
     const { deferredUntil: _old, ...rest } = control;
-    return { ...rest, lastTick: last, ...(until !== undefined ? { deferredUntil: until } : {}) };
+    const { reason, ...bare } = last;
+    return { ...rest, lastTick: { ...bare, ...(reason !== undefined ? { reason: sanitizeReason(reason) } : {}) }, ...(until !== undefined ? { deferredUntil: until } : {}) };
   }
 
   async function writeControl(name: string, control: LoopControl): Promise<void> {
@@ -714,10 +721,13 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
             if (pendingDisable.has(name)) next = { ...next, enabled: false };
             if (JSON.stringify(next) !== JSON.stringify(loaded.control)) await writeControl(name, next);
           }
+        } finally {
+          // A failed write must not leave the mark behind: the scheduler skips a pending loop, which would then read enabled yet never tick.
           pendingDisable.delete(name);
-        } finally { inflight.delete(name); }
+          inflight.delete(name);
+        }
       });
-    } catch { inflight.delete(name); }
+    } catch { pendingDisable.delete(name); inflight.delete(name); }
   }
 
   /** The request and the task.yaml text for one start, checked and not written: a candidate with a control character (or an oversized request) is `unsafe`. */
@@ -978,6 +988,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       if (loaded.kind === "incomplete") return bad(`loop ${name} is incomplete (${loaded.reason}); add it again with --replace to repair it`, 409);
       // Refused, not waited for: a tick can take minutes, and a change that lands halfway would not be the one the tick started under.
       if (inflight.has(name)) return bad(`loop ${name} has a tick in flight (${inflight.get(name)!.tickId}); change it when the tick has finished`, 409);
+      pendingDisable.delete(name);
       const control = change(loaded);
       if (control.enabled !== loaded.control.enabled || control.mode !== loaded.control.mode) await atomicWrite(path.join(directory, "loop.json"), `${JSON.stringify(control, null, 2)}\n`);
       const stored = await load(name);
@@ -1050,6 +1061,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           const dryRun = loaded.control.mode === "dry-run";
           const due = nextDue(loaded.definition, loaded.control, now(), jitter);
           if (!due.due) continue;
+          if (stopped || !canTick() || inflight.has(name) || pendingDisable.has(name)) continue;
           try {
             report.started.push({ loop: name, tickId: await startScheduled(name, dryRun), dryRun });
           } catch (error) {
@@ -1058,7 +1070,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
             report.failed.push({ loop: name, error: message });
             if (inflight.has(name)) continue;
             const at = instant(now());
-            await updateControl(name, (c) => ({ ...c, lastTickStartedAt: at, nextTickAt: nextTickAfter(loaded.definition, at, jitter), lastTick: { tickId: "none", at, dryRun, result: "failed", reason: message } }));
+            await updateControl(name, (c) => ({ ...c, lastTickStartedAt: at, nextTickAt: nextTickAfter(loaded.definition, at, jitter), lastTick: { tickId: "none", at, dryRun, result: "failed", reason: sanitizeReason(message) } }));
           }
         } catch (error) { report.failed.push({ loop: name, error: clip(error instanceof Error ? error.message : String(error), 1024) }); }
       }
@@ -1290,6 +1302,9 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
         const kept = existing.kind === "complete" ? existing.control : existing.kind === "incomplete" ? existing.previous?.control : undefined;
         const widened = old !== undefined ? widenings(old, { record, definition }) : [];
         const control: LoopControl = { schema: LOOP_CONTROL_SCHEMA, enabled: false, mode: "live" };
+        // A changed interval starts the schedule afresh, enabled or not, so a shortened interval is not held back by the old next time.
+        const everyChanged = kept !== undefined && old !== undefined && old.definition.everyMs !== definition.everyMs
+          && (kept.nextTickAt !== undefined || kept.lastTickStartedAt !== undefined || kept.deferredUntil !== undefined);
         const reset = kept !== undefined && widened.length > 0 && (kept.enabled || kept.mode !== "live");
 
         // The count of loops and the directory that raises it are one step, so concurrent adds cannot pass the cap together.
@@ -1310,6 +1325,10 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
         await write("definition.json", `${JSON.stringify(record, null, 2)}\n`);
         // A replace keeps the control file (enabled, mode, later the schedule), also when it repairs an unfinished add; it is written only when there is none that parses.
         if (kept === undefined) await write("loop.json", `${JSON.stringify(control, null, 2)}\n`);
+        else if (everyChanged && !reset) {
+          const { nextTickAt: _n, lastTickStartedAt: _l, deferredUntil: _d, ...fresh } = kept;
+          await write("loop.json", `${JSON.stringify(fresh, null, 2)}\n`);
+        }
         const stored = await load(name);
         if (stored.kind !== "complete") return bad(`loop ${name} was written but does not read back: ${stored.kind === "incomplete" ? stored.reason : "absent"}`, 500);
         return {

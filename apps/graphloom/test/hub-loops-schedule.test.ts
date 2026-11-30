@@ -240,6 +240,77 @@ describe("the scheduler's polls", () => {
   });
 });
 
+describe("review fixes", () => {
+  it("a reason with control characters or an empty one never makes the loop incomplete", async () => {
+    const w = await world(new Error("bad\u0000thing\u0007"));
+    await w.live();
+    const { started } = await w.poll();
+    await settle(w, "nightly", started[0]!.tickId);
+    const stored = await w.control();
+    expect(JSON.stringify(stored)).not.toMatch(/\\u0000|\\u0007/);
+    expect((await w.status()).stateError).toBeUndefined();
+    // An odd reason already on disk (empty, NUL) is tolerated on read.
+    for (const reason of ["", "x\u0000y", 7]) {
+      await writeFile(path.join(w.dir, "loop.json"), JSON.stringify({ ...stored, lastTick: { ...(stored["lastTick"] as object), reason } }));
+      const status = await w.status();
+      expect(status.stateError).toBeUndefined();
+      expect(status.schedule.lastTick?.reason).toEqual(expect.any(String));
+    }
+  });
+
+  it("a replace that changes every resets the schedule of a disabled loop", async () => {
+    const w = await world();
+    await w.live();
+    await settle(w, "nightly", (await w.poll()).started[0]!.tickId);
+    await w.loops.disableLoop("nightly");
+    expect(await w.control()).toHaveProperty("nextTickAt");
+    await w.loops.addLoop(await writeLoop(w.work, "nightly", { every: "30m" }), { replace: true });
+    const after = await w.control();
+    expect(after).not.toHaveProperty("nextTickAt");
+    expect(after).not.toHaveProperty("lastTickStartedAt");
+    expect(after).toMatchObject({ enabled: false });
+  });
+
+  it("a failed deferred disable write does not leave the loop unschedulable", async () => {
+    const w = await world();
+    await w.live();
+    let open!: () => void;
+    w.state.gate = new Promise<void>((resolve) => { open = resolve; });
+    const { started } = await w.poll();
+    await w.loops.disableAll();
+    const file = path.join(w.dir, "loop.json");
+    const saved = await readFile(file, "utf8");
+    await rm(file);
+    await mkdir(file);
+    open();
+    for (let i = 0; i < 200 && (await w.loops.health()).ticking > 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await rm(file, { recursive: true });
+    await writeFile(file, saved);
+    expect((await w.status()).schedule.disablePending).toBe(false);
+    w.clock.t = T0 + 9 * HOUR;
+    expect((await w.poll()).started).toHaveLength(1);
+    void started;
+  });
+
+  it("a poll that finds the host no longer willing right before starting does not start", async () => {
+    const w = await world();
+    await w.live();
+    let calls = 0;
+    const loops = createHubLoops({ ...w.options(), canTick: () => ++calls === 1 });
+    expect(await loops.pollSchedule()).toEqual({ started: [], failed: [] });
+    expect(calls).toBe(2);
+  });
+
+  it("the latest decisions shown are those of the loop's current mode", async () => {
+    const w = await world();
+    await w.loops.enableLoop("nightly", { dryRun: true });
+    await settle(w, "nightly", (await w.poll()).started[0]!.tickId);
+    expect(Object.keys((await w.status()).latest)).toEqual(["a"]);
+    await w.loops.enableLoop("nightly", { dryRun: false, rehearsal: true });
+    expect((await w.status()).latest).toEqual({});
+  });
+});
+
 describe("the timer", () => {
   it("startScheduler arms one 30 s timer once, its beat polls, stopScheduler stops it and later beats do nothing", async () => {
     const w = await world();
