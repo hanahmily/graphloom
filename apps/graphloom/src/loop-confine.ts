@@ -46,8 +46,13 @@ function readOnlyMounts(paths: readonly string[]): string[] {
   const roots = [...reals].sort((a, b) => a.length - b.length).filter((p, i, all) => !all.slice(0, i).some((q) => under(p, q)));
   const args: string[] = [];
   for (const r of roots) args.push("--ro-bind", r, r);
-  for (const [alias, real] of aliases) {
+  // Shortest first: an alias inside another alias (a file under a symlinked directory) resolves once the outer link is
+  // recreated, and binding it too would make the outer link's destination exist as a directory, which bwrap refuses.
+  const accepted: string[] = [];
+  for (const [alias, real] of [...aliases].sort((a, b) => a[0].length - b[0].length)) {
     if (roots.some((r) => under(alias, r))) continue;
+    if (accepted.some((outer) => under(alias, outer))) continue;
+    accepted.push(alias);
     if (lstatSync(alias).isSymbolicLink()) args.push("--symlink", real, alias);
     else args.push("--ro-bind", real, alias);
   }

@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+/**
+ * Sample worlds and the payloads the read and write executors report for them, in the executors' own shapes
+ * (executors/hub-maintenance/src/executors.ts). The rehearsal scenarios, the qualification cases and the tests
+ * are built from these, so a world is described once. Nothing here reads a clock or a host.
+ */
+import type { EvidenceRecord } from "@graphloom/sdk";
+import { APPLY_STAGE, EXECUTOR_PREFIX, GIB, INSPECT_STAGE, PLAN_STAGE, REPORT_STAGE, type WriteOperation } from "./constants.js";
+import { inspectState, type InventoryCategory, type Payload, type State } from "./observations.js";
+import { plan as makePlan, type Plan } from "./plan.js";
+import { applyRecord, buildReport } from "./report.js";
+import { parseProfile, type Profile } from "./profile.js";
+import { batchesOf, OUTCOMES, parseWrite, type Batch, type WriteResult } from "./writes.js";
+import { parseObservations } from "./observations.js";
+
+export const OBSERVED_AT = "2026-11-30T03:00:00.000Z";
+export const DEFAULT_PROFILE: Profile = parseProfile({ name: "hub-janitor", apply: false });
+
+export interface LiveEntry { id: string; runId: string; state: State; updatedAt: string; graph?: string; rehearsal?: boolean }
+export interface ArchivedEntry { id: string; runId: string; state: State; archivedAt: string; graph?: string; rehearsal?: boolean }
+export interface ContainerSpec { id: string; run: string; createdAt: string; state: string; name?: string }
+
+export interface World {
+  observedAt?: string;
+  hub?: { reachable: boolean; problem?: string; counts?: Record<string, number>; warnings?: string[] };
+  docker?: { up: boolean; problem?: string; containers?: ContainerSpec[] };
+  freeGiB?: number;
+  diskProblem?: string;
+  /** Entries by inventory category; absent means none. */
+  inventories?: Partial<Record<InventoryCategory, (LiveEntry | ArchivedEntry)[]>>;
+  /** Categories whose hub window was not complete. */
+  incompleteWindows?: InventoryCategory[];
+  /** Categories the executor cut (what matched is more than what is listed). */
+  cut?: Partial<Record<InventoryCategory, number>>;
+}
+
+/** Some candidates in every category, a container to remove and two to leave. */
+export const HAPPY_WORLD: World = {
+  hub: { reachable: true, counts: { succeeded: 40, failed: 5, canceled: 2, running: 1 } },
+  docker: {
+    up: true,
+    containers: [
+      { id: "c0ffee01", name: "gl-run-succ-1-exec", run: "run-succ-1", createdAt: "2026-11-27 10:15:32 +0000 UTC", state: "exited" },
+      { id: "c0ffee02", name: "gl-run-live-exec", run: "run-live-1", createdAt: "2026-11-27 11:00:00 +0000 UTC", state: "exited" },
+      { id: "c0ffee03", name: "gl-run-succ-2-exec", run: "run-succ-2", createdAt: "2026-11-27 12:00:00 +0000 UTC", state: "running" },
+    ],
+  },
+  freeGiB: 120,
+  inventories: {
+    succeeded: [
+      { id: "s-succ-1", runId: "run-succ-1", state: "succeeded", updatedAt: "2026-11-01T10:00:00.000Z", graph: "release" },
+      { id: "s-succ-2", runId: "run-succ-2", state: "succeeded", updatedAt: "2026-11-10T08:30:00.000Z", graph: "pr-review" },
+    ],
+    canceled: [{ id: "s-can-1", runId: "run-can-1", state: "canceled", updatedAt: "2026-11-05T09:00:00.000Z", graph: "release" }],
+    failed: [{ id: "s-fail-1", runId: "run-fail-1", state: "failed", updatedAt: "2026-10-15T12:00:00.000Z", graph: "release" }],
+    rehearsal: [
+      { id: "s-reh-1", runId: "run-reh-1", state: "succeeded", updatedAt: "2026-11-28T10:00:00.000Z", graph: "hello", rehearsal: true },
+      { id: "s-reh-2", runId: "run-reh-2", state: "failed", updatedAt: "2026-11-27T10:00:00.000Z", graph: "release", rehearsal: true },
+    ],
+    janitor: [{ id: "s-jan-1", runId: "run-jan-1", state: "succeeded", updatedAt: "2026-11-20T03:05:00.000Z", graph: "hub-janitor" }],
+    purge: [
+      { id: "s-old-1", runId: "run-old-1", state: "succeeded", archivedAt: "2026-08-15T00:00:00.000Z", graph: "release" },
+      { id: "s-old-2", runId: "run-old-2", state: "failed", archivedAt: "2026-08-20T00:00:00.000Z", graph: "release" },
+    ],
+    dockerLive: [
+      { id: "s-succ-1", runId: "run-succ-1", state: "succeeded", updatedAt: "2026-11-01T10:00:00.000Z", graph: "release" },
+      { id: "s-succ-2", runId: "run-succ-2", state: "succeeded", updatedAt: "2026-11-10T08:30:00.000Z", graph: "pr-review" },
+    ],
+    dockerArchived: [{ id: "s-old-1", runId: "run-old-1", state: "succeeded", archivedAt: "2026-08-15T00:00:00.000Z", graph: "release" }],
+  },
+};
+
+/** Docker down, a hub window that hides older runs, a low disk, and a hub that warns. */
+export const DEGRADED_WORLD: World = {
+  hub: { reachable: true, counts: { succeeded: 9_300, failed: 400, running: 2 }, warnings: ["the hub's archive index is 90% full"] },
+  docker: { up: false, problem: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" },
+  freeGiB: 3.5,
+  inventories: {
+    succeeded: [{ id: "s-succ-1", runId: "run-succ-1", state: "succeeded", updatedAt: "2026-11-01T10:00:00.000Z", graph: "release" }],
+    purge: [{ id: "s-old-1", runId: "run-old-1", state: "succeeded", archivedAt: "2026-08-15T00:00:00.000Z", graph: "release" }],
+  },
+  incompleteWindows: ["succeeded", "canceled", "failed", "rehearsal", "janitor"],
+  cut: { succeeded: 480 },
+};
+
+/** A hub that does not answer: nothing can be planned. */
+export const HUB_DOWN_WORLD: World = {
+  hub: { reachable: false, problem: "connect ENOENT /run/graphloom/hub.sock" },
+  docker: { up: true, containers: [] },
+  freeGiB: 50,
+};
+
+// ---------------------------------------------------------------------------
+// Read payloads
+
+const hubOf = (world: World): Payload => {
+  const hub = world.hub ?? { reachable: true };
+  return hub.reachable
+    ? { reachable: true, hubId: "h-sample", version: "0.2.0", maxConcurrentRuns: 2, occupiedSlots: 1, archivedEntries: 120, ...(hub.counts !== undefined ? { counts: hub.counts } : {}), warnings: hub.warnings ?? [] }
+    : { reachable: false, problem: hub.problem ?? "the hub did not answer" };
+};
+
+function inventoryPayload(world: World, key: InventoryCategory, input: Payload): Payload {
+  const at = world.observedAt ?? OBSERVED_AT;
+  const scope = input["scope"] as string;
+  const entries = (world.inventories?.[key] ?? []).map((e) => ({ ...e, rehearsal: e.rehearsal === true, ...(scope === "live" ? { drained: true } : {}) }));
+  const cut = world.cut?.[key] ?? 0;
+  return {
+    operation: "run-inventory", observedAt: at, hub: { reachable: true }, scope, before: input["before"],
+    windowComplete: !(world.incompleteWindows ?? []).includes(key),
+    hubWindow: { matched: entries.length + cut, returned: entries.length },
+    entries,
+    counts: { matched: entries.length + cut, returned: entries.length },
+    ...(cut > 0 ? { truncated: { matched: entries.length + cut, returned: entries.length, reasons: ["limit"] } } : {}),
+  };
+}
+
+/** The inspect stage's payloads for a world, in the order the stage's jobs run (the sequence is the plugin's own `inspectState`). */
+export function inspectPayloads(world: World, profile: Profile = DEFAULT_PROFILE): Payload[] {
+  const at = world.observedAt ?? OBSERVED_AT;
+  const docker = world.docker ?? { up: true, containers: [] };
+  const out: Payload[] = [];
+  for (;;) {
+    const state = inspectState(profile, out);
+    if (state.kind !== "next") {
+      if (state.kind === "problem") throw new Error(`sample world does not fit the inspect sequence: ${state.problem}`);
+      return out;
+    }
+    const { key, input } = state.step;
+    switch (key) {
+      case "hub-health":
+        out.push({ operation: "hub-health", observedAt: at, hub: hubOf(world) });
+        break;
+      case "docker-health":
+        out.push({ operation: "docker-health", observedAt: at, docker: docker.up ? { cli: true, daemon: true, rootless: false, serverVersion: "27.3.1" } : { cli: true, daemon: false, problem: docker.problem ?? "the Docker daemon does not answer" } });
+        break;
+      case "disk-usage": {
+        const free = Math.round((world.freeGiB ?? 100) * GIB);
+        out.push({ operation: "disk-usage", observedAt: at, disk: world.diskProblem !== undefined ? { ok: false, problem: world.diskProblem } : { ok: true, path: "/var/lib/graphloom/hub", totalBytes: 500 * GIB, freeBytes: free, usedBytes: 500 * GIB - free } });
+        break;
+      }
+      case "docker-list":
+        out.push(docker.up
+          ? { operation: "docker-list", observedAt: at, docker: { available: true }, total: (docker.containers ?? []).length, containers: (docker.containers ?? []).map((c) => ({ id: c.id, ...(c.name !== undefined ? { name: c.name } : {}), run: c.run, createdAt: c.createdAt, state: c.state, status: c.state })) }
+          : { operation: "docker-list", observedAt: at, docker: { available: false, problem: docker.problem ?? "docker not found on PATH" }, containers: [], total: 0 });
+        break;
+      default:
+        out.push(inventoryPayload(world, key, input));
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Write payloads, in the executors' shape
+
+export interface ItemOutcome { id: string; outcome: string; reason?: string; unsure?: boolean }
+
+/** A write executor's result for `batch`, from the outcome each of its items came to (the default: every item acted on). */
+export function writePayload(batch: Batch, outcomes?: ItemOutcome[], hub: Payload = { reachable: true }): Payload {
+  const acted = { "hub-archive": "archived", "hub-purge": "purged", "docker-remove": "removed" }[batch.operation];
+  const items = (outcomes ?? batch.ids.map((id): ItemOutcome => ({ id, outcome: acted }))).map(({ id, outcome, reason }) => ({ id, outcome, ...(reason !== undefined ? { reason } : {}) }));
+  const counts: Record<string, number> = Object.fromEntries(OUTCOMES[batch.operation].map((k) => [k, 0]));
+  for (const item of items) counts[item.outcome] = (counts[item.outcome] ?? 0) + 1;
+  const unsure = new Set((outcomes ?? []).filter((o) => o.unsure === true).map((o) => o.id));
+  return {
+    operation: batch.operation, observedAt: OBSERVED_AT,
+    ...(batch.operation === "docker-remove" ? { docker: { available: true }, hub } : { hub }),
+    ...(batch.operation === "hub-purge" ? { bytesFreed: 0 } : {}),
+    counts,
+    acted: items.filter((i) => i.outcome === acted).map((i) => i.id),
+    unknown: items.filter((i) => i.outcome === "timedOut" || i.outcome === "inProgress" || unsure.has(i.id)).map((i) => i.id),
+    items,
+  };
+}
+
+export const writeOperationOf = (payload: Payload): WriteOperation => payload["operation"] as WriteOperation;
+
+// ---------------------------------------------------------------------------
+// Evidence records, as the controller would hold them
+
+let seq = 0;
+export function evidenceOf(stageId: string, executorOperation: string, payload: Payload): EvidenceRecord {
+  seq += 1;
+  return {
+    ref: `sample-${seq}`,
+    kind: "other",
+    generation: 1,
+    payload: { hubMaintenance: payload, producer: { operationId: `op-${seq}`, stageId, purpose: "diagnostic", readOnly: false, kind: "command", executorId: `${EXECUTOR_PREFIX}${executorOperation}` } },
+  };
+}
+
+export const inspectEvidence = (payloads: Payload[]): EvidenceRecord[] => payloads.map((p) => evidenceOf(INSPECT_STAGE, String(p["operation"]), p));
+export const recordEvidence = (stageId: string, label: string, data: unknown): EvidenceRecord => evidenceOf(stageId, "record", { operation: "record", label, data: JSON.parse(JSON.stringify(data)) as unknown });
+
+export interface Run {
+  profile: Profile;
+  payloads: Payload[];
+  plan: Plan;
+  batches: Batch[];
+  /** Write payloads, one per batch, as given (default: everything acted on). */
+  writes: Payload[];
+  results: WriteResult[];
+}
+
+/** Everything a run of `world` under `profile` produces, for a write behaviour (`outcomes` per batch index). */
+export function runOf(world: World, profile: Profile = DEFAULT_PROFILE, outcomes: Record<number, ItemOutcome[]> = {}, writeHub?: Payload): Run {
+  const payloads = inspectPayloads(world, profile);
+  const observations = parseObservations(payloads);
+  const plan = makePlan(observations, profile);
+  const batches = profile.apply ? batchesOf(plan) : [];
+  const writes = batches.map((b, i) => writePayload(b, outcomes[i], writeHub));
+  const results = writes.map((w) => {
+    const parsed = parseWrite(w);
+    if (!parsed.ok) throw new Error(parsed.problem);
+    return parsed.value;
+  });
+  return { profile, payloads, plan, batches, writes, results };
+}
+
+/** A complete evidence list for a run: inspect, plan record, writes, apply record and report record. */
+export function fullEvidence(run: Run): EvidenceRecord[] {
+  const observations = parseObservations(run.payloads);
+  return [
+    ...inspectEvidence(run.payloads),
+    recordEvidence(PLAN_STAGE, "plan", run.plan),
+    ...run.writes.map((w) => evidenceOf(APPLY_STAGE, String(w["operation"]), w)),
+    recordEvidence(APPLY_STAGE, "apply", applyRecord(run.plan, run.profile, run.batches, run.results)),
+    recordEvidence(REPORT_STAGE, "report", buildReport(observations, run.plan, run.profile, run.results)),
+  ];
+}

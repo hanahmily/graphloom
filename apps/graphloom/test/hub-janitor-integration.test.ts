@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+/**
+ * The hub-janitor graph against the REAL hub-maintenance executors: the plugin's `advance` decides, each job it
+ * dispatches runs in the real executor, and the executors talk to `fakeHubModel` (a hub that keeps state and
+ * answers as the real one does) and a fake `docker`. The plugin and the executors therefore agree on every field
+ * (inputs, payloads, outcomes), which neither package's own tests can show.
+ */
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { EvidenceRecord, ValidationResult } from "@graphloom/sdk";
+import { executors } from "@graphloom/executor-hub-maintenance/executors";
+import { fakeArchiveEntry, fakeHubModel, fakeSubmission, startFakeHub, writeFakeDocker, type FakeHubData } from "@graphloom/executor-hub-maintenance/testing";
+import { createScope, exampleBundle } from "@graphloom/testkit";
+
+const scope = createScope();
+afterEach(async () => { vi.unstubAllEnvs(); await scope.dispose(); });
+
+const dist = (file: string): string => path.join(exampleBundle("hub-janitor"), "dist", file);
+interface Job { stageId: string; effect?: string; executor: { id: string }; input: unknown }
+interface Decision { action: { type: string; job?: Job; validate?: { stageId: string; requirementIds: string[] }; stop?: { reason: string } }; reason?: string; summary?: string }
+const { advanceJanitor, createGraph } = (await import(dist("graph.js"))) as { advanceJanitor: (view: unknown) => Decision; createGraph: () => { describe(config: unknown): { defaultValidators: unknown } } };
+const { validatorById } = (await import(dist("validators.js"))) as { validatorById: (id: string) => { evaluate(input: unknown): ValidationResult } | undefined };
+const { loadInspected } = (await import(dist("run-data.js"))) as { loadInspected: (evidence: EvidenceRecord[], config: unknown) => { ok: boolean; value: { plan: { archive: { id: string }[]; purge: { id: string }[]; dockerRemove: string[]; notes: string[] } } } };
+const { MAX_RECORD_BYTES } = (await import(dist("constants.js"))) as { MAX_RECORD_BYTES: number };
+
+const DAY = 86_400_000;
+const REQUIREMENTS = ["observations-complete", "plan-recorded", "apply-matches-plan", "report"];
+
+interface Container { id: string; run: string; state: string; createdAt: string; name?: string }
+interface World { data: FakeHubData; containers: Container[] }
+
+const ago = (days: number, hours = 0): string => new Date(Date.now() - days * DAY - hours * 3_600_000).toISOString();
+const dockerTime = (days: number, hours = 0): string => { const t = ago(days, hours); return `${t.slice(0, 10)} ${t.slice(11, 19)} +0000 UTC`; };
+const hexId = (i: number): string => i.toString(16).padStart(64, "a");
+const submissionId = (i: number): string => `s-${String(i).padStart(8, "0")}-1111-2222-3333-444455556666`;
+
+/** A hub with old and young runs of every kind the janitor sorts, archived entries, and containers of each sort. */
+function smallWorld(): World {
+  const S = fakeSubmission, A = fakeArchiveEntry;
+  const data: FakeHubData = {
+    submissions: [
+      S({ id: "s-succ-old", state: "succeeded", updatedAt: ago(20), acceptedAt: ago(21) }),
+      S({ id: "s-succ-young", state: "succeeded", updatedAt: ago(5), acceptedAt: ago(6) }),
+      S({ id: "s-fail-old", state: "failed", updatedAt: ago(40), acceptedAt: ago(41) }),
+      S({ id: "s-fail-young", state: "failed", updatedAt: ago(20), acceptedAt: ago(21) }),
+      S({ id: "s-reh", state: "succeeded", updatedAt: ago(2), acceptedAt: ago(2, 1), input: { repoPath: "/r", taskPath: "/t", rehearsal: { scenario: "happy" } } }),
+      S({ id: "s-jan-old", state: "succeeded", updatedAt: ago(10), acceptedAt: ago(10, 1) }),
+      S({ id: "s-jan-young", state: "succeeded", updatedAt: ago(3), acceptedAt: ago(3, 1) }),
+      S({ id: "s-jan-failed", state: "failed", updatedAt: ago(10), acceptedAt: ago(10, 1) }),
+      S({ id: "s-running", state: "running", updatedAt: ago(30), acceptedAt: ago(31) }),
+      S({ id: "s-undrained", state: "succeeded", updatedAt: ago(30), acceptedAt: ago(31), launch: { pid: 1 } }),
+      S({ id: "s-self", runId: "run-self", state: "running", updatedAt: ago(0), acceptedAt: ago(0) }),
+    ],
+    archive: [
+      A({ id: "a-old", state: "succeeded", archivedAt: ago(100), acceptedAt: ago(120) }),
+      A({ id: "a-young", state: "failed", archivedAt: ago(50), acceptedAt: ago(80) }),
+      A({ id: "a-purged", state: "succeeded", archivedAt: ago(100), acceptedAt: ago(130), purgedAt: ago(5) }),
+    ],
+    summaries: {
+      "s-jan-old": { graph: "hub-janitor" }, "s-jan-young": { graph: "hub-janitor" }, "s-jan-failed": { graph: "hub-janitor" },
+      "s-succ-old": { graph: "issue-fix" }, "s-self": { graph: "hub-janitor" },
+    },
+  };
+  const containers: Container[] = [
+    { id: "c1aaaa", run: "run-s-succ-old", state: "exited", createdAt: dockerTime(3) },
+    { id: "c2bbbb", run: "run-s-running", state: "exited", createdAt: dockerTime(3) },
+    { id: "c3cccc", run: "run-unknown", state: "exited", createdAt: dockerTime(3) },
+    { id: "c4dddd", run: "run-a-old", state: "dead", createdAt: dockerTime(3) },
+    { id: "c5eeee", run: "run-s-succ-young", state: "exited", createdAt: dockerTime(0, 2) },
+    { id: "c6ffff", run: "run-s-undrained", state: "exited", createdAt: dockerTime(3) },
+    { id: "c7aaaa", run: "run-s-fail-young", state: "running", createdAt: dockerTime(3) },
+  ];
+  return { data, containers };
+}
+
+interface Outcome {
+  world: World;
+  jobs: Job[];
+  evidence: EvidenceRecord[];
+  last: Decision;
+  validated: string[];
+  /** Every `docker` invocation. */
+  dockerCalls: string[];
+  config: unknown;
+  hubRequests: number;
+  records: Record<string, any>;
+}
+
+async function runJanitor(world: World, config: Record<string, unknown>): Promise<Outcome> {
+  const model = fakeHubModel(world.data);
+  const hub = await startFakeHub((req) => (req.url.startsWith("/v1/health") ? { body: { hubId: "fake", maxConcurrentRuns: 2, occupiedSlots: 1, counts: { succeeded: world.data.submissions.length } } } : model(req)));
+  const dir = world.containers.length >= 0 ? await scope.tempDir("gl-janitor-docker-") : "";
+  const rows = world.containers.map((c) => JSON.stringify({ ID: c.id, Names: c.name ?? `gl-${c.id}`, Labels: `graphloom.run=${c.run},graphloom.op=op1`, CreatedAt: c.createdAt, State: c.state, Status: c.state }));
+  const docker = await writeFakeDocker([
+    `d='${dir}'`,
+    'cmd="$1"; shift',
+    'for last in "$@"; do :; done',
+    'case "$cmd" in',
+    `  info) echo '{"ServerVersion":"27.0","Containers":${world.containers.length},"SecurityOptions":[]}' ;;`,
+    '  ps) cat "$d/ps.txt" ;;',
+    '  inspect) [ -f "$d/c/$last" ] && [ ! -f "$d/gone-$last" ] && cat "$d/c/$last" || { echo "Error: No such container: $last" >&2; exit 1; } ;;',
+    '  rm) [ -f "$d/c/$last" ] && [ ! -f "$d/gone-$last" ] || { echo "Error response from daemon: No such container: $last" >&2; exit 1; }; : > "$d/gone-$last"; echo "$last" ;;',
+    '  *) echo "fake docker: unsupported $cmd" >&2; exit 2 ;;',
+    "esac",
+  ].join("\n"));
+  try {
+    await writeFile(path.join(dir, "ps.txt"), rows.length === 0 ? "" : `${rows.join("\n")}\n`);
+    await mkdir(path.join(dir, "c"));
+    for (const c of world.containers) {
+      await writeFile(path.join(dir, "c", c.id), JSON.stringify([{ Id: c.id, Name: `/${c.name ?? `gl-${c.id}`}`, State: { Status: c.state, Running: c.state === "running" }, Config: { Labels: { "graphloom.run": c.run, "graphloom.op": "op1" } } }]));
+    }
+    vi.stubEnv("PATH", `${docker.dir}:${process.env["PATH"] ?? ""}`);
+    vi.stubEnv("GRAPHLOOM_HUB_SOCKET", hub.socket);
+    vi.stubEnv("GRAPHLOOM_HUB_STATE", dir);
+
+    const evidence: EvidenceRecord[] = [];
+    const receipts: unknown[] = [];
+    const jobs: Job[] = [];
+    const validated: string[] = [];
+    const defaultValidators = createGraph().describe(config).defaultValidators;
+    const view = () => ({
+      runId: "run-self", task: { request: "Hub housekeeping" }, current: { stageId: "inspect", attempt: 1 }, receipts, evidence, outstanding: [],
+      budgets: { agentInvocations: 2, jobs: 256 - jobs.length, decisions: 512, corrections: 8 }, validatorBindings: defaultValidators, generation: 1, stateRevision: 1,
+      activeVersion: "hub-janitor@0.1.0", config,
+      executors: executors.map((e) => ({ id: e.id, version: e.version, effectGranted: true, inputShape: e.inputShape })),
+    });
+    let last!: Decision;
+    for (let step = 0; step < 200; step += 1) {
+      last = advanceJanitor(view());
+      const action = last.action;
+      if (action.type === "dispatch") {
+        const job = action.job!;
+        jobs.push(job);
+        const executor = executors.find((e) => e.id === job.executor.id);
+        if (executor === undefined) throw new Error(`the plugin dispatched ${job.executor.id}, which the executor package does not have`);
+        const result = await (executor as { execute(input: unknown, ctx: unknown): Promise<{ status: string; summary?: string; evidence: { kind: string; payload: Record<string, unknown> }[] }> }).execute(job.input, { runId: "run-self", operationId: `op-${jobs.length}`, generation: 1, worktreePath: "/nonexistent", artifactDir: "/nonexistent" });
+        const producer = { operationId: `op-${jobs.length}`, stageId: job.stageId, executorId: job.executor.id, kind: "command", purpose: "diagnostic" };
+        if (result.status !== "ok") {
+          evidence.push({ ref: `f${jobs.length}`, kind: "other", generation: 1, payload: { executorFailure: { operationId: `op-${jobs.length}`, stageId: job.stageId, attempt: 1, status: "failed", summary: result.summary }, producer } } as EvidenceRecord);
+          continue;
+        }
+        for (const item of result.evidence) evidence.push({ ref: `e${evidence.length}`, kind: item.kind, generation: 1, payload: { ...item.payload, producer } } as EvidenceRecord);
+        continue;
+      }
+      if (action.type === "validate") {
+        const stage = action.validate!;
+        for (const requirementId of stage.requirementIds) {
+          validated.push(requirementId);
+          receipts.push({ id: `r${receipts.length}`, stageId: stage.stageId, requirementId, validatorBinding: {}, candidateFingerprint: "fp", evidenceRefs: [], valid: true });
+        }
+        continue;
+      }
+      break;
+    }
+    const records: Record<string, any> = {};
+    for (const e of evidence) {
+      const p = (e.payload as Record<string, any>)["hubMaintenance"];
+      if (p?.operation === "record") records[p.label] = p.data;
+    }
+    const dockerCalls = (await readFile(docker.calls, "utf8").catch(() => "")).split("\n").filter((l) => l !== "");
+    return { world, jobs, evidence, last, validated, dockerCalls, config, hubRequests: hub.requests.length, records };
+  } finally {
+    await hub.close();
+    await docker.close();
+  }
+}
+
+const REPORT_ONLY = { name: "hub-janitor", apply: false };
+const APPLYING = { name: "hub-janitor", apply: true };
+const snapshot = (data: FakeHubData): string => JSON.stringify(data);
+const evaluate = (id: string, o: Outcome): ValidationResult => validatorById(id)!.evaluate({ requirementId: id, statement: "s", evidence: o.evidence, config: o.config });
+const rmCalls = (o: Outcome): string[] => o.dockerCalls.filter((l) => l.startsWith("rm")).map((l) => l.split(" ").at(-1)!);
+
+describe("the hub-janitor graph with the real hub-maintenance executors", () => {
+  it("report-only: plans, writes nothing, calls no docker rm, leaves the hub unchanged, and every validator passes", async () => {
+    const world = smallWorld();
+    const before = snapshot(world.data);
+    const o = await runJanitor(world, REPORT_ONLY);
+    expect(o.last.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(o.validated).toEqual(REQUIREMENTS);
+    expect(o.jobs.filter((j) => j.effect === "write")).toEqual([]);
+    expect(o.dockerCalls.filter((l) => l.startsWith("rm"))).toEqual([]);
+    expect(snapshot(world.data)).toBe(before);
+    for (const id of REQUIREMENTS) expect(evaluate(id, o), id).toMatchObject({ status: "passed" });
+    expect(o.records["report"].headline).toBe("report-only: would archive 4, purge 1 and remove 2 container(s); 0 finding(s)");
+    expect(o.records["report"].wouldDo).toEqual({ archive: ["s-fail-old", "s-succ-old", "s-jan-old", "s-reh"], purge: ["a-old"], dockerRemove: ["c1aaaa", "c4dddd"] });
+  });
+
+  it("apply: archives exactly the old eligible runs, purges only eligible archived entries, removes only eligible containers", async () => {
+    const world = smallWorld();
+    const o = await runJanitor(world, APPLYING);
+    expect(o.last.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(o.validated).toEqual(REQUIREMENTS);
+    for (const id of REQUIREMENTS) expect(evaluate(id, o), id).toMatchObject({ status: "passed" });
+
+    const plan = loadInspected(o.evidence, o.config).value.plan;
+    // Old enough for their rule, terminal and drained: a failed run waits 30 days (the janitor's own failed run too: s-jan-failed is 10 days old), the janitor's own succeeded run 7, a rehearsal 1.
+    expect(plan.archive.map((i) => i.id).sort()).toEqual(["s-fail-old", "s-jan-old", "s-reh", "s-succ-old"]);
+    expect(plan.purge.map((i) => i.id)).toEqual(["a-old"]);
+    expect(plan.dockerRemove).toEqual(["c1aaaa", "c4dddd"]);
+
+    // The hub: the archived runs left the queue and are in the archive; the young, running, undrained and the janitor's own stayed.
+    expect(world.data.submissions.map((s) => s.id).sort()).toEqual(["s-fail-young", "s-jan-failed", "s-jan-young", "s-running", "s-self", "s-succ-young", "s-undrained"]);
+    expect(world.data.archive.filter((a) => a.purgedAt !== undefined && a.id !== "a-purged").map((a) => a.id)).toEqual(["a-old"]);
+    expect(world.data.archive.find((a) => a.id === "a-young")!.purgedAt).toBeUndefined();
+    expect(world.data.archive.map((a) => a.id)).toEqual(expect.arrayContaining(["s-fail-old", "s-succ-old", "s-jan-old", "s-reh"]));
+    // Docker: only the two eligible containers were removed.
+    expect(rmCalls(o)).toEqual(["c1aaaa", "c4dddd"]);
+    expect(o.records["report"].result).toMatchObject({ archived: expect.arrayContaining(["s-succ-old"]), purged: ["a-old"], removed: ["c1aaaa", "c4dddd"], unknown: [], refused: [], failed: [] });
+  });
+
+  it("a hub with nothing old and Docker down plans nothing and still completes", async () => {
+    const world: World = { data: { submissions: [fakeSubmission({ id: "s-new", state: "succeeded", updatedAt: ago(1), acceptedAt: ago(1) })], archive: [] }, containers: [] };
+    const o = await runJanitor(world, APPLYING);
+    expect(o.last.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(o.jobs.filter((j) => j.effect === "write")).toEqual([]);
+    expect(o.dockerCalls.filter((l) => l.startsWith("rm"))).toEqual([]);
+    expect(world.data.submissions).toHaveLength(1);
+  });
+
+  it("carries a full plan (50 archives, 20 purges, 50 removals, real-length ids) through the real record executor, with every validator passing", async () => {
+    const live = Array.from({ length: 60 }, (_, i) => fakeSubmission({ id: submissionId(i), state: "succeeded", updatedAt: ago(20 + i), acceptedAt: ago(21 + i) }));
+    const archived = Array.from({ length: 30 }, (_, i) => fakeArchiveEntry({ id: submissionId(100 + i), state: "succeeded", archivedAt: ago(100 + i), acceptedAt: ago(130 + i) }));
+    // Containers of runs the hub keeps live (terminal, drained) and of archived ones: full 64-character ids.
+    const containers: Container[] = Array.from({ length: 60 }, (_, i) => ({ id: hexId(i), run: `run-${submissionId(i)}`, state: "exited", createdAt: dockerTime(3 + i % 5), name: `gl-run-${i}` }));
+    const world: World = { data: { submissions: live, archive: archived }, containers };
+    const o = await runJanitor(world, REPORT_ONLY);
+    expect(o.last.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const plan = loadInspected(o.evidence, o.config).value.plan;
+    expect([plan.archive.length, plan.purge.length, plan.dockerRemove.length]).toEqual([50, 20, 50]);
+    const recordedPlan = o.records["plan"];
+    expect(Buffer.byteLength(JSON.stringify(recordedPlan))).toBeLessThanOrEqual(MAX_RECORD_BYTES - 400);
+    expect(Buffer.byteLength(JSON.stringify(o.records["report"]))).toBeLessThanOrEqual(MAX_RECORD_BYTES);
+    for (const id of REQUIREMENTS) expect(evaluate(id, o), id).toMatchObject({ status: "passed" });
+    // Nothing the record carried was cut. The executor lists at most the per-run cap, so the archive and purge
+    // inventories say more remains (findings); only the container list, which has no limit, runs past its cap (a note).
+    expect(recordedPlan.notes).toEqual(["removal cap reached: 50 planned, 10 more container(s) wait for a later run"]);
+    expect(recordedPlan.findings.map((f: { code: string }) => f.code)).toEqual(["more-remains", "more-remains"]);
+    expect(o.records["report"].cut).toBeUndefined();
+  });
+
+  it("applies a full plan of 50 archives, 20 purges and 50 removals end to end", async () => {
+    const live = Array.from({ length: 50 }, (_, i) => fakeSubmission({ id: submissionId(i), state: "succeeded", updatedAt: ago(20 + i), acceptedAt: ago(21 + i) }));
+    const archived = Array.from({ length: 20 }, (_, i) => fakeArchiveEntry({ id: submissionId(100 + i), state: "succeeded", archivedAt: ago(100 + i), acceptedAt: ago(130 + i) }));
+    const containers: Container[] = Array.from({ length: 50 }, (_, i) => ({ id: hexId(i), run: `run-${submissionId(i)}`, state: "exited", createdAt: dockerTime(3) }));
+    const world: World = { data: { submissions: live, archive: archived }, containers };
+    const o = await runJanitor(world, APPLYING);
+    expect(o.last.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    for (const id of REQUIREMENTS) expect(evaluate(id, o), id).toMatchObject({ status: "passed" });
+    expect(o.records["report"].headline).toBe("applied: archived 50, purged 20, removed 50 container(s); 0 unknown, 0 refused, 0 failed; 0 finding(s)");
+    expect(rmCalls(o)).toHaveLength(50);
+    expect(world.data.submissions).toEqual([]);
+  });
+});
