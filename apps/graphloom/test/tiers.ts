@@ -68,6 +68,10 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
       "packages/sdk/src/rehearsal*",
     ],
   },
+  "hub-janitor": {
+    files: ["test/hub-janitor-rehearsal.test.ts"],
+    paths: ["examples/plugins/hub-janitor/", "executors/hub-maintenance/src/rehearsal/"],
+  },
   session: {
     files: ["test/session.test.ts"],
     paths: ["apps/graphloom/src/session*", "packages/agent-harness/"],

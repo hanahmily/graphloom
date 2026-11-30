@@ -21,6 +21,7 @@ const bundles = [
   "examples/plugins/issue-fix",
   "examples/plugins/pr-review",
   "examples/plugins/pr-design-review",
+  "examples/plugins/hub-janitor",
   "executors/coding-agent",
   "executors/command",
   "executors/github",
