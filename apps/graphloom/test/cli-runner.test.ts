@@ -6,9 +6,11 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile 
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createServer } from "node:net";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadRunState } from "@graphloom/controller";
+import { confinementUnsupported } from "@graphloom/runner";
 import { createCliRunner, isEnvironmentDispatch } from "../dist/cli-runner.js";
 import { loadRunnerConfig, parseRunnerConfig } from "../src/runner-config.js";
 
@@ -332,6 +334,42 @@ describe("configured CLI runner", () => {
     expect(await stdout(agents)).toBe("/opt/claude/bin/claude|/srv/claude-config|/opt/codex/bin/codex|/srv/codex-home|");
     // Settings of a harness the config does not enable stay out.
     expect(await stdout({ ...agents, harnesses: undefined })).toBe("/opt/claude/bin/claude|/srv/claude-config|||");
+  });
+
+  it("masks the hub socket from a bwrap-confined command job unless the runner config exposes it", async () => {
+    const unsupported = await confinementUnsupported();
+    if (unsupported !== undefined) return console.warn(`host socket mask test skipped: ${unsupported}`);
+    const f = await fixture();
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gl-hubsock-"));
+    const socket = path.join(dir, "hub.sock");
+    const server = createServer((c) => void c.on("error", () => {}).end("hi"));
+    await new Promise<void>((resolve) => server.listen(socket, resolve));
+    try {
+      vi.stubEnv("GRAPHLOOM_HUB_SOCKET", socket);
+      const script = `require("net").connect(${JSON.stringify(socket)}).on("connect",()=>{console.log("connected");process.exit(0)}).on("error",e=>{console.log(e.code);process.exit(3)})`;
+      const job = {
+        stageId: "fix",
+        kind: "command" as const,
+        purpose: "check" as const,
+        instruction: "connect to the hub socket",
+        readOnly: true,
+        confinement: { kind: "bwrap" as const, network: true, mask: [], binds: [] },
+        input: { commands: [{ id: "connect", argv: [process.execPath, "-e", script] }] },
+      };
+      const scratch = path.join(f.dir, "scratch");
+      const ctx = { runId: "direct", operationId: "op-sock", generation: 1, worktreePath: f.repo, artifactDir: f.dir, confinement: { scratchDir: scratch, writablePaths: [f.repo] } };
+      const base = { harness: "claude-code", allowUnrestricted: true };
+      const run = async (extra: Record<string, unknown>) => {
+        const result = await createCliRunner(parseRunnerConfig({ ...base, ...extra }), {}).runJob(job, ctx);
+        return (result.evidence![0]!.payload as { command: { stdoutTail: string } }).command.stdoutTail.trim();
+      };
+      expect(["ENOENT", "ECONNREFUSED", "ENXIO"]).toContain(await run({}));
+      expect(["ENOENT", "ECONNREFUSED", "ENXIO"]).toContain(await run({ confinement: { exposeHostSockets: ["docker"] } }));
+      expect(await run({ confinement: { exposeHostSockets: ["hub"] } })).toBe("connected");
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("fails before creating a run when explicit runner configuration is malformed", async () => {

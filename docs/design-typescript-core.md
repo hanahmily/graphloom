@@ -335,6 +335,52 @@ supervisor reports them as a blocker with evidence.
 
 ### A job's own confinement
 
+**Host control sockets.** A Unix socket is reached through the filesystem, not the network
+namespace, so a read-only bind of `/` (and `--unshare-net`) leaves every socket under `/run`
+usable. Reaching some of them is a way out of the sandbox: the Docker daemon (root-equivalent
+for the `docker` group), the hub's control socket (archive, purge, cancel as the operator), and
+the session bus or systemd's private socket, through which a job starts a unit under the user's
+systemd manager, which runs outside `bwrap` and reaches Docker, the hub and everything the
+operator can write. So every launch `confineWorker` builds, for a job under the run scope or its
+own `bwrap` confinement and for an agent worker alike, masks the well-known sockets of three
+groups that exist, after the root bind, as a sandbox's file masks are masked
+(`--ro-bind /dev/null <path>`; `connect()` then fails with `ECONNREFUSED`/`ENXIO`). Paths are
+resolved through links, and come from the runner's environment and the job's:
+- `docker`: `/run/docker.sock`, `/var/run/docker.sock`, `/run/containerd/containerd.sock`,
+  `/run/podman/podman.sock`, `<runtime>/docker.sock` and `<runtime>/podman/podman.sock`
+  (rootless; `<runtime>` is `$XDG_RUNTIME_DIR` and `/run/user/<uid>`), `$DOCKER_HOST` when it is
+  a `unix://` path, and the LXD sockets (`/run/lxd-installer.socket`, `/var/lib/lxd/unix.socket`,
+  `/var/snap/lxd/common/lxd/unix.socket`; LXD group membership is root-equivalent).
+- `hub`: `$GRAPHLOOM_HUB_SOCKET` (a run the hub launches carries it) and `<runtime>/graphloom/hub.sock`.
+- `bus`: `<runtime>/bus`, `<runtime>/systemd/private`, `/run/dbus/system_bus_socket`,
+  `/run/systemd/private`, and the `unix:path=` of `$DBUS_SESSION_BUS_ADDRESS`.
+
+`/run` itself is not masked: DNS (`/run/systemd/resolve`), `/run/lock` and a user's runtime
+toolchains stay. The runner config's `confinement.exposeHostSockets` lists groups to leave
+reachable (`docker`, `hub`, `bus`); it is validated strictly (an unknown value is refused,
+naming the allowed ones), defaults to none, and is applied by the runner, never the controller.
+A job that deliberately runs `docker` inside such a confinement (a supervisor-originated command
+in recovery, a graph job with its own `bwrap` confinement) needs
+`"confinement": { "exposeHostSockets": ["docker"] }`. Docker-confined command jobs are not
+affected: the `docker run` is made by the executor process, outside the job's confinement.
+
+What this does **not** cover (issue #378 is narrowed, not closed):
+- Other sockets under `$XDG_RUNTIME_DIR`: `gpg-agent`, `ssh-agent`, `dirmngr` and `keyboxd`
+  (credentials: a data risk), `snapd` and `snapd-session-agent`, and any other tool's socket.
+- Sockets of other tools in `/tmp`: a job that reads under `/tmp` keeps the host's `/tmp`
+  (for example another agent's daemon socket).
+- Abstract Unix sockets (`unix:abstract=`) and localhost TCP services when a job has network: a
+  job with network enabled shares the host network namespace (a broader, older gap).
+- Sockets at paths no list names, and a hub socket that `hub.json` moves when the job's
+  environment does not name it.
+
+Two behaviours follow from a mask being a bind mount of the file that exists when the job
+starts. A socket created later is not masked. A socket replaced (unlinked and re-created) while a
+job runs detaches the mask, so a package upgrade or a hub restart during a directly launched long
+job can re-expose it (hub-launched runs are killed on a hub restart). And the supervisor harness
+and `session open` launches are masked with no opt-out: a supervisor cannot run `docker logs`.
+The CLI tests import the built `dist/`; run `npm run build` before them.
+
 A job may also ask for confinement beyond the run's scope with `JobSpec.confinement`, as data
 the SDK validates when the job is pinned. The runner enforces it, and refuses the job, in-turn and
 again at run time, where the machine cannot (no bubblewrap, no Docker, an executor it does not

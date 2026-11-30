@@ -5,6 +5,7 @@ import { constants } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { HOST_SOCKET_GROUPS, type HostSocketGroup } from "@graphloom/runner";
 import { MAX_JOB_TIMEOUT_MS } from "@graphloom/sdk";
 import {
   CLAUDE_BIN_ENV,
@@ -84,6 +85,14 @@ export interface RunnerConfig {
    * `--memory-swap`; a job declaring more runs with this instead. Absent: the job's own limit.
    */
   docker?: { maxMemory?: string };
+  /**
+   * Host control sockets that bwrap-confined jobs and agents may still reach. By default none: the container runtime
+   * sockets (Docker, containerd, Podman, LXD), the hub's control socket and the session/system bus are masked. `docker`
+   * exposes the container runtimes (root-equivalent for their groups), `hub` the hub's socket (a job can then archive,
+   * purge or cancel runs as the operator), `bus` the D-Bus buses and systemd's private sockets (a job can then start a
+   * unit under the user's systemd manager, outside the sandbox: a full escape).
+   */
+  confinement?: { exposeHostSockets?: HostSocketGroup[] };
   /** Shell command run once when a run leaves `running`; `run --on-stop` and `resume --on-stop` override it. */
   notify?: { onStop?: string; timeoutMs?: number };
   /** Automatic updates of the install (docs/design-release.md §5.4). Default `auto`. */
@@ -184,7 +193,7 @@ function expandHome(p: string): string {
 }
 
 export function parseRunnerConfig(value: unknown, source = "runner config"): RunnerConfig {
-  const obj = settings(value, source, ["harness", "harnesses", "allowUnrestricted", "timeoutMs", "maxTimeoutMs", "maxConversationBytes", "claude", "codex", "pi", "github", "hubMaintenance", "command", "docker", "notify", "autoUpdate"]);
+  const obj = settings(value, source, ["harness", "harnesses", "allowUnrestricted", "timeoutMs", "maxTimeoutMs", "maxConversationBytes", "claude", "codex", "pi", "github", "hubMaintenance", "command", "docker", "confinement", "notify", "autoUpdate"]);
   if (!isHarness(obj.harness)) throw new Error(`${source}: harness must be one of ${HARNESS_NAMES.join(", ")}`);
   if (obj.allowUnrestricted !== true) throw new Error(`${source}: allowUnrestricted must be true to run an agent with your user permissions`);
   const config: RunnerConfig = { harness: obj.harness, allowUnrestricted: true };
@@ -246,6 +255,18 @@ export function parseRunnerConfig(value: unknown, source = "runner config"): Run
       throw new Error(`${source}: docker.maxMemory must be a docker size such as 6g, 512m or 1048576`);
     }
     config.docker = d.maxMemory !== undefined ? { maxMemory: d.maxMemory as string } : {};
+  }
+  if (obj.confinement !== undefined) {
+    const nested = `${source}: confinement`;
+    const c = settings(obj.confinement, nested, ["exposeHostSockets"]);
+    const allowed = `expected a list of ${HOST_SOCKET_GROUPS.join(", ")}`;
+    if (c.exposeHostSockets !== undefined) {
+      if (!Array.isArray(c.exposeHostSockets)) throw new Error(`${nested}.exposeHostSockets: ${allowed}`);
+      for (const entry of c.exposeHostSockets) {
+        if (!HOST_SOCKET_GROUPS.includes(entry as HostSocketGroup)) throw new Error(`${nested}.exposeHostSockets: ${JSON.stringify(entry)} is not one of ${HOST_SOCKET_GROUPS.join(", ")}`);
+      }
+    }
+    config.confinement = c.exposeHostSockets !== undefined ? { exposeHostSockets: [...new Set(c.exposeHostSockets as HostSocketGroup[])] } : {};
   }
   if (obj.notify !== undefined) {
     const n = settings(obj.notify, `${source}: notify`, ["onStop", "timeoutMs"]);

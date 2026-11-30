@@ -52,6 +52,7 @@ export {
 } from "./sandbox-docker.js";
 export { agentExecutables, resolveOwnStateDirs } from "./registry.js";
 export { assertSandboxSupported, packageClosure, packageRootOf } from "./sandbox.js";
+export { HOST_SOCKET_GROUPS, hostSocketMasks, hostSocketPaths, type HostSocketGroup, type HostSocketPaths } from "./host-sockets.js";
 export { confineWorker, confinementUnsupported, expandHome, hasPrivateTmp, operatorGoSettings, type BwrapSandbox, type ConfinedWorker, type OperatorGo } from "./confine.js";
 export {
   createBuiltinExecutorRunner,

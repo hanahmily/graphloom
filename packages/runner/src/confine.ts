@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { REHEARSAL_SCENARIO_ENV } from "@graphloom/sdk";
+import { hostSocketMasks, hostSocketPaths, type HostSocketGroup, type HostSocketPaths } from "./host-sockets.js";
 
 /**
  * The directory a rehearsal's stand-ins write beside their scenario file (what
@@ -343,6 +344,13 @@ export function confineWorker(options: {
   sandbox?: BwrapSandbox;
   /** The operator's Go settings, when known; the job then gets a run-scoped module cache reading through the operator's. */
   operatorGo?: OperatorGo;
+  /**
+   * Host control socket groups the job may reach (runner config `confinement.exposeHostSockets`). Default: none,
+   * so the Docker, containerd and Podman sockets and the hub's control socket read as missing.
+   */
+  exposeHostSockets?: readonly HostSocketGroup[];
+  /** The socket paths to consider (tests); default `hostSocketPaths` of the process and job environments. */
+  hostSocketPaths?: HostSocketPaths;
 }): ConfinedWorker {
   const scratch = path.resolve(options.scratchDir);
   const env: NodeJS.ProcessEnv = { ...options.env };
@@ -412,6 +420,8 @@ export function confineWorker(options: {
       "--json-status-fd", "3",
       ...binds.flatMap((p) => ["--bind", p, p]),
       ...(own?.after ?? []),
+      // Last, so nothing above can reopen a socket: a Unix socket is not reached through the network namespace.
+      ...hostSocketMasks(options.hostSocketPaths ?? hostSocketPaths([process.env, options.env]), options.exposeHostSockets),
       "--chdir", options.cwd,
       "--",
       options.command,
