@@ -1763,17 +1763,29 @@ runner's read token (the write token is not involved), in this order:
 
 1. `graphloom.github/get-issue`: the issue's state. A closed issue is skipped, and
    Fix reuses this read as its issue snapshot instead of fetching it again.
-2. `graphloom.github/list-issue-timeline` (5 pages of 100 events): the pull
-   requests that cross-reference the issue, through closing keywords and plain
-   mentions alike. `pullRequest.reference` can keep the issue number out of the
-   pull request body and the number alone is not enough, but a cross-reference
-   is recorded whatever the body says. A cross-reference from a plain issue is
-   ignored; one from a pull request in another repository counts and is named
-   with its repository.
+2. `graphloom.github/list-issue-timeline` (5 pages of 100 events, in the issues
+   repository): the pull requests that cross-reference the issue, through closing
+   keywords and plain mentions alike. A cross-reference exists only when the pull
+   request's text names the issue: under `pullRequest.reference` (a private tracker)
+   the body may name no issue at all, and then the timeline sees nothing and only
+   the head-branch check in step 3 can catch the pull request. A cross-reference from a
+   plain issue is ignored; one from a pull request in another repository counts and
+   is named with its repository. Pull requests linked only through GitHub's
+   Development sidebar (a `connected` event, with no mention in the text) are not
+   seen: the read keeps `cross-referenced` and `closed` events only.
 3. `graphloom.github/list-pulls` with `state: all` (3 pages of 100, the 300
-   newest): a pull request whose head branch is `fix/<issue>`, the name of the
-   local branch `deliver` creates and the delivery skill pushes. The listing has
-   no body field, so the head branch is what Triage can match.
+   newest), read from the **task repository** (the profile's `project`, where the
+   delivered pull request is opened), not the issues repository; a `project` that is
+   not an `owner/repo` slug falls back to the issues repository. It matches a pull
+   request whose head branch is `fix/<issue>`, the name of the local branch `deliver`
+   creates and the delivery skill pushes. The listing has no body field, so the head
+   branch is what Triage can match. Limits: only the 300 newest pull requests are
+   listed (the proceed decision says so when the listing stopped early), only the
+   branch name `fix/<issue>` is recognised, and the head repository is checked by
+   the listing's head `label` (`<head owner>:<branch>`), which carries the owner and
+   no repository name: a head from another owner (a fork) does not count, a fork
+   under the same owner with another repository name cannot be told apart, and a
+   row with no label is not held against the match.
 
 **What marks a delivered pull request today.** Nothing in the body: the commit
 trailer is `Fixes <issue>` or, under `pullRequest.reference`, a tracker line, and
@@ -1819,8 +1831,19 @@ inconclusive. The receipt anchors to the pull request listing's content
 not to the workspace, so Fix's changes never invalidate it; without that the
 environment's command-kind evidence would tie the receipt to the whole candidate.
 Triage is never repeated after acceptance: the graph decides a skip from the
-accepted receipt's evidence, and a proceeding run's Fix reads the same
+accepted receipt's `evidenceRefs` (a later read, such as a supervisor's, cannot change
+an accepted proceed into a skip), and reads Triage's evidence of the current candidate
+identity while it is not accepted, so a restart at Triage reads again, and a proceeding run's Fix reads the same
 evidence, so a pull request opened later changes nothing for a run in flight.
+
+**A complete stop right after a proceed (known limit).** The graph cannot refuse a
+supervisor `stop complete` while Triage is the path's tail, even though the accepted
+receipt says proceed: the controller admits the supervisor's stop without a plugin
+veto, and completes at a terminal node when every node on the live path is accepted
+([topology section 4.6](design-graph-topology.md#46-completion)), so such a stop
+succeeds with nothing delivered. Closing it needs a controller change (a plugin
+predicate on `complete` stops) that was not made; the graph itself never stops
+`complete` there, only the supervisor can.
 
 **Topology.** 0.20.0 adds the node `triage` and the edge `triage → fix`, starts at
 `triage`, and declares the terminal nodes `triage` and `review`: a skip completes

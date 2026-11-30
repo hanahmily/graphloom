@@ -173,15 +173,18 @@ The go-test profiles' rehearsal adds the scenarios `arbitrate-review`,
 ## Triage (0.20.0)
 
 The graph's first node reads the issue, its timeline (`graphloom.github/list-issue-timeline`) and the
-repository's pull requests of every state (`graphloom.github/list-pulls`, 300 newest) with the read
+task repository's (the profile's `project`) pull requests of every state (`graphloom.github/list-pulls`, 300 newest) with the read
 executors alone, and decides with no model. An issue that is closed, or that a pull request references
 (open, merged or closed, from a closing keyword or a plain mention) or whose head branch is `fix/<issue>`, is
 skipped: the run ends `succeeded` with `skipped: pull request #N (...) already exists for <issue>` as its
 decision, and no agent runs. Anything else goes on to Fix, which reuses the issue read. A failed read is retried
 and then handed to the supervisor, and an incomplete timeline with no pull request in it is too: a read that was
 not made never counts as "no pull request". A hand-started run is protected the same way. The delivered pull
-request carries no marker in its body today; a pull request whose branch is not `fix/<issue>` and whose body
-leaves the issue out is not seen. The rehearsal replays Triage's reads in every scenario and adds `triage-no-pull-request-proceeds`. Design:
+request carries no marker in its body today. Under a private tracker reference the body may name no issue, so
+only the head branch `fix/<issue>` (of the newest 300 pull requests, from the project's owner, not a fork) can
+catch it; a pull request with another branch name whose body leaves the issue out, or one linked only through
+the Development sidebar, is not seen. A supervisor `stop complete` right after a proceed would still succeed
+with nothing delivered (a known limit, see the design). The rehearsal replays Triage's reads in every scenario and adds `triage-no-pull-request-proceeds`. Design:
 [the delivery step](../../../docs/design-issue-fix-graph.md#looping-listing-built-in-0190-triage-built-in-0200).
 
 ## The loop hook (0.19.0)

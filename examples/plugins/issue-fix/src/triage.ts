@@ -10,8 +10,10 @@
  *
  * Evidence, in the order the graph reads it: the issue (its state), the issue's
  * timeline (the pull requests that cross-reference it, through closing keywords
- * and plain mentions alike, so `pullRequest.reference` cannot hide one), and the
- * repository's pull requests of every state, newest first and bounded, for the
+ * and plain mentions alike; under a private tracker `pullRequest.reference` the
+ * body may name no issue, and then no cross-reference exists), and the task
+ * repository's pull requests (`profile.project`, where the pull request is
+ * opened, not the tracker) of every state, newest first and bounded to 300, for the
  * branch the graph delivers, `fix/<issue>` (`COMMAND.deliver` writes that local
  * branch and the delivery skill pushes it by that name). The pull request body
  * carries no marker today: the commit trailer is `Fixes <issue>` or, under a
@@ -65,13 +67,26 @@ const object = (value: unknown): Record<string, unknown> | undefined => (value !
 /** The delivered branch's name for an issue: what `deliver` creates locally and the delivery skill pushes. */
 export const deliveredBranch = (issue: number): string => `fix/${issue}`;
 
+const SLUG = /^([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})$/;
+
+/**
+ * The repository the delivered pull request is opened against: the task
+ * repository, which the profile names as `project` ("owner/repo"). The issues
+ * may live in another (private tracker) repository; a `project` that is not a
+ * slug falls back to the issues repository.
+ */
+export function pullsRepository(profile: Profile): { owner: string; repo: string } {
+  const m = SLUG.exec(profile.project);
+  return m !== null ? { owner: m[1]!, repo: m[2]! } : { owner: profile.issues.owner, repo: profile.issues.repo };
+}
+
 /** What each read of Triage asks the executor, so the graph and the validator agree on the question. */
 export function triageQueries(profile: Profile, issue: number) {
   const { owner, repo } = profile.issues;
   return {
     issue: { owner, repo, number: issue },
     timeline: { owner, repo, number: issue, perPage: TIMELINE_PER_PAGE, maxPages: TIMELINE_MAX_PAGES },
-    pulls: { owner, repo, state: "all", perPage: PULLS_PER_PAGE, maxPages: PULLS_MAX_PAGES },
+    pulls: { ...pullsRepository(profile), state: "all", perPage: PULLS_PER_PAGE, maxPages: PULLS_MAX_PAGES },
   };
 }
 
@@ -85,7 +100,13 @@ function latest(evidence: EvidenceRecord[], executorId: string, accept: (github:
   return undefined;
 }
 
+/** A read of the issues repository: the issue, its timeline. */
 const sameRepo = (query: Record<string, unknown> | undefined, profile: Profile): boolean => query?.owner === profile.issues.owner && query?.repo === profile.issues.repo;
+/** A read of the repository the pull request is opened against. */
+const samePullsRepo = (query: Record<string, unknown> | undefined, profile: Profile): boolean => {
+  const { owner, repo } = pullsRepository(profile);
+  return query?.owner === owner && query?.repo === repo;
+};
 
 /**
  * The records Triage decides from, or the executor ids still to read, in the
@@ -93,11 +114,11 @@ const sameRepo = (query: Record<string, unknown> | undefined, profile: Profile):
  * `state: all` for the pull requests): a stale or foreign read is not evidence.
  */
 export function triageReads(evidence: EvidenceRecord[], profile: Profile, issue: number): { reads: TriageReads } | { missing: string } {
-  const gotIssue = latest(evidence, GET_ISSUE.id, (g) => object(g.item)?.number === issue && typeof object(g.item)?.state === "string");
+  const gotIssue = latest(evidence, GET_ISSUE.id, (g) => sameRepo(object(g.query), profile) && object(g.item)?.number === issue && typeof object(g.item)?.state === "string");
   if (gotIssue === undefined) return { missing: GET_ISSUE.id };
   const gotTimeline = latest(evidence, LIST_ISSUE_TIMELINE.id, (g) => Array.isArray(g.items) && sameRepo(object(g.query), profile) && object(g.query)?.number === issue);
   if (gotTimeline === undefined) return { missing: LIST_ISSUE_TIMELINE.id };
-  const gotPulls = latest(evidence, LIST_PULLS.id, (g) => Array.isArray(g.items) && sameRepo(object(g.query), profile) && object(g.query)?.state === "all");
+  const gotPulls = latest(evidence, LIST_PULLS.id, (g) => Array.isArray(g.items) && samePullsRepo(object(g.query), profile) && object(g.query)?.state === "all");
   if (gotPulls === undefined) return { missing: LIST_PULLS.id };
   return {
     reads: {
@@ -126,11 +147,16 @@ function crossReferences(items: unknown[], profile: Profile): TriagePull[] {
 }
 
 /** Pull requests of the repository whose head branch is the one the graph delivers for the issue. */
-function headBranches(items: unknown[], issue: number): TriagePull[] {
+function headBranches(items: unknown[], issue: number, profile: Profile): TriagePull[] {
   const found: TriagePull[] = [];
+  const { owner } = pullsRepository(profile);
   for (const raw of items) {
     const item = object(raw);
     if (item === undefined || typeof item.number !== "number" || object(item.head)?.ref !== deliveredBranch(issue)) continue;
+    // The listing's head carries `label` ("<head owner>:<branch>") and no repository name: a head from another
+    // owner (a fork) is not the delivered branch. A label the executor did not return is not held against it.
+    const label = object(item.head)?.label;
+    if (typeof label === "string" && label.includes(":") && label.slice(0, label.indexOf(":")).toLowerCase() !== owner.toLowerCase()) continue;
     found.push({ number: item.number, state: pullState(item.state, item.merged === true), via: ["head-branch"] });
   }
   return found;
@@ -154,7 +180,7 @@ export function triageDecision(profile: Profile, issue: number, reads: TriageRea
   const refs = [reads.issue.record.ref, reads.timeline.record.ref, reads.pulls.record.ref];
   const ref = issueRef(profile, issue);
   const byNumber = new Map<string, TriagePull>();
-  for (const p of [...crossReferences(reads.timeline.items, profile), ...headBranches(reads.pulls.items, issue)]) {
+  for (const p of [...crossReferences(reads.timeline.items, profile), ...headBranches(reads.pulls.items, issue, profile)]) {
     const key = label(p);
     const seen = byNumber.get(key);
     if (seen === undefined) byNumber.set(key, p);

@@ -446,7 +446,9 @@ export function advanceFix(view: RunView): GraphDecision {
   const work = (id: string): GraphDecision => (id === TRIAGE_STAGE ? triage(ctx, view, issue, state) : id === FIX_STAGE ? fix(ctx, view, issue, state) : review(ctx, view, issue, state));
   // A skipped issue ends here, on the evidence Triage was accepted on, and Triage is never read again.
   if (accepted(TRIAGE_STAGE)) {
-    const decided = triageOf(view.evidence, profile, issue);
+    // From the accepted receipt's own evidence: a later read (a supervisor's) cannot turn a proceed into a skip.
+    const refs = new Set(view.receipts.filter((x) => x.stageId === TRIAGE_STAGE && x.valid).flatMap((x) => x.evidenceRefs));
+    const decided = triageOf(view.evidence.filter((e) => refs.has(e.ref)), profile, issue);
     if ("triage" in decided && decided.triage.kind === "decided" && decided.triage.outcome === "skip") {
       // The run's result: a success whose blocker field, "none" for a delivery, says what was skipped and why.
       return stop({ reason: "complete", blocker: clip(decided.triage.message, 500), evidenceRefs: decided.triage.refs }, decided.triage.message);
@@ -522,7 +524,8 @@ function fixerHandover(ctx: Context, view: RunView, state: FixPrivateState): Gra
  */
 function triage(ctx: Context, view: RunView, issue: number, state: FixPrivateState): GraphDecision {
   const { profile } = ctx;
-  const decided = triageOf(view.evidence, profile, issue);
+  // The reads of the current candidate identity, as Fix and Review take theirs: a restart at Triage reads again.
+  const decided = triageOf(view.candidateDigest === undefined ? view.evidence : forIdentity(view.evidence, view.candidateDigest), profile, issue);
   const queries = triageQueries(profile, issue);
   if ("missing" in decided) {
     const failed = failedReads(view.evidence, decided.missing, (r) => isStaleFailure(r, view));

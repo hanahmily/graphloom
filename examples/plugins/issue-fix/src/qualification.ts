@@ -368,6 +368,8 @@ const dr = (name: string, evidence: EvidenceRecord[], expected: ValidationStatus
 /** The issue the triage cases judge: the banyandb profile's repository, issue 14111. */
 const TRIAGE_REQUEST = "Fix apache/skywalking#14111.";
 const TRIAGE_REPO = { owner: "apache", repo: "skywalking" };
+/** The repository the pull request is opened against: the profile's `project`. */
+const TRIAGE_PULLS_REPO = { owner: "apache", repo: "skywalking-banyandb" };
 const githubRead = (id: string, executorId: string, github: Record<string, unknown>): EvidenceRecord => ({
   ref: `${id}-${ref()}`,
   kind: "other",
@@ -375,9 +377,9 @@ const githubRead = (id: string, executorId: string, github: Record<string, unkno
 });
 /** Triage's three reads: the issue (`state`), its timeline events and the repository's pull requests. */
 const triageReads = (o: { state?: string; timeline?: unknown[]; pulls?: unknown[]; timelineComplete?: boolean; number?: number; repo?: { owner: string; repo: string } } = {}): EvidenceRecord[] => [
-  githubRead("issue", GET_ISSUE.id, { item: { number: o.number ?? 14111, state: o.state ?? "open" } }),
+  githubRead("issue", GET_ISSUE.id, { query: { ...(o.repo ?? TRIAGE_REPO), number: 14111 }, item: { number: o.number ?? 14111, state: o.state ?? "open" } }),
   githubRead("timeline", LIST_ISSUE_TIMELINE.id, { query: { ...(o.repo ?? TRIAGE_REPO), number: 14111 }, items: o.timeline ?? [], page: { complete: o.timelineComplete ?? true } }),
-  githubRead("pulls", LIST_PULLS.id, { query: { ...(o.repo ?? TRIAGE_REPO), state: "all" }, items: o.pulls ?? [], page: { complete: true } }),
+  githubRead("pulls", LIST_PULLS.id, { query: { ...(o.repo ?? TRIAGE_PULLS_REPO), state: "all" }, items: o.pulls ?? [], page: { complete: true } }),
 ];
 const crossReference = (number: number, state: string, merged = false, plain = false) => ({
   event: "cross-referenced",
@@ -390,7 +392,8 @@ export const QUALIFICATION_CASES: readonly QualificationCase[] = [
   tr("no pull request and an open issue: proceeds", triageReads(), "passed"),
   tr("an open pull request that cross-references the issue: skips", triageReads({ timeline: [crossReference(77, "open")] }), "passed"),
   tr("a merged pull request: skips", triageReads({ timeline: [crossReference(78, "closed", true)] }), "passed"),
-  tr("a pull request on the delivered branch: skips", triageReads({ pulls: [{ number: 80, state: "closed", merged: false, head: { ref: "fix/14111" } }] }), "passed"),
+  tr("a pull request on the delivered branch: skips", triageReads({ pulls: [{ number: 80, state: "closed", merged: false, head: { ref: "fix/14111", label: "apache:fix/14111" } }] }), "passed"),
+  tr("a pull request on the delivered branch name from another owner's fork: proceeds", triageReads({ pulls: [{ number: 81, state: "open", merged: false, head: { ref: "fix/14111", label: "someone:fix/14111" } }] }), "passed"),
   tr("a closed issue: skips", triageReads({ state: "closed" }), "passed"),
   tr("a timeline that stopped early and found nothing", triageReads({ timelineComplete: false }), "inconclusive"),
   tr("a timeline that stopped early after finding a pull request: skips", triageReads({ timelineComplete: false, timeline: [crossReference(77, "open")] }), "passed"),
@@ -399,6 +402,8 @@ export const QUALIFICATION_CASES: readonly QualificationCase[] = [
   tr("no reads", [], "inconclusive"),
   tr("the reads are of another issue than the request names", triageReads(), "inconclusive", "Fix apache/skywalking#1."),
   tr("the reads are of another repository", triageReads({ repo: { owner: "someone", repo: "else" } }), "inconclusive"),
+  tr("the issue read is of another repository's issue with the same number", [triageReads({ repo: { owner: "someone", repo: "else" } })[0]!, ...triageReads().slice(1)], "inconclusive"),
+  tr("the pull requests are the tracker's, not the task repository's", [...triageReads().slice(0, 2), githubRead("pulls", LIST_PULLS.id, { query: { ...TRIAGE_REPO, state: "all" }, items: [], page: { complete: true } })], "inconclusive"),
   tr("an issue state that is neither open nor closed", triageReads({ state: "" }), "inconclusive"),
 
   dr("a verified ruling", [...disputedPoint(), arbiterRun(RULING), scheduler()], "passed"),

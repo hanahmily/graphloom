@@ -31,6 +31,7 @@ import { exampleBenchReport } from "./bench.js";
 import { createHash } from "node:crypto";
 import { parseProfile, type Profile } from "./profile.js";
 import { ARBITRATE_STAGE, DESIGN_RULING_APPROVAL, FIX_STAGE, REVIEW_STAGE, TRIAGE_STAGE } from "./constants.js";
+import { pullsRepository } from "./triage.js";
 import { descriptionOf, ISSUES_FILE, ISSUES_SCHEMA, severityOf, titleOf } from "./issues.js";
 
 const CHANGES_AFTER = "# Changes by Version\n\n## 0.12.0\n\n### Bug Fixes\n\n- Report long-running scheduled actions (e.g. backups) as `running` instead of incorrectly logging them as `timed out`.\n- Older fix.\n\n## 0.11.0\n\n- Old.\n";
@@ -741,6 +742,15 @@ export function rehearsalRequest(config: unknown): string {
   return `Fix ${owner}/${repo}#${REHEARSAL_ISSUE.number}.`;
 }
 
+/** The repository the delivered pull request is opened against (the profile's `project`), as Triage's pull request read names it. */
+function pullsRepositoryOf(config: unknown): { owner: string; repo: string } {
+  try {
+    return pullsRepository(parseProfile(config));
+  } catch {
+    return { owner: "apache", repo: "skywalking" };
+  }
+}
+
 function issueRepository(config: unknown): Profile["issues"] {
   try {
     return parseProfile(config).issues;
@@ -778,7 +788,7 @@ function issueReads(config: unknown, triage: TriageStandIn = {}): NonNullable<Re
       { operation: "list-issue-timeline", query: { ...query, perPage: 100 }, items: triage.timeline ?? [], page: { complete: true, excludedEvents: 0 }, rateLimit: {} },
     ],
     "graphloom.github/list-pulls": [
-      { operation: "list-pulls", query: { owner, repo, state: "all", perPage: 100 }, items: triage.pulls ?? [], page: { complete: true, excludedPullRequests: 0 }, rateLimit: {} },
+      { operation: "list-pulls", query: { ...pullsRepositoryOf(config), state: "all", perPage: 100 }, items: triage.pulls ?? [], page: { complete: true, excludedPullRequests: 0 }, rateLimit: {} },
     ],
     "graphloom.github/list-issue-comments": [
       {
