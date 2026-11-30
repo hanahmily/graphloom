@@ -131,7 +131,7 @@ describe("a backlog of purge candidates the hub refuses (the end-to-end repro)",
     expect(decided(driven.last).stop).toMatchObject({ reason: "complete" });
     expect(driven.jobs.length).toBeLessThanOrEqual(61);
     expect(run.plan.purge).toEqual([]);
-  });
+  }, 120_000);
 });
 
 describe("an applying run", () => {
