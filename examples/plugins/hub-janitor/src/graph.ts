@@ -275,7 +275,7 @@ function lastFailure(view: RunView, stageId: string): { record: EvidenceRecord; 
 function onFailure(view: RunView, stageId: string, failure: { record: EvidenceRecord; summary: string }): GraphDecision {
   if (/does not serve executor/.test(failure.summary)) {
     const named = /hubMaintenance\.(allowUnrestricted|allowWrites)/.exec(failure.summary)?.[0] ?? READ_GRANT;
-    return grantStop([named], [], [failure.record.ref], clip(failure.summary, 200));
+    return grantStop(view.runId, [named], [], [failure.record.ref], clip(failure.summary, 200));
   }
   return supervise({ reason: `a ${stageId} job failed: ${clip(failure.summary)}`, evidenceRefs: [failure.record.ref] }, `escalate a failed ${stageId} job`);
 }
@@ -289,12 +289,12 @@ function onFailure(view: RunView, stageId: string, failure: { record: EvidenceRe
  * configuration changed"), and no resume flag lifts that, so a retryable stop would promise a resume that cannot
  * succeed, and the submission stays `blocked` (non-terminal): fix runner.json, cancel the submission, then submit again under a different key.
  */
-function grantStop(keys: readonly string[], ids: readonly string[], evidenceRefs: string[] = [], detail = ""): GraphDecision {
+function grantStop(runId: string, keys: readonly string[], ids: readonly string[], evidenceRefs: string[] = [], detail = ""): GraphDecision {
   const keysText = keys.join(" and ");
   const blocker =
     `Set ${keysText} to true in the runner config (runner.json). A hub pins runner.json when it accepts a submission and refuses to resume one after the file changes ` +
     `("pinned runtime configuration changed"), so resuming this run cannot work, and the blocked submission stays non-terminal, so the janitor never archives it: ` +
-    `cancel it with graphloom hub cancel <submission>, then submit a NEW run with a different key suffix ` +
+    `cancel it with graphloom hub cancel ${runId} (the hub takes a run id as well as a submission id), then submit a NEW run with a different key suffix ` +
     `(for the daily housekeeping run loop:hub-housekeeping:day:<date>:1 instead of :0).${ids.length > 0 ? ` Not served: ${ids.map((id) => id.replace(EXECUTOR_PREFIX, "")).join(", ")}.` : ""}${detail !== "" ? ` ${detail}` : ""}`;
   return stop(
     { reason: `the runner config does not serve the hub maintenance executors: ${keysText} not set in runner.json`, blocker, ...(evidenceRefs.length > 0 ? { evidenceRefs } : {}), retryable: false },
@@ -315,7 +315,7 @@ function unservedStop(view: RunView, profile: Profile): GraphDecision | undefine
   if (missingReads.length === 0 && missingWrites.length === 0) return undefined;
   // allowWrites needs allowUnrestricted: with the read ids unserved both keys are named for an applying profile.
   const keys = [...(missingReads.length > 0 ? [READ_GRANT] : []), ...(missingWrites.length > 0 ? [WRITE_GRANT] : [])];
-  return grantStop(keys, [...missingReads, ...missingWrites].map((operation) => executorPin(operation).id));
+  return grantStop(view.runId, keys, [...missingReads, ...missingWrites].map((operation) => executorPin(operation).id));
 }
 
 /** `janitor report: ` and the report's headline, for the run's last decision, or `complete` when the evidence cannot be read. */
