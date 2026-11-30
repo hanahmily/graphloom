@@ -13,7 +13,9 @@
  * kit's (`kit/post.ts`); a review of this head that carries `graphloom-design-review` is never this graph's.
  *
  * The posted review's id, its comments' ids, this head's context source and the round-1 head it counted are recorded in the ledger's
- * `review` section only, advanced from this run's Draft write (`ledger-published`).
+ * `review` section only, advanced from this run's Draft write (`ledger-published`). That write recorded every finding of the draft
+ * (`drafted`, or `withdrawn` when dismissed); a posted one becomes `open` here, with its GitHub ids and this head as the one it was
+ * first posted on, and one listed under "Needs your judgment" stays `drafted` (design §9.1).
  *
  * On a later head the review also says what became of the findings an earlier head posted: each one fixed (in which commit) or still
  * open (with a link to its earlier comment). A still-open finding is not posted again, unless its old thread is outdated.
@@ -440,6 +442,7 @@ const note=(f,status,extra)=>{const keep=(Array.isArray(f.history)?f.history:[])
 for(const it of p.items){
 const fields=Object.assign({origin:it.origin,path:it.path,line:it.line,text:it.text},it.endLine?{endLine:it.endLine}:{},it.body?{body:it.body}:{},it.meta||{});
 let f=findings.find((x)=>x.id===it.id);
+if(f&&f.state==="drafted"){f.head=p.head;for(const k of ["bucket","proof","proofHead","repro","linkedTo","declared","lead","leadKind"])delete f[k]}
 if(f){if(it.meta){delete f.anchorText;delete f.patchId;delete f.hunk;delete f.outdated}Object.assign(f,fields)}else{f=Object.assign({head:p.head,id:it.id},fields);findings.push(f)}
 f.state="open";f.github=gh(it);note(f,"open",it.repost?{reposted:true}:{});
 }

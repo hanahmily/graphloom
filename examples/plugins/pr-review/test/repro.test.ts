@@ -316,14 +316,15 @@ describe("a behavioral finding whose test does not prove it", () => {
 
   it("runs P0 and P1 findings first and leaves the rest unproven (repro budget exhausted) when the time budget is spent", () => {
     const second = repro({ name: "TestParseDays", text: GO_TEST.replace("TestParseWeek", "TestParseDays") });
-    const pass = passReply(1, [find({ severity: "P2", start_line: 20, end_line: 21, content: "d is refused too.", repro: second }), find({ severity: "P0", start_line: 10, end_line: 12, repro: repro() })]);
+    // The pass numbers its findings by their place (design §9.1): the P2 at line 10 is F1, the P0 at line 20 is F2.
+    const pass = passReply(1, [find({ severity: "P2", start_line: 10, end_line: 11, content: "d is refused too.", repro: second }), find({ severity: "P0", start_line: 20, end_line: 22, repro: repro() })]);
     const budget = { review: { repro: { perFindingMs: 120_000, timeBudgetMs: 120_000 } } };
     const sim = run(
       scenario(
         [pass, passReply(1, []), ...empty()],
         [verifyReply([
-          { finding: "F1", verdict: "confirmed", witness: `${PATH}:21`, ...demonstrates() },
-          { finding: "F2", verdict: "confirmed", witness: `${PATH}:11`, ...demonstrates() },
+          { finding: "F1", verdict: "confirmed", witness: `${PATH}:11`, ...demonstrates() },
+          { finding: "F2", verdict: "confirmed", witness: `${PATH}:21`, ...demonstrates() },
         ])],
         { "repro-F2": reproStub("F2", "go", GO_TEST, FAILED), "repro-F1": reproStub("F1", "go", second.text, FAILED) },
         budget,

@@ -101,7 +101,7 @@ import { secretFindings } from "./kit/secrets.js";
 import { readInput, snapshotState, type PullFile, type ReadSpec } from "./kit/snapshot.js";
 import { ledgerRead, oldValue, priorState } from "./kit/ledger.js";
 import { reproEnv, reproJob, reproRunsIn } from "./reproplan.js";
-import { aspectFlow, aspectRecordId, aspectRecordJson, ASPECT_RECORD_SCHEMA, findingsOf, REVIEW_REFERENCES, REVIEW_SCHEMA, REVIEW_SCHEMA_NAME, VERIFY_REFERENCES, VERIFY_SCHEMA, VERIFY_SCHEMA_NAME, type AspectRecord } from "./review.js";
+import { aspectFlow, aspectRecordId, aspectRecordJson, ASPECT_RECORD_SCHEMA, raisedOf, REVIEW_REFERENCES, REVIEW_SCHEMA, REVIEW_SCHEMA_NAME, VERIFY_REFERENCES, VERIFY_SCHEMA, VERIFY_SCHEMA_NAME, type AspectRecord } from "./review.js";
 import { chooseScope, FRESH_START_REASON, scopeRecordJson, SCOPE_RECORD_ID, SCOPE_SCHEMA, type ScopeRecord } from "./reviewscope.js";
 import { planReviewer, planVerifier, round1Verdicts } from "./reviewprompts.js";
 import { draftWrites, readingOrder, recordedAspect, recordedRules, recordedScope, ruleCommands } from "./reviewdraft.js";
@@ -964,10 +964,10 @@ function review(ctx: Context, view: RunView): GraphDecision {
       from = Math.max(from, view.evidence.findIndex((e) => e.ref === rec.refs.at(-1)));
       continue;
     }
-    const earlier = findingsOf(records);
+    const earlier = raisedOf(records);
     const ap = aspectPrior(registry, aspect, analysis.snapshot.files, files);
     const mine = aspect === "maintainability" ? leads : [];
-    const f = aspectFlow(view.evidence.slice(from + 1), { aspect, scope: files, principles: principleIds, earlier, firstId: registry.nextF, prior: ap.given, suppress: ap.suppress, base, retryable: (r) => isStaleFailure(r.record, view), repro: reproEnv(view.evidence, profile, reproRunsIn(view.evidence.slice(0, from + 1))), leads: mine });
+    const f = aspectFlow(view.evidence.slice(from + 1), { aspect, scope: files, principles: principleIds, earlier, firstId: registry.nextF, prior: ap.given, suppress: ap.suppress, base, head: pr.head, retryable: (r) => isStaleFailure(r.record, view), repro: reproEnv(view.evidence, profile, reproRunsIn(view.evidence.slice(0, from + 1))), leads: mine });
     const reviewDir = reviewDirOf(view);
     const baseDir = baseTreeDir(view, g.groundwork);
     switch (f.state) {
@@ -1033,7 +1033,8 @@ function review(ctx: Context, view: RunView): GraphDecision {
           passes: f.passes,
           findings: f.findings,
           unsaturated: f.unsaturated,
-          ...(ap.given.length + ap.settled.length > 0 ? { prior: [...f.prior, ...ap.settled].sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1))) } : {}),
+          ...(f.prior.length + ap.settled.length > 0 ? { prior: [...f.prior, ...ap.settled].sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1))) } : {}),
+          ...(f.carried.length > 0 ? { carried: f.carried } : {}),
           leads: f.leads,
         };
         const id = aspectRecordId(aspect);
@@ -1089,11 +1090,11 @@ function draftStage(ctx: Context, view: RunView): GraphDecision {
     if ("decision" in next) return next.decision;
     return withPrivate(dispatch(commandJob(DRAFT_STAGE, writeInstruction(next.command, "Write the draft review"), { commands: [next.command] }), `write draft.json, draft.md and the report files with the Review section`));
   }
-  return recordReviewLedger(ctx, view, w.writes.draft);
+  return recordReviewLedger(ctx, view, w.writes.draft, inputs.analysis.snapshot.files);
 }
 
 /** The ledger's review section after the draft (design-pr-review-split §4.1 `ledger-recorded`), by compare-and-swap from the value Fetch read. */
-function recordReviewLedger(ctx: Context, view: RunView, draft: Parameters<typeof reviewLedgerWrite>[2]): GraphDecision {
+function recordReviewLedger(ctx: Context, view: RunView, draft: Parameters<typeof reviewLedgerWrite>[2], files: Parameters<typeof reviewLedgerWrite>[3]): GraphDecision {
   const { pr } = ctx;
   const read = ledgerRead(view.evidence);
   const lw = commandState(view, COMMAND.reviewLedgerWrite);
@@ -1113,7 +1114,7 @@ function recordReviewLedger(ctx: Context, view: RunView, draft: Parameters<typeo
   }
   const lr = commandState(view, COMMAND.ledger, ledgerReadCommand(pr.owner, pr.repo, pr.number));
   if (lr.failed && lr.run !== undefined) return supervise({ reason: `the ledger read failed: ${describeCommand(lr.run.command)}`, evidenceRefs: [lr.run.record.ref] }, "escalate a failed ledger read");
-  const plan = reviewLedgerWrite(view.evidence, pr, draft);
+  const plan = reviewLedgerWrite(view.evidence, pr, draft, files);
   if (plan.state === "read") return withPrivate(dispatch(commandJob(DRAFT_STAGE, "Read the prior ledger's sections", { commands: plan.commands, continueOnFailure: true, env: { ...GIT_ENV } }), "read the prior ledger's sections, so the new review section keeps its heads and findings"));
   if (plan.state === "problem") return supervise({ reason: plan.reason, evidenceRefs: plan.refs }, "escalate a prior ledger that cannot be read: it is never overwritten");
   if (plan.state === "stale") return stop({ reason: "ledger moved", blocker: plan.reason, evidenceRefs: plan.refs, retryable: false }, "stop: another PR review recorded findings after this run's Fetch; this run's draft is stale");
@@ -1125,7 +1126,7 @@ function recordReviewLedger(ctx: Context, view: RunView, draft: Parameters<typeo
     if ("decision" in parts) return parts.decision;
     return withPrivate(dispatch(commandJob(DRAFT_STAGE, writeInstruction(parts.command, "Write the ledger files"), { commands: [parts.command] }), "write the ledger files the section write reads, as parts: a migrated design section, or a review section too large for its one command"));
   }
-  return withPrivate(dispatch(commandJob(DRAFT_STAGE, "Advance the ledger's review section by compare-and-swap (no repository code runs)", { commands: [plan.write], env: { ...GIT_ENV } }), "record this head, its context source and the round-1 head it counts in the ledger's review section, from the value Fetch read"));
+  return withPrivate(dispatch(commandJob(DRAFT_STAGE, "Advance the ledger's review section by compare-and-swap (no repository code runs)", { commands: [plan.write], env: { ...GIT_ENV } }), "record this head, its context source, the round-1 head it counts and its drafted findings in the ledger's review section, from the value Fetch read"));
 }
 
 // ---- publishing (design §8.5; design-pr-review-split §4.5) ----

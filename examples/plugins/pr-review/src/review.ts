@@ -248,7 +248,7 @@ export function correctedContent(f: Pick<Finding, "content" | "verdict" | "state
 }
 
 export interface Finding {
-  /** `F1`, `F2`, ... in the order they first appear across the review (aspect by aspect). */
+  /** `F1`, `F2`, ... on from the ledger, aspect by aspect and pass by pass, a pass's new ones by their place (design §9.1); an earlier finding keeps its id. */
   id: string;
   /** The aspect the comment declared; it is held to that aspect's rules and listed under it. */
   aspect: Aspect;
@@ -274,6 +274,8 @@ export interface Finding {
   proof?: FindingProof;
   /** An earlier head's finding that this sweep re-judges (design §9.3), not one it raised; never in an aspect record's `findings`. */
   prior?: boolean;
+  /** A finding an earlier run drafted and never posted, re-judged by this sweep under its id (design §9.3): in the record's `carried`. */
+  carried?: { head: string };
   /** The lead the reviewer raised it from (design-pr-review-split §4.3), and its kind: an `untested-feature` finding may be drafted at P1. */
   lead?: string;
   leadKind?: LeadKind;
@@ -326,8 +328,28 @@ export interface PriorFinding {
   outdated: boolean;
   severity: Severity;
   kind: FindingKind;
-  /** The finding's text as it was posted. */
+  /** The finding's text as it was posted (a drafted one's: its claim as it was drafted). */
   text: string;
+  /**
+   * A finding an earlier run drafted and never posted (design §9.3): it was not raised, so when it still holds it is drafted again as
+   * one of this head's findings, under its id, and when it does not it is recorded withdrawn. Absent for a posted finding.
+   */
+  drafted?: DraftedPrior;
+}
+
+/** What the ledger keeps of a drafted finding beyond its place and text: the head it was drafted on, its proof and its lead. */
+export interface DraftedPrior {
+  /** The head it was first drafted on. */
+  head: string;
+  /** Its proof as it was last drafted, and the head that draft was of: a proven one stays proven only on that head (the test is not run again). */
+  proof?: FindingProof;
+  proofHead?: string;
+  /** A proven finding's test: restored with its proof, so the comment still shows the test that proves it. */
+  repro?: Repro;
+  /** The aspect the comment declared. */
+  aspect?: Aspect;
+  lead?: string;
+  leadKind?: LeadKind;
 }
 
 /** What a sweep concluded of one earlier finding. */
@@ -534,8 +556,13 @@ export interface AspectRecord {
   findings: Finding[];
   /** The sweep hit `MAX_SWEEP_PASSES` with the last pass still raising findings that survived verification. */
   unsaturated: boolean;
-  /** What this head's sweep concluded of each earlier finding it re-judged; absent for a run with none. */
+  /** What this head's sweep concluded of each earlier (posted) finding it re-judged; absent for a run with none. */
   prior?: PriorOutcome[];
+  /**
+   * The findings an earlier run drafted and never posted that this sweep re-judged (design §9.3), under their ids: confirmed, disputed
+   * or dismissed like a new finding (dismissed also when the reviewer found it gone). Absent for a run with none; never in `findings`.
+   */
+  carried?: Finding[];
   /** The leads of the aspect (design-pr-review-split §4.3): each with its status, or not given past the bound; empty for an aspect given none. */
   leads: LeadRecord[];
 }
@@ -564,7 +591,7 @@ export type AspectFlow =
   | { state: "verify"; n: number; findings: Finding[]; feedback: string[] }
   | { state: "quotes"; commands: EnvironmentCommand[] }
   | { state: "supervise"; reason: string; refs: string[] }
-  | { state: "done"; findings: Finding[]; passes: PassRecord[]; unsaturated: boolean; refs: string[]; prior: PriorOutcome[]; leads: LeadRecord[] };
+  | { state: "done"; findings: Finding[]; passes: PassRecord[]; unsaturated: boolean; refs: string[]; prior: PriorOutcome[]; /** The earlier drafted findings, re-judged under their ids. */ carried: Finding[]; leads: LeadRecord[] };
 
 /** Where and how a finding's test runs: its language, the TypeScript workspace and the sandbox image. */
 export interface ReproPlan {
@@ -615,6 +642,8 @@ export interface AspectSpec {
   /** Places where a new comment is not raised again: closed earlier findings and the ones judged here, re-anchored to this head. */
   suppress?: ReadonlyArray<{ path: string; side: CommentSide; start: number; end: number }>;
   base: string | undefined;
+  /** This head: a drafted finding's proof is kept only on the head its test ran on. */
+  head?: string;
   retryable?: (r: CommandRun) => boolean;
   /** The reviewers' tests (design §8.2); absent runs none, as `review.repro.enabled: false`. */
   repro?: ReproEnv;
@@ -643,7 +672,9 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
   const passes: PassRecord[] = [];
   const given = spec.prior ?? [];
   // The earlier findings are judged beside the new ones, but are never among them: they keep their ids and leave the sweep's numbering and saturation alone.
-  const priors: Finding[] = given.map((p) => ({ id: p.id, aspect: spec.aspect, raisedBy: spec.aspect, pass: 1, path: p.path, side: p.side, startLine: p.startLine, endLine: p.endLine, severity: p.severity, kind: p.kind, content: p.text, suggestion: "", evidence: "", distinct: true, prior: true, state: "pending", reaffirmed: [], notes: [] }));
+  /** A drafted finding's proof is checked again only on the head whose draft recorded it: its test and record go to the verifier with it. */
+  const keptProof = (d: DraftedPrior | undefined): boolean => d?.proof?.state === "proven" && d.proofHead !== undefined && d.proofHead === spec.head;
+  const priors: Finding[] = given.map((p) => ({ id: p.id, aspect: p.drafted?.aspect ?? spec.aspect, raisedBy: spec.aspect, pass: 1, path: p.path, side: p.side, startLine: p.startLine, endLine: p.endLine, severity: p.severity, kind: p.kind, content: p.text, suggestion: "", evidence: "", distinct: true, prior: true, ...(p.drafted?.lead !== undefined ? { lead: p.drafted.lead } : {}), ...(p.drafted?.leadKind !== undefined ? { leadKind: p.drafted.leadKind } : {}), ...(keptProof(p.drafted) && p.kind === "behavioral" ? { proof: p.drafted!.proof!, ...(p.drafted!.repro !== undefined ? { repro: p.drafted!.repro } : {}) } : {}), state: "pending", reaffirmed: [], notes: [] }));
   const said = new Map<string, { status: PriorStatus; reason: string }>();
   const allLeads = spec.leads ?? [];
   const givenLeads = allLeads.filter((l) => l.given);
@@ -666,6 +697,8 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
   /** The latest pass's behavioral findings that carry a test: they run before they are verified. */
   let reproFor: Finding[] = [];
   let passRef = "";
+  /** The recorded proof a carried drafted finding was given with (its own head's), which this verdict settles like a new one. */
+  const priorProof = (f: Finding): FindingProof | undefined => (f.prior === true && f.proof?.state === "proven" ? f.proof : undefined);
   const noTest = (f: Finding): FindingProof => ({ state: "unproven", reason: hasTest(f.repro) ? "inconclusive (the test was not run)" : "no test" });
   /** What each test's recorded run says (design §8.2 conditions 1 to 3), and the next run still to make, in the order P0 first. */
   const reproProofs = (): { proofs: Map<string, FindingProof>; next?: { finding: Finding; plan: ReproPlan; run: ReproRunSpec } } => {
@@ -721,7 +754,7 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
       if (v === undefined) {
         f.state = "disputed";
         f.notes.push("the verifier gave no verdict for it");
-        if (f.kind === "behavioral") f.proof = settledProof(ran.proofs.get(f.id) ?? noTest(f), undefined, false);
+        if (f.kind === "behavioral") f.proof = settledProof(ran.proofs.get(f.id) ?? priorProof(f) ?? noTest(f), undefined, false);
         continue;
       }
       f.verdict = v;
@@ -729,7 +762,7 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
         f.kind = "behavioral";
         f.notes.push("the verifier reclassified it as behavioral: it claims wrong behavior");
       }
-      if (f.kind === "behavioral") f.proof = settledProof(ran.proofs.get(f.id) ?? noTest(f), v, v.verdict === "confirmed" && WITNESS.test(v.witness));
+      if (f.kind === "behavioral") f.proof = settledProof(ran.proofs.get(f.id) ?? priorProof(f) ?? noTest(f), v, v.verdict === "confirmed" && WITNESS.test(v.witness));
       if (v.verdict === "confirmed") {
         if (WITNESS.test(v.witness)) f.state = "confirmed";
         else {
@@ -809,6 +842,8 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
       if (n === 1) leadEntries = parsed.leads;
       // A comment that raises a weak-test, split-function, crap or reuse lead is drafted at P0 when confirmed (design §7.3), so it is verified even at P3.
       const raisesP0Lead = new Set(n === 1 ? leadEntries.filter((e) => e.status === "raised" && fixedP0Lead(givenLeads.find((l) => l.id === e.lead)?.kind)).map((e) => e.comment) : []);
+      /** The finding each comment of this pass became (a new one, or the one it was merged into): numbered once the pass is read. */
+      const became = new Map<number, Finding>();
       for (const [k, c] of parsed.comments.entries()) {
         if (c.finding === "" && (spec.suppress ?? []).some((x) => overlaps({ path: c.path, side: c.side, start: c.start_line, end: c.end_line }, { path: x.path, side: x.side, start: x.start, end: x.end }))) {
           suppressed += 1;
@@ -829,7 +864,7 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
         const span = { path: c.path, side: c.side, start: c.start_line, end: c.end_line };
         const twin = c.distinct ? undefined : raised.find((f) => !f.distinct && overlaps(span, { path: f.path, side: f.side, start: f.startLine, end: f.endLine }));
         if (twin !== undefined) {
-          if (n === 1) commentOutcome.set(k, twin.id);
+          became.set(k, twin);
           merged += 1;
           if (SEVERITIES.indexOf(c.severity) < SEVERITIES.indexOf(twin.severity)) twin.severity = c.severity;
           if (c.kind === "behavioral") twin.kind = "behavioral";
@@ -839,7 +874,7 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
           continue;
         }
         const f: Finding = {
-          id: `F${next++}`,
+          id: "",
           aspect: c.aspect,
           raisedBy: spec.aspect,
           pass: n,
@@ -860,9 +895,14 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
           notes: [],
         };
         raised.push(f);
-        findings.push(f);
-        if (n === 1) commentOutcome.set(k, f.id);
+        became.set(k, f);
       }
+      // A pass's new findings are numbered by their place (path, side, lines, then text), not by the order the reviewer listed them,
+      // so the same findings get the same ids whatever order they were discovered in (design §9.1).
+      raised.sort(byPlace);
+      for (const f of raised) f.id = `F${next++}`;
+      findings.push(...raised);
+      if (n === 1) for (const [k, f] of became) commentOutcome.set(k, f.id);
       // A raised lead marks the finding its comment became (design-pr-review-split §4.3).
       if (n === 1) {
         for (const e of leadEntries) {
@@ -911,14 +951,44 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
       if (e === undefined) return { ...l, status: "not-an-issue", reason: "no status was recorded" };
       return { ...l, status: e.status, ...(e.reason !== "" ? { reason: e.reason } : {}), ...(e.status === "raised" && commentOutcome.has(e.comment) ? { finding: commentOutcome.get(e.comment)! } : {}) };
     });
-  /** What the sweep concluded of each earlier finding: fixed when the reviewer said so or the verifier refuted it, else it stays open. */
+  /** What the sweep concluded of each earlier posted finding: fixed when the reviewer said so or the verifier refuted it, else it stays open. */
   const outcomes = (): PriorOutcome[] =>
-    priors.map((f, i): PriorOutcome => {
-      const at = { id: f.id, path: f.path, side: f.side, line: f.startLine, endLine: f.endLine, outdated: given[i]!.outdated };
+    priors.flatMap((f, i): PriorOutcome[] => (given[i]!.drafted !== undefined ? [] : [outcome(f, i)]));
+  const outcome = (f: Finding, i: number): PriorOutcome => {
+    const at = { id: f.id, path: f.path, side: f.side, line: f.startLine, endLine: f.endLine, outdated: given[i]!.outdated };
+    const s = said.get(f.id);
+    if (s?.status === "fixed") return { ...at, status: "fixed", how: "reviewer", reason: s.reason };
+    if (f.state === "dismissed") return { ...at, status: "fixed", how: "verifier", reason: f.verdict?.reason ?? s?.reason ?? "refuted" };
+    return { ...at, status: "open", how: "verifier", reason: f.state === "confirmed" ? (f.verdict?.reason ?? s?.reason ?? "still present") : (f.notes[0] ?? s?.reason ?? "the verifier could not settle it, so it stays open") };
+  };
+  /**
+   * The earlier drafted findings as this head's findings, under their ids (design §9.3): what the verifier made of them, dismissed when
+   * the reviewer found them gone. A proven one keeps its proof only on the head its test ran on; elsewhere it is unproven, and says why.
+   */
+  const carried = (): Finding[] =>
+    priors.flatMap((f, i): Finding[] => {
+      const d = given[i]!.drafted;
+      if (d === undefined) return [];
+      const { prior: _p, ...rest } = f;
+      const note = `drafted on ${d.head.slice(0, 7)} and not posted; re-checked on this head`;
       const s = said.get(f.id);
-      if (s?.status === "fixed") return { ...at, status: "fixed", how: "reviewer", reason: s.reason };
-      if (f.state === "dismissed") return { ...at, status: "fixed", how: "verifier", reason: f.verdict?.reason ?? s?.reason ?? "refuted" };
-      return { ...at, status: "open", how: "verifier", reason: f.state === "confirmed" ? (f.verdict?.reason ?? s?.reason ?? "still present") : (f.notes[0] ?? s?.reason ?? "the verifier could not settle it, so it stays open") };
+      if (s?.status === "fixed") return [{ ...rest, carried: { head: d.head }, state: "dismissed", notes: [note, `${REVIEWER_GONE}: ${s.reason}`] }];
+      const proof: FindingProof | undefined =
+        f.kind !== "behavioral"
+          ? undefined
+          : d.proof === undefined
+            ? { state: "unproven", reason: "no test" }
+            : d.proof.state === "proven"
+              ? keptProof(d)
+                ? f.verdict === undefined
+                  ? settledProof(d.proof, undefined, false)
+                  : (f.proof ?? d.proof)
+                : { state: "unproven", reason: `proven on ${(d.proofHead ?? d.head).slice(0, 7)} by a failing test that was not run again on this head` }
+              : d.proof;
+      const { proof: _settled, repro: _test, ...unproved } = rest;
+      const settled = f.state === "pending" ? { state: "disputed" as const, notes: [note, ...f.notes, "it was not settled on this head"] } : { notes: [note, ...f.notes] };
+      // A carried finding keeps the clustering of a new one: linked again with another aspect's finding on overlapping lines.
+      return [{ ...unproved, distinct: false, carried: { head: d.head }, ...settled, ...(proof !== undefined ? { proof } : {}), ...(keptProof(d) && d.repro !== undefined ? { repro: d.repro } : {}) }];
     });
   if (phase === "verify") {
     if (verdicts === undefined) {
@@ -933,12 +1003,22 @@ export function aspectFlow(evidence: readonly EvidenceRecord[], spec: AspectSpec
     if (r.kind === "quotes") return { state: "quotes", commands: r.commands };
     if (r.kind === "supervise") return { state: "supervise", reason: r.reason, refs: r.refs };
     if (r.blocking && passes.length < MAX_SWEEP_PASSES) return { state: "pass", n: passes.length + 1, feedback: [], known: [...spec.earlier, ...findings], prior: [], leads: [] };
-    return { state: "done", findings, passes, unsaturated: r.blocking, refs: tail, prior: outcomes(), leads: leadRecords() };
+    return { state: "done", findings, passes, unsaturated: r.blocking, refs: tail, prior: outcomes(), carried: carried(), leads: leadRecords() };
   }
-  if (phase === "saturated" || phase === "unsaturated") return { state: "done", findings, passes, unsaturated: phase === "unsaturated", refs: tail, prior: outcomes(), leads: leadRecords() };
+  if (phase === "saturated" || phase === "unsaturated") return { state: "done", findings, passes, unsaturated: phase === "unsaturated", refs: tail, prior: outcomes(), carried: carried(), leads: leadRecords() };
   if (retries > MAX_REVIEW_RETRIES) return { state: "supervise", reason: `the ${spec.aspect} reviewer's result still fails the contract or the deterministic rules after ${MAX_REVIEW_RETRIES} retries: ${feedback.slice(0, 3).join("; ")}`, refs: tail };
   return { state: "pass", n: passes.length + 1, feedback, known: [...spec.earlier, ...findings], prior: passes.length === 0 ? [...given] : [], leads: passes.length === 0 ? givenLeads : [] };
 }
 
-/** The review's findings in id order across the aspects' records. */
-export const findingsOf = (records: readonly AspectRecord[]): Finding[] => records.flatMap((r) => r.findings).sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
+/** The note a drafted finding the reviewer found gone on this head carries (it is dismissed without a verifier). */
+export const REVIEWER_GONE = "the reviewer found it no longer present";
+
+/** The review's findings in id order across the aspects' records: the ones raised on this head and the earlier drafted ones it re-judged. */
+export const findingsOf = (records: readonly AspectRecord[]): Finding[] => records.flatMap((r) => [...r.findings, ...(r.carried ?? [])]).sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
+
+/** The findings raised on this head alone, in id order: what the next aspect's numbering continues after. */
+export const raisedOf = (records: readonly AspectRecord[]): Finding[] => records.flatMap((r) => r.findings).sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
+
+/** The order a pass's new findings are numbered in: by their place, then their text (design §9.1). */
+export const byPlace = (a: Pick<Finding, "path" | "side" | "startLine" | "endLine" | "content">, b: Pick<Finding, "path" | "side" | "startLine" | "endLine" | "content">): number =>
+  (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) || (a.side === b.side ? 0 : a.side === "RIGHT" ? -1 : 1) || a.startLine - b.startLine || a.endLine - b.endLine || (a.content < b.content ? -1 : a.content > b.content ? 1 : 0);
