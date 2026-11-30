@@ -1,6 +1,6 @@
 {
   "name": "@graphloom/plugin-pr-review",
-  "version": "1.1.8",
+  "version": "1.2.0",
   "private": true,
   "description": "pr-review graph plugin, round 2 of a pull request's review: the design review's report or a report-only prelude as context (Fetch, Report), three aspect reviewers with verified findings and deterministic leads (Review), the draft (Draft) and one posted review that counts round 1's open items (Publish)",
   "license": "Apache-2.0",
@@ -36,7 +36,8 @@
     "typecheck": "tsc -p tsconfig.test.json",
     "test": "tsc -p tsconfig.json && vitest run",
     "manifest": "node ./scripts/generate-manifest.mjs",
-    "vendor": "node ../review-kit/vendor.mjs"
+    "vendor": "node ../review-kit/vendor.mjs",
+    "compare-drafts": "node ./scripts/compare-drafts.mjs"
   },
   "dependencies": {
     "@graphloom/sdk": "file:../../../packages/sdk",

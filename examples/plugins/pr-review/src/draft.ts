@@ -340,6 +340,7 @@ export function composeDraft(i: DraftInput): Draft {
   comments.sort(byAspect);
   judgment.sort(byAspect);
   const dismissed = findings.filter((f) => f.state === "dismissed");
+  const carried = findings.filter((f) => f.carried !== undefined);
   const nits = i.records.reduce((n, r) => n + r.passes.reduce((m, p) => m + p.nits, 0), 0);
   const unsaturated = i.records.filter((r) => r.unsaturated).map((r) => r.aspect);
   const leads = i.records.flatMap((r) => r.leads ?? []);
@@ -352,7 +353,12 @@ export function composeDraft(i: DraftInput): Draft {
     ...(leads.length > 0 ? [`Leads: ${given.length} given to the maintainability reviewer, ${raisedLeads} raised as findings, ${given.length - raisedLeads} judged not an issue${leads.length > given.length ? `; ${leads.length - given.length} not given (over the bound)` : ""}.`] : []),
     ...(unsaturated.length > 0 ? [`Not saturated: the ${unsaturated.join(", ")} sweep${unsaturated.length === 1 ? "" : "s"} reached ${MAX_SWEEP_PASSES} passes with findings still surviving verification; more may be there.`] : []),
     ...(nits > 0 ? [`${nits} nit${nits === 1 ? "" : "s"} (P3) raised and not verified or drafted.`] : []),
-    ...dismissed.map((f) => `Dismissed ${f.id} (${f.aspect}, ${f.path}:${f.startLine}): refuted by the verifier — ${clip(f.verdict?.reason ?? "", 240)}${f.verdict !== undefined ? ` Quotes: ${f.verdict.quotes.map((x) => `${x.path}:${x.line}`).join(", ")}.` : ""}`),
+    ...dismissed.map((f) =>
+      f.verdict?.verdict !== "refuted" && f.carried !== undefined
+        ? `Dismissed ${f.id} (${f.aspect}, ${f.path}:${f.startLine}), drafted on ${f.carried.head.slice(0, 7)} and not posted: ${clip(f.notes.at(-1) ?? "", 240)}`
+        : `Dismissed ${f.id} (${f.aspect}, ${f.path}:${f.startLine}): refuted by the verifier — ${clip(f.verdict?.reason ?? "", 240)}${f.verdict !== undefined ? ` Quotes: ${f.verdict.quotes.map((x) => `${x.path}:${x.line}`).join(", ")}.` : ""}`,
+    ),
+    ...(carried.length > 0 ? [`Re-checked ${carried.length} finding${carried.length === 1 ? "" : "s"} an earlier run drafted and did not post (${carried.map((f) => f.id).join(", ")}): each is drafted again under its id when it still holds, and recorded withdrawn when it does not.`] : []),
     ...i.records.filter((r) => r.findings.some((f) => f.notes.some((n) => n.startsWith("merged")))).map((r) => `The ${r.aspect} pass merged comments on overlapping lines into one finding.`),
     ...(i.scope.mode === "large" ? [`Large pull request: only the files of ${i.scope.areas.map((a) => a.id).join(", ")} were reviewed; the other areas were not.`] : []),
   ];
@@ -369,9 +375,9 @@ export function composeDraft(i: DraftInput): Draft {
     nits: r.passes.reduce((n, p) => n + p.nits, 0),
     merged: r.passes.reduce((n, p) => n + p.merged, 0),
     unsaturated: r.unsaturated,
-    confirmed: r.findings.filter((f) => f.state === "confirmed").length,
-    disputed: r.findings.filter((f) => f.state === "disputed").length,
-    dismissed: r.findings.filter((f) => f.state === "dismissed").length,
+    confirmed: [...r.findings, ...(r.carried ?? [])].filter((f) => f.state === "confirmed").length,
+    disputed: [...r.findings, ...(r.carried ?? [])].filter((f) => f.state === "disputed").length,
+    dismissed: [...r.findings, ...(r.carried ?? [])].filter((f) => f.state === "dismissed").length,
   }));
   // Every surface shows a finding's final priority (its entry's), or none; the proposed one stays in the aspect record (design §8.4).
   const final = finalPriorities([...comments, ...judgment]);

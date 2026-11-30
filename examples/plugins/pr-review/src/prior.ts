@@ -15,12 +15,16 @@ import { LEDGER_V1, LEDGER_V2, migrateV1 } from "./kit/ledgerv2.js";
 import { lineText, parsePatch } from "./kit/patch.js";
 import type { PullFile } from "./kit/snapshot.js";
 import type { EvidenceRecord } from "@graphloom/sdk";
+import type { FindingProof } from "./repro.js";
 
 /**
  * The status an item carries in the ledger: open until a later head fixes it or a verifier withdraws it; `moved` and `superseded`
- * close a v1 round-1 item whose question round 1 no longer asks (design-pr-review-split §5.4). Only an open item is re-checked or counted.
+ * close a v1 round-1 item whose question round 1 no longer asks (design-pr-review-split §5.4). `drafted` (since pr-review 1.2.0) is a
+ * finding a run drafted and did not post (a "Needs your judgment" finding, or any finding of a run that did not post): it was never
+ * raised, so it is re-checked like an open one but never counted or listed as an earlier item (design §9.1, §9.3). Only an open item
+ * is counted.
  */
-export type ItemStatus = "open" | "fixed" | "withdrawn" | "moved" | "superseded";
+export type ItemStatus = "open" | "fixed" | "withdrawn" | "moved" | "superseded" | "drafted";
 
 /** One posted item of an earlier head, as the registry holds it (the latest state of its id). */
 export interface PriorItem {
@@ -53,6 +57,21 @@ export interface PriorItem {
   inline?: boolean;
   /** Each head's status of it, oldest first. */
   history: Array<{ head: string; status: string }>;
+  /** A drafted finding's draft: its proof and lead, the aspect its comment declared, and where its last draft put it. */
+  drafted?: DraftedItem;
+}
+
+/** What the ledger keeps of a drafted finding beyond a posted one's fields (design §9.1). */
+export interface DraftedItem {
+  /** Where the last draft put it: a comment (it would have been posted) or "Needs your judgment". */
+  bucket?: "comment" | "judgment";
+  proof?: FindingProof;
+  /** The head whose draft recorded `proof`. */
+  proofHead?: string;
+  /** The aspect the comment declared (`aspect` is the sweep's that raised it). */
+  declared?: string;
+  lead?: string;
+  leadKind?: string;
 }
 
 export interface PriorRegistry {
@@ -105,11 +124,11 @@ export function registryOf(ledger: unknown): PriorRegistry {
     if (id === undefined || origin === undefined) continue;
     const gh = isObject(raw.github) ? raw.github : {};
     const hunk = Array.isArray(raw.hunk) && raw.hunk.length === 3 && raw.hunk.every((n) => typeof n === "number") ? ([raw.hunk[0], raw.hunk[1], raw.hunk[2]] as [number, number, number]) : undefined;
-    const status: ItemStatus = raw.state === "fixed" || raw.state === "withdrawn" || raw.state === "moved" || raw.state === "superseded" ? raw.state : "open";
+    const status: ItemStatus = raw.state === "fixed" || raw.state === "withdrawn" || raw.state === "moved" || raw.state === "superseded" || raw.state === "drafted" ? raw.state : "open";
     const history = (Array.isArray(raw.history) ? raw.history : []).filter(isObject).map((h) => ({ head: str(h.head) ?? "", status: str(h.status) ?? "" }));
     // A posted finding's priority is the one its posted label carries: pr-review 1.0 and 1.1.0 stored the reviewer's proposed priority
     // in `severity`, but always posted the final one (design §9.1). A finding never posted (withdrawn) keeps what is stored.
-    const severity = (origin === "round2" && status !== "withdrawn" ? postedPriority(str(raw.text) ?? str(raw.body)) : undefined) ?? str(raw.severity);
+    const severity = (origin === "round2" && (status === "open" || status === "fixed") ? postedPriority(str(raw.text) ?? str(raw.body)) : undefined) ?? str(raw.severity);
     const item: PriorItem = {
       id,
       origin,
@@ -133,6 +152,7 @@ export function registryOf(ledger: unknown): PriorRegistry {
       ...(gh.commentId === null || num(gh.commentId) !== undefined ? { commentId: (gh.commentId as number | null) } : {}),
       ...(typeof gh.inline === "boolean" ? { inline: gh.inline } : {}),
       history,
+      ...(status === "drafted" ? { drafted: draftedOf(raw) } : {}),
     };
     items.set(id, item);
   }
@@ -140,6 +160,19 @@ export function registryOf(ledger: unknown): PriorRegistry {
   const nextQ = 1 + Math.max(0, ...qa.map((q) => idNumber(q.id, "Q")), ...all.map((i) => idNumber(i.id, "Q")));
   const nextF = 1 + Math.max(0, ...all.map((i) => idNumber(i.id, "F")));
   return { items: all, qa, nextQ, nextF, heads };
+}
+
+/** A drafted finding's own fields as the ledger holds them; anything malformed is left out. */
+function draftedOf(raw: Record<string, unknown>): DraftedItem {
+  const proof = isObject(raw.proof) && (raw.proof.state === "unproven" ? typeof raw.proof.reason === "string" : raw.proof.state === "proven" && isObject(raw.proof.record)) ? (raw.proof as unknown as FindingProof) : undefined;
+  return {
+    ...(raw.bucket === "comment" || raw.bucket === "judgment" ? { bucket: raw.bucket } : {}),
+    ...(proof !== undefined ? { proof } : {}),
+    ...(str(raw.proofHead) !== undefined ? { proofHead: str(raw.proofHead)! } : {}),
+    ...(str(raw.declared) !== undefined ? { declared: str(raw.declared)! } : {}),
+    ...(str(raw.lead) !== undefined ? { lead: str(raw.lead)! } : {}),
+    ...(str(raw.leadKind) !== undefined ? { leadKind: str(raw.leadKind)! } : {}),
+  };
 }
 
 /**

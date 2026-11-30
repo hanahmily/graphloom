@@ -437,15 +437,16 @@ describe("leads (design-pr-review-split §4.3)", () => {
     const rec = recordedAspect(sim.evidence, "maintainability");
     if (rec.state !== "read") throw new Error(rec.state);
     const lead = rec.value.leads.find((l) => l.kind === "untested-feature")!;
-    expect(lead).toMatchObject({ status: "raised", finding: "F4" });
-    const f4 = rec.value.findings.find((f) => f.id === "F4")!;
-    expect(f4).toMatchObject({ lead: lead.id, leadKind: "untested-feature", state: "confirmed", verdict: { verdict: "confirmed" } });
+    // The pass's findings are numbered by their place (design §9.1): the lead's comment sits before the reviewer's own.
+    expect(lead).toMatchObject({ status: "raised", finding: "F3" });
+    const f3 = rec.value.findings.find((f) => f.id === "F3")!;
+    expect(f3).toMatchObject({ lead: lead.id, leadKind: "untested-feature", state: "confirmed", verdict: { verdict: "confirmed" } });
     // The verifier was given it, with what an untested-feature finding needs confirming.
     const verify = assignmentOf(jobsFor(sim, VERIFY_SCHEMA_NAME).at(-1)!);
-    expect(verify).toContain("F4 [maintainability, non-behavioral, P1]");
+    expect(verify).toContain("F3 [maintainability, non-behavioral, P1]");
     expect(verify).toContain("Raised from an untested-feature lead");
     const d = parseDraft((readParts(sim.evidence, "draft-json", ".graphloom/review/draft.json") as { value: string }).value)!;
-    expect(d.comments.find((c) => c.id === "F4")).toMatchObject({ severity: "P1", lead: { id: lead.id, kind: "untested-feature" } });
+    expect(d.comments.find((c) => c.id === "F3")).toMatchObject({ severity: "P1", lead: { id: lead.id, kind: "untested-feature" } });
     expect(d.recommended).toBe("request-changes");
     expect(sim.receipts.filter((r) => ["leads-judged", "findings-proven"].includes(r.requirementId) && r.valid)).toHaveLength(2);
   });
@@ -454,7 +455,7 @@ describe("leads (design-pr-review-split §4.3)", () => {
     const scenario = scenarioWith("untested-feature", (s) => {
       const verdicts = s.results[VERIFY_SCHEMA_NAME]!;
       const m = verdicts.at(-1)!.output as { verdicts: Array<Record<string, unknown>> };
-      const refuted = m.verdicts.map((v) => (v.finding === "F4" ? { ...v, verdict: "refuted", witness: "", quotes: [{ path: "pkg/quota/limit_test.go", line: 3, text: "func TestLimit(t *testing.T) {" }], reason: "a test of the base covers it" } : v));
+      const refuted = m.verdicts.map((v) => (v.finding === "F3" ? { ...v, verdict: "refuted", witness: "", quotes: [{ path: "pkg/quota/limit_test.go", line: 3, text: "func TestLimit(t *testing.T) {" }], reason: "a test of the base covers it" } : v));
       s.results[VERIFY_SCHEMA_NAME] = [...verdicts.slice(0, -1), { output: { verdicts: refuted } }];
       s.commands = { ...s.commands, [`${quotePrefix("maintainability", 1)}-1`]: { exitCode: 0, stdout: "1 ok\nchecked 1\n" } };
     });
@@ -462,9 +463,9 @@ describe("leads (design-pr-review-split §4.3)", () => {
     expect(stopOf(sim), JSON.stringify(sim.final).slice(0, 400)).toMatchObject({ reason: "complete" });
     const rec = recordedAspect(sim.evidence, "maintainability");
     if (rec.state !== "read") throw new Error(rec.state);
-    expect(rec.value.findings.find((f) => f.id === "F4")).toMatchObject({ leadKind: "untested-feature", state: "dismissed" });
+    expect(rec.value.findings.find((f) => f.id === "F3")).toMatchObject({ leadKind: "untested-feature", state: "dismissed" });
     const d = parseDraft((readParts(sim.evidence, "draft-json", ".graphloom/review/draft.json") as { value: string }).value)!;
-    expect(d.comments.map((c) => c.id)).not.toContain("F4");
+    expect(d.comments.map((c) => c.id)).not.toContain("F3");
     expect(d.recommended).not.toBe("request-changes");
   });
 });

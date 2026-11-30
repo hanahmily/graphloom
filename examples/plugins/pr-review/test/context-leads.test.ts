@@ -313,12 +313,12 @@ describe("the maintainability reviewer judges each lead it is given", () => {
 
 describe("a finding raised from a reuse lead is drafted and posted at P0 (design §7.3)", () => {
   // The reuse-lead scenario's maintainability reviewer raises its reuse lead (L2) at P3, and its untested-feature lead (L1) at P3 too;
-  // the verifier confirms the reuse finding (F4).
+  // the verifier confirms the reuse finding (F4: the pass numbers its findings by their place, and it starts with the reviewer's own, F3, and ends after it).
   const scenario = scenarioWith("reuse-lead", (x) => {
     const pass = x.results[REVIEW_SCHEMA_NAME]![2]!.output as { comments: Array<Record<string, unknown>>; leads: Array<Record<string, unknown>> };
     const own = pass.comments[0]!;
     pass.comments.push(
-      { ...own, start_line: 6, end_line: 18, severity: "P3", distinct: true, content: "ParseTTL repeats timestamp.ParseDuration (pkg/timestamp/duration.go:30); call it instead." },
+      { ...own, start_line: 14, end_line: 35, severity: "P3", distinct: true, content: "ParseTTL repeats timestamp.ParseDuration (pkg/timestamp/duration.go:30); call it instead." },
       { ...own, start_line: 1, end_line: 1, severity: "P3", distinct: true, content: "ParseTTL has no test." },
     );
     pass.leads = [
@@ -357,7 +357,7 @@ describe("a finding raised from a reuse lead is drafted and posted at P0 (design
       scenario: scenarioWith("reuse-lead", (x) => {
         const pass = x.results[REVIEW_SCHEMA_NAME]![2]!.output as { comments: Array<Record<string, unknown>>; leads: Array<Record<string, unknown>> };
         const own = pass.comments[0]!;
-        pass.comments.push({ ...own, start_line: 1, end_line: 2, severity: "P2", content: "ParseTTL has no test." }, { ...own, start_line: 2, end_line: 3, severity: "P3", content: "ParseTTL repeats timestamp.ParseDuration; call it instead." });
+        pass.comments.push({ ...own, start_line: 20, end_line: 21, severity: "P2", content: "ParseTTL has no test." }, { ...own, start_line: 21, end_line: 22, severity: "P3", content: "ParseTTL repeats timestamp.ParseDuration; call it instead." });
         pass.leads = [
           { lead: "L1", status: "raised", comment: 1, reason: "raised as a comment" },
           { lead: "L2", status: "raised", comment: 2, reason: "raised as a comment" },

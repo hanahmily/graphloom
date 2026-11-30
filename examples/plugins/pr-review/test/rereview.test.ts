@@ -234,7 +234,13 @@ describe("a pull request reviewed on three heads", () => {
     state.la = await state.repo.advance(a, HEAD1);
     expect(state.la.design).toBeUndefined();
     expect(state.la.review!.findings.find((f) => f.id === "F3")).toMatchObject({ origin: "round2", state: "open", aspect: "maintainability", key: expect.stringMatching(/^maintainability\|pkg\/schema\/ttl\.go\|/), anchorText: expect.any(String), patchId: expect.any(String), hunk: expect.any(Array), github: { head: HEAD1, inline: true, commentId: a.github.reviews[0]!.comments[0]!.id } });
-    expect(state.la.review!.findings.find((f) => f.id === "F2")).toMatchObject({ state: "withdrawn", origin: "round2" });
+    expect(state.la.review!.findings.find((f) => f.id === "F2")).toMatchObject({ state: "withdrawn", origin: "round2", history: [{ head: HEAD1, status: "withdrawn" }] });
+    // The unproven F1 was under "Needs your judgment": recorded drafted at its final priority, never posted, and it stays drafted after the post.
+    expect(state.la.review!.findings.find((f) => f.id === "F1")).toMatchObject({ state: "drafted", origin: "round2", aspect: "correctness", kind: "behavioral", severity: "P2", bucket: "judgment", key: expect.stringMatching(/^correctness\|pkg\/schema\/ttl\.go\|/), history: [{ head: HEAD1, status: "drafted" }] });
+    expect(state.la.review!.findings.find((f) => f.id === "F1")!.github).toBeUndefined();
+    // A posted one was drafted first, and Publish made it open: no drafted-only field is left.
+    expect(state.la.review!.findings.find((f) => f.id === "F3")).not.toHaveProperty("bucket");
+    expect(state.la.review!.findings.find((f) => f.id === "F3")!.history).toEqual([{ head: HEAD1, status: "open" }]);
     expect(state.la.review!.heads.map((h) => [h.sha, h.verdict, h.context, h.round1])).toEqual([[HEAD1, "changes-requested", { source: "prelude" }, null]]);
   });
 
@@ -246,6 +252,8 @@ describe("a pull request reviewed on three heads", () => {
     s.results[VERIFY_SCHEMA_NAME] = verify;
     Object.assign(s.commands!, commands);
   };
+  /** Head 1 drafted F1 (an unproven P1, under "Needs your judgment") and did not post it: the correctness pass of head 2 judges it again. */
+  const F1_GONE = [{ finding: "F1", status: "fixed" as const, reason: "the 'w' case is reachable on this head" }];
   const F3_COMMENT = "The loop that adds 0+1+2 to n has no purpose a reader can find; remove it or say what it is for.";
   const aspectOf = (s: Simulation, aspect: "correctness" | "maintainability" | "security") => {
     const r = recordedAspect(s.evidence, aspect);
@@ -254,7 +262,7 @@ describe("a pull request reviewed on three heads", () => {
   };
 
   it("head 2: the finding is fixed, so the review passes and says which finding was fixed in which commit", async () => {
-    const c = end(onLedger("review-layer", state.la!, reviewers([[1, []], [1, [], [{ finding: "F3", status: "fixed", reason: "the loop is gone from ParseTTL" }]], [1, []]])));
+    const c = end(onLedger("review-layer", state.la!, reviewers([[1, [], F1_GONE], [1, [], [{ finding: "F3", status: "fixed", reason: "the loop is gone from ParseTTL" }]], [1, []]])));
     expect(stopOf(c)).toMatchObject({ reason: "complete", blocker: expect.stringMatching(/^review passed on /) });
     expect(body(c).split("\n")[0]).toBe("Review passed");
     expect(body(c)).toContain("Earlier items (1 fixed, 0 still open):");
@@ -273,7 +281,7 @@ describe("a pull request reviewed on three heads", () => {
   it("head 2: a finding still present is confirmed like a new one, stays open, links its earlier comment, and is not commented again", () => {
     const earlier = state.a!.github.reviews[0]!.comments[0]!.id;
     const verified = verifyReply([{ finding: "F3", verdict: "confirmed", kind: "non-behavioral", witness: "pkg/schema/ttl.go:14", reason: "the loop is still there", fixes: false }]);
-    const c = end(onLedger("review-layer", state.la!, reviewers([[1, []], [1, [], [{ finding: "F3", status: "still_present" }]], [1, []]], [verified])));
+    const c = end(onLedger("review-layer", state.la!, reviewers([[1, [], F1_GONE], [1, [], [{ finding: "F3", status: "still_present" }]], [1, []]], [verified])));
     expect(stopOf(c)).toMatchObject({ reason: "complete", blocker: expect.stringMatching(/^changes requested: 1 open/) });
     expect(body(c).split("\n")[0]).toBe("Changes requested: 1 open");
     expect(body(c)).toContain(`- F3: still open ([earlier comment](https://github.com/apache/skywalking-banyandb/pull/7#discussion_r${earlier}))`);
@@ -286,7 +294,7 @@ describe("a pull request reviewed on three heads", () => {
 
   it("head 2: a still-present finding the verifier refutes with quotes of the head is fixed", () => {
     const refuted = verifyReply([{ finding: "F3", verdict: "refuted", quotes: [{ path: "pkg/schema/ttl.go", line: 14, text: "for i := 0; i < 3; i++ {" }], reason: "the head no longer adds to n" }]);
-    const c = end(onLedger("review-layer", state.la!, reviewers([[1, []], [1, [], [{ finding: "F3", status: "still_present" }]], [1, []]], [refuted], { "rvq-maintainability-1-1": { exitCode: 0, stdout: "1 ok\nchecked 1\n" } })));
+    const c = end(onLedger("review-layer", state.la!, reviewers([[1, [], F1_GONE], [1, [], [{ finding: "F3", status: "still_present" }]], [1, []]], [refuted], { "rvq-maintainability-1-1": { exitCode: 0, stdout: "1 ok\nchecked 1\n" } })));
     expect(body(c).split("\n")[0]).toBe("Review passed");
     expect(body(c)).toContain("- F3: fixed in 0123456 (the head no longer adds to n)");
     expect(aspectOf(c, "maintainability").prior).toMatchObject([{ id: "F3", status: "fixed", how: "verifier" }]);
@@ -295,7 +303,7 @@ describe("a pull request reviewed on three heads", () => {
   it("head 2: a new finding numbers on from the ledger (F4), beside an earlier one fixed", () => {
     const comment = { path: "pkg/schema/ttl.go", start_line: 20, end_line: 22, aspect: "maintainability", kind: "non-behavioral", severity: "P2", content: "The unit switch repeats the hour arithmetic for each case; name it once." };
     const verified = verifyReply([{ finding: "F4", verdict: "confirmed", kind: "non-behavioral", witness: "pkg/schema/ttl.go:20", reason: "the arithmetic is repeated", fixes: false }]);
-    const c = end(onLedger("review-layer", state.la!, reviewers([[1, []], [1, [comment], [{ finding: "F3", status: "fixed" }]], [1, []], [1, []]], [verified])));
+    const c = end(onLedger("review-layer", state.la!, reviewers([[1, [], F1_GONE], [1, [comment], [{ finding: "F3", status: "fixed" }]], [1, []], [1, []]], [verified])));
     expect(aspectOf(c, "maintainability").findings.map((f) => f.id)).toEqual(["F4"]);
     expect(body(c).split("\n")[0]).toBe("Changes requested: 1 open");
     expect(body(c)).toContain("- F3: fixed in 0123456");
@@ -309,7 +317,7 @@ describe("a pull request reviewed on three heads", () => {
       { finding: "F3", verdict: "confirmed", kind: "non-behavioral", witness: "pkg/schema/ttl.go:14", reason: "the loop is still there", fixes: false },
     ]);
     // Pass 2 raises nothing; with the earlier finding queued again it would need a second verifier job, which the script does not have.
-    const c = end(onLedger("review-layer", state.la!, reviewers([[1, []], [1, [comment], [{ finding: "F3", status: "still_present" }]], [1, []], [1, []]], [verified])));
+    const c = end(onLedger("review-layer", state.la!, reviewers([[1, [], F1_GONE], [1, [comment], [{ finding: "F3", status: "still_present" }]], [1, []], [1, []]], [verified])));
     expect(stopOf(c)).toMatchObject({ reason: "complete" });
     expect(c.jobs.filter((j) => j.instruction.startsWith("Verify the maintainability")).length).toBe(1);
     expect(aspectOf(c, "maintainability").prior).toMatchObject([{ id: "F3", status: "open", how: "verifier" }]);
@@ -347,7 +355,7 @@ describe("a pull request reviewed on three heads", () => {
 
   it("head 3: a finding that was closed, fixed or dismissed, is not raised again; a comment over its place is dropped before verification", () => {
     const again = { path: "pkg/schema/ttl.go", start_line: 14, end_line: 16, aspect: "maintainability", kind: "non-behavioral", severity: "P2", content: F3_COMMENT };
-    const dismissed = { path: "pkg/schema/ttl.go", start_line: 8, end_line: 9, aspect: "correctness", kind: "behavioral", severity: "P2", content: "unit is read before it is set when the string has no letter, so a bare number is accepted as hours." };
+    const dismissed = { path: "pkg/schema/ttl.go", start_line: 34, end_line: 34, aspect: "correctness", kind: "behavioral", severity: "P2", content: "unit is read before it is set when the string has no letter, so a bare number is accepted as hours." };
     const d = end(onLedger("review-layer", state.lb!, reviewers([[1, [dismissed]], [1, [again]], [1, []]])));
     // Nothing was raised, so no verifier ran, and the sweeps ended on their first pass.
     expect(d.jobs.filter((j) => j.instruction.startsWith("Verify")).length).toBe(0);

@@ -9,7 +9,7 @@
  */
 import type { RehearsalReply, RehearsalScenario } from "@graphloom/sdk";
 import type { Lead, LeadEntry } from "./leads.js";
-import { REVIEW_SCHEMA_NAME, VERIFY_SCHEMA_NAME, quotePrefix, type ReviewComment } from "./review.js";
+import { REVIEW_SCHEMA_NAME, VERIFY_SCHEMA_NAME, byPlace, quotePrefix, type ReviewComment } from "./review.js";
 import { NO_REPRO, sha256, type ReproLanguage, type RunOutcome } from "./repro.js";
 
 /** One scripted run of a reproducing test, as the sandbox script would report it (design §8.2). */
@@ -99,14 +99,30 @@ export interface ReviewScript {
   raise?: readonly string[];
 }
 
-/** The maintainability reviewer's first pass: its own comment, a comment for each lead it raises, and a status for every lead given. */
-function maintainabilityPass(s: ReviewScript): RehearsalReply {
+/** The maintainability reviewer's first-pass comments: its own, and one at each lead it raises (in the order of the leads given). */
+function maintainabilityComments(s: ReviewScript): { own: ScriptedComment; raised: Array<{ lead: Lead; comment: ScriptedComment }> } {
   const own: ScriptedComment = { path: s.path, start_line: 14, end_line: 16, aspect: "maintainability", kind: "non-behavioral", severity: "P2", content: "The loop that adds 0+1+2 to n has no purpose a reader can find; remove it or say what it is for." };
   const given = (s.leads ?? []).filter((l) => l.given);
   const raised = given.filter((l) => (s.raise ?? []).includes(l.id));
-  const comments: ScriptedComment[] = [own, ...raised.map((l): ScriptedComment => ({ path: l.path, start_line: l.line, end_line: l.endLine, aspect: "maintainability", kind: "non-behavioral", severity: l.kind === "untested-feature" ? "P1" : "P2", distinct: true, content: l.kind === "untested-feature" ? `The new feature ${l.subject} has no test: no test of the pull request reaches any of its functions (${l.facts[1] ?? ""}). Add a test that exercises it.` : `${l.kind}: ${l.facts[0] ?? ""}` }))];
-  const leads: LeadEntry[] = given.map((l) => (raised.includes(l) ? { lead: l.id, status: "raised", comment: 1 + raised.indexOf(l), reason: "raised as a comment" } : { lead: l.id, status: "not-an-issue", comment: -1, reason: `read ${l.path}:${l.line}; not worth a comment in this change` }));
+  return { own, raised: raised.map((l) => ({ lead: l, comment: { path: l.path, start_line: l.line, end_line: l.endLine, aspect: "maintainability", kind: "non-behavioral", severity: l.kind === "untested-feature" ? "P1" : "P2", distinct: true, content: l.kind === "untested-feature" ? `The new feature ${l.subject} has no test: no test of the pull request reaches any of its functions (${l.facts[1] ?? ""}). Add a test that exercises it.` : `${l.kind}: ${l.facts[0] ?? ""}` } })) };
+}
+
+/** The maintainability reviewer's first pass: its own comment, a comment for each lead it raises, and a status for every lead given. */
+function maintainabilityPass(s: ReviewScript): RehearsalReply {
+  const { own, raised } = maintainabilityComments(s);
+  const given = (s.leads ?? []).filter((l) => l.given);
+  const comments: ScriptedComment[] = [own, ...raised.map((r) => r.comment)];
+  const leads: LeadEntry[] = given.map((l) => {
+    const k = raised.findIndex((r) => r.lead === l);
+    return k >= 0 ? { lead: l.id, status: "raised", comment: 1 + k, reason: "raised as a comment" } : { lead: l.id, status: "not-an-issue", comment: -1, reason: `read ${l.path}:${l.line}; not worth a comment in this change` };
+  });
   return passReply(s.total, comments, [], leads);
+}
+
+/** The ids a pass's new comments get, numbered from `first` by their place (design §9.1), as the sweep numbers them. */
+export function idsByPlace(comments: readonly ScriptedComment[], first: number): Map<ScriptedComment, string> {
+  const placed = comments.map((c) => ({ c, path: c.path, side: (c.side as "RIGHT" | "LEFT" | undefined) ?? "RIGHT", startLine: c.start_line, endLine: c.end_line, content: c.content.trim() }));
+  return new Map([...placed].sort(byPlace).map((x, k) => [x.c, `F${first + k}`] as const));
 }
 
 /**
@@ -115,11 +131,14 @@ function maintainabilityPass(s: ReviewScript): RehearsalReply {
  * with a second empty pass; security raises nothing.
  */
 export function reviewScenarioParts(s: ReviewScript): Pick<RehearsalScenario, "results" | "commands"> {
+  // The maintainability findings number on after correctness's two (F1, F2), by their place.
+  const mc = maintainabilityComments(s);
+  const m = { ...mc, ids: idsByPlace([mc.own, ...mc.raised.map((r) => r.comment)], 3) };
   const results: RehearsalScenario["results"] = {
     [REVIEW_SCHEMA_NAME]: [
       passReply(s.total, [
         { path: s.path, start_line: 26, end_line: 30, severity: "P1", content: "The 'w' unit case is unreachable: the loop returns errUnit for any other letter than d or h, so a week never parses and 7w is refused.", suggestion: "\tcase 'd':\n\t\tn *= 24" },
-        { path: s.path, start_line: 8, end_line: 9, severity: "P2", content: "unit is read before it is set when the string has no letter, so a bare number is accepted as hours." },
+        { path: s.path, start_line: 34, end_line: 34, severity: "P2", content: "unit is read before it is set when the string has no letter, so a bare number is accepted as hours." },
       ]),
       passReply(s.total, []),
       maintainabilityPass(s),
@@ -132,8 +151,8 @@ export function reviewScenarioParts(s: ReviewScript): Pick<RehearsalScenario, "r
         { finding: "F2", verdict: "refuted", quotes: [{ path: s.path, line: 7, text: "unit := byte(0)" }], reason: "n starts at 0 and unit stays 0, which the switch leaves alone: a bare number is hours by contract." },
       ]),
       verifyReply([
-        { finding: "F3", verdict: "confirmed", kind: "non-behavioral", witness: `${s.path}:14`, reason: "the loop adds a constant that nothing uses.", fixes: true },
-        ...(s.leads ?? []).filter((l) => l.given && (s.raise ?? []).includes(l.id)).map((l, n) => ({ finding: `F${4 + n}`, verdict: "confirmed" as const, kind: "non-behavioral" as const, witness: `${l.path}:${l.line}`, reason: "no test of the pull request or the base reaches it", fixes: false })),
+        { finding: m.ids.get(m.own)!, verdict: "confirmed", kind: "non-behavioral", witness: `${s.path}:14`, reason: "the loop adds a constant that nothing uses.", fixes: true },
+        ...m.raised.map((r) => ({ finding: m.ids.get(r.comment)!, verdict: "confirmed" as const, kind: "non-behavioral" as const, witness: `${r.lead.path}:${r.lead.line}`, reason: "no test of the pull request or the base reaches it", fixes: false })),
       ]),
     ],
   };

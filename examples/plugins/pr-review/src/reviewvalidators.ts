@@ -21,7 +21,7 @@ import { measurementState, type MeasurementState } from "./kit/measurements.js";
 import { readParts, sha256 } from "./kit/parts.js";
 import { parseProfile, ProfileError, reviewerRole, verifierRole, type Profile } from "./kit/profile.js";
 import type { PullRequest } from "./kit/request.js";
-import { MAX_SWEEP_PASSES, reproRunOf, type AspectRecord } from "./review.js";
+import { MAX_SWEEP_PASSES, REVIEWER_GONE, reproRunOf, type AspectRecord } from "./review.js";
 import { commandRuns, reportText, succeeded } from "./kit/evidence.js";
 import { hasTest, judgeRun, reproCommandId, reproSpec } from "./repro.js";
 import { reproPlanFor } from "./reproplan.js";
@@ -30,6 +30,7 @@ import { draftWrites, recordedAspect, recordedRules, recordedScope, writtenDraft
 import { correctionMismatch, priorityMismatch } from "./draft.js";
 import { ledgerPriorityMismatch, publishFlow, publishPlan } from "./publish.js";
 import { aspectOfItem, registryFromEvidence } from "./prior.js";
+import { aspectPrior } from "./priorreview.js";
 import { secretFindings } from "./kit/secrets.js";
 import { computeLeads, fixedP0Lead, NOT_GIVEN, type Lead, type LeadRecord } from "./leads.js";
 import { contextLine, type ContextRecord } from "./context.js";
@@ -129,6 +130,16 @@ export const codeReview: Validator = profiled((input, profile) => {
     const owed = registry.items.filter((x) => x.origin === "round2" && x.status === "open" && aspectOfItem(x) === a).map((x) => x.id).sort();
     const judged = (r.value.prior ?? []).map((x) => x.id).sort();
     if (JSON.stringify(owed) !== JSON.stringify(judged)) problems.push(`${a}: the earlier findings ${owed.join(", ") || "(none)"} are open, and the record judges ${judged.join(", ") || "none"}`);
+    // Every earlier drafted finding the aspect can judge on this head is re-judged under its id, once (design §9.3).
+    const drafted = aspectPrior(registry, a, run.analysis.snapshot.files, new Set(s.files)).given.filter((g) => g.drafted !== undefined).map((g) => g.id).sort();
+    const carried = r.value.carried ?? [];
+    const rejudged = carried.map((f) => f.id).sort();
+    if (JSON.stringify(drafted) !== JSON.stringify(rejudged)) problems.push(`${a}: the earlier drafted findings ${drafted.join(", ") || "(none)"} can be judged on this head, and the record re-judges ${rejudged.join(", ") || "none"}`);
+    for (const f of carried) {
+      if (f.state === "pending") problems.push(`${a}: the drafted ${f.id} was never judged`);
+      if (f.state === "confirmed" && f.verdict?.verdict !== "confirmed") problems.push(`${a}: the drafted ${f.id} is confirmed without a confirming verdict`);
+      if (f.state === "dismissed" && f.verdict?.verdict !== "refuted" && !f.notes.some((n) => n.startsWith(REVIEWER_GONE))) problems.push(`${a}: the drafted ${f.id} is dismissed without a refutation or the reviewer's judgment that it is gone`);
+    }
     firstId += r.value.findings.length;
     records.push(r.value);
   }
@@ -327,7 +338,7 @@ export const ledgerCas: Validator = profiled((input, profile) => {
   const w = draftWrites(input.evidence, run.analysis, run.pr, pinnedBase(input.evidence), run.context, run.m, profile);
   if (w.state === "pending") return inconclusive(w.reason);
   if (w.state === "failed") return failed(w.reason);
-  const plan = reviewLedgerWrite(input.evidence, run.pr, w.writes.draft);
+  const plan = reviewLedgerWrite(input.evidence, run.pr, w.writes.draft, run.analysis.snapshot.files);
   if (plan.state === "read") return inconclusive("the prior ledger's sections are not read");
   if (plan.state === "problem" || plan.state === "stale") return failed(plan.reason);
   const lw = commandRuns(input.evidence, COMMAND.reviewLedgerWrite).at(-1);

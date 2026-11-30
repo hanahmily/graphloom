@@ -11,7 +11,7 @@ import type { Draft } from "../src/draft.js";
 import { reviewLedgerWrite } from "../src/reviewledger.js";
 
 const pr: PullRequest = { mode: "review", owner: "apache", repo: "skywalking-banyandb", number: 7, head: "0123456789abcdef0123456789abcdef01234567" };
-const draft = { head: pr.head, context: { source: "prelude" }, round1: null, leads: { given: 0, raised: 0 }, comments: [] } as unknown as Draft;
+const draft = { head: pr.head, context: { source: "prelude" }, round1: null, leads: { given: 0, raised: 0 }, comments: [], judgment: [], review: { findings: [] } } as unknown as Draft;
 let n = 0;
 const run = (id: string, argv: string[], stdout: string): EvidenceRecord => ({ ref: `e${(n += 1)}`, kind: "command", candidateDigest: "d", generation: 1, payload: { command: { id, argv, exitCode: 0, stdoutTail: stdout, stderrTail: "" } } }) as EvidenceRecord;
 const read = (listing: string): EvidenceRecord => {

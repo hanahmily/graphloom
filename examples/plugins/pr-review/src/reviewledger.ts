@@ -4,8 +4,10 @@
 /**
  * The ledger's `review` section after the draft (design-pr-review-split §4.1 `ledger-recorded`, §5.1, §5.2): pr-review advances only
  * its own section, by compare-and-swap from the value Fetch read, with this head, its context source, the round-1 head it counts
- * and its lead counts; Publish's `ledger-published` adds the review's ids. A v1 ledger is migrated by this first write (§5.4): the
- * design section the migration builds is carried in, with the v1 commit's report, Q&A and necessity record.
+ * and its lead counts, and (since 1.2.0) every finding the draft holds: a confirmed or disputed one `drafted`, a dismissed one
+ * `withdrawn` (design §9.1). Publish's `ledger-published` adds the review's ids and makes each posted finding `open`. A v1 ledger is
+ * migrated by this first write (§5.4): the design section the migration builds is carried in, with the v1 commit's report, Q&A and
+ * necessity record.
  */
 import type { EnvironmentCommand, EvidenceRecord } from "@graphloom/sdk";
 import { commandRuns, isObject, reportText, succeeded } from "./kit/evidence.js";
@@ -15,6 +17,11 @@ import { ledgerRead, oldValue, priorState, readBaselines, reviewLedgerWriteComma
 import { REVIEW_SCHEMA, reviewMarkdown } from "./kit/ledgerv2.js";
 import type { PullRequest } from "./kit/request.js";
 import type { Draft } from "./draft.js";
+import { clipKeep } from "./kit/escape.js";
+import { neutralize } from "./kit/post.js";
+import type { PullFile } from "./kit/snapshot.js";
+import { draftLedgerMeta, MAX_ITEM_TEXT } from "./publish.js";
+import type { FindingProof } from "./repro.js";
 
 /** This head's entry in the review section, before its review is posted. */
 export interface ReviewHead {
@@ -25,11 +32,97 @@ export interface ReviewHead {
   leads: Draft["leads"];
 }
 
-/** The review section's `ledger.json` with this head recorded: the prior section's other heads and its findings kept as they were. */
-export function reviewLedgerJson(prior: unknown, head: ReviewHead): string {
+/**
+ * The review section's `ledger.json` with this head recorded: the prior section's other heads kept as they were, and its findings
+ * with this draft's merged in (`draftedFindings`). A finding the section holds as posted (open, fixed) or withdrawn is never
+ * rewritten here: Publish records what became of a posted one.
+ */
+export function reviewLedgerJson(prior: unknown, head: ReviewHead, drafted: readonly DraftedFinding[] = []): string {
   const p = isObject(prior) ? prior : {};
   const heads = (Array.isArray(p.heads) ? p.heads : []).filter((h) => !(isObject(h) && h.sha === head.sha));
-  return JSON.stringify({ schema: REVIEW_SCHEMA, heads: [...heads, head], findings: Array.isArray(p.findings) ? p.findings : [] });
+  const findings: unknown[] = Array.isArray(p.findings) ? [...p.findings] : [];
+  for (const d of drafted) {
+    const at = findings.findIndex((f) => isObject(f) && f.id === d.id);
+    const status = { head: head.sha, status: d.state };
+    if (at < 0) {
+      findings.push({ head: head.sha, ...d, history: [status] });
+      continue;
+    }
+    const was = findings[at] as Record<string, unknown>;
+    if (was.state !== "drafted") continue;
+    const history = (Array.isArray(was.history) ? was.history : []).filter((h) => !(isObject(h) && h.head === head.sha));
+    findings[at] = { head: typeof was.head === "string" ? was.head : head.sha, ...d, history: [...history, status] };
+  }
+  return JSON.stringify({ schema: REVIEW_SCHEMA, heads: [...heads, head], findings });
+}
+
+/**
+ * A finding as the Draft stage records it (design §9.1): `drafted` (confirmed or disputed: a comment, or under "Needs your
+ * judgment") or `withdrawn` (dismissed), with its stable key, its place and anchor, the aspect that raised it, its kind, its final
+ * priority (none when withdrawn), its text (the claim, with the verifier's corrections), and for a drafted one where the draft put
+ * it, its proof, the aspect it declared and its lead.
+ */
+export interface DraftedFinding {
+  id: string;
+  origin: "round2";
+  state: "drafted" | "withdrawn";
+  key: string;
+  path: string;
+  line: number;
+  endLine: number;
+  side: "RIGHT" | "LEFT";
+  aspect?: string;
+  severity?: string;
+  kind?: string;
+  anchorText?: string;
+  patchId?: string;
+  hunk?: [number, number, number];
+  text: string;
+  bucket?: "comment" | "judgment";
+  proof?: FindingProof;
+  proofHead?: string;
+  declared?: string;
+  lead?: string;
+  leadKind?: string;
+}
+
+/** Every finding of the draft as the ledger records it, in id order: confirmed and disputed ones drafted, dismissed ones withdrawn. */
+export function draftedFindings(draft: Pick<Draft, "head" | "comments" | "judgment" | "review">, files: readonly PullFile[]): DraftedFinding[] {
+  const { meta, closed } = draftLedgerMeta(draft, files);
+  const entries = new Map([...draft.comments, ...draft.judgment].map((e) => [e.id, e] as const));
+  const inComments = new Set(draft.comments.flatMap((e) => [e.id, ...(e.linked ?? [])]));
+  const out: DraftedFinding[] = [];
+  for (const f of draft.review.findings) {
+    if (f.state === "dismissed") {
+      const c = closed.find((x) => x.id === f.id);
+      if (c === undefined) continue;
+      const { severity: _none, ...m } = c.meta;
+      out.push({ id: c.id, origin: "round2", state: "withdrawn", path: c.path, line: c.line, endLine: c.endLine, side: c.side, ...m, key: c.meta.key, text: c.text });
+      continue;
+    }
+    const m = meta.get(f.id);
+    if (m === undefined) continue;
+    const e = entries.get(f.id);
+    const line = e !== undefined ? (e.startLine ?? e.line) : f.startLine;
+    const endLine = e !== undefined ? e.line : f.endLine;
+    out.push({
+      id: f.id,
+      origin: "round2",
+      state: "drafted",
+      path: e?.path ?? f.path,
+      line,
+      ...m,
+      key: m.key,
+      endLine,
+      side: e?.side ?? f.side,
+      text: clipKeep(neutralize(f.content), MAX_ITEM_TEXT),
+      bucket: inComments.has(f.id) ? "comment" : "judgment",
+      ...(f.kind === "behavioral" && f.proof !== undefined ? { proof: f.proof, proofHead: draft.head } : {}),
+      declared: f.aspect,
+      ...(f.lead !== undefined && f.leadKind !== undefined ? { lead: f.lead, leadKind: f.leadKind } : {}),
+    });
+  }
+  return out;
 }
 
 export const reviewHeadOf = (draft: Pick<Draft, "head" | "base" | "context" | "round1" | "leads">): ReviewHead => ({
@@ -48,7 +141,7 @@ export type ReviewLedgerWrite =
   | { state: "stale"; reason: string; refs: string[] };
 
 /** The write of the review section with this head, recomputed from the ledger Fetch read and the draft. */
-export function reviewLedgerWrite(evidence: readonly EvidenceRecord[], pr: PullRequest, draft: Draft): ReviewLedgerWrite {
+export function reviewLedgerWrite(evidence: readonly EvidenceRecord[], pr: PullRequest, draft: Draft, files: readonly PullFile[] = []): ReviewLedgerWrite {
   const read = ledgerRead(evidence);
   if (read === undefined) return { state: "problem", reason: "the ledger value Fetch read is not in the evidence", refs: [] };
   const old = oldValue(read.ledger);
@@ -69,8 +162,8 @@ export function reviewLedgerWrite(evidence: readonly EvidenceRecord[], pr: PullR
     if (was !== baselines.review) return { state: "stale", reason: `another PR review advanced the pull request's review section (${was ?? "unread"} to ${baselines.review}) after this run's Fetch, so this run's finding ids and earlier findings are stale: start a new pr-review task for this head`, refs: [first.record.ref, read.run.record.ref] };
   }
   const migration = reviewMigrationOf(prior, pr);
-  const json = reviewLedgerJson(prior.state === "read" ? prior.value.review : undefined, reviewHeadOf(draft));
-  const message = `pr-review ${pr.owner}/${pr.repo}#${pr.number} at ${pr.head.slice(0, 12)}: ${draft.context.source} context, ${draft.comments.length} finding comment(s) drafted`;
+  const json = reviewLedgerJson(prior.state === "read" ? prior.value.review : undefined, reviewHeadOf(draft), draftedFindings(draft, files));
+  const message = `pr-review ${pr.owner}/${pr.repo}#${pr.number} at ${pr.head.slice(0, 12)}: ${draft.context.source} context, ${draft.comments.length} finding comment(s) and ${draft.judgment.length} for judgment drafted`;
   const w = reviewLedgerWriteCommands(pr, old, baselines.review, json, reviewMarkdown(pr), migration, message);
   return { state: "ready", old, baseline: baselines.review, migration, json, parts: w.parts, write: w.write };
 }

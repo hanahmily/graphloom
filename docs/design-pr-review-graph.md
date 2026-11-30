@@ -2108,6 +2108,16 @@ behavioral and disputed findings are listed under "Needs your judgment". The
 recommendation is computed ([§10.3](#103-verdict)). The draft is what the Publish
 stage posts from ([§8.5](#85-publish)), as it is composed: nobody edits it.
 
+**The draft is recorded before anything is posted (since 1.2.0).** The stage's last
+write, the ledger's review section ([§9.4](#94-section-writes-markers-and-migration)),
+records every finding the draft holds: a confirmed or disputed one, a comment or one
+under "Needs your judgment", as `drafted`, and a dismissed one as `withdrawn`, each with
+its key, place and anchor, the aspect that raised it, its kind, its final priority and
+its text ([§9.1](#91-where-the-ledger-lives)). A run that never posts (posting not
+enabled, cancelled, archived) therefore still leaves its findings and their ids to the
+next run on the pull request, and a "Needs your judgment" finding is recorded whether or
+not the run posts.
+
 **One priority per finding (since 1.1.1).** A finding's priority is its final one,
 the priority of the draft entry it is in (as its primary or linked finding), wherever
 a person sees it or the ledger stores it: `draft.json` (its entries and its report
@@ -2242,7 +2252,10 @@ head and the event is always `COMMENT`.
    more commit that sets `reviewId` (and `verdict`, `open`) on the head and a `github` entry (`reviewId`, `commentId`, `inline`)
    on each item (a compacted item's whole text as `body`; since 0.22 also its text, key and
    anchor, and each earlier item's status for this head, with a `withdrawn` entry for each
-   finding a verifier dismissed), by compare-and-swap from the
+   finding a verifier dismissed). Since 1.2.0 each posted finding is already in the section
+   as `drafted` (the Draft stage's write): this write makes it `open`, with its `github`
+   entry, the head it is first posted on as its `head`, and its drafted-only fields
+   removed; a "Needs your judgment" finding, not posted, stays `drafted`. It is written by compare-and-swap from the
    ref's value it reads in the same command. The patch can be far past one argument, so
    it is written first as a bounded part set with a digest (`publish-patch-p<k>`, as
    `report.json` is) and the command reads the file; a review the ledger already holds
@@ -2276,7 +2289,10 @@ a new head maps to its earlier id by a stable key ([§9.1](#91-where-the-ledger-
 that graph: the design review's by its new round 1
 ([design review §7](design-pr-design-review.md#7-a-later-head)), `pr-review`'s by
 the aspect reviewers and their verifiers ([§9.3](#93-re-checking-earlier-findings));
-closed items are never raised again. **Reporting:** the posted review lists each
+closed items are never raised again. A finding an earlier run drafted and never
+posted is re-checked the same way, but it was never raised: when it still holds it
+is posted as a new comment ([§9.3](#93-re-checking-earlier-findings)).
+**Reporting:** the posted review lists each
 earlier item as fixed (in which commit) or still open (with a link to its comment)
 and counts the open ones in its verdict ([§8.5](#85-publish)), and the ledger
 records each item's status per head. Not implemented: the commit and file mapping
@@ -2312,14 +2328,29 @@ review/ledger.md
 - `review/ledger.json`: `heads: [{ sha, base, context: { source, head? }, round1: {
   head, open } | null, reviewId?, reviewUrl?, verdict?, open?, leads: { given,
   raised } }]` and `findings`, one entry per `F<n>`.
-- **Posted items.** One entry per posted item id, whatever head posted it: `{ head
-  (first posted), id, origin, key, state, path, line, endLine?, side?, aspect?,
-  severity?, kind?, anchorText?, patchId?, hunk?, text, body?, github: { head,
-  reviewId, commentId, inline }, fixedIn?, history: [{ head, status, reason?,
-  carried?, reposted? }] }`. A finding's `state` is `open`, `fixed`, or `withdrawn`
-  (a finding a verifier dismissed, never posted, kept so it is not raised again).
-  A finding's `severity` is its final priority, the one it was posted at
-  ([§8.4](#84-draft)); a withdrawn one has none (since 1.1.1).
+- **Findings.** One entry per finding id, whatever head raised it: `{ head
+  (first posted, or first drafted while never posted), id, origin, key, state, path,
+  line, endLine?, side?, aspect?, severity?, kind?, anchorText?, patchId?, hunk?, text,
+  body?, github?: { head, reviewId, commentId, inline }, fixedIn?, history: [{ head,
+  status, reason?, carried?, reposted? }] }`. A finding's `state` is `open`, `fixed`,
+  `withdrawn` (a finding a verifier dismissed, never posted, kept so it is not raised
+  again) or, since 1.2.0, `drafted`. A finding's `severity` is its final priority, the
+  one it was drafted or posted at ([§8.4](#84-draft)); a withdrawn one has none (since 1.1.1).
+- **Drafted findings (since 1.2.0).** The Draft stage's write records every finding of
+  the draft before anything is posted ([§8.4](#84-draft)): a confirmed or disputed one
+  as `drafted`, a dismissed one as `withdrawn`, each with `history: [{ head, status:
+  "drafted" | "withdrawn" }]`, its key, place and anchor, `aspect` (the sweep that raised
+  it), `kind`, its final priority and its `text` (the claim, with the verifier's
+  corrections; no label). A drafted entry also keeps what a later run needs to draft it
+  again: `bucket` (`comment` or `judgment`, where the draft put it), `proof` and
+  `proofHead` (a behavioral finding's proof and the head whose draft recorded it),
+  `declared` (the aspect the comment declared), and `lead` and `leadKind`. Publish makes
+  a posted one `open` and removes those fields; a "Needs your judgment" one stays
+  `drafted` after the post. A drafted finding was never raised: no review lists it as
+  an earlier item or counts it ([§9.3](#93-re-checking-earlier-findings)). Readers of
+  the section accept the state; a section written before 1.2.0 holds none and reads as
+  before, and a 1.1.x run reading a 1.2.0 section takes a `drafted` entry for an open
+  one (it never reads the drafted-only fields).
 - **Sections 1.0 and 1.1.0 wrote.** They stored the reviewer's proposed priority in
   `severity`, but posted the final one, and a posted item's `text` starts with its
   label (`**[P0] critical** · …`, after any `**Still open** (first raised on …).`
@@ -2328,11 +2359,24 @@ review/ledger.md
   or a 0.21 item); the section is not rewritten for it, but a finding this run
   records at a new place or posts again is written back at the priority read.
 - **Ids and keys.** Each graph numbers from its own section only. A new finding
-  takes the number after the highest `F`; a question whose stable key the section
-  holds keeps its id. The key of a design question is `necessity|N1`, or its type
+  takes the number after the highest `F`, drafted and withdrawn ones included, so a
+  drafted id is never reused; a question whose stable key the section holds keeps its
+  id. The key of a design question is `necessity|N1`, or its type
   and the high-level change's first cited path (`existing-feature|item|<path>`); the
   key of a finding is its aspect and its anchor (the file and the text of the
   commented line).
+- **Stable finding ids (since 1.2.0).** The same issue keeps its id across the runs on
+  a pull request: a finding the section holds is given to its aspect's next sweep under
+  its id, and a new comment of that sweep over its place (the same file and side,
+  overlapping lines, [§9.3](#93-re-checking-earlier-findings)) is dropped, so the
+  ledgered id wins. The new findings of one pass are numbered by their place (path,
+  side, first and last line, then text), not in the order the reviewer listed them, so
+  two runs that find the same issues in one pass number them alike. Ids still follow
+  the aspects' order and the passes' order: a run whose ledger holds none of another
+  run's findings (two runs on one Fetch, of which one goes stale,
+  [§9.4](#94-section-writes-markers-and-migration)) can number a different set
+  differently. A run moved onto 1.2.0 with `--update-plugin` after its Review stage
+  started can renumber that stage's findings; restart such a run instead.
 
 The ledger is **durable** (`graphloom delete` removes only the run's worktree,
 branch and state), **atomic** (`git update-ref <ref> <new> <old>`), needs **no new
@@ -2417,6 +2461,27 @@ of a pass that overlaps a closed finding (or an earlier one being re-checked) on
 same file and side, at its place on the new head, is dropped before verification and
 counted in the pass record (`suppressed`).
 
+**Drafted findings (since 1.2.0).** A finding an earlier run drafted and never posted
+(`drafted` in the ledger: a "Needs your judgment" finding, or any finding of a run that
+stopped before it posted) is re-anchored like an open one and given to its aspect's first
+pass with the open ones, marked as drafted, with its recorded priority, kind and text.
+It was never raised, so its outcome is not an earlier item's:
+
+| This head says | Result | Review body says |
+|---|---|---|
+| `fixed` by the reviewer, or the verifier refutes `still_present` with quotes of the head | dismissed on this head, recorded `withdrawn`, never raised again | not listed |
+| `still_present` and confirmed, or disputed | one of this head's findings under its id (the aspect record's `carried`), drafted by the rules of [§8.4](#84-draft) from its recorded priority, kind, proof and lead and this verdict: a comment is posted as a **new** comment (not under "Earlier items", counted as a new open finding, its `head` becomes this one), a judgment entry stays `drafted` | its comment, like a new finding's |
+| Its file left the change or lies outside the scope, or it records no claim | not given and not recorded: it stays `drafted`, and its place (when found) still suppresses a new comment | not listed |
+
+A drafted proof is kept only on the head whose draft recorded it (the test is not run
+again): on another head a proven finding is unproven, "proven on `<sha7>` by a failing
+test that was not run again on this head". A drafted finding of another aspect, like an
+open one, suppresses a new comment over its place. So a finding once drafted, a "Needs
+your judgment" one included, never comes back as a new finding with a new id (say a
+P0 comment of a later run over the same lines); it changes bucket or priority only as
+its re-check and the draft rules say. `code-review` checks that every drafted finding
+the aspect can judge on this head is re-judged once.
+
 ### 9.4 Section writes, markers and migration
 
 **Writing a section.** Each graph advances only its own section, by
@@ -2442,6 +2507,17 @@ names `old`, the baseline, `cur` and the new commit, and `ledger-cas` (in the de
 review, `answers-complete` and `review-published`) recomputes them. When another
 `pr-review` run recorded findings after this run's Fetch, this run's draft is stale
 and Publish stops, final, "ledger moved", rather than post it.
+
+**A run that only drafted (since 1.2.0).** The Draft stage's write records the draft's
+findings whether or not the run posts, so a run that stops at `posting not enabled`
+advances the review section like any other: its head entry has no review id, and its
+findings are `drafted` or `withdrawn`. The rule is unchanged and the same for every
+write: a `pr-review` run whose Fetch read the section before another run's write (a
+posted or a drafted-only one) loses the compare-and-swap, and after the resume and the
+re-read stops final, "ledger moved", because its ids and earlier findings are stale. A
+new task on the head then reads the drafted findings and re-checks them. Two runs on one
+pull request never interleave their ids. A later run on the same head replaces that
+head's entry and updates the drafted findings it re-checked.
 
 **Head markers and idempotency.** Each graph has its own head marker, the body's
 second line, so a design-review post and a PR-review post on one head are told
@@ -2485,6 +2561,23 @@ Once a v2 writer (pr-review 0.27 or later, or `pr-design-review`) has written a 
 request's ledger, 0.26.x cannot review that pull request again, and it never
 overwrites the v2 ledger. This is one-way on purpose: a v1 writer would drop the
 sections it does not know.
+
+### 9.5 Measuring consistency across runs
+
+How consistent the review is on one head is measured from runs already made, with no
+extra sampling: `npm run compare-drafts -w @graphloom/plugin-pr-review -- [--json]
+<draft.json> <draft.json> [...]` (after `npm run build`) reads the `draft.json` of K
+runs on one head (`scripts/compare-drafts.mjs`, over the pure module `src/compare.ts`),
+and refuses drafts of different heads. Each draft's entries, comments and "Needs your
+judgment" ones, are matched across the drafts by aspect (the entry's first), file and
+side and overlapping lines, the rule a sweep suppresses by, whatever their ids; matched
+entries are one issue. It prints each issue's presence (in how many drafts, under which
+ids), whether its priority and its bucket (comment or judgment) agree among the drafts
+that have it, the set Jaccard index of the drafts' issues pairwise, their mean and over
+all K, and the agreement counts over the issues two drafts or more have. Runs compared
+this way should start from one ledger state: a later run carries an earlier run's
+drafted findings ([§9.3](#93-re-checking-earlier-findings)), which is the point of the
+ledger, not a measure of the reviewers.
 
 ## 10. Draft format and comment style
 
@@ -3256,6 +3349,16 @@ graph over time.
   offline GitHub stand-in now declaring the write executors, every scenario ends at
   Publish with `posting not enabled` offline, as it always did online
   ([rehearsal design §4.6](design-graph-rehearsal.md#46-hermeticity-and-time)).
+- **1.2.0:** the Draft stage records every drafted finding in the ledger
+  (`drafted`, or `withdrawn` when dismissed), "Needs your judgment" ones included, so a
+  run that never posts still leaves its findings and ids to the next run; a later run
+  re-checks a drafted finding in its aspect's first pass and, when it still holds, posts
+  it as a new comment under its id, else records it withdrawn; Publish makes a posted
+  drafted finding `open`. A pass numbers its new findings by their place. The
+  `compare-drafts` script measures how consistent K drafts of one head are
+  ([§9.1](#91-where-the-ledger-lives), [§9.3](#93-re-checking-earlier-findings),
+  [§9.5](#95-measuring-consistency-across-runs); apache/skywalking-banyandb#1485 had two
+  runs on one head whose first, unposted, left nothing for the second).
 
 **Where 1.0 differs from its design.** The split design (now
 [a pointer](design-pr-review-split.md)) planned a Checks stage when the profile has
