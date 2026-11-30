@@ -16,7 +16,10 @@ async function realRoot(): Promise<{ root: string } | { skip: string }> {
   let own: string;
   try { own = (await readFile("/proc/self/cgroup", "utf8")).split("\n").find((line) => line.startsWith("0::"))!.slice(3); }
   catch { return { skip: "no cgroup v2 (/proc/self/cgroup has no unified hierarchy)" }; }
-  const base = path.join("/sys/fs/cgroup", own);
+  // GRAPHLOOM_TEST_CGROUP_BASE names a prepared delegated cgroup with no processes in it and the memory controller enabled for its
+  // children (cgroup v2 forbids enabling controllers in a cgroup that holds processes): scripts/test-real-cgroup.sh prepares one in a
+  // transient delegated systemd scope. Without it, this process's own cgroup is tried (a delegated service whose processes already live in leaves).
+  const base = process.env.GRAPHLOOM_TEST_CGROUP_BASE ?? path.join("/sys/fs/cgroup", own);
   const root = path.join(base, `graphloom-test-${process.pid}`);
   try { await mkdir(root); } catch (error) { return { skip: `cannot create a child of ${base}: ${(error as NodeJS.ErrnoException).code} (no delegated cgroup)` }; }
   try { await writeFile(path.join(root, "cgroup.subtree_control"), "+memory"); }
