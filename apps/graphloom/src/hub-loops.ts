@@ -690,8 +690,10 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         failure ??= `${d.key}: ${message}`;
-        // A submission that landed is reported as started even when what came after it failed; otherwise the intent stays for recovery.
-        out.push(submitted !== undefined && created.some((c) => c.key === d.key) ? d : { action: "skip", subject: d.subject, key: d.key, generation: d.generation, reason: clip(`start failed: ${message}; its intent is kept and recovery decides`) });
+        // A submission that landed is reported as submitted even when what came after it failed (recovery settles its ledger entry); otherwise the intent stays for recovery.
+        if (submitted !== undefined && !created.some((c) => c.key === d.key)) created.push({ subject: d.subject, key: d.key, submissionId: submitted.id, runId: submitted.runId });
+        if (out.some((o) => o.key === d.key)) continue;
+        out.push(submitted !== undefined ? d : { action: "skip", subject: d.subject, key: d.key, generation: d.generation, reason: clip(`start failed: ${message}; its intent is kept and recovery decides`) });
       }
     }
     return { decisions: out, result: failure === undefined ? { kind: "decided" } : { kind: "blocked", reason: clip(`start failed for ${failure}`) }, submissions: created };
@@ -886,6 +888,10 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
         try { store = await LoopStore.open(path.join(root, name)); }
         catch (error) { return bad(`loop ${name}: its state cannot be opened: ${error instanceof Error ? error.message : String(error)}`, 409); }
         try {
+          // A dangling intent (a crash or a failed submit) would block the unpark; settling it never submits.
+          const at = instant(now());
+          const recovered = await recoverStore(name, store, at);
+          if (recovered.length > 0) await logRecovery(name, at, recovered).catch(() => undefined);
           const state = store.snapshot();
           if (!(subject in state.generations) && !Object.values(state.submissions).some((r) => r.subject === subject)) return bad(`unknown subject ${JSON.stringify(subject)} for loop ${name}: the loop has never recorded it`, 404);
           const previousKey = runKey(name, subject, store.generation(subject));
@@ -959,6 +965,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       return withLock(name, async () => {
         await ensureRoot(true);
         const existing = await load(name);
+        if (inflight.has(name)) bad(`loop ${name} has a tick in flight (${inflight.get(name)!.tickId}); add it again when the tick has finished`, 409);
         if (existing.kind === "complete" && !replace && existing.record.definitionDigest === definitionDigest) {
           return { loop: await statusOf(name, existing), created: false, replaced: false, unchanged: true };
         }

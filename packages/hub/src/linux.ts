@@ -194,6 +194,7 @@ export function createLinuxHubDriver(options: LinuxHubDriverOptions): HubDriver 
       } catch (error) {
         stop();
         await closed.catch(() => undefined);
+        await rmdir(directory).catch(() => undefined);
         throw new HubContainmentUnavailable(`the child could not be put in its cgroup: ${String(error instanceof Error ? error.message : error).slice(0, 512)}`);
       }
       timer = setTimeout(() => { timedOut = true; stop(); }, spec.timeoutMs);

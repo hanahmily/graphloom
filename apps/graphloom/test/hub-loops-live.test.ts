@@ -202,6 +202,7 @@ describe("a live tick", () => {
     expect(await refusal(loops.enableLoop("nightly", { dryRun: true }))).toMatchObject({ status: 409 });
     expect(await refusal(loops.unpark("nightly", "a"))).toMatchObject({ status: 409 });
     expect(await refusal(loops.removeLoop("nightly"))).toMatchObject({ status: 409 });
+    expect(await refusal(loops.addLoop(w.file, { replace: true }))).toMatchObject({ status: 409, message: expect.stringMatching(/tick in flight/) });
     release();
     expect((await first).submissions).toHaveLength(1);
     expect(w.state.submitted).toEqual([KEY("a")]);
@@ -336,7 +337,9 @@ describe("crash points and recovery", () => {
 
   it("after the submit, before started: recovery finds the key in the hub and records started; it submits nothing and a later tick skips it", async () => {
     const { w, report } = await crash("submitted");
-    expect(report.decisions[0]).toMatchObject({ action: "skip", reason: expect.stringMatching(/start failed: crash after submitted/) });
+    // The submission landed: the report says so, though the ledger (no run id yet) is left for recovery.
+    expect(report.decisions[0]).toMatchObject({ action: "start" });
+    expect(report.submissions).toHaveLength(1);
     expect(w.hub.list().submissions).toHaveLength(1);
     const real = w.hub.list().submissions[0]!;
     expect((await w.peek()).submissions[KEY("a")]!.runId).toBeUndefined();
@@ -365,7 +368,7 @@ describe("crash points and recovery", () => {
     await w.live();
     w.state.failAt = { step: "submitted", key: KEY("a") };
     const report = await w.tick();
-    expect(report.decisions.map((d) => [d.subject, d.action, d.reason?.slice(0, 29)])).toEqual([["a", "skip", "start failed: crash after sub"], ["b", "skip", "not attempted: an earlier sta"]]);
+    expect(report.decisions.map((d) => [d.subject, d.action, d.reason?.slice(0, 29)])).toEqual([["a", "start", undefined], ["b", "skip", "not attempted: an earlier sta"]]);
     expect(w.state.submitted).toEqual([KEY("a")]);
   });
 
@@ -383,6 +386,17 @@ describe("crash points and recovery", () => {
     const log = (await readFile(path.join(w.dir, "decisions.ndjson"), "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { result: { kind: string }; recovery?: unknown[] });
     expect(log.map((l) => l.result.kind)).toEqual(["blocked", "recovered", "decided"]);
     expect(log[1]!.recovery).toEqual([{ key: KEY("a"), action: "abandoned" }]);
+  });
+
+  it("unpark settles a dangling intent itself, even on a disabled loop; it submits nothing", async () => {
+    const w = await world({}, cands("a"));
+    await w.live();
+    w.state.submitFails = true;
+    await w.tick();
+    await w.loops.disableLoop("nightly");
+    const reply = await w.loops.unpark("nightly", "a");
+    expect(reply.generation).toBe(1);
+    expect(w.hub.list().submissions).toHaveLength(0);
   });
 
   it("recovery finds a key whose submission was archived since (a tombstone) and records started", async () => {
