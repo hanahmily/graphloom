@@ -167,6 +167,12 @@ hub default affects future submissions; an explicit policy update is required fo
 existing ones. `hub limit` persists the global limit immediately. The config seeds
 it on first creation; subsequent starts use the durable value and report it.
 
+Two more `hub.json` settings belong to the loop evaluator child (§6.2, [loop design
+§14.9](design-loop.md#149-where-it-runs)), neither stored per submission:
+`loopEvaluatorMemory` (bytes or a size such as `512M`, at least 256M; `max` for no
+limit; default `512M`), its cgroup's `memory.max`, and `loopEvaluators` (1 to 8, default
+1), how many evaluator children run at once across all loops, the rest waiting in order.
+
 ### 3.1 Status and history search
 
 `graphloom hub status [--json]` reads `GET /v1/health`: hub ID, socket, the running
@@ -716,6 +722,18 @@ cgroup and its controllers) when `memory` is not delegated, and a launch whose
 limits cannot be written fails before anything of it runs. With both set to
 `max` the hub writes no limit and needs no memory controller.
 
+**Contained one-shot children.** The loop evaluator ([loop design
+§14.9](design-loop.md#149-where-it-runs)) is not a launch and holds no run slot: the
+driver's `runContained` runs it in its own cgroup `<cgroupRoot>/e-<uuid>` with
+`memory.max` from `hub.json`'s `loopEvaluatorMemory` (default 512M; `max` for none),
+`memory.oom.group=1`, a start line written only after the child is in the cgroup, a
+6-minute wall clock and 8 MiB of stdout, after which the hub writes `cgroup.kill`,
+checks the cgroup is empty and removes it. A host that cannot create the cgroup (or has
+no memory controller when a limit is asked) runs nothing: containment is not optional.
+`hub.json`'s `loopEvaluators` (1 to 8, default 1) caps how many such children run at
+once. The hub's other CLI children (the doctor, observe, cleanup) are not contained
+this way; they run as plain children in the hub's own leaf cgroup.
+
 **An OOM-killed launch.** When a launch drains, the hub reads its cgroup's
 `memory.events` and `memory.peak` and records them durably
 (`<hub>/submissions/<s>/launches/<launchId>.memory.json`) before removing it,
@@ -1121,7 +1139,7 @@ its authentication remain a separately designed feature.
 | `POST /v1/submissions/:id/{pause,resume,cancel,archive,policy}` | One route per typed command; body `{commandId?}`, and `remedy` for resume, `retry`/`renew` for policy; `GET /v1/submissions/:id/snapshot` is the monitor snapshot |
 | `POST /v1/submissions/:id/purge` | Remove an archived submission's run files, or report them with `dryRun`; body `{"dryRun"?, "force"?}` (§4.3) |
 | `POST /v1/limit` | Change the global concurrency limit; body `{limit}` |
-| `GET /v1/loops`, `POST /v1/loops`, `GET /v1/loops/:name`, `POST /v1/loops/:name/remove`, `POST /v1/loops/:name/tick`, `GET /v1/loops/:name/ticks/:tickId`, `GET /v1/loops/:name/decisions`, `POST /v1/loops/:name/unpark` | Loop definitions and dry-run ticks: capture (`{definitionPath, replace?}`), list, status, remove; a dry-run tick (`{dryRun: true}`, 202 and a tick id), its result, the decision log and unpark. A loop is captured, reported and dry-run only; nothing ticks on a schedule yet ([loop design §6.1](design-loop.md#61-storage-capture-routes-and-the-tick-path-slices-1-and-2)) |
+| `GET /v1/loops`, `POST /v1/loops`, `GET /v1/loops/:name`, `POST /v1/loops/:name/remove`, `POST /v1/loops/:name/enable`, `POST /v1/loops/:name/disable`, `POST /v1/loops/:name/tick`, `GET /v1/loops/:name/ticks/:tickId`, `GET /v1/loops/:name/decisions`, `POST /v1/loops/:name/unpark` | Loop definitions and ticks: capture (`{definitionPath, replace?}`), list, status, remove; `enable` (`{dryRun?}`, live or dry-run) and `disable`, which only flip the loop's flag; a tick (`{dryRun}`, 202 and a tick id; a live one needs the loop enabled live) that evaluates the loop in a contained child, and for a live tick submits each start in process under the key `loop:<name>:<subject>:<generation>`; its result, the decision log and unpark. Nothing ticks on a schedule yet ([loop design §6.1](design-loop.md#61-storage-capture-routes-and-the-tick-path-slices-1-to-3)) |
 | `GET /v1/health` | Health and aggregate scheduling state: version, socket, counts, faults, archive index size, the hub's environment summary (§3.1) |
 | `POST /v1/doctor` | Doctor's checks run by the hub in its own environment; body `{"taskPath"?}` (absolute); one at a time (§3.1) |
 | `GET /v1/events?since=<cursor>` | Bounded NDJSON observation stream; reconnect cursor and explicit retention gaps |
@@ -1181,6 +1199,11 @@ environment. An executor that talks to the hub (the janitor's
 `graphloom.hub-maintenance`, see [the janitor design](design-hub-janitor.md))
 finds it through them, since a `socket` set in `hub.json` is otherwise unknown to
 a run. Any process of the run sees them, command jobs included.
+
+The loop evaluator child (§6.2) gets the same environment, so the read token a loop's
+reads use comes from the service environment too, but without the variable the runner
+config's `github.writeTokenEnv` names (the evaluator never writes) and without the hub's
+socket and state variables above.
 
 A systemd user service reads no shell profile. Its runs inherit the unit's
 environment, so a toolchain the profile puts on `PATH` (a Go or nvm Node, say),

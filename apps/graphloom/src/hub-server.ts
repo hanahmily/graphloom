@@ -24,6 +24,7 @@ import { environmentFingerprint, PreflightCache, preflightNote, preflightRefusal
 import { runnerConfigPath } from "./runner-config.js";
 import { supervisorConfigPath } from "./supervisor-config.js";
 import { createHubLoops, type HubLoopsOptions } from "./hub-loops.js";
+import { createContainedEvaluator } from "./loop-evaluator.js";
 import { memoryChecks, summarizeHubMemory, withMemoryChecks } from "./hub-memory.js";
 
 export interface HubService {
@@ -56,8 +57,8 @@ export interface HubServiceOptions {
    */
   installHomes?: readonly string[];
   /**
-   * The loop evaluator a tick asks (docs/design-loop.md section 6.1). Production passes none until the real evaluator exists
-   * (slice 3), so a tick answers 503; tests inject a stand-in.
+   * The loop evaluator a tick asks (docs/design-loop.md section 6.1). Production passes none and gets the real one: the
+   * contained `__loop-evaluate` child (section 14.9); tests inject a stand-in.
    */
   loopEvaluate?: HubLoopsOptions["evaluate"];
 }
@@ -165,18 +166,26 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
   const serialDoctor = <T>(run: () => Promise<T>): Promise<T> => { const next = doctorQueue.then(run); doctorQueue = next.catch(() => undefined); return next; };
   const doctor = options.doctor ?? ((taskPath: string | undefined) => runHubDoctor(environment, config, taskPath));
   const preflights = new PreflightCache();
-  /** The submit preflight (§3.3): the hub's doctor for the task; a failing check the run needs refuses it, before anything is captured. */
-  const preflight = async (taskPath: string, rehearsal: HubRehearsal | undefined): Promise<string> => {
+  /**
+   * The submit preflight (§3.3): the hub's doctor for the task, answered as a verdict, before anything is captured. The
+   * submit route turns a failure into its 422; a loop's live tick (hub-loops.ts) turns it into `blocked: preflight: ...`.
+   */
+  const checkPreflight = async (taskPath: string, rehearsal: HubRehearsal | undefined): Promise<{ ok: true; note: string } | { ok: false; verdict: ReturnType<typeof preflightVerdict>; message: string }> => {
     const runEnv = hubRunEnvironment(environment, config);
     // Recomputed each time: a changed runner or supervisor config invalidates a cached pass.
     const fingerprint = await environmentFingerprint(environment, [runnerConfigPath(runEnv).file, supervisorConfigPath(runEnv).file]);
     const key = await preflights.key(taskPath, rehearsal, fingerprint);
     const known = key !== undefined ? preflights.get(key) : undefined;
-    if (known !== undefined) return preflightNote(known, true);
+    if (known !== undefined) return { ok: true, note: preflightNote(known, true) };
     const verdict = preflightVerdict((await serialDoctor(() => doctor(taskPath))).report, rehearsal);
-    if (verdict.failures.length > 0) throw new HubHttpError(preflightRefusal(verdict, taskPath, rehearsal !== undefined), 422);
+    if (verdict.failures.length > 0) return { ok: false, verdict, message: preflightRefusal(verdict, taskPath, rehearsal !== undefined) };
     if (key !== undefined) preflights.remember(key, verdict);
-    return preflightNote(verdict, false);
+    return { ok: true, note: preflightNote(verdict, false) };
+  };
+  const preflight = async (taskPath: string, rehearsal: HubRehearsal | undefined): Promise<string> => {
+    const checked = await checkPreflight(taskPath, rehearsal);
+    if (!checked.ok) throw new HubHttpError(checked.message, 422);
+    return checked.note;
   };
   // A restart when idle (§9.2): no new launch starts; once nothing runs, the hub hands over to systemd.
   let restart: { requestedAt: string; reason: string } | undefined;
@@ -226,8 +235,27 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     if (entry?.purgedAt !== undefined) return new HubHttpError(`submission ${tombstone.id} (run ${tombstone.runId}) is archived and its run files were purged at ${entry.purgedAt}; hub list --archived shows its archive entry`, 410);
     return new HubHttpError(`submission ${tombstone.id} is archived; its run stays at ${path.join(config.directory, "runs", tombstone.runId)} (graphloom inspect ${tombstone.runId}); hub list --archived shows its archive entry`, 404);
   };
-  // Loop definitions are captured and reported here; a dry-run tick can be asked for, nothing ticks on a schedule yet (docs/design-loop.md section 4).
-  const loops = createHubLoops({ directory: config.directory, hub: scheduler, ...(options.loopEvaluate !== undefined ? { evaluate: options.loopEvaluate } : {}) });
+  // Loop definitions (docs/design-loop.md): captured, ticked on request, and live ticks submit their starts in process with the
+  // loop's key. Nothing ticks on a schedule yet. The evaluator is the contained child unless a test injects one.
+  const driver = options.driver ?? runtime!.driver;
+  const submitLoopRun = async (input: HubInput, key: string) => {
+    const submit = () => scheduler.submit({ input, requestDigest: inputDigest(input), key });
+    const result = retention ? await retention.protect(inputReferences({ input }), submit) : await submit();
+    await capture();
+    return { id: result.id, runId: result.runId };
+  };
+  const loops = createHubLoops({
+    directory: config.directory, hub: scheduler,
+    evaluate: options.loopEvaluate ?? createContainedEvaluator({ runContained: driver.runContained?.bind(driver), environment, config }),
+    submit: submitLoopRun,
+    captureInput: (file) => options.captureInput?.(file) ?? captureHubInput(file, config, process.env),
+    preflight: async (file) => {
+      const checked = await checkPreflight(file, undefined);
+      return checked.ok ? checked : { ok: false, failures: checked.verdict.failures.map((check) => `${check.name}: ${check.detail.replace(/\s+/g, " ").trim().slice(0, 200)}`) };
+    },
+  });
+  // Unfinished intents of a hub that stopped mid-tick are settled before anything can tick: found in the hub, or abandoned. Never re-submitted.
+  await loops.recover();
   const server = createServer((request, response) => {
     void (async () => {
       const url = new URL(request.url ?? "/", "http://hub.local");
@@ -312,7 +340,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
         const result = await scheduler.setLimit(integer(body.limit, "limit", 0, 1024));
         await capture(); return respond(response, 200, result);
       }
-      const loopMatch = /^\/v1\/loops(?:\/([^/]+)(?:\/(remove|tick|decisions|unpark)|\/ticks\/([^/]+))?)?$/.exec(url.pathname);
+      const loopMatch = /^\/v1\/loops(?:\/([^/]+)(?:\/(remove|tick|decisions|unpark|enable|disable)|\/ticks\/([^/]+))?)?$/.exec(url.pathname);
       if (loopMatch) {
         const name = loopMatch[1] === undefined ? undefined : decodeURIComponent(loopMatch[1]);
         const action = loopMatch[2];
@@ -336,6 +364,16 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
           const body = await payload(request, ["dryRun"]);
           if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") throw new HubHttpError("dryRun must be a boolean", 400);
           return respond(response, 202, await loops.startTick(name, { dryRun: body.dryRun === true }));
+        }
+        if (name !== undefined && action === "enable" && request.method === "POST") {
+          const body = await payload(request, ["dryRun", "rehearsal"]);
+          if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") throw new HubHttpError("dryRun must be a boolean", 400);
+          if (body.rehearsal !== undefined && body.rehearsal !== false) throw new HubHttpError("rehearsal mode comes in slice 4", 400);
+          return respond(response, 200, await loops.enableLoop(name, { dryRun: body.dryRun === true }));
+        }
+        if (name !== undefined && action === "disable" && request.method === "POST") {
+          await payload(request, []);
+          return respond(response, 200, await loops.disableLoop(name));
         }
         if (name !== undefined && tickId !== undefined && request.method === "GET") return respond(response, 200, await loops.tickStatus(name, tickId));
         if (name !== undefined && action === "decisions" && request.method === "GET") {

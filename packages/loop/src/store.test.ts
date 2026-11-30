@@ -367,3 +367,67 @@ describe("LoopStore reads of state.json are bounded and never wait", () => {
     await expect(LoopStore.peek(dir)).rejects.toThrow(/more than 16777216/);
   });
 });
+
+describe("LoopStore.abandon", () => {
+  it("finishes an unfinished intent: it is kept as an audit record, no longer recovered, not counted as a start, and survives a reload", async () => {
+    const s = await LoopStore.open(dir);
+    await s.intent("a", "loop:L:a:0", NOW);
+    await s.intent("b", "loop:L:b:0", NOW);
+    expect(s.startsOn(NOW)).toBe(2);
+    await s.abandon("loop:L:a:0", "2026-03-04T06:00:00Z");
+    expect(s.recover().map((r) => r.key)).toEqual(["loop:L:b:0"]);
+    expect(s.snapshot().submissions["loop:L:a:0"]).toMatchObject({ subject: "a", intentAt: NOW, abandonedAt: "2026-03-04T06:00:00Z" });
+    expect(s.snapshot().submissions["loop:L:a:0"]!.runId).toBeUndefined();
+    expect(s.startsOn(NOW)).toBe(1);
+    await s.close();
+    const r = await LoopStore.open(dir);
+    expect(r.recover().map((x) => x.key)).toEqual(["loop:L:b:0"]);
+    expect(r.snapshot().submissions["loop:L:a:0"]!.abandonedAt).toBe("2026-03-04T06:00:00Z");
+    await r.close();
+  });
+
+  it("is idempotent (the first time is kept), and refuses an unknown key and a key that has a run", async () => {
+    const s = await LoopStore.open(dir);
+    await s.intent("a", "k", NOW);
+    await s.abandon("k", "2026-03-04T06:00:00Z");
+    await s.abandon("k", "2026-03-05T06:00:00Z");
+    expect(s.snapshot().submissions.k!.abandonedAt).toBe("2026-03-04T06:00:00Z");
+    await expect(s.abandon("nope", NOW)).rejects.toThrow(/no intent/);
+    await s.intent("b", "kb", NOW);
+    await s.started("kb", "run-b");
+    await expect(s.abandon("kb", NOW)).rejects.toThrow(/already started as run-b/);
+    await expect(s.abandon("k", "yesterday")).rejects.toThrow(/UTC instant/);
+    await s.close();
+  });
+
+  it("no longer blocks unpark of its subject; a live unfinished intent of another key still does", async () => {
+    const s = await LoopStore.open(dir);
+    await s.intent("a", "loop:L:a:0", NOW);
+    await expect(s.unpark("a")).rejects.toThrow(/intent with no run id/);
+    await s.abandon("loop:L:a:0", NOW);
+    expect(await s.unpark("a")).toBe(1);
+    await s.close();
+  });
+
+  it("a started call on an abandoned key is refused, and a new intent revives it for a new attempt", async () => {
+    const s = await LoopStore.open(dir);
+    await s.intent("a", "k", NOW);
+    await s.abandon("k", NOW);
+    await expect(s.started("k", "r")).rejects.toThrow(/abandoned/);
+    await s.intent("a", "k", "2026-03-05T00:00:00Z");
+    expect(s.recover().map((r) => r.key)).toEqual(["k"]);
+    expect(s.snapshot().submissions.k).toMatchObject({ intentAt: "2026-03-05T00:00:00Z" });
+    expect(s.snapshot().submissions.k!.abandonedAt).toBeUndefined();
+    await s.started("k", "r");
+    expect(s.recover()).toEqual([]);
+    await s.close();
+  });
+
+  it("a state.json that is both abandoned and started, or has a bad abandonedAt, is refused", async () => {
+    const write = (record: object) => writeFile(path.join(dir, "state.json"), JSON.stringify({ schema: LOOP_STATE_SCHEMA, generations: {}, submissions: { k: { subject: "a", key: "k", generation: 0, intentAt: NOW, ...record } } }));
+    await write({ runId: "r", abandonedAt: NOW });
+    await expect(LoopStore.open(dir)).rejects.toThrow(/both abandoned and started/);
+    await write({ abandonedAt: "soon" });
+    await expect(LoopStore.open(dir)).rejects.toThrow(/abandonedAt/);
+  });
+});

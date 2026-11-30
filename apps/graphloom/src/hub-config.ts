@@ -7,6 +7,11 @@ import path from "node:path";
 import type { HubConfig } from "@graphloom/sdk";
 import { DEFAULT_LAUNCH_MEMORY_MAX, parseMemorySize } from "@graphloom/hub";
 
+/** The loop evaluator child's `memory.max` unless hub.json sets `loopEvaluatorMemory` (docs/design-loop.md section 14.9). */
+export const DEFAULT_LOOP_EVALUATOR_MEMORY = 512 * 1024 * 1024;
+/** Evaluator children running at once across all loops, unless hub.json sets `loopEvaluators`. */
+export const DEFAULT_LOOP_EVALUATORS = 1;
+
 export interface HubServiceConfig extends HubConfig {
   directory: string;
   socket: string;
@@ -26,6 +31,13 @@ export interface HubServiceConfig extends HubConfig {
    */
   serviceMemoryHigh?: number | null;
   serviceMemoryMax?: number | null;
+  /**
+   * `memory.max` in bytes of each loop evaluator child's own cgroup (docs/design-loop.md section 14.9); null is `max`, no
+   * limit. Absent: DEFAULT_LOOP_EVALUATOR_MEMORY (512 MiB).
+   */
+  loopEvaluatorMemory?: number | null;
+  /** How many evaluator children run at once across all loops, 1 to 8; the rest wait in order. Absent: 1. */
+  loopEvaluators?: number;
 }
 
 export function hubPaths(env: NodeJS.ProcessEnv = process.env): { directory: string; socket: string; config: string } {
@@ -45,7 +57,7 @@ export async function loadHubConfig(file?: string, env: NodeJS.ProcessEnv = proc
   try { raw = JSON.parse(await readFile(source, "utf8")); }
   catch (error) { if (file !== undefined || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   const value = object(raw, "hub configuration");
-  const allowed = new Set(["maxConcurrentRuns", "retry", "pollIntervalMs", "shutdownGraceMs", "directory", "socket", "cgroupRoot", "runnerConfig", "supervisorConfig", "launchMemoryHigh", "launchMemoryMax", "serviceMemoryHigh", "serviceMemoryMax"]);
+  const allowed = new Set(["maxConcurrentRuns", "retry", "pollIntervalMs", "shutdownGraceMs", "directory", "socket", "cgroupRoot", "runnerConfig", "supervisorConfig", "launchMemoryHigh", "launchMemoryMax", "serviceMemoryHigh", "serviceMemoryMax", "loopEvaluatorMemory", "loopEvaluators"]);
   for (const key of Object.keys(value)) if (!allowed.has(key)) throw new Error(`unknown hub configuration field: ${key}`);
   const retry = object(value.retry ?? {}, "hub retry policy");
   for (const key of Object.keys(retry)) if (!["automatic", "maxAutomaticResumes", "maxElapsedMs", "baseDelayMs", "maxDelayMs"].includes(key)) throw new Error(`unknown hub retry field: ${key}`);
@@ -77,6 +89,8 @@ export async function loadHubConfig(file?: string, env: NodeJS.ProcessEnv = proc
     launchMemoryHigh: value.launchMemoryHigh !== undefined ? parseMemorySize(value.launchMemoryHigh, "launchMemoryHigh") : launchMemoryMax === null ? null : Math.floor(launchMemoryMax * 2 / 3),
     ...(value.serviceMemoryHigh !== undefined ? { serviceMemoryHigh: parseMemorySize(value.serviceMemoryHigh, "serviceMemoryHigh") } : {}),
     ...(value.serviceMemoryMax !== undefined ? { serviceMemoryMax: parseMemorySize(value.serviceMemoryMax, "serviceMemoryMax") } : {}),
+    loopEvaluatorMemory: value.loopEvaluatorMemory === undefined ? DEFAULT_LOOP_EVALUATOR_MEMORY : parseMemorySize(value.loopEvaluatorMemory, "loopEvaluatorMemory"),
+    loopEvaluators: integer(value.loopEvaluators ?? DEFAULT_LOOP_EVALUATORS, "loopEvaluators", 1, 8),
   };
   // A launchMemoryHigh above launchMemoryMax never throttles: the kernel kills first.
   if (config.launchMemoryHigh != null && config.launchMemoryMax != null && config.launchMemoryHigh > config.launchMemoryMax) throw new Error("launchMemoryHigh must not exceed launchMemoryMax");

@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, writeFile, rm, mkdir } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, writeFile, rm, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -215,5 +215,101 @@ describe("launch memory limits (docs/design-run-hub.md §6.2)", () => {
       command: async () => { throw new Error("unused"); }, observe: async () => ({ ownerGone: true, externalStopped: true }), cleanup: async () => ({ ownerGone: true, externalStopped: true }) });
     drivers.push(restarted);
     expect((await restarted.inspect(f.launch, f.submission)).memory).toEqual(drained!.memory);
+  });
+});
+
+describe("contained one-shot children (runContained) with an emulated cgroup filesystem", () => {
+  /** A child that waits for its start line, then runs `body` with `cg` (its cgroup directory) and `fs` in scope. */
+  async function child(f: Awaited<ReturnType<typeof fixture>>, body: string) {
+    const file = path.join(f.directory, `child-${randomUUID()}.cjs`);
+    await writeFile(file, `const fs=require('node:fs'); const path=require('node:path'); const root=${JSON.stringify(cgroups.root)};
+const cg=()=>path.join(root, fs.readdirSync(root).find((n)=>n.startsWith('e-')));
+let line=''; process.stdin.setEncoding('utf8'); process.stdin.on('data',(c)=>{line+=c; if(line.includes('\\n')){ run(line.trim()); }});
+process.stdin.on('end',()=>{ if(!line.includes('\\n')) process.exit(9); });
+function run(start){ ${body} }`);
+    return file;
+  }
+  const spec = (file: string, over: Record<string, unknown> = {}) => ({ executable: process.execPath, args: [file], env: { PATH: process.env.PATH }, startLine: "go-1", memoryMax: 512 * 1024 * 1024, timeoutMs: 20_000, maxStdoutBytes: 1_000_000, maxStderrBytes: 200, ...over });
+
+  it("puts the child in its own cgroup before it is told to start, with memory.max and memory.oom.group set, and removes the cgroup", async () => {
+    const f = await fixture();
+    const file = await child(f, `const c=cg(); process.stdout.write(JSON.stringify({start, inGroup: fs.readFileSync(path.join(c,'cgroup.procs'),'utf8').split(/\\s+/).includes(String(process.pid)), max: fs.readFileSync(path.join(c,'memory.max'),'utf8').trim(), group: fs.readFileSync(path.join(c,'memory.oom.group'),'utf8').trim(), name: path.basename(c)})); process.exit(0);`);
+    const result = await f.driver.runContained!(spec(file));
+    expect(result).toMatchObject({ exitCode: 0, signal: null, timedOut: false, outputTooLarge: false, oomKilled: false });
+    const seen = JSON.parse(result.stdout) as { start: string; inGroup: boolean; max: string; group: string; name: string };
+    expect(seen).toMatchObject({ start: "go-1", inGroup: true, max: String(512 * 1024 * 1024), group: "1" });
+    expect(seen.name).toMatch(/^e-[a-f0-9-]{36}$/);
+    await expect(readFile(path.join(cgroups.root, seen.name, "cgroup.procs"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("the child's environment is exactly what was given", async () => {
+    const f = await fixture();
+    const file = await child(f, `process.stdout.write(JSON.stringify({ env: Object.keys(process.env).sort() })); process.exit(0);`);
+    const result = await f.driver.runContained!(spec(file, { env: { PATH: process.env.PATH, ONLY: "this" } }));
+    expect((JSON.parse(result.stdout) as { env: string[] }).env).toEqual(["ONLY", "PATH"]);
+  });
+
+  it("kills the whole cgroup at the timeout, verifies it is empty, removes it and reports timedOut", async () => {
+    const f = await fixture();
+    const file = await child(f, `setInterval(()=>{},1000);`);
+    const started = Date.now();
+    const result = await f.driver.runContained!(spec(file, { timeoutMs: 300 }));
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(result).toMatchObject({ timedOut: true, outputTooLarge: false });
+    expect(result.signal ?? result.exitCode).not.toBe(0);
+    expect(cgroups.killed.some((dir) => path.basename(dir).startsWith("e-"))).toBe(true);
+    const pids = [...cgroups.members.values()].flatMap((set) => [...set]).filter((pid) => pid !== process.pid);
+    for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
+    await expect(readFile(path.join([...cgroups.members.keys()].find((k) => path.basename(k).startsWith("e-"))!, "cgroup.procs"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("bounds stdout (kill, outputTooLarge, no output returned) and keeps only the tail of stderr", async () => {
+    const f = await fixture();
+    const big = await child(f, `process.stdout.write('x'.repeat(5000)); setInterval(()=>{},1000);`);
+    const result = await f.driver.runContained!(spec(big, { maxStdoutBytes: 1000 }));
+    expect(result).toMatchObject({ outputTooLarge: true, stdout: "", timedOut: false });
+    const noisy = await child(f, `process.stderr.write('a'.repeat(1000)+'TAIL'); process.exit(3);`);
+    const second = await f.driver.runContained!(spec(noisy, { maxStderrBytes: 50 }));
+    expect(second.exitCode).toBe(3);
+    expect(second.stderrTail).toHaveLength(50);
+    expect(second.stderrTail.endsWith("TAIL")).toBe(true);
+  });
+
+  it("reports an OOM kill the cgroup recorded", async () => {
+    const f = await fixture();
+    const file = await child(f, `fs.writeFileSync(path.join(cg(),'memory.events'),'low 0\\nhigh 0\\nmax 1\\noom 1\\noom_kill 1\\noom_group_kill 1\\n'); process.kill(process.pid,'SIGKILL');`);
+    const result = await f.driver.runContained!(spec(file));
+    expect(result).toMatchObject({ oomKilled: true, signal: "SIGKILL", timedOut: false });
+  });
+
+  it("fails closed: with a limit asked and no memory controller, or no cgroup root, nothing runs and no cgroup is left", async () => {
+    const f = await fixture();
+    const marker = path.join(f.directory, "ran");
+    const file = await child(f, `fs.writeFileSync(${JSON.stringify(marker)},'x'); process.exit(0);`);
+    cgroups.memoryFiles = false;
+    await expect(f.driver.runContained!(spec(file))).rejects.toThrow(/containment unavailable.*memory\.max/);
+    await expect(readFile(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await readdir(cgroups.root)).filter((n) => n.startsWith("e-"))).toEqual([]);
+    // With no limit asked the missing controller is fine, as for a launch without limits.
+    expect((await f.driver.runContained!(spec(file, { memoryMax: null }))).exitCode).toBe(0);
+    cgroups.root = path.join(f.directory, "not-there");
+    await expect(f.driver.runContained!(spec(file))).rejects.toThrow(/containment unavailable/);
+  });
+
+  it("refuses a relative executable and a multi-line start line", async () => {
+    const f = await fixture();
+    await expect(f.driver.runContained!({ ...spec("x"), executable: "node" })).rejects.toThrow(/absolute/);
+    await expect(f.driver.runContained!({ ...spec("x"), startLine: "a\nb" })).rejects.toThrow(/one line/);
+  });
+
+  it("closing the driver kills a contained child that is still running", async () => {
+    const f = await fixture();
+    const file = await child(f, `process.stdout.write('up'); setInterval(()=>{},1000);`);
+    const running = f.driver.runContained!(spec(file));
+    await eventually(async () => expect([...cgroups.members.keys()].some((k) => path.basename(k).startsWith("e-"))).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await f.driver.close!();
+    const result = await running;
+    expect(result.exitCode === 0).toBe(false);
   });
 });

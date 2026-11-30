@@ -26,6 +26,15 @@ describe("hub configuration", () => {
   ])("rejects invalid settings %j", async value => {
     const { file } = await config(value); await expect(loadHubConfig(file)).rejects.toThrow();
   });
+  it("limits the loop evaluator child to 512 MiB and one at a time by default; hub.json sets both", async () => {
+    const MiB = 1024 ** 2;
+    expect(await loadHubConfig((await config({ cgroupRoot: "delegated" })).file)).toMatchObject({ loopEvaluatorMemory: 512 * MiB, loopEvaluators: 1 });
+    expect(await loadHubConfig((await config({ cgroupRoot: "delegated", loopEvaluatorMemory: "1G", loopEvaluators: 3 })).file)).toMatchObject({ loopEvaluatorMemory: 1024 * MiB, loopEvaluators: 3 });
+    expect(await loadHubConfig((await config({ cgroupRoot: "delegated", loopEvaluatorMemory: "max" })).file)).toMatchObject({ loopEvaluatorMemory: null });
+    for (const bad of [{ loopEvaluatorMemory: "64M" }, { loopEvaluatorMemory: "lots" }, { loopEvaluators: 0 }, { loopEvaluators: 9 }, { loopEvaluators: "2" }]) {
+      await expect(loadHubConfig((await config({ cgroupRoot: "delegated", ...bad })).file), JSON.stringify(bad)).rejects.toThrow();
+    }
+  });
   it("limits each launch's memory by default (4 GiB high, 6 GiB max) and takes sizes, bytes or max", async () => {
     const GiB = 1024 ** 3;
     expect(await loadHubConfig((await config({ cgroupRoot: "delegated" })).file)).toMatchObject({ launchMemoryHigh: 4 * GiB, launchMemoryMax: 6 * GiB });

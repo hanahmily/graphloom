@@ -5,7 +5,8 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { HubDriver, HubExecutionObservation } from "@graphloom/hub";
+import { spawn } from "node:child_process";
+import { HubContainmentUnavailable, type HubContainedResult, type HubContainedSpec, type HubDriver, type HubExecutionObservation } from "@graphloom/hub";
 import type { HubInput, HubLaunch, HubSubmission, MonitorSnapshot } from "@graphloom/sdk";
 import type { HubServiceConfig } from "../src/hub-config.js";
 import { serveHub, type HubServiceOptions } from "../src/hub-server.js";
@@ -16,7 +17,33 @@ export async function passingDoctor(): Promise<HubDoctorResult> {
   return { exitCode: 0, report: { ok: true, checks: [{ section: "host", name: "git", status: "pass", detail: "test" }], available: [], viable: { defaultHarness: [], enable: [], supervisors: [] } } };
 }
 
+/**
+ * A stand-in for the real driver's `runContained`: the same protocol (the child is given its start line on stdin, a timeout, bounded
+ * output) but NO cgroup, so no containment: tests of the logic around it, and of the real child's behaviour, use it.
+ */
+export function plainContained(spec: HubContainedSpec): Promise<HubContainedResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(spec.executable, spec.args, { cwd: spec.cwd, env: spec.env, stdio: ["pipe", "pipe", "pipe"] });
+    let out = Buffer.alloc(0), err = Buffer.alloc(0), timedOut = false, tooLarge = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, spec.timeoutMs);
+    child.stdout.on("data", (c: Buffer) => { if (tooLarge) return; out = Buffer.concat([out, c]); if (out.length > spec.maxStdoutBytes) { tooLarge = true; out = Buffer.alloc(0); child.kill("SIGKILL"); } });
+    child.stderr.on("data", (c: Buffer) => { err = Buffer.concat([err, c]).subarray(-spec.maxStderrBytes); });
+    child.stdin.on("error", () => undefined);
+    child.once("error", (e) => { clearTimeout(timer); reject(e); });
+    child.once("close", (code, signal) => { clearTimeout(timer); resolve({ exitCode: code, signal, stdout: out.toString("utf8"), stderrTail: err.toString("utf8"), timedOut, outputTooLarge: tooLarge, oomKilled: false }); });
+    child.stdin.end(`${spec.startLine}\n`);
+  });
+}
+
 export class SocketTestDriver implements HubDriver {
+  /** What `runContained` runs; absent, the driver cannot contain a child (a hub then blocks a loop tick, failing closed). */
+  contained: ((spec: HubContainedSpec) => Promise<HubContainedResult>) | undefined;
+  containedSpecs: HubContainedSpec[] = [];
+  async runContained(spec: HubContainedSpec): Promise<HubContainedResult> {
+    this.containedSpecs.push(spec);
+    if (this.contained === undefined) throw new HubContainmentUnavailable("this test driver has no contained runner");
+    return this.contained(spec);
+  }
   executions = new Map<string, HubExecutionObservation>();
   grants: string[] = [];
   peak = 0;

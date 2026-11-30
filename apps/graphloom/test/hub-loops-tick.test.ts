@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { LoopStore, type EvaluateOutcome } from "@graphloom/loop";
 import type { LoopCandidate } from "@graphloom/sdk";
 import { hubRequest, type HubHttpError } from "../src/hub-client.js";
-import { createHubLoops, EVALUATOR_UNWIRED, type LoopEvaluationRequest, LIVE_TICKS_REFUSED, type HubLoops, type LoopStatus, type LoopUnparkReply, type TickReport, type TickStatusReply } from "../src/hub-loops.js";
+import { createHubLoops, EVALUATOR_UNWIRED, type LoopEvaluationRequest, type HubLoops, type LoopStatus, type LoopUnparkReply, type TickReport, type TickStatusReply } from "../src/hub-loops.js";
 import { loopCommand } from "../src/loop-cli.js";
 import { fakeInput, socketEnvironment } from "./hub-test-env.js";
 
@@ -250,9 +250,9 @@ describe("the bundle a tick pins", () => {
 });
 
 describe("what a tick refuses", () => {
-  it("a live tick, an incomplete loop, an unknown loop, a bad name, and a host with no evaluator", async () => {
+  it("a live tick of a disabled loop, an incomplete loop, an unknown loop, a bad name, and a host with no evaluator", async () => {
     const w = await world();
-    expect((await refusal(w.loops.tickLoop("nightly", { dryRun: false })))).toMatchObject({ status: 400, message: LIVE_TICKS_REFUSED });
+    expect((await refusal(w.loops.tickLoop("nightly", { dryRun: false })))).toMatchObject({ status: 409, message: expect.stringMatching(/loop nightly is disabled: a live tick needs graphloom loop enable nightly/) });
     expect((await refusal(w.loops.tickLoop("nope", { dryRun: true })))).toMatchObject({ status: 404 });
     expect((await refusal(w.loops.tickLoop("../x", { dryRun: true })))).toMatchObject({ status: 400 });
     await rm(path.join(w.dir, "profile.json"));
@@ -596,12 +596,13 @@ describe("the routes and the CLI on a real hub", () => {
     expect((await hubRequest<LoopStatus>("GET", "/v1/loops/hub-housekeeping", undefined, s.env.socket)).latest).toMatchObject({ "day:2026-11-30": { action: "start" } });
   });
 
-  it("validates bodies, ids and limits; a tick without dryRun is refused; a second tick in flight is 409", async () => {
+  it("validates bodies, ids and limits; a live tick of a disabled loop is refused; a second tick in flight is 409", async () => {
     const s = await served();
     const post = (route: string, body: unknown) => status(hubRequest("POST", route, body, s.env.socket));
     const get = (route: string) => status(hubRequest("GET", route, undefined, s.env.socket));
-    expect(await post("/v1/loops/hub-housekeeping/tick", {})).toBe(400);
-    await expect(hubRequest("POST", "/v1/loops/hub-housekeeping/tick", { dryRun: false }, s.env.socket)).rejects.toMatchObject({ status: 400, message: LIVE_TICKS_REFUSED });
+    // A body without dryRun is a live tick, which a disabled loop refuses.
+    expect(await post("/v1/loops/hub-housekeeping/tick", {})).toBe(409);
+    await expect(hubRequest("POST", "/v1/loops/hub-housekeeping/tick", { dryRun: false }, s.env.socket)).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/is disabled/) });
     expect(await post("/v1/loops/hub-housekeeping/tick", { dryRun: "yes" })).toBe(400);
     expect(await post("/v1/loops/hub-housekeeping/tick", { dryRun: true, x: 1 })).toBe(400);
     expect(await post("/v1/loops/nope/tick", { dryRun: true })).toBe(404);
@@ -626,7 +627,7 @@ describe("the routes and the CLI on a real hub", () => {
     expect((await s.wait(first.tickId)).status).toBe("done");
   });
 
-  it("a hub built with no evaluator answers a tick with 503", async () => {
+  it("a hub whose driver cannot contain the evaluator blocks the tick (fails closed), and runs nothing", async () => {
     const env = await socketEnvironment(cleanups, 0);
     const dir = await mkdtemp(path.join(os.tmpdir(), "gl-loop-tick-503-"));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
@@ -634,8 +635,11 @@ describe("the routes and the CLI on a real hub", () => {
     await symlink(janitor, path.join(dir, "plugins", "hub-janitor"));
     await writeFile(path.join(dir, "l.json"), JSON.stringify({ name: "l", every: "1d", graph: "hub-janitor", profile: "default", sink: "hub", limits: { maxLiveRuns: 1, maxStartsPerDay: 1 } }));
     await hubRequest("POST", "/v1/loops", { definitionPath: path.join(dir, "l.json") }, env.socket);
-    await expect(hubRequest("POST", "/v1/loops/l/tick", { dryRun: true }, env.socket)).rejects.toMatchObject({ status: 503, message: EVALUATOR_UNWIRED });
-    expect(await readdir(path.join(env.directory, "loops", "l"))).not.toContain("decisions.ndjson");
+    const started = await hubRequest<{ tickId: string }>("POST", "/v1/loops/l/tick", { dryRun: true }, env.socket);
+    let reply: { status: string; result?: { kind: string; reason: string } } = { status: "running" };
+    for (let i = 0; i < 100 && reply.status === "running"; i++) { await new Promise((r) => setTimeout(r, 20)); reply = await hubRequest("GET", `/v1/loops/l/ticks/${started.tickId}`, undefined, env.socket); }
+    expect(reply).toMatchObject({ status: "done", result: { kind: "blocked", reason: expect.stringMatching(/^evaluator failed: containment unavailable: this test driver has no contained runner/) } });
+    expect(env.service.hub.list().submissions).toEqual([]);
   });
 
   it("unpark over the route and the CLI", async () => {
@@ -678,12 +682,14 @@ describe("the routes and the CLI on a real hub", () => {
     expect((await s.run(["status", "hub-housekeeping"])).out.join("\n")).toMatch(/starts today: 0, live runs: 0\n.*\nlatest decision per subject:\n {2}a: start at /);
   });
 
-  it("loop tick without --dry-run exits 1 without calling the hub; a missing hub and a slow tick fail cleanly", async () => {
+  it("loop tick without --dry-run asks the hub (a live tick); a missing hub and a slow tick fail cleanly", async () => {
     const out: string[] = [], err: string[] = [];
     expect(await loopCommand(["tick", "x", "--socket", "/nonexistent/hub.sock"], (l) => out.push(l), (l) => err.push(l))).toBe(1);
-    expect(err.join("\n")).toBe(`graphloom loop tick: ${LIVE_TICKS_REFUSED}`);
-    expect((await loopCommand(["tick", "x", "--socket", "/nonexistent/hub.sock", "--json"], (l) => out.push(l), () => undefined))).toBe(1);
-    expect(JSON.parse(out[0]!)).toEqual({ error: LIVE_TICKS_REFUSED });
+    expect(err.join("\n")).toMatch(/^graphloom loop tick: cannot reach hub/);
+    const refused = await served();
+    const live = await refused.run(["tick", "hub-housekeeping"]);
+    expect(live.code).toBe(1);
+    expect(live.err.join("\n")).toMatch(/loop hub-housekeeping is disabled: a live tick needs graphloom loop enable hub-housekeeping/);
     const s = await served();
     const hold = gate();
     s.evaluator.state.gate = hold.promise;
@@ -704,6 +710,6 @@ describe("the routes and the CLI on a real hub", () => {
     const out: string[] = [];
     expect(await loopCommand(["tick", "--help"], (l) => out.push(l), () => undefined)).toBe(0);
     const text = out.join("\n");
-    for (const line of ["graphloom loop tick <name> --dry-run [--socket <path>] [--json]", "graphloom loop decisions <name> [--limit <n>] [--socket <path>] [--json]", "graphloom loop unpark <name> <subject> [--socket <path>] [--json]"]) expect(text).toContain(line);
+    for (const line of ["graphloom loop tick <name> [--dry-run] [--socket <path>] [--json]", "graphloom loop enable <name> [--dry-run] [--socket <path>] [--json]", "graphloom loop disable <name> [--socket <path>] [--json]", "graphloom loop decisions <name> [--limit <n>] [--socket <path>] [--json]", "graphloom loop unpark <name> <subject> [--socket <path>] [--json]"]) expect(text).toContain(line);
   });
 });
