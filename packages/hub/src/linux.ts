@@ -2,14 +2,15 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import { createWriteStream, constants } from "node:fs";
 import { access, appendFile, mkdir, open, readFile, realpath, rename, rmdir, statfs, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Duplex, Readable } from "node:stream";
 import type { HubLaunch, HubProcessIdentity, HubSubmission } from "@graphloom/sdk";
-import type { HubDriver, HubExecutionObservation } from "./types.js";
-import { formatBytes, readLaunchMemory, validLaunchMemory, type HubLaunchMemory, type HubMemoryLimits } from "./memory.js";
+import { HubContainmentUnavailable, type HubContainedResult, type HubContainedSpec, type HubDriver, type HubExecutionObservation } from "./types.js";
+import { formatBytes, parseMemoryEvents, readLaunchMemory, validLaunchMemory, type HubLaunchMemory, type HubMemoryLimits } from "./memory.js";
 
 export interface HubCommandSpec { executable: string; args: string[]; cwd?: string; env?: NodeJS.ProcessEnv; }
 export interface HubGrantMessage {
@@ -92,9 +93,10 @@ export function createLinuxHubDriver(options: LinuxHubDriverOptions): HubDriver 
       if (!/^populated 0$/m.test(await readFile(path.join(test, "cgroup.events"), "utf8"))) throw new Error("unexpected populated cgroup capability probe");
     } finally { await rmdir(test); }
   }
-  async function populated(launch: HubLaunch): Promise<boolean> {
+  const populated = (launch: HubLaunch): Promise<boolean> => populatedAt(cgroup(launch));
+  async function populatedAt(directory: string): Promise<boolean> {
     try {
-      const value = await readFile(path.join(cgroup(launch), "cgroup.events"), "utf8");
+      const value = await readFile(path.join(directory, "cgroup.events"), "utf8");
       const match = /^populated ([01])$/m.exec(value);
       if (!match) throw new Error("cgroup populated state is unavailable");
       return match[1] === "1";
@@ -139,8 +141,86 @@ export function createLinuxHubDriver(options: LinuxHubDriverOptions): HubDriver 
       return { ...state, execution: "drained", ...(memory !== undefined ? { memory } : {}) };
     } catch (error) { return { execution: "uncertain", ownerGone: false, externalStopped: false, reason: String(error instanceof Error ? error.message : error).slice(0, 1024) }; }
   }
+  /** Contained one-shot children still running, so closing the driver can kill them. */
+  const contained = new Set<{ directory: string; child: ChildProcess }>();
+  async function runContained(spec: HubContainedSpec): Promise<HubContainedResult> {
+    if (!path.isAbsolute(spec.executable) || spec.args.some((arg) => typeof arg !== "string" || arg.includes("\0"))) throw new Error("a contained child needs a fixed absolute executable and valid argv");
+    if (!/^[^\r\n\0]{1,256}$/.test(spec.startLine)) throw new Error("a contained child's start line must be one line");
+    if (![spec.timeoutMs, spec.maxStdoutBytes, spec.maxStderrBytes].every((n) => Number.isSafeInteger(n) && n > 0)) throw new Error("a contained child needs a positive timeout and output bounds");
+    const directory = path.join(root, `e-${randomUUID()}`);
+    const killGroup = async () => { await writeFile(path.join(directory, "cgroup.kill"), "1").catch(() => undefined); };
+    // Containment first: no child exists until its cgroup does, with its limits in place and its control files writable.
+    try {
+      await mkdir(directory);
+      await access(path.join(directory, "cgroup.procs"), constants.W_OK);
+      await access(path.join(directory, "cgroup.kill"), constants.W_OK);
+      await applyMemoryLimits(directory, { high: null, max: spec.memoryMax }, spec.memoryMax !== null);
+    } catch (error) {
+      await rmdir(directory).catch(() => undefined);
+      throw new HubContainmentUnavailable(`cannot create a cgroup under ${root}: ${String(error instanceof Error ? error.message : error).slice(0, 512)}`);
+    }
+    const child = spawn(spec.executable, spec.args, { cwd: spec.cwd, env: spec.env, stdio: ["pipe", "pipe", "pipe"], detached: false });
+    const entry = { directory, child };
+    contained.add(entry);
+    let stdout: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderr = Buffer.alloc(0);
+    let outputTooLarge = false;
+    let timedOut = false;
+    // After a kill the child must end within 10 s; past that the run is given up on (the cgroup stays, and the caller is told).
+    let giveUp = () => {};
+    const gaveUp = new Promise<undefined>((resolve) => { giveUp = () => { setTimeout(() => resolve(undefined), 10_000).unref(); }; });
+    const stop = () => { giveUp(); void killGroup(); child.kill("SIGKILL"); };
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (outputTooLarge) return;
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > spec.maxStdoutBytes) { outputTooLarge = true; stdout = []; stop(); return; }
+      stdout.push(chunk);
+    });
+    child.stderr.on("data", (chunk: Buffer) => { stderr = Buffer.concat([stderr, chunk]); if (stderr.length > spec.maxStderrBytes) stderr = stderr.subarray(stderr.length - spec.maxStderrBytes); });
+    child.stdin.on("error", () => { /* The child exited before it read its start line: its exit says why. */ });
+    const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => child.once("close", (code, signal) => resolve({ code, signal })));
+    // The group is swept the moment the child exits: a grandchild holding the pipes open must not outlive it.
+    child.once("exit", () => { void killGroup(); });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      try {
+        await new Promise<void>((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
+        if (!child.pid) throw new Error("the child has no PID");
+        const pid = String(child.pid);
+        // Moved before it is told to start: it is blocked on its stdin, so no work of its has run outside the cgroup.
+        await writeFile(path.join(directory, "cgroup.procs"), pid);
+        if (!(await readFile(path.join(directory, "cgroup.procs"), "utf8")).trim().split(/\s+/).includes(pid)) throw new Error("the child did not enter its cgroup");
+      } catch (error) {
+        stop();
+        await closed.catch(() => undefined);
+        throw new HubContainmentUnavailable(`the child could not be put in its cgroup: ${String(error instanceof Error ? error.message : error).slice(0, 512)}`);
+      }
+      timer = setTimeout(() => { timedOut = true; stop(); }, spec.timeoutMs);
+      child.stdin.end(`${spec.startLine}\n`);
+      const ended = await Promise.race([closed, gaveUp]);
+      if (ended === undefined) throw new Error("the contained child did not end after its cgroup was killed");
+      // Verified before the cgroup is removed: nothing of it may still run.
+      await killGroup();
+      for (let attempt = 0; attempt < 500; attempt++) {
+        if (!await populatedAt(directory)) break;
+        if (attempt === 499) throw new Error(`the contained child's cgroup ${directory} is still populated after cgroup.kill; it was left in place`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      const events = await readFile(path.join(directory, "memory.events"), "utf8").then(parseMemoryEvents, () => undefined);
+      await rmdir(directory).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+      return {
+        exitCode: ended.code, signal: ended.signal, stdout: outputTooLarge ? "" : Buffer.concat(stdout).toString("utf8"), stderrTail: stderr.toString("utf8"),
+        timedOut, outputTooLarge, oomKilled: events !== undefined && (events.oomKill > 0 || events.oomGroupKill > 0),
+      };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      contained.delete(entry);
+    }
+  }
   return {
     probe,
+    runContained,
     ...(options.settleInput ? { settleInput: options.settleInput } : {}),
     async prepare(launch, submission) {
       const directory = cgroup(launch);
@@ -226,6 +306,7 @@ export function createLinuxHubDriver(options: LinuxHubDriverOptions): HubDriver 
     async close() {
       for (const child of children.values()) child.control.destroy();
       children.clear();
+      for (const { directory, child } of contained) { await writeFile(path.join(directory, "cgroup.kill"), "1").catch(() => undefined); child.kill("SIGKILL"); }
     },
   };
 }

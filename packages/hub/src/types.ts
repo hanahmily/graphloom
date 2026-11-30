@@ -20,6 +20,44 @@ export interface HubExecutionObservation {
   memory?: HubLaunchMemory;
   reason?: string;
 }
+/** A one-shot child the hub runs in its own cgroup (docs/design-run-hub.md section 6.2, "contained one-shot children"). */
+export interface HubContainedSpec {
+  /** A fixed absolute executable; the arguments never go through a shell. */
+  executable: string;
+  args: string[];
+  cwd?: string;
+  /** The child's whole environment. */
+  env: NodeJS.ProcessEnv;
+  /**
+   * The one line written to the child's stdin once it is inside its cgroup, and then stdin ends. The child waits for it
+   * before doing any work (the same gated start as a launch's bootstrap), so nothing it does is outside the cgroup.
+   */
+  startLine: string;
+  /** The cgroup's `memory.max` in bytes (with `memory.oom.group=1`); null: no memory limit, and a host without the memory controller still runs it. */
+  memoryMax: number | null;
+  /** Wall clock after which the whole cgroup is killed (`cgroup.kill`). */
+  timeoutMs: number;
+  /** More stdout than this kills the cgroup and reports `outputTooLarge`. */
+  maxStdoutBytes: number;
+  /** The last this many bytes of stderr are kept. */
+  maxStderrBytes: number;
+}
+export interface HubContainedResult {
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  /** Empty when `outputTooLarge`. */
+  stdout: string;
+  stderrTail: string;
+  timedOut: boolean;
+  outputTooLarge: boolean;
+  /** The cgroup's `memory.events` `oom_kill` or `oom_group_kill` counted a kill. */
+  oomKilled: boolean;
+}
+/** The host cannot contain a one-shot child (no delegated cgroup, or no memory controller when a limit is asked): it is not run. */
+export class HubContainmentUnavailable extends Error {
+  constructor(message: string) { super(`containment unavailable: ${message}`); this.name = "HubContainmentUnavailable"; }
+}
+
 export interface HubDriver {
   /** Fail closed when managed execution cannot be contained and verified. */
   probe(context?: { lockPid: number }): Promise<void>;
@@ -41,6 +79,12 @@ export interface HubDriver {
    * that ended without reporting its end (docs/design-run-hub.md §8).
    */
   appendLog?(launch: HubLaunch, submission: HubSubmission, line: string): Promise<void>;
+  /**
+   * Runs one child to its end in its own cgroup, killed whole on a timeout or too much output, and reports how it ended. It
+   * holds no run slot. Fails closed: a host that cannot contain it throws HubContainmentUnavailable and nothing runs.
+   * A driver without this method cannot run one.
+   */
+  runContained?(spec: HubContainedSpec): Promise<HubContainedResult>;
   close?(): Promise<void>;
 }
 export interface OpenHubOptions {

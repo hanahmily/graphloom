@@ -6,13 +6,15 @@ durable store), the evaluator core, the runner-backed read host, the
 plugin-host `loopCandidates` callback and `graphloom loop evaluate` with its
 confined hook, and the first loop's graph, the [hub janitor](design-hub-janitor.md)
 (plugin `hub-janitor`, executors `graphloom.hub-maintenance`, repository mode
-`none`), and slice 1 of the hub-hosted timer ([section 15](#15-open-items)
-item 1): `graphloom loop add|list|status|rm`, which capture a definition in the
-hub and report it ([section 6.1](#61-storage-capture-and-routes-slice-1)).
-Not built: ticking (the janitor is scheduled by an operator's systemd timer
-for now, see the janitor design's
-[operating section](design-hub-janitor.md#9-operating-the-janitor)), `enable`,
-`disable`, `tick`, `unpark`, the sink, and the issue-fix hook. It extends the
+`none`), and slices 1 to 3 of the hub-hosted timer ([section 15](#15-open-items)
+item 1): `graphloom loop add|list|status|rm|enable|disable|tick|decisions|unpark`, which
+capture a definition in the hub, evaluate it in a contained child on request, and
+(for a loop enabled live) submit its starts to the hub
+([section 6.1](#61-storage-capture-routes-and-the-tick-path-slices-1-to-3)).
+Not built: the scheduler (nothing ticks on its own: the janitor is scheduled by an
+operator's systemd timer for now, see the janitor design's
+[operating section](design-hub-janitor.md#9-operating-the-janitor)), the global
+kill switch, rehearsal mode, and the issue-fix hook. It extends the
 [run hub](design-run-hub.md) and [`task new`](design-typescript-core.md#16-preparing-a-task-graphloom-task-new)
 without changing graph topology, acceptance or supervisor authority. Companions:
 [hub janitor](design-hub-janitor.md) (the first loop, implemented) and the
@@ -252,7 +254,7 @@ so the resolution order above (the loop file's `repo`, the runner config's
 manifest that declares `"optional"` is refused by the manifest check itself
 (only `required` and `none` exist).
 
-### 6.1 Storage, capture, routes and the tick path (slices 1 and 2)
+### 6.1 Storage, capture, routes and the tick path (slices 1 to 3)
 
 The hub keeps each loop in `<hub dir>/loops/<name>/` (mode 0700, every file
 written temp, fsync, rename):
@@ -261,8 +263,10 @@ written temp, fsync, rename):
 |---|---|
 | `definition.json` | The capture record: the definition as written, the sha256 of the source bytes, the source path, the loop dir, the **unresolved** plugin link `<loop dir>/plugins/<graph>`, the profile's name, source path and sha256, the bundle's manifest sha256 and version, the capture time |
 | `profile.json` | The profile's bytes as they were at `loop add` (at most 256 KiB, a JSON object) |
-| `loop.json` | The control file, schema `graphloom-loop-control-v1`: `enabled` (false when added) and `mode` (`live`); read strictly, no unknown property |
-| `state.json` | The loop store (generations, run ledger); `loop add` and a dry-run tick never write it, `unpark` does, `loop rm` keeps it |
+| `loop.json` | The control file, schema `graphloom-loop-control-v1`: `enabled` (false when added) and `mode` (`live`, or `dry-run`; `rehearsal` is slice 4's); read strictly, no unknown property. `loop enable` and `loop disable` rewrite it atomically and change nothing else |
+| `state.json` | The loop store (generations, run ledger of intents and runs); `loop add` and a dry-run tick never write it, a live tick, intent recovery and `unpark` do, `loop rm` keeps it |
+| `eval/` | Rebuilt for each evaluator run: `plugins/<graph>` linked to the tick's **resolved** bundle and a copy of `profile.json`; the evaluator child's `--out` |
+| `tasks/<sha256(key)[:16]>/` | One per start: `task.yaml`, `profile.json` (the config it names) and `plugins/<graph>` linked to the resolved bundle (0700; at most 5000 per loop); a graph with no repository takes this directory as its input, so the task has no `repo:` line |
 | `decisions.ndjson`, `ticks/` | The decision log and the tick files (below); `loop rm` keeps them |
 
 Every file the hub reads for a caller (the definition, the profile, the bundle's
@@ -326,19 +330,20 @@ forgets the loop and keeps `state.json`, so a loop added again does not reuse a
 generation; it keeps the decision log and the tick files too, and is refused (409)
 while a tick is in flight.
 
-**The tick path (slice 2: dry run only).** `POST /v1/loops/<name>/tick
-{"dryRun": true}` claims the loop's one tick slot (a second request while one runs
-is 409), checks the loop (404 unknown, 409 incomplete, 503 when the hub has no
-evaluator), answers **202 `{ tickId }`**, and runs the tick in the host, because a
-request times out after 30 s. The tick is read back at `GET
-/v1/loops/<name>/ticks/<tickId>`: `{ status: "running" }`, then `{ status: "done",
-tickId, dryRun, now, result, decisions, droppedDecisions, bundleDigest, version }`
-(or `failed` with an error). The host keeps the newest 50 finished ticks per loop
-(200 in all) in memory; after a restart a tick is read from its file. A request
-without `dryRun: true` is refused (400, `live ticks need the evaluator (not
-available yet)`): nothing submits, writes an intent, or ticks on a schedule yet.
-One tick:
+**The tick path.** `POST /v1/loops/<name>/tick {"dryRun": true|false}` (absent
+`dryRun` is a live tick) claims the loop's one tick slot (a second request while
+one runs is 409), checks the loop (404 unknown, 409 incomplete), answers **202
+`{ tickId }`**, and runs the tick in the host, because a request times out after
+30 s. A **live** tick (`dryRun: false`) is refused (409) unless the loop is
+enabled in mode `live`: a disabled loop, and one enabled with `--dry-run`, allow
+only dry-run ticks; 503 when the host cannot submit. The tick is read back at
+`GET /v1/loops/<name>/ticks/<tickId>`: `{ status: "running" }`, then `{ status:
+"done", tickId, dryRun, now, result, decisions, droppedDecisions, submissions?,
+bundleDigest, version }` (or `failed` with an error). The host keeps the newest 50
+finished ticks per loop (200 in all) in memory; after a restart a tick is read from
+its file. Nothing ticks on a schedule yet (slice 4). One tick:
 
+0. (live only) **recover** the loop's unfinished intents first (below);
 1. resolve the plugin link **once** (`realpath`; a link that does not resolve is
    `blocked: bundle missing`), read the manifest from the resolved directory and
    compare its digest with the captured one (section 11: `blocked: bundle changed
@@ -347,28 +352,77 @@ One tick:
    never the link**. When the evaluator returns, the link is resolved and hashed
    again: any change of path or digest (an identical copy elsewhere included) makes
    the tick `blocked: bundle changed during the tick`, the candidates are
-   discarded and never reach `tickDecisions`;
-2. ask the **injected evaluator** `evaluate(loop, now)` for an outcome
-   (`HubLoopsOptions.evaluate`; `serveHub`'s `loopEvaluate`). Production passes none
-   until slice 3, so a hub answers a tick with 503 `the loop evaluator is not wired
-   yet (slice 3)`; tests inject a stand-in. An evaluator that throws is a `blocked`
-   tick (`evaluator failed: ...`);
+   discarded and never reach `tickDecisions`, and nothing is started;
+2. ask the **evaluator** `evaluate(loop, now)` for an outcome. Production's is the
+   contained `__loop-evaluate` child (section 14.9); tests inject a stand-in
+   (`HubLoopsOptions.evaluate`, `serveHub`'s `loopEvaluate`). One that cannot run
+   (a driver that cannot contain it, a timeout, an OOM kill, too much or malformed
+   output, an exit it does not explain) is a `blocked` tick (`evaluator failed:
+   <reason>`); a hub built with no evaluator at all answers 503;
 3. `tickDecisions` (packages/loop, pure) maps the outcome: `candidates` go through
    `decide()` with the hub's answer for each candidate's run key (`Hub.lookupKey`,
    the same key scoping as `knowsKey`; a live state maps to queued, running or
    waiting, starting and stopping to running, paused to waiting, a tombstone to
-   archived), the loop's live count and today's starts, and the generations from
-   `LoopStore.peek`; `refused`, `blocked` and `deferred` outcomes are the tick's
-   result as they are. A candidate whose run key would exceed the hub's 256-byte
-   key limit is skipped with `run key too long`, never truncated, and spends no cap;
-4. write the tick's file, then append the log line; a failed append removes the
-   tick's file again. `ticks/` is checked with `lstat` first and created 0700 when
+   archived), the loop's live count and today's starts (abandoned intents are not
+   starts), and the generations from the loop store (`peek` for a dry run, the
+   writer-locked store for a live tick); `refused`, `blocked` and `deferred`
+   outcomes are the tick's result as they are. A candidate whose run key would
+   exceed the hub's 256-byte key limit is skipped with `run key too long`, never
+   truncated, and spends no cap;
+4. (live only) the **starts**, below;
+5. write the tick's file, then append the log line; a failed append removes a dry
+   run's tick file again (a live tick's file stays: its submissions happened).
+   `ticks/` is checked with `lstat` first and created 0700 when
    absent: a link or a non-directory there makes the tick
    `blocked: loop directory is not safe` (nothing is written through it, the
    evaluator is not asked), pruning deletes only regular files named like tick
    files and keeps the newest 50 **by file age** (never the file just written, so a
    clock that stepped back cannot prune the newest tick), and this module's stray
    `*.tmp` files older than a minute are removed at the start of a tick.
+
+**Live starts (slice 3).** The tick holds the loop's in-flight flag from before the
+first lookup through the last `started`, and the loop store's writer lock from its
+lookups on, so `unpark`, `rm`, `enable`, `disable` and another tick are refused (409)
+meanwhile (`disable` is refused, not waited for: a tick can take minutes, and a
+change that lands halfway would not be the one the tick started under). With
+decisions made:
+
+1. each `start` decision's task text is built and checked **without writing**: the
+   definition's `task.request` through `expandTaskRequest` and `composeLoopTask`
+   (written with `composeTask`, parsed back and compared field by field). A candidate
+   whose key or arguments hold a control character, or whose request is too long,
+   becomes `skip: unsafe candidate: ...` and the tick goes on (it frees no cap).
+   A loop whose definition has no `task` cannot be enabled live, and a live tick of
+   one is `blocked`;
+2. **preflight once**, against the first start's task, written to
+   `tasks/<sha256(key)[:16]>/` with its profile copy and `plugins/<graph>` link:
+   the hub's submit preflight (`hub submit`'s: the hub's doctor for the task in
+   the hub's environment, a pass cached 5 minutes). A failing (or crashing)
+   preflight is `blocked: preflight: <failing checks>`: every start is reported
+   `not started`, and **no intent and no submission** is made;
+3. for each start, in order: `intent(subject, key, now)` in the loop store (fsynced),
+   write the task directory again to the same bytes, `captureHubInput` on the task
+   (the hub's own intake, as `hub submit` does), the hub's own `submit` in process
+   with the key `loop:<name>:<subject>:<generation>` (through the same retention
+   guard as the submit route), then `started(key, runId)`. Any failure after the
+   intent **keeps the intent** for recovery, ends the tick (`blocked: start failed
+   for <key>: ...`) and reports the later candidates `not attempted`. The hub never
+   resumes, approves, cancels or archives a loop's runs, never passes
+   `--update-plugin`, writes no token into a task, and never submits after a failed
+   preflight, a blocked tick or a refused tick.
+
+**Recovery.** For each unfinished intent (no run id, not abandoned), the hub's key
+lookup (`lookupKey`, live or tombstone) says whether its submit landed: a key the hub
+holds is recorded `started` with the hub's run id; a key it does not hold is
+`abandoned` (`LoopStore.abandon`: the record stays as the audit of the attempt, is
+not counted as a start, no longer blocks `unpark`, and a later tick that starts the
+key again revives it). **Recovery never submits**: the content digest of a submission
+includes the task path, the bundle and the runtime, so a rebuilt task would conflict
+with the one that landed. It runs once when the hub starts, before the socket
+listens (`HubLoops.recover()`, which never throws: a loop it could not recover is
+reported and its live ticks `blocked: recovery failed`), and again at the start of
+every live tick of that loop. Each recovery is one line in the decision log
+(`result: recovered`, with `recovery: [{ key, action, runId? }]`).
 
 A dry-run tick **reads only**: it takes no store lock, writes no intent, creates no
 `state.json` and submits nothing.
@@ -379,9 +433,11 @@ A dry-run tick **reads only**: it takes no store lock, writes no intent, creates
 | `ticks/<tickId>.json` | The tick's full decisions and the evaluator's transcript (at most 1 MiB; over it the transcript is replaced by a note), written atomically, mode 0600; the newest 50 are kept. A tick id is `t-<UTC compact time>-<8 hex>` |
 
 A log line holds `tickId`, `at`, `dryRun`, `result` (`decided`, `refused`,
-`blocked` or `deferred`, with `reason` or `until`), the candidate, start and skip
-counts, the decisions (`subject`, `action`, `key`, `generation`, `reason`; never
-the task arguments), and the bundle's `bundleDigest` and `version`.
+`blocked`, `deferred` or, for a recovery line, `recovered`, with `reason` or
+`until`), the candidate, start and skip counts, the decisions (`subject`,
+`action`, `key`, `generation`, `reason`; never the task arguments), a live tick's
+`submissions` (`subject`, `key`, `submissionId`, `runId`), and the bundle's
+`bundleDigest` and `version`.
 
 **Unpark.** `POST /v1/loops/<name>/unpark {subject}` opens the store as its writer
 for the call, refuses (404) a subject the store never recorded, refuses (409) while
@@ -392,18 +448,22 @@ previousKey, key, generation, warnings? }`. The hub never resubmits the old key.
 When the old key's submission is `blocked` it can still be resumed, so the reply
 (and the CLI) warns and names `hub cancel <id>` to run first.
 
-**For slice 3 (live ticks), to keep:**
+**Still to keep for slice 4 (the scheduler):**
 
-- hold the in-flight flag from before the first lookup through every `submit` and
-  `started`, so a tick's lookups and its submissions are one step;
-- order per start `intent`, `submit`, `started`, with intent recovery before the
-  first tick (the hub's key lookup says whether a submit landed; never resubmit
-  while recovering);
 - build one key-to-submission map per tick from the hub's snapshot instead of a
   linear `lookupKey` scan per candidate;
 - the tick id's time part can repeat or step back with the clock; keep the id's
   random suffix and, if ids must order, add a monotonic counter (pruning already
   orders by file age, not by id).
+
+**Enable and disable.** `POST /v1/loops/<name>/enable {dryRun?}` sets `enabled: true`
+and mode `live` (plain) or `dry-run` (`dryRun: true`: the scheduler will tick the
+loop but only record decisions); `POST /v1/loops/<name>/disable` sets `enabled:
+false`. Both change only `loop.json`, atomically, are refused (409) for an incomplete
+loop and while a tick of the loop is in flight, and answer the loop's status. A loop
+without a `task` cannot be enabled live. `rehearsal` in the enable body is refused
+(`rehearsal mode comes in slice 4`). `loop add --replace` still sends a widened loop
+back to disabled.
 
 Routes, on the hub's socket (bodies are JSON, at most 64 KiB):
 
@@ -413,7 +473,9 @@ Routes, on the hub's socket (bodies are JSON, at most 64 KiB):
 | `POST /v1/loops` `{ definitionPath, replace? }` | Capture; `definitionPath` is absolute on the hub's machine and the hub reads it itself. 201 new, 200 unchanged or replaced, 400 refused, 404 no such file, 409 different definition or incomplete |
 | `GET /v1/loops/:name` | The status above |
 | `POST /v1/loops/:name/remove` | `{ name, removed, stateKept }`; 404 unknown, 409 tick in flight |
-| `POST /v1/loops/:name/tick` `{ dryRun: true }` | 202 `{ tickId }`; 400 without `dryRun: true`, 404 unknown, 409 incomplete or a tick in flight, 503 no evaluator |
+| `POST /v1/loops/:name/tick` `{ dryRun? }` | 202 `{ tickId }`; a live tick (`dryRun` false or absent) needs the loop enabled live; 404 unknown, 409 incomplete, disabled, not live or a tick in flight, 503 no evaluator or no submit path |
+| `POST /v1/loops/:name/enable` `{ dryRun? }` | The loop's status with `enabled: true`, mode `live` or `dry-run`; 400 `rehearsal` (slice 4), 404 unknown, 409 incomplete, a tick in flight, or no `task` for a live enable |
+| `POST /v1/loops/:name/disable` | The loop's status with `enabled: false`; 404 unknown, 409 incomplete or a tick in flight |
 | `GET /v1/loops/:name/ticks/:tickId` | The tick's status or result (above); 404 unknown, 400 a malformed id |
 | `GET /v1/loops/:name/decisions?limit=n` | `{ entries }`: the newest `n` log entries, newest first (`n` from 1 to 50, default 10), across the rotated file |
 | `POST /v1/loops/:name/unpark` `{ subject }` | `{ name, subject, previousKey, key, generation }`; 404 unknown loop or subject, 409 live key, tick in flight or incomplete |
@@ -443,9 +505,10 @@ Reuse the hub's semantics: the same key and task returns the same submission.
   operator unparks. An `observedState`-driven bump may follow with its own
   rules.
 - **Write-ahead order**: record `intent(subject, key)` in the loop store, fsync,
-  submit with that key, record `started(runId)`. Recovery replays intents: the
-  hub's key lookup answers whether the submit landed. This is the same
-  reconcile-before-retry rule the controller follows.
+  submit with that key, record `started(runId)`. Recovery settles intents: the
+  hub's key lookup answers whether the submit landed (`started`), and a key the
+  hub does not hold is `abandoned`, never resubmitted by recovery (section 6.1).
+  This is the same reconcile-before-retry rule the controller follows.
 - **Delivery is the graph's check** (section 5), not the loop's. The loop only
   guarantees the key: a graph refusal is a terminal no-op that keeps the key
   reserved, so it is not re-run each tick. Whether a closed-unmerged PR makes an
@@ -467,9 +530,9 @@ Reuse the hub's semantics: the same key and task returns the same submission.
 - **issue-fix tasks the loop writes carry `grants: sourceRepair: true`** (owner
   rule), supplied by the loop definition's `task.grants` (a task plan cannot set
   grants).
-- A new loop starts **disabled** and defaults to `--dry-run` until enabled.
+- A new loop starts **disabled**; `loop enable --dry-run` records decisions only, and a plain `loop enable` makes it live (its ticks submit runs).
 - Hard caps: `maxStartsPerTick`, `maxLiveRuns`, `maxStartsPerDay`; also a global
-  kill switch (`loop disable --all`).
+  kill switch (`loop disable --all`, slice 4: not built).
 - The loop never answers a run's approvals, resumes, or raises budgets. Stopped
   runs stay the supervisor's and operator's concern; the loop only counts them as
   live.
@@ -799,14 +862,52 @@ what a loop may read is visible to the operator.
 
 ### 14.9 Where it runs
 
-The evaluator is a CLI subcommand, so the hub runs it as a child and receives
-one JSON result. The hub core stays free of plugin code and GitHub vocabulary.
-Its containment is new work, not a reuse: the hub's other CLI children (the
-doctor, observe) are plain `execFile` calls inside the hub's own cgroup, and a
-launch child is spawned and then moved into its cgroup, which is safe only
-because its bootstrap waits for the hub's grant. The evaluator child needs its
-own cgroup with a memory limit (default 512M, a hub setting) and a kill on
-timeout.
+The evaluator is an internal CLI subcommand, so the hub runs it as a child and
+receives one JSON result. The hub core stays free of plugin code and GitHub
+vocabulary: the child loads the bundle, never the hub.
+
+**Built (slice 3): `runContained`.** The Linux hub driver's `runContained(spec)`
+runs one one-shot child in **its own cgroup** `<cgroupRoot>/e-<uuid>`, holding no run
+slot: it creates the cgroup, writes `memory.max` (default 512M, hub.json
+`loopEvaluatorMemory`; `max` for none) and `memory.oom.group=1` with the same
+`applyMemoryLimits` a launch uses, spawns the child, **moves it into the cgroup, and
+only then writes its start line** (the same gated start as a launch's bootstrap: the
+child blocks on stdin and does no work, reads no bundle and loads no config before
+the line, and exits when stdin ends without one). After a wall-clock timeout (6
+minutes) or more than 8 MiB of stdout the hub writes `cgroup.kill`, and after every
+run it kills the group again (a grandchild holding a pipe cannot outlive the child),
+verifies the cgroup is no longer populated, reads `memory.events` (`oom_kill`,
+`oom_group_kill`) and removes it. The result is `{ exitCode, signal, stdout,
+stderrTail (8 KiB), timedOut, outputTooLarge, oomKilled }`. It **fails closed**: a
+host without a writable delegated cgroup (or without the memory controller when a
+limit is asked) throws `containment unavailable`, nothing runs, and the tick is
+`blocked: evaluator failed: containment unavailable: ...`; a driver without the
+method is the same. `hub.json` `loopEvaluators` (1 to 8, default 1) caps the
+children running at once across all loops (a FIFO semaphore in the host); the
+evaluator's memory counts against the service's `MemoryMax`, which `hub service
+--limits` derives from the launch limits plus a fixed headroom, so a deployment that
+raises `loopEvaluators` or `loopEvaluatorMemory` should set `serviceMemoryMax`.
+**The statement that the hub's other CLI children (the doctor, observe, cleanup) run
+with the same memory limit and containment is false and stays so**: they are plain
+`execFile` calls inside the hub's own leaf cgroup. Only the evaluator child (and a
+launch's bootstrap, which is spawned and then moved, safe because it too waits for
+its grant) is contained this way.
+
+**The child, `graphloom __loop-evaluate`** (internal: in no help and no skill):
+`__loop-evaluate <graph> --out <dir> --profile <file> --now <iso> --bundle <resolved
+dir> --bundle-digest <sha256> --loop-name <name> --json`. It waits for the start
+line, then runs `loop evaluate` on `<out>/plugins/<graph>`, **refusing to start**
+unless that link resolves to `--bundle` (never another path, an identical copy
+included) and the manifest read there hashes to `--bundle-digest`. It prints exactly
+one line of JSON, `{ outcome, transcript }` (or `{ error }`), with `loop evaluate`'s
+exit codes (0 candidates, 1 could not run, 2 refused, 3 blocked, 4 deferred); the
+host checks the outcome against the exit code and bounds the candidates. `--loop-name`
+names the loop for the read host (it was the graph id). Its environment is the hub's
+run environment (the runner config's path, the read token its `github.tokenEnv` names)
+**without the variable `github.writeTokenEnv` names**, without the hub's socket and
+state variables; an unreadable runner config blocks the tick, since the write
+token's name would then be unknown. The hook child inside it stays bubblewrap-confined
+as below.
 
 **A host for read executors outside a run exists** (checked in
 `apps/graphloom/src/cli-runner.ts`, `apps/graphloom/test/github-runner.ts`):
@@ -888,15 +989,17 @@ runner grant and rehearsals.
 
 Remaining:
 
-1. **Hub-hosted timer** (slice 2 of 5 built). Built: the definition's `task`
+1. **Hub-hosted timer** (slice 3 of 5 built). Built: the definition's `task`
    field, the on-disk layout, capture and status, and `loop add|list|status|rm`
    through the hub's routes (slice 1); the dry-run tick path with an injected
    evaluator, `Hub.lookupKey` and `Hub.countLive`, the decision log and tick
-   files, `loop tick --dry-run|decisions|unpark` (slice 2, section 6.1). Next, in
-   order: (3) the real
-   evaluator child, task building, preflight, the submit sink and intent
-   recovery; (4) the scheduler, `enable`/`disable`, the kill switch and
-   rehearsal mode; (5) the janitor as the first loop and its migration off the
+   files, `loop tick --dry-run|decisions|unpark` (slice 2, section 6.1); the real
+   evaluator as a contained child (`runContained`, `__loop-evaluate`, section
+   14.9), live ticks with write-ahead intents, task building, preflight, the
+   in-process submit and startup recovery, and a flag-only `loop enable|disable`
+   (slice 3). Next, in order: (4) the scheduler, the kill switch and rehearsal
+   mode (a separate store `loops/<name>/rehearsal/state.json`, submitting with
+   rehearsal settings); (5) the janitor as the first loop and its migration off the
    systemd timer. Until then the janitor runs from an operator's systemd timer
    that submits the day's key
    ([operating the janitor](design-hub-janitor.md#9-operating-the-janitor)).

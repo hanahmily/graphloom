@@ -28,6 +28,7 @@ import { doctorReport, formatDoctor, taskProfile, type TaskInputs } from "./doct
 import { describeTask } from "./rehearsal.js";
 import { SANDBOX_USAGE, sandboxCommand } from "./sandbox.js";
 import { loopCommand, LOOP_USAGE } from "./loop-cli.js";
+import { loopEvaluateChild } from "./loop-evaluate-child.js";
 import { parseTaskNewArgs, taskNew, TASK_NEW_USAGE } from "./task-new.js";
 import { SESSION_USAGE, sessionCommand } from "./session.js";
 import { locateRun } from "./run-ref.js";
@@ -53,6 +54,8 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
   // The operator resumes a hub run through its hub, so the blockers its graph writes name that command (RunView.resumeCommand).
   const managed = launch === undefined ? undefined : { ...launch, grant: { ...launch.grant, resumeCommand: `graphloom hub resume ${launch.grant.submissionId}` } };
   if (cmd === "hub") { process.exitCode = await hubCommand(args.slice(1)); return; }
+  // Internal, not in --help: the hub runs it contained in its own cgroup (docs/design-loop.md section 14.9).
+  if (cmd === "__loop-evaluate") { process.exitCode = await loopEvaluateChild(args.slice(1)); return; }
   if (cmd === "__hub-capabilities") { console.log(JSON.stringify({ managedProtocol: 1, executionObservation: 1, monitorSchema: 1, runtime: selfInstall().record })); return; }
   if (cmd === "__hub-managed") { await managedMain(args.slice(1), main); return; }
   if (cmd === "__hub-observe") {
@@ -857,14 +860,15 @@ request: pr-review owner/repo#N --repo <clone> --profile <name>), validates the 
 the refs under refs/graphloom/<graph>/ over https with no hook or user configuration, and writes the task.
 --dry-run prints the plan and the task and changes nothing; --force replaces an existing task file.
 
-loop add|list|status|rm|tick|decisions|unpark keep a loop's definition in the run hub (they talk to its socket; --socket names another). add captures a
+loop add|list|status|rm|enable|disable|tick|decisions|unpark keep a loop's definition in the run hub (they talk to its socket; --socket names another). add captures a
 JSON definition file: the definition, a copy of its profile, and the manifest digest and version of the bundle at <the file's
-directory>/plugins/<graph>, which must declare a loop key and repository "none". A new loop is disabled and nothing ticks it yet.
+directory>/plugins/<graph>, which must declare a loop key and repository "none". A new loop is disabled and nothing ticks it on a schedule yet.
 The same file again changes nothing; a different one for the same name needs --replace, which also repairs an add that did not
 finish. status shows the definition digest, whether the bundle is unchanged, changed or missing since the capture, today's starts, live runs, the subjects' generations and their latest decision. rm keeps the loop's state.json, so a loop added again does not reuse a generation.
-tick --dry-run evaluates a loop once and prints what it would start or skip, writing no intent and submitting nothing (a tick without
---dry-run is not available yet); decisions prints the hub's decision log; unpark bumps a subject's generation. --json prints
-the hub's reply. See graphloom loop --help.
+enable [--dry-run] and disable flip a loop's flag (enable makes it live, --dry-run records decisions only). tick --dry-run evaluates a loop
+once and prints what it would start or skip, writing no intent and submitting nothing; tick (live, for a loop enabled live)
+settles unfinished intents, evaluates in the hub's contained child, preflights, and submits each start to the hub under its loop key;
+decisions prints the hub's decision log; unpark bumps a subject's generation. --json prints the hub's reply. See graphloom loop --help.
 
 loop evaluate runs a graph's loopCandidates hook (the manifest's loop key names the reads it may ask for, run with the runner
 config's read token) in a bubblewrap sandbox (no network, no home, no credentials; it refuses where bubblewrap is not usable)

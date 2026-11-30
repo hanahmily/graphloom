@@ -2,11 +2,11 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, mkdir, readdir, realpath, rmdir, unlink } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readlink, realpath, rmdir, symlink, unlink } from "node:fs/promises";
 import path from "node:path";
 import { IntakeError, parseTaskYaml } from "@graphloom/controller";
-import { atomicWrite, hasControlCharacter, LoopDefinitionError, LoopStore, mapHubState, parseLoopDefinition, runKey, tickDecisions, type Decision, type EvaluateOutcome, type LoopDefinition, type TickResult } from "@graphloom/loop";
-import type { HubKeyLookup } from "@graphloom/sdk";
+import { atomicWrite, expandTaskRequest, hasControlCharacter, LoopDefinitionError, LoopStore, mapHubState, parseLoopDefinition, runKey, TaskRequestError, tickDecisions, type Decision, type EvaluateOutcome, type LoopDefinition, type TickResult } from "@graphloom/loop";
+import type { HubInput, HubKeyLookup } from "@graphloom/sdk";
 import { HubHttpError } from "./hub-client.js";
 import { appendDecisionLog, clip, KEPT_TICK_FILES, MAX_LOG_LINE_BYTES, MAX_LOGGED_DECISIONS, prepareTicksDirectory, readDecisionLog, readTickFile, removeTickFile, TICK_ID, UnsafeLoopDirectoryError, writeTickFile } from "./loop-log.js";
 import { loopManifest } from "./loop-cli.js";
@@ -132,11 +132,23 @@ export interface HubLoopsOptions {
    * host built without it answers a tick with 503, and tests inject a stand-in.
    */
   evaluate?: (loop: LoopEvaluationRequest, now: string) => Promise<EvaluateOutcome>;
+  /**
+   * What a live tick does with a start (docs/design-loop.md section 7): `captureInput` reads a composed task as `hub submit`
+   * does, `preflight` is the hub's submit preflight for a task (it answers the failing checks, or a passing note), and
+   * `submit` is the hub's own submit with the loop's key (in process). A host without all three answers a live tick with 503.
+   */
+  captureInput?: (taskFile: string) => Promise<HubInput>;
+  preflight?: (taskFile: string) => Promise<{ ok: true; note: string } | { ok: false; failures: string[] }>;
+  submit?: (input: HubInput, key: string) => Promise<{ id: string; runId: string }>;
+  /** Test seam: called after each step of a live start (`intent`, `task`, `captured`, `submitted`, `started`); a throw there stops the tick as a crash at that point would. */
+  afterStep?: (step: LiveStep, key: string) => void | Promise<void>;
   /** Test seam for the tick id's random part. */
   random?: () => string;
   /** Test seam: called after each capture file is durable, so a test can stop the capture between files. */
   afterWrite?: (file: CaptureFile, name: string) => void | Promise<void>;
 }
+
+export type LiveStep = "intent" | "task" | "captured" | "submitted" | "started";
 
 /** What the evaluator is given about a loop. */
 export interface LoopEvaluationRequest {
@@ -171,11 +183,17 @@ export interface TickReport {
   /** At most 500 (the evaluator's candidate cap) and shortened to fit a log line; `droppedDecisions` counts the rest. */
   decisions: LoggedDecision[];
   droppedDecisions: number;
+  /** The submissions a live tick created, in order (never present for a dry run). */
+  submissions?: LiveSubmission[];
   bundleDigest?: string;
   version?: string;
   /** Why the bundle could not be used, when `result` is the bundle's. */
   detail?: string;
 }
+export interface LiveSubmission { subject: string; key: string; submissionId: string; runId: string }
+/** What startup (or pre-tick) recovery decided for one unfinished intent. */
+export interface RecoveryEntry { loop: string; key: string; action: "started" | "abandoned"; runId?: string; submissionId?: string }
+export interface RecoveryReport { recovered: RecoveryEntry[]; errors: Array<{ loop: string; error: string }> }
 export type TickStatusReply = ({ status: "running"; tickId: string; startedAt: string }) | ({ status: "done" } & TickReport) | { status: "failed"; tickId: string; error: string };
 export interface LoopDecisionsReply { entries: unknown[] }
 export interface LoopUnparkReply {
@@ -189,7 +207,7 @@ export interface HubLoops {
   listLoops(): Promise<{ loops: LoopSummary[] }>;
   loopStatus(name: string): Promise<LoopStatusReply>;
   removeLoop(name: string): Promise<LoopRemoveReply>;
-  /** One tick, awaited. Slice 2 runs dry only: a call without `dryRun: true` is refused. */
+  /** One tick, awaited. A live tick (`dryRun: false`) needs the loop enabled live and recovers its unfinished intents first. */
   tickLoop(name: string, options: { dryRun: boolean; now?: string }): Promise<TickReport>;
   /** Starts a tick and returns its id; the result is read with `tickStatus`. One tick per loop: a second is 409. */
   startTick(name: string, options: { dryRun: boolean }): Promise<{ tickId: string }>;
@@ -197,11 +215,21 @@ export interface HubLoops {
   decisions(name: string, limit: number): Promise<LoopDecisionsReply>;
   /** Bumps a subject's generation so its next run key is new (docs/design-loop.md section 7). */
   unpark(name: string, subject: string): Promise<LoopUnparkReply>;
+  /** Flag-only: `live` (plain) or `dry-run` mode. Refused for an incomplete loop and while a tick is in flight. */
+  enableLoop(name: string, options: { dryRun: boolean }): Promise<LoopStatusReply>;
+  disableLoop(name: string): Promise<LoopStatusReply>;
+  /**
+   * Startup recovery: for every loop's unfinished intents, a key the hub holds (live or archived) is recorded as started, and a
+   * key it does not hold is abandoned. Never submits. Run once when the hub starts, before any tick; a live tick also recovers
+   * its own loop first. Never throws: a loop it could not recover is in `errors`.
+   */
+  recover(): Promise<RecoveryReport>;
 }
 
 const MAX_TICK_RECORDS = 200;
 const MAX_SUBJECT_CHARS = 512;
-export const LIVE_TICKS_REFUSED = "live ticks need the evaluator (not available yet)";
+/** The most task directories a loop keeps (one per start); past it a live tick is blocked until the operator prunes `tasks/`. */
+const MAX_TASK_DIRECTORIES = 5000;
 
 const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 const errno = (error: unknown) => (error as NodeJS.ErrnoException).code;
@@ -435,7 +463,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     try {
       const state = await LoopStore.peek(path.join(root, name));
       const today = now().toISOString().slice(0, 10);
-      startsToday = Object.values(state.submissions).filter((r) => r.intentAt.startsWith(today)).length;
+      startsToday = Object.values(state.submissions).filter((r) => r.abandonedAt === undefined && r.intentAt.startsWith(today)).length;
       generations = { ...state.generations };
     } catch (error) { stateError = (error instanceof Error ? error.message : String(error)).slice(0, 1024); }
     let liveRuns: number | null = null;
@@ -511,10 +539,11 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
   /** Claims the loop's one tick slot, checks the loop can tick, and returns the tick's id and its run. */
   async function begin(name: string, tickOptions: { dryRun: boolean; now?: string }): Promise<{ tickId: string; startedAt: string; run: () => Promise<TickReport> }> {
     checkedName(name);
-    if (tickOptions.dryRun !== true) bad(LIVE_TICKS_REFUSED);
+    const live = tickOptions.dryRun !== true;
     if (inflight.has(name)) bad(`loop ${name} already has a tick in flight (${inflight.get(name)!.tickId})`, 409);
     const startedAt = tickOptions.now ?? instant(now());
     const tickId = `t-${startedAt.replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")}-${random()}`;
+    // Held from before the first lookup through the last `started`: nothing else (unpark, rm, enable, disable) touches the loop meanwhile.
     inflight.set(name, { tickId, startedAt });
     let loaded: Loaded;
     try {
@@ -523,12 +552,152 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       if (loaded.kind === "incomplete") bad(`loop ${name} is incomplete (${loaded.reason}); add it again with --replace to repair it`, 409);
       if (!wired) bad(EVALUATOR_UNWIRED, 503);
       if (options.hub === undefined) bad("this host has no hub to look run keys up in", 503);
+      if (live) {
+        const control = (loaded as Extract<Loaded, { kind: "complete" }>).control;
+        if (!control.enabled) bad(`loop ${name} is disabled: a live tick needs graphloom loop enable ${name} (graphloom loop tick --dry-run ${name} works on a disabled loop)`, 409);
+        if (control.mode === "rehearsal") bad("rehearsal mode comes in slice 4", 409);
+        if (control.mode !== "live") bad(`loop ${name} is enabled in ${control.mode} mode, which only records decisions: a live tick needs graphloom loop enable ${name} without --dry-run`, 409);
+        if (options.submit === undefined || options.captureInput === undefined || options.preflight === undefined) bad("this host cannot submit runs, so it cannot run a live tick", 503);
+      }
     } catch (error) { inflight.delete(name); throw error; }
     const complete = loaded as Extract<Loaded, { kind: "complete" }>;
-    return { tickId, startedAt, run: async () => { try { return await runTick(name, complete, tickId, startedAt); } finally { inflight.delete(name); } } };
+    return { tickId, startedAt, run: async () => { try { return await runTick(name, complete, tickId, startedAt, live); } finally { inflight.delete(name); } } };
   }
 
-  async function runTick(name: string, loaded: Extract<Loaded, { kind: "complete" }>, tickId: string, at: string): Promise<TickReport> {
+  /** The request and the task.yaml text for one start, checked and not written: a candidate with a control character (or an oversized request) is `unsafe`. */
+  function planTask(definition: LoopDefinition, record: CaptureRecord, decision: Extract<Decision, { action: "start" }>): { ok: true; text: string } | { ok: false; reason: string } {
+    const task = definition.task!;
+    try {
+      const request = expandTaskRequest(task.request, { key: decision.subject, args: decision.taskArgs });
+      return { ok: true, text: composeLoopTask({ graph: definition.graph, request, config: "profile.json", ...(task.grants !== undefined ? { grants: task.grants } : {}) }) };
+    } catch (error) {
+      if (error instanceof TaskRequestError || error instanceof Refused) return { ok: false, reason: clip(`unsafe candidate: ${error.message}`) };
+      throw error;
+    }
+  }
+
+  /**
+   * `loops/<name>/tasks/<sha256(key)[:16]>/`: task.yaml, a copy of the profile and `plugins/<graph>` linked to the pinned bundle,
+   * so intake reads the task like any other (a graph with no repository takes the directory as its input). Written again to
+   * the same bytes when a retry builds it twice.
+   */
+  async function writeTask(name: string, definition: LoopDefinition, bundle: PinnedBundle, key: string, text: string): Promise<string> {
+    const directory = path.join(root, name);
+    const tasks = path.join(directory, "tasks");
+    await mkdir(tasks, { recursive: true, mode: 0o700 });
+    const stat = await lstat(tasks);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`${tasks} is not a plain directory`);
+    const dir = path.join(tasks, sha256(key).slice(0, 16));
+    if (await lstat(dir).then(() => false, () => true) && (await readdir(tasks)).length >= MAX_TASK_DIRECTORIES) throw new Error(`the loop keeps ${MAX_TASK_DIRECTORIES} task directories, the most; remove old ones under ${tasks}`);
+    await mkdir(path.join(dir, "plugins"), { recursive: true, mode: 0o700 });
+    const link = path.join(dir, "plugins", definition.graph);
+    const current = await readlink(link).catch(() => undefined);
+    if (current !== bundle.path) {
+      if (current !== undefined) await unlink(link);
+      await symlink(bundle.path, link, "dir");
+    }
+    await copyFile(path.join(directory, "profile.json"), path.join(dir, "profile.json"));
+    const file = path.join(dir, "task.yaml");
+    await atomicWrite(file, text);
+    return file;
+  }
+
+  /**
+   * What recovery found for each unfinished intent of `name`, with the store already open: a key the hub holds is recorded as
+   * started, a key it does not hold is abandoned (its submit never landed). Never submits.
+   */
+  async function recoverStore(name: string, store: LoopStore, at: string): Promise<RecoveryEntry[]> {
+    const hub = options.hub!;
+    const entries: RecoveryEntry[] = [];
+    for (const intent of store.recover()) {
+      const found = hub.lookupKey(intent.key, false);
+      if (found !== undefined) {
+        await store.started(intent.key, found.runId);
+        entries.push({ loop: name, key: intent.key, action: "started", runId: found.runId, submissionId: found.id });
+      } else {
+        await store.abandon(intent.key, at);
+        entries.push({ loop: name, key: intent.key, action: "abandoned" });
+      }
+    }
+    return entries;
+  }
+  async function logRecovery(name: string, at: string, entries: RecoveryEntry[]): Promise<void> {
+    const tickId = `t-${at.replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")}-${random()}`;
+    await appendDecisionLog(path.join(root, name), {
+      tickId, at, dryRun: false, result: { kind: "recovered" }, candidates: 0, started: 0, skipped: 0, decisions: [], droppedDecisions: 0,
+      recovery: entries.slice(0, 200).map((e) => ({ key: clip(e.key, 600), action: e.action, ...(e.runId !== undefined ? { runId: e.runId } : {}) })),
+    });
+  }
+
+  /** Starts turned into skips with `reason`: the tick did not get as far as starting them. */
+  const skipStarts = (decisions: Decision[], reason: string): Decision[] => decisions.map((d): Decision => d.action === "start" ? { action: "skip", subject: d.subject, key: d.key, generation: d.generation, reason } : d);
+
+  /**
+   * The live half of a tick (docs/design-loop.md section 7), for decisions that are already made: validate every candidate's
+   * task text, preflight the first start once, then for each start intent (fsynced) -> task files -> captured input -> the hub's
+   * submit with the loop's key -> started. A failure after an intent leaves it for recovery and ends the tick; nothing is
+   * submitted after a failed preflight or a blocked tick.
+   */
+  async function liveStarts(args: { name: string; loaded: Extract<Loaded, { kind: "complete" }>; bundle: PinnedBundle; store: LoopStore; decisions: Decision[]; at: string }): Promise<{ decisions: Decision[]; result: TickResultView; submissions: LiveSubmission[] }> {
+    const { name, loaded, bundle, store, at } = args;
+    const { definition, record } = loaded;
+    const blocked = (reason: string, decisions: Decision[], why: string): { decisions: Decision[]; result: TickResultView; submissions: LiveSubmission[] } => ({ decisions: skipStarts(decisions, why), result: { kind: "blocked", reason: clip(reason) }, submissions: [] });
+    let decisions = args.decisions;
+    if (decisions.every((d) => d.action === "skip")) return { decisions, result: { kind: "decided" }, submissions: [] };
+    if (definition.task === undefined) return blocked("the loop's definition has no task template (task.request), so a live tick cannot build a submission", decisions, "not started: the loop has no task template");
+    // Checked before anything is written: a candidate whose text cannot be a safe task is skipped, never half-started.
+    const texts = new Map<string, string>();
+    decisions = decisions.map((d): Decision => {
+      if (d.action !== "start") return d;
+      const plan = planTask(definition, record, d);
+      if (!plan.ok) return { action: "skip", subject: d.subject, key: d.key, generation: d.generation, reason: plan.reason };
+      texts.set(d.key, plan.text);
+      return d;
+    });
+    const starts = decisions.filter((d): d is Extract<Decision, { action: "start" }> => d.action === "start");
+    if (starts.length === 0) return { decisions, result: { kind: "decided" }, submissions: [] };
+
+    // Preflight, once, against the first start's task, before any intent.
+    let firstFile: string;
+    try { firstFile = await writeTask(name, definition, bundle, starts[0]!.key, texts.get(starts[0]!.key)!); }
+    catch (error) { return blocked(`could not write the task: ${error instanceof Error ? error.message : String(error)}`, decisions, "not started: the task could not be written"); }
+    let verdict: Awaited<ReturnType<NonNullable<HubLoopsOptions["preflight"]>>>;
+    try { verdict = await options.preflight!(firstFile); }
+    catch (error) { return blocked(`preflight: ${error instanceof Error ? error.message : String(error)}`, decisions, "not started: preflight could not run"); }
+    if (!verdict.ok) return blocked(`preflight: ${verdict.failures.join("; ")}`, decisions, "not started: preflight failed");
+
+    const created: LiveSubmission[] = [];
+    const out: Decision[] = [];
+    let failure: string | undefined;
+    const step = async (point: LiveStep, key: string) => { await options.afterStep?.(point, key); };
+    for (const d of decisions) {
+      if (d.action !== "start") { out.push(d); continue; }
+      if (failure !== undefined) { out.push({ action: "skip", subject: d.subject, key: d.key, generation: d.generation, reason: "not attempted: an earlier start failed" }); continue; }
+      let submitted: { id: string; runId: string } | undefined;
+      try {
+        await store.intent(d.subject, d.key, at);
+        await step("intent", d.key);
+        const file = await writeTask(name, definition, bundle, d.key, texts.get(d.key)!);
+        await step("task", d.key);
+        const input = await options.captureInput!(file);
+        await step("captured", d.key);
+        submitted = await options.submit!(input, d.key);
+        await step("submitted", d.key);
+        await store.started(d.key, submitted.runId);
+        created.push({ subject: d.subject, key: d.key, submissionId: submitted.id, runId: submitted.runId });
+        out.push(d);
+        await step("started", d.key);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        failure ??= `${d.key}: ${message}`;
+        // A submission that landed is reported as started even when what came after it failed; otherwise the intent stays for recovery.
+        out.push(submitted !== undefined && created.some((c) => c.key === d.key) ? d : { action: "skip", subject: d.subject, key: d.key, generation: d.generation, reason: clip(`start failed: ${message}; its intent is kept and recovery decides`) });
+      }
+    }
+    return { decisions: out, result: failure === undefined ? { kind: "decided" } : { kind: "blocked", reason: clip(`start failed for ${failure}`) }, submissions: created };
+  }
+
+  async function runTick(name: string, loaded: Extract<Loaded, { kind: "complete" }>, tickId: string, at: string, live: boolean): Promise<TickReport> {
     const { record, definition } = loaded;
     const directory = path.join(root, name);
     const hub = options.hub!;
@@ -543,11 +712,24 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     catch (error) { detail = clip(error instanceof Error ? error.message : String(error)); }
     let result: TickResultView = { kind: "blocked", reason: "no result" };
     let decisions: Decision[] = [];
+    let submissions: LiveSubmission[] = [];
     let transcript: unknown;
     let candidates = 0;
+    // A live tick starts from a recovered loop: unfinished intents of an earlier tick are settled before anything is looked up.
+    let recoveryFailed: string | undefined;
+    if (live && unsafe === undefined && bundle !== undefined && bundle.manifestDigest === record.bundle.manifestDigest) {
+      try {
+        const store = await LoopStore.open(directory);
+        try {
+          const entries = await recoverStore(name, store, at);
+          if (entries.length > 0) await logRecovery(name, at, entries).catch(() => undefined);
+        } finally { await store.close(); }
+      } catch (error) { recoveryFailed = clip(`recovery failed: ${error instanceof Error ? error.message : String(error)}`); }
+    }
     if (unsafe !== undefined) result = { kind: "blocked", reason: unsafe };
     else if (bundle === undefined) result = { kind: "blocked", reason: "bundle missing" };
     else if (bundle.manifestDigest !== record.bundle.manifestDigest) result = { kind: "blocked", reason: "bundle changed since add (loop add --replace to accept)" };
+    else if (recoveryFailed !== undefined) result = { kind: "blocked", reason: recoveryFailed };
     else {
       let outcome: EvaluateOutcome | undefined;
       try {
@@ -565,28 +747,48 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       if (outcome !== undefined) {
         transcript = outcome.transcript;
         if (outcome.kind === "candidates") candidates = outcome.candidates.length;
-        const peeked = await LoopStore.peek(directory).then((state) => ({ state }), (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
-        if ("error" in peeked) result = { kind: "blocked", reason: clip(`state.json unreadable: ${peeked.error}`) };
-        else {
-          const today = at.slice(0, 10);
-          const startsToday = Object.values(peeked.state.submissions).filter((r) => r.intentAt.startsWith(today)).length;
-          const decided: TickResult = tickDecisions({
-            loop: definition, now: at, outcome,
-            lookup: (key) => { const found = hub.lookupKey(key, false); return found === undefined ? undefined : { ...(found.state !== undefined ? { state: found.state } : {}), archived: found.archived }; },
-            generations: peeked.state.generations, liveRunCount: hub.countLive(`loop:${name}:`), startsToday,
-          });
-          if (decided.kind === "decided") { decisions = decided.decisions; result = { kind: "decided" }; }
-          else if (decided.kind === "deferred") result = { kind: "deferred", reason: clip(decided.reason), until: decided.until };
-          else result = { kind: decided.kind, reason: clip(decided.reason) };
-        }
+        // A live tick holds the loop's writer lock from its lookups through its last `started`; a dry run only reads.
+        let store: LoopStore | undefined;
+        try {
+          const read = live
+            ? await LoopStore.open(directory).then((opened) => { store = opened; return { state: opened.snapshot() }; }, (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
+            : await LoopStore.peek(directory).then((state) => ({ state }), (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
+          if ("error" in read) result = { kind: "blocked", reason: clip(`state.json unreadable: ${read.error}`) };
+          else {
+            const today = at.slice(0, 10);
+            const startsToday = Object.values(read.state.submissions).filter((r) => r.abandonedAt === undefined && r.intentAt.startsWith(today)).length;
+            const decided: TickResult = tickDecisions({
+              loop: definition, now: at, outcome,
+              lookup: (key) => { const found = hub.lookupKey(key, false); return found === undefined ? undefined : { ...(found.state !== undefined ? { state: found.state } : {}), archived: found.archived }; },
+              generations: read.state.generations, liveRunCount: hub.countLive(`loop:${name}:`), startsToday,
+            });
+            if (decided.kind === "decided") {
+              decisions = decided.decisions;
+              result = { kind: "decided" };
+              if (store !== undefined) {
+                const done = await liveStarts({ name, loaded, bundle, store, decisions, at });
+                decisions = done.decisions; result = done.result; submissions = done.submissions;
+              } else if (definition.task !== undefined) {
+                // A dry run reports a candidate that a live tick would skip as unsafe, with nothing written.
+                decisions = decisions.map((d): Decision => {
+                  if (d.action !== "start") return d;
+                  const plan = planTask(definition, record, d);
+                  return plan.ok ? d : { action: "skip", subject: d.subject, key: d.key, generation: d.generation, reason: plan.reason };
+                });
+              }
+            }
+            else if (decided.kind === "deferred") result = { kind: "deferred", reason: clip(decided.reason), until: decided.until };
+            else result = { kind: decided.kind, reason: clip(decided.reason) };
+          }
+        } finally { await store?.close(); }
       }
     }
     // The log line stays within 64 KiB: at most 500 decisions, fewer when their text is long.
     const all = decisions.map(logged);
     let kept = all.slice(0, MAX_LOGGED_DECISIONS);
     const entry = (shown: LoggedDecision[]) => ({
-      tickId, at, dryRun: true, result, candidates, started: decisions.filter((d) => d.action === "start").length, skipped: decisions.filter((d) => d.action === "skip").length,
-      decisions: shown, droppedDecisions: all.length - shown.length,
+      tickId, at, dryRun: !live, result, candidates, started: decisions.filter((d) => d.action === "start").length, skipped: decisions.filter((d) => d.action === "skip").length,
+      decisions: shown, droppedDecisions: all.length - shown.length, ...(live ? { submissions: submissions.slice(0, 100) } : {}),
       ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
     });
     while (kept.length > 0 && Buffer.byteLength(JSON.stringify(entry(kept))) + 1 > MAX_LOG_LINE_BYTES) kept = kept.slice(0, Math.floor(kept.length / 2));
@@ -598,12 +800,29 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     if (wroteFile) await writeTickFile(directory, tickId, file);
     // A tick whose log line could not be written did not happen: its file goes too, so a restart never reads it back as done.
     try { await appendDecisionLog(directory, line); }
-    catch (error) { if (wroteFile) await removeTickFile(directory, tickId); throw error; }
+    catch (error) { if (wroteFile && !live) await removeTickFile(directory, tickId); throw error; }
     const report: TickReport = {
-      tickId, dryRun: true, now: at, result, decisions: kept, droppedDecisions: all.length - kept.length,
+      tickId, dryRun: !live, now: at, result, decisions: kept, droppedDecisions: all.length - kept.length, ...(live ? { submissions } : {}),
       ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
     };
     return report;
+  }
+
+  /** The control file rewritten (atomically) when `change` returns a new control; refused for an incomplete loop and while a tick is in flight. */
+  async function setControl(name: string, change: (loaded: Extract<Loaded, { kind: "complete" }>) => LoopControl): Promise<LoopStatusReply> {
+    const directory = checkedName(name);
+    return withLock(name, async () => {
+      const loaded = await load(name);
+      if (loaded.kind === "absent") return bad(`unknown loop ${name}`, 404);
+      if (loaded.kind === "incomplete") return bad(`loop ${name} is incomplete (${loaded.reason}); add it again with --replace to repair it`, 409);
+      // Refused, not waited for: a tick can take minutes, and a change that lands halfway would not be the one the tick started under.
+      if (inflight.has(name)) return bad(`loop ${name} has a tick in flight (${inflight.get(name)!.tickId}); change it when the tick has finished`, 409);
+      const control = change(loaded);
+      if (control.enabled !== loaded.control.enabled || control.mode !== loaded.control.mode) await atomicWrite(path.join(directory, "loop.json"), `${JSON.stringify(control, null, 2)}\n`);
+      const stored = await load(name);
+      if (stored.kind !== "complete") return bad(`loop ${name} was written but does not read back: ${stored.kind === "incomplete" ? stored.reason : "absent"}`, 500);
+      return statusOf(name, stored);
+    });
   }
 
   return {
@@ -684,6 +903,40 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           return { name, subject, previousKey, key: runKey(name, subject, generation), generation, ...(warnings.length > 0 ? { warnings } : {}) };
         } finally { await store.close(); }
       });
+    },
+
+    async enableLoop(name, enableOptions) {
+      return setControl(name, ({ definition, control }) => {
+        if (!enableOptions.dryRun && definition.task === undefined) bad(`loop ${name} has no task template (task.request in its definition), so it cannot run live; enable it with --dry-run, or add a task and add the loop again with --replace`, 409);
+        return { ...control, enabled: true, mode: enableOptions.dryRun ? "dry-run" : "live" };
+      });
+    },
+
+    async disableLoop(name) {
+      return setControl(name, ({ control }) => ({ ...control, enabled: false }));
+    },
+
+    async recover() {
+      const report: RecoveryReport = { recovered: [], errors: [] };
+      if (options.hub === undefined || !await ensureRoot(false)) return report;
+      for (const name of (await readdir(root)).filter((entry) => NAME.test(entry)).sort()) {
+        try {
+          await withLock(name, async () => {
+            if (inflight.has(name)) return;
+            const directory = path.join(root, name);
+            if (await entryKind(directory, name) === "absent") return;
+            const state = await LoopStore.peek(directory);
+            if (Object.values(state.submissions).every((r) => r.runId !== undefined || r.abandonedAt !== undefined)) return;
+            const store = await LoopStore.open(directory);
+            let entries: RecoveryEntry[];
+            const at = instant(now());
+            try { entries = await recoverStore(name, store, at); } finally { await store.close(); }
+            report.recovered.push(...entries);
+            if (entries.length > 0) await logRecovery(name, at, entries).catch(() => undefined);
+          });
+        } catch (error) { report.errors.push({ loop: name, error: clip(error instanceof Error ? error.message : String(error), 1024) }); }
+      }
+      return report;
     },
 
     async addLoop(definitionPath, addOptions = {}) {

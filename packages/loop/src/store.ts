@@ -17,6 +17,11 @@ export interface LoopSubmissionRecord {
   /** UTC instant the intent was written (the caller's clock). */
   intentAt: string;
   runId?: string;
+  /**
+   * Set when recovery found that the submit for this intent never landed in the hub (and so never will): the intent is
+   * finished without a run. A later `intent` for the same key (a new attempt) clears it.
+   */
+  abandonedAt?: string;
 }
 
 export interface LoopState {
@@ -143,12 +148,15 @@ function parse(text: string): Data {
     if (typeof r.generation !== "number" || !Number.isSafeInteger(r.generation) || r.generation < 0) bad("needs a non-negative integer generation");
     if (!validInstant(r.intentAt)) bad("needs an intentAt that is a UTC instant ending in Z");
     if (r.runId !== undefined && typeof r.runId !== "string") bad("has a runId that is not a string");
+    if (r.abandonedAt !== undefined && !validInstant(r.abandonedAt)) bad("needs an abandonedAt that is a UTC instant ending in Z");
+    if (r.abandonedAt !== undefined && r.runId !== undefined) bad("is both abandoned and started");
     data.submissions.set(key, {
       subject: r.subject as string,
       key,
       generation: r.generation as number,
       intentAt: r.intentAt as string,
       ...(r.runId === undefined ? {} : { runId: r.runId as string }),
+      ...(r.abandonedAt === undefined ? {} : { abandonedAt: r.abandonedAt as string }),
     });
   }
   return data;
@@ -260,11 +268,20 @@ export class LoopStore {
     return promise;
   }
 
-  /** Write-ahead: record that `key` is about to be submitted. Idempotent for the same key. */
+  /**
+   * Write-ahead: record that `key` is about to be submitted. Idempotent for the same key. An abandoned intent for the key
+   * is a finished attempt: a new intent revives it (its time becomes `now`, the abandonment is cleared).
+   */
   async intent(subject: string, key: string, now: string): Promise<void> {
     requireInstant(now, "now");
     await this.mutate((next) => {
-      if (next.submissions.has(key)) return "unchanged";
+      const old = next.submissions.get(key);
+      if (old?.abandonedAt !== undefined) {
+        delete old.abandonedAt;
+        old.intentAt = now;
+        return true;
+      }
+      if (old) return "unchanged";
       next.submissions.set(key, { subject, key, generation: next.generations.get(subject) ?? 0, intentAt: now });
       return true;
     });
@@ -275,6 +292,7 @@ export class LoopStore {
     await this.mutate((next) => {
       const record = next.submissions.get(key);
       if (!record) throw new LoopStoreError(`no intent recorded for ${key}`);
+      if (record.abandonedAt !== undefined) throw new LoopStoreError(`${key} was abandoned at ${record.abandonedAt}; record a new intent first`);
       if (record.runId === runId) return "unchanged";
       if (record.runId !== undefined) throw new LoopStoreError(`${key} already started as ${record.runId}`);
       record.runId = runId;
@@ -282,9 +300,26 @@ export class LoopStore {
     });
   }
 
-  /** Intents with no `started`: the caller asks the hub by key whether each submit landed. */
+  /** Intents with no `started` and not abandoned: the caller asks the hub by key whether each submit landed. */
   recover(): LoopSubmissionRecord[] {
-    return [...this.data.submissions.values()].filter((r) => r.runId === undefined).map((r) => ({ ...r }));
+    return [...this.data.submissions.values()].filter((r) => r.runId === undefined && r.abandonedAt === undefined).map((r) => ({ ...r }));
+  }
+
+  /**
+   * Finish an intent whose submit never landed: the record stays (it is the audit of the attempt) with `abandonedAt`, so it
+   * is no longer unfinished (`recover` skips it, `unpark` is not blocked by it, and it is not a start of its day). The
+   * caller must have asked the hub by key first. Idempotent; refuses an unknown key and a key that already has a run.
+   */
+  async abandon(key: string, now: string): Promise<void> {
+    requireInstant(now, "now");
+    await this.mutate((next) => {
+      const record = next.submissions.get(key);
+      if (!record) throw new LoopStoreError(`no intent recorded for ${key}`);
+      if (record.runId !== undefined) throw new LoopStoreError(`${key} already started as ${record.runId}; it cannot be abandoned`);
+      if (record.abandonedAt !== undefined) return "unchanged";
+      record.abandonedAt = now;
+      return true;
+    });
   }
 
   /**
@@ -296,7 +331,7 @@ export class LoopStore {
   async unpark(subject: string): Promise<number> {
     return (await this.mutate((next) => {
       for (const r of next.submissions.values()) {
-        if (r.subject === subject && r.runId === undefined) {
+        if (r.subject === subject && r.runId === undefined && r.abandonedAt === undefined) {
           throw new LoopStoreError(`cannot unpark ${JSON.stringify(subject)}: ${r.key} has an intent with no run id; recover it first`);
         }
       }
@@ -306,11 +341,11 @@ export class LoopStore {
     }))!;
   }
 
-  /** Submissions whose intent was written on the given UTC day ("YYYY-MM-DD", or a UTC instant ending in Z). */
+  /** Submissions whose intent was written on the given UTC day ("YYYY-MM-DD", or a UTC instant ending in Z); an abandoned intent submitted nothing and is not counted. */
   startsOn(day: string): number {
     if (typeof day === "string" && INSTANT.test(day)) requireInstant(day, "now");
     else if (typeof day !== "string" || !DAY.test(day) || !realDay(day)) throw new LoopStoreError("startsOn needs a UTC day (YYYY-MM-DD) or a UTC instant ending in Z");
     const prefix = day.slice(0, 10);
-    return [...this.data.submissions.values()].filter((r) => r.intentAt.startsWith(prefix)).length;
+    return [...this.data.submissions.values()].filter((r) => r.abandonedAt === undefined && r.intentAt.startsWith(prefix)).length;
   }
 }
