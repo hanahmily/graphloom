@@ -21,7 +21,7 @@ import { HubEvents } from "./hub-events.js";
 import { parseListQuery, readLiveRequest, searchHub, type LiveRequest } from "./hub-history.js";
 import { hubRunEnvironment, runHubDoctor, summarizeHubEnvironment, type HubDoctorResult } from "./hub-environment.js";
 import { environmentFingerprint, PreflightCache, preflightNote, preflightRefusal, preflightVerdict } from "./hub-preflight.js";
-import { runnerConfigPath } from "./runner-config.js";
+import { loadRunnerConfig, runnerConfigPath } from "./runner-config.js";
 import { supervisorConfigPath } from "./supervisor-config.js";
 import { createHubLoops, type HubLoopsOptions } from "./hub-loops.js";
 import { createContainedEvaluator } from "./loop-evaluator.js";
@@ -253,6 +253,8 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     directory: config.directory, hub: scheduler,
     evaluate: options.loopEvaluate ?? createContainedEvaluator({ runContained: driver.runContained?.bind(driver), environment, config }),
     submit: submitLoopRun,
+    // The runner config the hub's runs use, read at each use so an edited map is seen by the next tick.
+    repositories: async () => (await loadRunnerConfig(hubRunEnvironment(environment, config)))?.repositories ?? {},
     captureInput: (file, rehearsal) => options.captureInput?.(file, rehearsal) ?? captureHubInput(file, config, process.env, rehearsal),
     preflight: async (file, rehearsal) => {
       const checked = await checkPreflight(file, rehearsal);
