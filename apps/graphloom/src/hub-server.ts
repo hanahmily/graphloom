@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import { existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createConnection } from "node:net";
 import { chmod, lstat, mkdir, open, readdir, unlink } from "node:fs/promises";
@@ -15,13 +16,13 @@ import { createHubRuntime, readSubmissionMonitor, cacheMonitor, type HubMonitorC
 import { withHubSnapshot } from "./hub-observe.js";
 import { HubInstallationRetention, inputReferences } from "./hub-retention.js";
 import { resolveOperatorPlugin } from "./hub-plugin.js";
-import { installHome, selfInstall } from "./ownership.js";
+import { installHome, selfInstall, type SelfInstall } from "./ownership.js";
 import { purgeRunFiles } from "./hub-purge.js";
 import { HubEvents } from "./hub-events.js";
 import { parseListQuery, readLiveRequest, searchHub, type LiveRequest } from "./hub-history.js";
 import { hubRunEnvironment, runHubDoctor, summarizeHubEnvironment, type HubDoctorResult } from "./hub-environment.js";
 import { environmentFingerprint, PreflightCache, preflightNote, preflightRefusal, preflightVerdict } from "./hub-preflight.js";
-import { runnerConfigPath } from "./runner-config.js";
+import { loadRunnerConfig, runnerConfigPath } from "./runner-config.js";
 import { supervisorConfigPath } from "./supervisor-config.js";
 import { createHubLoops, type HubLoopsOptions } from "./hub-loops.js";
 import { createContainedEvaluator } from "./loop-evaluator.js";
@@ -65,6 +66,17 @@ export interface HubServiceOptions {
   loopTimer?: HubLoopsOptions["timer"];
   loopJitter?: HubLoopsOptions["jitter"];
   loopNow?: HubLoopsOptions["now"];
+}
+
+/**
+ * Directories a loop's task repository must not be inside, besides the hub's state directory: the runtime this hub runs from,
+ * but only when it is identifiably this GraphLoom's own (an installed version, or a git checkout) and not a shared root. The
+ * socket's directory is not added: it may be a shared one such as /tmp.
+ */
+export function runtimeProtectedDirectories(self: SelfInstall = selfInstall()): string[] {
+  const root = path.resolve(self.record.root);
+  if (path.dirname(root) === root || path.dirname(path.dirname(root)) === path.dirname(root)) return [];
+  return self.home !== undefined || existsSync(path.join(root, ".git")) ? [root] : [];
 }
 
 /** Owner-only HTTP over Unix: no network listener or arbitrary command endpoint. */
@@ -251,8 +263,11 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
   };
   const loops = createHubLoops({
     directory: config.directory, hub: scheduler,
+    protectedDirectories: runtimeProtectedDirectories(),
     evaluate: options.loopEvaluate ?? createContainedEvaluator({ runContained: driver.runContained?.bind(driver), environment, config }),
     submit: submitLoopRun,
+    // The runner config the hub's runs use, read at each use so an edited map is seen by the next tick.
+    repositories: async () => (await loadRunnerConfig(hubRunEnvironment(environment, config)))?.repositories ?? {},
     captureInput: (file, rehearsal) => options.captureInput?.(file, rehearsal) ?? captureHubInput(file, config, process.env, rehearsal),
     preflight: async (file, rehearsal) => {
       const checked = await checkPreflight(file, rehearsal);

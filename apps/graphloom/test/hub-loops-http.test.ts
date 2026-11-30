@@ -108,7 +108,7 @@ describe("loop routes on a real hub", () => {
     expect(await status("GET", "/v1/loops/nope/remove")).toBe(404);
   });
 
-  it("refuses a repository graph and a non-loopable bundle with 400, and writes nothing", async () => {
+  it("refuses a repository graph that resolves no repository and a non-loopable bundle with 400, and writes nothing", async () => {
     const { socket, directory } = await socketEnvironment(cleanups);
     const { dir } = await janitorLoop();
     const mk = async (graph: string, manifest: Record<string, unknown>) => {
@@ -123,7 +123,7 @@ describe("loop routes on a real hub", () => {
       return file;
     };
     const repo = await mk("needs-repo", { repository: "required", loop: { protocol: 1, reads: [] } });
-    await expect(hubRequest("POST", "/v1/loops", { definitionPath: repo }, socket)).rejects.toMatchObject({ status: 400, message: "graph needs-repo needs a repository: loops for graphs that need a repository are not supported yet" });
+    await expect(hubRequest("POST", "/v1/loops", { definitionPath: repo }, socket)).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/^graph needs-repo needs a repository: no task repository resolves; tried: the loop file has no repo;/) });
     const plain = await mk("no-loop", { repository: "none" });
     await expect(hubRequest("POST", "/v1/loops", { definitionPath: plain }, socket)).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/no loop key/) });
     expect(await readdir(path.join(directory, "loops")).catch(() => [])).toEqual([]);

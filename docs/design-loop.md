@@ -195,7 +195,7 @@ over 4000 characters is refused. `grants` are the grants
 the task carries (`sourceRepair`, `validatorSubstitution`). A graph's
 `prepareTask` is not the route: `task new` refuses a graph that needs no
 repository, issue-fix has no `prepareTask`, and a task plan cannot set grants.
-The field is captured now; nothing builds a task from it until ticking exists.
+The tick builds the task from it.
 
 **Safety requirement for the tick that does.** `taskArgs` are bundle-controlled
 text, and intake's `parseTaskYaml` is line-based with the last value winning, so
@@ -203,8 +203,9 @@ a request that reached `task.yaml` by string concatenation could write fields
 (`grants:`, `repo:`). The request must therefore reach the task only through
 `composeLoopTask` (`apps/graphloom/src/hub-loops.ts`), which writes it through
 `composeTask` (quoted, or a block scalar), parses the text again, and refuses
-unless the task has exactly the expected fields (graph, the config, the grants,
-the request) and the parsed request equals the expanded string. The tick never
+unless the task has exactly the expected fields (graph, the repository link when
+the graph needs one, the config, the grants, the request) and the parsed request
+equals the expanded string. The tick never
 builds a task any other way.
 
 ```jsonc
@@ -237,22 +238,73 @@ until a graph needs it, see the
 [janitor design](design-hub-janitor.md#6-decisions-and-open-points)). For a graph that needs one, the local checkout is not in
 the profile: a profile names the GitHub
 `project`, which is shared and checked in; a local path differs per machine. The
-loop resolves the task repository in order: the loop file's optional `repo`;
-else the runner config's per-machine `repositories` map keyed by the profile's
-`project` (new, generic: slug to path); else the loop file's directory, as
-`task new --repo .` does. `loop add` refuses when none resolves.
+loop resolves the task repository in this order, the first source that exists
+being the only one tried (a source that is named but invalid is refused, never
+passed over for the next):
+
+1. the loop file's optional `repo`, absolute or relative to the loop file's
+   directory;
+2. the runner config's per-machine `repositories` map (project slug to absolute
+   path, `~/` allowed), keyed by the profile's **top-level `project` string**.
+   The rule is generic on purpose: the hub reads one conventional key of the
+   profile JSON and knows nothing else about it; a profile without a string
+   `project` has no key and skips this step. The runner config is read again at
+   every tick (the hub's own run environment);
+3. the loop file's directory, only when it is itself a git repository's top
+   level (not merely inside one), as `task new --repo .` does; inside an
+   enclosing repository it is refused ("the loop directory is inside repository
+   X but is not its top level").
+
+> **Hazard: editing the runner config.** Adding or changing a `repositories`
+> entry edits the runner config file, whose digest every hub submission pins
+> (`hub-input.ts`). Any edit therefore makes every unfinished run unresumable
+> (`pinned runtime configuration changed`). This is true of every runner-config
+> edit, not only this map. Edit it when no run is unfinished, or cancel the
+> unfinished runs and resubmit after; keep the map entries of looped projects
+> stable, and add them before the loop's first run.
+
+**Known deviation and open item.** The profile key `project` that looks up
+`repositories` is a conventional key read by the host: the one place the CLI
+interprets a profile field. The plugin-owned alternative is a manifest-declared
+key; it is not built.
+
+Protected directories: besides the hub's state directory, a repository inside the
+runtime GraphLoom runs from (an installed version's directory, or a git checkout)
+is refused. The socket's directory is not added (it may be a shared one such as
+`/tmp`), and a runtime root that is neither an install nor a checkout, or is a
+shared root such as `/usr`, is not derived. A hub run from a clone therefore
+cannot loop that same clone.
+
+`loop add` refuses when none resolves, naming what it tried. Every candidate is
+checked as intake checks a repository (the directory exists, is inside a git
+repository, which has a commit) and the git top level's real path is taken; one
+inside the hub's own directory is refused. The resolved path and its source are
+recorded in `definition.json` (`repository`), shown by `loop status`, and a
+`loop add --replace` that moves it sends an enabled loop back to disabled like any
+other widening. At every tick (dry runs and rehearsals included) the resolution is
+repeated before the evaluator runs: a tick whose path or source differs from the
+record is `blocked: repository changed since add ...`, and one that no longer
+resolves is `blocked: repository: ...`; the hub never follows a change silently,
+and the operator accepts it with `loop add --replace`.
+
+The task of a repository graph has a `repo: repo` line naming a symbolic link
+`repo` in its task directory (intake takes `repo:` relative to the task, as `task
+new` links it) to the recorded path, and no `base:` (intake pins HEAD, as for any
+submission). `captureHubInput` then reads it like a hand-submitted task, the
+captured `repoPath` must equal the recorded one, and the run gets its worktree and
+branch per run as any hub submission does; two runs of one loop on the same
+repository use separate worktrees, and `maxLiveRuns` still caps them. The preflight
+(the `hub doctor --task` equivalent) runs against the first start's composed task,
+with its repository. `repo:` is written only by `composeLoopTask`, never from a
+request.
 
 `loop` commands: `loop add|list|status|rm` are built; `enable|disable|tick
 [--dry-run]|unpark` are not. When ticking exists, `loop status` also prints, per
 key, its latest decision and reason; today it prints the capture (section 6.1).
 
-**`loop add` refuses a graph that needs a repository** for now ("graph `<g>`
-needs a repository: loops for graphs that need a repository are not supported
-yet"): only graphs whose manifest declares `repository: "none"` can be looped,
-so the resolution order above (the loop file's `repo`, the runner config's
-`repositories` map, the loop file's directory) is design, not behaviour. A
-manifest that declares `"optional"` is refused by the manifest check itself
-(only `required` and `none` exist).
+A manifest that declares `"optional"` is refused by the manifest check itself
+(only `required` and `none` exist), so `loop add` accepts exactly the graphs whose
+manifest declares `none` (no repository) or `required` (resolved as above).
 
 ### 6.1 Storage, capture, routes and the tick path (slices 1 to 4)
 
@@ -261,13 +313,13 @@ written temp, fsync, rename):
 
 | File | Holds |
 |---|---|
-| `definition.json` | The capture record: the definition as written, the sha256 of the source bytes, the source path, the loop dir, the **unresolved** plugin link `<loop dir>/plugins/<graph>`, the profile's name, source path and sha256, the bundle's manifest sha256 and version, the capture time |
+| `definition.json` | The capture record: the definition as written, the sha256 of the source bytes, the source path, the loop dir, the **unresolved** plugin link `<loop dir>/plugins/<graph>`, the profile's name, source path and sha256, the bundle's manifest sha256 and version, the resolved task repository (path and source) for a graph that needs one, the capture time |
 | `profile.json` | The profile's bytes as they were at `loop add` (at most 256 KiB, a JSON object) |
 | `loop.json` | The control file, schema `graphloom-loop-control-v1`: `enabled` (false when added), `mode` (`live`, `dry-run` or `rehearsal`) and the schedule: `lastTickStartedAt`, `nextTickAt`, `deferredUntil` and `lastTick` (`tickId`, `at`, `dryRun`, `result`, `reason?`), all optional; read strictly, no other property. `loop enable` and `loop disable` rewrite it atomically and change nothing else; the scheduler and a finished tick write only the schedule fields (and a pending kill switch's `enabled: false`) |
 | `state.json` | The loop store (generations, run ledger of intents and runs); `loop add` and a dry-run tick never write it, a live tick, intent recovery and `unpark` do, `loop rm` keeps it |
 | `rehearsal/` | A loop in `rehearsal` mode uses `rehearsal/state.json` (and its lock) and `rehearsal/tasks/` instead of `state.json` and `tasks/`: its generations and ledger are apart from the real ones, as the hub keeps rehearsal keys apart; `loop rm` keeps it |
 | `eval/` | Rebuilt for each evaluator run: `plugins/<graph>` linked to the tick's **resolved** bundle and a copy of `profile.json`; the evaluator child's `--out` |
-| `tasks/<sha256(key)[:16]>/` | One per start: `task.yaml`, `profile.json` (the config it names) and `plugins/<graph>` linked to the resolved bundle (0700; at most 5000 per loop); a graph with no repository takes this directory as its input, so the task has no `repo:` line |
+| `tasks/<sha256(key)[:16]>/` | One per start: `task.yaml`, `profile.json` (the config it names) and `plugins/<graph>` linked to the resolved bundle (0700; at most 5000 per loop); a graph with no repository takes this directory as its input, so the task has no `repo:` line; a graph that needs one has `repo: repo` and a `repo` symlink to the resolved repository |
 | `decisions.ndjson`, `ticks/` | The decision log and the tick files (below); `loop rm` keeps them |
 
 Every file the hub reads for a caller (the definition, the profile, the bundle's
@@ -283,7 +335,7 @@ order mark, and the definition's `profile` is a plain name (no dot), so
 `loop add <file>` resolves the profile as `task new --profile` does (the loop
 dir's `profiles/<name>.json`, then the bundle's own `profiles/`), and refuses,
 before writing anything, a missing bundle, a manifest without a `loop` key (or
-at a protocol other than 1), a repository graph, a missing profile, or one that
+at a protocol other than 1), a repository graph that resolves no repository, a missing profile, or one that
 is not a JSON object. The profile and the definition are therefore pinned at
 add; changing either needs `loop add --replace`. The same bytes for an existing
 loop change nothing (`unchanged`); different bytes are refused with 409 unless
@@ -1075,13 +1127,11 @@ Remaining:
    systemd timer submitting the same day skip whichever submits second (the
    key's idempotency: the loop sees the key and starts nothing, the timer's
    submit is refused as a key conflict), after which the timer is removed.
-   Decided: loops for repository graphs are deferred.
+   Loops for repository graphs: built (section 6, runner config `repositories`).
 2. **The issue-fix hook** (partly done: `loopCandidates` for issue-fix, with the
    profile `loop` section and the `assignee` read, in issue-fix 0.19.0, tested
-   through the real evaluator against a fake GitHub). Remaining: the loop file and
-   `graphloom loop add` for issue-fix, which stays refused (loops for repository
-   graphs are deferred) until item 6's repositories map exists, then the run
-   ledger and the sink.
+   through the real evaluator against a fake GitHub). The loop file and `graphloom loop add`
+   for issue-fix work now (item 6); remaining: the run ledger and the sink.
 3. **Hook protocol follow-ups**: generate the manifest `loop` key from
    `describe()` (today a bundle author writes it; only the CLI validates it, the
    controller and intake do not), and harden the hook sandbox with memory and
@@ -1091,7 +1141,7 @@ Remaining:
    refused until a graph needs it, janitor design open point 1.
 5. **New `graphloom.github` reads** (done): `assignee` on `list-issues` and
    `list-issue-timeline`, for the issue-fix Triage step (issue-fix "Looping").
-6. **Runner config `repositories` map** (slug to local path), which a loop for a
-   repository graph needs, and enforcement of the loop file's `version` guard.
+6. **Runner config `repositories` map** (done: slug to local path, section 6).
+   Remaining: enforcement of the loop file's `version` guard.
 7. **Worktree of a Triage-refused issue** stays until its run is purged by the
    janitor on age.

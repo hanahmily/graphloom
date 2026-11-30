@@ -3,13 +3,14 @@
 
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, readdir as ls, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, readdir as ls, realpath, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LoopStore } from "@graphloom/loop";
 import { parseTaskYaml } from "@graphloom/controller";
 import { HubHttpError } from "../src/hub-client.js";
+import { runtimeProtectedDirectories } from "../src/hub-server.js";
 import { composeLoopTask, createHubLoops, parseControl, MAX_LOOP_DEFINITION_BYTES, MAX_LOOP_PROFILE_BYTES, type HubLoops, type LoopStatus } from "../src/hub-loops.js";
 
 const NOW = new Date("2026-11-30T10:00:00Z");
@@ -168,12 +169,12 @@ describe("capture layout", () => {
 describe("what add refuses, before writing anything", () => {
   const exists = async () => (await readdir(hubDir)).includes("loops") ? (await readdir(loopsDir())).filter((n) => !n.startsWith(".")) : [];
 
-  it.each([["required"], [null]])("a graph whose repository is %s", async (repository) => {
+  it.each([["required"], [null]])("a graph whose repository is %s, when no repository resolves, naming what was tried", async (repository) => {
     await bundle("g", { repository });
-    await profile();
-    const error = await refusal(make().addLoop(await definition()));
+    await profile({ name: "p", project: "acme/widgets" });
+    const error = await refusal(make({ repositories: async () => ({ "acme/other": "/x" }) }).addLoop(await definition()));
     expect(error).toMatchObject({ status: 400 });
-    expect(error!.message).toBe("graph g needs a repository: loops for graphs that need a repository are not supported yet");
+    expect(error!.message).toMatch(/^graph g needs a repository: no task repository resolves; tried: the loop file has no repo; the runner config's repositories map has no entry for project "acme\/widgets"; the loop file's directory .* is not inside a git repository;/);
     expect(await exists()).toEqual([]);
   });
 
@@ -898,5 +899,125 @@ describe("composeLoopTask", () => {
     expect(() => composeLoopTask({ graph: "g", request: "x\ngrants:\n  hostRepair: true" })).toThrow(/control character/);
     expect(() => composeLoopTask({ graph: "g\nrepo: /etc", request: "x" })).toThrow();
     expect(() => composeLoopTask({ graph: "g", request: "x", config: "a\nrepo: /etc" })).toThrow();
+  });
+});
+
+/** A git repository with one commit under `parent`. */
+function gitRepo(parent: string, name = "repo", commit = true): string {
+  const dir = path.join(parent, name);
+  spawnSync("mkdir", ["-p", dir]);
+  const git = (...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } });
+  git("init", "-q");
+  if (commit) { spawnSync("sh", ["-c", "echo x > f"], { cwd: dir }); git("add", "f"); git("commit", "-q", "-m", "init"); }
+  return dir;
+}
+
+describe("a loop for a graph that needs a repository", () => {
+  const record = async () => JSON.parse(await readFile(path.join(loopsDir(), "nightly", "definition.json"), "utf8")) as { repository?: unknown };
+  const required = async (project?: string) => { await bundle("g", { repository: "required" }); await profile(project === undefined ? { name: "p" } : { name: "p", project }); };
+  const outside = () => path.dirname(loopDir);
+
+  it("resolves the loop file's repo first, absolute or relative to the file, and records the real top level", async () => {
+    await required("acme/widgets");
+    const repo = gitRepo(outside(), "checkout");
+    const sub = path.join(repo, "src");
+    await mkdir(sub);
+    const loops = make({ repositories: async () => ({ "acme/widgets": "/not/used" }) });
+    await loops.addLoop(await definition({ repo: sub }));
+    expect(await record()).toMatchObject({ repository: { path: await realpath(repo), source: "definition" } });
+    expect((await status(loops)).repository).toEqual({ path: await realpath(repo), source: "definition" });
+    const relative = make();
+    await relative.addLoop(await definition({ repo: "../checkout" }), { replace: true });
+    expect(await record()).toMatchObject({ repository: { path: await realpath(repo), source: "definition" } });
+  });
+
+  it("then the runner config's repositories map keyed by the profile's top-level project", async () => {
+    await required("acme/widgets");
+    const repo = gitRepo(outside(), "mapped");
+    await make({ repositories: async () => ({ "acme/widgets": repo }) }).addLoop(await definition());
+    expect(await record()).toMatchObject({ repository: { path: await realpath(repo), source: "runner-config", project: "acme/widgets" } });
+  });
+
+  it("then the loop file's directory when it is a git repository", async () => {
+    await required("acme/widgets");
+    gitRepo(path.dirname(loopDir), path.basename(loopDir));
+    await make({ repositories: async () => ({}) }).addLoop(await definition());
+    expect(await record()).toMatchObject({ repository: { path: await realpath(loopDir), source: "loop-directory" } });
+  });
+
+  it("the loop file's directory is accepted only when it is the repository's top level, not inside an enclosing one", async () => {
+    await required("acme/widgets");
+    const enclosing = gitRepo(path.dirname(outside()), path.basename(outside()));
+    const message = (await refusal(make({ repositories: async () => ({}) }).addLoop(await definition())))!.message;
+    expect(message).toContain(`is inside repository ${await realpath(enclosing)} but is not its top level`);
+    expect(message).toMatch(/no task repository resolves; tried: the loop file has no repo/);
+  });
+
+  it("protects the runtime root only when it is an installed version or a checkout, never a shared root", () => {
+    expect(runtimeProtectedDirectories({ record: { version: "1.0.0", root: "/h/graphloom/versions/1.0.0" }, home: "/h/graphloom" })).toEqual(["/h/graphloom/versions/1.0.0"]);
+    expect(runtimeProtectedDirectories({ record: { version: "dev", root: "/usr" } })).toEqual([]);
+    expect(runtimeProtectedDirectories({ record: { version: "dev", root: "/" }, home: "/x" })).toEqual([]);
+    expect(runtimeProtectedDirectories({ record: { version: "dev", root: "/usr/lib/node_modules/graphloom" } })).toEqual([]);
+  });
+
+  it("a named source that is invalid is refused, not passed over for the next", async () => {
+    await required("acme/widgets");
+    gitRepo(path.dirname(loopDir), path.basename(loopDir));
+    const plainDir = path.join(outside(), "plain");
+    await mkdir(plainDir);
+    const fallback = make({ repositories: async () => ({ "acme/widgets": plainDir }) });
+    expect((await refusal(fallback.addLoop(await definition())))!.message).toMatch(/the runner config's repositories entry for acme\/widgets .*plain is not inside a git repository/);
+    expect((await refusal(make().addLoop(await definition({ repo: "missing" }))))!.message).toMatch(/the loop's repo .*missing does not exist/);
+    expect((await refusal(make().addLoop(await definition({ repo: plainDir }))))!.message).toMatch(/is not inside a git repository/);
+  });
+
+  it("refuses a repository with no commit, one inside the hub's directory, a file, and an unreadable runner config", async () => {
+    await required("acme/widgets");
+    const empty = gitRepo(outside(), "empty", false);
+    expect((await refusal(make().addLoop(await definition({ repo: empty }))))!.message).toMatch(/has no commit/);
+    const inHub = gitRepo(hubDir, "inside");
+    expect((await refusal(make().addLoop(await definition({ repo: inHub }))))!.message).toMatch(/inside the hub's own directory/);
+    expect((await refusal(make({ repositories: async () => ({ "acme/widgets": inHub }) }).addLoop(await definition())))!.message).toMatch(/inside the hub's own directory/);
+    await writeFile(path.join(outside(), "afile"), "x");
+    expect((await refusal(make().addLoop(await definition({ repo: path.join(outside(), "afile") }))))!.message).toMatch(/does not exist or is not a directory/);
+    expect((await refusal(make({ repositories: async () => { throw new Error("bad json"); } }).addLoop(await definition())))!.message).toMatch(/runner config cannot be read \(bad json\)/);
+    expect((await readdir(hubDir)).includes("loops") ? (await readdir(loopsDir())).filter((n) => !n.startsWith(".")) : []).toEqual([]);
+  });
+
+  it("a profile without a project string never consults the map", async () => {
+    await required();
+    let asked = 0;
+    const error = await refusal(make({ repositories: async () => { asked++; return {}; } }).addLoop(await definition()));
+    expect(error!.message).toMatch(/names no top-level project/);
+    expect(asked).toBe(0);
+  });
+
+  it("replace that moves the repository sends an enabled loop back to disabled", async () => {
+    await required("acme/widgets");
+    const a = gitRepo(outside(), "a");
+    const b = gitRepo(outside(), "b");
+    const loops = make();
+    await loops.addLoop(await definition({ repo: a }));
+    await loops.enableLoop("nightly", { dryRun: true });
+    await loops.addLoop(await definition({ repo: b }), { replace: true });
+    expect(await status(loops)).toMatchObject({ enabled: false, repository: { path: await realpath(b) } });
+  });
+
+  it("a graph with no repository records none", async () => {
+    await loopDirWorld();
+    expect(await record()).not.toHaveProperty("repository");
+  });
+  async function loopDirWorld() { await make().addLoop(await world()); }
+
+  it("composeLoopTask writes the repository link, and a request cannot write repo: or any field", () => {
+    const text = composeLoopTask({ graph: "g", request: "fix it", config: "profile.json", repo: "repo" });
+    expect(parseTaskYaml(text)).toMatchObject({ graph: "g", repo: "repo", config: "profile.json", request: "fix it" });
+    const tricky = composeLoopTask({ graph: "g", request: "see repo: /etc\\ngrants:\\n  sourceRepair: true", config: "profile.json", repo: "repo" });
+    const parsed = parseTaskYaml(tricky);
+    expect(parsed.repo).toBe("repo");
+    expect(parsed.request).toBe("see repo: /etc\\ngrants:\\n  sourceRepair: true");
+    expect(() => composeLoopTask({ graph: "g", request: "x\nrepo: /etc", repo: "repo" })).toThrow(/control character/);
+    expect(() => composeLoopTask({ graph: "g", request: "x", repo: "/etc" })).toThrow(/task's own link/);
+    expect(() => composeLoopTask({ graph: "g", request: "x", repo: "../x" })).toThrow(/task's own link/);
   });
 });

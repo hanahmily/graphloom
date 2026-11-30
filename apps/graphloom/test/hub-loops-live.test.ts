@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -23,7 +24,7 @@ const refusal = async (promise: Promise<unknown>) => promise.then(() => undefine
 const KEY = (subject: string, generation = 0) => `loop:nightly:${subject}:${generation}`;
 
 /** A hub dir with a loop `nightly` (a task template, limits 5/5/5) over a synthetic bundle, a real hub, and a live-capable host. */
-async function world(over: Record<string, unknown> = {}, first: EvaluateOutcome = cands("a")) {
+async function world(over: Record<string, unknown> = {}, first: EvaluateOutcome = cands("a"), extra: { repository?: boolean; repositories?: Record<string, string>; profile?: Record<string, unknown> } = {}) {
   const base = await mkdtemp(path.join(os.tmpdir(), "gl-loop-live-"));
   cleanups.push(() => rm(base, { recursive: true, force: true }));
   const hubDir = path.join(base, "hub");
@@ -34,24 +35,38 @@ async function world(over: Record<string, unknown> = {}, first: EvaluateOutcome 
   await mkdir(path.join(work, "profiles"));
   await symlink(path.join(work, "bundles", "v1"), path.join(work, "plugins", "g"));
   const manifest = path.join(work, "plugins", "g", "graphloom.manifest.json");
-  const manifestText = (version: string) => JSON.stringify({ graphId: "g", version, sdkProtocol: 1, entryPoints: { createGraph: "./index.mjs" }, repository: "none", loop: { protocol: 1, reads: [] } });
+  const manifestText = (version: string) => JSON.stringify({ graphId: "g", version, sdkProtocol: 1, entryPoints: { createGraph: "./index.mjs" }, repository: extra.repository === true ? "required" : "none", loop: { protocol: 1, reads: [] } });
   await writeFile(manifest, manifestText("1.0.0"));
   await writeFile(path.join(work, "plugins", "g", "index.mjs"), "export function createGraph() { return {}; }\n");
-  await writeFile(path.join(work, "profiles", "p.json"), JSON.stringify({ name: "p" }));
+  await writeFile(path.join(work, "profiles", "p.json"), JSON.stringify(extra.profile ?? { name: "p" }));
+  // A repository graph: a git repository next to the loop (outside the hub dir), named by the loop file unless the test uses the map.
+  const repo = path.join(base, "checkout");
+  if (extra.repository === true) {
+    await mkdir(repo);
+    const git = (...args: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: repo, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } });
+    git("init", "-q"); await writeFile(path.join(repo, "f"), "x"); git("add", "f"); git("commit", "-q", "-m", "init");
+  }
   const file = path.join(work, "loop.json");
-  const definition = { name: "nightly", every: "1d", graph: "g", profile: "p", sink: "hub", limits: { maxStartsPerTick: 5, maxLiveRuns: 5, maxStartsPerDay: 5 }, task: { request: "Handle {key} with {args}." }, ...over };
+  const definition = { name: "nightly", every: "1d", graph: "g", profile: "p", sink: "hub", limits: { maxStartsPerTick: 5, maxLiveRuns: 5, maxStartsPerDay: 5 }, task: { request: "Handle {key} with {args}." }, ...(extra.repository === true && extra.repositories === undefined ? { repo: "../checkout" } : {}), ...over };
   await writeFile(file, JSON.stringify(definition));
   const env = await socketEnvironment(cleanups, 0);
   const hub = env.service.hub;
   const state = {
     next: first, calls: 0, requests: [] as LoopEvaluationRequest[], during: undefined as undefined | (() => Promise<void>),
     submitted: [] as string[], preflights: [] as string[], preflightFails: undefined as string[] | undefined, failAt: undefined as undefined | { step: LiveStep; key?: string },
-    submitFails: false,
+    submitFails: false, map: Object.fromEntries(Object.entries(extra.repositories ?? {}).map(([k, v]) => [k, v === "@checkout" ? repo : v])) as Record<string, string>,
   };
   const options = (): HubLoopsOptions => ({
     directory: hubDir, now: (() => { let t = Date.parse("2026-11-30T10:00:00Z"); return () => new Date(t += 1000); })(), hub,
     evaluate: async (request) => { state.calls++; state.requests.push(request); await state.during?.(); return state.next; },
-    captureInput: async (taskFile) => { const task = await readFile(taskFile, "utf8"); return { ...fakeInput(taskFile), task, taskDigest: sha(task) }; },
+    ...(extra.repositories !== undefined ? { repositories: async () => state.map } : {}),
+    captureInput: async (taskFile) => {
+      const task = await readFile(taskFile, "utf8");
+      // What intake reads for a repository task: the real path of the task's own `repo:` link.
+      const linked = parseTaskYaml(task).repo;
+      const repoPath = linked !== undefined ? await realpath(path.join(path.dirname(taskFile), linked)) : fakeInput(taskFile).repoPath;
+      return { ...fakeInput(taskFile), task, taskDigest: sha(task), repoPath };
+    },
     preflight: async (taskFile) => { state.preflights.push(taskFile); return state.preflightFails ? { ok: false, failures: state.preflightFails } : { ok: true, note: "preflight: passed" }; },
     submit: async (input, key) => {
       if (state.submitFails) throw new Error("hub refused the submission");
@@ -65,7 +80,7 @@ async function world(over: Record<string, unknown> = {}, first: EvaluateOutcome 
   await loops.addLoop(file);
   const dir = path.join(hubDir, "loops", "nightly");
   const live = async () => { await loops.enableLoop("nightly", { dryRun: false }); };
-  return { base, work, hubDir, dir, env, hub, loops, state, live, file, options, manifest, manifestText, tick: () => loops.tickLoop("nightly", { dryRun: false }), dry: () => loops.tickLoop("nightly", { dryRun: true }), peek: () => LoopStore.peek(dir) };
+  return { repo, base, work, hubDir, dir, env, hub, loops, state, live, file, options, manifest, manifestText, tick: () => loops.tickLoop("nightly", { dryRun: false }), dry: () => loops.tickLoop("nightly", { dryRun: true }), peek: () => LoopStore.peek(dir) };
 }
 
 describe("a live tick", () => {
@@ -483,3 +498,120 @@ describe("enable and disable", () => {
   });
 });
 
+
+describe("a live tick for a graph that needs a repository", () => {
+  const taskOf = async (w: Awaited<ReturnType<typeof world>>, key: string) => {
+    const dir = path.join(w.dir, "tasks", sha(key).slice(0, 16));
+    return { dir, task: parseTaskYaml(await readFile(path.join(dir, "task.yaml"), "utf8")) };
+  };
+
+  it("submits with a repo: line naming the task's own link to the resolved repository, preflighted against that task", async () => {
+    const w = await world({}, cands("a"), { repository: true });
+    await w.live();
+    const report = await w.tick();
+    expect(report).toMatchObject({ result: { kind: "decided" }, decisions: [{ subject: "a", action: "start" }] });
+    const { dir, task } = await taskOf(w, KEY("a"));
+    expect(task).toMatchObject({ graph: "g", repo: "repo", config: "profile.json", request: "Handle a with arg." });
+    expect(task.base).toBeUndefined();
+    expect(await readlink(path.join(dir, "repo"))).toBe(await realpath(w.repo));
+    expect(w.state.preflights).toEqual([path.join(dir, "task.yaml")]);
+    const found = w.hub.lookupKey(KEY("a"), false)!;
+    expect((await w.hub.inspect(found.id)).input.repoPath).toBe(await realpath(w.repo));
+    expect((await w.peek()).submissions[KEY("a")]).toMatchObject({ runId: found.runId });
+  });
+
+  it("two starts of one loop share the repository through separate task directories; maxLiveRuns still caps", async () => {
+    const w = await world({ limits: { maxStartsPerTick: 5, maxLiveRuns: 1, maxStartsPerDay: 5 } }, cands("a", "b"), { repository: true });
+    await w.live();
+    const report = await w.tick();
+    expect(report.decisions.map((d) => [d.subject, d.action])).toEqual([["a", "start"], ["b", "skip"]]);
+    const open = await world({}, cands("a", "b"), { repository: true });
+    await open.live();
+    await open.tick();
+    const a = await taskOf(open, KEY("a")), b = await taskOf(open, KEY("b"));
+    expect(a.dir).not.toBe(b.dir);
+    expect(await realpath(path.join(a.dir, "repo"))).toBe(await realpath(path.join(b.dir, "repo")));
+  });
+
+  it("a task argument cannot reach repo: and a candidate with a newline is skipped as unsafe", async () => {
+    const w = await world({}, { kind: "candidates", candidates: [{ key: "a", taskArgs: ["x\nrepo: /etc"] }, { key: "b", taskArgs: ["repo: /etc"] }], transcript });
+    void w;
+    const r = await world({}, { kind: "candidates", candidates: [{ key: "a", taskArgs: ["x\nrepo: /etc"] }, { key: "b", taskArgs: ["repo: /etc and grants:"] }], transcript }, { repository: true });
+    await r.live();
+    const report = await r.tick();
+    expect(report.decisions.map((d) => [d.subject, d.action])).toEqual([["a", "skip"], ["b", "start"]]);
+    expect(report.decisions[0]!.reason).toMatch(/unsafe candidate/);
+    const { task } = await taskOf(r, KEY("b"));
+    expect(task.repo).toBe("repo");
+    expect(task.request).toBe("Handle b with repo: /etc and grants:.");
+    expect(task.grants).toBeUndefined();
+  });
+
+  it("resolves through the runner config's map, read again at every tick, and blocks a tick whose resolution changed", async () => {
+    const w = await world({}, cands("a", "b"), { repository: true, repositories: { "acme/widgets": "@checkout" }, profile: { name: "p", project: "acme/widgets" } });
+    await w.live();
+    expect(JSON.parse(await readFile(path.join(w.dir, "definition.json"), "utf8"))).toMatchObject({ repository: { path: await realpath(w.repo), source: "runner-config", project: "acme/widgets" } });
+    const ok = await w.tick();
+    expect(ok.result.kind).toBe("decided");
+    expect((await taskOf(w, KEY("a"))).task.repo).toBe("repo");
+    // The map now names another repository: blocked, and nothing is evaluated or submitted.
+    const calls = w.state.calls;
+    w.state.next = cands("c");
+    w.state.map = { "acme/widgets": path.join(w.base, "work") };
+    expect((await w.tick()).result).toMatchObject({ kind: "blocked", reason: expect.stringMatching(/not inside a git repository/) });
+    w.state.map = {};
+    expect((await w.tick()).result).toMatchObject({ kind: "blocked", reason: expect.stringMatching(/no task repository resolves; tried: the loop file has no repo; the runner config's repositories map has no entry/) });
+    expect(w.state.calls).toBe(calls);
+    expect(w.state.submitted).toEqual([KEY("a"), KEY("b")]);
+  });
+
+  it("rehearsal mode resolves and links the same way", async () => {
+    const w = await world({}, cands("a"), { repository: true });
+    await w.loops.enableLoop("nightly", { dryRun: false, rehearsal: true });
+    const report = await w.tick();
+    expect(report).toMatchObject({ rehearsal: true, result: { kind: "decided" }, decisions: [{ action: "start" }] });
+    const dir = path.join(w.dir, "rehearsal", "tasks", sha(KEY("a")).slice(0, 16));
+    expect(parseTaskYaml(await readFile(path.join(dir, "task.yaml"), "utf8"))).toMatchObject({ repo: "repo" });
+    expect(await realpath(path.join(dir, "repo"))).toBe(await realpath(w.repo));
+  });
+
+  it("a dry run reports decisions and writes no task", async () => {
+    const w = await world({}, cands("a"), { repository: true });
+    const report = await w.dry();
+    expect(report).toMatchObject({ dryRun: true, result: { kind: "decided" } });
+    expect(await readdir(w.dir)).not.toContain("tasks");
+  });
+
+  it("blocks the tick, submitting nothing, when the repository is no longer a git repository, moved, or the map entry changed", async () => {
+    const w = await world({}, cands("a"), { repository: true });
+    await w.live();
+    await rm(path.join(w.repo, ".git"), { recursive: true });
+    const gone = await w.tick();
+    expect(gone.result).toMatchObject({ kind: "blocked", reason: expect.stringMatching(/^repository: the loop's repo .* is not inside a git repository/) });
+    expect(w.state.calls).toBe(0);
+    expect(w.state.submitted).toEqual([]);
+    // Pointing the loop at another repository without add: the definition's source is the captured copy, so a moved link is a changed path.
+    const other = await world({}, cands("a"), { repository: true });
+    await other.live();
+    const moved = path.join(other.base, "moved");
+    await rename(other.repo, moved);
+    await symlink(moved, other.repo);
+    const report = await other.tick();
+    expect(report.result).toMatchObject({ kind: "blocked", reason: expect.stringMatching(/repository changed since add: now .*moved .*was .*checkout/) });
+    expect(other.state.submitted).toEqual([]);
+  });
+
+  it("recovery of an earlier tick's intent is unaffected by a repository", async () => {
+    const w = await world({}, cands("a"), { repository: true });
+    await w.live();
+    w.state.failAt = { step: "task" };
+    const first = await w.tick();
+    expect(first.result).toMatchObject({ kind: "blocked" });
+    expect((await w.peek()).submissions[KEY("a")]?.runId).toBeUndefined();
+    await rm(path.join(w.repo, ".git"), { recursive: true });
+    await w.tick();
+    // Recovery ran before the repository check: the intent whose submit never landed is abandoned, nothing is submitted.
+    expect((await w.peek()).submissions[KEY("a")]).toMatchObject({ abandonedAt: expect.any(String) });
+    expect(w.state.submitted).toEqual([]);
+  });
+});

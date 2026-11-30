@@ -11,7 +11,8 @@
  * with `--commands run`.
  */
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
+import path from "node:path";
 import type { HubRehearsal } from "@graphloom/sdk";
 import type { DoctorCheck, DoctorReport } from "./doctor.js";
 
@@ -61,7 +62,7 @@ export function preflightNote(verdict: PreflightVerdict, cached: boolean): strin
 }
 
 /**
- * Passing preflights for a short time, keyed by the task's bytes, the rehearsal
+ * Passing preflights for a short time, keyed by the task's bytes, the real path its `repo` link points at, the rehearsal
  * mode and the hub's environment fingerprint, so resubmitting the same task is
  * fast. A failure is never remembered: the operator fixes it and submits again.
  */
@@ -73,7 +74,9 @@ export class PreflightCache {
   async key(taskPath: string, rehearsal: HubRehearsal | undefined, fingerprint: string): Promise<string | undefined> {
     let bytes: Buffer;
     try { bytes = await readFile(taskPath); } catch { return undefined; }
-    return createHash("sha256").update(JSON.stringify([taskPath, createHash("sha256").update(bytes).digest("hex"), rehearsal === undefined ? "run" : `rehearsal:${rehearsal.commands ?? "stub"}`, fingerprint])).digest("hex");
+    // The task's `repo` link in its directory (hub and loop tasks name it so): a retargeted link must not reuse a cached pass.
+    const target = await realpath(path.join(path.dirname(taskPath), "repo")).catch(() => "");
+    return createHash("sha256").update(JSON.stringify([taskPath, createHash("sha256").update(bytes).digest("hex"), target, rehearsal === undefined ? "run" : `rehearsal:${rehearsal.commands ?? "stub"}`, fingerprint])).digest("hex");
   }
   get(key: string): PreflightVerdict | undefined {
     const entry = this.passed.get(key);

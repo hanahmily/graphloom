@@ -1711,8 +1711,12 @@ with the reason.
 
 Built: the profile `loop` section, the `loopCandidates` hook (`src/loop.ts`), the
 `assignee` input of `list-issues` and the `list-issue-timeline` read. Not built: the
-Triage step and `loop add` for a repository graph
-([loop design, section 15](design-loop.md#15-open-items)).
+Triage step
+([loop design, section 15](design-loop.md#15-open-items)). `loop add` works for
+issue-fix: the task repository is the loop file's `repo`, else the runner config's
+`repositories` entry for the profile's top-level `project` (`apache/skywalking-banyandb`),
+else the loop file's directory when that is a git repository
+([loop design, section 6](design-loop.md#6-definition-file)).
 
 A [loop](design-loop.md) starts issue-fix runs on a schedule. The loop knows
 nothing about issues; everything below belongs to issue-fix and its profile.

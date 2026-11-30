@@ -87,6 +87,15 @@ describe("operator runner configuration", () => {
     expect(await requireRunnerConfig({ GRAPHLOOM_RUNNER_CONFIG: file, PATH: dir })).toEqual({ harness: "codex", allowUnrestricted: true });
   });
 
+  it("accepts repositories: project slugs to absolute or ~/ paths, for hub loops of graphs that need a repository", () => {
+    expect(parseRunnerConfig({ harness: "pi", allowUnrestricted: true, repositories: { "apache/skywalking-banyandb": "/work/banyandb", "me/x": "~/src/x" } }).repositories)
+      .toEqual({ "apache/skywalking-banyandb": "/work/banyandb", "me/x": path.join(os.homedir(), "src/x") });
+    expect(parseRunnerConfig({ harness: "pi", allowUnrestricted: true, repositories: {} }).repositories).toEqual({});
+    for (const bad of [[], "x", { "a/b": "relative/path" }, { "a/b": 3 }, { "": "/x" }, { "a/b": "/x\ny" }, { " a/b": "/x" }]) {
+      expect(() => parseRunnerConfig({ harness: "pi", allowUnrestricted: true, repositories: bad })).toThrow(/repositories/);
+    }
+  });
+
   it("accepts hubMaintenance: allowUnrestricted, allowWrites with it, and a timeout", () => {
     const base = { harness: "claude-code", allowUnrestricted: true } as const;
     expect(parseRunnerConfig(base).hubMaintenance).toBeUndefined();

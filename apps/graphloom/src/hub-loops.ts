@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { copyFile, lstat, mkdir, readdir, readlink, realpath, rmdir, symlink, unlink } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readFile, readdir, readlink, realpath, rmdir, symlink, unlink } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { IntakeError, parseTaskYaml } from "@graphloom/controller";
 import { atomicWrite, expandTaskRequest, hasControlCharacter, LoopDefinitionError, LoopStore, mapHubState, nextDue, nextTickAfter, parseLoopDefinition, runKey, TaskRequestError, tickDecisions, type Decision, type EvaluateOutcome, type LoopDefinition, type TickResult } from "@graphloom/loop";
 import type { HubInput, HubKeyLookup, HubRehearsal } from "@graphloom/sdk";
@@ -77,7 +79,50 @@ interface CaptureRecord {
   pluginLink: string;
   profile: { name: string; source: string; digest: string };
   bundle: { manifestDigest: string; version: string };
+  /** The task repository as resolved at add (a graph that needs one); absent for a graph with no repository. */
+  repository?: LoopRepository;
   capturedAt: string;
+}
+
+/** Where a loop's task repository came from (docs/design-loop.md section 6). */
+export type LoopRepositorySource = "definition" | "runner-config" | "loop-directory";
+/** The resolved task repository: the git top level, as an absolute real path. */
+export interface LoopRepository { path: string; source: LoopRepositorySource; /** The runner config key (the profile's `project`) when the source is the map. */ project?: string }
+
+const execFileAsync = promisify(execFile);
+/** The name of the link in a loop's task directory that `repo:` names; intake takes `repo:` relative to the task. */
+export const TASK_REPOSITORY_LINK = "repo";
+
+async function gitOutput(dir: string, args: string[]): Promise<string> {
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) if (name.startsWith("GIT_")) delete env[name];
+  const { stdout } = await execFileAsync("git", args, { cwd: dir, env, timeout: 30_000 });
+  return stdout.trim();
+}
+
+/**
+ * A candidate task repository, checked as intake checks one: the directory exists, is inside a git repository (the top level is
+ * taken, unless `mustBeTopLevel`: then the directory must be that top level), which has a commit, and is not inside the hub's own directories. Returns the top level's real path.
+ */
+async function checkRepository(candidate: string, what: string, hubDirectories: string[], mustBeTopLevel = false): Promise<string> {
+  let real: string;
+  try {
+    real = await realpath(candidate);
+    if (!(await lstat(real)).isDirectory()) throw new Error("not a directory");
+  } catch { throw new Refused(`${what} ${candidate} does not exist or is not a directory`); }
+  let top: string;
+  try { top = await realpath(await gitOutput(real, ["rev-parse", "--show-toplevel"])); }
+  catch { throw new Refused(`${what} ${candidate} is not inside a git repository`); }
+  if (mustBeTopLevel && top !== real) throw new Refused(`${what} ${candidate} is inside repository ${top} but is not its top level`);
+  try { await gitOutput(top, ["rev-parse", "--verify", "HEAD^{commit}"]); }
+  catch { throw new Refused(`${what} ${candidate}: the repository ${top} has no commit`); }
+  for (const hub of hubDirectories) {
+    const protectedReal = await realpath(hub).catch(() => path.resolve(hub));
+    if (top === protectedReal || top.startsWith(protectedReal + path.sep) || real === protectedReal || real.startsWith(protectedReal + path.sep)) {
+      throw new Refused(`${what} ${candidate} is inside the hub's own directory ${protectedReal}`);
+    }
+  }
+  return top;
 }
 
 export interface LoopSummaryComplete {
@@ -103,6 +148,8 @@ export interface LoopStatus extends LoopSummaryComplete {
   profileDigest: string;
   profileSource: string;
   capturedAt: string;
+  /** The task repository resolved at add; absent for a graph with no repository. */
+  repository?: LoopRepository;
   bundle: {
     state: LoopBundleState;
     captured: { manifestDigest: string; version: string };
@@ -164,6 +211,13 @@ export interface HubLoopsOptions {
   captureInput?: (taskFile: string, rehearsal?: HubRehearsal) => Promise<HubInput>;
   preflight?: (taskFile: string, rehearsal?: HubRehearsal) => Promise<{ ok: true; note: string } | { ok: false; failures: string[] }>;
   submit?: (input: HubInput, key: string) => Promise<{ id: string; runId: string }>;
+  /**
+   * The runner config's per-machine `repositories` map (slug to absolute path), read when a loop for a graph that needs a repository
+   * has no `repo` of its own (docs/design-loop.md section 6). Read again at every tick. Absent: no map.
+   */
+  repositories?: () => Promise<Record<string, string>>;
+  /** Directories no task repository may be inside, besides `directory` (the hub's own, e.g. its socket's). */
+  protectedDirectories?: string[];
   /** Test seam: called after each step of a live start (`intent`, `task`, `captured`, `submitted`, `started`); a throw there stops the tick as a crash at that point would. */
   afterStep?: (step: LiveStep, key: string) => void | Promise<void>;
   /** Test seam for the tick id's random part. */
@@ -376,7 +430,7 @@ export function parseControl(text: string): LoopControl {
 function parseRecord(text: string): CaptureRecord {
   const value = parseJson(text, "definition.json");
   if (!plain(value)) throw new Error("definition.json must be an object");
-  exact(value, ["schema", "definition", "definitionDigest", "source", "loopDir", "pluginLink", "profile", "bundle", "capturedAt"], "definition.json");
+  exact(value, ["schema", "definition", "definitionDigest", "source", "loopDir", "pluginLink", "profile", "bundle", "repository", "capturedAt"], "definition.json");
   if (value.schema !== LOOP_RECORD_SCHEMA) throw new Error(`definition.json has schema ${JSON.stringify(value.schema)}, expected ${LOOP_RECORD_SCHEMA}`);
   if (!plain(value.definition)) throw new Error("definition must be an object");
   const profile = value.profile;
@@ -385,6 +439,14 @@ function parseRecord(text: string): CaptureRecord {
   if (!plain(bundle)) throw new Error("bundle must be an object");
   exact(profile, ["name", "source", "digest"], "profile");
   exact(bundle, ["manifestDigest", "version"], "bundle");
+  let repository: LoopRepository | undefined;
+  if (value.repository !== undefined) {
+    const r = value.repository;
+    if (!plain(r)) throw new Error("repository must be an object");
+    exact(r, ["path", "source", "project"], "repository");
+    if (r.source !== "definition" && r.source !== "runner-config" && r.source !== "loop-directory") throw new Error("repository.source is not one of definition, runner-config, loop-directory");
+    repository = { path: str(r, "path", 4096), source: r.source, ...(r.project !== undefined ? { project: str(r, "project", 1024) } : {}) };
+  }
   return {
     schema: LOOP_RECORD_SCHEMA,
     definition: value.definition,
@@ -394,6 +456,7 @@ function parseRecord(text: string): CaptureRecord {
     pluginLink: str(value, "pluginLink"),
     profile: { name: str(profile, "name"), source: str(profile, "source"), digest: digest(profile, "digest") },
     bundle: { manifestDigest: digest(bundle, "manifestDigest"), version: str(bundle, "version", 256) },
+    ...(repository !== undefined ? { repository } : {}),
     capturedAt: str(value, "capturedAt", 64),
   };
 }
@@ -417,12 +480,55 @@ function widenings(old: { record: CaptureRecord; definition: LoopDefinition }, n
   if (b.everyMs < a.everyMs) changed.push("every (shorter)");
   for (const limit of ["maxStartsPerTick", "maxLiveRuns", "maxStartsPerDay"] as const) if (b.limits[limit] > a.limits[limit]) changed.push(`${limit} (raised)`);
   if (old.record.bundle.manifestDigest !== next.record.bundle.manifestDigest) changed.push("the bundle's manifest");
+  if (old.record.repository?.path !== next.record.repository?.path) changed.push("the task repository");
   return changed;
 }
 
 export function createHubLoops(options: HubLoopsOptions): HubLoops {
   const root = path.join(options.directory, "loops");
   const now = options.now ?? (() => new Date());
+  const hubDirectories = [options.directory, ...(options.protectedDirectories ?? [])];
+  /**
+   * The task repository of a loop, in order (docs/design-loop.md section 6): the definition's `repo` (absolute, or relative to the
+   * loop's directory); else the runner config's `repositories` entry for the profile's top-level `project` string; else the loop's
+   * directory. A source that is named but invalid is refused, never passed over for the next. Refuses naming what was tried.
+   */
+  async function resolveRepository(definition: LoopDefinition, loopDir: string, profile: unknown): Promise<LoopRepository> {
+    if (definition.repo !== undefined) {
+      const candidate = path.resolve(loopDir, definition.repo);
+      return { path: await checkRepository(candidate, "the loop's repo", hubDirectories), source: "definition" };
+    }
+    const tried: string[] = ["the loop file has no repo"];
+    const project = plain(profile) && typeof profile.project === "string" && profile.project !== "" ? profile.project : undefined;
+    if (project === undefined) tried.push("the profile names no top-level project, so the runner config's repositories map has no key to look up");
+    else {
+      let map: Record<string, string>;
+      try { map = await (options.repositories?.() ?? Promise.resolve({})); }
+      catch (error) { throw new Refused(`the runner config cannot be read (${clip(error instanceof Error ? error.message : String(error), 300)}); tried: ${tried.join("; ")}`); }
+      const mapped = Object.prototype.hasOwnProperty.call(map, project) ? map[project] : undefined;
+      if (mapped !== undefined) return { path: await checkRepository(mapped, `the runner config's repositories entry for ${project}`, hubDirectories), source: "runner-config", project };
+      tried.push(`the runner config's repositories map has no entry for project ${JSON.stringify(project)}`);
+    }
+    try { return { path: await checkRepository(loopDir, "the loop file's directory", hubDirectories, true), source: "loop-directory" }; }
+    catch (error) {
+      if (error instanceof Refused) throw new Refused(`no task repository resolves; tried: ${[...tried, error.message].join("; ")}; set repo in the loop file or the project's path in the runner config's repositories`);
+      throw error;
+    }
+  }
+  /** The repository again, at a tick: the same source must still resolve to the path recorded at add. Returns the reason the tick is blocked, or undefined. */
+  async function checkRecordedRepository(record: CaptureRecord, definition: LoopDefinition, profileText: string): Promise<string | undefined> {
+    const recorded = record.repository;
+    if (recorded === undefined) return undefined;
+    let profile: unknown;
+    try { profile = JSON.parse(profileText) as unknown; } catch { return "repository: the captured profile does not parse"; }
+    let current: LoopRepository;
+    try { current = await resolveRepository(definition, record.loopDir, profile); }
+    catch (error) { if (error instanceof Refused) return clip(`repository: ${error.message}`); throw error; }
+    if (current.path !== recorded.path || current.source !== recorded.source) {
+      return clip(`repository changed since add: now ${current.path} (${current.source}), was ${recorded.path} (${recorded.source}); loop add --replace to accept`);
+    }
+    return undefined;
+  }
   const locks = new Map<string, Promise<unknown>>();
   /** Reads and writes of one loop run one at a time; the hub is the only writer of its loops directory. */
   const withLock = <T>(name: string, run: () => Promise<T>): Promise<T> => {
@@ -569,7 +675,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     };
     return {
       ...(summary(name, loaded) as LoopSummaryComplete), definition, source: record.source, loopDir: record.loopDir, pluginLink: record.pluginLink,
-      profileDigest: record.profile.digest, profileSource: record.profile.source, capturedAt: record.capturedAt, bundle, startsToday, generations,
+      profileDigest: record.profile.digest, profileSource: record.profile.source, capturedAt: record.capturedAt, ...(record.repository !== undefined ? { repository: record.repository } : {}), bundle, startsToday, generations,
       ...(stateError !== undefined ? { stateError } : {}), liveRuns, latest: await latestDecisions(path.join(root, name), control.mode === "rehearsal"), schedule,
     };
   }
@@ -735,7 +841,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     const task = definition.task!;
     try {
       const request = expandTaskRequest(task.request, { key: decision.subject, args: decision.taskArgs });
-      return { ok: true, text: composeLoopTask({ graph: definition.graph, request, config: "profile.json", ...(task.grants !== undefined ? { grants: task.grants } : {}) }) };
+      return { ok: true, text: composeLoopTask({ graph: definition.graph, request, config: "profile.json", ...(record.repository !== undefined ? { repo: TASK_REPOSITORY_LINK } : {}), ...(task.grants !== undefined ? { grants: task.grants } : {}) }) };
     } catch (error) {
       if (error instanceof TaskRequestError || error instanceof Refused) return { ok: false, reason: clip(`unsafe candidate: ${error.message}`) };
       throw error;
@@ -747,7 +853,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
    * so intake reads the task like any other (a graph with no repository takes the directory as its input). Written again to
    * the same bytes when a retry builds it twice.
    */
-  async function writeTask(name: string, definition: LoopDefinition, bundle: PinnedBundle, key: string, text: string, rehearsal: boolean): Promise<string> {
+  async function writeTask(name: string, definition: LoopDefinition, bundle: PinnedBundle, key: string, text: string, rehearsal: boolean, repository?: LoopRepository): Promise<string> {
     const directory = path.join(root, name);
     const tasks = path.join(storeDirectory(name, rehearsal), "tasks");
     await mkdir(tasks, { recursive: true, mode: 0o700 });
@@ -761,6 +867,15 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     if (current !== bundle.path) {
       if (current !== undefined) await unlink(link);
       await symlink(bundle.path, link, "dir");
+    }
+    if (repository !== undefined) {
+      // `repo: repo` in the task names this link; intake takes `repo:` relative to the task, as `task new` does.
+      const repoLink = path.join(dir, TASK_REPOSITORY_LINK);
+      const target = await readlink(repoLink).catch(() => undefined);
+      if (target !== repository.path) {
+        if (target !== undefined) await unlink(repoLink);
+        await symlink(repository.path, repoLink, "dir");
+      }
     }
     await copyFile(path.join(directory, "profile.json"), path.join(dir, "profile.json"));
     const file = path.join(dir, "task.yaml");
@@ -825,7 +940,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
 
     // Preflight, once, against the first start's task, before any intent.
     let firstFile: string;
-    try { firstFile = await writeTask(name, definition, bundle, starts[0]!.key, texts.get(starts[0]!.key)!, rehearsal); }
+    try { firstFile = await writeTask(name, definition, bundle, starts[0]!.key, texts.get(starts[0]!.key)!, rehearsal, record.repository); }
     catch (error) { return blocked(`could not write the task: ${error instanceof Error ? error.message : String(error)}`, decisions, "not started: the task could not be written"); }
     let verdict: Awaited<ReturnType<NonNullable<HubLoopsOptions["preflight"]>>>;
     try { verdict = await options.preflight!(firstFile, rehearsal ? LOOP_REHEARSAL : undefined); }
@@ -843,9 +958,11 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       try {
         await store.intent(d.subject, d.key, at);
         await step("intent", d.key);
-        const file = await writeTask(name, definition, bundle, d.key, texts.get(d.key)!, rehearsal);
+        const file = await writeTask(name, definition, bundle, d.key, texts.get(d.key)!, rehearsal, record.repository);
         await step("task", d.key);
         const captured = await options.captureInput!(file, rehearsal ? LOOP_REHEARSAL : undefined);
+        // What the hub captured must be the repository recorded at add, never another one a link or a task edit would reach.
+        if (record.repository !== undefined && captured.repoPath !== record.repository.path) throw new Error(`the captured repository ${captured.repoPath} is not the loop's ${record.repository.path}`);
         const input: HubInput = rehearsal ? { ...captured, rehearsal: LOOP_REHEARSAL } : captured;
         await step("captured", d.key);
         submitted = await options.submit!(input, d.key);
@@ -897,10 +1014,16 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
         } finally { await store.close(); }
       } catch (error) { recoveryFailed = clip(`recovery failed: ${error instanceof Error ? error.message : String(error)}`); }
     }
+    // A graph that needs a repository: what it resolves to now must be what was recorded at add (checked after recovery, so a blocked tick still settles its intents).
+    let repositoryBlock: string | undefined;
+    if (unsafe === undefined && bundle !== undefined && bundle.manifestDigest === record.bundle.manifestDigest && recoveryFailed === undefined && record.repository !== undefined) {
+      repositoryBlock = await readFile(path.join(directory, "profile.json"), "utf8").then((text) => checkRecordedRepository(record, definition, text), (error: unknown) => `repository: the captured profile cannot be read: ${error instanceof Error ? error.message : String(error)}`);
+    }
     if (unsafe !== undefined) result = { kind: "blocked", reason: unsafe };
     else if (bundle === undefined) result = { kind: "blocked", reason: "bundle missing" };
     else if (bundle.manifestDigest !== record.bundle.manifestDigest) result = { kind: "blocked", reason: "bundle changed since add (loop add --replace to accept)" };
     else if (recoveryFailed !== undefined) result = { kind: "blocked", reason: recoveryFailed };
+    else if (repositoryBlock !== undefined) result = { kind: "blocked", reason: repositoryBlock };
     else {
       let outcome: EvaluateOutcome | undefined;
       try {
@@ -1271,7 +1394,6 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
         try {
           bundle = await loadBundle(loopDir, definition.graph);
           loopManifest(bundle, definition.graph);
-          if (bundle.repository !== "none") throw new Refused(`graph ${definition.graph} needs a repository: loops for graphs that need a repository are not supported yet`);
           profileFile = await resolveProfile(definition.profile, loopDir, loopDir, bundle.bundle);
           profileBytes = await readBounded(profileFile, MAX_LOOP_PROFILE_BYTES, "profile", true).catch((error: unknown) => {
             if (errno(error) === "ENOENT") throw new Refused(`profile ${profileFile} was not found`);
@@ -1285,6 +1407,12 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
         let profileValue: unknown;
         try { profileValue = JSON.parse(profileText) as unknown; } catch { return bad(`profile ${profileFile} is not valid JSON`); }
         if (!plain(profileValue)) bad(`profile ${profileFile} must be a JSON object`);
+        // A graph that needs a repository gets one resolved now (the loop's `repo`, the runner config's map, the loop's directory); none, no loop.
+        let repository: LoopRepository | undefined;
+        if (bundle.repository === "required") {
+          try { repository = await resolveRepository(definition, loopDir, profileValue); }
+          catch (error) { if (error instanceof Refused) return bad(`graph ${definition.graph} needs a repository: ${error.message}`); throw error; }
+        }
 
         const record: CaptureRecord = {
           schema: LOOP_RECORD_SCHEMA,
@@ -1295,6 +1423,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           pluginLink: path.join(loopDir, "plugins", definition.graph),
           profile: { name: definition.profile, source: profileFile, digest: sha256(profileBytes) },
           bundle: { manifestDigest: sha256(bundle.manifestRaw), version: bundle.version },
+          ...(repository !== undefined ? { repository } : {}),
           capturedAt: now().toISOString(),
         };
         // What a replace widened (graph, task, limits, interval, bundle ...) sends the loop back to disabled.
@@ -1384,12 +1513,13 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
  * it is quoted or written as a block scalar by `composeTask`; the result is parsed again and must hold the expected
  * fields and nothing else, with the request equal to the input. Never build a task by string concatenation.
  */
-export function composeLoopTask(input: { graph: string; request: string; config?: string; grants?: { sourceRepair?: boolean; validatorSubstitution?: boolean } }): string {
-  const { graph, request, config, grants } = input;
+export function composeLoopTask(input: { graph: string; request: string; config?: string; repo?: string; grants?: { sourceRepair?: boolean; validatorSubstitution?: boolean } }): string {
+  const { graph, request, config, repo, grants } = input;
   if (!NAME.test(graph)) throw new Refused(`graph ${JSON.stringify(graph)} is not a plain graph id`);
   if (hasControlCharacter(request)) throw new Refused("the request contains a control character (a newline would let it write task fields)");
   if (config !== undefined && (config === "" || config.trim() !== config || hasControlCharacter(config))) throw new Refused("the config must name one file, as plain text");
-  let text = composeTask(graph, undefined, config, { request });
+  if (repo !== undefined && repo !== TASK_REPOSITORY_LINK) throw new Refused(`the repository must be the task's own link ${JSON.stringify(TASK_REPOSITORY_LINK)}`);
+  let text = composeTask(graph, repo, config, { request });
   if (grants !== undefined) {
     const lines = ["grants:", ...(["sourceRepair", "validatorSubstitution"] as const).filter((key) => grants[key] !== undefined).map((key) => `  ${key}: ${grants[key] === true}`)];
     const at = text.indexOf("\nrequest:");
@@ -1397,12 +1527,12 @@ export function composeLoopTask(input: { graph: string; request: string; config?
   }
   const parsed = parseTaskYaml(text);
   const expected: Record<string, unknown> = {
-    graph, ...(config !== undefined ? { config } : {}), request,
+    graph, ...(repo !== undefined ? { repo } : {}), ...(config !== undefined ? { config } : {}), request,
     ...(grants !== undefined && (grants.sourceRepair !== undefined || grants.validatorSubstitution !== undefined) ? { grants: { sourceRepair: grants.sourceRepair ?? false, validatorSubstitution: grants.validatorSubstitution ?? false } } : {}),
   };
   const a = parsed as unknown as Record<string, unknown>;
   if (Object.keys(a).sort().join() !== Object.keys(expected).sort().join() || Object.keys(expected).some((key) => JSON.stringify(a[key]) !== JSON.stringify(expected[key]))) {
-    throw new Refused("the task cannot be written so that intake reads back exactly the graph, config, grants and request given");
+    throw new Refused("the task cannot be written so that intake reads back exactly the graph, repository link, config, grants and request given");
   }
   return text;
 }

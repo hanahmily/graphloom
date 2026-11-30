@@ -93,6 +93,13 @@ export interface RunnerConfig {
    * unit under the user's systemd manager, outside the sandbox: a full escape).
    */
   confinement?: { exposeHostSockets?: HostSocketGroup[] };
+  /**
+   * Local checkouts by project slug (the profile's top-level `project`, e.g. `apache/skywalking-banyandb`), absolute paths or `~/`
+   * paths: the per-machine place a hub loop for a graph that needs a repository finds its task repository (docs/design-loop.md section 6).
+   * Hazard: every hub submission pins this file's digest, so editing it (adding an entry included) makes unfinished runs unresumable
+   * (`pinned runtime configuration changed`); edit it when no run is unfinished, and keep looped projects' entries stable.
+   */
+  repositories?: Record<string, string>;
   /** Shell command run once when a run leaves `running`; `run --on-stop` and `resume --on-stop` override it. */
   notify?: { onStop?: string; timeoutMs?: number };
   /** Automatic updates of the install (docs/design-release.md §5.4). Default `auto`. */
@@ -193,7 +200,7 @@ function expandHome(p: string): string {
 }
 
 export function parseRunnerConfig(value: unknown, source = "runner config"): RunnerConfig {
-  const obj = settings(value, source, ["harness", "harnesses", "allowUnrestricted", "timeoutMs", "maxTimeoutMs", "maxConversationBytes", "claude", "codex", "pi", "github", "hubMaintenance", "command", "docker", "confinement", "notify", "autoUpdate"]);
+  const obj = settings(value, source, ["harness", "harnesses", "allowUnrestricted", "timeoutMs", "maxTimeoutMs", "maxConversationBytes", "claude", "codex", "pi", "github", "hubMaintenance", "command", "docker", "confinement", "notify", "autoUpdate", "repositories"]);
   if (!isHarness(obj.harness)) throw new Error(`${source}: harness must be one of ${HARNESS_NAMES.join(", ")}`);
   if (obj.allowUnrestricted !== true) throw new Error(`${source}: allowUnrestricted must be true to run an agent with your user permissions`);
   const config: RunnerConfig = { harness: obj.harness, allowUnrestricted: true };
@@ -217,6 +224,20 @@ export function parseRunnerConfig(value: unknown, source = "runner config"): Run
       throw new Error(`${source}: autoUpdate must be auto, notify, or off`);
     }
     config.autoUpdate = obj.autoUpdate;
+  }
+  if (obj.repositories !== undefined) {
+    const nested = `${source}: repositories`;
+    const r = obj.repositories;
+    if (r === null || typeof r !== "object" || Array.isArray(r)) throw new Error(`${nested}: expected an object of project slug to absolute path`);
+    const map: Record<string, string> = Object.create(null) as Record<string, string>;
+    for (const [slug, dir] of Object.entries(r as Record<string, unknown>)) {
+      if (slug === "" || slug.length > 256 || slug.trim() !== slug || /[\u0000-\u001f\u007f]/.test(slug)) throw new Error(`${nested}: ${JSON.stringify(slug)} is not a project slug`);
+      if (typeof dir !== "string" || !(dir === "~" || dir.startsWith("~/") || path.isAbsolute(dir)) || /[\u0000-\u001f\u007f]/.test(dir)) {
+        throw new Error(`${nested}.${slug}: expected an absolute or ~/ path`);
+      }
+      map[slug] = expandHome(dir);
+    }
+    config.repositories = { ...map };
   }
   if (obj.github !== undefined) {
     const nested = `${source}: github`;
