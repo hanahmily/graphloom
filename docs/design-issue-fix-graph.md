@@ -37,6 +37,7 @@ Version 0.17.0, 2026-11-19, adds [Arbitrate](#arbitrate-designed-for-0170), a su
 Version 0.17.2, 2026-11-24, records the GitHub reads every rehearsal scenario makes, so `graphloom rehearse --offline` asks no GitHub: the issue the scenarios replay (`REHEARSAL_ISSUE`, apache/skywalking#14111 in the profile's issue repository), its comments, and a stand-in text for each context document the profile names in another repository; `rehearsalRequest(config)` in the rehearsal entry is the request a rehearsal task carries. The scenarios are designed for `--commands run` ([rehearsal design §8](design-graph-rehearsal.md#8-decisions-and-open-questions)).
 Version 0.17.3, 2026-11-24, rehearses every answer `arbitrate-operator`'s blocker names: `ruling=review-stands` (back to Fix), `ruling=implementation-stands` (to Review) and a decline (to Review), each a scenario answer ([rehearsal design §4.4](design-graph-rehearsal.md#44-scenarios)) that runs to a `ready` verdict; before, only implementation-stands was scripted, and the first answer the blocker suggests exhausted the scripted supervisor.
 Version 0.18.0, 2026-11-28, fixes behavioral review findings [test-first](#test-first-fixes-of-behavioral-findings-0180): the verifier judges whether a finding is behavioral; before Fix changes code for a confirmed behavioral finding, the implementer's test must fail on the reviewed change, and the fix must carry it unchanged and pass it; a finding the implementer cannot reproduce goes to the arbiter. A 0.17 run moved onto it with `--update-plugin` keeps its pinned verification schema, and so today's handling.
+Version 0.19.0, 2026-11-30, adds the [`loopCandidates` hook and the profile `loop` section](#looping-listing-built-in-0190-triage-designed); the graph is unchanged (no Triage step yet).
 
 ## Purpose
 
@@ -1744,8 +1745,10 @@ list includes pull requests. So v1 adds an `assignee` input to `list-issues`
 (the executor already excludes them and counts them in `excludedPullRequests`; the hook
 drops any that remain). The hook is stateless and sees only the previous round's reads,
 so it reads page 1, and for a longer listing re-reads pages 1 to 8 in one wide round
-(four reads of two pages), and refuses a listing of more than 800 issues instead of
-cutting it.
+(four reads of two pages), and refuses a listing of more than 800 issues and pull requests (pull requests count;
+only a single `labels.any` label or fewer assigned issues narrows it, not `since`)
+instead of cutting it. A reply is at most 500 candidates, the oldest; the engine skips
+keys it already started.
 
 **The delivery step.** A new first step in the graph, *Triage*, runs before
 Plan and needs no model. It refuses an issue that already has a pull request,

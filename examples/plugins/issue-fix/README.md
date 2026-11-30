@@ -189,12 +189,17 @@ A profile may carry a `loop` section, and the plugin then answers
 The issue repository is the profile's `issues`. `graphloom check` refuses a bad
 section (`loop` with no `assignee`, an unknown key, a malformed `since`); a
 profile with no `loop` is as valid as before, and the shipped profiles have
-none. The hook lists the first page, and a longer listing (more than 100
-matches) as eight pages in one wide round; it drops pull requests, applies the
-label and `since` rules, and returns the oldest issues first as
+none. `issues.owner` and `issues.repo` must be plain names (letters, digits,
+`_`, `.`, `-`). The hook lists the first page, and a longer listing (more than
+100 matches) as eight pages in one wide round; it drops pull requests, applies
+the label and `since` rules, and returns the oldest issues first (at most 500,
+the protocol's limit; the engine skips issues it already started, so later ones
+follow as earlier ones leave the selection) as
 `github:<owner>/<repo>#<n>` with the issue reference as the task argument. It
 refuses a profile with no `loop.assignee`, and a listing of more than 800
-issues (narrow `labels` or `since`) rather than cut it. Try it with
+issues and pull requests (pull requests count toward the 800; only a single
+`labels.any` label, or fewer open issues assigned to the user, narrows what
+GitHub lists; `since` and `labels.none` apply after listing) rather than cut it. Try it with
 `graphloom loop evaluate issue-fix --profile <file> --runner-config <file>`.
 The graph itself is unchanged (no Triage step yet), and `loop add` still refuses
 a graph that needs a repository.

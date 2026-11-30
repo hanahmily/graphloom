@@ -11,6 +11,8 @@ const PER_PAGE = 100;
 const WIDE_READS = 4;
 const PAGES_PER_READ = 2;
 const MAX_LISTED = WIDE_READS * PAGES_PER_READ * PER_PAGE;
+/** The hook protocol's limit on candidates in one reply (validateLoopReply); the SDK exports no constant for it. */
+const MAX_CANDIDATES = 500;
 const REFUSAL_CHARS = 300;
 
 interface IssueItem {
@@ -32,7 +34,8 @@ interface IssueItem {
  * would drop the oldest issues, which are the first candidates.
  *
  * Candidates drop pull requests, apply `labels.any`, `labels.none` and `since`, and go oldest first (creation time,
- * then number), each keyed `github:<owner>/<repo>#<n>` with the issue reference `owner/repo#N` as the one task argument.
+ * then number; at most {@link MAX_CANDIDATES}, the oldest, since the protocol rejects more and the engine skips keys it
+ * already started, so the rest follow on later ticks), each keyed `github:<owner>/<repo>#<n>` with the issue reference `owner/repo#N` as the one task argument.
  * A failed read throws, which blocks this tick only; the profile's own errors are refused.
  */
 export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply {
@@ -62,7 +65,7 @@ export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply 
   }
 
   const wide = listing(input.results, WIDE_READS);
-  if (!wide.complete) return { refused: `profile ${name}: more than ${MAX_LISTED} issues match; narrow loop.labels or loop.since` };
+  if (!wide.complete) return { refused: `profile ${name}: more than ${MAX_LISTED} issues and pull requests match on GitHub (pull requests count); only a single loop.labels.any label or fewer issues assigned to ${loop.assignee} narrows the listing` };
   return { candidates: select(parsed, loop, wide.items) };
 }
 
@@ -133,7 +136,7 @@ function select(profile: Profile, loop: LoopSelection, items: IssueItem[]): Loop
   });
   const order = (i: IssueItem): number => (Number.isNaN(created(i)) ? Number.POSITIVE_INFINITY : created(i));
   kept.sort((a, b) => (order(a) === order(b) ? a.number - b.number : order(a) < order(b) ? -1 : 1));
-  return kept.map((i) => {
+  return kept.slice(0, MAX_CANDIDATES).map((i) => {
     const ref = issueRef(profile, i.number);
     return { key: `github:${ref}`, taskArgs: [ref] };
   });

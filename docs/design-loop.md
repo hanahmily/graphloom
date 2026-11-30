@@ -878,8 +878,10 @@ deferral signal for any executor, not just GitHub's:
 - Other failures reach the hook as `ok: false` with the summary, and the hook
   decides.
 
-Pagination and a profile's `since` bound the reads per tick; each tick lists
-the full matching set again, since the hook is stateless and the engine drops
+Pagination bounds the reads per tick (a profile's `since` and `labels.none` apply
+after listing and do not narrow it; only a single `labels.any` label or the
+assignee does on GitHub's side, and the 800-item cap counts pull requests); each
+tick lists the full matching set again, since the hook is stateless and the engine drops
 keys it already has (section 7). Passing known keys to the hook to save reads is
 a later optimisation.
 

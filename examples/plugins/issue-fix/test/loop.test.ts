@@ -81,6 +81,10 @@ describe("the profile's loop section", () => {
     ];
     for (const [loop, message] of bad) expect(() => parseProfile(profileWith(loop)), JSON.stringify(loop)).toThrow(message);
     expect(() => parseProfile(profileWith({}))).toThrow(ProfileError);
+    for (const bad of [{ owner: "a/b" }, { repo: "x y" }, { repo: "a&b=c" }, { owner: "o".repeat(101) }]) {
+      expect(() => parseProfile({ ...profileWith(LOOP), issues: { ...(base.issues as object), ...bad } }), JSON.stringify(bad)).toThrow(/issues\.(owner|repo) must match/);
+      expect(() => parseProfile({ ...base, issues: { ...(base.issues as object), ...bad } })).not.toThrow(/issues\.(owner|repo) must match/);
+    }
     // graphloom check describes the graph for the task's config, so it refuses a bad section too, and still takes a profile without one.
     expect(() => createGraph().describe(profileWith({ since: "soon" }))).toThrow(ProfileError);
     expect(() => createGraph().describe(base)).not.toThrow();
@@ -169,10 +173,17 @@ describe("loopCandidates", () => {
     const all: Issue[] = Array.from({ length: 801 }, (_, i) => ({ number: i + 1 }));
     const { reply, rounds } = drive(profileWith(LOOP), all);
     expect(rounds).toBeLessThanOrEqual(5);
-    expect(reply).toEqual({ refused: expect.stringMatching(/more than 800 issues match; narrow loop\.labels or loop\.since/) });
-    // Exactly 800 are listed; more than 500 candidates is the protocol's own visible failure (validateLoopReply), not a silent cut.
-    expect(() => drive(profileWith(LOOP), all.slice(0, 800))).toThrow(/more than 500 entries/);
-    expect(candidates(drive(profileWith({ ...LOOP, labels: { any: ["bug"] } }), all.slice(0, 800).map((i) => ({ ...i, labels: i.number <= 300 ? ["bug"] : [] }))).reply)).toHaveLength(300);
+    expect(reply).toEqual({ refused: expect.stringMatching(/more than 800 issues and pull requests match.*pull requests count.*single loop\.labels\.any label/) });
+  });
+
+  it("returns the oldest 500 candidates when 501 to 800 match, so the protocol's limit holds", () => {
+    // Higher numbers are older here (one minute apart), as in the 250-issue test.
+    const all: Issue[] = Array.from({ length: 800 }, (_, i) => ({ number: i + 1, createdAt: new Date(Date.UTC(2026, 9, 1) + (800 - i) * 60_000).toISOString() }));
+    const keys = candidates(drive(profileWith(LOOP), all).reply).map((c) => c.key);
+    expect(keys).toHaveLength(500);
+    expect(keys[0]).toBe(`github:${owner}/${repo}#800`);
+    expect(keys.at(-1)).toBe(`github:${owner}/${repo}#301`);
+    expect(candidates(drive(profileWith({ ...LOOP, labels: { any: ["bug"] } }), all.map((i) => ({ ...i, labels: i.number <= 300 ? ["bug"] : [] }))).reply)).toHaveLength(300);
   });
 
   it("throws on a failed or malformed read, which blocks one tick only", () => {

@@ -163,6 +163,11 @@ describe("graphloom.github/list-issues assignee", () => {
   ];
   const numbers = (r: Output) => (github(r).items as { number: number }[]).map((i) => i.number);
 
+  it("matches the labels filter case-insensitively, like GitHub", async () => {
+    const server = await fake({ issues: [{ number: 1, title: "x", state: "open", labels: ["Bug"] }, { number: 2, title: "y", state: "open", labels: ["docs"] }] });
+    expect(numbers(await run(runner(server), "list-issues", { owner: "acme", repo: "app", labels: ["bUG"] }))).toEqual([1]);
+  });
+
   it("sends the login as GitHub's assignee filter and records it in the query", async () => {
     const server = await fake({ issues: assigned });
     const r = await run(runner(server), "list-issues", { owner: "acme", repo: "app", assignee: "hanahmily" });

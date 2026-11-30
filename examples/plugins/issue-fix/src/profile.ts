@@ -356,7 +356,7 @@ export function parseProfile(config: unknown): Profile {
   need(isString(p.project), "project is required");
   need(isObject(p.issues) && isString(p.issues.owner) && isString(p.issues.repo), "issues needs owner and repo");
   checkContext((p.issues as Record<string, unknown>).context);
-  checkLoop(p.loop);
+  checkLoop(p.loop, p.issues as Record<string, unknown>);
   checkEnvironment(p.environment);
   need(isObject(p.regression), "regression is required");
   const regression = p.regression as Record<string, unknown>;
@@ -472,6 +472,7 @@ export function parseProfile(config: unknown): Profile {
 }
 
 /** A GitHub login: what the `assignee` filter takes, not its `none` and `*` wildcards. */
+const NAME_PART = /^[A-Za-z0-9_.-]{1,100}$/;
 const LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 const SINCE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z)?$/;
 
@@ -485,8 +486,9 @@ export function sinceMs(since: string): number | undefined {
 }
 
 /** `loop`, checked: an optional section, but with one the assignee is required. */
-function checkLoop(raw: unknown): void {
+function checkLoop(raw: unknown, issues: Record<string, unknown>): void {
   if (raw === undefined) return;
+  for (const key of ["owner", "repo"]) need(typeof issues[key] === "string" && NAME_PART.test(issues[key] as string), `issues.${key} must match ${NAME_PART} for a loop`);
   need(isObject(raw), 'loop must be an object such as { "assignee": "<login>" }');
   const l = raw as Record<string, unknown>;
   for (const key of Object.keys(l)) need(["assignee", "state", "labels", "since"].includes(key), `loop.${key} is not a loop setting; they are assignee, state, labels and since`);

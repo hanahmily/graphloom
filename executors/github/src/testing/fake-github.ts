@@ -311,7 +311,7 @@ export async function startFakeGitHub(
       const matching = issues.filter(
         (i) =>
           (state === "all" || i.state === state) &&
-          wanted.every((l) => i.labels.includes(l)) &&
+          wanted.every((l) => i.labels.some((x) => x.toLowerCase() === l.toLowerCase())) &&
           (assignee === null || (assignee === "none" ? i.assignee === undefined : assignee === "*" ? i.assignee !== undefined : i.assignee === assignee)),
       );
       paginate(res, url, matching.map((i) => rawIssue(owner, repo, i, milestoneOf)));

@@ -22,7 +22,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "d246b1c6cdb3f5a2f677b54fa5c669aca8ba477ff48ec382696a8d7ee773444e",
+    "sourceTree": "c47042b5819c725332965b0aa77a0e1b6f89ad517460b9c267f24fd834e73959",
     "packageLock": "836cb04e6dc8c8a57f9e753b53211c95680c6c4b87ae5f5b62a2d96a6171fc20",
     "files": {
       "package.json": "5a29cc1eae12bf76839df5c3c38ea28c5e9b31ce6f952201201f2fd85370eae0",
@@ -46,9 +46,9 @@
       "src/graph.ts": "f6ac72ac3269bd50fa842bf77559c11156ed5b464c4027125ad1016eb12123e7",
       "src/index.ts": "a768477bc5fd0b45a9e8256b376fb217628394db604e6c39c7dec9d6274483af",
       "src/issues.ts": "82201b70eac984ce0e13dcd6d53a6622f3afdbd6a3731cfc185a87e559b087fd",
-      "src/loop.ts": "47ef151fcb5f74e5d8636d7f3aab8804c2b42c8af2797a74d3a9489695662d33",
+      "src/loop.ts": "3b5e0c81d66a6dedf368c3c19c5e128f8a9f80458932ed67fab7d2520cf7314f",
       "src/ocr.ts": "b7e9504bc7a9770e490e109bbdb32dba06ebdd60eee51fe3569145b20f9dee72",
-      "src/profile.ts": "39e82b2f5ab6c04e17dbe2148dd753248c33ff80b3bc61ce1f2f04c8d1e7645e",
+      "src/profile.ts": "264015fe93c0c58f52b3e65faa0fba511c1b8abf316d5fac6f077d6db13d8456",
       "src/prompts.ts": "770fb1d563c7962e26a15649191e7a05e78acb730fcb7650fc2d8129b2ad88ee",
       "src/qualification.ts": "584b6fbac6ef97eb07d5d753e63a3d49497edb4fdecce43980f719ffb05851b1",
       "src/rehearsal.ts": "a29584b49b3f186d089aef93d4f4aec32e1dec8b18302269b1b0d10743252913",
@@ -63,7 +63,7 @@
       "test/arbitrate.test.ts": "cf48937661576300062211b998e65814f98d268482c480aadd01fee50a486e8a",
       "test/issue-fix.test.ts": "ec9a85e96f53b4a253b1c8cdb1d49b62aacf17429e876ecd0b5bb3cb7037577e",
       "test/issues.test.ts": "2002cb4156c8ee5902a90667735a5c506c9d1bb73733023e2b33f5b9ac06c82f",
-      "test/loop.test.ts": "141d425a7b427593fdca8c685d32ab4c466cc0fb3083f1676a60ea550b984268",
+      "test/loop.test.ts": "6f0da05a49f47b8f96b61b67f828c61dc4593e136050c176a3a66f3ed4f6f135",
       "test/profiles.test.ts": "d88baceb76b7eeec5b208b49bb08741d350b3e87875d1f9e4d0588354c6548c2",
       "test/review-dedupe.test.ts": "3a011182eb59bf966a35ea881b02705827bdc41ac1fb61a92f28a785f56ce69a"
     }
