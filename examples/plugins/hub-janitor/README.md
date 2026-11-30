@@ -51,7 +51,7 @@ A run stops only for what stops any graph: an unserved executor, an exhausted bu
 Any other failed job goes to the supervisor. A missing grant stops the run **before any job**, naming the runner config
 key (`hubMaintenance.allowUnrestricted`, and `hubMaintenance.allowWrites` for an `apply: true` profile). It is a final
 stop: a hub pins `runner.json` when it accepts a submission and refuses to resume after the file changes, so the remedy
-is to fix `runner.json`, `graphloom hub cancel <submission>` the blocked run (it stays `blocked`, so the janitor never archives it) and **submit a new run** (the daily key is
+is to fix `runner.json`, `graphloom hub cancel <run id>` on the blocked run (the stop text names the run's own id, which the hub resolves like a submission id) (it stays `blocked`, so the janitor never archives it) and **submit a new run** (the daily key is
 `loop:hub-housekeeping:day:<date>:0`; use a different suffix such as `:1` for a same-day retry).
 
 ## Runner config

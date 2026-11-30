@@ -134,7 +134,7 @@ configuration changed`); no resume flag lifts that (`--update-executors` re-pins
 executor code, not the runner config), so a retryable stop would promise a resume
 that cannot succeed. A stopped submission stays `blocked` (non-terminal), so the
 janitor never archives it. The remedy is to fix `runner.json`, run
-`graphloom hub cancel <submission>` on the blocked run and **submit a new run**; for the daily housekeeping run use a
+`graphloom hub cancel <run id>` on the blocked run (the stop text carries the run's own id; the hub resolves a run id on every command) and **submit a new run**; for the daily housekeeping run use a
 different key suffix (`loop:hub-housekeeping:day:<yyyy-mm-dd>:1` instead of
 `:0`) for a same-day retry. A runner that describes no executors says nothing
 about them, and the controller's own refusal then applies.
@@ -472,7 +472,7 @@ before any job, naming the key in `runner.json`. A hub pins `runner.json` (its
 digest) when it accepts a submission and refuses `hub resume` after the file
 changes (`pinned runtime configuration changed`), and no resume flag lifts that.
 So: fix `runner.json`, cancel the blocked submission (`graphloom hub cancel
-<submission>`: it stays `blocked`, so the janitor never archives it), and **submit a
+<run id>`, the id the stop text names: it stays `blocked`, so the janitor never archives it), and **submit a
 new run**. The daily key is `loop:hub-housekeeping:day:<yyyy-mm-dd>:0`; for a same-day
 retry submit with a different key suffix such as `:1`.
 

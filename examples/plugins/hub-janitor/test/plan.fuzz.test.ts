@@ -103,7 +103,8 @@ function makeWorld(seed: number): World {
   return { obs, profile, observedMs };
 }
 
-describe(`plan invariants over ${CASES} random worlds`, () => {
+// The fuzz runs thousands of random worlds: about 5 s on a fast machine, so vitest's 5 s default timed it out on CI runners.
+describe(`plan invariants over ${CASES} random worlds`, { timeout: 120_000 }, () => {
   it("holds every rule of the design for every plan", () => {
     const failures: string[] = [];
     const check = (ok: boolean, what: string, seed: number): void => {

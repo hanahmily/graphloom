@@ -42,6 +42,17 @@ describe("hub command over a Unix socket", () => {
     expect((await invoke(["watch", "--plain", "--once", ...common])).out).toContain("occupied 1/3");
   });
 
+  it("cancels a submission named by its RUN id (the id a run's own text knows): the hub resolves run ids on every command", async () => {
+    const { socket, service } = await socketEnvironment(cleanups, 0);
+    const item = await hubRequest<HubSubmission>("POST", "/v1/submissions", { taskPath: "/tasks/a.yaml", key: "by-run-id" }, socket);
+    expect(item.runId).not.toBe(item.id);
+    expect(service.hub.inspect(item.id).state).toBe("queued");
+    const cancel = await invoke(["cancel", item.runId, "--socket", socket]);
+    expect(cancel.code).toBe(0);
+    expect(service.hub.inspect(item.id).state).toBe("canceled");
+    expect(JSON.parse(cancel.out)).toMatchObject({ id: item.id, runId: item.runId, state: "canceled" });
+  });
+
   it("applies explicit policy changes and preserves equals-form approval input", async () => {
     const { socket, service } = await socketEnvironment(cleanups, 0);
     const item = await hubRequest<HubSubmission>("POST", "/v1/submissions", { taskPath: "/tasks/a.yaml" }, socket);

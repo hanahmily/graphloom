@@ -298,11 +298,21 @@ describe("an executor the runner does not serve", () => {
     expect(stop.blocker).toContain("loop:hub-housekeeping:day:<date>:1 instead of :0");
     expect(stop.blocker).not.toMatch(/then resume/);
     // The blocked submission stays non-terminal (so the janitor never archives it): the operator cancels it, then submits anew.
-    expect(stop.blocker).toContain("graphloom hub cancel <submission>");
+    // The command names the RUN id (the hub resolves run ids on every command, proven in apps/graphloom/test/hub-cli.test.ts), never a placeholder.
+    expect(stop.blocker).toContain("graphloom hub cancel run-janitor");
+    expect(stop.blocker).not.toMatch(/<submission>|<run id>/);
     expect(stop.blocker.indexOf("graphloom hub cancel")).toBeLessThan(stop.blocker.indexOf("submit a NEW run"));
     expect(stop.blocker).toContain("a different key suffix");
     // The ids it names are the ones the runner does not serve.
     expect(stop.blocker).toContain("hub-health");
+  });
+
+  it("names the run's own id in the cancel command on every path to the stop (view check, and a refused job)", () => {
+    const viaView = decided(advanceJanitor(viewOf({ config: REPORT_ONLY, runId: "hub-1234-abcd", executors: served([]) }))).stop!;
+    expect(viaView.blocker).toContain("graphloom hub cancel hub-1234-abcd ");
+    const failure = { ref: "f1", kind: "other" as const, generation: 1, payload: { executorFailure: { operationId: "o1", stageId: "inspect", attempt: 1, status: "failed", summary }, producer: { stageId: "inspect" } } };
+    const viaJob = decided(advanceJanitor(viewOf({ config: REPORT_ONLY, runId: "hub-1234-abcd", evidence: [failure] }))).stop!;
+    expect(viaJob.blocker).toContain("graphloom hub cancel hub-1234-abcd ");
   });
 
   it("is a FINAL stop: a hub refuses to resume once runner.json changed, so no resume can succeed", () => {
