@@ -170,6 +170,20 @@ request's "Design rulings"; deferred points under "Open design questions".
 The go-test profiles' rehearsal adds the scenarios `arbitrate-review`,
 `arbitrate-fixer`, `arbitrate-fixer-stands` and `arbitrate-operator`.
 
+## Triage (0.20.0)
+
+The graph's first node reads the issue, its timeline (`graphloom.github/list-issue-timeline`) and the
+repository's pull requests of every state (`graphloom.github/list-pulls`, 300 newest) with the read
+executors alone, and decides with no model. An issue that is closed, or that a pull request references
+(open, merged or closed, from a closing keyword or a plain mention) or whose head branch is `fix/<issue>`, is
+skipped: the run ends `succeeded` with `skipped: pull request #N (...) already exists for <issue>` as its
+decision, and no agent runs. Anything else goes on to Fix, which reuses the issue read. A failed read is retried
+and then handed to the supervisor, and an incomplete timeline with no pull request in it is too: a read that was
+not made never counts as "no pull request". A hand-started run is protected the same way. The delivered pull
+request carries no marker in its body today; a pull request whose branch is not `fix/<issue>` and whose body
+leaves the issue out is not seen. The rehearsal replays Triage's reads in every scenario and adds `triage-no-pull-request-proceeds`. Design:
+[the delivery step](../../../docs/design-issue-fix-graph.md#looping-listing-built-in-0190-triage-built-in-0200).
+
 ## The loop hook (0.19.0)
 
 A profile may carry a `loop` section, and the plugin then answers
@@ -201,8 +215,7 @@ issues and pull requests (pull requests count toward the 800; only a single
 `labels.any` label, or fewer open issues assigned to the user, narrows what
 GitHub lists; `since` and `labels.none` apply after listing) rather than cut it. Try it with
 `graphloom loop evaluate issue-fix --profile <file> --runner-config <file>`.
-The graph itself is unchanged (no Triage step yet), and `loop add` still refuses
-a graph that needs a repository.
+The graph step that makes a loop safe, [Triage](#triage-0200), is described next.
 
 ## Test-first fixes of behavioral findings (0.18.0)
 

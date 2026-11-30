@@ -37,7 +37,8 @@ Version 0.17.0, 2026-11-19, adds [Arbitrate](#arbitrate-designed-for-0170), a su
 Version 0.17.2, 2026-11-24, records the GitHub reads every rehearsal scenario makes, so `graphloom rehearse --offline` asks no GitHub: the issue the scenarios replay (`REHEARSAL_ISSUE`, apache/skywalking#14111 in the profile's issue repository), its comments, and a stand-in text for each context document the profile names in another repository; `rehearsalRequest(config)` in the rehearsal entry is the request a rehearsal task carries. The scenarios are designed for `--commands run` ([rehearsal design §8](design-graph-rehearsal.md#8-decisions-and-open-questions)).
 Version 0.17.3, 2026-11-24, rehearses every answer `arbitrate-operator`'s blocker names: `ruling=review-stands` (back to Fix), `ruling=implementation-stands` (to Review) and a decline (to Review), each a scenario answer ([rehearsal design §4.4](design-graph-rehearsal.md#44-scenarios)) that runs to a `ready` verdict; before, only implementation-stands was scripted, and the first answer the blocker suggests exhausted the scripted supervisor.
 Version 0.18.0, 2026-11-28, fixes behavioral review findings [test-first](#test-first-fixes-of-behavioral-findings-0180): the verifier judges whether a finding is behavioral; before Fix changes code for a confirmed behavioral finding, the implementer's test must fail on the reviewed change, and the fix must carry it unchanged and pass it; a finding the implementer cannot reproduce goes to the arbiter. A 0.17 run moved onto it with `--update-plugin` keeps its pinned verification schema, and so today's handling.
-Version 0.19.0, 2026-11-30, adds the [`loopCandidates` hook and the profile `loop` section](#looping-listing-built-in-0190-triage-designed); the graph is unchanged (no Triage step yet).
+Version 0.19.0, 2026-11-30, adds the [`loopCandidates` hook and the profile `loop` section](#looping-listing-built-in-0190-triage-built-in-0200); the graph is unchanged.
+Version 0.20.0, 2026-11-30, adds [Triage](#looping-listing-built-in-0190-triage-built-in-0200), a first node that reads the issue, its timeline and the repository's pull requests and ends the run as a successful skip when the issue is closed or already has a pull request; the topology gains the node `triage` and the edge `triage → fix`, starts at `triage` and ends at `triage` or `review`. A 0.19 run moved onto it with `--update-plugin` is refused (the topology differs); runs pinned to 0.19 are unaffected.
 
 ## Purpose
 
@@ -55,7 +56,7 @@ removed.
 
 The graph keeps, in code:
 
-- the stages Fix and Review and the requirement ids;
+- the stages Triage, Fix and Review (and the supervisor-only Arbitrate) and the requirement ids;
 - the issue snapshot, the unclear-issue policy and the decision record
   (`decision-record-v1`);
 - RED in a base checkout with only test files, its revert-patch retry, GREEN
@@ -1707,12 +1708,11 @@ with the reason.
    the correction count, and set each profile's `budgets` and `timeBudgetMs`
    from them, in [budgets](budgets.md).
 
-## Looping (listing built in 0.19.0; Triage designed)
+## Looping (listing built in 0.19.0; Triage built in 0.20.0)
 
 Built: the profile `loop` section, the `loopCandidates` hook (`src/loop.ts`), the
-`assignee` input of `list-issues` and the `list-issue-timeline` read. Not built: the
-Triage step
-([loop design, section 15](design-loop.md#15-open-items)). `loop add` works for
+`assignee` input of `list-issues`, the `list-issue-timeline` read, and the Triage
+step ([loop design, section 15](design-loop.md#15-open-items)). `loop add` works for
 issue-fix: the task repository is the loop file's `repo`, else the runner config's
 `repositories` entry for the profile's top-level `project` (`apache/skywalking-banyandb`),
 else the loop file's directory when that is a git repository
@@ -1754,42 +1754,109 @@ only a single `labels.any` label or fewer assigned issues narrows it, not `since
 instead of cutting it. A reply is at most 500 candidates, the oldest; the engine skips
 keys it already started.
 
-**The delivery step.** A new first step in the graph, *Triage*, runs before
-Plan and needs no model. It refuses an issue that already has a pull request,
-**open, merged or closed** (loop decision 1), with the pull request named in the
-refusal. Evidence it reads:
+**The delivery step (Triage, built in 0.20.0).** A new first node in the graph,
+*Triage* (`src/triage.ts`), runs before Fix and needs no model, no agent job and no
+change to the worktree. It skips an issue that is closed or already has a pull
+request, **open, merged or closed** (loop decision 1), naming the pull request in
+the run's final decision. Evidence it reads, all with read executors under the
+runner's read token (the write token is not involved), in this order:
 
-1. Pull requests that reference the issue, through GitHub's cross-references
-   and closing keywords; `pullRequest.reference` can keep the issue number out
-   of the PR body, so the number alone is not enough.
-2. The graph's own markers: a pull request whose head branch is
-   `graphloom/<run-id>` of an earlier run for this issue, or whose body carries
-   the delivery marker the graph writes.
-3. The issue's own state (closed).
+1. `graphloom.github/get-issue`: the issue's state. A closed issue is skipped, and
+   Fix reuses this read as its issue snapshot instead of fetching it again.
+2. `graphloom.github/list-issue-timeline` (5 pages of 100 events): the pull
+   requests that cross-reference the issue, through closing keywords and plain
+   mentions alike. `pullRequest.reference` can keep the issue number out of the
+   pull request body and the number alone is not enough, but a cross-reference
+   is recorded whatever the body says. A cross-reference from a plain issue is
+   ignored; one from a pull request in another repository counts and is named
+   with its repository.
+3. `graphloom.github/list-pulls` with `state: all` (3 pages of 100, the 300
+   newest): a pull request whose head branch is `fix/<issue>`, the name of the
+   local branch `deliver` creates and the delivery skill pushes. The listing has
+   no body field, so the head branch is what Triage can match.
 
-`graphloom.github/list-issue-timeline` (built) lists an issue's `cross-referenced`
-and `closed` events: for a cross-reference, the source's number, state and, for a pull
-request, whether it merged; the head ref is null, because the timeline's source does
-not carry it, so Triage uses `list-pulls` for the head-branch marker. Both read-only;
-the write token is not involved.
+**What marks a delivered pull request today.** Nothing in the body: the commit
+trailer is `Fixes <issue>` or, under `pullRequest.reference`, a tracker line, and
+neither is a delivery marker. The run's worktree branch `graphloom/<run-id>` is
+never the pull request's head unless the operator pushes it, and the listing
+cannot tie such a head to an issue. So Triage relies on the timeline's
+cross-references (which see a closing keyword) and the head branch `fix/<issue>`.
+A pull request with neither (a differently named branch whose body leaves out
+the issue) is not seen; that is the residual miss, and the loop's `labels.none`
+and `assignee` rules remain the guard for it.
 
-The refusal is a terminal, successful no-op: the run ends `succeeded` with a
-"skipped: pull request #N exists" result. It is not a failure, so the loop
-does not rerun it and the hub does not retry it. A hand-started `graphloom run`
-gets the same protection, which is the reason it is a graph step. The cost is
-one hub slot, a run record, and a worktree with its branch in the task
-repository per refused issue (until worktree release exists, see the loop
-design's open items), with no model call.
+**Decision.** Pure over those three records (`triageDecision`): *skip* when the
+issue is closed or any pull request is found, else *proceed*. The skip is a
+terminal successful stop (`complete`) whose decision text, repeated as the run's
+`blocker` (a delivery's is `none`), is
+`skipped: pull request #N (open, cross-reference) already exists for
+<owner>/<repo>#<issue>` (up to three pull requests named, the rest counted; each
+with its state, `open`, `merged` or `closed`, and how it was found), or
+`skipped: <owner>/<repo>#<issue> is closed`. The run is `succeeded`, so the loop does
+not rerun it and the hub does not retry it. A hand-started `graphloom run` gets the
+same protection, which is the reason it is a graph step. The cost is one hub slot,
+a run record, and a worktree with its branch in the task repository per skipped
+issue (until worktree release exists, see the loop design's open items), with no
+model call.
 
-**Topology.** Triage adds a node and an edge at the start; the topology is
-fixed per plugin version, so this is a plugin version bump (a minor release:
+**A read that failed is never "no pull request".** A failed read is dispatched
+again; after two failures of one read since the last resume the graph hands the
+run to the supervisor, naming the failure. A timeline that stopped before its last
+page, with no pull request found in it, is unresolved and goes to the supervisor
+too: the missing events could hold one. (A pull request found in a partial timeline
+still skips.) The pull request listing is bounded by design; when it did not reach
+its last page the proceed decision says only the newest 300 were checked. An
+issue state other than `open` or `closed` is unresolved.
+
+**Requirement and validator.** Triage has one requirement, `triaged`, bound to the
+validator `triage-decision` v1. It passes only when the three reads are of the one
+issue the request names in the profile's repository and the decision recomputes
+from them; its reason says `skip: ...` or `proceed: ...`, so the receipt records the
+pull request a skip rests on. It reads the receipt's own evidence (a resume
+rechecks it on exactly what it first saw), and a missing or incomplete read is
+inconclusive. The receipt anchors to the pull request listing's content
+(`identityArtifactSchema` `triage-read-v1`, a contract that no agent answers under),
+not to the workspace, so Fix's changes never invalidate it; without that the
+environment's command-kind evidence would tie the receipt to the whole candidate.
+Triage is never repeated after acceptance: the graph decides a skip from the
+accepted receipt's evidence, and a proceeding run's Fix reads the same
+evidence, so a pull request opened later changes nothing for a run in flight.
+
+**Topology.** 0.20.0 adds the node `triage` and the edge `triage → fix`, starts at
+`triage`, and declares the terminal nodes `triage` and `review`: a skip completes
+at Triage (the controller completes at a terminal node on the live path when every
+node on it is accepted, [topology section 4.6](design-graph-topology.md#46-completion)),
+so Fix, Review and Arbitrate are simply not on the path and are never required. No
+controller change was needed. A pull request stays on the path past Triage only
+through Fix; stage selection reads `triage` first, then, once Triage is accepted
+as a proceed, Fix. The fixed topology is a plugin version bump (a minor release:
 existing runs keep their pinned version, and nothing in the loop depends on it
 beyond the hook).
 
+**Rehearsal.** Every scenario replays Triage's reads (`list-issue-timeline` and
+`list-pulls` beside the issue and its comments), and `triage-no-pull-request-proceeds`
+rehearses the proceed decision (a plain-issue cross-reference does not count) with the
+reads counted. The decisions that end a run at Triage have **no rehearsal scenario**: a
+scenario that skips scripts no agent reply, and a graph that declares result contracts
+and never has an agent result leaves B5 `unexercised`, so the verdict is `inconclusive`
+([rehearsal design section 4.7](design-graph-rehearsal.md)), which the shipped rehearsal
+suites (every scenario `ready`) do not accept. They are covered by the unit tests, the
+qualification cases and the controller e2e test instead; letting B5 pass when the
+scenario scripts no reply, whatever the graph declares, would allow them (a change in
+`packages/controller/src/rehearsal.ts`, not made here). An online rehearsal asks the
+real GitHub for the real apache/skywalking#14111, so if that issue is closed or has a
+pull request the scenarios that proceed end in a skip; use `--offline`, which replays
+the recorded reads, for the shipped scenarios.
+
 **Tests.** Listing with a fake GitHub (assignee, labels, pull requests
-excluded); Triage for no PR, open, merged, closed-unmerged, cross-reference
-without the number in the body, and a private `pullRequest.reference`; the
-refusal's result and that it is `succeeded`; rehearsal scenarios for both.
+excluded); Triage for no pull request, open, merged, closed-unmerged, a head
+branch with no cross-reference, a cross-reference with no number in the body, a
+cross-reference from a plain issue, a closed issue, a failed read retried and then
+escalated, a failure from before a resume retried, an incomplete timeline,
+Triage not repeated and a skip staying a skip after a resume, and the validator's
+recomputation; qualification cases for `triage-decision`; the proceed rehearsal
+scenario; and an e2e run on the real controller and a fake GitHub that skips an
+issue a pull request references and completes at Triage with no agent job.
 
 ## Migration from banyandb-fix
 
@@ -1882,12 +1949,13 @@ not break.
 
 ### The graph's topology
 
-0.17.0 declares three nodes and four edges
+0.17.0 declared three nodes and four edges, and 0.20.0 adds Triage in front (the node `triage`, the edge `triage → fix`, start `triage`, terminal `triage` and `review`)
 ([topology §3.1](design-graph-topology.md#31-nodes-and-edges)):
 
 ```text
-Fix ─────────────────► Review     fix → review       start: Fix
-Fix ◄───────────────── Review     review → fix       terminal: Review
+Triage ──► Fix                    triage → fix       start: Triage (0.20.0)
+Fix ─────────────────► Review     fix → review       terminal: Triage (a skip), Review
+Fix ◄───────────────── Review     review → fix
 Fix ◄── Arbitrate ───► Review     arbitrate → fix, arbitrate → review
         (entry: supervisor; maxVisits: review.maxRulings + 3; no edge enters it)
 ```
@@ -1902,8 +1970,10 @@ Fix ◄── Arbitrate ───► Review     arbitrate → fix, arbitrate →
 - Stage selection reads the live path (`view.topology.path`) and the open side
   visit instead of "the first listed stage that is incomplete or open"
   (`src/graph.ts:332-338`): Arbitrate's work while its side visit is open;
-  otherwise the first live-path node that is open or lacks a receipt;
-  otherwise, when Fix is the path's last node, the fixer's design conflicts
+  otherwise the first live-path node that is open or lacks a receipt (Triage, until
+  it is accepted); otherwise, when Triage is the last node and its decision is to
+  proceed, Fix (a skip has already stopped the run as `complete`); otherwise,
+  when Fix is the path's last node, the fixer's design conflicts
   (below) and then Review (the forward move along `fix → review`), or
   delivery when Review's receipts still hold; otherwise delivery. A caller
   that shows no `view.topology` (a unit simulation) gets the first

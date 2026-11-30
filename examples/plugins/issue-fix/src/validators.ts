@@ -22,7 +22,8 @@ import { describeFinding, findingById, findingLedger, settledAway } from "./find
 import { describeTest, regressionState } from "./test-first.js";
 import { isUnsettled, issueIdOf } from "./issues.js";
 import { describeCoverage, isBlocking, reviewComplete } from "./ocr.js";
-import { commandsFor, finalCommands, isTestPath, parseProfile, ProfileError, type Profile, type ProfileCommand } from "./profile.js";
+import { triageOf } from "./triage.js";
+import { commandsFor, finalCommands, isTestPath, issueRef, parseProfile, requestedIssue, ProfileError, type Profile, type ProfileCommand } from "./profile.js";
 
 const passed = (reason: string): ValidationResult => ({ status: "passed", reason });
 const failed = (reason: string): ValidationResult => ({ status: "failed", reason });
@@ -384,6 +385,24 @@ export const codeReview: Validator = {
 };
 
 /**
+ * `triage-decision`: the reads Triage decides from answer for the issue the
+ * request names, and the decision recomputes from them (triage.ts). Passes on a
+ * skip as well as on a proceed: both are decisions, and the reason names
+ * which, so the receipt records the pull request a skip rests on. Inconclusive
+ * while a read is missing or the timeline's last page was not reached without
+ * finding a pull request. It reads the receipt's own evidence only, so a
+ * recheck on resume sees what the first validation saw.
+ */
+export const triageDecisionValidator: Validator = profiled((input, profile) => {
+  const issue = input.request === undefined ? undefined : requestedIssue(input.request, profile);
+  if (issue === undefined) return inconclusive(`the request names no ${profile.issues.owner}/${profile.issues.repo} issue`);
+  const got = triageOf(input.evidence, profile, issue);
+  if ("missing" in got) return inconclusive(`${got.missing} has not been read for ${issueRef(profile, issue)}`);
+  if (got.triage.kind === "unresolved") return inconclusive(got.triage.problem);
+  return passed(`${got.triage.outcome === "skip" ? "skip" : "proceed"}: ${got.triage.message}`);
+});
+
+/**
  * `design-ruling`: the decision of this Arbitrate visit on the design point
  * waiting (the first design conflict no ruling holds for). It passes on the
  * operator's answer to that point (a ruling naming it, or a decline), or on
@@ -425,6 +444,7 @@ export const designRuling: Validator = profiled((input, profile) => {
 export const exitFor = (ruling: string): string => (ruling === "review-stands" ? `${ARBITRATE_STAGE} → ${FIX_STAGE}` : `${ARBITRATE_STAGE} → ${REVIEW_STAGE}`);
 
 const VALIDATORS: Record<string, Validator> = {
+  "triage-decision": triageDecisionValidator,
   "design-ruling": designRuling,
   "decisions-recorded": decisionsRecorded,
   "red-reproduces": reproduces,

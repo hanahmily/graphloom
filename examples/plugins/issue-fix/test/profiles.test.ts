@@ -152,6 +152,7 @@ describe("the graphloom profile", () => {
   it("has no changelog requirement, and checks typecheck, build and the full suite", () => {
     const definition = createGraph().describe(GRAPHLOOM);
     expect(definition.stages).toEqual([
+      { id: "triage", name: "Triage", requirementIds: ["triaged"] },
       { id: "fix", name: "Fix", requirementIds: ["decisions-recorded", "reproduces", "passes", "builds", "in-scope"] },
       { id: "review", name: "Review", requirementIds: ["code-review"] },
       { id: "arbitrate", name: "Arbitrate", requirementIds: ["design-ruling"], entry: "supervisor", maxVisits: 6 },
@@ -224,7 +225,8 @@ describe("the graphloom profile", () => {
       runId: "r",
       task: { request: "Fix hanahmily/graphloom#7." },
       current: { stageId: "fix", attempt: 1 },
-      receipts: [],
+      // Triage was accepted before Fix began.
+      receipts: [{ id: "rcpt-0", stageId: "triage", requirementId: "triaged", validatorBinding: { requirementId: "triaged", validatorId: "triage-decision", version: "1" }, candidateFingerprint: "fp", evidenceRefs: [], valid: true, acceptedIdentity: {} }],
       evidence: records,
       outstanding: [],
       budgets: { agentInvocations: 10, jobs: 10, decisions: 10, corrections: 4 },
@@ -361,13 +363,13 @@ describe("profiles", () => {
   it("every shipped profile describes the same graph identity and fixed stage ids", () => {
     for (const config of [BANYANDB, GRAPHLOOM]) {
       const d = definitionFor(parseProfile(config));
-      expect(d.stages.map((s) => s.id)).toEqual(["fix", "review", "arbitrate"]);
+      expect(d.stages.map((s) => s.id)).toEqual(["triage", "fix", "review", "arbitrate"]);
       expect(createGraph().describe(config)).toEqual(d);
     }
   });
 
   it("hands the rehearsal the scenario for the profile's runner, and its replies satisfy that profile", () => {
-    expect(Object.keys(rehearsal(BANYANDB).scenarios)).toEqual(["happy", "review-reenters", "arbitrate-review", "arbitrate-operator", "arbitrate-fixer", "arbitrate-fixer-stands"]);
+    expect(Object.keys(rehearsal(BANYANDB).scenarios)).toEqual(["happy", "review-reenters", "arbitrate-review", "arbitrate-operator", "arbitrate-fixer", "arbitrate-fixer-stands", "triage-no-pull-request-proceeds"]);
     const record = rehearsal(GRAPHLOOM).scenarios.happy!.results["decision-record-v2"]![0]!.output as DecisionRecord;
     expect(decisionProblems(record, graphloom)).toEqual([]);
     const goRecord = rehearsal(BANYANDB).scenarios.happy!.results["decision-record-v2"]!.at(-1)!.output as DecisionRecord;
@@ -377,7 +379,7 @@ describe("profiles", () => {
   it("hands the banyandb-ql rehearsal a stub benchmark runner that the real validator passes, and one that fails a hard gate (#197)", () => {
     const QL = shippedProfile("banyandb-ql");
     const scenarios = rehearsal(QL).scenarios;
-    expect(Object.keys(scenarios)).toEqual(["happy", "bench-gate-fails"]);
+    expect(Object.keys(scenarios)).toEqual(["happy", "bench-gate-fails", "triage-no-pull-request-proceeds"]);
     const judge = (stdout: string) =>
       validatorById("bench-gates")!.evaluate({
         requirementId: "bench-gates",

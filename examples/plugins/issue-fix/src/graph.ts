@@ -33,8 +33,13 @@ import {
   COMMAND,
   DESIGN_RULING_APPROVAL,
   FIX_STAGE,
+  LIST_ISSUE_TIMELINE,
+  LIST_PULLS,
   OPERATOR_VISITS,
   REQUIREMENT_RULING,
+  REQUIREMENT_TRIAGE,
+  TRIAGE_READ_CONTRACT,
+  TRIAGE_STAGE,
   DEFAULT_MAX_REVIEW_REENTRIES,
   GET_FILE,
   GET_ISSUE,
@@ -146,6 +151,7 @@ import {
   listAnd,
   parseProfile,
   pinnedRefs,
+  requestedIssue,
   principlesRef,
   ProfileError,
   type Profile,
@@ -196,9 +202,10 @@ import {
 } from "./test-first.js";
 import { cleanRun, codeReview, finalRun, implementerRecord, latestImplementerRecord, plannerRecord, reportText, validatorById, verifiedChecks } from "./validators.js";
 import { loopCandidates } from "./loop.js";
+import { failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageQueries } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.19.0";
+export const GRAPH_VERSION = "0.20.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -233,6 +240,14 @@ export function definitionFor(profile: Profile): GraphDefinition {
   const further = commandsFor(profile, "passes");
   const buildCommands = commandsFor(profile, "builds");
   const requirements: Requirement[] = [
+    // Triage's one requirement (docs/design-issue-fix-graph.md, "The delivery step").
+    {
+      id: REQUIREMENT_TRIAGE,
+      statement: `The issue's state, its timeline's pull request cross-references (up to ${TIMELINE_PER_PAGE * TIMELINE_MAX_PAGES} events, read to the last page unless a pull request was found) and the ${PULLS_PER_PAGE * PULLS_MAX_PAGES} newest pull requests of every state of ${profile.issues.owner}/${profile.issues.repo} (for the head branch fix/<issue> the graph delivers) were read for the one issue the request names, and the decision recomputes from them: the run is skipped, as a success naming the pull request, when the issue is closed or any pull request, open, merged or closed, references it or has that head branch, and goes on to Fix otherwise.`,
+      evidenceSchema: "github-read-v1",
+      // The receipt rests on what was read, not on the workspace: Fix's changes never invalidate it.
+      identityArtifactSchema: TRIAGE_READ_CONTRACT,
+    },
     {
       id: REQUIREMENT_DECISIONS,
       statement:
@@ -314,6 +329,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
   ];
   const bindings: Record<string, ValidatorBinding> = {
+    [REQUIREMENT_TRIAGE]: { requirementId: REQUIREMENT_TRIAGE, validatorId: "triage-decision", version: "1" },
     [REQUIREMENT_RULING]: { requirementId: REQUIREMENT_RULING, validatorId: "design-ruling", version: "1" },
     [REQUIREMENT_BENCH]: { requirementId: REQUIREMENT_BENCH, validatorId: "bench-gates", version: "1" },
     [REQUIREMENT_FINAL]: { requirementId: REQUIREMENT_FINAL, validatorId: "final-checks", version: "1" },
@@ -327,12 +343,14 @@ export function definitionFor(profile: Profile): GraphDefinition {
     [REQUIREMENT_REVIEW]: { requirementId: REQUIREMENT_REVIEW, validatorId: "open-code-review", version: "3" },
   };
   const reviewRequirements: string[] = requirements.map((r) => r.id).filter((id) => id === REQUIREMENT_REVIEW || id === REQUIREMENT_FINAL || id === REQUIREMENT_BENCH);
-  const fixRequirements = requirements.map((r) => r.id).filter((id) => !reviewRequirements.includes(id) && id !== REQUIREMENT_RULING);
+  const fixRequirements = requirements.map((r) => r.id).filter((id) => !reviewRequirements.includes(id) && id !== REQUIREMENT_RULING && id !== REQUIREMENT_TRIAGE);
   return {
     graphId: GRAPH_ID,
     version: GRAPH_VERSION,
     privateStateSchema: "issue-fix-private-v1",
     resultContracts: [
+      // Anchors Triage's receipt to its last read (no agent answers under it).
+      { name: TRIAGE_READ_CONTRACT, schema: { type: "object" }, evidenceKind: "other" },
       { name: "decision-record-v2", schema: asSchema(DECISION_RECORD_SCHEMA), evidenceKind: "other" },
       { name: VERIFICATION_CONTRACT, schema: asSchema(VERIFICATION_SCHEMA), evidenceKind: "other" },
       { name: "code-review-v2", schema: asSchema(CODE_REVIEW_SCHEMA), evidenceKind: "review" },
@@ -341,20 +359,23 @@ export function definitionFor(profile: Profile): GraphDefinition {
       // The implementer's failing tests for behavioral findings, before it fixes them (test-first.ts).
       { name: REPRODUCTION_CONTRACT, schema: asSchema(REPRODUCTION_SCHEMA), evidenceKind: "other" },
     ],
-    // Fix ⇄ Review, and Arbitrate, which only the supervisor enters and leaves (docs/design-issue-fix-graph.md, "The graph's topology").
+    // Triage, then Fix ⇄ Review, and Arbitrate, which only the supervisor enters and leaves (docs/design-issue-fix-graph.md, "The graph's topology").
     stages: [
+      { id: TRIAGE_STAGE, name: "Triage", requirementIds: [REQUIREMENT_TRIAGE] },
       { id: FIX_STAGE, name: "Fix", requirementIds: fixRequirements },
       { id: REVIEW_STAGE, name: "Review", requirementIds: reviewRequirements },
       { id: ARBITRATE_STAGE, name: "Arbitrate", requirementIds: [REQUIREMENT_RULING], entry: "supervisor", maxVisits: profile.maxRulings + OPERATOR_VISITS },
     ],
     edges: [
+      { from: TRIAGE_STAGE, to: FIX_STAGE },
       { from: FIX_STAGE, to: REVIEW_STAGE },
       { from: REVIEW_STAGE, to: FIX_STAGE },
       { from: ARBITRATE_STAGE, to: FIX_STAGE },
       { from: ARBITRATE_STAGE, to: REVIEW_STAGE },
     ],
-    start: FIX_STAGE,
-    terminal: [REVIEW_STAGE],
+    start: TRIAGE_STAGE,
+    // Triage ends a run that skips an issue with a pull request; Review ends one that delivers.
+    terminal: [TRIAGE_STAGE, REVIEW_STAGE],
     approvals: [
       {
         id: DESIGN_RULING_APPROVAL,
@@ -402,12 +423,7 @@ export function createGraph(): GraphPlugin {
   };
 }
 
-/** The issue the request names: `owner/repo#N` for the profile's issue repository, or the first `#N`. */
-export function requestedIssue(request: string, profile: Profile): number | undefined {
-  const repo = `${profile.issues.owner}/${profile.issues.repo}`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = new RegExp(`${repo}#(\\d+)`).exec(request) ?? /#(\d+)\b/.exec(request);
-  return match !== null ? Number(match[1]) : undefined;
-}
+export { requestedIssue };
 
 export function advanceFix(view: RunView): GraphDecision {
   let profile: Profile;
@@ -427,7 +443,15 @@ export function advanceFix(view: RunView): GraphDecision {
     const stage = ctx.definition.stages.find((s) => s.id === id)!;
     return stage.requirementIds.every((r) => view.receipts.some((x) => x.stageId === id && x.requirementId === r && x.valid)) && view.openAttempt?.[id] !== true;
   };
-  const work = (id: string): GraphDecision => (id === FIX_STAGE ? fix(ctx, view, issue, state) : review(ctx, view, issue, state));
+  const work = (id: string): GraphDecision => (id === TRIAGE_STAGE ? triage(ctx, view, issue, state) : id === FIX_STAGE ? fix(ctx, view, issue, state) : review(ctx, view, issue, state));
+  // A skipped issue ends here, on the evidence Triage was accepted on, and Triage is never read again.
+  if (accepted(TRIAGE_STAGE)) {
+    const decided = triageOf(view.evidence, profile, issue);
+    if ("triage" in decided && decided.triage.kind === "decided" && decided.triage.outcome === "skip") {
+      // The run's result: a success whose blocker field, "none" for a delivery, says what was skipped and why.
+      return stop({ reason: "complete", blocker: clip(decided.triage.message, 500), evidenceRefs: decided.triage.refs }, decided.triage.message);
+    }
+  }
   const topology = view.topology;
   // Arbitrate's work while the supervisor's side visit of it is open.
   if (topology?.sideVisit?.stageId === ARBITRATE_STAGE) return arbitrate(ctx, view, issue, state, topology.sideVisit.attempt);
@@ -435,6 +459,8 @@ export function advanceFix(view: RunView): GraphDecision {
     // The first live-path node that is open or lacks a receipt.
     const open = topology.path.find((v) => !accepted(v.stageId));
     if (open !== undefined) return work(open.stageId);
+    // Triage is accepted and decided to proceed: Fix is the next node.
+    if (topology.path.at(-1)!.stageId === TRIAGE_STAGE) return work(FIX_STAGE);
     if (topology.path.at(-1)!.stageId === FIX_STAGE) {
       // Fix is the path's last node and accepted: the fixer's design conflicts go to the supervisor first, then on to Review.
       const contested = fixerHandover(ctx, view, state);
@@ -485,6 +511,42 @@ function fixerHandover(ctx: Context, view: RunView, state: FixPrivateState): Gra
     "hand the fixer's design conflict to the supervisor from the accepted Fix",
     JSON.stringify(state),
   );
+}
+
+/**
+ * Triage: the issue, its timeline and the repository's pull requests are read,
+ * each once, then the decision is validated. A read that failed is retried and,
+ * after MAX_FAILED_TRIAGE_READS failures since the last resume, handed to the
+ * supervisor: Triage never proceeds, or skips, on a read it did not get. Fix
+ * reuses the issue read as its snapshot.
+ */
+function triage(ctx: Context, view: RunView, issue: number, state: FixPrivateState): GraphDecision {
+  const { profile } = ctx;
+  const decided = triageOf(view.evidence, profile, issue);
+  const queries = triageQueries(profile, issue);
+  if ("missing" in decided) {
+    const failed = failedReads(view.evidence, decided.missing, (r) => isStaleFailure(r, view));
+    if (failed.length >= MAX_FAILED_TRIAGE_READS) {
+      const last = executorFailureOf(failed.at(-1)!);
+      return supervise(
+        { reason: `Triage could not read ${decided.missing} for ${issueRef(profile, issue)} (${failed.length} failed reads${last !== undefined ? `, the last: ${last.summary}` : ""}); it will not skip or proceed on a read it did not get`, evidenceRefs: failed.map((r) => r.ref) },
+        "escalate a failed Triage read",
+        JSON.stringify(state),
+      );
+    }
+    const retry = failed.length > 0 ? "retry " : "";
+    const job =
+      decided.missing === GET_ISSUE.id
+        ? triageJob(GET_ISSUE, "Fetch the issue", queries.issue)
+        : decided.missing === LIST_ISSUE_TIMELINE.id
+        ? triageJob(LIST_ISSUE_TIMELINE, "Fetch the issue's cross-references", queries.timeline)
+        : { ...triageJob(LIST_PULLS, "Fetch the repository's pull requests", queries.pulls), resultSchema: TRIAGE_READ_CONTRACT };
+    return withPrivate(dispatch(job, `${retry}${decided.missing === GET_ISSUE.id ? `read ${issueRef(profile, issue)}` : decided.missing === LIST_ISSUE_TIMELINE.id ? `read the pull requests that cross-reference ${issueRef(profile, issue)}` : "list the repository's pull requests of every state"} (Triage)`), state);
+  }
+  if (decided.triage.kind === "unresolved") {
+    return supervise({ reason: `Triage cannot decide: ${decided.triage.problem}`, evidenceRefs: decided.triage.refs }, "escalate a Triage read that does not settle the decision", JSON.stringify(state));
+  }
+  return withPrivate(validate({ stageId: TRIAGE_STAGE }, `validate Triage: ${decided.triage.outcome === "skip" ? "skip" : "proceed"}`), state);
 }
 
 function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState): GraphDecision {
@@ -1907,6 +1969,10 @@ function implementerSession(view: RunView): string | undefined {
   const sessions = (view.agentSessions ?? []).filter((s) => s.stageId === FIX_STAGE && s.dispatchKey === IMPLEMENTER_JOB && s.generation <= view.generation);
   const continued = new Set(sessions.map((s) => s.continuedFrom).filter((s) => s !== undefined));
   return sessions.filter((s) => !continued.has(s.operationId)).at(-1)?.operationId;
+}
+
+function triageJob(executor: NonNullable<JobSpec["executor"]>, instruction: string, input: Record<string, unknown>): JobSpec {
+  return { stageId: TRIAGE_STAGE, kind: "command", purpose: "diagnostic", readOnly: true, instruction, executor, input };
 }
 
 function githubJob(executor: NonNullable<JobSpec["executor"]>, instruction: string, input: Record<string, unknown>): JobSpec {

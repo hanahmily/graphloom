@@ -50,6 +50,7 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
       "test/issue-fix-rehearsal.arbitrate.test.ts",
       "test/issue-fix-rehearsal.boundaries.test.ts",
       "test/issue-fix-rehearsal.probe.test.ts",
+      "test/issue-fix-rehearsal.triage.test.ts",
       "test/matrix/issue-fix-supervisor.test.ts",
       "test/matrix/issue-fix.test.ts",
     ],

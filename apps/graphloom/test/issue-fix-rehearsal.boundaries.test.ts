@@ -22,7 +22,7 @@ describe.skipIf(GO === undefined)("graphloom rehearse (L1) on issue-fix with the
     const report = await rehearse(env.taskPath, { commands: "run", scenario: "review-reenters" });
     expect(report.verdict, JSON.stringify({ blocker: report.blocker, convergence: report.convergence })).toBe("ready");
     expect(report.boundaries.B7.status).toBe("passed");
-    expect(report.convergence.actual.receipts.sort()).toEqual(["fix", "review"]);
+    expect(report.convergence.actual.receipts.sort()).toEqual(["fix", "review", "triage"]);
   }, 180_000);
 
   it("never lets a command the graph runs see the variables that configure the stand-ins (#187)", async () => {

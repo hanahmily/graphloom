@@ -109,7 +109,11 @@ export interface GraphDefinition {
 The SDK keeps the name `StageDefinition` and every `stageId` field; a node is a
 stage. Prose in this document says node.
 
-issue-fix 0.17.0 declares:
+issue-fix 0.17.0 declared the following; 0.20.0 puts a graph-entered node
+`triage` in front (`triage → fix`, `start: "triage"`, `terminal: ["triage",
+"review"]`), so a run that skips an issue with a pull request completes at
+`triage` (§4.6: the path ends at a terminal node and every node on it is
+accepted), with no controller change:
 
 ```ts
 stages: [
