@@ -18,7 +18,7 @@ import {
 } from "@graphloom/executor-coding-agent";
 import { commandBinding, commandExecutorPackage, type CommandBindingOptions } from "@graphloom/executor-command";
 import { githubBinding, githubExecutorPackage } from "@graphloom/executor-github";
-import { hubMaintenanceBinding, hubMaintenanceExecutorPackage } from "@graphloom/executor-hub-maintenance";
+import { HUB_MAINTENANCE_READ_EXECUTOR_IDS, HUB_MAINTENANCE_WRITE_EXECUTOR_IDS, hubMaintenanceBinding, hubMaintenanceExecutorPackage } from "@graphloom/executor-hub-maintenance";
 import { enabledHarnesses, withoutLauncher, type HarnessName, type RunnerConfig } from "./runner-config.js";
 
 const INSTALLED_HARNESSES: Record<HarnessName, string> = {
@@ -69,7 +69,7 @@ export function createCliRunner(
         ctx,
         config === undefined
           ? "CLI agent runner is not configured; set GRAPHLOOM_RUNNER_CONFIG or ~/.config/graphloom/runner.json with a harness and allowUnrestricted: true"
-          : `CLI runner does not serve executor ${job.executor?.id ?? job.kind}${job.executor?.id?.startsWith("graphloom.hub-maintenance/") ? ": set hubMaintenance.allowUnrestricted to true in the runner config to serve the hub maintenance executors" : ""}`,
+          : `CLI runner does not serve executor ${job.executor?.id ?? job.kind}${unservedHint(job.executor?.id, config)}`,
       );
     },
   };
@@ -128,16 +128,23 @@ export function createCliRunner(
   // The hub maintenance package reaches the host's Docker and the hub's socket, so it runs unrestricted
   // and is built into the runner ONLY on the operator's grant (`hubMaintenance.allowUnrestricted`): the
   // builtin runner refuses an unrestricted package without consent at build time, and without the grant
-  // its ids are simply unserved (a job for one fails, and its message names `hubMaintenance.allowUnrestricted` in the runner config). A rehearsal's stand-in
-  // is shipped code that only reads the scenario file, so it needs no grant. `allowWrites` is passed
-  // through for the write operations; no write executor exists yet, so it changes nothing today.
+  // its ids are simply unserved (a job for one fails, and its message names `hubMaintenance.allowUnrestricted` in the runner config).
+  // Its write executors (hub-archive, hub-purge, docker-remove) are a second grant, `hubMaintenance.allowWrites`:
+  // without it their ids are not served either (the message names `hubMaintenance.allowWrites`) and the binding
+  // grants the read effect alone. A rehearsal's stand-in is shipped code that only reads the scenario file, so it
+  // needs no grant and serves every id.
   const hubMaintenance = config.hubMaintenance;
+  const hubMaintenanceWrites = hubMaintenanceModule !== undefined || hubMaintenance?.allowWrites === true;
   const hubMaintenancePackages =
     hubMaintenanceModule !== undefined || hubMaintenance?.allowUnrestricted === true
       ? [{
-          manifest: hubMaintenanceModule !== undefined ? { ...hubMaintenanceExecutorPackage, entryModule: hubMaintenanceModule } : hubMaintenanceExecutorPackage,
+          manifest: {
+            ...hubMaintenanceExecutorPackage,
+            ...(hubMaintenanceModule !== undefined ? { entryModule: hubMaintenanceModule } : {}),
+            executorIds: hubMaintenanceWrites ? [...HUB_MAINTENANCE_READ_EXECUTOR_IDS, ...HUB_MAINTENANCE_WRITE_EXECUTOR_IDS] : [...HUB_MAINTENANCE_READ_EXECUTOR_IDS],
+          },
           ...hubMaintenanceBinding({
-            ...(hubMaintenanceModule === undefined && hubMaintenance?.allowWrites === true ? { allowWrites: true } : {}),
+            ...(hubMaintenanceWrites ? { allowWrites: true } : {}),
             ...(hubMaintenance?.timeoutMs !== undefined ? { timeoutMs: hubMaintenance.timeoutMs } : {}),
           }),
         }]
@@ -208,6 +215,16 @@ export function createCliRunner(
       await Promise.all([...agents.values(), others].map((runner) => runner.releaseRun?.(runId)));
     },
   };
+}
+
+/** What to add to "does not serve executor X" so the operator knows which runner-config grant is missing. */
+function unservedHint(id: string | undefined, config: RunnerConfig): string {
+  if (id === undefined || !id.startsWith("graphloom.hub-maintenance/")) return "";
+  // The write ids need the read grant first, then their own.
+  if ((HUB_MAINTENANCE_WRITE_EXECUTOR_IDS as readonly string[]).includes(id) && config.hubMaintenance?.allowUnrestricted === true) {
+    return ": set hubMaintenance.allowWrites to true in the runner config to serve the hub maintenance write executors (hub-archive, hub-purge, docker-remove)";
+  }
+  return ": set hubMaintenance.allowUnrestricted to true in the runner config to serve the hub maintenance executors";
 }
 
 function failure(ctx: { runId: string; operationId: string; generation: number }, summary: string): JobResult {

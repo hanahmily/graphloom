@@ -6,7 +6,7 @@
  * Unix socket, and a `docker` program that is a shell script. Tests only; the
  * real hub and the real Docker are never called from unit tests.
  */
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -132,6 +132,164 @@ export function hubListReply(data: FakeHubData, url: string): FakeHubReply {
       ...(archivedFlag === "true" ? { archived: kept.flatMap((row) => (row.entry ? [row.entry] : [])) } : {}),
     },
   };
+}
+
+const TERMINAL = ["succeeded", "failed", "canceled"];
+const SUBMISSION_ROUTE = /^\/v1\/submissions\/([^/?]+)(?:\/(snapshot|pause|resume|cancel|archive|policy|logs|purge))?$/;
+
+/** A live submission as the hub's detail route answers it (the fields the executors read, plus the ones the list route filters on). */
+export function fakeSubmission(fields: { id: string; state: string; updatedAt: string } & Record<string, unknown>): Record<string, any> {
+  return {
+    runId: `run-${fields.id}`, acceptedAt: "2026-10-01T00:00:00.000Z", queueSequence: 1, requestDigest: "d", contentDigest: "c",
+    input: { repoPath: "/repo", taskPath: "/t.yaml" }, ...fields,
+  };
+}
+
+/** An archive-index entry as the hub keeps it. */
+export function fakeArchiveEntry(fields: { id: string; state: string; archivedAt: string } & Record<string, unknown>): Record<string, any> {
+  return {
+    archived: true, runId: `run-${fields.id}`, acceptedAt: "2026-10-01T00:00:00.000Z", settledAt: fields.archivedAt,
+    repoPath: "/repo", taskPath: "/t.yaml", requestDigest: "d", ...fields,
+  };
+}
+
+export interface FakeHubModelOptions {
+  /** The clock `archivedAt` and `purgedAt` are stamped with. */
+  now?: () => string;
+  /** Purge refusals by submission id: what the hub's purge answers (409) unless the request carries `force: true`. */
+  purgeRefusals?: Record<string, string>;
+  /** Bytes a real purge of an id frees (default 4096). */
+  purgeBytes?: Record<string, number>;
+  /** Submission ids whose list/detail/archive/purge calls fail with a 503, as a hub shutting down answers. */
+  unavailableAfter?: { requests: number };
+}
+
+/**
+ * A hub that keeps state, mirroring the routes the write executors use as apps/graphloom/src/hub-server.ts
+ * and packages/hub/src/hub.ts answer them:
+ * - `GET /v1/submissions/:id` (a live submission by id or run id; an archived one is a 404 that says it is
+ *   archived, or a 410 once purged; an unknown id is a 404) and the list route (`hubListReply`);
+ * - `POST /v1/submissions/:id/archive`: body keys `commandId` only (else 400); an already archived id (by id or
+ *   run id) answers its tombstone; a live submission that is not terminal and drained is a 400; an unknown id a 404;
+ *   a successful archive moves the record from `data.submissions` to `data.archive`;
+ * - `POST /v1/submissions/:id/purge`: body keys `dryRun` and `force` only, both boolean (else 400); a live
+ *   submission is a 409, an unknown id a 404; an archived one is purged (or, with `dryRun`, measured), marks
+ *   `purgedAt` in the index and a repeat answers `alreadyPurged` with the first time; a refusal in
+ *   `purgeRefusals` is a 409 unless `force` is true.
+ * An empty request body is `{}`, as it is on the real hub (so an empty purge body is a REAL purge).
+ */
+export function fakeHubModel(data: FakeHubData, options: FakeHubModelOptions = {}): (request: FakeHubRequest) => FakeHubReply {
+  const now = options.now ?? (() => new Date().toISOString());
+  let served = 0;
+  const err = (status: number, error: string): FakeHubReply => ({ status, body: { error } });
+  const archivedOf = (id: string) => data.archive.find((entry) => entry.id === id || entry.runId === id);
+  const liveOf = (id: string) => data.submissions.find((item) => item.id === id) ?? data.submissions.find((item) => item.runId === id);
+  const noticeOf = (id: string): FakeHubReply | undefined => {
+    const entry = archivedOf(id);
+    if (entry === undefined) return undefined;
+    return entry.purgedAt !== undefined
+      ? err(410, `submission ${entry.id} (run ${entry.runId}) is archived and its run files were purged at ${entry.purgedAt}; hub list --archived shows its archive entry`)
+      : err(404, `submission ${entry.id} is archived; its run stays at /hub/runs/${entry.runId} (graphloom inspect ${entry.runId}); hub list --archived shows its archive entry`);
+  };
+  const keysOk = (body: unknown, keys: string[]): string | undefined => {
+    if (body !== undefined && (typeof body !== "object" || body === null || Array.isArray(body))) return "request must be an object";
+    for (const key of Object.keys((body ?? {}) as object)) if (!keys.includes(key)) return `unknown request field: ${key}`;
+    return undefined;
+  };
+  return (request) => {
+    served += 1;
+    if (options.unavailableAfter !== undefined && served > options.unavailableAfter.requests) return err(503, "hub is shutting down");
+    const url = new URL(`http://hub${request.url}`);
+    if (url.pathname === "/v1/submissions" && request.method === "GET") return hubListReply(data, request.url);
+    const match = SUBMISSION_ROUTE.exec(url.pathname);
+    if (match === null) return err(404, "unknown hub endpoint");
+    const id = decodeURIComponent(match[1]!);
+    const action = match[2];
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    if (request.method === "POST" && action === "archive") {
+      const bad = keysOk(request.body, ["commandId"]);
+      if (bad !== undefined) return err(400, bad);
+      const entry = archivedOf(id);
+      if (entry !== undefined) return { status: 202, body: { archived: true, id: entry.id, runId: entry.runId, requestDigest: entry.requestDigest, contentDigest: "c" } };
+      const live = liveOf(id);
+      if (live === undefined) return err(404, `unknown hub submission ${id}`);
+      if (!TERMINAL.includes(live.state) || (live.launch !== undefined && live.launch !== null)) return err(400, "only terminal drained submissions can be archived");
+      data.archive.push(fakeArchiveEntry({ id: live.id, runId: live.runId, state: live.state, acceptedAt: live.acceptedAt, settledAt: live.updatedAt, archivedAt: now() }));
+      data.submissions.splice(data.submissions.indexOf(live), 1);
+      return { status: 202, body: { archived: true, id: live.id, runId: live.runId, requestDigest: live.requestDigest, contentDigest: live.contentDigest } };
+    }
+    if (request.method === "POST" && action === "purge") {
+      const bad = keysOk(request.body, ["dryRun", "force"]);
+      if (bad !== undefined) return err(400, bad);
+      for (const name of ["dryRun", "force"]) if (body[name] !== undefined && typeof body[name] !== "boolean") return err(400, `${name} must be a boolean`);
+      const entry = archivedOf(id);
+      if (entry === undefined) {
+        const live = liveOf(id);
+        if (live === undefined) return err(404, `unknown hub submission ${id}`);
+        return err(409, `submission ${live.id} is ${live.state}, not archived: hub purge removes only archived submissions' run files; ${TERMINAL.includes(live.state) && !live.launch ? `archive it first (graphloom hub archive ${live.id})` : "cancel it or let it finish, then archive it"}`);
+      }
+      const report = { id: entry.id, runId: entry.runId, stateDir: `/hub/runs/${entry.runId}` };
+      if (entry.purgedAt !== undefined) return { body: { ...report, bytes: 0, alreadyPurged: true, ...(body["dryRun"] === true ? { dryRun: true } : {}), purgedAt: entry.purgedAt } };
+      const bytes = options.purgeBytes?.[entry.id] ?? 4096;
+      if (body["dryRun"] === true) return { body: { ...report, bytes, dryRun: true } };
+      const refusal = options.purgeRefusals?.[entry.id];
+      if (refusal !== undefined && body["force"] !== true) return err(409, refusal);
+      entry.purgedAt = now();
+      return { body: { ...report, bytes, purgedAt: entry.purgedAt } };
+    }
+    if (request.method === "GET" && action === undefined) {
+      const live = liveOf(id);
+      if (live !== undefined) return { body: live };
+      return noticeOf(id) ?? err(404, `unknown hub submission ${id}`);
+    }
+    return err(404, "unknown hub endpoint");
+  };
+}
+
+/** A container the fake docker knows: `labels` as docker inspect reports them, `status` as its `State.Status`. */
+export interface FakeContainer {
+  id: string;
+  name: string;
+  labels?: Record<string, string>;
+  status: "exited" | "created" | "dead" | "running" | "restarting" | "paused";
+}
+
+/**
+ * A `docker` that keeps containers on disk and answers what the executors ask of it, as the real CLI does:
+ * `inspect [--type container] <ref>` prints a JSON array holding the container (by id or name) or fails
+ * with "No such container"; `rm [-v] [-f] <ref>` removes a container, refuses a running one without `-f`
+ * and fails with "No such container" for one that is gone. Every call is logged (`calls`).
+ */
+export async function writeFakeDockerContainers(containers: FakeContainer[]): Promise<FakeDocker> {
+  const body = [
+    'dir=$(dirname "$0")',
+    'lookup() { while read -r ref file; do [ "$ref" = "$1" ] && [ ! -e "$dir/gone/$file" ] && echo "$file" && return 0; done < "$dir/refs.txt"; return 1; }',
+    'cmd="$1"; shift',
+    'for last in "$@"; do :; done',
+    'case "$cmd" in',
+    '  inspect) f=$(lookup "$last") || { echo "Error: No such container: $last" >&2; exit 1; }; cat "$dir/c/$f.json" ;;',
+    '  rm) f=$(lookup "$last") || { echo "Error response from daemon: No such container: $last" >&2; exit 1; }',
+    '      force=no; for a in "$@"; do case "$a" in -f|--force) force=yes ;; esac; done',
+    '      if [ -e "$dir/c/$f.live" ] && [ "$force" = no ]; then echo "Error response from daemon: cannot remove container $last: container is running: stop the container before removing or force remove" >&2; exit 1; fi',
+    '      mkdir -p "$dir/gone"; : > "$dir/gone/$f"; echo "$last" ;;',
+    '  *) echo "fake docker: unsupported $cmd" >&2; exit 2 ;;',
+    "esac",
+  ].join("\n");
+  const fake = await writeFakeDocker(body);
+  await mkdir(path.join(fake.dir, "c"), { recursive: true });
+  const refs: string[] = [];
+  for (const container of containers) {
+    const live = ["running", "restarting", "paused"].includes(container.status);
+    await writeFile(
+      path.join(fake.dir, "c", `${container.id}.json`),
+      JSON.stringify([{ Id: container.id, Name: `/${container.name}`, State: { Status: container.status, Running: container.status === "running" || container.status === "restarting" }, Config: { Labels: container.labels ?? {} } }]),
+      "utf8",
+    );
+    if (live) await writeFile(path.join(fake.dir, "c", `${container.id}.live`), "", "utf8");
+    refs.push(`${container.id} ${container.id}`, `${container.name} ${container.id}`);
+  }
+  await writeFile(path.join(fake.dir, "refs.txt"), `${refs.join("\n")}\n`, "utf8");
+  return fake;
 }
 
 export interface FakeDocker {

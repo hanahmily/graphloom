@@ -6,13 +6,14 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { REHEARSAL_ONLY_ENV, REHEARSAL_SCENARIO_ENV } from "@graphloom/sdk";
-import { HUB_MAINTENANCE_EXECUTOR_IDS, HUB_SOCKET_ENV, hubMaintenanceRehearsalModule } from "@graphloom/executor-hub-maintenance";
-import { startFakeHub, type FakeHub } from "@graphloom/executor-hub-maintenance/testing";
+import { HUB_MAINTENANCE_EXECUTOR_IDS, HUB_MAINTENANCE_READ_EXECUTOR_IDS, HUB_MAINTENANCE_WRITE_EXECUTOR_IDS, HUB_SOCKET_ENV, hubMaintenanceRehearsalModule } from "@graphloom/executor-hub-maintenance";
+import { fakeArchiveEntry, fakeHubModel, fakeSubmission, startFakeHub, type FakeHub } from "@graphloom/executor-hub-maintenance/testing";
 import { createCliRunner } from "../dist/cli-runner.js";
 import { parseRunnerConfig } from "../src/runner-config.js";
 
-// The runner grant for the hub maintenance package: served only on hubMaintenance.allowUnrestricted,
-// never built into the runner otherwise, and always the stand-in in a rehearsal.
+// The runner grant for the hub maintenance package: the read executors only on hubMaintenance.allowUnrestricted,
+// the write executors only with hubMaintenance.allowWrites too, never built into the runner otherwise,
+// and always the stand-in (all ids, no grant) in a rehearsal.
 
 const dirs: string[] = [];
 const hubs: FakeHub[] = [];
@@ -71,11 +72,11 @@ describe("hub maintenance runner grant", () => {
     });
   }
 
-  it("serves every read executor on hubMaintenance.allowUnrestricted, and runs one against the hub's socket", async () => {
+  it("serves the read executors alone on hubMaintenance.allowUnrestricted, and runs one against the hub's socket", async () => {
     const hub = await fakeHub();
     const runner = createCliRunner(parseRunnerConfig({ ...BASE, hubMaintenance: { allowUnrestricted: true } }), {});
     const described = (await runner.describeExecutors!()).filter((e) => e.id.startsWith("graphloom.hub-maintenance/"));
-    expect(described.map((e) => e.id).sort()).toEqual([...HUB_MAINTENANCE_EXECUTOR_IDS].sort());
+    expect(described.map((e) => e.id).sort()).toEqual([...HUB_MAINTENANCE_READ_EXECUTOR_IDS].sort());
     for (const executor of described) expect(executor).toMatchObject({ effect: "read", effectGranted: true });
 
     const health = await job(runner, HEALTH);
@@ -94,10 +95,42 @@ describe("hub maintenance runner grant", () => {
     expect(result.summary).toMatch(/schema validation/);
   });
 
-  it("grants reads only, also with allowWrites (no write executor exists yet)", async () => {
+  it("with only the read grant the write ids are NOT served, and a job naming one fails naming hubMaintenance.allowWrites", async () => {
+    const hub = await fakeHub();
+    const runner = createCliRunner(parseRunnerConfig({ ...BASE, hubMaintenance: { allowUnrestricted: true } }), {});
+    const ids = (await runner.describeExecutors!()).map((e) => e.id);
+    for (const writeId of HUB_MAINTENANCE_WRITE_EXECUTOR_IDS) {
+      expect(ids).not.toContain(writeId);
+      const result = await job(runner, writeId, writeId.endsWith("docker-remove") ? { ids: ["c1"] } : { items: [] });
+      expect(result.status).toBe("failed");
+      expect(result.summary).toBe(`CLI runner does not serve executor ${writeId}: set hubMaintenance.allowWrites to true in the runner config to serve the hub maintenance write executors (hub-archive, hub-purge, docker-remove)`);
+    }
+    expect(hub.requests).toEqual([]);
+    // The read executors still work.
+    expect((await job(runner, HEALTH)).status).toBe("ok");
+  });
+
+  it("with no grant a write id's message names hubMaintenance.allowUnrestricted, the first grant it needs", async () => {
+    const runner = createCliRunner(parseRunnerConfig(BASE), {});
+    const result = await job(runner, "graphloom.hub-maintenance/hub-archive", { items: [] });
+    expect(result.summary).toMatch(/set hubMaintenance\.allowUnrestricted to true/);
+  });
+
+  it("with the read and write grants serves every id, the three writes as granted write executors, and runs one through to the hub", async () => {
+    const model = { submissions: [fakeSubmission({ id: "s-1", state: "succeeded", updatedAt: "2026-11-01T10:00:00.000Z" })], archive: [fakeArchiveEntry({ id: "s-0", state: "failed", archivedAt: "2026-11-02T00:00:00.000Z" })] };
+    const hub = await startFakeHub(fakeHubModel(model));
+    hubs.push(hub);
+    vi.stubEnv(HUB_SOCKET_ENV, hub.socket);
     const runner = createCliRunner(parseRunnerConfig({ ...BASE, hubMaintenance: { allowUnrestricted: true, allowWrites: true } }), {});
-    const effects = (await runner.describeExecutors!()).filter((e) => e.id.startsWith("graphloom.hub-maintenance/")).map((e) => e.effect);
-    expect(new Set(effects)).toEqual(new Set(["read"]));
+    const described = (await runner.describeExecutors!()).filter((e) => e.id.startsWith("graphloom.hub-maintenance/"));
+    expect(described.map((e) => e.id).sort()).toEqual([...HUB_MAINTENANCE_EXECUTOR_IDS].sort());
+    for (const executor of described) {
+      expect(executor).toMatchObject({ effect: (HUB_MAINTENANCE_WRITE_EXECUTOR_IDS as readonly string[]).includes(executor.id) ? "write" : "read", effectGranted: true });
+    }
+    const archived = await job(runner, "graphloom.hub-maintenance/hub-archive", { items: [{ id: "s-1", expectState: "succeeded", expectUpdatedAt: "2026-11-01T10:00:00.000Z" }] });
+    expect(archived.status).toBe("ok");
+    expect(archived.evidence?.[0]?.payload).toMatchObject({ hubMaintenance: { operation: "hub-archive", counts: { archived: 1 } } });
+    expect(model.archive.map((entry) => entry.id).sort()).toEqual(["s-0", "s-1"]);
   });
 
   it("reports a missing hub socket as a finding, not a failed job", async () => {
@@ -120,6 +153,12 @@ describe("hub maintenance runner grant", () => {
     const result = await job(runner, HEALTH);
     expect(result.status).toBe("ok");
     expect(result.evidence?.[0]?.payload).toEqual({ hubMaintenance: { operation: "hub-health", hub: { reachable: true, hubId: "scripted" } } });
+    // A write id is served from the scenario too, with no grant, and never reaches the hub.
+    const archiveId = "graphloom.hub-maintenance/hub-archive";
+    await writeFile(scenario, JSON.stringify({ results: {}, reads: { [archiveId]: [{ operation: "hub-archive", counts: { archived: 1 } }] }, expect: { status: "succeeded" } }));
+    const archived = await job(runner, archiveId, { items: [{ id: "s-1", expectState: "succeeded", expectUpdatedAt: "2026-11-01T10:00:00Z" }] });
+    expect(archived.status).toBe("ok");
+    expect(archived.evidence?.[0]?.payload).toEqual({ hubMaintenance: { operation: "hub-archive", counts: { archived: 1 } } });
     expect(hub.requests).toEqual([]);
   });
 });

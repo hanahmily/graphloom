@@ -15,7 +15,7 @@ import {
   type RehearsalScenario,
 } from "@graphloom/sdk";
 import { executors as realExecutors } from "../executors.js";
-import { HUB_MAINTENANCE_EXECUTOR_IDS, HUB_SOCKET_ENV, HUB_STATE_ENV } from "../package.js";
+import { HUB_MAINTENANCE_EXECUTOR_IDS, HUB_MAINTENANCE_WRITE_EXECUTOR_IDS, HUB_SOCKET_ENV, HUB_STATE_ENV } from "../package.js";
 import { startFakeHub, writeFakeDocker } from "../testing/fakes.js";
 import { executors } from "./hub-maintenance-standin.js";
 
@@ -62,6 +62,20 @@ describe("hub maintenance rehearsal stand-in", () => {
     }
     expect(checkExecutorInput(executor(INVENTORY), { scope: "live", before: "2026-11-01T00:00:00.000Z", limit: 5000 })).toMatch(/schema validation/);
     expect(checkExecutorInput(executor(INVENTORY), { scope: "live", before: "2026-11-01T00:00:00.000Z", limit: 10 })).toBeUndefined();
+  });
+
+  it("serves the write ids too, as write executors with the real strict input schemas, and refuses what the real ones refuse", () => {
+    for (const writeId of HUB_MAINTENANCE_WRITE_EXECUTOR_IDS) {
+      expect(executor(writeId).effect).toBe("write");
+      expect(executor(writeId).inputShape?.schema["additionalProperties"]).toBe(false);
+    }
+    const archive = "graphloom.hub-maintenance/hub-archive";
+    const purge = "graphloom.hub-maintenance/hub-purge";
+    const remove = "graphloom.hub-maintenance/docker-remove";
+    expect(checkExecutorInput(executor(archive), { items: [{ id: "s-1", expectState: "succeeded", expectUpdatedAt: "2026-11-01T00:00:00Z" }] })).toBeUndefined();
+    expect(checkExecutorInput(executor(archive), { items: [{ id: "s-1", expectState: "running", expectUpdatedAt: "2026-11-01T00:00:00Z" }] })).toBeDefined();
+    expect(checkExecutorInput(executor(purge), { items: [{ id: "s-1", archivedBefore: "2026-11-01T00:00:00Z", force: true }] })).toMatch(/force/);
+    expect(checkExecutorInput(executor(remove), { ids: ["-f"] })).toMatch(/schema validation/);
   });
 
   it("refuses to run without a scenario (the seam guard)", async () => {

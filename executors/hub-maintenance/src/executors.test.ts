@@ -10,6 +10,8 @@ import { checkExecutorInput, type ExecutorContext, type ExecutorDefinition } fro
 import { executors } from "./executors.js";
 import {
   HUB_MAINTENANCE_EXECUTOR_IDS,
+  HUB_MAINTENANCE_READ_EXECUTOR_IDS,
+  HUB_MAINTENANCE_WRITE_EXECUTOR_IDS,
   HUB_SOCKET_ENV,
   HUB_STATE_ENV,
   hubMaintenanceBinding,
@@ -82,11 +84,12 @@ async function noDocker(): Promise<void> {
 }
 
 describe("package declaration", () => {
-  it("serves exactly the read operations, all as read executors with strict input shapes", () => {
+  it("serves exactly the declared operations: the read ids as read executors, the write ids as write executors, all with strict input shapes", () => {
     expect(executors.map((e) => e.id).sort()).toEqual([...HUB_MAINTENANCE_EXECUTOR_IDS].sort());
     expect(hubMaintenanceExecutorPackage.executorIds).toEqual(HUB_MAINTENANCE_EXECUTOR_IDS);
+    expect(HUB_MAINTENANCE_EXECUTOR_IDS).toEqual([...HUB_MAINTENANCE_READ_EXECUTOR_IDS, ...HUB_MAINTENANCE_WRITE_EXECUTOR_IDS]);
     for (const e of executors) {
-      expect(e.effect).toBe("read");
+      expect(e.effect).toBe((HUB_MAINTENANCE_WRITE_EXECUTOR_IDS as readonly string[]).includes(e.id) ? "write" : "read");
       expect(e.inputSchema).toBeTypeOf("function");
       expect(e.inputShape?.schema["additionalProperties"]).toBe(false);
     }

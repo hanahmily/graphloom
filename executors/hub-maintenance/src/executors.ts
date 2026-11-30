@@ -2,9 +2,12 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 /**
- * The hub maintenance executors: a small set of typed, fixed, read-only
- * operations on the host a hub runs on. None takes a command, a path or a
- * query; each reads one thing and reports it bounded.
+ * The hub maintenance executors: a small set of typed, fixed operations on the
+ * host a hub runs on. None takes a command, a path or a query. Seven read one
+ * thing and report it bounded; three WRITE (`hub-archive`, `hub-purge`,
+ * `docker-remove`), and each of those re-verifies every item against the hub
+ * or Docker at the moment of the write, refuses per item with a reason, and is
+ * idempotent on retry: the plan is advice, the executor is the authority.
  *
  * A problem with the host (no Docker, a stopped daemon, a hub that does not
  * answer) is a finding the graph reports, returned as an `ok` result that says
@@ -164,11 +167,12 @@ function operation<TInput>(
   shape: Shape,
   summaryOfShape: string,
   run: (input: TInput, ctx: ExecutorContext) => Promise<JobOutput>,
+  effect: "read" | "write" = "read",
 ): ExecutorDefinition<TInput, JobOutput> {
   return defineExecutor<TInput, JobOutput>({
     id: `graphloom.hub-maintenance/${name}`,
     version: HUB_MAINTENANCE_EXECUTOR_VERSION,
-    effect: "read",
+    effect,
     capabilities: ["host:hub", "host:docker"],
     inputShape: shape.inputShape,
     inputProblem: shape.inputProblem,
@@ -218,20 +222,22 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const stringOf = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 const numberOf = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
 
-type DockerResult = { ok: true; stdout: string } | { ok: false; cli: boolean; problem: string };
+type DockerResult = { ok: true; stdout: string } | { ok: false; cli: boolean; problem: string; timedOut?: true };
 
-function runDocker(args: string[], ctx: ExecutorContext): Promise<DockerResult> {
+/** `docker args`, SIGKILLed once its wait is over: `wait` (ms), else the host's wall clock for the job, at most DOCKER_TIMEOUT_MS. */
+function runDocker(args: string[], ctx: ExecutorContext, wait?: number): Promise<DockerResult> {
+  const limit = wait ?? waitMs(ctx, DOCKER_TIMEOUT_MS);
   return new Promise((resolve) => {
     execFile(
       "docker",
       args,
-      { timeout: waitMs(ctx, DOCKER_TIMEOUT_MS), killSignal: "SIGKILL", maxBuffer: DOCKER_MAX_OUTPUT_BYTES, encoding: "utf8", env: process.env, ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}) },
+      { timeout: limit, killSignal: "SIGKILL", maxBuffer: DOCKER_MAX_OUTPUT_BYTES, encoding: "utf8", env: process.env, ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}) },
       (error, stdout, stderr) => {
         if (error === null) return resolve({ ok: true, stdout });
         const code = (error as NodeJS.ErrnoException).code;
         if (code === "ENOENT") return resolve({ ok: false, cli: false, problem: "docker not found on PATH" });
         if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve({ ok: false, cli: true, problem: `docker printed more than ${DOCKER_MAX_OUTPUT_BYTES} bytes` });
-        if ((error as { killed?: boolean }).killed === true) return resolve({ ok: false, cli: true, problem: `docker timed out after ${waitMs(ctx, DOCKER_TIMEOUT_MS)} ms` });
+        if ((error as { killed?: boolean }).killed === true) return resolve({ ok: false, cli: true, timedOut: true, problem: `docker timed out after ${limit} ms` });
         const said = (stderr.trim() || stdout.trim() || error.message).split("\n")[0]!;
         resolve({ ok: false, cli: true, problem: clip(said, MAX_FINDING_CHARS) });
       },
@@ -434,12 +440,12 @@ interface InventoryInput {
 /** An ISO 8601 UTC instant, as `Date.prototype.toISOString` writes it (seconds required, fraction optional). */
 const ISO_UTC = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?Z$/;
 
-function instantProblem(text: string): string | undefined {
+function instantProblem(text: string, name = "before"): string | undefined {
   const parts = ISO_UTC.exec(text);
   const time = Date.parse(text);
-  if (parts === null || !Number.isFinite(time)) return "before: must be an ISO UTC instant such as 2026-11-01T00:00:00Z";
+  if (parts === null || !Number.isFinite(time)) return `${name}: must be an ISO UTC instant such as 2026-11-01T00:00:00Z`;
   // Date.parse rolls 02-30 over to March; a real instant keeps its calendar day.
-  if (new Date(time).toISOString().slice(0, 10) !== `${parts[1]}-${parts[2]}-${parts[3]}`) return "before: is not a real calendar instant";
+  if (new Date(time).toISOString().slice(0, 10) !== `${parts[1]}-${parts[2]}-${parts[3]}`) return `${name}: is not a real calendar instant`;
   return undefined;
 }
 
@@ -630,6 +636,526 @@ const hubPurgePreview = operation<PurgePreviewInput>("hub-purge-preview", PURGE_
 });
 
 // ---------------------------------------------------------------------------
+// The write operations: shared pieces
+
+/** Longest wait for one write request to the hub or one `docker rm`. */
+const WRITE_REQUEST_TIMEOUT_MS = 120_000;
+const MAX_ARCHIVE_ITEMS = 50;
+const MAX_PURGE_ITEMS = 20;
+const MAX_REMOVE_IDS = 50;
+/** A container id or name as Docker allows one: it starts with a letter or digit, so it is never an option. */
+const CONTAINER_REF = "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$";
+const CONTAINER_REF_PATTERN = new RegExp(CONTAINER_REF);
+const STOPPED_CONTAINER_STATES = ["exited", "created", "dead"];
+
+/** What one hub request came to, for a write: usable, a refusal about this item, too slow, or a hub that cannot be relied on. */
+type Hub =
+  | { kind: "ok"; body: unknown }
+  | { kind: "refused"; status: number; reason: string }
+  | { kind: "timedOut"; reason: string }
+  | { kind: "transport"; finding: HubFinding };
+
+function classify(reply: HubReply, ctx: ExecutorContext): Hub {
+  if (reply.ok) return { kind: "ok", body: reply.body };
+  if (reply.timedOut === true && ctx.signal?.aborted !== true) return { kind: "timedOut", reason: reply.problem };
+  // A 4xx is the hub's answer about this item; no answer, a 5xx (a hub shutting down) or an unusable reply is the hub.
+  if (reply.status !== undefined && reply.status >= 400 && reply.status < 500) {
+    return { kind: "refused", status: reply.status, reason: clip(neverForces(reply.problem.replace(/^hub answered \d+(: )?/, "") || reply.problem), MAX_FINDING_CHARS) };
+  }
+  return { kind: "transport", finding: finding(reply) };
+}
+
+/**
+ * The hub's purge refusals end "pass force to discard them" (packages/controller/src/delete-run.ts). A model reads
+ * these reasons, and this executor never forces, so that advice is replaced by the fact.
+ */
+const neverForces = (text: string): string => text.replace(/pass force\b[^;.,)]*/gi, "the janitor never forces");
+
+/** How long one request may wait when `left` ms remain for the whole batch: half of it, at most `ceiling`. */
+const requestWait = (left: number, ceiling: number): number => Math.max(100, Math.min(ceiling, Math.floor(left / 2)));
+
+/** An item's outcome row: its id, the outcome, and why (clipped). */
+function row(itemId: string, outcome: string, reason?: string, extra: Payload = {}): Payload {
+  return { id: itemId, outcome, ...(reason !== undefined ? { reason: clip(reason, MAX_FINDING_CHARS) } : {}), ...extra };
+}
+
+/** The outcomes that mean the item was acted on. */
+const ACTED_OUTCOMES: readonly string[] = ["archived", "purged", "removed"];
+/** Outcomes whose effect is unknown by their nature; a `failed` after a request was sent is marked with `unsure`. */
+const UNKNOWN_OUTCOMES: readonly string[] = ["timedOut", "inProgress"];
+const unsureRows = new WeakSet<Payload>();
+
+/** Marks a row whose action may or may not have happened (the request was sent, the answer was lost or unusable). */
+function unsure(item: Payload): Payload {
+  unsureRows.add(item);
+  return item;
+}
+
+/** What a row says about the item, ordered by what a reader needs most: acted or unknown first, `notAttempted` last. */
+function priority(item: Payload): number {
+  const outcome = item["outcome"] as string;
+  if (ACTED_OUTCOMES.includes(outcome) || UNKNOWN_OUTCOMES.includes(outcome) || unsureRows.has(item)) return 0;
+  return ({ failed: 1, refused: 2, already: 3, notAttempted: 4 } as Record<string, number>)[outcome] ?? 2;
+}
+
+/**
+ * The batch's evidence: per-outcome counts (always whole), then `acted` (every id the write was done to) and
+ * `unknown` (every id whose outcome is not known: timed out, in progress, or failed after the request was sent;
+ * the graph must re-read these before concluding). Both lists sit in the payload's fixed part, so they are never
+ * cut: they hold only input ids, at most 50 of at most 128 characters in all (about 6.6 KiB with quotes and commas
+ * against a 16 KiB bound, shared between the two lists since an id is in at most one). Only the per-item rows are
+ * cut to 16 KiB with the cut counted, lowest priority first: `notAttempted`, `already`, `refused`, `failed`, and
+ * the rows of acted and unknown items last.
+ */
+function batchPayload(base: Payload, outcomeKeys: readonly string[], rows: Payload[]): { payload: Payload; counts: Record<string, number> } {
+  const counts: Record<string, number> = Object.fromEntries(outcomeKeys.map((key) => [key, 0]));
+  for (const item of rows) counts[item["outcome"] as string] = (counts[item["outcome"] as string] ?? 0) + 1;
+  const acted = rows.filter((item) => ACTED_OUTCOMES.includes(item["outcome"] as string)).map((item) => item["id"]);
+  const unknown = rows.filter((item) => priority(item) === 0 && !ACTED_OUTCOMES.includes(item["outcome"] as string)).map((item) => item["id"]);
+  const ordered = rows.map((item, index) => ({ item, index })).sort((x, y) => priority(x.item) - priority(y.item) || x.index - y.index).map(({ item }) => item);
+  return { payload: fitLists({ ...base, counts, acted, unknown }, { items: ordered }), counts };
+}
+
+const describeCounts = (counts: Record<string, number>): string =>
+  Object.entries(counts).filter(([, n]) => n > 0).map(([key, n]) => `${n} ${key}`).join(", ") || "nothing";
+
+/** `rows` for every id not yet handled, as notAttempted. */
+const untouched = (ids: readonly string[], handled: Payload[]): Payload[] => {
+  const seen = new Set(handled.map((item) => item["id"]));
+  return ids.filter((itemId) => !seen.has(itemId)).map((itemId) => row(itemId, "notAttempted"));
+};
+
+const OWN_RUN = "this is the janitor's own run (the run this job executes in)";
+
+/** Whether a launch holds a submission (a null or absent launch is drained). */
+const holdsLaunch = (submission: Record<string, unknown>): boolean => submission["launch"] !== undefined && submission["launch"] !== null;
+
+function itemObjects(value: Record<string, unknown>, allowed: readonly string[]): string | undefined {
+  for (const [index, item] of (value["items"] as Record<string, unknown>[]).entries()) {
+    for (const key of Object.keys(item)) if (!allowed.includes(key)) return `items[${index}].${key}: unknown property`;
+  }
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// hub-archive
+
+interface ArchiveInput {
+  items: { id: string; expectState: InventoryState; expectUpdatedAt: string }[];
+}
+
+const ARCHIVE = strictShape(
+  {
+    items: {
+      type: "array", minItems: 1, maxItems: MAX_ARCHIVE_ITEMS,
+      items: {
+        type: "object", additionalProperties: false, required: ["id", "expectState", "expectUpdatedAt"],
+        properties: {
+          id: { type: "string", pattern: SAFE_ID, maxLength: 128, description: "The submission id (not its run id)." },
+          expectState: { enum: [...TERMINAL_STATES], description: "The final state the plan saw." },
+          expectUpdatedAt: { type: "string", description: "The submission's updatedAt the plan saw (ISO UTC); a different one means it changed since." },
+        },
+      },
+    },
+  },
+  ["items"],
+  { items: [{ id: "s-0f3c", expectState: "succeeded", expectUpdatedAt: "2026-10-01T12:00:00.000Z" }] },
+  (value) => {
+    const unknown = itemObjects(value, ["id", "expectState", "expectUpdatedAt"]);
+    if (unknown !== undefined) return unknown;
+    const items = value["items"] as ArchiveInput["items"];
+    for (const [index, item] of items.entries()) {
+      const problem = instantProblem(item.expectUpdatedAt, `items[${index}].expectUpdatedAt`);
+      if (problem !== undefined) return problem;
+    }
+    return new Set(items.map((item) => item.id)).size === items.length ? undefined : "items: ids must be distinct";
+  },
+);
+
+/**
+ * Archives each named submission after re-reading it from the hub (`GET /v1/submissions/:id`) at that moment:
+ * it must still be in the state and at the `updatedAt` the plan saw (a submission resumed since has neither),
+ * terminal, with no live launch, and not the run this job executes in. Then `POST /v1/submissions/:id/archive`
+ * with an empty body (not `/commands`: the server ignores a command id; archiving an archived id answers its
+ * tombstone, which is what makes a retry safe and is reported `already`). One item's refusal never stops the
+ * others. A hub that cannot be relied on (a transport fault, or any timeout) stops the batch and the rest are
+ * `notAttempted`: a timeout or fault after the archive request was sent leaves that item `timedOut` or `failed`
+ * and listed under `unknown`; before it (the detail read) the item is `notAttempted`.
+ */
+const hubArchive = operation<ArchiveInput>("hub-archive", ARCHIVE, "GET + POST /v1/submissions/:id[/archive]", async (input, ctx) => {
+  const ids = input.items.map((item) => item.id);
+  const keys = ["archived", "already", "refused", "timedOut", "failed", "notAttempted"] as const;
+  const at = observedAt();
+  const target = hubSocket();
+  const finish = (rows: Payload[], hub: Payload): JobOutput => {
+    const all = [...rows, ...untouched(ids, rows)];
+    const { payload, counts } = batchPayload({ observedAt: at, hub }, keys, all);
+    return ok("hub-archive", `archive: ${describeCounts(counts)} of ${ids.length} item(s)`, payload);
+  };
+  if ("finding" in target) return finish([], target.finding);
+  const deadline = Date.now() + waitMs(ctx, Number.MAX_SAFE_INTEGER);
+  const rows: Payload[] = [];
+  const call = (method: "GET" | "POST", route: string, body?: unknown): Promise<Hub> =>
+    hubCall({
+      socket: target.socket, method, route, ...(body !== undefined ? { body } : {}),
+      timeoutMs: requestWait(deadline - Date.now(), WRITE_REQUEST_TIMEOUT_MS), ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+    }).then((reply) => classify(reply, ctx));
+  /**
+   * The hub cannot be relied on, so the batch stops and the rest are `notAttempted`. `sent` says the write request
+   * went out before the fault: then the archive may have happened (`timedOut`, or `failed` marked unknown); before
+   * that (the detail read) a timeout leaves the item `notAttempted`.
+   */
+  const stopped = (itemId: string, answer: Hub & { kind: "transport" | "timedOut" }, sent: boolean): JobOutput => {
+    const hub = answer.kind === "transport" ? answer.finding : { reachable: false, problem: answer.reason };
+    if (answer.kind === "timedOut") {
+      if (sent) rows.push(row(itemId, "timedOut", `${answer.reason}; the archive may still have happened, so read the submission again before concluding`));
+    } else {
+      rows.push(sent ? unsure(row(itemId, "failed", hub.problem)) : row(itemId, "failed", hub.problem));
+    }
+    return finish(rows, hub);
+  };
+  for (const wanted of input.items) {
+    if (deadline - Date.now() <= 0) return finish(rows, { reachable: true, problem: "ran out of time before every item was handled" });
+    const route = `/v1/submissions/${encodeURIComponent(wanted.id)}`;
+    const read = await call("GET", route);
+    if (read.kind === "transport" || read.kind === "timedOut") return stopped(wanted.id, read, false);
+    let wasLive = false;
+    if (read.kind === "refused") {
+      // Not in the queue: archived already (404, or 410 once purged), or unknown. Archiving answers which; it never archives a record that is not live.
+      if (read.status !== 404 && read.status !== 410) {
+        rows.push(row(wanted.id, "refused", read.reason, { status: read.status }));
+        continue;
+      }
+    } else {
+      wasLive = true;
+      const submission = read.body;
+      if (!isRecord(submission) || typeof submission["id"] !== "string" || typeof submission["state"] !== "string" || typeof submission["updatedAt"] !== "string" || !Number.isFinite(instant(submission["updatedAt"]))) {
+        rows.push(row(wanted.id, "refused", "the hub's reply for this submission has an unexpected shape"));
+        continue;
+      }
+      const refusal =
+        submission["id"] !== wanted.id ? `the hub resolved this id to submission ${clip(submission["id"], 100)}: pass the submission id, not a run id`
+        : stringOf(submission["runId"]) === ctx.runId ? `${OWN_RUN}; it is archived by a later run`
+        : !(TERMINAL_STATES as readonly string[]).includes(submission["state"]) ? `state ${clip(submission["state"], 40)} is not terminal`
+        : submission["state"] !== wanted.expectState ? `state is ${submission["state"]}, expected ${wanted.expectState}`
+        : instant(submission["updatedAt"]) !== instant(wanted.expectUpdatedAt) ? `updatedAt changed since the plan (hub ${submission["updatedAt"]}, plan ${wanted.expectUpdatedAt})`
+        : holdsLaunch(submission) ? "its launch is not drained"
+        : undefined;
+      if (refusal !== undefined) {
+        rows.push(row(wanted.id, "refused", refusal, { state: submission["state"] }));
+        continue;
+      }
+    }
+    const archive = await call("POST", `${route}/archive`, {});
+    if (archive.kind === "transport" || archive.kind === "timedOut") return stopped(wanted.id, archive, true);
+    if (archive.kind === "refused") {
+      rows.push(row(wanted.id, "refused", archive.status === 404 ? `not found on the hub (${archive.reason})` : archive.reason, { status: archive.status }));
+      continue;
+    }
+    const tombstone = archive.body;
+    if (!isRecord(tombstone) || tombstone["archived"] !== true || typeof tombstone["id"] !== "string") {
+      rows.push(unsure(row(wanted.id, "failed", "the hub's archive reply has an unexpected shape; read the submission again before retrying")));
+      continue;
+    }
+    if (tombstone["id"] !== wanted.id) {
+      rows.push(row(wanted.id, "refused", `the hub resolved this id to submission ${clip(tombstone["id"], 100)}: pass the submission id, not a run id`));
+      continue;
+    }
+    rows.push(row(wanted.id, wasLive ? "archived" : "already"));
+  }
+  return finish(rows, { reachable: true });
+}, "write");
+
+// ---------------------------------------------------------------------------
+// hub-purge
+
+/** The hub's text for a purge of an id that another request is already purging. */
+const PURGE_RUNNING = /^a purge of submission \S+ is already running$/;
+
+interface PurgeInput {
+  items: { id: string; archivedBefore: string }[];
+}
+
+const PURGE = strictShape(
+  {
+    items: {
+      type: "array", minItems: 1, maxItems: MAX_PURGE_ITEMS,
+      items: {
+        type: "object", additionalProperties: false, required: ["id", "archivedBefore"],
+        properties: {
+          id: { type: "string", pattern: SAFE_ID, maxLength: 128, description: "The archived submission's id." },
+          archivedBefore: { type: "string", description: "ISO UTC cutoff the plan used: purged only if it was archived strictly before it." },
+        },
+      },
+    },
+  },
+  ["items"],
+  { items: [{ id: "s-0f3c", archivedBefore: "2026-09-01T00:00:00Z" }] },
+  (value) => {
+    const unknown = itemObjects(value, ["id", "archivedBefore"]);
+    if (unknown !== undefined) return unknown;
+    const items = value["items"] as PurgeInput["items"];
+    for (const [index, item] of items.entries()) {
+      const problem = instantProblem(item.archivedBefore, `items[${index}].archivedBefore`);
+      if (problem !== undefined) return problem;
+    }
+    return new Set(items.map((item) => item.id)).size === items.length ? undefined : "items: ids must be distinct";
+  },
+);
+
+/**
+ * Purges each named archived submission's run files through `POST /v1/submissions/:id/purge`. The body is always
+ * the explicit `{}`: this executor accepts and forwards no `force` (the hub's refusals of a worktree with
+ * uncommitted changes, a branch with extra commits or a live controller stand) and no `dryRun` (an empty body
+ * would also be a real purge, so it is never sent empty). The hub has no per-id archive read, so the archive
+ * index is read once per batch (`GET /v1/submissions?archived=true`): an entry is purged only if it is there,
+ * has no `purgedAt` and was archived strictly before the plan's cutoff. An entry already purged is `already`.
+ * A hub refusal is that item's outcome, not a failure; an item the hub answers too slowly is `timedOut`, and one the hub says is being purged by another request is `inProgress` (both unknown).
+ */
+const hubPurge = operation<PurgeInput>("hub-purge", PURGE, "GET /v1/submissions?archived=true + POST /v1/submissions/:id/purge {}", async (input, ctx) => {
+  const ids = input.items.map((item) => item.id);
+  const keys = ["purged", "already", "refused", "inProgress", "timedOut", "failed", "notAttempted"] as const;
+  const at = observedAt();
+  const target = hubSocket();
+  let bytesFreed = 0;
+  const finish = (rows: Payload[], hub: Payload): JobOutput => {
+    const all = [...rows, ...untouched(ids, rows)];
+    const { payload, counts } = batchPayload({ observedAt: at, hub, bytesFreed }, keys, all);
+    return ok("hub-purge", `purge: ${describeCounts(counts)} of ${ids.length} item(s), ${bytesFreed} bytes freed`, payload);
+  };
+  if ("finding" in target) return finish([], target.finding);
+  const deadline = Date.now() + waitMs(ctx, Number.MAX_SAFE_INTEGER);
+  const signal = ctx.signal !== undefined ? { signal: ctx.signal } : {};
+  // Every candidate was archived before its cutoff, and an acceptance never follows its archiving: `until` narrows the index read.
+  const latest = Math.max(...input.items.map((item) => instant(item.archivedBefore)));
+  const query = new URLSearchParams({ archived: "true", until: new Date(latest).toISOString(), limit: String(HUB_LIST_WINDOW) });
+  const index = classify(await hubCall({ socket: target.socket, method: "GET", route: `/v1/submissions?${query}`, timeoutMs: requestWait(deadline - Date.now(), DEFAULT_HUB_REQUEST_TIMEOUT_MS), ...signal }), ctx);
+  if (index.kind === "refused") throw new Error(`the hub refused the archive index query (${index.reason}); this is a fault in the executor's query, not in the host`);
+  if (index.kind === "timedOut") return finish([], { reachable: false, problem: index.reason });
+  if (index.kind === "transport") return finish([], index.finding);
+  if (!isRecord(index.body) || !Array.isArray(index.body["archived"])) return finish([], { reachable: true, problem: "hub list reply has an unexpected shape (no archived list)" });
+  const entries = new Map<string, Record<string, unknown>>();
+  for (const entry of index.body["archived"]) if (isRecord(entry) && typeof entry["id"] === "string") entries.set(entry["id"], entry);
+  const matched = numberOf(index.body["matched"]);
+  const windowComplete = matched !== undefined && matched <= (Array.isArray(index.body["submissions"]) ? index.body["submissions"].length : 0) + index.body["archived"].length;
+
+  const rows: Payload[] = [];
+  let hub: Payload = { reachable: true };
+  for (const wanted of input.items) {
+    const left = deadline - Date.now();
+    if (left <= 0) {
+      hub = { reachable: true, problem: "ran out of time before every item was handled" };
+      break;
+    }
+    const entry = entries.get(wanted.id);
+    if (entry === undefined) {
+      rows.push(row(wanted.id, "refused", `not an archived entry in the hub's archive index${windowComplete ? "" : " (the hub's window may hide it)"}`));
+      continue;
+    }
+    if (entry["purgedAt"] !== undefined) {
+      rows.push(row(wanted.id, "already", undefined, typeof entry["purgedAt"] === "string" ? { purgedAt: entry["purgedAt"] } : {}));
+      continue;
+    }
+    const archivedAt = stringOf(entry["archivedAt"]);
+    if (archivedAt === undefined || !Number.isFinite(instant(archivedAt))) {
+      rows.push(row(wanted.id, "refused", "its archive entry has no usable archivedAt"));
+      continue;
+    }
+    if (!(instant(archivedAt) < instant(wanted.archivedBefore))) {
+      rows.push(row(wanted.id, "refused", `archived at ${archivedAt}, which is not before the plan's cutoff ${wanted.archivedBefore}`));
+      continue;
+    }
+    // The body is always exactly `{}`: no force, no dryRun, and never empty.
+    const answer = classify(await hubCall({ socket: target.socket, method: "POST", route: `/v1/submissions/${encodeURIComponent(wanted.id)}/purge`, body: {}, timeoutMs: requestWait(left, WRITE_REQUEST_TIMEOUT_MS), ...signal }), ctx);
+    if (answer.kind === "timedOut") {
+      rows.push(row(wanted.id, "timedOut", `${answer.reason}; the purge may still have happened, so re-read before concluding`));
+      continue;
+    }
+    if (answer.kind === "transport") {
+      rows.push(unsure(row(wanted.id, "failed", answer.finding.problem)));
+      hub = answer.finding;
+      break;
+    }
+    if (answer.kind === "refused") {
+      // The hub's 409 for a second purge of an id (apps/graphloom/src/hub-server.ts: `a purge of submission <id> is
+      // already running`) is the only refusal that says another request is doing the work: the item may be purged by
+      // the time this answer is read. Nothing but that exact text tells it from the hub's other 409s (a live
+      // submission, a dirty worktree, extra commits, a live controller), so it is matched by that text.
+      if (answer.status === 409 && PURGE_RUNNING.test(answer.reason)) {
+        rows.push(row(wanted.id, "inProgress", "a purge of this submission is already running; re-read before concluding"));
+      } else rows.push(row(wanted.id, "refused", answer.reason, { status: answer.status }));
+      continue;
+    }
+    const report = answer.body;
+    if (!isRecord(report) || typeof report["id"] !== "string") {
+      rows.push(unsure(row(wanted.id, "failed", "the hub's purge reply has an unexpected shape; run it again to see whether it happened")));
+      continue;
+    }
+    const bytes = numberOf(report["bytes"]) ?? 0;
+    const purgedAt = stringOf(report["purgedAt"]);
+    const indexError = stringOf(report["indexError"]);
+    if (report["alreadyPurged"] === true) {
+      rows.push(row(wanted.id, "already", undefined, { ...(purgedAt !== undefined ? { purgedAt } : {}) }));
+      continue;
+    }
+    bytesFreed += bytes;
+    rows.push(row(wanted.id, "purged", undefined, { bytes, ...(purgedAt !== undefined ? { purgedAt } : {}), ...(indexError !== undefined ? { indexError: clip(indexError, 200) } : {}) }));
+  }
+  return finish(rows, hub);
+}, "write");
+
+// ---------------------------------------------------------------------------
+// docker-remove
+
+interface RemoveInput {
+  ids: string[];
+}
+
+const REMOVE = strictShape(
+  { ids: { type: "array", minItems: 1, maxItems: MAX_REMOVE_IDS, items: { type: "string", pattern: CONTAINER_REF, maxLength: 128 }, description: "Container ids or names." } },
+  ["ids"],
+  { ids: ["gl-run-1-exec"] },
+  (value) => (new Set(value["ids"] as string[]).size === (value["ids"] as string[]).length ? undefined : "ids: must be distinct"),
+);
+
+type RunLookup = { known: true } | { refusal: string } | { stop: HubFinding; timedOut?: true };
+
+/**
+ * Removes each named container with `docker rm -v <id>` (never `-f`, never an image or volume) after
+ * inspecting it at that moment: it must carry the `graphloom.run` label, be stopped (exited, created or
+ * dead; a running, restarting or paused container is refused), and its run must be KNOWN to the hub as a
+ * terminal submission with no live launch: from the queue (`GET /v1/submissions/<runId>`) or, for an
+ * archived run, from the archive index. An unknown run is refused (the container may be another hub's).
+ * A container already gone is `already`. The removal names the full id inspect returned, so a name that
+ * was re-bound meanwhile is not removed instead.
+ */
+const dockerRemove = operation<RemoveInput>("docker-remove", REMOVE, "docker inspect + docker rm -v", async (input, ctx) => {
+  const keys = ["removed", "already", "refused", "timedOut", "failed", "notAttempted"] as const;
+  const at = observedAt();
+  const target = hubSocket();
+  let dockerFinding: Payload = { available: true };
+  const finish = (rows: Payload[], hub: Payload): JobOutput => {
+    const all = [...rows, ...untouched(input.ids, rows)];
+    const { payload, counts } = batchPayload({ observedAt: at, docker: dockerFinding, hub }, keys, all);
+    return ok("docker-remove", `docker remove: ${describeCounts(counts)} of ${input.ids.length} container(s)`, payload);
+  };
+  // Without the hub no run can be checked, so nothing is inspected, let alone removed.
+  if ("finding" in target) return finish([], target.finding);
+  const deadline = Date.now() + waitMs(ctx, Number.MAX_SAFE_INTEGER);
+  const wait = (ceiling: number): number => Math.max(100, Math.min(ceiling, deadline - Date.now()));
+  const signal = ctx.signal !== undefined ? { signal: ctx.signal } : {};
+  let archivedRuns: Set<string> | { stop: HubFinding; timedOut?: true } | { incomplete: Set<string> } | undefined;
+
+  const archivedRunIds = async (): Promise<NonNullable<typeof archivedRuns>> => {
+    if (archivedRuns !== undefined) return archivedRuns;
+    const query = new URLSearchParams({ archived: "true", limit: String(HUB_LIST_WINDOW) });
+    for (const state of TERMINAL_STATES) query.append("state", state);
+    const answer = classify(await hubCall({ socket: target.socket, method: "GET", route: `/v1/submissions?${query}`, timeoutMs: wait(DEFAULT_HUB_REQUEST_TIMEOUT_MS), ...signal }), ctx);
+    if (answer.kind === "refused") throw new Error(`the hub refused the archive index query (${answer.reason}); this is a fault in the executor's query, not in the host`);
+    if (answer.kind === "timedOut") return (archivedRuns = { stop: { reachable: false, problem: answer.reason }, timedOut: true });
+    if (answer.kind === "transport") return (archivedRuns = { stop: answer.finding });
+    if (!isRecord(answer.body) || !Array.isArray(answer.body["archived"])) return (archivedRuns = { stop: { reachable: true, problem: "hub list reply has an unexpected shape (no archived list)" } });
+    const runs = new Set<string>();
+    for (const entry of answer.body["archived"]) if (isRecord(entry) && typeof entry["runId"] === "string") runs.add(entry["runId"]);
+    const matched = numberOf(answer.body["matched"]);
+    const returned = answer.body["archived"].length + (Array.isArray(answer.body["submissions"]) ? answer.body["submissions"].length : 0);
+    return (archivedRuns = matched !== undefined && matched <= returned ? runs : { incomplete: runs });
+  };
+
+  /**
+   * Whether the hub knows `run` as a terminal, drained submission, asked afresh for every container just before its
+   * `docker rm`: a run resumed since an earlier container of the batch was checked must stop its other containers
+   * being removed. Only the archive index is kept for the batch: an archived run is final.
+   */
+  const lookupRun = async (run: string): Promise<RunLookup> => {
+    return await (async (): Promise<RunLookup> => {
+      if (run === ctx.runId) return { refusal: `the container belongs to ${OWN_RUN}` };
+      if (!new RegExp(SAFE_ID).test(run)) return { refusal: "its graphloom.run label is not a run id" };
+      const answer = classify(await hubCall({ socket: target.socket, method: "GET", route: `/v1/submissions/${encodeURIComponent(run)}`, timeoutMs: wait(DEFAULT_HUB_REQUEST_TIMEOUT_MS), ...signal }), ctx);
+      if (answer.kind === "timedOut") return { stop: { reachable: false, problem: answer.reason }, timedOut: true };
+      if (answer.kind === "transport") return { stop: answer.finding };
+      if (answer.kind === "ok") {
+        const submission = answer.body;
+        if (!isRecord(submission) || submission["runId"] !== run || typeof submission["state"] !== "string") return { refusal: `the hub's reply for run ${run} has an unexpected shape` };
+        if (!(TERMINAL_STATES as readonly string[]).includes(submission["state"])) return { refusal: `run ${run} is ${clip(submission["state"], 40)}, not terminal` };
+        return holdsLaunch(submission) ? { refusal: `run ${run} has a launch that is not drained` } : { known: true };
+      }
+      // Not in the queue. Purged runs answer 410 (they are archived, so terminal). An archived one that is not
+      // purged answers a 404 like an unknown id does, so the archive index tells them apart.
+      if (answer.status === 410) return { known: true };
+      if (answer.status !== 404) return { refusal: `the hub refused the lookup of run ${run}: ${answer.reason}` };
+      const runs = await archivedRunIds();
+      if ("stop" in runs) return { stop: runs.stop, ...("timedOut" in runs ? { timedOut: true as const } : {}) };
+      if (runs instanceof Set) return runs.has(run) ? { known: true } : { refusal: `run ${run} is not known to this hub (the container may belong to another hub)` };
+      return runs.incomplete.has(run) ? { known: true } : { refusal: `run ${run} is not known to this hub (its archive index window may hide it)` };
+    })();
+  };
+
+  const rows: Payload[] = [];
+  let hub: Payload = { reachable: true };
+  for (const ref of input.ids) {
+    if (deadline - Date.now() <= 0) {
+      dockerFinding = { available: true, problem: "ran out of time before every container was handled" };
+      break;
+    }
+    const inspected = await runDocker(["inspect", "--type", "container", ref], ctx, wait(DOCKER_TIMEOUT_MS));
+    if (!inspected.ok) {
+      if (inspected.cli && /no such (container|object)/i.test(inspected.problem)) {
+        rows.push(row(ref, "already", "no such container"));
+        continue;
+      }
+      dockerFinding = { available: false, problem: inspected.problem };
+      // A timeout here is before anything was removed: the container stays `notAttempted`.
+      if (inspected.cli && inspected.timedOut !== true) rows.push(row(ref, "failed", inspected.problem));
+      break;
+    }
+    let container: unknown;
+    try {
+      const parsed: unknown = JSON.parse(inspected.stdout);
+      container = Array.isArray(parsed) ? parsed[0] : undefined;
+    } catch {
+      container = undefined;
+    }
+    const containerId = isRecord(container) ? stringOf(container["Id"]) : undefined;
+    if (!isRecord(container) || containerId === undefined || !CONTAINER_REF_PATTERN.test(containerId)) {
+      rows.push(row(ref, "refused", "docker inspect printed output that is unusable"));
+      continue;
+    }
+    const labels = isRecord(container["Config"]) && isRecord(container["Config"]["Labels"]) ? container["Config"]["Labels"] : {};
+    const run = stringOf(labels[RUN_LABEL]);
+    if (run === undefined || run === "") {
+      rows.push(row(ref, "refused", `not a GraphLoom container: it has no ${RUN_LABEL} label`));
+      continue;
+    }
+    const state = isRecord(container["State"]) ? container["State"] : {};
+    const status = stringOf(state["Status"]);
+    if (status === undefined || !STOPPED_CONTAINER_STATES.includes(status) || state["Running"] === true) {
+      rows.push(row(ref, "refused", `container is ${status ?? "in an unknown state"}, not stopped (only exited, created or dead containers are removed)`, { run: clip(run, 200) }));
+      continue;
+    }
+    const lookup = await lookupRun(run);
+    if ("stop" in lookup) {
+      // Nothing was removed: a lookup that timed out leaves the container `notAttempted`.
+      if (lookup.timedOut !== true) rows.push(row(ref, "failed", lookup.stop.problem));
+      hub = lookup.stop;
+      break;
+    }
+    if ("refusal" in lookup) {
+      rows.push(row(ref, "refused", lookup.refusal, { run: clip(run, 200) }));
+      continue;
+    }
+    // The full id, not the name or prefix that was given: what was inspected is what is removed.
+    const removed = await runDocker(["rm", "-v", containerId], ctx, wait(WRITE_REQUEST_TIMEOUT_MS));
+    if (removed.ok) rows.push(row(ref, "removed", undefined, { run: clip(run, 200) }));
+    else if (removed.cli && /no such container/i.test(removed.problem)) rows.push(row(ref, "already", "no such container"));
+    // The rm was sent: after a timeout or an error that is not "no such container", the container may be gone.
+    else if (removed.timedOut === true) rows.push(row(ref, "timedOut", `${removed.problem}; the removal may still have happened, so re-read before concluding`));
+    else rows.push(unsure(row(ref, "failed", removed.problem)));
+  }
+  return finish(rows, hub);
+}, "write");
+
+// ---------------------------------------------------------------------------
 // record
 
 interface RecordInput {
@@ -653,4 +1179,4 @@ const record = operation<RecordInput>("record", RECORD, "echo", async (input) =>
   ok("record", `recorded ${input.label}`, { label: input.label, data: input.data }),
 );
 
-export const executors = [hubHealth, dockerHealth, diskUsage, dockerList, runInventory, hubPurgePreview, record];
+export const executors = [hubHealth, dockerHealth, diskUsage, dockerList, runInventory, hubPurgePreview, record, hubArchive, hubPurge, dockerRemove];
