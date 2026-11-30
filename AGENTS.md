@@ -98,8 +98,9 @@ grant (`allowUnrestricted` for the reads, plus `allowWrites` for the writes,
 `timeoutMs` 120000 recommended); the janitor starts report-only and never forces
 a purge ([design](docs/design-hub-janitor.md), operating notes in its section 9).
 Its rehearsal scenarios replay the executors' stand-in and are part of the
-shipped-graph hub-rehearsal suite; the hub timer that would run it daily is not
-built, so a systemd timer submits it.
+shipped-graph hub-rehearsal suite; the hub's loop scheduler
+(`loop enable`, a 30 s timer) exists but the janitor is not yet added as a loop, so a systemd timer
+submits it.
 
 Installable releases (tarball, install layout, upgrade, local release
 procedure) follow the [release design](docs/design-release.md).

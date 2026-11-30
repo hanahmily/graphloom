@@ -61,6 +61,10 @@ export interface HubServiceOptions {
    * contained `__loop-evaluate` child (section 14.9); tests inject a stand-in.
    */
   loopEvaluate?: HubLoopsOptions["evaluate"];
+  /** Tests drive the loop scheduler: its timer, its jitter source and its clock. Production passes none (a 30 s interval, Math.random, the real time). */
+  loopTimer?: HubLoopsOptions["timer"];
+  loopJitter?: HubLoopsOptions["jitter"];
+  loopNow?: HubLoopsOptions["now"];
 }
 
 /** Owner-only HTTP over Unix: no network listener or arbitrary command endpoint. */
@@ -236,7 +240,8 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     return new HubHttpError(`submission ${tombstone.id} is archived; its run stays at ${path.join(config.directory, "runs", tombstone.runId)} (graphloom inspect ${tombstone.runId}); hub list --archived shows its archive entry`, 404);
   };
   // Loop definitions (docs/design-loop.md): captured, ticked on request, and live ticks submit their starts in process with the
-  // loop's key. Nothing ticks on a schedule yet. The evaluator is the contained child unless a test injects one.
+  // loop's key; enabled loops tick on a schedule (a 30 s poll, started once recovery is done, stopped at close). The evaluator is
+  // the contained child unless a test injects one.
   const driver = options.driver ?? runtime!.driver;
   const submitLoopRun = async (input: HubInput, key: string) => {
     const submit = () => scheduler.submit({ input, requestDigest: inputDigest(input), key });
@@ -248,11 +253,16 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     directory: config.directory, hub: scheduler,
     evaluate: options.loopEvaluate ?? createContainedEvaluator({ runContained: driver.runContained?.bind(driver), environment, config }),
     submit: submitLoopRun,
-    captureInput: (file) => options.captureInput?.(file) ?? captureHubInput(file, config, process.env),
-    preflight: async (file) => {
-      const checked = await checkPreflight(file, undefined);
+    captureInput: (file, rehearsal) => options.captureInput?.(file, rehearsal) ?? captureHubInput(file, config, process.env, rehearsal),
+    preflight: async (file, rehearsal) => {
+      const checked = await checkPreflight(file, rehearsal);
       return checked.ok ? checked : { ok: false, failures: checked.verdict.failures.map((check) => `${check.name}: ${check.detail.replace(/\s+/g, " ").trim().slice(0, 200)}`) };
     },
+    // No scheduled tick while the hub is closing or has a persistence fault.
+    canTick: () => !closing && scheduler.list().fault === undefined,
+    ...(options.loopTimer !== undefined ? { timer: options.loopTimer } : {}),
+    ...(options.loopJitter !== undefined ? { jitter: options.loopJitter } : {}),
+    ...(options.loopNow !== undefined ? { now: options.loopNow } : {}),
   });
   // Unfinished intents of a hub that stopped mid-tick are settled before anything can tick: found in the hub, or abandoned. Never re-submitted.
   await loops.recover();
@@ -273,6 +283,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
           ...status, socket: config.socket, ...(version !== undefined ? { version } : {}), counts, rehearsalCounts, archivedEntries: scheduler.archived().length, environment: summary, memory,
           ...(scheduler.archiveIndexError ? { archiveIndexError: scheduler.archiveIndexError } : {}),
           ...((monitoringError || historyError) ? { monitoringError: (monitoringError ?? historyError)! } : {}), ...(retentionError ? { retentionError } : {}), closing,
+          ...(await loops.health().then((summary) => ({ loops: summary }), () => ({}))),
           ...(restart !== undefined ? { restart } : {}),
         };
         return respond(response, 200, health);
@@ -340,6 +351,11 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
         const result = await scheduler.setLimit(integer(body.limit, "limit", 0, 1024));
         await capture(); return respond(response, 200, result);
       }
+      // The kill switch: every loop disabled (a tick in flight is not interrupted; its loop is `pending`). Not `/v1/loops/disable`, which is a loop named "disable".
+      if (url.pathname === "/v1/loops-all/disable" && request.method === "POST") {
+        await payload(request, []);
+        return respond(response, 200, await loops.disableAll());
+      }
       const loopMatch = /^\/v1\/loops(?:\/([^/]+)(?:\/(remove|tick|decisions|unpark|enable|disable)|\/ticks\/([^/]+))?)?$/.exec(url.pathname);
       if (loopMatch) {
         const name = loopMatch[1] === undefined ? undefined : decodeURIComponent(loopMatch[1]);
@@ -368,8 +384,8 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
         if (name !== undefined && action === "enable" && request.method === "POST") {
           const body = await payload(request, ["dryRun", "rehearsal"]);
           if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") throw new HubHttpError("dryRun must be a boolean", 400);
-          if (body.rehearsal !== undefined && body.rehearsal !== false) throw new HubHttpError("rehearsal mode comes in slice 4", 400);
-          return respond(response, 200, await loops.enableLoop(name, { dryRun: body.dryRun === true }));
+          if (body.rehearsal !== undefined && typeof body.rehearsal !== "boolean") throw new HubHttpError("rehearsal must be a boolean", 400);
+          return respond(response, 200, await loops.enableLoop(name, { dryRun: body.dryRun === true, rehearsal: body.rehearsal === true }));
         }
         if (name !== undefined && action === "disable" && request.method === "POST") {
           await payload(request, []);
@@ -459,14 +475,16 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(config.socket, () => { server.off("error", reject); resolve(); }); });
     await chmod(config.socket, 0o600);
     await writePrivateJsonOrText(path.join(config.directory, "endpoint.json"), JSON.stringify({ protocolVersion: 1, hubId: scheduler.list().hubId, socket: config.socket }));
+    // Recovery is done and the socket is up: enabled loops may now tick on their schedule.
+    loops.startScheduler();
   } catch (error) {
-    clearInterval(timer); server.close(); await scheduler.close({ graceMs: 0 }); await retention?.close().catch(() => undefined); throw error;
+    clearInterval(timer); loops.stopScheduler(); server.close(); await scheduler.close({ graceMs: 0 }); await retention?.close().catch(() => undefined); throw error;
   }
   return {
     hub: scheduler, socket: config.socket,
     async close() {
       if (closing) return;
-      closing = true; clearInterval(timer);
+      closing = true; clearInterval(timer); loops.stopScheduler();
       const stopped = new Promise<void>((resolve) => server.close(() => resolve()));
       server.closeIdleConnections();
       let failure: unknown;

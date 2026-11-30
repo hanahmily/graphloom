@@ -11,7 +11,7 @@ import { createChildPluginHost, type PluginHost } from "@graphloom/plugin-host";
 import { LoopReplyError, validateLoopManifest, type LoopCandidatesInput, type LoopManifest } from "@graphloom/sdk";
 import { hubPaths } from "./hub-config.js";
 import { hubRequest } from "./hub-client.js";
-import { type LoopAddReply, type LoopDecisionsReply, type LoopRemoveReply, type LoopStatusReply, type LoopSummary, type LoopUnparkReply, type TickReport, type TickStatusReply } from "./hub-loops.js";
+import { type DisableAllReply, type LoopAddReply, type LoopDecisionsReply, type LoopRemoveReply, type LoopStatusReply, type LoopSummary, type LoopUnparkReply, type TickReport, type TickStatusReply } from "./hub-loops.js";
 import { confinedHookLauncher, defaultConfinementProbe, type ConfinementProbe } from "./loop-confine.js";
 import { createLoopReadHost, type LoopReadHost } from "./loop-read-host.js";
 import { loadRunnerConfig, RUNNER_CONFIG_ENV, type RunnerConfig } from "./runner-config.js";
@@ -23,8 +23,9 @@ export const LOOP_USAGE = [
   "graphloom loop list [--socket <path>] [--json]",
   "graphloom loop status <name> [--socket <path>] [--json]",
   "graphloom loop rm <name> [--socket <path>] [--json]",
-  "graphloom loop enable <name> [--dry-run] [--socket <path>] [--json]",
+  "graphloom loop enable <name> [--dry-run|--rehearsal] [--socket <path>] [--json]",
   "graphloom loop disable <name> [--socket <path>] [--json]",
+  "graphloom loop disable --all [--socket <path>] [--json]",
   "graphloom loop tick <name> [--dry-run] [--socket <path>] [--json]",
   "graphloom loop decisions <name> [--limit <n>] [--socket <path>] [--json]",
   "graphloom loop unpark <name> <subject> [--socket <path>] [--json]",
@@ -148,16 +149,24 @@ const LOOP_HELP = [
   "add captures a loop definition (a JSON file) in the run hub: the definition, a copy of its profile and the bundle's manifest digest",
   "and version, kept under <hub dir>/loops/<name>/. The graph is found through <the file's directory>/plugins/<graph>, which must be a",
   "bundle whose manifest has a loop key and declares repository \"none\" (graphs that need a repository are not supported yet). A new loop",
-  "is disabled, and nothing ticks it on a schedule yet. Adding the same file again changes nothing; a different file for the same name is refused",
+  "is disabled, so nothing ticks it until it is enabled. Adding the same file again changes nothing; a different file for the same name is refused",
   "unless --replace, which also repairs a loop whose earlier add did not finish and keeps the loop's state.json. list shows the hub's",
   "loops; status shows one loop's definition digest, whether its bundle link still resolves to the captured manifest (unchanged,",
   "changed or missing), today's starts, live runs, its subjects' generations and their latest decision; rm forgets a loop and keeps its state.json, so a loop added",
   "again does not reuse a generation. These talk to the hub's socket (default: the hub's own; --socket names another);",
   "--json prints the hub's JSON reply. Exit 0 ok, 1 an error (the message is on stderr).",
   "",
-  "enable and disable only flip the loop's flag (the schedule comes later): enable makes the loop live (its ticks submit runs), enable",
-  "--dry-run makes it dry-run (its ticks only record decisions); a loop whose definition has no task template cannot be enabled live.",
-  "Both are refused while a tick of the loop is in flight. A new loop is disabled.",
+  "enable and disable set the loop's flag, and an enabled loop ticks on its schedule: the hub looks at its enabled loops every 30 seconds",
+  "and ticks one that is due, at most one tick per loop at a time and at most the hub's loopEvaluators evaluators at once (first come,",
+  "first served). A loop's next tick is the start of its last tick plus its interval plus a spread of up to 10% of the interval (at most",
+  "five minutes); a loop that never ticked is due at once; after the hub was down an overdue loop ticks once, then goes back on its",
+  "interval; a deferred outcome holds scheduled ticks back until its time. enable makes the loop live (its ticks submit runs), enable",
+  "--dry-run makes it dry-run (its ticks only record decisions), enable --rehearsal makes it a rehearsal: everything as live, but the",
+  "loop keeps a separate store (<hub dir>/loops/<name>/rehearsal/state.json) and its submissions are rehearsals on the stand-ins, with",
+  "keys scoped apart from real ones. A loop whose definition has no task template cannot be enabled live or as a rehearsal. enable and",
+  "disable <name> are refused while a tick of the loop is in flight. A new loop is disabled. disable --all is the kill switch: it disables",
+  "every loop at once; a loop with a tick in flight is not interrupted, it is listed as pending and is disabled when that tick finishes",
+  "(a hub restarted before then forgets the mark: run it again). The hub's health shows the loops' counts and the next tick.",
   "",
   "tick --dry-run asks the hub to evaluate a loop once and print what it would do (each candidate, started or skipped and why, or",
   "the refused, blocked or deferred outcome) without writing a state intent or submitting anything; the hub keeps the decision log",
@@ -218,17 +227,20 @@ async function loopHubCommand(argv: string[], out: (line: string) => void, err: 
   };
   let parsed;
   try {
-    parsed = parseArgs({ args: argv.slice(1), allowPositionals: true, strict: true, options: { json: { type: "boolean" }, socket: { type: "string" }, replace: { type: "boolean" }, "dry-run": { type: "boolean" }, limit: { type: "string" } } });
+    parsed = parseArgs({ args: argv.slice(1), allowPositionals: true, strict: true, options: { json: { type: "boolean" }, socket: { type: "string" }, replace: { type: "boolean" }, "dry-run": { type: "boolean" }, rehearsal: { type: "boolean" }, all: { type: "boolean" }, limit: { type: "string" } } });
   } catch (e) {
-    return fail(`${e instanceof Error ? e.message : String(e)}\nusage: ${LOOP_USAGE.find((line) => line.startsWith(`graphloom loop ${sub} `))}`);
+    return fail(`${e instanceof Error ? e.message : String(e)}\nusage: ${LOOP_USAGE.filter((line) => line.startsWith(`graphloom loop ${sub} `)).join("\n       ")}`);
   }
-  const usage = `usage: ${LOOP_USAGE.find((line) => line.startsWith(`graphloom loop ${sub} `))}`;
+  const usage = `usage: ${LOOP_USAGE.filter((line) => line.startsWith(`graphloom loop ${sub} `)).join("\n       ")}`;
   if (parsed.values.replace === true && sub !== "add") return fail(`--replace is only for add\n${usage}`);
   if (parsed.values["dry-run"] === true && sub !== "tick" && sub !== "enable") return fail(`--dry-run is only for tick and enable\n${usage}`);
+  if (parsed.values.rehearsal === true && sub !== "enable") return fail(`--rehearsal is only for enable\n${usage}`);
+  if (parsed.values.rehearsal === true && parsed.values["dry-run"] === true) return fail(`--dry-run and --rehearsal exclude each other\n${usage}`);
+  if (parsed.values.all === true && sub !== "disable") return fail(`--all is only for disable\n${usage}`);
   if (parsed.values.limit !== undefined && sub !== "decisions") return fail(`--limit is only for decisions\n${usage}`);
   if (parsed.values.socket !== undefined && parsed.values.socket === "") return fail("--socket needs a nonempty value");
   const operands = parsed.positionals;
-  const wanted = sub === "list" ? 0 : sub === "unpark" ? 2 : 1;
+  const wanted = sub === "list" || (sub === "disable" && parsed.values.all === true) ? 0 : sub === "unpark" ? 2 : 1;
   if (operands.length !== wanted) return fail(`${wanted === 0 ? "takes no arguments" : sub === "unpark" ? "needs a loop name and a subject" : `needs one ${sub === "add" ? "definition file" : "loop name"}`}\n${usage}`);
   let limit: number | undefined;
   if (parsed.values.limit !== undefined) {
@@ -258,8 +270,12 @@ async function loopHubCommand(argv: string[], out: (line: string) => void, err: 
       }
       if (reply.status === "failed") return fail(`tick ${reply.tickId} failed: ${reply.error}`);
       out(json ? JSON.stringify(reply) : formatTick(name, reply));
+    } else if (sub === "disable" && parsed.values.all === true) {
+      const reply = await hubRequest<DisableAllReply>("POST", "/v1/loops-all/disable", {}, socket);
+      out(json ? JSON.stringify(reply) : formatDisableAll(reply));
     } else if (sub === "enable" || sub === "disable") {
-      const reply = await hubRequest<LoopStatusReply>("POST", `/v1/loops/${encodeURIComponent(name)}/${sub}`, sub === "enable" && parsed.values["dry-run"] === true ? { dryRun: true } : {}, socket);
+      const body = sub === "enable" ? { ...(parsed.values["dry-run"] === true ? { dryRun: true } : {}), ...(parsed.values.rehearsal === true ? { rehearsal: true } : {}) } : {};
+      const reply = await hubRequest<LoopStatusReply>("POST", `/v1/loops/${encodeURIComponent(name)}/${sub}`, body, socket);
       out(json ? JSON.stringify(reply) : reply.complete ? `loop ${reply.name} is ${reply.enabled ? `enabled (${reply.mode})` : "disabled"}` : `loop ${reply.name}: incomplete: ${reply.reason}`);
     } else if (sub === "decisions") {
       const reply = await hubRequest<LoopDecisionsReply>("GET", `/v1/loops/${encodeURIComponent(name)}/decisions${limit !== undefined ? `?limit=${limit}` : ""}`, undefined, socket);
@@ -275,6 +291,14 @@ async function loopHubCommand(argv: string[], out: (line: string) => void, err: 
   } catch (e) {
     return fail(e instanceof Error ? e.message : String(e));
   }
+}
+
+function formatDisableAll(r: DisableAllReply): string {
+  const lines = [`disabled ${r.disabled.length} loop${r.disabled.length === 1 ? "" : "s"}${r.disabled.length > 0 ? `: ${r.disabled.join(", ")}` : ""}`];
+  if (r.pending.length > 0) lines.push(`tick in flight, disabled when it finishes (not interrupted): ${r.pending.join(", ")}`);
+  if (r.alreadyDisabled.length > 0) lines.push(`already disabled: ${r.alreadyDisabled.join(", ")}`);
+  if (r.incomplete.length > 0) lines.push(`incomplete, not enabled: ${r.incomplete.join(", ")}`);
+  return lines.join("\n");
 }
 
 function formatLoopList(loops: LoopSummary[]): string {
@@ -293,7 +317,7 @@ function formatOutcome(result: TickReport["result"], decisions: TickReport["deci
 }
 
 function formatTick(name: string, t: TickReport): string {
-  const lines = [`${t.dryRun ? "dry-run tick" : "tick"} ${t.tickId} of loop ${name} at ${t.now}: ${formatOutcome(t.result, t.decisions)}`];
+  const lines = [`${t.dryRun ? "dry-run tick" : t.rehearsal === true ? "rehearsal tick" : "tick"} ${t.tickId} of loop ${name} at ${t.now}: ${formatOutcome(t.result, t.decisions)}`];
   if (t.bundleDigest !== undefined) lines.push(`bundle version ${t.version}, manifest ${t.bundleDigest.slice(0, 12)}`);
   if (t.detail !== undefined) lines.push(`bundle: ${t.detail}`);
   for (const d of t.decisions) lines.push(`  ${d.action === "start" ? (t.dryRun ? "would start" : "started    ") : "skip       "} ${d.subject} (${d.key})${d.reason !== undefined ? `: ${d.reason}` : ""}`);
@@ -306,7 +330,7 @@ function formatTick(name: string, t: TickReport): string {
 
 function formatLogEntry(e: Partial<TickReport> & { at?: string; candidates?: number }): string {
   const decisions = e.decisions ?? [];
-  const head = `${e.at ?? "?"} ${e.tickId ?? "?"}${e.dryRun === true ? " (dry run)" : ""}: ${e.result !== undefined ? formatOutcome(e.result, decisions) : "unreadable entry"}`;
+  const head = `${e.at ?? "?"} ${e.tickId ?? "?"}${e.dryRun === true ? " (dry run)" : e.rehearsal === true ? " (rehearsal)" : ""}: ${e.result !== undefined ? formatOutcome(e.result, decisions) : "unreadable entry"}`;
   return [head, ...decisions.map((d) => `    ${d.action} ${d.subject}${d.reason !== undefined ? `: ${d.reason}` : ""}`)].join("\n");
 }
 
@@ -319,6 +343,8 @@ function formatLoopStatus(l: LoopStatusReply): string {
     `plugin link ${l.pluginLink}`,
     `bundle: ${l.bundle.state} (captured version ${l.bundle.captured.version}, manifest ${l.bundle.captured.manifestDigest.slice(0, 12)}${l.bundle.current ? `; now version ${l.bundle.current.version}, manifest ${l.bundle.current.manifestDigest.slice(0, 12)}` : ""}${l.bundle.reason ? `; ${l.bundle.reason}` : ""})`,
     `starts today: ${l.startsToday ?? "unknown"}, live runs: ${l.liveRuns ?? "unknown"}`,
+    `schedule: ${l.enabled ? `next tick ${l.schedule.nextTickAt ?? "unknown"}` : "not scheduled (disabled)"}${l.schedule.lastTickStartedAt !== undefined ? `, last tick started ${l.schedule.lastTickStartedAt}` : ", never ticked"}${l.schedule.deferredUntil !== undefined ? `, deferred until ${l.schedule.deferredUntil}` : ""}${l.schedule.disablePending ? ", disable pending (a tick is in flight)" : ""}`,
+    ...(l.schedule.lastTick !== undefined ? [`last tick ${l.schedule.lastTick.tickId}: ${l.schedule.lastTick.result}${l.schedule.lastTick.reason !== undefined ? ` (${l.schedule.lastTick.reason})` : ""}${l.schedule.lastTick.dryRun ? " [dry run]" : ""}`] : []),
     `generations: ${Object.keys(l.generations).length === 0 ? "none" : Object.entries(l.generations).map(([k, v]) => `${k}=${v}`).join(", ")}`,
   ];
   if (l.stateError !== undefined) lines.push(`state.json: ${l.stateError}`);

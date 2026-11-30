@@ -679,7 +679,7 @@ describe("the routes and the CLI on a real hub", () => {
     expect(log.code).toBe(0);
     expect(log.out.join("\n").split("\n").filter((l) => /^20\d\d-\S+ t-/.test(l))).toHaveLength(2);
     expect(JSON.parse((await s.run(["decisions", "hub-housekeeping", "--json"])).out[0]!).entries).toHaveLength(5);
-    expect((await s.run(["status", "hub-housekeeping"])).out.join("\n")).toMatch(/starts today: 0, live runs: 0\n.*\nlatest decision per subject:\n {2}a: start at /);
+    expect((await s.run(["status", "hub-housekeeping"])).out.join("\n")).toMatch(/starts today: 0, live runs: 0\n.*\n.*\nlatest decision per subject:\n {2}a: start at /);
   });
 
   it("loop tick without --dry-run asks the hub (a live tick); a missing hub and a slow tick fail cleanly", async () => {
@@ -710,6 +710,6 @@ describe("the routes and the CLI on a real hub", () => {
     const out: string[] = [];
     expect(await loopCommand(["tick", "--help"], (l) => out.push(l), () => undefined)).toBe(0);
     const text = out.join("\n");
-    for (const line of ["graphloom loop tick <name> [--dry-run] [--socket <path>] [--json]", "graphloom loop enable <name> [--dry-run] [--socket <path>] [--json]", "graphloom loop disable <name> [--socket <path>] [--json]", "graphloom loop decisions <name> [--limit <n>] [--socket <path>] [--json]", "graphloom loop unpark <name> <subject> [--socket <path>] [--json]"]) expect(text).toContain(line);
+    for (const line of ["graphloom loop tick <name> [--dry-run] [--socket <path>] [--json]", "graphloom loop enable <name> [--dry-run|--rehearsal] [--socket <path>] [--json]", "graphloom loop disable <name> [--socket <path>] [--json]", "graphloom loop disable --all [--socket <path>] [--json]", "graphloom loop decisions <name> [--limit <n>] [--socket <path>] [--json]", "graphloom loop unpark <name> <subject> [--socket <path>] [--json]"]) expect(text).toContain(line);
   });
 });

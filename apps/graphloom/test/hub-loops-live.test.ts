@@ -463,7 +463,7 @@ describe("enable and disable", () => {
     expect(await refusal(w.loops.disableLoop("nightly"))).toMatchObject({ status: 409 });
   });
 
-  it("go over the routes; rehearsal mode is refused until slice 4", async () => {
+  it("go over the routes; rehearsal mode is accepted, exclusive with dry-run", async () => {
     const w = await world();
     const status = (p: Promise<unknown>) => p.then(() => 200, (e: { status: number; message: string }) => `${e.status} ${e.message}`);
     // These are the host's routes through serveHub: a loop is added over HTTP there.
@@ -471,7 +471,9 @@ describe("enable and disable", () => {
     await hubRequest("POST", "/v1/loops", { definitionPath: w.file }, served.socket);
     expect(await hubRequest("POST", "/v1/loops/nightly/enable", {}, served.socket)).toMatchObject({ enabled: true, mode: "live" });
     expect(await hubRequest("POST", "/v1/loops/nightly/enable", { dryRun: true }, served.socket)).toMatchObject({ enabled: true, mode: "dry-run" });
-    expect(await status(hubRequest("POST", "/v1/loops/nightly/enable", { rehearsal: true }, served.socket))).toBe("400 rehearsal mode comes in slice 4");
+    expect(await hubRequest("POST", "/v1/loops/nightly/enable", { rehearsal: true }, served.socket)).toMatchObject({ enabled: true, mode: "rehearsal" });
+    expect(await status(hubRequest("POST", "/v1/loops/nightly/enable", { rehearsal: "x" }, served.socket))).toMatch(/^400/);
+    expect(await status(hubRequest("POST", "/v1/loops/nightly/enable", { dryRun: true, rehearsal: true }, served.socket))).toMatch(/^400/);
     expect(await status(hubRequest("POST", "/v1/loops/nightly/enable", { dryRun: "x" }, served.socket))).toMatch(/^400/);
     expect(await status(hubRequest("POST", "/v1/loops/nightly/enable", { other: 1 }, served.socket))).toMatch(/^400/);
     expect(await hubRequest("POST", "/v1/loops/nightly/disable", {}, served.socket)).toMatchObject({ enabled: false });

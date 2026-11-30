@@ -862,10 +862,13 @@ the refs under refs/graphloom/<graph>/ over https with no hook or user configura
 
 loop add|list|status|rm|enable|disable|tick|decisions|unpark keep a loop's definition in the run hub (they talk to its socket; --socket names another). add captures a
 JSON definition file: the definition, a copy of its profile, and the manifest digest and version of the bundle at <the file's
-directory>/plugins/<graph>, which must declare a loop key and repository "none". A new loop is disabled and nothing ticks it on a schedule yet.
+directory>/plugins/<graph>, which must declare a loop key and repository "none". A new loop is disabled, so nothing ticks it until it is enabled.
 The same file again changes nothing; a different one for the same name needs --replace, which also repairs an add that did not
 finish. status shows the definition digest, whether the bundle is unchanged, changed or missing since the capture, today's starts, live runs, the subjects' generations and their latest decision. rm keeps the loop's state.json, so a loop added again does not reuse a generation.
-enable [--dry-run] and disable flip a loop's flag (enable makes it live, --dry-run records decisions only). tick --dry-run evaluates a loop
+enable [--dry-run|--rehearsal] and disable set a loop's flag, and an enabled loop ticks on its schedule (the hub checks every 30 s; the next
+tick is the last start plus the interval plus up to 10% jitter; enable makes it live, --dry-run records decisions only, --rehearsal
+runs it as live on a separate store with rehearsal submissions). disable --all is the kill switch for every loop (a tick in flight
+is not interrupted; its loop is disabled when it finishes). tick --dry-run evaluates a loop
 once and prints what it would start or skip, writing no intent and submitting nothing; tick (live, for a loop enabled live)
 settles unfinished intents, evaluates in the hub's contained child, preflights, and submits each start to the hub under its loop key;
 decisions prints the hub's decision log; unpark bumps a subject's generation. --json prints the hub's reply. See graphloom loop --help.
