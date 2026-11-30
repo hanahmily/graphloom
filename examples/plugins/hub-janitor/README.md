@@ -31,11 +31,11 @@ examples/plugins/hub-janitor/
 
 ## The graph
 
-`inspect` then `plan` then `apply` then `report` (terminal), no edge back, no agent job. The manifest declares
+One node, `housekeeping` (start and terminal, no edge, no agent job), whose jobs run inspect, then plan, then apply, then report; it is accepted only when all four requirements hold. The manifest declares
 `repository: "none"` (a task names no `repo:`), `taskConfig: "required"` (the profile) and
 `loop: { protocol: 1, reads: [] }`.
 
-| Stage | Jobs | Requirement |
+| Phase (jobs of `housekeeping`) | Jobs | Requirement |
 |---|---|---|
 | inspect | `hub-health` first (its `observedAt` is the only clock), `docker-health`, `disk-usage`, `docker-list`, then, with the hub reachable, one `run-inventory` per category (succeeded, canceled, failed, rehearsal, the janitor's own, archived for purge, up to `history.purgePreviewLimit`), then `hub-purge-preview` calls (the hub's own dry run, 20 ids each, oldest candidates first) with a further inventory page whenever the candidates in hand are all previewed, until `maxPurgesPerRun` purgeable ones are found, the candidates run out or the limit is reached, and one or two `run-lookup` calls (the run of each stopped container old enough to go); at most about 55 jobs (about 33 at the defaults) | `observations-complete` |
 | plan | one `record` of the plan, computed by `plan(observations, profile)`: the first `maxPurgesPerRun` candidates the hub's preview says it would purge (the ones it refuses are reported as `purgeBlocked`, never forced), containers whose run the hub's lookup says is over (a `graphloom.run` label that is not a valid run id is counted and never removed) | `plan-recorded`: recomputes the plan from the inspect evidence and compares |

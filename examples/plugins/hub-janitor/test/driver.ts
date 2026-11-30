@@ -37,7 +37,7 @@ export function viewOf(over: Partial<RunView>): RunView {
   return {
     runId: "run-janitor",
     task: { request: "Housekeeping" },
-    current: { stageId: "inspect", attempt: 1 },
+    current: { stageId: "housekeeping", attempt: 1 },
     receipts: [],
     evidence: [],
     outstanding: [],

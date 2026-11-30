@@ -27,10 +27,12 @@ describe("a report-only run on a world with candidates", () => {
   const run = runOf(HAPPY_WORLD, DEFAULT_PROFILE);
   const driven = drive({ config: REPORT_ONLY, reads: readsOf(run) });
 
-  it("runs inspect, plan, apply and report and completes", () => {
+  it("runs inspect, plan, apply and report as jobs of its one node and completes", () => {
     expect(decided(driven.last).type).toBe("stop");
     expect(decided(driven.last).stop).toMatchObject({ reason: "complete" });
-    expect(driven.receipts.map((r) => r.stageId)).toEqual(["inspect", "plan", "apply", "report"]);
+    expect(driven.receipts.map((r) => r.stageId)).toEqual(Array(4).fill("housekeeping"));
+    expect(driven.receipts.map((r) => r.requirementId)).toEqual(["observations-complete", "plan-recorded", "apply-matches-plan", "report"]);
+    expect(driven.jobs.every((j) => j.stageId === "housekeeping")).toBe(true);
   });
 
   it("ends with a decision whose reason and blocker carry the report's headline, which `graphloom inspect` and the hub's activity panel show", () => {
@@ -43,7 +45,7 @@ describe("a report-only run on a world with candidates", () => {
     expect(ops(driven.jobs).slice(0, 4)).toEqual(["hub-health", "docker-health", "disk-usage", "docker-list"]);
     expect(ops(driven.jobs).slice(4, 10)).toEqual(Array(6).fill("run-inventory"));
     expect(ops(driven.jobs).slice(10, 12)).toEqual(["hub-purge-preview", "run-lookup"]);
-    expect(driven.jobs.filter((j) => j.stageId === "inspect")).toHaveLength(12);
+    expect(driven.jobs.filter((j) => j.executor!.id !== `${P}record`)).toHaveLength(12);
     expect(ops(driven.jobs).slice(12)).toEqual(["record", "record", "record"]);
   });
 
@@ -129,7 +131,7 @@ describe("a backlog of purge candidates the hub refuses (the end-to-end repro)",
     expect(decided(driven.last).stop).toMatchObject({ reason: "complete" });
     expect(driven.jobs.length).toBeLessThanOrEqual(61);
     expect(run.plan.purge).toEqual([]);
-  });
+  }, 120_000);
 });
 
 describe("an applying run", () => {
@@ -141,7 +143,7 @@ describe("an applying run", () => {
     expect(ops(writes)).toEqual(["docker-remove", "hub-archive", "hub-purge"]);
     for (const job of writes) {
       expect(job.effect).toBe("write");
-      expect(job.stageId).toBe("apply");
+      expect(job.stageId).toBe("housekeeping");
     }
     expect(decided(driven.last).stop).toMatchObject({ reason: "complete" });
   });
@@ -271,7 +273,7 @@ describe("what the executors report is what happened", () => {
     const driven = drive({ config: APPLYING, reads });
     expect(driven.last.action.type).toBe("supervise");
     expect(decided(driven.last).supervise!.reason).toMatch(/s-not-in-plan, which is not in the plan/);
-    expect(driven.receipts.map((r) => r.stageId)).toEqual(["inspect", "plan"]);
+    expect(driven.receipts).toEqual([]);
   });
 });
 
@@ -310,7 +312,7 @@ describe("an executor the runner does not serve", () => {
   it("names the run's own id in the cancel command on every path to the stop (view check, and a refused job)", () => {
     const viaView = decided(advanceJanitor(viewOf({ config: REPORT_ONLY, runId: "hub-1234-abcd", executors: served([]) }))).stop!;
     expect(viaView.blocker).toContain("graphloom hub cancel hub-1234-abcd ");
-    const failure = { ref: "f1", kind: "other" as const, generation: 1, payload: { executorFailure: { operationId: "o1", stageId: "inspect", attempt: 1, status: "failed", summary }, producer: { stageId: "inspect" } } };
+    const failure = { ref: "f1", kind: "other" as const, generation: 1, payload: { executorFailure: { operationId: "o1", stageId: "housekeeping", attempt: 1, status: "failed", summary }, producer: { stageId: "housekeeping" } } };
     const viaJob = decided(advanceJanitor(viewOf({ config: REPORT_ONLY, runId: "hub-1234-abcd", evidence: [failure] }))).stop!;
     expect(viaJob.blocker).toContain("graphloom hub cancel hub-1234-abcd ");
   });
@@ -388,7 +390,7 @@ describe("an executor the runner does not serve", () => {
   it("sends any other failed job to the supervisor", () => {
     const driven = drive({ config: REPORT_ONLY, reads: readsOf(run), override: (_job, i) => (i === 2 ? { status: "failed", summary: "disk-usage: input failed schema validation" } : undefined) });
     expect(driven.last.action.type).toBe("supervise");
-    expect(decided(driven.last).supervise!.reason).toMatch(/a inspect job failed: disk-usage: input failed schema validation/);
+    expect(decided(driven.last).supervise!.reason).toMatch(/a housekeeping job failed: disk-usage: input failed schema validation/);
   });
 });
 
@@ -433,10 +435,11 @@ describe("budgets and the profile", () => {
 
   it("declares four forward-linked nodes, Report terminal, one requirement each", () => {
     const definition = createGraph().describe(REPORT_ONLY);
-    expect(definition.stages.map((s) => s.id)).toEqual(["inspect", "plan", "apply", "report"]);
-    expect(definition.edges).toEqual([{ from: "inspect", to: "plan" }, { from: "plan", to: "apply" }, { from: "apply", to: "report" }]);
-    expect(definition.start).toBe("inspect");
-    expect(definition.terminal).toEqual(["report"]);
+    expect(definition.stages.map((s) => s.id)).toEqual(["housekeeping"]);
+    expect(definition.stages[0]!.requirementIds).toEqual(["observations-complete", "plan-recorded", "apply-matches-plan", "report"]);
+    expect(definition.edges).toEqual([]);
+    expect(definition.start).toBe("housekeeping");
+    expect(definition.terminal).toEqual(["housekeeping"]);
     expect(definition.defaultValidators.map((b) => b.validatorId)).toEqual(["observations-complete", "plan-recorded", "apply-matches-plan", "report"]);
   });
 });

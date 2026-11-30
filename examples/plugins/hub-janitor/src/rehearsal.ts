@@ -13,7 +13,7 @@
  * carry write results as well, and one more scenario, `apply`, mixes outcomes (acted, already, refused, timed out).
  */
 import type { GraphRehearsal, RehearsalScenario } from "@graphloom/sdk";
-import { APPLY_STAGE, EXECUTOR_PREFIX, INSPECT_STAGE, PLAN_STAGE, REPORT_STAGE } from "./constants.js";
+import { EXECUTOR_PREFIX, HOUSEKEEPING_STAGE } from "./constants.js";
 import { parseObservations } from "./observations.js";
 import { ProfileError, parseProfile, type Profile } from "./profile.js";
 import { BACKLOG_WORLD, DEGRADED_WORLD, HAPPY_WORLD, HUB_DOWN_WORLD, runOf, type ItemOutcome, type Run, type World } from "./samples.js";
@@ -33,7 +33,7 @@ export function scenarioOf(run: Run): RehearsalScenario {
   for (const payload of run.writes) push(String(payload["operation"]), payload);
   push("record", { operation: "record", label: "apply", data: asRecorded(applyRecord(run.plan, run.profile, run.batches, run.results)) });
   push("record", { operation: "record", label: "report", data: asRecorded(buildReport(parseObservations(run.payloads, run.profile), run.plan, run.profile, run.results)) });
-  return { results: {}, reads, expect: { status: "succeeded", receipts: [INSPECT_STAGE, PLAN_STAGE, APPLY_STAGE, REPORT_STAGE], executorCalls } };
+  return { results: {}, reads, expect: { status: "succeeded", receipts: [HOUSEKEEPING_STAGE], executorCalls } };
 }
 
 /** Writes that mix what a real batch comes to: items acted on, one already done, one refused, one whose purge may still happen. */

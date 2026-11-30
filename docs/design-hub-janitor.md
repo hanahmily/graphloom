@@ -89,16 +89,14 @@ precondition itself**; the plan is advice, the executor is the authority.
 
 ## 3. Graph
 
-```mermaid
-flowchart LR
-    I[Inspect] --> P[Plan] --> A[Apply] --> R[Report]
-```
+One node, `housekeeping`, both start and terminal. No edges, no supervisor-only node. The graph has
+four phases, but they are jobs inside that node, run in this order, and the node
+has four requirements, all of which must hold for the node to be accepted:
+a phase's requirement is checked on the evidence before the next phase starts (a
+requirement that does not hold goes to the supervisor), and the node is validated
+once, on all four, after the report is recorded.
 
-Linear, four nodes, `Report` terminal. No edges back, no supervisor-only node.
-
-Stage ids are `inspect`, `plan`, `apply` and `report`.
-
-| Node | Requirement | Behaviour |
+| Phase (jobs in `housekeeping`) | Requirement | Behaviour |
 |---|---|---|
 | Inspect | `observations-complete` | At most about 55 read jobs (about 33 at the default limits): `hub-health` first (its `observedAt` is the only clock), `docker-health`, `disk-usage`, `docker-list`, then, with the hub reachable, one `run-inventory` per category (succeeded, canceled, failed, rehearsal, the janitor's own, archived for purge, asked for up to `history.purgePreviewLimit` entries, oldest first), then the purge phase: `hub-purge-preview` calls (20 ids each) for the oldest purge candidates, one after another, with a further `run-inventory` page (`notBefore` the newest candidate so far) whenever the candidates in hand are all previewed and the hub listed more, until `maxPurgesPerRun` purgeable candidates are found, the candidates run out or `purgePreviewLimit` have been previewed; then one or two `run-lookup` calls (50 runs each) for the runs of the stopped containers old enough to go (at most `2 x maxRemovalsPerRun` runs). A failed probe (daemon down, disk low) is recorded **as a finding**, not a graph failure; the run still advances |
 | Plan | `plan-recorded` | One `record` of the plan, a pure function of the observations and the profile (`plan(observations, profile)`): archive candidates by state and age, archived runs older than `history.purgeAfterDays` that the hub's own purge preview says it would purge (the first `maxPurgesPerRun` of the oldest-first candidates previewed, paging past refused ones), and stopped containers older than `docker.minAgeHours` whose run the hub's lookup says is over (terminal and drained, archived or purged), each capped. The validator recomputes the plan from the inspect evidence and compares |
@@ -119,7 +117,7 @@ no agent jobs, but budgets cannot be zero: every budget is a positive integer an
 declaration is `{ agentInvocations: 2, recoveryReserve: 1 }` (the janitor declares `{ agentInvocations: 2, recoveryReserve: 1, jobs: 96 }`
 as its default budgets: at most about 55 inspect jobs (4 probes, 5 inventories, up to 10 pages of purge candidates, about 34 previews at the largest
 `purgePreviewLimit` of 500, 2 run lookups; about 33 at the default of 200), the plan record, up to three write
-batches, the apply record and the report record: about 61 jobs at the worst (a partial preview batch per page: 25 full batches plus up to 9 partial ones) and about 40 at the defaults; the budget of 96 holds, with room after a resume). A plugin cannot turn the supervisor
+batches, the apply record and the report record: about 61 jobs at the worst (a partial preview batch per page: 25 full batches plus up to 9 partial ones) and about 40 at the defaults (collapsing four nodes into one changes no job); the budget of 96 holds, with room after a resume). A plugin cannot turn the supervisor
 off, only state a preference; with no agent job nothing spends the allowance, so
 an unexpected stop reaches the operator. **Rehearsal:** a graph that declares no
 result contracts and scripts no agent replies passes boundary B5 with a note, so
@@ -435,7 +433,7 @@ What exists, and where:
   `unknown` outcomes, the caps and the 16 KiB bound; `run-lookup` against the same
   fake hub and its agreement with `docker-remove`; the hub's dry run (preview) refusing a
   dirty worktree as the real hub does (`apps/graphloom/test/hub-purge.test.ts`).
-- Graph: a scripted driver for each node, report-only versus apply, findings not
+- Graph: a scripted driver for each phase of the node, report-only versus apply, findings not
   stopping the run, the missing-grant stop (also through the real controller, with a
   runner whose executor view lacks the ids), the headline of the finished run
   (through the real controller and the hub's own activity projection), and positive and negative
@@ -525,7 +523,7 @@ hub socket and state variables are unset, so every operation reports a finding.
    purge(s) blocked by the hub; findings: <codes>`): `graphloom inspect <run>`
    prints it as the `blocker`, and `graphloom hub inspect <submission> --panel
    activity` ends with a `run-complete` line (`complete: janitor report: ...`). The full report is the
-   evidence of the report stage's `record` job (label `report`), kept in the run's
+   evidence of the housekeeping node's report `record` job (label `report`), kept in the run's
    state under the hub's runs directory (`<hub directory>/runs/<runId>`:
    `state.json`, and `evidence/` for large parts); `hub inspect <submission>`
    lists the job and its evidence references, and `hub logs --stream stdout`

@@ -54,12 +54,12 @@ describe("the hub-janitor bundle", () => {
 });
 
 describe("graphloom check on a task for the hub-janitor graph", () => {
-  it("accepts a task with no repo and the shipped profile, and describes four stages with nothing to prepare", async () => {
+  it("accepts a task with no repo and the shipped profile, and describes one node with nothing to prepare", async () => {
     const f = await fixture();
     const report = await check(f.taskPath);
     expect(report.problems).toEqual([]);
     expect(report.definition?.graphId).toBe("hub-janitor");
-    expect(report.definition?.stages.map((s) => s.id)).toEqual(["inspect", "plan", "apply", "report"]);
+    expect(report.definition?.stages.map((s) => s.id)).toEqual(["housekeeping"]);
     const described = await describeTask(f.taskPath);
     expect(described.environment).toEqual([]);
     expect(described.definition.defaultBudgets).toEqual({ agentInvocations: 2, recoveryReserve: 1, jobs: 96 });

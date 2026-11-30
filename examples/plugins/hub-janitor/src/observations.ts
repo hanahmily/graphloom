@@ -8,7 +8,7 @@
  * `observedAt` of `hub-health`.
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
-import { DAY_MS, EXECUTOR_PREFIX, HOUR_MS, LOOKUP_FACTOR, MAX_LOOKUP_BATCH, MAX_PREVIEW_BATCH, MAX_PURGE_PAGES, SAFE_RUN_ID, type ReadOperation } from "./constants.js";
+import { DAY_MS, EXECUTOR_PREFIX, HOUR_MS, LOOKUP_FACTOR, MAX_LOOKUP_BATCH, MAX_PREVIEW_BATCH, MAX_PURGE_PAGES, SAFE_RUN_ID, WRITE_OPERATIONS, type ReadOperation } from "./constants.js";
 import type { Profile } from "./profile.js";
 
 export type Payload = Record<string, unknown>;
@@ -45,6 +45,11 @@ export function stagePayloads(evidence: readonly EvidenceRecord[], stageId: stri
     if (found !== undefined && found.stageId === stageId) out.push(found.payload);
   }
   return out;
+}
+
+/** The payloads of the stage's observing read jobs, in order: neither its `record` jobs nor its writes. */
+export function observationPayloads(evidence: readonly EvidenceRecord[], stageId: string): Payload[] {
+  return stagePayloads(evidence, stageId).filter((p) => p["operation"] !== "record" && !(WRITE_OPERATIONS as readonly string[]).includes(String(p["operation"])));
 }
 
 // ---------------------------------------------------------------------------

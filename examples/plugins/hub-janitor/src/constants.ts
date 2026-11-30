@@ -4,13 +4,11 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "hub-janitor";
-export const GRAPH_VERSION = "0.1.0";
+export const GRAPH_VERSION = "0.2.0";
 export const PRIVATE_STATE_SCHEMA = "hub-janitor-private-v1";
 
-export const INSPECT_STAGE = "inspect";
-export const PLAN_STAGE = "plan";
-export const APPLY_STAGE = "apply";
-export const REPORT_STAGE = "report";
+/** The graph's one node: it inspects, plans, applies (with `apply: true`) and reports, as jobs in that order. */
+export const HOUSEKEEPING_STAGE = "housekeeping";
 
 export const REQUIREMENT_OBSERVATIONS = "observations-complete";
 export const REQUIREMENT_PLAN = "plan-recorded";

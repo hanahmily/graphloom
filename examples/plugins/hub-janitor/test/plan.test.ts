@@ -364,7 +364,7 @@ describe("containers", () => {
     const world = only({}, { docker: { up: true, containers }, runStates: { "run-t": "live-terminal-drained" } });
     const payloads = inspectPayloads(world, DEFAULT_PROFILE);
     const lookups = payloads.filter((x) => x["operation"] === "run-lookup");
-    // The inspect stage finishes: the only run asked about is the valid one (so the executor's schema accepts the input).
+    // The inspection finishes: the only run asked about is the valid one (so the executor's schema accepts the input).
     expect(lookups).toHaveLength(1);
     expect((lookups[0]!["items"] as { runId: string }[]).map((i) => i.runId)).toEqual(["run-t"]);
     const p = plan(parseObservations(payloads, DEFAULT_PROFILE), DEFAULT_PROFILE);

@@ -126,9 +126,9 @@ async function runJanitor(world: World, config: Record<string, unknown>): Promis
     const validated: string[] = [];
     const defaultValidators = createGraph().describe(config).defaultValidators;
     const view = () => ({
-      runId: "run-self", task: { request: "Hub housekeeping" }, current: { stageId: "inspect", attempt: 1 }, receipts, evidence, outstanding: [],
+      runId: "run-self", task: { request: "Hub housekeeping" }, current: { stageId: "housekeeping", attempt: 1 }, receipts, evidence, outstanding: [],
       budgets: { agentInvocations: 2, jobs: 256 - jobs.length, decisions: 512, corrections: 8 }, validatorBindings: defaultValidators, generation: 1, stateRevision: 1,
-      activeVersion: "hub-janitor@0.1.0", config,
+      activeVersion: "hub-janitor@0.2.0", config,
       executors: executors.map((e) => ({ id: e.id, version: e.version, effectGranted: true, inputShape: e.inputShape })),
     });
     let last!: Decision;

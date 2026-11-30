@@ -18,16 +18,13 @@ import {
   type ValidationResult,
 } from "@graphloom/sdk";
 import {
-  APPLY_STAGE,
   GRAPH_ID,
   GRAPH_VERSION,
-  INSPECT_STAGE,
-  PLAN_STAGE,
+  HOUSEKEEPING_STAGE,
   PRIVATE_STATE_SCHEMA,
   EXECUTOR_PREFIX,
   READ_GRANT,
   READ_OPERATIONS,
-  REPORT_STAGE,
   REQUIREMENT_APPLY,
   REQUIREMENT_OBSERVATIONS,
   REQUIREMENT_PLAN,
@@ -39,11 +36,10 @@ import {
   type WriteOperation,
 } from "./constants.js";
 import { loopCandidates } from "./loop.js";
-import { inspectState, maintenanceOf, type Payload } from "./observations.js";
+import { inspectState, maintenanceOf, observationPayloads, type Payload } from "./observations.js";
 import { parseProfile, type Profile } from "./profile.js";
 import { applyRecord, buildReport } from "./report.js";
 import { asRecorded, hasRecord, loadApplied, loadInspected, loadProfile } from "./run-data.js";
-import { stagePayloads } from "./observations.js";
 import { outcomesOf } from "./writes.js";
 import { applyMatchesPlanValidator, observationsCompleteValidator, planRecordedValidator, reportValidator } from "./validators.js";
 import type { Batch } from "./writes.js";
@@ -52,20 +48,13 @@ const definition: GraphDefinition = {
   graphId: GRAPH_ID,
   version: GRAPH_VERSION,
   privateStateSchema: PRIVATE_STATE_SCHEMA,
-  // Linear, four nodes, Report terminal; no edge back (docs/design-hub-janitor.md section 3).
+  // One node, start and terminal, no edge (docs/design-hub-janitor.md section 3): its jobs run inspect, plan, apply, report in order.
   stages: [
-    { id: INSPECT_STAGE, name: "Inspect", requirementIds: [REQUIREMENT_OBSERVATIONS] },
-    { id: PLAN_STAGE, name: "Plan", requirementIds: [REQUIREMENT_PLAN] },
-    { id: APPLY_STAGE, name: "Apply", requirementIds: [REQUIREMENT_APPLY] },
-    { id: REPORT_STAGE, name: "Report", requirementIds: [REQUIREMENT_REPORT] },
+    { id: HOUSEKEEPING_STAGE, name: "Housekeeping", requirementIds: [REQUIREMENT_OBSERVATIONS, REQUIREMENT_PLAN, REQUIREMENT_APPLY, REQUIREMENT_REPORT] },
   ],
-  edges: [
-    { from: INSPECT_STAGE, to: PLAN_STAGE },
-    { from: PLAN_STAGE, to: APPLY_STAGE },
-    { from: APPLY_STAGE, to: REPORT_STAGE },
-  ],
-  start: INSPECT_STAGE,
-  terminal: [REPORT_STAGE],
+  edges: [],
+  start: HOUSEKEEPING_STAGE,
+  terminal: [HOUSEKEEPING_STAGE],
   requirements: [
     {
       id: REQUIREMENT_OBSERVATIONS,
@@ -135,11 +124,11 @@ function check(view: RunView, requirementId: string): ValidationResult {
 const refs = (view: RunView): string[] => view.evidence.slice(-5).map((e) => e.ref);
 const clip = (s: string, max = 300): string => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 
-/** Validate the stage when its requirement holds on the evidence; otherwise the supervisor, never a silent loop. */
-function settle(view: RunView, stageId: string, requirementId: string): GraphDecision {
+/** Hold the requirement on the evidence so far, or the supervisor, never a silent loop; `undefined` when it holds. */
+function hold(view: RunView, requirementId: string): GraphDecision | undefined {
   const result = check(view, requirementId);
-  if (result.status === "passed") return validate({ stageId, requirementIds: [requirementId] }, `${requirementId}: ${clip(result.reason, 200)}`);
-  return supervise({ reason: `${requirementId} ${result.status}: ${result.reason}`, evidenceRefs: refs(view) }, `escalate ${stageId}: ${requirementId} ${result.status}`);
+  if (result.status === "passed") return undefined;
+  return supervise({ reason: `${requirementId} ${result.status}: ${result.reason}`, evidenceRefs: refs(view) }, `escalate ${HOUSEKEEPING_STAGE}: ${requirementId} ${result.status}`);
 }
 
 export function advanceJanitor(view: RunView): GraphDecision {
@@ -163,41 +152,34 @@ export function advanceJanitor(view: RunView): GraphDecision {
   const failed = lastFailure(view, stage.id);
   if (failed !== undefined) return onFailure(view, stage.id, failed);
 
-  switch (stage.id) {
-    case INSPECT_STAGE:
-      return advanceInspect(view, profile.value);
-    case PLAN_STAGE:
-      return advancePlan(view);
-    case APPLY_STAGE:
-      return advanceApply(view);
-    default:
-      return advanceReport(view);
-  }
+  // The node's jobs in order: the reads, the plan record, the writes and the apply record, the report record. Each
+  // phase's requirement must hold before the next phase starts; the node is validated once, on all four.
+  return advanceInspect(view, profile.value) ?? advancePlan(view) ?? advanceApply(view) ?? advanceReport(view);
 }
 
 // ---------------------------------------------------------------------------
-// Stages
+// Phases of the node: each returns the next decision, or `undefined` when its requirement holds and the next phase follows.
 
-function advanceInspect(view: RunView, profile: Profile): GraphDecision {
-  const state = inspectState(profile, stagePayloads(view.evidence, INSPECT_STAGE));
-  if (state.kind === "problem") return supervise({ reason: `the inspect evidence does not fit the stage: ${state.problem}`, evidenceRefs: refs(view) }, "escalate unexpected inspect evidence");
-  if (state.kind === "next") return send(view, readJob(INSPECT_STAGE, state.step.operation, state.step.instruction, state.step.input), `inspect: ${state.step.key}`);
-  return settle(view, INSPECT_STAGE, REQUIREMENT_OBSERVATIONS);
+function advanceInspect(view: RunView, profile: Profile): GraphDecision | undefined {
+  const state = inspectState(profile, observationPayloads(view.evidence, HOUSEKEEPING_STAGE));
+  if (state.kind === "problem") return supervise({ reason: `the inspect evidence does not fit the node: ${state.problem}`, evidenceRefs: refs(view) }, "escalate unexpected inspect evidence");
+  if (state.kind === "next") return send(view, readJob(state.step.operation, state.step.instruction, state.step.input), `inspect: ${state.step.key}`);
+  return hold(view, REQUIREMENT_OBSERVATIONS);
 }
 
-function advancePlan(view: RunView): GraphDecision {
+function advancePlan(view: RunView): GraphDecision | undefined {
   const inspected = loadInspected(view.evidence, view.config);
   if (!inspected.ok) return supervise({ reason: `cannot plan: ${inspected.reason}`, evidenceRefs: refs(view) }, "escalate a plan with no usable observations");
-  if (!hasRecord(view.evidence, PLAN_STAGE, "plan")) {
+  if (!hasRecord(view.evidence, "plan")) {
     const p = inspected.value.plan;
     const blocked = p.candidates.purge?.blocked ?? 0;
     const what = `${p.archive.length} archive, ${p.purge.length} purge${blocked > 0 ? ` (${blocked} more blocked by the hub)` : ""}, ${p.dockerRemove.length} container removal(s), ${p.findings.length} finding(s)`;
-    return send(view, readJob(PLAN_STAGE, "record", `Record the plan: ${what}`, { label: "plan", data: asRecorded(p) }), `record the plan: ${what}`);
+    return send(view, readJob("record", `Record the plan: ${what}`, { label: "plan", data: asRecorded(p) }), `record the plan: ${what}`);
   }
-  return settle(view, PLAN_STAGE, REQUIREMENT_PLAN);
+  return hold(view, REQUIREMENT_PLAN);
 }
 
-function advanceApply(view: RunView): GraphDecision {
+function advanceApply(view: RunView): GraphDecision | undefined {
   const inspected = loadInspected(view.evidence, view.config);
   if (!inspected.ok) return supervise({ reason: `cannot apply: ${inspected.reason}`, evidenceRefs: refs(view) }, "escalate an apply with no usable plan");
   const { profile, plan } = inspected.value;
@@ -207,39 +189,42 @@ function advanceApply(view: RunView): GraphDecision {
     const batch = applied.batches[applied.payloads.length]!;
     return send(view, writeJob(batch), `apply: ${batch.operation} ${batch.ids.length} planned item(s)`);
   }
-  if (!hasRecord(view.evidence, APPLY_STAGE, "apply")) {
+  if (!hasRecord(view.evidence, "apply")) {
     const data = applyRecord(plan, profile, applied.batches, applied.results);
     const outcomes = outcomesOf(applied.results);
     const what = profile.apply
       ? `archived ${outcomes.acted["hub-archive"].length}, purged ${outcomes.acted["hub-purge"].length}, removed ${outcomes.acted["docker-remove"].length} container(s); ${outcomes.unknown.length} unknown, ${outcomes.refused.length} refused, ${outcomes.failed.length} failed`
       : `report-only: would archive ${plan.archive.length}, purge ${plan.purge.length}, remove ${plan.dockerRemove.length} container(s)`;
-    return send(view, readJob(APPLY_STAGE, "record", `Record the apply outcome: ${what}`, { label: "apply", data: asRecorded(data) }), `record the apply outcome: ${what}`);
+    return send(view, readJob("record", `Record the apply outcome: ${what}`, { label: "apply", data: asRecorded(data) }), `record the apply outcome: ${what}`);
   }
-  return settle(view, APPLY_STAGE, REQUIREMENT_APPLY);
+  return hold(view, REQUIREMENT_APPLY);
 }
 
 function advanceReport(view: RunView): GraphDecision {
   const inspected = loadInspected(view.evidence, view.config);
   if (!inspected.ok) return supervise({ reason: `cannot report: ${inspected.reason}`, evidenceRefs: refs(view) }, "escalate a report with no usable observations");
   const { profile, observations, plan } = inspected.value;
-  if (!hasRecord(view.evidence, REPORT_STAGE, "report")) {
+  if (!hasRecord(view.evidence, "report")) {
     const applied = loadApplied(view.evidence, plan);
     const data = buildReport(observations, plan, profile, applied.results);
-    return send(view, readJob(REPORT_STAGE, "record", `Record the report: ${String(data["headline"])}`, { label: "report", data: asRecorded(data) }), "record the report");
+    return send(view, readJob("record", `Record the report: ${String(data["headline"])}`, { label: "report", data: asRecorded(data) }), "record the report");
   }
-  return settle(view, REPORT_STAGE, REQUIREMENT_REPORT);
+  const held = hold(view, REQUIREMENT_REPORT);
+  if (held !== undefined) return held;
+  const requirementIds = definition.requirements.map((r) => r.id);
+  return validate({ stageId: HOUSEKEEPING_STAGE, requirementIds }, `${requirementIds.join(", ")}: ${clip(check(view, REQUIREMENT_REPORT).reason, 200)}`);
 }
 
 // ---------------------------------------------------------------------------
 // Jobs
 
-function readJob(stageId: string, operation: ReadOperation, instruction: string, input: unknown): JobSpec {
-  return { stageId, kind: "command", purpose: "diagnostic", readOnly: true, effect: "read", instruction, executor: executorPin(operation), input };
+function readJob(operation: ReadOperation, instruction: string, input: unknown): JobSpec {
+  return { stageId: HOUSEKEEPING_STAGE, kind: "command", purpose: "diagnostic", readOnly: true, effect: "read", instruction, executor: executorPin(operation), input };
 }
 
 function writeJob(batch: Batch): JobSpec {
   const what = { "docker-remove": "Remove", "hub-archive": "Archive", "hub-purge": "Purge" }[batch.operation];
-  return { stageId: APPLY_STAGE, kind: "command", purpose: "diagnostic", effect: "write", instruction: `${what} ${batch.ids.length} planned item(s) (${batch.operation})`, executor: executorPin(batch.operation), input: batch.input };
+  return { stageId: HOUSEKEEPING_STAGE, kind: "command", purpose: "diagnostic", effect: "write", instruction: `${what} ${batch.ids.length} planned item(s) (${batch.operation})`, executor: executorPin(batch.operation), input: batch.input };
 }
 
 /** Dispatches a job, or says why it cannot be: no jobs left, an executor the runner withholds, or an input its declared shape refuses. */
