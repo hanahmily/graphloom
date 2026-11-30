@@ -15,6 +15,15 @@ import { loopEvaluate, LOOP_EXIT } from "./loop-cli.js";
  * `{ outcome, transcript }` (an `{ error }` object when the evaluator could not run). Exit codes are `loop evaluate`'s (0
  * candidates, 1 could not run, 2 refused, 3 blocked, 4 deferred).
  */
+const PARENT_POLL_MS = 1000;
+
+/** Exits (with the failed code) once the parent process id changes, which is what a dead parent looks like. Returns the timer so a test can stop it. */
+export function watchParent(ppid: () => number, exit: (code: number) => void, intervalMs = PARENT_POLL_MS): ReturnType<typeof setInterval> {
+  const parent = ppid();
+  const timer = setInterval(() => { if (ppid() !== parent) { clearInterval(timer); exit(LOOP_EXIT.failed); } }, intervalMs);
+  timer.unref();
+  return timer;
+}
 export const LOOP_EVALUATE_START_LINE = "graphloom-loop-evaluate-start-v1";
 const START_WAIT_MS = 30_000;
 const MAX_START_BYTES = 1024;
@@ -87,7 +96,12 @@ export async function loopEvaluateChild(argv: string[], deps: LoopEvaluateChildD
     const line = await readStartLine(deps.stdin ?? process.stdin, deps.startWaitMs);
     if (line !== LOOP_EVALUATE_START_LINE) return fail("the start line is not the expected one");
   } catch (error) { return fail(error instanceof Error ? error.message : String(error)); }
-  if (deps.stdin === undefined) process.stdin.destroy();
+  if (deps.stdin === undefined) {
+    process.stdin.destroy();
+    // The hub is this process's parent. If it dies (SIGKILL, a crash) the child is re-parented and would otherwise run on until its
+    // current read returns, beside the evaluator of the restarted hub; it exits instead. Only a real child watches: tests inject stdin.
+    watchParent(() => process.ppid, (code) => process.exit(code));
+  }
 
   const lines: string[] = [];
   let code: number;

@@ -8,9 +8,9 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { confinementUnsupported } from "@graphloom/runner";
-import { LOOP_EVALUATE_START_LINE, loopEvaluateChild, readStartLine } from "../src/loop-evaluate-child.js";
+import { LOOP_EVALUATE_START_LINE, loopEvaluateChild, readStartLine, watchParent } from "../src/loop-evaluate-child.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const main = path.resolve(here, "../dist/main.js");
@@ -165,4 +165,23 @@ describe.skipIf(unsupported !== undefined)("the real __loop-evaluate child again
     expect(r.code).toBe(2);
     expect(JSON.parse(r.stdout).outcome).toMatchObject({ kind: "refused", reason: expect.stringMatching(/loop/) });
   }, 60_000);
+});
+
+describe("watchParent", () => {
+  it("exits with the failed code when the parent id changes, and not before", () => {
+    vi.useFakeTimers();
+    try {
+      let parent = 100;
+      const exits: number[] = [];
+      watchParent(() => parent, (code) => exits.push(code), 1000);
+      vi.advanceTimersByTime(5000);
+      expect(exits).toEqual([]);
+      parent = 1; // re-parented: the hub died
+      vi.advanceTimersByTime(1000);
+      expect(exits).toHaveLength(1);
+      expect(exits[0]).not.toBe(0);
+      vi.advanceTimersByTime(5000);
+      expect(exits).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
 });
