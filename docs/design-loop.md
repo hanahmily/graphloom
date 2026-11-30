@@ -1012,6 +1012,10 @@ with the same memory limit and containment is false and stays so**: they are pla
 launch's bootstrap, which is spawned and then moved, safe because it too waits for
 its grant) is contained this way.
 
+A hub that is killed (SIGKILL, a crash) cannot kill its evaluator child. The child polls its parent process id once a second
+after its start line and exits when it changes (`watchParent`), so it does not run beside the evaluator of the restarted hub. The
+child's cgroup directory is left empty and is not removed by a restart.
+
 **The child, `graphloom __loop-evaluate`** (internal: in no help and no skill):
 `__loop-evaluate <graph> --out <dir> --profile <file> --now <iso> --bundle <resolved
 dir> --bundle-digest <sha256> --loop-name <name> --json`. It waits for the start
