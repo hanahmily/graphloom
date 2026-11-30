@@ -339,9 +339,15 @@ without `dryRun: true` is refused (400, `live ticks need the evaluator (not
 available yet)`): nothing submits, writes an intent, or ticks on a schedule yet.
 One tick:
 
-1. resolve the bundle link once and compare its manifest digest with the captured
-   one (section 11: `blocked: bundle changed since add ...`, `blocked: bundle
-   missing`);
+1. resolve the plugin link **once** (`realpath`; a link that does not resolve is
+   `blocked: bundle missing`), read the manifest from the resolved directory and
+   compare its digest with the captured one (section 11: `blocked: bundle changed
+   since add ...`). The evaluator is handed that resolved, verified bundle
+   (`bundle: { path, manifestDigest, version }`) and **must evaluate that path,
+   never the link**. When the evaluator returns, the link is resolved and hashed
+   again: any change of path or digest (an identical copy elsewhere included) makes
+   the tick `blocked: bundle changed during the tick`, the candidates are
+   discarded and never reach `tickDecisions`;
 2. ask the **injected evaluator** `evaluate(loop, now)` for an outcome
    (`HubLoopsOptions.evaluate`; `serveHub`'s `loopEvaluate`). Production passes none
    until slice 3, so a hub answers a tick with 503 `the loop evaluator is not wired
@@ -355,7 +361,14 @@ One tick:
    `LoopStore.peek`; `refused`, `blocked` and `deferred` outcomes are the tick's
    result as they are. A candidate whose run key would exceed the hub's 256-byte
    key limit is skipped with `run key too long`, never truncated, and spends no cap;
-4. write the tick's file, then append the log line.
+4. write the tick's file, then append the log line; a failed append removes the
+   tick's file again. `ticks/` is checked with `lstat` first and created 0700 when
+   absent: a link or a non-directory there makes the tick
+   `blocked: loop directory is not safe` (nothing is written through it, the
+   evaluator is not asked), pruning deletes only regular files named like tick
+   files and keeps the newest 50 **by file age** (never the file just written, so a
+   clock that stepped back cannot prune the newest tick), and this module's stray
+   `*.tmp` files older than a minute are removed at the start of a tick.
 
 A dry-run tick **reads only**: it takes no store lock, writes no intent, creates no
 `state.json` and submits nothing.
@@ -375,7 +388,22 @@ for the call, refuses (404) a subject the store never recorded, refuses (409) wh
 the subject's current key is live in the hub (queued, running or waiting; a
 blocked, failed, canceled, succeeded or archived key may be unparked), and while a
 tick is in flight, then bumps the generation and answers `{ name, subject,
-previousKey, key, generation }`. The hub never resubmits the old key.
+previousKey, key, generation, warnings? }`. The hub never resubmits the old key.
+When the old key's submission is `blocked` it can still be resumed, so the reply
+(and the CLI) warns and names `hub cancel <id>` to run first.
+
+**For slice 3 (live ticks), to keep:**
+
+- hold the in-flight flag from before the first lookup through every `submit` and
+  `started`, so a tick's lookups and its submissions are one step;
+- order per start `intent`, `submit`, `started`, with intent recovery before the
+  first tick (the hub's key lookup says whether a submit landed; never resubmit
+  while recovering);
+- build one key-to-submission map per tick from the hub's snapshot instead of a
+  linear `lookupKey` scan per candidate;
+- the tick id's time part can repeat or step back with the clock; keep the id's
+  random suffix and, if ids must order, add a monotonic counter (pruning already
+  orders by file age, not by id).
 
 Routes, on the hub's socket (bodies are JSON, at most 64 KiB):
 

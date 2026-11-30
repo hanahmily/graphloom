@@ -2,15 +2,16 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { LoopStore, type EvaluateOutcome } from "@graphloom/loop";
 import type { LoopCandidate } from "@graphloom/sdk";
 import { hubRequest, type HubHttpError } from "../src/hub-client.js";
-import { createHubLoops, EVALUATOR_UNWIRED, LIVE_TICKS_REFUSED, type HubLoops, type LoopStatus, type LoopUnparkReply, type TickReport, type TickStatusReply } from "../src/hub-loops.js";
+import { createHubLoops, EVALUATOR_UNWIRED, type LoopEvaluationRequest, LIVE_TICKS_REFUSED, type HubLoops, type LoopStatus, type LoopUnparkReply, type TickReport, type TickStatusReply } from "../src/hub-loops.js";
 import { loopCommand } from "../src/loop-cli.js";
 import { fakeInput, socketEnvironment } from "./hub-test-env.js";
 
@@ -23,8 +24,8 @@ const refusal = async (promise: Promise<unknown>) => promise.then(() => undefine
 
 /** A stand-in evaluator: `next` is what the following tick finds; a `gate` holds it until released. */
 function stub(first: EvaluateOutcome = cands("a")) {
-  const state = { next: first, calls: 0, gate: undefined as undefined | Promise<void> };
-  const evaluate = async (): Promise<EvaluateOutcome> => { state.calls++; if (state.gate) await state.gate; return state.next; };
+  const state = { next: first, calls: 0, gate: undefined as undefined | Promise<void>, requests: [] as LoopEvaluationRequest[], during: undefined as undefined | (() => Promise<void>) };
+  const evaluate = async (request?: LoopEvaluationRequest): Promise<EvaluateOutcome> => { state.calls++; if (request) state.requests.push(request); if (state.gate) await state.gate; await state.during?.(); return state.next; };
   return { state, evaluate };
 }
 function gate() {
@@ -41,7 +42,9 @@ async function world(over: Record<string, unknown> = {}, evaluator = stub()) {
   const hubDir = path.join(base, "hub");
   const work = path.join(base, "work");
   await mkdir(hubDir, { mode: 0o700 });
-  await mkdir(path.join(work, "plugins", "g"), { recursive: true });
+  await mkdir(path.join(work, "plugins"), { recursive: true });
+  await mkdir(path.join(work, "bundles", "v1"), { recursive: true });
+  await symlink(path.join(work, "bundles", "v1"), path.join(work, "plugins", "g"));
   await mkdir(path.join(work, "profiles"));
   const manifest = path.join(work, "plugins", "g", "graphloom.manifest.json");
   const writeManifest = (version: string) => writeFile(manifest, JSON.stringify({ graphId: "g", version, sdkProtocol: 1, entryPoints: { createGraph: "./index.mjs" }, repository: "none", loop: { protocol: 1, reads: [] } }));
@@ -59,7 +62,20 @@ async function world(over: Record<string, unknown> = {}, evaluator = stub()) {
     const result = await env.service.hub.submit({ key, requestDigest: sha(`task ${counter++}`), input: fakeInput() });
     return result as { id: string; runId: string };
   };
-  return { base, hubDir, dir, loops, env, evaluator, manifest, writeManifest, submit, tick: () => loops.tickLoop("nightly", { dryRun: true }) };
+  /** Another loop over the same bundle and profile, in the same hub dir. */
+  const addOther = async (name: string, limits: object = { maxStartsPerTick: 5, maxLiveRuns: 5, maxStartsPerDay: 5 }) => {
+    const f = path.join(work, `${name}.json`);
+    await writeFile(f, JSON.stringify({ name, every: "1d", graph: "g", profile: "p", sink: "hub", limits }));
+    await loops.addLoop(f);
+  };
+  const link = path.join(work, "plugins", "g");
+  /** A copy of the bundle at bundles/<name> with the given version. */
+  const copyBundle = async (name: string, version: string) => {
+    await cp(path.join(work, "bundles", "v1"), path.join(work, "bundles", name), { recursive: true });
+    await writeFile(path.join(work, "bundles", name, "graphloom.manifest.json"), JSON.stringify({ graphId: "g", version, sdkProtocol: 1, entryPoints: { createGraph: "./index.mjs" }, repository: "none", loop: { protocol: 1, reads: [] } }));
+  };
+  const repoint = async (target: string) => { await rm(link); await symlink(path.join(work, "bundles", target), link); };
+  return { base, work, link, addOther, copyBundle, repoint, hubDir, dir, loops, env, evaluator, manifest, writeManifest, submit, tick: () => loops.tickLoop("nightly", { dryRun: true }) };
 }
 
 describe("a dry-run tick on a real hub", () => {
@@ -180,6 +196,55 @@ describe("the bundle at tick time", () => {
     await w.writeManifest("2.0.0");
     expect((await w.tick()).result.kind).toBe("blocked");
     await w.loops.addLoop(path.join(path.dirname(path.dirname(w.manifest)), "..", "loop.json"), { replace: true });
+    expect((await w.tick()).result).toEqual({ kind: "decided" });
+  });
+});
+
+describe("the bundle a tick pins", () => {
+  it("hands the evaluator the resolved bundle directory and its verified digest", async () => {
+    const w = await world();
+    await w.tick();
+    const [request] = w.evaluator.state.requests;
+    expect(request!.bundle).toEqual({ path: await realpath(w.link), manifestDigest: sha(await readFile(w.manifest)), version: "1.0.0" });
+    expect(request!.bundle.path).toBe(path.join(w.work, "bundles", "v1"));
+    expect("pluginLink" in request!).toBe(false);
+  });
+
+  it("blocks, discards the candidates and logs no start when the link is repointed to another bundle while the evaluator runs", async () => {
+    const w = await world({}, stub(cands("a", "b")));
+    await w.copyBundle("v2", "2.0.0");
+    w.evaluator.state.during = () => w.repoint("v2");
+    const report = await w.tick();
+    expect(report.result).toEqual({ kind: "blocked", reason: "bundle changed during the tick" });
+    expect(report.decisions).toEqual([]);
+    expect(report.bundleDigest).toBe(sha(await readFile(path.join(w.work, "bundles", "v1", "graphloom.manifest.json"))));
+    const line = (await readFile(path.join(w.dir, "decisions.ndjson"), "utf8")).trim();
+    expect(JSON.parse(line)).toMatchObject({ result: { kind: "blocked", reason: "bundle changed during the tick" }, decisions: [], started: 0 });
+    expect(line).not.toContain('"start"');
+    const file = JSON.parse(await readFile(path.join(w.dir, "ticks", `${report.tickId}.json`), "utf8")) as { decisions: unknown[]; transcript?: unknown };
+    expect(file.decisions).toEqual([]);
+  });
+
+  it("blocks also when the link goes to an identical copy at another path (the path is pinned)", async () => {
+    const w = await world({}, stub(cands("a")));
+    await w.copyBundle("v3", "1.0.0");
+    expect(sha(await readFile(path.join(w.work, "bundles", "v3", "graphloom.manifest.json")))).toBe(sha(await readFile(w.manifest)));
+    w.evaluator.state.during = () => w.repoint("v3");
+    expect((await w.tick()).result).toEqual({ kind: "blocked", reason: "bundle changed during the tick" });
+  });
+
+  it("blocks when the link disappears during the tick, and is blocked as missing when it dangles before it", async () => {
+    const w = await world();
+    w.evaluator.state.during = () => rm(w.link);
+    expect((await w.tick()).result).toEqual({ kind: "blocked", reason: "bundle changed during the tick" });
+    expect((await w.tick()).result).toEqual({ kind: "blocked", reason: "bundle missing" });
+    expect(w.evaluator.state.calls).toBe(1);
+    await symlink(path.join(w.work, "bundles", "nope"), w.link);
+    expect((await w.tick()).result).toEqual({ kind: "blocked", reason: "bundle missing" });
+  });
+
+  it("decides normally when nothing moved", async () => {
+    const w = await world({}, stub(cands("a")));
     expect((await w.tick()).result).toEqual({ kind: "decided" });
   });
 });
@@ -348,6 +413,147 @@ describe("unpark", () => {
     await recorded(w);
     expect((await w.loops.unpark("nightly", "a")).generation).toBe(1);
     for (const bad of ["", "x".repeat(513), "a\0b"]) expect(await refusal(w.loops.unpark("nightly", bad))).toMatchObject({ status: 400 });
+  });
+});
+
+describe("the loop directory a tick writes into", () => {
+  it("refuses a ticks/ that is a symbolic link: nothing is written or pruned outside, and the tick is blocked", async () => {
+    const w = await world({}, stub(cands("a")));
+    const elsewhere = path.join(w.base, "elsewhere");
+    await mkdir(elsewhere);
+    const victim = path.join(elsewhere, "t-20200101T000000Z-00000000.json");
+    await writeFile(victim, "victim");
+    for (let i = 0; i < 50; i++) await writeFile(path.join(elsewhere, `t-20250101T0000${String(i).padStart(2, "0")}Z-0000000${i % 10}.json`), "x");
+    await symlink(elsewhere, path.join(w.dir, "ticks"));
+    const report = await w.tick();
+    expect(report.result).toMatchObject({ kind: "blocked", reason: expect.stringMatching(/^loop directory is not safe: .*ticks/) });
+    expect(w.evaluator.state.calls).toBe(0);
+    expect(await readdir(elsewhere)).toHaveLength(51);
+    expect(await readFile(victim, "utf8")).toBe("victim");
+    expect(await refusal(w.loops.tickStatus("nightly", "t-20200101T000000Z-00000000"))).toMatchObject({ status: 404 });
+  });
+
+  it("refuses a ticks that is a file, and creates the directory 0700 when absent", async () => {
+    const w = await world();
+    await writeFile(path.join(w.dir, "ticks"), "");
+    expect((await w.tick()).result).toMatchObject({ kind: "blocked", reason: expect.stringMatching(/loop directory is not safe/) });
+    await rm(path.join(w.dir, "ticks"));
+    await w.tick();
+    expect((await stat(path.join(w.dir, "ticks"))).mode & 0o777).toBe(0o700);
+  });
+
+  it("prunes only regular tick files, never a link or a directory with a tick file's name", async () => {
+    const w = await world();
+    const ticks = path.join(w.dir, "ticks");
+    await mkdir(ticks);
+    await writeFile(path.join(w.base, "outside"), "keep");
+    await symlink(path.join(w.base, "outside"), path.join(ticks, "t-20200101T000000Z-aaaaaaaa.json"));
+    await mkdir(path.join(ticks, "t-20200101T000001Z-bbbbbbbb.json"));
+    for (let i = 0; i < 52; i++) await w.tick();
+    expect((await stat(path.join(w.base, "outside"))).isFile()).toBe(true);
+    expect((await stat(path.join(ticks, "t-20200101T000001Z-bbbbbbbb.json"))).isDirectory()).toBe(true);
+    expect((await lstat(path.join(ticks, "t-20200101T000000Z-aaaaaaaa.json"))).isSymbolicLink()).toBe(true);
+    expect((await readdir(ticks)).filter((n) => !n.startsWith("t-2020"))).toHaveLength(50);
+  }, 60_000);
+
+  it("removes this module's stray temporaries older than a minute, and nothing else", async () => {
+    const w = await world();
+    const ticks = path.join(w.dir, "ticks");
+    await mkdir(ticks);
+    const old = path.join(ticks, "t-20260101T000000Z-aaaaaaaa.json.0b9b5b0e-1c64-4b4f-9d5a-6c3f0f5a1111.tmp");
+    const fresh = path.join(ticks, "t-20260101T000001Z-bbbbbbbb.json.0b9b5b0e-1c64-4b4f-9d5a-6c3f0f5a2222.tmp");
+    const foreign = path.join(ticks, "notes.tmp");
+    for (const f of [old, fresh, foreign]) await writeFile(f, "x");
+    const longAgo = new Date(Date.now() - 3600_000);
+    await utimes(old, longAgo, longAgo);
+    await utimes(foreign, longAgo, longAgo);
+    await w.tick();
+    expect((await readdir(ticks)).filter((n) => n.endsWith(".tmp")).sort()).toEqual([path.basename(fresh), "notes.tmp"].sort());
+  });
+
+  it("prunes by file age, so a tick whose clock stepped back keeps its newest file", async () => {
+    const w = await world();
+    const ticks = path.join(w.dir, "ticks");
+    await mkdir(ticks);
+    for (let i = 0; i < 50; i++) {
+      const f = path.join(ticks, `t-30000101T0000${String(i).padStart(2, "0")}Z-0000000${i % 10}.json`);
+      await writeFile(f, "{}");
+      const at = new Date(Date.now() - 3600_000 + i * 1000);
+      await utimes(f, at, at);
+    }
+    const report = await w.tick(); // its id (2026...) sorts before every file above
+    const names = await readdir(ticks);
+    expect(names).toHaveLength(50);
+    expect(names).toContain(`${report.tickId}.json`);
+    expect(names).not.toContain("t-30000101T000000Z-00000000.json");
+  });
+
+  it("deletes the tick file when the log append fails, so a restart does not read back done", async () => {
+    const w = await world();
+    await writeFile(path.join(w.base, "victim"), "keep");
+    await symlink(path.join(w.base, "victim"), path.join(w.dir, "decisions.ndjson"));
+    await expect(w.tick()).rejects.toThrow();
+    expect(await readdir(path.join(w.dir, "ticks"))).toEqual([]);
+    expect(await readFile(path.join(w.base, "victim"), "utf8")).toBe("keep");
+  });
+});
+
+describe("bounds and prefixes", () => {
+  it("keeps at most 200 finished ticks in memory across loops, the newest surviving", async () => {
+    const w = await world();
+    const names = ["l1", "l2", "l3", "l4", "l5"];
+    for (const n of names) await w.addOther(n);
+    const ids: Array<[string, string]> = [];
+    for (let i = 0; i < 42; i++) for (const n of names) ids.push([n, (await w.loops.tickLoop(n, { dryRun: true })).tickId]);
+    expect(ids).toHaveLength(210);
+    // The files would answer for any of them: remove them, so only the memory can.
+    for (const n of names) await rm(path.join(w.hubDir, "loops", n, "ticks"), { recursive: true });
+    let known = 0;
+    for (const [n, id] of ids) if ((await refusal(w.loops.tickStatus(n, id))) === undefined) known++;
+    expect(known).toBe(200);
+    for (const [n, id] of ids.slice(-200)) expect(await w.loops.tickStatus(n, id), id).toMatchObject({ status: "done" });
+    expect(await refusal(w.loops.tickStatus(ids[0]![0], ids[0]![1]))).toMatchObject({ status: 404 });
+  }, 120_000);
+
+  it("counts live runs under `loop:<name>:` with the trailing colon: loop ab's runs are not loop a's", async () => {
+    const w = await world();
+    await w.addOther("a", { maxStartsPerTick: 5, maxLiveRuns: 1, maxStartsPerDay: 5 });
+    await w.addOther("ab");
+    await w.submit("loop:ab:x:0");
+    w.evaluator.state.next = cands("y");
+    const report = await w.loops.tickLoop("a", { dryRun: true });
+    expect(report.decisions).toEqual([{ subject: "y", action: "start", key: "loop:a:y:0", generation: 0 }]);
+    expect(((await w.loops.loopStatus("a")) as LoopStatus).liveRuns).toBe(0);
+    expect(((await w.loops.loopStatus("ab")) as LoopStatus).liveRuns).toBe(1);
+  });
+});
+
+describe("unpark warnings", () => {
+  it("warns that a blocked key's old submission can still be resumed, and says to cancel it first", async () => {
+    const w = await world();
+    const store = await LoopStore.open(w.dir);
+    await store.intent("a", "loop:nightly:a:0", "2026-11-30T09:00:00Z");
+    await store.started("loop:nightly:a:0", "run-1");
+    await store.close();
+    const hub = { countLive: () => 0, lookupKey: () => ({ id: "s-123", runId: "hub-1", state: "blocked" as const, archived: false }) };
+    const loops = createHubLoops({ directory: w.hubDir, hub, evaluate: w.evaluator.evaluate });
+    const reply = await loops.unpark("nightly", "a");
+    expect(reply).toMatchObject({ generation: 1, key: "loop:nightly:a:1" });
+    expect(reply.warnings).toEqual([expect.stringMatching(/loop:nightly:a:0 is blocked in the hub and can still be resumed.*hub cancel s-123/)]);
+    const failed = createHubLoops({ directory: w.hubDir, hub: { ...hub, lookupKey: () => ({ id: "s-9", runId: "r", state: "failed" as const, archived: false }) } });
+    expect((await failed.unpark("nightly", "a")).warnings).toBeUndefined();
+  });
+
+  it("prints each warning in the CLI", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gl-loop-fake-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const socket = path.join(dir, "s.sock");
+    const server = createServer((_req, res) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ name: "n", subject: "a", previousKey: "loop:n:a:0", key: "loop:n:a:1", generation: 1, warnings: ["old one can still be resumed; hub cancel s-1 first"] })); });
+    await new Promise<void>((resolve) => server.listen(socket, resolve));
+    cleanups.push(() => new Promise<void>((resolve) => { server.close(() => resolve()); }));
+    const out: string[] = [];
+    expect(await loopCommand(["unpark", "n", "a", "--socket", socket], (l) => out.push(l), () => undefined)).toBe(0);
+    expect(out.join("\n")).toMatch(/generation 1, the next run key is loop:n:a:1 \(was loop:n:a:0\)\nwarning: old one can still be resumed; hub cancel s-1 first$/);
   });
 });
 

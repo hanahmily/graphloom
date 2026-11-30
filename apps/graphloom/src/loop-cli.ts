@@ -249,7 +249,7 @@ async function loopHubCommand(argv: string[], out: (line: string) => void, err: 
       out(json ? JSON.stringify(reply) : reply.entries.length === 0 ? "no decisions logged" : reply.entries.map((e) => formatLogEntry(e as Partial<TickReport> & { at?: string })).join("\n"));
     } else if (sub === "unpark") {
       const reply = await hubRequest<LoopUnparkReply>("POST", `/v1/loops/${encodeURIComponent(name)}/unpark`, { subject: operands[1] }, socket);
-      out(json ? JSON.stringify(reply) : `unparked ${reply.subject} in loop ${reply.name}: generation ${reply.generation}, the next run key is ${reply.key} (was ${reply.previousKey})`);
+      out(json ? JSON.stringify(reply) : `unparked ${reply.subject} in loop ${reply.name}: generation ${reply.generation}, the next run key is ${reply.key} (was ${reply.previousKey})${(reply.warnings ?? []).map((w) => `\nwarning: ${w}`).join("")}`);
     } else {
       const reply = await hubRequest<LoopAddReply>("POST", "/v1/loops", { definitionPath: path.resolve(name), ...(parsed.values.replace === true ? { replace: true } : {}) }, socket);
       out(json ? JSON.stringify(reply) : `${reply.unchanged ? "unchanged" : reply.replaced ? "replaced" : "added"} loop ${reply.loop.name} (${reply.loop.enabled ? "enabled" : "disabled"}, ${reply.loop.graph}/${reply.loop.profile} every ${reply.loop.every}, definition ${reply.loop.definitionDigest.slice(0, 12)})${reply.disabled === true ? `\nDISABLED: ${reply.reason}` : ""}`);

@@ -2,13 +2,13 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, mkdir, readdir, rmdir, unlink } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, rmdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { IntakeError, parseTaskYaml } from "@graphloom/controller";
 import { atomicWrite, hasControlCharacter, LoopDefinitionError, LoopStore, mapHubState, parseLoopDefinition, runKey, tickDecisions, type Decision, type EvaluateOutcome, type LoopDefinition, type TickResult } from "@graphloom/loop";
 import type { HubKeyLookup } from "@graphloom/sdk";
 import { HubHttpError } from "./hub-client.js";
-import { appendDecisionLog, clip, KEPT_TICK_FILES, MAX_LOG_LINE_BYTES, MAX_LOGGED_DECISIONS, readDecisionLog, readTickFile, TICK_ID, writeTickFile } from "./loop-log.js";
+import { appendDecisionLog, clip, KEPT_TICK_FILES, MAX_LOG_LINE_BYTES, MAX_LOGGED_DECISIONS, prepareTicksDirectory, readDecisionLog, readTickFile, removeTickFile, TICK_ID, UnsafeLoopDirectoryError, writeTickFile } from "./loop-log.js";
 import { loopManifest } from "./loop-cli.js";
 import { readRegularFile, UnreadableFileError } from "./safe-read.js";
 import { composeTask, loadBundle, Refused, resolveProfile } from "./task-new.js";
@@ -145,10 +145,16 @@ export interface LoopEvaluationRequest {
   /** `<hub dir>/loops/<name>`. */
   directory: string;
   loopDir: string;
-  pluginLink: string;
   /** `<directory>/profile.json`, the profile as captured. */
   profileFile: string;
-  bundle: { manifestDigest: string; version: string };
+  /**
+   * The bundle this tick checked and pinned: `path` is the plugin link resolved once (realpath) at the start of the tick,
+   * `manifestDigest` and `version` are those of the manifest read from that resolved directory, and the digest equals the
+   * one captured at `loop add`. An evaluator MUST evaluate this path and never the link: the link may move at any time.
+   * The tick resolves the link again when the evaluator returns, and discards the candidates if the path or the digest
+   * differs.
+   */
+  bundle: { path: string; manifestDigest: string; version: string };
 }
 
 export const EVALUATOR_UNWIRED = "the loop evaluator is not wired yet (slice 3)";
@@ -172,7 +178,11 @@ export interface TickReport {
 }
 export type TickStatusReply = ({ status: "running"; tickId: string; startedAt: string }) | ({ status: "done" } & TickReport) | { status: "failed"; tickId: string; error: string };
 export interface LoopDecisionsReply { entries: unknown[] }
-export interface LoopUnparkReply { name: string; subject: string; previousKey: string; key: string; generation: number }
+export interface LoopUnparkReply {
+  name: string; subject: string; previousKey: string; key: string; generation: number;
+  /** Present when the old key's submission is not finished for good (a blocked run can still be resumed). */
+  warnings?: string[];
+}
 
 export interface HubLoops {
   addLoop(definitionPath: string, options?: { replace?: boolean }): Promise<LoopAddReply>;
@@ -485,6 +495,19 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
   /** A decision as logged: bounded strings, no task arguments. */
   const logged = (d: Decision): LoggedDecision => ({ subject: clip(d.subject, MAX_SUBJECT_CHARS), action: d.action, key: clip(d.key, 600), generation: d.generation, ...(d.action === "skip" ? { reason: clip(d.reason) } : {}) });
 
+  /** The plugin link resolved to a directory, with the manifest read from that directory (bounded, not through a link). */
+  type PinnedBundle = { path: string; manifestDigest: string; version: string };
+  async function pinBundle(link: string, graph: string): Promise<PinnedBundle> {
+    const resolved = await realpath(link).catch(() => { throw new Error(`no graph bundle ${graph}: ${link} does not resolve`); });
+    let manifest: string;
+    try { manifest = (await readRegularFile(path.join(resolved, "graphloom.manifest.json"), 1024 * 1024, { follow: false, what: "manifest" })).toString("utf8"); }
+    catch (error) { throw new Error(error instanceof UnreadableFileError ? error.message : `no graph bundle ${graph}: ${path.join(resolved, "graphloom.manifest.json")} was not found`); }
+    let parsed: unknown;
+    try { parsed = JSON.parse(manifest); } catch { throw new Error("the bundle's manifest is not valid JSON"); }
+    if (!plain(parsed) || parsed.graphId !== graph || typeof parsed.version !== "string") throw new Error(`the bundle's manifest does not name graph ${graph} with a version`);
+    return { path: resolved, manifestDigest: sha256(manifest), version: parsed.version };
+  }
+
   /** Claims the loop's one tick slot, checks the loop can tick, and returns the tick's id and its run. */
   async function begin(name: string, tickOptions: { dryRun: boolean; now?: string }): Promise<{ tickId: string; startedAt: string; run: () => Promise<TickReport> }> {
     checkedName(name);
@@ -509,24 +532,36 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     const { record, definition } = loaded;
     const directory = path.join(root, name);
     const hub = options.hub!;
-    // The bundle link is followed once per tick: what runs is what this resolution found, and it must be what was captured.
-    let bundle: { manifestDigest: string; version: string } | undefined;
+    let unsafe: string | undefined;
+    try { await prepareTicksDirectory(directory); }
+    catch (error) { if (error instanceof UnsafeLoopDirectoryError) unsafe = clip(error.message); else throw error; }
+    // The plugin link is resolved once per tick (realpath) and what is checked here is what the evaluator is handed: the
+    // resolved directory, whose manifest must hash to the captured digest. It is resolved again after the evaluator.
+    let bundle: PinnedBundle | undefined;
     let detail: string | undefined;
-    try {
-      const current = await loadBundle(record.loopDir, definition.graph);
-      bundle = { manifestDigest: sha256(current.manifestRaw), version: current.version };
-    } catch (error) { detail = clip(error instanceof Error ? error.message : String(error)); }
+    try { bundle = await pinBundle(record.pluginLink, definition.graph); }
+    catch (error) { detail = clip(error instanceof Error ? error.message : String(error)); }
     let result: TickResultView = { kind: "blocked", reason: "no result" };
     let decisions: Decision[] = [];
     let transcript: unknown;
     let candidates = 0;
-    if (bundle === undefined) result = { kind: "blocked", reason: "bundle missing" };
+    if (unsafe !== undefined) result = { kind: "blocked", reason: unsafe };
+    else if (bundle === undefined) result = { kind: "blocked", reason: "bundle missing" };
     else if (bundle.manifestDigest !== record.bundle.manifestDigest) result = { kind: "blocked", reason: "bundle changed since add (loop add --replace to accept)" };
     else {
       let outcome: EvaluateOutcome | undefined;
       try {
-        outcome = await evaluator({ name, definition, directory, loopDir: record.loopDir, pluginLink: record.pluginLink, profileFile: path.join(directory, "profile.json"), bundle: record.bundle }, at);
+        outcome = await evaluator({ name, definition, directory, loopDir: record.loopDir, profileFile: path.join(directory, "profile.json"), bundle }, at);
       } catch (error) { result = { kind: "blocked", reason: clip(`evaluator failed: ${error instanceof Error ? error.message : String(error)}`) }; }
+      if (outcome !== undefined) {
+        // Candidates found under another bundle than the one approved are never decided.
+        const again = await pinBundle(record.pluginLink, definition.graph).catch(() => undefined);
+        if (again === undefined || again.path !== bundle.path || again.manifestDigest !== bundle.manifestDigest) {
+          outcome = undefined;
+          result = { kind: "blocked", reason: "bundle changed during the tick" };
+          detail = clip(again === undefined ? "the plugin link no longer resolves" : `the plugin link now resolves to ${again.path} (manifest ${again.manifestDigest.slice(0, 12)}), was ${bundle.path} (manifest ${bundle.manifestDigest.slice(0, 12)})`);
+        }
+      }
       if (outcome !== undefined) {
         transcript = outcome.transcript;
         if (outcome.kind === "candidates") candidates = outcome.candidates.length;
@@ -559,8 +594,11 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     // The tick's file first, so the log never names a transcript that is not there.
     let file: unknown = { ...line, decisions: all, droppedDecisions: 0, ...(transcript !== undefined ? { transcript } : {}) };
     if (Buffer.byteLength(JSON.stringify(file)) > 1024 * 1024) file = { ...line, transcript: { omitted: "over 1 MiB" } };
-    await writeTickFile(directory, tickId, file);
-    await appendDecisionLog(directory, line);
+    const wroteFile = unsafe === undefined;
+    if (wroteFile) await writeTickFile(directory, tickId, file);
+    // A tick whose log line could not be written did not happen: its file goes too, so a restart never reads it back as done.
+    try { await appendDecisionLog(directory, line); }
+    catch (error) { if (wroteFile) await removeTickFile(directory, tickId); throw error; }
     const report: TickReport = {
       tickId, dryRun: true, now: at, result, decisions: kept, droppedDecisions: all.length - kept.length,
       ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
@@ -640,7 +678,10 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           let generation: number;
           try { generation = await store.unpark(subject); }
           catch (error) { return bad(error instanceof Error ? error.message : String(error), 409); }
-          return { name, subject, previousKey, key: runKey(name, subject, generation), generation };
+          // A blocked run is not finished: the operator can still resume it, so it may run beside the new generation's.
+          const warnings = found !== undefined && !found.archived && found.state === "blocked"
+            ? [`${previousKey} is blocked in the hub and can still be resumed; run hub cancel ${found.id} first if it should not continue beside the new key`] : [];
+          return { name, subject, previousKey, key: runKey(name, subject, generation), generation, ...(warnings.length > 0 ? { warnings } : {}) };
         } finally { await store.close(); }
       });
     },
