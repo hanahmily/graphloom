@@ -7,7 +7,7 @@ import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { EnvironmentCommand } from "@graphloom/sdk";
-import { PLUGIN_ROOT_ENV } from "@graphloom/sdk";
+import { BASE_COMMIT_ENV, PLUGIN_ROOT_ENV } from "@graphloom/sdk";
 
 /**
  * Run-scoped cache of environment preparation output.
@@ -41,15 +41,18 @@ export function commandSpec(command: EnvironmentCommand): { id: string; argv: st
 
 /**
  * The command executor input for a batch of environment checks and preparation
- * commands: each command's spec, and `$GRAPHLOOM_PLUGIN_ROOT` set to the graph
- * bundle's root, so a check can find what the bundle ships. The controller
+ * commands: each command's spec, `$GRAPHLOOM_PLUGIN_ROOT` set to the graph
+ * bundle's root, so a check can find what the bundle ships, and
+ * `$GRAPHLOOM_BASE_COMMIT` set to the run's pinned base commit, so a check can
+ * ask what the base holds even in a checkout of a candidate. The controller
  * reads nothing else about the bundle here.
  */
 export function environmentInput(
   commands: readonly EnvironmentCommand[],
   bundlePath: string,
+  baseCommit: string,
 ): { commands: Array<ReturnType<typeof commandSpec>>; env: Record<string, string> } {
-  return { commands: commands.map(commandSpec), env: { [PLUGIN_ROOT_ENV]: path.resolve(bundlePath) } };
+  return { commands: commands.map(commandSpec), env: { [PLUGIN_ROOT_ENV]: path.resolve(bundlePath), [BASE_COMMIT_ENV]: baseCommit } };
 }
 
 type Entry = { path: string; type: "file"; mode: number; sha256: string } | { path: string; type: "link"; target: string };

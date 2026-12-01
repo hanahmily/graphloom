@@ -55,6 +55,7 @@ import { createChildPluginHost } from "@graphloom/plugin-host";
 import { createScriptedSupervisor, scriptedDecisionsConsumed, SUPERVISOR_HARNESS_NAMES, type SupervisorEpisodeRecord } from "@graphloom/supervisor";
 import { loadSupervisorConfig, parseSupervisorConfig, resolveSupervisorSelection, supervisorSelectionOutcome } from "./supervisor-config.js";
 import {
+  BASE_COMMIT_ENV,
   checkContract,
   isSupervisorOnly,
   PLUGIN_ROOT_ENV,
@@ -324,8 +325,12 @@ async function withTaskRepository<T>(intake: Pick<TaskIntakeRead, "repository">,
   }
 }
 
-/** The graph's environment checks in the task's repository, with the bundle root a run's checks get. */
-export async function runEnvironmentChecks(intake: Pick<IntakePin, "bundle">, definition: GraphDefinition, cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<EnvironmentCheckResult[]> {
+/**
+ * The graph's environment checks in the task's repository, with the bundle root and the base commit a run's checks
+ * get: the repository is used as it stands, so `baseCommit` (the commit the run would start from) is how a check
+ * asks what the base holds when the task's `base` is not the repository's `HEAD`.
+ */
+export async function runEnvironmentChecks(intake: Pick<IntakePin, "bundle">, definition: GraphDefinition, cwd: string, baseCommit: string, env: NodeJS.ProcessEnv = process.env): Promise<EnvironmentCheckResult[]> {
   const results: EnvironmentCheckResult[] = [];
   for (const c of definition.environment?.checks ?? []) {
     const [cmd, ...args] = c.argv;
@@ -338,14 +343,27 @@ export async function runEnvironmentChecks(intake: Pick<IntakePin, "bundle">, de
       const { stdout } = await execFileAsync(cmd, args, {
         cwd,
         timeout: c.timeoutMs ?? 10_000,
-        env: { ...env, [PLUGIN_ROOT_ENV]: path.resolve(intake.bundle.bundlePath) },
+        env: { ...env, [PLUGIN_ROOT_ENV]: path.resolve(intake.bundle.bundlePath), [BASE_COMMIT_ENV]: baseCommit },
       });
       results.push({ id: c.id, argv: c.argv, stdout });
     } catch (err) {
-      results.push({ id: c.id, argv: c.argv, error: err instanceof Error ? err.message : String(err) });
+      results.push({ id: c.id, argv: c.argv, error: checkFailure(err) });
     }
   }
   return results;
+}
+
+/**
+ * Why a check failed, as it said: its stderr and exit status when it wrote one (the command line, which `doctor`
+ * shows beside it, would otherwise come first and crowd out the reason), else the error's own message.
+ */
+function checkFailure(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const e = err as Error & { stderr?: unknown; code?: unknown; signal?: unknown };
+  const stderr = typeof e.stderr === "string" ? e.stderr.trim() : "";
+  if (stderr === "") return e.message;
+  const status = typeof e.code === "number" ? ` (exit ${e.code})` : typeof e.signal === "string" ? ` (${e.signal})` : "";
+  return `${stderr}${status}`;
 }
 
 /**
@@ -358,7 +376,7 @@ export async function describeTask(taskPath: string): Promise<{ definition: Grap
   const definition = await describeBundle(intake);
   const toolchains = await taskToolchainResolutions(intake.task.toolchains);
   const pins = toolchains.flatMap((r) => ("pin" in r ? [r.pin] : []));
-  const environment = await withTaskRepository(intake, (repoPath) => runEnvironmentChecks(intake, definition, repoPath, toolchainEnvironment(pins, process.env)));
+  const environment = await withTaskRepository(intake, (repoPath, base) => runEnvironmentChecks(intake, definition, repoPath, base, toolchainEnvironment(pins, process.env)));
   return { definition, ...(intake.task.config !== undefined ? { config: intake.task.config } : {}), environment, toolchains };
 }
 
@@ -583,7 +601,7 @@ export async function check(taskPath: string): Promise<CheckReport> {
   }
 
   const environmentOutputs: Record<string, string> = {};
-  for (const result of await withTaskRepository(intake, (repoPath) => runEnvironmentChecks(intake, definition, repoPath, toolchainEnv))) {
+  for (const result of await withTaskRepository(intake, (repoPath, base) => runEnvironmentChecks(intake, definition, repoPath, base, toolchainEnv))) {
     if (result.error !== undefined) problems.push(result.argv.length === 0 ? `environment check ${result.id}: empty argv` : `environment check ${result.id} failed: ${result.error}`);
     else environmentOutputs[result.id] = result.stdout ?? "";
   }

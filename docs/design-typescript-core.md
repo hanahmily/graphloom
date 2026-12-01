@@ -1511,7 +1511,13 @@ preflight, in every checkout, and under `graphloom check`. The controller passes
 it in the command executor's `env` input and reads nothing about the bundle to
 do so. Commands run in the worktree, so this is how a check finds what the
 bundle ships, such as a tool from the bundle's own dependencies. The variable
-is not part of a prepare command's cache key.
+is not part of a prepare command's cache key. Beside it, every check and
+preparation command sees `$GRAPHLOOM_BASE_COMMIT` (`BASE_COMMIT_ENV`): the full
+commit the run starts from (its pinned base), in the worktree, in every
+checkout of a candidate, and under `graphloom check` and `graphloom doctor
+--task`, which run the checks in the task's repository as it stands. A check
+that asks what the base holds (`git cat-file -e "$GRAPHLOOM_BASE_COMMIT:<path>"`)
+gets the same answer in all of them. Nor is it part of the cache key.
 
 ## 15. Opening a recorded agent session
 

@@ -16,6 +16,7 @@ import {
   rehearsalBranchScope,
   type EntryOffer,
   type EnvironmentCommand,
+  type EnvironmentDeclaration,
   type EvidenceRecord,
   type GraphDecision,
   type AgentRoleDeclaration,
@@ -62,7 +63,7 @@ import {
   REVIEW_STAGE,
 } from "./constants.js";
 import { acceptanceItems, coverageEntries, coverageFeedback, coverageFiles, coverageProblems, MAX_COVERAGE_FILES, observableCoverageFiles } from "./acceptance.js";
-import { contextCommandId, contextDocuments, contextInline, contextPath, describeContext, MAX_CONTEXT_BYTES, readContext, type ContextDocument } from "./context.js";
+import { contextCommandId, contextDocuments, contextDocumentsCheck, contextInline, contextPath, describeContext, MAX_CONTEXT_BYTES, readContext, type ContextDocument } from "./context.js";
 import { DECISION_RECORD_SCHEMA, parseDecisionRecord, writeScopeFor, type DecisionRecord } from "./decision-record.js";
 import {
   agentRuns,
@@ -206,7 +207,7 @@ import { loopCandidates } from "./loop.js";
 import { failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageQueries } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.21.0";
+export const GRAPH_VERSION = "0.21.1";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -392,12 +393,24 @@ export function definitionFor(profile: Profile): GraphDefinition {
     ],
     requirements,
     defaultValidators: requirements.map((r) => bindings[r.id]!),
-    environment: structuredClone(profile.environment),
+    environment: withContextCheck(profile),
     ...(profile.budgets !== undefined ? { defaultBudgets: { ...profile.budgets } } : {}),
     agentRoles: agentRoles(profile),
     // The supervisor harness this repository's runs prefer (design-supervisor-harnesses.md §7.6).
     supervisor: structuredClone(profile.supervisorPreference),
   };
+}
+
+/**
+ * The profile's environment declaration, plus the check that its documents in
+ * the target repository exist at the base commit, so a task whose repository
+ * dropped one is refused by `graphloom check` and `doctor --task` rather than
+ * stopped at the start of Fix.
+ */
+function withContextCheck(profile: Profile): EnvironmentDeclaration {
+  const environment = structuredClone(profile.environment);
+  const check = contextDocumentsCheck(profile);
+  return check === undefined ? environment : { ...environment, checks: [...(environment.checks ?? []), check] };
 }
 
 /**

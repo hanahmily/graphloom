@@ -326,6 +326,7 @@ function checkEnvironment(env: unknown): void {
     }
   }
   const checks = (e.checks as Array<{ id: string }> | undefined) ?? [];
+  need(!checks.some((c) => c.id === "context-documents"), 'environment.checks: the id "context-documents" is the graph\'s own check that the context documents exist at the base commit');
   need(checks.some((c) => c.id === "ocr"), 'environment.checks must include an "ocr" check that prints the path of open-code-review, which the code reviewer runs');
 }
 

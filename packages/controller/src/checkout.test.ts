@@ -431,7 +431,7 @@ describe("runInCheckout: prepare cache (#174)", () => {
         const tail = (e.payload as { command?: { stdoutTail?: string } }).command?.stdoutTail ?? "";
         return tail.startsWith("restored from cache ") ? [tail.slice("restored from cache ".length)] : [];
       });
-    return { dir, stateDir, script, declared, checkout, runs, restoredKeys };
+    return { dir, stateDir, script, declared, checkout, runs, restoredKeys, pinnedHead };
   }
 
   it("runs the command once and restores it for a second checkout with unchanged inputs", async () => {
@@ -476,6 +476,13 @@ describe("runInCheckout: prepare cache (#174)", () => {
   it("gives preparation the graph bundle's root as $GRAPHLOOM_PLUGIN_ROOT", async () => {
     const t = await prepRepo();
     const probe = { id: "plugin-root", argv: ["sh", "-c", `[ "$GRAPHLOOM_PLUGIN_ROOT" = '${t.stateDir}' ]`] };
+    const result = await t.checkout([probe], ["true"]);
+    expect(result.result.status, result.result.summary).toBe("ok");
+  });
+
+  it("gives preparation the run's pinned base commit as $GRAPHLOOM_BASE_COMMIT", async () => {
+    const t = await prepRepo();
+    const probe = { id: "base-commit", argv: ["sh", "-c", `[ "$GRAPHLOOM_BASE_COMMIT" = '${t.pinnedHead}' ] && git cat-file -e "$GRAPHLOOM_BASE_COMMIT:in.txt"`] };
     const result = await t.checkout([probe], ["true"]);
     expect(result.result.status, result.result.summary).toBe("ok");
   });

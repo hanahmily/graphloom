@@ -8,13 +8,13 @@
  * state with a fake clock; then the built CLI for the exit codes and output.
  */
 import { existsSync } from "node:fs";
-import { chmod, cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadRunState, saveRunState, type DurableRunState } from "@graphloom/controller";
-import { watchRun, type WatchOptions, type WatchReport, type WatchResult } from "../src/watch.js";
+import { defaultWatchDir, watchRun, type WatchOptions, type WatchReport, type WatchResult } from "../src/watch.js";
 import { makeCliEnv, type CliEnv } from "./cli-env.js";
 
 const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/stats/395ec998-6e4");
@@ -340,6 +340,45 @@ describe("attention", () => {
     expect((await c.watch({ timeoutMs: 20_000, heartbeatMs: 60 * MIN })).reports).toEqual([]);
   });
 
+  it("an invalidation after a re-entry sent the run back is rework: no repeated failure; without the re-entry it is one, with why", async () => {
+    // Fix accepted on generation-1 evidence; each round, Review sends the run back to Fix and Fix's change invalidates it.
+    const round = (reentered: boolean, history: Array<{ generation: number; reason: string }> = []) => async () => {
+      const b = await bed();
+      const fix = (await loadRunState(b.stateDir)).receipts.find((x) => x.stageId === "fix")!;
+      const invalid = (id: string, generation: number) => (s: DurableRunState): DurableRunState => ({
+        ...s,
+        generation: generation + 1,
+        evidence: [...s.evidence, { ref: `ev-${id}`, kind: "other", generation }],
+        receipts: [...s.receipts, { ...fix, id, requirementId: "builds", evidenceRefs: [`ev-${id}`], valid: false }],
+        versionHistory: [...(s.versionHistory ?? []), ...history.filter((h) => h.generation === generation + 1).map((h) => ({ activeVersion: s.activeVersion, at: "2026-10-27T11:00:00.000Z", ...h }))],
+        ...(reentered
+          ? {
+              path: [1, 3],
+              visits: [
+                { seq: 1, stageId: "fix", attempt: 1, entered: "start" as const, generation: 1, operation: "intake" },
+                { seq: 2, stageId: "review", attempt: 1, entered: "edge" as const, from: 1, generation: generation, operation: "validate", ended: "replaced by reentry of fix" },
+                { seq: 3, stageId: "fix", attempt: 2, entered: "reenter" as const, from: 2, generation: generation + 1, operation: "reenter" },
+              ],
+            }
+          : {}),
+      });
+      await b.mutate((s) => ({ ...s, receipts: s.receipts.map((x) => (x.stageId === "fix" ? { ...x, valid: false } : x)) }));
+      await b.watch({ timeoutMs: 20_000, heartbeatMs: 60 * MIN });
+      await b.mutate(invalid("rcpt-91", 1));
+      await b.watch({ timeoutMs: 20_000, heartbeatMs: 60 * MIN });
+      await b.mutate(invalid("rcpt-92", 2));
+      return (await b.watch({ timeoutMs: 2 * MIN, heartbeatMs: 60 * MIN })).reports.filter((x) => x.kind === "attention").map((x) => x.message).join("\n");
+    };
+    expect(await round(true)()).not.toContain("repeated failure");
+    expect(await round(false)()).toContain(
+      "repeated failure: stage fix invalidated 2 times with the same requirements (builds), not by a re-entry: its accepted evidence no longer matched the run, with no re-entry since it was accepted",
+    );
+    // A recheck under updated validators says why in the version history: the validator's reason is the alert's.
+    expect(await round(false, [{ generation: 3, reason: "operator plugin update: manifest aaa -> bbb; invalidated from fix: builds failed: go build ./... exits 1" }])()).toContain(
+      "(builds), not by a re-entry: the validator no longer passes it: builds failed: go build ./... exits 1",
+    );
+  });
+
   it("a repeated identical failure: consecutive supervisor episodes with the same trigger code and message", async () => {
     const b = await bed();
     const record = (id: string, at: string) => ({ episodeId: id, turn: 1, runId: "r", at, input: { trigger: { code: "stalled", message: "no progress" } }, toolCalls: [], proposal: { action: { type: "reenter" }, reason: "retry" }, admission: { rejections: [], outcome: "admitted" }, providerCalls: 1 });
@@ -521,6 +560,18 @@ describe("modes, timeout and persistence", () => {
     expect(after.reports).toEqual([]);
   });
 
+  it("defaults to a directory per run, carrying on in the shared directory an earlier watch of the same run left", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gl-watch-dir-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const base = path.join(dir, ".graphloom-watch");
+    expect(await defaultWatchDir("run-a", base)).toBe(path.join(base, "run-a"));
+    await mkdir(base);
+    await writeFile(path.join(base, "snapshot.json"), JSON.stringify({ v: 1, run: "run-a" }));
+    expect(await defaultWatchDir("run-a", base)).toBe(base);
+    expect(await defaultWatchDir("run-b", base)).toBe(path.join(base, "run-b"));
+    expect(await defaultWatchDir("../x/y", base)).toBe(path.join(base, ".._x_y"));
+  });
+
   it("refuses a watch directory that belongs to another run", async () => {
     const b = await bed();
     await b.watch({ timeoutMs: 1_000 });
@@ -568,7 +619,53 @@ describe("graphloom watch, the CLI", () => {
     const json = await env.graphloom("watch", stateDir, "--timeout", "1s", "--json");
     expect(json.code).toBe(2);
     expect(JSON.parse(json.stdout)).toMatchObject({ outcome: "timeout", reports: [], summary: { status: "running" } });
-    expect(existsSync(path.join(env.dir, ".graphloom-watch", "cursor"))).toBe(true);
+    // Without --dir, each run's watch has its own directory.
+    expect(existsSync(path.join(env.dir, ".graphloom-watch", (await loadRunState(stateDir)).runId, "cursor"))).toBe(true);
+  }, 60_000);
+
+  it("a new run's watch never meets an old run's by default; an explicit --dir holding another run's is refused on stderr and in its watch.log", async () => {
+    const { env, stateDir } = await cliBed();
+    const other = path.join(env.dir, "state-2");
+    await cp(stateDir, other, { recursive: true });
+    await saveRunState({ ...(await loadRunState(other)), runId: "run-two", stateDir: other } as DurableRunState);
+    await claim(other);
+    expect((await env.graphloom("watch", stateDir, "--timeout", "1s")).code).toBe(2);
+    expect((await env.graphloom("watch", other, "--timeout", "1s")).code).toBe(2);
+    const first = (await loadRunState(stateDir)).runId;
+    expect(existsSync(path.join(env.dir, ".graphloom-watch", first, "snapshot.json"))).toBe(true);
+    expect(existsSync(path.join(env.dir, ".graphloom-watch", "run-two", "snapshot.json"))).toBe(true);
+
+    const taken = path.join(".graphloom-watch", first);
+    const refused = await env.graphloom("watch", other, "--timeout", "1s", "--dir", taken);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(`holds the watch of run ${first}, not run-two; use --dir for another directory`);
+    expect(await readFile(path.join(env.dir, taken, "watch.log"), "utf8")).toMatch(/ refused: .*holds the watch of run /);
+  }, 60_000);
+
+  it("--detach refuses in the foreground, before anything starts; otherwise it starts the watch in the background and returns", async () => {
+    const { env, stateDir } = await cliBed();
+    const runId = (await loadRunState(stateDir)).runId;
+    await mkdir(path.join(env.dir, "taken"));
+    await writeFile(path.join(env.dir, "taken", "snapshot.json"), JSON.stringify({ v: 1, run: "someone-else" }));
+    const refused = await env.graphloom("watch", stateDir, "--until", "stop", "--notify", "true", "--detach", "--dir", "taken");
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("holds the watch of run someone-else");
+    expect(refused.stdout).toBe("");
+    expect(await readFile(path.join(env.dir, "taken", "watch.log"), "utf8")).toMatch(/ refused: /);
+    // A bad duration fails in the foreground too.
+    const badDuration = await env.graphloom("watch", stateDir, "--until", "stop", "--timeout", "soon", "--detach");
+    expect(badDuration.code).toBe(1);
+    expect(badDuration.stdout).toBe("");
+
+    // The run has stopped, so the background watch reports the stop through --notify and ends.
+    await saveRunState({ ...(await loadRunState(stateDir)), status: "stopped", stopReason: "operator stop" } as DurableRunState);
+    const notified = path.join(env.dir, "notified.msg");
+    const started = await env.graphloom("watch", stateDir, "--until", "stop", "--notify", `cat >> ${JSON.stringify(notified)}`, "--detach");
+    expect(started.code, started.stderr).toBe(0);
+    const dir = path.join(env.dir, ".graphloom-watch", runId);
+    expect(started.stdout).toMatch(new RegExp(`^watching run ${runId} in the background \\(pid \\d+\\); its files and output are in ${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(watch\\.log\\)\n$`));
+    for (let i = 0; i < 100 && !(await readFile(notified, "utf8").catch(() => "")).includes("operator stop"); i++) await new Promise((r) => setTimeout(r, 200));
+    expect(await readFile(notified, "utf8")).toMatch(/^\[graphloom watch\] attention · run \S+ · stopped · /);
   }, 60_000);
 
   it("exit 0 with the report: a heartbeat in the --json shape, and --notify with the message on stdin", async () => {

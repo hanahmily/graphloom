@@ -481,7 +481,7 @@ export function taskChecks(d: Discovery, task: TaskInputs): DoctorCheck[] {
     checks.push(
       env.error === undefined
         ? check("task", `environment ${env.id}`, "pass", printed !== "" ? printed : env.argv.join(" "))
-        : check("task", `environment ${env.id}`, "fail", `${env.argv.join(" ")}: ${env.error}`, `make \`${env.argv.join(" ")}\` succeed in the task's repository, then graphloom check ${task.taskPath}`),
+        : check("task", `environment ${env.id}`, "fail", `${env.error} (${env.argv.join(" ")})`, `make \`${env.argv.join(" ")}\` succeed in the task's repository, then graphloom check ${task.taskPath}`),
     );
   }
   checks.push(...supervisorSelection(d, task.definition.supervisor, task.supervisorEnabled));
