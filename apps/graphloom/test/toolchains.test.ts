@@ -238,12 +238,21 @@ describe("a run's toolchains", () => {
     expect(after.toolchainTransitions).toEqual([expect.objectContaining({ from: [{ name: "go", version: "1.27.4", dir: go }, { name: "node", version: "24.22.3", dir: node }], to: after.toolchains })]);
     expect((await checkOutput(report.stateDir)).at(-1)).toBe(`go=go version go1.26.9 linux/amd64 node=v24.22.3 goroot=${goOld} gotoolchain=local corepack=0`);
 
-    // Gone from the config altogether: the resume names the pin and how to move it.
+    // Gone from the config altogether: the run stops on it, recorded, naming the pin and how to move it.
     await stop();
     await writeFile(f.toolchainsFile, JSON.stringify({ node: { "24.22.3": node } }));
     const gone = await f.graphloom(["resume", report.stateDir]);
-    expect(gone.code).not.toBe(0);
-    expect(gone.stderr).toMatch(/go 1\.26\.9 is not in the toolchains config .*resume with --toolchain <name>=<version> to move it/);
+    expect(gone.code).toBe(1);
+    expect(JSON.parse(gone.stdout)).toMatchObject({
+      status: "stopped",
+      stopReason: "toolchain pin mismatch",
+      blocker: expect.stringMatching(/^pinned go 1\.26\.9 is not in the toolchains config .*resume with --toolchain <name>=<version> to move it$/),
+    });
+    // A move the operator asks for must itself resolve; it is refused and the run left as it is.
+    const badMove = await f.graphloom(["resume", report.stateDir, "--toolchain", "go=1.99.0"]);
+    expect(badMove.code).not.toBe(0);
+    expect(badMove.stderr).toContain("go 1.99.0 is not in the toolchains config");
+    expect((await loadRunState(report.stateDir)).toolchains?.find((t) => t.name === "go")?.version).toBe("1.26.9");
   }, 120_000);
 
   it("gives a coding-agent session the run's toolchains", async () => {

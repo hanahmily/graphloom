@@ -85,9 +85,11 @@ versions and records them as the run's `toolchains`; `inspect` shows them.
 
 On resume, the CLI resolves the pinned versions against the config as it is now.
 The controller compares: the same directories, the run continues; a version whose
-directory moved (or vanished) stops the run as `toolchain pin mismatch`
-(retryable, rechecked on resume; a hub reports it as pin drift) with a blocker
-naming the difference and the remedy. The operator moves a run explicitly:
+directory moved, or that no longer resolves (unconfigured, gone, reporting another
+version), stops the run as `toolchain pin mismatch` (retryable, rechecked on
+resume; a hub reports it as pin drift) with a blocker naming the difference and
+the remedy. The operator moves a run explicitly; a move that does not resolve is
+refused and leaves the run as it is:
 
 ```sh
 graphloom resume <run> --toolchain go=1.27.5        # standalone

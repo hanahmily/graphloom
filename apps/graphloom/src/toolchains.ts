@@ -170,13 +170,24 @@ export async function resumeToolchainRequest(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ToolchainRequest> {
   const wanted: Record<string, string> = { ...Object.fromEntries(pinned.map((p) => [p.name, p.version])), ...(moves ?? {}) };
+  if (Object.keys(wanted).length === 0) return { pins: [], ...(moves !== undefined ? { update: true } : {}) };
+  let resolutions: ToolchainResolution[];
   try {
-    const pins = await resolveTaskToolchains(wanted, env);
-    return { pins, ...(moves !== undefined ? { update: true } : {}) };
+    const { file, config } = await loadToolchainsConfig(env);
+    resolutions = await resolveToolchains(wanted, config, file);
   } catch (err) {
+    // An unreadable config: every pinned toolchain is unresolved, and the controller records the stop.
     if (!(err instanceof ToolchainError) || moves !== undefined) throw err;
-    throw new ToolchainError(`${err.message}; the run is pinned to ${describePins(pinned)}: restore it in the toolchains config, or resume with --toolchain <name>=<version> to move it`);
+    return { pins: [], problems: [err.message] };
   }
+  // A move the operator asked for must resolve; it is refused, and the run left as it is.
+  requireResolved(resolutions.filter((r) => moves !== undefined && Object.hasOwn(moves, r.name)));
+  const problems = resolutions.flatMap((r) => ("problem" in r ? [`pinned ${r.problem}`] : []));
+  return {
+    pins: resolutions.flatMap((r) => ("pin" in r ? [r.pin] : [])),
+    ...(moves !== undefined ? { update: true } : {}),
+    ...(problems.length > 0 ? { problems } : {}),
+  };
 }
 
 const VERIFY_TIMEOUT_MS = 10_000;
@@ -239,6 +250,14 @@ export function toolchainEnvironment(pins: readonly ToolchainPin[], env: NodeJS.
 export function applyToolchains(pins: readonly ToolchainPin[], env: NodeJS.ProcessEnv = process.env): void {
   const next = toolchainEnvironment(pins, env);
   for (const [name, value] of Object.entries(next)) if (env[name] !== value) env[name] = value;
+  if (env === process.env) applied = [...applied, ...pins.map((p) => p.dir).filter((dir) => !applied.includes(dir))];
+}
+
+let applied: string[] = [];
+
+/** The toolchain directories this process applied to its own environment: what every runner it builds lets confined jobs read. */
+export function appliedToolchainDirs(): readonly string[] {
+  return applied;
 }
 
 /** The directories a confined job must still read. */

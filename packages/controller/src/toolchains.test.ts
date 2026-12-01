@@ -61,6 +61,8 @@ describe("a task's toolchains", () => {
     expect(() => parseTaskYaml("graph: g\ntoolchains:\n  go: ../../bin\nrequest: go\n")).toThrow(/not an exact version/);
     expect(() => parseTaskYaml("graph: g\ntoolchains:\n  go: \">=1.27\"\nrequest: go\n")).toThrow(/not an exact version/);
     expect(() => parseTaskYaml("graph: g\ntoolchains: {go: 1.27.4}\nrequest: go\n")).toThrow(/as a block/);
+    // An entry that is not `name: version` is refused, never dropped with the rest of the block.
+    expect(() => parseTaskYaml("graph: g\ntoolchains:\n  go: 1.27.4\n  node:\nrequest: go\n")).toThrow(/"node:" is not `name: version`/);
     expect(() => parseTaskYaml("graph: g\ntoolchains:\nrequest: go\n")).toThrow(/names none/);
     expect(() => parseTaskYaml("graph: g\ntoolchains:\n  go: 1.27.4\n  go: 1.26.9\nrequest: go\n")).toThrow(/declared twice/);
     expect(() => parseTaskYaml("graph: g\ntoolchains:\n  Go/x: 1.27.4\nrequest: go\n")).toThrow(IntakeError);
@@ -82,6 +84,9 @@ describe("a task's toolchains", () => {
     const stopped = resumeToolchains(state, { pins: [go("/b")] });
     expect(stopped).toEqual({ blocker: expect.stringContaining("go is pinned to 1.27.4 at /a, but resolves to 1.27.4 at /b") });
     expect((stopped as { blocker: string }).blocker).toContain("--toolchain go=1.27.4");
+    expect(resumeToolchains(state, { pins: [], problems: ["pinned go 1.27.4 at /a: the directory does not exist"] })).toEqual({
+      blocker: expect.stringMatching(/^pinned go 1.27.4 at \/a: the directory does not exist; restore it/),
+    });
     const moved = resumeToolchains(state, { pins: [{ ...go("/c"), version: "1.27.5" }], update: true });
     expect(moved).toMatchObject({ pins: [{ name: "go", version: "1.27.5", dir: "/c" }], transition: { from: [go("/a")], to: [{ name: "go", version: "1.27.5", dir: "/c" }], generation: 3 } });
   });

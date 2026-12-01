@@ -375,6 +375,8 @@ export function parseTaskYaml(text: string): TaskFile {
         toolchains[name] = version;
         continue;
       }
+      // An indented line that is not `name: version` (`  node:` with no version) would otherwise end the block and drop it.
+      if (/^[ \t]/.test(line)) throw new IntakeError(`toolchains: ${JSON.stringify(line.trim())} is not \`name: version\` (such as \`go: 1.27.4\`)`);
       inToolchains = false;
     }
 

@@ -18,7 +18,7 @@ import { observeOwnedRun } from "./hub-observe.js";
 import { cleanupOwnedRun } from "./hub-runtime.js";
 import { approvalFlags } from "./approval-flags.js";
 import { createCliRunner } from "./cli-runner.js";
-import { applyToolchains, describePins, resolveTaskToolchains, resumeToolchainRequest, taskToolchainsOf, toolchainDirs, toolchainFlags } from "./toolchains.js";
+import { applyToolchains, describePins, resolveTaskToolchains, resumeToolchainRequest, taskToolchainsOf, toolchainFlags } from "./toolchains.js";
 import { harnessRepairDeps, resolveBundlePath, resolveBundlePathForResume } from "./repair-config.js";
 import { switchModelTarget } from "./switch-model.js";
 import { check, evaluateKeptRehearsal, keptRehearsalRunner, probe, recordScenario, rehearse, rehearseManaged, rehearseStopAt, replay, resumeRehearsal } from "./rehearsal.js";
@@ -218,7 +218,7 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
     const toolchains = await resolveTaskToolchains(await taskToolchainsOf(taskPath));
     applyToolchains(toolchains);
     if (toolchains.length > 0) console.error(`toolchains: ${describePins(toolchains)}`);
-    const runner = createCliRunner(runnerConfig, process.env, {}, undefined, undefined, undefined, undefined, toolchainDirs(toolchains));
+    const runner = createCliRunner(runnerConfig);
     const config = managed && process.env.GRAPHLOOM_HUB_NO_SUPERVISOR === "1" ? undefined : await loadSupervisorConfig();
     // design-supervisor-harnesses.md §7.3: --supervisor, then the operator's select, then the plugin's
     // preference, then the operator's order; resolved once the plugin described itself, and pinned at intake.
@@ -438,7 +438,7 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
       : await resumeToolchainRequest(pinnedState.toolchains ?? [], toolchainMoves);
     applyToolchains(toolchainRequest?.pins ?? []);
     if (toolchainRequest !== undefined && toolchainRequest.pins.length > 0) console.error(`toolchains: ${describePins(toolchainRequest.pins)}`);
-    const runner = createCliRunner(runnerConfig, process.env, {}, undefined, undefined, undefined, undefined, toolchainDirs(toolchainRequest?.pins ?? []));
+    const runner = createCliRunner(runnerConfig);
     const config = managed && process.env.GRAPHLOOM_HUB_NO_SUPERVISOR === "1" ? undefined : await loadSupervisorConfig();
     const resolvedRoot = stateRoot ? path.resolve(stateRoot) : undefined;
     const supervisorFlag = flagValue(args, "--supervisor");

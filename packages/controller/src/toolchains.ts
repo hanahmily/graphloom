@@ -17,6 +17,8 @@ export interface ToolchainRequest {
   pins: ToolchainPin[];
   /** `resume --toolchain`: the operator's explicit move, recorded as a transition. */
   update?: boolean;
+  /** Pinned toolchains that no longer resolve, each with why; the resume stops on them. */
+  problems?: string[];
 }
 
 /** The pins in name order, each checked for shape; a name twice is refused. */
@@ -75,12 +77,15 @@ export function resumeToolchains(
   const unchanged = state.toolchains !== undefined ? { pins: state.toolchains } : {};
   if (request === undefined) return unchanged;
   const pinned = state.toolchains ?? [];
+  const hint = pinned.map((p) => `--toolchain ${p.name}=${p.version}`).join(" ") || "--toolchain <name>=<version>";
+  if (request.problems !== undefined && request.problems.length > 0) {
+    return { blocker: `${request.problems.join("; ")}; restore it in the toolchains config, or resume with --toolchain <name>=<version> to move it` };
+  }
   const current = normalizeToolchains(request.pins);
   const differences = toolchainDifferences(pinned, current);
   if (differences.length === 0) return unchanged;
   if (request.update !== true) {
-    const hint = pinned.map((p) => `--toolchain ${p.name}=${p.version}`).join(" ");
-    return { blocker: `${differences.join("; ")}; restore the toolchains config, or resume with ${hint || "--toolchain <name>=<version>"} to re-pin it` };
+    return { blocker: `${differences.join("; ")}; restore the toolchains config, or resume with ${hint} to re-pin it` };
   }
   return {
     ...(current.length > 0 ? { pins: current } : {}),

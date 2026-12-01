@@ -20,6 +20,7 @@ import { commandBinding, commandExecutorPackage, type CommandBindingOptions } fr
 import { githubBinding, githubExecutorPackage } from "@graphloom/executor-github";
 import { HUB_MAINTENANCE_READ_EXECUTOR_IDS, HUB_MAINTENANCE_WRITE_EXECUTOR_IDS, hubMaintenanceBinding, hubMaintenanceExecutorPackage } from "@graphloom/executor-hub-maintenance";
 import { enabledHarnesses, withoutLauncher, type HarnessName, type RunnerConfig } from "./runner-config.js";
+import { appliedToolchainDirs } from "./toolchains.js";
 
 const INSTALLED_HARNESSES: Record<HarnessName, string> = {
   "claude-code": claudeCodeHarnessModule,
@@ -60,9 +61,10 @@ export function createCliRunner(
   hubMaintenanceModule?: string,
   /**
    * The run's toolchain directories (docs/design-toolchains.md), which confined jobs and agents read even under a
-   * sandbox that hides the home directory. Their `PATH` and variables are the process environment's, set before this.
+   * sandbox that hides the home directory. Their `PATH` and variables are the process environment's, set before this;
+   * the default is what `applyToolchains` put there (a rehearsal's runners included).
    */
-  toolchainDirs: readonly string[] = [],
+  toolchainDirs: readonly string[] = appliedToolchainDirs(),
 ): Runner {
   const fallback: Runner = {
     managed: {
