@@ -35,9 +35,20 @@ for detailed topology, charts, identities, evidence and output. It does not
 execute user math or turn a chat message into a live application. Pass `noColor`
 from the CLI's `NO_COLOR` policy; the module itself reads no environment variables.
 
-The diagram adapter lazily runs ELK orthogonal layout, then validates rounded node
-and edge geometry. Ambiguous crossings, overlaps, dense graphs, legacy sources,
-or a narrow viewport select directed adjacency. Geometry is cached independently
+A graph whose graph-entered nodes form a forward chain in declaration order
+(every implicit chain, and declared shapes such as issue-fix's Triage → Fix ⇄
+Review) is drawn without ELK as that chain: left to right, or top-down when
+narrow, each node boxed with its receipt/path marker, visit and attempt, the
+live path in heavy lines, and start, end and current tags. Up to three back or
+skip edges are routed individually above the chain when they neither touch nor
+cross; more, or the implicit chain's every-earlier-stage pattern, fold into a
+directed summary (`↺`/`↶`/`↷`). Supervisor-only nodes sit beside the chain in
+dashed boxes with their exits and open side visit. The full node/edge inventory
+follows the diagram, and JSON is unchanged.
+
+For other graphs the diagram adapter lazily runs ELK orthogonal layout, then
+validates rounded node and edge geometry. Ambiguous crossings, overlaps, dense
+graphs, legacy sources, or a narrow viewport select directed adjacency. Geometry is cached independently
 of live status. The area primitive retains units, time/value scales, zero, source
 range, and explicit gaps. Its rate aggregation weights measurements by time and
 never bridges missing measurements.
