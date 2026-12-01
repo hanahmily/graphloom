@@ -15,8 +15,11 @@ import type { DurableRunState, ToolchainPin, ToolchainTransitionRecord } from ".
 /** A resume's toolchains: what the composition root resolved now, and whether the operator moved the pin. */
 export interface ToolchainRequest {
   pins: ToolchainPin[];
-  /** `resume --toolchain`: the operator's explicit move, recorded as a transition. */
-  update?: boolean;
+  /**
+   * The toolchains the operator moved (`resume --toolchain <name>=<version>`), by name: only these may differ
+   * from the pin, and the change is recorded as a transition. Any other difference still stops the run.
+   */
+  moved?: string[];
   /** Pinned toolchains that no longer resolve, each with why; the resume stops on them. */
   problems?: string[];
 }
@@ -82,11 +85,12 @@ export function resumeToolchains(
     return { blocker: `${request.problems.join("; ")}; restore it in the toolchains config, or resume with --toolchain <name>=<version> to move it` };
   }
   const current = normalizeToolchains(request.pins);
-  const differences = toolchainDifferences(pinned, current);
-  if (differences.length === 0) return unchanged;
-  if (request.update !== true) {
-    return { blocker: `${differences.join("; ")}; restore the toolchains config, or resume with ${hint} to re-pin it` };
+  const moved = new Set(request.moved ?? []);
+  const unasked = toolchainDifferences(pinned.filter((p) => !moved.has(p.name)), current.filter((p) => !moved.has(p.name)));
+  if (unasked.length > 0) {
+    return { blocker: `${unasked.join("; ")}; restore the toolchains config, or resume with ${hint} to re-pin it` };
   }
+  if (toolchainDifferences(pinned, current).length === 0) return unchanged;
   return {
     ...(current.length > 0 ? { pins: current } : {}),
     transition: { from: [...pinned], to: current, generation: state.generation, at: new Date().toISOString() },

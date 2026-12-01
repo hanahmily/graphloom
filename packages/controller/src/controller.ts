@@ -300,7 +300,7 @@ export interface ResumeRequest {
   /**
    * The run's toolchains as the composition root resolved them for this resume
    * (docs/design-toolchains.md). A difference from the pin stops the run
-   * (`toolchain pin mismatch`) unless `update` says the operator moved it, which
+   * (`toolchain pin mismatch`) unless `moved` names it as the operator's move, which
    * is recorded in `toolchainTransitions`. Absent: the pins are not checked.
    */
   toolchains?: ToolchainRequest;
@@ -696,7 +696,7 @@ export function createController(): Controller {
     },
 
     async resume(request: ResumeRequest): Promise<RunReport> {
-      if (request.managed?.automatic === true && (request.reconciled === true || request.approval !== undefined || request.upgrade !== undefined || request.updatePlugin === true || request.updateExecutors === true || request.supervisorPin !== undefined || request.toolchains?.update === true)) {
+      if (request.managed?.automatic === true && (request.reconciled === true || request.approval !== undefined || request.upgrade !== undefined || request.updatePlugin === true || request.updateExecutors === true || request.supervisorPin !== undefined || (request.toolchains?.moved?.length ?? 0) > 0)) {
         throw new Error("automatic managed resume cannot apply operator remedies");
       }
       const stateDir = await resolveStateDir(request.runRef, request.stateRoot);

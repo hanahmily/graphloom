@@ -18,7 +18,7 @@ import { observeOwnedRun } from "./hub-observe.js";
 import { cleanupOwnedRun } from "./hub-runtime.js";
 import { approvalFlags } from "./approval-flags.js";
 import { createCliRunner } from "./cli-runner.js";
-import { applyToolchains, describePins, resolveTaskToolchains, resumeToolchainRequest, taskToolchainsOf, toolchainFlags } from "./toolchains.js";
+import { applyRehearsalToolchains, applyToolchains, describePins, resolveTaskToolchains, resumeToolchainRequest, taskToolchainsOf, toolchainFlags } from "./toolchains.js";
 import { harnessRepairDeps, resolveBundlePath, resolveBundlePathForResume } from "./repair-config.js";
 import { switchModelTarget } from "./switch-model.js";
 import { check, evaluateKeptRehearsal, keptRehearsalRunner, probe, recordScenario, rehearse, rehearseManaged, rehearseStopAt, replay, resumeRehearsal } from "./rehearsal.js";
@@ -787,18 +787,9 @@ async function skillsCommand(args: string[]): Promise<number> {
   return 1;
 }
 
-/**
- * A rehearsal's toolchains (docs/design-toolchains.md): put on PATH when they resolve, never pinned (a rehearsal's
- * run is the stand-ins'). One that does not resolve refuses a rehearsal whose commands run for real, and is only
- * noted for one whose commands are stubbed, since no command that needs it runs.
- */
+/** A rehearsal's toolchains, from its task file (docs/design-toolchains.md). */
 async function rehearsalToolchains(taskPath: string, commands: "stub" | "run" | undefined): Promise<void> {
-  try {
-    applyToolchains(await resolveTaskToolchains(await taskToolchainsOf(taskPath)));
-  } catch (err) {
-    if (commands === "run") throw err;
-    console.error(`toolchains: not applied (${err instanceof Error ? err.message : String(err)}); the stubbed commands do not need them`);
-  }
+  await applyRehearsalToolchains(await taskToolchainsOf(taskPath), commands);
 }
 
 function requireCommandsMode(args: string[]): "stub" | "run" | undefined {

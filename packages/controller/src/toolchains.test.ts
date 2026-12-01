@@ -77,6 +77,14 @@ describe("a task's toolchains", () => {
     expect(intakeToolchains({}, [])).toBeUndefined();
   });
 
+  it("authorizes only the toolchains a move names: another one's drift still stops the run", () => {
+    const node = { name: "node", version: "24.22.3", dir: "/n" };
+    const state = { toolchains: [go("/a"), node], generation: 2 };
+    const drifted = resumeToolchains(state, { pins: [{ ...go("/c"), version: "1.27.5" }, { ...node, dir: "/elsewhere" }], moved: ["go"] });
+    expect(drifted).toEqual({ blocker: expect.stringContaining("node is pinned to 24.22.3 at /n, but resolves to 24.22.3 at /elsewhere") });
+    expect(resumeToolchains(state, { pins: [{ ...go("/c"), version: "1.27.5" }, node], moved: ["go"] })).toMatchObject({ transition: { from: [go("/a"), node] } });
+  });
+
   it("on resume keeps an agreeing pin, stops on a difference nobody asked for, and records an operator's move", () => {
     const state = { toolchains: [go("/a")], generation: 3 };
     expect(resumeToolchains(state, undefined)).toEqual({ pins: [go("/a")] });
@@ -87,7 +95,7 @@ describe("a task's toolchains", () => {
     expect(resumeToolchains(state, { pins: [], problems: ["pinned go 1.27.4 at /a: the directory does not exist"] })).toEqual({
       blocker: expect.stringMatching(/^pinned go 1.27.4 at \/a: the directory does not exist; restore it/),
     });
-    const moved = resumeToolchains(state, { pins: [{ ...go("/c"), version: "1.27.5" }], update: true });
+    const moved = resumeToolchains(state, { pins: [{ ...go("/c"), version: "1.27.5" }], moved: ["go"] });
     expect(moved).toMatchObject({ pins: [{ name: "go", version: "1.27.5", dir: "/c" }], transition: { from: [go("/a")], to: [{ name: "go", version: "1.27.5", dir: "/c" }], generation: 3 } });
   });
 
@@ -110,7 +118,7 @@ describe("a task's toolchains", () => {
     expect(mismatch.blocker).toContain("--toolchain go=1.27.4");
     expect(classifyStop(await loadRunState(report.stateDir))).toMatchObject({ retryable: true, kind: "rechecked on resume" });
 
-    const moved = await controller.resume({ runRef: report.stateDir, runner, toolchains: { pins: [{ ...go("/opt/go1.27.5"), version: "1.27.5" }], update: true } });
+    const moved = await controller.resume({ runRef: report.stateDir, runner, toolchains: { pins: [{ ...go("/opt/go1.27.5"), version: "1.27.5" }], moved: ["go"] } });
     expect(moved.status).toBe("succeeded");
     const after = await loadRunState(report.stateDir);
     expect(after.toolchains).toEqual([{ name: "go", version: "1.27.5", dir: "/opt/go1.27.5" }]);

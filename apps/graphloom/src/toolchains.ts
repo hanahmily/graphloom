@@ -161,8 +161,8 @@ export async function taskToolchainsOf(taskPath: string): Promise<Record<string,
 /**
  * A resume's toolchains: the run's pinned versions, with the operator's
  * `--toolchain` moves over them, resolved against the config as it is now.
- * Moves make it an update the controller records as a transition; without one
- * a resolved directory that differs from the pin stops the run instead.
+ * Only the moved toolchains may differ from the pin (the controller records the
+ * move as a transition); any other difference stops the run instead.
  */
 export async function resumeToolchainRequest(
   pinned: readonly ToolchainPin[],
@@ -170,7 +170,8 @@ export async function resumeToolchainRequest(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ToolchainRequest> {
   const wanted: Record<string, string> = { ...Object.fromEntries(pinned.map((p) => [p.name, p.version])), ...(moves ?? {}) };
-  if (Object.keys(wanted).length === 0) return { pins: [], ...(moves !== undefined ? { update: true } : {}) };
+  const moved = moves !== undefined ? { moved: Object.keys(moves).sort() } : {};
+  if (Object.keys(wanted).length === 0) return { pins: [], ...moved };
   let resolutions: ToolchainResolution[];
   try {
     const { file, config } = await loadToolchainsConfig(env);
@@ -185,7 +186,7 @@ export async function resumeToolchainRequest(
   const problems = resolutions.flatMap((r) => ("problem" in r ? [`pinned ${r.problem}`] : []));
   return {
     pins: resolutions.flatMap((r) => ("pin" in r ? [r.pin] : [])),
-    ...(moves !== undefined ? { update: true } : {}),
+    ...moved,
     ...(problems.length > 0 ? { problems } : {}),
   };
 }
@@ -263,6 +264,20 @@ export function appliedToolchainDirs(): readonly string[] {
 /** The directories a confined job must still read. */
 export function toolchainDirs(pins: readonly ToolchainPin[]): string[] {
   return pins.map((p) => p.dir);
+}
+
+/**
+ * A rehearsal's toolchains (docs/design-toolchains.md): put on PATH when they resolve, never pinned (a rehearsal's
+ * run is the stand-ins'), at its start and when a kept one continues. One that does not resolve refuses a rehearsal
+ * whose commands run for real, and is only noted for one whose commands are stubbed, since no command needs it.
+ */
+export async function applyRehearsalToolchains(requested: Readonly<Record<string, string>> | undefined, commands: "stub" | "run" | undefined): Promise<void> {
+  try {
+    applyToolchains(await resolveTaskToolchains(requested));
+  } catch (err) {
+    if (commands === "run") throw err;
+    console.error(`toolchains: not applied (${err instanceof Error ? err.message : String(err)}); the stubbed commands do not need them`);
+  }
 }
 
 /** `--toolchain <name>=<version>` flags (repeatable), by name. */

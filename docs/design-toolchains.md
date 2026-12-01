@@ -97,7 +97,8 @@ graphloom hub resume <submission> --toolchain go=1.27.5
 ```
 
 Each `--toolchain` replaces that toolchain's version (re-resolving it; the same
-version re-pins a moved directory), and the move is recorded in
+version re-pins a moved directory) and authorizes only the toolchains it names:
+another toolchain's drift still stops the run. The move is recorded in
 `toolchainTransitions` (from, to, generation, time). Like an executor update, it
 lifts a final stop: the run runs again. An automatic hub continuation never moves
 toolchains.
@@ -123,9 +124,9 @@ process environment), coding-agent sessions and the supervisor (the harnesses ke
 minimal environment), and the supervisor's own commands. `graphloom session open`
 reads the run's pins and gives the opened agent the same environment. `check` and
 `doctor --task` run a task's environment checks on the toolchains that resolve, and
-a rehearsal applies them without pinning (a stubbed-commands rehearsal only notes
-one that does not resolve). Docker-confined command jobs run in their image and are
-not affected.
+a rehearsal applies them without pinning, again when a kept one continues (a
+stubbed-commands rehearsal only notes one that does not resolve). Docker-confined
+command jobs run in their image and are not affected.
 
 Each run is its own process, under a hub as well, so two runs on different
 toolchains never share an environment, and the hub's own `PATH` (a drop-in pinned

@@ -99,7 +99,7 @@ import { hubMaintenanceRehearsalModule } from "@graphloom/executor-hub-maintenan
 import type { Runner } from "@graphloom/runner";
 import { probeHarnessCapabilities, type CapabilityProbeResult } from "./capability-probe.js";
 import { createCliRunner } from "./cli-runner.js";
-import { loadToolchainsConfig, resolveToolchains, toolchainEnvironment, type ToolchainResolution } from "./toolchains.js";
+import { applyRehearsalToolchains, loadToolchainsConfig, resolveToolchains, toolchainEnvironment, type ToolchainResolution } from "./toolchains.js";
 import { loadRunnerConfig, requireRunnerConfig } from "./runner-config.js";
 import type { RunnerConfig } from "./runner-config.js";
 
@@ -1009,6 +1009,8 @@ export async function resumeRehearsal(
   const scenarioText = await readFile(scenarioPath, "utf8");
   let scenario = JSON.parse(scenarioText) as RehearsalScenario;
   const saved = JSON.parse(await readFile(path.join(rehearsalRoot, REHEARSAL_OPTIONS_FILE), "utf8").catch(() => "{}")) as RehearsalHarnessOptions & { scenario?: string };
+  // The task's toolchains, as the rehearsal started with them, for the commands its continuation runs for real.
+  await applyRehearsalToolchains((raw as { intake?: { task?: { toolchains?: Record<string, string> } } }).intake?.task?.toolchains, saved.commands);
   // The script continues where the run left it: one decision per decide() call the run recorded, never from the first again.
   const start = scriptedDecisionsConsumed(raw.supervisorEpisodes);
   // An operator's answer the scenario rehearses continues it as the answer scripts (§4.4); the scenario file
