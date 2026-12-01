@@ -8,7 +8,7 @@ import type { TopologyDrawing } from './topology.js';
 type Node = MonitorTopology['nodes'][number];
 type Edge = MonitorTopology['edges'][number];
 type Point = { x: number; y: number };
-type Route = { id: string; points: Point[]; dashed?: boolean };
+type Route = { id: string; points: Point[]; dashed?: boolean; live?: boolean };
 interface Box { node: Node; label: string; marker: string; info: string; tags: string[]; onPath: boolean; side: boolean; w: number; x: number; y: number }
 
 /** At most this many back/skip edges are routed individually; more are folded into a labelled summary. */
@@ -61,7 +61,8 @@ function paint(canvas: Canvas, route: Route, cells: Point[]): void {
     const south = before.y > point.y || after.y > point.y;
     const west = before.x < point.x || after.x < point.x;
     const east = before.x > point.x || after.x > point.x;
-    let glyph = north && east ? '└' : north && west ? '┘' : south && east ? '┌' : south && west ? '┐' : west || east ? (route.dashed ? '┄' : '─') : (route.dashed ? '┆' : '│');
+    const g = route.live ? heavy : route.dashed ? dashed : light;
+    let glyph = north && east ? g.bl : north && west ? g.br : south && east ? g.tl : south && west ? g.tr : west || east ? g.h : g.v;
     if (i === cells.length - 1) glyph = point.x > before.x ? '►' : point.x < before.x ? '◄' : point.y > before.y ? '▼' : '▲';
     canvas.put(point.x, point.y, glyph);
   }
@@ -125,7 +126,9 @@ export function drawChain(panel: TopologyPanel, width: number): TopologyDrawing 
   const sideBoxes = supervisors.map(boxFor);
   const height = [...boxes, ...sideBoxes].some(box => box.info) ? 4 : 3;
   const styleOf = (box: Box): typeof light => box.node.entry === 'supervisor' ? (box.side ? dashedHeavy : dashed) : box.onPath ? heavy : light;
-  const linked = (i: number): boolean => { const a = pathIndex.get(chain[i]!.id); const b = pathIndex.get(chain[i + 1]!.id); return a !== undefined && b === a + 1; };
+  /** An edge is traversed when the live path steps directly from its source to its target. */
+  const traversed = (from: string, to: string): boolean => { const a = pathIndex.get(from); return a !== undefined && pathIndex.get(to) === a + 1; };
+  const linked = (i: number): boolean => traversed(chain[i]!.id, chain[i + 1]!.id);
 
   // Fold back/skip edges by default when they follow the implicit chain's every-earlier-stage pattern or are many.
   const backs = others.filter(edge => index.get(edge.to)! < index.get(edge.from)!);
@@ -147,7 +150,7 @@ export function drawChain(panel: TopologyPanel, width: number): TopologyDrawing 
         if (back.length) lines.push(back.length === earlier.length && back.every(id => earlier.includes(id)) && earlier.length > 1
           ? `↶ ${labelOf(node.id)} can return to any earlier stage (${names(back, labelOf)}).`
           : `↶ ${labelOf(node.id)} returns to: ${names(back, labelOf)}.`);
-        if (skip.length) lines.push(`↷ ${labelOf(node.id)} skips ahead to: ${names(skip, labelOf)}.`);
+        if (skip.length) lines.push(`↷ ${labelOf(node.id)} skips ahead to: ${skip.map(id => `${labelOf(id)}${traversed(node.id, id) ? ' (live path)' : ''}`).join(', ')}.`);
       }
     }
     lines.push('Folded edges keep their direction; each is listed in the inventory below.');
@@ -249,14 +252,14 @@ export function drawChain(panel: TopologyPanel, width: number): TopologyDrawing 
     if (route) {
       const routes: Route[] = arcs.map(arc => {
         const port = ports.get(arc.edge.id)!; const laneY = top - 1 - lanes.get(arc.edge.id)!;
-        return { id: arc.edge.id, points: [{ x: port.from, y: top - 1 }, { x: port.from, y: laneY }, { x: port.to, y: laneY }, { x: port.to, y: top - 1 }] };
+        return { id: arc.edge.id, live: traversed(arc.edge.from, arc.edge.to), points: [{ x: port.from, y: top - 1 }, { x: port.from, y: laneY }, { x: port.to, y: laneY }, { x: port.to, y: top - 1 }] };
       });
       const qualified = qualify(routes, canvas, p => p.y < tagRow || p.y >= top);
       if (!qualified) return undefined;
       for (const [value, cells] of qualified) {
         paint(canvas, value, cells);
         const from = boxes[index.get(others.find(edge => edge.id === value.id)!.from)!]!;
-        canvas.put(cells[0]!.x, top, styleOf(from).up);
+        canvas.put(cells[0]!.x, top, styleOf(from) === heavy ? (value.live ? '┻' : '┸') : '┴');
       }
     }
     for (const row of sideRows) {

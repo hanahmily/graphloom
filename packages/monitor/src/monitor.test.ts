@@ -217,7 +217,7 @@ describe('chain topology view', () => {
       "start · end                end
                        ┌───────────┐
                        ▼           │
-      ┏━━━━━━━━━━┓   ┏━━━━━━━┓   ┏━┻━━━━━━━━┓
+      ┏━━━━━━━━━━┓   ┏━━━━━━━┓   ┏━┸━━━━━━━━┓
       ┃ ✓ Triage ┃━━►┃ ✓ Fix ┃━━►┃ ✗ Review ┃
       ┃ v1 a1    ┃   ┃ v3 a2 ┃   ┃ v4 a2    ┃
       ┗━━━━━━━━━━┛   ┗━━━━━━━┛   ┗━━━━━━━━━━┛
@@ -261,6 +261,25 @@ describe('chain topology view', () => {
       ┗━━━━━━━━┛   ┗━━━━━━━━━┛   └────────┘"
     `);
     expect(drawing.notes?.join('\n')).not.toContain('Folded');
+  });
+
+  it('draws a traversed skip edge as part of the live path', async () => {
+    const frame = chainFrame({
+      revision: 'skip', source: 'declared', start: 'a', terminal: ['c'], current: 'c',
+      nodes: [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+      edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'bc', from: 'b', to: 'c' }, { id: 'ac', from: 'a', to: 'c' }],
+      path: [{ stageId: 'a', attempt: 1 }, { stageId: 'c', attempt: 1 }], sideVisit: null,
+    }, []);
+    const drawing = await drawTopology(topology(frame), 76);
+    expect(drawing.lines.join('\n')).toMatchInlineSnapshot(`
+      "start               end · current
+        ┏━━━━━━━━━━━━━━━━━━━┓
+        ┃                   ▼
+      ┏━┻━━━┓   ┌─────┐   ┏━━━━━┓
+      ┃ ◆ a ┃──►│ ○ b │──►┃ ◆ c ┃
+      ┃ a1  ┃   │     │   ┃ a1  ┃
+      ┗━━━━━┛   └─────┘   ┗━━━━━┛"
+    `);
   });
 
   it('still falls back to adjacency when a graph cannot be drawn', async () => {
