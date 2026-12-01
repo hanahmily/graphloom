@@ -46,7 +46,9 @@ export { manifestRepository, readTaskIntake, repositoryModeChange, type Reposito
 export { createPrivateRepository, PRIVATE_REPOSITORY_COMMIT, PRIVATE_REPOSITORY_DIRECTORY } from "./private-repository.js";
 export { deleteManagedRun, type DeleteOptions } from "./delete-run.js";
 export { removeTree } from "./remove-tree.js";
-export type { DurableRunState, RunStatus, IntakePin, SupervisorOutcomeRecord, TaskConfigPin, VersionRecord } from "./controller.js";
+export type { DurableRunState, RunStatus, IntakePin, SupervisorOutcomeRecord, TaskConfigPin, ToolchainPin, ToolchainRequest, ToolchainTransitionRecord, VersionRecord } from "./controller.js";
+export { TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type TaskFile } from "./intake.js";
+export { toolchainDifferences } from "./toolchains.js";
 export type { ContractOutcome } from "./controller.js";
 export type { SupervisorChoice, SupervisorFactory, SupervisorFactoryContext } from "./controller.js";
 export type { SupervisorSelectionRecord, SupervisorTransitionRecord } from "./state.js";

@@ -20,6 +20,7 @@ import { commandBinding, commandExecutorPackage, type CommandBindingOptions } fr
 import { githubBinding, githubExecutorPackage } from "@graphloom/executor-github";
 import { HUB_MAINTENANCE_READ_EXECUTOR_IDS, HUB_MAINTENANCE_WRITE_EXECUTOR_IDS, hubMaintenanceBinding, hubMaintenanceExecutorPackage } from "@graphloom/executor-hub-maintenance";
 import { enabledHarnesses, withoutLauncher, type HarnessName, type RunnerConfig } from "./runner-config.js";
+import { appliedToolchainDirs } from "./toolchains.js";
 
 const INSTALLED_HARNESSES: Record<HarnessName, string> = {
   "claude-code": claudeCodeHarnessModule,
@@ -58,6 +59,12 @@ export function createCliRunner(
    * recorded reads, touches no host, and needs no `hubMaintenance` grant (tests too).
    */
   hubMaintenanceModule?: string,
+  /**
+   * The run's toolchain directories (docs/design-toolchains.md), which confined jobs and agents read even under a
+   * sandbox that hides the home directory. Their `PATH` and variables are the process environment's, set before this;
+   * the default is what `applyToolchains` put there (a rehearsal's runners included).
+   */
+  toolchainDirs: readonly string[] = appliedToolchainDirs(),
 ): Runner {
   const fallback: Runner = {
     managed: {
@@ -76,7 +83,10 @@ export function createCliRunner(
   if (config === undefined) return fallback;
   if (config.allowUnrestricted !== true) throw new Error("CLI runner requires allowUnrestricted: true");
   // The host sockets bwrap-confined jobs and agents may still reach; none unless the operator listed them.
-  const hostSocketOptions = config.confinement?.exposeHostSockets !== undefined ? { exposeHostSockets: config.confinement.exposeHostSockets } : {};
+  const hostSocketOptions = {
+    ...(config.confinement?.exposeHostSockets !== undefined ? { exposeHostSockets: config.confinement.exposeHostSockets } : {}),
+    ...(toolchainDirs.length > 0 ? { toolchainDirs } : {}),
+  };
   const agents = new Map<HarnessName, Runner>(
     enabledHarnesses(config).map((harness) => [
       harness,

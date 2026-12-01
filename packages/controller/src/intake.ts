@@ -132,6 +132,13 @@ export interface TaskFile {
    * checks it names a commit; absent means `HEAD`.
    */
   base?: string;
+  /**
+   * Toolchains every process of the run gets first on `PATH`, by name and
+   * exact version (`go: 1.27.4`), docs/design-toolchains.md. The controller
+   * reads no meaning into either: the composition root resolves each against
+   * the operator's toolchains config and the run pins what it resolved to.
+   */
+  toolchains?: Record<string, string>;
 }
 
 /** Largest task config intake accepts: it travels on every plugin call. */
@@ -309,7 +316,7 @@ export interface IntakePin {
 
 export { IntakeError };
 
-/** Parse minimal task.yaml (graph / request [, repo] [, grants] [, budgets]); whether `repo` is needed is the bundle's say (`manifestRepository`). */
+/** Parse minimal task.yaml (graph / request [, repo] [, grants] [, budgets] [, toolchains]); whether `repo` is needed is the bundle's say (`manifestRepository`). */
 export function parseTaskYaml(text: string): TaskFile {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   let graph: string | undefined;
@@ -323,7 +330,10 @@ export function parseTaskYaml(text: string): TaskFile {
   let hostRepair: boolean | undefined;
   let inGrants = false;
   let inBudgets = false;
+  let inToolchains = false;
   const budgets: Partial<RunBudgets> = {};
+  const toolchains: Record<string, string> = {};
+  let toolchainsDeclared = false;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
@@ -334,12 +344,40 @@ export function parseTaskYaml(text: string): TaskFile {
     if (/^grants:\s*$/.test(line)) {
       inGrants = true;
       inBudgets = false;
+      inToolchains = false;
       continue;
     }
     if (/^budgets:\s*$/.test(line)) {
       inBudgets = true;
       inGrants = false;
+      inToolchains = false;
       continue;
+    }
+    if (/^toolchains:\s*$/.test(line)) {
+      if (toolchainsDeclared) throw new IntakeError("toolchains is declared twice");
+      toolchainsDeclared = true;
+      inToolchains = true;
+      inGrants = false;
+      inBudgets = false;
+      continue;
+    }
+    // Any other form (a flow map `toolchains: {go: 1.27.4}`) would otherwise be skipped, and the run would start without them.
+    if (/^toolchains:/.test(line)) throw new IntakeError("write toolchains as a block: `toolchains:` on its own line, then one `  go: 1.27.4` per toolchain");
+
+    if (inToolchains) {
+      const indented = /^( {2}|\t)([^\s:#]+):\s*(.+?)\s*$/.exec(line);
+      if (indented) {
+        const name = indented[2]!;
+        const version = unquote(indented[3]!);
+        if (!TOOLCHAIN_NAME.test(name)) throw new IntakeError(`toolchains: ${JSON.stringify(name)} is not a toolchain name (lower-case letters, digits and -)`);
+        if (!TOOLCHAIN_VERSION.test(version)) throw new IntakeError(`toolchains ${name}: ${JSON.stringify(version)} is not an exact version such as 1.27.4`);
+        if (Object.hasOwn(toolchains, name)) throw new IntakeError(`toolchains ${name} is declared twice`);
+        toolchains[name] = version;
+        continue;
+      }
+      // An indented line that is not `name: version` (`  node:` with no version) would otherwise end the block and drop it.
+      if (/^[ \t]/.test(line)) throw new IntakeError(`toolchains: ${JSON.stringify(line.trim())} is not \`name: version\` (such as \`go: 1.27.4\`)`);
+      inToolchains = false;
     }
 
     if (inBudgets) {
@@ -445,6 +483,10 @@ export function parseTaskYaml(text: string): TaskFile {
     if (config === "") throw new IntakeError("config must name a JSON file relative to the task file");
     task.config = config;
   }
+  if (toolchainsDeclared) {
+    if (Object.keys(toolchains).length === 0) throw new IntakeError("toolchains names none; list each as `  go: 1.27.4` under it, or remove it");
+    task.toolchains = { ...toolchains };
+  }
   if (base !== undefined) {
     if (base === "" || base.startsWith("-") || /\s/.test(base)) {
       throw new IntakeError(`base must name a commit of the repository (a hash, tag or branch), got ${JSON.stringify(base)}`);
@@ -453,6 +495,11 @@ export function parseTaskYaml(text: string): TaskFile {
   }
   return task;
 }
+
+/** A toolchain's name in a task file: what the operator's toolchains config keys it by. */
+export const TOOLCHAIN_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+/** An exact version: no path, no range. */
+export const TOOLCHAIN_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/;
 
 function parseBoolYaml(value: string): boolean {
   if (value === "true" || value === "yes" || value === "1") return true;

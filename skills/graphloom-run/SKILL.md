@@ -56,6 +56,10 @@ request: "Fix acme/widgets#42."                   # what to do; issue-fix names 
   started run.
 - A `budgets:` block overrides the profile's defaults key by key. Do not raise
   budgets "to be safe"; the defaults come from measured runs.
+- A repository that needs an exact Go or Node names it in a `toolchains:`
+  block (`  go: 1.27.4`, `  node: 24.22.3`), never a path: the operator maps
+  each version to its install directory in `~/.config/graphloom/toolchains.json`,
+  and `graphloom check` fails, naming the configured versions, when one is not.
 - **Paths:** `repo` and `config` are relative to the task file. The run's state
   goes to `<repo>/graphloom-state/<run>` and its worktree to
   `<repo>/graphloom/<run>` on branch `graphloom/<run>`, created from the

@@ -30,7 +30,7 @@ export function rehearsalNeeds(check: DoctorCheck, rehearsal: HubRehearsal): boo
   if (check.section === "host") return true;
   if (check.section !== "task") return false;
   if (check.name === "plugin") return true;
-  return check.name.startsWith("environment ") && rehearsal.commands === "run";
+  return (check.name.startsWith("environment ") || check.name.startsWith("toolchain ")) && rehearsal.commands === "run";
 }
 
 /** The preflight's verdict on the hub's doctor report for a submission (a rehearsal when `rehearsal` is given). */

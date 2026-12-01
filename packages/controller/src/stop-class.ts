@@ -57,7 +57,7 @@ export const CONTROLLER_STOP_CLASSES: readonly ControllerStopClass[] = [
   { reason: /^plugin host(?::| restart failed)/, retryable: true, kind: "plugin host failure" },
   { reason: /^environment (?:check failed|preparation failed|changed)$/, retryable: true, kind: "environment" },
   {
-    reason: /^(?:worktree mismatch|pin mismatch|executor pin mismatch|reconcile required|repair rehydration required|delivery changed after acceptance)$/,
+    reason: /^(?:worktree mismatch|pin mismatch|executor pin mismatch|toolchain pin mismatch|reconcile required|repair rehydration required|delivery changed after acceptance)$/,
     retryable: true,
     kind: "rechecked on resume",
   },
@@ -124,10 +124,11 @@ function grantChange(before: StopMark["executorGrants"], after: StopMark["execut
 }
 
 /** What changed since `mark` that a final stop depends on, or undefined when nothing did. */
-export function changeSinceStop(mark: StopMark, now: { pluginUpdated: boolean; executorsUpdated?: boolean; approval?: string; mark: StopMark }): string | undefined {
+export function changeSinceStop(mark: StopMark, now: { pluginUpdated: boolean; executorsUpdated?: boolean; toolchainsUpdated?: boolean; approval?: string; mark: StopMark }): string | undefined {
   if (now.approval !== undefined) return now.approval;
   if (now.pluginUpdated) return "the operator updated the plugin";
   if (now.executorsUpdated === true) return "the operator updated the executors";
+  if (now.toolchainsUpdated === true) return "the operator moved the run's toolchains";
   if (now.mark.activeVersion !== mark.activeVersion) return `the active version changed from ${mark.activeVersion} to ${now.mark.activeVersion}`;
   if (now.mark.manifestDigest !== mark.manifestDigest || now.mark.entryDigest !== mark.entryDigest) return "the plugin bundle changed";
   if (now.mark.candidateDigest !== mark.candidateDigest) return "the workspace change differs from the one the run stopped on";
@@ -148,7 +149,7 @@ export function changeSinceStop(mark: StopMark, now: { pluginUpdated: boolean; e
 }
 
 export const FINAL_STOP_HELD_REMEDY =
-  "kept stopped on the same blocker: nothing the stop depends on (plugin, executors, executor grants, active version, workspace change, budgets, GraphLoom build) changed since";
+  "kept stopped on the same blocker: nothing the stop depends on (plugin, executors, executor grants, toolchains, active version, workspace change, budgets, GraphLoom build) changed since";
 
 export type ResumeDecision =
   /** Run again: the stop was retryable, answered by the resume, or something it depends on changed. */
@@ -163,7 +164,7 @@ export type ResumeDecision =
  */
 export function decideResume(
   state: DurableRunState,
-  now: { pluginUpdated: boolean; executorsUpdated?: boolean; approval?: string; mark: StopMark },
+  now: { pluginUpdated: boolean; executorsUpdated?: boolean; toolchainsUpdated?: boolean; approval?: string; mark: StopMark },
 ): ResumeDecision {
   const previous = classifyStop(state);
   const mark = state.stopMark;

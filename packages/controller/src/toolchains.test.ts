@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, it } from "vitest";
+import { createScriptedRunner } from "@graphloom/runner";
+import { createController, IntakeError, loadRunState, parseTaskYaml, saveRunState } from "./index.js";
+import { classifyStop } from "./stop-class.js";
+import { intakeToolchains, resumeToolchains } from "./toolchains.js";
+
+const execFileAsync = promisify(execFile);
+
+const PLUGIN = `
+export function createGraph() {
+  return {
+    describe() {
+      return { graphId: "tc", version: "1.0.0", stages: [{ id: "s", name: "S", requirementIds: [] }], requirements: [], defaultValidators: [] };
+    },
+    advance() { return { action: { type: "stop", stop: { reason: "complete", blocker: "none" } }, reason: "nothing to do" }; },
+  };
+}
+`;
+
+const temps: string[] = [];
+afterEach(async () => {
+  while (temps.length > 0) await rm(temps.pop()!, { recursive: true, force: true });
+});
+
+async function makeEnv(toolchains: string) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "gl-toolchains-"));
+  temps.push(dir);
+  const repo = path.join(dir, "repo");
+  await mkdir(repo);
+  const git = async (...args: string[]) => (await execFileAsync("git", args, { cwd: repo })).stdout.trim();
+  await git("init", "-q", "-b", "main");
+  await git("-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "init");
+  const bundle = path.join(dir, "plugins", "tc");
+  await mkdir(bundle, { recursive: true });
+  await writeFile(path.join(bundle, "index.mjs"), PLUGIN);
+  await writeFile(path.join(bundle, "graphloom.manifest.json"), JSON.stringify({ graphId: "tc", version: "1.0.0", sdkProtocol: 1, entryPoints: { createGraph: "./index.mjs" } }));
+  const taskPath = path.join(dir, "task.yaml");
+  await writeFile(taskPath, `graph: tc\nrepo: ./repo\n${toolchains}request: Nothing.\n`);
+  return { dir, taskPath, stateRoot: path.join(dir, "state") };
+}
+
+const go = (dir: string) => ({ name: "go", version: "1.27.4", dir });
+
+describe("a task's toolchains", () => {
+  it("parses a toolchains block of exact versions", () => {
+    const task = parseTaskYaml("graph: g\nrepo: r\ntoolchains:\n  go: 1.27.4\n  node: \"24.22.3\"\nrequest: go\n");
+    expect(task.toolchains).toEqual({ go: "1.27.4", node: "24.22.3" });
+    expect(task.request).toBe("go");
+    expect(parseTaskYaml("graph: g\nrepo: r\nrequest: go\n").toolchains).toBeUndefined();
+  });
+
+  it("refuses a path, a range, a flow map, an empty block and a name given twice", () => {
+    expect(() => parseTaskYaml("graph: g\ntoolchains:\n  go: ../../bin\nrequest: go\n")).toThrow(/not an exact version/);
+    expect(() => parseTaskYaml("graph: g\ntoolchains:\n  go: \">=1.27\"\nrequest: go\n")).toThrow(/not an exact version/);
+    expect(() => parseTaskYaml("graph: g\ntoolchains: {go: 1.27.4}\nrequest: go\n")).toThrow(/as a block/);
+    // An entry that is not `name: version` is refused, never dropped with the rest of the block.
+    expect(() => parseTaskYaml("graph: g\ntoolchains:\n  go: 1.27.4\n  node:\nrequest: go\n")).toThrow(/"node:" is not `name: version`/);
+    expect(() => parseTaskYaml("graph: g\ntoolchains:\nrequest: go\n")).toThrow(/names none/);
+    expect(() => parseTaskYaml("graph: g\ntoolchains:\n  go: 1.27.4\n  go: 1.26.9\nrequest: go\n")).toThrow(/declared twice/);
+    expect(() => parseTaskYaml("graph: g\ntoolchains:\n  Go/x: 1.27.4\nrequest: go\n")).toThrow(IntakeError);
+  });
+
+  it("pins exactly the task's toolchains at intake, and refuses any other set", () => {
+    const task = { toolchains: { go: "1.27.4" } };
+    expect(intakeToolchains(task, [go("/opt/go1.27.4")])).toEqual([go("/opt/go1.27.4")]);
+    expect(() => intakeToolchains(task, [])).toThrow(/declares toolchains go 1.27.4, but the run was given none/);
+    expect(() => intakeToolchains(task, [{ ...go("/opt/go"), version: "1.27.0" }])).toThrow(IntakeError);
+    expect(() => intakeToolchains({}, [go("/opt/go")])).toThrow(/declares toolchains none/);
+    expect(intakeToolchains({}, [])).toBeUndefined();
+  });
+
+  it("authorizes only the toolchains a move names: another one's drift still stops the run", () => {
+    const node = { name: "node", version: "24.22.3", dir: "/n" };
+    const state = { toolchains: [go("/a"), node], generation: 2 };
+    const drifted = resumeToolchains(state, { pins: [{ ...go("/c"), version: "1.27.5" }, { ...node, dir: "/elsewhere" }], moved: ["go"] });
+    expect(drifted).toEqual({ blocker: expect.stringContaining("node is pinned to 24.22.3 at /n, but resolves to 24.22.3 at /elsewhere") });
+    expect(resumeToolchains(state, { pins: [{ ...go("/c"), version: "1.27.5" }, node], moved: ["go"] })).toMatchObject({ transition: { from: [go("/a"), node] } });
+  });
+
+  it("on resume keeps an agreeing pin, stops on a difference nobody asked for, and records an operator's move", () => {
+    const state = { toolchains: [go("/a")], generation: 3 };
+    expect(resumeToolchains(state, undefined)).toEqual({ pins: [go("/a")] });
+    expect(resumeToolchains(state, { pins: [go("/a")] })).toEqual({ pins: [go("/a")] });
+    const stopped = resumeToolchains(state, { pins: [go("/b")] });
+    expect(stopped).toEqual({ blocker: expect.stringContaining("go is pinned to 1.27.4 at /a, but resolves to 1.27.4 at /b") });
+    expect((stopped as { blocker: string }).blocker).toContain("--toolchain go=1.27.4");
+    expect(resumeToolchains(state, { pins: [], problems: ["pinned go 1.27.4 at /a: the directory does not exist"] })).toEqual({
+      blocker: expect.stringMatching(/^pinned go 1.27.4 at \/a: the directory does not exist; restore it/),
+    });
+    const moved = resumeToolchains(state, { pins: [{ ...go("/c"), version: "1.27.5" }], moved: ["go"] });
+    expect(moved).toMatchObject({ pins: [{ name: "go", version: "1.27.5", dir: "/c" }], transition: { from: [go("/a")], to: [{ name: "go", version: "1.27.5", dir: "/c" }], generation: 3 } });
+  });
+
+  it("records the pins on the run, and a resume on another directory stops as a toolchain pin mismatch until the operator moves it", async () => {
+    const env = await makeEnv("toolchains:\n  go: 1.27.4\n");
+    const controller = createController();
+    const runner = createScriptedRunner({ jobs: [] });
+    await expect(controller.run({ taskPath: env.taskPath, stateRoot: env.stateRoot, runner, toolchains: [] })).rejects.toThrow(/declares toolchains go 1.27.4/);
+    const report = await controller.run({ taskPath: env.taskPath, stateRoot: env.stateRoot, runner, toolchains: [go("/opt/go1.27.4")] });
+    expect(report.status).toBe("succeeded");
+    const state = await loadRunState(report.stateDir);
+    expect(state.toolchains).toEqual([go("/opt/go1.27.4")]);
+    expect((await controller.inspect(report.stateDir)).toolchains).toEqual([go("/opt/go1.27.4")]);
+
+    // Resume as if it had stopped: a different directory for the same version is not taken silently.
+    await saveRunState({ ...state, status: "stopped", stopReason: "operator stop" });
+    const mismatch = await controller.resume({ runRef: report.stateDir, runner, toolchains: { pins: [go("/elsewhere")] } });
+    expect(mismatch.status).toBe("stopped");
+    expect(mismatch.stopReason).toBe("toolchain pin mismatch");
+    expect(mismatch.blocker).toContain("--toolchain go=1.27.4");
+    expect(classifyStop(await loadRunState(report.stateDir))).toMatchObject({ retryable: true, kind: "rechecked on resume" });
+
+    const moved = await controller.resume({ runRef: report.stateDir, runner, toolchains: { pins: [{ ...go("/opt/go1.27.5"), version: "1.27.5" }], moved: ["go"] } });
+    expect(moved.status).toBe("succeeded");
+    const after = await loadRunState(report.stateDir);
+    expect(after.toolchains).toEqual([{ name: "go", version: "1.27.5", dir: "/opt/go1.27.5" }]);
+    expect(after.toolchainTransitions).toEqual([expect.objectContaining({ from: [go("/opt/go1.27.4")], to: [{ name: "go", version: "1.27.5", dir: "/opt/go1.27.5" }] })]);
+  });
+});

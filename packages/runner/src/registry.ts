@@ -127,6 +127,11 @@ export interface ChildExecutorRunnerOptions {
   /** Host control socket groups a bwrap-confined job may reach (runner config `confinement.exposeHostSockets`); default none. */
   exposeHostSockets?: readonly HostSocketGroup[];
   /**
+   * The run's toolchain directories (docs/design-toolchains.md): a confined job reads them, read-only, even
+   * under a sandbox that hides the home directory, and they keep /tmp shared when they live under it.
+   */
+  toolchainDirs?: readonly string[];
+  /**
    * Run the executor under Node's permission model: it may read only its own
    * package and dependencies, and cannot write files, spawn processes or
    * workers, or load native addons. Network access is not restricted.
@@ -650,6 +655,7 @@ export function createChildExecutorRunner(
           ...(override !== undefined ? [override.root] : []),
           checkCwd,
           ...(operatorGo !== undefined ? [operatorGo.modCache] : []),
+          ...(options.toolchainDirs ?? []),
         ]);
       return checkInWorker({
         args: override !== undefined ? sandboxArgs(entry) : nodeArgs,
@@ -744,6 +750,7 @@ export function createChildExecutorRunner(
               // A hidden home must still show the executor's packages and what they import, and the agent CLIs it starts.
               ...(own?.kind === "bwrap" ? [...packageClosure([workerModule, entry]), ...agentExecutables(launch.env)] : []),
               process.execPath, workerModule, entry, ...(sourceRoot !== undefined ? [sourceRoot] : []), ...(override !== undefined ? [override.root] : []), cwd,
+              ...(options.toolchainDirs ?? []),
             ],
             ...(own?.kind === "bwrap" ? { sandbox: own } : {}),
             keepUserState: options.ownState !== undefined,

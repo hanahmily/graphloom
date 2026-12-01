@@ -116,6 +116,8 @@ export interface HubResumeRemedy {
   upgrade?: boolean;
   supervisor?: string;
   reason?: string;
+  /** `--toolchain <name>=<version>`: move the run's toolchains (docs/design-toolchains.md). */
+  toolchains?: Record<string, string>;
   /**
    * Set by the hub service, never by a client: with `updatePlugin`, the bundle the
    * operator's plugin link resolved to when the hub accepted the resume.

@@ -25,6 +25,12 @@ the task) that the CLI validates and executes. It never runs a command.
 One execution of a task, with pinned inputs, an isolated workspace, evidence,
 and finite resources.
 
+**Toolchain pin**:
+A toolchain (Go, Node) and exact version a task names, resolved through the
+operator's toolchains config to an install directory and recorded on the run;
+every process of the run gets it first on `PATH`, and only an operator's
+`resume --toolchain` moves it.
+
 **Hub**:
 The operator's coordinator for admitting queued runs to a shared concurrency
 limit, observing them, and scheduling their continuation.
