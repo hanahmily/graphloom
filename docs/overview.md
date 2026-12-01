@@ -215,9 +215,9 @@ crashes; filesystem and execution scopes require host enforcement.
   queue, a configurable concurrent-run limit, progress and usage observations,
   and bounded automatic resume of eligible runs.
 - [Per-run toolchains](design-toolchains.md) (implemented): a task names the
-  Go and Node versions its run needs (`toolchains:`), the operator's toolchains
-  config maps each to its install directory, and every process of the run gets
-  them first on `PATH`, pinned for its resumes; runs on one hub may differ.
+  Go, Java and Node versions its run needs (`toolchains:`), the operator's
+  toolchains config maps each to its install directory, and every process of the
+  run gets them first on `PATH`, pinned for its resumes; runs on one hub may differ.
 - [Monitoring panels](design-monitor-panels.md): independently
   renderable topology, progress, usage and execution details for terminals and
   coding-agent chats; ANSI terminal views and optional native static HAPI colors

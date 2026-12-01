@@ -16,7 +16,7 @@ import { IntakeError, parseTaskYaml, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type Too
 export const TOOLCHAINS_CONFIG_ENV = "GRAPHLOOM_TOOLCHAINS_CONFIG";
 
 /** The toolchains GraphLoom knows how to put on a run's PATH. */
-export const TOOLCHAIN_KINDS = ["go", "node"] as const;
+export const TOOLCHAIN_KINDS = ["go", "java", "node"] as const;
 export type ToolchainKind = (typeof TOOLCHAIN_KINDS)[number];
 
 /** Each kind's versions, each mapped to its absolute install directory. */
@@ -57,7 +57,7 @@ export async function loadToolchainsConfig(env: NodeJS.ProcessEnv = process.env)
   return { file, config: parseToolchainsConfig(value, file, env.HOME ?? os.homedir()) };
 }
 
-/** `{ "go": { "1.27.4": "~/go1.27.4" }, "node": { "24.22.3": "~/.nvm/versions/node/v24.22.3" } }`, directories absolute or `~/`. */
+/** `{ "go": { "1.27.4": "~/go1.27.4" }, "java": { "25.0.4": "~/graalvm-jdk-25" }, "node": { "24.22.3": "~/.nvm/versions/node/v24.22.3" } }`, directories absolute or `~/`. */
 export function parseToolchainsConfig(value: unknown, source = "toolchains config", home: string = os.homedir()): ToolchainsConfig {
   if (!isObject(value)) throw new ToolchainError(`${source}: expected an object of toolchain to versions`);
   const config: ToolchainsConfig = {};
@@ -111,7 +111,8 @@ export type ToolchainResolution =
 /**
  * Resolves each requested toolchain against the config and checks that the
  * directory holds that exact version: `<dir>/bin/go version` must report
- * `go<version>`, `<dir>/bin/node --version` `v<version>`.
+ * `go<version>`, `<dir>/bin/java -version` (on stderr) `version "<version>"`,
+ * `<dir>/bin/node --version` `v<version>`.
  */
 export async function resolveToolchains(
   requested: Readonly<Record<string, string>>,
@@ -122,7 +123,7 @@ export async function resolveToolchains(
     const version = requested[name]!;
     if (!isKind(name)) return { name, version, problem: `toolchain ${name} is not one GraphLoom puts on PATH (${TOOLCHAIN_KINDS.join(", ")})` };
     if (config === undefined) {
-      return { name, version, problem: `the task needs ${name} ${version}, but there is no toolchains config (${file}); map each version to its install directory there, e.g. {"${name}": {"${version}": "${name === "go" ? `~/go${version}` : `~/.nvm/versions/node/v${version}`}"}}` };
+      return { name, version, problem: `the task needs ${name} ${version}, but there is no toolchains config (${file}); map each version to its install directory there, e.g. {"${name}": {"${version}": "${exampleDir(name, version)}"}}` };
     }
     const dir = config[name]?.[version];
     if (dir === undefined) return { name, version, problem: `${name} ${version} is not in the toolchains config ${file} (${name}: ${configured(config, name)})` };
@@ -133,6 +134,11 @@ export async function resolveToolchains(
       return { name, version, problem: `${name} ${version} at ${dir}: ${err instanceof Error ? err.message : String(err)}` };
     }
   }));
+}
+
+/** An example install directory for the no-config refusal. */
+function exampleDir(kind: ToolchainKind, version: string): string {
+  return kind === "go" ? `~/go${version}` : kind === "java" ? `~/jdk-${version}` : `~/.nvm/versions/node/v${version}`;
 }
 
 /** The pins, or a ToolchainError naming every toolchain that does not resolve. */
@@ -193,24 +199,34 @@ export async function resumeToolchainRequest(
 
 const VERIFY_TIMEOUT_MS = 10_000;
 
-/** Runs the toolchain's own binary, with nothing that could make it switch or download, and returns its first line. */
+/** Runs the toolchain's own binary, with nothing that could make it switch or download, and returns the line naming its version. */
 export async function verifyToolchain(kind: ToolchainKind, version: string, dir: string): Promise<string> {
   const info = await stat(dir).catch(() => undefined);
   if (info === undefined || !info.isDirectory()) throw new Error("the directory does not exist");
   const bin = path.join(dir, "bin", kind);
-  const args = kind === "go" ? ["version"] : ["--version"];
+  const args = kind === "go" ? ["version"] : kind === "java" ? ["-version"] : ["--version"];
   const env: NodeJS.ProcessEnv = {
     PATH: `${path.join(dir, "bin")}${path.delimiter}${process.env.PATH ?? ""}`,
     HOME: process.env.HOME ?? os.homedir(),
     ...(kind === "go" ? { GOROOT: dir, GOTOOLCHAIN: "local" } : {}),
+    ...(kind === "java" ? { JAVA_HOME: dir } : {}),
   };
-  const out = await new Promise<string>((resolve, reject) => {
-    execFile(bin, args, { env, cwd: os.tmpdir(), timeout: VERIFY_TIMEOUT_MS, maxBuffer: 64 * 1024 }, (error, stdout) => {
+  const { stdout, stderr } = await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+    execFile(bin, args, { env, cwd: os.tmpdir(), timeout: VERIFY_TIMEOUT_MS, maxBuffer: 64 * 1024 }, (error, out, err) => {
       if (error) reject(new Error(`${bin} ${args.join(" ")} failed: ${error.message.split("\n")[0]}`));
-      else resolve(stdout);
+      else resolve({ stdout: out, stderr: err });
     });
   });
-  const line = out.trim().split("\n")[0]?.trim() ?? "";
+  if (kind === "java") {
+    // `java -version` writes to stderr: `openjdk version "25.0.4" 2026-...` or `java version "25.0.4" ...`, possibly after a
+    // `Picked up JAVA_TOOL_OPTIONS` note; the quoted version must be exactly the pinned one.
+    const lines = stderr.split("\n").map((l) => l.trim());
+    const line = lines.find((l) => /^\S+ version "[^"]*"/.test(l)) ?? lines.find((l) => l !== "") ?? "";
+    const reported = /^\S+ version "([^"]*)"/.exec(line)?.[1];
+    if (reported !== version) throw new Error(`${bin} -version reports ${JSON.stringify(line.slice(0, 200))}, not version "${version}"`);
+    return line;
+  }
+  const line = stdout.trim().split("\n")[0]?.trim() ?? "";
   const ok = kind === "go" ? new RegExp(`^go version go${escapeRegExp(version)}(?:\\s|$)`).test(line) : line === `v${version}`;
   if (!ok) throw new Error(`${bin} ${args.join(" ")} reports ${JSON.stringify(line.slice(0, 200))}, not ${kind === "go" ? `go${version}` : `v${version}`}`);
   return line;
@@ -223,8 +239,9 @@ function escapeRegExp(text: string): string {
 /**
  * The environment a run's processes get: each toolchain's `bin` first on
  * `PATH` (in name order), and for Go `GOROOT` and `GOTOOLCHAIN=local` (the
- * pinned Go, never one it would download for a newer `go.mod`), for Node
- * `COREPACK_ENABLE_DOWNLOAD_PROMPT=0`. No pins: `env` unchanged.
+ * pinned Go, never one it would download for a newer `go.mod`), for Java
+ * `JAVA_HOME`, for Node `COREPACK_ENABLE_DOWNLOAD_PROMPT=0`. No pins: `env`
+ * unchanged.
  */
 export function toolchainEnvironment(pins: readonly ToolchainPin[], env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   if (pins.length === 0) return env;
@@ -235,6 +252,8 @@ export function toolchainEnvironment(pins: readonly ToolchainPin[], env: NodeJS.
     if (pin.name === "go") {
       out.GOROOT = pin.dir;
       out.GOTOOLCHAIN = "local";
+    } else if (pin.name === "java") {
+      out.JAVA_HOME = pin.dir;
     } else if (pin.name === "node") {
       out.COREPACK_ENABLE_DOWNLOAD_PROMPT = "0";
     }

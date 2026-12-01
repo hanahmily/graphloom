@@ -23,13 +23,14 @@ names):
 ```json
 {
   "go":   { "1.26.9": "~/go1.26.9", "1.27.4": "~/go1.27.4" },
+  "java": { "25.0.4": "~/graalvm-jdk-25" },
   "node": { "24.6.0": "~/.nvm/versions/node/v24.6.0", "24.22.3": "~/.nvm/versions/node/v24.22.3" }
 }
 ```
 
 Directories are absolute or `~/`. A version is an exact one (`1.27.4`, not
-`1.27` or `>=1.27`). Only kinds GraphLoom knows how to compose are accepted: `go`
-and `node`. There is no discovery of conventional install directories: what a run
+`1.27` or `>=1.27`). Only kinds GraphLoom knows how to compose are accepted: `go`,
+`java` and `node`. There is no discovery of conventional install directories: what a run
 may put first on its `PATH` stays an explicit grant.
 
 The file is separate from the runner config on purpose. A hub submission pins the
@@ -48,6 +49,7 @@ repo: ./repo
 config: profile.json
 toolchains:
   go: 1.27.4
+  java: 25.0.4
   node: 24.22.3
 request: |
   ...
@@ -61,7 +63,7 @@ Only the task declares toolchains. A plugin does not: a plugin that read version
 from the repository (a pins file, `.nvmrc`) would need a command to run before the
 run's environment exists, and choosing the toolchain is the operator's call for a
 task, as choosing the repository is. A plugin keeps verifying what it needs with
-its `environment.checks` (`go version`, `node --version`), which now run on the
+its `environment.checks` (`go version`, `java -version`, `node --version`), which now run on the
 pinned toolchains; the issue-fix profile's checks are unchanged.
 
 ## 3. Resolution and pin
@@ -69,7 +71,10 @@ pinned toolchains; the issue-fix profile's checks are unchanged.
 Before a run starts, the CLI resolves each requested toolchain against the config
 and checks that the directory holds that exact version: `<dir>/bin/go version`
 must report `go<version>` (run with `GOTOOLCHAIN=local`, so it cannot switch or
-download), and `<dir>/bin/node --version` must print `v<version>`. A version the
+download), `<dir>/bin/java -version` must name exactly that version in the quoted
+version of the line it writes to stderr (`openjdk version "25.0.4" 2026-...` or
+`java version "25.0.4" ...`, so `25.0.4` matches neither `25.0.4.1` nor `25`; run
+with `JAVA_HOME=<dir>`), and `<dir>/bin/node --version` must print `v<version>`. A version the
 config does not map refuses the run with the versions it does map:
 
 ```text
@@ -113,6 +118,8 @@ before it builds its runner, so everything the run starts inherits them:
 - a Go pin sets `GOROOT` to its directory and `GOTOOLCHAIN=local`: the pinned Go is
   used even where `go.mod` asks for a newer one, which then fails visibly instead of
   downloading another;
+- a Java pin sets `JAVA_HOME` to its directory, so build tools (Gradle, Maven) that
+  read it use the pinned JDK, not the one the hub's environment names;
 - a Node pin sets `COREPACK_ENABLE_DOWNLOAD_PROMPT=0`, so Corepack fetches the
   package manager a repository pins without stopping to ask. The pnpm shim is in a
   Node's `bin` once the operator ran `corepack enable` with that Node; a confined
@@ -120,7 +127,7 @@ before it builds its runner, so everything the run starts inherits them:
 
 That covers command jobs and environment checks (the command executor inherits the
 process environment), coding-agent sessions and the supervisor (the harnesses keep
-`PATH`, `GOROOT`, `GOTOOLCHAIN` and `COREPACK_ENABLE_DOWNLOAD_PROMPT` in their
+`PATH`, `GOROOT`, `GOTOOLCHAIN`, `JAVA_HOME` and `COREPACK_ENABLE_DOWNLOAD_PROMPT` in their
 minimal environment), and the supervisor's own commands. `graphloom session open`
 reads the run's pins and gives the opened agent the same environment. `check` and
 `doctor --task` run a task's environment checks on the toolchains that resolve, and
@@ -139,7 +146,7 @@ visible but cannot be written. A job's own sandbox hides the home directory; the
 runner is given the run's toolchain directories and gives each back read-only, as
 it does the executor's modules, and nothing else of the home. A toolchain under
 `/tmp` keeps `/tmp` shared instead of private, so it stays visible. No writable
-path is added, and no variable but the four above; a secret is never part of a pin.
+path is added, and no variable but the five above; a secret is never part of a pin.
 
 ## 6. Hub and operator surfaces
 
@@ -155,9 +162,10 @@ path is added, and no variable but the four above; a secret is never part of a p
 
 ## 7. Verification
 
-Behavior tests use fake `go` and `node` scripts in temporary directories:
-resolution and refusal of unknown versions; the composed `PATH`, `GOROOT`,
-`GOTOOLCHAIN` and Corepack variable seen by an environment check and by a
+Behavior tests use fake `go`, `java` and `node` scripts in temporary directories
+(the fake `java` prints its version to stderr, as the real one does):
+resolution and refusal of unknown or mismatched versions; the composed `PATH`,
+`GOROOT`, `GOTOOLCHAIN`, `JAVA_HOME` and Corepack variable seen by an environment check and by a
 coding-agent session; a toolchain under a hidden home visible read-only to a
 bwrap-sandboxed command only when the runner was given it; the pin at intake, the
 `toolchain pin mismatch` on resume and a `--toolchain` transition; `check` and
@@ -167,7 +175,7 @@ at the same time.
 ## 8. Loops
 
 A [loop](design-loop.md) declares its toolchains in its definition's `task` block
-(`"toolchains": { "go": "1.27.4", "node": "24.22.3" }`, a map of name to exact
+(`"toolchains": { "go": "1.27.4", "java": "25.0.4", "node": "24.22.3" }`, a map of name to exact
 version, validated with the task file's name and version rules), and every task
 the loop composes carries them as the `toolchains:` block of section 2, written
 through `composeLoopTask` only, so a candidate's text can never write or alter it.

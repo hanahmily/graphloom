@@ -130,9 +130,9 @@ directory, or `--state-root`). The lookup is the CLI's: the controller is
 handed the state directory found.
 
 A task may name the toolchains its run needs, by exact version
-(`toolchains:` with `go: 1.27.4`, `node: 24.22.3`); the operator's toolchains
-config maps each to its install directory, the run pins the result, and every
-process of the run gets them first on `PATH`
+(`toolchains:` with `go: 1.27.4`, `java: 25.0.4`, `node: 24.22.3`); the
+operator's toolchains config maps each to its install directory, the run pins the
+result, and every process of the run gets them first on `PATH`
 ([per-run toolchains](design-toolchains.md)).
 
 These are target interfaces. Relative paths resolve from the task file. `hello`

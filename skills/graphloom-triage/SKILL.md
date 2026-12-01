@@ -113,7 +113,7 @@ its index entry, whose `stateDir` (with `--json`) is the run to diagnose.
 | `harness quota hit after possible effects; reconcile before resuming` | A usage limit cut a job off mid-change, and its session cannot continue | The worktree and any external state the job may have changed |
 | `job failed: ...` | An executor or agent failure | The job's evidence and the agent's output |
 | `executor pin mismatch` | Installed executor bytes changed since the run started | `inspect` and what changed (an upgrade?) |
-| `toolchain pin mismatch` | A pinned Go/Node now resolves to another directory in the toolchains config | The blocker and `inspect`'s `toolchains`; was the config edited on purpose? |
+| `toolchain pin mismatch` | A pinned Go/Java/Node now resolves to another directory in the toolchains config | The blocker and `inspect`'s `toolchains`; was the config edited on purpose? |
 | `pin mismatch` / plugin manifest changed | The plugin bundle changed since intake | Whether the change is intended |
 | `environment check failed` / `changed` | A tool, login or pinned file the plugin declares | `graphloom check <task.yaml>` |
 | `supervisor provider ...` | The supervisor's model provider failed (quota, auth, transient) | The remedies; the doctor's harness rows |
