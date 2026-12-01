@@ -1617,7 +1617,8 @@ scripts/release.sh publish <version>   # steps 9-10, after the maintainer confir
    6. **External plugin.** Use the pinned Node and its npm for authoring here.
       1. Copy `examples/plugins/hello` to a directory outside any checkout.
       2. Rewrite its `@graphloom/sdk` dependency to the packed SDK tarball, and
-         run `npm i --offline`.
+         run `npm i --offline` from the npm cache, which step 3 has checked
+         (see "Offline npm installs").
       3. Build the plugin with the installed release's
          `node_modules/typescript`.
       4. Regenerate its manifest with its own script.
@@ -1688,6 +1689,34 @@ release's, or equal to it with a different digest or manifest. `prepare` and
 `<version>`.
 An official release keeps comparing against the newest published release,
 which `main` never lags, so its behaviour is unchanged.
+
+### Offline npm installs
+
+The build fetches no npm package on its own after the gate's `npm ci`.
+Step 8.6 installs the external hello plugin with `npm i --offline` from the
+maintainer's npm cache (`npm config get cache`, so `npm_config_cache` too).
+The gate's `npm ci` installs the root lockfile, which pins other versions than
+the plugin's own `package-lock.json` (for example `vite`), so the gate does not
+fill what 8.6 needs. A tarball whose content is missing fails that install with
+`ENOTCACHED`, even when the cache's index still names it.
+
+- **Check.** `build` checks the cache in step 3, after fetching the pinned Node
+  and before the gate, and again just before the install in 8.6.
+  `scripts/release/npm-cache.mjs check` reads the plugin's lockfile and asks
+  for the cached content, by integrity, of every package npm installs on
+  `linux-x64-glibc`. It skips links and the directories they point at, bundled
+  packages, and optional packages for other platforms. If any is missing, the
+  build fails, naming every missing package, the cache, and the fix. It reads
+  the cache only and never touches the network.
+- **Fix.** `scripts/release/warm-caches.sh`, run with network, is the one
+  command that fills the cache. It runs `npm ci` of the plugin's lockfile, with
+  its SDK link removed, for `linux-x64-glibc` with the pinned Node's own npm. It
+  then runs the same check and an offline `npm ci` to prove the cache is
+  complete. When Docker and Go are present, it also runs
+  `scripts/ci/warm-coverage-caches.sh`. The gate's `npm test` includes
+  `pr-review-coverage-docker.test.ts`, which builds its fixtures offline from
+  the npm and Go caches and fails, not skips, when they are cold.
+  `--no-coverage` leaves those caches alone.
 
 ### R1 as implemented
 
@@ -1896,7 +1925,8 @@ runs steps 3 to 8 on `<rev>`, which defaults to `HEAD`. It publishes nothing.
   is copied to the smoke directory, outside any checkout, without `dist/`,
   beside the packed SDK tarball. Its `@graphloom/sdk` dependency becomes
   `file:../graphloom-sdk-<version>.tgz`. `npm i --offline --ignore-scripts`
-  runs on the pinned Node and npm, from the npm cache the gate filled. The
+  runs on the pinned Node and npm, from the npm cache that step 3 checked and
+  that is checked again just before the install ("Offline npm installs"). The
   SDK must be installed as a package of the product version, not a link.
   The plugin is built with the installed release's `node/bin/node` and
   `node_modules/typescript`, and its manifest is regenerated with its own

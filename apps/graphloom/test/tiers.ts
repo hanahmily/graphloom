@@ -43,8 +43,9 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
       "test/pr-review-rehearsal.leads.test.ts",
       "test/pr-review-rehearsal.robustness.test.ts",
     ],
-    // The coverage test's offline fixtures: the npm cache check, and the script that fills the caches.
-    paths: ["examples/plugins/pr-review/", REVIEW_KIT, "apps/graphloom/test/npm-offline-cache.ts", "scripts/ci/warm-coverage-caches.sh"],
+    // The coverage test's offline fixtures: the npm cache check (and the rules it shares with the release build), and
+    // the script that fills the caches.
+    paths: ["examples/plugins/pr-review/", REVIEW_KIT, "apps/graphloom/test/npm-offline-cache.ts", "scripts/release/npm-cache.mjs", "scripts/ci/warm-coverage-caches.sh"],
   },
   "issue-fix": {
     files: [
