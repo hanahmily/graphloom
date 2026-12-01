@@ -335,6 +335,9 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
     if (until !== "report" && until !== "stop") throw new Error(`--until must be "report" or "stop", not ${JSON.stringify(until)}`);
     const timeout = flagValue(args, "--timeout");
     const heartbeat = flagValue(args, "--heartbeat");
+    // Parsed here, before a detach, so a bad duration fails in the foreground.
+    const timeoutMs = timeout !== undefined ? parseDuration(timeout) : undefined;
+    const heartbeatMs = heartbeat !== undefined ? parseDuration(heartbeat) : undefined;
     const notify = flagValue(args, "--notify");
     if (args.includes("--notify") && (notify === undefined || notify === "")) throw new Error("--notify needs a shell command");
     const json = args.includes("--json");
@@ -357,8 +360,8 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
     const result = await watchRun(runRef, {
       ...where,
       until,
-      ...(timeout !== undefined ? { timeoutMs: parseDuration(timeout) } : {}),
-      ...(heartbeat !== undefined ? { heartbeatMs: parseDuration(heartbeat) } : {}),
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(heartbeatMs !== undefined ? { heartbeatMs } : {}),
       ...(notify !== undefined ? { notify } : {}),
       // A detached watch streams each report; a one-shot one prints its result.
       ...(until === "stop" ? { onReport: show } : {}),

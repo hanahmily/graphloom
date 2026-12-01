@@ -1,6 +1,6 @@
 {
   "graphId": "issue-fix",
-  "version": "0.21.0",
+  "version": "0.21.1",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {

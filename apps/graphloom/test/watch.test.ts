@@ -652,6 +652,10 @@ describe("graphloom watch, the CLI", () => {
     expect(refused.stderr).toContain("holds the watch of run someone-else");
     expect(refused.stdout).toBe("");
     expect(await readFile(path.join(env.dir, "taken", "watch.log"), "utf8")).toMatch(/ refused: /);
+    // A bad duration fails in the foreground too.
+    const badDuration = await env.graphloom("watch", stateDir, "--until", "stop", "--timeout", "soon", "--detach");
+    expect(badDuration.code).toBe(1);
+    expect(badDuration.stdout).toBe("");
 
     // The run has stopped, so the background watch reports the stop through --notify and ends.
     await saveRunState({ ...(await loadRunState(stateDir)), status: "stopped", stopReason: "operator stop" } as DurableRunState);
