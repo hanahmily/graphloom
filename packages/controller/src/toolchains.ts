@@ -8,6 +8,7 @@
  * compares it with the pin: a difference stops the run unless the operator asked
  * for it, and then it is recorded as a transition.
  */
+import type { GraphDefinition } from "@graphloom/sdk";
 import { IntakeError } from "./intake-error.js";
 import type { TaskFile } from "./intake.js";
 import type { DurableRunState, ToolchainPin, ToolchainTransitionRecord } from "./state.js";
@@ -37,14 +38,27 @@ export function normalizeToolchains(pins: readonly ToolchainPin[]): ToolchainPin
   return pins.map((p) => ({ name: p.name, version: p.version, dir: p.dir })).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
-/** At intake: the pins must be exactly the task's toolchains, each at the version the task names. */
-export function intakeToolchains(task: Pick<TaskFile, "toolchains">, pins: readonly ToolchainPin[] | undefined): ToolchainPin[] | undefined {
-  const declared = task.toolchains ?? {};
+/**
+ * The toolchains a run declares: the graph's `toolchains` (what its `describe(config)` returned, e.g. a profile's
+ * versions) with the task file's own block over them, name by name: the task's version wins for a name both declare.
+ * Undefined when neither declares any.
+ */
+export function declaredToolchains(task: Pick<TaskFile, "toolchains">, definition?: Pick<GraphDefinition, "toolchains">): Record<string, string> | undefined {
+  const merged: Record<string, string> = { ...(definition?.toolchains ?? {}), ...(task.toolchains ?? {}) };
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+/**
+ * At intake: the pins must be exactly the run's declared toolchains (`declaredToolchains`: the graph's, with the
+ * task's over them), each at its declared version.
+ */
+export function intakeToolchains(task: Pick<TaskFile, "toolchains">, pins: readonly ToolchainPin[] | undefined, definition?: Pick<GraphDefinition, "toolchains">): ToolchainPin[] | undefined {
+  const declared = declaredToolchains(task, definition) ?? {};
   const given = normalizeToolchains(pins ?? []);
   const names = Object.keys(declared).sort();
   const wrong = given.length !== names.length || given.some((p, i) => p.name !== names[i] || declared[p.name] !== p.version);
   if (wrong) {
-    throw new IntakeError(`the task declares toolchains ${describe(names.map((name) => ({ name, version: declared[name]! })))}, but the run was given ${describe(given)}`);
+    throw new IntakeError(`the run declares toolchains ${describe(names.map((name) => ({ name, version: declared[name]! })))}, but was given ${describe(given)}`);
   }
   return given.length > 0 ? given : undefined;
 }

@@ -302,6 +302,13 @@ describe("profiles", () => {
     expect(broken({ budgets: [] })).toThrow(/budgets must be an object/);
     expect(broken({ budgets: { tokens: 10 } })).toThrow(/budgets.tokens is not a budget/);
     expect(broken({ budgets: { jobs: 0 } })).toThrow(/budgets.jobs must be a positive integer/);
+    expect(broken({ toolchains: [] })).toThrow(/toolchains must be an object/);
+    expect(broken({ toolchains: {} })).toThrow(/toolchains names none/);
+    expect(broken({ toolchains: { Go: "1.27.4" } })).toThrow(/"Go" is not a toolchain name/);
+    expect(broken({ toolchains: { go: ">=1.27" } })).toThrow(/toolchains.go must be an exact version/);
+    expect(broken({ toolchains: { go: "/opt/go" } })).toThrow(/toolchains.go must be an exact version/);
+    expect(broken({ toolchains: { go: 1.27 } })).toThrow(/toolchains.go must be an exact version/);
+    expect(broken({ toolchains: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`t${i}`, "1.0.0"])) })).toThrow(/more than 8/);
   });
 
   it("reads the coding agents' wall clock and timeout continuations, and refuses unusable ones", () => {
@@ -397,6 +404,13 @@ describe("profiles", () => {
     // check on the run's final budgets, after the task's own override them.
     const tight = parseProfile({ ...(GRAPHLOOM as object), budgets: { agentInvocations: 100, recoveryReserve: 100 } });
     expect(definitionFor(tight).defaultBudgets).toEqual({ agentInvocations: 100, recoveryReserve: 100 });
+  });
+
+  it("declares the profile's toolchains as the graph's toolchains, for the run to resolve and pin (docs/design-toolchains.md)", () => {
+    const toolchains = { go: "1.27.4", node: "24.22.3", java: "25.0.4", kind: "0.31.0", helm: "4.1.1", kubectl: "1.35.0" };
+    const definition = definitionFor(parseProfile({ ...(GRAPHLOOM as object), toolchains }));
+    expect(definition.toolchains).toEqual(toolchains);
+    expect(definitionFor(graphloom).toolchains).toBeUndefined();
   });
 
   it("stops a run whose view carries no usable profile, instead of guessing one", () => {

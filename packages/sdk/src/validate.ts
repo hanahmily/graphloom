@@ -3,7 +3,7 @@
 
 import type { GraphRehearsal, RehearsalAnswer, RehearsalExpectation, RehearsalReply, RehearsalScenario } from "./rehearsal.js";
 import { topologyProblem } from "./topology.js";
-import { GRAPH_BUDGET_KEYS, PROTOCOL_VERSION, SUPERVISOR_HARNESSES, type GraphAction, type GraphDecision, type GraphDefinition, type RunView, type ValidationInput, type ValidationResult, type WireRequest, type WireResponse } from "./types.js";
+import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, PROTOCOL_VERSION, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type GraphAction, type GraphDecision, type GraphDefinition, type RunView, type ValidationInput, type ValidationResult, type WireRequest, type WireResponse } from "./types.js";
 
 /**
  * A run's RunView grows with its evidence (command stdout/stderr tails, file
@@ -322,6 +322,7 @@ export function assertGraphDefinition(value: unknown): GraphDefinition {
   if (obj["environment"] !== undefined) assertEnvironment(obj["environment"]);
   if (obj["resultContracts"] !== undefined) assertResultContracts(obj["resultContracts"]);
   if (obj["defaultBudgets"] !== undefined) assertDefaultBudgets(obj["defaultBudgets"]);
+  if (obj["toolchains"] !== undefined) assertGraphToolchains(obj["toolchains"]);
   if (obj["agentRoles"] !== undefined) assertAgentRoles(obj["agentRoles"]);
   if (obj["supervisor"] !== undefined) assertSupervisorPreference(obj["supervisor"]);
   if (obj["approvals"] !== undefined) assertApprovals(obj["approvals"]);
@@ -501,6 +502,17 @@ function assertDefaultBudgets(value: unknown): void {
     if (typeof v !== "number" || !Number.isSafeInteger(v) || v <= 0) {
       throw new WireValidationError("malformed", `definition.defaultBudgets.${key} must be a positive integer`);
     }
+  }
+}
+
+/** The shape of `toolchains` only: names and exact versions, as a task file's block; what each resolves to is the operator's. */
+function assertGraphToolchains(value: unknown): void {
+  const obj = asObject(value, "definition.toolchains");
+  const entries = Object.entries(obj);
+  if (entries.length > MAX_GRAPH_TOOLCHAINS) throw new WireValidationError("malformed", `definition.toolchains names more than ${MAX_GRAPH_TOOLCHAINS} toolchains`);
+  for (const [name, version] of entries) {
+    if (!TOOLCHAIN_NAME.test(name)) throw new WireValidationError("malformed", `definition.toolchains: ${JSON.stringify(name)} is not a toolchain name`);
+    if (typeof version !== "string" || !TOOLCHAIN_VERSION.test(version)) throw new WireValidationError("malformed", `definition.toolchains.${name} must be an exact version`);
   }
 }
 

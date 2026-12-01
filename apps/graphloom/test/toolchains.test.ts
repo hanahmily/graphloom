@@ -4,9 +4,10 @@
 /**
  * Per-run toolchains (docs/design-toolchains.md): resolution against the operator's toolchains config, the
  * environment a run's processes get, the pin at intake and on resume, `check` and `doctor --task`, an agent
- * session's environment, and two hub runs on different toolchains at once. Every toolchain is a fake `go`, `java`
- * or `node` script in a temporary directory that prints its version (`java` to stderr, as the real one does);
- * nothing is downloaded.
+ * session's environment, two hub runs on different toolchains at once, and toolchains a graph declares from its
+ * task config (an issue-fix profile's). Every toolchain is a fake `go`, `java`, `node`, `kind`, `helm` or `kubectl`
+ * script in a temporary directory that prints its version (`java` to stderr, as the real one does); nothing is
+ * downloaded.
  */
 import { execFile } from "node:child_process";
 import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -18,7 +19,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { loadRunState, saveRunState } from "@graphloom/controller";
 import type { HubSubmission } from "@graphloom/sdk";
 import { hubRequest } from "../src/hub-client.js";
+import { preflightVerdict } from "../src/hub-preflight.js";
+import type { DoctorReport } from "../src/doctor.js";
 import {
+  bundleDeclaredToolchains,
   parseToolchainsConfig,
   resolveToolchains,
   ToolchainError,
@@ -92,6 +96,39 @@ async function fakeJava(dir: string, version: string, banner: "openjdk" | "java"
   return install;
 }
 
+/** A fake kind: only `kind version` prints, as the real one does (`kind v0.31.0 go1.25.5 linux/amd64`); anything else fails. */
+async function fakeKind(dir: string, version: string, printed = `v${version}`): Promise<string> {
+  const install = path.join(dir, `kind-${version}`);
+  await executable(path.join(install, "bin", "kind"), `#!/bin/sh
+if [ "$*" = version ]; then echo "kind ${printed} go1.25.5 linux/amd64"; exit 0; fi
+exit 2
+`);
+  return install;
+}
+
+/** A fake Helm: only `helm version --template {{.Version}}` prints, the bare `v4.1.1` with no newline; anything else fails. */
+async function fakeHelm(dir: string, version: string, printed = `v${version}`): Promise<string> {
+  const install = path.join(dir, `helm-${version}`);
+  await executable(path.join(install, "bin", "helm"), `#!/bin/sh
+if [ "$1" = version ] && [ "$2" = --template ] && [ "$3" = '{{.Version}}' ] && [ $# = 3 ]; then printf '%s' '${printed}'; exit 0; fi
+exit 2
+`);
+  return install;
+}
+
+/** A fake kubectl: only `kubectl version --client -o json` prints, the client's JSON (no server is asked); anything else fails. */
+async function fakeKubectl(dir: string, version: string, printed: string = JSON.stringify({ clientVersion: { major: "1", minor: "35", gitVersion: `v${version}`, gitCommit: "abc", platform: "linux/amd64" }, kustomizeVersion: "v5.7.1" }, null, 2)): Promise<string> {
+  const install = path.join(dir, `kubectl-${version}`);
+  await executable(path.join(install, "bin", "kubectl"), `#!/bin/sh
+if [ "$*" = "version --client -o json" ]; then cat <<'EOF'
+${printed}
+EOF
+exit 0; fi
+exit 2
+`);
+  return install;
+}
+
 describe("resolving a task's toolchains", () => {
   it("parses the operator's config: known toolchains, exact versions, absolute or ~/ directories", () => {
     expect(parseToolchainsConfig({ go: { "1.27.4": "~/go1.27.4" }, node: { "24.22.3": "/opt/node" } }, "t", "/home/me")).toEqual({
@@ -99,7 +136,12 @@ describe("resolving a task's toolchains", () => {
       node: { "24.22.3": "/opt/node" },
     });
     expect(parseToolchainsConfig({ java: { "25.0.4": "~/graalvm-jdk-25" } }, "t", "/home/me")).toEqual({ java: { "25.0.4": "/home/me/graalvm-jdk-25" } });
-    expect(() => parseToolchainsConfig({ rust: { "1.80.0": "/opt/rust" } })).toThrow(/not a toolchain GraphLoom puts on PATH \(go, java, node\)/);
+    expect(parseToolchainsConfig({ kind: { "0.31.0": "~/kind-0.31.0" }, helm: { "4.1.1": "/opt/helm" }, kubectl: { "1.35.0": "~/kubectl" } }, "t", "/home/me")).toEqual({
+      kind: { "0.31.0": "/home/me/kind-0.31.0" },
+      helm: { "4.1.1": "/opt/helm" },
+      kubectl: { "1.35.0": "/home/me/kubectl" },
+    });
+    expect(() => parseToolchainsConfig({ rust: { "1.80.0": "/opt/rust" } })).toThrow(/not a toolchain GraphLoom puts on PATH \(go, helm, java, kind, kubectl, node\)/);
     expect(() => parseToolchainsConfig({ go: { "1.27.4": "go1.27.4" } })).toThrow(/absolute or ~\/ directory/);
     expect(() => parseToolchainsConfig({ go: { ">=1.27": "/opt/go" } })).toThrow(/not an exact version/);
     expect(() => parseToolchainsConfig({ go: ["/opt/go"] })).toThrow(ToolchainError);
@@ -147,6 +189,42 @@ describe("resolving a task's toolchains", () => {
     await executable(path.join(stdoutOnly, "bin", "java"), `#!/bin/sh\necho 'java version "25.0.4"'\n`);
     const [quiet] = await resolveToolchains({ java: "25.0.4" }, { java: { "25.0.4": stdoutOnly } }, "t");
     expect((quiet as { problem: string }).problem).toMatch(/reports "", not version "25\.0\.4"/);
+  });
+
+  it("resolves kind, helm and kubectl by their own version commands, and refuses another version, a v prefix or an unknown one", async () => {
+    const dir = await tempDir("gl-tc-k8s-");
+    const config = {
+      kind: { "0.31.0": await fakeKind(dir, "0.31.0"), "0.30.0": await fakeKind(dir, "0.30.0") },
+      helm: { "4.1.1": await fakeHelm(dir, "4.1.1") },
+      kubectl: { "1.35.0": await fakeKubectl(dir, "1.35.0") },
+    };
+    expect(await resolveToolchains({ kind: "0.31.0", helm: "4.1.1", kubectl: "1.35.0" }, config, "t")).toEqual([
+      { name: "helm", version: "4.1.1", pin: { name: "helm", version: "4.1.1", dir: config.helm["4.1.1"] }, reported: "v4.1.1" },
+      { name: "kind", version: "0.31.0", pin: { name: "kind", version: "0.31.0", dir: config.kind["0.31.0"] }, reported: "kind v0.31.0 go1.25.5 linux/amd64" },
+      { name: "kubectl", version: "1.35.0", pin: { name: "kubectl", version: "1.35.0", dir: config.kubectl["1.35.0"] }, reported: "clientVersion.gitVersion v1.35.0" },
+    ]);
+    // Unmapped: the mapped versions are named; with no config at all, the example directory is ~/<name>-<version>.
+    const [unknown] = await resolveToolchains({ kind: "0.29.0" }, config, "toolchains.json");
+    expect(unknown).toEqual({ name: "kind", version: "0.29.0", problem: "kind 0.29.0 is not in the toolchains config toolchains.json (kind: 0.30.0, 0.31.0)" });
+    const [none] = await resolveToolchains({ helm: "4.1.1" }, undefined, "toolchains.json");
+    expect((none as { problem: string }).problem).toMatch(/"helm": \{"4\.1\.1": "~\/helm-4\.1\.1"\}/);
+    // Written as the tool prints it, a version never matches: refused with the form to use, before the config is consulted.
+    const [prefixed] = await resolveToolchains({ kind: "v0.31.0" }, config, "t");
+    expect((prefixed as { problem: string }).problem).toBe("kind v0.31.0: write the version without its leading v (kind 0.31.0)");
+    // Exactly the version: a longer one that starts with it, or another, is refused naming what the binary reported.
+    const wrong = async (name: string, install: string) => ((await resolveToolchains({ [name]: name === "kind" ? "0.31.0" : name === "helm" ? "4.1.1" : "1.35.0" }, { [name]: { [name === "kind" ? "0.31.0" : name === "helm" ? "4.1.1" : "1.35.0"]: install } }, "t"))[0] as { problem: string }).problem;
+    expect(await wrong("kind", await fakeKind(path.join(dir, "a"), "0.31.0", "v0.31.0-alpha"))).toMatch(/kind version reports "kind v0\.31\.0-alpha go1\.25\.5 linux\/amd64", not kind v0\.31\.0$/);
+    expect(await wrong("kind", await fakeKind(path.join(dir, "b"), "0.31.0", "v0.30.0"))).toMatch(/not kind v0\.31\.0$/);
+    expect(await wrong("helm", await fakeHelm(path.join(dir, "c"), "4.1.1", "v4.1.10"))).toMatch(/helm version --template \{\{\.Version\}\} reports "v4\.1\.10", not v4\.1\.1$/);
+    expect(await wrong("kubectl", await fakeKubectl(path.join(dir, "d"), "1.35.0", JSON.stringify({ clientVersion: { gitVersion: "v1.35.0-rc.1" } })))).toMatch(/kubectl version --client -o json reports clientVersion\.gitVersion "v1\.35\.0-rc\.1", not v1\.35\.0$/);
+    expect(await wrong("kubectl", await fakeKubectl(path.join(dir, "e"), "1.35.0", "Client Version: v1.35.0"))).toMatch(/printed no JSON: "Client Version: v1\.35\.0"/);
+    expect(await wrong("kubectl", await fakeKubectl(path.join(dir, "f"), "1.35.0", "{}"))).toMatch(/reports clientVersion\.gitVersion null, not v1\.35\.0$/);
+  });
+
+  it("puts kind, helm and kubectl first on PATH and sets nothing else for them", () => {
+    const pins = [{ name: "helm", version: "4.1.1", dir: "/t/helm" }, { name: "kind", version: "0.31.0", dir: "/t/kind" }, { name: "kubectl", version: "1.35.0", dir: "/t/kubectl" }];
+    const env = toolchainEnvironment(pins, { PATH: "/usr/local/bin:/t/kind/bin:/usr/bin", KEEP: "1" });
+    expect(env).toEqual({ PATH: "/t/helm/bin:/t/kind/bin:/t/kubectl/bin:/usr/local/bin:/usr/bin", KEEP: "1" });
   });
 
   it("refuses a directory whose binary reports another version, or that is missing", async () => {
@@ -405,6 +483,74 @@ describe("a run's toolchains", () => {
     expect(seen).toContain(`JAVA_HOME=${java}`);
     expect(seen.find((l) => l.startsWith("PATH="))).toMatch(new RegExp(`^PATH=${go}/bin:${java}/bin:${node}/bin:`));
   }, 120_000);
+});
+
+/** A graph that declares its task config's `toolchains` as its own (as issue-fix does a profile's), whose environment check prints what the run sees. */
+const PROFILE_PLUGIN = PLUGIN
+  .replace("describe() {", "describe(config) {")
+  .replace('graphId: "tc", version: "1.0.0",', 'graphId: "tc", version: "1.0.0", ...(config && config.toolchains ? { toolchains: config.toolchains } : {}),')
+  .replace(
+    JSON.stringify('echo "go=$(go check) node=$(node --version) goroot=$GOROOT gotoolchain=$GOTOOLCHAIN corepack=$COREPACK_ENABLE_DOWNLOAD_PROMPT"'),
+    JSON.stringify("echo \"go=$(go version) kind=$(kind version) helm=$(helm version --template '{{.Version}}') kubectl=$(kubectl version --client -o json | grep gitVersion | tr -d ' ,')\""),
+  );
+
+describe("toolchains a graph declares from its task config", () => {
+  it("are checked, doctored, refused when unmapped, pinned at intake under the task's own, and seen by the run's processes", async () => {
+    expect(PROFILE_PLUGIN).toContain("describe(config)");
+    expect(PROFILE_PLUGIN).toContain("kubectl version");
+    const f = await graphFixture({ profile: "config: profile.json\n", override: "config: profile.json\ntoolchains:\n  go: 1.26.9\n", unmapped: "config: profile.json\n" }, PROFILE_PLUGIN);
+    const declared = { go: "1.27.4", kind: "0.31.0", helm: "4.1.1", kubectl: "1.35.0" };
+    for (const name of ["profile", "override"]) await writeFile(path.join(path.dirname(f.taskPaths[name]!), "profile.json"), JSON.stringify({ toolchains: declared }));
+    await writeFile(path.join(path.dirname(f.taskPaths.unmapped!), "profile.json"), JSON.stringify({ toolchains: { ...declared, kind: "0.30.0" } }));
+    const installs = path.join(f.dir, "installs");
+    const go = await fakeGo(installs, "1.27.4");
+    const goOld = await fakeGo(installs, "1.26.9");
+    const kind = await fakeKind(installs, "0.31.0");
+    const helm = await fakeHelm(installs, "4.1.1");
+    const kubectl = await fakeKubectl(installs, "1.35.0");
+    await writeFile(f.toolchainsFile, JSON.stringify({ go: { "1.27.4": go, "1.26.9": goOld }, kind: { "0.31.0": kind }, helm: { "4.1.1": helm }, kubectl: { "1.35.0": kubectl } }));
+    const seen = (goVersion: string) => `go=go version go${goVersion} linux/amd64 kind=kind v0.31.0 go1.25.5 linux/amd64 helm=v4.1.1 kubectl="gitVersion":"v1.35.0"`;
+
+    // The bundle's declaration for a config, as the hub's loops ask for it.
+    expect(await bundleDeclaredToolchains(path.join(f.dir, "bundle"), { toolchains: declared })).toEqual(declared);
+    expect(await bundleDeclaredToolchains(path.join(f.dir, "bundle"), {})).toBeUndefined();
+
+    // check resolves the graph's declared toolchains as run will; an unmapped one names the mapped versions.
+    const checked = JSON.parse((await f.graphloom(["check", f.taskPaths.profile!])).stdout) as { problems: string[]; environmentOutputs: Record<string, string> };
+    expect(checked.problems.filter((p) => !p.startsWith("harness capability:"))).toEqual([]);
+    expect(checked.environmentOutputs.toolchains).toBe(`${seen("1.27.4")}\n`);
+    const refused = await f.graphloom(["check", f.taskPaths.unmapped!]);
+    expect(refused.code).toBe(1);
+    expect(refused.stdout).toContain(`toolchains: kind 0.30.0 is not in the toolchains config ${f.toolchainsFile} (kind: 0.31.0)`);
+
+    // doctor --task, which the hub's submit preflight runs: a pass per declared toolchain, and an unmapped one refuses the submission.
+    const doctor = JSON.parse((await f.graphloom(["doctor", "--json", "--task", f.taskPaths.profile!])).stdout) as DoctorReport;
+    expect(doctor.checks.find((c) => c.name === "toolchain kind")).toMatchObject({ status: "pass", detail: `0.31.0 (${kind}): kind v0.31.0 go1.25.5 linux/amd64` });
+    expect(doctor.checks.find((c) => c.name === "toolchain helm")).toMatchObject({ status: "pass", detail: `4.1.1 (${helm}): v4.1.1` });
+    expect(doctor.checks.find((c) => c.name === "toolchain kubectl")).toMatchObject({ status: "pass", detail: `1.35.0 (${kubectl}): clientVersion.gitVersion v1.35.0` });
+    expect(preflightVerdict(doctor).failures.filter((c) => c.name.startsWith("toolchain ") || c.name.startsWith("environment "))).toEqual([]);
+    const doctorUnmapped = JSON.parse((await f.graphloom(["doctor", "--json", "--task", f.taskPaths.unmapped!])).stdout) as DoctorReport;
+    expect(preflightVerdict(doctorUnmapped).failures.find((c) => c.name === "toolchain kind")).toMatchObject({ status: "fail", detail: expect.stringContaining("kind 0.30.0 is not in the toolchains config") });
+    expect(preflightVerdict(doctorUnmapped).failures.find((c) => c.name === "toolchain kind")?.detail).toContain("(kind: 0.31.0)");
+
+    // run: the unmapped one is refused before it starts; the declared ones are pinned and on every process's PATH.
+    const notStarted = await f.graphloom(["run", f.taskPaths.unmapped!]);
+    expect(notStarted.code).not.toBe(0);
+    expect(notStarted.stderr).toContain("kind 0.30.0 is not in the toolchains config");
+    const run = await f.graphloom(["run", f.taskPaths.profile!]);
+    expect(run.code, run.stderr).toBe(0);
+    const pins = [{ name: "go", version: "1.27.4", dir: go }, { name: "helm", version: "4.1.1", dir: helm }, { name: "kind", version: "0.31.0", dir: kind }, { name: "kubectl", version: "1.35.0", dir: kubectl }];
+    const report = JSON.parse(run.stdout) as { stateDir: string };
+    expect((await loadRunState(report.stateDir)).toolchains).toEqual(pins);
+    expect(JSON.stringify(await loadRunState(report.stateDir))).toContain(seen("1.27.4").replace(/"/g, '\\"'));
+
+    // The task's own block wins for a name both declare; the graph's others still come with it.
+    const overridden = await f.graphloom(["run", f.taskPaths.override!]);
+    expect(overridden.code, overridden.stderr).toBe(0);
+    const state = await loadRunState((JSON.parse(overridden.stdout) as { stateDir: string }).stateDir);
+    expect(state.toolchains).toEqual([{ name: "go", version: "1.26.9", dir: goOld }, ...pins.slice(1)]);
+    expect(JSON.stringify(state)).toContain(seen("1.26.9").replace(/"/g, '\\"'));
+  }, 180_000);
 });
 
 describe("toolchains under a hub", () => {

@@ -21,6 +21,7 @@ import {
   classifyAgentResult,
   createController,
   createPrivateRepository,
+  declaredToolchains,
   evaluateRehearsal,
   PRIVATE_REPOSITORY_COMMIT,
   readTaskIntake,
@@ -374,10 +375,28 @@ function checkFailure(err: unknown): string {
 export async function describeTask(taskPath: string): Promise<{ definition: GraphDefinition; config?: string; environment: EnvironmentCheckResult[]; toolchains: ToolchainResolution[] }> {
   const intake = await readTaskIntake(taskPath);
   const definition = await describeBundle(intake);
-  const toolchains = await taskToolchainResolutions(intake.task.toolchains);
+  // The run's toolchains: the graph's declared ones (from its task config) with the task's own block over them.
+  const toolchains = await taskToolchainResolutions(declaredToolchains(intake.task, definition));
   const pins = toolchains.flatMap((r) => ("pin" in r ? [r.pin] : []));
   const environment = await withTaskRepository(intake, (repoPath, base) => runEnvironmentChecks(intake, definition, repoPath, base, toolchainEnvironment(pins, process.env)));
   return { definition, ...(intake.task.config !== undefined ? { config: intake.task.config } : {}), environment, toolchains };
+}
+
+/**
+ * The toolchains a run of this task declares (docs/design-toolchains.md §2): the graph's `toolchains`, as its
+ * `describe(config)` returns them for the task's config (a profile's versions), with the task file's own block over
+ * them. Described as `check` describes the bundle; undefined when neither declares any. A task that cannot be read or
+ * a bundle that does not describe gives the task's own block, and the run's intake then reports why.
+ */
+export async function declaredTaskToolchains(taskPath: string): Promise<Record<string, string> | undefined> {
+  let intake: Awaited<ReturnType<typeof readTaskIntake>>;
+  try {
+    intake = await readTaskIntake(taskPath);
+  } catch {
+    return undefined;
+  }
+  const definition = await describeBundle(intake).catch(() => undefined);
+  return declaredToolchains(intake.task, definition);
 }
 
 /** Each of the task's toolchains resolved against the operator's config, or why it does not resolve. */
@@ -488,11 +507,12 @@ export function scenarioTopologyProblems(definition: GraphDefinition, name: stri
 export async function check(taskPath: string): Promise<CheckReport> {
   const intake = await readTaskIntake(taskPath);
   const problems: string[] = [];
-  // The run resolves the same toolchains before it starts (docs/design-toolchains.md); one that does not resolve refuses it.
-  const toolchains = await taskToolchainResolutions(intake.task.toolchains);
+  const definition = await describeBundle(intake);
+  // The run resolves the same toolchains before it starts (docs/design-toolchains.md): the graph's declared ones with the
+  // task's block over them; one that does not resolve refuses it.
+  const toolchains = await taskToolchainResolutions(declaredToolchains(intake.task, definition));
   for (const r of toolchains) if ("problem" in r) problems.push(`toolchains: ${r.problem}`);
   const toolchainEnv = toolchainEnvironment(toolchains.flatMap((r) => ("pin" in r ? [r.pin] : [])), process.env);
-  const definition = await describeBundle(intake);
   // The run's final budgets: the graph's defaultBudgets under the task's, checked across budgets.
   try {
     applyGraphDefaultBudgets(intake, definition);
@@ -1027,8 +1047,9 @@ export async function resumeRehearsal(
   const scenarioText = await readFile(scenarioPath, "utf8");
   let scenario = JSON.parse(scenarioText) as RehearsalScenario;
   const saved = JSON.parse(await readFile(path.join(rehearsalRoot, REHEARSAL_OPTIONS_FILE), "utf8").catch(() => "{}")) as RehearsalHarnessOptions & { scenario?: string };
-  // The task's toolchains, as the rehearsal started with them, for the commands its continuation runs for real.
-  await applyRehearsalToolchains((raw as { intake?: { task?: { toolchains?: Record<string, string> } } }).intake?.task?.toolchains, saved.commands);
+  // The run's toolchains, as the rehearsal started with them (the graph's declared ones with the task's over them), for the
+  // commands its continuation runs for real.
+  await applyRehearsalToolchains(declaredToolchains((raw as { intake?: { task?: { toolchains?: Record<string, string> } } }).intake?.task ?? {}, raw.definition), saved.commands);
   // The script continues where the run left it: one decision per decide() call the run recorded, never from the first again.
   const start = scriptedDecisionsConsumed(raw.supervisorEpisodes);
   // An operator's answer the scenario rehearses continues it as the answer scripts (§4.4); the scenario file

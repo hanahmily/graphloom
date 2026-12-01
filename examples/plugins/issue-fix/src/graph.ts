@@ -207,7 +207,7 @@ import { loopCandidates } from "./loop.js";
 import { failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageQueries } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.21.1";
+export const GRAPH_VERSION = "0.22.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -395,6 +395,8 @@ export function definitionFor(profile: Profile): GraphDefinition {
     defaultValidators: requirements.map((r) => bindings[r.id]!),
     environment: withContextCheck(profile),
     ...(profile.budgets !== undefined ? { defaultBudgets: { ...profile.budgets } } : {}),
+    // The toolchains this repository's runs need (docs/design-toolchains.md §2); the task's own block overrides them.
+    ...(profile.toolchains !== undefined ? { toolchains: { ...profile.toolchains } } : {}),
     agentRoles: agentRoles(profile),
     // The supervisor harness this repository's runs prefer (design-supervisor-harnesses.md §7.6).
     supervisor: structuredClone(profile.supervisorPreference),

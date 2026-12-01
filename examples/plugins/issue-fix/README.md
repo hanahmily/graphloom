@@ -86,6 +86,19 @@ used, per [docs/budgets.md](../../../docs/budgets.md). A `budgets:` block in
 the task overrides them key by key; `graphloom stats <run>` shows what a run
 used against them.
 
+The toolchains a repository needs at exact versions (since 0.22.0) go in the
+profile's optional `toolchains`, name to version, written without a leading `v`:
+
+```json
+"toolchains": { "go": "1.27.4", "node": "24.22.3", "java": "25.0.4", "kind": "0.31.0", "helm": "4.1.1", "kubectl": "1.35.0" }
+```
+
+The graph declares them as its `toolchains`; a `toolchains:` block in the task
+overrides them name by name. Each version resolves only through the operator's
+`~/.config/graphloom/toolchains.json` (`{ "kind": { "0.31.0": "~/kind-0.31.0" } }`,
+each directory holding `bin/<name>`), and `graphloom check` refuses one it does not
+map, naming the mapped versions ([per-run toolchains](../../../docs/design-toolchains.md)).
+
 [`../../issue-fix-banyandb-task.yaml`](../../issue-fix-banyandb-task.yaml) and
 [`../../issue-fix-graphloom-task.yaml`](../../issue-fix-graphloom-task.yaml)
 are ready to use; the GraphLoom one runs on the checkout it lives in

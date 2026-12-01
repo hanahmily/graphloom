@@ -44,14 +44,15 @@ async function toolchainHome(base: string) {
   await executable(path.join(home, "go1.26.9", "bin", "go"), '#!/bin/sh\necho "go version go1.26.9 linux/amd64"\n');
   await executable(path.join(home, "node-v24.22.3", "bin", "node"), "#!/bin/sh\necho v24.22.3\n");
   await executable(path.join(home, "graalvm-jdk-25", "bin", "java"), "#!/bin/sh\necho 'java version \"25.0.4\" 2026-10-20 LTS' >&2\n");
+  await executable(path.join(home, "kind-0.31.0", "bin", "kind"), "#!/bin/sh\necho 'kind v0.31.0 go1.25.5 linux/amd64'\n");
   const file = path.join(home, ".config", "graphloom", "toolchains.json");
   const write = async (config: unknown) => { await mkdir(path.dirname(file), { recursive: true }); await writeFile(file, JSON.stringify(config)); };
-  await write({ go: { "1.27.4": "~/go1.27.4", "1.26.9": "~/go1.26.9" }, java: { "25.0.4": "~/graalvm-jdk-25" }, node: { "24.22.3": "~/node-v24.22.3" } });
+  await write({ go: { "1.27.4": "~/go1.27.4", "1.26.9": "~/go1.26.9" }, java: { "25.0.4": "~/graalvm-jdk-25" }, kind: { "0.31.0": "~/kind-0.31.0" }, node: { "24.22.3": "~/node-v24.22.3" } });
   return { home, file, write, env: { HOME: home } as NodeJS.ProcessEnv };
 }
 
 /** A hub dir with a loop `nightly` (a synthetic bundle, no repository), a real hub, and a live-capable host that resolves toolchains in a temporary HOME. */
-async function world(task: Record<string, unknown> = { request: "Handle {key} with {args}.", toolchains: TOOLCHAINS }, first: EvaluateOutcome = cands("a"), add = true) {
+async function world(task: Record<string, unknown> = { request: "Handle {key} with {args}.", toolchains: TOOLCHAINS }, first: EvaluateOutcome = cands("a"), add = true, declared?: Record<string, string>) {
   const base = await mkdtemp(path.join(os.tmpdir(), "gl-loop-tc-"));
   cleanups.push(() => rm(base, { recursive: true, force: true }));
   const tc = await toolchainHome(base);
@@ -70,10 +71,12 @@ async function world(task: Record<string, unknown> = { request: "Handle {key} wi
   await writeFile(file, define(task));
   const env = await socketEnvironment(cleanups, 0);
   const hub = env.service.hub;
-  const state = { next: first, calls: 0, submitted: [] as string[], preflights: 0 };
+  const state = { next: first, calls: 0, submitted: [] as string[], preflights: 0, declared, described: [] as Array<{ bundlePath: string; profile: unknown }> };
   const loops: HubLoops = createHubLoops({
     directory: hubDir, now: (() => { let t = Date.parse("2026-11-30T10:00:00Z"); return () => new Date(t += 1000); })(), hub, env: tc.env,
     evaluate: async () => { state.calls++; return state.next; },
+    // The bundle's toolchains for the loop's profile (GraphDefinition.toolchains), as the hub's describe would return them.
+    declaredToolchains: async (bundlePath, profile) => { state.described.push({ bundlePath, profile }); return state.declared; },
     captureInput: async (taskFile) => { const text = await readFile(taskFile, "utf8"); return { ...fakeInput(taskFile), task: text, taskDigest: sha(text) }; },
     preflight: async () => { state.preflights++; return { ok: true, note: "preflight: passed" }; },
     submit: async (input, key) => { state.submitted.push(key); const result = await hub.submit({ key, requestDigest: inputDigest(input), input }); return { id: result.id, runId: result.runId }; },
@@ -128,7 +131,7 @@ describe("a loop with toolchains", () => {
     const stored = w.hub.inspect(w.hub.lookupKey(KEY("a"), false)!.id);
     const text = await readFile(stored.input.taskPath, "utf8");
     expect(text).toMatch(/^graph: g\nconfig: profile\.json\ntoolchains:\n {2}go: 1\.27\.4\n {2}node: 24\.22\.3\nrequest: "Handle a with arg\."\n$/);
-    // Pinned at intake as for a hand-written task: `graphloom run` resolves the captured task's block (taskToolchainsOf, resolveTaskToolchains)
+    // Pinned at intake as for a hand-written task: `graphloom run` resolves the captured task's block (declaredTaskToolchains, resolveTaskToolchains)
     // and hands the pins to the controller, which records exactly the task's toolchains.
     const task = parseTaskYaml(text);
     const pins = await resolveTaskToolchains(task.toolchains, w.tc.env);
@@ -238,6 +241,25 @@ describe("a loop with toolchains", () => {
     expect(await resolveTaskToolchains(parseTaskYaml(text).toolchains, w.tc.env)).toEqual([{ name: "java", version: "25.0.4", dir: path.join(w.tc.home, "graalvm-jdk-25") }]);
     const refused = await world({ request: "x", toolchains: { java: "25.0.3" } }, cands("a"), false);
     expect((await refusal(refused.loops.addLoop(refused.file)))?.message).toMatch(/java 25\.0\.3 is not in the toolchains config .*\(java: 25\.0\.4\)/);
+  });
+
+  it("the toolchains the bundle declares for the profile are resolved with the loop's at add, enable and every tick, the loop's winning per name", async () => {
+    // Declared by the bundle for the captured profile only; the loop's own go wins over the bundle's.
+    const w = await world({ request: "Handle {key} with {args}.", toolchains: { go: "1.27.4" } }, cands("a"), true, { go: "1.99.0", kind: "0.31.0" });
+    expect(w.state.described).toEqual([{ bundlePath: path.join(path.dirname(w.file), "plugins", "g"), profile: { name: "p" } }]);
+    await w.live();
+    expect((await w.tick()).result).toMatchObject({ kind: "decided" });
+    expect(w.state.described.at(-1)).toEqual({ bundlePath: expect.stringMatching(/bundles\/v1$/), profile: { name: "p" } });
+    // The task the loop composes carries only its own block: the bundle's declaration reaches the run through its profile at intake.
+    expect(parseTaskYaml(await readFile(w.hub.inspect(w.hub.lookupKey(KEY("a"), false)!.id).input.taskPath, "utf8")).toolchains).toEqual({ go: "1.27.4" });
+    // Unmapped now: the tick is blocked naming the mapped versions, and enable refuses.
+    w.state.declared = { kind: "0.30.0" };
+    expect((await w.dry()).result).toMatchObject({ kind: "blocked", reason: expect.stringMatching(/^toolchains: kind 0\.30\.0 is not in the toolchains config .*\(kind: 0\.31\.0\)/) });
+    expect((await refusal(w.loops.enableLoop("nightly", { dryRun: false })))?.message).toMatch(/cannot be enabled: toolchains: kind 0\.30\.0 is not in the toolchains config/);
+    // At add, an unmapped declared version is refused and nothing is captured.
+    const refused = await world({ request: "x" }, cands("a"), false, { kind: "0.29.0" });
+    expect((await refusal(refused.loops.addLoop(refused.file)))?.message).toMatch(/kind 0\.29\.0 is not in the toolchains config .*\(kind: 0\.31\.0\)/);
+    await expect(refused.loops.listLoops()).resolves.toEqual({ loops: [] });
   });
 
   it("a loop without toolchains never reads the toolchains config", async () => {

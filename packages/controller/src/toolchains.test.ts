@@ -10,15 +10,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createScriptedRunner } from "@graphloom/runner";
 import { createController, IntakeError, loadRunState, parseTaskYaml, saveRunState } from "./index.js";
 import { classifyStop } from "./stop-class.js";
-import { intakeToolchains, resumeToolchains } from "./toolchains.js";
+import { declaredToolchains, intakeToolchains, resumeToolchains } from "./toolchains.js";
 
 const execFileAsync = promisify(execFile);
 
 const PLUGIN = `
 export function createGraph() {
   return {
-    describe() {
-      return { graphId: "tc", version: "1.0.0", stages: [{ id: "s", name: "S", requirementIds: [] }], requirements: [], defaultValidators: [] };
+    describe(config) {
+      return { graphId: "tc", version: "1.0.0", stages: [{ id: "s", name: "S", requirementIds: [] }], requirements: [], defaultValidators: [], ...(config && config.toolchains ? { toolchains: config.toolchains } : {}) };
     },
     advance() { return { action: { type: "stop", stop: { reason: "complete", blocker: "none" } }, reason: "nothing to do" }; },
   };
@@ -30,7 +30,7 @@ afterEach(async () => {
   while (temps.length > 0) await rm(temps.pop()!, { recursive: true, force: true });
 });
 
-async function makeEnv(toolchains: string) {
+async function makeEnv(toolchains: string, profile?: unknown) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "gl-toolchains-"));
   temps.push(dir);
   const repo = path.join(dir, "repo");
@@ -43,7 +43,8 @@ async function makeEnv(toolchains: string) {
   await writeFile(path.join(bundle, "index.mjs"), PLUGIN);
   await writeFile(path.join(bundle, "graphloom.manifest.json"), JSON.stringify({ graphId: "tc", version: "1.0.0", sdkProtocol: 1, entryPoints: { createGraph: "./index.mjs" } }));
   const taskPath = path.join(dir, "task.yaml");
-  await writeFile(taskPath, `graph: tc\nrepo: ./repo\n${toolchains}request: Nothing.\n`);
+  if (profile !== undefined) await writeFile(path.join(dir, "profile.json"), JSON.stringify(profile));
+  await writeFile(taskPath, `graph: tc\nrepo: ./repo\n${profile !== undefined ? "config: profile.json\n" : ""}${toolchains}request: Nothing.\n`);
   return { dir, taskPath, stateRoot: path.join(dir, "state") };
 }
 
@@ -71,10 +72,33 @@ describe("a task's toolchains", () => {
   it("pins exactly the task's toolchains at intake, and refuses any other set", () => {
     const task = { toolchains: { go: "1.27.4" } };
     expect(intakeToolchains(task, [go("/opt/go1.27.4")])).toEqual([go("/opt/go1.27.4")]);
-    expect(() => intakeToolchains(task, [])).toThrow(/declares toolchains go 1.27.4, but the run was given none/);
+    expect(() => intakeToolchains(task, [])).toThrow(/declares toolchains go 1.27.4, but was given none/);
     expect(() => intakeToolchains(task, [{ ...go("/opt/go"), version: "1.27.0" }])).toThrow(IntakeError);
     expect(() => intakeToolchains({}, [go("/opt/go")])).toThrow(/declares toolchains none/);
     expect(intakeToolchains({}, [])).toBeUndefined();
+  });
+
+  it("merges the graph's declared toolchains under the task's: the task's version wins for a name both declare", () => {
+    const definition = { toolchains: { go: "1.26.9", kind: "0.31.0" } };
+    expect(declaredToolchains({ toolchains: { go: "1.27.4" } }, definition)).toEqual({ go: "1.27.4", kind: "0.31.0" });
+    expect(declaredToolchains({}, definition)).toEqual({ go: "1.26.9", kind: "0.31.0" });
+    expect(declaredToolchains({}, {})).toBeUndefined();
+    const kind = { name: "kind", version: "0.31.0", dir: "/k" };
+    expect(intakeToolchains({ toolchains: { go: "1.27.4" } }, [go("/g"), kind], definition)).toEqual([go("/g"), kind]);
+    // The graph's own version of a name the task overrides is not what the run pins.
+    expect(() => intakeToolchains({ toolchains: { go: "1.27.4" } }, [{ ...go("/g"), version: "1.26.9" }, kind], definition)).toThrow(/declares toolchains go 1.27.4, kind 0.31.0, but was given go 1.26.9, kind 0.31.0/);
+    expect(() => intakeToolchains({}, [kind], definition)).toThrow(IntakeError);
+  });
+
+  it("pins a graph's declared toolchains (from its task config) at intake, merged under the task's", async () => {
+    const env = await makeEnv("toolchains:\n  go: 1.27.4\n", { toolchains: { go: "1.26.9", helm: "4.1.1" } });
+    const controller = createController();
+    const runner = createScriptedRunner({ jobs: [] });
+    const helm = { name: "helm", version: "4.1.1", dir: "/opt/helm" };
+    await expect(controller.run({ taskPath: env.taskPath, stateRoot: env.stateRoot, runner, toolchains: [go("/opt/go1.27.4")] })).rejects.toThrow(/declares toolchains go 1.27.4, helm 4.1.1, but was given go 1.27.4/);
+    const report = await controller.run({ taskPath: env.taskPath, stateRoot: env.stateRoot, runner, toolchains: [go("/opt/go1.27.4"), helm] });
+    expect(report.status).toBe("succeeded");
+    expect((await loadRunState(report.stateDir)).toolchains).toEqual([go("/opt/go1.27.4"), helm]);
   });
 
   it("authorizes only the toolchains a move names: another one's drift still stops the run", () => {

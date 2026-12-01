@@ -471,7 +471,7 @@ export function taskChecks(d: Discovery, task: TaskInputs): DoctorCheck[] {
     checks.push(
       t.problem === undefined && t.pin !== undefined
         ? check("task", `toolchain ${t.name}`, "pass", `${t.version} (${t.pin.dir}): ${t.reported ?? ""}`.trim())
-        : check("task", `toolchain ${t.name}`, "fail", t.problem ?? "not resolved", `map ${t.name} ${t.version} to its install directory in the toolchains config (docs/design-toolchains.md), or name a configured version in the task's toolchains`),
+        : check("task", `toolchain ${t.name}`, "fail", t.problem ?? "not resolved", `map ${t.name} ${t.version} to its install directory in the toolchains config (docs/design-toolchains.md), or name a configured version in the task's toolchains (they override the ones its graph declares)`),
     );
   }
   for (const env of task.environment) {
