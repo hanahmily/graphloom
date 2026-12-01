@@ -9,7 +9,8 @@ Input: the run's state directory, or its run id (found under the repository's
 `graphloom-state`, then the hub's runs; elsewhere add `--state-root`). graphloom-run
 records it in `.graphloom-watch/run`. Below, `<run>` is that reference. Run
 every command from the task directory: `graphloom watch` keeps its cursor and
-snapshot in `.graphloom-watch/` beside the task, so nothing is reported twice.
+snapshot in `.graphloom-watch/<run id>/` beside the task, so nothing is
+reported twice and an earlier run's watch never gets in the way.
 A run submitted to the hub also has `.graphloom-watch/submission` (its
 submission id); section 4 adds what that changes.
 

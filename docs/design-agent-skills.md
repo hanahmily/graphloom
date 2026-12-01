@@ -179,7 +179,7 @@ starting mark, and the watch skill's own `stats` snapshot reports them.
 ```text
 graphloom watch <stateDir|runId> [--state-root <dir>] [--dir <path>]
                 [--until report|stop] [--timeout <dur>] [--heartbeat <dur>]
-                [--notify <command>] [--json]
+                [--notify <command>] [--json] [--detach]
 ```
 
 Watching with `wait --until progress` left the judgment to the model: each wake
@@ -187,7 +187,9 @@ it pulled `inspect` (about 16 KB) and `stats --json` into context, diffed a
 snapshot and wrote prose, and every wake is a model turn that re-sends the whole
 conversation. `watch` moves that logic into the CLI (`apps/graphloom/src/watch.ts`),
 so the agent is woken only when there is something to report. It reuses the
-progress machinery (the mark in `<dir>/cursor`, default `.graphloom-watch`), keeps
+progress machinery (the mark in `<dir>/cursor`, default `.graphloom-watch/<run id>`,
+one directory per run so a new run's watch never meets an old run's; a watch an
+earlier version kept in `.graphloom-watch` itself for the same run carries on there), keeps
 its own bookkeeping in `<dir>/snapshot.json` (when it last reported, when evidence
 last grew, which conditions it already raised, moves not yet reported), reads state
 only through the same loaders as `wait`, `inspect` and `stats`, and never writes
@@ -197,7 +199,7 @@ only through the same loaders as `wait`, `inspect` and `stats`, and never writes
 |---|---|
 | `move` | A stage entered or a new attempt of it (with how, for a graph that declares edges); the supervisor entering a supervisor-only node, and that node settling; a stage accepted (complete); a supervisor episode started or ended, with its trigger and one-line reason; a quota pause started (with `resetAt`) or ended; the run resumed. Not individual receipts or jobs. Moves within 60 seconds of the first are one report |
 | `heartbeat` | Nothing reported for `--heartbeat` (default 15m) while running: status, stage and attempt, elapsed wall time, `agentInvocations` used of its budget (and any budget that moved), age of the last evidence |
-| `attention` | The run stopped (status, reason, retryable or final, the blocker, and any question it asks quoted); a reconciliation waits for a human; no new evidence for 45 minutes while running and not in a quota wait; a budget over 80% (which, the numbers, the stage spending it); a repeated identical failure (the same stage invalidated again with the same requirements, or consecutive supervisor episodes with the same trigger code and message); the controller died |
+| `attention` | The run stopped (status, reason, retryable or final, the blocker, and any question it asks quoted); a reconciliation waits for a human; no new evidence for 45 minutes while running and not in a quota wait; a budget over 80% (which, the numbers, the stage spending it); a repeated identical failure (the same stage invalidated again with the same requirements, with why: the validator's reason from a recheck, a resume that sent the run back, or accepted evidence that no longer matched; or consecutive supervisor episodes with the same trigger code and message); the controller died. A receipt invalidated after a re-entry (a `reenter` visit, recorded after the receipt's newest evidence, to its node or one declared before it) is the rework the re-entry asked for and never counts as a failure |
 
 Each condition is raised once when it begins to hold and again only after it
 cleared and returned. Evidence records carry no time, so evidence age and the
@@ -219,7 +221,15 @@ nothing to report". `--json` prints `{ outcome, reports, summary }` (with `--unt
 stop`, one report per line as raised). Exit 0: a report was printed, or the run
 stopped; 2: the timeout elapsed with nothing to report; 3: the controller died with
 the state still running (also an attention report); 1: an error, such as a watch
-directory that belongs to another run.
+directory that belongs to another run (the refusal is also appended to that
+directory's `watch.log`).
+
+**Detached.** `--detach` opens the watch in the foreground (resolves the run,
+checks the directory is this run's) and only then starts the same command in
+the background, in its own session, with its output appended to
+`<dir>/watch.log`; it prints the pid and exits 0. A refusal therefore reaches
+the starting command's stderr with exit 1 instead of vanishing with a
+`setsid nohup ... >/dev/null &` watcher.
 
 **Notify.** `--notify '<shell command>'` runs the command for each report with the
 message on stdin and `GRAPHLOOM_WATCH_KIND` (`move`, `heartbeat`, `attention`),
@@ -230,8 +240,9 @@ watch. The command is generic shell; the CLI knows no agent host.
 **The HAPI watcher.** An agent without background notifications that runs inside a
 HAPI session (`HAPI_SESSION_ID` set) spends nothing while a run works: graphloom-run
 starts, from the task directory,
-`setsid nohup graphloom watch <run> --until stop --notify 'hapi ping-peer
-"$HAPI_SESSION_ID" --message-file -' >/dev/null 2>&1 &` and ends its turn. Each
+`graphloom watch <run> --until stop --notify 'hapi ping-peer
+"$HAPI_SESSION_ID" --message-file -' --detach` and, unless it exits 1 with a
+refusal, ends its turn. Each
 report arrives as a message in that session; graphloom-watch tells the agent to
 follow the message's last line.
 

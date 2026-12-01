@@ -37,7 +37,7 @@ import { isInteractive, runSetup, terminalPrompter } from "./setup.js";
 import { onceStopHook, parseDuration, waitForRun, type StopNotice } from "./notify.js";
 import { formatRunStats, loadRunStats } from "./stats.js";
 import { formatProgress, waitForProgress } from "./progress.js";
-import { formatWatch, watchRun, type WatchReport } from "./watch.js";
+import { detachWatch, formatWatch, openWatch, recordWatchRefusal, watchRun, WatchDirRefusal, type WatchReport } from "./watch.js";
 import { formatSkillsStatus, installSkills, parseSkillAgent, removeSkills, skillsStatus, updateSkills, type SkillAgent } from "./skills.js";
 import { formatVersion, installRoot, versionInfo } from "./version.js";
 import { JOB_TIMEOUT_MS, killActiveChildren, runAutoUpdate } from "./auto-update.js";
@@ -328,7 +328,7 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
   }
 
   if (cmd === "watch") {
-    const usage = "watch <stateDir|runId> [--state-root <dir>] [--dir <path>] [--until report|stop] [--timeout <dur>] [--heartbeat <dur>] [--notify <command>] [--json]";
+    const usage = "watch <stateDir|runId> [--state-root <dir>] [--dir <path>] [--until report|stop] [--timeout <dur>] [--heartbeat <dur>] [--notify <command>] [--json] [--detach]";
     const runRef = await requireRunRef(args[1], usage, flagValue(args, "--state-root"));
     const stateRootFlag = flagValue(args, "--state-root");
     const until = flagValue(args, "--until") ?? "report";
@@ -338,17 +338,31 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
     const notify = flagValue(args, "--notify");
     if (args.includes("--notify") && (notify === undefined || notify === "")) throw new Error("--notify needs a shell command");
     const json = args.includes("--json");
+    const dirFlag = flagValue(args, "--dir");
+    const where = { ...(stateRootFlag ? { stateRoot: path.resolve(stateRootFlag) } : {}), ...(dirFlag !== undefined ? { dir: dirFlag } : {}) };
+    // A refusal (another run's watch in the directory) is said here, on stderr with exit 1, and kept in that
+    // directory's watch.log, so a watch started in the background leaves it somewhere to be read.
+    const refused = async (err: unknown): Promise<never> => {
+      if (err instanceof WatchDirRefusal) await recordWatchRefusal(err);
+      throw err;
+    };
+    if (args.includes("--detach")) {
+      // Everything that can refuse is checked before anything is detached, so the starting command sees it.
+      const opened = await openWatch(runRef, where).catch(refused);
+      const detached = await detachWatch(opened.dir, [...args.filter((a) => a !== "--detach"), ...(dirFlag === undefined ? ["--dir", opened.dir] : [])]);
+      console.log(`watching run ${opened.state.runId} in the background (pid ${detached.pid}); its files and output are in ${opened.dir} (watch.log)`);
+      return;
+    }
     const show = (r: WatchReport): void => console.log(json ? JSON.stringify(r) : `${r.message}\n`);
     const result = await watchRun(runRef, {
-      ...(stateRootFlag ? { stateRoot: path.resolve(stateRootFlag) } : {}),
-      dir: flagValue(args, "--dir") ?? ".graphloom-watch",
+      ...where,
       until,
       ...(timeout !== undefined ? { timeoutMs: parseDuration(timeout) } : {}),
       ...(heartbeat !== undefined ? { heartbeatMs: parseDuration(heartbeat) } : {}),
       ...(notify !== undefined ? { notify } : {}),
       // A detached watch streams each report; a one-shot one prints its result.
       ...(until === "stop" ? { onReport: show } : {}),
-    });
+    }).catch(refused);
     if (until === "report" || result.reports.length === 0) {
       console.log(json ? JSON.stringify({ outcome: result.outcome, reports: result.reports, summary: result.summary }, null, 2) : formatWatch(result));
     }
@@ -846,7 +860,7 @@ Usage:
   graphloom inspect <stateDir|runId> [--state-root <dir>]
   graphloom stats <stateDir|runId> [--state-root <dir>] [--json]
   graphloom wait <stateDir|runId> [--state-root <dir>] [--until stop|progress] [--since <cursor>] [--timeout <dur>] [--json]
-  graphloom watch <stateDir|runId> [--state-root <dir>] [--dir <path>] [--until report|stop] [--timeout <dur>] [--heartbeat <dur>] [--notify <command>] [--json]
+  graphloom watch <stateDir|runId> [--state-root <dir>] [--dir <path>] [--until report|stop] [--timeout <dur>] [--heartbeat <dur>] [--notify <command>] [--json] [--detach]
   graphloom stop <stateDir|runId> [--state-root <dir>]
   graphloom resume <stateDir|runId> [--state-root <dir>] [--supervisor <harness> [--reason <text>]] [--upgrade] [--update-plugin] [--update-executors] [--toolchain <name>=<version> ...] [--reconciled] [--approve <id> [--input <name>=<value> ...] | --decline <id> [--reason <text>]] [--rehearsal] [--on-stop <command>]
   graphloom switch-model <stateDir|runId> <model> --reason <text> [--state-root <dir>]
@@ -984,7 +998,9 @@ as above. Exit 1: an error, such as another run's cursor.
 
 Watch (docs/design-agent-skills.md §2.1) is wait --until progress for an agent
 that should be woken only when there is something to say: it keeps its cursor
-and snapshot in --dir (default .graphloom-watch) and raises three kinds of
+and snapshot in --dir (default .graphloom-watch/<run id>, one per run; a
+directory holding another run's watch is refused, exit 1, and the refusal is
+also appended to that directory's watch.log) and raises three kinds of
 report. move: a stage entered or accepted, a supervisor episode started or
 ended, a quota pause started or ended, a resume (moves within 60 seconds are
 one report). heartbeat: nothing reported for --heartbeat (default 15m) while
@@ -998,9 +1014,13 @@ until the run is no longer running. --notify runs a shell command for each
 report with the message on stdin and GRAPHLOOM_WATCH_KIND, GRAPHLOOM_RUN_ID and
 GRAPHLOOM_STATUS in its environment; its failure is logged to <dir>/watch.log
 and never stops the watch. --json prints { outcome, reports, summary } (one
-report per line with --until stop). Exit 0: a report was printed, or the run
-stopped. Exit 2: --timeout elapsed with nothing to report. Exit 3: the
-controller died with the state still running. Exit 1: an error.
+report per line with --until stop). --detach (with --until stop and --notify)
+checks the run and the directory in the foreground, so a refusal reaches the
+starting command's stderr with exit 1, then starts the watch in the background
+with its output in <dir>/watch.log and exits 0, printing the pid. Exit 0: a
+report was printed, or the run stopped. Exit 2: --timeout elapsed with nothing
+to report. Exit 3: the controller died with the state still running. Exit 1:
+an error.
 
 Version prints the product version: an installed release's version and commit
 from its release.json, or <version>-dev+<short sha> in a clone. --json prints

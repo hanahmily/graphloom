@@ -280,12 +280,24 @@ export interface EnvironmentCommand {
  */
 export const PLUGIN_ROOT_ENV = "GRAPHLOOM_PLUGIN_ROOT";
 
+/**
+ * Environment variable the controller sets for every environment check and
+ * preparation command beside PLUGIN_ROOT_ENV: the full commit the run starts
+ * from (its pinned base). In the run's worktree it is `HEAD`'s commit before
+ * any change; in a checkout of a candidate, and under `graphloom check` or
+ * `graphloom doctor --task` (which run the checks in the task's repository as
+ * it stands), it is still the base, so a check can ask what the base holds
+ * (`git cat-file -e "$GRAPHLOOM_BASE_COMMIT:<path>"`).
+ */
+export const BASE_COMMIT_ENV = "GRAPHLOOM_BASE_COMMIT";
+
 export interface EnvironmentDeclaration {
   /**
    * Tools the run needs. The controller runs them in the worktree before any
    * job at the start of a run, on every resume, and after a repair is
    * activated. A failing check stops the run. Checks and preparation see the
-   * bundle's root in `$GRAPHLOOM_PLUGIN_ROOT` (PLUGIN_ROOT_ENV).
+   * bundle's root in `$GRAPHLOOM_PLUGIN_ROOT` (PLUGIN_ROOT_ENV) and the run's
+   * base commit in `$GRAPHLOOM_BASE_COMMIT` (BASE_COMMIT_ENV).
    */
   checks?: EnvironmentCommand[];
   /**

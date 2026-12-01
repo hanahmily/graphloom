@@ -337,6 +337,56 @@ describe("profiles", () => {
     expect(issues([{ repo: "acme/design", path: "a.md" }, { repo: "acme/design", path: "a.md", ref: "next" }, { repo: "acme/other", path: "a.md" }])).not.toThrow();
   });
 
+  it("checks the target repository's context documents exist at the base commit, as an environment check", async () => {
+    const profile = (context: unknown, principles?: unknown) =>
+      parseProfile({ ...(GRAPHLOOM as object), issues: { owner: "hanahmily", repo: "graphloom", context }, ...(principles !== undefined ? { review: { ...(GRAPHLOOM as { review: object }).review, principles } } : {}) });
+    const checkOf = (p: ReturnType<typeof parseProfile>) => definitionFor(p).environment!.checks!.find((c) => c.id === "context-documents");
+    // No document of the target repository: no check (another repository's are read from GitHub during the run).
+    expect(checkOf(graphloom)).toBeUndefined();
+    expect(checkOf(profile([{ repo: "acme/design", path: "docs/b.md" }]))).toBeUndefined();
+    const check = checkOf(profile([{ path: "docs/present.md" }, { repo: "acme/design", path: "docs/b.md" }, { path: ".claude/skills/build/SKILL.md" }], { path: "PRINCIPLES.md" }))!;
+    expect(check.argv.slice(3)).toEqual(["context-documents", "docs/present.md", ".claude/skills/build/SKILL.md", "PRINCIPLES.md"]);
+    // The profile's own checks come first and keep their ids; the graph's id is reserved.
+    expect(definitionFor(profile([{ path: "a.md" }])).environment!.checks!.map((c) => c.id)).toEqual([...graphloom.environment.checks!.map((c) => c.id), "context-documents"]);
+    const env = GRAPHLOOM as { environment: { checks: unknown[] } };
+    expect(() => parseProfile({ ...(GRAPHLOOM as object), environment: { ...env.environment, checks: [...env.environment.checks, { id: "context-documents", argv: ["true"] }] } })).toThrow(/"context-documents" is the graph's own check/);
+
+    // A repository whose base commit has one document and the principles file, and lacks the other; HEAD has moved on.
+    const repo = await mkdtemp(path.join(os.tmpdir(), "issue-fix-context-"));
+    temps.push(repo);
+    const git = (...args: string[]) => execFileAsync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { cwd: repo });
+    await git("init", "-q");
+    await mkdir(path.join(repo, "docs"), { recursive: true });
+    await writeFile(path.join(repo, "docs/present.md"), "design\n");
+    await writeFile(path.join(repo, "PRINCIPLES.md"), "principles\n");
+    await git("add", ".");
+    await git("commit", "-q", "-m", "base");
+    const base = (await git("rev-parse", "HEAD")).stdout.trim();
+    await mkdir(path.join(repo, ".claude/skills/build"), { recursive: true });
+    await writeFile(path.join(repo, ".claude/skills/build/SKILL.md"), "later\n");
+    await git("add", ".");
+    await git("commit", "-q", "-m", "later");
+    const head = (await git("rev-parse", "HEAD")).stdout.trim();
+    const run = (argv: string[], baseCommit?: string) => {
+      const [cmd, ...args] = argv;
+      return execFileAsync(cmd!, args, { cwd: repo, env: { ...process.env, ...(baseCommit !== undefined ? { GRAPHLOOM_BASE_COMMIT: baseCommit } : {}) } }).then(
+        () => ({ code: 0, stderr: "" }),
+        (err: { code: number; stderr: string }) => ({ code: err.code, stderr: err.stderr.trim() }),
+      );
+    };
+    // At the base the skill is missing, though HEAD has it: the check reads the base, not the working tree.
+    expect(await run(check.argv, base)).toEqual({
+      code: 1,
+      stderr: `context documents missing at the base commit ${base}: .claude/skills/build/SKILL.md (named by the profile; the target repository has no such file there)`,
+    });
+    expect(await run(check.argv, head)).toEqual({ code: 0, stderr: "" });
+    // Without $GRAPHLOOM_BASE_COMMIT it reads HEAD; a directory is not a document; every missing one is named.
+    expect((await run(check.argv)).code).toBe(0);
+    const several = checkOf(profile([{ path: "docs" }, { path: "docs/present.md" }, { path: "gone.md" }]))!;
+    expect((await run(several.argv, base)).stderr).toContain(`missing at the base commit ${base}: docs, gone.md (`);
+    expect((await run(check.argv, "0".repeat(40))).stderr).toBe(`the base commit ${"0".repeat(40)} is not in the target repository`);
+  });
+
   it("declares the profile's measured budgets as the graph's default budgets (#150)", () => {
     expect(definitionFor(graphloom).defaultBudgets).toEqual({ agentInvocations: 1800, jobs: 250, decisions: 350, corrections: 30, activeMs: 36_000_000, waitMs: 21_600_000 });
     expect(definitionFor(banyandb).defaultBudgets).toEqual({ agentInvocations: 6000, jobs: 250, decisions: 500, corrections: 100, activeMs: 72_000_000, waitMs: 21_600_000 });

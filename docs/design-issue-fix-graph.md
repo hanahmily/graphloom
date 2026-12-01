@@ -40,6 +40,7 @@ Version 0.18.0, 2026-11-28, fixes behavioral review findings [test-first](#test-
 Version 0.19.0, 2026-11-30, adds the [`loopCandidates` hook and the profile `loop` section](#looping-listing-built-in-0190-triage-built-in-0200); the graph is unchanged.
 Version 0.20.0, 2026-11-30, adds [Triage](#looping-listing-built-in-0190-triage-built-in-0200), a first node that reads the issue, its timeline and the repository's pull requests and ends the run as a successful skip when the issue is closed or already has a pull request; the topology gains the node `triage` and the edge `triage → fix`, starts at `triage` and ends at `triage` or `review`. A 0.19 run moved onto it with `--update-plugin` is refused (the topology differs); runs pinned to 0.19 are unaffected.
 Version 0.21.0, 2026-12-01, makes design conflicts reach the arbiter: a design-conflict handover leads with its instruction (enter Arbitrate) and offers Arbitrate as required before a stop, Arbitrate is entered only on that offer ([topology §5.6](design-graph-topology.md#56-offers-when-a-node-may-be-entered-and-an-entry-required-before-a-stop)), and the verifier is given the plan's acceptance items and the pinned issue text ([the supervisor judges](#when-the-graph-hands-a-design-conflict-to-the-supervisor), [verifying findings](#verifying-findings)). The topology is unchanged, so a 0.20 run may move onto it with `--update-plugin`.
+Version 0.21.1, 2026-12-01, checks before a run that the profile's documents in the target repository (its `issues.context` files and a principles file read at the base) exist at the base commit: an environment check, `context-documents`, that `graphloom check`, `graphloom doctor --task` and the hub's preflight run, naming each missing document and the commit ([context documents](#context-documents)). The topology is unchanged.
 
 ## Purpose
 
@@ -265,6 +266,20 @@ touched them, and after a resume or reentry, as the issues file is; a write that
 fails goes to the supervisor, and a document too long for one command to write
 (the argument count and the 256,000 byte serialized input, escapes included)
 stops the run, naming it.
+
+A document of the target repository that the base commit lacks is caught
+before the run (since 0.21.1): when the profile names any such file (a context
+document or a principles file without `ref`), the graph adds an environment
+check, `context-documents`, after the profile's own. It asks Git whether each
+path is a file at `$GRAPHLOOM_BASE_COMMIT`, the commit the run starts from,
+which GraphLoom sets for every environment check (also in `graphloom check` and
+`graphloom doctor --task`, which run the checks in the repository as it stands,
+so a task whose `base` is not `HEAD` is still checked at its base), and fails
+naming every missing document and the commit. `graphloom check`, `graphloom
+doctor --task` and the hub's submit preflight therefore refuse the task; the
+run's own stop at the start of Fix remains for a document lost after the check.
+A profile may not declare a check of that id. Documents of another repository
+are read from GitHub during the run and are not checked before it.
 
 Three bounds apply, each a stop with reason "incompatible task" before the job
 runs: the documents together may be at most 200,000 bytes; every agent job's

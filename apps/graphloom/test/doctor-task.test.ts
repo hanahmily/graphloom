@@ -178,6 +178,45 @@ describe("graphloom doctor --task", () => {
     });
   });
 
+  it("on issue-fix: a context document the repository no longer has at the base commit fails doctor --task and check, by name", async () => {
+    const env = await makeDoctorEnv({});
+    const dir = path.join(env.root, "test-repo");
+    await mkdir(path.join(dir, "docs"), { recursive: true });
+    await mkdir(path.join(dir, ".claude", "skills", "build"), { recursive: true });
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, env: env.env, encoding: "utf8" }).trim();
+    git("init", "-q");
+    await writeFile(path.join(dir, "docs", "design.md"), "design\n");
+    await writeFile(path.join(dir, ".claude", "skills", "build", "SKILL.md"), "build\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "init");
+    const withSkill = git("rev-parse", "HEAD");
+    // The repository removes the skill the profile still names.
+    git("rm", "-q", ".claude/skills/build/SKILL.md");
+    git("commit", "-q", "-m", "drop the build skill");
+    const base = git("rev-parse", "HEAD");
+    await mkdir(path.join(env.root, "plugins"));
+    await symlink(path.join(repoRoot, "examples", "plugins", "issue-fix"), path.join(env.root, "plugins", "issue-fix"));
+    await mkdir(path.join(env.root, "profiles"));
+    const profile = JSON.parse(await readFile(path.join(repoRoot, "examples", "plugins", "issue-fix", "profiles", "graphloom.json"), "utf8")) as { issues: Record<string, unknown> };
+    profile.issues.context = [{ path: "docs/design.md" }, { path: ".claude/skills/build/SKILL.md" }];
+    await writeFile(path.join(env.root, "profiles", "graphloom.json"), JSON.stringify(profile));
+    await writeFile(path.join(env.root, "task.yaml"), `graph: issue-fix\nrepo: ./test-repo\nconfig: profiles/graphloom.json\nrequest: "Fix hanahmily/graphloom#1"\n`);
+    const missing = `context documents missing at the base commit ${base}: .claude/skills/build/SKILL.md (`;
+
+    const { report, code } = await doctorTask(env, "task.yaml");
+    expect(code).toBe(1);
+    expect(row(report, "environment context-documents")).toMatchObject({ status: "fail", detail: expect.stringContaining(missing) });
+    // The reason leads the detail, so the hub preflight's one line names the document.
+    expect(row(report, "environment context-documents").detail.startsWith(missing)).toBe(true);
+    const checked = await env.run(["check", "task.yaml"]);
+    expect(checked.code).toBe(1);
+    expect((JSON.parse(checked.stdout) as { problems: string[] }).problems).toContainEqual(expect.stringContaining(`environment check context-documents failed: ${missing}`));
+
+    // A task based on the commit that still has the skill passes the check, whatever HEAD holds.
+    await writeFile(path.join(env.root, "based.yaml"), `graph: issue-fix\nrepo: ./test-repo\nbase: ${withSkill}\nconfig: profiles/graphloom.json\nrequest: "Fix hanahmily/graphloom#1"\n`);
+    expect(row((await doctorTask(env, "based.yaml")).report, "environment context-documents").status).toBe("pass");
+  });
+
   it("names a plugin that cannot be loaded", async () => {
     const env = await makeDoctorEnv({});
     await repo(env);

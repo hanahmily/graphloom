@@ -11,10 +11,10 @@
  * `graphloom.github/get-file` executor; one in the target repository is
  * observed in the worktree at the base commit.
  */
-import type { EvidenceRecord } from "@graphloom/sdk";
+import type { EnvironmentCommand, EvidenceRecord } from "@graphloom/sdk";
 import { GET_FILE } from "./constants.js";
 import { producer } from "./evidence.js";
-import { contextName, contextRefs, type ContextDocumentRef, type Profile } from "./profile.js";
+import { contextName, contextRefs, pinnedRefs, type ContextDocumentRef, type Profile } from "./profile.js";
 
 /** Most bytes of context documents one run carries, together. */
 export const MAX_CONTEXT_BYTES = 200_000;
@@ -133,4 +133,34 @@ export function contextPrompt(docs: ContextDocument[] | undefined): string[] {
 /** What each document contributes to the run's evidence, as the Fix stage records it. */
 export function describeContext(docs: ContextDocument[]): string {
   return docs.map((d) => `${d.name} (${d.digest.slice(0, 12) || "no digest"}, ${d.bytes} bytes)`).join("; ");
+}
+
+/** The id of the environment check that the target repository's documents exist at the base commit. */
+export const CONTEXT_CHECK_ID = "context-documents";
+
+/**
+ * The script of that check: each path, given as an argument, must be a file
+ * at the base commit (`$GRAPHLOOM_BASE_COMMIT`, which GraphLoom sets for every
+ * environment check; `HEAD` without it). Any that is not fails the check,
+ * naming every missing document and the commit, so `graphloom check`,
+ * `graphloom doctor --task` and the hub's preflight refuse the task instead of
+ * a run stopping at the start of Fix for it.
+ */
+const CONTEXT_CHECK_SCRIPT = [
+  'b="${GRAPHLOOM_BASE_COMMIT:-HEAD}"',
+  'c=$(git rev-parse --verify --quiet "$b^{commit}") || { echo "the base commit $b is not in the target repository" >&2; exit 1; }',
+  'm=""',
+  'for p in "$@"; do [ "$(git cat-file -t "$c:$p" 2>/dev/null)" = blob ] || m="${m:+$m, }$p"; done',
+  '[ -z "$m" ] || { echo "context documents missing at the base commit $c: $m (named by the profile; the target repository has no such file there)" >&2; exit 1; }',
+].join("\n");
+
+/**
+ * The environment check for the profile's documents in the target repository
+ * (its context documents and a principles file read at the base), or undefined
+ * when it names none. A document of another repository is read from GitHub
+ * during the run and is not checked here.
+ */
+export function contextDocumentsCheck(profile: Pick<Profile, "project" | "review" | "issues">): EnvironmentCommand | undefined {
+  const paths = pinnedRefs(profile).filter((r) => r.repo === undefined).map((r) => r.path);
+  return paths.length === 0 ? undefined : { id: CONTEXT_CHECK_ID, argv: ["sh", "-c", CONTEXT_CHECK_SCRIPT, CONTEXT_CHECK_ID, ...paths] };
 }

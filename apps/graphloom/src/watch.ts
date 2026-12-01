@@ -14,11 +14,13 @@
  * reads generic controller state; nothing here knows a plugin notion.
  */
 import { spawn } from "node:child_process";
-import { appendFile, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { appendFile, mkdir, open, readFile, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isClaimStale, loadRunState, readOwnerClaim, resolveStateDir, type DurableRunState } from "@graphloom/controller";
 import { BUDGET_THRESHOLD, decodeCursor, encodeCursor, markOf, progressSince, progressSummary, type ProgressEvent, type ProgressSummary } from "./progress.js";
-import { formatDuration, runStats } from "./stats.js";
+import { formatDuration, recordedVisits, runStats } from "./stats.js";
+import { installRoot } from "./version.js";
 
 export type WatchKind = "move" | "heartbeat" | "attention";
 
@@ -59,18 +61,32 @@ interface WatchSnapshot {
   quotaUntil?: string;
   /** Receipts already counted as invalidated. */
   invSeen: string[];
-  /** Per stage, the requirements its latest invalidation named and how many times in a row. */
-  failures: Record<string, { sig: string; count: number }>;
+  /**
+   * Per stage, the requirements its latest invalidation named, how many times in a row, and why the controller's
+   * records say it happened. An invalidation after a re-entry sent the run back is rework, not counted.
+   */
+  failures: Record<string, { sig: string; count: number; why?: string }>;
   /** Attention conditions that held at the last look; one is reported when it begins to hold. */
   active: string[];
   /** Each metered budget's use when something was last reported. */
   usedAtReport: Record<string, number>;
 }
 
+/** Where watches keep their files: each run's in its own subdirectory (`defaultWatchDir`). */
+export const DEFAULT_WATCH_DIR = ".graphloom-watch";
+
+/** A watch directory that holds another run's watch: the watch refuses rather than mix two runs' reports. */
+export class WatchDirRefusal extends Error {
+  constructor(message: string, readonly dir: string) {
+    super(message);
+    this.name = "WatchDirRefusal";
+  }
+}
+
 export interface WatchOptions {
   stateRoot?: string;
-  /** Holds `cursor`, `snapshot.json` and `watch.log`. */
-  dir: string;
+  /** Holds `cursor`, `snapshot.json` and `watch.log`; default `defaultWatchDir` of the run. */
+  dir?: string;
   until: "report" | "stop";
   timeoutMs?: number;
   heartbeatMs?: number;
@@ -119,6 +135,55 @@ function episodeTriggers(state: DurableRunState): Array<{ id: string; trigger: s
     out.push({ id: open, trigger: t !== undefined ? `${t.code}: ${t.message}` : "" });
   }
   return out;
+}
+
+type Receipt = DurableRunState["receipts"][number];
+
+/** The generation a receipt was accepted in, as its newest evidence records it; undefined when its evidence says none. */
+function acceptedGeneration(state: DurableRunState, r: Receipt): number | undefined {
+  const refs = new Set(r.evidenceRefs ?? []);
+  let newest: number | undefined;
+  for (const e of state.evidence ?? []) {
+    if (refs.has(e.ref) && typeof e.generation === "number") newest = Math.max(newest ?? e.generation, e.generation);
+  }
+  return newest;
+}
+
+/**
+ * Whether a re-entry (a graph's or the supervisor's `reenter`) sent the run back to the receipt's node, or a node
+ * declared before it, after the receipt was accepted. The node then runs again and its accepted evidence is meant
+ * to change, so the invalidation that follows is rework, not a failure.
+ */
+function invalidatedByReentry(state: DurableRunState, r: Receipt): boolean {
+  const accepted = acceptedGeneration(state, r);
+  if (accepted === undefined) return false;
+  const order = (state.definition?.stages ?? []).map((s) => s.id);
+  const at = order.indexOf(r.stageId);
+  return recordedVisits(state).some((v) => {
+    if (v.entered !== "reenter" || v.operation !== "reenter" || v.generation <= accepted) return false;
+    const to = order.indexOf(v.stageId);
+    return v.stageId === r.stageId || (at >= 0 && to >= 0 && to <= at);
+  });
+}
+
+/**
+ * Why a stage's receipts were invalidated with no re-entry, from what the controller records: a recheck under
+ * updated validators keeps each failing requirement's reason in the version history; a resume that found the
+ * accepted evidence changed sends the run back with a visit of its own; otherwise the evidence no longer matched.
+ */
+function invalidationWhy(state: DurableRunState, stageId: string, receipts: Receipt[]): string {
+  // Only what happened since the oldest of these receipts was accepted.
+  const since = Math.min(...receipts.map((r) => acceptedGeneration(state, r) ?? 0));
+  const id = stageId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const marker = new RegExp(`; invalidated (?:from ${id}|${id} off the live path): (.*?)(?=; invalidated |$)`, "s");
+  for (const h of [...(state.versionHistory ?? [])].reverse()) {
+    if (h.generation < since) break;
+    const m = marker.exec(h.reason ?? "");
+    if (m !== null) return `the validator no longer passes it: ${m[1]!.trim()}`;
+  }
+  const latest = [...recordedVisits(state)].reverse().find((v) => v.stageId === stageId);
+  if (latest?.operation === "resume" && latest.generation >= since) return "a resume found its accepted evidence changed and sent the run back to it";
+  return "its accepted evidence no longer matched the run, with no re-entry since it was accepted";
 }
 
 /** The stage that spent most of a budget, where the stats attribute it per stage; undefined when they do not. */
@@ -250,13 +315,14 @@ export function evaluate(
   if (quotaEvent !== undefined && typeof quotaEvent.resetAt === "string" && summary.waiting?.kind !== "quota") snap.quotaUntil = quotaEvent.resetAt;
   if (moves.length > 0) snap.pending = { at: snap.pending?.at ?? now, lines: [...(snap.pending?.lines ?? []), ...moves] };
 
-  // Repeated failure: the same stage invalidated again with the same requirements.
+  // Repeated failure: the same stage invalidated again with the same requirements. A receipt invalidated after a
+  // re-entry sent the run back to its node (or an earlier one) is the rework the re-entry asked for: not counted.
   const seen = new Set(snap.invSeen);
-  const fresh = (state.receipts ?? []).filter((r) => !r.valid && !seen.has(r.id));
+  const fresh = (state.receipts ?? []).filter((r) => !r.valid && !seen.has(r.id) && !invalidatedByReentry(state, r));
   for (const stageId of new Set(fresh.map((r) => r.stageId))) {
     const sig = [...new Set(fresh.filter((r) => r.stageId === stageId).map((r) => r.requirementId))].sort().join(",");
     const before = snap.failures[stageId];
-    snap.failures[stageId] = { sig, count: before?.sig === sig ? before.count + 1 : 1 };
+    snap.failures[stageId] = { sig, count: before?.sig === sig ? before.count + 1 : 1, why: invalidationWhy(state, stageId, fresh.filter((r) => r.stageId === stageId)) };
   }
   snap.invSeen = (state.receipts ?? []).filter((r) => !r.valid).map((r) => r.id);
   // The history outlives a re-acceptance: invalidated, repaired, then invalidated the same way again is a repeat.
@@ -284,7 +350,11 @@ export function evaluate(
     attention.set(`budget:${b.budget}`, [`budget ${b.budget} at ${b.percent}% (${b.used} of ${b.granted}), ${spender(stageSpendingMost(state, b.budget))}`]);
   }
   for (const [stageId, f] of Object.entries(snap.failures)) {
-    if (f.count >= 2) attention.set(`repeat-stage:${stageId}:${f.count}`, [`repeated failure: stage ${stageId} invalidated ${f.count} times with the same requirements (${oneLine(f.sig, 120)})`]);
+    if (f.count >= 2) {
+      attention.set(`repeat-stage:${stageId}:${f.count}`, [
+        `repeated failure: stage ${stageId} invalidated ${f.count} times with the same requirements (${oneLine(f.sig, 120)}), not by a re-entry${f.why !== undefined ? `: ${oneLine(f.why, 300)}` : ""}`,
+      ]);
+    }
   }
   const eps = episodeTriggers(state);
   const [prev, last] = eps.slice(-2);
@@ -365,13 +435,48 @@ async function notifyReport(command: string, report: WatchReport, dir: string, n
 }
 
 /**
+ * The directory a watch of `runId` keeps its files in when no `--dir` is
+ * given: `.graphloom-watch/<runId>`, so a new run's watch never meets an old
+ * run's. A watch an earlier version kept in `.graphloom-watch` itself, for
+ * this run, carries on there.
+ */
+export async function defaultWatchDir(runId: string, base: string = DEFAULT_WATCH_DIR): Promise<string> {
+  const shared = path.resolve(base);
+  const own = path.join(shared, runId.replace(/[^A-Za-z0-9._-]/g, "_"));
+  if (existsSync(path.join(own, "snapshot.json")) || existsSync(path.join(own, "cursor"))) return own;
+  const legacy = await readJson<WatchSnapshot>(path.join(shared, "snapshot.json")).catch(() => undefined);
+  return legacy?.run === runId ? shared : own;
+}
+
+/** The run, its watch directory, and what the directory already holds; refuses a directory holding another run's watch. */
+export async function openWatch(
+  runRef: string,
+  options: Pick<WatchOptions, "stateRoot" | "dir">,
+): Promise<{ stateDir: string; state: DurableRunState; dir: string; stored?: WatchSnapshot; cursor?: string }> {
+  const stateDir = await resolveStateDir(runRef, options.stateRoot);
+  const state = await loadRunState(stateDir);
+  const dir = options.dir !== undefined ? path.resolve(options.dir) : await defaultWatchDir(state.runId);
+  const stored = await readJson<WatchSnapshot>(path.join(dir, "snapshot.json"));
+  if (stored !== undefined && stored.run !== state.runId) {
+    throw new WatchDirRefusal(`${dir} holds the watch of run ${stored.run}, not ${state.runId}; use --dir for another directory`, dir);
+  }
+  const cursorFile = path.join(dir, "cursor");
+  const cursor = (await readFile(cursorFile, "utf8").catch(() => "")).trim();
+  const cursorRun = cursor !== "" ? decodeCursor(cursor).run : undefined;
+  if (cursorRun !== undefined && cursorRun !== state.runId) {
+    throw new WatchDirRefusal(`${cursorFile} is for run ${cursorRun}, not ${state.runId}; use --dir for another directory`, dir);
+  }
+  return { stateDir, state, dir, ...(stored !== undefined ? { stored } : {}), ...(cursor !== "" ? { cursor } : {}) };
+}
+
+/**
  * Watches a run until a report is due (`until: report`) or the run stops
  * (`until: stop`), or the timeout. Reads the run only through the controller's
- * public loaders; the only files it writes are in `options.dir`.
+ * public loaders; the only files it writes are in its watch directory.
  */
 export async function watchRun(runRef: string, options: WatchOptions, deps: WatchDeps = realDeps): Promise<WatchResult> {
-  const stateDir = await resolveStateDir(runRef, options.stateRoot);
-  const dir = path.resolve(options.dir);
+  const opened = await openWatch(runRef, options);
+  const { stateDir, dir, stored } = opened;
   await mkdir(dir, { recursive: true });
   const cursorFile = path.join(dir, "cursor");
   const snapshotFile = path.join(dir, "snapshot.json");
@@ -387,13 +492,7 @@ export async function watchRun(runRef: string, options: WatchOptions, deps: Watc
 
   let seen = await signature();
   let state = await loadRunState(stateDir);
-  const stored = await readJson<WatchSnapshot>(snapshotFile);
-  if (stored !== undefined && stored.run !== state.runId) {
-    throw new Error(`${dir} holds the watch of run ${stored.run}, not ${state.runId}; use --dir for another directory`);
-  }
-  const cursorText = (await readFile(cursorFile, "utf8").catch(() => "")).trim();
-  let mark = cursorText !== "" ? decodeCursor(cursorText) : markOf(state);
-  if (mark.run !== state.runId) throw new Error(`${cursorFile} is for run ${mark.run}, not ${state.runId}; use --dir for another directory`);
+  let mark = opened.cursor !== undefined ? decodeCursor(opened.cursor) : markOf(state);
   const snap: WatchSnapshot = stored ?? {
     v: 1,
     run: state.runId,
@@ -442,6 +541,39 @@ export async function watchRun(runRef: string, options: WatchOptions, deps: Watc
     // Exit 2 is for a timeout with nothing reported; a report emitted during the call makes it a report.
     if (deps.now() >= deadline) return result(all.length > 0 ? "report" : "timeout");
     await deps.sleep(Math.min(pollMs, Math.max(1, deadline - deps.now())));
+  }
+}
+
+/** Keeps a refusal in the refused directory's `watch.log`, when that directory exists, for a watch nobody saw start. */
+export async function recordWatchRefusal(err: WatchDirRefusal, now: number = Date.now()): Promise<void> {
+  if (!existsSync(err.dir)) return;
+  await appendFile(path.join(err.dir, "watch.log"), `${new Date(now).toISOString()} refused: ${err.message}\n`).catch(() => undefined);
+}
+
+/**
+ * Starts `graphloom watch <args>` in the background, in its own session, with
+ * its output appended to `<dir>/watch.log`, and returns once it is started.
+ * The caller has already opened the watch (`openWatch`), so what can refuse
+ * has refused in the foreground.
+ */
+export async function detachWatch(dir: string, args: string[]): Promise<{ pid: number }> {
+  await mkdir(dir, { recursive: true });
+  const log = await open(path.join(dir, "watch.log"), "a");
+  try {
+    const child = spawn(process.execPath, [path.join(installRoot(), "apps", "graphloom", "dist", "main.js"), ...args], {
+      cwd: process.cwd(),
+      env: process.env,
+      detached: true,
+      stdio: ["ignore", log.fd, log.fd],
+    });
+    const pid = await new Promise<number>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("spawn", () => resolve(child.pid!));
+    });
+    child.unref();
+    return { pid };
+  } finally {
+    await log.close();
   }
 }
 

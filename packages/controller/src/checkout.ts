@@ -229,7 +229,7 @@ export async function runInCheckout(args: {
         // checkout confinement, never under the job's own sandbox (a docker job's commands, not its setup).
         const { confinement: _jobSandbox, ...prepJob } = plain;
         void _jobSandbox;
-        const prep = await args.runner.runJob({ ...prepJob, input: environmentInput(batch, args.bundlePath) }, prepContext);
+        const prep = await args.runner.runJob({ ...prepJob, input: environmentInput(batch, args.bundlePath, args.pinnedHead) }, prepContext);
         mismatch = identityMismatch(prep, prepContext);
         if (mismatch !== undefined) return;
         collected.push(...(prep.evidence ?? []));

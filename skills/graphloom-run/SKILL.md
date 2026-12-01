@@ -255,10 +255,12 @@ Record the state directory in `.graphloom-watch/run` (for a hub submission,
   while the run works:
 
   ```sh
-  setsid nohup graphloom watch <stateDir> --until stop --notify 'hapi ping-peer "$HAPI_SESSION_ID" --message-file -' >/dev/null 2>&1 &
+  graphloom watch <stateDir> --until stop --notify 'hapi ping-peer "$HAPI_SESSION_ID" --message-file -' --detach
   ```
 
-  Tell the user the run id and that the run is running, and that progress, a
+  `--detach` checks first and starts the watcher in the background only then:
+  exit 1 is a refusal on stderr (nothing started); show it, do not end your
+  turn. Tell the user the run id and that the run is running, and that progress, a
   15-minute heartbeat and anything needing attention will arrive as messages in
   this session. Each message starts with `[graphloom watch]` and ends with what
   to do; graphloom-watch says how to handle it.
