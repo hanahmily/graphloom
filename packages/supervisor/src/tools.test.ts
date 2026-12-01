@@ -397,6 +397,20 @@ describe("evidence and probe tools (#119)", () => {
     });
     expect(toolbox.proposal()).toMatchObject({ evidence: ["probe-1"], action: { type: "stop" } });
   });
+
+  it("offers a stop that asks the operator a question, and carries it into the decision (§19)", async () => {
+    const fresh = createAdmissionTools([{ provider: "p", modelId: "m" }], [], 1, undefined, {}, undefined, undefined, inspect);
+    const stopTool = fresh.tools.find((t) => t.name === "stop")!;
+    const schema = stopTool.parameters as unknown as { properties: { stop: { properties: { question: { required: string[]; description: string } } } } };
+    expect(schema.properties.stop.properties.question.required).toEqual(["id", "text"]);
+    expect(schema.properties.stop.properties.question.description).toMatch(/the run waits for the operator's answer/);
+    await (stopTool as unknown as { execute: Execute }).execute("1", {
+      reason: "needs a decision",
+      stop: { reason: "needs maintainer decision", blocker: "the grain is a design choice", question: { id: "grain", text: "Per row or per batch?" } },
+      evidence: ["probe-1"],
+    });
+    expect(fresh.proposal()).toMatchObject({ action: { type: "stop", stop: { question: { id: "grain", text: "Per row or per batch?" } } } });
+  });
 });
 
 describe("list_evidence (#119)", () => {

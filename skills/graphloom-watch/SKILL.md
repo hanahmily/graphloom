@@ -49,7 +49,8 @@ returns only when it has a report, each a short message whose first line is
 - `heartbeat`: nothing reported for 15 minutes while running; status, stage,
   elapsed time, invocations used, age of the last evidence.
 - `attention`: the run stopped (reason, retryable or final, blocker, and any
-  question it asks, quoted), a reconciliation waits for a human, no new
+  question it asks, quoted; a supervisor's question comes with its id and the
+  `answer:` and `or decline:` commands), a reconciliation waits for a human, no new
   evidence for 45 minutes outside a quota wait, a budget over 80%, a repeated
   identical failure, or the controller died.
 
@@ -101,7 +102,9 @@ Follow the report's last line.
   do next; then end your turn. Do not re-arm after a stop, do not resume, do
   not start graphloom-triage or graphloom-deliver yourself, and do not answer
   the run's questions: offer them as next steps (triage for a stop the user
-  wants diagnosed, deliver for `succeeded`). For a stall, a budget over 80% or
+  wants diagnosed, deliver for `succeeded`; for a question, show its `answer:`
+  command for the user to answer in their own words, which continues the run
+  without a new one). For a stall, a budget over 80% or
   a repeated failure on a run that is still running, report it, ask, and
   re-arm only if the user says to keep watching. Never propose raising a
   budget here; that is a triage decision after diagnosis.

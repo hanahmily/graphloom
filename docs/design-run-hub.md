@@ -136,9 +136,12 @@ files; `purge` removes an archived submission's run files
 finish. Lowering a limit never kills an existing run.
 
 `hub resume` also accepts explicit operator remedies already supported by ordinary
-resume: approval inputs, reconciliation acknowledgement, and plugin, executor or
-product upgrades. They are stored as a typed, single-use command and applied by
-the owning CLI under the run lock. `--update-plugin` follows the operator's task's
+resume: approval inputs, the answer to a supervisor stop's question (`--answer
+<id> --text <answer>`, [core §19](design-typescript-core.md#19-questions-a-supervisor-stop-asks-the-operator);
+the run's observation names such a stop with the operator cause `question`),
+reconciliation acknowledgement, and plugin, executor or product upgrades. They
+are stored as a typed, single-use command of at most 8 KiB and applied by the
+owning CLI under the run lock. `--update-plugin` follows the operator's task's
 plugin link to the bundle it names at acceptance ([§4.2](#42-moving-a-run-to-a-newer-plugin)). Automatic resume supplies none of these.
 Replies distinguish an accepted command from a completed run transition; what
 became of the latest resume is in the submission's `lastResume`
@@ -1626,7 +1629,7 @@ recorded supervisor episodes, as `resume --rehearsal` does
 ([rehearsal design](design-graph-rehearsal.md), decided 2026-11-19).
 `--approve`, `--decline`, `--reconciled`, `--update-plugin`,
 `--update-executors` and `--upgrade` behave as for a real run;
-`--supervisor` is refused, since the supervisor is the script. Automatic
+`--supervisor` and `--answer` are refused, since the supervisor is the script. Automatic
 continuation, pause, cancel, service interruption, retention and archive are
 unchanged.
 

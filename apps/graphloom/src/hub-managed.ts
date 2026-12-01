@@ -11,7 +11,7 @@ import { refusalOf, writeLaunchReport } from "./hub-launch-report.js";
 import { boundedText, materializeHubTask } from "./hub-input.js";
 import { verifyHubExecutionInput } from "./hub-runtime.js";
 import { hubRequest } from "./hub-client.js";
-import { approvalFlags } from "./approval-flags.js";
+import { answerFlags, approvalFlags } from "./approval-flags.js";
 import { toolchainFlags } from "./toolchains.js";
 import { dropStandInVariables, rehearsalArgs } from "./hub-rehearsal.js";
 
@@ -193,6 +193,7 @@ export function remedyArgs(remedy: HubResumeRemedy | undefined): string[] {
     ...(remedy.reconciled ? ["--reconciled"] : []), ...(remedy.updatePlugin ? ["--update-plugin"] : []),
     ...(remedy.updateExecutors ? ["--update-executors"] : []), ...(remedy.upgrade ? ["--upgrade"] : []),
     ...(remedy.approve ? ["--approve", remedy.approve] : []), ...(remedy.decline ? ["--decline", remedy.decline] : []),
+    ...(remedy.answer ? ["--answer", remedy.answer] : []), ...(remedy.text !== undefined ? ["--text", remedy.text] : []),
     ...(remedy.supervisor ? ["--supervisor", remedy.supervisor] : []), ...(remedy.reason ? ["--reason", remedy.reason] : []),
     ...Object.entries(remedy.inputs ?? {}).flatMap(([key, value]) => ["--input", `${key}=${value}`]),
     ...Object.entries(remedy.toolchains ?? {}).flatMap(([name, version]) => ["--toolchain", `${name}=${version}`]),
@@ -208,6 +209,7 @@ export function parseRemedy(args: string[]): HubResumeRemedy | undefined {
     return result;
   };
   const approval = approvalFlags(args);
+  const answer = answerFlags(args);
   const supervisor = value("--supervisor");
   const reason = value("--reason");
   const toolchains = toolchainFlags(args);
@@ -218,6 +220,7 @@ export function parseRemedy(args: string[]): HubResumeRemedy | undefined {
     ...(value("--approve") !== undefined ? { approve: value("--approve")! } : {}),
     ...(value("--decline") !== undefined ? { decline: value("--decline")! } : {}),
     ...(approval?.inputs !== undefined ? { inputs: approval.inputs } : {}),
+    ...(answer !== undefined ? { answer: answer.questionId, text: answer.text! } : {}),
     ...(supervisor !== undefined ? { supervisor } : {}), ...(reason !== undefined ? { reason } : {}),
     ...(toolchains !== undefined ? { toolchains } : {}),
   };

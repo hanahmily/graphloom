@@ -16,7 +16,7 @@ import { assertManagedMode, launchEndLine, managedMain, routeManagedCommand, typ
 import { HUB_REPORT_FILE, HUB_VERDICT_FILE, hubRehearsalRoot, readHubVerdict, recordHubVerdict } from "./hub-rehearsal.js";
 import { observeOwnedRun } from "./hub-observe.js";
 import { cleanupOwnedRun } from "./hub-runtime.js";
-import { approvalFlags } from "./approval-flags.js";
+import { answerFlags, approvalFlags } from "./approval-flags.js";
 import { createCliRunner } from "./cli-runner.js";
 import { applyRehearsalToolchains, applyToolchains, describePins, resolveTaskToolchains, resumeToolchainRequest, taskToolchainsOf, toolchainFlags } from "./toolchains.js";
 import { harnessRepairDeps, resolveBundlePath, resolveBundlePathForResume } from "./repair-config.js";
@@ -386,13 +386,14 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
   }
 
   if (cmd === "resume") {
-    const usage = "resume <stateDir|runId> [--state-root <dir>] [--supervisor <harness> [--reason <text>]] [--upgrade] [--update-plugin] [--update-executors] [--toolchain <name>=<version> ...] [--reconciled] [--approve <id> [--input <name>=<value> ...] | --decline <id> [--reason <text>]] [--rehearsal] [--on-stop <command>]";
+    const usage = "resume <stateDir|runId> [--state-root <dir>] [--supervisor <harness> [--reason <text>]] [--upgrade] [--update-plugin] [--update-executors] [--toolchain <name>=<version> ...] [--reconciled] [--approve <id> [--input <name>=<value> ...] | --decline <id> [--reason <text>] | --answer <question-id> --text <answer>] [--rehearsal] [--on-stop <command>]";
     if (!args[1] || args[1].startsWith("--")) await requireRunRef(args[1], usage, undefined);
     // Looked up now, awaited where the run is needed: a run that is not found still fires the stop hook as a crash.
     const located = requireRunRef(args[1], usage, flagValue(args, "--state-root"));
     located.catch(() => undefined);
     const stateRoot = flagValue(args, "--state-root");
     const approval = approvalFlags(args);
+    const answer = answerFlags(args);
     // `--upgrade` moves the run to this GraphLoom first (§5.2), and moves its ownership record with it.
     const upgrade = args.includes("--upgrade")
       ? {
@@ -404,6 +405,7 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
         }
       : undefined;
     if (managed) await assertManagedMode(managed.grant, args.includes("--rehearsal"));
+    if (args.includes("--rehearsal") && answer !== undefined) throw new Error("--answer answers a real run's supervisor; a rehearsal's supervisor is its scenario's script");
     if (args.includes("--rehearsal")) {
       // A rehearsal's kept run continues on its own stand-ins (docs/design-release.md §6 step 8.7); no runner config is read.
       // A hub rehearsal submission's scratch lives under its hub (docs/design-run-hub.md §12).
@@ -488,6 +490,7 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
       ...(upgrade !== undefined ? { upgrade } : {}),
       ...(args.includes("--reconciled") ? { reconciled: true } : {}),
       ...(approval !== undefined ? { approval } : {}),
+      ...(answer !== undefined ? { answer } : {}),
       ...(toolchainRequest !== undefined ? { toolchains: toolchainRequest } : {}),
       // The controller has no restore of its own: a run's supervisor binding
       // is restored on the harness it is pinned to, with or without a config.
@@ -865,7 +868,7 @@ Usage:
   graphloom wait <stateDir|runId> [--state-root <dir>] [--until stop|progress] [--since <cursor>] [--timeout <dur>] [--json]
   graphloom watch <stateDir|runId> [--state-root <dir>] [--dir <path>] [--until report|stop] [--timeout <dur>] [--heartbeat <dur>] [--notify <command>] [--json] [--detach]
   graphloom stop <stateDir|runId> [--state-root <dir>]
-  graphloom resume <stateDir|runId> [--state-root <dir>] [--supervisor <harness> [--reason <text>]] [--upgrade] [--update-plugin] [--update-executors] [--toolchain <name>=<version> ...] [--reconciled] [--approve <id> [--input <name>=<value> ...] | --decline <id> [--reason <text>]] [--rehearsal] [--on-stop <command>]
+  graphloom resume <stateDir|runId> [--state-root <dir>] [--supervisor <harness> [--reason <text>]] [--upgrade] [--update-plugin] [--update-executors] [--toolchain <name>=<version> ...] [--reconciled] [--approve <id> [--input <name>=<value> ...] | --decline <id> [--reason <text>] | --answer <question-id> --text <answer>] [--rehearsal] [--on-stop <command>]
   graphloom switch-model <stateDir|runId> <model> --reason <text> [--state-root <dir>]
   graphloom delete <stateDir|runId> [--state-root <dir>] [--force]
   graphloom version [--json | --root]
@@ -894,6 +897,11 @@ resume --approve <id> records the operator's decision on an approval the graph d
 one --input <name>=<value> for each value it asks for (pr-review: --approve review-layer --input areas=A3,A17), which the
 controller checks against the declared name and pattern and records with the approval for the graph to read. --decline <id>
 [--reason <text>] takes no input.
+
+resume --answer <question-id> --text <answer> answers the question a supervisor stop asked (inspect shows it as openQuestion,
+with both commands): the answer is recorded as evidence and the run continues from its state, worktree and accepted receipts
+in a supervisor episode that starts with the question and the answer. --decline <question-id> [--reason <text>] records the
+decline and leaves the run stopped. A final supervisor stop that asks no question of its own is answered as question stop.
 
 task new asks the graph's own prepareTask hook what its arguments mean (for pr-review, a pull
 request: pr-review owner/repo#N --repo <clone> --profile <name>), validates the plan it returns, fetches

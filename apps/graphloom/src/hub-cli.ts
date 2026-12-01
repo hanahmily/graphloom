@@ -44,7 +44,7 @@ export const HUB_USAGE = [
   "graphloom hub cancel <submission> [--command-id <id>]",
   "graphloom hub archive <submission> [--command-id <id>]",
   "graphloom hub purge <submission>... | --archived [--before <iso|duration>] [--state <state> ...] [--graph <id>] [--repo <path|text>] [--key <text>] [--since <iso|duration>] [--until <iso|duration>] [--grep <text>] [--rehearsal] [--force] [--dry-run] [--json] [--socket <path>]",
-  "graphloom hub resume <submission> [--command-id <id>] [--reconciled] [--approve <id> [--input <name>=<value> ...]|--decline <id> [--reason <text>]] [--upgrade] [--update-plugin] [--update-executors] [--supervisor <harness>] [--toolchain <name>=<version> ...]",
+  "graphloom hub resume <submission> [--command-id <id>] [--reconciled] [--approve <id> [--input <name>=<value> ...]|--decline <id> [--reason <text>]|--answer <question-id> --text <answer>] [--upgrade] [--update-plugin] [--update-executors] [--supervisor <harness>] [--toolchain <name>=<version> ...]",
 ];
 /** One paragraph per command for `graphloom hub <command> --help`. */
 const HUB_HELP: Record<string, string> = {
@@ -68,7 +68,7 @@ const HUB_HELP: Record<string, string> = {
 const PANELS: MonitorPanelKind[] = ["overview", "topology", "stages", "jobs", "activity", "job", "usage", "output"];
 const FORMATS: MonitorFormat[] = ["text", "ansi", "markdown", "json"];
 const RENDERERS: ChatRenderer[] = ["auto", "plain", "katex"];
-const valueFlags = ["before", "task", "token-env-file", "config", "socket", "key", "format", "chat-renderer", "job", "attempt", "stage", "cursor", "page-size", "width", "since", "until", "graph", "repo", "grep", "limit", "stream", "launch", "command-id", "approve", "decline", "reason", "supervisor", "automatic", "max-automatic-resumes", "max-elapsed-ms", "base-delay-ms", "max-delay-ms", "scenario", "commands", "stop-at"];
+const valueFlags = ["before", "task", "token-env-file", "config", "socket", "key", "format", "chat-renderer", "job", "attempt", "stage", "cursor", "page-size", "width", "since", "until", "graph", "repo", "grep", "limit", "stream", "launch", "command-id", "approve", "decline", "answer", "text", "reason", "supervisor", "automatic", "max-automatic-resumes", "max-elapsed-ms", "base-delay-ms", "max-delay-ms", "scenario", "commands", "stop-at"];
 const booleanFlags = ["refresh", "no-preflight", "limits", "capture-env", "write-token", "write", "json", "plain", "once", "follow", "reconciled", "upgrade", "update-plugin", "update-executors", "follow-current", "renew", "archived", "rehearsal", "offline", "force", "dry-run", "help"];
 const repeatable = ["panel", "input", "state", "toolchain"];
 
@@ -95,7 +95,7 @@ export async function hubCommand(args: string[]): Promise<number> {
     list: ["json", "socket", "state", "graph", "repo", "key", "since", "until", "grep", "limit", "archived"],
     pause: ["command-id", "socket"], cancel: ["command-id", "socket"], archive: ["command-id", "socket"],
     purge: ["socket", "json", "archived", "before", "state", "graph", "repo", "key", "since", "until", "grep", "rehearsal", "force", "dry-run"],
-    resume: ["command-id", "socket", "reconciled", "approve", "input", "decline", "reason", "upgrade", "update-plugin", "update-executors", "supervisor", "toolchain"],
+    resume: ["command-id", "socket", "reconciled", "approve", "input", "decline", "answer", "text", "reason", "upgrade", "update-plugin", "update-executors", "supervisor", "toolchain"],
     inspect: ["socket", "panel", "format", "chat-renderer", "job", "attempt", "stage", "cursor", "page-size", "width", "follow-current"],
     watch: ["socket", "panel", "job", "attempt", "stage", "cursor", "page-size", "width", "follow-current", "plain", "json", "once", "since"],
     logs: ["socket", "stream", "follow", "launch"],
@@ -196,7 +196,7 @@ export async function hubCommand(args: string[]): Promise<number> {
     const id = need();
     const commandId = flag("command-id") ?? randomUUID();
     console.error(`command id: ${commandId}`);
-    const remedyArgs = ["reconciled", "approve", "input", "decline", "reason", "upgrade", "update-plugin", "update-executors", "supervisor", "toolchain"].flatMap(name => {
+    const remedyArgs = ["reconciled", "approve", "input", "decline", "answer", "text", "reason", "upgrade", "update-plugin", "update-executors", "supervisor", "toolchain"].flatMap(name => {
       const value = values[name];
       return value === true ? [`--${name}`] : typeof value === "string" ? [`--${name}`, value] : Array.isArray(value) ? value.flatMap(item => [`--${name}`, item]) : [];
     });

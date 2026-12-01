@@ -164,7 +164,15 @@ const ACTION_TOOLS: Record<GraphLoomSupervisorAction, ActionTool> = {
         retryable: {
           type: "boolean",
           description:
-            "Whether an operator's resume should retry (default true). false only for a blocker no retry can clear, such as a decision only a maintainer can make: a resume then reports the same blocker until the plugin, the workspace change or a budget changes.",
+            "Whether an operator's resume should retry (default true). false only for a blocker no retry can clear: a resume then reports the same blocker until the plugin, the workspace change or a budget changes.",
+        },
+        question: {
+          type: "object",
+          description:
+            "A decision only the operator can make, asked as a question: the run waits for the operator's answer (resume --answer <id> --text <answer>), and the next episode starts with the question and the answer, from the run's existing state and receipts. Ask only when no other remedy remains (an offered node such as an arbiter comes first). id: [a-z][a-z0-9-]{0,31}, not an approval's id; text: self-contained, naming the options the evidence leaves (at most 2000 characters).",
+          properties: { id: STRING, text: STRING },
+          required: ["id", "text"],
+          additionalProperties: false,
         },
       },
     ),

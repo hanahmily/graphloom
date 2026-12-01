@@ -13,6 +13,7 @@ import { loadRunState, saveRunState } from "./state.js";
 import { withDirectoryLock } from "./lock.js";
 import { reconcileChildOperations } from "./children.js";
 import { isUnsettled, reconcilePendingDispatch } from "./reconcile.js";
+import { openQuestion } from "./questions.js";
 
 /** The hub binding is deliberately separate from mutable execution state. */
 export interface ManagedRunBinding {
@@ -166,7 +167,7 @@ export async function releaseManagedRun(runner: Runner, runId: string, stateDir?
 export function observeContinuation(state: DurableRunState): HubContinuation {
   if (state.status === "succeeded") return { kind: "complete" };
   if (state.status === "failed") return { kind: "terminal", cause: "failed" };
-  const operator = (cause: "reconciliation" | "budget" | "operator-stop" | "pin-drift" | "approval" | "unknown"): HubContinuation =>
+  const operator = (cause: "reconciliation" | "budget" | "operator-stop" | "pin-drift" | "approval" | "question" | "unknown"): HubContinuation =>
     ({ kind: "operator", cause, evidenceRefs: state.stopEvidenceRefs ?? [] });
   if (state.reconciliationRequired !== undefined || (state.childOperations ?? []).some((child) => ["pending", "ambiguous"].includes(child.status))) return operator("reconciliation");
   const pending = state.pendingDispatch;
@@ -185,6 +186,8 @@ export function observeContinuation(state: DurableRunState): HubContinuation {
   if (state.stopReason === "operator stop") return operator("operator-stop");
   if (/pin mismatch|worktree mismatch|repair rehydration/.test(state.stopReason ?? "")) return operator("pin-drift");
   if (state.stopReason === "reconcile required") return operator("reconciliation");
+  // A supervisor stop that waits for the operator's answer (docs/design-typescript-core.md §19).
+  if (openQuestion(state) !== undefined) return operator("question");
   return operator("unknown");
 }
 

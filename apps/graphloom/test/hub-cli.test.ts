@@ -65,6 +65,15 @@ describe("hub command over a Unix socket", () => {
     expect(service.hub.inspect(item.id).pendingCommand?.remedy).toMatchObject({ approve: "approval-1", inputs: { choice: "yes" } });
   });
 
+  it("carries an answer to the question a run's supervisor asked as a resume remedy (core §19)", async () => {
+    const { socket, service } = await socketEnvironment(cleanups, 0);
+    const item = await hubRequest<HubSubmission>("POST", "/v1/submissions", { taskPath: "/tasks/a.yaml" }, socket);
+    const common = ["--socket", socket];
+    await invoke(["pause", item.id, "--command-id=pause-q", ...common]);
+    await invoke(["resume", item.id, "--answer", "grain", "--text", "Per row: batches are a detail.", "--command-id=resume-q", ...common]);
+    expect(service.hub.inspect(item.id).pendingCommand?.remedy).toEqual({ answer: "grain", text: "Per row: batches are a detail." });
+  });
+
   it.each([
     ["list", "--format", "json"], ["list", "unexpected"], ["service", "unexpected"],
     ["inspect", "s", "--format", "bogus"], ["inspect", "s", "--format", "text", "--chat-renderer", "katex"],
@@ -72,7 +81,8 @@ describe("hub command over a Unix socket", () => {
     ["inspect", "s", "--job", "op", "--follow-current"], ["inspect", "s", "--width", "20", "--width", "30"],
     ["watch", "--json", "--plain"], ["logs", "s", "--stream", "other"],
     ["pause", "s", "--approve", "approval"], ["resume", "s", "--input", "choice=yes"],
-    ["resume", "s", "--approve", "a", "--decline", "b"], ["resume", "s", "--approve", "a", "--input", "choice=yes", "--input", "choice=no"],
+    ["resume", "s", "--approve", "a", "--decline", "b"], ["resume", "s", "--answer", "grain"], ["resume", "s", "--text", "per row"],
+    ["resume", "s", "--answer", "grain", "--text", "x", "--decline", "grain"], ["resume", "s", "--approve", "a", "--input", "choice=yes", "--input", "choice=no"],
     ["subscribe", "session"], ["subscriptions"], ["unsubscribe", "s"], ["resolve-report", "s"],
     ["submit", "a", "--key="], ["policy", "s", "--automatic", "maybe"], ["policy", "s"], ["unknown"],
   ])("rejects invalid commands before a transport request: %j", async (...args) => {

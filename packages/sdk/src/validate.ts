@@ -641,9 +641,31 @@ export function assertGraphAction(value: unknown): GraphAction {
   if (type === "stop" && retryable !== undefined && typeof retryable !== "boolean") {
     throw new WireValidationError("malformed", "stop.retryable must be boolean");
   }
+  if (type === "stop") assertStopQuestion((spec as Record<string, unknown>)["question"]);
   if (type === "enter") assertEnterSpec(spec as Record<string, unknown>);
   if (type === "supervise") assertSuperviseOffers((spec as Record<string, unknown>)["offers"]);
   return obj as unknown as GraphAction;
+}
+
+/** A stop's question id (`StopSpec.question.id`), and the most characters a question and an operator's answer may have. */
+export const QUESTION_ID = /^[a-z][a-z0-9-]{0,31}$/;
+export const MAX_QUESTION_CHARS = 2_000;
+export const MAX_ANSWER_CHARS = 2_000;
+
+/** `stop.question`: an id and a non-empty text; what it asks stays the supervisor's. */
+function assertStopQuestion(value: unknown): void {
+  if (value === undefined) return;
+  const question = asObject(value, "stop.question");
+  for (const key of Object.keys(question)) {
+    if (key !== "id" && key !== "text") throw new WireValidationError("malformed", `stop.question has an unknown field ${key}`);
+  }
+  if (typeof question["id"] !== "string" || !QUESTION_ID.test(question["id"])) {
+    throw new WireValidationError("malformed", "stop.question.id must match [a-z][a-z0-9-]{0,31}");
+  }
+  const text = question["text"];
+  if (typeof text !== "string" || text.trim() === "" || text.length > MAX_QUESTION_CHARS) {
+    throw new WireValidationError("malformed", `stop.question.text must be a non-empty string of at most ${MAX_QUESTION_CHARS} characters`);
+  }
 }
 
 /** Most offers one handover may carry. */

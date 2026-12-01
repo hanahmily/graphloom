@@ -13,7 +13,7 @@
  */
 import { stat } from "node:fs/promises";
 import path from "node:path";
-import { classifyStop, isClaimStale, loadRunState, readOwnerClaim, resolveStateDir, topologyView, type DurableRunState } from "@graphloom/controller";
+import { classifyStop, isClaimStale, openQuestion, loadRunState, readOwnerClaim, resolveStateDir, topologyView, type DurableRunState } from "@graphloom/controller";
 import { recordedVisits, runStats } from "./stats.js";
 
 export const PROGRESS_EVENT_KINDS = [
@@ -87,6 +87,8 @@ export interface ProgressSummary {
   /** The open side visit of a supervisor-only node, `node#attempt`, for a graph that declares edges. */
   sideVisit?: string;
   waiting?: { kind: "quota"; until: string } | { kind: "retry"; until: string } | { kind: "reconcile"; stage: string; reason: string };
+  /** The question the run's stop waits on, and the commands that answer and decline it (docs/design-typescript-core.md §19). */
+  openQuestion?: { id: string; text: string; answerCommand: string; declineCommand: string };
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -370,6 +372,7 @@ export function progressSummary(state: DurableRunState): ProgressSummary {
   const valid = new Set((state.receipts ?? []).filter((r) => r.valid).map((r) => `${r.stageId}\u0000${r.requirementId}`));
   const complete = stages.filter((s) => s.requirementIds.every((id) => valid.has(`${s.id}\u0000${id}`))).length;
   const cls = state.status !== "running" ? classifyStop(state) : undefined;
+  const question = openQuestion(state);
   const retries = Object.values(state.executorRetryAt ?? {}).filter((t) => time(t) > Date.now());
   const retryUntil = retries.length > 0 ? newest(retries) : undefined;
   // A retry backoff is a quota wait only when the newest remedy says so; ordinary retryable failures back off too.
@@ -396,6 +399,7 @@ export function progressSummary(state: DurableRunState): ProgressSummary {
     episodes: runStats(state).supervisor.episodes,
     ...topologySummary(state),
     ...(waiting !== undefined ? { waiting } : {}),
+    ...(question !== undefined ? { openQuestion: { id: question.id, text: oneLine(question.text, 600), answerCommand: question.answerCommand, declineCommand: question.declineCommand } } : {}),
   };
 }
 

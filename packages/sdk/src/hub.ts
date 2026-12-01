@@ -16,7 +16,7 @@ export interface HubConfig {
   shutdownGraceMs: number;
 }
 export type HubAutomaticCause = "provider-cooldown" | "executor-retry" | "transient-provider" | "transient-launch" | "controller-crash" | "service-interruption" | "initialization-failed";
-export type HubOperatorCause = "approval" | "authority" | "budget" | "pin-drift" | "reconciliation" | "unknown" | "operator-stop";
+export type HubOperatorCause = "approval" | "authority" | "budget" | "pin-drift" | "question" | "reconciliation" | "unknown" | "operator-stop";
 export type HubContinuation =
   | { kind: "complete" }
   | { kind: "automatic"; cause: HubAutomaticCause; notBefore?: string; fingerprint: string; stateRevision: number; interruptionCommandId?: string }
@@ -111,6 +111,9 @@ export interface HubResumeRemedy {
   approve?: string;
   decline?: string;
   inputs?: Record<string, string>;
+  /** `--answer <question-id>` with `--text <answer>`: the operator's answer to the question the run's supervisor stop asked. */
+  answer?: string;
+  text?: string;
   updateExecutors?: boolean;
   updatePlugin?: boolean;
   upgrade?: boolean;

@@ -280,6 +280,13 @@ describe("managed operator remedy argv", () => {
     expect(remedyArgs(undefined)).toEqual([]);
   });
 
+  it("carries the operator's answer to the resume as --answer and --text, the text verbatim (core §19)", () => {
+    const remedy = { answer: "grain", text: "Per row.\nNot $(per batch) `ever`." };
+    expect(remedyArgs(remedy)).toEqual(["--answer", "grain", "--text", "Per row.\nNot $(per batch) `ever`."]);
+    expect(parseRemedy(["resume", "run", ...remedyArgs(remedy)])).toEqual(remedy);
+    expect(parseRemedy(["resume", "run", "--decline", "grain", "--reason", "not now"])).toEqual({ decline: "grain", reason: "not now" });
+  });
+
   it("carries the operator's toolchain moves to the resume as --toolchain flags (docs/design-toolchains.md)", () => {
     const remedy = { toolchains: { go: "1.27.4", node: "24.22.3" } };
     expect(remedyArgs(remedy)).toEqual(["--toolchain", "go=1.27.4", "--toolchain", "node=24.22.3"]);

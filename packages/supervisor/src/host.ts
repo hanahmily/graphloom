@@ -1066,6 +1066,8 @@ const TRIGGER_GUIDANCE: Partial<Record<string, string>> = {
     "This episode's trigger is quota_partial: the harness hit its usage limit in the middle of a job that may already have changed the worktree or called tools, and that job's agent session cannot be continued. The controller waited out the limit's reset before this episode. Observe the worktree and the stage's evidence first, then dispatch the stage's remaining work from what is actually there (not the original assignment blindly), or return when the graph can decide from the current state.",
   supervisor_node_settled:
     "This episode's trigger is supervisor_node_settled: the supervisor-only node of the open side visit settled. Its validators minted a receipt for every one of its requirements, and the trigger's message cites each receipt with its requirement, validator binding and the validator's reason, and names the node's out-edges; its evidenceRefs are the records the receipts accepted. Read those records and reasons (get_evidence, list_receipts), then leave the node with reenter along the out-edge whose target fits the result, citing the evidence that shows it: the node's own records say which fits, the controller does not. To a live-path node the leave is a reentry (one correction); to a node off the live path, a forward move from the tail (no correction). When the result is not one you can act on, you still leave along an out-edge, without relying on the receipt. return does not leave the node: the controller opens this trigger again at the graph's next step, and after three inadmissible proposals in a turn its safe default is a retryable stop naming the node.",
+  operator_answer:
+    "This episode's trigger is operator_answer: the operator answered the question an earlier episode stopped on, and the case file's operator answers hold the question and the answer (the trigger cites its operator-answer evidence). The answer is the operator's decision: act on it to make the graph advance from the run's existing state and receipts, for example reenter the stage whose work the answer settles with an instruction that carries the answer and return, or return when the graph can act on it itself. Do not ask the same question again; stop only when the answer itself leaves the run blocked, saying why.",
   contract_violation:
     "This episode's trigger is contract_violation: an agent result repeatedly failed to match its job's declared result contract (a missing/mis-typed field, or a reference id outside the set it was shown) even after the harness gave it a chance to correct it in-turn. Re-dispatch the stage's work with a more explicit instruction about the required shape, or switch to another pinned executor for it, if the contract itself looks right. If the trigger message shows the contract's own schema or reference set is wrong for what the stage actually needs, qualify_repair target plugin instead (when the bundle is source-repairable) rather than repeating the same dispatch.",
 };
@@ -1239,6 +1241,8 @@ export function buildRecoveryPrompt(
           'A decision is a GraphDecision: {"reason", "action": {"type", ...the action\'s own object, e.g. "reenter": {"stageId", "reason"}}, "evidence": [refs or probe ids], "findings": [...]}.',
           `To read the run or dry-run the controller's checks first, reply {"inspect": [{"tool", "args"}]} instead; GraphLoom answers in your next turn (at most ${MAX_INSPECT_ROUNDS} inspect rounds a turn).`,
           "Your own tools are for investigation only: you change the run only by deciding.",
+          // With tools, the stop tool's own `question` field says this.
+          'When only the operator can decide, stop with "question": {"id", "text"}: the next episode starts with the answer.',
         ]),
     "Never propose Accept. Never add, remove, rename, or reorder graph steps (nodes), or change the graph's edges, start or terminal nodes: the topology is fixed for the run.",
     "Prefer further authorized remedies over Stop while budgets and authority remain.",
@@ -1419,13 +1423,15 @@ export function clipMiddle(text: string, max: number): string {
 function caseFileLines(file: CaseFile | undefined): string[] {
   if (file === undefined) return [];
   const { facts, refuted, attempts, open } = file;
-  if (facts.length + refuted.length + attempts.length + open.length === 0) return [];
+  const answers = file.answers ?? [];
+  if (facts.length + refuted.length + attempts.length + open.length + answers.length === 0) return [];
   return [
     "Case file:",
     ...facts.map((f) => `- fact ${f.id} (generation ${f.since}; ${f.evidence.join(", ")}): ${f.text}`),
     ...refuted.map((r) => `- refuted ${r.id} (generation ${r.since}; ${r.by.join(", ")}): ${r.claim}`),
     ...attempts.map((a) => `- attempt in ${a.episodeId} (${a.trigger}, generation ${a.generation}): ${a.action} -> ${a.outcome}`),
     ...open.map((q) => `- open question: ${q.text}`),
+    ...answers.map((a) => `- operator answer to question ${a.questionId}${a.askedIn !== undefined ? ` (asked in ${a.askedIn})` : ""} (generation ${a.generation}; ${a.evidenceRef}): Q: ${a.question} A: ${a.answer}`),
   ];
 }
 

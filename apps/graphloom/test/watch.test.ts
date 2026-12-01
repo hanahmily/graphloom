@@ -265,6 +265,21 @@ describe("attention", () => {
     expect(only(await c.watch()).message).toContain("· final");
   });
 
+  it("a stop that waits for the operator's answer: the question id, its text and the commands that answer and decline it (core §19)", async () => {
+    const b = await bed();
+    const question = { id: "grain", text: "Per row or per batch?", askedAt: "2026-10-27T12:00:00.000Z", resumeCommand: "graphloom hub resume s-1" };
+    await b.mutate((s) => ({ ...s, status: "stopped", stopReason: "needs maintainer decision", blocker: "x".repeat(2_000), stopClass: { by: "supervisor", retryable: false, reason: "needs maintainer decision", question }, stateRevision: s.stateRevision + 1 }));
+    const report = only(await b.watch());
+    const text = body(report);
+    expect(text).toContain("stopped: stopped (needs maintainer decision) · final");
+    expect(text).toContain('waiting for the operator\'s answer to question grain: "Per row or per batch?"');
+    expect(text).toContain('answer: graphloom hub resume s-1 --answer grain --text "<answer>"');
+    expect(text).toContain('or decline: graphloom hub resume s-1 --decline grain --reason "<why>"');
+    // The long blocker gives way, not the commands.
+    expect(Buffer.byteLength(report.message)).toBeLessThanOrEqual(1_024);
+    expect(text.find((l) => l.startsWith("blocker:"))).toMatch(/…"?$/);
+  });
+
   it("a long blocker is cut so the message stays under 1 KB", async () => {
     const b = await bed();
     await b.mutate((s) => ({ ...s, status: "stopped", stopReason: "x", blocker: "q".repeat(5_000), stateRevision: s.stateRevision + 1 }));

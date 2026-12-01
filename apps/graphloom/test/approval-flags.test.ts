@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { describe, expect, it } from "vitest";
-import { approvalFlags, inputFlags } from "../src/approval-flags.js";
+import { answerFlags, approvalFlags, inputFlags } from "../src/approval-flags.js";
 
 const flags = (...args: string[]) => approvalFlags(args, "tester");
 
@@ -27,5 +27,26 @@ describe("resume --approve / --decline with --input", () => {
 
   it("leaves a decline's refusal of inputs to the controller, which checks it against the declaration", () => {
     expect(flags("--decline", "x", "--input", "a=1")).toMatchObject({ decision: "decline", inputs: { a: "1" } });
+  });
+});
+
+describe("resume --answer <question-id> --text <answer> (core §19)", () => {
+  const answer = (...args: string[]) => answerFlags(args, "tester");
+  it("reads the question id and the answer, line breaks kept", () => {
+    expect(answer("--answer", "grain", "--text", "Per row.\nBatches are a detail.")).toEqual({ questionId: "grain", decision: "answer", text: "Per row.\nBatches are a detail.", operator: "tester" });
+    expect(answer("--update-plugin")).toBeUndefined();
+    // A decline of the question is --decline, read as an approval decline and routed by the controller.
+    expect(flags("--decline", "grain", "--reason", "not now")).toMatchObject({ approvalId: "grain", decision: "decline", reason: "not now" });
+  });
+
+  it("refuses an answer without its text, a text without --answer, a malformed id, and mixing it with another decision", () => {
+    expect(() => answer("--answer", "grain")).toThrow(/--answer needs --text <answer>/);
+    expect(() => answer("--answer", "grain", "--text", "  ")).toThrow(/--answer needs --text <answer>/);
+    expect(() => answer("--answer")).toThrow(/--answer needs a question id/);
+    expect(() => answer("--text", "per row")).toThrow(/--text gives the answer to --answer/);
+    expect(() => answer("--answer", "Grain!", "--text", "x")).toThrow(/not a question id/);
+    expect(() => answer("--answer", "grain", "--text", "x", "--approve", "design-ruling")).toThrow(/one decision/);
+    expect(() => answer("--answer", "grain", "--text", "x", "--input", "a=1")).toThrow(/not to --answer/);
+    expect(() => answer("--answer", "grain", "--text", "x", "--reason", "why")).toThrow(/--reason goes with --decline or --supervisor/);
   });
 });

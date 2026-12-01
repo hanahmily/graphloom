@@ -439,6 +439,20 @@ describe("bounded continuation and fairness", () => {
     await hub.resume(a.id, { remedy: { toolchains: { go: "1.27.4" } } }); await hub.tick();
     expect(hub.inspect(a.id).launch?.command?.remedy).toEqual({ toolchains: { go: "1.27.4" } });
   });
+  it("blocks on a question the run's supervisor asked, and carries the operator's answer to the launch (core §19)", async () => {
+    const { hub, driver } = await fixture(); const a = await accepted(hub); await hub.tick();
+    driver.finish(hub.inspect(a.id), { kind: "operator", cause: "question", evidenceRefs: ["ev-1"] });
+    await hub.tick();
+    expect(hub.inspect(a.id).state).toBe("blocked");
+    await expect(hub.resume(a.id, { remedy: { answer: "grain" } })).rejects.toThrow(/needs both the question id and its text/);
+    await expect(hub.resume(a.id, { remedy: { text: "per row" } })).rejects.toThrow(/needs both the question id and its text/);
+    await expect(hub.resume(a.id, { remedy: { answer: "grain", text: "per row", decline: "grain" } })).rejects.toThrow(/an answer is one decision/);
+    await expect(hub.resume(a.id, { remedy: { answer: "grain", text: "x".repeat(9_000) } })).rejects.toThrow(/8 KiB/);
+    // A long answer (2,000 characters, beyond the old 2 KiB bound) is carried whole.
+    const text = `Per row: ${"batches are an implementation detail. ".repeat(50)}`.slice(0, 2_000);
+    await hub.resume(a.id, { remedy: { answer: "grain", text } }); await hub.tick();
+    expect(hub.inspect(a.id).launch?.command?.remedy).toEqual({ answer: "grain", text });
+  });
   it("carries a plugin update's bundle to the launch and records the driver's settled input", async () => {
     const { hub, driver, directory } = await fixture(); const a = await accepted(hub); await hub.tick();
     driver.finish(hub.inspect(a.id), { kind: "operator", cause: "pin-drift", evidenceRefs: [] });

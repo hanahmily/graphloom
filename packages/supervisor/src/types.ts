@@ -34,6 +34,8 @@ export interface RecoveryTrigger {
     | "recovery_budget_reached"
     /** A supervisor-only node's side visit settled (docs/design-graph-topology.md §5.2). */
     | "supervisor_node_settled"
+    /** The operator answered the question a supervisor stop asked (docs/design-typescript-core.md §19). */
+    | "operator_answer"
     | "unhandled";
   message: string;
   /** Recorded evidence the escalation cites, such as the failing validation's inputs. */

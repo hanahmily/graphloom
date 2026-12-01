@@ -1045,6 +1045,7 @@ controller never learns a plugin's reason strings. On resume:
 | retryable | rechecked on resume (`worktree mismatch`, `pin mismatch`, `executor pin mismatch` (`--update-executors` re-pins changed executors), `reconcile required`, `repair rehydration required`, `delivery changed after acceptance`) | controller | resume checks it again first |
 | retryable | any other stop, and a graph or supervisor stop that does not say | controller / default | graph retries |
 | final | needs maintainer decision, cannot reproduce, incompatible task | plugin (`retryable: false`) | same blocker until a change |
+| final, waiting for an answer | a supervisor stop that asks the operator a question (`StopSpec.question`; [§19](#19-questions-a-supervisor-stop-asks-the-operator)), or any final supervisor stop, answered as question `stop` | supervisor | same blocker until answered (`--answer <id> --text …`) or another change; `--decline <id>` leaves it final |
 | final | budget exhausted (`budgets exhausted`, `<budget> budget exhausted`) | controller, or plugin (`retryable: false`) | same blocker until a budget is raised (or another change) |
 | final | `unsupported action in …` (a plugin defect) | controller | same blocker until the plugin changes |
 | final | operator stop | controller | the resume is the operator's answer: the run runs again |
@@ -2165,3 +2166,118 @@ dashboard is optional.
 Managed execution is qualified with scripted runs and cgroup filesystem fixtures.
 Real systemd/cgroup/container deployment and each HAPI rich message surface need
 separate operational qualification; unknown chat surfaces use plain reports.
+
+## 19. Questions a supervisor stop asks the operator
+
+A run whose supervisor needs a decision only the operator can make (a design
+choice the evidence cannot settle, a ruling no node can give: Arbitrate's
+arbiter undecidable or capped, say) used to end with a final stop, and the
+answer needed a new run that redid every accepted stage. Instead the stop asks
+a question, and the run continues from where it stopped once the operator
+answers. The mechanism sits beside the approvals of §17 and reuses their
+path (a remedy of `resume`, recorded as evidence under the run lock, lifting a
+final stop), but it is the supervisor's, not the graph's: a graph declares its
+decisions as approvals, and the supervisor, which owns exceptional recovery,
+asks questions. The controller checks ids and bounds and never reads what a
+question or an answer means.
+
+**Asking.** A supervisor `stop` in recovery may carry
+`question: { id, text }` (`StopSpec.question`): `id` matches
+`[a-z][a-z0-9-]{0,31}` and is not a declared approval's id (so `--decline <id>`
+names one of them only); `text` is a self-contained question of at most
+`MAX_QUESTION_CHARS` (2,000) characters. The stop's cited evidence is the
+evidence the question rests on. Admission refuses, in-turn, a question whose id
+is an approval's and one on a `complete` stop; a graph's stop that carries a
+question stops the run as a plugin defect (`a stop's question is the
+supervisor's`, final). The "required before stop" offers of
+[topology §5.6](design-graph-topology.md#56-offers-when-a-node-may-be-entered-and-an-entry-required-before-a-stop)
+apply to it like any stop: while Arbitrate can be entered, the question goes
+to the arbiter first. The supervisor is told to ask only when no other remedy
+remains (the stop tool's `question` field, or a prompt line for a supervisor
+that replies in text).
+
+**The stop.** The controller records the question in the stop's class
+(`stopClass.question`: id, text, when, the asking episode and the run's
+resume command, opaque), classifies the stop `supervisor stop (waiting for an
+operator answer to <id>)` with `stopRetryable: false`, and appends to the
+blocker `Waiting for the operator's answer to question <id>: <text> Answer:
+<resume command> --answer <id> --text "<answer>"; or decline: <resume command>
+--decline <id> --reason "<why>"`, so every view that shows the blocker (`hub
+inspect`, `hub list`, launch logs) shows how to answer. The run report and
+`inspect` carry `openQuestion` (id, text, stop reason, evidence refs, asking
+episode, `answerCommand`, `declineCommand`); `progressSummary` and `graphloom
+watch` report it with both commands before the blocker; the hub sees the
+operator cause `question`.
+
+A plain resume holds such a stop like any final stop (§8); a change that lifts
+a final stop (a plugin update, a raised budget, an approval) lifts it too, and
+the graph then runs as after any final stop, the question set aside. Only an
+answer sends the run back to the supervisor that asked.
+
+**Answering.** `graphloom resume <run> --answer <id> --text "<answer>"` (and
+`graphloom hub resume <submission> --answer <id> --text …`, carried to the
+launch as the `answer` and `text` remedy) is refused before anything changes
+when the run is not stopped on a question, when `<id>` is not the open
+question's (the refusal names the open one), or when the text is empty, over
+`MAX_ANSWER_CHARS` (2,000) or holds a control character other than a line
+break or tab; the CLI also refuses `--text` without `--answer`, `--answer`
+with `--approve`, `--decline`, `--input` or `--reason`, and `--answer` on a
+rehearsal. An accepted answer counts as a change since the stop
+(`the operator answered question <id>`), so the resume runs. It does what any
+resume does (rechecks the worktree and pins, reconciles journals, keeps
+budgets, receipts, the worktree and the case file), except that the run does
+not return to its graph: at the new generation the controller
+
+1. records `operator-answer` evidence: question id and text, the answer, the
+   stop reason and its evidence refs, the asking episode, the operator (login
+   name), time and generation;
+2. adds the answer to the case file (`caseFile.answers`, the newest 8; an
+   answer never goes stale, being the operator's decision, not a finding about
+   one candidate);
+3. opens a recovery episode with trigger `operator_answer`, whose message
+   holds the question and the answer and whose evidence refs start with the
+   answer's record; the asking episode's offers carry over, as the answer
+   continues its handover.
+
+The supervisor's prompt for that episode names the trigger's guidance (act on
+the answer to make the graph advance from the existing state and receipts, for
+example reenter the stage whose work it settles with an instruction that
+carries the answer, then return; do not ask again) and lists the answer in the
+case file. Nothing accepted is run again unless the supervisor reenters it.
+When the resume's own preflight stops the run first (a worktree or pin
+mismatch, a reconciliation), nothing is recorded and the question is kept
+(`pendingQuestion`, shown as `openQuestion`), so the operator fixes that and
+answers again; it goes once the run runs. A check after the answer was
+recorded (the executor catalog, the plugin's describe) that stops the run
+leaves the `operator_answer` episode in place: the next resume continues it
+rather than returning to the graph, until the supervisor has acted in it. A
+hub resume's answer is journaled under its command id like any remedy, so a
+retried command does not record it twice.
+
+**Declining.** `resume <run> --decline <id> [--reason <text>]` names the open
+question when the graph declares no approval of that id. It records an
+`operator-answer` evidence record with `decision: "decline"`, marks the
+question declined, and leaves the run stopped on the same stop, now an
+ordinary final one waiting for nothing; the blocker says the operator declined
+it. Nothing runs. A later resume holds it until a change, as §8 says.
+
+**A plugin's mapping.** What an answer means for a graph stays in the
+plugin. The answer is run evidence (`RunView.evidence`), so a graph may read an
+`operator-answer` record the way it reads an approval; GraphLoom maps nothing.
+Issue-fix keeps its own operator path for a design point inside Arbitrate (its
+`design-ruling` approval, [issue-fix](design-issue-fix-graph.md#the-operator)):
+a ruling is a graph decision with declared inputs and a validator, which a free
+answer to the supervisor is not.
+
+**Older runs.** A final supervisor stop recorded without a question (by any
+earlier GraphLoom, for example issue-fix 0.20's "Blocked on a user design
+ruling") is answerable as question `stop` (`supervisor-stop` when the graph
+declares an approval `stop`), whose text is the stop's blocker:
+`graphloom resume <run> --answer stop --text "<answer>"`. No `--update-plugin`
+is needed, since the question is the supervisor's, not the plugin's; the run
+must load in this release (a state-format change needs `--upgrade` first, §8)
+and its supervisor binding must restore. `inspect` shows it as `openQuestion`
+with `implicit: true`, and the hub's overview appends the two commands to the
+blocker. A graph's own final stop, a controller stop, and a stop recorded
+before stop classes existed have no question: they are resumed as §8 says, and
+a decision the graph declared is given with `--approve` (§17).

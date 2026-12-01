@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import os from "node:os";
-import type { ApprovalRequest } from "@graphloom/controller";
+import { validQuestionId, type AnswerRequest, type ApprovalRequest } from "@graphloom/controller";
 
 function flagValue(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -51,4 +51,27 @@ export function approvalFlags(args: string[], operator: string = os.userInfo().u
     ...(inputs !== undefined ? { inputs } : {}),
     operator,
   };
+}
+
+/**
+ * `--answer <question-id> --text <answer>` (docs/design-typescript-core.md §19):
+ * the operator's answer to the question the run's supervisor stop asked. The
+ * controller checks the id against the open question and records the answer;
+ * `--decline <id>` of the open question goes through `approvalFlags`.
+ */
+export function answerFlags(args: string[], operator: string = os.userInfo().username): AnswerRequest | undefined {
+  const id = flagValue(args, "--answer");
+  const text = flagValue(args, "--text");
+  if (args.includes("--answer") && (id === undefined || id.startsWith("--") || id === "")) throw new Error("--answer needs a question id");
+  if (args.includes("--text") && text === undefined) throw new Error("--text needs the answer");
+  if (id === undefined) {
+    if (args.includes("--text")) throw new Error("--text gives the answer to --answer <question-id>");
+    return undefined;
+  }
+  if (!validQuestionId(id)) throw new Error(`--answer ${JSON.stringify(id)} is not a question id ([a-z][a-z0-9-]{0,31})`);
+  if (text === undefined || text.trim() === "") throw new Error("--answer needs --text <answer>");
+  if (args.includes("--approve") || args.includes("--decline")) throw new Error("--answer is one decision; --approve and --decline go in another resume");
+  if (args.includes("--input")) throw new Error("--input gives a value to --approve <id>, not to --answer");
+  if (args.includes("--reason") && !args.includes("--supervisor")) throw new Error("--reason goes with --decline or --supervisor, not --answer");
+  return { questionId: id, decision: "answer", text, operator };
 }

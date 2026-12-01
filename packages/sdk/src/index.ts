@@ -116,6 +116,7 @@ export type {
   StageDefinition,
   StageId,
   StopSpec,
+  StopQuestionSpec,
   SuperviseSpec,
   SupervisorRepeatEntry,
   TaskInputs,
@@ -204,6 +205,9 @@ export {
   MAX_APPROVAL_FILE_BYTES,
   MAX_APPROVAL_INPUT_CHARS,
   MAX_APPROVAL_INPUTS,
+  MAX_ANSWER_CHARS,
+  MAX_QUESTION_CHARS,
+  QUESTION_ID,
   assertValidationInput,
   assertValidationResult,
   maxWireBytes,
@@ -272,6 +276,7 @@ export {
 } from "./evidence-store.js";
 
 export type {
+  CaseAnswer,
   CaseAttempt,
   CaseDependency,
   CaseFact,
@@ -284,6 +289,7 @@ export type {
 } from "./case-file.js";
 export {
   emptyCaseFile,
+  MAX_CASE_ANSWERS,
   MAX_CASE_ATTEMPTS,
   MAX_CASE_FACTS,
   MAX_CASE_OPEN,

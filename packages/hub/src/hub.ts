@@ -20,7 +20,7 @@ export const DEFAULT_HUB_CONFIG: HubConfig = {
   shutdownGraceMs: 60000,
 };
 const automaticCauses = new Set(["provider-cooldown", "executor-retry", "transient-provider", "transient-launch", "controller-crash", "service-interruption", "initialization-failed"]);
-const operatorCauses = new Set(["approval", "authority", "budget", "pin-drift", "reconciliation", "unknown", "operator-stop"]);
+const operatorCauses = new Set(["approval", "authority", "budget", "pin-drift", "question", "reconciliation", "unknown", "operator-stop"]);
 const copy = <T>(value: T): T => structuredClone(value);
 const message = (error: unknown): string => String(error instanceof Error ? error.message : error).slice(0, 1024);
 const terminal = (s: HubSubmission): boolean => ["succeeded", "failed", "canceled"].includes(s.state);
@@ -284,6 +284,7 @@ export class Hub {
       if (submission.state === "succeeded") throw new Error("completed submissions cannot be restarted");
       // A rehearsal's supervisor is the scenario's script: there is no harness to move it to.
       if (kind === "resume" && remedy?.supervisor !== undefined && submission.input.rehearsal !== undefined) throw new Error("a rehearsal submission's supervisor is its scenario's script; --supervisor applies to real submissions only");
+      if (kind === "resume" && remedy?.answer !== undefined && submission.input.rehearsal !== undefined) throw new Error("a rehearsal submission's supervisor is its scenario's script; --answer applies to real submissions only");
       if (kind === "resume" && remedy && incompleteInitialization(submission)) throw new Error("resume remedies cannot be applied before initialization; retry without a remedy");
       // A resume held by a pause is replaced by a new remedy; any other pending command is not.
       const held = submission.desiredAction === "hold" && !submission.launch ? submission.pendingCommand : undefined;
@@ -796,9 +797,10 @@ function validateRehearsal(value: unknown): asserts value is HubRehearsal {
 }
 function validateRemedy(remedy: HubResumeRemedy | undefined): void {
   if (!remedy) return;
-  if (typeof remedy !== "object" || Array.isArray(remedy) || Buffer.byteLength(JSON.stringify(remedy)) > 2048) throw new Error("resume remedy exceeds its 2 KiB bound");
+  // An answer's text (at most 2,000 characters) fits in 8 KiB with the rest.
+  if (typeof remedy !== "object" || Array.isArray(remedy) || Buffer.byteLength(JSON.stringify(remedy)) > 8192) throw new Error("resume remedy exceeds its 8 KiB bound");
   const booleanKeys = new Set(["reconciled", "updateExecutors", "updatePlugin", "upgrade"]);
-  const stringKeys = new Set(["approve", "decline", "supervisor", "reason"]);
+  const stringKeys = new Set(["approve", "decline", "supervisor", "reason", "answer", "text"]);
   for (const [key, value] of Object.entries(remedy)) {
     if (booleanKeys.has(key) && typeof value === "boolean") continue;
     if (stringKeys.has(key) && typeof value === "string" && value.length > 0) continue;
@@ -809,6 +811,8 @@ function validateRemedy(remedy: HubResumeRemedy | undefined): void {
     throw new Error(`unknown or invalid resume remedy ${key}`);
   }
   if (remedy.approve && remedy.decline) throw new Error("cannot approve and decline the same resume");
+  if ((remedy.answer === undefined) !== (remedy.text === undefined)) throw new Error("an answer needs both the question id and its text");
+  if (remedy.answer && (remedy.approve || remedy.decline)) throw new Error("an answer is one decision; approve or decline in another resume");
   if (remedy.plugin && remedy.updatePlugin !== true) throw new Error("a resume plugin bundle needs updatePlugin");
 }
 function validPluginBundle(value: unknown): value is { bundlePath: string; bundleDigest: string } {

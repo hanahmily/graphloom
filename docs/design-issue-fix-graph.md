@@ -2250,6 +2250,15 @@ defers the point: the finding stops blocking, becomes `deferred`, and the pull
 request lists it as an open design question with both cases. Either way the
 validator passes and the node settles.
 
+This approval is the graph's question, asked from inside Arbitrate. A question
+the supervisor itself still has for the operator (once Arbitrate cannot be
+entered, say) is a supervisor stop with a question, answered with `resume <run>
+--answer <id> --text "…"`: the run continues from its state and receipts in a
+supervisor episode that starts with the answer, with no new run
+([core §19](design-typescript-core.md#19-questions-a-supervisor-stop-asks-the-operator)).
+The plugin maps nothing from such an answer; a ruling still comes only from
+Arbitrate.
+
 ### Leaving Arbitrate
 
 The supervisor reads the ruling and leaves along an out-edge:
