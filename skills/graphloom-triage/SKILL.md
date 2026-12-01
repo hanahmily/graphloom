@@ -12,10 +12,11 @@ Diagnose first. A resume is a decision the user makes once the cause is known.
 - **Only when the user asks.** Triage runs when the user asks why a run
   stopped; graphloom-run and graphloom-watch never start it on their own.
 - **A question the run asks is the user's.** A stop that asks for a decision
-  (a graph's own stop such as `needs maintainer decision`, or a declared
-  approval) is answered by the user. Quote the question; never answer it,
-  never encode an answer in a new task or request, and never resume the run to
-  get past it.
+  (a graph's own stop such as `needs maintainer decision`, a declared
+  approval, or a supervisor stop's `openQuestion`) is answered by the user.
+  Quote the question; never answer it, never encode an answer in a new task or
+  request, and never resume the run to get past it. The user's own answer goes
+  in with `--answer <id> --text "<their words>"` (section 3), not a new run.
 - **Diagnose; change nothing.** Read state and evidence, then report the cause
   and the resume or fix you propose. Do not change the environment (`PATH`,
   tool versions, config files), the task, the repository or the run until the
@@ -55,7 +56,9 @@ a resume runs the graph again; final: a resume shows the same blocker until
 something it depends on changes), `stopEvidenceRefs`, `mode` and `current`
 (stage and attempt), `receipts` (which requirements are valid), `budgets`,
 `remedies`, `supervisorOutcomes`, `caseFile` (the supervisor's verified
-facts, refuted claims, attempts), `lastResume`, `executorTransitions`,
+facts, refuted claims, attempts, the user's answers), `openQuestion` (the
+question a supervisor stop waits on, with `answerCommand` and
+`declineCommand`), `lastResume`, `executorTransitions`,
 `supervisorSelection`. From `stats`: what each stage used, attempts, episodes,
 budget use against the run's budget.
 
@@ -116,6 +119,7 @@ its index entry, whose `stateDir` (with `--json`) is the run to diagnose.
 | `supervisor provider ...` | The supervisor's model provider failed (quota, auth, transient) | The remedies; the doctor's harness rows |
 | `operator stop` | Someone ran `graphloom stop` | Ask the user why |
 | a graph's own stop (`stopClass` by graph) | The plugin decided it cannot proceed | Its blocker text and cited evidence |
+| a supervisor stop with `openQuestion` (waiting for an operator answer) | Only the user can decide; an older run's final supervisor stop is question `stop` | The question, its cited evidence; ask the user |
 
 Look for a **repeated identical failure**: same stage re-entered for the same
 requirement, or several episodes with the same trigger and reason. That is a
@@ -135,6 +139,8 @@ option that addresses it:
 | The plugin was fixed (same graph id, nodes and edges, requirements, validator bindings) | `graphloom resume <run> --update-plugin` |
 | The run belongs to an older installed GraphLoom and should move to this one | `graphloom resume <run> --upgrade` |
 | The pinned supervisor harness is unavailable or unsuitable | `graphloom resume <run> --supervisor <harness> --reason "<why>"` |
+| The user answered the supervisor's question (`openQuestion`); the run continues from its state, no redo | `graphloom resume <run> --answer <id> --text "<the user's answer>"` |
+| The user declines it; the run stays stopped | `graphloom resume <run> --decline <id> --reason "<why>"` |
 
 Add `--on-stop` with the same marker command graphloom-run used, so watch
 gets the next stop. With a supervisor configured, a plain resume of a
@@ -148,8 +154,8 @@ and offer to make the fix (with a test). After a plugin fix, the resume is
 
 For a hub submission the same remedies go through the hub, which queues the
 resume for a free slot: `graphloom hub resume <submission>`, with
-`--reconciled`, `--update-executors`, `--update-plugin`, `--upgrade` or
-`--supervisor <harness>` as in the table (no `--on-stop`: the hub refuses it,
+`--reconciled`, `--update-executors`, `--update-plugin`, `--upgrade`,
+`--supervisor <harness>` or `--answer <id> --text` as in the table (no `--on-stop`: the hub refuses it,
 and so does `graphloom resume` on a hub run). A remedy needs the submission
 drained (not `stopping`) with no pending command. Renewing a spent retry
 allowance is `graphloom hub policy <submission> --renew`, a separate yes.

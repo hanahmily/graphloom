@@ -702,6 +702,27 @@ describe("buildRecoveryPrompt: the graph topology (docs/design-graph-topology.md
     expect(prompt).toContain('"code": "supervisor_node_settled"');
   });
 
+  it("starts an operator_answer episode with the question and the answer, and tells a reply-protocol supervisor how to ask (§19)", () => {
+    const input = sampleInput();
+    const prompt = buildRecoveryPrompt({
+      ...input,
+      trigger: { code: "operator_answer", message: "The operator answered question grain that episode ep-1 stopped on (ev-9). Question: Per row or per batch? Answer: Per row.", evidenceRefs: ["ev-9"] },
+      caseFile: {
+        facts: [],
+        refuted: [],
+        attempts: [],
+        open: [],
+        answers: [{ questionId: "grain", question: "Per row or per batch?", answer: "Per row.", evidenceRef: "ev-9", askedIn: "ep-1", operator: "maintainer", at: "2026-12-01T00:00:00Z", generation: 4 }],
+      },
+    });
+    expect(prompt).toContain("This episode's trigger is operator_answer");
+    expect(prompt).toContain("Do not ask the same question again");
+    expect(prompt).toContain("- operator answer to question grain (asked in ep-1) (generation 4; ev-9): Q: Per row or per batch? A: Per row.");
+    // The tool protocol carries the question's guidance in the stop tool; the reply protocol says it in the prompt.
+    expect(prompt).not.toContain('stop with "question"');
+    expect(buildRecoveryPrompt(input, { current: { provider: "p", modelId: "m" }, configured: [], protocol: "reply" })).toContain('When only the operator can decide, stop with "question": {"id", "text"}');
+  });
+
   it("shows only the live path for an implicit chain, and no supervisor-only guidance", () => {
     const input = sampleInput();
     const prompt = buildRecoveryPrompt({

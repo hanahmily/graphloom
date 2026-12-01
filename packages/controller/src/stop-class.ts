@@ -16,6 +16,7 @@ import type { ResumeView } from "@graphloom/sdk";
 import { NO_PROGRESS_STOP_REASON, STEP_LIMIT_STOP_REASON, type DurableRunState, type StopMark } from "./state.js";
 import { SUPERVISOR_ONLY_NODE, UNDECLARED_EDGE } from "./traversal.js";
 import { ENTER_IS_SUPERVISORS } from "./supervisor-node.js";
+import { GRAPH_QUESTION } from "./questions.js";
 
 export type StopSource = "graph" | "supervisor" | "controller";
 
@@ -50,6 +51,8 @@ export const CONTROLLER_STOP_CLASSES: readonly ControllerStopClass[] = [
   // A graph that acts for another node, reenters or completes inside a side visit, or decides `enter` (§5.2).
   { reason: SUPERVISOR_ONLY_NODE, retryable: false, kind: "plugin defect" },
   { reason: ENTER_IS_SUPERVISORS, retryable: false, kind: "plugin defect" },
+  // A graph's stop that asks a question: a graph asks through its declared approvals (§19).
+  { reason: GRAPH_QUESTION, retryable: false, kind: "plugin defect" },
   // Retryable.
   { reason: /^harness quota (?:exhausted until |hit after possible effects)/, retryable: true, kind: "harness quota" },
   { reason: /^job failed: /, retryable: true, kind: "job/executor failure" },
@@ -72,7 +75,9 @@ export function classifyStop(state: Pick<DurableRunState, "status" | "stopReason
   if (state.status !== "stopped") return undefined;
   // A class recorded for another reason belongs to an earlier stop: the reason was overwritten since.
   if (state.stopClass !== undefined && (state.stopClass.reason === undefined || state.stopClass.reason === state.stopReason)) {
-    const { by, retryable } = state.stopClass;
+    const { by, retryable, question } = state.stopClass;
+    // §19: a supervisor's question waits for the operator's answer; a declined one is final.
+    if (question !== undefined && question.declined === undefined) return { by, retryable: false, kind: `${by} stop (waiting for an operator answer to ${question.id})` };
     return { by, retryable, kind: `${by} stop (${retryable ? "retryable" : "final"})` };
   }
   const reason = state.stopReason ?? "";
@@ -124,7 +129,8 @@ function grantChange(before: StopMark["executorGrants"], after: StopMark["execut
 }
 
 /** What changed since `mark` that a final stop depends on, or undefined when nothing did. */
-export function changeSinceStop(mark: StopMark, now: { pluginUpdated: boolean; executorsUpdated?: boolean; toolchainsUpdated?: boolean; approval?: string; mark: StopMark }): string | undefined {
+export function changeSinceStop(mark: StopMark, now: { pluginUpdated: boolean; executorsUpdated?: boolean; toolchainsUpdated?: boolean; approval?: string; answer?: string; mark: StopMark }): string | undefined {
+  if (now.answer !== undefined) return now.answer;
   if (now.approval !== undefined) return now.approval;
   if (now.pluginUpdated) return "the operator updated the plugin";
   if (now.executorsUpdated === true) return "the operator updated the executors";
@@ -164,7 +170,7 @@ export type ResumeDecision =
  */
 export function decideResume(
   state: DurableRunState,
-  now: { pluginUpdated: boolean; executorsUpdated?: boolean; toolchainsUpdated?: boolean; approval?: string; mark: StopMark },
+  now: { pluginUpdated: boolean; executorsUpdated?: boolean; toolchainsUpdated?: boolean; approval?: string; answer?: string; mark: StopMark },
 ): ResumeDecision {
   const previous = classifyStop(state);
   const mark = state.stopMark;

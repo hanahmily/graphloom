@@ -36,6 +36,7 @@ import type { AdmissionValidator } from "./admit.js";
 import { resolveBundleEntry } from "./bundle.js";
 import { createHostValidators } from "./host-validators.js";
 import { applyApproval, approvalRefusal, type ApprovalRequest } from "./approvals.js";
+import { answerRefusal, applyAnswer, applyQuestionDecline, openQuestion, routeQuestionDecline, type AnswerRequest, type OpenQuestion } from "./questions.js";
 import { applyGraphDefaultBudgets, intakeTask, manifestRepository, protocolLevelChange, repositoryModeChange, sdkProtocolProblem, taskConfigValue, topologyLevelProblem, type IntakePin } from "./intake.js";
 import { assertSafeRunId } from "./ids.js";
 import { withDirectoryLock } from "./lock.js";
@@ -245,6 +246,15 @@ export interface ResumeRequest {
    * changed since a final stop, so the stopped run advances to read it.
    */
   approval?: ApprovalRequest;
+  /**
+   * The operator's answer to the question the run's supervisor stop asked
+   * (`--answer <id> --text <answer>`), or a decline of it (docs §19). An
+   * answer is recorded as `operator-answer` evidence at the new generation and
+   * opens a recovery episode that starts with it; a decline is recorded and
+   * leaves the run stopped. A `--decline <id>` given as an approval decline is
+   * routed here when the id is the open question's and no declared approval's.
+   */
+  answer?: AnswerRequest;
   /** Absolute state directory, or runId under stateRoot. */
   runRef: string;
   runner: Runner;
@@ -326,6 +336,8 @@ export interface RunReport {
   stopRetryable?: boolean;
   /** Recorded evidence the stop cites. */
   stopEvidenceRefs?: string[];
+  /** The question the run's stop waits on, with the commands that answer and decline it (docs §19). */
+  openQuestion?: OpenQuestion;
   receipts: DurableRunState["receipts"];
   evidence: DurableRunState["evidence"];
   generation: number;
@@ -406,6 +418,8 @@ export interface InspectReport {
   stopRetryable?: boolean;
   /** Recorded evidence the stop cites. */
   stopEvidenceRefs?: string[];
+  /** The question the run's stop waits on, with the commands that answer and decline it (docs §19). */
+  openQuestion?: OpenQuestion;
   /** The operator's latest resume, as the graph sees it (`RunView.resume`). */
   lastResume?: import("@graphloom/sdk").ResumeView;
   /** Agent results checked against a declared result contract (§4.1), by outcome and by contract name. */
@@ -696,7 +710,7 @@ export function createController(): Controller {
     },
 
     async resume(request: ResumeRequest): Promise<RunReport> {
-      if (request.managed?.automatic === true && (request.reconciled === true || request.approval !== undefined || request.upgrade !== undefined || request.updatePlugin === true || request.updateExecutors === true || request.supervisorPin !== undefined || (request.toolchains?.moved?.length ?? 0) > 0)) {
+      if (request.managed?.automatic === true && (request.reconciled === true || request.approval !== undefined || request.answer !== undefined || request.upgrade !== undefined || request.updatePlugin === true || request.updateExecutors === true || request.supervisorPin !== undefined || (request.toolchains?.moved?.length ?? 0) > 0)) {
         throw new Error("automatic managed resume cannot apply operator remedies");
       }
       const stateDir = await resolveStateDir(request.runRef, request.stateRoot);
@@ -709,8 +723,8 @@ export function createController(): Controller {
       // An upgrade reads the state in its own format, under the lock, before anything loads it as this release's.
       let state: DurableRunState =
         request.upgrade !== undefined ? (undefined as unknown as DurableRunState) : await loadCurrentFormat(stateDir, stateFormats);
-      if (request.approval !== undefined && request.upgrade === undefined && (state.status === "succeeded" || state.status === "failed") && !(request.managed?.commandId !== undefined && await managedCommandApplied(stateDir, request.managed.commandId))) {
-        throw new RequestRefusedError(approvalRefusal(state, request.approval)!, "invalid-remedy");
+      if ((request.approval !== undefined || request.answer !== undefined) && request.upgrade === undefined && (state.status === "succeeded" || state.status === "failed") && !(request.managed?.commandId !== undefined && await managedCommandApplied(stateDir, request.managed.commandId))) {
+        throw new RequestRefusedError(request.answer !== undefined ? answerRefusal(state, request.answer)! : approvalRefusal(state, request.approval!)!, "invalid-remedy");
       }
       if (request.upgrade === undefined && (state.status === "succeeded" || state.status === "failed")) {
         // A crash after the finished state was saved can leave them behind.
@@ -761,7 +775,7 @@ export function createController(): Controller {
         if (request.managed?.commandId !== undefined) {
           const command = await checkManagedCommand(stateDir, request.managed.commandId);
           if (command === "applied") {
-            const { approval: _approval, reconciled: _reconciled, upgrade: _upgrade, updatePlugin: _plugin, updateExecutors: _executors, supervisorPin: _supervisor, ...withoutRemedy } = request;
+            const { approval: _approval, answer: _answer, reconciled: _reconciled, upgrade: _upgrade, updatePlugin: _plugin, updateExecutors: _executors, supervisorPin: _supervisor, ...withoutRemedy } = request;
             request = withoutRemedy;
           }
         }
@@ -781,18 +795,26 @@ export function createController(): Controller {
             checkRemedies: async (current) => {
               // The switch journal settles provider and model only, so the pinned harness judged here is the one the resume judges.
               applySupervisorPin(current, request.supervisorPin);
-              if (request.approval === undefined) return;
-              const problem = approvalRefusal(current, request.approval);
+              const routed = routeQuestionDecline(current, request);
+              if (routed.answer !== undefined) {
+                const unanswerable = answerRefusal(current, routed.answer);
+                if (unanswerable !== undefined) throw new RequestRefusedError(unanswerable, "invalid-remedy");
+              }
+              if (routed.approval === undefined) return;
+              const problem = approvalRefusal(current, routed.approval);
               if (problem !== undefined) throw new RequestRefusedError(problem, "invalid-remedy");
               // Reads the declared files the way the resume will; the result is discarded.
-              await applyApproval(current, request.approval);
+              await applyApproval(current, routed.approval);
             },
             beforeCommit: beforeManagedMutation,
           });
         }
         state = await loadCurrentFormat(stateDir, stateFormats);
+        // `--decline <id>` of the open question rather than of a declared approval (§19).
+        request = routeQuestionDecline(state, request);
         if (state.status === "succeeded" || state.status === "failed") {
           // After an upgrade the state was loaded only now: a decision on a finished run is still refused.
+          if (request.answer !== undefined) throw new RequestRefusedError(answerRefusal(state, request.answer)!, "invalid-remedy");
           if (request.approval !== undefined) throw new RequestRefusedError(approvalRefusal(state, request.approval)!, "invalid-remedy");
           return;
         }
@@ -800,8 +822,21 @@ export function createController(): Controller {
         // Refused before anything changes: an undeclared, unavailable or misplaced decision records nothing.
         const approvalProblem = request.approval !== undefined ? approvalRefusal(state, request.approval) : undefined;
         if (approvalProblem !== undefined) throw new RequestRefusedError(approvalProblem, "invalid-remedy");
+        // So is an answer to a question the run does not wait on (§19).
+        const answerProblem = request.answer !== undefined ? answerRefusal(state, request.answer) : undefined;
+        if (answerProblem !== undefined) throw new RequestRefusedError(answerProblem, "invalid-remedy");
+        // The question being answered and the episode that asked it, as the run stopped.
+        const answering = request.answer?.decision === "answer" ? openQuestion(state) : undefined;
+        const askingTrigger = state.recoveryTrigger;
         // No controller owns the run now: whatever sandbox a stopped job left behind is stale.
         if (request.managed === undefined) await request.runner.releaseRun?.(state.runId).catch(() => undefined);
+        if (request.answer?.decision === "decline") {
+          // A declined question leaves the run stopped, final, on the same stop: nothing runs.
+          state = applyQuestionDecline(state, request.answer);
+          await beforeManagedMutation();
+          await saveRunState(state);
+          return;
+        }
         // Evidence belongs to the stop being resumed; any stop from here on is a new one.
         // A pre-#120 run may carry `resumedSinceLastDecision`; nothing reads it
         // now, since the supervisor's first episode after resume starts a fresh
@@ -821,7 +856,10 @@ export function createController(): Controller {
         void _staleClass;
         void _staleMark;
         void _resumed;
-        state = resumable;
+        // The question the stop asked outlives a preflight stop below (a pin or worktree mismatch), so the
+        // operator can fix that and still answer it; it goes once the run runs again (§19).
+        const pending = openQuestion(state);
+        state = { ...resumable, ...(pending !== undefined ? { pendingQuestion: pending } : {}) };
 
         try {
           await assertWorktreeMatches(
@@ -936,8 +974,10 @@ export function createController(): Controller {
         const executorGrants = await currentExecutorGrants(request.runner).catch(() => undefined);
         if (executorGrants !== undefined) state = { ...state, executorGrants };
         const live = await liveCandidateDigest(state).catch(() => state.candidateDigest);
+        const { pendingQuestion: _held, ...unheld } = state;
+        void _held;
         const asStopped: DurableRunState = {
-          ...state,
+          ...unheld,
           ...(heldStop.stopClass !== undefined ? { stopClass: heldStop.stopClass } : {}),
           ...(heldStop.stopMark !== undefined ? { stopMark: heldStop.stopMark } : {}),
         };
@@ -946,6 +986,7 @@ export function createController(): Controller {
           executorsUpdated,
           ...(toolchainsMoved ? { toolchainsUpdated: true } : {}),
           ...(request.approval !== undefined ? { approval: `the operator recorded ${request.approval.decision === "approve" ? "an approval of" : "a decline of"} ${request.approval.approvalId}` } : {}),
+          ...(answering !== undefined ? { answer: `the operator answered question ${answering.id}` } : {}),
           mark: stopMarkOf(request.hostBuild !== undefined ? { ...state, hostBuild: request.hostBuild } : state, live),
         });
         if (!decided.run) {
@@ -994,7 +1035,8 @@ export function createController(): Controller {
         const stopped = state;
         // A trigger recorded before the stop is not current evidence: the
         // graph retries first, and recovery fires afresh if the failure recurs.
-        state = returnToGraphOnResume(state);
+        // An answered question goes to the supervisor that asked it (§19); the episode opens below, at the new generation.
+        state = answering !== undefined ? state : returnToGraphOnResume(state);
         // The operator's resume restarts the graph, so its replayed decisions are not repeats.
         // The previous stop's reason and blocker are history once the run runs again (lastResume
         // keeps previousStopReason; remedies keep the condition), so they are not shown as current.
@@ -1005,8 +1047,10 @@ export function createController(): Controller {
           stopReason: _stopReason,
           blocker: _blocker,
           managedContinuation: _managedContinuation,
+          pendingQuestion: _pendingQuestion,
           ...resumed
         } = state;
+        void _pendingQuestion;
         void _stopReason;
         void _blocker;
         void _managedContinuation;
@@ -1024,7 +1068,8 @@ export function createController(): Controller {
         };
         // At the new generation: the decision is current evidence for this run of the graph.
         if (request.approval !== undefined) state = await applyApproval(state, request.approval);
-        if (request.approval !== undefined || supervisorPinChanged || reconciliationAcknowledged) await beforeManagedMutation();
+        if (answering !== undefined && request.answer !== undefined) state = applyAnswer(state, answering, request.answer, askingTrigger);
+        if (request.approval !== undefined || answering !== undefined || supervisorPinChanged || reconciliationAcknowledged) await beforeManagedMutation();
         else await verifyManagedExecution();
         await clearStopRequest(stateDir);
         // Own the run before durable state says `running` again (see `run`).
@@ -1773,6 +1818,10 @@ function toInspect(state: DurableRunState): InspectReport {
   if (state.stopEvidenceRefs !== undefined) {
     report.stopEvidenceRefs = [...state.stopEvidenceRefs];
   }
+  const question = openQuestion(state);
+  if (question !== undefined) {
+    report.openQuestion = question;
+  }
   if (state.lastResume !== undefined) {
     report.lastResume = { ...state.lastResume };
   }
@@ -1869,6 +1918,10 @@ function toReport(state: DurableRunState, sourceDirtyAfter: string[]): RunReport
   }
   if (state.stopEvidenceRefs !== undefined) {
     report.stopEvidenceRefs = [...state.stopEvidenceRefs];
+  }
+  const question = openQuestion(state);
+  if (question !== undefined) {
+    report.openQuestion = question;
   }
   if (state.intake.rehearsalGate !== undefined) {
     report.rehearsalGate = structuredClone(state.intake.rehearsalGate);

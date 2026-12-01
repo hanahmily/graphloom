@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createScriptedRunner, type Runner, type ScriptedJobHandler } from "@graphloom/runner";
 import { createScriptedGraph, stop } from "@graphloom/sdk";
 import { createInProcessPluginHost } from "@graphloom/plugin-host";
+import { createScriptedSupervisor } from "@graphloom/supervisor";
 import { runNormalLoop } from "./loop.js";
 import { hasStopRequest, writeStopRequest } from "./stop-request.js";
 import { createController, intakeTask, loadRunState, saveRunState } from "./controller.js";
@@ -75,6 +76,29 @@ describe("managed controller", () => {
     expect(await readManagedBinding(env.stateDir)).not.toHaveProperty("resumeCommand");
     await env.controller.resume({ runRef: env.stateDir, managed: { ...env.managed, generation: 3, launchId: "resume-3", commandId: "remedy-2" }, runner: runner([]), plugin: plugin(), validators: {} });
     expect(seen).toEqual(["graphloom hub resume submission", "graphloom resume managed"]);
+  });
+
+  it("applies a hub resume's answer once under its command ID, and refuses a wrong question id without journaling (core §19)", async () => {
+    const env = await stoppedRun();
+    const question = { id: "grain", text: "Per row or per batch?", askedAt: new Date().toISOString(), resumeCommand: "graphloom hub resume submission" };
+    const asked = { ...env.state, mode: "recovery" as const, recoveryEpisodeId: "ep-asked", recoveryTrigger: { code: "supervise", message: "design point" }, stopReason: "needs maintainer decision", blocker: "grain", stopClass: { by: "supervisor" as const, retryable: false, reason: "needs maintainer decision", question } };
+    await saveRunState(asked);
+    expect(observeContinuation(asked)).toMatchObject({ kind: "operator", cause: "question" });
+    expect((await env.controller.inspect(env.stateDir)).openQuestion?.answerCommand).toBe('graphloom hub resume submission --answer grain --text "<answer>"');
+    const wrong = { runRef: env.stateDir, managed: env.managed, runner: runner([]), answer: { questionId: "schema", decision: "answer" as const, text: "per row" } };
+    await expect(env.controller.resume(wrong)).rejects.toThrow('waits for an answer to question "grain", not "schema"');
+    expect(await env.commandFiles()).toEqual([]);
+    const triggers: string[] = [];
+    const supervisor = () => createScriptedSupervisor({ decisions: [(input) => { triggers.push(input.trigger.code); return stop({ reason: "fixture pause", blocker: "test" }, "pause"); }] });
+    const request = { runRef: env.stateDir, managed: env.managed, runner: runner([]), plugin: env.plugin(), validators: {}, supervisor: supervisor(), answer: { questionId: "grain", decision: "answer" as const, text: "per row" } };
+    await env.controller.resume(request);
+    expect(triggers).toEqual(["operator_answer"]);
+    expect(await env.commandFiles()).toHaveLength(1);
+    const answers = () => loadRunState(env.stateDir).then((s) => s.evidence.filter((e) => (e.payload as { type?: string } | undefined)?.type === "operator-answer"));
+    expect(await answers()).toHaveLength(1);
+    // The same command again: its remedy was applied, so the answer is not recorded twice.
+    await env.controller.resume({ ...request, managed: { ...env.managed, generation: 3, launchId: "resume-3" }, supervisor: supervisor() });
+    expect(await answers()).toHaveLength(1);
   });
 
   it("keeps invalid approval preflight retryable under the same command ID", async () => {

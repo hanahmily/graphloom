@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { livePath, loadRunState, managedObservation, nodeAccepted, type DurableRunState } from "@graphloom/controller";
+import { livePath, loadRunState, managedObservation, nodeAccepted, openQuestion, type DurableRunState } from "@graphloom/controller";
 import type { HubObservation, HubStatus, HubSubmission, MonitorActivity, MonitorJob, MonitorMetric, MonitorSnapshot, MonitorTopology } from "@graphloom/sdk";
 import { normalizeTopology, stableHash } from "@graphloom/sdk";
 import { runStats } from "./stats.js";
@@ -22,6 +22,17 @@ export async function observeOwnedRun(stateDir: string, executionOnly = false): 
   } catch (error) {
     return { observation, monitoringError: (error instanceof Error ? error.message : String(error)).slice(0, 1024) };
   }
+}
+
+/**
+ * The run's blocker; a final supervisor stop that asked no question of its own (one recorded before
+ * questions existed) also names how to answer it as question `stop` (docs/design-typescript-core.md §19).
+ */
+function questionBlocker(state: DurableRunState): string | null {
+  const blocker = state.blocker ?? state.stopReason ?? null;
+  const question = openQuestion(state);
+  if (question?.implicit !== true) return blocker;
+  return `${blocker ?? "stopped"} Answer it as question ${question.id}: ${question.answerCommand}; or decline: ${question.declineCommand}`;
 }
 
 /** Pure projection of settled controller facts. Absence never becomes zero or live telemetry. */
@@ -89,7 +100,7 @@ export function snapshotOf(state: DurableRunState, observedAt: string): MonitorS
     schemaVersion: 1, frameId: `${state.runId}:${state.stateRevision}:${observedAt}`, observedAt,
     run: {
       id: state.runId, graph: state.definition.graphId, status: state.status, controllerRevision: String(state.stateRevision),
-      currentStage: state.current.stageId, currentAttempt: state.current.attempt, blocker: state.status === "succeeded" ? null : state.blocker ?? state.stopReason ?? null,
+      currentStage: state.current.stageId, currentAttempt: state.current.attempt, blocker: state.status === "succeeded" ? null : questionBlocker(state),
     },
     sources: [
       { id: "controller", status: "available", observedAt, revision: String(state.stateRevision) },

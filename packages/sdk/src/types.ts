@@ -845,6 +845,23 @@ export interface StopSpec {
    * version, the workspace change, or a budget the operator raised.
    */
   retryable?: boolean;
+  /**
+   * A question only the operator can answer (docs/design-typescript-core.md
+   * §19): the supervisor's, in recovery. The stop then waits for an answer:
+   * `resume <run> --answer <id> --text <answer>` records it as evidence and
+   * opens a recovery episode that starts with the question and the answer;
+   * `--decline <id>` leaves the run stopped. The controller never reads what
+   * a question means. A graph asks through its declared approvals instead.
+   */
+  question?: StopQuestionSpec;
+}
+
+/** `StopSpec.question`: what the supervisor asks the operator. */
+export interface StopQuestionSpec {
+  /** The id `--answer` and `--decline` name: `[a-z][a-z0-9-]{0,31}`, not a declared approval's id. */
+  id: string;
+  /** The question, self-contained: what is to be decided and the options the evidence leaves; at most `MAX_QUESTION_CHARS`. */
+  text: string;
 }
 
 export type GraphAction =

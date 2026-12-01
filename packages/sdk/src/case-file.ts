@@ -22,6 +22,8 @@ export const MAX_CASE_OPEN = 8;
 export const MAX_CASE_TEXT = 300;
 /** Evidence refs one finding may cite. */
 export const MAX_CASE_REFS = 8;
+/** Most operator answers the case file keeps (the newest). */
+export const MAX_CASE_ANSWERS = 8;
 
 /**
  * What a finding was established against. A finding goes stale once the
@@ -95,11 +97,35 @@ export interface CaseOpenQuestion {
   since: number;
 }
 
+/**
+ * The operator's answer to a question a supervisor stop asked
+ * (docs/design-typescript-core.md §19), written by the controller when it
+ * records the answer. It does not go stale: an answer is the operator's
+ * decision, not a finding about one candidate.
+ */
+export interface CaseAnswer {
+  questionId: string;
+  /** The question as asked. */
+  question: string;
+  /** The operator's answer. */
+  answer: string;
+  /** The `operator-answer` evidence record. */
+  evidenceRef: string;
+  /** The episode that asked, when known. */
+  askedIn?: string;
+  operator: string;
+  at: string;
+  /** The generation the answer was recorded at. */
+  generation: number;
+}
+
 export interface CaseFile {
   facts: CaseFact[];
   refuted: CaseRefutation[];
   attempts: CaseAttempt[];
   open: CaseOpenQuestion[];
+  /** The operator's answers to questions the supervisor asked, oldest first; absent until the first. */
+  answers?: CaseAnswer[];
 }
 
 /** A finding the supervisor submits with `record_finding`. */

@@ -3,6 +3,7 @@
 
 import { randomUUID } from "node:crypto";
 import { noteOutcome } from "./settlement.js";
+import { OPERATOR_ANSWER_TRIGGER } from "./questions.js";
 import { recordRemedy, STEP_LIMIT_STOP_REASON, type DurableRunState } from "./state.js";
 
 const MAX_DETAIL_CHARS = 500;
@@ -44,6 +45,9 @@ export function returnToGraphOnResume(state: DurableRunState): DurableRunState {
         };
   }
   if (state.mode !== "recovery" || state.stopReason === STEP_LIMIT_STOP_REASON) return state;
+  // An operator's answer the supervisor has not acted on yet (a preflight after it was recorded stopped
+  // the run) is still owed to the supervisor: the episode that starts with it continues (docs §19).
+  if (state.recoveryTrigger?.code === OPERATOR_ANSWER_TRIGGER && state.supervisorMark?.episodeId !== state.recoveryEpisodeId) return state;
   const trigger = state.recoveryTrigger;
   const {
     recoveryEpisodeId,

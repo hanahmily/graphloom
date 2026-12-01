@@ -73,6 +73,7 @@ export { CONTROLLER_STOP_CLASSES, classifyStop, FINAL_STOP_HELD_REMEDY, type Sto
 export { budgetGranted, budgetsUsed, METERED_BUDGET_KEYS, type BudgetAmounts, type BudgetUsage, type MeteredBudgetKey } from "./budget-usage.js";
 export { readOwnerClaim, isClaimStale, type RunOwnerClaim } from "./owner.js";
 export { MAX_APPROVAL_REASON, type ApprovalRequest, type OperatorApprovalPayload } from "./approvals.js";
+export { IMPLICIT_QUESTION_ID, OPERATOR_ANSWER_TRIGGER, openQuestion, questionCommands, validQuestionId, type AnswerRequest, type OpenQuestion, type OperatorAnswerPayload } from "./questions.js";
 export {
   DEFAULT_MAX_CONVERSATION_BYTES,
   conversationsDir,

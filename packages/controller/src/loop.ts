@@ -94,6 +94,7 @@ import { stopMarkOf } from "./stop-class.js";
 import { carryToTerminal, completionProblem, forwardRefusal, latestAttempt, moveTo, pathIndex, reenterPath, reentryRefusal, sideVisitOf, startPath, topologyView } from "./traversal.js";
 import { closeSideVisit, enterNode, enterRefusal, recordSettlement, requiredEntryRefusal, settledSideVisit, settledTrigger, sideVisitRefusal, supervisorNodes, SUPERVISOR_NODE_SETTLED } from "./supervisor-node.js";
 import { bumpGeneration } from "./generation.js";
+import { questionRefusal, recordQuestion } from "./questions.js";
 import { noteGraphDecision, noteSupervisorProposal, progressMark, settleCorrectionTrial, settleSupervisorCorrection } from "./escalation.js";
 import {
   applyActivateRepair,
@@ -2599,6 +2600,8 @@ async function applyDecision(
       // leaves the path as it was. The graph may not stop `complete` inside a side visit (§5.2).
       const insideSide = sideVisitRefusal(state, action);
       if (insideSide !== undefined) return inadmissible(state, insideSide);
+      const badQuestion = questionRefusal(state, action);
+      if (badQuestion !== undefined) return inadmissible(state, badQuestion);
       const carried = action.stop.reason === "complete" ? carryToTerminal(state) : state;
       const complete = action.stop.reason === "complete" && completionProblem(carried) === undefined;
       // What admitted the stop is what the report shows: recorded evidence and probes of this episode.
@@ -2615,14 +2618,27 @@ async function applyDecision(
           ...(cited.length > 0 ? { stopEvidenceRefs: cited } : {}),
         };
       }
+      // §19: a supervisor's question makes the stop wait for the operator's answer (final until answered).
+      const asked = !complete && action.stop.question !== undefined
+        ? recordQuestion(state, action.stop.question, action.stop.blocker, deps.resumeCommand ?? `graphloom resume ${state.runId}`)
+        : undefined;
       return {
         ...(complete ? carried : state),
         status: complete ? "succeeded" : "stopped",
         stopReason: action.stop.reason,
-        blocker: action.stop.blocker,
+        blocker: asked?.blocker ?? action.stop.blocker,
         ...(cited.length > 0 ? { stopEvidenceRefs: cited } : {}),
         // §8: the graph or supervisor classifies its own stop; unmarked, it is retryable.
-        ...(complete ? {} : { stopClass: { by: state.mode === "recovery" ? ("supervisor" as const) : ("graph" as const), retryable: action.stop.retryable !== false, reason: action.stop.reason } }),
+        ...(complete
+          ? {}
+          : {
+              stopClass: {
+                by: state.mode === "recovery" ? ("supervisor" as const) : ("graph" as const),
+                retryable: asked === undefined && action.stop.retryable !== false,
+                reason: action.stop.reason,
+                ...(asked !== undefined ? { question: asked.question } : {}),
+              },
+            }),
       };
     }
     default: {
@@ -2979,7 +2995,7 @@ export function supervisorAdmissionRefusal(
     case "activate_repair":
       return activateRefusal(state, action.activate, hasRepair);
     case "stop":
-      return requiredEntryRefusal(state);
+      return requiredEntryRefusal(state) ?? questionRefusal(state, action);
     default:
       return { precondition: "unsupported action", detail: `${action.type} is not a supervisor action in ${state.mode} mode` };
   }

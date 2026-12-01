@@ -254,6 +254,20 @@ export interface ExecutorGrant {
 }
 
 /** The state a final stop depends on, recorded when the run stopped (stop-class.ts). */
+/** A question a supervisor stop asked the operator, as recorded with the stop (docs/design-typescript-core.md §19). */
+export interface StopQuestion {
+  id: string;
+  text: string;
+  /** When the stop asked it. */
+  askedAt: string;
+  /** The recovery episode that asked. */
+  episodeId?: string;
+  /** The run's resume command when it stopped (`RunView.resumeCommand`), opaque: the answer and decline commands start with it. */
+  resumeCommand: string;
+  /** The operator declined it (`--decline <id>`): the stop is an ordinary final stop now, waiting for nothing. */
+  declined?: { at: string; evidenceRef: string };
+}
+
 export interface StopMark {
   /** The stop reason it was recorded for; a different current reason ignores it. */
   stopReason?: string;
@@ -381,13 +395,26 @@ export interface DurableRunState {
    * default retryable). Absent when the controller stopped the run: its own
    * reasons are classified by stop-class.ts. Cleared when the run runs again.
    */
-  stopClass?: { by: "graph" | "supervisor"; retryable: boolean; /** The stop reason it classifies; a different current reason ignores it. */ reason?: string };
+  stopClass?: {
+    by: "graph" | "supervisor";
+    retryable: boolean;
+    /** The stop reason it classifies; a different current reason ignores it. */
+    reason?: string;
+    /** The question a supervisor stop asked the operator (questions.ts; docs §19): the stop waits for its answer. */
+    question?: StopQuestion;
+  };
   /**
    * What a final stop depends on, as it was when the run stopped: a resume
    * surfaces the same blocker until one of these changes (stop-class.ts).
    * Absent in runs that stopped before it existed; they are retried.
    */
   stopMark?: StopMark;
+  /**
+   * The question a supervisor stop asked, kept while a resume's preflight stopped the run on
+   * something else (a pin or worktree mismatch), so it can still be answered (docs §19). Cleared
+   * once the run runs again, or when the question is answered or declined.
+   */
+  pendingQuestion?: import("./questions.js").OpenQuestion;
   /**
    * The GraphLoom build (product version and commit) the controller ran on last,
    * from `RunRequest.hostBuild` / `ResumeRequest.hostBuild`. A fix to GraphLoom

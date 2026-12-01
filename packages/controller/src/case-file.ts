@@ -80,6 +80,8 @@ export function liveCaseFile(state: DurableRunState): CaseFile {
     refuted: file.refuted.filter((r) => r.stale === undefined),
     attempts: [...file.attempts],
     open: [...file.open],
+    // The operator's answers never go stale: each is a decision, not a finding about one candidate.
+    ...(file.answers !== undefined && file.answers.length > 0 ? { answers: [...file.answers] } : {}),
   };
 }
 

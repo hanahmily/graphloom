@@ -131,6 +131,13 @@ the graph again and it retries what failed; after a final stop the resume
 surfaces the same blocker until something the stop depends on changes (plugin,
 workspace change, budgets). Failures recorded before the resume are stale.
 
+**Operator question**:
+A question a supervisor stop asks the operator (`StopSpec.question`). The run
+waits for the answer; `resume --answer <id> --text` records it as evidence and
+continues the run from its state and receipts in a supervisor episode that
+starts with the question and the answer. Distinct from an approval, which a
+graph declares.
+
 **Qualified repair**:
 A proposed implementation change with reproduced defect evidence, regression
 checks, and independent review, eligible for an authorized version transition.

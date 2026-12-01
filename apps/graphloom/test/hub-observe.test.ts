@@ -6,7 +6,7 @@ import os from "node:os";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { livePath, loadRunState, nodeAccepted, type DurableRunState, type VisitRecord } from "@graphloom/controller";
+import { livePath, loadRunState, managedObservation, nodeAccepted, type DurableRunState, type VisitRecord } from "@graphloom/controller";
 import type { HubStatus, HubSubmission } from "@graphloom/sdk";
 import { projectPanels, renderPanels } from "@graphloom/monitor";
 import { observeOwnedRun, snapshotOf, withHubSnapshot } from "../src/hub-observe.js";
@@ -86,6 +86,16 @@ describe("owning-runtime monitoring projection", () => {
     // A run that is not complete shows its blocker in the overview already, not twice.
     const stopped = await state(); stopped.status = "stopped"; stopped.stopReason = "budgets exhausted"; stopped.blocker = "no jobs left";
     expect(snapshotOf(stopped, observedAt).activity!.some((a) => a.id === "run-settled")).toBe(false);
+  });
+
+  it("names how to answer a final supervisor stop that asked no question of its own, and leaves a stop that asked one as written (core §19)", async () => {
+    const legacy = await state(); legacy.status = "stopped"; legacy.stopReason = "Blocked on a user design ruling"; legacy.blocker = "the role grants are the maintainer's call";
+    legacy.stopClass = { by: "supervisor", retryable: false, reason: "Blocked on a user design ruling" };
+    expect(snapshotOf(legacy, observedAt).run.blocker).toBe(`the role grants are the maintainer's call Answer it as question stop: graphloom resume ${legacy.runId} --answer stop --text "<answer>"; or decline: graphloom resume ${legacy.runId} --decline stop --reason "<why>"`);
+    expect(managedObservation(legacy).continuation).toMatchObject({ kind: "operator", cause: "question" });
+    const asked = await state(); asked.status = "stopped"; asked.stopReason = "needs maintainer decision"; asked.blocker = "grain. Answer: graphloom hub resume s --answer grain --text \"<answer>\"";
+    asked.stopClass = { by: "supervisor", retryable: false, reason: "needs maintainer decision", question: { id: "grain", text: "q", askedAt: observedAt, resumeCommand: "graphloom hub resume s" } };
+    expect(snapshotOf(asked, observedAt).run.blocker).toBe(asked.blocker);
   });
 
   it("dates the run-complete line by a stable time, not by when the panel was drawn", async () => {

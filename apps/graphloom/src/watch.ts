@@ -333,6 +333,12 @@ export function evaluate(
     const reason = state.stopReason ?? "";
     const retry = summary.stopRetryable === undefined ? "" : summary.stopRetryable ? " · retryable" : " · final";
     const lines = [`stopped: ${state.status}${reason !== "" ? ` (${oneLine(reason, 160)})` : ""}${retry}`];
+    // A question the stop waits on (core §19) comes before the blocker, so a cut to fit shortens the blocker first.
+    const question = summary.openQuestion;
+    if (question !== undefined) {
+      lines.push(`waiting for the operator's answer to question ${question.id}: "${oneLine(question.text, 300)}"`);
+      lines.push(`answer: ${question.answerCommand}`, `or decline: ${question.declineCommand}`);
+    }
     if (state.blocker !== undefined && state.blocker.trim() !== "") {
       const b = state.blocker.trim();
       lines.push(`blocker: "${b.length > BLOCKER_CHARS ? `${b.slice(0, BLOCKER_CHARS)}…` : b}"`);
