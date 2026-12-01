@@ -119,6 +119,166 @@ describe('orthogonal topology adapter', () => {
   });
 });
 
+function chainFrame(topologyValue: NonNullable<MonitorSnapshot['topology']>, stages: NonNullable<MonitorSnapshot['stages']>): MonitorSnapshot {
+  return { schemaVersion: 1, frameId: 'chain-frame', observedAt: now, run: { id: 'run-chain', status: 'running' }, sources: [], stages, topology: topologyValue };
+}
+
+/** pr-review's implicit chain: forward edges plus a back edge from every node to every earlier node. */
+function prReview(): MonitorSnapshot {
+  const ids = ['fetch', 'report', 'review', 'draft', 'publish'];
+  const edges: Array<{ from: string; to: string }> = [];
+  ids.forEach((from, i) => { if (i + 1 < ids.length) edges.push({ from, to: ids[i + 1]! }); for (let j = 0; j < i; j++) edges.push({ from, to: ids[j]! }); });
+  return chainFrame({
+    revision: 'pr-review', source: 'implicit', start: 'fetch', terminal: ['publish'], current: 'review', sideVisit: null,
+    nodes: ids.map(id => ({ id, label: id[0]!.toUpperCase() + id.slice(1), entry: 'normal' as const })),
+    edges: edges.map((edge, i) => ({ id: `implicit:${i}`, ...edge })),
+    path: [{ stageId: 'fetch', visit: 1, attempt: 1 }, { stageId: 'report', visit: 2, attempt: 1 }, { stageId: 'review', visit: 5, attempt: 2 }],
+  }, ids.map((id, i) => ({ id, status: i < 2 ? 'accepted' : i === 2 ? 'running' : 'pending', accepted: i < 2, path: i < 3 ? 'on-path' as const : 'off-path' as const })));
+}
+
+/** issue-fix: Triage -> Fix ⇄ Review, with supervisor-only Arbitrate leaving to Fix or Review. */
+function issueFix(): MonitorSnapshot {
+  return chainFrame({
+    revision: 'issue-fix', source: 'declared', start: 'triage', terminal: ['triage', 'review'], current: 'arbitrate',
+    nodes: [{ id: 'triage', label: 'Triage' }, { id: 'fix', label: 'Fix' }, { id: 'review', label: 'Review' }, { id: 'arbitrate', label: 'Arbitrate', entry: 'supervisor', maxVisits: 6 }],
+    edges: [['triage', 'fix'], ['fix', 'review'], ['review', 'fix'], ['arbitrate', 'fix'], ['arbitrate', 'review']].map(([from, to], i) => ({ id: `e${i}`, from: from!, to: to! })),
+    path: [{ stageId: 'triage', visit: 1, attempt: 1 }, { stageId: 'fix', visit: 3, attempt: 2 }, { stageId: 'review', visit: 4, attempt: 2 }],
+    sideVisit: { stageId: 'arbitrate', visit: 5, reason: 'design conflict' },
+  }, [
+    { id: 'triage', status: 'accepted', accepted: true, path: 'on-path' }, { id: 'fix', status: 'accepted', accepted: true, path: 'on-path' },
+    { id: 'review', status: 'failed', accepted: false, path: 'on-path' }, { id: 'arbitrate', status: 'running', accepted: false, path: 'off-path', entry: 'supervisor' },
+  ]);
+}
+
+describe('chain topology view', () => {
+  it('draws the implicit chain at 80 columns and folds its back edges into one directed summary', async () => {
+    const panel = topology(prReview());
+    const drawing = await drawTopology(panel, 76);
+    expect(drawing.fallbackReason).toBeUndefined();
+    expect(drawing.lines.every(line => widthOf(line) <= 76)).toBe(true);
+    expect(drawing.lines.join('\n')).toMatchInlineSnapshot(`
+      "start                        current                      end
+      ┏━━━━━━━━━┓   ┏━━━━━━━━━━┓   ┏━━━━━━━━━━┓   ┌─────────┐   ┌───────────┐
+      ┃ ✓ Fetch ┃━━►┃ ✓ Report ┃━━►┃ ◆ Review ┃──►│ ○ Draft │──►│ ○ Publish │
+      ┃ v1 a1   ┃   ┃ v2 a1    ┃   ┃ v5 a2    ┃   │         │   │           │
+      ┗━━━━━━━━━┛   ┗━━━━━━━━━━┛   ┗━━━━━━━━━━┛   └─────────┘   └───────────┘"
+    `);
+    expect(drawing.notes).toMatchInlineSnapshot(`
+      [
+        "↺ 10 back edges: every stage after Fetch can return to any earlier stage (implicit chain).",
+        "Folded edges keep their direction; each is listed in the inventory below.",
+        "Key: ✓ accepted · ◆ visited, not accepted · ○ not on live path; heavy box/arrow = live path; vN aN = visit, attempt.",
+      ]
+    `);
+    const report = await renderPanels([panel], { width: 80 });
+    expect(report.fallbackReasons).toEqual([]);
+    for (const edge of panel.content.topology.edges) expect(report.output).toContain(`${edge.from} -> ${edge.to} [${edge.id}]`);
+  });
+
+  it('keeps the same chain at 120 columns and turns top-down when narrow', async () => {
+    const wide = await drawTopology(topology(prReview()), 116);
+    expect(wide.fallbackReason).toBeUndefined();
+    expect(wide.lines).toEqual((await drawTopology(topology(prReview()), 76)).lines);
+    const narrow = await drawTopology(topology(prReview()), 40);
+    expect(narrow.fallbackReason).toBeUndefined();
+    expect(narrow.lines.join('\n')).toMatchInlineSnapshot(`
+      "┏━━━━━━━━━━━┓
+      ┃ ✓ Fetch   ┃ ◄ start
+      ┃ v1 a1     ┃
+      ┗━━━━━━━━━━━┛
+            ▼
+      ┏━━━━━━━━━━━┓
+      ┃ ✓ Report  ┃
+      ┃ v2 a1     ┃
+      ┗━━━━━━━━━━━┛
+            ▼
+      ┏━━━━━━━━━━━┓
+      ┃ ◆ Review  ┃ ◄ current
+      ┃ v5 a2     ┃
+      ┗━━━━━━━━━━━┛
+            ▽
+      ┌───────────┐
+      │ ○ Draft   │
+      │           │
+      └───────────┘
+            ▽
+      ┌───────────┐
+      │ ○ Publish │ ◄ end
+      │           │
+      └───────────┘"
+    `);
+  });
+
+  it('draws a supervisor-only node beside the chain with dashed exits and its open side visit', async () => {
+    const panel = topology(issueFix());
+    const drawing = await drawTopology(panel, 76);
+    expect(drawing.fallbackReason).toBeUndefined();
+    expect(drawing.lines.join('\n')).toMatchInlineSnapshot(`
+      "start · end                end
+                       ┌───────────┐
+                       ▼           │
+      ┏━━━━━━━━━━┓   ┏━━━━━━━┓   ┏━┻━━━━━━━━┓
+      ┃ ✓ Triage ┃━━►┃ ✓ Fix ┃━━►┃ ✗ Review ┃
+      ┃ v1 a1    ┃   ┃ v3 a2 ┃   ┃ v4 a2    ┃
+      ┗━━━━━━━━━━┛   ┗━━━━━━━┛   ┗━━━━━━━━━━┛
+                         ▲             ▲
+                         └┄┄┄┄┄┄┬┄┄┄┄┄┄┘
+                         ┏╍╍╍╍╍╍┻╍╍╍╍╍╍┓
+                         ╏ ◆ Arbitrate ╏ current · supervisor-only
+                         ╏ side v5     ╏
+                         ┗╍╍╍╍╍╍╍╍╍╍╍╍╍┛"
+    `);
+    expect(drawing.notes).toMatchInlineSnapshot(`
+      [
+        "┄ Arbitrate: supervisor-only, max 6 visits; only the supervisor enters it and leaves it (to Fix, Review); side visit v5 open (design conflict).",
+        "Key: ✓ accepted · ✗ failed · ◆ visited, not accepted; heavy box/arrow = live path; dashed = supervisor-only; vN aN = visit, attempt.",
+      ]
+    `);
+    const report = await renderPanels([panel], { width: 80 });
+    expect(report.output).toContain('arbitrate -> fix [e3]');
+    expect(report.output.replace(/│|\n| /g, '')).not.toMatch(/->arbitrate/);
+    const narrow = await drawTopology(panel, 36);
+    expect(narrow.fallbackReason).toBeUndefined();
+    expect(narrow.lines.join('\n')).toContain('┄► Fix, Review');
+  });
+
+  it('routes a single back edge of a small explicit graph individually', async () => {
+    const frame = chainFrame({
+      revision: 'small', source: 'declared', start: 'plan', terminal: ['ship'], current: 'build',
+      nodes: [{ id: 'plan' }, { id: 'build' }, { id: 'ship' }],
+      edges: [{ id: 'f1', from: 'plan', to: 'build' }, { id: 'f2', from: 'build', to: 'ship' }, { id: 'back', from: 'ship', to: 'plan' }],
+      path: [{ stageId: 'plan', attempt: 1 }, { stageId: 'build', attempt: 1 }], sideVisit: null,
+    }, []);
+    const drawing = await drawTopology(topology(frame), 76);
+    expect(drawing.fallbackReason).toBeUndefined();
+    expect(drawing.lines.join('\n')).toMatchInlineSnapshot(`
+      "start        current       end
+        ┌──────────────────────────┐
+        ▼                          │
+      ┏━━━━━━━━┓   ┏━━━━━━━━━┓   ┌─┴──────┐
+      ┃ ◆ plan ┃━━►┃ ◆ build ┃──►│ ○ ship │
+      ┃ a1     ┃   ┃ a1      ┃   │        │
+      ┗━━━━━━━━┛   ┗━━━━━━━━━┛   └────────┘"
+    `);
+    expect(drawing.notes?.join('\n')).not.toContain('Folded');
+  });
+
+  it('still falls back to adjacency when a graph cannot be drawn', async () => {
+    const chain = await drawTopology(topology(prReview()), 10);
+    expect(chain).toEqual({ lines: [], fallbackReason: 'Diagram does not fit this viewport; preserving directed adjacency.' });
+    const frame = snapshot(); frame.topology!.edges.push({ id: 'return', from: 'D', to: 'A' });
+    const diamond = await drawTopology(topology(frame), 26);
+    expect(diamond.lines).toEqual([]);
+    expect(diamond.fallbackReason).toContain('viewport');
+  });
+
+  it('leaves the JSON projection unchanged', async () => {
+    const panels = projectPanels(prReview(), { kinds: ['topology'] });
+    const report = await renderPanels(panels, { format: 'json' });
+    expect(report.output).toBe(JSON.stringify({ schemaVersion: 1, frameId: 'chain-frame', panels, omittedPanels: [] }));
+  });
+});
+
 describe('quantitative area charts', () => {
   it('distinguishes zero from gaps and does not connect a lost sample', () => {
     const chart = areaChart({ id: 'rate', label: 'Output rate', unit: 'tokens/s', source: 'stream', aggregation: 'time-weighted', samples: [

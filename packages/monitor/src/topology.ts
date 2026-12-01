@@ -4,10 +4,12 @@
 import type { ELK as ElkEngine, ElkNode } from 'elkjs/lib/elk-api.js';
 import type { TopologyPanel } from '@graphloom/sdk';
 import { Canvas, clipText, widthOf } from './cells.js';
+import { drawChain } from './chain.js';
 
 type Point = { x: number; y: number };
 type Geometry = { graph: ElkNode; width: number; height: number };
-export interface TopologyDrawing { lines: string[]; fallbackReason?: string }
+/** `lines` are diagram rows that fit the width; `notes` are wrapping text that belongs with the diagram. */
+export interface TopologyDrawing { lines: string[]; notes?: string[]; fallbackReason?: string }
 const cache = new Map<string, Promise<Geometry>>();
 let engine: Promise<ElkEngine> | undefined;
 function layoutEngine(): Promise<ElkEngine> {
@@ -24,8 +26,13 @@ export async function drawTopology(panel: TopologyPanel, width: number): Promise
   if (page.omitted || hiddenEdges || hiddenNodes) return fallback('Scoped or paginated topology; complete relationships are listed as directed adjacency.');
   if (missingEndpoints.length) return fallback('Topology contains unreported endpoints; retaining the declared adjacency.');
   if (!topology.nodes.length) return fallback('Topology has no reported nodes.');
-  if (topology.nodes.length > 40 || topology.edges.length > 80) return fallback('Topology exceeds the bounded diagram layout; use paginated adjacency.');
   if (new Set(topology.nodes.map(node => node.id)).size !== topology.nodes.length || new Set(topology.edges.map(edge => edge.id)).size !== topology.edges.length) return fallback('Duplicate topology identity; diagram omitted.');
+  if (topology.nodes.length <= 40) {
+    // A forward chain (every implicit topology, and declared ones like Fix ⇄ Review) draws without ELK; its back edges fold when many.
+    const chain = drawChain(panel, width);
+    if (chain) return chain;
+  }
+  if (topology.nodes.length > 40 || topology.edges.length > 80) return fallback('Topology exceeds the bounded diagram layout; use paginated adjacency.');
   const ids = new Map(topology.nodes.map((node, i) => [node.id, `n${i}`]));
   const key = JSON.stringify([width, topology.nodes, topology.edges]);
   let pending = cache.get(key);
