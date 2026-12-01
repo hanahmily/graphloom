@@ -39,6 +39,7 @@ Version 0.17.3, 2026-11-24, rehearses every answer `arbitrate-operator`'s blocke
 Version 0.18.0, 2026-11-28, fixes behavioral review findings [test-first](#test-first-fixes-of-behavioral-findings-0180): the verifier judges whether a finding is behavioral; before Fix changes code for a confirmed behavioral finding, the implementer's test must fail on the reviewed change, and the fix must carry it unchanged and pass it; a finding the implementer cannot reproduce goes to the arbiter. A 0.17 run moved onto it with `--update-plugin` keeps its pinned verification schema, and so today's handling.
 Version 0.19.0, 2026-11-30, adds the [`loopCandidates` hook and the profile `loop` section](#looping-listing-built-in-0190-triage-built-in-0200); the graph is unchanged.
 Version 0.20.0, 2026-11-30, adds [Triage](#looping-listing-built-in-0190-triage-built-in-0200), a first node that reads the issue, its timeline and the repository's pull requests and ends the run as a successful skip when the issue is closed or already has a pull request; the topology gains the node `triage` and the edge `triage → fix`, starts at `triage` and ends at `triage` or `review`. A 0.19 run moved onto it with `--update-plugin` is refused (the topology differs); runs pinned to 0.19 are unaffected.
+Version 0.21.0, 2026-12-01, makes design conflicts reach the arbiter: a design-conflict handover leads with its instruction (enter Arbitrate) and offers Arbitrate as required before a stop, Arbitrate is entered only on that offer ([topology §5.6](design-graph-topology.md#56-offers-when-a-node-may-be-entered-and-an-entry-required-before-a-stop)), and the verifier is given the plan's acceptance items and the pinned issue text ([the supervisor judges](#when-the-graph-hands-a-design-conflict-to-the-supervisor), [verifying findings](#verifying-findings)). The topology is unchanged, so a 0.20 run may move onto it with `--update-plugin`.
 
 ## Purpose
 
@@ -426,6 +427,15 @@ each finding it returns:
 | `confirmed` | Its own call path or reproduction with `file:line`, not the reviewer's restated | The finding blocks and goes to Fix |
 | `refuted` | Quotes of candidate lines, each copied from one line, that disprove the claim, such as the lock that is held or the caller that does not exist | Dismissed once the quotes match the candidate; listed in the pull request body |
 | `uncertain` | Both arguments | Disputed; goes to the supervisor |
+
+Since 0.21.0 the verifier's assignment also carries the plan's acceptance
+items (`A1`, `A2`, …, at most 40, each clipped to 400 characters), the ids a
+finding may cite, and the issue as the run pinned it, with its comments when
+the run has them all (clipped to 12,000 characters): the texts the arbiter
+reads. A finding that cites a criterion is judged against that criterion's
+text, a question about the code, not about the design. Before, the verifier saw
+only the first 2,000 characters of the issue's body in the background, could
+not read what `A6` said, and kept a finding citing it design-level.
 
 Nothing is downgraded. A P0 or P1 with thin evidence still goes to the
 verifier, and one it cannot decide is disputed, so a real defect cannot slip
@@ -1989,7 +1999,10 @@ Fix ◄── Arbitrate ───► Review     arbitrate → fix, arbitrate →
   declared edge `review → fix`; its conditions, cap and correction charge are
   unchanged.
 - No edge enters Arbitrate. Only the supervisor enters it, and only the
-  supervisor leaves it, to Fix or to Review.
+  supervisor leaves it, to Fix or to Review. Since 0.21.0 it declares
+  `enterWhenOffered`: the supervisor enters it only from a handover that
+  offers it, that is one naming a design conflict without a holding ruling
+  (below), so an episode about anything else cannot spend one of its visits.
 - Stage selection reads the live path (`view.topology.path`) and the open side
   visit instead of "the first listed stage that is incomplete or open"
   (`src/graph.ts:332-338`): Arbitrate's work while its side visit is open;
@@ -2046,14 +2059,40 @@ ended and the code review does not pass, so the sweep still collects every
 other finding first. The graph's own reentry of Fix additionally requires
 that no design conflict is open.
 
+**The handover leads with what to do.** Both handovers' reasons start with
+the instruction, then the details: `Design conflict without a ruling (I1):
+enter arbitrate from Review so the independent arbiter rules on I1, then
+return. A stop is refused while arbitrate can be entered; …`, then the
+out-edges, then each conflict (`describeConflict`, its title clipped to 80
+characters and its note to 160). A reader that clips the reason keeps the
+instruction; the supervisor host clips a trigger's message in the middle, not
+at its start ([topology §10](design-graph-topology.md#10-supervisor)). Before
+0.21.0 the instruction came last, and a 1,000-character clip cut it.
+
+**Arbitrate before the operator.** The same handovers offer Arbitrate as data
+(`supervise.offers`: `{ stageId: "arbitrate", reason, requiredBeforeStop:
+true }`;
+[topology §5.6](design-graph-topology.md#56-offers-when-a-node-may-be-entered-and-an-entry-required-before-a-stop)).
+While such a handover's episode is open and Arbitrate has visits left, the
+controller refuses the supervisor's `stop` in-turn: the supervisor enters
+Arbitrate first. The operator is asked only by the graph, from inside
+Arbitrate: when the arbiter returns `undecidable` or the run already holds
+`review.maxRulings` arbiter rulings ([inside Arbitrate](#inside-arbitrate),
+step 7). Once Arbitrate's visits are spent the stop is the supervisor's again.
+The controller knows none of this: it enforces "a required entry blocks a
+stop" and "a node entered only on offer" over the graph's data. A handover
+without a design conflict offers nothing, so its stops are unaffected and
+Arbitrate cannot be entered from it.
+
 **The supervisor judges.** When it finds the point a design conflict, it
 `enter`s Arbitrate from where the run is, Fix or Review (an `enter` opens the
 side visit from the live path's last node, whichever it is;
 [topology §5.2](design-graph-topology.md#52-operations)), and returns, so the
 graph runs the node. When it does not (the fixer is avoiding work, the claim is
-a plain defect), it uses the existing remedies: reenter Fix with its own
-instruction, or stop for a maintainer. It still cannot dismiss a finding
-itself: only verification or a ruling does.
+a plain defect), it reenters Fix with its own instruction. It does not stop
+for a maintainer while Arbitrate can be entered; that question goes to the
+arbiter first. It still cannot dismiss a finding itself: only verification or
+a ruling does.
 
 ### Inside Arbitrate
 
@@ -2331,7 +2370,9 @@ measured budgets until a live run measures arbitration.
 
 Rehearsal scenarios, with the scripted supervisor's `enter` and `reenter`:
 
-- `arbitrate-review`: the verifier marks a finding design-level, the supervisor
+- `arbitrate-review`: the verifier marks a finding design-level, the graph
+  offers Arbitrate as required before a stop, the scripted supervisor's first
+  decision, a stop for a user ruling, is refused in-turn (0.21.0), it
   enters Arbitrate, the arbiter rules `implementation-stands`, the supervisor
   leaves to Review, the next pass is clean; expect `succeeded` and
   `expect.path` `["fix", "review"]`.

@@ -95,6 +95,14 @@ export const CODEX_SUPERVISOR_FLAGS: readonly string[] = [
   "--ignore-user-config",
 ];
 
+/**
+ * The `--config` override every supervisor turn passes: no project doc. Codex
+ * would otherwise read the run's repository AGENTS.md, which is written for
+ * work on the change, not for recovery, so a supervisor or reviewer session
+ * never reads it as policy (an implementer still does).
+ */
+export const CODEX_NO_PROJECT_DOC = "project_doc_max_bytes=0";
+
 /** Environment variables that would sign Codex in with an API key; never passed (§6.2). OpenAI by API key is the Pi route. */
 export const CODEX_API_KEY_ENV: readonly string[] = ["OPENAI_API_KEY", "CODEX_API_KEY"];
 
@@ -367,7 +375,7 @@ async function openCodexSupervisorSession(
           ephemeral: false,
           ...(model.modelId !== CODEX_DEFAULT_MODEL ? { model: model.modelId } : {}),
           ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
-          args: ["--ignore-user-config"],
+          args: ["--ignore-user-config", "--config", CODEX_NO_PROJECT_DOC],
           lastMessageFile,
           launch: shared.launch,
           launchScope: {

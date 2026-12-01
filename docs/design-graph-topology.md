@@ -87,6 +87,8 @@ export interface StageDefinition {
   entry?: "graph" | "supervisor";
   /** Most visits of this node in a run. Required for a supervisor-only node; 1 to 64. */
   maxVisits?: number;
+  /** Supervisor-only: entered only in an episode whose graph handover offers it (§5.6). */
+  enterWhenOffered?: boolean;
 }
 
 export interface EdgeDefinition {
@@ -377,7 +379,8 @@ that bound. Supervisor-only nodes add their own visit cap (§5.5).
 
 ### 5.1 Declaration
 
-`entry: "supervisor"` and `maxVisits` on a node, with its out-edges. That is all
+`entry: "supervisor"` and `maxVisits` on a node, with its out-edges, and
+optionally `enterWhenOffered` and a handover's offers (§5.6). That is all
 the controller knows: it never reads what the node is for, what its requirements
 mean or which out-edge fits a result. The
 [controller boundary](design-typescript-core.md#1-decisions-and-scope) holds: no
@@ -484,6 +487,54 @@ record the bindings at its acceptance, so they cannot answer that question.
   `loop.ts:3244`) applies to S as to any node.
 - Leaving S costs one `corrections` when it is a reentry, none when it is a
   forward move.
+
+### 5.6 Offers: when a node may be entered, and an entry required before a stop
+
+A graph that hands the run over can say, as data, which supervisor-only
+nodes fit the handover. `SuperviseSpec` gains:
+
+```ts
+/** Supervisor-only nodes this handover offers the supervisor. */
+offers?: EntryOffer[];
+
+export interface EntryOffer {
+  stageId: StageId;
+  /** Why, in the graph's words; the supervisor's prompt shows it. */
+  reason: string;
+  /** The supervisor must enter it before it may stop the run in this episode. */
+  requiredBeforeStop?: boolean;
+}
+```
+
+The controller records the offers on the episode's trigger
+(`recoveryTrigger.offers`, at most 16) and passes them to the supervisor
+(`RecoveryTrigger.offers`), and enforces two generic rules, never reading what
+a node is for:
+
+- **Entered only on offer.** A node that declares `enterWhenOffered: true` is
+  entered only in an episode whose handover offers it. Any other episode, one
+  the controller opened itself (`executor_failed`, `stalled`,
+  `supervisor_node_settled`, …) or a handover that does not list the node,
+  refuses the `enter` in-turn (`node not offered`), and `canEnter` leaves the
+  node out. Without the flag a node is entered as before. The flag is legal
+  only on a supervisor-only node.
+- **A required entry blocks a stop.** While the episode's handover offers a
+  node with `requiredBeforeStop` and `enter` of it would be admitted now (the
+  rules of §5.2: visits left, no side visit open, offered), a supervisor
+  `stop` is refused in-turn (`required entry`), naming the node, its visits and
+  the graph's reason. Once the node cannot be entered (its side visit is
+  open, or its visits are spent) the stop is the supervisor's again. A stop
+  in an episode without such an offer is unaffected, and the graph's own
+  stops (the node's work waiting for an operator, for example) are never
+  judged by this rule. Three such refusals in one turn end the turn with the
+  trigger's safe default, as any three rejections do.
+
+The prompt lists each offer, a required one with its rule, in the topology
+section ahead of the recovery context, so a clipped trigger message cannot
+lose it. The issue-fix graph uses both: Arbitrate is entered only on offer,
+and a handover naming a design conflict without a ruling offers it as
+required before a stop
+([issue-fix design](design-issue-fix-graph.md#when-the-graph-hands-a-design-conflict-to-the-supervisor)).
 
 ## 6. Operations
 
@@ -718,8 +769,16 @@ The supervisor package gains, and still depends only on `@graphloom/sdk`:
   default after three rejections is a retryable stop (`supervisor_inadmissible`)
   whose blocker names the node (`supervisor-only node X settled and was not
   left; …`);
+- the handover's offers (§5.6) in the topology section, a required one with
+  the rule that a stop is refused while it can be entered, and a line in the
+  supervisor-only node guidance that a node the graph marks as required
+  before stopping is entered before a stop;
+- the trigger's message clipped to 2,000 characters in the middle, never at
+  its start: a handover leads with what to do, so the start and the end are
+  kept and the cut is marked (`…[N chars cut]…`);
 - admission facts for the tools: `canEnter`, the ids of the supervisor-only
-  nodes `enter` would admit now (recovery, visits left, no side visit open),
+  nodes `enter` would admit now (recovery, visits left, no side visit open,
+  offered when the node is entered only on offer),
   and `exits`, the out-edge targets of an open side visit. A graph without
   supervisor-only nodes gets neither; `exits` is set only while a side visit
   is open. `enter` is offered only when `canEnter` lists a node. Admission

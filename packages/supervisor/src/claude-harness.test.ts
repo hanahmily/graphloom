@@ -6,7 +6,7 @@ import path from "node:path";
 import { reenter, returnToNormal, stop, type GraphDecision } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
 import { classifyClaudeFailure } from "./claude-failure.js";
-import { CLAUDE_CODE_HARNESS, commandPaths, createClaudeSupervisorHarness, lastClaudeSessionModel } from "./claude-harness.js";
+import { CLAUDE_CODE_HARNESS, CLAUDE_SUPERVISOR_SETTING_SOURCES, commandPaths, createClaudeSupervisorHarness, lastClaudeSessionModel } from "./claude-harness.js";
 import { claudeStepRecorder } from "./claude-steps.js";
 import { MAX_EPISODE_TOOL_RESULT_CHARS } from "./episode.js";
 import { isSupervisorProviderError } from "./provider-failure.js";
@@ -70,6 +70,10 @@ describe("Claude Code supervisor harness: protocol", () => {
     expect(first!.argv.slice(-2)).toEqual(["--session-id", first!.sessionId]);
     expect(first!.argv).not.toContain("--json-schema");
     expect(first!.argv).not.toContain("--mcp-config");
+    // The operator's settings only: the run's repository CLAUDE.md is the change's, never recovery policy.
+    expect(first!.argv.join(" ")).toContain(`--setting-sources ${CLAUDE_SUPERVISOR_SETTING_SOURCES}`);
+    expect(CLAUDE_SUPERVISOR_SETTING_SOURCES).toBe("user");
+    expect(second!.argv.join(" ")).toContain("--setting-sources user");
     // The re-ask is the next user turn of the same Claude Code session.
     expect(second!.resumed).toBe(true);
     expect(second!.sessionId).toBe(first!.sessionId);
@@ -204,7 +208,7 @@ describe("Claude Code supervisor harness: probe", () => {
       sessionDir: fake.sessionDir,
       configDir: fake.configDir,
       allowUnconfined: true,
-      readHelp: async () => "-p --output-format --input-format --verbose --replay-user-messages --forward-subagent-text --permission-mode --permission-prompt-tool --resume --session-id --tools --strict-mcp-config --append-system-prompt --model",
+      readHelp: async () => "-p --output-format --input-format --verbose --replay-user-messages --forward-subagent-text --permission-mode --permission-prompt-tool --resume --session-id --tools --strict-mcp-config --setting-sources --append-system-prompt --model",
     });
     if (process.platform !== "darwin") expect(await harness.probe()).toMatchObject({ ok: false, reason: expect.stringMatching(/no login/) });
     writeFileSync(path.join(fake.configDir, ".credentials.json"), "{}");
@@ -273,6 +277,7 @@ describe("Claude Code supervisor harness: permissions and investigation evidence
     expect(review.grantCandidateCoding).toBeUndefined();
     expect(await review.prompt("review")).toMatch(/^VERDICT: approved/);
     expect(fake.invocations()[0]!.cwd).toBe(candidate);
+    expect(fake.invocations()[0]!.argv.join(" ")).toContain("--setting-sources user");
     expect(() => statSync(path.join(candidate, "a.ts"))).toThrow();
     const record = readdirSync(fake.sessionDir).find((n) => n.endsWith(".json"))!;
     expect(JSON.parse(readFileSync(path.join(fake.sessionDir, record), "utf8"))).toMatchObject({ role: "review" });

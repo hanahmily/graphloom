@@ -6,6 +6,7 @@ import { COMMAND, MAX_DISCOVERY_ROUNDS, MAX_SWEEP_PASSES, REVIEW_STAGE } from ".
 import { agentRuns, latestCheckoutRun, type AgentRun } from "./evidence.js";
 import { contextPrompt, type ContextDocument } from "./context.js";
 import type { Profile } from "./profile.js";
+import type { AcceptanceItem } from "./decision-record.js";
 import {
   clip,
   describeComment,
@@ -402,20 +403,24 @@ export function fixerRaised(ledger: FindingLedger, f: Finding): boolean {
 /** Whether `f` is disputed because the implementer could not reproduce it: a point raised in Fix, like the fixer's conflict. */
 export const unreproducedInFix = (f: Finding): boolean => f.state === "disputed" && f.unreproduced !== undefined;
 
+/** How much of a conflict's title and note `describeConflict` keeps: the handover names up to three, after its instruction. */
+const CONFLICT_TITLE_CHARS = 80;
+const CONFLICT_NOTE_CHARS = 160;
+
 /** A design conflict in one line, for the supervisor: its issue id, location, title and why it is a conflict. */
 export function describeConflict(ledger: FindingLedger, f: Finding): string {
   const issue = issueById(ledger.issues, issueIdOf(f.id));
   const where = `${f.comment.path}:${f.comment.start_line}-${f.comment.end_line}`;
-  const title = issue?.title ?? clip(f.comment.content.trim().split("\n")[0] ?? "", 120);
+  const title = clip(issue?.title ?? f.comment.content.trim().split("\n")[0] ?? "", CONFLICT_TITLE_CHARS);
   const contested = issue !== undefined ? conflictNote(issue) : undefined;
   const why =
     contested !== undefined
-      ? `the fixer contests it: ${clip(contested.note, 300)}`
+      ? `the fixer contests it: ${clip(contested.note, CONFLICT_NOTE_CHARS)}`
       : unreproducedInFix(f)
-        ? `the implementer could not reproduce it with a failing test: ${clip(describeAttempt(f.unreproduced!), 300)}`
+        ? `the implementer could not reproduce it with a failing test: ${clip(describeAttempt(f.unreproduced!), CONFLICT_NOTE_CHARS)}`
         : f.designBasis !== undefined && f.designBasis !== ""
-        ? `the verifier judged it at the design level: ${clip(f.designBasis, 300)}`
-        : `the verifier could not settle it: ${clip(f.dispute ?? "", 300)}`;
+        ? `the verifier judged it at the design level: ${clip(f.designBasis, CONFLICT_NOTE_CHARS)}`
+        : `the verifier could not settle it: ${clip(f.dispute ?? "", CONFLICT_NOTE_CHARS)}`;
   return `${issueIdOf(f.id)} ${where} ${title} (${why})`;
 }
 
@@ -1049,14 +1054,37 @@ function dispute(f: Finding, digest: string, why: string): void {
   f.dispute = why;
 }
 
+/** Most acceptance items the verifier's assignment lists, and how much of each it keeps. */
+const MAX_VERIFIER_ACCEPTANCE_ITEMS = 40;
+const MAX_VERIFIER_ACCEPTANCE_CHARS = 400;
+/** How much of the pinned issue text the verifier's assignment carries. */
+export const MAX_VERIFIER_ISSUE_CHARS = 12_000;
+
 /** The verifier's assignment: judge each finding against the current code, with its own evidence. */
-export function verificationInstruction(profile: Profile, args: { findings: Finding[]; background: string; changed: string[]; context?: ContextDocument[]; rulings?: string[] }): string {
+export function verificationInstruction(
+  profile: Profile,
+  args: { findings: Finding[]; background: string; changed: string[]; context?: ContextDocument[]; rulings?: string[]; acceptance?: AcceptanceItem[]; issueText?: string },
+): string {
   const rulings = args.rulings ?? [];
+  const acceptance = args.acceptance ?? [];
+  const shown = acceptance.slice(0, MAX_VERIFIER_ACCEPTANCE_ITEMS);
+  const issueText = args.issueText?.trim() ?? "";
   return [
     `You are an independent verifier of code review findings on the uncommitted change in this worktree (${profile.project}). You did not write the change or the review. Do not modify any file. Read the code with your file tools; you cannot run commands.`,
     "",
     "What the change is for:",
     args.background,
+    ...(shown.length > 0
+      ? [
+          "",
+          "The issue's acceptance items, by the ids a finding may cite (A1, A2, …), as the plan took them from the issue:",
+          ...shown.map((i) => `- ${i.id}: ${clip(i.text, MAX_VERIFIER_ACCEPTANCE_CHARS)}`),
+          ...(acceptance.length > shown.length ? [`- and ${acceptance.length - shown.length} more`] : []),
+        ]
+      : []),
+    ...(issueText !== ""
+      ? ["", "The issue as the run pinned it, the authority for this run (its acceptance criteria are what the change must meet):", clip(issueText, MAX_VERIFIER_ISSUE_CHARS)]
+      : []),
     ...contextPrompt(args.context),
     "",
     ...(args.changed.length > 0 ? ["Changed files:", ...args.changed.map((p) => `- ${p}`), ""] : []),
@@ -1074,7 +1102,7 @@ export function verificationInstruction(profile: Profile, args: { findings: Find
     "",
     "Set `behavioral` to true when the finding is about runtime behaviour a test can show: wrong output, a crash, a race, a leak, or wrong error handling. Set it false for a finding about the design, the documentation, style or naming, or a missing test, and whenever `designLevel` is true. The reviewer's category is a hint, not the answer. A confirmed behavioral finding is fixed test-first: the implementer must first write a test that fails on the current code.",
     "",
-    "Set `designLevel` to true when the claim turns on the project's design rather than on the code: whether it is a defect depends on which reading of the issue, its discussion or the design documents is right (an intended behaviour, an API or format choice, a trade-off the design makes), not on what the code does. Then give in `designBasis` the design statement or decision it turns on, in one or two sentences. A design-level finding does not go to the implementer; an independent arbiter rules on it. Otherwise `designLevel` is false and `designBasis` is \"\".",
+    "Set `designLevel` to true when the claim turns on the project's design rather than on the code: whether it is a defect depends on which reading of the issue, its discussion or the design documents is right (an intended behaviour, an API or format choice, a trade-off the design makes), not on what the code does. Then give in `designBasis` the design statement or decision it turns on, in one or two sentences. A design-level finding does not go to the implementer; an independent arbiter rules on it. Otherwise `designLevel` is false and `designBasis` is \"\". A finding that cites an acceptance item or a criterion of the issue is judged against that item's text above: whether the code meets what the issue states is a question about the code, not about the design.",
     ...(rulings.length > 0
       ? [
           "",

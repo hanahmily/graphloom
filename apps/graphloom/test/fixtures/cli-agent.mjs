@@ -17,7 +17,7 @@ if (argv.includes("--help")) {
   process.stdout.write([
     "-p", "--output-format", "--input-format", "--verbose", "--replay-user-messages",
     "--forward-subagent-text", "--permission-mode", "--permission-prompt-tool", "--settings",
-    "--tools", "--strict-mcp-config", "--append-system-prompt", "--mcp-config", "--model",
+    "--tools", "--strict-mcp-config", "--setting-sources", "--append-system-prompt", "--mcp-config", "--model",
     "--json-schema", "--resume", "--session-id",
   ].join(" ") + "\n");
   process.exit(0);

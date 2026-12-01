@@ -37,7 +37,7 @@ const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 if (argv.includes("--help")) {
   process.stdout.write(`${[
     "-p", "--output-format", "--input-format", "--verbose", "--replay-user-messages", "--forward-subagent-text",
-    "--permission-mode", "--permission-prompt-tool", "--tools", "--strict-mcp-config", "--append-system-prompt",
+    "--permission-mode", "--permission-prompt-tool", "--tools", "--strict-mcp-config", "--setting-sources", "--append-system-prompt",
     "--model", "--effort", "--resume", "--session-id",
   ].join(" ")}\n`);
   process.exit(0);

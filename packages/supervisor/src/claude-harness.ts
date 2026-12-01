@@ -82,9 +82,18 @@ export const CLAUDE_SUPERVISOR_FLAGS: readonly string[] = [
   ...CLAUDE_STREAM_FLAGS,
   "--tools",
   "--strict-mcp-config",
+  "--setting-sources",
   "--append-system-prompt",
   "--model",
 ];
+
+/**
+ * The setting sources a supervisor or reviewer session loads: the operator's
+ * own only. The project's and the local ones would bring the run's repository
+ * CLAUDE.md, which is written for work on the change, not for recovery, so a
+ * supervisor session never reads it as policy (an implementer still does).
+ */
+export const CLAUDE_SUPERVISOR_SETTING_SOURCES = "user";
 
 /** Claude Code `--effort` levels; GraphLoom's `off` and `minimal` leave Claude Code's own default. */
 const EFFORT_LEVELS: ReadonlySet<ThinkingLevel> = new Set(["low", "medium", "high", "xhigh", "max"]);
@@ -367,6 +376,7 @@ async function openClaudeSupervisorSession(
           args: [
             "--tools", "default",
             "--strict-mcp-config",
+            "--setting-sources", CLAUDE_SUPERVISOR_SETTING_SOURCES,
             "--append-system-prompt", systemPrompt,
             ...modelFlags(model),
           ],

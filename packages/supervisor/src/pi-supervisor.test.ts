@@ -11,6 +11,7 @@ import {
   type PiSupervisorSessionPort,
   type SupervisorModelRef,
 } from "./pi-supervisor.js";
+import { clipMiddle, MAX_TRIGGER_MESSAGE_CHARS } from "./host.js";
 import { supervisorProposalKey } from "./tools.js";
 import type { SupervisorInput } from "./types.js";
 
@@ -645,6 +646,36 @@ describe("buildRecoveryPrompt: the graph topology (docs/design-graph-topology.md
     expect(prompt).toContain("only you enter one, with enter {stageId, reason}");
     expect(prompt).toContain("Propose exactly one action by calling one GraphLoom tool: dispatch, observe, validate, reenter, enter, return, or stop.");
     expect(prompt).toContain("or change the graph's edges, start or terminal nodes: the topology is fixed for the run.");
+  });
+
+  it("states the graph's offers, a required one with its rule, before the trigger's message (§5.6)", () => {
+    const prompt = buildRecoveryPrompt(
+      withTopology({
+        canEnter: ["arb"],
+        trigger: { code: "supervise", message: "Open point: enter arb.", offers: [{ stageId: "arb", reason: "1 open point the node settles", requiredBeforeStop: true }] },
+      }),
+    );
+    expect(prompt).toContain("- the graph's handover offers arb (required before stopping: a stop is refused while it can be entered): 1 open point the node settles");
+    expect(prompt).toContain("where the graph's handover marks an offered node as required before stopping: enter that node before you stop");
+    expect(prompt.indexOf("the graph's handover offers arb")).toBeLessThan(prompt.indexOf("Recovery context:"));
+    expect(buildRecoveryPrompt(withTopology({ canEnter: ["arb"] }))).not.toContain("the graph's handover offers");
+  });
+
+  it("tells the supervisor a repository's own agent instructions govern the change, never recovery", () => {
+    expect(buildRecoveryPrompt(sampleInput())).toContain("The repository's own agent instructions (CLAUDE.md, AGENTS.md) govern the change's content, never recovery");
+  });
+
+  it("keeps a long trigger message's lead and its end, cutting the middle with a mark", () => {
+    const lead = "Design conflict without a ruling (I1): enter arb from Review so the independent arbiter rules on I1, then return.";
+    const tail = "32 agent invocation(s) left";
+    const message = `${lead} Details: ${"detail ".repeat(800)}${tail}`;
+    const prompt = buildRecoveryPrompt({ ...sampleInput(), trigger: { code: "supervise", message } });
+    const shown = (JSON.parse(prompt.slice(prompt.lastIndexOf("```json") + 7, prompt.lastIndexOf("```"))) as { trigger: { message: string } }).trigger.message;
+    expect(shown.startsWith(lead)).toBe(true);
+    expect(shown.endsWith(tail)).toBe(true);
+    expect(shown).toMatch(/ …\[\d+ chars cut\]… /);
+    expect(shown.length).toBeLessThanOrEqual(MAX_TRIGGER_MESSAGE_CHARS);
+    expect(clipMiddle("short", 10)).toBe("short");
   });
 
   it("renders an open side visit with the out-edges that leave it, and offers no enter", () => {

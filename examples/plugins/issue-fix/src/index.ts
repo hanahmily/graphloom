@@ -67,6 +67,7 @@ export {
   type FollowUp,
   toVerify,
   verificationInstruction,
+  MAX_VERIFIER_ISSUE_CHARS,
   type Finding,
   type FindingLedger,
   type FindingState,

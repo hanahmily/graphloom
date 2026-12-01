@@ -84,6 +84,18 @@ describe("definition rules (docs/design-graph-topology.md §3.2)", () => {
     expect(refusal(definition(two, { terminal: ["b"] }))).toBe("definition.terminal needs declared edges");
     expect(refusal(definition([{ id: "a" }, { id: "s", entry: "supervisor", maxVisits: 1 }]))).toBe('definition.stages[1].entry "supervisor" needs declared edges');
     expect(refusal(definition([{ id: "a", maxVisits: 2 }]))).toBe("definition.stages[0].maxVisits needs declared edges");
+    expect(refusal(definition([{ id: "a", enterWhenOffered: true }]))).toBe("definition.stages[0].enterWhenOffered needs declared edges");
+  });
+
+  it("accepts enterWhenOffered on a supervisor-only node and refuses it on a graph-entered one (§5.6)", () => {
+    const edges = [edge("a", "b"), edge("s", "a")];
+    expect(() => assertGraphDefinition(definition([{ id: "a" }, { id: "b" }, { id: "s", entry: "supervisor", maxVisits: 1, enterWhenOffered: true }], { edges }))).not.toThrow();
+    expect(refusal(definition([{ id: "a", enterWhenOffered: true }, { id: "b" }, { id: "s", entry: "supervisor", maxVisits: 1 }], { edges }))).toBe(
+      "definition.stages[0].enterWhenOffered applies only to a supervisor-only node",
+    );
+    expect(() => assertGraphDefinition(definition([{ id: "a" }, { id: "b" }, { id: "s", entry: "supervisor", maxVisits: 1, enterWhenOffered: "yes" as unknown as boolean }], { edges }))).toThrow(
+      "definition.stages[2].enterWhenOffered must be boolean",
+    );
   });
 
   it("refuses an edge naming an undeclared node, repeating another, or looping on itself", () => {

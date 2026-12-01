@@ -79,6 +79,7 @@ export type {
   DockerConfinement,
   EdgeDefinition,
   EnterSpec,
+  EntryOffer,
   EnvironmentCommand,
   EnvironmentDeclaration,
   EvidenceRecord,

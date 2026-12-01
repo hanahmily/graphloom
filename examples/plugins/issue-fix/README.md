@@ -170,6 +170,15 @@ request's "Design rulings"; deferred points under "Open design questions".
 The go-test profiles' rehearsal adds the scenarios `arbitrate-review`,
 `arbitrate-fixer`, `arbitrate-fixer-stands` and `arbitrate-operator`.
 
+Since 0.21.0 a design-conflict handover leads with its instruction (enter
+Arbitrate) and offers Arbitrate as required before a stop: while it has
+visits left the controller refuses the supervisor's stop, so the arbiter
+rules first and the operator is asked only from inside Arbitrate, as above.
+Arbitrate is entered only from such a handover
+([graph topology §5.6](../../../docs/design-graph-topology.md#56-offers-when-a-node-may-be-entered-and-an-entry-required-before-a-stop)).
+The verifier is given the plan's acceptance items and the pinned issue text,
+so a finding that cites `A6` is judged against what `A6` says.
+
 ## Triage (0.20.0)
 
 The graph's first node reads the issue, its timeline (`graphloom.github/list-issue-timeline`) and the
