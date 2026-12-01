@@ -18,6 +18,7 @@ const unsupported = await confinementUnsupported();
 let dir: string;
 let work: string;
 let toolchain: string;
+let jdk: string;
 let realHome: string | undefined;
 let withToolchain: Runner;
 let without: Runner;
@@ -32,11 +33,16 @@ beforeAll(async () => {
   await mkdir(path.join(toolchain, "bin"), { recursive: true });
   await writeFile(path.join(toolchain, "bin", "go"), "#!/bin/sh\necho go version go1.27.4 linux/amd64\n");
   await chmod(path.join(toolchain, "bin", "go"), 0o755);
+  // A JDK installed there too, as ~/graalvm-jdk-25 is; `java -version` writes to stderr.
+  jdk = path.join(home, "graalvm-jdk-25");
+  await mkdir(path.join(jdk, "bin"), { recursive: true });
+  await writeFile(path.join(jdk, "bin", "java"), '#!/bin/sh\necho \'java version "25.0.4" 2026-10-20 LTS\' >&2\n');
+  await chmod(path.join(jdk, "bin", "java"), 0o755);
   realHome = process.env.HOME;
   process.env.HOME = home;
   const { commandBinding, commandExecutorPackage } = await import("../dist/package.js");
   const options = { packages: [{ manifest: commandExecutorPackage, ...commandBinding() }], fallback: { runJob: async () => { throw new Error("not served"); } } };
-  withToolchain = createBuiltinExecutorRunner({ ...options, toolchainDirs: [toolchain] });
+  withToolchain = createBuiltinExecutorRunner({ ...options, toolchainDirs: [toolchain, jdk] });
   without = createBuiltinExecutorRunner(options);
 });
 
@@ -80,9 +86,20 @@ describe.skipIf(unsupported !== undefined)("a toolchain under a hidden home", ()
     expect(given).toContain("READ_ONLY");
     expect(given).not.toContain("WROTE");
     // Nothing else of the hidden home came back with it.
-    expect(await stdout(withToolchain, `ls -A "${path.dirname(toolchain)}"`)).toBe("go1.27.4\n");
+    expect(await stdout(withToolchain, `ls -A "${path.dirname(toolchain)}"`)).toBe("go1.27.4\ngraalvm-jdk-25\n");
     const hidden = await stdout(without, script);
     expect(hidden).toContain("MISSING");
     expect(hidden).not.toContain("go version");
+  });
+
+  it("gives a JDK back the same way: java runs, its directory stays read-only", async () => {
+    const script = `"${jdk}/bin/java" -version 2>&1 || echo MISSING; if echo x > "${jdk}/planted" 2>/dev/null; then echo WROTE; else echo READ_ONLY; fi`;
+    const given = await stdout(withToolchain, script);
+    expect(given).toContain('java version "25.0.4"');
+    expect(given).toContain("READ_ONLY");
+    expect(given).not.toContain("WROTE");
+    const hidden = await stdout(without, script);
+    expect(hidden).toContain("MISSING");
+    expect(hidden).not.toContain("java version");
   });
 });

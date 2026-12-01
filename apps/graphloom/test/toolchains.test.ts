@@ -4,8 +4,9 @@
 /**
  * Per-run toolchains (docs/design-toolchains.md): resolution against the operator's toolchains config, the
  * environment a run's processes get, the pin at intake and on resume, `check` and `doctor --task`, an agent
- * session's environment, and two hub runs on different toolchains at once. Every toolchain is a fake `go` or
- * `node` script in a temporary directory that prints its version; nothing is downloaded.
+ * session's environment, and two hub runs on different toolchains at once. Every toolchain is a fake `go`, `java`
+ * or `node` script in a temporary directory that prints its version (`java` to stderr, as the real one does);
+ * nothing is downloaded.
  */
 import { execFile } from "node:child_process";
 import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -72,13 +73,33 @@ async function fakeNode(dir: string, version: string): Promise<string> {
   return install;
 }
 
+/**
+ * A fake JDK: `java -version` prints the version banner to stderr, as the real one does (nothing on stdout), in the
+ * vendor's form (`openjdk version "25.0.4" ...` or `java version "25.0.4" ...`); `-XshowSettings` (the test plugin's
+ * environment check) prints the JAVA_HOME it was given. Anything else fails.
+ */
+async function fakeJava(dir: string, version: string, banner: "openjdk" | "java" = "java", folder = `jdk-${version}`): Promise<string> {
+  const install = path.join(dir, folder);
+  await executable(path.join(install, "bin", "java"), [
+    "#!/bin/sh",
+    'case "$1" in',
+    `  -version) echo '${banner} version "${version}" 2026-10-20 LTS' >&2; echo '${banner === "java" ? "Java(TM) SE" : "OpenJDK"} Runtime Environment (build ${version}+8-LTS)' >&2 ;;`,
+    '  -XshowSettings) echo "java.home=$JAVA_HOME" ;;',
+    "  *) exit 2 ;;",
+    "esac",
+    "",
+  ].join("\n"));
+  return install;
+}
+
 describe("resolving a task's toolchains", () => {
   it("parses the operator's config: known toolchains, exact versions, absolute or ~/ directories", () => {
     expect(parseToolchainsConfig({ go: { "1.27.4": "~/go1.27.4" }, node: { "24.22.3": "/opt/node" } }, "t", "/home/me")).toEqual({
       go: { "1.27.4": "/home/me/go1.27.4" },
       node: { "24.22.3": "/opt/node" },
     });
-    expect(() => parseToolchainsConfig({ rust: { "1.80.0": "/opt/rust" } })).toThrow(/not a toolchain GraphLoom puts on PATH \(go, node\)/);
+    expect(parseToolchainsConfig({ java: { "25.0.4": "~/graalvm-jdk-25" } }, "t", "/home/me")).toEqual({ java: { "25.0.4": "/home/me/graalvm-jdk-25" } });
+    expect(() => parseToolchainsConfig({ rust: { "1.80.0": "/opt/rust" } })).toThrow(/not a toolchain GraphLoom puts on PATH \(go, java, node\)/);
     expect(() => parseToolchainsConfig({ go: { "1.27.4": "go1.27.4" } })).toThrow(/absolute or ~\/ directory/);
     expect(() => parseToolchainsConfig({ go: { ">=1.27": "/opt/go" } })).toThrow(/not an exact version/);
     expect(() => parseToolchainsConfig({ go: ["/opt/go"] })).toThrow(ToolchainError);
@@ -100,6 +121,34 @@ describe("resolving a task's toolchains", () => {
     expect((kind as { problem: string }).problem).toMatch(/rust is not one GraphLoom puts on PATH/);
   });
 
+  it("resolves a JDK whose java -version names exactly the version on stderr, and refuses another or an unknown one", async () => {
+    const dir = await tempDir("gl-tc-java-");
+    const graal = await fakeJava(dir, "25.0.4", "java", "graalvm-jdk-25");
+    const temurin = await fakeJava(dir, "21.0.9", "openjdk");
+    const config = { java: { "25.0.4": graal, "21.0.9": temurin } };
+    expect(await resolveToolchains({ java: "25.0.4" }, config, "t")).toEqual([
+      { name: "java", version: "25.0.4", pin: { name: "java", version: "25.0.4", dir: graal }, reported: 'java version "25.0.4" 2026-10-20 LTS' },
+    ]);
+    expect(await resolveToolchains({ java: "21.0.9" }, config, "t")).toEqual([
+      { name: "java", version: "21.0.9", pin: { name: "java", version: "21.0.9", dir: temurin }, reported: 'openjdk version "21.0.9" 2026-10-20 LTS' },
+    ]);
+    // An unknown version names the mapped ones; with no config at all, the example mapping is a JDK directory.
+    const [unknown] = await resolveToolchains({ java: "25.0.3" }, config, "toolchains.json");
+    expect(unknown).toEqual({ name: "java", version: "25.0.3", problem: "java 25.0.3 is not in the toolchains config toolchains.json (java: 21.0.9, 25.0.4)" });
+    const [none] = await resolveToolchains({ java: "25.0.4" }, undefined, "toolchains.json");
+    expect((none as { problem: string }).problem).toMatch(/"java": \{"25\.0\.4": "~\/jdk-25\.0\.4"\}/);
+    // The version must be exactly the quoted one: neither a longer one that starts with it nor a shorter one.
+    const [longer] = await resolveToolchains({ java: "25.0.4" }, { java: { "25.0.4": await fakeJava(dir, "25.0.4.1", "openjdk") } }, "t");
+    expect((longer as { problem: string }).problem).toMatch(/-version reports "openjdk version \\"25\.0\.4\.1\\" 2026-10-20 LTS", not version "25\.0\.4"/);
+    const [shorter] = await resolveToolchains({ java: "25.0.4" }, { java: { "25.0.4": await fakeJava(dir, "25", "openjdk") } }, "t");
+    expect((shorter as { problem: string }).problem).toMatch(/reports "openjdk version \\"25\\".*not version "25\.0\.4"/);
+    // A java that prints its version on stdout only (no banner on stderr) is not taken for one that reports it.
+    const stdoutOnly = path.join(dir, "stdout-jdk");
+    await executable(path.join(stdoutOnly, "bin", "java"), `#!/bin/sh\necho 'java version "25.0.4"'\n`);
+    const [quiet] = await resolveToolchains({ java: "25.0.4" }, { java: { "25.0.4": stdoutOnly } }, "t");
+    expect((quiet as { problem: string }).problem).toMatch(/reports "", not version "25\.0\.4"/);
+  });
+
   it("refuses a directory whose binary reports another version, or that is missing", async () => {
     const dir = await tempDir("gl-tc-wrong-");
     const [wrong] = await resolveToolchains({ go: "1.27.4" }, { go: { "1.27.4": await fakeGo(dir, "1.27.0") } }, "t");
@@ -118,10 +167,22 @@ describe("resolving a task's toolchains", () => {
     const untouched = { PATH: "/usr/bin", GOTOOLCHAIN: "auto" };
     expect(toolchainEnvironment([], untouched)).toBe(untouched);
     expect(toolchainEnvironment([{ name: "node", version: "24.22.3", dir: "/t/node" }], untouched)).not.toHaveProperty("GOROOT");
+    expect(toolchainEnvironment([{ name: "node", version: "24.22.3", dir: "/t/node" }], untouched)).not.toHaveProperty("JAVA_HOME");
+  });
+
+  it("puts a JDK's bin first on PATH and points JAVA_HOME at it, over the one the environment named", () => {
+    const env = toolchainEnvironment(
+      [{ name: "go", version: "1.27.4", dir: "/t/go1.27.4" }, { name: "java", version: "25.0.4", dir: "/t/graalvm-jdk-25" }],
+      { PATH: "/usr/lib/jvm/java-17/bin:/t/graalvm-jdk-25/bin:/usr/bin", JAVA_HOME: "/usr/lib/jvm/java-17" },
+    );
+    expect(env.PATH).toBe("/t/go1.27.4/bin:/t/graalvm-jdk-25/bin:/usr/lib/jvm/java-17/bin:/usr/bin");
+    expect(env).toMatchObject({ JAVA_HOME: "/t/graalvm-jdk-25", GOROOT: "/t/go1.27.4" });
+    expect(env).not.toHaveProperty("COREPACK_ENABLE_DOWNLOAD_PROMPT");
   });
 
   it("reads resume's --toolchain moves", () => {
     expect(toolchainFlags(["resume", "r", "--toolchain", "go=1.27.4", "--toolchain", "node=24.22.3"])).toEqual({ go: "1.27.4", node: "24.22.3" });
+    expect(toolchainFlags(["resume", "r", "--toolchain", "java=25.0.4"])).toEqual({ java: "25.0.4" });
     expect(toolchainFlags(["resume", "r"])).toBeUndefined();
     expect(() => toolchainFlags(["--toolchain", "go"])).toThrow(/<name>=<version>/);
     expect(() => toolchainFlags(["--toolchain", "go=../bin"])).toThrow(/not an exact version/);
@@ -145,8 +206,14 @@ export function createGraph() {
 }
 `;
 
+/** The same graph, whose environment check prints what a JDK pin gives the run's processes. */
+const JAVA_PLUGIN = PLUGIN.replace(
+  JSON.stringify('echo "go=$(go check) node=$(node --version) goroot=$GOROOT gotoolchain=$GOTOOLCHAIN corepack=$COREPACK_ENABLE_DOWNLOAD_PROMPT"'),
+  JSON.stringify('echo "java=$(java -version 2>&1 | head -n 1) settings=$(java -XshowSettings) javahome=$JAVA_HOME"'),
+);
+
 /** A repository, the test graph, and a task per toolchain set, run with a temporary HOME and the given toolchains config. */
-async function graphFixture(tasks: Record<string, string>) {
+async function graphFixture(tasks: Record<string, string>, plugin = PLUGIN) {
   const dir = await tempDir("gl-tc-run-");
   const repo = path.join(dir, "repo");
   await mkdir(repo);
@@ -155,7 +222,7 @@ async function graphFixture(tasks: Record<string, string>) {
   const bundle = path.join(dir, "bundle");
   await mkdir(bundle);
   await writeFile(path.join(bundle, "graphloom.manifest.json"), JSON.stringify({ graphId: "tc", version: "1.0.0", sdkProtocol: 1, repairContract: "opaque", entryPoints: { createGraph: "./index.mjs" } }));
-  await writeFile(path.join(bundle, "index.mjs"), PLUGIN);
+  await writeFile(path.join(bundle, "index.mjs"), plugin);
   const taskPaths: Record<string, string> = {};
   for (const [name, toolchains] of Object.entries(tasks)) {
     const taskDir = path.join(dir, name);
@@ -255,6 +322,52 @@ describe("a run's toolchains", () => {
     expect((await loadRunState(report.stateDir)).toolchains?.find((t) => t.name === "go")?.version).toBe("1.26.9");
   }, 120_000);
 
+  it("checks, doctors, pins and moves a JDK like any toolchain, with its bin first on PATH and JAVA_HOME set", async () => {
+    expect(JAVA_PLUGIN).not.toBe(PLUGIN);
+    const f = await graphFixture({ task: "toolchains:\n  java: 25.0.4\n", unknown: "toolchains:\n  java: 25.0.3\n" }, JAVA_PLUGIN);
+    const installs = path.join(f.dir, "installs");
+    const graal = await fakeJava(installs, "25.0.4", "java", "graalvm-jdk-25");
+    const temurin = await fakeJava(installs, "21.0.9", "openjdk");
+    await writeFile(f.toolchainsFile, JSON.stringify({ java: { "25.0.4": graal, "21.0.9": temurin } }));
+    const seen = (home: string, banner: string) => `java=${banner} settings=java.home=${home} javahome=${home}`;
+
+    const checked = JSON.parse((await f.graphloom(["check", f.taskPaths.task!])).stdout) as { problems: string[]; environmentOutputs: Record<string, string> };
+    expect(checked.problems.filter((p) => !p.startsWith("harness capability:"))).toEqual([]);
+    expect(checked.environmentOutputs.toolchains).toBe(`${seen(graal, 'java version "25.0.4" 2026-10-20 LTS')}\n`);
+    const refused = await f.graphloom(["check", f.taskPaths.unknown!]);
+    expect(refused.code).toBe(1);
+    expect(refused.stdout).toContain(`toolchains: java 25.0.3 is not in the toolchains config ${f.toolchainsFile} (java: 21.0.9, 25.0.4)`);
+    const doctor = JSON.parse((await f.graphloom(["doctor", "--json", "--task", f.taskPaths.task!])).stdout) as { checks: Array<{ name: string; status: string; detail: string }> };
+    expect(doctor.checks.find((c) => c.name === "toolchain java")).toMatchObject({ status: "pass", detail: `25.0.4 (${graal}): java version "25.0.4" 2026-10-20 LTS` });
+    const doctorUnknown = JSON.parse((await f.graphloom(["doctor", "--json", "--task", f.taskPaths.unknown!])).stdout) as typeof doctor;
+    expect(doctorUnknown.checks.find((c) => c.name === "toolchain java")).toMatchObject({ status: "fail", detail: expect.stringContaining("(java: 21.0.9, 25.0.4)") });
+
+    const notStarted = await f.graphloom(["run", f.taskPaths.unknown!]);
+    expect(notStarted.code).not.toBe(0);
+    expect(notStarted.stderr).toContain("java 25.0.3 is not in the toolchains config");
+    const run = await f.graphloom(["run", f.taskPaths.task!]);
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.stderr).toContain(`toolchains: java 25.0.4 (${graal})`);
+    const report = JSON.parse(run.stdout) as { stateDir: string };
+    expect((await loadRunState(report.stateDir)).toolchains).toEqual([{ name: "java", version: "25.0.4", dir: graal }]);
+    const outputs = async () => [...JSON.stringify(await loadRunState(report.stateDir)).matchAll(/java=[^"\\]*?\\"[^"\\]*\\"[^"\\]*? settings=\S* javahome=[^"\\\s]*/g)].map((m) => m[0]);
+    expect(await outputs()).toEqual([seen(graal, 'java version \\"25.0.4\\" 2026-10-20 LTS')]);
+
+    // A JDK whose binary now reports another version stops the resume; the operator moves the pin explicitly.
+    const s = await loadRunState(report.stateDir);
+    await saveRunState({ ...s, status: "stopped", stopReason: "operator stop" });
+    await fakeJava(installs, "25.0.5", "java", "graalvm-jdk-25");
+    const mismatch = await f.graphloom(["resume", report.stateDir]);
+    expect(mismatch.code).toBe(1);
+    expect(JSON.parse(mismatch.stdout)).toMatchObject({ status: "stopped", stopReason: "toolchain pin mismatch", blocker: expect.stringMatching(/^pinned java 25\.0\.4 at .*graalvm-jdk-25: .*not version "25\.0\.4"/) });
+    const moved = await f.graphloom(["resume", report.stateDir, "--toolchain", "java=21.0.9"]);
+    expect(moved.code, moved.stderr).toBe(0);
+    const after = await loadRunState(report.stateDir);
+    expect(after.toolchains).toEqual([{ name: "java", version: "21.0.9", dir: temurin }]);
+    expect(after.toolchainTransitions).toEqual([expect.objectContaining({ from: [{ name: "java", version: "25.0.4", dir: graal }], to: after.toolchains })]);
+    expect((await outputs()).at(-1)).toBe(seen(temurin, 'openjdk version \\"21.0.9\\" 2026-10-20 LTS'));
+  }, 120_000);
+
   it("gives a coding-agent session the run's toolchains", async () => {
     const dir = await tempDir("gl-tc-agent-");
     const repo = path.join(dir, "repo");
@@ -263,16 +376,17 @@ describe("a run's toolchains", () => {
     await execFileAsync("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
     await mkdir(path.join(dir, "plugins"));
     await symlink(path.join(root, "examples/plugins/hello"), path.join(dir, "plugins/hello"));
-    await writeFile(path.join(dir, "task.yaml"), "graph: hello\nrepo: ./repo\ntoolchains:\n  go: 1.27.4\n  node: 24.22.3\nrequest: Create GREETING.txt.\n");
+    await writeFile(path.join(dir, "task.yaml"), "graph: hello\nrepo: ./repo\ntoolchains:\n  go: 1.27.4\n  java: 25.0.4\n  node: 24.22.3\nrequest: Create GREETING.txt.\n");
     const go = await fakeGo(path.join(dir, "installs"), "1.27.4");
+    const java = await fakeJava(path.join(dir, "installs"), "25.0.4");
     const node = await fakeNode(path.join(dir, "installs"), "24.22.3");
-    await writeFile(path.join(dir, "toolchains.json"), JSON.stringify({ go: { "1.27.4": go }, node: { "24.22.3": node } }));
+    await writeFile(path.join(dir, "toolchains.json"), JSON.stringify({ go: { "1.27.4": go }, java: { "25.0.4": java }, node: { "24.22.3": node } }));
     // The agent records what it sees in its own login directory (its writable state), then is the usual fake.
     const agent = path.join(dir, "agent.sh");
     const configDir = path.join(dir, "claude-config");
     await executable(agent, [
       "#!/bin/sh",
-      `{ echo "go=$(go version)"; echo "node=$(node --version)"; echo "GOROOT=$GOROOT"; echo "GOTOOLCHAIN=$GOTOOLCHAIN"; echo "COREPACK=$COREPACK_ENABLE_DOWNLOAD_PROMPT"; echo "PATH=$PATH"; } >> "$CLAUDE_CONFIG_DIR/toolchain-env.txt"`,
+      `{ echo "go=$(go version)"; echo "node=$(node --version)"; echo "GOROOT=$GOROOT"; echo "GOTOOLCHAIN=$GOTOOLCHAIN"; echo "java=$(java -version 2>&1 | head -n 1)"; echo "JAVA_HOME=$JAVA_HOME"; echo "COREPACK=$COREPACK_ENABLE_DOWNLOAD_PROMPT"; echo "PATH=$PATH"; } >> "$CLAUDE_CONFIG_DIR/toolchain-env.txt"`,
       `exec "${process.execPath}" "${path.join(root, "apps/graphloom/test/fixtures/cli-agent.mjs")}" "$@"`,
       "",
     ].join("\n"));
@@ -287,7 +401,9 @@ describe("a run's toolchains", () => {
     expect(seen).toContain(`GOROOT=${go}`);
     expect(seen).toContain("GOTOOLCHAIN=local");
     expect(seen).toContain("COREPACK=0");
-    expect(seen.find((l) => l.startsWith("PATH="))).toMatch(new RegExp(`^PATH=${go}/bin:${node}/bin:`));
+    expect(seen).toContain('java=java version "25.0.4" 2026-10-20 LTS');
+    expect(seen).toContain(`JAVA_HOME=${java}`);
+    expect(seen.find((l) => l.startsWith("PATH="))).toMatch(new RegExp(`^PATH=${go}/bin:${java}/bin:${node}/bin:`));
   }, 120_000);
 });
 

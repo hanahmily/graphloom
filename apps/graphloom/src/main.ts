@@ -1059,11 +1059,13 @@ not changed. Without it, a changed executor stops the run with "executor pin
 mismatch". It combines with --update-plugin.
 
 A task may name the toolchains its run needs, by exact version, in a block:
-"toolchains:" then "  go: 1.27.4" and "  node: 24.22.3". Each is resolved through
-the operator's toolchains config (~/.config/graphloom/toolchains.json, or
-$GRAPHLOOM_TOOLCHAINS_CONFIG: {"go": {"1.27.4": "~/go1.27.4"}, "node": {...}}),
-whose binary must report that version, and pinned on the run; every process of
-the run gets its bin first on PATH (Go also GOROOT and GOTOOLCHAIN=local, Node
+"toolchains:" then "  go: 1.27.4", "  java: 25.0.4" and "  node: 24.22.3" (go,
+java and node are the toolchains it knows). Each is resolved through the
+operator's toolchains config (~/.config/graphloom/toolchains.json, or
+$GRAPHLOOM_TOOLCHAINS_CONFIG: {"go": {"1.27.4": "~/go1.27.4"}, "java": {...}}),
+whose binary must report that version (go version, java -version, node
+--version), and pinned on the run; every process of the run gets its bin first
+on PATH (Go also GOROOT and GOTOOLCHAIN=local, Java JAVA_HOME, Node
 COREPACK_ENABLE_DOWNLOAD_PROMPT=0). check and doctor --task resolve them; an
 unconfigured version refuses the run, naming the configured ones. A resume runs on
 the pin: a directory that changed stops it with "toolchain pin mismatch".

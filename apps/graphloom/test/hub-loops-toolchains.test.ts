@@ -4,7 +4,7 @@
 /**
  * A loop definition's task block may declare toolchains (docs/design-loop.md section 6.1, docs/design-toolchains.md section 8):
  * every task the loop composes carries them, add, enable and every tick resolve them against the operator's toolchains config,
- * and each run pins them at its intake. Fake `go` and `node` trees under a temporary HOME stand for the installs.
+ * and each run pins them at its intake. Fake `go`, `java` and `node` trees under a temporary HOME stand for the installs.
  */
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -37,15 +37,16 @@ async function executable(file: string, text: string): Promise<void> {
   await chmod(file, 0o755);
 }
 
-/** Fake Go and Node installs under a temporary HOME and the toolchains.json that maps them (the operator's file, `~/` paths). */
+/** Fake Go, Java and Node installs under a temporary HOME and the toolchains.json that maps them (the operator's file, `~/` paths). */
 async function toolchainHome(base: string) {
   const home = path.join(base, "home");
   await executable(path.join(home, "go1.27.4", "bin", "go"), '#!/bin/sh\necho "go version go1.27.4 linux/amd64"\n');
   await executable(path.join(home, "go1.26.9", "bin", "go"), '#!/bin/sh\necho "go version go1.26.9 linux/amd64"\n');
   await executable(path.join(home, "node-v24.22.3", "bin", "node"), "#!/bin/sh\necho v24.22.3\n");
+  await executable(path.join(home, "graalvm-jdk-25", "bin", "java"), "#!/bin/sh\necho 'java version \"25.0.4\" 2026-10-20 LTS' >&2\n");
   const file = path.join(home, ".config", "graphloom", "toolchains.json");
   const write = async (config: unknown) => { await mkdir(path.dirname(file), { recursive: true }); await writeFile(file, JSON.stringify(config)); };
-  await write({ go: { "1.27.4": "~/go1.27.4", "1.26.9": "~/go1.26.9" }, node: { "24.22.3": "~/node-v24.22.3" } });
+  await write({ go: { "1.27.4": "~/go1.27.4", "1.26.9": "~/go1.26.9" }, java: { "25.0.4": "~/graalvm-jdk-25" }, node: { "24.22.3": "~/node-v24.22.3" } });
   return { home, file, write, env: { HOME: home } as NodeJS.ProcessEnv };
 }
 
@@ -225,6 +226,18 @@ describe("a loop with toolchains", () => {
     reply = await w.replace({ request: "Handle {key} with {args}.", toolchains: { node: "24.22.3", go: "1.27.4" } });
     expect(reply.disabled).toBeUndefined();
     expect(reply.loop.enabled).toBe(true);
+  });
+
+  it("a loop declaring a JDK resolves it at add, its tasks carry it, and an unmapped one is refused naming the mapped", async () => {
+    const java = { java: "25.0.4" };
+    const w = await world({ request: "Handle {key} with {args}.", toolchains: java }, cands("a"));
+    await w.live();
+    expect((await w.tick()).submissions).toHaveLength(1);
+    const text = await readFile(w.hub.inspect(w.hub.lookupKey(KEY("a"), false)!.id).input.taskPath, "utf8");
+    expect(text).toMatch(/^graph: g\nconfig: profile\.json\ntoolchains:\n {2}java: 25\.0\.4\nrequest: /);
+    expect(await resolveTaskToolchains(parseTaskYaml(text).toolchains, w.tc.env)).toEqual([{ name: "java", version: "25.0.4", dir: path.join(w.tc.home, "graalvm-jdk-25") }]);
+    const refused = await world({ request: "x", toolchains: { java: "25.0.3" } }, cands("a"), false);
+    expect((await refusal(refused.loops.addLoop(refused.file)))?.message).toMatch(/java 25\.0\.3 is not in the toolchains config .*\(java: 25\.0\.4\)/);
   });
 
   it("a loop without toolchains never reads the toolchains config", async () => {

@@ -36,6 +36,7 @@ describe("parseLoopDefinition", () => {
   it("keeps a task's toolchains as the name to version map a task file's block parses to", () => {
     const d = parseLoopDefinition({ ...good, task: { request: "x", toolchains: { go: "1.27.4", node: "24.22.3" } } });
     expect(d.task!.toolchains).toEqual({ go: "1.27.4", node: "24.22.3" });
+    expect(parseLoopDefinition({ ...good, task: { request: "x", toolchains: { java: "25.0.4" } } }).task!.toolchains).toEqual({ java: "25.0.4" });
     expect(parseLoopDefinition({ ...good, task: { request: "x" } }).task!.toolchains).toBeUndefined();
   });
   it("accepts the literal-brace escapes", () => {
