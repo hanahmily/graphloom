@@ -108,7 +108,9 @@ Installable releases (tarball, install layout, upgrade, local release
 procedure) follow the [release design](docs/design-release.md).
 `scripts/release.sh build <version>` builds the release assets locally into
 `release-out/<version>/` (gate on the pinned Node, license and content checks,
-smoke tests with no `node` on `PATH`); it publishes nothing.
+smoke tests with no `node` on `PATH`); it publishes nothing. Its smoke tests install
+from the npm cache offline, so it checks the cache before the gate and names the
+missing packages; `scripts/release/warm-caches.sh` (with network) fills it.
 `scripts/install.sh` (installer, `upgrade`, `self ...`) and `scripts/shim.sh`
 (the user shim and the daily update trigger) are POSIX sh; their tests
 (`apps/graphloom/test/install.test.ts`, `auto-update.test.ts`) use a temporary
