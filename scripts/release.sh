@@ -271,6 +271,16 @@ fetch_previous() { # below-version dest-dir -> prints the path, or nothing
   printf '%s\n' "$2/release.json"
 }
 
+# Fails, naming every package and the fix, unless the npm cache holds the content of each package the
+# lockfile installs on this platform, so step 8.6's npm i --offline cannot fail with ENOTCACHED (§6
+# "Offline npm installs"). It only reads the cache; scripts/release/warm-caches.sh fills it, with network.
+check_npm_cache() { # lockfile
+  node "$rel/npm-cache.mjs" check --lockfile "$1" --cache "$host_npm_cache" \
+    --for "step 8.6's npm i --offline of the external hello plugin" \
+    --fix "Run scripts/release/warm-caches.sh (with network, and the same npm_config_cache) to fill it" ||
+    die "the npm cache cannot install the external plugin offline"
+}
+
 # A PATH of host tools with no Node, its package managers, or gh (§6 step 8).
 no_node_path() { # dir
   node "$rel/no-node-path.mjs" --dir "$1" >/dev/null
@@ -479,8 +489,10 @@ do_build() {
       die "CHANGELOG.md at $commit has no $version section; run release.sh prepare $version"
   fi
   use_pinned_node "$src"
-  # The cache the gate's npm ci fills; the external-plugin smoke (8.6) installs from it offline.
+  # The npm cache the external-plugin smoke (8.6) installs from offline. The gate's npm ci installs the root
+  # lockfile, not the versions the plugin's own lockfile pins, so check the cache now, not at the end of the build.
   host_npm_cache=$(npm config get cache)
+  check_npm_cache "$src/examples/plugins/hello/package-lock.json"
 
   # 4. Gate.
   step "4. gate on $node_version: npm ci, build, typecheck, test"
@@ -629,7 +641,9 @@ do_build() {
   cp "$sdk" "$author/"
   node -e 'const fs=require("fs");const f=process.argv[1];const p=JSON.parse(fs.readFileSync(f,"utf8"));p.dependencies["@graphloom/sdk"]="file:../"+process.argv[2];fs.writeFileSync(f,JSON.stringify(p,null,2)+"\n")' \
     "$author/hello/package.json" "$(basename "$sdk")"
-  # --offline: every dependency comes from the npm cache the gate filled, none from the network.
+  # --offline: every dependency comes from the npm cache checked in step 3, none from the network.
+  # Checked again on the copy about to be installed, in case the cache changed during the build.
+  check_npm_cache "$author/hello/package-lock.json"
   (cd "$author/hello" && env -i HOME="$smoke/home" PATH="$pinned:$nonode" TMPDIR="$smoke/tmp" LANG=C.UTF-8 npm_config_cache="$host_npm_cache" \
     npm i --offline --no-audit --no-fund --ignore-scripts >/dev/null)
   [ ! -L "$author/hello/node_modules/@graphloom/sdk" ] || die "the external plugin links the SDK instead of installing the tarball"

@@ -50,6 +50,7 @@ async function panelLines(panel: MonitorPanel, width: number, fallbackReasons: s
         { text: `Supervisor side visit: ${topology.sideVisit === undefined ? 'unknown' : topology.sideVisit === null ? 'none' : `${topology.sideVisit.stageId}${topology.sideVisit.visit === undefined ? '' : ` visit ${topology.sideVisit.visit}`}${topology.sideVisit.reason ? `; ${topology.sideVisit.reason}` : ''}`}` },
         { text: `Start: ${topology.start ?? 'unknown'}; terminal: ${topology.terminal?.join(', ') ?? 'unknown'}` },
         ...drawing.lines.map(text => ({ text })),
+        ...(drawing.notes ?? []).map(text => ({ text })),
         ...(drawing.fallbackReason ? [{ text: drawing.fallbackReason, tone: 'warning' as const }] : []),
         { text: `${topology.source === 'legacy' ? 'Stage inventory' : 'Declared node/edge inventory'} (${hiddenNodes} hidden nodes, ${hiddenEdges} hidden edges):` },
       ];

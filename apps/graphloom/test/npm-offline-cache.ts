@@ -9,8 +9,9 @@
  * Either step that cannot be met fails with the packages it lacks and the fix, never a skip.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 /** The command that fills the caches, with network, before the Docker tests run. */
 export const WARM_FIX = "run scripts/ci/warm-coverage-caches.sh (with network) to fill it";
@@ -23,57 +24,22 @@ export interface NpmPlatform {
   libc?: string;
 }
 
-interface LockEntry {
-  name?: string;
-  version?: string;
-  integrity?: string;
-  link?: boolean;
-  inBundle?: boolean;
-  os?: string[];
-  cpu?: string[];
-  libc?: string[];
-}
-
-/** npm-install-checks' rule: a `!value` names an excluded value; with any plain values, the current one must be among them. */
-function allows(list: string[] | undefined, value: string | undefined): boolean {
-  if (list === undefined || list.length === 0) return true;
-  if (value === undefined) return true;
-  if (list.includes(`!${value}`)) return false;
-  const wanted = list.filter((v) => !v.startsWith("!"));
-  return wanted.length === 0 || wanted.includes(value) || wanted.includes("any");
-}
+/** The lockfile rules, shared with the release build's check (scripts/release/npm-cache.mjs), so the two cannot drift. */
+const core = (await import(pathToFileURL(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../scripts/release/npm-cache.mjs")).href)) as {
+  cachedContentPath(cache: string, integrity: string): string | undefined;
+  missingFromNpmCache(lockfileText: string, cache: string, platform: NpmPlatform): string[];
+};
 
 /** Where npm's cacache keeps the content of one integrity hash, or undefined for one that cannot be read. */
-export function cachedContentPath(cache: string, integrity: string): string | undefined {
-  const first = integrity.trim().split(/\s+/)[0] ?? "";
-  const dash = first.indexOf("-");
-  if (dash <= 0) return undefined;
-  const algorithm = first.slice(0, dash);
-  const hex = Buffer.from(first.slice(dash + 1), "base64").toString("hex");
-  if (hex.length < 8) return undefined;
-  return path.join(cache, "_cacache", "content-v2", algorithm, hex.slice(0, 2), hex.slice(2, 4), hex.slice(4));
-}
+export const cachedContentPath: (cache: string, integrity: string) => string | undefined = core.cachedContentPath;
 
 /**
  * The `name@version` of every package a lockfile (v2 or v3) has `npm ci` fetch on a platform whose tarball is not in the
- * npm cache: links, bundled packages and optional packages for another platform are not fetched, so not asked for. An
- * entry with no `libc` (npm 10 writes none) passes any libc, as it does for `npm ci`, which then fetches both the glibc
- * and the musl builds; asking for both errs on the safe side.
+ * npm cache: links (and the directories they point at), bundled packages and optional packages for another platform are
+ * not fetched, so not asked for. An entry with no `libc` (npm 10 writes none) passes any libc, as it does for `npm ci`,
+ * which then fetches both the glibc and the musl builds; asking for both errs on the safe side.
  */
-export function missingFromNpmCache(lockfileText: string, cache: string, platform: NpmPlatform): string[] {
-  const lock = JSON.parse(lockfileText) as { packages?: Record<string, LockEntry> };
-  if (lock.packages === undefined) throw new Error("the lockfile has no `packages` section (lockfileVersion 2 or 3 is needed)");
-  const missing: string[] = [];
-  for (const [key, entry] of Object.entries(lock.packages)) {
-    if (key === "" || entry.link === true || entry.inBundle === true) continue;
-    if (!allows(entry.os, platform.os) || !allows(entry.cpu, platform.cpu)) continue;
-    if (platform.os === "linux" && !allows(entry.libc, platform.libc)) continue;
-    const name = entry.name ?? key.slice(key.lastIndexOf("node_modules/") + "node_modules/".length);
-    const content = entry.integrity === undefined ? undefined : cachedContentPath(cache, entry.integrity);
-    if (content === undefined || !existsSync(content)) missing.push(`${name}@${entry.version ?? "?"}`);
-  }
-  return missing;
-}
+export const missingFromNpmCache: (lockfileText: string, cache: string, platform: NpmPlatform) => string[] = core.missingFromNpmCache;
 
 /** The npm cache `npm` resolves (npm_config_cache or the user's config), as the plugin's probe reads it. */
 export function npmCacheDir(env: NodeJS.ProcessEnv = process.env): string {

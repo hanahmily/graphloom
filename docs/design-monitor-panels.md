@@ -129,7 +129,12 @@ counts and how to retrieve the rest; message limits never silently delete edges.
 
 For definitions without explicit edges, use the SDK's implicit chain. Its many
 normalized back edges may be folded into a labelled reentry summary by default,
-and expanded for a selected node. An older runtime without topology observations
+and expanded for a selected node. The renderer draws any graph whose
+graph-entered nodes form a forward chain in declaration order as that chain,
+with supervisor-only nodes in dashed boxes beside it and their exits; it routes
+up to three back or skip edges individually when the routes neither touch nor
+cross, and otherwise folds them into a directed summary above the full
+inventory. An older runtime without topology observations
 gets a labelled legacy stage view and unknown traversal fields. This fallback
 does not constrain the target diagram to a linear strip.
 
