@@ -21,13 +21,17 @@ import { forwardRoute, nextSeq, pathIndex, runTopology, sideVisitOf, SUPERVISOR_
 
 /** The precondition a graph decision with `enter` names (§5.2). */
 export const ENTER_IS_SUPERVISORS = "enter is the supervisor's";
+/** The precondition an `enter` of a node the episode's handover did not offer names (§5.6). */
+export const NOT_OFFERED = "node not offered";
+/** The precondition a supervisor `stop` refused for a required entry names (§5.6). */
+export const REQUIRED_ENTRY = "required entry";
 /** The recovery trigger the controller opens when a side visit settles (§5.2). */
 export const SUPERVISOR_NODE_SETTLED = "supervisor_node_settled";
 
 /** Most evidence refs the settle trigger cites. */
 const MAX_TRIGGER_REFS = 20;
 
-type NodeState =PathState & Pick<DurableRunState, "mode">;
+type NodeState = PathState & Pick<DurableRunState, "mode"> & Partial<Pick<DurableRunState, "recoveryTrigger">>;
 
 /** The visits of `stageId` the supervisor has opened. */
 export function visitsOf(state: PathState, stageId: StageId): number {
@@ -65,6 +69,34 @@ export function enterRefusal(state: NodeState, stageId: StageId): Inadmissible |
   const cap = stage.maxVisits ?? 0;
   if (used >= cap) {
     return { precondition: SUPERVISOR_ONLY_NODE, detail: `${stageId} has used ${used} of its ${cap} visits (maxVisits ${cap}); it cannot be entered again in this run` };
+  }
+  // §5.6: a node entered only on offer, outside an episode whose handover offers it.
+  const offers = state.recoveryTrigger?.offers ?? [];
+  if (stage.enterWhenOffered === true && !offers.some((o) => o.stageId === stageId)) {
+    return {
+      precondition: NOT_OFFERED,
+      detail: `${stageId} is entered only when the graph's handover offers it, and this episode's (trigger ${state.recoveryTrigger?.code ?? "none"}) offers ${offers.length > 0 ? offers.map((o) => o.stageId).join(", ") : "no node"}; choose another remedy`,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Why the supervisor's `stop` is not admitted, or undefined
+ * (docs/design-graph-topology.md §5.6): the episode's handover offered a node
+ * as required before stopping, and `enter` of it would be admitted now. Once
+ * the node cannot be entered (no visits left, a side visit open) the stop is
+ * the supervisor's again.
+ */
+export function requiredEntryRefusal(state: NodeState): Inadmissible | undefined {
+  if (state.mode !== "recovery") return undefined;
+  for (const offer of state.recoveryTrigger?.offers ?? []) {
+    if (offer.requiredBeforeStop !== true || enterRefusal(state, offer.stageId) !== undefined) continue;
+    const cap = state.definition.stages.find((s) => s.id === offer.stageId)?.maxVisits ?? 0;
+    return {
+      precondition: REQUIRED_ENTRY,
+      detail: `stop: the graph's handover requires entering ${offer.stageId} before the run stops, and it can be entered now (${visitsOf(state, offer.stageId)} of ${cap} visits used): ${offer.reason}. Enter it (enter {stageId: "${offer.stageId}"}) and return, or choose another remedy that is not a stop`,
+    };
   }
   return undefined;
 }

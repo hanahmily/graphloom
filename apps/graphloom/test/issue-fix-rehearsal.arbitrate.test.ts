@@ -32,6 +32,23 @@ describe.skipIf(GO === undefined)("graphloom rehearse (L1) of issue-fix's Arbitr
     }, 300_000);
   }
 
+  it("refuses arbitrate-review's stop for a user ruling in-turn while Arbitrate can be entered, then admits the enter (0.21.0)", async () => {
+    const env = await rehearsal.ready();
+    let stateDir: string | undefined;
+    const report = await rehearse(env.taskPath, { commands: "run", scenario: "arbitrate-review", keep: true, onRunCreated: ({ stateDir: dir }: { stateDir: string }) => void (stateDir = dir) } as Parameters<typeof rehearse>[1]);
+    expect(report.verdict, JSON.stringify({ blocker: report.blocker, convergence: report.convergence })).toBe("ready");
+    type Episode = { input: { trigger: { code: string; message: string; offers?: Array<{ stageId: string; requiredBeforeStop?: boolean }> } }; proposal?: { action: { type: string } }; admission: { outcome: string; rejections: string[] } };
+    const episodes = (JSON.parse(await readFile(path.join(stateDir!, "state.json"), "utf8")) as { supervisorEpisodes?: Episode[] }).supervisorEpisodes ?? [];
+    // The hand-over leads with its instruction and offers Arbitrate as required before a stop.
+    expect(episodes[0]!.input.trigger.message).toMatch(/^Design conflict without a ruling \(I1\): enter arbitrate from Review/);
+    expect(episodes[0]!.input.trigger.offers).toEqual([expect.objectContaining({ stageId: "arbitrate", requiredBeforeStop: true })]);
+    expect(episodes.slice(0, 2).map((r) => [r.proposal?.action.type, r.admission.outcome])).toEqual([
+      ["stop", "inadmissible"],
+      ["enter", "admitted"],
+    ]);
+    expect(episodes[0]!.admission.rejections.join("\n")).toContain("requires entering arbitrate before the run stops");
+  }, 300_000);
+
   it("stops arbitrate-operator for the operator's design ruling, and the operator's approval lets the run finish", async () => {
     const env = await rehearsal.ready();
     let stateDir: string | undefined;

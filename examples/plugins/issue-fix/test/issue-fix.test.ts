@@ -65,6 +65,7 @@ import {
   implementerRecord,
   latestImplementerRecord,
   verificationInstruction,
+  MAX_VERIFIER_ISSUE_CHARS,
   writtenJson,
   type DecisionRecord,
   type GinkgoSpec,
@@ -884,6 +885,8 @@ describe("issue-fix graph under the banyandb profile", () => {
       expect(reenterDecisions).toBe(1);
       expect(decision.action).toMatchObject({ type: "supervise" });
       expect((decision.action as { supervise: { reason: string } }).supervise.reason).toContain("code review did not pass");
+      // No design conflict is open: the handover offers no node, so Arbitrate (entered only on offer) cannot spend a visit on it.
+      expect((decision.action as { supervise: { offers?: unknown } }).supervise.offers).toBeUndefined();
     });
 
     it("hands round 2 to the supervisor when it has more open findings than before", () => {
@@ -1897,6 +1900,21 @@ describe("findings ledger", () => {
     const instruction = verificationInstruction(PROFILE, { findings: toVerify(ledger, "d3"), background: "bg", changed: [] });
     expect(instruction).toContain("pkg/timestamp/new.go:55");
     expect(instruction).not.toContain("pkg/timestamp/old.go");
+    // No acceptance list and no issue text: neither block appears.
+    expect(instruction).not.toContain("acceptance items");
+    expect(instruction).not.toContain("The issue as the run pinned it");
+  });
+
+  it("bounds the acceptance items and the issue text the verifier is given", () => {
+    const items = Array.from({ length: 45 }, (_, i) => ({ id: `A${i + 1}`, text: `criterion ${i + 1} ${"x".repeat(500)}` }));
+    const issueText = `# issue\n${"y".repeat(MAX_VERIFIER_ISSUE_CHARS * 2)}`;
+    const instruction = verificationInstruction(PROFILE, { findings: [], background: "bg", changed: [], acceptance: items, issueText });
+    expect(instruction).toContain("- A40: criterion 40");
+    expect(instruction).not.toContain("- A41:");
+    expect(instruction).toContain("- and 5 more");
+    expect(instruction).not.toContain("x".repeat(450));
+    expect(instruction).toContain("# issue");
+    expect(instruction.length).toBeLessThan(MAX_VERIFIER_ISSUE_CHARS + 40 * 450 + 10_000);
   });
 
   it("carries a dismissed finding's current occurrence when it is raised again at a new location", () => {
@@ -2459,6 +2477,17 @@ describe("acceptance coverage before code review (#183)", () => {
     expect(text).toContain("- A2: The action's real outcome is logged when it ends.");
     // The implementer was told the list and what it owes.
     expect(assignment(implementerJobs(jobs)[0])).toContain("The record's acceptance lists 2 item(s): A1, A2");
+  });
+
+  it("gives the verifier the acceptance items a finding may cite and the issue as the run pinned it", () => {
+    const { jobs } = simulate({ plans: [PLANNED], implement: [COVERED, COVERED], files: FILES, codeReviews: [reviewed([HANG])] });
+    const verifier = jobs.find((j) => j.stageId === "review" && j.purpose === "diagnostic" && j.kind === "agent");
+    const text = assignment(verifier);
+    expect(text).toContain("The issue's acceptance items, by the ids a finding may cite (A1, A2, …)");
+    expect(text).toContain("- A1: A running action is not reported as timed out.");
+    expect(text).toContain("- A2: The action's real outcome is logged when it ends.");
+    expect(text).toContain("The issue as the run pinned it, the authority for this run");
+    expect(text).toContain("A finding that cites an acceptance item or a criterion of the issue is judged against that item's text above");
   });
 
   it("runs as before for a plan without an acceptance list: no check, no observation, no acceptance block", () => {

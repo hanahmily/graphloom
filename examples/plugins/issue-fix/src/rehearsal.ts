@@ -248,7 +248,9 @@ const CODE_LEVEL = { behavioral: false, designLevel: false, designBasis: "", rul
  * report it as running."):
  *
  * - `arbitrate-review`: the verifier judges the round's finding design-level;
- *   the graph hands it over from Review; the supervisor enters Arbitrate; the
+ *   the graph hands it over from Review, offering Arbitrate as required
+ *   before a stop; the supervisor's stop for a user ruling is refused in-turn
+ *   and it enters Arbitrate; the
  *   arbiter rules implementation-stands; the supervisor leaves to Review,
  *   whose next pass is clean.
  * - `arbitrate-fixer`: round 1 confirms two findings and the graph sends Fix
@@ -265,6 +267,8 @@ const CODE_LEVEL = { behavioral: false, designLevel: false, designBasis: "", rul
 function arbitrationScenarios(): GraphRehearsal["scenarios"] {
   const SUPERVISE_ENTER = { action: { type: "enter" as const, enter: { stageId: ARBITRATE_STAGE, reason: "the point turns on the project's design; an independent arbiter rules" } }, reason: "enter arbitrate" };
   const BACK = { action: { type: "return" as const, return: { summary: "back to the graph, which runs the node" } }, reason: "return" };
+  // A stop for the user while a design conflict waits and Arbitrate can be entered: refused in-turn (the graph's offer requires the entry), so the scripted supervisor's next decision enters.
+  const STOP_FOR_USER = { action: { type: "stop" as const, stop: { reason: "blocked", blocker: "a user design ruling on F1", retryable: false } }, reason: "ask the user for a design ruling" };
   const leave = (to: string) => ({ action: { type: "reenter" as const, reenter: { stageId: to, reason: `the ruling settles the point: leave arbitrate to ${to}` } }, reason: `leave arbitrate to ${to}` });
   const record = GO_IMPLEMENTATION!.output as Record<string, unknown>;
   const implementation = (effects: Array<{ path: string; bytes: string }>) => ({ output: record, effects: [...effects, { path: "CHANGES.md", bytes: CHANGES_AFTER }] });
@@ -414,7 +418,7 @@ function arbitrationScenarios(): GraphRehearsal["scenarios"] {
   ];
 
   return {
-    "arbitrate-review": reviewRaised(IMPLEMENTATION_STANDS, [SUPERVISE_ENTER, BACK, leave(REVIEW_STAGE), BACK], {
+    "arbitrate-review": reviewRaised(IMPLEMENTATION_STANDS, [STOP_FOR_USER, SUPERVISE_ENTER, BACK, leave(REVIEW_STAGE), BACK], {
       status: "succeeded",
       receipts: [FIX_STAGE, REVIEW_STAGE, ARBITRATE_STAGE],
       path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE],

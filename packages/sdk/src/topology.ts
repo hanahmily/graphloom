@@ -106,6 +106,7 @@ export function topologyProblem(definition: TopologySource): string | undefined 
     for (const [i, s] of stages.entries()) {
       if (isSupervisorOnly(s)) return `definition.stages[${i}].entry "supervisor" needs declared edges`;
       if (s.maxVisits !== undefined) return `definition.stages[${i}].maxVisits needs declared edges`;
+      if (s.enterWhenOffered !== undefined) return `definition.stages[${i}].enterWhenOffered needs declared edges`;
     }
     return undefined;
   }
@@ -149,6 +150,7 @@ export function topologyProblem(definition: TopologySource): string | undefined 
     if (s.maxVisits !== undefined && !(Number.isInteger(s.maxVisits) && s.maxVisits >= 1 && s.maxVisits <= MAX_NODE_VISITS)) {
       return `definition.stages[${i}].maxVisits must be an integer from 1 to ${MAX_NODE_VISITS}`;
     }
+    if (s.enterWhenOffered !== undefined && !isSupervisorOnly(s)) return `definition.stages[${i}].enterWhenOffered applies only to a supervisor-only node`;
     if (!isSupervisorOnly(s)) continue;
     // An out-edge to another supervisor-only node is an edge entering one, refused above.
     if (!edges.some((e) => e.from === s.id)) return `supervisor-only node ${s.id} has no out-edge`;

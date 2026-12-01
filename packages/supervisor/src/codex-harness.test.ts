@@ -6,7 +6,7 @@ import path from "node:path";
 import { reenter, returnToNormal, stop, type GraphDecision } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
 import { classifyCodexFailure } from "./codex-failure.js";
-import { CODEX_HARNESS, createCodexSupervisorHarness, lastCodexSessionModel } from "./codex-harness.js";
+import { CODEX_HARNESS, CODEX_NO_PROJECT_DOC, createCodexSupervisorHarness, lastCodexSessionModel } from "./codex-harness.js";
 import { codexStepRecorder } from "./codex-steps.js";
 import { MAX_EPISODE_TOOL_RESULT_CHARS } from "./episode.js";
 import { isSupervisorProviderError } from "./provider-failure.js";
@@ -74,6 +74,10 @@ describe("Codex supervisor harness: protocol", () => {
       expect.arrayContaining(["--sandbox", "danger-full-access", "--model", "gpt-5-codex", "--config", 'model_reasoning_effort="high"', "--ignore-user-config"]),
     );
     expect(first!.argv).not.toContain("--ephemeral");
+    // No project doc: the run's repository AGENTS.md is the change's, never recovery policy.
+    expect(first!.argv.join(" ")).toContain(`--config ${CODEX_NO_PROJECT_DOC}`);
+    expect(CODEX_NO_PROJECT_DOC).toBe("project_doc_max_bytes=0");
+    expect(second!.argv.join(" ")).toContain("--config project_doc_max_bytes=0");
     expect(first!.argv).not.toContain("--output-schema");
     expect(first!.argv.at(-1)).toBe("-");
     // The instructions open the thread; Codex has no appended system prompt.
@@ -186,7 +190,7 @@ describe("Codex supervisor harness: protocol", () => {
     await (await harness.openSession!({ model: { ...GPT, thinkingLevel: "max" }, role: "decide" })).prompt("hi");
     const [plain, max] = fake.invocations();
     expect(plain!.argv).not.toContain("--model");
-    expect(plain!.argv).not.toContain("--config");
+    expect(plain!.argv.some((a) => a.startsWith("model_reasoning_effort"))).toBe(false);
     expect(max!.argv).toEqual(expect.arrayContaining(["--config", 'model_reasoning_effort="xhigh"']));
   });
 });
@@ -278,6 +282,7 @@ describe("Codex supervisor harness: investigation evidence and grants", () => {
     expect(await review.prompt("review")).toMatch(/^VERDICT: approved/);
     expect(fake.invocations()[0]!.cwd).toBe(candidate);
     expect(fake.invocations()[0]!.prompt).toMatch(/^You are an independent GraphLoom reviewer, running as Codex/);
+    expect(fake.invocations()[0]!.argv.join(" ")).toContain("--config project_doc_max_bytes=0");
     const record = readdirSync(fake.sessionDir).find((n) => n.startsWith("codex-session-"))!;
     expect(JSON.parse(readFileSync(path.join(fake.sessionDir, record), "utf8"))).toMatchObject({ role: "review" });
   });

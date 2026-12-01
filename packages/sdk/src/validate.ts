@@ -306,6 +306,9 @@ export function assertGraphDefinition(value: unknown): GraphDefinition {
     if (s["maxVisits"] !== undefined && typeof s["maxVisits"] !== "number") {
       throw new WireValidationError("malformed", `definition.stages[${i}].maxVisits must be a number`);
     }
+    if (s["enterWhenOffered"] !== undefined && typeof s["enterWhenOffered"] !== "boolean") {
+      throw new WireValidationError("malformed", `definition.stages[${i}].enterWhenOffered must be boolean`);
+    }
   });
   for (const req of requirements) {
     const r = asObject(req, "requirement");
@@ -639,7 +642,30 @@ export function assertGraphAction(value: unknown): GraphAction {
     throw new WireValidationError("malformed", "stop.retryable must be boolean");
   }
   if (type === "enter") assertEnterSpec(spec as Record<string, unknown>);
+  if (type === "supervise") assertSuperviseOffers((spec as Record<string, unknown>)["offers"]);
   return obj as unknown as GraphAction;
+}
+
+/** Most offers one handover may carry. */
+export const MAX_SUPERVISE_OFFERS = 16;
+
+/** `supervise.offers`: each names a node and says why; whether it may be entered is the controller's to admit. */
+function assertSuperviseOffers(value: unknown): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || value.length > MAX_SUPERVISE_OFFERS) {
+    throw new WireValidationError("malformed", `supervise.offers must be an array of at most ${MAX_SUPERVISE_OFFERS} offers`);
+  }
+  value.forEach((raw, i) => {
+    const offer = asObject(raw, `supervise.offers[${i}]`);
+    for (const key of ["stageId", "reason"]) {
+      if (typeof offer[key] !== "string" || (offer[key] as string).trim() === "") {
+        throw new WireValidationError("malformed", `supervise.offers[${i}].${key} must be a non-empty string`);
+      }
+    }
+    if (offer["requiredBeforeStop"] !== undefined && typeof offer["requiredBeforeStop"] !== "boolean") {
+      throw new WireValidationError("malformed", `supervise.offers[${i}].requiredBeforeStop must be boolean`);
+    }
+  });
 }
 
 /** `enter` names the supervisor-only node and says why; whether it may be entered is the controller's to admit. */

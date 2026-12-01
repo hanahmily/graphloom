@@ -6,6 +6,7 @@ import type {
   CaseFinding,
   CaseFindingOutcome,
   CheckoutSpec,
+  EntryOffer,
   EvidenceRecord,
   GraphDecision,
   Receipt,
@@ -37,6 +38,12 @@ export interface RecoveryTrigger {
   message: string;
   /** Recorded evidence the escalation cites, such as the failing validation's inputs. */
   evidenceRefs?: string[];
+  /**
+   * The supervisor-only nodes the graph's handover offers (a `supervise`
+   * trigger only; docs/design-graph-topology.md §5.6): each with the graph's
+   * reason, and whether it must be entered before the run may stop.
+   */
+  offers?: EntryOffer[];
 }
 
 export interface SupervisorInput {

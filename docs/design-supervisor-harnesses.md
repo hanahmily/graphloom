@@ -470,8 +470,14 @@ above leave open, or departs from them, it did so as follows.
   Claude Code's store, so a transcript Claude Code lost is not a lost session.
 - **Flags.** The shared driver's protocol flags (`--permission-mode default
   --permission-prompt-tool stdio`, stream-json in and out), plus `--tools
-  default`, `--strict-mcp-config` (none of the user's MCP servers), and
-  `--append-system-prompt`. `--model` is omitted for the model id `default`,
+  default`, `--strict-mcp-config` (none of the user's MCP servers),
+  `--setting-sources user`, and `--append-system-prompt`. The setting
+  sources keep the run's repository settings and its `CLAUDE.md` out of a
+  supervisor or reviewer session: they are written for work on the change,
+  and a supervisor that read one ("unsettled design is the user's call") as
+  recovery policy stopped a run the graph had handed to its arbiter. An
+  implementer still reads them. The recovery prompt also says that a
+  repository's own agent instructions govern the change, never recovery. `--model` is omitted for the model id `default`,
   which runs on Claude Code's own default model. No `--json-schema` (§4.2).
 - **The patch turn** resumes the episode's session with `cwd` set to the
   candidate root. Claude Code 2.1.300 finds a session from any working
@@ -593,10 +599,13 @@ S4 adds the Codex harness, on the same plan as S3 (§4.6). Where it differs:
   directory, removed after each prompt), `--model` unless the model id is
   `default`, `--config model_reasoning_effort=…` for a reasoning level
   (`minimal` through `xhigh` as named, `max` as `xhigh`, `off` passes
-  nothing), and `--ignore-user-config`. The last keeps the operator's
+  nothing), `--ignore-user-config`, and `--config project_doc_max_bytes=0`.
+  `--ignore-user-config` keeps the operator's
   `config.toml` (its MCP servers, plugins, hooks, profiles, and default
   model) out of the supervisor, as `--strict-mcp-config` does for Claude
-  Code; Codex still signs in from its home. Live, it also cut a trivial
+  Code; Codex still signs in from its home. `project_doc_max_bytes=0` keeps
+  the run's repository `AGENTS.md` out, as `--setting-sources user` keeps
+  its `CLAUDE.md` out of Claude Code. Live, it also cut a trivial
   turn's input from about 89k to 17k tokens. No `--output-schema` (§4.2).
 - **No appended system prompt.** Codex has no `--append-system-prompt`, so
   the harness's instructions open the first prompt of each thread, and the

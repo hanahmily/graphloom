@@ -155,7 +155,7 @@ describe("the graphloom profile", () => {
       { id: "triage", name: "Triage", requirementIds: ["triaged"] },
       { id: "fix", name: "Fix", requirementIds: ["decisions-recorded", "reproduces", "passes", "builds", "in-scope"] },
       { id: "review", name: "Review", requirementIds: ["code-review"] },
-      { id: "arbitrate", name: "Arbitrate", requirementIds: ["design-ruling"], entry: "supervisor", maxVisits: 6 },
+      { id: "arbitrate", name: "Arbitrate", requirementIds: ["design-ruling"], entry: "supervisor", maxVisits: 6, enterWhenOffered: true },
     ]);
     expect(definition.requirements.map((r) => r.id)).not.toContain("changelog-entry");
     expect(definition.defaultValidators.map((b) => b.validatorId)).not.toContain("changes-entry");

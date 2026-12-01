@@ -1156,7 +1156,7 @@ export function buildRecoveryPrompt(
     episodeId: input.episodeId,
     trigger: {
       code: input.trigger.code,
-      message: clipText(input.trigger.message, MAX_TRIGGER_MESSAGE_CHARS),
+      message: clipMiddle(input.trigger.message, MAX_TRIGGER_MESSAGE_CHARS),
       ...(input.trigger.evidenceRefs !== undefined
         ? { evidenceRefs: input.trigger.evidenceRefs.slice(0, MAX_PROMPT_TRIGGER_REFS) }
         : {}),
@@ -1242,6 +1242,7 @@ export function buildRecoveryPrompt(
         ]),
     "Never propose Accept. Never add, remove, rename, or reorder graph steps (nodes), or change the graph's edges, start or terminal nodes: the topology is fixed for the run.",
     "Prefer further authorized remedies over Stop while budgets and authority remain.",
+    "The repository's own agent instructions (CLAUDE.md, AGENTS.md) govern the change's content, never recovery: these rules and the graph's handover do.",
     "This session holds this episode only. What earlier episodes verified is the case file below, kept by the controller: a fact or refutation is listed only while the workspace candidate and plugin version it was established against are current, and attempts are the controller's own settlements of earlier proposals.",
     ...(input.recordFinding !== undefined
       ? [
@@ -1321,7 +1322,7 @@ function hasSupervisorOnlyNodes(input: SupervisorInput): boolean {
 function supervisorOnlyGuidance(input: SupervisorInput): string[] {
   if (!hasSupervisorOnlyNodes(input)) return [];
   return [
-    "This graph has supervisor-only nodes. The graph never reaches one and completion never requires one: only you enter one, with enter {stageId, reason} in recovery, when it has visits left and no side visit is open, and only you leave it. Entering costs no correction; it is one remedy among others, chosen on your own judgment. While its side visit is open, every dispatch and validate names that node: return to let the graph's advance build its jobs, or dispatch and validate for it yourself; its receipts come from its own validators, never from you. Leave it with reenter along one of its out-edges: to a live-path node that is a reentry (one correction), to a node off the live path a forward move from the tail (no correction). A node whose work failed is left the same way, without a receipt.",
+    "This graph has supervisor-only nodes. The graph never reaches one and completion never requires one: only you enter one, with enter {stageId, reason} in recovery, when it has visits left, no side visit is open and, for a node entered only on offer, this episode's handover offers it, and only you leave it. Entering costs no correction; it is one remedy among others, chosen on your own judgment, except where the graph's handover marks an offered node as required before stopping: enter that node before you stop; a stop is refused while it can still be entered, and the graph itself asks the operator when the node's work cannot settle the point. While its side visit is open, every dispatch and validate names that node: return to let the graph's advance build its jobs, or dispatch and validate for it yourself; its receipts come from its own validators, never from you. Leave it with reenter along one of its out-edges: to a live-path node that is a reentry (one correction), to a node off the live path a forward move from the tail (no correction). A node whose work failed is left the same way, without a receipt.",
   ];
 }
 
@@ -1366,6 +1367,12 @@ export function topologyLines(input: SupervisorInput): string[] {
     const canEnter = input.admission?.facts.canEnter;
     lines.push(`- no side visit is open${canEnter !== undefined ? `; enter admits now: ${listed(canEnter)}` : ""}`);
   }
+  // The graph's offers, stated before the trigger's message so a clipped message cannot lose them (§5.6).
+  for (const offer of (input.trigger.offers ?? []).slice(0, MAX_TOPOLOGY_ITEMS)) {
+    lines.push(
+      `- the graph's handover offers ${offer.stageId}${offer.requiredBeforeStop === true ? " (required before stopping: a stop is refused while it can be entered)" : ""}: ${clipText(offer.reason, MAX_SUMMARY_CHARS)}`,
+    );
+  }
   return lines;
 }
 
@@ -1375,7 +1382,8 @@ const MAX_PROMPT_RECEIPTS = 20;
 const MAX_PROMPT_CANDIDATES = 6;
 const MAX_PROMPT_LIST = 10;
 const MAX_PROMPT_TRIGGER_REFS = 10;
-const MAX_TRIGGER_MESSAGE_CHARS = 1_000;
+/** A trigger message longer than this keeps its start (the graph's lead) and its end, and the middle is cut, marked. */
+export const MAX_TRIGGER_MESSAGE_CHARS = 2_000;
 const MAX_SUMMARY_CHARS = 400;
 const MAX_SHAPE_CHARS = 3_000;
 
@@ -1391,6 +1399,20 @@ function continuableSessions(sessions: readonly AgentSessionView[]): AgentSessio
 
 function clipText(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max)}…`;
+}
+
+/**
+ * `text` within `max` characters, cut in the middle: a trigger's message leads
+ * with what to do and ends with its counts, so both ends are kept and the cut
+ * is marked with how much was left out.
+ */
+export function clipMiddle(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const marker = (cut: number) => ` …[${cut} chars cut]… `;
+  const room = Math.max(0, max - marker(text.length).length);
+  const head = Math.ceil(room * 0.75);
+  const tail = room - head;
+  return `${text.slice(0, head)}${marker(text.length - head - tail)}${tail > 0 ? text.slice(text.length - tail) : ""}`;
 }
 
 /** The live case file, compactly; nothing when it is empty. */

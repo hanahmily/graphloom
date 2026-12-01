@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import type {
   CaseFinding,
   CaseFindingOutcome,
+  EntryOffer,
   EvidenceRecord,
   ExecutorSession,
   GraphDecision,
@@ -91,7 +92,7 @@ import { agentSessionViews, continuationRefusal, recordAgentSession, sessionForD
 import { citedEvidence, loadRunState, nextStageAttempt, type ProbeRecord, NO_PROGRESS_STOP_REASON, MAX_HOST_CHANGE_RECORDS, recordRemedy, type DurableRunState, saveRunState } from "./state.js";
 import { stopMarkOf } from "./stop-class.js";
 import { carryToTerminal, completionProblem, forwardRefusal, latestAttempt, moveTo, pathIndex, reenterPath, reentryRefusal, sideVisitOf, startPath, topologyView } from "./traversal.js";
-import { closeSideVisit, enterNode, enterRefusal, recordSettlement, settledSideVisit, settledTrigger, sideVisitRefusal, supervisorNodes, SUPERVISOR_NODE_SETTLED } from "./supervisor-node.js";
+import { closeSideVisit, enterNode, enterRefusal, recordSettlement, requiredEntryRefusal, settledSideVisit, settledTrigger, sideVisitRefusal, supervisorNodes, SUPERVISOR_NODE_SETTLED } from "./supervisor-node.js";
 import { bumpGeneration } from "./generation.js";
 import { noteGraphDecision, noteSupervisorProposal, progressMark, settleCorrectionTrial, settleSupervisorCorrection } from "./escalation.js";
 import {
@@ -884,6 +885,7 @@ async function runNormalLoopSteps(
                 code: trigger.code as RecoveryTrigger["code"],
                 message: trigger.message,
                 ...(trigger.evidenceRefs !== undefined ? { evidenceRefs: [...trigger.evidenceRefs] } : {}),
+                ...(trigger.offers !== undefined ? { offers: trigger.offers.map((o) => ({ ...o })) } : {}),
               },
               view,
               ...(nodes !== undefined ? { nodes } : {}),
@@ -920,7 +922,12 @@ async function runNormalLoopSteps(
                 episodeId,
                 turn: episodeTurn,
                 runId: state.runId,
-                trigger: { code: trigger.code as RecoveryTrigger["code"], message: trigger.message, ...(trigger.evidenceRefs !== undefined ? { evidenceRefs: [...trigger.evidenceRefs] } : {}) },
+                trigger: {
+                  code: trigger.code as RecoveryTrigger["code"],
+                  message: trigger.message,
+                  ...(trigger.evidenceRefs !== undefined ? { evidenceRefs: [...trigger.evidenceRefs] } : {}),
+                  ...(trigger.offers !== undefined ? { offers: trigger.offers.map((o) => ({ ...o })) } : {}),
+                },
                 view,
                 ...(nodes !== undefined ? { nodes } : {}),
                 ...(caseFile !== undefined ? { caseFile } : {}),
@@ -1772,13 +1779,19 @@ function enterRecovery(
   code: string,
   message: string,
   evidenceRefs: string[] = [],
+  offers: EntryOffer[] = [],
 ): DurableRunState {
   return {
     ...state,
     mode: "recovery",
     status: "running",
     recoveryEpisodeId: `ep-${randomUUID().slice(0, 8)}`,
-    recoveryTrigger: { code, message, ...(evidenceRefs.length > 0 ? { evidenceRefs } : {}) },
+    recoveryTrigger: {
+      code,
+      message,
+      ...(evidenceRefs.length > 0 ? { evidenceRefs } : {}),
+      ...(offers.length > 0 ? { offers: offers.map((o) => ({ ...o })) } : {}),
+    },
   };
 }
 
@@ -2505,6 +2518,7 @@ async function applyDecision(
         "supervise",
         action.supervise.reason,
         citedEvidence(state, action.supervise.evidenceRefs),
+        action.supervise.offers ?? [],
       );
     }
     case "return": {
@@ -2965,7 +2979,7 @@ export function supervisorAdmissionRefusal(
     case "activate_repair":
       return activateRefusal(state, action.activate, hasRepair);
     case "stop":
-      return undefined;
+      return requiredEntryRefusal(state);
     default:
       return { precondition: "unsupported action", detail: `${action.type} is not a supervisor action in ${state.mode} mode` };
   }

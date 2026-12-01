@@ -371,6 +371,18 @@ describe("graph topology on the wire (docs/design-graph-topology.md §3, §5)", 
     expect(bad({ stageId: "s", reason: "r", evidenceRefs: [""] })).toThrow("enter.evidenceRefs must be an array of non-empty strings");
   });
 
+  it("accepts a supervise action with offers and refuses malformed ones (§5.6)", () => {
+    const spec = { reason: "an open point", offers: [{ stageId: "arbitrate", reason: "settles the point", requiredBeforeStop: true }] };
+    expect(assertGraphAction({ type: "supervise", supervise: spec }).type).toBe("supervise");
+    expect(supervise(spec, "hand over").action).toEqual({ type: "supervise", supervise: spec });
+    const bad = (offers: unknown) => () => assertGraphAction({ type: "supervise", supervise: { reason: "r", offers } });
+    expect(bad("arbitrate")).toThrow("supervise.offers must be an array of at most 16 offers");
+    expect(bad(Array.from({ length: 17 }, () => ({ stageId: "s", reason: "r" })))).toThrow("supervise.offers must be an array of at most 16 offers");
+    expect(bad([{ reason: "r" }])).toThrow("supervise.offers[0].stageId must be a non-empty string");
+    expect(bad([{ stageId: "s", reason: "" }])).toThrow("supervise.offers[0].reason must be a non-empty string");
+    expect(bad([{ stageId: "s", reason: "r", requiredBeforeStop: "yes" }])).toThrow("supervise.offers[0].requiredBeforeStop must be boolean");
+  });
+
   it("accepts a definition with edges in a describe_ok response and refuses a broken one", () => {
     const envelope = { protocolVersion: PROTOCOL_VERSION, runId: "r1", operationId: "op1", generation: 1, expectedStateRevision: 0, activeVersion: "v1", kind: "describe_ok" };
     const topology: GraphDefinition = {

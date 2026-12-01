@@ -15,7 +15,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { assertGraphDefinition, type AgentSessionView, type EvidenceRecord, type GraphDecision, type JobSpec, type Receipt, type RunView, type StageAttempt } from "@graphloom/sdk";
+import { assertGraphDefinition, type AgentSessionView, type EvidenceRecord, type GraphDecision, type JobSpec, type Receipt, type RunView, type StageAttempt, type SuperviseSpec } from "@graphloom/sdk";
 import {
   acceptedRulingSources,
   applyFixerRead,
@@ -415,7 +415,7 @@ describe("issue-fix 0.17.0 topology", () => {
     expect(() => assertGraphDefinition(d)).not.toThrow();
     // The graph's version comes from its one source of truth, which `release.sh prepare` may bump (docs/design-release.md §3).
     expect(d.version).toBe(GRAPH_VERSION);
-    expect(d.stages.find((s) => s.id === "arbitrate")).toEqual({ id: "arbitrate", name: "Arbitrate", requirementIds: ["design-ruling"], entry: "supervisor", maxVisits: 6 });
+    expect(d.stages.find((s) => s.id === "arbitrate")).toEqual({ id: "arbitrate", name: "Arbitrate", requirementIds: ["design-ruling"], entry: "supervisor", maxVisits: 6, enterWhenOffered: true });
     expect(d.edges).toEqual([
       { from: "triage", to: "fix" },
       { from: "fix", to: "review" },
@@ -502,6 +502,11 @@ describe("a design conflict the review raises", () => {
     expect(handover.reason).toContain("I1 pkg/timestamp/scheduler.go:4-9");
     expect(handover.reason).toContain("the verifier judged it at the design level: Whether a caller must tell running from in-time");
     expect(handover.reason).toContain("enter arbitrate from Review");
+    // The instruction leads, so a reader that clips the reason keeps it.
+    expect(handover.reason.startsWith("Design conflict without a ruling (I1): enter arbitrate from Review so the independent arbiter rules on I1")).toBe(true);
+    // The offer is data the controller enforces: Arbitrate is entered on it, and a stop is refused until it is.
+    const offered = sim.decisions.find((d) => d.action.type === "supervise")!.action as { supervise: SuperviseSpec };
+    expect(offered.supervise.offers).toEqual([{ stageId: "arbitrate", reason: expect.stringContaining("1 design conflict(s) without a ruling (I1)"), requiredBeforeStop: true }]);
     // The arbiter: a fresh read-only review job on the profile's arbiter harness, model and effort.
     const [arbiter] = arbiterJobs(sim.jobs);
     expect(arbiter).toMatchObject({ jobId: "arbiter", purpose: "review", readOnly: true, resultSchema: "design-ruling-v1", input: { harness: "codex", harnessOptions: { model: "gpt-6-astra", effort: "high" } } });
@@ -657,6 +662,8 @@ describe("a design conflict the fixer raises", () => {
     expect(sim.supervised[0]!.reason).toContain("Fix is accepted on its other work, and the fixer contests 1 finding(s)");
     expect(sim.supervised[0]!.reason).toContain("I2 pkg/timestamp/scheduler_test.go:5-8");
     expect(sim.supervised[0]!.reason).toContain("the fixer contests it: The issue scopes the change to long actions");
+    expect(sim.supervised[0]!.reason.startsWith("Design conflict without a ruling (I2): enter arbitrate from Fix")).toBe(true);
+    expect((sim.decisions[at]!.action as { supervise: SuperviseSpec }).supervise.offers).toEqual([expect.objectContaining({ stageId: "arbitrate", requiredBeforeStop: true })]);
     // The proof test ran in a checkout of the candidate with the test added, under the profile's runner.
     const proof = sim.jobs.find((j) => j.stageId === "arbitrate" && j.checkout !== undefined)!;
     expect(proof.checkout).toEqual({ from: "candidate", write: [{ path: PROOF.path, content: PROOF.content }] });

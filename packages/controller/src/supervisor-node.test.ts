@@ -26,6 +26,7 @@ import {
   stop,
   supervise,
   validate,
+  type EntryOffer,
   type GraphDecision,
   type GraphDefinition,
   type JobSpec,
@@ -43,7 +44,8 @@ import { createHostValidators } from "./host-validators.js";
 import { safeDefault } from "./inadmissible.js";
 import { classifyStop } from "./stop-class.js";
 import type { DurableRunState } from "./state.js";
-import { closeSideVisit, ENTER_IS_SUPERVISORS, enterNode, enterRefusal, leaveRefusal, SUPERVISOR_NODE_SETTLED, sideVisitRefusal } from "./supervisor-node.js";
+import { closeSideVisit, ENTER_IS_SUPERVISORS, enterNode, enterRefusal, leaveRefusal, NOT_OFFERED, REQUIRED_ENTRY, requiredEntryRefusal, SUPERVISOR_NODE_SETTLED, sideVisitRefusal } from "./supervisor-node.js";
+import { supervisorAdmissionRefusal } from "./loop.js";
 import { forwardRefusal, livePath, moveTo, reenterPath, restartAtStart, startPath, SUPERVISOR_ONLY_NODE, UNDECLARED_EDGE } from "./traversal.js";
 
 const execFileAsync = promisify(execFile);
@@ -243,6 +245,62 @@ describe("ValidationInput.receipts and validatorBindings (§5.4, §12 item 9)", 
 
 // ---------------------------------------------------------------------------
 // Runs of the real controller.
+
+/** The topology with Arbitrate entered only on the graph's offer (§5.6). */
+function offeredTopology(maxVisits = 2): GraphDefinition {
+  const definition = topology(maxVisits);
+  return { ...definition, stages: definition.stages.map((st) => (st.id === "arb" ? { ...st, enterWhenOffered: true } : st)) };
+}
+
+/** `state` in an episode whose trigger carries `offers`. */
+function offered(state: DurableRunState, offers: EntryOffer[] | undefined, code = "supervise"): DurableRunState {
+  return { ...state, evidence: [], recoveryTrigger: { code, message: "handover", ...(offers !== undefined ? { offers } : {}) } };
+}
+
+const ARB_REQUIRED: EntryOffer = { stageId: "arb", reason: "1 open point the node settles", requiredBeforeStop: true };
+
+describe("offers: a node entered only on offer, and an entry required before a stop (§5.6)", () => {
+  const giveUp = stop({ reason: "blocked", blocker: "a user ruling" }, "ask the user");
+
+  it("refuses `enter` of a node entered only on offer when the episode's handover does not offer it, and admits it when it does", () => {
+    const base = at(["fix", "review"], "recovery", offeredTopology());
+    expect(enterRefusal(offered(base, undefined), "arb")).toMatchObject({ precondition: NOT_OFFERED });
+    expect(enterRefusal(offered(base, undefined, "executor_failed"), "arb")?.detail).toContain("trigger executor_failed");
+    expect(enterRefusal(offered(base, [{ stageId: "other", reason: "x" }]), "arb")).toMatchObject({ precondition: NOT_OFFERED });
+    expect(enterRefusal(offered(base, [{ stageId: "arb", reason: "x" }]), "arb")).toBeUndefined();
+    // A node that does not declare it is entered as before, offered or not.
+    expect(enterRefusal(offered(at(["fix", "review"]), undefined), "arb")).toBeUndefined();
+  });
+
+  it("refuses the supervisor's stop while a required entry can be entered, naming the node and the graph's reason", () => {
+    const state = offered(at(["fix", "review"], "recovery", offeredTopology()), [ARB_REQUIRED]);
+    const refused = requiredEntryRefusal(state);
+    expect(refused).toMatchObject({ precondition: REQUIRED_ENTRY });
+    expect(refused?.detail).toContain("requires entering arb before the run stops");
+    expect(refused?.detail).toContain("0 of 2 visits used");
+    expect(refused?.detail).toContain("1 open point the node settles");
+    expect(supervisorAdmissionRefusal(state, giveUp, {}, "supervise")).toMatchObject({ precondition: REQUIRED_ENTRY });
+    // Entering is admitted in the same episode.
+    expect(supervisorAdmissionRefusal(state, enter({ stageId: "arb", reason: "settle it" }, "enter"), {}, "supervise")).toBeUndefined();
+  });
+
+  it("admits the stop once the node cannot be entered (its side visit open, or its visits spent), and when the offer is not required", () => {
+    const state = offered(at(["fix", "review"], "recovery", offeredTopology(1)), [ARB_REQUIRED]);
+    const open = enterNode(state, "arb", 1);
+    expect(requiredEntryRefusal(open)).toBeUndefined();
+    const spent = closeSideVisit(open, "left without receipt");
+    expect(requiredEntryRefusal(spent)).toBeUndefined();
+    expect(supervisorAdmissionRefusal(spent, giveUp, {}, "supervise")).toBeUndefined();
+    expect(requiredEntryRefusal(offered(state, [{ stageId: "arb", reason: "optional" }]))).toBeUndefined();
+  });
+
+  it("leaves stops alone in an episode whose handover requires no entry", () => {
+    const state = at(["fix", "review"], "recovery", offeredTopology());
+    expect(requiredEntryRefusal(offered(state, undefined))).toBeUndefined();
+    expect(supervisorAdmissionRefusal(offered(state, undefined), giveUp, {}, "supervise")).toBeUndefined();
+    expect(requiredEntryRefusal(offered({ ...state, mode: "normal" }, [ARB_REQUIRED]))).toBeUndefined();
+  });
+});
 
 const temps: string[] = [];
 afterEach(async () => {
@@ -444,6 +502,47 @@ describe("a supervisor-only node in a run", () => {
     expect(report).toMatchObject({ status: "stopped", stopReason: "gave up" });
     expect(rejections[0]).toContain("the side visit of arb is open");
     expect(rejections[1]).toContain("undeclared stage");
+  });
+
+  describe("offers (§5.6)", () => {
+    const handOverWithOffer = supervise({ reason: "Open point: enter arb so its work settles it.", offers: [ARB_REQUIRED] }, "hand over the open point");
+    const record = (rejections: string[], next: SupervisorProposal) => (input: SupervisorInput) => (rejections.push(input.rejection?.reason ?? ""), next);
+
+    it("refuses a stop while the offered node can be entered, then admits its entry; the supervisor sees the offer", async () => {
+      const rejections: string[] = [];
+      const seen: SupervisorInput["trigger"][] = [];
+      const { report, state } = await runGraph(
+        [work("fix"), check("fix"), handOverWithOffer, work("arb"), check("arb"), work("review"), check("review"), done],
+        [(input) => (seen.push(input.trigger), stop({ reason: "blocked", blocker: "a user ruling" }, "ask the user")), record(rejections, enterArb), back, leave("review"), back],
+        { definition: offeredTopology() },
+      );
+      expect(report.status, `${report.stopReason}: ${report.blocker}`).toBe("succeeded");
+      expect(seen[0]!.offers).toEqual([ARB_REQUIRED]);
+      expect(rejections).toEqual([expect.stringContaining("requires entering arb before the run stops")]);
+      expect(state.recoveryTrigger).toBeUndefined();
+      expect(sideOf(state)).toEqual([{ attempt: 1, from: 1, ended: "routed to review" }]);
+    });
+
+    it("admits the stop when the offered node has no visits left", async () => {
+      const { report } = await runGraph(
+        [work("fix"), check("fix"), handOverWithOffer, handOverWithOffer],
+        [enterArb, back, leave("fix"), stop({ reason: "blocked", blocker: "a user ruling" }, "ask the user")],
+        { definition: offeredTopology(1) },
+      );
+      expect(report).toMatchObject({ status: "stopped", stopReason: "blocked" });
+    });
+
+    it("refuses an `enter` of a node entered only on offer from a handover that offers nothing; a stop there is the supervisor's", async () => {
+      const rejections: string[] = [];
+      const { report, state } = await runGraph(
+        [work("fix"), check("fix"), handOver],
+        [enterArb, record(rejections, stop({ reason: "gave up", blocker: "test" }, "stop"))],
+        { definition: offeredTopology() },
+      );
+      expect(report).toMatchObject({ status: "stopped", stopReason: "gave up" });
+      expect(rejections).toEqual([expect.stringContaining("arb is entered only when the graph's handover offers it")]);
+      expect(sideOf(state)).toEqual([]);
+    });
   });
 
   describe("the graph inside an open side visit", () => {

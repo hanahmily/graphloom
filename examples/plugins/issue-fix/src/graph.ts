@@ -14,6 +14,7 @@ import {
   validate,
   isRehearsalRunId,
   rehearsalBranchScope,
+  type EntryOffer,
   type EnvironmentCommand,
   type EvidenceRecord,
   type GraphDecision,
@@ -205,7 +206,7 @@ import { loopCandidates } from "./loop.js";
 import { failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageQueries } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.20.0";
+export const GRAPH_VERSION = "0.21.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -364,7 +365,8 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { id: TRIAGE_STAGE, name: "Triage", requirementIds: [REQUIREMENT_TRIAGE] },
       { id: FIX_STAGE, name: "Fix", requirementIds: fixRequirements },
       { id: REVIEW_STAGE, name: "Review", requirementIds: reviewRequirements },
-      { id: ARBITRATE_STAGE, name: "Arbitrate", requirementIds: [REQUIREMENT_RULING], entry: "supervisor", maxVisits: profile.maxRulings + OPERATOR_VISITS },
+      // Entered only on the graph's offer: a handover naming a design conflict without a ruling (arbitrationOffer).
+      { id: ARBITRATE_STAGE, name: "Arbitrate", requirementIds: [REQUIREMENT_RULING], entry: "supervisor", maxVisits: profile.maxRulings + OPERATOR_VISITS, enterWhenOffered: true },
     ],
     edges: [
       { from: TRIAGE_STAGE, to: FIX_STAGE },
@@ -507,12 +509,38 @@ function fixerHandover(ctx: Context, view: RunView, state: FixPrivateState): Gra
   ].join(", and ");
   return supervise(
     {
-      reason: `Fix is accepted on its other work, and ${what}, with no ruling for them: ${named.join("; ")}${more}. To have an independent arbiter rule on the first, enter ${ARBITRATE_STAGE} from Fix; a review-stands ruling leaves along ${ARBITRATE_STAGE} → ${FIX_STAGE} (one correction), implementation-stands along ${ARBITRATE_STAGE} → ${REVIEW_STAGE} (a forward move). If the implementer is avoiding work, reenter Fix with your own instruction, or stop for a maintainer.`,
+      reason: `${conflictLead(contested, "Fix")} A review-stands ruling leaves along ${ARBITRATE_STAGE} → ${FIX_STAGE} (one correction), implementation-stands along ${ARBITRATE_STAGE} → ${REVIEW_STAGE} (a forward move). If the implementer is avoiding work, reenter Fix with your own instruction instead. Details: Fix is accepted on its other work, and ${what}, with no ruling for them: ${named.join("; ")}${more}.`,
       evidenceRefs: reads,
+      offers: [arbitrationOffer(contested)],
     },
     "hand the fixer's design conflict to the supervisor from the accepted Fix",
     JSON.stringify(state),
   );
+}
+
+/**
+ * The lead of a design-conflict handover: the instruction first, so a reader
+ * that clips the reason keeps it (docs/design-issue-fix-graph.md, "The
+ * supervisor judges").
+ */
+function conflictLead(conflicts: Finding[], from: "Fix" | "Review"): string {
+  const ids = conflicts.map((f) => issueIdOf(f.id));
+  const shown = ids.slice(0, 5).join(", ") + (ids.length > 5 ? `, and ${ids.length - 5} more` : "");
+  return `Design conflict without a ruling (${shown}): enter ${ARBITRATE_STAGE} from ${from} so the independent arbiter rules on ${ids[0]}, then return. A stop is refused while ${ARBITRATE_STAGE} can be entered; the graph asks the operator itself when the arbiter cannot decide or the ruling cap is reached.`;
+}
+
+/**
+ * The graph's offer of Arbitrate (docs/design-graph-topology.md §5.6): the
+ * node is entered only on it, and only from a handover that names a design
+ * conflict without a ruling; the supervisor must enter it before stopping.
+ */
+function arbitrationOffer(conflicts: Finding[]): EntryOffer {
+  const ids = conflicts.map((f) => issueIdOf(f.id));
+  return {
+    stageId: ARBITRATE_STAGE,
+    reason: `${ids.length} design conflict(s) without a ruling (${ids.slice(0, 5).join(", ")}${ids.length > 5 ? ", …" : ""}): the independent arbiter rules on them; the operator is asked only when it cannot decide or the ruling cap is reached`,
+    requiredBeforeStop: true,
+  };
 }
 
 /**
@@ -1041,7 +1069,16 @@ function review(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
   if (paths.length > 0) return withPrivate(observe({ paths }, "observe the lines a refutation quotes on the current change"), state);
   const pending = toVerify(ledger, digest);
   if (pending.length > 0) {
-    const assignment = verificationInstruction(profile, { findings: pending, background, changed: green?.checkout?.paths ?? [], context: contextDocuments(view.evidence, profile), rulings: holdingRulings(ledger) });
+    const assignment = verificationInstruction(profile, {
+      findings: pending,
+      background,
+      changed: green?.checkout?.paths ?? [],
+      context: contextDocuments(view.evidence, profile),
+      rulings: holdingRulings(ledger),
+      // The criteria a finding may cite (A1, A2, …) and the pinned issue they come from, as the arbiter gets them.
+      acceptance: acceptanceItems(plannerRecord(view.evidence)),
+      issueText: pinnedIssueText(view, profile, issue),
+    });
     return dispatchAgent(
       view,
       verificationJob(profile, assignment),
@@ -1073,8 +1110,9 @@ function review(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
     const more = conflicts.length > named.length ? `; and ${conflicts.length - named.length} more` : "";
     return supervise(
       {
-        reason: `code review did not pass: ${result.reason}. It left ${conflicts.length} design conflict(s) no ruling holds for: ${named.join("; ")}${more}. To have an independent arbiter rule on the first, enter ${ARBITRATE_STAGE} from Review; a review-stands ruling leaves along ${ARBITRATE_STAGE} → ${FIX_STAGE}, implementation-stands along ${ARBITRATE_STAGE} → ${REVIEW_STAGE} (each a reentry, one correction). A plain defect: reenter Fix with your own instruction; or stop for a maintainer. ${roundSummary(ledger, digest, passes)}; ${view.budgets.agentInvocations} agent invocation(s) left`,
+        reason: `${conflictLead(conflicts, "Review")} A review-stands ruling leaves along ${ARBITRATE_STAGE} → ${FIX_STAGE}, implementation-stands along ${ARBITRATE_STAGE} → ${REVIEW_STAGE} (each a reentry, one correction). A plain defect: reenter Fix with your own instruction instead. Details: code review did not pass: ${result.reason}. It left ${conflicts.length} design conflict(s) no ruling holds for: ${named.join("; ")}${more}. ${roundSummary(ledger, digest, passes)}; ${view.budgets.agentInvocations} agent invocation(s) left`,
         evidenceRefs: refs.slice(-10),
+        offers: [arbitrationOffer(conflicts)],
       },
       "hand the design conflicts of the code review to the supervisor",
       JSON.stringify(state),
@@ -1312,13 +1350,19 @@ function arbitrate(ctx: Context, view: RunView, issue: number, state: FixPrivate
   }
 }
 
+/** The issue as the run pinned it, with its comments when the run has them all; else its body. */
+function pinnedIssueText(view: RunView, profile: Profile, issue: number): string {
+  const snapshot = issueSnapshot(view.evidence, issue);
+  const comments = issueComments(view.evidence);
+  const text = snapshot !== undefined && comments !== undefined ? snapshotText(profile, snapshot.issue, comments.comments, comments.complete) : undefined;
+  return text !== undefined && "text" in text ? text.text : (snapshot?.issue.body ?? "");
+}
+
 /** What the arbiter is handed beside the documents: the issue, the finding with every verdict, the fixer's argument, the issue's history and the holding rulings. */
 function arbiterInputs(view: RunView, issue: number, arb: Arbitration, point: Finding) {
   const { ledger } = arb;
-  const snapshot = issueSnapshot(view.evidence, issue);
   const comments = issueComments(view.evidence);
   const profile = parseProfile(view.config);
-  const text = snapshot !== undefined && comments !== undefined ? snapshotText(profile, snapshot.issue, comments.comments, comments.complete) : undefined;
   const verdicts = ledger.verifications
     .filter((v) => v.covered.includes(point.id))
     .flatMap((v) => {
@@ -1329,7 +1373,7 @@ function arbiterInputs(view: RunView, issue: number, arb: Arbitration, point: Fi
   const issueEntry = issueById(ledger.issues, issueIdOf(point.id));
   return {
     issue: issueRef(profile, issue),
-    snapshot: text !== undefined && "text" in text ? text.text : (snapshot?.issue.body ?? ""),
+    snapshot: pinnedIssueText(view, profile, issue),
     commentCount: comments?.comments.length ?? 0,
     finding: point,
     verdicts,

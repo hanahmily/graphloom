@@ -57,6 +57,14 @@ export interface StageDefinition {
   entry?: "graph" | "supervisor";
   /** Most visits of this node in a run, 1 to 64. Required for a supervisor-only node; needs declared `edges`. */
   maxVisits?: number;
+  /**
+   * Supervisor-only nodes: `true`, the supervisor may enter this node only in
+   * a recovery episode whose graph handover offers it (`SuperviseSpec.offers`);
+   * an episode the controller opened itself, or a handover that does not offer
+   * it, refuses the `enter` (docs/design-graph-topology.md §5.6). Absent or
+   * `false`: any episode may enter it, as before.
+   */
+  enterWhenOffered?: boolean;
 }
 
 /** A directed edge between two nodes (docs/design-graph-topology.md §3.1). */
@@ -753,6 +761,26 @@ export interface EnterSpec {
 export interface SuperviseSpec {
   reason: string;
   evidenceRefs?: EvidenceRef[];
+  /**
+   * Supervisor-only nodes this handover offers the supervisor, as data the
+   * controller enforces without reading what a node is for
+   * (docs/design-graph-topology.md §5.6). Each still needs `enter`'s own
+   * preconditions (visits left, no side visit open).
+   */
+  offers?: EntryOffer[];
+}
+
+/** A supervisor-only node a graph's handover offers the supervisor (docs/design-graph-topology.md §5.6). */
+export interface EntryOffer {
+  stageId: StageId;
+  /** Why the graph offers it, in the graph's words; the supervisor's prompt shows it. */
+  reason: string;
+  /**
+   * `true`: the supervisor must enter this node before it may stop the run in
+   * this episode. A supervisor `stop` is refused while `enter` of the node
+   * would be admitted (it has visits left and no side visit is open).
+   */
+  requiredBeforeStop?: boolean;
 }
 
 export type RepairTarget = "plugin" | "validator" | "executor";

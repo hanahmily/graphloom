@@ -6,6 +6,7 @@ import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import type {
   ConfinementSpec,
+  EntryOffer,
   EvidenceRecord,
   ExecutorInputShape,
   GraphDefinition,
@@ -630,6 +631,8 @@ export interface DurableRunState {
     message: string;
     /** Recorded evidence the escalation cited. */
     evidenceRefs?: string[];
+    /** The supervisor-only nodes the graph's handover offered (docs/design-graph-topology.md §5.6); only a `supervise` trigger has them. */
+    offers?: EntryOffer[];
   };
   /**
    * The supervisor harness the run is pinned to, and why
