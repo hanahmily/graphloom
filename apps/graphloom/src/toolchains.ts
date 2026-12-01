@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+/**
+ * Per-run toolchains (docs/design-toolchains.md). The operator's toolchains
+ * config maps each toolchain and exact version to the directory it is installed
+ * in; a task names only `name: version`. The run resolves them once, pins the
+ * directories, and puts them first on the `PATH` of every process it starts.
+ */
+import { execFile } from "node:child_process";
+import { readFile, stat } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { IntakeError, parseTaskYaml, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type ToolchainPin, type ToolchainRequest } from "@graphloom/controller";
+
+export const TOOLCHAINS_CONFIG_ENV = "GRAPHLOOM_TOOLCHAINS_CONFIG";
+
+/** The toolchains GraphLoom knows how to put on a run's PATH. */
+export const TOOLCHAIN_KINDS = ["go", "node"] as const;
+export type ToolchainKind = (typeof TOOLCHAIN_KINDS)[number];
+
+/** Each kind's versions, each mapped to its absolute install directory. */
+export type ToolchainsConfig = Partial<Record<ToolchainKind, Record<string, string>>>;
+
+/** A toolchain that does not resolve: the task's or the operator's to fix. Refused like an invalid task (a hub blocks on it). */
+export class ToolchainError extends IntakeError {
+  constructor(message: string) {
+    super(message);
+    this.name = "ToolchainError";
+  }
+}
+
+/** Where the toolchains config is: `$GRAPHLOOM_TOOLCHAINS_CONFIG`, otherwise `~/.config/graphloom/toolchains.json`. */
+export function toolchainsConfigPath(env: NodeJS.ProcessEnv = process.env): { file: string; explicit: boolean } {
+  const explicit = env[TOOLCHAINS_CONFIG_ENV];
+  return explicit
+    ? { file: path.resolve(explicit), explicit: true }
+    : { file: path.join(env.HOME ?? os.homedir(), ".config", "graphloom", "toolchains.json"), explicit: false };
+}
+
+/** The operator's toolchains config, or undefined when the default file does not exist. */
+export async function loadToolchainsConfig(env: NodeJS.ProcessEnv = process.env): Promise<{ file: string; config?: ToolchainsConfig }> {
+  const { file, explicit } = toolchainsConfigPath(env);
+  let raw: string;
+  try {
+    raw = await readFile(file, "utf8");
+  } catch (err) {
+    if (!explicit && (err as NodeJS.ErrnoException).code === "ENOENT") return { file };
+    throw new ToolchainError(`cannot read toolchains config ${file}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new ToolchainError(`${file}: invalid JSON in toolchains config`);
+  }
+  return { file, config: parseToolchainsConfig(value, file, env.HOME ?? os.homedir()) };
+}
+
+/** `{ "go": { "1.27.4": "~/go1.27.4" }, "node": { "24.22.3": "~/.nvm/versions/node/v24.22.3" } }`, directories absolute or `~/`. */
+export function parseToolchainsConfig(value: unknown, source = "toolchains config", home: string = os.homedir()): ToolchainsConfig {
+  if (!isObject(value)) throw new ToolchainError(`${source}: expected an object of toolchain to versions`);
+  const config: ToolchainsConfig = {};
+  for (const [kind, versions] of Object.entries(value)) {
+    if (!isKind(kind)) throw new ToolchainError(`${source}: ${JSON.stringify(kind)} is not a toolchain GraphLoom puts on PATH (${TOOLCHAIN_KINDS.join(", ")})`);
+    if (!isObject(versions)) throw new ToolchainError(`${source}: ${kind}: expected an object of version to install directory`);
+    const map: Record<string, string> = Object.create(null) as Record<string, string>;
+    for (const [version, dir] of Object.entries(versions)) {
+      if (!TOOLCHAIN_VERSION.test(version)) throw new ToolchainError(`${source}: ${kind}: ${JSON.stringify(version)} is not an exact version`);
+      if (typeof dir !== "string" || !(dir === "~" || dir.startsWith("~/") || path.isAbsolute(dir)) || /[\u0000-\u001f\u007f:]/.test(dir)) {
+        throw new ToolchainError(`${source}: ${kind}.${version}: expected an absolute or ~/ directory`);
+      }
+      map[version] = path.resolve(dir === "~" ? home : dir.startsWith("~/") ? path.join(home, dir.slice(2)) : dir);
+    }
+    config[kind] = { ...map };
+  }
+  return config;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isKind(value: string): value is ToolchainKind {
+  return (TOOLCHAIN_KINDS as readonly string[]).includes(value);
+}
+
+/** What `version` of `kind` is installed as, per the config, in version order. */
+function configured(config: ToolchainsConfig | undefined, kind: string): string {
+  const versions = isKind(kind) ? Object.keys(config?.[kind] ?? {}) : [];
+  return versions.length === 0 ? "none" : versions.sort(compareVersions).join(", ");
+}
+
+function compareVersions(a: string, b: string): number {
+  const pa = a.split(/[.+_-]/);
+  const pb = b.split(/[.+_-]/);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const x = pa[i] ?? "";
+    const y = pb[i] ?? "";
+    const d = /^\d+$/.test(x) && /^\d+$/.test(y) ? Number(x) - Number(y) : x < y ? -1 : x > y ? 1 : 0;
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+/** One toolchain's resolution: its pin and what its binary reported, or why it does not resolve. */
+export type ToolchainResolution =
+  | { name: string; version: string; pin: ToolchainPin; reported: string }
+  | { name: string; version: string; problem: string };
+
+/**
+ * Resolves each requested toolchain against the config and checks that the
+ * directory holds that exact version: `<dir>/bin/go version` must report
+ * `go<version>`, `<dir>/bin/node --version` `v<version>`.
+ */
+export async function resolveToolchains(
+  requested: Readonly<Record<string, string>>,
+  config: ToolchainsConfig | undefined,
+  file: string,
+): Promise<ToolchainResolution[]> {
+  return Promise.all(Object.keys(requested).sort().map(async (name): Promise<ToolchainResolution> => {
+    const version = requested[name]!;
+    if (!isKind(name)) return { name, version, problem: `toolchain ${name} is not one GraphLoom puts on PATH (${TOOLCHAIN_KINDS.join(", ")})` };
+    if (config === undefined) {
+      return { name, version, problem: `the task needs ${name} ${version}, but there is no toolchains config (${file}); map each version to its install directory there, e.g. {"${name}": {"${version}": "${name === "go" ? `~/go${version}` : `~/.nvm/versions/node/v${version}`}"}}` };
+    }
+    const dir = config[name]?.[version];
+    if (dir === undefined) return { name, version, problem: `${name} ${version} is not in the toolchains config ${file} (${name}: ${configured(config, name)})` };
+    try {
+      const reported = await verifyToolchain(name, version, dir);
+      return { name, version, pin: { name, version, dir }, reported };
+    } catch (err) {
+      return { name, version, problem: `${name} ${version} at ${dir}: ${err instanceof Error ? err.message : String(err)}` };
+    }
+  }));
+}
+
+/** The pins, or a ToolchainError naming every toolchain that does not resolve. */
+export function requireResolved(resolutions: readonly ToolchainResolution[]): ToolchainPin[] {
+  const problems = resolutions.filter((r): r is Extract<ToolchainResolution, { problem: string }> => "problem" in r).map((r) => r.problem);
+  if (problems.length > 0) throw new ToolchainError(problems.join("; "));
+  return resolutions.map((r) => (r as Extract<ToolchainResolution, { pin: ToolchainPin }>).pin);
+}
+
+/** The task's toolchains resolved against the operator's config, ready to pin; throws a ToolchainError when one does not resolve. */
+export async function resolveTaskToolchains(requested: Readonly<Record<string, string>> | undefined, env: NodeJS.ProcessEnv = process.env): Promise<ToolchainPin[]> {
+  if (requested === undefined || Object.keys(requested).length === 0) return [];
+  const { file, config } = await loadToolchainsConfig(env);
+  return requireResolved(await resolveToolchains(requested, config, file));
+}
+
+/** The task file's `toolchains`, or undefined when it names none or cannot be read (intake then reports why). */
+export async function taskToolchainsOf(taskPath: string): Promise<Record<string, string> | undefined> {
+  try {
+    return parseTaskYaml(await readFile(taskPath, "utf8")).toolchains;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A resume's toolchains: the run's pinned versions, with the operator's
+ * `--toolchain` moves over them, resolved against the config as it is now.
+ * Moves make it an update the controller records as a transition; without one
+ * a resolved directory that differs from the pin stops the run instead.
+ */
+export async function resumeToolchainRequest(
+  pinned: readonly ToolchainPin[],
+  moves: Readonly<Record<string, string>> | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<ToolchainRequest> {
+  const wanted: Record<string, string> = { ...Object.fromEntries(pinned.map((p) => [p.name, p.version])), ...(moves ?? {}) };
+  try {
+    const pins = await resolveTaskToolchains(wanted, env);
+    return { pins, ...(moves !== undefined ? { update: true } : {}) };
+  } catch (err) {
+    if (!(err instanceof ToolchainError) || moves !== undefined) throw err;
+    throw new ToolchainError(`${err.message}; the run is pinned to ${describePins(pinned)}: restore it in the toolchains config, or resume with --toolchain <name>=<version> to move it`);
+  }
+}
+
+const VERIFY_TIMEOUT_MS = 10_000;
+
+/** Runs the toolchain's own binary, with nothing that could make it switch or download, and returns its first line. */
+export async function verifyToolchain(kind: ToolchainKind, version: string, dir: string): Promise<string> {
+  const info = await stat(dir).catch(() => undefined);
+  if (info === undefined || !info.isDirectory()) throw new Error("the directory does not exist");
+  const bin = path.join(dir, "bin", kind);
+  const args = kind === "go" ? ["version"] : ["--version"];
+  const env: NodeJS.ProcessEnv = {
+    PATH: `${path.join(dir, "bin")}${path.delimiter}${process.env.PATH ?? ""}`,
+    HOME: process.env.HOME ?? os.homedir(),
+    ...(kind === "go" ? { GOROOT: dir, GOTOOLCHAIN: "local" } : {}),
+  };
+  const out = await new Promise<string>((resolve, reject) => {
+    execFile(bin, args, { env, cwd: os.tmpdir(), timeout: VERIFY_TIMEOUT_MS, maxBuffer: 64 * 1024 }, (error, stdout) => {
+      if (error) reject(new Error(`${bin} ${args.join(" ")} failed: ${error.message.split("\n")[0]}`));
+      else resolve(stdout);
+    });
+  });
+  const line = out.trim().split("\n")[0]?.trim() ?? "";
+  const ok = kind === "go" ? new RegExp(`^go version go${escapeRegExp(version)}(?:\\s|$)`).test(line) : line === `v${version}`;
+  if (!ok) throw new Error(`${bin} ${args.join(" ")} reports ${JSON.stringify(line.slice(0, 200))}, not ${kind === "go" ? `go${version}` : `v${version}`}`);
+  return line;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * The environment a run's processes get: each toolchain's `bin` first on
+ * `PATH` (in name order), and for Go `GOROOT` and `GOTOOLCHAIN=local` (the
+ * pinned Go, never one it would download for a newer `go.mod`), for Node
+ * `COREPACK_ENABLE_DOWNLOAD_PROMPT=0`. No pins: `env` unchanged.
+ */
+export function toolchainEnvironment(pins: readonly ToolchainPin[], env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (pins.length === 0) return env;
+  const bins = pins.map((p) => path.join(p.dir, "bin"));
+  const rest = (env.PATH ?? "").split(path.delimiter).filter((entry) => entry !== "" && !bins.includes(path.resolve(entry)));
+  const out: NodeJS.ProcessEnv = { ...env, PATH: [...bins, ...rest].join(path.delimiter) };
+  for (const pin of pins) {
+    if (pin.name === "go") {
+      out.GOROOT = pin.dir;
+      out.GOTOOLCHAIN = "local";
+    } else if (pin.name === "node") {
+      out.COREPACK_ENABLE_DOWNLOAD_PROMPT = "0";
+    }
+  }
+  return out;
+}
+
+/**
+ * Puts the run's toolchains into this process's environment, which every
+ * process the run starts inherits (its jobs, agents, environment checks and
+ * supervisor). Each run is its own `graphloom run`/`resume` process, under a
+ * hub as well, so runs with different toolchains never share one.
+ */
+export function applyToolchains(pins: readonly ToolchainPin[], env: NodeJS.ProcessEnv = process.env): void {
+  const next = toolchainEnvironment(pins, env);
+  for (const [name, value] of Object.entries(next)) if (env[name] !== value) env[name] = value;
+}
+
+/** The directories a confined job must still read. */
+export function toolchainDirs(pins: readonly ToolchainPin[]): string[] {
+  return pins.map((p) => p.dir);
+}
+
+/** `--toolchain <name>=<version>` flags (repeatable), by name. */
+export function toolchainFlags(args: readonly string[]): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] !== "--toolchain") continue;
+    const value = args[i + 1];
+    const eq = value?.indexOf("=") ?? -1;
+    if (value === undefined || value.startsWith("--") || eq <= 0) throw new Error("--toolchain needs <name>=<version>, such as go=1.27.4");
+    const name = value.slice(0, eq);
+    const version = value.slice(eq + 1);
+    if (!TOOLCHAIN_NAME.test(name)) throw new Error(`--toolchain ${value}: ${JSON.stringify(name)} is not a toolchain name`);
+    if (!TOOLCHAIN_VERSION.test(version)) throw new Error(`--toolchain ${value}: ${JSON.stringify(version)} is not an exact version`);
+    if (Object.hasOwn(out, name)) throw new Error(`--toolchain ${name} is given twice`);
+    out[name] = version;
+    i += 1;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** A pin as one line: `go 1.27.4 (/home/me/go1.27.4)`. */
+export function describePins(pins: readonly ToolchainPin[]): string {
+  return pins.map((p) => `${p.name} ${p.version} (${p.dir})`).join(", ");
+}

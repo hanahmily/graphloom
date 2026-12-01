@@ -91,9 +91,12 @@ import {
   type StateMigrationRecord,
   type SupervisorSelectionRecord,
   type SupervisorTransitionRecord,
+  type ToolchainPin,
+  type ToolchainTransitionRecord,
   type VersionRecord,
   type VisitRecord,
 } from "./state.js";
+import { intakeToolchains, resumeToolchains, type ToolchainRequest } from "./toolchains.js";
 import { returnToGraphOnResume } from "./resume-recovery.js";
 import {
   applySupervisorPin,
@@ -206,6 +209,11 @@ export interface RunRequest {
   rehearsalGate?: IntakePin["rehearsalGate"];
   /** Called once the run's id and state directory are durable, before the first job. */
   onRunCreated?: (run: { runId: string; stateDir: string }) => void | Promise<void>;
+  /**
+   * The task's toolchains as the composition root resolved them (docs/design-toolchains.md),
+   * pinned on the run. When given, they must be exactly the task's `toolchains` at its versions.
+   */
+  toolchains?: ToolchainPin[];
   /** The GraphLoom that owns the run (docs/design-release.md §5.1), recorded in its state. */
   install?: InstallRecord;
   /**
@@ -290,6 +298,13 @@ export interface ResumeRequest {
    */
   updateExecutors?: boolean;
   /**
+   * The run's toolchains as the composition root resolved them for this resume
+   * (docs/design-toolchains.md). A difference from the pin stops the run
+   * (`toolchain pin mismatch`) unless `update` says the operator moved it, which
+   * is recorded in `toolchainTransitions`. Absent: the pins are not checked.
+   */
+  toolchains?: ToolchainRequest;
+  /**
    * `resume --upgrade` (docs/design-release.md §5.2): move the stopped run to
    * this GraphLoom first, migrating its state format and re-pinning its
    * executors. Refused, with the run unchanged, on a downgrade, a major
@@ -363,6 +378,10 @@ export interface InspectReport {
   versionHistory: VersionRecord[];
   /** Executors the operator re-pinned to installed code (`resume --update-executors`): old -> new digest at the generation it took effect. */
   executorTransitions: ExecutorTransitionRecord[];
+  /** The toolchains the run's processes get first on PATH (docs/design-toolchains.md); absent when the task declared none. */
+  toolchains?: ToolchainPin[];
+  /** Operator moves of the run's toolchains (`resume --toolchain`), oldest first. */
+  toolchainTransitions?: ToolchainTransitionRecord[];
   /** The harness the run's supervisor is pinned to, and why (§7.4); absent until something pinned it. */
   supervisorSelection?: SupervisorSelectionRecord;
   /** Operator moves of the supervisor to another harness (`resume --supervisor`), oldest first. */
@@ -452,6 +471,8 @@ export function createController(): Controller {
         request.stateRoot !== undefined ? { privateRepository: path.join(request.stateRoot, proposedRunId, PRIVATE_REPOSITORY_DIRECTORY) } : {},
       );
       const intake = request.rehearsalGate !== undefined ? { ...taskIntake, rehearsalGate: request.rehearsalGate } : taskIntake;
+      // Refused before anything is written: a run that declares toolchains never starts without exactly those.
+      const toolchains = request.toolchains !== undefined ? intakeToolchains(intake.task, request.toolchains) : undefined;
       const runId = assertSafeRunId(proposedRunId);
       const stateRoot = request.stateRoot ?? defaultStateRoot(intake.repoPath);
       return withDirectoryLock(stateRoot, `intake-${runId}.lock`, async () => {
@@ -549,6 +570,7 @@ export function createController(): Controller {
           if (choice !== undefined) state = { ...state, supervisorSelection: selectionRecord(choice.selection, state) };
           const executorCatalog = await pinExecutorCatalog(request.runner);
           if (executorCatalog !== undefined) state = { ...state, executorCatalog };
+          if (toolchains !== undefined) state = { ...state, toolchains };
           const executorGrants = await currentExecutorGrants(request.runner).catch(() => undefined);
           if (executorGrants !== undefined) state = { ...state, executorGrants };
           revisionBridge.current = state.stateRevision;
@@ -674,7 +696,7 @@ export function createController(): Controller {
     },
 
     async resume(request: ResumeRequest): Promise<RunReport> {
-      if (request.managed?.automatic === true && (request.reconciled === true || request.approval !== undefined || request.upgrade !== undefined || request.updatePlugin === true || request.updateExecutors === true || request.supervisorPin !== undefined)) {
+      if (request.managed?.automatic === true && (request.reconciled === true || request.approval !== undefined || request.upgrade !== undefined || request.updatePlugin === true || request.updateExecutors === true || request.supervisorPin !== undefined || request.toolchains?.update === true)) {
         throw new Error("automatic managed resume cannot apply operator remedies");
       }
       const stateDir = await resolveStateDir(request.runRef, request.stateRoot);
@@ -875,7 +897,27 @@ export function createController(): Controller {
         // After the switch journal settled on the old harness: a transition moves a settled binding.
         const beforeSupervisorPin = state;
         state = applySupervisorPin(state, request.supervisorPin);
-        const supervisorPinChanged = state !== beforeSupervisorPin;
+        let supervisorPinChanged = state !== beforeSupervisorPin;
+        // The run's toolchains (docs/design-toolchains.md): a difference nobody asked for stops it before it runs again.
+        const toolchainCheck = resumeToolchains(state, request.toolchains);
+        if ("blocker" in toolchainCheck) {
+          state = { ...state, status: "stopped", stopReason: "toolchain pin mismatch", blocker: boundText(toolchainCheck.blocker) };
+          if (supervisorPinChanged) await beforeManagedMutation();
+          await saveRunState(state);
+          return;
+        }
+        const toolchainsMoved = toolchainCheck.transition !== undefined;
+        if (toolchainCheck.transition !== undefined) {
+          const { toolchains: _old, ...rest } = state;
+          void _old;
+          state = {
+            ...rest,
+            ...(toolchainCheck.pins !== undefined ? { toolchains: toolchainCheck.pins } : {}),
+            toolchainTransitions: [...(state.toolchainTransitions ?? []), toolchainCheck.transition],
+          };
+          // Saved with the rest of this resume, as an operator change is.
+          supervisorPinChanged = true;
+        }
         state = await reassessAcceptedWorkspace(state);
         // §8: a retryable stop runs again; a final one surfaces the same
         // blocker until something it depends on changed.
@@ -902,6 +944,7 @@ export function createController(): Controller {
         const decided = decideResume(asStopped, {
           pluginUpdated,
           executorsUpdated,
+          ...(toolchainsMoved ? { toolchainsUpdated: true } : {}),
           ...(request.approval !== undefined ? { approval: `the operator recorded ${request.approval.decision === "approve" ? "an approval of" : "a decline of"} ${request.approval.approvalId}` } : {}),
           mark: stopMarkOf(request.hostBuild !== undefined ? { ...state, hostBuild: request.hostBuild } : state, live),
         });
@@ -1697,6 +1740,8 @@ function toInspect(state: DurableRunState): InspectReport {
     budgets: { ...state.budgets },
     versionHistory: structuredClone(state.versionHistory ?? []),
     executorTransitions: structuredClone(state.executorTransitions ?? []),
+    ...(state.toolchains !== undefined ? { toolchains: structuredClone(state.toolchains) } : {}),
+    ...(state.toolchainTransitions !== undefined ? { toolchainTransitions: structuredClone(state.toolchainTransitions) } : {}),
     ...(state.supervisorSelection !== undefined ? { supervisorSelection: structuredClone(state.supervisorSelection) } : {}),
     supervisorTransitions: structuredClone(state.supervisorTransitions ?? []),
     ...(state.install !== undefined ? { install: { ...state.install } } : {}),
@@ -1836,7 +1881,8 @@ export { admitValidation, freshEvidence } from "./admit.js";
 export { toRunView, bumpGeneration, classifyAgentResult } from "./loop.js";
 export type { ContractOutcome } from "./loop.js";
 export { loadRunState, saveRunState } from "./state.js";
-export type { DurableRunState, ExecutorTransitionRecord, HostChangeRecord, RemedyRecord, RunStatus, SupervisorOutcomeRecord, VersionRecord } from "./state.js";
+export type { DurableRunState, ExecutorTransitionRecord, HostChangeRecord, RemedyRecord, RunStatus, SupervisorOutcomeRecord, ToolchainPin, ToolchainTransitionRecord, VersionRecord } from "./state.js";
+export type { ToolchainRequest } from "./toolchains.js";
 export type { DeleteReport } from "./delete-run.js";
 export type { IntakePin, TaskConfigPin } from "./intake.js";
 export type {

@@ -803,6 +803,8 @@ function validateRemedy(remedy: HubResumeRemedy | undefined): void {
     if (booleanKeys.has(key) && typeof value === "boolean") continue;
     if (stringKeys.has(key) && typeof value === "string" && value.length > 0) continue;
     if (key === "inputs" && value && typeof value === "object" && !Array.isArray(value) && Object.values(value).every((v) => typeof v === "string")) continue;
+    if (key === "toolchains" && value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length > 0
+      && Object.entries(value).every(([name, v]) => /^[a-z][a-z0-9-]{0,31}$/.test(name) && typeof v === "string" && /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/.test(v))) continue;
     if (key === "plugin" && validPluginBundle(value)) continue;
     throw new Error(`unknown or invalid resume remedy ${key}`);
   }

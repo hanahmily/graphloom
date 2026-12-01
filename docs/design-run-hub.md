@@ -285,7 +285,7 @@ the warnings, and stdout stays the submission.
 | --- | --- |
 | Real | Every check the doctor fails: host, agents, configuration, setups and the task's (plugin, environment checks, supervisor selection, agent roles) |
 | Rehearsal, `--commands stub` (default) | The host checks and the task's plugin; the stand-ins replace the agents, supervisor, runner config and commands |
-| Rehearsal, `--commands run` | Those, and the task's environment checks, since its commands run for real |
+| Rehearsal, `--commands run` | Those, and the task's toolchains and environment checks, since its commands run for real |
 
 A failing check a rehearsal does not need is named in the passing line (`not
 needed by a rehearsal: ...`). A submit whose `--key` the hub already holds
@@ -295,7 +295,7 @@ are serialized in the hub, the endpoint's and the preflights', so concurrent
 submits wait in turn rather than fail. A passing verdict is kept in memory for
 5 minutes, keyed by the task file's bytes and path, the mode (real, rehearsal
 with stubbed or real commands) and a fingerprint of the hub's environment and
-its runner and supervisor config files; the same task submitted again in that
+its runner, supervisor and toolchains config files; the same task submitted again in that
 time is not checked twice (the line says `cached`). A failure is never kept:
 after a fix, the next submit checks again. A hub older than the preflight
 refuses the unknown field; the CLI then runs the preflight itself against
@@ -1243,8 +1243,8 @@ its memory limits; below), under
   `LANG`, `LC_ALL`, the proxy variables (`HTTP_PROXY` ... `NO_PROXY`, either
   case), and GraphLoom's own non-secret settings, named one by one, never by
   prefix (`CAPTURED_GRAPHLOOM_VARIABLES`): `GRAPHLOOM_DISABLE_AUTOUPDATE` and
-  `GRAPHLOOM_RELEASE_REPO`, `GRAPHLOOM_HOME`, `GRAPHLOOM_RUNNER_CONFIG` and
-  `GRAPHLOOM_SUPERVISOR_CONFIG`, `GRAPHLOOM_MAX_WIRE_BYTES`, the harness CLIs,
+  `GRAPHLOOM_RELEASE_REPO`, `GRAPHLOOM_HOME`, `GRAPHLOOM_RUNNER_CONFIG`,
+  `GRAPHLOOM_SUPERVISOR_CONFIG` and `GRAPHLOOM_TOOLCHAINS_CONFIG`, `GRAPHLOOM_MAX_WIRE_BYTES`, the harness CLIs,
   logins, models and timeouts (`GRAPHLOOM_CLAUDE_*`, `GRAPHLOOM_CODEX_*`,
   `GRAPHLOOM_PI_*`, but not the `*_PASS_ENV` lists), the coding agents' retry
   policy (`GRAPHLOOM_CODING_RETRY_*`) and `GRAPHLOOM_OCR_BIN`; so a profile that
@@ -1272,6 +1272,10 @@ systemctl --user daemon-reload && systemctl --user restart graphloom-hub.service
 graphloom hub status     # the environment summary
 graphloom hub doctor --task ./tasks/fix/task.yaml
 ```
+
+The captured `PATH` is every run's default. A run that needs another Go or Node
+names it in its task (`toolchains:`), and gets it first on its own processes'
+`PATH` without changing the service's ([per-run toolchains](design-toolchains.md)).
 
 Re-run it after changing the shell profile or a toolchain, and after `gh auth
 login` or a token rotation (the token file is a copy), then reload and restart

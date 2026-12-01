@@ -187,6 +187,26 @@ export interface SupervisorTransitionRecord {
   evidenceRef: string;
 }
 
+/**
+ * A toolchain the run's processes get first on `PATH` (docs/design-toolchains.md):
+ * the name and exact version the task asked for, and the directory the
+ * operator's toolchains config resolved it to. The controller pins and compares
+ * these; it never resolves or interprets one.
+ */
+export interface ToolchainPin {
+  name: string;
+  version: string;
+  dir: string;
+}
+
+/** One operator move of the run's toolchains (`resume --toolchain <name>=<version>`). */
+export interface ToolchainTransitionRecord {
+  from: ToolchainPin[];
+  to: ToolchainPin[];
+  generation: number;
+  at: string;
+}
+
 export interface ExecutorTransitionRecord {
   id: string;
   fromDigest: string;
@@ -408,6 +428,10 @@ export interface DurableRunState {
   executorGrants?: Record<string, ExecutorGrant>;
   /** Executors the operator moved onto installed code with `resume --update-executors`, oldest first. */
   executorTransitions?: ExecutorTransitionRecord[];
+  /** The toolchains pinned at intake (docs/design-toolchains.md); absent when the task declared none. */
+  toolchains?: ToolchainPin[];
+  /** Operator moves of the run's toolchains (`resume --toolchain`), oldest first. */
+  toolchainTransitions?: ToolchainTransitionRecord[];
   /**
    * Jobs the supervisor ran with the operator's `hostRepair` grant, outside the
    * run's confinement, oldest first (bounded). Recorded before the job starts.

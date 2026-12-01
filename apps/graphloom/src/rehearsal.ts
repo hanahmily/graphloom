@@ -99,6 +99,7 @@ import { hubMaintenanceRehearsalModule } from "@graphloom/executor-hub-maintenan
 import type { Runner } from "@graphloom/runner";
 import { probeHarnessCapabilities, type CapabilityProbeResult } from "./capability-probe.js";
 import { createCliRunner } from "./cli-runner.js";
+import { loadToolchainsConfig, resolveToolchains, toolchainEnvironment, type ToolchainResolution } from "./toolchains.js";
 import { loadRunnerConfig, requireRunnerConfig } from "./runner-config.js";
 import type { RunnerConfig } from "./runner-config.js";
 
@@ -324,7 +325,7 @@ async function withTaskRepository<T>(intake: Pick<TaskIntakeRead, "repository">,
 }
 
 /** The graph's environment checks in the task's repository, with the bundle root a run's checks get. */
-export async function runEnvironmentChecks(intake: Pick<IntakePin, "bundle">, definition: GraphDefinition, cwd: string): Promise<EnvironmentCheckResult[]> {
+export async function runEnvironmentChecks(intake: Pick<IntakePin, "bundle">, definition: GraphDefinition, cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<EnvironmentCheckResult[]> {
   const results: EnvironmentCheckResult[] = [];
   for (const c of definition.environment?.checks ?? []) {
     const [cmd, ...args] = c.argv;
@@ -337,7 +338,7 @@ export async function runEnvironmentChecks(intake: Pick<IntakePin, "bundle">, de
       const { stdout } = await execFileAsync(cmd, args, {
         cwd,
         timeout: c.timeoutMs ?? 10_000,
-        env: { ...process.env, [PLUGIN_ROOT_ENV]: path.resolve(intake.bundle.bundlePath) },
+        env: { ...env, [PLUGIN_ROOT_ENV]: path.resolve(intake.bundle.bundlePath) },
       });
       results.push({ id: c.id, argv: c.argv, stdout });
     } catch (err) {
@@ -347,12 +348,31 @@ export async function runEnvironmentChecks(intake: Pick<IntakePin, "bundle">, de
   return results;
 }
 
-/** What `doctor --task` needs of a task (docs/design-release.md §4.4): its plugin loaded as `check` loads it, and its environment checks. */
-export async function describeTask(taskPath: string): Promise<{ definition: GraphDefinition; config?: string; environment: EnvironmentCheckResult[] }> {
+/**
+ * What `doctor --task` needs of a task (docs/design-release.md §4.4): its plugin loaded as `check` loads it, its
+ * toolchains resolved as `run` resolves them (docs/design-toolchains.md), and its environment checks, run on the
+ * toolchains that resolved, as the run's own would be.
+ */
+export async function describeTask(taskPath: string): Promise<{ definition: GraphDefinition; config?: string; environment: EnvironmentCheckResult[]; toolchains: ToolchainResolution[] }> {
   const intake = await readTaskIntake(taskPath);
   const definition = await describeBundle(intake);
-  const environment = await withTaskRepository(intake, (repoPath) => runEnvironmentChecks(intake, definition, repoPath));
-  return { definition, ...(intake.task.config !== undefined ? { config: intake.task.config } : {}), environment };
+  const toolchains = await taskToolchainResolutions(intake.task.toolchains);
+  const pins = toolchains.flatMap((r) => ("pin" in r ? [r.pin] : []));
+  const environment = await withTaskRepository(intake, (repoPath) => runEnvironmentChecks(intake, definition, repoPath, toolchainEnvironment(pins, process.env)));
+  return { definition, ...(intake.task.config !== undefined ? { config: intake.task.config } : {}), environment, toolchains };
+}
+
+/** Each of the task's toolchains resolved against the operator's config, or why it does not resolve. */
+export async function taskToolchainResolutions(requested: Readonly<Record<string, string>> | undefined, env: NodeJS.ProcessEnv = process.env): Promise<ToolchainResolution[]> {
+  if (requested === undefined) return [];
+  let loaded: Awaited<ReturnType<typeof loadToolchainsConfig>>;
+  try {
+    loaded = await loadToolchainsConfig(env);
+  } catch (err) {
+    const problem = err instanceof Error ? err.message : String(err);
+    return Object.keys(requested).sort().map((name) => ({ name, version: requested[name]!, problem }));
+  }
+  return resolveToolchains(requested, loaded.config, loaded.file);
 }
 
 /**
@@ -450,6 +470,10 @@ export function scenarioTopologyProblems(definition: GraphDefinition, name: stri
 export async function check(taskPath: string): Promise<CheckReport> {
   const intake = await readTaskIntake(taskPath);
   const problems: string[] = [];
+  // The run resolves the same toolchains before it starts (docs/design-toolchains.md); one that does not resolve refuses it.
+  const toolchains = await taskToolchainResolutions(intake.task.toolchains);
+  for (const r of toolchains) if ("problem" in r) problems.push(`toolchains: ${r.problem}`);
+  const toolchainEnv = toolchainEnvironment(toolchains.flatMap((r) => ("pin" in r ? [r.pin] : [])), process.env);
   const definition = await describeBundle(intake);
   // The run's final budgets: the graph's defaultBudgets under the task's, checked across budgets.
   try {
@@ -559,7 +583,7 @@ export async function check(taskPath: string): Promise<CheckReport> {
   }
 
   const environmentOutputs: Record<string, string> = {};
-  for (const result of await withTaskRepository(intake, (repoPath) => runEnvironmentChecks(intake, definition, repoPath))) {
+  for (const result of await withTaskRepository(intake, (repoPath) => runEnvironmentChecks(intake, definition, repoPath, toolchainEnv))) {
     if (result.error !== undefined) problems.push(result.argv.length === 0 ? `environment check ${result.id}: empty argv` : `environment check ${result.id} failed: ${result.error}`);
     else environmentOutputs[result.id] = result.stdout ?? "";
   }

@@ -430,6 +430,15 @@ describe("bounded continuation and fairness", () => {
     await hub.resume(a.id); await hub.tick();
     expect(hub.inspect(a.id)).toMatchObject({ state: "running", automaticResumes: 0, launch: { mode: "initial", automatic: false } });
   });
+  it("accepts a toolchain move of exact versions as a resume remedy, and refuses a path or an empty one", async () => {
+    const { hub, driver } = await fixture(); const a = await accepted(hub); await hub.tick();
+    driver.finish(hub.inspect(a.id), { kind: "operator", cause: "pin-drift", evidenceRefs: [] });
+    await hub.tick();
+    await expect(hub.resume(a.id, { remedy: { toolchains: { go: "../../bin" } } })).rejects.toThrow(/invalid resume remedy toolchains/);
+    await expect(hub.resume(a.id, { remedy: { toolchains: {} } })).rejects.toThrow(/invalid resume remedy toolchains/);
+    await hub.resume(a.id, { remedy: { toolchains: { go: "1.27.4" } } }); await hub.tick();
+    expect(hub.inspect(a.id).launch?.command?.remedy).toEqual({ toolchains: { go: "1.27.4" } });
+  });
   it("carries a plugin update's bundle to the launch and records the driver's settled input", async () => {
     const { hub, driver, directory } = await fixture(); const a = await accepted(hub); await hub.tick();
     driver.finish(hub.inspect(a.id), { kind: "operator", cause: "pin-drift", evidenceRefs: [] });

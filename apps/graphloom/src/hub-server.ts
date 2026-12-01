@@ -24,6 +24,7 @@ import { hubRunEnvironment, runHubDoctor, summarizeHubEnvironment, type HubDocto
 import { environmentFingerprint, PreflightCache, preflightNote, preflightRefusal, preflightVerdict } from "./hub-preflight.js";
 import { loadRunnerConfig, runnerConfigPath } from "./runner-config.js";
 import { supervisorConfigPath } from "./supervisor-config.js";
+import { toolchainsConfigPath } from "./toolchains.js";
 import { createHubLoops, type HubLoopsOptions } from "./hub-loops.js";
 import { createContainedEvaluator } from "./loop-evaluator.js";
 import { memoryChecks, summarizeHubMemory, withMemoryChecks } from "./hub-memory.js";
@@ -188,8 +189,8 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
    */
   const checkPreflight = async (taskPath: string, rehearsal: HubRehearsal | undefined): Promise<{ ok: true; note: string } | { ok: false; verdict: ReturnType<typeof preflightVerdict>; message: string }> => {
     const runEnv = hubRunEnvironment(environment, config);
-    // Recomputed each time: a changed runner or supervisor config invalidates a cached pass.
-    const fingerprint = await environmentFingerprint(environment, [runnerConfigPath(runEnv).file, supervisorConfigPath(runEnv).file]);
+    // Recomputed each time: a changed runner, supervisor or toolchains config invalidates a cached pass.
+    const fingerprint = await environmentFingerprint(environment, [runnerConfigPath(runEnv).file, supervisorConfigPath(runEnv).file, toolchainsConfigPath(runEnv).file]);
     const key = await preflights.key(taskPath, rehearsal, fingerprint);
     const known = key !== undefined ? preflights.get(key) : undefined;
     if (known !== undefined) return { ok: true, note: preflightNote(known, true) };

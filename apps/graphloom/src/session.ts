@@ -31,6 +31,7 @@ import { CODING_AGENT_RUN_ID } from "@graphloom/executor-coding-agent";
 import { agentExecutables, confineWorker, confinementUnsupported } from "@graphloom/runner";
 import { loadRunnerConfig, type RunnerConfig } from "./runner-config.js";
 import { locateRun } from "./run-ref.js";
+import { toolchainDirs, toolchainEnvironment } from "./toolchains.js";
 import {
   launcherPaths,
   probeLauncher,
@@ -263,7 +264,11 @@ async function open(rest: string[], io: SessionIo): Promise<number> {
               .map((b) => ({ path: b.path, readOnly: true })),
           }
         : undefined;
-    const env2 = agentEnv(setup, config, env);
+    // The run's pinned toolchains (docs/design-toolchains.md), as its own agent had them.
+    const toolchains = state.toolchains ?? [];
+    const missing = toolchains.filter((t) => !existsSync(t.dir));
+    if (missing.length > 0) throw new Refused(`the run's toolchains are gone: ${missing.map((t) => `${t.name} ${t.version} (${t.dir})`).join(", ")}`);
+    const env2 = agentEnv(setup, config, toolchainEnvironment(toolchains, env));
     let confined;
     try {
       confined = confineWorker({
@@ -274,7 +279,7 @@ async function open(rest: string[], io: SessionIo): Promise<number> {
         scratchDir: scratch,
         writable: [],
         trustedWritable: [setup.store, ...stateDirs],
-        readPaths: [...agentExecutables(env), ...launcherPaths(bin), process.execPath],
+        readPaths: [...agentExecutables(env), ...launcherPaths(bin), process.execPath, ...toolchainDirs(toolchains)],
         keepUserState: true,
         ...(sandbox !== undefined ? { sandbox } : {}),
       });

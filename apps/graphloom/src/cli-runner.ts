@@ -58,6 +58,11 @@ export function createCliRunner(
    * recorded reads, touches no host, and needs no `hubMaintenance` grant (tests too).
    */
   hubMaintenanceModule?: string,
+  /**
+   * The run's toolchain directories (docs/design-toolchains.md), which confined jobs and agents read even under a
+   * sandbox that hides the home directory. Their `PATH` and variables are the process environment's, set before this.
+   */
+  toolchainDirs: readonly string[] = [],
 ): Runner {
   const fallback: Runner = {
     managed: {
@@ -76,7 +81,10 @@ export function createCliRunner(
   if (config === undefined) return fallback;
   if (config.allowUnrestricted !== true) throw new Error("CLI runner requires allowUnrestricted: true");
   // The host sockets bwrap-confined jobs and agents may still reach; none unless the operator listed them.
-  const hostSocketOptions = config.confinement?.exposeHostSockets !== undefined ? { exposeHostSockets: config.confinement.exposeHostSockets } : {};
+  const hostSocketOptions = {
+    ...(config.confinement?.exposeHostSockets !== undefined ? { exposeHostSockets: config.confinement.exposeHostSockets } : {}),
+    ...(toolchainDirs.length > 0 ? { toolchainDirs } : {}),
+  };
   const agents = new Map<HarnessName, Runner>(
     enabledHarnesses(config).map((harness) => [
       harness,

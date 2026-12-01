@@ -21,6 +21,11 @@ const BASE_ENV = new Set([
   "XDG_DATA_HOME",
   "XDG_STATE_HOME",
   "XDG_RUNTIME_DIR",
+  // The run's pinned toolchains (docs/design-toolchains.md): the Go its PATH starts with, kept from switching itself,
+  // and Corepack never stopping to ask before it fetches the package manager a repository pins.
+  "GOROOT",
+  "GOTOOLCHAIN",
+  "COREPACK_ENABLE_DOWNLOAD_PROMPT",
   // Where the runner points toolchain state when it confines the job to the run (see runner confine.ts).
   "GOENV",
   "GOCACHE",

@@ -110,6 +110,7 @@ its index entry, whose `stateDir` (with `--json`) is the run to diagnose.
 | `harness quota hit after possible effects; reconcile before resuming` | A usage limit cut a job off mid-change, and its session cannot continue | The worktree and any external state the job may have changed |
 | `job failed: ...` | An executor or agent failure | The job's evidence and the agent's output |
 | `executor pin mismatch` | Installed executor bytes changed since the run started | `inspect` and what changed (an upgrade?) |
+| `toolchain pin mismatch` | A pinned Go/Node now resolves to another directory in the toolchains config | The blocker and `inspect`'s `toolchains`; was the config edited on purpose? |
 | `pin mismatch` / plugin manifest changed | The plugin bundle changed since intake | Whether the change is intended |
 | `environment check failed` / `changed` | A tool, login or pinned file the plugin declares | `graphloom check <task.yaml>` |
 | `supervisor provider ...` | The supervisor's model provider failed (quota, auth, transient) | The remedies; the doctor's harness rows |
@@ -130,6 +131,7 @@ option that addresses it:
 | Transient failure, quota reset passed, fixed environment | `graphloom resume <run>` |
 | Partial effects reconciled by hand (you checked the worktree and external state, the user agreed) | `graphloom resume <run> --reconciled` |
 | A GraphLoom upgrade changed a built-in executor | `graphloom resume <run> --update-executors` |
+| The user moved a pinned toolchain on purpose | `graphloom resume <run> --toolchain <name>=<version>` |
 | The plugin was fixed (same graph id, nodes and edges, requirements, validator bindings) | `graphloom resume <run> --update-plugin` |
 | The run belongs to an older installed GraphLoom and should move to this one | `graphloom resume <run> --upgrade` |
 | The pinned supervisor harness is unavailable or unsuitable | `graphloom resume <run> --supervisor <harness> --reason "<why>"` |

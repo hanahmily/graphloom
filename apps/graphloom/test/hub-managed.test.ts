@@ -279,6 +279,13 @@ describe("managed operator remedy argv", () => {
     expect(parseRemedy(["resume", "run", ...remedyArgs(remedy)])).toEqual(remedy);
     expect(remedyArgs(undefined)).toEqual([]);
   });
+
+  it("carries the operator's toolchain moves to the resume as --toolchain flags (docs/design-toolchains.md)", () => {
+    const remedy = { toolchains: { go: "1.27.4", node: "24.22.3" } };
+    expect(remedyArgs(remedy)).toEqual(["--toolchain", "go=1.27.4", "--toolchain", "node=24.22.3"]);
+    expect(parseRemedy(["resume", "run", ...remedyArgs(remedy)])).toEqual(remedy);
+    expect(() => parseRemedy(["resume", "run", "--toolchain", "go=../../bin"])).toThrow(/not an exact version/);
+  });
 });
 
 describe("the launch's last log line", () => {

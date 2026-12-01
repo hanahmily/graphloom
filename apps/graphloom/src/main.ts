@@ -18,6 +18,7 @@ import { observeOwnedRun } from "./hub-observe.js";
 import { cleanupOwnedRun } from "./hub-runtime.js";
 import { approvalFlags } from "./approval-flags.js";
 import { createCliRunner } from "./cli-runner.js";
+import { applyToolchains, describePins, resolveTaskToolchains, resumeToolchainRequest, taskToolchainsOf, toolchainDirs, toolchainFlags } from "./toolchains.js";
 import { harnessRepairDeps, resolveBundlePath, resolveBundlePathForResume } from "./repair-config.js";
 import { switchModelTarget } from "./switch-model.js";
 import { check, evaluateKeptRehearsal, keptRehearsalRunner, probe, recordScenario, rehearse, rehearseManaged, rehearseStopAt, replay, resumeRehearsal } from "./rehearsal.js";
@@ -125,7 +126,7 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
     if (taskFlag !== undefined) {
       const taskPath = path.resolve(taskFlag);
       task = await describeTask(taskPath).then(
-        (t) => ({ taskPath, definition: t.definition, environment: t.environment, ...(t.config !== undefined ? { profile: taskProfile(taskPath, t.config)! } : {}) }),
+        (t) => ({ taskPath, definition: t.definition, environment: t.environment, toolchains: t.toolchains, ...(t.config !== undefined ? { profile: taskProfile(taskPath, t.config)! } : {}) }),
         (err: unknown) => ({ taskPath, environment: [], error: err instanceof Error ? err.message : String(err) }),
       );
       // Probe the enabled supervisors as run would for this task: on the models its plugin's hints put first.
@@ -213,7 +214,11 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
     const stateRoot = stateRootFlag ? path.resolve(stateRootFlag) : undefined;
     const stopHook = armStopHook(args);
     const runnerConfig = await requireRunnerConfig(process.env, (loaded) => stopHook.useConfig(loaded.notify));
-    const runner = createCliRunner(runnerConfig);
+    // docs/design-toolchains.md: resolved and put on this process's PATH before anything starts, so every process of the run inherits them.
+    const toolchains = await resolveTaskToolchains(await taskToolchainsOf(taskPath));
+    applyToolchains(toolchains);
+    if (toolchains.length > 0) console.error(`toolchains: ${describePins(toolchains)}`);
+    const runner = createCliRunner(runnerConfig, process.env, {}, undefined, undefined, undefined, undefined, toolchainDirs(toolchains));
     const config = managed && process.env.GRAPHLOOM_HUB_NO_SUPERVISOR === "1" ? undefined : await loadSupervisorConfig();
     // design-supervisor-harnesses.md §7.3: --supervisor, then the operator's select, then the plugin's
     // preference, then the operator's order; resolved once the plugin described itself, and pinned at intake.
@@ -228,6 +233,7 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
       taskPath,
       ...(managed ? { managed: managed.grant, runId: managed.grant.runId } : {}),
       install: self.record,
+      toolchains,
       onRunCreated: async ({ runId, stateDir }) => {
         crashContext = { runId, stateDir };
         // A run started in the background is found by this line (wait, stats and inspect take either).
@@ -363,7 +369,7 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
   }
 
   if (cmd === "resume") {
-    const usage = "resume <stateDir|runId> [--state-root <dir>] [--supervisor <harness> [--reason <text>]] [--upgrade] [--update-plugin] [--update-executors] [--reconciled] [--approve <id> [--input <name>=<value> ...] | --decline <id> [--reason <text>]] [--rehearsal] [--on-stop <command>]";
+    const usage = "resume <stateDir|runId> [--state-root <dir>] [--supervisor <harness> [--reason <text>]] [--upgrade] [--update-plugin] [--update-executors] [--toolchain <name>=<version> ...] [--reconciled] [--approve <id> [--input <name>=<value> ...] | --decline <id> [--reason <text>]] [--rehearsal] [--on-stop <command>]";
     if (!args[1] || args[1].startsWith("--")) await requireRunRef(args[1], usage, undefined);
     // Looked up now, awaited where the run is needed: a run that is not found still fires the stop hook as a crash.
     const located = requireRunRef(args[1], usage, flagValue(args, "--state-root"));
@@ -424,7 +430,15 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
     });
     const runnerConfig = await requireRunnerConfig(process.env, (loaded) => stopHook.useConfig(loaded.notify));
     const runRef = await located;
-    const runner = createCliRunner(runnerConfig);
+    const toolchainMoves = toolchainFlags(args);
+    const pinnedState = await loadRunState(await resolveStateDir(runRef, stateRoot ? path.resolve(stateRoot) : undefined));
+    // A finished run only reports itself; an unfinished one runs on its pinned toolchains (docs/design-toolchains.md).
+    const toolchainRequest = pinnedState.status === "succeeded" || pinnedState.status === "failed"
+      ? undefined
+      : await resumeToolchainRequest(pinnedState.toolchains ?? [], toolchainMoves);
+    applyToolchains(toolchainRequest?.pins ?? []);
+    if (toolchainRequest !== undefined && toolchainRequest.pins.length > 0) console.error(`toolchains: ${describePins(toolchainRequest.pins)}`);
+    const runner = createCliRunner(runnerConfig, process.env, {}, undefined, undefined, undefined, undefined, toolchainDirs(toolchainRequest?.pins ?? []));
     const config = managed && process.env.GRAPHLOOM_HUB_NO_SUPERVISOR === "1" ? undefined : await loadSupervisorConfig();
     const resolvedRoot = stateRoot ? path.resolve(stateRoot) : undefined;
     const supervisorFlag = flagValue(args, "--supervisor");
@@ -457,6 +471,7 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
       ...(upgrade !== undefined ? { upgrade } : {}),
       ...(args.includes("--reconciled") ? { reconciled: true } : {}),
       ...(approval !== undefined ? { approval } : {}),
+      ...(toolchainRequest !== undefined ? { toolchains: toolchainRequest } : {}),
       // The controller has no restore of its own: a run's supervisor binding
       // is restored on the harness it is pinned to, with or without a config.
       restoreSupervisor: supervisorRestore(plan.config ?? config),
@@ -520,6 +535,7 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
     const stateRootFlag = flagValue(args, "--state-root");
     if (args[1] === undefined || stateRootFlag === undefined) throw new Error("a managed rehearsal needs its task and --state-root");
     const rehearsalRoot = hubRehearsalRoot(managed.grant.hubStateDir, managed.grant.runId);
+    await rehearsalToolchains(path.resolve(args[1]), settings.commands);
     const { report, runReport, state, stopped } = await rehearseManaged(path.resolve(args[1]), {
       ...(settings.scenario !== undefined ? { scenario: settings.scenario } : {}),
       ...(settings.commands !== undefined ? { commands: settings.commands } : {}),
@@ -558,6 +574,7 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
     const taskPath = path.resolve(args[1] ?? "task.yaml");
     const scenario = flagValue(args, "--scenario");
     const commands = requireCommandsMode(args);
+    await rehearsalToolchains(taskPath, commands);
     const stopAt = flagValue(args, "--stop-at");
     if (args.includes("--stop-at")) {
       if (stopAt === undefined || stopAt.startsWith("--")) throw new Error("--stop-at needs a stage name or id");
@@ -607,6 +624,7 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
     }
     const scenario = flagValue(args, "--scenario");
     const commands = requireCommandsMode(args);
+    await rehearsalToolchains(taskPath, commands);
     const report = await probe(taskPath, {
       contract,
       ...(scenario !== undefined ? { scenario } : {}),
@@ -769,6 +787,20 @@ async function skillsCommand(args: string[]): Promise<number> {
   return 1;
 }
 
+/**
+ * A rehearsal's toolchains (docs/design-toolchains.md): put on PATH when they resolve, never pinned (a rehearsal's
+ * run is the stand-ins'). One that does not resolve refuses a rehearsal whose commands run for real, and is only
+ * noted for one whose commands are stubbed, since no command that needs it runs.
+ */
+async function rehearsalToolchains(taskPath: string, commands: "stub" | "run" | undefined): Promise<void> {
+  try {
+    applyToolchains(await resolveTaskToolchains(await taskToolchainsOf(taskPath)));
+  } catch (err) {
+    if (commands === "run") throw err;
+    console.error(`toolchains: not applied (${err instanceof Error ? err.message : String(err)}); the stubbed commands do not need them`);
+  }
+}
+
 function requireCommandsMode(args: string[]): "stub" | "run" | undefined {
   const value = flagValue(args, "--commands");
   if (value === undefined) return undefined;
@@ -825,7 +857,7 @@ Usage:
   graphloom wait <stateDir|runId> [--state-root <dir>] [--until stop|progress] [--since <cursor>] [--timeout <dur>] [--json]
   graphloom watch <stateDir|runId> [--state-root <dir>] [--dir <path>] [--until report|stop] [--timeout <dur>] [--heartbeat <dur>] [--notify <command>] [--json]
   graphloom stop <stateDir|runId> [--state-root <dir>]
-  graphloom resume <stateDir|runId> [--state-root <dir>] [--supervisor <harness> [--reason <text>]] [--upgrade] [--update-plugin] [--update-executors] [--reconciled] [--approve <id> [--input <name>=<value> ...] | --decline <id> [--reason <text>]] [--rehearsal] [--on-stop <command>]
+  graphloom resume <stateDir|runId> [--state-root <dir>] [--supervisor <harness> [--reason <text>]] [--upgrade] [--update-plugin] [--update-executors] [--toolchain <name>=<version> ...] [--reconciled] [--approve <id> [--input <name>=<value> ...] | --decline <id> [--reason <text>]] [--rehearsal] [--on-stop <command>]
   graphloom switch-model <stateDir|runId> <model> --reason <text> [--state-root <dir>]
   graphloom delete <stateDir|runId> [--state-root <dir>] [--force]
   graphloom version [--json | --root]
@@ -1003,6 +1035,18 @@ longer installed, its isolation or built-in status changed, or the installed byt
 moved past an active run-local repair of it. Accepted receipts and evidence are
 not changed. Without it, a changed executor stops the run with "executor pin
 mismatch". It combines with --update-plugin.
+
+A task may name the toolchains its run needs, by exact version, in a block:
+"toolchains:" then "  go: 1.27.4" and "  node: 24.22.3". Each is resolved through
+the operator's toolchains config (~/.config/graphloom/toolchains.json, or
+$GRAPHLOOM_TOOLCHAINS_CONFIG: {"go": {"1.27.4": "~/go1.27.4"}, "node": {...}}),
+whose binary must report that version, and pinned on the run; every process of
+the run gets its bin first on PATH (Go also GOROOT and GOTOOLCHAIN=local, Node
+COREPACK_ENABLE_DOWNLOAD_PROMPT=0). check and doctor --task resolve them; an
+unconfigured version refuses the run, naming the configured ones. A resume runs on
+the pin: a directory that changed stops it with "toolchain pin mismatch".
+Resume --toolchain <name>=<version> (repeatable) moves the pin, recorded in the
+run as a transition (docs/design-toolchains.md).
 
 Installed releases own their runs (docs/design-release.md §5): a run belongs to
 the version that created it. resume, stop, wait, inspect, stats, replay,

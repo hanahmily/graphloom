@@ -12,6 +12,7 @@ import { boundedText, materializeHubTask } from "./hub-input.js";
 import { verifyHubExecutionInput } from "./hub-runtime.js";
 import { hubRequest } from "./hub-client.js";
 import { approvalFlags } from "./approval-flags.js";
+import { toolchainFlags } from "./toolchains.js";
 import { dropStandInVariables, rehearsalArgs } from "./hub-rehearsal.js";
 
 export interface ManagedExecution {
@@ -194,6 +195,7 @@ export function remedyArgs(remedy: HubResumeRemedy | undefined): string[] {
     ...(remedy.approve ? ["--approve", remedy.approve] : []), ...(remedy.decline ? ["--decline", remedy.decline] : []),
     ...(remedy.supervisor ? ["--supervisor", remedy.supervisor] : []), ...(remedy.reason ? ["--reason", remedy.reason] : []),
     ...Object.entries(remedy.inputs ?? {}).flatMap(([key, value]) => ["--input", `${key}=${value}`]),
+    ...Object.entries(remedy.toolchains ?? {}).flatMap(([name, version]) => ["--toolchain", `${name}=${version}`]),
   ];
 }
 
@@ -208,6 +210,7 @@ export function parseRemedy(args: string[]): HubResumeRemedy | undefined {
   const approval = approvalFlags(args);
   const supervisor = value("--supervisor");
   const reason = value("--reason");
+  const toolchains = toolchainFlags(args);
   if (approval && supervisor && reason) throw new Error("--reason cannot answer both approval and supervisor transition");
   const result: HubResumeRemedy = {
     ...(args.includes("--reconciled") ? { reconciled: true } : {}), ...(args.includes("--update-plugin") ? { updatePlugin: true } : {}),
@@ -216,6 +219,7 @@ export function parseRemedy(args: string[]): HubResumeRemedy | undefined {
     ...(value("--decline") !== undefined ? { decline: value("--decline")! } : {}),
     ...(approval?.inputs !== undefined ? { inputs: approval.inputs } : {}),
     ...(supervisor !== undefined ? { supervisor } : {}), ...(reason !== undefined ? { reason } : {}),
+    ...(toolchains !== undefined ? { toolchains } : {}),
   };
   return Object.keys(result).length ? result : undefined;
 }
