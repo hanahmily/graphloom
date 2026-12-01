@@ -267,7 +267,6 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     protectedDirectories: runtimeProtectedDirectories(),
     evaluate: options.loopEvaluate ?? createContainedEvaluator({ runContained: driver.runContained?.bind(driver), environment, config }),
     submit: submitLoopRun,
-    env: environment,
     // The runner config the hub's runs use, read at each use so an edited map is seen by the next tick.
     repositories: async () => (await loadRunnerConfig(hubRunEnvironment(environment, config)))?.repositories ?? {},
     captureInput: (file, rehearsal) => options.captureInput?.(file, rehearsal) ?? captureHubInput(file, config, process.env, rehearsal),
