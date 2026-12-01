@@ -634,6 +634,91 @@ describe("the issue-fix plugin's bundled open-code-review (§2.3, §2.8, §6 ste
   }, 120_000);
 });
 
+describe("the npm cache check of step 8.6's offline install (§6 \"Offline npm installs\")", () => {
+  const integrityOf = (name: string) => `sha512-${createHash("sha512").update(name).digest("base64")}`;
+  const pkg = (name: string, version: string, extra: Record<string, unknown> = {}) => ({ version, resolved: `https://registry.npmjs.org/${name}/-/x-${version}.tgz`, integrity: integrityOf(name), dev: true, ...extra });
+  /** A lockfile shaped like the hello plugin's: the in-repo SDK linked, vite's rolldown with per-platform bindings. */
+  const lockfile = JSON.stringify({
+    name: "@graphloom/plugin-hello",
+    lockfileVersion: 3,
+    packages: {
+      "": { name: "@graphloom/plugin-hello", dependencies: { "@graphloom/sdk": "file:../../../packages/sdk" }, devDependencies: { vitest: "^4.1.12" } },
+      "../../../packages/sdk": { name: "@graphloom/sdk", version: "0.2.0" },
+      "node_modules/@graphloom/sdk": { resolved: "../../../packages/sdk", link: true },
+      "node_modules/vite": pkg("vite", "8.3.7"),
+      "node_modules/rolldown": pkg("rolldown", "1.2.18"),
+      "node_modules/@rolldown/binding-linux-x64-gnu": pkg("@rolldown/binding-linux-x64-gnu", "1.2.18", { optional: true, os: ["linux"], cpu: ["x64"], libc: ["glibc"] }),
+      "node_modules/@rolldown/binding-linux-x64-musl": pkg("@rolldown/binding-linux-x64-musl", "1.2.18", { optional: true, os: ["linux"], cpu: ["x64"], libc: ["musl"] }),
+      "node_modules/@rolldown/binding-darwin-arm64": pkg("@rolldown/binding-darwin-arm64", "1.2.18", { optional: true, os: ["darwin"], cpu: ["arm64"] }),
+      "node_modules/fsevents": pkg("fsevents", "2.3.3", { optional: true, os: ["darwin"] }),
+    },
+  });
+  const needed = ["vite", "rolldown", "@rolldown/binding-linux-x64-gnu"];
+  const fix = "Run scripts/release/warm-caches.sh (with network, and the same npm_config_cache) to fill it";
+  const what = "step 8.6's npm i --offline of the external hello plugin";
+
+  /** A temporary npm cache with these packages' content, and an index entry for every package (npm keeps one after its content is gone). */
+  async function cacheWith(packages: string[]): Promise<{ cache: string; lock: string }> {
+    const dir = await tempDir();
+    const cache = path.join(dir, "npm-cache");
+    const { cachedContentPath } = (await import(path.join(scripts, "npm-cache.mjs"))) as { cachedContentPath: (cache: string, integrity: string) => string };
+    for (const name of packages) {
+      const file = cachedContentPath(cache, integrityOf(name));
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, name);
+    }
+    const index = path.join(cache, "_cacache", "index-v5", "00", "00");
+    await mkdir(index, { recursive: true });
+    await writeFile(path.join(index, "entries"), needed.map((n) => `make-fetch-happen:request-cache:https://registry.npmjs.org/${n}/-/x.tgz\n`).join(""));
+    const lock = path.join(dir, "package-lock.json");
+    await writeFile(lock, lockfile);
+    return { cache, lock };
+  }
+  const check = (lock: string, cache: string) => script("npm-cache.mjs", ["check", "--lockfile", lock, "--cache", cache, "--platform", "linux-x64-glibc", "--for", what, "--fix", fix]);
+
+  it("passes a cache holding every package the lockfile installs on linux-x64-glibc, whatever it lacks for other platforms", async () => {
+    const { cache, lock } = await cacheWith(needed);
+    const r = check(lock, cache);
+    expect(r.stderr).toBe("");
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(`npm cache ${cache} holds every package ${lock} installs on linux-x64-glibc`);
+  });
+
+  it("fails, naming the package and the fix, when a tarball's index entry is left but its content is gone", async () => {
+    const { cache, lock } = await cacheWith(["rolldown", "@rolldown/binding-linux-x64-gnu"]);
+    const r = check(lock, cache);
+    expect(r.status).toBe(1);
+    expect(r.stderr.trim()).toBe(
+      `the npm cache ${cache} lacks 1 package(s) that ${what} installs on linux-x64-glibc, so it would fail with ENOTCACHED: vite@8.3.7. ${fix}, or add them with npm cache add 'vite@8.3.7'`,
+    );
+  });
+
+  it("fails, naming every package, on an empty cache", async () => {
+    const { lock } = await cacheWith([]);
+    const empty = path.join(path.dirname(lock), "empty-cache");
+    const r = check(lock, empty);
+    expect(r.status).toBe(1);
+    expect(r.stderr.trim()).toBe(
+      `the npm cache ${empty} lacks 3 package(s) that ${what} installs on linux-x64-glibc, so it would fail with ENOTCACHED: vite@8.3.7, rolldown@1.2.18, @rolldown/binding-linux-x64-gnu@1.2.18. ${fix}, or add them with npm cache add 'vite@8.3.7' 'rolldown@1.2.18' '@rolldown/binding-linux-x64-gnu@1.2.18'`,
+    );
+  });
+
+  it("asks, of the shipped hello plugin's lockfile, for its registry packages on linux-x64-glibc only, never the linked SDK", async () => {
+    const { missingFromNpmCache } = (await import(path.join(scripts, "npm-cache.mjs"))) as { missingFromNpmCache: (text: string, cache: string, platform: { os: string; cpu: string; libc?: string }) => string[] };
+    const text = await readFile(path.join(repoRoot, "examples", "plugins", "hello", "package-lock.json"), "utf8");
+    const asked = missingFromNpmCache(text, path.join(await tempDir(), "none"), { os: "linux", cpu: "x64", libc: "glibc" });
+    expect(asked).toContain(`vite@${JSON.parse(text).packages["node_modules/vite"].version}`);
+    expect(asked.some((p) => p.startsWith("@graphloom/"))).toBe(false);
+    expect(asked.filter((p) => /musl|darwin|win32|android|arm64|fsevents/.test(p))).toEqual([]);
+  });
+
+  it("refuses a malformed platform and a missing lockfile or cache", async () => {
+    expect(script("npm-cache.mjs", ["check", "--lockfile", "x"]).stderr).toContain("usage: npm-cache.mjs check");
+    const { cache, lock } = await cacheWith(needed);
+    expect(script("npm-cache.mjs", ["check", "--lockfile", lock, "--cache", cache, "--platform", "linux-x64-gnu"]).stderr).toContain("--platform must look like linux-x64-glibc");
+  });
+});
+
 describe("scripts/release.sh", () => {
   const releaseSh = path.join(repoRoot, "scripts", "release.sh");
 

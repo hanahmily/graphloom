@@ -810,6 +810,65 @@ describe("release.sh build's work directory (§6 R5)", () => {
   }, 60_000);
 });
 
+describe("release.sh build's npm cache check (§6 \"Offline npm installs\")", () => {
+  const integrityOf = (name: string) => `sha512-${createHash("sha512").update(name).digest("base64")}`;
+
+  /**
+   * The fixture made buildable with no network: its pinned Node is this Node with its npm, packed as a runtime
+   * tarball into a release Node cache (XDG_CACHE_HOME) whose digest the committed release/node.json pins; and
+   * the hello plugin's lockfile gains a registry package, vite, which step 8.6's offline install would fetch.
+   */
+  async function buildable(fx: Fixture): Promise<NodeJS.ProcessEnv> {
+    const name = `node-v${process.versions.node}-linux-x64`;
+    const runtime = path.join(fx.base, "runtime", name);
+    await cp(fx.nodeDir, runtime, { recursive: true, verbatimSymlinks: true });
+    const cacheHome = path.join(fx.base, "xdg-cache");
+    const nodeCache = path.join(cacheHome, "graphloom-release", "node");
+    await mkdir(nodeCache, { recursive: true });
+    const tarball = path.join(nodeCache, `${name}.tar.xz`);
+    must(spawnSync("tar", ["-cJf", tarball, "-C", path.dirname(runtime), name], { encoding: "utf8" }), "tar");
+    await writeJson(path.join(fx.repo, "release", "node.json"), { version: process.versions.node, platform: "linux-x64", sha256: sha256(readFileSync(tarball)) });
+    const lockFile = path.join(fx.repo, "examples/plugins/hello/package-lock.json");
+    const lock = JSON.parse(readFileSync(lockFile, "utf8"));
+    lock.packages["node_modules/vite"] = { version: "8.3.7", resolved: "https://registry.npmjs.org/vite/-/vite-8.3.7.tgz", integrity: integrityOf("vite"), dev: true };
+    lock.packages["node_modules/@rolldown/binding-darwin-arm64"] = { version: "1.2.18", resolved: "https://registry.npmjs.org/x.tgz", integrity: integrityOf("darwin"), dev: true, optional: true, os: ["darwin"], cpu: ["arm64"] };
+    await writeJson(lockFile, lock);
+    fx.git("add", "-A");
+    fx.git("commit", "-q", "-m", "buildable");
+    return { XDG_CACHE_HOME: cacheHome };
+  }
+
+  it.runIf(process.platform === "linux" && process.arch === "x64")(
+    "fails before the gate, naming the package and the warm command, when the npm cache lacks one; passes on to the gate when it holds it",
+    async () => {
+      const fx = await makeFixture();
+      const extra = await buildable(fx);
+      // A cache npm has an index entry for vite in, but not its content: the case the check exists for.
+      const cache = path.join(fx.base, "check-cache");
+      await mkdir(path.join(cache, "_cacache", "index-v5", "00", "00"), { recursive: true });
+      await writeFile(path.join(cache, "_cacache", "index-v5", "00", "00", "entries"), "make-fetch-happen:request-cache:https://registry.npmjs.org/vite/-/vite-8.3.7.tgz\n");
+      let r = fx.releaseSh(["build", "0.0.0", "--unsigned", "--out", path.join(fx.base, "out-gap")], { ...extra, npm_config_cache: cache });
+      const said = r.stdout + r.stderr;
+      expect(r.status, said).toBe(1);
+      expect(said).toContain(
+        `the npm cache ${cache} lacks 1 package(s) that step 8.6's npm i --offline of the external hello plugin installs on linux-x64-glibc, so it would fail with ENOTCACHED: vite@8.3.7. Run scripts/release/warm-caches.sh (with network, and the same npm_config_cache) to fill it, or add them with npm cache add 'vite@8.3.7'`,
+      );
+      expect(said).toContain("release.sh: the npm cache cannot install the external plugin offline");
+      expect(readFileSync(fx.gateLog, "utf8")).toBe("");
+
+      // The same cache once vite's content is in it: the check passes and the gate runs.
+      const hex = Buffer.from(integrityOf("vite").slice("sha512-".length), "base64").toString("hex");
+      const content = path.join(cache, "_cacache", "content-v2", "sha512", hex.slice(0, 2), hex.slice(2, 4), hex.slice(4));
+      await mkdir(path.dirname(content), { recursive: true });
+      await writeFile(content, "vite");
+      r = fx.releaseSh(["build", "0.0.0", "--unsigned", "--out", path.join(fx.base, "out-warm")], { ...extra, npm_config_cache: cache });
+      expect(r.stdout + r.stderr).toMatch(/npm cache .* holds every package .*examples\/plugins\/hello\/package-lock\.json installs on linux-x64-glibc/);
+      expect(readFileSync(fx.gateLog, "utf8")).toContain("build ");
+    },
+    240_000,
+  );
+});
+
 const ASSET_NAMES = ["graphloom-0.1.0-linux-x64.tar.gz", "graphloom-sdk-0.1.0.tgz", "release.json", "install.sh", "SHA256SUMS", "SHA256SUMS.sig"];
 
 describe("release.sh publish (§6 steps 9-10)", () => {
