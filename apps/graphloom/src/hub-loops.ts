@@ -519,9 +519,8 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       throw error;
     }
   }
-  /** The repository again, at a tick: the same source must still resolve to the path recorded at add. Returns the reason the tick is blocked, or undefined. */
   /**
-   * The loop's declared toolchains resolved against the operator's toolchains config, as `task check` does; the message when one does
+   * The loop's declared toolchains resolved against the operator's toolchains config, as `graphloom check` does; the message when one does
    * not resolve (an unmapped version lists the mapped ones), undefined when all do or none is declared. Resolved dirs are never stored:
    * the pin is made at the run's intake.
    */
@@ -535,6 +534,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     }
   }
 
+  /** The repository again, at a tick: the same source must still resolve to the path recorded at add. Returns the reason the tick is blocked, or undefined. */
   async function checkRecordedRepository(record: CaptureRecord, definition: LoopDefinition, profileText: string): Promise<string | undefined> {
     const recorded = record.repository;
     if (recorded === undefined) return undefined;

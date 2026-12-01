@@ -162,7 +162,7 @@ describe("a loop with toolchains", () => {
     const report = await w.tick();
     expect(report.rehearsal).toBe(true);
     expect(report.submissions).toHaveLength(1);
-    const found = w.hub.lookupKey(KEY("a").replace("loop:", "loop:"), true)!;
+    const found = w.hub.lookupKey(KEY("a"), true)!;
     expect(parseTaskYaml(await readFile(w.hub.inspect(found.id).input.taskPath, "utf8")).toolchains).toEqual(TOOLCHAINS);
   });
 

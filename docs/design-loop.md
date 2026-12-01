@@ -202,10 +202,12 @@ The tick builds the task from it.
 map of name to exact version (`go: "1.27.4"`), the shape a task file's
 `toolchains:` block has once parsed ([per-run toolchains](design-toolchains.md)).
 It is validated with the task file's own name and version rules (a lower-case
-name; an exact version, so no range and no path; a string; at least one and at
-most eight; the two regular expressions are shared in effect and a test keeps
-them equal). The hub resolves them against the operator's toolchains config
-(`~/.config/graphloom/toolchains.json`) the way `graphloom check` does, at `loop
+name; an exact version, so no range and no path; a string; the two regular
+expressions are shared in effect and a test keeps them equal) and, for the
+loop only, at least one and at most eight entries. The hub process resolves them
+against the operator's toolchains config (`~/.config/graphloom/toolchains.json`,
+or the file `GRAPHLOOM_TOOLCHAINS_CONFIG` names, in the hub service's
+environment, not the shell's) the way `graphloom check` does, at `loop
 add`, at `loop enable` (any mode) and at every tick, dry runs included: a version
 the config does not map is refused (add, enable) or blocks the tick, with the
 mapped versions listed, before the evaluator runs and with nothing submitted. The

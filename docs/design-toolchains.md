@@ -174,8 +174,13 @@ through `composeLoopTask` only, so a candidate's text can never write or alter i
 A loop profile does not declare versions: the profile belongs to the graph, and
 choosing toolchains stays the operator's call, as for a task.
 
-The hub resolves the declared toolchains against the operator's config (section 3)
-at `loop add`, at `loop enable` and at every tick, dry runs included. An unmapped
+The hub process resolves the declared toolchains against the operator's config
+(section 3, read from the hub service's environment: its `HOME` and
+`GRAPHLOOM_TOOLCHAINS_CONFIG`, which `environment.conf` can carry, not the shell's;
+the runs it launches inherit the same environment, so the checks and the intake
+pin agree) at `loop add`, at `loop enable` (every mode, stricter than a rehearsal
+submitted by hand, which only notes an unresolved toolchain) and at every tick,
+dry runs included. An unmapped
 version is refused, or blocks the tick before anything is submitted, with the
 mapped versions listed; a toolchain removed after add therefore stops the loop
 rather than starting runs that would be refused at intake. The loop capture records
