@@ -6,12 +6,13 @@ import { createHash, randomBytes } from "node:crypto";
 import { copyFile, lstat, mkdir, readFile, readdir, readlink, realpath, rmdir, symlink, unlink } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { IntakeError, parseTaskYaml } from "@graphloom/controller";
+import { IntakeError, parseTaskYaml, TOOLCHAIN_NAME, TOOLCHAIN_VERSION } from "@graphloom/controller";
 import { atomicWrite, expandTaskRequest, hasControlCharacter, LoopDefinitionError, LoopStore, mapHubState, nextDue, nextTickAfter, parseLoopDefinition, runKey, TaskRequestError, tickDecisions, type Decision, type EvaluateOutcome, type LoopDefinition, type TickResult } from "@graphloom/loop";
 import type { HubInput, HubKeyLookup, HubRehearsal } from "@graphloom/sdk";
 import { HubHttpError } from "./hub-client.js";
 import { appendDecisionLog, clip, KEPT_TICK_FILES, MAX_LOG_LINE_BYTES, MAX_LOGGED_DECISIONS, prepareTicksDirectory, readDecisionLog, readTickFile, removeTickFile, TICK_ID, UnsafeLoopDirectoryError, writeTickFile } from "./loop-log.js";
 import { loopManifest } from "./loop-cli.js";
+import { resolveTaskToolchains, ToolchainError } from "./toolchains.js";
 import { readRegularFile, UnreadableFileError } from "./safe-read.js";
 import { composeTask, loadBundle, Refused, resolveProfile } from "./task-new.js";
 
@@ -216,6 +217,8 @@ export interface HubLoopsOptions {
    * has no `repo` of its own (docs/design-loop.md section 6). Read again at every tick. Absent: no map.
    */
   repositories?: () => Promise<Record<string, string>>;
+  /** The environment the toolchains config is found in (its `HOME` and `GRAPHLOOM_TOOLCHAINS_CONFIG`); the hub's own by default. */
+  env?: NodeJS.ProcessEnv;
   /** Directories no task repository may be inside, besides `directory` (the hub's own, e.g. its socket's). */
   protectedDirectories?: string[];
   /** Test seam: called after each step of a live start (`intent`, `task`, `captured`, `submitted`, `started`); a throw there stops the tick as a crash at that point would. */
@@ -476,6 +479,7 @@ function widenings(old: { record: CaptureRecord; definition: LoopDefinition }, n
   if (a.profile !== b.profile) changed.push("the profile name");
   if (old.record.profile.digest !== next.record.profile.digest) changed.push("the profile contents");
   if (JSON.stringify([a.task?.request, a.task?.grants?.sourceRepair, a.task?.grants?.validatorSubstitution]) !== JSON.stringify([b.task?.request, b.task?.grants?.sourceRepair, b.task?.grants?.validatorSubstitution])) changed.push("the task");
+  if (JSON.stringify(Object.entries(a.task?.toolchains ?? {}).sort()) !== JSON.stringify(Object.entries(b.task?.toolchains ?? {}).sort())) changed.push("the task's toolchains");
   if (a.sink !== b.sink) changed.push("sink");
   if (b.everyMs < a.everyMs) changed.push("every (shorter)");
   for (const limit of ["maxStartsPerTick", "maxLiveRuns", "maxStartsPerDay"] as const) if (b.limits[limit] > a.limits[limit]) changed.push(`${limit} (raised)`);
@@ -515,6 +519,21 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       throw error;
     }
   }
+  /**
+   * The loop's declared toolchains resolved against the operator's toolchains config, as `graphloom check` does; the message when one does
+   * not resolve (an unmapped version lists the mapped ones), undefined when all do or none is declared. Resolved dirs are never stored:
+   * the pin is made at the run's intake.
+   */
+  async function toolchainProblem(definition: LoopDefinition): Promise<string | undefined> {
+    const declared = definition.task?.toolchains;
+    if (declared === undefined) return undefined;
+    try { await resolveTaskToolchains(declared, options.env ?? process.env); return undefined; }
+    catch (error) {
+      if (error instanceof ToolchainError) return `toolchains: ${error.message}`;
+      throw error;
+    }
+  }
+
   /** The repository again, at a tick: the same source must still resolve to the path recorded at add. Returns the reason the tick is blocked, or undefined. */
   async function checkRecordedRepository(record: CaptureRecord, definition: LoopDefinition, profileText: string): Promise<string | undefined> {
     const recorded = record.repository;
@@ -841,7 +860,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     const task = definition.task!;
     try {
       const request = expandTaskRequest(task.request, { key: decision.subject, args: decision.taskArgs });
-      return { ok: true, text: composeLoopTask({ graph: definition.graph, request, config: "profile.json", ...(record.repository !== undefined ? { repo: TASK_REPOSITORY_LINK } : {}), ...(task.grants !== undefined ? { grants: task.grants } : {}) }) };
+      return { ok: true, text: composeLoopTask({ graph: definition.graph, request, config: "profile.json", ...(record.repository !== undefined ? { repo: TASK_REPOSITORY_LINK } : {}), ...(task.grants !== undefined ? { grants: task.grants } : {}), ...(task.toolchains !== undefined ? { toolchains: task.toolchains } : {}) }) };
     } catch (error) {
       if (error instanceof TaskRequestError || error instanceof Refused) return { ok: false, reason: clip(`unsafe candidate: ${error.message}`) };
       throw error;
@@ -1019,11 +1038,17 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     if (unsafe === undefined && bundle !== undefined && bundle.manifestDigest === record.bundle.manifestDigest && recoveryFailed === undefined && record.repository !== undefined) {
       repositoryBlock = await readFile(path.join(directory, "profile.json"), "utf8").then((text) => checkRecordedRepository(record, definition, text), (error: unknown) => `repository: the captured profile cannot be read: ${error instanceof Error ? error.message : String(error)}`);
     }
+    // The declared toolchains must still resolve: every tick, dry-run included, asks again (the pin itself is made at each run's intake).
+    let toolchainBlock: string | undefined;
+    if (unsafe === undefined && bundle !== undefined && bundle.manifestDigest === record.bundle.manifestDigest && recoveryFailed === undefined && repositoryBlock === undefined) {
+      toolchainBlock = await toolchainProblem(definition);
+    }
     if (unsafe !== undefined) result = { kind: "blocked", reason: unsafe };
     else if (bundle === undefined) result = { kind: "blocked", reason: "bundle missing" };
     else if (bundle.manifestDigest !== record.bundle.manifestDigest) result = { kind: "blocked", reason: "bundle changed since add (loop add --replace to accept)" };
     else if (recoveryFailed !== undefined) result = { kind: "blocked", reason: recoveryFailed };
     else if (repositoryBlock !== undefined) result = { kind: "blocked", reason: repositoryBlock };
+    else if (toolchainBlock !== undefined) result = { kind: "blocked", reason: clip(toolchainBlock) };
     else {
       let outcome: EvaluateOutcome | undefined;
       try {
@@ -1103,7 +1128,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
   }
 
   /** The control file rewritten (atomically) when `change` returns a new control; refused for an incomplete loop and while a tick is in flight. */
-  async function setControl(name: string, change: (loaded: Extract<Loaded, { kind: "complete" }>) => LoopControl): Promise<LoopStatusReply> {
+  async function setControl(name: string, change: (loaded: Extract<Loaded, { kind: "complete" }>) => LoopControl | Promise<LoopControl>): Promise<LoopStatusReply> {
     const directory = checkedName(name);
     return withLock(name, async () => {
       const loaded = await load(name);
@@ -1112,7 +1137,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       // Refused, not waited for: a tick can take minutes, and a change that lands halfway would not be the one the tick started under.
       if (inflight.has(name)) return bad(`loop ${name} has a tick in flight (${inflight.get(name)!.tickId}); change it when the tick has finished`, 409);
       pendingDisable.delete(name);
-      const control = change(loaded);
+      const control = await change(loaded);
       if (control.enabled !== loaded.control.enabled || control.mode !== loaded.control.mode) await atomicWrite(path.join(directory, "loop.json"), `${JSON.stringify(control, null, 2)}\n`);
       const stored = await load(name);
       if (stored.kind !== "complete") return bad(`loop ${name} was written but does not read back: ${stored.kind === "incomplete" ? stored.reason : "absent"}`, 500);
@@ -1320,9 +1345,11 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     },
 
     async enableLoop(name, enableOptions) {
-      return setControl(name, ({ definition, control }) => {
+      return setControl(name, async ({ definition, control }) => {
         if (enableOptions.dryRun && enableOptions.rehearsal === true) bad("--dry-run and --rehearsal exclude each other: a loop is live, dry-run or rehearsal");
         if (!enableOptions.dryRun && definition.task === undefined) bad(`loop ${name} has no task template (task.request in its definition), so it cannot run live or as a rehearsal; enable it with --dry-run, or add a task and add the loop again with --replace`, 409);
+        const unresolved = await toolchainProblem(definition);
+        if (unresolved !== undefined) bad(`loop ${name} cannot be enabled: ${unresolved}`, 409);
         return { ...control, enabled: true, mode: enableOptions.dryRun ? "dry-run" : enableOptions.rehearsal === true ? "rehearsal" : "live" };
       });
     },
@@ -1413,6 +1440,9 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           try { repository = await resolveRepository(definition, loopDir, profileValue); }
           catch (error) { if (error instanceof Refused) return bad(`graph ${definition.graph} needs a repository: ${error.message}`); throw error; }
         }
+
+        const unresolved = await toolchainProblem(definition);
+        if (unresolved !== undefined) return bad(`loop ${name}: ${unresolved}`);
 
         const record: CaptureRecord = {
           schema: LOOP_RECORD_SCHEMA,
@@ -1508,31 +1538,47 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
 }
 
 /**
- * The task.yaml text for a loop's submission: graph, an optional config, the grants and the request, written so that
+ * The task.yaml text for a loop's submission: graph, an optional config, the grants, the toolchains and the request, written so that
  * intake reads back exactly these fields. The request is one line of printable text (a control character is refused), and
  * it is quoted or written as a block scalar by `composeTask`; the result is parsed again and must hold the expected
  * fields and nothing else, with the request equal to the input. Never build a task by string concatenation.
  */
-export function composeLoopTask(input: { graph: string; request: string; config?: string; repo?: string; grants?: { sourceRepair?: boolean; validatorSubstitution?: boolean } }): string {
-  const { graph, request, config, repo, grants } = input;
+export function composeLoopTask(input: { graph: string; request: string; config?: string; repo?: string; grants?: { sourceRepair?: boolean; validatorSubstitution?: boolean }; toolchains?: Record<string, string> }): string {
+  const { graph, request, config, repo, grants, toolchains } = input;
   if (!NAME.test(graph)) throw new Refused(`graph ${JSON.stringify(graph)} is not a plain graph id`);
   if (hasControlCharacter(request)) throw new Refused("the request contains a control character (a newline would let it write task fields)");
   if (config !== undefined && (config === "" || config.trim() !== config || hasControlCharacter(config))) throw new Refused("the config must name one file, as plain text");
   if (repo !== undefined && repo !== TASK_REPOSITORY_LINK) throw new Refused(`the repository must be the task's own link ${JSON.stringify(TASK_REPOSITORY_LINK)}`);
   let text = composeTask(graph, repo, config, { request });
+  // The blocks go before `request`, which is last; nothing a candidate supplies is in them.
+  const blocks: string[] = [];
   if (grants !== undefined) {
     const lines = ["grants:", ...(["sourceRepair", "validatorSubstitution"] as const).filter((key) => grants[key] !== undefined).map((key) => `  ${key}: ${grants[key] === true}`)];
+    if (lines.length > 1) blocks.push(...lines);
+  }
+  if (toolchains !== undefined) {
+    const names = Object.keys(toolchains).sort();
+    if (names.length === 0) throw new Refused("toolchains names none");
+    for (const name of names) if (!TOOLCHAIN_NAME.test(name) || typeof toolchains[name] !== "string" || !TOOLCHAIN_VERSION.test(toolchains[name]!)) throw new Refused(`toolchain ${JSON.stringify(name)} is not a name with an exact version`);
+    blocks.push("toolchains:", ...names.map((name) => `  ${name}: ${toolchains[name]}`));
+  }
+  if (blocks.length > 0) {
     const at = text.indexOf("\nrequest:");
-    if (lines.length > 1) text = `${text.slice(0, at + 1)}${lines.join("\n")}\n${text.slice(at + 1)}`;
+    text = `${text.slice(0, at + 1)}${blocks.join("\n")}\n${text.slice(at + 1)}`;
   }
   const parsed = parseTaskYaml(text);
   const expected: Record<string, unknown> = {
     graph, ...(repo !== undefined ? { repo } : {}), ...(config !== undefined ? { config } : {}), request,
     ...(grants !== undefined && (grants.sourceRepair !== undefined || grants.validatorSubstitution !== undefined) ? { grants: { sourceRepair: grants.sourceRepair ?? false, validatorSubstitution: grants.validatorSubstitution ?? false } } : {}),
+    ...(toolchains !== undefined ? { toolchains: sorted(toolchains) } : {}),
   };
   const a = parsed as unknown as Record<string, unknown>;
-  if (Object.keys(a).sort().join() !== Object.keys(expected).sort().join() || Object.keys(expected).some((key) => JSON.stringify(a[key]) !== JSON.stringify(expected[key]))) {
-    throw new Refused("the task cannot be written so that intake reads back exactly the graph, repository link, config, grants and request given");
+  if (Object.keys(a).sort().join() !== Object.keys(expected).sort().join() || Object.keys(expected).some((key) => JSON.stringify(key === "toolchains" ? sorted(a[key]) : a[key]) !== JSON.stringify(expected[key]))) {
+    throw new Refused("the task cannot be written so that intake reads back exactly the graph, repository link, config, grants, toolchains and request given");
   }
   return text;
+}
+
+function sorted(value: unknown): unknown {
+  return value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1))) : value;
 }

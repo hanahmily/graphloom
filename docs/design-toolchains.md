@@ -163,3 +163,27 @@ bwrap-sandboxed command only when the runner was given it; the pin at intake, th
 `toolchain pin mismatch` on resume and a `--toolchain` transition; `check` and
 `doctor --task`; and two hub submissions on different toolchains whose checks run
 at the same time.
+
+## 8. Loops
+
+A [loop](design-loop.md) declares its toolchains in its definition's `task` block
+(`"toolchains": { "go": "1.27.4", "node": "24.22.3" }`, a map of name to exact
+version, validated with the task file's name and version rules), and every task
+the loop composes carries them as the `toolchains:` block of section 2, written
+through `composeLoopTask` only, so a candidate's text can never write or alter it.
+A loop profile does not declare versions: the profile belongs to the graph, and
+choosing toolchains stays the operator's call, as for a task.
+
+The hub process resolves the declared toolchains against the operator's config
+(section 3, read from the hub service's environment: its `HOME` and
+`GRAPHLOOM_TOOLCHAINS_CONFIG`, which `environment.conf` can carry, not the shell's;
+the runs it launches inherit the same environment, so the checks and the intake
+pin agree) at `loop add`, at `loop enable` (every mode, stricter than a rehearsal
+submitted by hand, which only notes an unresolved toolchain) and at every tick,
+dry runs included. An unmapped
+version is refused, or blocks the tick before anything is submitted, with the
+mapped versions listed; a toolchain removed after add therefore stops the loop
+rather than starting runs that would be refused at intake. The loop capture records
+the declared versions, never directories: each run pins its own at intake like a
+hand-written task. `loop status` shows them, and a `loop add --replace` that
+changes them disables the loop again.

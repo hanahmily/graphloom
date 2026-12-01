@@ -10,6 +10,11 @@ export interface LoopTask {
   /** 1 to 2000 characters; `{key}` and `{args}` are replaced, `{{` and `}}` are literal braces, no control character (newline included) and no other brace is allowed; see expandTaskRequest. */
   request: string;
   grants?: { sourceRepair?: boolean; validatorSubstitution?: boolean };
+  /**
+   * The toolchains every task of the loop declares, name to exact version, the shape a task file's `toolchains:` block has
+   * once parsed (docs/design-toolchains.md). Never a path or a range; the hub resolves them against the operator's toolchains config.
+   */
+  toolchains?: Record<string, string>;
 }
 
 export interface LoopDefinition {
@@ -41,7 +46,11 @@ const UNIT_MS = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
 const MIN_EVERY_MS = 60_000;
 const MAX_EVERY_MS = 2_147_483_647;
 const TOP = ["name", "every", "graph", "profile", "sink", "limits", "version", "repo", "task"];
-const TASK = ["request", "grants"];
+const TASK = ["request", "grants", "toolchains"];
+/** The same name and version rules as a task file's toolchains block (the controller's TOOLCHAIN_NAME and TOOLCHAIN_VERSION; a test keeps them equal). */
+export const TOOLCHAIN_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+export const TOOLCHAIN_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/;
+export const MAX_TOOLCHAINS = 8;
 const GRANTS = ["sourceRepair", "validatorSubstitution"];
 export const MAX_REQUEST_CHARS = 2000;
 const LIMITS = ["maxStartsPerTick", "maxLiveRuns", "maxStartsPerDay"];
@@ -84,6 +93,21 @@ function parseTask(value: unknown): LoopTask {
       grants[key as keyof typeof grants] = flag as boolean;
     }
     task.grants = grants;
+  }
+  if (t.toolchains !== undefined) {
+    const v = t.toolchains;
+    if (v === null || typeof v !== "object" || Array.isArray(v)) fail("task.toolchains must be an object of toolchain name to exact version");
+    const entries = Object.entries(v as Record<string, unknown>);
+    if (entries.length === 0) fail("task.toolchains names none; list each as \"go\": \"1.27.4\", or remove it");
+    if (entries.length > MAX_TOOLCHAINS) fail(`task.toolchains names more than ${MAX_TOOLCHAINS} toolchains`);
+    const toolchains: Record<string, string> = {};
+    for (const [name, version] of entries) {
+      if (!TOOLCHAIN_NAME.test(name)) fail(`task.toolchains: ${JSON.stringify(name)} is not a toolchain name (lower-case letters, digits and -)`);
+      if (typeof version !== "string") fail(`task.toolchains.${name} must be a string, an exact version such as "1.27.4"`);
+      if (!TOOLCHAIN_VERSION.test(version as string)) fail(`task.toolchains.${name}: ${JSON.stringify(version)} is not an exact version such as "1.27.4" (no range, no path)`);
+      toolchains[name] = version as string;
+    }
+    task.toolchains = toolchains;
   }
   return task;
 }
