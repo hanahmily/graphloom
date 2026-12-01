@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 export type { LoopDefinition, LoopLimits, LoopTask } from "./definition.js";
-export { LoopDefinitionError, MAX_REQUEST_CHARS, parseLoopDefinition } from "./definition.js";
+export { LoopDefinitionError, MAX_REQUEST_CHARS, MAX_TOOLCHAINS, TOOLCHAIN_NAME as LOOP_TOOLCHAIN_NAME, TOOLCHAIN_VERSION as LOOP_TOOLCHAIN_VERSION, parseLoopDefinition } from "./definition.js";
 export type { Decision, DecideInput, KnownKey, SubmissionState } from "./engine.js";
 export { decide, runKey } from "./engine.js";
 export type { LoopState, LoopSubmissionRecord } from "./store.js";

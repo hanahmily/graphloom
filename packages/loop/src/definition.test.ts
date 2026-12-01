@@ -33,6 +33,11 @@ describe("parseLoopDefinition", () => {
     expect(parseLoopDefinition({ ...good, task: { request: "a".repeat(2000) } }).task!.request).toHaveLength(2000);
     expect(parseLoopDefinition(good).task).toBeUndefined();
   });
+  it("keeps a task's toolchains as the name to version map a task file's block parses to", () => {
+    const d = parseLoopDefinition({ ...good, task: { request: "x", toolchains: { go: "1.27.4", node: "24.22.3" } } });
+    expect(d.task!.toolchains).toEqual({ go: "1.27.4", node: "24.22.3" });
+    expect(parseLoopDefinition({ ...good, task: { request: "x" } }).task!.toolchains).toBeUndefined();
+  });
   it("accepts the literal-brace escapes", () => {
     expect(parseLoopDefinition({ ...good, task: { request: "a {{literal}} {key}" } }).task!.request).toBe("a {{literal}} {key}");
   });
@@ -81,6 +86,22 @@ describe("parseLoopDefinition", () => {
     ["task grants not an object", { ...good, task: { request: "x", grants: true } }, /task.grants must be an object/],
     ["task unknown grant", { ...good, task: { request: "x", grants: { hostRepair: true } } }, /unknown task.grants property "hostRepair"/],
     ["task grant not boolean", { ...good, task: { request: "x", grants: { sourceRepair: "yes" } } }, /task.grants.sourceRepair must be a boolean/],
+    ["task toolchains not an object", { ...good, task: { request: "x", toolchains: "go 1.27.4" } }, /task.toolchains must be an object/],
+    ["task toolchains an array", { ...good, task: { request: "x", toolchains: ["go"] } }, /task.toolchains must be an object/],
+    ["task toolchains null", { ...good, task: { request: "x", toolchains: null } }, /task.toolchains must be an object/],
+    ["task toolchains empty", { ...good, task: { request: "x", toolchains: {} } }, /names none/],
+    ["task toolchains too many", { ...good, task: { request: "x", toolchains: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`t${i}`, "1"])) } }, /more than 8/],
+    ["task toolchain name upper case", { ...good, task: { request: "x", toolchains: { Go: "1.27.4" } } }, /"Go" is not a toolchain name/],
+    ["task toolchain name a path", { ...good, task: { request: "x", toolchains: { "../go": "1.27.4" } } }, /not a toolchain name/],
+    ["task toolchain name __proto__", { ...good, task: JSON.parse('{"request":"x","toolchains":{"__proto__":"1"}}') }, /not a toolchain name/],
+    ["task toolchain version a number", { ...good, task: { request: "x", toolchains: { go: 1.27 } } }, /task.toolchains.go must be a string/],
+    ["task toolchain version null", { ...good, task: { request: "x", toolchains: { go: null } } }, /must be a string/],
+    ["task toolchain version empty", { ...good, task: { request: "x", toolchains: { go: "" } } }, /not an exact version/],
+    ["task toolchain version a range", { ...good, task: { request: "x", toolchains: { go: ">=1.27" } } }, /not an exact version.*no range, no path/],
+    ["task toolchain version a caret range", { ...good, task: { request: "x", toolchains: { node: "^24" } } }, /not an exact version/],
+    ["task toolchain version a path", { ...good, task: { request: "x", toolchains: { go: "/opt/go1.27.4" } } }, /not an exact version/],
+    ["task toolchain version with a newline", { ...good, task: { request: "x", toolchains: { go: "1.27.4\nrequest: y" } } }, /not an exact version/],
+    ["task toolchain version too long", { ...good, task: { request: "x", toolchains: { go: "1".repeat(65) } } }, /not an exact version/],
   ];
   it.each(refusals)("refuses %s", (_n, value, rule) => {
     expect(() => parseLoopDefinition(value)).toThrow(LoopDefinitionError);

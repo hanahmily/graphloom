@@ -173,6 +173,7 @@ version: ">=0.17 <0.18"          # optional guard on the bundle (parsed, not che
 task:                           # how a tick builds a submission's task
   request: "Fix {key} ({args})"  # 1 to 2000 characters; one line; {key} and {args} only
   grants: { sourceRepair: true } # optional: sourceRepair, validatorSubstitution
+  toolchains: { go: "1.27.4", node: "24.22.3" } # optional: exact versions, as a task file's toolchains block
 ```
 
 `loop add` reads the definition as JSON in this release (the YAML above shows the
@@ -197,6 +198,21 @@ the task carries (`sourceRepair`, `validatorSubstitution`). A graph's
 repository, issue-fix has no `prepareTask`, and a task plan cannot set grants.
 The tick builds the task from it.
 
+`toolchains` (optional) names the toolchains every task of the loop declares, a
+map of name to exact version (`go: "1.27.4"`), the shape a task file's
+`toolchains:` block has once parsed ([per-run toolchains](design-toolchains.md)).
+It is validated with the task file's own name and version rules (a lower-case
+name; an exact version, so no range and no path; a string; at least one and at
+most eight; the two regular expressions are shared in effect and a test keeps
+them equal). The hub resolves them against the operator's toolchains config
+(`~/.config/graphloom/toolchains.json`) the way `graphloom check` does, at `loop
+add`, at `loop enable` (any mode) and at every tick, dry runs included: a version
+the config does not map is refused (add, enable) or blocks the tick, with the
+mapped versions listed, before the evaluator runs and with nothing submitted. The
+resolved directories are not stored; each run pins them at its own intake, as for
+a hand-written task. `graphloom loop evaluate` takes a graph and a profile, not
+a definition, so it has no task block to resolve.
+
 **Safety requirement for the tick that does.** `taskArgs` are bundle-controlled
 text, and intake's `parseTaskYaml` is line-based with the last value winning, so
 a request that reached `task.yaml` by string concatenation could write fields
@@ -204,8 +220,10 @@ a request that reached `task.yaml` by string concatenation could write fields
 `composeLoopTask` (`apps/graphloom/src/hub-loops.ts`), which writes it through
 `composeTask` (quoted, or a block scalar), parses the text again, and refuses
 unless the task has exactly the expected fields (graph, the repository link when
-the graph needs one, the config, the grants, the request) and the parsed request
-equals the expanded string. The tick never
+the graph needs one, the config, the grants, the toolchains, the request), the
+toolchains equal the definition's and the parsed request equals the expanded
+string. A candidate's `taskArgs` reach only the request, so they can never write
+or alter the toolchains block. The tick never
 builds a task any other way.
 
 ```jsonc
@@ -313,7 +331,7 @@ written temp, fsync, rename):
 
 | File | Holds |
 |---|---|
-| `definition.json` | The capture record: the definition as written, the sha256 of the source bytes, the source path, the loop dir, the **unresolved** plugin link `<loop dir>/plugins/<graph>`, the profile's name, source path and sha256, the bundle's manifest sha256 and version, the resolved task repository (path and source) for a graph that needs one, the capture time |
+| `definition.json` | The capture record: the definition as written (a task's declared toolchains included, never resolved directories), the sha256 of the source bytes, the source path, the loop dir, the **unresolved** plugin link `<loop dir>/plugins/<graph>`, the profile's name, source path and sha256, the bundle's manifest sha256 and version, the resolved task repository (path and source) for a graph that needs one, the capture time |
 | `profile.json` | The profile's bytes as they were at `loop add` (at most 256 KiB, a JSON object) |
 | `loop.json` | The control file, schema `graphloom-loop-control-v1`: `enabled` (false when added), `mode` (`live`, `dry-run` or `rehearsal`) and the schedule: `lastTickStartedAt`, `nextTickAt`, `deferredUntil` and `lastTick` (`tickId`, `at`, `dryRun`, `result`, `reason?`), all optional; read strictly, no other property. `loop enable` and `loop disable` rewrite it atomically and change nothing else; the scheduler and a finished tick write only the schedule fields (and a pending kill switch's `enabled: false`) |
 | `state.json` | The loop store (generations, run ledger of intents and runs); `loop add` and a dry-run tick never write it, a live tick, intent recovery and `unpark` do, `loop rm` keeps it |
@@ -342,12 +360,13 @@ loop change nothing (`unchanged`); different bytes are refused with 409 unless
 `--replace`, which keeps `state.json` (generations must survive) and replaces the
 definition, profile and bundle record. A new loop starts disabled. A replace keeps
 the control file (enabled, mode) unless it widened the loop: a different `graph`,
-loop directory, profile name or contents, `task` (request or grants) or `sink`, a
+loop directory, profile name or contents, `task` (request, grants or toolchains) or `sink`, a
 limit raised, `every` made shorter, or a different bundle manifest. Then the
 control file is written back to `enabled: false`, mode `live`, before anything else
 is written, and the reply says `disabled: true` with the reason (the CLI prints
 it), so a loop never goes live without passing through disabled. A repair of an
-incomplete loop, a longer interval or lowered limits keep the control file.
+incomplete loop, a longer interval or lowered limits keep the control file. `loop status` shows a task's declared toolchains on a
+`toolchains: go 1.27.4, node 24.22.3` line.
 
 **The ledger.** The first add writes `ledger.json` (`graphloom-loop-ledger-v1`: the
 loop's graph and creation time) beside `state.json`; `loop rm` keeps both. An add
