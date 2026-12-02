@@ -97,6 +97,7 @@ import {
   parseVerification,
   holdingRulings,
   isOpen,
+  nextAspect,
   knownFindings,
   needsReproduction,
   pointCases,
@@ -142,7 +143,7 @@ import { ASPECTS, type Aspect, type RuleGroup } from "./kit/aspects.js";
 import { fitJob } from "./kit/bounds.js";
 import type { Lead } from "./kit/leads.js";
 import { staticBaseCommand, staticCommand } from "./kit/measurements.js";
-import { changeFilesCommand, leadsState, recordedRuleGroups, rulesFile, ruleWriteCommands, testGaps } from "./review-aspects.js";
+import { changeFilesCommand, givenLeads, leadsState, recordedRuleGroups, rulesFile, ruleWriteCommands, testGaps } from "./review-aspects.js";
 import {
   checkCommands,
   commandLabel,
@@ -1103,7 +1104,7 @@ function review(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
     const items = acceptanceItems(plannerRecord(view.evidence));
     // The maintainability reviewer's first usable pass is given the leads; a sweep or a later pass is not.
     const giveLeads = aspect === "maintainability" && !verifying && !passes.some((p) => p.aspect === "maintainability" && passUsable(p));
-    const given = giveLeads ? leads.filter((l) => l.given) : [];
+    const given = giveLeads ? givenLeads(leads) : [];
     const ruled = aspect !== "all" ? groups.get(aspect) : undefined;
     const assignment = codeReviewInstruction(profile, {
       ocr,
@@ -1130,8 +1131,10 @@ function review(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
       : `review the change${of} with ${reviewer} in open-code-review's delegation mode (read-only)${given.length > 0 ? `, with ${given.length} lead(s) to judge` : ""}`;
     return dispatchAgent(view, codeReviewJob(profile, assignment), summary, state);
   };
-  // Review was reentered (the supervisor left Arbitrate to it): one pass of every aspect runs again on this change, and gets the ruling.
-  if (reentered) return pass("all", false);
+  // Review was reentered (the supervisor left Arbitrate to it, or retries an aspect): the pass the order gives next runs again on
+  // this change, and gets the ruling: one pass of every aspect once each aspect's sweep is done, else that aspect's, which is
+  // how the ledger reads it (`nextAspect`).
+  if (reentered) return pass(nextAspect(ledger, passes, phase), false);
 
   const verifyStep = (): GraphDecision | undefined => {
     const paths = pathsToObserve(ledger, digest);

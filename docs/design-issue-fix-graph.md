@@ -3067,12 +3067,16 @@ above:
   open findings of its own aspect; it is shown the other aspects' open ones not
   to raise them again. Findings are numbered `F1`, `F2`, … across the aspects,
   so the issues file keeps one `I` sequence. A verify-only round runs one pass
-  of every aspect (`all`), with no leads and no rule files; so does a Review
-  the supervisor reentered (after Arbitrate). An aspect whose passes are still
-  unusable at the cap goes to the supervisor.
+  of every aspect (`all`), with no leads and no rule files; a Review the
+  supervisor reentered (after Arbitrate, or to retry an aspect) runs the pass
+  the order gives next: one of every aspect once each aspect's sweep is done,
+  else that aspect's. An aspect whose passes are still unusable at the cap goes
+  to the supervisor.
 - **Leads in the maintainability pass.** The maintainability reviewer's first
-  usable pass of a discovery round gets the leads (at most 60) and gives each
-  one `raised` (the index of its comment) or `not-an-issue`; statuses that do
+  usable pass of a discovery round gets the leads (at most 60, and only as many
+  as fit 16,000 characters whole; the rest are recorded as not given, in the
+  assignment and the ledger alike) and gives each one `raised` (the index of
+  its comment) or `not-an-issue`; statuses that do
   not read make the pass unusable, and it runs again. The correctness reviewer
   gets the untested functions as context. A comment raised from a `reuse`,
   `split-function`, `crap` or `weak-test` lead is critical whatever its
@@ -3095,8 +3099,9 @@ above:
   `review`: the controller shows a validator only the latest review-kind
   record of a candidate, and each aspect's pass owes only its own aspect's
   statuses, so the validator must see every pass on the candidate, as the
-  graph does. It also requires every aspect's latest pass on the candidate to
-  be usable, and recomputes each lead finding's lead.
+  graph does. It also requires, in a discovery round, a pass of each of the
+  three aspects on the candidate, every aspect's latest pass to be usable, and
+  each lead finding's lead to recompute.
 
 **Cost, measured or estimated.** No live run of 0.24.0 has been measured yet;
 the estimate above stands: a clean discovery round is three passes and up to

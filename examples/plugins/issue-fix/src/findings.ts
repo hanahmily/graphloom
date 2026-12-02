@@ -6,7 +6,7 @@ import { COMMAND, MAX_DISCOVERY_ROUNDS, MAX_SWEEP_PASSES, REVIEW_STAGE } from ".
 import { agentRuns, forIdentity, latestCheckoutRun, type AgentRun } from "./evidence.js";
 import { ASPECTS, type Aspect } from "./kit/aspects.js";
 import { fixedP0Lead, parseLeadStatuses, type Lead } from "./kit/leads.js";
-import { recordedLeads } from "./review-aspects.js";
+import { givenLeads, recordedLeads } from "./review-aspects.js";
 import { contextPrompt, type ContextDocument } from "./context.js";
 import type { Profile } from "./profile.js";
 import type { AcceptanceItem } from "./decision-record.js";
@@ -1084,7 +1084,7 @@ function passLeads(pass: ReviewPass, env: LedgerEnv, digest: string): Map<number
   const out = new Map<number, Lead>();
   const leads = recordedLeads(forIdentity(env.evidence, digest));
   if (leads === undefined || pass.report === undefined) return out;
-  const given = leads.filter((l) => l.given);
+  const given = givenLeads(leads);
   pass.leadsGiven = given.map((l) => l.id);
   const original = [...pass.report.comments].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
   const read = parseLeadStatuses(pass.report.leads, new Set(pass.leadsGiven), original);
@@ -1110,9 +1110,10 @@ export function nextAspect(ledger: FindingLedger, passes: readonly ReviewPass[],
     const mine = passes.filter((p) => p.aspect === a);
     const latest = mine.at(-1);
     if (latest === undefined || !passUsable(latest)) return a;
+    // As the graph decides (graph.ts, `review`), after the pass's findings were verified.
     const survived = latest.raised.some((id) => {
       const s = findingById(ledger, id)?.state;
-      return s === "confirmed" || s === "disputed" || s === "pending";
+      return s === "confirmed" || s === "disputed";
     });
     if (survived && mine.length < MAX_SWEEP_PASSES) return a;
   }

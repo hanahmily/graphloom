@@ -143,8 +143,6 @@ export function reviewBackground(profile: Profile, issue: Issue, record: Decisio
 
 /** How many file names a rule group lists in the assignment; the reviewer's own list has them all. */
 const MAX_GROUP_FILES = 40;
-/** How much of the leads the assignment carries inline. */
-const MAX_LEAD_CHARS = 16_000;
 
 /**
  * The code reviewer's assignment: open-code-review's delegation workflow, in
@@ -307,14 +305,10 @@ export function codeReviewInstruction(
 /** The leads block of the maintainability reviewer's first pass (pr-review design §7.3), empty when it is given none. */
 function leadsBlock(leads: readonly Lead[], total: number): string[] {
   if (leads.length === 0) return [];
-  const lines = leads.map(leadLine);
-  let used = 0;
-  const shown = lines.filter((l) => (used += l.length + 1) <= MAX_LEAD_CHARS);
   return [
     "",
-    `Leads (${leads.length}${total > leads.length ? ` of ${total}: at most ${MAX_LEADS} are given` : ""}): deterministic pointers the graph computed from the static measurements of the changed functions, the test map and the whole-repository searches. A lead is not a finding: judge each one. For every lead give exactly one entry of \`leads\`: lead (its id), status raised (you raise a comment about it: comment is that comment's index in \`comments\`, counting from 0, and the comment names no earlier finding) or not-an-issue (comment -1, and reason says why, citing path:line), and reason. A raised lead's comment is an ordinary finding, verified like any other. A confirmed finding raised from a reuse, split-function, crap or weak-test lead is critical whatever severity you give it, and must be fixed before the change is delivered (reuse the existing function, split the function, add the missing test); a missing-test lead's finding is at most medium.`,
-    ...shown,
-    ...(shown.length < lines.length ? [`- … and ${lines.length - shown.length} more leads: ${leads.slice(shown.length).map((l) => l.id).join(", ")} (give each a status too)`] : []),
+    `Leads (${leads.length}${total > leads.length ? ` of ${total}: at most ${MAX_LEADS}, and only as many as the assignment holds, are given; the rest are recorded as not given` : ""}): deterministic pointers the graph computed from the static measurements of the changed functions, the test map and the whole-repository searches. A lead is not a finding: judge each one. For every lead give exactly one entry of \`leads\`: lead (its id), status raised (you raise a comment about it: comment is that comment's index in \`comments\`, counting from 0, and the comment names no earlier finding) or not-an-issue (comment -1, and reason says why, citing path:line), and reason. A raised lead's comment is an ordinary finding, verified like any other. A confirmed finding raised from a reuse, split-function, crap or weak-test lead is critical whatever severity you give it, and must be fixed before the change is delivered (reuse the existing function, split the function, add the missing test); a missing-test lead's finding is at most medium.`,
+    ...leads.map(leadLine),
   ];
 }
 

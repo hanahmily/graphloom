@@ -23,7 +23,7 @@ import type { EnvironmentCommand, EvidenceRecord } from "@graphloom/sdk";
 import { ASPECTS, RULE_GLOBS, effectiveRules, ruleGroups, type Aspect, type RuleEntry, type RuleGroup } from "./kit/aspects.js";
 import { commandRuns, latestFile, reportText, succeeded, type CommandRun } from "./kit/evidence.js";
 import { groundworkState, type Groundwork } from "./kit/groundwork.js";
-import { computeLeads, correctnessContext, type Lead } from "./kit/leads.js";
+import { computeLeads, correctnessContext, leadLine, type Lead } from "./kit/leads.js";
 import { DIFF_HEADERS_AWK, measurementState, observable, type Batch, type BaseBatch } from "./kit/measurements.js";
 import { unquoteGitPath } from "./kit/metrics/hunks.js";
 import type { Hunks, MetricsRecord } from "./kit/metrics/record.js";
@@ -307,6 +307,27 @@ export function leadsState(evidence: readonly EvidenceRecord[], opts: { retryabl
 export function recordedLeads(evidence: readonly EvidenceRecord[]): Lead[] | undefined {
   const s = leadsState(evidence);
   return s.state === "ready" ? s.leads : undefined;
+}
+
+/** How much of the leads' text one assignment carries; the leads past it are not given (`givenLeads`). */
+export const MAX_LEAD_CHARS = 16_000;
+
+/**
+ * The leads the maintainability reviewer's first pass is given: the kit's given ones (at most `MAX_LEADS`), in order, as many
+ * as fit `MAX_LEAD_CHARS` whole (the first always). The graph lists exactly these, and the ledger reads the pass's statuses
+ * against exactly these, so a lead past the bound is not given in either.
+ */
+export function givenLeads(leads: readonly Lead[]): Lead[] {
+  const out: Lead[] = [];
+  let used = 0;
+  for (const l of leads) {
+    if (!l.given) continue;
+    const n = leadLine(l).length + 1;
+    if (out.length > 0 && used + n > MAX_LEAD_CHARS) break;
+    used += n;
+    out.push(l);
+  }
+  return out;
 }
 
 /** What the correctness reviewer gets as context: the untested functions of the change. */

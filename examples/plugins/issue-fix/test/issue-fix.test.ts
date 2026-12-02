@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { triageQueries } from "../src/triage.js";
 import { assignedAspect, changeReport, groundworkAnswer, PLUGIN_ROOT, withAspect } from "./review-stub.js";
+import { givenLeads } from "../src/review-aspects.js";
 import { existsSync as existsSyncNode, readFileSync as readFileSyncNode, writeFileSync as writeFileSyncNode } from "node:fs";
 
 /** The review groundwork's command ids (src/review-aspects.ts and the kit's groundwork and measurements). */
@@ -48,6 +49,7 @@ import {
   findingById,
   findingLedger,
   needsReproduction,
+  nextAspect,
   ginkgoSpecs,
   MAX_DISCOVERY_ROUNDS,
   MAX_SWEEP_PASSES,
@@ -3728,5 +3730,49 @@ describe("review aligned with pr-review: aspects, leads and the last discovery r
         spawnSync("rm", ["-rf", repo]);
       }
     });
+  });
+});
+
+describe("review aspects: acceptance, reentry and the lead bound", () => {
+  const SUMMARY3 = { total_files: 3, reviewed_files: 3, skipped: [] };
+  let n = 0;
+  const pass = (aspect: string, output: Record<string, unknown> = {}): EvidenceRecord => ({
+    ref: `ra-${++n}`,
+    kind: "other",
+    generation: 1,
+    candidateDigest: "d1",
+    payload: {
+      codingAgent: { status: "completed", output: { contract: "dedupe-1", aspect, leads: [], comments: [], prior: [], summary: SUMMARY3, ...output } },
+      producer: { operationId: `op-ra-${n}`, stageId: "review", purpose: "review", readOnly: true, kind: "agent", executorId: "graphloom.coding-agent/run" },
+    },
+  });
+  const evaluate = (evidence: EvidenceRecord[]) => validatorById("open-code-review")!.evaluate({ requirementId: "code-review", statement: "s", evidence, candidateDigest: "d1", config: BANYANDB });
+
+  it("does not accept a discovery round that reviewed only some aspects", () => {
+    const one = evaluate([pass("correctness")]);
+    expect(one).toMatchObject({ status: "failed" });
+    expect(one.reason).toContain("no maintainability, security review pass");
+    expect(evaluate([pass("correctness"), pass("maintainability"), pass("security")])).toMatchObject({ status: "passed" });
+  });
+
+  it("reads a pass by the graph's order, so a reentered Review's pass of every aspect is one once each aspect is done", () => {
+    const ledger = findingLedger([pass("correctness"), pass("maintainability", { summary: { total_files: 3, reviewed_files: 2, skipped: [] } })]);
+    // An unusable maintainability pass: the next pass, a retry or the supervisor's reentry, is maintainability's.
+    expect(ledger.passes.map((p) => p.aspect)).toEqual(["correctness", "maintainability"]);
+    expect(nextAspect(ledger, ledger.passes, "discovery")).toBe("maintainability");
+    const done = findingLedger([pass("correctness"), pass("maintainability"), pass("security"), pass("security")]);
+    expect(done.passes.map((p) => p.aspect)).toEqual(["correctness", "maintainability", "security", "all"]);
+    expect(nextAspect(done, done.passes, "verify-only")).toBe("all");
+  });
+
+  it("gives the maintainability reviewer only the leads that fit the assignment whole, and reads its statuses against them", () => {
+    const lead = (i: number) => ({ id: `L${i}`, kind: "missing-test" as const, path: `pkg/a${i}.go`, line: 1, endLine: 2, subject: `a.F${i}`, facts: ["x".repeat(3_000)], given: true });
+    const leads = Array.from({ length: 10 }, (_, i) => lead(i + 1));
+    const given = givenLeads(leads);
+    expect(given.map((l) => l.id)).toEqual(["L1", "L2", "L3", "L4", "L5"]);
+    const text = codeReviewInstruction(parseProfile(BANYANDB), { ocr: "ocr", base: "b", background: "", round: 1, aspect: "maintainability", leads: { given, total: leads.length } });
+    expect(text).toContain("Leads (5 of 10: at most 60, and only as many as the assignment holds, are given; the rest are recorded as not given)");
+    expect(text).toMatch(/^L5 \[missing-test\] pkg\/a5\.go:1-2/m);
+    expect(text).not.toMatch(/^L6 /m);
   });
 });

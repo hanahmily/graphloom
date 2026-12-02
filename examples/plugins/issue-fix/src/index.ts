@@ -54,6 +54,7 @@ export {
   describeFinding,
   findingById,
   findingLedger,
+  nextAspect,
   observablePath,
   parseVerification,
   pathsToObserve,
