@@ -162,9 +162,32 @@ either read as before.
 
 In the last discovery round (round 3) a medium comment is a finding: verified,
 tracked in the issues file at P2, and, once confirmed, fixed before delivery
-like a critical or high one. Rounds 1 and 2 still leave medium comments out
-([design](../../../docs/design-issue-fix-graph.md#review-aligned-with-pr-review),
-which also designs the move onto pr-review's aspects and leads).
+like a critical or high one. Rounds 1 and 2 leave medium comments out unless they pass (0.24.0, below)
+([design](../../../docs/design-issue-fix-graph.md#review-aligned-with-pr-review)).
+
+## Aspects and leads (0.24.0)
+
+Each discovery round reviews the change for the correctness, maintainability and
+security aspects in turn, as pr-review does, each in a fresh read-only session on
+`harnesses.reviewer` with its own sweep and verifier. The graph writes the
+aspects' rule files to `.graphloom/review/rules/<aspect>.json` (pr-review's
+shipped rules, `projectReview.rules` over them, and the profile's `review.rules`
+as correctness rules of its language's files) and gives each pass its rule
+groups. Before the passes it lists and reads the change with read-only commands,
+runs the review kit's groundwork (the base's declarations and the
+whole-repository searches for the new symbols) and the static tools (gometrics
+from `tools/gometrics`, vendored from `review-kit/tools`, and tsmetrics; confined
+with no network), and computes the leads: `missing-test`, `split-function`,
+`crap` (complexity of 10 or more, since no coverage is measured) and `reuse`.
+The maintainability reviewer's first pass judges each lead; a confirmed finding
+raised from a `reuse`, `split-function` or `crap` lead is critical and blocks,
+and Fix resolves it directly (not test-first), while a behavioral correctness or
+security finding is still fixed test-first. Findings are numbered `F1`, `F2`, …
+across the aspects. A round that passes is the last discovery round: its medium
+comments are verified and fixed before delivery, and later rounds only verify,
+with one pass of every aspect and no leads. The result contract is
+`code-review-v3`
+([design](../../../docs/design-issue-fix-graph.md#a-as-built-0240)).
 
 ## Arbitrate: design rulings (0.17.0)
 

@@ -14,7 +14,7 @@ import type { MetricsRecord } from "../src/kit/metrics/record.js";
 import { formatHunkFile } from "../src/kit/metrics/hunks.js";
 import { DOCS } from "../src/rehearsal-docs.js";
 import { BASE_FILES, STREAM_PATH } from "../src/rehearsal-fixtures.js";
-import { computeLeads } from "../src/leads.js";
+import { computeLeads } from "../src/kit/leads.js";
 import { recordedAspect } from "../src/reviewdraft.js";
 import { pullFile } from "../src/kit/snapshot.js";
 import { validatorById } from "../src/validators.js";

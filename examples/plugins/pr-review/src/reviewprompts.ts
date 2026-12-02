@@ -12,7 +12,7 @@ import { ASPECT_TEXT, type Aspect, type RuleGroup } from "./kit/aspects.js";
 import { clipText, fitLines, reviewFile, shrinkToFit, spillOf, type FileSpill, type Fitted } from "./kit/fit.js";
 import { feedbackBlock, pullText, UNTRUSTED_PREAMBLE } from "./kit/prompts.js";
 import type { ContextSource } from "./context.js";
-import { leadLine, MAX_LEADS, type Lead } from "./leads.js";
+import { leadLine, MAX_LEADS, type Lead } from "./kit/leads.js";
 import { principlesFrom, type Principle, type PrinciplesContext } from "./kit/principles.js";
 import type { PullRequest } from "./kit/request.js";
 import { documentName } from "./kit/projectreview.js";

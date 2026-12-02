@@ -156,7 +156,9 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
     const [plan, implement] = agentJobs;
     expect((plan!.input as { assignment: string }).assignment).toContain("A running backup is not an error");
     expect(implement!.continueFrom).toBeDefined();
-    expect(agentJobs).toHaveLength(4);
+    // Plan, implement, then the review: the correctness pass, the verification of what it raised, and the maintainability and security passes.
+    expect(agentJobs).toHaveLength(6);
+    expect(agentJobs.slice(4).map((j) => /Your result: `aspect` "([a-z]+)"/.exec((j.input as { assignment: string }).assignment)?.[1])).toEqual(["maintainability", "security"]);
 
     // Claude Code verified the high comment read-only in a fresh session; the controller observed the lines it quoted, and they matched.
     expect(agentJobs[3]).toMatchObject({ stageId: "review", kind: "agent", purpose: "diagnostic", readOnly: true, resultSchema: "finding-verification-v2", input: { harness: "claude-code" } });
@@ -166,8 +168,10 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
 
     // Codex reviewed read-only, running the ocr the preflight found, in the worktree holding the uncommitted change.
     expect(agentJobs[2]).toMatchObject({ stageId: "review", kind: "agent", purpose: "review", readOnly: true, input: { harness: "codex" } });
+    // Each aspect's pass ran it once.
     const calls = (await readFile(env.ocrCalls, "utf8")).trim().split("\n");
-    expect(calls).toEqual([
+    expect(calls).toHaveLength(9);
+    expect(calls.slice(0, 3).map((l) => l.trimEnd())).toEqual([
       `cwd=${await realpath(report.worktreePath)}`,
       "args=delegate preview --format json",
       "changed=CHANGES.md pkg/timestamp/scheduler.go pkg/timestamp/status_test.go",
@@ -195,9 +199,9 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
     expect(body).toContain(`### Fix apache/skywalking#${ISSUE}: Scheduler reports long actions as timed out`);
     expect(body).toContain("- Should the timeout metric keep counting running actions?");
     expect(body).toContain(
-      "Reviewed by Codex in open-code-review's delegation mode (reviewed 3 of 3 file(s)): no critical or high finding left open (1 refuted by an independent verifier, listed below); 1 lower-severity comment(s) left for the reviewer.",
+      "Reviewed by Codex for correctness, maintainability and security in open-code-review's delegation mode (reviewed 3 of 3 file(s)): no critical or high finding left open (1 refuted by an independent verifier, listed below); 1 lower-severity comment(s) left for the reviewer.",
     );
-    expect(body).toContain("  - I1 pkg/timestamp/scheduler.go:10-12 (high, bug): A running action past the limit is still reported as timed out. Verifier: Status returns running before it checks the limit.");
+    expect(body).toContain("  - I1 pkg/timestamp/scheduler.go:10-12 (high, correctness, bug): A running action past the limit is still reported as timed out. Verifier: Status returns running before it checks the limit.");
     // The plugin's issues file: written in the worktree by a read-only command job, ignored by Git, left out of the commit.
     expect(body).toContain("| I1 | P1 (high) | dismissed | `pkg/timestamp/scheduler.go:10-12` |");
     const issues = JSON.parse(await readFile(path.join(report.worktreePath, ".graphloom/issues.json"), "utf8")) as { issues: Array<{ id: string; status: string }> };
@@ -325,7 +329,6 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
         stateRoot: env.stateRoot,
         runId: "bydb-go-bump",
       });
-
       expect(report.status, `${report.stopReason}: ${report.blocker}`).toBe("succeeded");
       expect(triggers).toEqual(["environment_changed"]);
       const state = await loadRunState(report.stateDir);

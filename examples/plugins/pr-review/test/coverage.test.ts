@@ -22,7 +22,7 @@ import {
   type CoverageReport,
 } from "../src/kit/metrics/coverage.js";
 import type { FunctionIndexEntry, MetricsRecord } from "../src/kit/metrics/record.js";
-import { computeLeads } from "../src/leads.js";
+import { computeLeads } from "../src/kit/leads.js";
 import { recordedAspect } from "../src/reviewdraft.js";
 import { validatorById } from "../src/validators.js";
 import { BANYANDB, candidateEvidence, profileOf, simulate } from "./support.js";

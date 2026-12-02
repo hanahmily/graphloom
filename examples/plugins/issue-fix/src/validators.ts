@@ -8,6 +8,7 @@ import {
   agentRuns,
   chronological,
   describeCommand,
+  forIdentity,
   latestCheckoutRun,
   latestFile,
   latestRevertedCheckoutRun,
@@ -18,10 +19,11 @@ import {
 } from "./evidence.js";
 import { benchGateFailures, benchIncomplete, benchPassedReason, parseBenchReport } from "./bench.js";
 import { arbitration, judgeArbiterRun } from "./arbitration.js";
-import { describeFinding, findingById, findingLedger, settledAway, severityWords } from "./findings.js";
+import { describeFinding, findingById, findingLedger, passUsable, settledAway, severityWords } from "./findings.js";
 import { describeTest, regressionState } from "./test-first.js";
 import { isUnsettled, issueIdOf } from "./issues.js";
 import { describeCoverage, isBlocking, reviewComplete } from "./ocr.js";
+import { recordedLeads } from "./review-aspects.js";
 import { triageOf } from "./triage.js";
 import { commandsFor, finalCommands, isTestPath, issueRef, parseProfile, requestedIssue, ProfileError, type Profile, type ProfileCommand } from "./profile.js";
 
@@ -348,6 +350,16 @@ export const codeReview: Validator = {
     const { report } = pass;
     if (!reviewComplete(report)) return failed(`the code review did not cover every file: ${describeCoverage(report)}`);
     if (pass.missingStatus.length > 0) return failed(`the code review gave no status for open finding(s) ${pass.missingStatus.map(issueIdOf).join(", ")}`);
+    if ((pass.leadProblems ?? []).length > 0) return failed(`the code review's lead statuses do not read: ${pass.leadProblems!.slice(0, 3).join("; ")}`);
+    // Every aspect's latest pass on the change, not only the last one: each owes its own aspect's statuses and leads.
+    const onChange = ledger.passes.filter((p) => p.digest === input.candidateDigest);
+    const stuck = [...new Set(onChange.map((p) => p.aspect))].map((a) => onChange.filter((p) => p.aspect === a).at(-1)!).find((p) => !passUsable(p));
+    if (stuck !== undefined) return failed(`the latest ${stuck.aspect === "all" ? "" : `${stuck.aspect} `}review pass is not usable: ${stuck.report === undefined ? (stuck.problem ?? "no result") : stuck.missingStatus.length > 0 ? `no status for ${stuck.missingStatus.map(issueIdOf).join(", ")}` : (stuck.leadProblems ?? []).length > 0 ? stuck.leadProblems!.slice(0, 2).join("; ") : describeCoverage(stuck.report)}`);
+    // A finding raised from a lead rests on it: the lead recomputes from the groundwork recorded on the candidate it was raised on.
+    for (const f of ledger.findings.filter((x) => x.lead !== undefined && x.state !== "dismissed")) {
+      const leads = recordedLeads(forIdentity(all, f.raisedOn));
+      if (leads !== undefined && !leads.some((l) => l.id === f.lead!.id && l.kind === f.lead!.kind)) return failed(`${issueIdOf(f.id)} was raised from lead ${f.lead!.id} (${f.lead!.kind}), which does not recompute from the groundwork recorded on that change`);
+    }
     const waiting = ledger.findings.filter((f) => f.state === "pending");
     if (waiting.length > 0) return inconclusive(`finding(s) ${waiting.map((f) => issueIdOf(f.id)).join(", ")} await verification`);
     const blocking = ledger.findings.filter((f) => f.state === "confirmed" || f.state === "disputed");

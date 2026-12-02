@@ -30,5 +30,5 @@ export { assembleBriefing, BRIEFING_PROPERTIES, briefingProblems, briefingTarget
 export { featureSvg, layoutFlow } from "./kit/flowlayout.js";
 export { hotspots, openQuestions, scopeOf } from "./kit/scope.js";
 export { appendixHtmlFrom, htmlPagesFrom, htmlProblems, renderAppendixHtml, renderReviewHtml, reviewHtmlFrom } from "./html.js";
-export { computeLeads, LEAD_KINDS, MAX_LEADS, type Lead, type LeadKind } from "./leads.js";
+export { computeLeads, LEAD_KINDS, MAX_LEADS, type Lead, type LeadKind } from "./kit/leads.js";
 export { decideContext, designReads, CONTEXT_SCHEMA, type ContextRecord, type ContextSource } from "./context.js";

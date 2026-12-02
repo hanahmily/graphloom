@@ -8,7 +8,7 @@
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
-import { computeLeads, MAX_LEADS, NOT_GIVEN, type LeadInput } from "../src/leads.js";
+import { computeLeads, MAX_LEADS, NOT_GIVEN, type LeadInput } from "../src/kit/leads.js";
 import type { MetricsRecord } from "../src/kit/metrics/record.js";
 import type { SymbolDef } from "../src/kit/symbols.js";
 import type { TestEvidence } from "../src/kit/testmap.js";

@@ -27,13 +27,13 @@ describe.skipIf(GO === undefined)("rehearsal under a profile that declares a liv
         return stubReviewResult();
       },
     };
-    const probed = await probe(env.taskPath, { contract: "code-review-v2", commands: "run" }, fakeRunner);
+    const probed = await probe(env.taskPath, { contract: "code-review-v3", commands: "run" }, fakeRunner);
     expect(probed.status).toBe("ok");
   }, 240_000);
 });
 
 describe.skipIf(GO === undefined)("graphloom probe (L3) on issue-fix with the banyandb profile", () => {
-  it("dispatches code-review-v2 to the codex harness the graph actually uses, not the runner's default", async () => {
+  it("dispatches code-review-v3 to the codex harness the graph actually uses, not the runner's default", async () => {
     const env = await rehearsal.ready();
     const jobs: JobSpec[] = [];
     const fakeRunner = {
@@ -48,7 +48,7 @@ describe.skipIf(GO === undefined)("graphloom probe (L3) on issue-fix with the ba
     // here with the wrong harness recorded — the assertion below is what actually catches that.
     // Full mode: probe's own internal rehearsal must reach the Review stage, which
     // needs Fix's RED/GREEN checks to behave for real (see the happy rehearse test).
-    const report = await probe(env.taskPath, { contract: "code-review-v2", commands: "run" }, fakeRunner);
+    const report = await probe(env.taskPath, { contract: "code-review-v3", commands: "run" }, fakeRunner);
     expect(report.status).toBe("ok");
     expect(jobs).toHaveLength(1);
     expect(jobs[0]!.input).toMatchObject({ harness: "codex" });

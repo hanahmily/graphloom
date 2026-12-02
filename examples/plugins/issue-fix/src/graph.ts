@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import { existsSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
 import {
   dispatch,
   executorFailureOf,
@@ -134,7 +137,12 @@ import {
   type IssueTable,
   type Rejection,
 } from "./issues.js";
-import { CODE_REVIEW_SCHEMA, clip, codeReviewInstruction, describeComment, describeCoverage, isBlocking, reviewBackground } from "./ocr.js";
+import { CODE_REVIEW_CONTRACT, CODE_REVIEW_SCHEMA, clip, codeReviewInstruction, describeComment, describeCoverage, isBlocking, reviewBackground, type PassAspect } from "./ocr.js";
+import { ASPECTS, type Aspect, type RuleGroup } from "./kit/aspects.js";
+import { fitJob } from "./kit/bounds.js";
+import type { Lead } from "./kit/leads.js";
+import { staticBaseCommand, staticCommand } from "./kit/measurements.js";
+import { changeFilesCommand, leadsState, recordedRuleGroups, rulesFile, ruleWriteCommands, testGaps } from "./review-aspects.js";
 import {
   checkCommands,
   commandLabel,
@@ -208,7 +216,7 @@ import { loopCandidates } from "./loop.js";
 import { failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageQueries } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.23.0";
+export const GRAPH_VERSION = "0.24.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -296,8 +304,8 @@ export function definitionFor(profile: Profile): GraphDefinition {
       : []),
     {
       id: REQUIREMENT_REVIEW,
-      statement: `The latest read-only ${harnessName(profile.roles.reviewer)} review pass on the current change, following open-code-review's delegation workflow in this generation, reviewed every changed file, test files included, skipped none, and gave a status for every open finding; every critical or high finding it raised was refuted by an independent read-only verifier with quotes that match the change, dismissed by a design ruling that holds, or deferred by the operator; and no finding of the run is confirmed and unfixed, disputed, contested as a design conflict without a ruling, or awaiting verification.`,
-      evidenceSchema: "code-review-v2",
+      statement: `In each discovery round the current change was reviewed by read-only ${harnessName(profile.roles.reviewer)} passes for the correctness, maintainability and security aspects in turn, each with the aspect's rule file (the shipped aspect rules with the project's rules over them, the profile's own review rules for correctness) and its own sweep; the maintainability reviewer's first pass judged each lead the graph computed from the change's static measurements, test map and whole-repository searches, and a confirmed finding raised from a reuse, split-function, crap or weak-test lead is critical; a verify-only round's one pass gave every open finding of every aspect its status. The latest review pass on the current change, following open-code-review's delegation workflow in this generation, reviewed every changed file, test files included, skipped none, and gave a status for every open finding it owed; every critical or high finding it raised was refuted by an independent read-only verifier with quotes that match the change, dismissed by a design ruling that holds, or deferred by the operator; and no finding of the run, medium ones of the last discovery round included, is confirmed and unfixed, disputed, contested as a design conflict without a ruling, or awaiting verification.`,
+      evidenceSchema: CODE_REVIEW_CONTRACT,
       // A qualified replacement of the ruling validator invalidates code review receipts that relied on rulings.
       prerequisiteRequirementIds: [REQUIREMENT_RULING],
     },
@@ -342,8 +350,8 @@ export function definitionFor(profile: Profile): GraphDefinition {
     [REQUIREMENT_BUILDS]: { requirementId: REQUIREMENT_BUILDS, validatorId: "build-checks", version: "1" },
     [REQUIREMENT_SCOPE]: { requirementId: REQUIREMENT_SCOPE, validatorId: "write-scope", version: "1" },
     [REQUIREMENT_CHANGELOG]: { requirementId: REQUIREMENT_CHANGELOG, validatorId: "changes-entry", version: "1" },
-    // v3: honours design rulings and deferred points, and a design conflict without a ruling blocks.
-    [REQUIREMENT_REVIEW]: { requirementId: REQUIREMENT_REVIEW, validatorId: "open-code-review", version: "3" },
+    // v3: honours design rulings and deferred points, and a design conflict without a ruling blocks. v4: aspects and leads.
+    [REQUIREMENT_REVIEW]: { requirementId: REQUIREMENT_REVIEW, validatorId: "open-code-review", version: "4" },
   };
   const reviewRequirements: string[] = requirements.map((r) => r.id).filter((id) => id === REQUIREMENT_REVIEW || id === REQUIREMENT_FINAL || id === REQUIREMENT_BENCH);
   const fixRequirements = requirements.map((r) => r.id).filter((id) => !reviewRequirements.includes(id) && id !== REQUIREMENT_RULING && id !== REQUIREMENT_TRIAGE);
@@ -356,7 +364,9 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { name: TRIAGE_READ_CONTRACT, schema: { type: "object" }, evidenceKind: "other" },
       { name: "decision-record-v2", schema: asSchema(DECISION_RECORD_SCHEMA), evidenceKind: "other" },
       { name: VERIFICATION_CONTRACT, schema: asSchema(VERIFICATION_SCHEMA), evidenceKind: "other" },
-      { name: "code-review-v2", schema: asSchema(CODE_REVIEW_SCHEMA), evidenceKind: "review" },
+      // "other", not "review": the controller shows a validator only the latest review-kind record of a candidate, and the
+      // code review validator must see every aspect's passes on it, as the graph does (each pass owes only its aspect's statuses).
+      { name: CODE_REVIEW_CONTRACT, schema: asSchema(CODE_REVIEW_SCHEMA), evidenceKind: "other" },
       // "other", so an arbiter's ruling never counts as the code review's independent review evidence.
       { name: RULING_CONTRACT, schema: asSchema(RULING_SCHEMA), evidenceKind: "other" },
       // The implementer's failing tests for behavioral findings, before it fixes them (test-first.ts).
@@ -413,8 +423,24 @@ export function definitionFor(profile: Profile): GraphDefinition {
 function withContextCheck(profile: Profile): EnvironmentDeclaration {
   const environment = structuredClone(profile.environment);
   const check = contextDocumentsCheck(profile);
-  return check === undefined ? environment : { ...environment, checks: [...(environment.checks ?? []), check] };
+  const own = new Set((environment.checks ?? []).map((c) => c.id));
+  // Where the plugin and Go live, for the review's confined static tools (as pr-review declares them).
+  const tools = TOOL_CHECKS.filter((c) => !own.has(c.id));
+  return { ...environment, checks: [...(environment.checks ?? []), ...(check !== undefined ? [check] : []), ...tools] };
 }
+
+/** The environment check that prints the plugin's directory, which the static tools run from. */
+export const ENV_PLUGIN_ROOT = "plugin-root";
+/** The environment check that prints Go's root, which the confined Go tool binds; empty when there is no Go. */
+export const ENV_GO_ROOT = "go-root";
+const TOOL_CHECKS: EnvironmentCommand[] = [
+  {
+    id: ENV_PLUGIN_ROOT,
+    argv: ["sh", "-c", 'r=${GRAPHLOOM_PLUGIN_ROOT:-}; [ -n "$r" ] || { echo "GRAPHLOOM_PLUGIN_ROOT is not set: GraphLoom sets it to the plugin\'s directory for environment checks" >&2; exit 127; }; cd "$r" && pwd -P'],
+  },
+  // An inherited GOROOT naming a toolchain go cannot find stops go; the root go finds for itself is the one to bind then.
+  { id: ENV_GO_ROOT, argv: ["sh", "-c", "go env GOROOT 2>/dev/null || (unset GOROOT; go env GOROOT) 2>/dev/null || true"] },
+];
 
 /**
  * The roles the profile assigns harnesses to, for `graphloom doctor --task`:
@@ -1044,47 +1070,74 @@ function review(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
   const green = latestCheckoutRun(view.evidence, COMMAND.regression, "candidate", digest);
   const reviewer = harnessName(profile.roles.reviewer);
 
-  const pass = (sweep: boolean): GraphDecision => {
-    const ocr = environmentOutput(view.evidence, "ocr");
-    if (ocr === undefined) {
-      return supervise({ reason: "the environment check recorded no open-code-review path for the code reviewer" }, "escalate a missing ocr path", JSON.stringify(state));
+  const ocrPath = environmentOutput(view.evidence, "ocr");
+  if (ocrPath === undefined) {
+    return supervise({ reason: "the environment check recorded no open-code-review path for the code reviewer" }, "escalate a missing ocr path", JSON.stringify(state));
+  }
+  // Discovery rounds: the change is listed, the aspects' rule files written, and the leads' groundwork read, once per candidate.
+  const reentered = view.openAttempt?.[REVIEW_STAGE] === true && last !== undefined && (last.run.record.generation ?? 0) < view.generation;
+  const lastRound = !verifying && round === ledger.lastDiscovery;
+  let leads: Lead[] = [];
+  let changed: string[] = [];
+  if (!verifying) {
+    const ground = reviewGroundwork(profile, view, current, state);
+    if ("decision" in ground) return ground.decision;
+    leads = ground.leads;
+    changed = ground.changed;
+  }
+  const groups = new Map<Aspect, RuleGroup[]>();
+  if (!verifying && changed.length > 0) {
+    for (const a of ASPECTS) {
+      const g = recordedRuleGroups(current, profile, a, changed);
+      if ("problem" in g) return supervise({ reason: `${g.problem}; no review runs with a generic rule` }, "escalate a rule file that does not cover the change", JSON.stringify(state));
+      groups.set(a, g.groups);
     }
+  }
+
+  const pass = (aspect: PassAspect, sweep: boolean): GraphDecision => {
+    const ocr = ocrPath;
     const base = green?.checkout?.base ?? "the run's base commit";
     // The reviewer may read the issues file; it reports in its result, and the graph applies that.
     const restore = issuesRestore(view, ledger, REVIEW_STAGE, state);
     if (restore !== undefined) return restore;
     const items = acceptanceItems(plannerRecord(view.evidence));
+    // The maintainability reviewer's first usable pass is given the leads; a sweep or a later pass is not.
+    const giveLeads = aspect === "maintainability" && !verifying && !passes.some((p) => p.aspect === "maintainability" && passUsable(p));
+    const given = giveLeads ? leads.filter((l) => l.given) : [];
+    const ruled = aspect !== "all" ? groups.get(aspect) : undefined;
     const assignment = codeReviewInstruction(profile, {
       ocr,
       base,
       background,
       context: contextDocuments(view.evidence, profile),
-      known: knownFindings(ledger),
+      known: knownFindings(ledger, aspect),
       sweep,
       round,
+      lastRound,
+      verifying,
+      aspect,
       issues: { file: ISSUES_FILE, markdown: ISSUES_MARKDOWN },
+      ...(ruled !== undefined ? { rules: { file: rulesFile(aspect as Aspect), groups: ruled } } : {}),
+      ...(given.length > 0 ? { leads: { given, total: leads.length } } : {}),
+      ...(aspect === "correctness" ? { testGaps: testGaps(leads) } : {}),
       ...(items.length > 0 ? { acceptance: { items, coverage: coverageEntries(record) } } : {}),
     });
+    const of = aspect === "all" ? "" : ` for the ${aspect} aspect`;
     const summary = verifying
-      ? `verify the known findings on the change in review round ${round}, after the ${MAX_DISCOVERY_ROUNDS} discovery rounds (read-only)`
+      ? `verify the known findings of every aspect on the change in review round ${round}, after the discovery rounds (read-only)`
       : sweep
-      ? `review the change again for critical or high issues the ${passes.length} earlier pass(es) missed (read-only)`
-      : `review the change with ${reviewer} in open-code-review's delegation mode (read-only)`;
+      ? `review the change again${of} for issues the ${passes.filter((p) => p.aspect === aspect).length} earlier pass(es) missed (read-only)`
+      : `review the change${of} with ${reviewer} in open-code-review's delegation mode (read-only)${given.length > 0 ? `, with ${given.length} lead(s) to judge` : ""}`;
     return dispatchAgent(view, codeReviewJob(profile, assignment), summary, state);
   };
-  if (last === undefined) return pass(false);
-  // Review was reentered (the supervisor left Arbitrate to it): it runs again on this change, and the pass gets the ruling.
-  if (view.openAttempt?.[REVIEW_STAGE] === true && (last.run.record.generation ?? 0) < view.generation) return pass(false);
-  // An unusable pass (incomplete coverage, a crash, a non-read-only run) is not
-  // a verdict to re-evaluate forever: retry a fresh pass the same way a sweep
-  // continuation would, bounded by the same cap, rather than reporting the
-  // same stale coverage gap to the supervisor on every subsequent attempt.
-  if (!passUsable(last) && passes.length < MAX_SWEEP_PASSES) return pass(false);
+  // Review was reentered (the supervisor left Arbitrate to it): one pass of every aspect runs again on this change, and gets the ruling.
+  if (reentered) return pass("all", false);
 
-  const paths = pathsToObserve(ledger, digest);
-  if (paths.length > 0) return withPrivate(observe({ paths }, "observe the lines a refutation quotes on the current change"), state);
-  const pending = toVerify(ledger, digest);
-  if (pending.length > 0) {
+  const verifyStep = (): GraphDecision | undefined => {
+    const paths = pathsToObserve(ledger, digest);
+    if (paths.length > 0) return withPrivate(observe({ paths }, "observe the lines a refutation quotes on the current change"), state);
+    const pending = toVerify(ledger, digest);
+    if (pending.length === 0) return undefined;
     const assignment = verificationInstruction(profile, {
       findings: pending,
       background,
@@ -1101,13 +1154,39 @@ function review(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
       `verify ${pending.map((f) => f.id).join(", ")} with a fresh read-only ${harnessName(profile.roles.verifier)} session`,
       state,
     );
+  };
+  // The aspects in turn (a verify-only round: one pass of every aspect), each with its sweep: a pass, the verification of what it
+  // raised, and another pass while one of its findings survived, up to MAX_SWEEP_PASSES. An unusable pass (incomplete coverage, a
+  // crash, a non-read-only run, lead statuses that do not read) is run again the same way, bounded by the same cap.
+  const order: PassAspect[] = verifying ? ["all"] : [...ASPECTS, ...(passes.some((p) => p.aspect === "all") ? (["all"] as const) : [])];
+  for (const aspect of order) {
+    const mine = passes.filter((p) => p.aspect === aspect);
+    const latest = mine.at(-1);
+    if (latest === undefined) return verifyStep() ?? pass(aspect, false);
+    if (!passUsable(latest) && mine.length < MAX_SWEEP_PASSES) return pass(aspect, false);
+    const verify = verifyStep();
+    if (verify !== undefined) return verify;
+    const survived = latest.raised.some((id) => {
+      const s = findingById(ledger, id)?.state;
+      return s === "confirmed" || s === "disputed";
+    });
+    // A verification round makes one usable pass per candidate: there is nothing new to sweep for.
+    if (passUsable(latest) && survived && !verifying && mine.length < MAX_SWEEP_PASSES) return pass(aspect, true);
+    if (!passUsable(latest)) break;
   }
-  const survived = last.raised.some((id) => {
-    const s = findingById(ledger, id)?.state;
-    return s === "confirmed" || s === "disputed";
-  });
-  // A verification round makes one usable pass per candidate: there is nothing new to sweep for.
-  if (passUsable(last) && survived && !verifying && passes.length < MAX_SWEEP_PASSES) return pass(true);
+  // The medium comments of a round that passed became findings: they are verified before the review is judged.
+  const verify = verifyStep();
+  if (verify !== undefined) return verify;
+  // An aspect whose passes stayed unusable up to the cap leaves the review unjudged: the supervisor decides.
+  const stuck = order.map((aspect) => ({ aspect, latest: passes.filter((p) => p.aspect === aspect).at(-1) })).find((x) => x.latest !== undefined && !passUsable(x.latest));
+  if (stuck !== undefined) {
+    const why = stuck.latest!.report === undefined ? (stuck.latest!.problem ?? "no result") : (stuck.latest!.leadProblems ?? []).length > 0 ? `its lead statuses do not read: ${stuck.latest!.leadProblems!.slice(0, 3).join("; ")}` : describeCoverage(stuck.latest!.report);
+    return supervise(
+      { reason: `the ${stuck.aspect === "all" ? "" : `${stuck.aspect} `}review pass is still unusable after ${MAX_SWEEP_PASSES} passes (${why}). ${roundSummary(ledger, digest, passes)}`, evidenceRefs: [stuck.latest!.run.record.ref] },
+      "hand an unusable review pass to the supervisor",
+      JSON.stringify(state),
+    );
+  }
 
   const statement = definition.requirements.find((r) => r.id === REQUIREMENT_REVIEW)!.statement;
   const history = view.evidence.filter((e) => e.candidateDigest !== undefined && e.candidateDigest !== view.candidateDigest);
@@ -1134,13 +1213,93 @@ function review(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
       JSON.stringify(state),
     );
   }
-  const back = reviewReentry(profile, view, ledger, last, digest, state);
+  const back = reviewReentry(profile, view, ledger, passes.at(-1)!, digest, state);
   if (back !== undefined) return back;
   return supervise(
     { reason: `code review did not pass: ${result.reason}. ${roundSummary(ledger, digest, passes)}; ${view.budgets.agentInvocations} agent invocation(s) left`, evidenceRefs: refs.slice(-10) },
     "hand the code review findings to the supervisor",
     JSON.stringify(state),
   );
+}
+
+/**
+ * The groundwork of a discovery round's review (design, "Review aligned with pr-review"): the change listed with the aspects'
+ * rule files written, its files observed, the base read and the static tools run, each a read-only job; then the leads.
+ */
+function reviewGroundwork(profile: Profile, view: RunView, current: EvidenceRecord[], state: FixPrivateState): { decision: GraphDecision } | { leads: Lead[]; changed: string[] } {
+  const root = environmentOutput(view.evidence, ENV_PLUGIN_ROOT);
+  const s = leadsState(current, { retryable: (r) => isStaleFailure(r.record, view), ...(root !== undefined ? { toolRoot: root } : {}) });
+  const job = (instruction: string, commands: EnvironmentCommand[], extra: Partial<JobSpec> = {}): JobSpec => ({ stageId: REVIEW_STAGE, kind: "command", purpose: "diagnostic", readOnly: true, instruction, input: { commands, continueOnFailure: true }, ...extra });
+  switch (s.state) {
+    case "list": {
+      const rules = ruleWriteCommands(profile);
+      if (rules.unfit.length > 0) return { decision: supervise({ reason: `the ${rules.unfit.join(", ")} rule file does not fit one command` }, "escalate a rule file too large to write", JSON.stringify(state)) };
+      return { decision: withPrivate(dispatch(job("List the change and write the aspects' rule files", [...rules.commands, changeFilesCommand()]), "list the changed files and their changed lines, and write the correctness, maintainability and security rule files"), state) };
+    }
+    case "observe":
+      return { decision: withPrivate(observe({ paths: s.paths }, "observe the changed files the leads' symbols and measurements are read from"), state) };
+    case "run":
+      return { decision: withPrivate(dispatch(job("Read the base commit for the leads (declarations, whole-repository searches)", fitJob(s.commands)), s.why), state) };
+    case "baseFiles":
+      return { decision: withPrivate(dispatch(job("Read the base versions of the modified files (git show <base>:<path>)", fitJob(s.commands)), "read the modified files at the base, so each modified function is measured at the base too"), state) };
+    case "tools":
+    case "baseTools": {
+      const binds = root === undefined ? undefined : toolBinds(view, root, s.batches);
+      if (binds === undefined) return { decision: supervise({ reason: "the environment check recorded no plugin directory, which the static tools run from" }, "escalate a missing plugin path", JSON.stringify(state)) };
+      const goRoot = environmentOutput(view.evidence, ENV_GO_ROOT);
+      const goBin = goRoot !== undefined && path.isAbsolute(goRoot) && goRoot !== "/" ? path.join(goRoot, "bin", "go") : "go";
+      const commands =
+        s.state === "tools"
+          ? fitJob(s.batches.map((b) => staticCommand(b, s.hunks, binds[0]!.path, [], process.execPath, goBin)))
+          : fitJob(s.batches.map((b) => staticBaseCommand(b, s.base, binds[0]!.path, [], process.execPath, goBin)));
+      const what = s.state === "tools" ? "the changed functions" : "the modified functions at the base";
+      return {
+        decision: withPrivate(
+          dispatch(job(`Measure ${what}: complexity and nesting (parse only; no network; no repository code runs)`, commands, { confinement: { kind: "bwrap", network: false, mask: [], binds } }), `measure ${what} with the static metrics tools, confined with no network`),
+          state,
+        ),
+      };
+    }
+    case "failed":
+      return { decision: supervise({ reason: `the review's groundwork failed: ${s.problems.slice(0, 3).join("; ")}`, evidenceRefs: s.refs.slice(-10) }, "hand the failed groundwork to the supervisor", JSON.stringify(state)) };
+    case "ready":
+      return { leads: s.leads, changed: s.changed };
+  }
+}
+
+/** Where a tool of the confined static job lives: the plugin's directory, the Go and Node installations and the `typescript` package. */
+function toolBinds(view: RunView, root: string, batches: ReadonlyArray<{ language: string }>): Array<{ path: string; readOnly: boolean }> {
+  const binds = [{ path: root, readOnly: true }];
+  const goRoot = environmentOutput(view.evidence, ENV_GO_ROOT);
+  if (batches.some((b) => b.language === "go") && goRoot !== undefined && path.isAbsolute(goRoot) && goRoot !== "/") binds.push({ path: goRoot, readOnly: true });
+  const nodeRoot = path.dirname(path.dirname(process.execPath));
+  if (batches.some((b) => b.language === "typescript")) {
+    if (nodeRoot !== "/" && nodeRoot !== ".") binds.push({ path: nodeRoot, readOnly: true });
+    for (const dir of runtimePackageDirs(root, ["typescript"])) {
+      if (!binds.some((b) => dir === b.path || dir.startsWith(`${b.path}${path.sep}`))) binds.push({ path: dir, readOnly: true });
+    }
+  }
+  return binds;
+}
+
+/** The directories of the packages the tools import at run time, as Node resolves them from the plugin (as pr-review binds them). */
+function runtimePackageDirs(pluginRoot: string, names: readonly string[]): string[] {
+  const found = new Set<string>();
+  const from = createRequire(path.join(pluginRoot, "package.json"));
+  for (const name of names) {
+    try {
+      let dir = path.dirname(from.resolve(name));
+      for (; ; dir = path.dirname(dir)) {
+        if (existsSync(path.join(dir, "package.json")) && path.basename(dir) === name.split("/").pop()) break;
+        if (path.dirname(dir) === dir) throw new Error("no package directory");
+      }
+      found.add(dir);
+      found.add(realpathSync(dir));
+    } catch {
+      // not resolvable from here
+    }
+  }
+  return [...found];
 }
 
 /**
@@ -1640,13 +1799,18 @@ function contextRestore(view: RunView, docs: ContextDocument[], stageId: string,
 /** The test plan's line for the code review, and the dismissed findings a maintainer can overrule. */
 function reviewSummary(profile: Profile, view: RunView): { review: string; dismissed: string[]; reviewFollowUps: string[] } {
   const ledger = ledgerOf(view, profile);
-  const last = ledger.passes.filter((p) => p.digest === view.candidateDigest).at(-1);
+  const onChange = ledger.passes.filter((p) => p.digest === view.candidateDigest);
+  const last = onChange.at(-1);
   if (last?.report === undefined) return { review: "Code review did not produce a result.", dismissed: [], reviewFollowUps: [] };
   const { report } = last;
+  // Each aspect's latest pass on the reviewed change: their lower-severity comments are left for the maintainers.
+  const latest = [...new Set(onChange.map((p) => p.aspect))].map((a) => onChange.filter((p) => p.aspect === a).at(-1)!);
+  const comments = latest.flatMap((p) => p.report?.comments ?? []);
   const dismissed = ledger.findings.filter((f) => f.state === "dismissed");
   const fixed = ledger.findings.filter((f) => f.state === "fixed").length;
-  const lower = report.comments.filter((c) => !isBlocking(c)).length;
-  const by = `${harnessName(profile.roles.reviewer)} in open-code-review's delegation mode (${describeCoverage(report)})`;
+  const lower = comments.filter((c) => !isBlocking(c) && !ledger.findings.some((f) => f.comment === c)).length;
+  const aspects = ledger.passes.some((p) => p.aspect !== "all") ? " for correctness, maintainability and security" : "";
+  const by = `${harnessName(profile.roles.reviewer)}${aspects} in open-code-review's delegation mode (${describeCoverage(report)})`;
   const settled = [
     ...(fixed > 0 ? [`${fixed} fixed during review`] : []),
     ...(dismissed.length > 0 ? [`${dismissed.length} refuted by an independent verifier, listed below`] : []),
@@ -1655,7 +1819,7 @@ function reviewSummary(profile: Profile, view: RunView): { review: string; dismi
   const open =
     settled.length > 0 ? `no critical or high finding left open (${settled.join("; ")})` : later !== "" ? "no critical or high finding left open" : "no critical or high comments";
   return {
-    review: report.comments.length === 0 && settled.length === 0 && later === "" ? `Reviewed by ${by}: no comments.` : `Reviewed by ${by}: ${open}${later}${lower > 0 ? `; ${lower} lower-severity comment(s) left for the reviewer` : ""}.`,
+    review: comments.length === 0 && settled.length === 0 && later === "" ? `Reviewed by ${by}: no comments.` : `Reviewed by ${by}: ${open}${later}${lower > 0 ? `; ${lower} lower-severity comment(s) left for the reviewer` : ""}.`,
     dismissed: dismissed.map((f) => describeFinding(f)),
     reviewFollowUps: ledger.followUps.map(describeFollowUp),
   };
@@ -1855,7 +2019,7 @@ function codeReviewJob(profile: Profile, assignment: string): JobSpec {
     purpose: "review",
     readOnly: true,
     instruction: "Review the code",
-    resultSchema: "code-review-v2",
+    resultSchema: CODE_REVIEW_CONTRACT,
     executor: CODING_AGENT,
     input: { assignment, harness: profile.roles.reviewer },
     ...agentClock(profile),

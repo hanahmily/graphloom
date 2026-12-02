@@ -40,7 +40,7 @@ import { HUGE_BODY, HUGE_COMMITS, HUGE_TITLE, hugeDiff, hugeHeadFiles, hugeHits,
 import { BASE_FILES, FLAGS_GO, NEW_HEAD_FILES, RETENTION_TTL_GO, LIMIT_GO, SYNC_GO, SYNC_CHANGED, STREAM_ADDED_LINES, STREAM_CHANGED, STREAM_PATH, STREAM_WRITE_GO } from "./rehearsal-fixtures.js";
 import { pinnedTexts } from "./kit/pinned.js";
 import { groundworkStubs, type BaseFixture } from "./rehearsal-groundwork.js";
-import { computeLeads, type Lead } from "./leads.js";
+import { computeLeads, type Lead } from "./kit/leads.js";
 import { chooseScope } from "./reviewscope.js";
 import { coarsestChanges, highLevelId } from "./kit/reportview.js";
 import { reportJson } from "./kit/output.js";

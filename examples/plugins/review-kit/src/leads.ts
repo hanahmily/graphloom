@@ -9,11 +9,11 @@
  * pass and gives each one exactly one status, `raised` (naming the comment it raised) or `not-an-issue` (with a reason); the rest
  * are recorded as not given. The `leads-judged` validator recomputes them with these same functions.
  */
-import type { Groundwork } from "./kit/groundwork.js";
-import { checkThresholds, exceeds, LIMITS, originText, type Metric } from "./kit/metrics/crap.js";
-import { isTestPath, type MetricsRecord } from "./kit/metrics/record.js";
-import type { ViewItem } from "./kit/reportview.js";
-import type { SymbolDef } from "./kit/symbols.js";
+import type { Groundwork } from "./groundwork.js";
+import { checkThresholds, exceeds, LIMITS, originText, type Metric } from "./metrics/crap.js";
+import { isTestPath, type MetricsRecord } from "./metrics/record.js";
+import type { ViewItem } from "./reportview.js";
+import type { SymbolDef } from "./symbols.js";
 
 export const LEAD_KINDS = ["untested-feature", "missing-test", "weak-test", "split-function", "crap", "reuse"] as const;
 export type LeadKind = (typeof LEAD_KINDS)[number];

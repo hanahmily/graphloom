@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { describe, expect, it } from "vitest";
-import { computeLeads, type LeadInput } from "../src/leads.js";
+import { computeLeads, type LeadInput } from "../src/kit/leads.js";
 import type { SymbolDef } from "../src/kit/symbols.js";
 import { REHEARSAL_DESIGN_HEAD, REHEARSAL_HEAD } from "../src/rehearsal.js";
 import { writtenDraftFiles } from "../src/reviewdraft.js";

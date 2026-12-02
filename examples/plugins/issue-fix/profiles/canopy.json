@@ -223,8 +223,7 @@
       "Beyond the diff's own correctness, review what the change breaks.",
       "For every behaviour the change alters, search for each caller and lifecycle path that depends on the old behaviour: request handlers and hooks, session and authentication, startup and shutdown, React effects and their cleanup, cache invalidation, thrown errors and rejected promises, timers and retries.",
       "Report at high severity: a path whose behaviour changes without a test in this change covering it; a removed guarantee (a bound, a timeout, a cleanup, an authorization check, a cancellation) that other code or comments still rely on; a comment that describes a guarantee the change removed; a test whose expected value is derived from the new code rather than from the issue; a change to a session, cookie or API contract between canopy/web and canopy/server without both sides updated.",
-      "Report at medium severity a promise that is neither awaited nor handled, an effect or timer without cleanup, and a dependency added without its license artifacts.",
-      "Do not report style."
+      "Report at medium severity a promise that is neither awaited nor handled, an effect or timer without cleanup, and a dependency added without its license artifacts."
     ],
     "arbiter": { "model": "gpt-6-astra", "effort": "high" }
   },

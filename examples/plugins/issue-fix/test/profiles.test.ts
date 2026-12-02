@@ -164,7 +164,7 @@ describe("the graphloom profile", () => {
     expect(statement("passes")).toBe("In a prepared checkout of the full change, the named regression test passes, and the checks changed no file.");
     expect(statement("in-scope")).toBe("Every changed path is inside the repository and outside package-lock.json and .github, except those the decision record names with a reason.");
     expect(statement("reproduces")).toContain("vitest reports it failed with an assertion error in its own body, its file loaded, and no hook, suite or file around it failed");
-    expect(definition.environment!.checks!.map((c) => c.id)).toEqual(["node", "npm", "flock", "git", "ocr", "codex", "claude"]);
+    expect(definition.environment!.checks!.map((c) => c.id)).toEqual(["node", "npm", "flock", "git", "ocr", "codex", "claude", "plugin-root", "go-root"]);
     expect(definition.environment!.prepare!.map((c) => c.argv.join(" "))).toEqual(["npm ci --include=dev", "npm run build"]);
     expect(graphloom.commands.find((c) => c.id === "test")!.timeoutMs).toBeGreaterThanOrEqual(30 * 60_000);
   });
@@ -354,7 +354,7 @@ describe("profiles", () => {
     const check = checkOf(profile([{ path: "docs/present.md" }, { repo: "acme/design", path: "docs/b.md" }, { path: ".claude/skills/build/SKILL.md" }], { path: "PRINCIPLES.md" }))!;
     expect(check.argv.slice(3)).toEqual(["context-documents", "docs/present.md", ".claude/skills/build/SKILL.md", "PRINCIPLES.md"]);
     // The profile's own checks come first and keep their ids; the graph's id is reserved.
-    expect(definitionFor(profile([{ path: "a.md" }])).environment!.checks!.map((c) => c.id)).toEqual([...graphloom.environment.checks!.map((c) => c.id), "context-documents"]);
+    expect(definitionFor(profile([{ path: "a.md" }])).environment!.checks!.map((c) => c.id)).toEqual([...graphloom.environment.checks!.map((c) => c.id), "context-documents", "plugin-root", "go-root"]);
     const env = GRAPHLOOM as { environment: { checks: unknown[] } };
     expect(() => parseProfile({ ...(GRAPHLOOM as object), environment: { ...env.environment, checks: [...env.environment.checks, { id: "context-documents", argv: ["true"] }] } })).toThrow(/"context-documents" is the graph's own check/);
 
@@ -433,7 +433,7 @@ describe("profiles", () => {
   });
 
   it("hands the rehearsal the scenario for the profile's runner, and its replies satisfy that profile", () => {
-    expect(Object.keys(rehearsal(BANYANDB).scenarios)).toEqual(["happy", "review-reenters", "arbitrate-review", "arbitrate-operator", "arbitrate-fixer", "arbitrate-fixer-stands", "triage-no-pull-request-proceeds"]);
+    expect(Object.keys(rehearsal(BANYANDB).scenarios)).toEqual(["happy", "review-reenters", "review-lead", "arbitrate-review", "arbitrate-operator", "arbitrate-fixer", "arbitrate-fixer-stands", "triage-no-pull-request-proceeds"]);
     const record = rehearsal(GRAPHLOOM).scenarios.happy!.results["decision-record-v2"]![0]!.output as DecisionRecord;
     expect(decisionProblems(record, graphloom)).toEqual([]);
     const goRecord = rehearsal(BANYANDB).scenarios.happy!.results["decision-record-v2"]!.at(-1)!.output as DecisionRecord;

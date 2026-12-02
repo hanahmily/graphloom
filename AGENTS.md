@@ -89,7 +89,11 @@ a copy, then `npm run vendor -w @graphloom/plugin-pr-review`,
 manifests; each plugin's `kit-drift.test.ts` fails, naming the file, when they differ.
 issue-fix vendors the kit too for the shared review profile (`projectReview`,
 and profile sets holding every graph's profile in one file) that it reads with
-the review graphs ([design](docs/design-issue-fix-graph.md#review-aligned-with-pr-review)).
+the review graphs, and since 0.24.0 for pr-review's aspects, rule files, groundwork
+and leads (`leads.ts`), which its Review stage runs
+([design](docs/design-issue-fix-graph.md#review-aligned-with-pr-review)). The kit's
+static Go tool is `examples/plugins/review-kit/tools/gometrics`; the vendor step
+copies it into each consumer's `tools/gometrics`, and the drift tests check it.
 
 The `hub-janitor` graph (`examples/plugins/hub-janitor`) is the hub's housekeeping,
 a single-node graph (`housekeeping`: inspect, plan, apply, report as jobs) with no model and no repository (its manifest declares

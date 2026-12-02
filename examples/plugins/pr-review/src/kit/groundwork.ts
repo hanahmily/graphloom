@@ -82,6 +82,14 @@ export interface GroundworkOptions {
   maxSearched?: number;
   /** Whether a failed command may be run again (the operator resumed since). */
   retryable?: (run: CommandRun) => boolean;
+  /**
+   * Whether the dependency inventory is read (default true): the base's directories and dependency manifests, and each
+   * dependency's call sites and local source. issue-fix computes leads only (design-issue-fix-graph.md, "Review aligned with
+   * pr-review") and reads none of them; its inventory is then empty.
+   */
+  inventory?: boolean;
+  /** Whether the base commit's files are exported into the review directory (default true); issue-fix has no review directory. */
+  baseExport?: boolean;
 }
 
 const runOf = (evidence: readonly EvidenceRecord[], id: string): CommandRun | undefined => commandRuns(evidence, id).at(-1);
@@ -136,7 +144,9 @@ export function groundworkState(o: GroundworkOptions): GroundworkState {
     const pack = packs.find((p) => p.language === b.language)!;
     baseDefsCmds.push(baseDefsCommand(b.id, o.base, pack, b.files.map((f) => f.basePath)));
   }
-  const phase1 = [baseExportCommand(o.base), ...baseDefsCmds, treeCommand(o.base), manifestsCommand(o.base)];
+  const reading = o.inventory !== false;
+  const exporting = o.baseExport !== false;
+  const phase1 = [...(exporting ? [baseExportCommand(o.base)] : []), ...baseDefsCmds, ...(reading ? [treeCommand(o.base), manifestsCommand(o.base)] : [])];
   const s1 = step(phase1, "read the base commit's declarations, directories and dependency manifests");
   if (s1 !== undefined) return s1;
   for (const c of phase1) refs.push(runOf(o.evidence, c.id)!.record.ref);
@@ -167,8 +177,8 @@ export function groundworkState(o: GroundworkOptions): GroundworkState {
   if (newCount > o.profile.limits.hardMaxNewSymbols) return { state: "incompatible", problem: `the pull request adds ${newCount} symbols, past the profile's limits.hardMaxNewSymbols of ${o.profile.limits.hardMaxNewSymbols}` };
 
   // Phase 2: the whole-repository searches, and the inventory's call sites and local sources.
-  const manifests = parseManifests(textOf(o.evidence, COMMAND.baseManifests).text);
-  const deps = declaredDependencies(manifests.files);
+  const manifests = reading ? parseManifests(textOf(o.evidence, COMMAND.baseManifests).text) : { files: [] as Array<{ path: string; text: string }>, complete: true, cuts: [] as string[] };
+  const deps = reading ? declaredDependencies(manifests.files) : [];
   const population = tokenPopulation(symbols.filter((s) => s.change === "new").map((s) => s.body));
   const testSpecs = [...new Set(packs.flatMap((p) => p.testFiles))];
   const perSymbol = o.perSymbol !== false;
@@ -178,7 +188,7 @@ export function groundworkState(o: GroundworkOptions): GroundworkState {
     if (s.change === "modified" && testSpecs.length === 0) return [];
     return [searchCommand(s.id, plan, o.base, o.profile.questions.maxCandidates, o.profile.questions.excludeRoots, packOf(packs, s.path)?.testFiles ?? testSpecs)];
   });
-  const phase2 = [...searchCmds, ...siteCommands(o.base, deps), ...sourceCommands(deps)];
+  const phase2 = [...searchCmds, ...(reading ? [...siteCommands(o.base, deps), ...sourceCommands(deps)] : [])];
   const s2 = step(phase2, "search the whole base commit for equivalents, and find each dependency's use and local source");
   if (s2 !== undefined) return s2;
   for (const c of phase2) refs.push(runOf(o.evidence, c.id)!.record.ref);
@@ -222,7 +232,7 @@ export function groundworkState(o: GroundworkOptions): GroundworkState {
   for (const c of siteRuns) for (const [k, v] of parseSites(textOf(o.evidence, c.id).text)) sites.set(k, v);
   const inventory = buildInventory({
     manifests: manifests.files,
-    tree: parseTree(textOf(o.evidence, COMMAND.baseTree).text),
+    tree: reading ? parseTree(textOf(o.evidence, COMMAND.baseTree).text) : { dirs: [], complete: true },
     sites,
     sources: sourceRuns.flatMap((c) => parseSources(textOf(o.evidence, c.id).text)),
     manifestsComplete: manifests.complete,
@@ -230,8 +240,8 @@ export function groundworkState(o: GroundworkOptions): GroundworkState {
   });
   const testCtx = testMapContext(symbols, o.files, packs);
   const testMap = new Map(perSymbol ? symbols.map((s) => [s.id, mapTests(s, symbols, o.files, packs, testCtx)] as const) : []);
-  const baseTree = parseBaseExport(textOf(o.evidence, COMMAND.baseExport).text);
-  if (baseTree === undefined || baseTree.base !== o.base) notes.push("the base commit's files could not be exported to a directory, so base facts come from `git show` and `git grep` over the base commit only");
+  const baseTree = exporting ? parseBaseExport(textOf(o.evidence, COMMAND.baseExport).text) : undefined;
+  if (exporting && (baseTree === undefined || baseTree.base !== o.base)) notes.push("the base commit's files could not be exported to a directory, so base facts come from `git show` and `git grep` over the base commit only");
   return { state: "ready", groundwork: { base: o.base, symbols, searches, candidates, prSimilar, inventory, testMap, notes, ...(baseTree !== undefined && baseTree.base === o.base ? { baseTree } : {}) }, refs };
 }
 

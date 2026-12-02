@@ -181,7 +181,7 @@ const GO_TEST_REHEARSAL: GraphRehearsal = {
             ],
           },
         ],
-        "code-review-v2": [
+        "code-review-v3": [
           {
             // The real review's first pass: open-code-review's own default path
             // filter excludes *_test.go from delegation (a real, documented
@@ -190,7 +190,7 @@ const GO_TEST_REHEARSAL: GraphRehearsal = {
             // pass below is the real recovery after an operator fix, not a
             // hand-smoothed retry.
             output: {
-              contract: "dedupe-1",
+              contract: "dedupe-1", aspect: "correctness", leads: [],
               comments: [],
               prior: [],
               summary: {
@@ -207,7 +207,7 @@ const GO_TEST_REHEARSAL: GraphRehearsal = {
             },
           },
           {
-            output: { contract: "dedupe-1", comments: [], prior: [], summary: { total_files: 2, reviewed_files: 2, skipped: [] } },
+            output: { contract: "dedupe-1", aspect: "correctness", leads: [], comments: [], prior: [], summary: { total_files: 2, reviewed_files: 2, skipped: [] } },
           },
         ],
       },
@@ -229,6 +229,8 @@ const REENTRY_FINDING = {
   path: "pkg/timestamp/scheduler.go",
   start_line: 6,
   end_line: 12,
+  aspect: "correctness" as const,
+  kind: "behavioral" as const,
   category: "bug",
   severity: "high",
   finding: "",
@@ -276,11 +278,11 @@ function arbitrationScenarios(): GraphRehearsal["scenarios"] {
   const reviewRaised = (arbiter: unknown, supervisor: GraphDecision[], expect: RehearsalExpectation, answers?: RehearsalAnswer[]): RehearsalScenario => ({
     results: {
       "decision-record-v2": [GO_PLAN!, GO_IMPLEMENTATION!],
-      "code-review-v2": [
-        { output: { contract: "dedupe-1", comments: [REENTRY_FINDING], prior: [], summary: REENTRY_SUMMARY } },
-        { output: { contract: "dedupe-1", comments: [], prior: [{ finding: "F1", status: "still_present", reason: "Unchanged on this change." }], summary: REENTRY_SUMMARY } },
+      "code-review-v3": [
+        { output: { contract: "dedupe-1", aspect: "correctness", leads: [], comments: [REENTRY_FINDING], prior: [], summary: REENTRY_SUMMARY } },
+        { output: { contract: "dedupe-1", aspect: "correctness", leads: [], comments: [], prior: [{ finding: "F1", status: "still_present", reason: "Unchanged on this change." }], summary: REENTRY_SUMMARY } },
         // After the ruling: the pass is given it, and does not raise the point again.
-        { output: { contract: "dedupe-1", comments: [], prior: [], summary: REENTRY_SUMMARY } },
+        { output: { contract: "dedupe-1", aspect: "correctness", leads: [], comments: [], prior: [], summary: REENTRY_SUMMARY } },
       ],
       "finding-verification-v2": [{ output: { verdicts: [designLevel] } }],
       "design-ruling-v1": [{ output: arbiter }],
@@ -304,6 +306,8 @@ function arbitrationScenarios(): GraphRehearsal["scenarios"] {
     path: "pkg/timestamp/scheduler_test.go",
     start_line: 13,
     end_line: 17,
+    aspect: "correctness" as const,
+    kind: "non-behavioral" as "behavioral" | "non-behavioral",
     category: "test",
     severity: "high",
     finding: "",
@@ -351,9 +355,9 @@ function arbitrationScenarios(): GraphRehearsal["scenarios"] {
         ]),
         ...fixes,
       ],
-      "code-review-v2": [
-        { output: { contract: "dedupe-1", comments: [REENTRY_FINDING, F2], prior: [], summary: REENTRY_SUMMARY } },
-        { output: { contract: "dedupe-1", comments: [], prior: [{ finding: "F1", status: "still_present", reason: "Unchanged." }, { finding: "F2", status: "still_present", reason: "Unchanged." }], summary: REENTRY_SUMMARY } },
+      "code-review-v3": [
+        { output: { contract: "dedupe-1", aspect: "correctness", leads: [], comments: [REENTRY_FINDING, F2], prior: [], summary: REENTRY_SUMMARY } },
+        { output: { contract: "dedupe-1", aspect: "correctness", leads: [], comments: [], prior: [{ finding: "F1", status: "still_present", reason: "Unchanged." }, { finding: "F2", status: "still_present", reason: "Unchanged." }], summary: REENTRY_SUMMARY } },
         ...reviews.map((output) => ({ output })),
       ],
       "finding-verification-v2": [
@@ -391,7 +395,7 @@ function arbitrationScenarios(): GraphRehearsal["scenarios"] {
     proofTests: [],
     undecidable: { question: "", implementation: "", review: "" },
   };
-  const clean = (prior: object[]) => ({ contract: "dedupe-1", comments: [], prior, summary: REENTRY_SUMMARY });
+  const clean = (prior: object[]) => ({ contract: "dedupe-1", aspect: "correctness", leads: [], comments: [], prior, summary: REENTRY_SUMMARY });
   const resolved = (id: string) => ({ finding: id, status: "resolved", reason: "Resolved on this change." });
   const testWithNegative = SCHEDULER_TEST.replace('\t\t{"under limit"', '\t\t{"negative minutes", -1, false, "ok"},\n\t\t{"under limit"');
   const RULED_I2 = { actor: "fixer", from: "open", to: "fixed", note: "The test table covers a negative elapsed time (pkg/timestamp/scheduler_test.go:14)." };
@@ -409,7 +413,7 @@ function arbitrationScenarios(): GraphRehearsal["scenarios"] {
       supervisor: [leave(FIX_STAGE), BACK],
       results: {
         "decision-record-v2": [implementation([{ path: "pkg/timestamp/scheduler.go", bytes: corrected }, { path: "pkg/timestamp/scheduler_test.go", bytes: SCHEDULER_TEST }])],
-        "code-review-v2": [{ output: clean([resolved("I1")]) }],
+        "code-review-v3": [{ output: clean([resolved("I1")]) }],
       },
       expect: settled,
     },
@@ -467,6 +471,26 @@ function arbitrationScenarios(): GraphRehearsal["scenarios"] {
   };
 }
 
+/** The review-lead scenario's helpers: two near-identical functions (twins, so a reuse lead each), then one. */
+const LABELS_PATH = "pkg/timestamp/labels.go";
+const TWIN_LABELS =
+  '// Licensed under the Apache License, Version 2.0.\n\npackage timestamp\n\n// runningLabel names an action by whether it still runs.\nfunc runningLabel(running bool) string {\n\tif running {\n\t\treturn "running"\n\t}\n\treturn "stopped"\n}\n\n// timedOutLabel names an action by whether it still runs.\nfunc timedOutLabel(running bool) string {\n\tif running {\n\t\treturn "running"\n\t}\n\treturn "timed out"\n}\n';
+const ONE_LABEL = '// Licensed under the Apache License, Version 2.0.\n\npackage timestamp\n\n// statusLabel names an action by whether it still runs.\nfunc statusLabel(running bool, ended string) string {\n\tif running {\n\t\treturn "running"\n\t}\n\treturn ended\n}\n';
+const LEAD_SUMMARY = { total_files: 4, reviewed_files: 4, skipped: [] };
+const REUSE_FINDING = {
+  path: LABELS_PATH,
+  start_line: 14,
+  end_line: 19,
+  aspect: "maintainability" as const,
+  kind: "non-behavioral" as "behavioral" | "non-behavioral",
+  category: "maintainability",
+  severity: "low",
+  finding: "",
+  evidence: "timedOutLabel and runningLabel differ only in the string returned when the action is not running.",
+  distinct: false,
+  content: "timedOutLabel duplicates runningLabel; keep one helper that takes the label to return.",
+};
+
 /**
  * Hand-written on top of the recorded happy path: code review confirms one
  * high finding in its first round, and the graph itself sends Fix back with
@@ -492,15 +516,64 @@ const GO_TEST_WITH_REENTRY: GraphRehearsal = {
             ],
           },
         ],
-        "code-review-v2": [
-          { output: { contract: "dedupe-1", comments: [REENTRY_FINDING], prior: [], summary: REENTRY_SUMMARY } },
+        "code-review-v3": [
+          { output: { contract: "dedupe-1", aspect: "correctness", leads: [], comments: [REENTRY_FINDING], prior: [], summary: REENTRY_SUMMARY } },
           // The sweep on the same change raises nothing new and keeps the finding open.
-          { output: { contract: "dedupe-1", comments: [], prior: [{ finding: "F1", status: "still_present", reason: "Unchanged: the change is the one the finding was raised on." }], summary: REENTRY_SUMMARY } },
+          { output: { contract: "dedupe-1", aspect: "correctness", leads: [], comments: [], prior: [{ finding: "F1", status: "still_present", reason: "Unchanged: the change is the one the finding was raised on." }], summary: REENTRY_SUMMARY } },
           // After the graph's own reentry the correction resolves it, and the review passes.
-          { output: { contract: "dedupe-1", comments: [], prior: [{ finding: "F1", status: "resolved", reason: "The corrected change no longer does this." }], summary: REENTRY_SUMMARY } },
+          { output: { contract: "dedupe-1", aspect: "correctness", leads: [], comments: [], prior: [{ finding: "F1", status: "resolved", reason: "The corrected change no longer does this." }], summary: REENTRY_SUMMARY } },
         ],
         "finding-verification-v2": [
           { output: { verdicts: [{ ...CODE_LEVEL, finding: "F1", verdict: "confirmed", reason: "The reported behavior is present in the change.", quotes: [{ path: "pkg/timestamp/scheduler.go", line: 8, text: "if running {" }] }] } },
+        ],
+      },
+      expect: { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE] },
+    },
+    // issue-fix 0.24.0 (docs/design-issue-fix-graph.md, "A as built"): the implementation also adds two near-identical label
+    // helpers, so the review's groundwork computes a reuse lead for each (they are each other's twins); the maintainability
+    // reviewer raises one, the verifier confirms it, and the finding (critical by its lead) sends Fix back, which keeps one
+    // helper. Hand-written on top of the recorded happy path, like review-reenters.
+    "review-lead": {
+      results: {
+        "decision-record-v2": [
+          GO_PLAN!,
+          { output: GO_IMPLEMENTATION!.output, effects: [...(GO_IMPLEMENTATION!.effects ?? []), { path: LABELS_PATH, bytes: TWIN_LABELS }] },
+          { output: GO_IMPLEMENTATION!.output, effects: [...(GO_IMPLEMENTATION!.effects ?? []), { path: LABELS_PATH, bytes: ONE_LABEL }] },
+        ],
+        "code-review-v3": [
+          // Round 1: correctness, then maintainability (given the leads: L1 and L2, a reuse lead for each twin), its sweep, then security.
+          { output: { contract: "dedupe-1", aspect: "correctness", leads: [], comments: [], prior: [], summary: LEAD_SUMMARY } },
+          {
+            output: {
+              contract: "dedupe-1",
+              aspect: "maintainability",
+              comments: [REUSE_FINDING],
+              prior: [],
+              leads: [
+                { lead: "L1", status: "not-an-issue", comment: -1, reason: "the same pair as L2, raised there (pkg/timestamp/labels.go:6)" },
+                { lead: "L2", status: "raised", comment: 0, reason: "timedOutLabel repeats runningLabel" },
+              ],
+              summary: LEAD_SUMMARY,
+            },
+          },
+          { output: { contract: "dedupe-1", aspect: "maintainability", leads: [], comments: [], prior: [{ finding: "I1", status: "still_present", reason: "Both helpers are still there (pkg/timestamp/labels.go:6-19)." }], summary: LEAD_SUMMARY } },
+          { output: { contract: "dedupe-1", aspect: "security", leads: [], comments: [], prior: [], summary: LEAD_SUMMARY } },
+          // Round 2, on the correction: correctness, maintainability (no lead now) resolving I1, security.
+          { output: { contract: "dedupe-1", aspect: "correctness", leads: [], comments: [], prior: [], summary: LEAD_SUMMARY } },
+          {
+            output: {
+              contract: "dedupe-1",
+              aspect: "maintainability",
+              comments: [],
+              prior: [{ finding: "I1", status: "resolved", reason: "One helper is left (pkg/timestamp/labels.go:6)." }],
+              leads: [],
+              summary: LEAD_SUMMARY,
+            },
+          },
+          { output: { contract: "dedupe-1", aspect: "security", leads: [], comments: [], prior: [], summary: LEAD_SUMMARY } },
+        ],
+        "finding-verification-v2": [
+          { output: { verdicts: [{ ...CODE_LEVEL, finding: "F1", verdict: "confirmed", reason: "The two helpers differ in one literal.", quotes: [{ path: LABELS_PATH, line: 14, text: "func timedOutLabel(running bool) string {" }] }] } },
         ],
       },
       expect: { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE] },
@@ -547,7 +620,7 @@ const VITEST_REHEARSAL: GraphRehearsal = {
             ],
           },
         ],
-        "code-review-v2": [{ output: { contract: "dedupe-1", comments: [], prior: [], summary: { total_files: 2, reviewed_files: 2, skipped: [] } } }],
+        "code-review-v3": [{ output: { contract: "dedupe-1", aspect: "correctness", leads: [], comments: [], prior: [], summary: { total_files: 2, reviewed_files: 2, skipped: [] } } }],
       },
       expect: { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE] },
     },
@@ -601,7 +674,7 @@ const CANOPY_REHEARSAL: GraphRehearsal = {
             ],
           },
         ],
-        "code-review-v2": [{ output: { contract: "dedupe-1", comments: [], prior: [], summary: { total_files: 3, reviewed_files: 3, skipped: [] } } }],
+        "code-review-v3": [{ output: { contract: "dedupe-1", aspect: "correctness", leads: [], comments: [], prior: [], summary: { total_files: 3, reviewed_files: 3, skipped: [] } } }],
       },
       expect: { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE] },
     },
@@ -686,7 +759,7 @@ const qlScenario = (...reports: string[]): GraphRehearsal["scenarios"][string] =
         ],
       })),
     ],
-    "code-review-v2": [{ output: { contract: "dedupe-1", comments: [], prior: [], summary: { total_files: 4, reviewed_files: 4, skipped: [] } } }],
+    "code-review-v3": [{ output: { contract: "dedupe-1", aspect: "correctness", leads: [], comments: [], prior: [], summary: { total_files: 4, reviewed_files: 4, skipped: [] } } }],
   },
   expect: { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE] },
 });

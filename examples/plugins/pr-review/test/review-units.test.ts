@@ -7,7 +7,7 @@ import { anchored, clusters, composeDraft, draftMarkdown, scrub, type DraftInput
 import { chooseScope } from "../src/reviewscope.js";
 import { keptSuggestion, parsePass, parseVerification, type AspectRecord, type Finding } from "../src/review.js";
 import { proofOf } from "../src/proof.js";
-import type { LeadKind } from "../src/leads.js";
+import type { LeadKind } from "../src/kit/leads.js";
 import type { Partition } from "../src/kit/areas.js";
 import type { PullFile } from "../src/kit/snapshot.js";
 import { parsePatch } from "../src/kit/patch.js";

@@ -8,7 +8,7 @@
  * maintainability reviewer's first pass gives each lead it is given a status (design-pr-review-split §4.3).
  */
 import type { RehearsalReply, RehearsalScenario } from "@graphloom/sdk";
-import type { Lead, LeadEntry } from "./leads.js";
+import type { Lead, LeadEntry } from "./kit/leads.js";
 import { REVIEW_SCHEMA_NAME, VERIFY_SCHEMA_NAME, byPlace, quotePrefix, type ReviewComment } from "./review.js";
 import { NO_REPRO, sha256, type ReproLanguage, type RunOutcome } from "./repro.js";
 

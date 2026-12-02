@@ -301,11 +301,11 @@ function runAfter(evidence: readonly EvidenceRecord[], id: string, afterRef: str
  * measure, or the head records with their base values. A base that cannot be read or measured never fails the report:
  * the row says why its base is not known, and shows the head's value alone.
  */
-function baseState(evidence: readonly EvidenceRecord[], records: readonly MetricsRecord[], files: readonly PullFile[], afterRef: string, profile: Pick<Profile, "metrics">, toolRoot?: string):
+function baseState(evidence: readonly EvidenceRecord[], records: readonly MetricsRecord[], files: readonly PullFile[], afterRef: string, profile: Pick<Profile, "metrics">, toolRoot?: string, givenBase?: string):
   | { state: "baseFiles"; commands: EnvironmentCommand[] }
   | { state: "baseTools"; batches: BaseBatch[]; base: string }
   | { state: "done"; records: MetricsRecord[] } {
-  const base = pinnedBase(evidence);
+  const base = givenBase ?? pinnedBase(evidence);
   const targets = base === undefined ? [] : baseTargets(records, files);
   if (base === undefined || targets.length === 0) return { state: "done", records: [...records] };
   const reads = new Map<string, BaseRead>();
@@ -516,13 +516,18 @@ export function measurementState(
   canRetry?: (run: CommandRun) => boolean,
   /** The plugin root the static tools run from now (the graph passes it; validators do not): a run built with another root is stale. */
   toolRoot?: string,
+  /**
+   * The changed lines and the base, when the caller read them itself (issue-fix, whose change is the uncommitted worktree with
+   * new files untracked, which `git diff HEAD` does not list): no diff group runs, and the base functions are read at `base`.
+   */
+  given?: { hunks: Hunks; base: string },
 ): MeasurementState {
   const m = measurable(files, profile);
   if (m.files.length === 0) return { state: "none", reason: "no changed file is in a measured language" };
   const unread = m.files.filter((f) => latestFile(evidence, f.path) === undefined).map((f) => f.path);
   if (unread.length > 0) return { state: "observe", paths: unread };
   // The changed lines' hunk headers, in as many diff groups as it takes for each report to fit (design §6.8).
-  const plan = planDiff(evidence, m.files.map((f) => f.path), files);
+  const plan: ReturnType<typeof planDiff> = given !== undefined ? { leaves: [], splits: [] } : planDiff(evidence, m.files.map((f) => f.path), files);
   const pending: EnvironmentCommand[] = [];
   const failedDiffs: CommandRun[] = [];
   for (const { command, run } of plan.leaves) {
@@ -538,6 +543,7 @@ export function measurementState(
   if (pending.length > 0) return { state: "diff", commands: pending };
   const wanted = new Set(m.files.map((f) => f.path));
   const hunks: Hunks = new Map();
+  if (given !== undefined) for (const [p, h] of given.hunks) if (wanted.has(p)) hunks.set(p, h);
   const diffOverflowed: string[] = [];
   const diffRefs = [...plan.splits];
   let after = -1;
@@ -552,7 +558,7 @@ export function measurementState(
     const own = new Set(group.paths);
     for (const [p, h] of hunksFromUnifiedDiff(reportText(run!).text, { headersOnly: true })) if (wanted.has(p) && own.has(p)) hunks.set(p, h);
   }
-  const anchor = evidence[after]!.ref;
+  const anchor = after < 0 ? "" : evidence[after]!.ref;
   const measuredM: Measurable = { files: m.files.filter((f) => !diffOverflowed.includes(f.path)), excluded: m.excluded };
   const { leaves: batches, runs, splits, unfit } = planBatches(evidence, batchesOf(measuredM), hunks, toolRoot, after);
   if (batches.some((b) => !runs.has(b.id))) return { state: "tools", batches: batches.filter((b) => !runs.has(b.id)), hunks };
@@ -622,7 +628,7 @@ export function measurementState(
   const missing = measuredM.files.map((f) => f.path).filter((p) => !covered.has(p) && !overflowed.includes(p) && !unfit.includes(p) && hunks.has(p));
   if (missing.length > 0) return { state: "failed", problems: [`the tools accounted for none of: ${missing.slice(0, 5).join(", ")}`], refs, retry: [] };
   // The modified functions' values at the base (design §6.8): never a failure, only a row that says why its base is not known.
-  const withBase = baseState(evidence, records, files, anchor, profile, toolRoot);
+  const withBase = baseState(evidence, records, files, anchor, profile, toolRoot, given?.base);
   if (withBase.state === "baseFiles") return { state: "baseFiles", commands: withBase.commands };
   if (withBase.state === "baseTools") return { state: "baseTools", batches: withBase.batches, base: withBase.base };
   const measured = withBase.records;

@@ -9,7 +9,8 @@ import type { Issue } from "./evidence.js";
 import { ISSUES_DIR } from "./issues.js";
 import { issueRef, type Profile } from "./profile.js";
 import { clip, PRIOR_STATUSES, type PriorStatus } from "./review-common.js";
-import { ASPECTS } from "./kit/aspects.js";
+import { ASPECT_TEXT, ASPECTS, isAspect, type Aspect, type RuleGroup } from "./kit/aspects.js";
+import { fixedP0Lead, leadLine, LEADS_SCHEMA, MAX_LEADS, type Lead, type LeadKind } from "./kit/leads.js";
 
 export { clip, PRIOR_STATUSES, type PriorStatus } from "./review-common.js";
 
@@ -18,6 +19,24 @@ const MAX_BACKGROUND_CHARS = 2_000;
 
 const CATEGORIES = ["bug", "security", "performance", "maintainability", "test", "style", "documentation", "other"];
 const SEVERITIES = ["critical", "high", "medium", "low"];
+const KINDS = ["behavioral", "non-behavioral"];
+
+/**
+ * The code reviewer's contract since issue-fix 0.24.0 (design-issue-fix-graph.md, "Review aligned with pr-review"): code-review-v2
+ * plus the pass's `aspect`, each comment's `aspect` and `kind` (as pr-review's `pr-code-review-v2` has them) and `leads`, the status
+ * of each lead the maintainability reviewer's first pass is given. A result recorded under code-review-v2 still reads, as a pass of
+ * every aspect (`all`) with no leads.
+ */
+export const CODE_REVIEW_CONTRACT = "code-review-v3";
+
+/**
+ * What a review pass covers: one aspect, in a discovery round (correctness, maintainability, security, in turn), or `all`, the
+ * one pass of a verify-only round (and of a Review the supervisor reentered), which gives every open finding of every aspect its
+ * status.
+ */
+export type PassAspect = Aspect | "all";
+export const PASS_ASPECTS: readonly PassAspect[] = [...ASPECTS, "all"];
+export const isPassAspect = (v: unknown): v is PassAspect => v === "all" || isAspect(v);
 
 /**
  * What a pass records in its result's `contract` when it was told to report each
@@ -31,19 +50,24 @@ export const DEDUPE_CONTRACT = "dedupe-1";
 export const CODE_REVIEW_SCHEMA = JSON.stringify({
   type: "object",
   additionalProperties: false,
-  required: ["comments", "prior", "summary", "contract"],
+  required: ["aspect", "comments", "prior", "summary", "contract", "leads"],
   properties: {
     contract: { type: "string", enum: [DEDUPE_CONTRACT] },
+    aspect: { type: "string", enum: PASS_ASPECTS },
+    // The status of each lead the assignment gives (empty when it gives none): raised by a comment (its index), or not an issue.
+    leads: LEADS_SCHEMA,
     comments: {
       type: "array",
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["path", "start_line", "end_line", "category", "severity", "content", "finding", "evidence", "distinct"],
+        required: ["path", "start_line", "end_line", "aspect", "kind", "category", "severity", "content", "finding", "evidence", "distinct"],
         properties: {
           path: { type: "string" },
           start_line: { type: "integer" },
           end_line: { type: "integer" },
+          aspect: { type: "string", enum: ASPECTS },
+          kind: { type: "string", enum: KINDS },
           category: { type: "string", enum: CATEGORIES },
           severity: { type: "string", enum: SEVERITIES },
           content: { type: "string" },
@@ -117,11 +141,19 @@ export function reviewBackground(profile: Profile, issue: Issue, record: Decisio
   return `${head}\n${body.length <= room ? body : `${body.slice(0, room - 1)}…`}`;
 }
 
+/** How many file names a rule group lists in the assignment; the reviewer's own list has them all. */
+const MAX_GROUP_FILES = 40;
+/** How much of the leads the assignment carries inline. */
+const MAX_LEAD_CHARS = 16_000;
+
 /**
  * The code reviewer's assignment: open-code-review's delegation workflow, in
- * which `ocr` only selects the files and resolves their rules and the agent
- * reviews. `ocr` is the absolute path the environment check found, since the
- * agent's shell may not have it on PATH.
+ * which `ocr` selects the files and the agent reviews. `ocr` is the absolute
+ * path the environment check found, since the agent's shell may not have it
+ * on PATH. A discovery round reviews one aspect per pass (correctness,
+ * maintainability, security), with that aspect's rule groups, which the graph
+ * resolved from the rule file it wrote (as pr-review does); a verify-only
+ * round's pass (`all`) gives every open finding its status.
  */
 export function codeReviewInstruction(
   profile: Profile,
@@ -134,27 +166,50 @@ export function codeReviewInstruction(
     known?: KnownFindings;
     sweep?: boolean;
     round?: number;
+    /** Whether this is the last discovery round, in which medium findings are tracked (default: round `MAX_DISCOVERY_ROUNDS`). */
+    lastRound?: boolean;
+    /** Whether the round only verifies the known findings (default: past `MAX_DISCOVERY_ROUNDS`). */
+    verifying?: boolean;
     issues?: IssuesFileRef;
     /** What the issue asks for and where the implementer says each item is done; the reviewer verifies it. */
     acceptance?: { items: AcceptanceItem[]; coverage: CoverageEntry[] };
+    /** The aspect this pass reviews (default `all`). */
+    aspect?: PassAspect;
+    /** The aspect's rule file as the graph wrote it, and the groups the graph resolved from its bytes. */
+    rules?: { file: string; groups: RuleGroup[] };
+    /** The leads the maintainability reviewer's first pass is given, and how many there are in all. */
+    leads?: { given: Lead[]; total: number };
+    /** The untested functions of the change, which the correctness reviewer gets as context. */
+    testGaps?: string[];
   },
 ): string {
   const ocr = shellQuote(args.ocr);
+  const aspect = args.aspect ?? "all";
   const open = args.known?.open ?? [];
   const settled = args.known?.settled ?? [];
+  const others = args.known?.others ?? [];
   // After the discovery rounds the pass verifies the known findings only.
-  const verifying = args.round !== undefined && args.round > MAX_DISCOVERY_ROUNDS;
+  const verifying = args.verifying ?? (args.round !== undefined && args.round > MAX_DISCOVERY_ROUNDS);
   // The last discovery round tracks medium comments too: they are verified and fixed instead of dropped.
-  const last = args.round !== undefined && tracksMedium(args.round);
+  const last = !verifying && (args.lastRound ?? (args.round !== undefined && tracksMedium(args.round)));
   const tracked = last ? "critical, high and medium" : "critical and high";
+  const leads = aspect === "maintainability" && !verifying ? (args.leads?.given ?? []) : [];
+  const scope = aspect === "all" ? "" : ` for the ${aspect} aspect`;
   const known = [
     ...(open.length > 0
       ? [
           "",
           args.issues !== undefined
-            ? `Issues from earlier review passes, tracked in \`${args.issues.file}\` (readable copy \`${args.issues.markdown}\`). The graph maintains both files and applies your result to them: do not edit them. Give each issue below a status in \`prior\`, by its id, with a reason: \`resolved\` when the current code no longer has the defect (a \`fixed\` issue becomes \`done\`); \`still_present\` when it does, with a reason naming the current file:line of what is still wrong (a \`fixed\` issue is \`reopened\` and the fixer gets your reason); \`withdrawn\` when it was never a defect (an independent verifier judges it again). A \`fixed\` issue carries the fixer's note on what it changed: verify the fix against the code, not the note. Do not report these issues again as comments.`
+            ? `Issues from earlier review passes${aspect === "all" ? "" : ` of the ${aspect} aspect`}, tracked in \`${args.issues.file}\` (readable copy \`${args.issues.markdown}\`). The graph maintains both files and applies your result to them: do not edit them. Give each issue below a status in \`prior\`, by its id, with a reason: \`resolved\` when the current code no longer has the defect (a \`fixed\` issue becomes \`done\`); \`still_present\` when it does, with a reason naming the current file:line of what is still wrong (a \`fixed\` issue is \`reopened\` and the fixer gets your reason); \`withdrawn\` when it was never a defect (an independent verifier judges it again). A \`fixed\` issue carries the fixer's note on what it changed: verify the fix against the code, not the note. Do not report these issues again as comments.`
             : "Open findings from earlier review passes. Give each one a status in `prior`: `resolved` (the current code no longer has the defect), `still_present`, or `withdrawn` (it was never a defect), with a reason. Do not report them again as comments.",
           ...open.map((f) => `- ${f.id} (${f.state}) ${f.description}`),
+        ]
+      : []),
+    ...(others.length > 0
+      ? [
+          "",
+          "Open issues of the other aspects, which their own reviewers give a status. Do not give them a status and do not report them again.",
+          ...others.map((f) => `- ${f.id} (${f.state}) ${f.description}`),
         ]
       : []),
     ...(settled.length > 0
@@ -182,49 +237,98 @@ export function codeReviewInstruction(
     ...(last
       ? [
           "",
-          `This is review round ${args.round}, the last discovery round: after it the review only verifies the findings already raised. In this round medium findings are tracked too: each medium comment is verified like a critical or high one, and a confirmed one must be fixed before the change is delivered. Report a medium issue only when it is a real defect you can show, with the same evidence.`,
+          `This is review round ${args.round ?? MAX_DISCOVERY_ROUNDS}, the last discovery round: after it the review only verifies the findings already raised. In this round medium findings are tracked too: each medium comment is verified like a critical or high one, and a confirmed one must be fixed before the change is delivered. Report a medium issue only when it is a real defect you can show, with the same evidence.`,
         ]
-      : []),
+      : !verifying
+        ? ["", "Medium comments are kept too: when this review round passes, it is the last discovery round, and its medium comments are verified and must be fixed before the change is delivered. Report a medium issue only when it is a real defect you can show."]
+        : []),
     ...(args.sweep === true && !verifying
-      ? ["", `An earlier pass on this same change reported the findings above, and they are being handled. Review every file on your list again and look for ${last ? "critical, high or medium" : "critical or high"} issues that are not on the list.`]
+      ? ["", `An earlier pass${scope} on this same change reported the findings above, and they are being handled. Review every file on your list again and look for ${last ? "critical, high or medium" : "critical or high"} issues${scope} that are not on the list.`]
       : []),
     ...(verifying
       ? [
           "",
-          `This is review round ${args.round}, a verification round. The first ${MAX_DISCOVERY_ROUNDS} rounds of this run's review were for finding issues, and that search is closed: do not look for new issues and do not raise new findings. Your job is to verify the known findings against the current code:`,
+          `This is review round ${args.round}, a verification round. The discovery rounds of this run's review were for finding issues, and that search is closed: do not look for new issues and do not raise new findings. Your job is to verify the known findings of every aspect (correctness, maintainability and security) against the current code:`,
           "- give every open finding listed above a status in `prior`, with a reason that names the current file:line you checked;",
           "- check that each fixed finding listed above stays fixed, and report one by name in `finding` only if its defect is back.",
           "Still go through every file on your list, so your coverage summary is complete. If you cannot leave a new critical defect unmentioned, you may report it as a comment with `finding` \"\": it will not block this change and is not verified; the pull request lists it as a follow-up.",
         ]
       : []),
   ];
+  const ruleStep =
+    args.rules !== undefined && !verifying
+      ? [
+          `3. The graph wrote this aspect's rule file, \`${args.rules.file}\` (the shipped ${aspect} rules with the project's rules over them), and resolved from its bytes which entry each changed file falls under: the first whose glob matches, \`**\` last. Review each file against its group's rule (do not run \`${ocr} delegate rule\`; these groups are the rules):`,
+          ...args.rules.groups.map((g) => `   - \`${g.path}\`: ${g.rule} Files: ${g.files.slice(0, MAX_GROUP_FILES).join(", ")}${g.files.length > MAX_GROUP_FILES ? `, and ${g.files.length - MAX_GROUP_FILES} more matching the glob` : ""}.`),
+        ]
+      : ["3. Run `" + `${ocr} delegate rule --format json <path>...` + "` with every file on your list. Its output groups the files by the review rules that apply to them."];
+  const aspectLine =
+    aspect === "all"
+      ? []
+      : ["", `Aspect: ${aspect}. Review only this: ${ASPECT_TEXT[aspect].focus} Out of scope: ${ASPECT_TEXT[aspect].out} A finding outside the ${aspect} aspect is left out: another reviewer covers it.`];
+  const leadLines = leadsBlock(leads, args.leads?.total ?? leads.length);
+  const gaps =
+    aspect === "correctness" && !verifying && (args.testGaps ?? []).length > 0
+      ? ["", "Untested code of the change (context, no status required): an untested edge case can point at wrong behaviour, which is then a behavioral finding.", ...args.testGaps!.slice(0, 40).map((g) => `- ${g}`)]
+      : [];
+  // The profile's extra rule and the project's rules: in an aspect's rule groups when the graph resolved them, else listed here.
+  const extra = args.rules === undefined && !verifying ? [...extraRuleLines(profile), ...projectRuleLines(profile)] : [];
+  const readDiff = "(`" + "git diff HEAD -- <path>" + "`; read a new untracked file whole)";
   return [
-    `Review the uncommitted change in this worktree against HEAD (the base commit ${args.base}) with open-code-review's delegation mode: open-code-review selects the files and resolves their rules; you do the review. Run open-code-review as ${ocr}. Do not change any file, and do not run git commands that write.`,
+    `Review the uncommitted change in this worktree against HEAD (the base commit ${args.base})${scope} with open-code-review's delegation mode: open-code-review selects the files; you do the review. Run open-code-review as ${ocr}. Do not change any file, and do not run git commands that write.`,
+    ...aspectLine,
     "",
     "1. Run `" + `${ocr} delegate preview --format json` + "`. It lists the reviewable files (workspace mode: tracked changes and new untracked files) and the files it excluded, with reasons.",
     `2. Your list is every changed file. Add back every file preview excluded, whatever its reason: the change's ${profile.review.testFiles}, other tests, docs, fixtures, generated files and anything else it left out. Leave out only \`${ISSUES_DIR}/\`, the run's own bookkeeping, which is not part of the change.`,
-    "3. Run `" + `${ocr} delegate rule --format json <path>...` + "` with every file on your list. Its output groups the files by the review rules that apply to them.",
+    ...ruleStep,
     verifying
-      ? "4. For each file, read its diff (`git diff HEAD -- <path>`; read a new untracked file whole) and check the known findings below against it, reading any other code you need. Check every file off as reviewed, or as skipped with a concrete reason."
-      : "4. For each file, read its diff (`git diff HEAD -- <path>`; read a new untracked file whole) and review it against its rule group and the extra rule below, reading any other code you need. Check every file off as reviewed, or as skipped with a concrete reason. Do not stop at the first serious finding.",
+      ? `4. For each file, read its diff ${readDiff} and check the known findings below against it, reading any other code you need. Check every file off as reviewed, or as skipped with a concrete reason.`
+      : `4. For each file, read its diff ${readDiff} and review it against its rule${scope}, reading any other code you need. Check every file off as reviewed, or as skipped with a concrete reason. Do not stop at the first serious finding.`,
     // Cross-module defects are what a file-by-file review missed (#134, #143); a verification round raises nothing new.
     ...(verifying ? [] : [WHOLE_CHANGE_CHECK, DEDUPE_RULE]),
     verifying
       ? "5. Give every open finding its status in `prior`; a fixed finding whose defect is back is a comment naming it in `finding`, with the path, the line range in the new file, a severity and in `evidence` the concrete failure, with file:line. Check that every file on your list is accounted for."
       : `5. Report each finding once, with the path, the line range in the new file, a category, a severity, and in \`evidence\` the concrete failure: the input or sequence of calls and what goes wrong, with file:line. An independent verifier checks every ${tracked} finding against the code. Drop likely false positives. Check that every file on your list is accounted for.`,
-    // The extra rule asks for new findings; a verification round raises none.
-    ...(verifying ? [] : ["", `Extra rule for ${profile.review.language} files:`, ...profile.review.rules.map((r) => `- ${r}`)]),
-    ...(verifying ? [] : projectRuleLines(profile)),
+    ...extra,
+    ...leadLines,
+    ...gaps,
     ...known,
-    ...(args.acceptance !== undefined ? coverageBlock(args.acceptance.items, args.acceptance.coverage) : []),
+    ...(args.acceptance !== undefined && (aspect === "correctness" || aspect === "all") ? coverageBlock(args.acceptance.items, args.acceptance.coverage) : []),
     "",
     "What the change is for:",
     args.background,
     ...contextPrompt(args.context),
     ...designDocLines(profile),
     "",
-    "Your result: `comments` with your findings (empty when there are none), each with `finding` set to a known finding's name when it reports that finding again and \"\" otherwise; `prior` with a status for every open finding listed above (empty when there are none); and `summary` with `total_files` (the files on your list), `reviewed_files`, and `skipped` (each skipped file with its reason).",
+    `Your result: \`aspect\` "${aspect}"; \`comments\` with your findings (empty when there are none), each with \`finding\` set to a known finding's name when it reports that finding again and "" otherwise, \`aspect\` ${aspect === "all" ? "the aspect it belongs to (correctness, maintainability or security)" : `"${aspect}"`} and \`kind\` behavioral (wrong runtime behaviour a test can show) or non-behavioral; \`prior\` with a status for every open finding listed above as yours to give (empty when there are none); \`leads\` ${leads.length > 0 ? "with one entry for every lead you were given" : "empty"}; and \`summary\` with \`total_files\` (the files on your list), \`reviewed_files\`, and \`skipped\` (each skipped file with its reason).`,
   ].join("\n");
+}
+
+/** The leads block of the maintainability reviewer's first pass (pr-review design §7.3), empty when it is given none. */
+function leadsBlock(leads: readonly Lead[], total: number): string[] {
+  if (leads.length === 0) return [];
+  const lines = leads.map(leadLine);
+  let used = 0;
+  const shown = lines.filter((l) => (used += l.length + 1) <= MAX_LEAD_CHARS);
+  return [
+    "",
+    `Leads (${leads.length}${total > leads.length ? ` of ${total}: at most ${MAX_LEADS} are given` : ""}): deterministic pointers the graph computed from the static measurements of the changed functions, the test map and the whole-repository searches. A lead is not a finding: judge each one. For every lead give exactly one entry of \`leads\`: lead (its id), status raised (you raise a comment about it: comment is that comment's index in \`comments\`, counting from 0, and the comment names no earlier finding) or not-an-issue (comment -1, and reason says why, citing path:line), and reason. A raised lead's comment is an ordinary finding, verified like any other. A confirmed finding raised from a reuse, split-function, crap or weak-test lead is critical whatever severity you give it, and must be fixed before the change is delivered (reuse the existing function, split the function, add the missing test); a missing-test lead's finding is at most medium.`,
+    ...shown,
+    ...(shown.length < lines.length ? [`- … and ${lines.length - shown.length} more leads: ${leads.slice(shown.length).map((l) => l.id).join(", ")} (give each a status too)`] : []),
+  ];
+}
+
+/** "Do not report style": dropped, since the maintainability aspect reviews readability and naming (design, "Review aligned with pr-review"). */
+const STYLE_EXCLUSION = /^do not report style\.?$/i;
+
+/** The profile's own review rules (`review.rules`), which are correctness rules, without the style exclusion. */
+export function profileRules(profile: Pick<Profile, "review">): string[] {
+  return profile.review.rules.filter((r) => !STYLE_EXCLUSION.test(r.trim()));
+}
+
+function extraRuleLines(profile: Pick<Profile, "review">): string[] {
+  const rules = profileRules(profile);
+  return rules.length === 0 ? [] : ["", `Extra rule for ${profile.review.language} files:`, ...rules.map((r) => `- ${r}`)];
 }
 
 /**
@@ -260,6 +364,8 @@ export interface KnownFinding {
 export interface KnownFindings {
   open: KnownFinding[];
   settled: KnownFinding[];
+  /** Open findings of the other aspects, which this pass neither gives a status nor raises again. */
+  others?: KnownFinding[];
   /** The design rulings that hold, described: a pass must not raise their points again unless their cited lines changed. */
   rulings?: string[];
 }
@@ -281,6 +387,32 @@ export interface ReviewComment {
   evidence?: string;
   /** The reviewer says this is a different problem from an overlapping comment on the same file: do not merge them. */
   distinct?: boolean;
+  /** The aspect the comment declares (code-review-v3). */
+  aspect?: Aspect;
+  /** Whether the reviewer calls it behavioral (code-review-v3); the verifier's judgment is the one that counts. */
+  kind?: "behavioral" | "non-behavioral";
+  /** Its index in the result's `comments`, as the reviewer wrote them: a lead status names a comment by it. */
+  index?: number;
+  /** The lead the reviewer raised it from (set by the ledger from the pass's lead statuses), which sets its severity. */
+  lead?: LeadRef;
+}
+
+/** A lead a comment was raised from: its id on the candidate, its kind and the measured facts behind it. */
+export interface LeadRef {
+  id: string;
+  kind: LeadKind;
+  facts: string[];
+}
+
+/**
+ * The severity of a comment raised from a lead (pr-review design §7.3, "Severity by lead"): critical for a reuse,
+ * split-function, crap or weak-test lead whatever the reviewer proposed, high for an untested-feature lead, at most medium for
+ * a missing-test lead.
+ */
+export function leadSeverity(kind: LeadKind, proposed: string | undefined): string | undefined {
+  if (fixedP0Lead(kind)) return "critical";
+  if (kind === "untested-feature") return "high";
+  return proposed === "critical" || proposed === "high" || proposed === undefined ? "medium" : proposed;
 }
 
 export interface PriorFinding {
@@ -297,6 +429,10 @@ export interface CodeReviewReport {
   /** The pass was told to report each problem once and says so: the ledger may merge its duplicates. */
   dedupe: boolean;
   skipped: Array<{ path: string; reason: string }>;
+  /** The aspect the pass reviewed; `all` for a verify-only pass and for a result recorded under code-review-v2. */
+  aspect: PassAspect;
+  /** The lead statuses as the reviewer returned them, read against the leads it was given by the ledger. */
+  leads: unknown[];
 }
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -316,7 +452,7 @@ export function parseCodeReview(output: unknown): { report: CodeReviewReport } |
     return { problem: "the code reviewer's result has no comments or coverage summary" };
   }
   const comments: ReviewComment[] = [];
-  for (const raw of result.comments) {
+  for (const [index, raw] of result.comments.entries()) {
     const c = object(raw);
     if (c === undefined || typeof c.path !== "string" || typeof c.content !== "string") return { problem: "a code review comment has no path or content" };
     comments.push({
@@ -329,6 +465,9 @@ export function parseCodeReview(output: unknown): { report: CodeReviewReport } |
       ...(typeof c.finding === "string" && c.finding.trim() !== "" ? { finding: c.finding.trim() } : {}),
       ...(typeof c.evidence === "string" && c.evidence.trim() !== "" ? { evidence: c.evidence } : {}),
       ...(c.distinct === true ? { distinct: true } : {}),
+      ...(isAspect(c.aspect) ? { aspect: c.aspect } : {}),
+      ...(c.kind === "behavioral" || c.kind === "non-behavioral" ? { kind: c.kind } : {}),
+      index,
     });
   }
   const prior: PriorFinding[] = (Array.isArray(result.prior) ? result.prior : []).flatMap((raw) => {
@@ -341,7 +480,9 @@ export function parseCodeReview(output: unknown): { report: CodeReviewReport } |
     return { path: String(s?.path ?? ""), reason: String(s?.reason ?? "") };
   });
   const rank = (c: ReviewComment) => { const i = SEVERITIES.indexOf(c.severity ?? ""); return i < 0 ? 1.5 : i; };
-  return { report: { comments: comments.sort((a, b) => rank(a) - rank(b)), prior, totalFiles, reviewedFiles, skipped, dedupe: result.contract === DEDUPE_CONTRACT } };
+  const aspect = isPassAspect(result.aspect) ? result.aspect : "all";
+  const leads = Array.isArray(result.leads) ? result.leads : [];
+  return { report: { comments: comments.sort((a, b) => rank(a) - rank(b)), prior, totalFiles, reviewedFiles, skipped, dedupe: result.contract === DEDUPE_CONTRACT, aspect, leads } };
 }
 
 /** Every file on the reviewer's list was reviewed, and none skipped. */
@@ -359,12 +500,15 @@ export function isBlocking(c: Pick<ReviewComment, "severity">): boolean {
   return c.severity === undefined || c.severity === "critical" || c.severity === "high";
 }
 
-/** The last discovery round tracks medium comments as findings too (verified, blocking once confirmed), instead of dropping them. */
-export const tracksMedium = (round: number): boolean => round === MAX_DISCOVERY_ROUNDS;
+/**
+ * The last discovery round tracks medium comments as findings too (verified, blocking once confirmed), instead of dropping them.
+ * It is round `MAX_DISCOVERY_ROUNDS`, or an earlier round that passed (`last`, the ledger's `lastDiscovery`).
+ */
+export const tracksMedium = (round: number, last: number = MAX_DISCOVERY_ROUNDS): boolean => round === last;
 
 /** A comment of `round` that becomes a finding: a blocking one, or a medium one in the last discovery round. */
-export function isTracked(c: Pick<ReviewComment, "severity">, round: number): boolean {
-  return isBlocking(c) || (c.severity === "medium" && tracksMedium(round));
+export function isTracked(c: Pick<ReviewComment, "severity">, round: number, last: number = MAX_DISCOVERY_ROUNDS): boolean {
+  return isBlocking(c) || (c.severity === "medium" && tracksMedium(round, last));
 }
 
 export function blockingComments(report: CodeReviewReport): ReviewComment[] {
@@ -373,5 +517,6 @@ export function blockingComments(report: CodeReviewReport): ReviewComment[] {
 
 export function describeComment(c: ReviewComment): string {
   const where = c.start_line > 0 ? `${c.path}:${c.start_line}${c.end_line > c.start_line ? `-${c.end_line}` : ""}` : c.path;
-  return `${where} (${[c.severity || "no severity", c.category].filter(Boolean).join(", ")}): ${clip(c.content, 1_200)}`;
+  const lead = c.lead !== undefined ? ` Raised from lead ${c.lead.id} [${c.lead.kind}]: ${clip(c.lead.facts.join("; "), 600)}.` : "";
+  return `${where} (${[c.severity || "no severity", c.aspect, c.category].filter(Boolean).join(", ")}): ${clip(c.content, 1_200)}${lead}`;
 }

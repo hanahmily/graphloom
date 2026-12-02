@@ -8,6 +8,11 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { triageQueries } from "../src/triage.js";
+import { assignedAspect, changeReport, groundworkAnswer, PLUGIN_ROOT, withAspect } from "./review-stub.js";
+import { existsSync as existsSyncNode, readFileSync as readFileSyncNode, writeFileSync as writeFileSyncNode } from "node:fs";
+
+/** The review groundwork's command ids (src/review-aspects.ts and the kit's groundwork and measurements). */
+const GROUNDWORK = /^(change-files|change-text-|review-rules-|base-defs-|search-|cand-|static-|base-file-)/;
 import type { AgentSessionView, EvidenceRecord, GraphDecision, JobSpec, Receipt, RunView, Validator } from "@graphloom/sdk";
 import {
   acceptanceItems,
@@ -42,6 +47,7 @@ import {
   describeFinding,
   findingById,
   findingLedger,
+  needsReproduction,
   ginkgoSpecs,
   MAX_DISCOVERY_ROUNDS,
   MAX_SWEEP_PASSES,
@@ -151,8 +157,18 @@ interface Scenario {
   resumeAfterReverted?: number;
   /** Whether a revert patch applies to the candidate; false reports the controller's failed-apply evidence. */
   revertApplies?: (patch: string) => boolean;
-  /** The code reviewer's result for each review, in order; the last repeats. */
+  /** The code reviewer's result for each correctness review (or a verify-only round's, of every aspect), in order; the last repeats. */
   codeReviews?: Array<{ output: unknown; status?: string }>;
+  /** The maintainability and security reviewers' results, in order (a function answers from the assignment); the last repeats; by default a clean pass. */
+  aspectReviews?: Partial<Record<"maintainability" | "security", Array<{ output: unknown; status?: string } | ((assignment: string) => { output: unknown })>>>;
+  /**
+   * A real Git worktree the review's groundwork commands run in (the change listing, the base reads, the static tools), whose
+   * files the observations read; `worktree[i]` is what implement pass `i` writes there (null removes a file).
+   */
+  repo?: string;
+  worktree?: Array<Record<string, string | null>>;
+  /** What the change listing reports (src/review-aspects.ts); by default the three changed files, with hunks. */
+  changeListing?: string;
   /** The verifier's result for each verification, in order; the last repeats. By default it confirms every finding it is given. */
   verifications?: Array<{ output: unknown; status?: string }>;
   /** Bytes an observation records for each path; CHANGES.md defaults to `changes`, anything else to empty. */
@@ -228,6 +244,16 @@ const BOUNDED = { path: "pkg/timestamp/scheduler.go", line: 5, text: "ctx, done 
 
 const CHANGES = "# Changes by Version\n\nRelease Notes.\n\n## 0.12.0\n\n### Bug Fixes\n\n- Warn while a scheduled action is still running.\n\n## 0.11.0\n\n- Older.\n";
 const CHANGED = ["CHANGES.md", "pkg/timestamp/scheduler.go", "pkg/timestamp/scheduler_test.go"];
+/** The change listing the review's groundwork reads by default: the three changed files, the scheduler's Close among the changed lines. */
+const defaultListing = (read: (p: string) => string | undefined): string =>
+  changeReport(
+    [
+      { path: "CHANGES.md", status: "M", hunks: ["@@ -5,0 +6 @@"] },
+      { path: "pkg/timestamp/scheduler.go", status: "M", hunks: ["@@ -3,6 +3,6 @@"] },
+      { path: "pkg/timestamp/scheduler_test.go", status: "M", hunks: ["@@ -1,4 +1,8 @@"] },
+    ],
+    read,
+  );
 
 /**
  * Plays the controller for the graph: runs each decision against canned job
@@ -300,6 +326,11 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
     const stdoutTail = `${scenario.ocrPath ?? OCR}\n`;
     record("command", { command: { id: "ocr", argv: ["sh"], exitCode: 0, stdoutTail, stderrTail: "" }, environment: { phase: "preflight" } }, undefined, "env-0");
   }
+  // The plugin's directory, which the review's static tools run from.
+  record("command", { command: { id: "plugin-root", argv: ["sh"], exitCode: 0, stdoutTail: `${PLUGIN_ROOT}\n`, stderrTail: "" }, environment: { phase: "preflight" } }, undefined, "env-0");
+  const aspectReviewed: Record<string, number> = {};
+  const readFile = (p: string): string | undefined => (p === CHANGES_PATH ? (scenario.changes ?? CHANGES) : (scenario.files?.[p] ?? ""));
+  const listing = (): string => scenario.changeListing ?? defaultListing(readFile);
   // The argv the job asked for: a regression run names its test only there.
   const commandPayload = (id: string, r: CommandResult, argv: string[] = [id]) => ({
     command: { id, argv, exitCode: r.exitCode ?? 0, ...(r.timedOut === true ? { timedOut: true } : {}), ...(r.aborted === true ? { aborted: true } : {}), ...(r.spawnError !== undefined ? { spawnError: r.spawnError } : {}), stdoutTail: r.stdout ?? "", stderrTail: r.stderr ?? "", ...(r.report !== undefined ? { report: { text: r.report, truncated: false } } : {}) },
@@ -361,6 +392,14 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         output = scenario.implement?.[implemented] ?? nth(scenario.plans, planned - 1) ?? PLAN;
         const edit = scenario.fixerEdits?.[implemented];
         if (edit !== undefined) issuesFile = edit(issuesFile);
+        for (const [p, text] of Object.entries(scenario.worktree?.[implemented] ?? {})) {
+          const at = path.join(scenario.repo!, p);
+          if (text === null) spawnSync("rm", ["-f", at]);
+          else {
+            spawnSync("mkdir", ["-p", path.dirname(at)]);
+            writeFileSyncNode(at, text);
+          }
+        }
         implemented += 1;
         // An implementer pass that edits nothing leaves the candidate byte-identical.
         if (!(scenario.unchangedWork ?? []).includes(implemented)) digest = `d${++changed}`;
@@ -368,8 +407,11 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         // own work; reentry's openAttempt has done its job once that happens.
         openAttempt[job.stageId] = false;
       } else if (job.purpose === "review" && job.stageId === "review") {
-        const result = nth(scenario.codeReviews, codeReviewed++) ?? reviewed();
-        record("other", { codingAgent: { harness: "codex", status: result.status ?? "completed", output: result.output } }, job, op);
+        const aspect = assignedAspect(assignment(job));
+        const own = aspect === "maintainability" || aspect === "security" ? scenario.aspectReviews?.[aspect] : undefined;
+        const scripted = aspect === "maintainability" || aspect === "security" ? (nth(own, (aspectReviewed[aspect] = (aspectReviewed[aspect] ?? 0) + 1) - 1) ?? reviewed()) : (nth(scenario.codeReviews, codeReviewed++) ?? reviewed());
+        const result: { output: unknown; status?: string } = typeof scripted === "function" ? scripted(assignment(job)) : scripted;
+        record("other", { codingAgent: { harness: "codex", status: result.status ?? "completed", output: withAspect(result.output, aspect) } }, job, op);
         return;
       }
       record("other", { codingAgent: { harness: "claude-code", status: "completed", output } }, job, op);
@@ -457,6 +499,14 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         record("command", commandPayload(c.id, scenario.failContextWrites === true ? { exitCode: 1, stderr: "chmod: denied\n" } : { stdout: "written\n" }, c.argv), job, op);
       } else if (c.id === "issues-read") {
         record("command", commandPayload(c.id, issuesFile === undefined ? { stdout: "missing\n" } : { stdout: "present\n", report: issuesFile }, c.argv), job, op);
+      } else if (scenario.repo !== undefined && GROUNDWORK.test(c.id)) {
+        // The groundwork's own commands, run for real in the fixture worktree.
+        const out = path.join(os.tmpdir(), `issue-fix-report-${process.pid}-${seq}`);
+        const r = spawnSync(c.argv[0]!, c.argv.slice(1), { cwd: scenario.repo, encoding: "utf8", env: { ...process.env, GRAPHLOOM_REPORT_FILE: out } });
+        const report = existsSyncNode(out) ? readFileSyncNode(out, "utf8") : undefined;
+        record("command", commandPayload(c.id, { exitCode: r.status ?? 1, stdout: r.stdout, stderr: r.stderr, ...(report !== undefined ? { report } : {}) }, c.argv), job, op);
+      } else if (groundworkAnswer(c, readFile, listing) !== undefined) {
+        record("command", commandPayload(c.id, groundworkAnswer(c, readFile, listing)!, c.argv), job, op);
       } else {
         record("command", commandPayload(c.id, { stdout: "abc123\n" }), job, op);
       }
@@ -501,9 +551,11 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
     } else if (action.type === "observe") {
       for (const p of action.observe.paths ?? []) {
         observed.push(p);
-        const file = record("file", { path: p, bytes: p === CHANGES_PATH ? (scenario.changes ?? CHANGES) : (scenario.files?.[p] ?? "") }, undefined, op);
+        const inRepo = scenario.repo !== undefined && p !== CHANGES_PATH ? path.join(scenario.repo, p) : undefined;
+        const bytes = inRepo !== undefined ? (existsSyncNode(inRepo) ? readFileSyncNode(inRepo, "utf8") : null) : p === CHANGES_PATH ? (scenario.changes ?? CHANGES) : (scenario.files?.[p] ?? "");
+        const file = record("file", { path: p, bytes: bytes ?? "" }, undefined, op);
         // A null file is one the worktree does not have: the controller records it as missing.
-        if (scenario.files?.[p] === null) file.fingerprint = "missing";
+        if (scenario.files?.[p] === null || bytes === null) file.fingerprint = "missing";
       }
     } else if (action.type === "validate") {
       const stage = definition.stages.find((s) => s.id === action.validate.stageId)!;
@@ -586,12 +638,16 @@ function candidateEvidenceFor(ids: string[], digest = "d1"): EvidenceRecord[] {
 }
 
 const assignment = (job: JobSpec | undefined) => (job!.input as { assignment: string }).assignment;
+/** The review passes the canned `codeReviews` answer: the correctness aspect's, and a verify-only round's of every aspect. */
+const passesOf = (jobs: JobSpec[], aspect = "correctness"): JobSpec[] => jobs.filter((j) => j.stageId === "review" && j.purpose === "review" && [aspect, "all"].includes(assignedAspect(assignment(j))));
 
 describe("issue-fix graph under the banyandb profile", () => {
   it("declares the contributor checklist the controller checks before any job", () => {
     const definition = createGraph().describe(BANYANDB);
     expect(definition.stages.map((s) => s.id)).toEqual(["triage", "fix", "review", "arbitrate"]);
-    expect(definition.environment).toEqual(ENVIRONMENT);
+    // The profile's environment, and the two checks the review's confined static tools need (where the plugin and Go live).
+    expect({ ...definition.environment, checks: definition.environment!.checks!.slice(0, -2) }).toEqual(ENVIRONMENT);
+    expect(definition.environment!.checks!.slice(-2).map((c) => c.id)).toEqual(["plugin-root", "go-root"]);
     expect(ENVIRONMENT.checks!.map((c) => c.id)).toEqual(["go", "git", "ocr", "codex", "claude", "make", "check-req", "node"]);
     // `make generate` split per project so each output is cached on its own inputs (#174).
     expect(ENVIRONMENT.prepare!.map((c) => c.id)).toEqual(["generate-proto", "generate-mcp", "generate-directives", "generate-mocks"]);
@@ -655,7 +711,15 @@ describe("issue-fix graph under the banyandb profile", () => {
     const { decision, jobs } = simulate({});
     expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
 
-    const [issue, timeline, pulls, comments, plan, implement, candidate, red, full, codeReview, deliver] = jobs;
+    const [issue, timeline, pulls, comments, plan, implement, candidate, red, full] = jobs;
+    const deliver = jobs.at(-1);
+    // Review: the change listed with the aspects' rule files written, the leads' groundwork, then one pass per aspect in turn.
+    const reviews = jobs.filter((j) => j.stageId === "review" && j.purpose === "review");
+    expect(reviews.map((j) => assignedAspect(assignment(j)))).toEqual(["correctness", "maintainability", "security"]);
+    const codeReview = reviews[0];
+    const groundwork = jobs.filter((j) => j.stageId === "review" && j.kind === "command" && j.checkout === undefined);
+    expect((groundwork[0]!.input as { commands: Array<{ id: string }> }).commands.map((c) => c.id)).toEqual(["review-rules-correctness", "review-rules-maintainability", "review-rules-security", "change-files"]);
+    expect(groundwork.some((j) => j.confinement?.kind === "bwrap" && j.confinement.network === false)).toBe(true);
     expect(issue!.executor!.id).toBe("graphloom.github/get-issue");
     expect(issue!.input).toMatchObject({ owner: "apache", repo: "skywalking", number: ISSUE });
     // Triage reads before Fix: the issue (Fix reuses it), its timeline, and the repository's pull requests of every state.
@@ -688,7 +752,7 @@ describe("issue-fix graph under the banyandb profile", () => {
       kind: "agent",
       purpose: "review",
       readOnly: true,
-      resultSchema: "code-review-v2",
+      resultSchema: "code-review-v3",
       input: { harness: "codex" },
     });
     expect(codeReview!.checkout).toBeUndefined();
@@ -705,7 +769,7 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(body).toContain(`### Fix apache/skywalking#${ISSUE}: Scheduler reports long actions as timed out`);
     expect(body).toContain("- Should TotalTasksTimeout keep counting actions that are still running?");
     expect(body).toContain("- What to do at five minutes: warn and wait.");
-    expect(body).toContain("Reviewed by Codex in open-code-review's delegation mode (reviewed 3 of 3 file(s)): no comments.");
+    expect(body).toContain("Reviewed by Codex for correctness, maintainability and security in open-code-review's delegation mode (reviewed 3 of 3 file(s)): no comments.");
     expect(body).toContain(`Fixes apache/skywalking#${ISSUE}.`);
     expect(`${message}\n${body}`).not.toMatch(/rcpt|receipt|ev-\d/);
     expect(decision.reason).toMatch(/pull request body is the report of evidence ev-\d+/);
@@ -744,12 +808,14 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(decision.action).toMatchObject({ type: "supervise" });
     const reason = (decision.action as { supervise: { reason: string } }).supervise.reason;
     expect(reason).toContain("1 critical or high finding(s) confirmed or disputed: I1 pkg/timestamp/scheduler.go:88-95 (high, bug): Close now waits forever");
-    expect(reason).toContain("passes on this change: 2 (sweep saturated); 0 fixed, 0 dismissed, 1 new confirmed, 0 regression(s), 0 disputed");
+    expect(reason).toContain("passes on this change: 4 (correctness 2, maintainability 1, security 1; sweep saturated); 0 fixed, 0 dismissed, 1 new confirmed, 0 regression(s), 0 disputed");
     expect(reason).toMatch(/\d+ agent invocation\(s\) left/);
     expect(jobs.some((j) => (j.input as { commands?: Array<{ id: string }> }).commands?.[0]?.id === COMMAND.deliver)).toBe(false);
 
     const review = jobs.filter((j) => j.stageId === "review" && j.kind === "agent");
-    expect(review.map((j) => `${j.purpose}:${(j.input as { harness: string }).harness}`)).toEqual(["review:codex", "diagnostic:claude-code", "review:codex"]);
+    // The correctness sweep (a pass, its verification, a second pass), then the maintainability and security passes.
+    expect(review.map((j) => `${j.purpose}:${(j.input as { harness: string }).harness}`)).toEqual(["review:codex", "diagnostic:claude-code", "review:codex", "review:codex", "review:codex"]);
+    expect(review.filter((j) => j.purpose === "review").map((j) => assignedAspect(assignment(j)))).toEqual(["correctness", "correctness", "maintainability", "security"]);
     const verification = review[1]!;
     expect(verification).toMatchObject({ kind: "agent", readOnly: true, resultSchema: "finding-verification-v2" });
     expect(verification.jobId).toBeUndefined();
@@ -758,7 +824,7 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(assignment(verification)).toContain("- pkg/timestamp/scheduler_test.go");
     // The sweep pass knows F1 by name, owes it a status, and looks for issues beyond it.
     expect(assignment(review[2])).toContain("- I1 (open) pkg/timestamp/scheduler.go:88-95");
-    expect(assignment(review[2])).toContain("An earlier pass on this same change reported the findings above");
+    expect(assignment(review[2])).toContain("An earlier pass for the correctness aspect on this same change reported the findings above");
     expect(assignment(review[0])).not.toContain("An earlier pass");
   });
 
@@ -771,7 +837,7 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
     expect(observed).toContain("pkg/timestamp/scheduler.go");
     // One pass: it raised nothing that survived verification. The implementer never saw the false positive.
-    expect(jobs.filter((j) => j.stageId === "review" && j.purpose === "review")).toHaveLength(1);
+    expect(passesOf(jobs)).toHaveLength(1);
     expect(jobs.filter((j) => j.purpose === "work")).toHaveLength(1);
     const { body } = deliverArgs(jobs);
     expect(body).toContain("no critical or high finding left open (1 refuted by an independent verifier, listed below)");
@@ -797,13 +863,14 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(reason).toContain("I1 pkg/timestamp/scheduler.go:88-95 (high, bug): Close now waits forever for an action that ignores cancellation. Verifier: the timeout may not cover wait");
     expect(reason).toContain("I2 pkg/timestamp/scheduler.go:120-121 (high, bug): trigger leaks the timer. Verifier: the verifier gave no verdict");
     expect(reason).toContain("0 fixed, 0 dismissed, 0 new confirmed, 0 regression(s), 2 disputed");
-    expect(observed).toEqual(["CHANGES.md", "pkg/timestamp/scheduler.go"]);
+    expect(observed).toContain("pkg/timestamp/scheduler.go");
+    expect(observed.filter((p) => p.startsWith("/"))).toEqual([]);
     // Disputed findings sent the sweep on; the second pass raised nothing new, and both findings, still present, were verified again.
     const verifications = jobs.filter((j) => j.stageId === "review" && j.purpose === "diagnostic" && j.kind === "agent");
     expect(verifications).toHaveLength(2);
     expect(assignment(verifications[1])).toContain("- F1 ");
     expect(assignment(verifications[1])).toContain("- F2 ");
-    expect(jobs.filter((j) => j.stageId === "review" && j.purpose === "review")).toHaveLength(2);
+    expect(passesOf(jobs)).toHaveLength(2);
   });
 
   it("stops sweeping at four passes on one change when every pass finds a new defect", () => {
@@ -814,9 +881,9 @@ describe("issue-fix graph under the banyandb profile", () => {
     });
     expect(decision.action).toMatchObject({ type: "supervise" });
     const reason = (decision.action as { supervise: { reason: string } }).supervise.reason;
-    expect(reason).toContain("passes on this change: 4 (sweep stopped at the 4-pass limit); 0 fixed, 0 dismissed, 4 new confirmed");
+    expect(reason).toContain("passes on this change: 6 (correctness 4, maintainability 1, security 1; sweep stopped at the 4-pass limit for correctness); 0 fixed, 0 dismissed, 4 new confirmed");
     expect(reason).toContain("not converging");
-    expect(jobs.filter((j) => j.stageId === "review" && j.purpose === "review")).toHaveLength(4);
+    expect(passesOf(jobs)).toHaveLength(4);
   });
 
   it("retries a pass that failed or did not cover every file, up to the sweep cap, before supervising", () => {
@@ -834,7 +901,7 @@ describe("issue-fix graph under the banyandb profile", () => {
       // same unusable pass until the sweep cap gives up and hands it off.
       const { decision, jobs } = simulate({ codeReviews: [run] });
       expect(decision.action).toMatchObject({ type: "supervise" });
-      expect(jobs.filter((j) => j.stageId === "review" && j.purpose === "review")).toHaveLength(MAX_SWEEP_PASSES);
+      expect(passesOf(jobs)).toHaveLength(MAX_SWEEP_PASSES);
     }
   });
 
@@ -989,7 +1056,7 @@ describe("issue-fix graph under the banyandb profile", () => {
       codeReviews: [reviewed([], { total_files: 3, reviewed_files: 2, skipped: [] }), reviewed()],
     });
     expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
-    expect(jobs.filter((j) => j.stageId === "review" && j.purpose === "review")).toHaveLength(2);
+    expect(passesOf(jobs)).toHaveLength(2);
   });
 
   it("asks the supervisor when the environment check recorded no ocr path for the reviewer", () => {
@@ -1023,7 +1090,7 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(correction).toContain("I1 [open] pkg/timestamp/scheduler.go:88-95 (high, bug): Close now waits forever");
     expect(correction).toContain("pkg/timestamp/scheduler.go:7 `s.wait(ctx)`");
     expect(deliverArgs(jobs).body).toContain("no critical or high finding left open (1 fixed during review)");
-    const passes = jobs.filter((j) => j.purpose === "review" && j.stageId === "review");
+    const passes = passesOf(jobs);
     expect(passes).toHaveLength(3);
     // The first pass on the new change owes F1 a status and is not a sweep.
     expect(assignment(passes[2])).toContain("- I1 (open) pkg/timestamp/scheduler.go:88-95");
@@ -2031,16 +2098,18 @@ describe("review discovery rounds", () => {
       ],
     });
     expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
-    const passes = jobs.filter((j) => j.stageId === "review" && j.purpose === "review");
+    const passes = passesOf(jobs);
     // Two passes (a pass and its sweep) in each discovery round, one in each verification round.
     expect(passes).toHaveLength(8);
     for (const p of passes.slice(0, 6)) expect(assignment(p)).not.toMatch(verifyRound);
-    expect(assignment(passes[6])).toContain(`This is review round 4, a verification round. The first ${MAX_DISCOVERY_ROUNDS} rounds`);
+    expect(assignment(passes[6])).toContain(`This is review round 4, a verification round. The discovery rounds of this run's review`);
     expect(assignment(passes[6])).toContain("do not look for new issues and do not raise new findings");
     expect(assignment(passes[6])).toContain("- I3 (open) pkg/timestamp/scheduler.go:3 (high, bug): defect at 3");
     expect(assignment(passes[6])).not.toContain("An earlier pass on this same change");
     expect(assignment(passes[6])).not.toContain("Extra rule for");
-    expect(assignment(passes[5])).toContain("Extra rule for");
+    // The profile's own rules are in the correctness rule groups of a discovery round.
+    expect(assignment(passes[5])).toContain("Also, for Go files: Beyond the diff's own correctness");
+    expect(assignment(passes[6])).not.toContain("Also, for Go files");
     expect(assignment(passes[7])).toContain("This is review round 5, a verification round");
     // Only the discovery rounds' findings went to the verifier.
     const verifications = jobs.filter((j) => j.stageId === "review" && j.purpose === "diagnostic" && j.kind === "agent");
@@ -2080,7 +2149,7 @@ describe("review discovery rounds", () => {
     expect(reason).toContain("1 critical or high finding(s) confirmed or disputed: I1 ");
     expect(reason).toContain("review round 4 (verify-only after 3 discovery rounds); passes on this change: 1");
     expect(reason).toContain("2 new comment(s) kept as follow-ups");
-    expect(jobs.filter((j) => j.stageId === "review" && j.purpose === "review")).toHaveLength(5);
+    expect(passesOf(jobs)).toHaveLength(5);
     expect(jobs.filter((j) => j.stageId === "review" && j.purpose === "diagnostic" && j.kind === "agent")).toHaveLength(1);
   });
 
@@ -2103,7 +2172,7 @@ describe("review discovery rounds", () => {
       expect(ledger.passes.map((p) => p.round)).toEqual([1, 1, 1, 2, 3, 3, 4, 4]);
       expect(reviewRound(ledger, "d2")).toBe(4);
       expect(reviewRound(ledger, "d5")).toBe(5);
-      expect([3, 4].map(verifyOnly)).toEqual([false, true]);
+      expect([3, 4].map((r) => verifyOnly(r))).toEqual([false, true]);
       expect(reviewPhase(ledger, "d4")).toEqual({ round: 4, phase: "verify-only" });
       expect(reviewPhase(findingLedger(evidence.slice(0, 6)), "d3")).toEqual({ round: 3, phase: "discovery" });
     });
@@ -2238,7 +2307,7 @@ describe("the issues file", () => {
     expect(fixer).toContain('set its `status` to `fixed` and append to its `history` one entry {"actor": "fixer"');
 
     // The reviewer verifies the fixed issue by its id, with the fixer's note in front of it.
-    const passes = jobs.filter((j) => j.purpose === "review" && j.stageId === "review");
+    const passes = passesOf(jobs);
     expect(assignment(passes[2])).toContain(`- I1 (fixed) pkg/timestamp/scheduler.go:88-95 (high, bug): Close now waits forever for an action that ignores cancellation. Fixer's note: ${FIX_NOTE}`);
     expect(assignment(passes[2])).toContain("tracked in `.graphloom/issues.json`");
     expect(assignment(passes[2])).toContain("do not edit them");
@@ -2290,7 +2359,7 @@ describe("the issues file", () => {
     expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
     const work = jobs.filter((j) => j.purpose === "work");
     // The rejected edit was undone before the reviewer and the next fixer pass saw the file.
-    const passes = jobs.filter((j) => j.purpose === "review" && j.stageId === "review");
+    const passes = passesOf(jobs);
     expect(writtenBefore(jobs, passes[2]!).issues.map((i) => `${i.id}:${i.status}`)).toEqual(["I1:open"]);
     expect(assignment(passes[2])).toContain("- I1 (open) ");
     expect(assignment(work[2])).toContain(
@@ -2430,9 +2499,9 @@ describe("acceptance coverage before code review (#183)", () => {
       { id: "A2", files: [SRC], tests: [{ file: SRC_TEST, name: "TestSchedulerLogsOutcome" }] },
     ],
   };
-  const FILES = { [SRC]: "package timestamp\n", [SRC_TEST]: `func ${TEST}(t *testing.T) {}\nfunc TestSchedulerLogsOutcome(t *testing.T) {}\n` };
+  const FILES = { [SRC]: "package timestamp\n", [SRC_TEST]: `package timestamp\n\nfunc ${TEST}(t *testing.T) {}\nfunc TestSchedulerLogsOutcome(t *testing.T) {}\n` };
   const implementerJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.jobId === "implementer" && j.purpose === "work");
-  const reviewJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "review" && j.purpose === "review");
+  const reviewJobs = (jobs: JobSpec[]) => passesOf(jobs);
 
   it("sends an implementer record that skips an item back before code review, naming the item", () => {
     const partial: DecisionRecord = { ...PLANNED, coverage: [COVERED.coverage![0]!] };
@@ -2494,6 +2563,7 @@ describe("acceptance coverage before code review (#183)", () => {
     const { decision, jobs, observed } = simulate({ files: FILES });
     expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
     expect(implementerJobs(jobs)).toHaveLength(1);
+    // The review's groundwork reads the changed files with commands, never by observing them.
     expect(observed).toEqual([CHANGES_PATH]);
     expect(assignment(reviewJobs(jobs)[0])).not.toContain("acceptance items");
     expect(assignment(implementerJobs(jobs)[0])).not.toContain("acceptance lists");
@@ -2725,7 +2795,7 @@ describe("the final command tier (#196)", () => {
   };
   const FINAL = withFinal();
   const finalJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "review" && j.purpose === "check");
-  const reviewJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "review" && j.purpose === "review" && j.kind === "agent");
+  const reviewJobs = (jobs: JobSpec[]) => passesOf(jobs);
   const cheapJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "fix" && j.purpose === "check" && j.instruction === "Cheap candidate checks");
   const fullJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "fix" && j.purpose === "check" && j.instruction === "Full candidate checks");
   const SMOKE_FAILED: CommandResult = { exitCode: 2, stderr: "smoke: the join returned 3 rows, want 4\n" };
@@ -3459,6 +3529,204 @@ describe("Triage, the graph's first node (0.20.0)", () => {
 
     it("cannot be passed off a cross-reference that is not a pull request, nor a head branch of another issue", () => {
       expect(run(evidence({ timeline: [crossRef(9, "open", { plain: true })], pulls: [pull(5, "fix/1")] })).reason).toContain("proceed");
+    });
+  });
+});
+
+describe("review aligned with pr-review: aspects, leads and the last discovery round", () => {
+  const passes = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "review" && j.purpose === "review");
+  const verifierIds = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "review" && j.purpose === "diagnostic" && j.kind === "agent").map((j) => [...assignment(j).matchAll(/^- (F\d+) /gm)].map((m) => m[1]));
+  const commandIds = (jobs: JobSpec[]) => jobs.flatMap((j) => (j.kind === "command" ? ((j.input as { commands?: Array<{ id: string }> }).commands ?? []).map((c) => c.id) : []));
+
+  it("reviews the aspects in turn, each with its sweep and verifier, numbering findings across them in one ledger", () => {
+    const MAINT = { path: "pkg/timestamp/scheduler.go", start_line: 30, end_line: 40, category: "maintainability", severity: "high", content: "Close duplicates the shutdown sequence of Stop." };
+    const SEC = { path: "pkg/timestamp/scheduler.go", start_line: 60, end_line: 61, category: "security", severity: "critical", content: "The action name reaches the shell unquoted." };
+    const { decision, jobs, evidence } = simulate({
+      codeReviews: [reviewed([HANG]), priorPass({ F1: "still_present" })],
+      aspectReviews: { maintainability: [reviewed([MAINT]), priorPass({ F2: "still_present" })], security: [reviewed([SEC]), priorPass({ F3: "still_present" })] },
+    });
+    expect(decision.action).toMatchObject({ type: "supervise" });
+    expect(passes(jobs).map((j) => assignedAspect(assignment(j)))).toEqual(["correctness", "correctness", "maintainability", "maintainability", "security", "security"]);
+    // One verification after each aspect's first pass, of what that pass raised; F1, F2, F3 in the order the aspects ran.
+    expect(verifierIds(jobs)).toEqual([["F1"], ["F2"], ["F3"]]);
+    const ledger = findingLedger(evidence);
+    expect(ledger.findings.map((f) => `${f.id}:${f.aspect}:${f.state}`)).toEqual(["F1:correctness:confirmed", "F2:maintainability:confirmed", "F3:security:confirmed"]);
+    expect(ledger.issues.issues.map((i) => i.id)).toEqual(["I1", "I2", "I3"]);
+    // The maintainability pass owes only its own findings a status, and is shown the other aspects' open ones not to raise again.
+    const maintainability = assignment(passes(jobs)[2]);
+    expect(maintainability).toContain("Aspect: maintainability.");
+    expect(maintainability).toMatch(/Open issues of the other aspects[^\n]*\n- I1 \(open\)/);
+    expect(assignment(passes(jobs)[3])).toMatch(/Issues from earlier review passes of the maintainability aspect[^\n]*\n- I2 \(open\)/);
+    // The rule groups come from the rule files the graph wrote: the profile's own rules are correctness rules, without "Do not report style".
+    expect(assignment(passes(jobs)[0])).toContain(".graphloom/review/rules/correctness.json");
+    expect(assignment(passes(jobs)[0])).toContain("Also, for Go files: Beyond the diff's own correctness");
+    expect(assignment(passes(jobs)[2])).not.toContain("Beyond the diff's own correctness");
+    for (const j of passes(jobs)) expect(assignment(j)).not.toContain("Do not report style");
+    const reason = (decision.action as { supervise: { reason: string } }).supervise.reason;
+    expect(reason).toContain("passes on this change: 6 (correctness 2, maintainability 2, security 2; sweep saturated)");
+  });
+
+  it("verifies and fixes the medium findings of a round that passes, which is then the last discovery round", () => {
+    const MEDIUM = { ...HANG, severity: "medium", content: "Close logs the timeout at debug level, where operators do not see it." };
+    const { decision, jobs, issuesFile } = simulate({ graphReenters: {}, codeReviews: [reviewed([MEDIUM]), priorPass({ F1: "resolved" })] });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    // Round 1 raised only a medium comment and passed: the comment became F1, was verified, and sent Fix back.
+    expect(verifierIds(jobs)).toEqual([["F1"]]);
+    expect(jobs.filter((j) => j.purpose === "work")).toHaveLength(2);
+    expect(assignment(jobs.filter((j) => j.purpose === "work")[1])).toContain("found 1 critical, high or medium defect(s)");
+    // Round 2 only verifies: one pass of every aspect, and no groundwork.
+    const round2 = passes(jobs).slice(3);
+    expect(round2.map((j) => assignedAspect(assignment(j)))).toEqual(["all"]);
+    expect(assignment(round2[0])).toMatch(/This is review round 2, a verification round/);
+    expect(commandIds(jobs).filter((id) => id === "change-files")).toHaveLength(1);
+    const file = JSON.parse(issuesFile!) as { issues: Array<{ id: string; status: string; severity: string }> };
+    expect(file.issues.map((i) => `${i.id}:${i.status}:${i.severity}`)).toEqual(["I1:done:P2"]);
+  });
+
+  it("drops the medium comments of a round that fails, as before", () => {
+    const MEDIUM = { ...HANG, start_line: 20, end_line: 21, severity: "medium", content: "A medium nit." };
+    const { decision, jobs } = simulate({ codeReviews: [reviewed([HANG, MEDIUM]), priorPass({ F1: "still_present" })] });
+    expect(decision.action).toMatchObject({ type: "supervise" });
+    expect(verifierIds(jobs)).toEqual([["F1"]]);
+  });
+
+  it("computes no leads and lists no change after the discovery rounds", () => {
+    const defect = (line: number) => ({ ...HANG, start_line: line, end_line: line, content: `defect at ${line}` });
+    const { decision, jobs } = simulate({
+      reenter: 4,
+      codeReviews: [
+        reviewed([defect(1)]),
+        priorPass({ F1: "still_present" }),
+        priorPass({ F1: "resolved" }, [defect(2)]),
+        priorPass({ F2: "still_present" }),
+        priorPass({ F2: "resolved" }, [defect(3)]),
+        priorPass({ F3: "still_present" }),
+        priorPass({ F3: "still_present" }),
+        priorPass({ F3: "resolved" }),
+      ],
+    });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    // Rounds 1 to 3 list the change and write the rule files; rounds 4 and 5 only verify, with one pass of every aspect.
+    expect(commandIds(jobs).filter((id) => id === "change-files")).toHaveLength(3);
+    const verifying = passes(jobs).filter((j) => /a verification round/.test(assignment(j)));
+    expect(verifying.map((j) => assignedAspect(assignment(j)))).toEqual(["all", "all"]);
+    for (const j of verifying) {
+      expect(assignment(j)).not.toContain("Leads (");
+      expect(assignment(j)).not.toContain(".graphloom/review/rules/");
+    }
+  });
+
+  it("keeps a behavioral correctness finding test-first", () => {
+    const run = (n: number, output: unknown, purpose = "review"): EvidenceRecord => ({
+      ref: `ev-${n}`,
+      kind: "other",
+      generation: 1,
+      candidateDigest: "d1",
+      payload: { codingAgent: { status: "completed", output }, producer: { operationId: `op-${n}`, stageId: "review", purpose, readOnly: true, kind: "agent", executorId: "graphloom.coding-agent/run" } },
+    });
+    const quotes = [{ path: "pkg/timestamp/scheduler.go", line: 7, text: "s.wait(ctx)" }];
+    const evidence = [
+      run(1, { aspect: "correctness", leads: [], contract: "dedupe-1", comments: [HANG], prior: [], summary: SUMMARY }),
+      run(2, { verdicts: [{ finding: "F1", verdict: "confirmed", reason: "hangs", quotes, behavioral: true, designLevel: false, designBasis: "", ruling: "" }] }, "diagnostic"),
+    ];
+    const ledger = findingLedger(evidence);
+    expect(ledger.findings[0]).toMatchObject({ id: "F1", aspect: "correctness", behavioral: true, state: "confirmed" });
+    expect(needsReproduction(ledger.findings[0]!)).toBe(true);
+  });
+
+  describe("on a fixture repository with a duplicated function", () => {
+    const hasGo = spawnSync("go", ["version"], { encoding: "utf8" }).status === 0;
+    const JOIN_BODY = '\tout := ""\n\tfor _, w := range words {\n\t\tif w == "" {\n\t\t\tcontinue\n\t\t}\n\t\tif out != "" {\n\t\t\tout += " "\n\t\t}\n\t\tout += w\n\t}\n\treturn out\n}\n';
+    const UTIL = `package util\n\n// JoinWords joins the non-empty words with single spaces.\nfunc JoinWords(words []string) string {\n${JOIN_BODY}`;
+    const SCHED_BASE = 'package timestamp\n\n// Status reports a scheduled action.\nfunc Status(running bool) string {\n\tif running {\n\t\treturn "running"\n\t}\n\treturn "ok"\n}\n';
+    const SCHED_DUP = 'package timestamp\n\n// Status reports a scheduled action with its labels.\nfunc Status(running bool, labels []string) string {\n\tif running {\n\t\treturn JoinWords(append([]string{"running"}, labels...))\n\t}\n\treturn "ok"\n}\n';
+    const DUP = `package timestamp\n\n// JoinWords joins the non-empty words with single spaces.\nfunc JoinWords(words []string) string {\n${JOIN_BODY}`;
+    const SCHED_REUSED = 'package timestamp\n\nimport "example.com/fixture/pkg/util"\n\n// Status reports a scheduled action with its labels.\nfunc Status(running bool, labels []string) string {\n\tif running {\n\t\treturn util.JoinWords(append([]string{"running"}, labels...))\n\t}\n\treturn "ok"\n}\n';
+
+    const fixture = (): string => {
+      const dir = spawnSync("mktemp", ["-d"], { encoding: "utf8" }).stdout.trim();
+      const git = (...args: string[]) => {
+        const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" });
+        if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+      };
+      git("init", "-q");
+      for (const [p, text] of Object.entries({ "go.mod": "module example.com/fixture\n\ngo 1.22\n", "pkg/util/words.go": UTIL, "pkg/timestamp/scheduler.go": SCHED_BASE })) {
+        spawnSync("mkdir", ["-p", path.dirname(path.join(dir, p))]);
+        writeFileSyncNode(path.join(dir, p), text);
+      }
+      git("add", "-A");
+      git("commit", "-q", "-m", "base");
+      return dir;
+    };
+
+    /** The maintainability reviewer: raises the reuse lead it is given (and no other), then finds its finding resolved. */
+    const maintainer = (assignmentText: string) => {
+      const leads = [...assignmentText.matchAll(/^(L\d+) \[([a-z-]+)\] (\S+)/gm)].map((m) => ({ id: m[1]!, kind: m[2]!, where: m[3]! }));
+      const reuse = leads.find((l) => l.kind === "reuse");
+      const comments = reuse !== undefined ? [{ path: "pkg/timestamp/words.go", start_line: 4, end_line: 16, category: "maintainability", severity: "low", content: "JoinWords repeats util.JoinWords; call that one instead." }] : [];
+      const statuses = leads.map((l) => (l === reuse ? { lead: l.id, status: "raised", comment: 0, reason: "the same function exists in pkg/util" } : { lead: l.id, status: "not-an-issue", comment: -1, reason: `not worth acting on here (${l.where})` }));
+      const prior = /Issues from earlier review passes of the maintainability aspect[^\n]*\n- I1 \(/.test(assignmentText) ? [{ finding: "I1", status: "resolved", reason: "words.go is gone; Status calls util.JoinWords (pkg/timestamp/scheduler.go:8)." }] : [];
+      return { output: { contract: "dedupe-1", comments, prior, leads: statuses, summary: SUMMARY } };
+    };
+
+    it.skipIf(!hasGo)("raises a reuse lead, confirms it as a critical finding that blocks, and delivers once Fix reuses the existing function", () => {
+      const repo = fixture();
+      try {
+        const { decision, jobs, evidence, issuesFile } = simulate({
+          graphReenters: {},
+          repo,
+          worktree: [{ "pkg/timestamp/scheduler.go": SCHED_DUP, "pkg/timestamp/words.go": DUP }, { "pkg/timestamp/scheduler.go": SCHED_REUSED, "pkg/timestamp/words.go": null }],
+          aspectReviews: { maintainability: [maintainer] },
+          // The verifier calls the reuse finding behavioral: a lead finding is fixed directly all the same.
+          verifications: [verdicts({ finding: "F1", verdict: "confirmed", reason: "util.JoinWords does the same.", quotes: [{ path: "pkg/util/words.go", line: 4, text: "func JoinWords(words []string) string {" }], ...{ behavioral: true } })],
+        });
+        expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+        // Round 1: the change listed and measured for real; the maintainability reviewer's first pass is given the reuse lead.
+        const maintainability = passes(jobs).filter((j) => assignedAspect(assignment(j)) === "maintainability");
+        expect(assignment(maintainability[0])).toMatch(/^L\d+ \[reuse\] pkg\/timestamp\/words\.go:4-16 \(timestamp\.JoinWords\): new func timestamp\.JoinWords/m);
+        expect(assignment(maintainability[0])).toContain("the search found pkg/util/words.go:4 (name");
+        expect(commandIds(jobs)).toEqual(expect.arrayContaining(["change-files", "static-go-1"]));
+        // The finding it raised is critical whatever the reviewer proposed, not behavioral, verified, and sent back to Fix.
+        const ledger = findingLedger(evidence);
+        const f1 = ledger.findings.find((f) => f.id === "F1")!;
+        expect(f1).toMatchObject({ aspect: "maintainability", state: "fixed", lead: { kind: "reuse" } });
+        expect(f1.comment.severity).toBe("critical");
+        expect(f1.behavioral).toBeUndefined();
+        expect(needsReproduction({ ...f1, state: "confirmed", confirmedOn: f1.raisedOn })).toBe(false);
+        const work = jobs.filter((j) => j.purpose === "work");
+        expect(work).toHaveLength(2);
+        expect(assignment(work[1])).toContain("I1 [open] pkg/timestamp/words.go:4-16 (critical, maintainability)");
+        expect(assignment(work[1])).toMatch(/Raised from lead L\d+ \[reuse\]/);
+        // No failing test is asked for: the lead finding is fixed directly.
+        expect(assignment(work[1])).not.toContain("Test-first");
+        // Round 2 computes the leads again on the corrected change: none is a reuse lead now, and the finding is resolved.
+        expect(commandIds(jobs).filter((id) => id === "change-files")).toHaveLength(2);
+        expect(assignment(maintainability.at(-1))).not.toMatch(/^L\d+ \[reuse\]/m);
+        expect(assignment(maintainability.at(-1))).toMatch(/^L1 \[missing-test\] pkg\/timestamp\/scheduler\.go/m);
+        const file = JSON.parse(issuesFile!) as { issues: Array<{ id: string; status: string; severity: string }> };
+        expect(file.issues.map((i) => `${i.id}:${i.status}:${i.severity}`)).toEqual(["I1:done:P0"]);
+        expect(deliverArgs(jobs).body).toContain("1 fixed during review");
+      } finally {
+        spawnSync("rm", ["-rf", repo]);
+      }
+    });
+
+    it.skipIf(!hasGo)("hands the run to the supervisor when the lead finding is still open at the reentry cap", () => {
+      const repo = fixture();
+      try {
+        const { decision, jobs } = simulate({
+          graphReenters: { maxReentries: 0 },
+          repo,
+          worktree: [{ "pkg/timestamp/scheduler.go": SCHED_DUP, "pkg/timestamp/words.go": DUP }],
+          aspectReviews: { maintainability: [maintainer] },
+        });
+        expect(decision.action).toMatchObject({ type: "supervise" });
+        const reason = (decision.action as { supervise: { reason: string } }).supervise.reason;
+        expect(reason).toContain("I1 pkg/timestamp/words.go:4-16 (critical, maintainability)");
+        expect(jobs.filter((j) => j.purpose === "work")).toHaveLength(1);
+      } finally {
+        spawnSync("rm", ["-rf", repo]);
+      }
     });
   });
 });
