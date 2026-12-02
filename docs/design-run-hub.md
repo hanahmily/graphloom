@@ -848,7 +848,7 @@ of a granted launch that has no stop requested yet:
 | The launch cgroup is under memory pressure on every poll: at or above its `memory.high` with its `memory.events` `high` count rising, or its `memory.pressure` `full avg60` at least `memoryPressureFullPercent` | `memoryPressureMs`, 10 minutes; 50 % | `memory-pressure`: a launch thrashing at its throttle, where nothing it runs makes progress |
 
 The time runs from the first poll that saw the condition and restarts when a poll does
-not (and when the hub restarts). Past it, the hub records `watchdog` on the launch
+not, when a poll could not read the cgroup's pressure, and when the hub restarts. Past it, the hub records `watchdog` on the launch
 (`kind`, `detectedAt`, `detail`), shows the detail in `hub list`, as the submission's
 blocker and on the `hub` source while the launch drains, appends `graphloom: hub
 watchdog: <detail>` to the launch's log, and requests the stop through the ordinary

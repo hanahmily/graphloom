@@ -508,6 +508,10 @@ export class Hub {
           trip = { kind: "memory-pressure", detail: `the launch stayed under memory pressure for ${duration(config.memoryPressureMs)} (${what}); the hub stopped the launch` };
         }
       } else delete seen.pressureSince;
+    } else {
+      // A poll without a sample breaks the run of consecutive ones: an unobserved interval is never counted as pressure.
+      delete seen.pressureSince;
+      delete seen.highEvents;
     }
     if (trip === undefined) return;
     const commandId = randomUUID();

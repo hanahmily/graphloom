@@ -1173,6 +1173,21 @@ describe("the launch watchdog (docs/design-run-hub.md §6.3)", () => {
     expect(f.hub.inspect(s.id).launch?.mode).toBe("reconcile");
   });
 
+  it("starts the pressure clock over after a poll without a pressure sample", async () => {
+    const f = await fixture();
+    const s = await accepted(f.hub);
+    await f.hub.tick();
+    const running: HubObservation = { protocolVersion: 1, observedAt: new Date(0).toISOString(), stateRevision: 1, progressRevision: 0, status: "running" };
+    const sample = (pressure?: { highEvents: number; fullAvg60: number }) =>
+      f.driver.executions.set(f.hub.inspect(s.id).launch!.id, { execution: "live", ownerGone: false, externalStopped: false, observation: running, ...(pressure !== undefined ? { pressure } : {}) });
+    sample({ highEvents: 1, fullAvg60: 90 }); await f.hub.tick();
+    f.advance(300_000); sample(); await f.hub.tick();
+    f.advance(300_000); sample({ highEvents: 1, fullAvg60: 90 }); await f.hub.tick();
+    expect(f.hub.inspect(s.id).launch?.watchdog).toBeUndefined();
+    f.advance(600_000); sample({ highEvents: 1, fullAvg60: 90 }); await f.hub.tick();
+    expect(f.hub.inspect(s.id).launch?.watchdog?.kind).toBe("memory-pressure");
+  });
+
   it("can be turned off", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "graphloom-hub-"));
     folders.push(directory);
