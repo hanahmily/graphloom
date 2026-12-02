@@ -257,7 +257,11 @@ export function codeReviewInstruction(
     args.rules !== undefined && !verifying
       ? [
           `3. The graph wrote this aspect's rule file, \`${args.rules.file}\` (the shipped ${aspect} rules with the project's rules over them), and resolved from its bytes which entry each changed file falls under: the first whose glob matches, \`**\` last. Review each file against its group's rule (do not run \`${ocr} delegate rule\`; these groups are the rules):`,
-          ...args.rules.groups.map((g) => `   - \`${g.path}\`: ${g.rule} Files: ${g.files.slice(0, MAX_GROUP_FILES).join(", ")}${g.files.length > MAX_GROUP_FILES ? `, and ${g.files.length - MAX_GROUP_FILES} more matching the glob` : ""}.`),
+          ...args.rules.groups.map((g) =>
+            g.files.length === 0
+              ? `   - \`${g.path}\`: ${g.rule} Files: those of your list its glob matches that no entry above takes.`
+              : `   - \`${g.path}\`: ${g.rule} Files: ${g.files.slice(0, MAX_GROUP_FILES).join(", ")}${g.files.length > MAX_GROUP_FILES ? `, and ${g.files.length - MAX_GROUP_FILES} more matching the glob` : ""}.`,
+          ),
         ]
       : ["3. Run `" + `${ocr} delegate rule --format json <path>...` + "` with every file on your list. Its output groups the files by the review rules that apply to them."];
   const aspectLine =

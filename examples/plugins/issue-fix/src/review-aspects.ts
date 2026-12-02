@@ -142,11 +142,12 @@ export function recordedChange(evidence: readonly EvidenceRecord[]): { run: Comm
   return { run, read: parseChange(report.text, report.truncated) };
 }
 
-/** Bytes of a changed file one read command reports; a larger file is read in as many chunks. */
-const TEXT_CHUNK = 48_000;
+/** Bytes of a changed file one read command reports (base64, 60,000 characters); a larger file is read in as many chunks. */
+const TEXT_CHUNK = 45_000;
 /** The most chunks the change's files are read in; past it the larger files are left out of the leads, with a note. */
 const MAX_TEXT_CHUNKS = 160;
-const TEXT_SCRIPT = 'set -eu; tail -c +"$1" -- "$2" | head -c "$3" > "$GRAPHLOOM_REPORT_FILE"';
+// Base64, so a chunk boundary inside a multibyte character loses nothing: the chunks are joined as bytes, then decoded.
+const TEXT_SCRIPT = 'set -eu; tail -c +"$1" -- "$2" | head -c "$3" | base64 | tr -d "\\n" > "$GRAPHLOOM_REPORT_FILE"';
 const TEXT_PREFIX = "change-text-";
 
 /** The chunks a change's files are read in: per readable file (in the listing's order) its byte ranges, within the bound. */
@@ -186,13 +187,13 @@ function changeTexts(evidence: readonly EvidenceRecord[], change: Change): { mis
       missing.push(...todo);
       continue;
     }
-    const text = runs.map((x) => (x !== undefined && succeeded(x.command) && !reportText(x).truncated ? reportText(x).text : undefined));
-    const bytes = text.every((t) => t !== undefined) ? text.join("") : undefined;
-    if (bytes === undefined || Buffer.byteLength(bytes, "utf8") !== r.size) {
+    const chunks = runs.map((x) => (x !== undefined && succeeded(x.command) && !reportText(x).truncated ? Buffer.from(reportText(x).text.trim(), "base64") : undefined));
+    const whole = chunks.every((c) => c !== undefined) ? Buffer.concat(chunks as Buffer[]) : undefined;
+    if (whole === undefined || whole.length !== r.size) {
       unread.push(r.path);
       continue;
     }
-    records.push({ ref: `text:${r.path}`, kind: "file", payload: { path: r.path, bytes } } as EvidenceRecord);
+    records.push({ ref: `text:${r.path}`, kind: "file", payload: { path: r.path, bytes: whole.toString("utf8") } } as EvidenceRecord);
   }
   return { missing, records, unread };
 }
@@ -373,6 +374,8 @@ export function recordedRuleGroups(evidence: readonly EvidenceRecord[], profile:
   const run = commandRuns(evidence, rulesCommandId(aspect)).filter((r) => succeeded(r.command)).at(-1);
   const written = run === undefined ? undefined : writtenText(run.command.argv, rulesCommandId(aspect));
   if (written === undefined || written.text !== ruleText(profile, aspect)) return { problem: `the ${aspect} rule file was not written as the profile gives it` };
+  // No list of the change (its listing could not be read whole): every entry, in order, each for the files its glob matches.
+  if (files.length === 0) return { groups: (JSON.parse(written.text) as { rules: RuleEntry[] }).rules.map((e) => ({ path: e.path, rule: e.rule, files: [] })) };
   const g = ruleGroups(written.text, files);
   return g.state === "ok" ? { groups: g.groups } : { problem: `the ${aspect} rule file does not cover the change: ${g.problems.join("; ")}` };
 }

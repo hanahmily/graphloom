@@ -3033,7 +3033,8 @@ above:
   left out), their sizes, the `git diff -U0 -w` hunk headers against HEAD and
   the base commit, in the same job that writes the three rule files. The
   changed files' bytes are read by read-only `change-text-<n>-<k>` commands
-  (48,000-byte chunks, at most 160 in all), not observed: an observation would
+  (45,000-byte chunks in base64, joined as bytes so a multibyte character on a
+  boundary survives; at most 160 chunks in all), not observed: an observation would
   anchor every receipt minted on that candidate to those files, so an
   Arbitrate ruling that cites none of them would lapse when Fix edits one. A
   file not read whole has no leads, and the review says so; it is still
@@ -3056,7 +3057,10 @@ above:
   shipped profiles, and from an operator's `review.rules` when it is a rule of
   its own. As in pr-review, plugin code resolves the groups from the written
   bytes and gives them in the assignment; the reviewer still lists the files
-  with `ocr delegate preview` and does not run `ocr delegate rule`.
+  with `ocr delegate preview` and does not run `ocr delegate rule`. When the
+  change cannot be listed whole (its hunk headers are over one report), the
+  assignment gives every entry of the rule file, for the reviewer to apply by
+  glob, first match wins; the change then has no leads.
 - **The passes.** In a discovery round the correctness, maintainability and
   security passes run in turn, each with its sweep (up to `MAX_SWEEP_PASSES`)
   and the verification of what each pass raised. The result is

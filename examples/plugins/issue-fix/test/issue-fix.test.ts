@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { triageQueries } from "../src/triage.js";
 import { assignedAspect, changeReport, groundworkAnswer, PLUGIN_ROOT, withAspect } from "./review-stub.js";
-import { givenLeads } from "../src/review-aspects.js";
+import { givenLeads, leadsState } from "../src/review-aspects.js";
 import { existsSync as existsSyncNode, readFileSync as readFileSyncNode, writeFileSync as writeFileSyncNode } from "node:fs";
 
 /** The review groundwork's command ids (src/review-aspects.ts and the kit's groundwork and measurements). */
@@ -3774,5 +3774,39 @@ describe("review aspects: acceptance, reentry and the lead bound", () => {
     expect(text).toContain("Leads (5 of 10: at most 60, and only as many as the assignment holds, are given; the rest are recorded as not given)");
     expect(text).toMatch(/^L5 \[missing-test\] pkg\/a5\.go:1-2/m);
     expect(text).not.toMatch(/^L6 /m);
+  });
+});
+
+describe("review groundwork: reading the change", () => {
+  it("reads a changed file whole across a chunk boundary inside a multibyte character", () => {
+    // A new Go file whose `é` straddles the first 45,000-byte chunk.
+    const head = "package timestamp\n\n// ";
+    const pad = "x".repeat(45_000 - Buffer.byteLength(head, "utf8") - 1);
+    const text = `${head}${pad}é\nfunc Label() string {\n\treturn "é"\n}\n`;
+    const size = Buffer.byteLength(text, "utf8");
+    const listing = changeReport([{ path: "pkg/timestamp/label.go", status: "?" }], () => text);
+    let n = 0;
+    const command = (id: string, argv: string[], report: string): EvidenceRecord => ({ ref: `rc-${++n}`, kind: "command", candidateDigest: "d1", payload: { command: { id, argv, exitCode: 0, stdoutTail: "", stderrTail: "", report: { text: report, truncated: false } } } });
+    const evidence: EvidenceRecord[] = [command("change-files", ["sh"], listing)];
+    const first = leadsState(evidence);
+    expect(first.state).toBe("run");
+    const reads = (first as { commands: Array<{ id: string; argv: string[] }> }).commands;
+    expect(reads.map((c) => c.id)).toEqual(["change-text-1-1", "change-text-1-2"]);
+    for (const c of reads) evidence.push(command(c.id, c.argv, groundworkAnswer(c, () => text, () => listing)!.report!));
+    expect(size).toBeGreaterThan(45_000);
+    // Read whole: the groundwork goes on to search for the new symbol, with no note that the file was not read.
+    const next = leadsState(evidence);
+    expect(next.state).toBe("run");
+    expect((next as { commands: Array<{ id: string }> }).commands.map((c) => c.id)).toContain("search-S1");
+  });
+
+  it("keeps the aspects' rules when the change cannot be listed whole, as entries the reviewer applies by glob", () => {
+    const { decision, jobs } = simulate({ changeListing: "# base not-a-sha\n" });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const correctness = jobs.filter((j) => j.stageId === "review" && j.purpose === "review").find((j) => assignedAspect(assignment(j)) === "correctness")!;
+    expect(assignment(correctness)).toContain(".graphloom/review/rules/correctness.json");
+    expect(assignment(correctness)).toContain("- `**/*.go`: Aspect: correctness. Go code: review only this");
+    expect(assignment(correctness)).toContain("Files: those of your list its glob matches that no entry above takes.");
+    expect(assignment(correctness)).toContain("Also, for Go files: Beyond the diff's own correctness");
   });
 });

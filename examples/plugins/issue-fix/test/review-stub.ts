@@ -56,7 +56,7 @@ export function groundworkAnswer(c: { id: string; argv: string[] }, read: (p: st
   if (c.id.startsWith("change-text-")) {
     // tail -c +<start> <path> | head -c <length>
     const [start, p, length] = [Number(c.argv[4]), c.argv[5]!, Number(c.argv[6])];
-    return { report: Buffer.from(read(p) ?? "", "utf8").subarray(start - 1, start - 1 + length).toString("utf8") };
+    return { report: Buffer.from(read(p) ?? "", "utf8").subarray(start - 1, start - 1 + length).toString("base64") };
   }
   if (c.id.startsWith("review-rules-")) return { stdout: "written\n" };
   if (c.id.startsWith("base-defs-")) return { report: "# end\n" };

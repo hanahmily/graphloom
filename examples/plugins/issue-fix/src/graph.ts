@@ -1086,8 +1086,10 @@ function review(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
     leads = ground.leads;
     changed = ground.changed;
   }
+  // The aspects' rule groups, from the rule files as written: over the changed files, or, when the change could not be listed
+  // whole, every entry for the reviewer to apply by glob.
   const groups = new Map<Aspect, RuleGroup[]>();
-  if (!verifying && changed.length > 0) {
+  if (!verifying) {
     for (const a of ASPECTS) {
       const g = recordedRuleGroups(current, profile, a, changed);
       if ("problem" in g) return supervise({ reason: `${g.problem}; no review runs with a generic rule` }, "escalate a rule file that does not cover the change", JSON.stringify(state));
