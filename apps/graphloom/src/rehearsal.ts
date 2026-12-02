@@ -22,6 +22,7 @@ import {
   createController,
   createPrivateRepository,
   declaredToolchains,
+  sanitizedPluginEnv,
   evaluateRehearsal,
   PRIVATE_REPOSITORY_COMMIT,
   readTaskIntake,
@@ -219,6 +220,8 @@ async function describeBundle(intake: Pick<IntakePin, "bundle" | "config">): Pro
     activeVersion: `${intake.bundle.graphId}@${intake.bundle.version}`,
     generation: 1,
     cwd: intake.bundle.bundlePath,
+    // The environment the run's own plugin host gets: no credential reaches bundle code (`run` describes before intake).
+    env: sanitizedPluginEnv(intake.bundle.bundlePath),
     ...configOption(intake),
   });
   try {

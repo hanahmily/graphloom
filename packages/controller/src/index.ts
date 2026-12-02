@@ -49,6 +49,7 @@ export { removeTree } from "./remove-tree.js";
 export type { DurableRunState, RunStatus, IntakePin, SupervisorOutcomeRecord, TaskConfigPin, ToolchainPin, ToolchainRequest, ToolchainTransitionRecord, VersionRecord } from "./controller.js";
 export { TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type TaskFile } from "./intake.js";
 export { declaredToolchains, toolchainDifferences } from "./toolchains.js";
+export { sanitizedPluginEnv } from "./plugin-env.js";
 export type { ContractOutcome } from "./controller.js";
 export type { SupervisorChoice, SupervisorFactory, SupervisorFactoryContext } from "./controller.js";
 export type { SupervisorSelectionRecord, SupervisorTransitionRecord } from "./state.js";

@@ -219,13 +219,6 @@ export interface HubLoopsOptions {
   repositories?: () => Promise<Record<string, string>>;
   /** The environment the toolchains config is found in (its `HOME` and `GRAPHLOOM_TOOLCHAINS_CONFIG`); the hub's own by default. */
   env?: NodeJS.ProcessEnv;
-  /**
-   * The toolchains the loop's bundle declares for its profile (`GraphDefinition.toolchains` from `describe(profile)`,
-   * docs/design-toolchains.md §2), which every run of the loop declares under the loop's own; checked with them at add,
-   * enable and every tick. Undefined when it declares none or cannot say (the run's intake and the submit preflight then
-   * decide). Absent: only the loop definition's toolchains are checked (the hub wires the bundle's describe in).
-   */
-  declaredToolchains?: (bundlePath: string, profile: unknown) => Promise<Readonly<Record<string, string>> | undefined>;
   /** Directories no task repository may be inside, besides `directory` (the hub's own, e.g. its socket's). */
   protectedDirectories?: string[];
   /** Test seam: called after each step of a live start (`intent`, `task`, `captured`, `submitted`, `started`); a throw there stops the tick as a crash at that point would. */
@@ -531,22 +524,16 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
    * not resolve (an unmapped version lists the mapped ones), undefined when all do or none is declared. Resolved dirs are never stored:
    * the pin is made at the run's intake.
    */
-  async function toolchainProblem(definition: LoopDefinition, from: { bundlePath: string; profile: unknown } | undefined): Promise<string | undefined> {
-    // The bundle's own for the profile, with the loop's over them name by name, as each run's intake merges them.
-    const graph = from !== undefined && options.declaredToolchains !== undefined ? await options.declaredToolchains(from.bundlePath, from.profile) : undefined;
-    const merged = { ...(graph ?? {}), ...(definition.task?.toolchains ?? {}) };
-    const declared = Object.keys(merged).length > 0 ? merged : undefined;
+  async function toolchainProblem(definition: LoopDefinition): Promise<string | undefined> {
+    // The loop's own only: the ones its bundle declares for the profile are checked by a live tick's submit preflight
+    // (`doctor --task`, in a child) and pinned at each run's intake; the hub process never runs bundle code itself.
+    const declared = definition.task?.toolchains;
     if (declared === undefined) return undefined;
     try { await resolveTaskToolchains(declared, options.env ?? process.env); return undefined; }
     catch (error) {
       if (error instanceof ToolchainError) return `toolchains: ${error.message}`;
       throw error;
     }
-  }
-
-  /** The profile as captured at add (`<loop>/profile.json`), parsed. */
-  async function capturedProfile(directory: string): Promise<unknown> {
-    return JSON.parse(await readFile(path.join(directory, "profile.json"), "utf8")) as unknown;
   }
 
   /** The repository again, at a tick: the same source must still resolve to the path recorded at add. Returns the reason the tick is blocked, or undefined. */
@@ -1056,7 +1043,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     // The declared toolchains must still resolve: every tick, dry-run included, asks again (the pin itself is made at each run's intake).
     let toolchainBlock: string | undefined;
     if (unsafe === undefined && bundle !== undefined && bundle.manifestDigest === record.bundle.manifestDigest && recoveryFailed === undefined && repositoryBlock === undefined) {
-      toolchainBlock = await toolchainProblem(definition, await capturedProfile(directory).then((profile) => ({ bundlePath: bundle!.path, profile }), () => undefined));
+      toolchainBlock = await toolchainProblem(definition);
     }
     if (unsafe !== undefined) result = { kind: "blocked", reason: unsafe };
     else if (bundle === undefined) result = { kind: "blocked", reason: "bundle missing" };
@@ -1360,13 +1347,10 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     },
 
     async enableLoop(name, enableOptions) {
-      return setControl(name, async (loaded) => {
-        const { definition, control } = loaded;
+      return setControl(name, async ({ definition, control }) => {
         if (enableOptions.dryRun && enableOptions.rehearsal === true) bad("--dry-run and --rehearsal exclude each other: a loop is live, dry-run or rehearsal");
         if (!enableOptions.dryRun && definition.task === undefined) bad(`loop ${name} has no task template (task.request in its definition), so it cannot run live or as a rehearsal; enable it with --dry-run, or add a task and add the loop again with --replace`, 409);
-        const bundlePath = await realpath(loaded.record.pluginLink).catch(() => undefined);
-        const profile = await capturedProfile(checkedName(name)).catch(() => undefined);
-        const unresolved = await toolchainProblem(definition, bundlePath !== undefined ? { bundlePath, profile } : undefined);
+        const unresolved = await toolchainProblem(definition);
         if (unresolved !== undefined) bad(`loop ${name} cannot be enabled: ${unresolved}`, 409);
         return { ...control, enabled: true, mode: enableOptions.dryRun ? "dry-run" : enableOptions.rehearsal === true ? "rehearsal" : "live" };
       });
@@ -1459,7 +1443,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           catch (error) { if (error instanceof Refused) return bad(`graph ${definition.graph} needs a repository: ${error.message}`); throw error; }
         }
 
-        const unresolved = await toolchainProblem(definition, { bundlePath: bundle.bundle, profile: profileValue });
+        const unresolved = await toolchainProblem(definition);
         if (unresolved !== undefined) return bad(`loop ${name}: ${unresolved}`);
 
         const record: CaptureRecord = {

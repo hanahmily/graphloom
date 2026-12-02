@@ -11,8 +11,7 @@ import { execFile } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createChildPluginHost } from "@graphloom/plugin-host";
-import { IntakeError, resolveBundleEntryFromManifest, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type ToolchainPin, type ToolchainRequest } from "@graphloom/controller";
+import { IntakeError, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type ToolchainPin, type ToolchainRequest } from "@graphloom/controller";
 
 export const TOOLCHAINS_CONFIG_ENV = "GRAPHLOOM_TOOLCHAINS_CONFIG";
 
@@ -158,29 +157,6 @@ export function requireResolved(resolutions: readonly ToolchainResolution[]): To
   const problems = resolutions.filter((r): r is Extract<ToolchainResolution, { problem: string }> => "problem" in r).map((r) => r.problem);
   if (problems.length > 0) throw new ToolchainError(problems.join("; "));
   return resolutions.map((r) => (r as Extract<ToolchainResolution, { pin: ToolchainPin }>).pin);
-}
-
-/**
- * The toolchains a bundle declares for a task config (`GraphDefinition.toolchains`, docs/design-toolchains.md §2): the
- * bundle described in its isolated child host, as `check` describes it, with `config` as the task's config.
- */
-export async function bundleDeclaredToolchains(bundlePath: string, config: unknown): Promise<Record<string, string> | undefined> {
-  const manifestRaw = await readFile(path.join(bundlePath, "graphloom.manifest.json"), "utf8");
-  const manifest = JSON.parse(manifestRaw) as { graphId?: unknown; version?: unknown };
-  const host = await createChildPluginHost({
-    entryModule: resolveBundleEntryFromManifest(bundlePath, manifestRaw),
-    activeVersion: `${String(manifest.graphId)}@${String(manifest.version)}`,
-    generation: 1,
-    cwd: bundlePath,
-    ...(config !== undefined ? { config } : {}),
-  });
-  try {
-    const result = await host.describe({ runId: "toolchains", operationId: "describe", expectedStateRevision: 0 });
-    if (!result.ok) throw new Error(`plugin describe() failed: ${result.observation.message}`);
-    return result.value.toolchains !== undefined ? { ...result.value.toolchains } : undefined;
-  } finally {
-    await host.close();
-  }
 }
 
 /** The task's toolchains resolved against the operator's config, ready to pin; throws a ToolchainError when one does not resolve. */

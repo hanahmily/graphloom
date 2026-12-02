@@ -90,8 +90,10 @@ The run's toolchains are the graph's with the task's block over them, name by
 name: for a name both declare, the task's version wins (an operator trying a newer
 Go on one task does not edit the profile), and the graph's other names still come
 with it. Nothing else is merged and nothing is refused for differing. The CLI
-describes the bundle with the task's config before the run starts (`check`, `doctor
---task` and the hub's preflight describe it anyway) and resolves the merged set; the
+describes the bundle with the task's config before the run starts, in its isolated
+child host with the environment the run's own plugin host gets (no credential), as
+`check`, `doctor --task` and the hub's preflight describe it anyway, and resolves the
+merged set; the
 controller, after its own `describe`, checks that the pins it was given are exactly
 that set and records them. The graph's declaration is read at intake only, like
 `defaultBudgets`: a resume keeps the run's pins, and a plugin update or repair does
@@ -224,8 +226,7 @@ or mismatched versions, a longer version that starts with the pinned one, a lead
 `v` and kubectl output that is not JSON; toolchains a graph declares from its task
 config reaching `check`, `doctor --task` (the hub's preflight), the run's pin and
 its processes, with the task's block winning per name and an unmapped one refused
-naming the mapped versions; a loop checking its bundle's declaration at add, enable
-and tick; the composed `PATH`,
+naming the mapped versions; the composed `PATH`,
 `GOROOT`, `GOTOOLCHAIN`, `JAVA_HOME` and Corepack variable seen by an environment check and by a
 coding-agent session; a toolchain under a hidden home visible read-only to a
 bwrap-sandboxed command only when the runner was given it; the pin at intake, the
@@ -250,9 +251,12 @@ The hub process resolves the declared toolchains against the operator's config
 the runs it launches inherit the same environment, so the checks and the intake
 pin agree) at `loop add`, at `loop enable` (every mode, stricter than a rehearsal
 submitted by hand, which only notes an unresolved toolchain) and at every tick,
-dry runs included, together with the ones the bundle declares for the captured
-profile (the hub describes the pinned bundle with it; a bundle that does not
-describe adds none there, and its runs' intake refuses it). An unmapped
+dry runs included. The ones the bundle declares for the profile are not resolved
+there: that would run bundle code in the hub process, outside the contained child
+the evaluator runs in. A live tick's submit preflight (`doctor --task` on the
+composed task, in a child of the hub) resolves them with the loop's before anything
+is submitted, and blocks the tick naming the mapped versions when one does not
+resolve; each run pins them at its intake. An unmapped
 version is refused, or blocks the tick before anything is submitted, with the
 mapped versions listed; a toolchain removed after add therefore stops the loop
 rather than starting runs that would be refused at intake. The loop capture records

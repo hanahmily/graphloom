@@ -22,7 +22,6 @@ import { hubRequest } from "../src/hub-client.js";
 import { preflightVerdict } from "../src/hub-preflight.js";
 import type { DoctorReport } from "../src/doctor.js";
 import {
-  bundleDeclaredToolchains,
   parseToolchainsConfig,
   resolveToolchains,
   ToolchainError,
@@ -510,10 +509,6 @@ describe("toolchains a graph declares from its task config", () => {
     const kubectl = await fakeKubectl(installs, "1.35.0");
     await writeFile(f.toolchainsFile, JSON.stringify({ go: { "1.27.4": go, "1.26.9": goOld }, kind: { "0.31.0": kind }, helm: { "4.1.1": helm }, kubectl: { "1.35.0": kubectl } }));
     const seen = (goVersion: string) => `go=go version go${goVersion} linux/amd64 kind=kind v0.31.0 go1.25.5 linux/amd64 helm=v4.1.1 kubectl="gitVersion":"v1.35.0"`;
-
-    // The bundle's declaration for a config, as the hub's loops ask for it.
-    expect(await bundleDeclaredToolchains(path.join(f.dir, "bundle"), { toolchains: declared })).toEqual(declared);
-    expect(await bundleDeclaredToolchains(path.join(f.dir, "bundle"), {})).toBeUndefined();
 
     // check resolves the graph's declared toolchains as run will; an unmapped one names the mapped versions.
     const checked = JSON.parse((await f.graphloom(["check", f.taskPaths.profile!])).stdout) as { problems: string[]; environmentOutputs: Record<string, string> };

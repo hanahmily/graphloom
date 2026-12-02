@@ -24,7 +24,7 @@ import { hubRunEnvironment, runHubDoctor, summarizeHubEnvironment, type HubDocto
 import { environmentFingerprint, PreflightCache, preflightNote, preflightRefusal, preflightVerdict } from "./hub-preflight.js";
 import { loadRunnerConfig, runnerConfigPath } from "./runner-config.js";
 import { supervisorConfigPath } from "./supervisor-config.js";
-import { bundleDeclaredToolchains, toolchainsConfigPath } from "./toolchains.js";
+import { toolchainsConfigPath } from "./toolchains.js";
 import { createHubLoops, type HubLoopsOptions } from "./hub-loops.js";
 import { createContainedEvaluator } from "./loop-evaluator.js";
 import { memoryChecks, summarizeHubMemory, withMemoryChecks } from "./hub-memory.js";
@@ -269,8 +269,6 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     submit: submitLoopRun,
     // The runner config the hub's runs use, read at each use so an edited map is seen by the next tick.
     repositories: async () => (await loadRunnerConfig(hubRunEnvironment(environment, config)))?.repositories ?? {},
-    // The toolchains the loop's bundle declares for its profile; one that does not describe declares none here (its runs' intake refuses it).
-    declaredToolchains: (bundlePath, profile) => bundleDeclaredToolchains(bundlePath, profile).catch(() => undefined),
     captureInput: (file, rehearsal) => options.captureInput?.(file, rehearsal) ?? captureHubInput(file, config, process.env, rehearsal),
     preflight: async (file, rehearsal) => {
       const checked = await checkPreflight(file, rehearsal);
