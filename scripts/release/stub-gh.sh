@@ -9,7 +9,9 @@
 # (one directory of assets per release; a `.draft` or `.prerelease` file marks
 # one) and appends each call to $GRAPHLOOM_STUB_GH_LOG when that is set.
 # Supported: auth status, auth token, repo view, release list|view|download|create,
-# and pr create. Anything else fails.
+# pr create, and run list, which prints $GRAPHLOOM_STUB_GH_RUNS (a JSON array of
+# workflow runs; none when unset) as `gh run list --json` would, unfiltered.
+# Anything else fails.
 set -eu
 
 rel=${GRAPHLOOM_STUB_GH_RELEASES:?GRAPHLOOM_STUB_GH_RELEASES is not set}
@@ -97,6 +99,10 @@ $1"; shift ;;
     printf '%s\n' "$assets" | while IFS= read -r a; do [ -z "$a" ] || cp "$a" "$rel/$tag/"; done
     if [ -n "$notes" ]; then cp "$notes" "$rel/$tag/.notes"; fi
     echo "https://github.com/stub/releases/tag/$tag"
+    exit 0
+    ;;
+  "run list")
+    if [ -n "${GRAPHLOOM_STUB_GH_RUNS:-}" ] && [ -f "$GRAPHLOOM_STUB_GH_RUNS" ]; then cat "$GRAPHLOOM_STUB_GH_RUNS"; else echo '[]'; fi
     exit 0
     ;;
   "pr create")

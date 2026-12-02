@@ -11,7 +11,7 @@
  */
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { chmod, copyFile, cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -24,8 +24,14 @@ const HEADER = "// SPDX-License-Identifier: Apache-2.0\n// Copyright 2026 Hongta
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let P: any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let G: any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let A: any;
 beforeAll(async () => {
   P = await import(pathToFileURL(prepareModule).href);
+  G = await import(pathToFileURL(path.join(repoRoot, "scripts", "release", "gate.mjs")).href);
+  A = await import(pathToFileURL(path.join(repoRoot, "scripts", "release", "assemble.mjs")).href);
 });
 
 const dirs: string[] = [];
@@ -625,6 +631,22 @@ describe("release.sh prepare (§6 steps 1-2)", () => {
     expect(staged).not.toBe(fx.repo);
     expect(staged.endsWith("/src")).toBe(true);
     expect(gate.slice(1).every((l) => l.endsWith(` ${staged}`))).toBe(true);
+    // The passed gate is recorded for build to reuse: exactly the commit's tree, the gate's commands, the pinned Node.
+    const commit = fx.git("rev-parse", "HEAD");
+    const record = JSON.parse(readFileSync(path.join(fx.repo, "release-out", "gate", "v0.1.0.json"), "utf8"));
+    expect(record).toMatchObject({
+      kind: "graphloom-release-gate",
+      version: "0.1.0",
+      result: "pass",
+      source: "local",
+      node: `v${process.versions.node}`,
+      testedCommit: commit,
+      testedTree: fx.git("rev-parse", "HEAD^{tree}"),
+      releaseCommit: commit,
+      commands: ["NODE_ENV=development npm ci --include=dev", "npm run build", "npm run typecheck", "npm test"],
+    });
+    expect(Date.parse(record.finishedAt)).toBeGreaterThanOrEqual(Date.parse(record.startedAt));
+    expect(r.stdout).toContain(`gate record: ${path.join(fx.repo, "release-out", "gate", "v0.1.0.json")}`);
     expect(r.stdout).toContain("components: no previous release to compare with");
     expect(r.stdout).toContain(`git push -u origin release/v0.1.0`);
     expect(r.stdout).toMatch(/gh pr create -R stub\/graphloom --base main --head release\/v0\.1\.0 --title release:\\ v0\.1\.0 --body-file /);
@@ -720,7 +742,11 @@ interface Assets {
 }
 
 /** A fake release tree whose CLI answers `version` and `doctor`, packed with the real install.sh and launcher. */
-async function makeAssets(fx: Fixture, version: string, options: { signWith?: "release" | "other"; reproduced?: boolean; stateFormat?: number } = {}): Promise<Assets> {
+async function makeAssets(
+  fx: Fixture,
+  version: string,
+  options: { signWith?: "release" | "other"; reproduced?: boolean; stateFormat?: number; gateResult?: Record<string, unknown> } = {},
+): Promise<Assets> {
   const commit = fx.git("rev-parse", "HEAD");
   const name = `graphloom-${version}-linux-x64`;
   const work = path.join(fx.base, `assets-${version}-${Math.random().toString(16).slice(2)}`);
@@ -739,6 +765,7 @@ async function makeAssets(fx: Fixture, version: string, options: { signWith?: "r
     stateFormat: options.stateFormat ?? 1,
     executors: [{ package: "@graphloom/executor-command", version: "0.1.0", digest: "d".repeat(64) }],
     plugins: [{ graphId: "hello", version: "0.1.0", manifestSha256: "m", sourceTree: "s" }],
+    ...(options.gateResult ? { gateResult: options.gateResult } : {}),
   };
   await writeJson(path.join(tree, "release.json"), release);
   await copyFile(path.join(fx.repo, "scripts", "release", "launcher.sh"), path.join(tree, "bin", "graphloom"));
@@ -810,34 +837,37 @@ describe("release.sh build's work directory (§6 R5)", () => {
   }, 60_000);
 });
 
-describe("release.sh build's npm cache check (§6 \"Offline npm installs\")", () => {
-  const integrityOf = (name: string) => `sha512-${createHash("sha512").update(name).digest("base64")}`;
+const integrityOf = (name: string) => `sha512-${createHash("sha512").update(name).digest("base64")}`;
 
-  /**
-   * The fixture made buildable with no network: its pinned Node is this Node with its npm, packed as a runtime
-   * tarball into a release Node cache (XDG_CACHE_HOME) whose digest the committed release/node.json pins; and
-   * the hello plugin's lockfile gains a registry package, vite, which step 8.6's offline install would fetch.
-   */
-  async function buildable(fx: Fixture): Promise<NodeJS.ProcessEnv> {
-    const name = `node-v${process.versions.node}-linux-x64`;
-    const runtime = path.join(fx.base, "runtime", name);
-    await cp(fx.nodeDir, runtime, { recursive: true, verbatimSymlinks: true });
-    const cacheHome = path.join(fx.base, "xdg-cache");
-    const nodeCache = path.join(cacheHome, "graphloom-release", "node");
-    await mkdir(nodeCache, { recursive: true });
-    const tarball = path.join(nodeCache, `${name}.tar.xz`);
-    must(spawnSync("tar", ["-cJf", tarball, "-C", path.dirname(runtime), name], { encoding: "utf8" }), "tar");
-    await writeJson(path.join(fx.repo, "release", "node.json"), { version: process.versions.node, platform: "linux-x64", sha256: sha256(readFileSync(tarball)) });
+/**
+ * The fixture made buildable with no network: its pinned Node is this Node with its npm, packed as a runtime
+ * tarball into a release Node cache (XDG_CACHE_HOME) whose digest the committed release/node.json pins; and,
+ * unless `registryPackage` is false, the hello plugin's lockfile gains a registry package, vite, which step
+ * 8.6's offline install would fetch.
+ */
+async function buildable(fx: Fixture, { registryPackage = true }: { registryPackage?: boolean } = {}): Promise<NodeJS.ProcessEnv> {
+  const name = `node-v${process.versions.node}-linux-x64`;
+  const runtime = path.join(fx.base, "runtime", name);
+  await cp(fx.nodeDir, runtime, { recursive: true, verbatimSymlinks: true });
+  const cacheHome = path.join(fx.base, "xdg-cache");
+  const nodeCache = path.join(cacheHome, "graphloom-release", "node");
+  await mkdir(nodeCache, { recursive: true });
+  const tarball = path.join(nodeCache, `${name}.tar.xz`);
+  must(spawnSync("tar", ["-cJf", tarball, "-C", path.dirname(runtime), name], { encoding: "utf8" }), "tar");
+  await writeJson(path.join(fx.repo, "release", "node.json"), { version: process.versions.node, platform: "linux-x64", sha256: sha256(readFileSync(tarball)) });
+  if (registryPackage) {
     const lockFile = path.join(fx.repo, "examples/plugins/hello/package-lock.json");
     const lock = JSON.parse(readFileSync(lockFile, "utf8"));
     lock.packages["node_modules/vite"] = { version: "8.3.7", resolved: "https://registry.npmjs.org/vite/-/vite-8.3.7.tgz", integrity: integrityOf("vite"), dev: true };
     lock.packages["node_modules/@rolldown/binding-darwin-arm64"] = { version: "1.2.18", resolved: "https://registry.npmjs.org/x.tgz", integrity: integrityOf("darwin"), dev: true, optional: true, os: ["darwin"], cpu: ["arm64"] };
     await writeJson(lockFile, lock);
-    fx.git("add", "-A");
-    fx.git("commit", "-q", "-m", "buildable");
-    return { XDG_CACHE_HOME: cacheHome };
   }
+  fx.git("add", "-A");
+  fx.git("commit", "-q", "-m", "buildable");
+  return { XDG_CACHE_HOME: cacheHome };
+}
 
+describe("release.sh build's npm cache check (§6 \"Offline npm installs\")", () => {
   it.runIf(process.platform === "linux" && process.arch === "x64")(
     "fails before the gate, naming the package and the warm command, when the npm cache lacks one; passes on to the gate when it holds it",
     async () => {
@@ -1029,5 +1059,384 @@ describe("release.sh publish (§6 steps 9-10)", () => {
     expect(existsSync(path.join(fx.repo, "release", "allowed_signers"))).toBe(false);
     const none = fx.releaseSh(["publish", "0.1.0", "--assets", assets.dir, "--dry-run"]);
     expect(none.stderr).toContain("no signing key: pass --signing-key <file> or set GRAPHLOOM_RELEASE_SIGNING_KEY");
+  }, 60_000);
+});
+
+// ---------------------------------------------------------------- reusing a gate result
+
+const GATE_COMMANDS = ["NODE_ENV=development npm ci --include=dev", "npm run build", "npm run typecheck", "npm test"];
+const onLinuxX64 = process.platform === "linux" && process.arch === "x64";
+
+/** A successful full-tier CI run (a push to main of ci.yml) on `sha`, as `gh run list --json` prints it. */
+const ciRun = (id: number, sha: string, over: Record<string, unknown> = {}) => ({
+  databaseId: id,
+  url: `https://github.com/stub/graphloom/actions/runs/${id}`,
+  headSha: sha,
+  headBranch: "main",
+  event: "push",
+  status: "completed",
+  conclusion: "success",
+  workflowName: "CI",
+  ...over,
+});
+
+/** The gate steps a fixture release.sh ran since `gateLog` was emptied: build, typecheck, test. */
+const gateSteps = (fx: Fixture) =>
+  readFileSync(fx.gateLog, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => l.split(" ")[0]);
+
+describe("gate.mjs: the bump-only diff and the reuse decision (§6 \"Reusing a gate result\")", () => {
+  /** The fixture with a plugin source that declares the graph's version, committed on main. */
+  async function withSource(): Promise<Fixture> {
+    const fx = await makeFixture();
+    await mkdir(path.join(fx.repo, "examples/plugins/hello/src"), { recursive: true });
+    await writeFile(path.join(fx.repo, "examples/plugins/hello/src/graph.ts"), `${HEADER}export const GRAPH_VERSION = "0.1.0";\nexport const steps = 1;\n`);
+    fx.git("add", "-A");
+    fx.git("commit", "-q", "-m", "hello source");
+    return fx;
+  }
+
+  /** Makes the changes prepare's bump makes, commits them, and returns the commit. */
+  function bump(fx: Fixture): string {
+    P.bumpVersions(fx.repo, "0.1.0");
+    must(spawnSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--offline", "--no-audit", "--no-fund"], { cwd: fx.repo, env: fx.env, encoding: "utf8" }), "npm install");
+    const hello = path.join(fx.repo, "examples/plugins/hello");
+    // A component bump: package.json, its own lockfile, the graph's version declaration, the regenerated manifest.
+    for (const f of ["package.json", "package-lock.json"]) {
+      const j = JSON.parse(readFileSync(path.join(hello, f), "utf8"));
+      j.version = "0.1.1";
+      if (j.packages?.[""]) j.packages[""].version = "0.1.1";
+      writeFileSync(path.join(hello, f), `${JSON.stringify(j, null, 2)}\n`);
+    }
+    const src = path.join(hello, "src/graph.ts");
+    writeFileSync(src, readFileSync(src, "utf8").replace('GRAPH_VERSION = "0.1.0"', 'GRAPH_VERSION = "0.1.1"'));
+    must(spawnSync(process.execPath, ["scripts/generate-manifest.mjs"], { cwd: hello, encoding: "utf8" }), "generate-manifest");
+    writeFileSync(path.join(fx.repo, "CHANGELOG.md"), `# Changelog\n\n${COMPLETE_SECTION("0.1.0")}`);
+    fx.git("add", "-A");
+    fx.git("commit", "-q", "-m", "release: v0.1.0");
+    return fx.git("rev-parse", "HEAD");
+  }
+
+  /** Commits `edit`'s change on top of HEAD, returns what bumpOnlyDiff says against `from`, and drops the commit. */
+  async function tryChange(fx: Fixture, from: string, edit: () => Promise<void> | void) {
+    await edit();
+    fx.git("add", "-A");
+    fx.git("commit", "-q", "-m", "change");
+    const d = G.bumpOnlyDiff(fx.repo, from, "HEAD");
+    fx.git("reset", "-q", "--hard", "HEAD~1");
+    return d;
+  }
+
+  it("tells the same tree and the release bump apart from every other change", async () => {
+    const fx = await withSource();
+    const base = fx.git("rev-parse", "HEAD");
+    expect(G.bumpOnlyDiff(fx.repo, base, base)).toMatchObject({ same: true, others: [] });
+    const release = bump(fx);
+    const d = G.bumpOnlyDiff(fx.repo, base, release);
+    expect(d.same).toBe(false);
+    expect(d.others).toEqual([]);
+    // Every kind of file the bump writes changed.
+    expect(d.files).toEqual(
+      expect.arrayContaining([
+        "CHANGELOG.md",
+        "package.json",
+        "package-lock.json",
+        "packages/sdk/package.json",
+        "packages/testkit/package.json",
+        "examples/plugins/hello/package.json",
+        "examples/plugins/hello/package-lock.json",
+        "examples/plugins/hello/graphloom.manifest.json",
+        "examples/plugins/hello/src/graph.ts",
+      ]),
+    );
+    expect(spawnSync(process.execPath, [path.join(fx.repo, "scripts/release/gate.mjs"), "bump-only", "--repo", fx.repo, "--from", base, "--to", release], { encoding: "utf8" }).stdout).toBe("bump-only\n");
+
+    const hello = path.join(fx.repo, "examples/plugins/hello");
+    const editJson = (file: string, f: (j: Record<string, any>) => void) => {
+      const j = JSON.parse(readFileSync(file, "utf8"));
+      f(j);
+      writeFileSync(file, `${JSON.stringify(j, null, 2)}\n`);
+    };
+    // A registry package in a lockfile.
+    expect(
+      (await tryChange(fx, base, () => editJson(path.join(hello, "package-lock.json"), (j) => (j.packages["node_modules/left-pad"] = { version: "1.3.0", resolved: "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz" })))).others,
+    ).toEqual(["M examples/plugins/hello/package-lock.json"]);
+    // A package.json change beyond versions, and a source change beyond the version declaration.
+    expect((await tryChange(fx, base, () => editJson(path.join(hello, "package.json"), (j) => (j.scripts.build = "tsc")))).others).toEqual(["M examples/plugins/hello/package.json"]);
+    expect((await tryChange(fx, base, () => writeFileSync(path.join(hello, "src/graph.ts"), readFileSync(path.join(hello, "src/graph.ts"), "utf8").replace("steps = 1", "steps = 2")))).others).toEqual([
+      "M examples/plugins/hello/src/graph.ts",
+    ]);
+    // A manifest whose graph changed, the pinned Node, and a new file.
+    expect((await tryChange(fx, base, () => editJson(path.join(hello, "graphloom.manifest.json"), (j) => (j.graphId = "other")))).others).toEqual(["M examples/plugins/hello/graphloom.manifest.json"]);
+    expect((await tryChange(fx, base, () => editJson(path.join(fx.repo, "release/node.json"), (j) => (j.version = "1.0.0")))).others).toEqual(["M release/node.json"]);
+    expect((await tryChange(fx, release, () => writeFileSync(path.join(fx.repo, "scripts/extra.mjs"), HEADER))).others).toEqual(["A scripts/extra.mjs"]);
+    // Against the release commit itself, a further changelog edit is still only what the bump writes.
+    expect((await tryChange(fx, release, () => writeFileSync(path.join(fx.repo, "CHANGELOG.md"), `# Changelog\n\n${COMPLETE_SECTION("0.1.0")}\nMore.\n`))).others).toEqual([]);
+  }, 60_000);
+
+  it("reuses a passed record for the same or a bump-only tree on the same Node and gate, and runs the gate otherwise", async () => {
+    const fx = await withSource();
+    const base = fx.git("rev-parse", "HEAD");
+    const release = bump(fx);
+    const tree = (rev: string) => fx.git("rev-parse", `${rev}^{tree}`);
+    const record = G.gateRecord({
+      version: "0.1.0",
+      source: "local",
+      node: "v26.0.0",
+      "tested-commit": release,
+      "tested-tree": tree(release),
+      "release-commit": release,
+      started: "2026-12-01T00:00:00Z",
+      finished: "2026-12-01T00:28:00Z",
+    });
+    expect(record.commands).toEqual(GATE_COMMANDS);
+    const decide = (over: Record<string, unknown> = {}) => G.decide({ repo: fx.repo, version: "0.1.0", commit: release, node: "v26.0.0", record, ...over });
+
+    expect(decide()).toEqual({
+      reuse: true,
+      reason: `release.sh prepare's gate passed on v26.0.0 at 2026-12-01T00:28:00Z for ${release}, the same tree`,
+      gateResult: { source: "prepare", testedCommit: release, testedTree: tree(release), diff: "same", node: "v26.0.0", finishedAt: "2026-12-01T00:28:00Z" },
+    });
+    // A later changelog edit (as in review of the release PR) differs only in what the bump writes.
+    writeFileSync(path.join(fx.repo, "CHANGELOG.md"), `${readFileSync(path.join(fx.repo, "CHANGELOG.md"), "utf8")}\nReviewed.\n`);
+    fx.git("commit", "-q", "-am", "changelog edit");
+    const edited = fx.git("rev-parse", "HEAD");
+    expect(decide({ commit: edited })).toMatchObject({ reuse: true, gateResult: { source: "prepare", diff: "bump-only", testedCommit: release } });
+    // Anything else runs the gate, naming the file.
+    await writeFile(path.join(fx.repo, "scripts/extra.mjs"), HEADER);
+    fx.git("add", "-A");
+    fx.git("commit", "-q", "-m", "a script");
+    const other = fx.git("rev-parse", "HEAD");
+    const ran = decide({ commit: other });
+    expect(ran).toMatchObject({ reuse: false, gateResult: { source: "build" } });
+    expect(ran.reason).toContain(`${other}'s tree differs from the tested tree ${tree(release)} beyond the version bump: A scripts/extra.mjs`);
+
+    expect(decide({ node: "v26.1.0" }).reason).toContain("it ran on Node v26.0.0, not the pinned v26.1.0");
+    expect(decide({ version: "0.2.0" }).reason).toContain("it is for 0.1.0, not 0.2.0");
+    expect(decide({ record: { ...record, commands: ["npm test"] } }).reason).toContain("its commands");
+    expect(decide({ record: { ...record, result: "fail" } }).reuse).toBe(false);
+    expect(decide({ record: undefined })).toEqual({ reuse: false, reason: "there is no gate record from release.sh prepare", gateResult: { source: "build" } });
+    expect(decide({ record: { ...record, testedTree: "0".repeat(40) } }).reason).toContain(`the tested tree ${"0".repeat(40)} is not in this repository`);
+
+    // A CI record (prepare --snapshot) counts only for a --snapshot --unsigned build.
+    const run = { id: 8, url: "https://github.com/stub/graphloom/actions/runs/8", workflow: "CI", event: "push", branch: "main", headSha: base, conclusion: "success" };
+    const ciRecord = { ...G.gateRecord({ version: "0.1.0", source: "ci", "tested-commit": base, "tested-tree": tree(base), "release-commit": release, started: "s", finished: "f" }, run) };
+    expect(ciRecord.node).toBeUndefined();
+    expect(decide({ record: ciRecord }).reason).toContain("it trusts CI run 8, which only a --snapshot --unsigned build may rely on");
+    expect(decide({ record: ciRecord, snapshot: true }).reuse).toBe(false);
+    expect(decide({ record: ciRecord, snapshot: true, unsigned: true })).toEqual({
+      reuse: true,
+      reason: `CI run 8 (${run.url}) passed the full tier on ${base}, which differs from this commit only by the version bump`,
+      gateResult: { source: "ci", testedCommit: base, testedTree: tree(base), diff: "bump-only", run },
+    });
+
+    // With no record, a snapshot build asks for a CI run on the commit, then on its first parent (the main commit).
+    const asked: string[] = [];
+    const findRun = (_repo: string, sha: string) => {
+      asked.push(sha);
+      return sha === base ? { run } : { reason: `no run on ${sha}` };
+    };
+    expect(decide({ record: undefined, snapshot: true, unsigned: true, ghRepo: "stub/graphloom", findRun })).toMatchObject({ reuse: true, gateResult: { source: "ci", testedCommit: base, diff: "bump-only" } });
+    expect(asked).toEqual([release, base]);
+    const none = decide({ record: undefined, snapshot: true, unsigned: true, ghRepo: "stub/graphloom", findRun: (_r: string, sha: string) => ({ reason: `no run on ${sha}` }) });
+    expect(none.reuse).toBe(false);
+    expect(none.reason).toBe(`there is no gate record from release.sh prepare; no run on ${release}; no run on ${base}`);
+    // Never without --snapshot --unsigned.
+    expect(decide({ record: undefined, snapshot: true, ghRepo: "stub/graphloom", findRun }).reuse).toBe(false);
+  }, 60_000);
+
+  it("takes only a successful full-tier run: a push to main of the exact commit, completed with success, newest first", () => {
+    const sha = "a".repeat(40);
+    const runs = [
+      ciRun(1, sha),
+      ciRun(2, sha, { conclusion: "failure" }),
+      ciRun(3, sha, { event: "pull_request" }),
+      ciRun(4, sha, { headBranch: "release/v0.1.0" }),
+      ciRun(5, sha, { status: "in_progress", conclusion: "" }),
+      ciRun(6, "b".repeat(40)),
+      ciRun(7, sha),
+    ];
+    expect(G.successfulFullTierRuns(runs, sha).map((r: { databaseId: number }) => r.databaseId)).toEqual([7, 1]);
+    expect(G.successfulFullTierRuns(undefined, sha)).toEqual([]);
+  });
+
+  it("records the gate result in release.json", async () => {
+    const fx = await makeFixture();
+    const sdkTgz = path.join(fx.base, "sdk.tgz");
+    await writeFile(sdkTgz, "sdk\n");
+    const common = { src: fx.repo, dest: fx.repo, version: "0.0.0", commit: fx.git("rev-parse", "HEAD"), epoch: 0, sdkTgz, nodePin: { version: "26.0.0", sha256: "0".repeat(64) }, platform: "linux-x64", repairable: [] };
+    const gateResult = { source: "prepare", testedCommit: "c", testedTree: "t", diff: "same", node: "v26.0.0", finishedAt: "f" };
+    const release = await A.releaseManifest({ ...common, gateResult });
+    expect(release.gate).toEqual(GATE_COMMANDS);
+    expect(release.gateResult).toEqual(gateResult);
+    expect(Object.keys(release).slice(-2)).toEqual(["gate", "gateResult"]);
+    expect("gateResult" in (await A.releaseManifest(common))).toBe(false);
+  });
+});
+
+describe("release.sh prepare --snapshot: trusting the full-tier CI run (§6 \"Reusing a gate result\")", () => {
+  it("is refused for a release that opens a PR, and for a build that is signed", async () => {
+    const fx = await makeFixture();
+    let r = fx.releaseSh(["prepare", "0.1.0", "--snapshot", "--node-dir", fx.nodeDir]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("--snapshot is for a local snapshot release, which opens no PR: pass --no-pr too");
+    r = fx.releaseSh(["build", "0.1.0", "--snapshot", "--signing-key", fx.key]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("--snapshot is for a local snapshot release, which publish never takes: pass --unsigned too");
+    r = fx.releaseSh(["build", "0.1.0", "--snapshot", "--unsigned", "--gate"]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("--gate and --snapshot are mutually exclusive");
+    expect(fx.git("branch", "--list", "release/*")).toBe("");
+  }, 60_000);
+
+  it("skips only the gate's typecheck and tests when CI passed on main, recording the run in the gate record and the changelog", async () => {
+    const fx = await makeFixture();
+    await writeFile(path.join(fx.repo, "CHANGELOG.md"), `# Changelog\n\n${COMPLETE_SECTION("0.1.0")}`);
+    const base = fx.git("rev-parse", "HEAD");
+    const runs = path.join(fx.base, "runs.json");
+    await writeJson(runs, [ciRun(7, base, { conclusion: "failure" }), ciRun(9, base, { event: "pull_request" }), ciRun(8, base)]);
+    const r = fx.releaseSh(["prepare", "0.1.0", "--no-pr", "--snapshot", "--node-dir", fx.nodeDir], { GRAPHLOOM_STUB_GH_RUNS: runs });
+    expect(r.status, r.stderr + r.stdout).toBe(0);
+    const url = "https://github.com/stub/graphloom/actions/runs/8";
+    expect(r.stdout).toContain(`gate: CI run 8 (${url}) passed the full tier on ${base}; the local gate's typecheck and tests will not run`);
+    expect(fx.ghCalls()).toContain(`run list -R stub/graphloom --workflow ci.yml --commit ${base} --event push --branch main --limit 20 --json databaseId,url,headSha,headBranch,event,status,conclusion,workflowName`);
+    // The manifests' build and the staged clone's install and build ran; the typecheck and tests did not.
+    expect(gateSteps(fx)).toEqual(["build", "build"]);
+    const commit = fx.git("rev-parse", "HEAD");
+    const record = JSON.parse(readFileSync(path.join(fx.repo, "release-out", "gate", "v0.1.0.json"), "utf8"));
+    expect(record).toMatchObject({ source: "ci", result: "pass", testedCommit: base, testedTree: fx.git("rev-parse", `${base}^{tree}`), releaseCommit: commit, ci: { id: 8, url, headSha: base } });
+    const changelog = fx.git("show", "HEAD:CHANGELOG.md");
+    expect(changelog).toContain(`- **Gate:** CI run 8 (${url}) passed the full tier on ${base}; a local snapshot, so no local gate ran.\n`);
+    // It is the last upgrade note, before the components table.
+    expect(changelog.indexOf("- **Gate:**")).toBeGreaterThan(changelog.indexOf("- **Digests:**"));
+    expect(changelog.indexOf("- **Gate:**")).toBeLessThan(changelog.indexOf("### Components"));
+    const body = /^PR body: (.+)$/m.exec(r.stdout)?.[1];
+    expect(readFileSync(body!, "utf8")).toContain(`Gated by CI run 8 (${url}), the full tier on ${base}`);
+  }, 120_000);
+
+  it("falls back to the local gate, saying so, when main has no successful full-tier CI run", async () => {
+    const fx = await makeFixture();
+    await writeFile(path.join(fx.repo, "CHANGELOG.md"), `# Changelog\n\n${COMPLETE_SECTION("0.1.0")}`);
+    const base = fx.git("rev-parse", "HEAD");
+    const runs = path.join(fx.base, "runs.json");
+    await writeJson(runs, [ciRun(7, base, { conclusion: "failure" })]);
+    const r = fx.releaseSh(["prepare", "0.1.0", "--no-pr", "--snapshot", "--node-dir", fx.nodeDir], { GRAPHLOOM_STUB_GH_RUNS: runs });
+    expect(r.status, r.stderr + r.stdout).toBe(0);
+    expect(r.stdout).toContain(`gate: --snapshot, but stub/graphloom has no successful full-tier CI run (ci.yml, a push to main) on ${base}; falling back to the local gate`);
+    expect(gateSteps(fx)).toEqual(["build", "build", "typecheck", "test"]);
+    expect(JSON.parse(readFileSync(path.join(fx.repo, "release-out", "gate", "v0.1.0.json"), "utf8")).source).toBe("local");
+    expect(fx.git("show", "HEAD:CHANGELOG.md")).not.toContain("**Gate:**");
+  }, 120_000);
+});
+
+describe("release.sh build reuses prepare's gate result (§6 \"Reusing a gate result\")", () => {
+  /** Runs a kept-work fixture build of 0.1.0 and returns what it said, the gate steps it ran, and the gate result it passed to assemble. */
+  function build(fx: Fixture, extra: NodeJS.ProcessEnv, flags: string[]) {
+    writeFileSync(fx.gateLog, "");
+    const out = path.join(fx.base, `out-${Math.random().toString(16).slice(2)}`);
+    const r = fx.releaseSh(["build", "0.1.0", "--out", out, "--keep-work", ...flags], extra);
+    const said = r.stdout + r.stderr;
+    const work = /work directory kept: (.+)$/m.exec(said)?.[1];
+    const resultFile = work ? path.join(work, "gate-result.json") : "";
+    return { r, said, steps: gateSteps(fx), gateResult: resultFile && existsSync(resultFile) ? JSON.parse(readFileSync(resultFile, "utf8")) : undefined };
+  }
+
+  it.runIf(onLinuxX64)(
+    "reuses it for the same tree and a bump-only diff; runs the gate for any other change and with --gate",
+    async () => {
+      const fx = await makeFixture();
+      const extra = await buildable(fx, { registryPackage: false });
+      fx.git("push", "-q", "origin", "main");
+      await writeFile(path.join(fx.repo, "CHANGELOG.md"), `# Changelog\n\n${COMPLETE_SECTION("0.1.0")}`);
+      const p = fx.releaseSh(["prepare", "0.1.0", "--no-pr", "--node-dir", fx.nodeDir], extra);
+      expect(p.status, p.stderr + p.stdout).toBe(0);
+      const release = fx.git("rev-parse", "HEAD");
+      const node = `v${process.versions.node}`;
+
+      let b = build(fx, extra, ["--unsigned"]);
+      expect(b.said).toContain(`gate: reused: release.sh prepare's gate passed on ${node} at `);
+      expect(b.said).toContain(`for ${release}, the same tree`);
+      expect(b.said).toContain(`== 4. gate: reused; npm ci and build on ${node}`);
+      expect(b.steps).toEqual(["build"]);
+      expect(b.gateResult).toMatchObject({ source: "prepare", testedCommit: release, testedTree: fx.git("rev-parse", "HEAD^{tree}"), diff: "same", node });
+
+      // A changelog edit after prepare: a bump-only diff.
+      await writeFile(path.join(fx.repo, "CHANGELOG.md"), `${readFileSync(path.join(fx.repo, "CHANGELOG.md"), "utf8")}\nReviewed.\n`);
+      fx.git("commit", "-q", "-am", "changelog edit");
+      b = build(fx, extra, ["--unsigned"]);
+      expect(b.said).toContain(`for ${release}, whose tree differs from this commit's only by the version bump`);
+      expect(b.steps).toEqual(["build"]);
+      expect(b.gateResult).toMatchObject({ source: "prepare", testedCommit: release, diff: "bump-only" });
+
+      // --gate runs it anyway.
+      b = build(fx, extra, ["--unsigned", "--gate"]);
+      expect(b.said).toContain("gate: running: --gate");
+      expect(b.steps).toEqual(["build", "typecheck", "test"]);
+      expect(b.gateResult).toEqual({ source: "build" });
+
+      // Any other change runs it, naming the file.
+      await writeFile(path.join(fx.repo, "scripts", "extra.mjs"), HEADER);
+      fx.git("add", "-A");
+      fx.git("commit", "-q", "-m", "a script");
+      b = build(fx, extra, ["--unsigned"]);
+      expect(b.said).toContain("gate: running: the gate record cannot be reused: ");
+      expect(b.said).toContain("beyond the version bump: A scripts/extra.mjs");
+      expect(b.steps).toEqual(["build", "typecheck", "test"]);
+      expect(b.gateResult).toEqual({ source: "build" });
+    },
+    300_000,
+  );
+
+  it.runIf(onLinuxX64)(
+    "--snapshot --unsigned relies on the CI run prepare --snapshot trusted, or finds one itself; any other build runs the gate",
+    async () => {
+      const fx = await makeFixture();
+      const extra = await buildable(fx, { registryPackage: false });
+      fx.git("push", "-q", "origin", "main");
+      await writeFile(path.join(fx.repo, "CHANGELOG.md"), `# Changelog\n\n${COMPLETE_SECTION("0.1.0")}`);
+      const base = fx.git("rev-parse", "HEAD");
+      const runs = path.join(fx.base, "runs.json");
+      await writeJson(runs, [ciRun(8, base)]);
+      const withRuns = { ...extra, GRAPHLOOM_STUB_GH_RUNS: runs };
+      const p = fx.releaseSh(["prepare", "0.1.0", "--no-pr", "--snapshot", "--node-dir", fx.nodeDir], withRuns);
+      expect(p.status, p.stderr + p.stdout).toBe(0);
+      const url = "https://github.com/stub/graphloom/actions/runs/8";
+
+      let b = build(fx, withRuns, ["--unsigned"]);
+      expect(b.said).toContain("gate: running: the gate record cannot be reused: it trusts CI run 8, which only a --snapshot --unsigned build may rely on");
+      expect(b.steps).toEqual(["build", "typecheck", "test"]);
+
+      b = build(fx, withRuns, ["--unsigned", "--snapshot"]);
+      expect(b.said).toContain(`gate: reused: CI run 8 (${url}) passed the full tier on ${base}, which differs from this commit only by the version bump`);
+      expect(b.steps).toEqual(["build"]);
+      expect(b.gateResult).toMatchObject({ source: "ci", testedCommit: base, diff: "bump-only", run: { id: 8, url } });
+
+      // With no record (prepared elsewhere), it asks gh about the commit and the main commit it was cut from.
+      await rm(path.join(fx.repo, "release-out", "gate"), { recursive: true });
+      const calls = fx.ghCalls().length;
+      b = build(fx, withRuns, ["--unsigned", "--snapshot"]);
+      expect(b.gateResult).toMatchObject({ source: "ci", testedCommit: base, run: { id: 8 } });
+      expect(fx.ghCalls().slice(calls).filter((c) => c.startsWith("run list")).map((c) => /--commit (\w+)/.exec(c)?.[1])).toEqual([fx.git("rev-parse", "HEAD"), base]);
+
+      // No successful run: the local gate, saying why.
+      b = build(fx, extra, ["--unsigned", "--snapshot"]);
+      expect(b.said).toContain(`gate: running: there is no gate record from release.sh prepare; stub/graphloom has no successful full-tier CI run (ci.yml, a push to main) on ${fx.git("rev-parse", "HEAD")}`);
+      expect(b.steps).toEqual(["build", "typecheck", "test"]);
+      expect(b.gateResult).toEqual({ source: "build" });
+    },
+    300_000,
+  );
+});
+
+describe("release.sh publish refuses a build that trusted CI (§6 \"Reusing a gate result\")", () => {
+  it("refuses assets whose release.json records a CI run in place of the local gate", async () => {
+    const fx = await releasableFixture();
+    const assets = await makeAssets(fx, "0.1.0", { gateResult: { source: "ci", run: { id: 8 } } });
+    const r = fx.releaseSh(["publish", "0.1.0", "--assets", assets.dir, "--signing-key", fx.key, "--dry-run"]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("release.json records a build that relied on a CI run instead of a local gate (a local snapshot)");
+    expect(fx.git("tag", "-l")).toBe("");
   }, 60_000);
 });
