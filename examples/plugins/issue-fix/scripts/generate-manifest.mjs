@@ -41,6 +41,8 @@ const pinned = [
   // Every profile's "ocr" environment check runs it.
   "scripts/ocr-path.sh",
   ...listFiles(path.join(root, "src"), "src"),
+  // The review kit's static Go tool, which the review's leads measure with (vendored from review-kit/tools).
+  ...listFiles(path.join(root, "tools"), "tools"),
   ...listFiles(path.join(root, "test"), "test"),
 ];
 const files = Object.fromEntries(pinned.map((rel) => [rel, sha256(path.join(root, rel))]));

@@ -28,7 +28,7 @@ import { agentRuns, commandRuns, succeeded, reportText, type AgentRun, type Comm
 import { overlaps as priorOverlaps } from "./prior.js";
 import { hasTest, judgeRun, reproCommandId, reproProblems, REPRO_SCHEMA, reproSpec, type FindingProof, type Repro, type ReproLanguage, type ReproRunSpec } from "./repro.js";
 import { treeQuotePlan, readTreeQuotes, type TreeQuotePlan } from "./kit/treequotes.js";
-import { fixedP0Lead, LEADS_SCHEMA, NOT_GIVEN, parseLeadStatuses, type Lead, type LeadEntry, type LeadKind, type LeadRecord } from "./leads.js";
+import { fixedP0Lead, LEADS_SCHEMA, NOT_GIVEN, parseLeadStatuses, type Lead, type LeadEntry, type LeadKind, type LeadRecord } from "./kit/leads.js";
 
 export const REVIEW_SCHEMA_NAME = "pr-code-review-v2";
 export const VERIFY_SCHEMA_NAME = "pr-finding-verification-v2";

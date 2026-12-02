@@ -47,6 +47,7 @@ import {
 import { rehearsal } from "../src/rehearsal.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+import { assignedAspect, changeReport, groundworkAnswer, PLUGIN_ROOT, wholeHunk, withAspect } from "./review-stub.js";
 const BANYANDB = shippedProfile("banyandb");
 const PROFILE = parseProfile(BANYANDB);
 const ISSUE = 14111;
@@ -174,6 +175,16 @@ function simulate(s: Scenario) {
     return e;
   };
   push("command", { command: { id: "ocr", argv: ["sh"], exitCode: 0, stdoutTail: "/opt/ocr\n", stderrTail: "" }, environment: { phase: "preflight" } }, undefined, "env", false);
+  push("command", { command: { id: "plugin-root", argv: ["sh"], exitCode: 0, stdoutTail: `${PLUGIN_ROOT}\n`, stderrTail: "" }, environment: { phase: "preflight" } }, undefined, "env", false);
+  // The change listing the review's groundwork reads: every changed file, a modified one changed on every line.
+  const listing = (): string =>
+    changeReport(
+      Object.keys(files)
+        .filter((p) => !p.startsWith(".graphloom/") && BASE_FILES[p] !== files[p])
+        .sort()
+        .map((p) => (BASE_FILES[p] === undefined ? { path: p, status: "?" as const } : { path: p, status: "M" as const, hunks: [wholeHunk(files[p]!)] })),
+      (p) => files[p],
+    );
   const onPath = (id: string) => pathVisits.some((v) => v.stageId === id);
   const forward = (id: string) => {
     if (side !== undefined && side.stageId === id) return;
@@ -273,7 +284,16 @@ function simulate(s: Scenario) {
       return;
     }
     if (job.kind === "agent") {
-      const reply = next<Reply>(job.resultSchema!);
+      // A review pass of the maintainability or security aspect is clean unless the scenario scripts it.
+      const aspect = job.resultSchema === "code-review-v3" ? assignedAspect((job.input as { assignment: string }).assignment) : undefined;
+      const own = aspect === "maintainability" || aspect === "security" ? `code-review-v3:${aspect}` : undefined;
+      const reply: Reply =
+        own !== undefined
+          ? (s.results[own] ?? []).length > 0
+            ? next<Reply>(own)
+            : { output: { contract: "dedupe-1", comments: [], prior: [], summary: SUMMARY } }
+          : next<Reply>(job.resultSchema!);
+      if (aspect !== undefined) reply.output = withAspect(reply.output, aspect);
       for (const [p, b] of Object.entries(reply.files ?? {})) files[p] = b;
       if (reply.issues !== undefined) {
         const file = JSON.parse(files[".graphloom/issues.json"]!) as IssueFile;
@@ -331,6 +351,9 @@ function simulate(s: Scenario) {
       } else if (c.id === "issues-read") {
         const file = files[".graphloom/issues.json"];
         push("command", { command: { id: c.id, argv: c.argv, exitCode: 0, stdoutTail: file === undefined ? "missing\n" : "present\n", stderrTail: "", ...(file !== undefined ? { report: { text: file, truncated: false } } : {}) } }, job, op);
+      } else if (groundworkAnswer(c, (p) => files[p], listing) !== undefined) {
+        const r = groundworkAnswer(c, (p) => files[p], listing)!;
+        push("command", { command: { id: c.id, argv: c.argv, exitCode: r.exitCode ?? 0, stdoutTail: r.stdout ?? "", stderrTail: r.stderr ?? "", ...(r.report !== undefined ? { report: { text: r.report, truncated: false } } : {}) } }, job, op);
       } else {
         push("command", { command: { id: c.id, argv: c.argv, exitCode: 0, stdoutTail: c.id === "deliver" ? "abc\n" : "", stderrTail: "", ...(c.id === "deliver" ? { report: { text: c.argv.slice(6 + Number(c.argv[5])).join(""), truncated: false } } : {}) } }, job, op);
       }
@@ -441,14 +464,14 @@ describe("issue-fix 0.17.0 topology", () => {
       ["triage-read-v1", "other"],
       ["decision-record-v2", "other"],
       ["finding-verification-v2", "other"],
-      ["code-review-v2", "review"],
+      ["code-review-v3", "other"],
       ["design-ruling-v1", "other"],
       // 0.18.0: the implementer's failing tests for behavioral findings, before it fixes them.
       ["finding-reproduction-v1", "other"],
     ]);
     expect(d.requirements.find((r) => r.id === "code-review")!.prerequisiteRequirementIds).toEqual(["design-ruling"]);
     expect(d.defaultValidators.filter((b) => ["code-review", "design-ruling"].includes(b.requirementId))).toEqual([
-      { requirementId: "code-review", validatorId: "open-code-review", version: "3" },
+      { requirementId: "code-review", validatorId: "open-code-review", version: "4" },
       { requirementId: "design-ruling", validatorId: "design-ruling", version: "1" },
     ]);
     // maxVisits follows review.maxRulings: three more points the operator rules on after the cap.
@@ -483,7 +506,7 @@ describe("a design conflict the review raises", () => {
   const scenario = (arbiter: Reply[], extra: Partial<Scenario> = {}): Scenario => ({
     results: {
       "decision-record-v2": PLAN_AND_FIX(),
-      "code-review-v2": [{ output: pass([FINDING]) }, { output: pass([], [["F1", "still_present"]]) }, { output: pass() }],
+      "code-review-v3": [{ output: pass([FINDING]) }, { output: pass([], [["F1", "still_present"]]) }, { output: pass() }],
       "finding-verification-v2": [{ output: { verdicts: [DESIGN_LEVEL()] } }],
       "design-ruling-v1": arbiter,
     },
@@ -517,10 +540,11 @@ describe("a design conflict the review raises", () => {
     expect(sim.supervised[1]).toMatchObject({ trigger: "settled" });
     expect(sim.supervised[1]!.reason).toContain("leave along arbitrate → review");
     // Review ran again on the same change, and its pass was told the ruling.
+    // The correctness sweep (a pass and a second one while F1 was disputed), maintainability, security; after the ruling, one pass of every aspect.
     const passes = sim.jobs.filter((j) => j.stageId === "review" && j.purpose === "review");
-    expect(passes).toHaveLength(3);
-    expect(assignmentOf(passes[2]!)).toContain("Design rulings that hold in this run");
-    expect(assignmentOf(passes[2]!)).toContain("R1 on I1: implementation-stands");
+    expect(passes.map((j) => assignedAspect(assignmentOf(j)))).toEqual(["correctness", "correctness", "maintainability", "security", "all"]);
+    expect(assignmentOf(passes[4]!)).toContain("Design rulings that hold in this run");
+    expect(assignmentOf(passes[4]!)).toContain("R1 on I1: implementation-stands");
     // The ledger: R1 dismissed F1, its issue dismissed by the arbiter.
     expect(sim.ledger.rulings.map((r) => [r.id, r.finding, r.decision, r.decider.kind])).toEqual([["R1", "F1", "implementation-stands", "arbiter"]]);
     const issue = sim.ledger.issues.issues.find((i) => i.id === "I1")!;
@@ -573,7 +597,7 @@ describe("a design conflict the review raises", () => {
     const s = scenario([{ output: undecidable }], { approvals: [{ decision: "approve", inputs: { finding: "F1", ruling: "review-stands", note: "The status must tell a caller the action is past its limit." } }], supervisor: [enter, back, leaveTo("fix"), back] });
     // Back in Fix the implementer addresses the finding, and the next pass finds it resolved.
     s.results["decision-record-v2"] = [...PLAN_AND_FIX(), { output: RECORD, files: { [SCHEDULER]: `${FIXED}// tells a caller the action is past its limit\n` } }];
-    s.results["code-review-v2"] = [{ output: pass([FINDING]) }, { output: pass([], [["F1", "still_present"]]) }, { output: pass([], [["I1", "resolved"]]) }];
+    s.results["code-review-v3"] = [{ output: pass([FINDING]) }, { output: pass([], [["F1", "still_present"]]) }, { output: pass([], [["I1", "resolved"]]) }];
     const sim = simulate(s);
     expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
     expect(sim.decisions.some((d) => d.action.type === "stop" && d.action.stop.reason === "design ruling needs the operator" && d.action.stop.blocker.includes("Must a caller tell running"))).toBe(true);
@@ -630,7 +654,7 @@ describe("a design conflict the fixer raises", () => {
         { output: RECORD, files: { [SCHEDULER]: `${FIXED}// evaluated per call\n` }, issues: contest() },
         ...after,
       ],
-      "code-review-v2": [{ output: pass([FINDING, SECOND]) }, { output: pass([], [["F1", "still_present"], ["F2", "still_present"]]) }, ...reviews.map((output) => ({ output }))],
+      "code-review-v3": [{ output: pass([FINDING, SECOND]) }, { output: pass([], [["F1", "still_present"], ["F2", "still_present"]]) }, ...reviews.map((output) => ({ output }))],
       "finding-verification-v2": [{ output: { verdicts: [verdict("F1", "confirmed"), verdict("F2", "confirmed", { quotes: [{ path: SCHEDULER_TEST, line: 5, text: "func TestStatus(t *testing.T) {" }] })] } }],
       "design-ruling-v1": [{ output: arbiter }],
     },
@@ -929,7 +953,7 @@ describe("the rehearsal scenarios", () => {
     const s = rehearsal(BANYANDB).scenarios["arbitrate-fixer-stands"]!;
     const effect = s.results["decision-record-v2"]![2]!.effects!.find((e) => e.path === ".graphloom/issues.json")!;
     const t = emptyIssueTable();
-    const raised = (s.results["code-review-v2"]![0]!.output as { comments: Array<Record<string, unknown>> }).comments;
+    const raised = (s.results["code-review-v3"]![0]!.output as { comments: Array<Record<string, unknown>> }).comments;
     raised.forEach((c, i) => createIssue(t, { id: `F${i + 1}`, comment: c as never }, { status: "open", actor: "verifier", note: "confirmed", raisedIn: 1, ctx: { round: 1, digest: "d1", ref: "e1" } }));
     t.written = new Map(t.issues.map((i) => [i.id, structuredClone(i)]));
     applyFixerRead(t, { present: true, text: effect.bytes }, { round: 2, digest: "d2", ref: "e2" });
@@ -956,7 +980,7 @@ describe("behavioral findings are fixed test-first (0.18.0)", () => {
     return {
       results: {
         "decision-record-v2": [...PLAN_AND_FIX(), ...fixes],
-        "code-review-v2": [{ output: pass([FINDING]) }, { output: pass([], [["F1", "still_present"]]) }, ...(reviews ?? [pass([], [["I1", "resolved"]])]).map((output) => ({ output }))],
+        "code-review-v3": [{ output: pass([FINDING]) }, { output: pass([], [["F1", "still_present"]]) }, ...(reviews ?? [pass([], [["I1", "resolved"]])]).map((output) => ({ output }))],
         "finding-verification-v2": [{ output: { verdicts: [BEHAVIORAL()] } }],
         "finding-reproduction-v1": reproductions,
         "design-ruling-v1": [{ output: arbiter ?? ruling() }],

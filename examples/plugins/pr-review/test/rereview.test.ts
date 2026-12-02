@@ -15,7 +15,7 @@ import { patchId, reanchor, registryOf, REANCHOR_WINDOW, type PriorItem, type Pr
 import { passReply, verifyReply } from "../src/rehearsal-review.js";
 import { REVIEW_SCHEMA_NAME, VERIFY_SCHEMA_NAME, parsePass } from "../src/review.js";
 import { recordedAspect } from "../src/reviewdraft.js";
-import type { LeadEntry } from "../src/leads.js";
+import type { LeadEntry } from "../src/kit/leads.js";
 import { parsePatch } from "../src/kit/patch.js";
 import type { PullFile } from "../src/kit/snapshot.js";
 import type { Draft } from "../src/draft.js";

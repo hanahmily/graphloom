@@ -9,8 +9,13 @@ plugin.
 
 Consumers: `pr-review` (`examples/plugins/pr-review/src/kit/`), `pr-design-review`
 (`examples/plugins/pr-design-review/src/kit/`) and, since issue-fix 0.23.0, `issue-fix`
-(`examples/plugins/issue-fix/src/kit/`), which so far uses only the shared review
-profile (`projectreview.ts`).
+(`examples/plugins/issue-fix/src/kit/`), which reads the shared review profile
+(`projectreview.ts`) and, since 0.24.0, runs the aspects' rule files, the groundwork,
+the static measurements and the leads (`leads.ts`) with it.
+
+The kit's tools live in `tools/`: `tools/gometrics`, the static Go metrics tool
+(Go standard library only), which every consumer runs from its own
+`tools/gometrics`.
 
 ## Changing the kit
 
@@ -18,12 +23,13 @@ profile (`projectreview.ts`).
 2. Copy it into each consumer: `npm run vendor -w @graphloom/plugin-pr-review`,
    `npm run vendor -w @graphloom/plugin-pr-design-review` and
    `npm run vendor -w @graphloom/plugin-issue-fix`
-   (runs `vendor.mjs`, which replaces the plugin's `src/kit/`).
+   (runs `vendor.mjs`, which replaces the plugin's `src/kit/` and each
+   `tools/<name>` the kit has).
 3. Rebuild and regenerate each consumer's manifest:
    `npm run build -w <plugin> && npm run manifest -w <plugin>` for each.
 
 Each consumer's `test/kit-drift.test.ts` fails, naming the file, when its copy
-differs from `src/` here. The kit is tested through its consumers' suites.
+differs from `src/` or `tools/` here. The kit is tested through its consumers' suites.
 
 ## What it holds
 
@@ -32,7 +38,8 @@ read), the ledger (v2 layout, section reads and compare-and-swap writes, the v1
 migration), the change report (template, detectors, briefing, claim check,
 diagrams, large mode, Markdown rendering, part-set writes), the measurements and
 coverage with their recomputation (`metrics/`), symbol extraction, searches and
-test mapping, the profile parser, and the `task new` plan (`taskplan.ts`). It
+test mapping, the leads computed from them (`leads.ts`: the lead kinds, the fixed P0
+rule, `computeLeads` and the reviewer's lead statuses), the profile parser, and the `task new` plan (`taskplan.ts`). It
 also holds the post of one review (`post.ts`: the item and head markers, the
 reconcile before posting and the read-back of comment ids), the published-review
 ledger write (`PUBLISHED_WRITE`, `publishBaselines` in `ledger.ts`), the item
@@ -56,7 +63,10 @@ which default to `claude-code`), `requestedPull(request, profile, graph)`,
 the head marker a post carries (`PostSpec.marker`), `metrics.staticOnly` (set by
 the design review's parser: complexity and nesting only, hotspots by complexity
 then nesting), `groundworkState({ perSymbol, maxSearched })` (pr-review runs the
-searches of its `reuse` leads only up to `limits.maxNewSymbols` new symbols), the
+searches of its `reuse` leads only up to `limits.maxNewSymbols` new symbols;
+issue-fix also passes `inventory: false` and `baseExport: false`: no dependency
+inventory and no base tree export), `measurementState(…, { hunks, base })` (issue-fix
+gives the changed lines and the base itself, since its new files are untracked), the
 section a ledger write advances (`ledgerWriteCommands` writes `design`,
 `reviewLedgerWriteCommands` writes `review`, each migrating a v1 ledger with the
 other section's migration) and the section `publishBaselines(evidence, pull, own)`
@@ -64,7 +74,7 @@ takes from the run's own write. `reportViewOf(json)` reads a `report.json` text
 (pr-review reads the design section's), and `measurementsJson` is the
 measurements part of `report.json` (pr-review puts its own into a design report).
 
-The kit expects its consumer's bundle to provide `tools/gometrics/` and the built
-entry `dist/metrics/tsmetrics-cli.js`, and, for coverage (`pr-review` only),
+The kit expects its consumer's bundle to provide `tools/gometrics/` (the vendor step
+copies it from `tools/` here) and the built entry `dist/metrics/tsmetrics-cli.js`, and, for coverage (`pr-review` only),
 `tools/cover/` and `dist/metrics/tscover-cli.js`, which its commands run from the
 plugin root.

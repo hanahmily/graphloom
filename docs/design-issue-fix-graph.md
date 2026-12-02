@@ -43,6 +43,7 @@ Version 0.21.0, 2026-12-01, makes design conflicts reach the arbiter: a design-c
 Version 0.21.1, 2026-12-01, checks before a run that the profile's documents in the target repository (its `issues.context` files and a principles file read at the base) exist at the base commit: an environment check, `context-documents`, that `graphloom check`, `graphloom doctor --task` and the hub's preflight run, naming each missing document and the commit ([context documents](#context-documents)). The topology is unchanged.
 Version 0.22.0, 2026-12-02, adds the optional profile section [`toolchains`](#what-is-generic-and-what-the-profile-supplies): the exact Go, Node, Java, kind, Helm and kubectl versions the repository needs, which `describe` declares as `GraphDefinition.toolchains` and every run resolves through the operator's toolchains config and pins at intake ([per-run toolchains §2](design-toolchains.md#2-declaration-the-task-file-and-the-graph)). The graph is unchanged.
 Version 0.23.0, 2026-12-02, begins [aligning the review with pr-review](#review-aligned-with-pr-review): the shared review profile `projectReview`, which pr-review and pr-design-review read too, and profile sets that hold every graph's profile in one file ([B](#b-one-shared-review-profile-0230); issue-fix now vendors the review kit), and medium findings verified and fixed in the last discovery round instead of dropped ([C](#c-medium-findings-in-the-last-discovery-round-0230)). Nothing pinned changes, so a 0.22 run may move onto it with `--update-plugin`.
+Version 0.24.0, 2026-12-02, completes [aligning the review with pr-review](#review-aligned-with-pr-review) ([A as built](#a-as-built-0240)): each discovery round reviews the correctness, maintainability and security aspects in turn with pr-review's rule files, each with its sweep and verifier, and the maintainability reviewer judges the leads the review kit computes from the change's static measurements, test map and whole-repository searches; a confirmed `reuse`, `split-function`, `crap` or `weak-test` finding is critical and blocks; a review round that passes is the last discovery round, so its medium findings are verified and fixed; the result contract is `code-review-v3`, so a 0.23 run keeps its version.
 
 ## Purpose
 
@@ -387,6 +388,10 @@ verification:
    or when none were raised. It is capped at four passes per candidate. A sweep
    that reaches the cap ends unsaturated and fails the round.
 
+Since 0.24.0 a discovery round runs this sweep once per aspect
+(correctness, maintainability, security), and a verify-only round runs one pass
+of every aspect ([A as built](#a-as-built-0240)).
+
 The sweep collects every defect it can find before the run returns to Fix,
 which saves round trips. A passing round needs only one pass, since its first
 pass raises nothing that survives verification. A resume starts a new
@@ -635,7 +640,9 @@ convergence](#review-convergence).
   candidate counts from its first record, ordered by generation, so the graph
   and the validator agree on the round when the run returns to an earlier
   candidate. The round never goes back, and it needs no private state.
-- **Discovery rounds** are rounds 1 to 3. They behave as before.
+- **Discovery rounds** are rounds 1 to 3. They behave as before, except that
+  since 0.24.0 a round that passes is the last one: its medium comments are
+  tracked, and the rounds after it only verify ([A as built](#a-as-built-0240)).
 - **Verify-only rounds** are round 4 onward. The assignment says the round is
   a verification round: report a status for every open finding, check that
   fixed ones stay fixed, and raise nothing new. A new critical or high
@@ -2693,8 +2700,9 @@ yet.
 
 Status: designed 2026-12-02. Phase 1 (the shared review profile and medium
 findings in the last discovery round, decisions B and C below) is built in
-0.23.0; phase 2 (decision A) waits for the owner's answers to the
-[open decisions](#open-decisions-for-phase-2).
+0.23.0; phase 2 (decision A) is built in 0.24.0, with the owner's
+[answers to the open decisions](#decisions-for-phase-2) and the differences
+listed in [A as built](#a-as-built-0240).
 
 ### Why
 
@@ -2870,9 +2878,8 @@ unchanged.
   finding: the graph reenters Fix while the loop converges and the
   `review.maxReentries` cap allows, and otherwise hands the run to the
   supervisor, which can reenter Fix, take a design conflict to Arbitrate, or
-  stop; it cannot dismiss a finding. The owner may prefer a medium that is
-  still open at the cap to become a pull request follow-up instead; that is an
-  [open decision](#open-decisions-for-phase-2).
+  stop; it cannot dismiss a finding. The owner kept this: a medium still open
+  at the cap blocks ([decision 3](#decisions-for-phase-2)).
 - **Cost.** One more verification per round-3 pass that raised mediums (the
   verification job is shared by the pass's findings), and the Fix work of the
   confirmed ones: at most one more Fix-to-Review round trip in a run that
@@ -2983,26 +2990,129 @@ critical and sent to Fix, then fixed on the next candidate; a lead judged
 not computed; C's mediums per aspect; the validator recomputing a lead. A
 rehearsal scenario with a canned `reuse` lead.
 
-### Open decisions for phase 2
+### Decisions for phase 2
 
-1. **Behavioral proof.** Keep issue-fix's test-first proof (the implementer
-   writes the failing test) in place of pr-review's sandboxed reviewer test,
-   so that "the same verifier semantics" means the same verdicts, lead proof
-   and P0 rule but not the same reproduction mechanism? (Recommended: yes; the
-   Docker sandbox would need an image per profile.)
-2. **Leads after round 3.** Not computed (as designed above), or computed and
-   listed in the pull request as unverified follow-ups?
-3. **A medium still open at the cap.** Block and hand the run to the
-   supervisor (built in 0.23.0), or deliver with it listed as a follow-up?
-4. **Mediums before round 3.** The rule covers runs that reach round 3; a run
-   whose review passes in round 1 or 2 delivers with the mediums those rounds
-   raised neither verified nor listed. Keep, or treat the passing round as the
-   last discovery round?
-5. **Reviewer harnesses.** One `harnesses.reviewer` for all three aspects, or
-   pr-review's per-aspect roles (`reviewer-<aspect>`, `verifier-<aspect>`)?
-6. **Budgets.** Raise the shipped profiles' budgets as estimated above before
-   the first live run, or after one measures them?
-7. **Documents of another repository.** Should pr-review fetch a
-   `projectReview` document of another repository (a GitHub read it does not
-   make today), so its reviewers read the text issue-fix pins rather than its
-   name only?
+The owner's answers (2026-12-02), encoded as stated:
+
+1. **Behavioral proof.** Behavioral findings keep issue-fix's test-first fix:
+   the implementer writes the failing test. issue-fix runs no Docker
+   reproduction.
+2. **Leads after round 3.** Not computed: after the last discovery round only
+   the verify-only pass, which covers every aspect, runs.
+3. **A medium still open at the cap.** It blocks, and the run goes to the
+   supervisor (as built in 0.23.0).
+4. **Mediums before round 3.** A review round that passes counts as the last
+   discovery round: its medium findings are verified and fixed before
+   delivery, and later rounds only verify.
+
+Also: one `harnesses.reviewer` serves all three aspects (issue-fix's existing
+role), and the shipped profiles' budgets are not raised now (the estimate is
+under [Budgets and time](#a-pr-reviews-review-in-issue-fix-phase-2-designed)).
+pr-review keeps naming the shared context documents of another repository
+without fetching them.
+
+### A as built (0.24.0)
+
+What 0.24.0 implements, and where it differs in detail from the design text
+above:
+
+- **The kit.** `leads.ts` (lead kinds, `LEAD_PRIORITY`, `fixedP0Lead`,
+  `computeLeads`, the lead statuses and their contract) moved from pr-review
+  into the review kit (`review-kit/src/leads.ts`), and `tools/gometrics` into
+  `review-kit/tools/gometrics`, which the vendor step copies into each
+  consumer's `tools/` (each plugin's `kit-drift.test.ts` checks it too).
+  pr-review's behavior is unchanged (1.3.1, pr-design-review 0.2.1: the kit
+  changed). Two kit functions take an option issue-fix needs and the review
+  graphs do not pass: `groundworkState({ inventory: false, baseExport: false })`
+  reads no dependency inventory and exports no base tree, and
+  `measurementState(…, { hunks, base })` takes the changed lines and the base
+  from its caller instead of running its own `git diff HEAD` (issue-fix's new
+  files are untracked, which that diff does not list).
+- **Listing and reading the change.** `change-files`, one read-only command in
+  the worktree, lists the changed paths (tracked and untracked, `.graphloom/`
+  left out), their sizes, the `git diff -U0 -w` hunk headers against HEAD and
+  the base commit, in the same job that writes the three rule files. The
+  changed files' bytes are read by read-only `change-text-<n>-<k>` commands
+  (45,000-byte chunks in base64, joined as bytes so a multibyte character on a
+  boundary survives; at most 160 chunks in all), not observed: an observation would
+  anchor every receipt minted on that candidate to those files, so an
+  Arbitrate ruling that cites none of them would lapse when Fix edits one. A
+  file not read whole has no leads, and the review says so; it is still
+  reviewed.
+- **Groundwork and leads.** The kit's groundwork reads the base's declarations
+  and runs the whole-repository searches for the new symbols (up to
+  `limits.maxNewSymbols`, 200); the kit's measurements run gometrics and
+  tsmetrics confined with no network (bwrap, the plugin root, Go and Node
+  bound read-only; issue-fix declares the `plugin-root` and `go-root`
+  environment checks pr-review has, and now depends on `typescript` at run
+  time for tsmetrics), over the changed functions and, for a modified one, its
+  base. With no coverage `crap` uses its unknown-coverage rule (complexity of
+  10 or more). There is no `untested-feature` lead (issue-fix has no change
+  report) and no `weak-test` lead (no mutation).
+- **Rule files.** `.graphloom/review/rules/<aspect>.json` holds the shipped
+  aspect rules with `projectReview.rules.<aspect>` over them; for correctness
+  the profile's own `review.rules` are appended to the rule of the profile's
+  `review.language` files (`**/*.go` for Go, `**/*.ts` and `**/*.tsx` for
+  TypeScript, `**` otherwise). "Do not report style." is dropped from the
+  shipped profiles, and from an operator's `review.rules` when it is a rule of
+  its own. As in pr-review, plugin code resolves the groups from the written
+  bytes and gives them in the assignment; the reviewer still lists the files
+  with `ocr delegate preview` and does not run `ocr delegate rule`. When the
+  change cannot be listed whole (its hunk headers are over one report), the
+  assignment gives every entry of the rule file, for the reviewer to apply by
+  glob, first match wins; the change then has no leads.
+- **The passes.** In a discovery round the correctness, maintainability and
+  security passes run in turn, each with its sweep (up to `MAX_SWEEP_PASSES`)
+  and the verification of what each pass raised. The result is
+  `code-review-v3`: code-review-v2 plus the pass's `aspect`, each comment's
+  `aspect` and `kind`, and `leads`. The ledger takes a pass's aspect from the
+  graph's order (`nextAspect`), not from the result, so a crashed pass counts
+  against the aspect it was dispatched for. A pass gives a status only to the
+  open findings of its own aspect; it is shown the other aspects' open ones not
+  to raise them again. Findings are numbered `F1`, `F2`, … across the aspects,
+  so the issues file keeps one `I` sequence. A verify-only round runs one pass
+  of every aspect (`all`), with no leads and no rule files; a Review the
+  supervisor reentered (after Arbitrate, or to retry an aspect) runs the pass
+  the order gives next: one of every aspect once each aspect's sweep is done,
+  else that aspect's. An aspect whose passes are still unusable at the cap goes
+  to the supervisor.
+- **Leads in the maintainability pass.** The maintainability reviewer's first
+  usable pass of a discovery round gets the leads (at most 60, and only as many
+  as fit 16,000 characters whole; the rest are recorded as not given, in the
+  assignment and the ledger alike) and gives each one `raised` (the index of
+  its comment) or `not-an-issue`; statuses that do
+  not read make the pass unusable, and it runs again. The correctness reviewer
+  gets the untested functions as context. A comment raised from a `reuse`,
+  `split-function`, `crap` or `weak-test` lead is critical whatever its
+  proposed severity (so it is tracked even at low), one from a `missing-test`
+  lead is at most medium. Such a finding is never behavioral, whatever the
+  verifier says, so it is fixed directly; the verifier is told its proof is the
+  lead. The code review validator recomputes each lead finding's lead from the
+  groundwork recorded on the candidate it was raised on.
+- **A passing round is the last discovery round** (decision 4): once every
+  aspect of a round has a usable pass, nothing awaits verification and no
+  finding is open, that round's medium comments that name no finding become
+  findings (tracked at P2), are verified and block like round 3's; the ledger's
+  `lastDiscovery` becomes that round, and later rounds only verify. A round
+  that passes with no medium comment changes nothing. Round 3 tracks its
+  mediums as they come, as in 0.23.0.
+- **Contract and binding.** The code review requirement's statement and
+  evidence contract (`code-review-v3`) change and its validator binding is
+  version 4, so a 0.23 run keeps its pinned version; a new run starts on
+  0.24.0. `code-review-v3` is recorded as evidence of kind `other`, not
+  `review`: the controller shows a validator only the latest review-kind
+  record of a candidate, and each aspect's pass owes only its own aspect's
+  statuses, so the validator must see every pass on the candidate, as the
+  graph does. It also requires, in a discovery round, a pass of each of the
+  three aspects on the candidate, every aspect's latest pass to be usable, and
+  each lead finding's lead to recompute.
+
+**Cost, measured or estimated.** No live run of 0.24.0 has been measured yet;
+the estimate above stands: a clean discovery round is three passes and up to
+three verifications (about 135 agent calls instead of about 45), the
+groundwork is command jobs only (a few seconds per round in the tests, with
+gometrics built once per Go cache), and each confirmed lead finding costs one
+Fix pass and a round trip. The shipped profiles' budgets are unchanged for
+now: banyandb's (6,000 calls, 20 h) covers it; the graphloom profile's
+(1,800 calls, 10 h) may run short on a run that uses all three discovery
+rounds, and would move to about 2,600 calls and 14 h once measured.

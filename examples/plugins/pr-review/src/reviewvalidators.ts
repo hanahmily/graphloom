@@ -32,7 +32,7 @@ import { ledgerPriorityMismatch, publishFlow, publishPlan } from "./publish.js";
 import { aspectOfItem, registryFromEvidence } from "./prior.js";
 import { aspectPrior } from "./priorreview.js";
 import { secretFindings } from "./kit/secrets.js";
-import { computeLeads, fixedP0Lead, NOT_GIVEN, type Lead, type LeadRecord } from "./leads.js";
+import { computeLeads, fixedP0Lead, NOT_GIVEN, type Lead, type LeadRecord } from "./kit/leads.js";
 import { contextLine, type ContextRecord } from "./context.js";
 import { contextReport, groundworkOptions, leadInputOf, priorRead, recordedContext } from "./runcontext.js";
 import { reviewLedgerWrite } from "./reviewledger.js";

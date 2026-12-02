@@ -25,6 +25,16 @@ describe.skipIf(GO === undefined)("graphloom rehearse (L1) on issue-fix with the
     expect(report.convergence.actual.receipts.sort()).toEqual(["fix", "review", "triage"]);
   }, 180_000);
 
+  // issue-fix 0.24.0: the review's groundwork runs for real on the rehearsal's repository (the change listed and read, the base
+  // searched, gometrics confined); the maintainability reviewer raises the reuse lead it computes for two twin helpers, the
+  // finding is critical by its lead, and the graph sends Fix back with it, which keeps one helper.
+  it("raises a reuse lead the groundwork computes, blocks on its finding, and delivers once Fix removes the duplicate", async () => {
+    const env = await rehearsal.ready();
+    const report = await rehearse(env.taskPath, { commands: "run", scenario: "review-lead" });
+    expect(report.verdict, JSON.stringify({ blocker: report.blocker, convergence: report.convergence })).toBe("ready");
+    expect(report.convergence.actual.receipts.sort()).toEqual(["fix", "review", "triage"]);
+  }, 240_000);
+
   it("never lets a command the graph runs see the variables that configure the stand-ins (#187)", async () => {
     const env = await rehearsal.ready();
     const report = await rehearse(env.taskPath, { commands: "run" });

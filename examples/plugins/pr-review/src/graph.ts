@@ -111,7 +111,7 @@ import { COMMENTS_READ, createInput, publishFlow, publishPlan, REVIEWS_READ } fr
 import { scopeLine, DRAFT_SCHEMA } from "./draft.js";
 import { prepareTask } from "./prepare.js";
 import { contextJson, decideContext, type ContextRecord } from "./context.js";
-import { computeLeads, correctnessContext, MAX_LEADS } from "./leads.js";
+import { computeLeads, correctnessContext, MAX_LEADS } from "./kit/leads.js";
 import { contextReport, designState, recordedContext } from "./runcontext.js";
 import { reviewLedgerWrite } from "./reviewledger.js";
 import { contextOutputs, diagramsOf, groundworkOptions, leadInputOf, outputsOf, validatorById, writtenHtmlProblems } from "./validators.js";

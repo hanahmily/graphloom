@@ -13,6 +13,8 @@ export default defineConfig({
     // (every worker loads the full module graph). GRAPHLOOM_TEST_WORKERS overrides.
     maxWorkers: Number(process.env.GRAPHLOOM_TEST_WORKERS) || 6,
     execArgv: ["--max-old-space-size=2048"],
+    // A graph test drives every stage; with the three review aspects a run takes ~16 s on CI runners.
+    testTimeout: 60_000,
     // Bundles are copied alone for repair qualification; only use the repo-root setup when present.
     globalSetup: existsSync(sharedSetup) ? [sharedSetup] : [],
   },

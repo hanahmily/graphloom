@@ -1,6 +1,6 @@
 # PR design review graph (`pr-design-review`)
 
-Status: implemented, `pr-design-review` 0.2.0 (`examples/plugins/pr-design-review`).
+Status: implemented, `pr-design-review` 0.2.1 (`examples/plugins/pr-design-review`).
 This is round 1 of a pull request's review: the design-level review. Round 2, the
 detail review, is the [PR-review graph](design-pr-review-graph.md) (`pr-review`
 1.x). The two graphs are independent plugins that share the review kit
@@ -703,3 +703,6 @@ and `large-artifacts` exercise the shared report. The design review's own:
   ([PR review §3.2.2](design-pr-review-graph.md#322-keys-per-graph),
   [issue-fix: one shared review
   profile](design-issue-fix-graph.md#b-one-shared-review-profile-0230)).
+- **0.2.1:** the review kit change of issue-fix 0.24.0 (`leads.ts` and
+  `tools/gometrics` moved into the kit, which the vendor step now copies into
+  `tools/gometrics`); the design review's behavior is unchanged.

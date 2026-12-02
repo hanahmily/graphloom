@@ -16,7 +16,7 @@ import { isObject } from "./kit/evidence.js";
 import { ledgerRead, oldValue, priorState, type PriorLedger } from "./kit/ledger.js";
 import type { MeasurementState } from "./kit/measurements.js";
 import type { Groundwork, GroundworkOptions } from "./kit/groundwork.js";
-import type { LeadInput } from "./leads.js";
+import type { LeadInput } from "./kit/leads.js";
 import { measurementsJson } from "./kit/output.js";
 import { readParts, recordedReport, type Written } from "./kit/parts.js";
 import type { Profile } from "./kit/profile.js";

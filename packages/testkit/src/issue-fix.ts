@@ -85,17 +85,20 @@ export const ISSUE_FIX_PLAN = {
 };
 
 /** A low-severity review comment the reviewer leaves. */
-export const ISSUE_FIX_LOW_FINDING = { path: "pkg/timestamp/scheduler.go", start_line: 5, end_line: 5, category: "style", severity: "low", content: "Name the constant." };
+export const ISSUE_FIX_LOW_FINDING = { path: "pkg/timestamp/scheduler.go", start_line: 5, end_line: 5, aspect: "correctness", kind: "non-behavioral", category: "style", severity: "low", content: "Name the constant.", finding: "", evidence: "", distinct: false };
 /** A false positive: the fix returns "running" before the limit check. The verifier refutes it. */
 export const ISSUE_FIX_FALSE_POSITIVE = {
   path: "pkg/timestamp/scheduler.go",
   start_line: 10,
   end_line: 12,
+  aspect: "correctness",
+  kind: "behavioral",
   category: "bug",
   severity: "high",
   content: "A running action past the limit is still reported as timed out.",
   finding: "",
   evidence: "Status(generatedLimit, true) reaches the limit check.",
+  distinct: false,
 };
 
 /** Agent locations as the operator's runner.json names them (shape of the CLI's RunnerConfig). */
@@ -231,7 +234,9 @@ export async function createIssueFixFixture(scope: TestScope, options: IssueFixF
  * Scripted Claude Code and Codex: the plan, an implementation that writes
  * the fix, its test and a changelog entry, a code review that runs the ocr
  * its assignment names in the worktree (one low comment and one false
- * positive), and a verifier that refutes the false positive.
+ * positive in the correctness pass, nothing in the maintainability and
+ * security passes, which judge every lead they are given not an issue), and a
+ * verifier that refutes the false positive.
  */
 export function issueFixAgents(options: Omit<ScriptedAgentsOptions, "reply" | "executors"> = {}): ScriptedAgents {
   let session = 0;
@@ -248,7 +253,13 @@ export function issueFixAgents(options: Omit<ScriptedAgentsOptions, "reply" | "e
       if (job.purpose === "review" && job.stageId === "review") {
         const ocr = /`(\S+) delegate preview --format json`/.exec((job.input as { assignment: string }).assignment)![1]!;
         await execFileAsync(ocr, ["delegate", "preview", "--format", "json"], { cwd: ctx.worktreePath });
-        return done(job, { comments: [ISSUE_FIX_LOW_FINDING, ISSUE_FIX_FALSE_POSITIVE], prior: [], summary: { total_files: 3, reviewed_files: 3, skipped: [] } });
+        // issue-fix 0.24.0 (code-review-v3): one pass per aspect; the result names it and gives each lead it was given a status.
+        const assignment = (job.input as { assignment: string }).assignment;
+        const aspect = /Your result: `aspect` "([a-z]+)"/.exec(assignment)?.[1] ?? "all";
+        const leads = [...assignment.matchAll(/^(L\d+) \[/gm)].map((m) => ({ lead: m[1]!, status: "not-an-issue", comment: -1, reason: "scripted: not an issue in this change" }));
+        const comments = aspect === "correctness" || aspect === "all" ? [ISSUE_FIX_LOW_FINDING, ISSUE_FIX_FALSE_POSITIVE] : [];
+        // A contract-valid code-review-v3 result: three passes in a row of an invalid one would be a contract violation.
+        return done(job, { contract: "dedupe-1", aspect, leads, comments, prior: [], summary: { total_files: 3, reviewed_files: 3, skipped: [] } });
       }
       if (job.purpose === "diagnostic" && job.stageId === "review") {
         const quotes = [

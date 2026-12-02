@@ -310,7 +310,6 @@
       "For every behaviour the change alters, search for each caller and lifecycle path that depends on the old behaviour: shutdown and Close, context cancellation, error returns, panics, retries, concurrency and resource release.",
       "Report at high severity: a path whose behaviour changes without a test in this change covering it; a removed guarantee (a bound, a timeout, a cleanup, a cancellation) that other code or comments still rely on; a comment that describes a guarantee the change removed; a test whose expected value is derived from the new code rather than from the issue; a change to an on-disk or wire format.",
       "Report at medium severity a goroutine started without run.Go or the package's existing lifecycle helper.",
-      "Do not report style.",
       "Report at high severity: a benchmark that counts an error, a timeout or a partial result as a timing sample, or times a result it did not verify against an independent oracle; a hard gate (exact results, failed timed calls, accounted memory, outstanding resources, preflight fit) computed from a median, loosened after seeing results, or skipped; a benchmark-only reference or disable switch exposed as a public language or API option; a report that does not follow the ql-bench-report/v1 schema in the planning notes."
     ],
     "arbiter": { "model": "gpt-6-astra", "effort": "high" }

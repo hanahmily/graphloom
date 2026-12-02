@@ -13,7 +13,7 @@
  * it only suppresses its place.
  */
 import { isAspect, type Aspect } from "./kit/aspects.js";
-import { LEAD_KINDS, type LeadKind } from "./leads.js";
+import { LEAD_KINDS, type LeadKind } from "./kit/leads.js";
 import { aspectOfItem, reanchor, type PriorItem, type PriorRegistry } from "./prior.js";
 import type { DraftedPrior, PriorFinding, PriorOutcome } from "./review.js";
 import type { PullFile } from "./kit/snapshot.js";

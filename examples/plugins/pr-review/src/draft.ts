@@ -19,7 +19,7 @@
 import { ASPECTS, DRAFT_ORDER, type Aspect } from "./kit/aspects.js";
 import { clip } from "./kit/escape.js";
 import { contextLine, round1Entry, round1Lines, type ContextSource, type Round1Status } from "./context.js";
-import { fixedP0Lead, leadLine, type LeadKind, type LeadRecord } from "./leads.js";
+import { fixedP0Lead, leadLine, type LeadKind, type LeadRecord } from "./kit/leads.js";
 import { proofOf, type Proof } from "./proof.js";
 import { correctedContent, findingsOf, keptSuggestion, MAX_SWEEP_PASSES, SEVERITIES, spanMatches, type AspectRecord, type Correction, type Finding, type FindingVerdict, type Severity } from "./review.js";
 import type { ScopeRecord } from "./reviewscope.js";

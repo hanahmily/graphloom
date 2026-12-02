@@ -263,8 +263,7 @@
       "Beyond the diff's own correctness, review what the change breaks.",
       "For every behaviour the change alters, search for each caller and lifecycle path that depends on the old behaviour: shutdown and Close, context cancellation, error returns, panics, retries, concurrency and resource release.",
       "Report at high severity: a path whose behaviour changes without a test in this change covering it; a removed guarantee (a bound, a timeout, a cleanup, a cancellation) that other code or comments still rely on; a comment that describes a guarantee the change removed; a test whose expected value is derived from the new code rather than from the issue; a change to an on-disk or wire format.",
-      "Report at medium severity a goroutine started without run.Go or the package's existing lifecycle helper.",
-      "Do not report style."
+      "Report at medium severity a goroutine started without run.Go or the package's existing lifecycle helper."
     ],
     "arbiter": { "model": "gpt-6-astra", "effort": "high" }
   },

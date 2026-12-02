@@ -13,7 +13,9 @@ import { describe, expect, it } from "vitest";
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const copy = path.join(root, "src", "kit");
 const kit = path.join(root, "..", "review-kit", "src");
-const SYNC = "change examples/plugins/review-kit/src, then run `npm run vendor -w @graphloom/plugin-pr-review` and regenerate the manifest";
+/** The kit's tools (`review-kit/tools/<name>`), copied whole into the plugin's `tools/<name>` by the same vendor step. */
+const kitTools = path.join(root, "..", "review-kit", "tools");
+const SYNC = "change examples/plugins/review-kit/src (or review-kit/tools), then run `npm run vendor -w @graphloom/plugin-pr-review` and regenerate the manifest";
 
 function files(dir: string, prefix = ""): string[] {
   return readdirSync(dir)
@@ -22,14 +24,14 @@ function files(dir: string, prefix = ""): string[] {
 }
 
 /** Every difference between the kit and the copy, one line per file, naming the file. */
-function kitDrift(kitDir: string, copyDir: string): string[] {
+function kitDrift(kitDir: string, copyDir: string, from = "review-kit/src", to = "src/kit"): string[] {
   const inKit = new Set(files(kitDir));
   const inCopy = existsSync(copyDir) ? new Set(files(copyDir)) : new Set<string>();
   const problems: string[] = [];
   for (const f of [...new Set([...inKit, ...inCopy])].sort()) {
-    if (!inCopy.has(f)) problems.push(`src/kit/${f} is missing: the kit has review-kit/src/${f}`);
-    else if (!inKit.has(f)) problems.push(`src/kit/${f} is not in the kit (review-kit/src/${f})`);
-    else if (!readFileSync(path.join(kitDir, f)).equals(readFileSync(path.join(copyDir, f)))) problems.push(`src/kit/${f} differs from review-kit/src/${f}`);
+    if (!inCopy.has(f)) problems.push(`${to}/${f} is missing: the kit has ${from}/${f}`);
+    else if (!inKit.has(f)) problems.push(`${to}/${f} is not in the kit (${from}/${f})`);
+    else if (!readFileSync(path.join(kitDir, f)).equals(readFileSync(path.join(copyDir, f)))) problems.push(`${to}/${f} differs from ${from}/${f}`);
   }
   return problems;
 }
@@ -37,6 +39,13 @@ function kitDrift(kitDir: string, copyDir: string): string[] {
 describe.skipIf(!existsSync(kit))("the vendored review kit", () => {
   it("src/kit/ is byte-identical to examples/plugins/review-kit/src", () => {
     const drift = kitDrift(kit, copy);
+    expect(drift, drift.length === 0 ? "" : `${drift.join("\n")}\nThe kit is the source: ${SYNC}.`).toEqual([]);
+  });
+
+  it("each kit tool (tools/gometrics) is byte-identical to examples/plugins/review-kit/tools", () => {
+    const names = readdirSync(kitTools).sort();
+    expect(names).toContain("gometrics");
+    const drift = names.flatMap((t) => kitDrift(path.join(kitTools, t), path.join(root, "tools", t), `review-kit/tools/${t}`, `tools/${t}`));
     expect(drift, drift.length === 0 ? "" : `${drift.join("\n")}\nThe kit is the source: ${SYNC}.`).toEqual([]);
   });
 });

@@ -1591,7 +1591,8 @@ material the leads, the report and the design review's answers rest on:
 
 ### 7.3 Leads
 
-A **lead** is a deterministic pointer, computed by plugin code (`src/leads.ts`)
+A **lead** is a deterministic pointer, computed by plugin code (`src/kit/leads.ts`, in the
+review kit since 1.3.1, so issue-fix computes the same leads)
 before the first pass of the sweep, at something the 0.26 detail questions used to
 ask. It is not a finding and is never posted. It goes to the maintainability
 reviewer's first pass, beside the earlier findings, as data with an id (`L1`…, per
@@ -1669,10 +1670,10 @@ The review layer is `pr-review`'s Review and Draft stages. It runs in every
 `pr-review` run, whatever round 1 found: round 2 does not gate on round 1. It is
 issue-fix's [review convergence](design-issue-fix-graph.md#review-convergence)
 with one candidate per run, the reviewed head, run once per aspect. issue-fix's
-own code review is still one open-code-review pass with ocr's rules and no
-reproducing tests; since issue-fix 0.23.0 it reads the same `projectReview` rules
-and documents, and its move onto these aspects and leads is designed in [review
-aligned with pr-review](design-issue-fix-graph.md#review-aligned-with-pr-review).
+own code review reads the same `projectReview` rules and documents (since 0.23.0)
+and, since 0.24.0, runs these three aspects with the same rule files and leads; it
+proves behavioral findings test-first instead of with reproducing tests ([review
+aligned with pr-review](design-issue-fix-graph.md#review-aligned-with-pr-review)).
 
 ### 8.1 Review
 
@@ -3175,11 +3176,15 @@ same way (`npm run vendor -w @graphloom/plugin-issue-fix`, its own
 `projectreview.ts`: the `projectReview` section and profile sets, which
 `parseProfile(config, graph)` applies for the review graphs and issue-fix's own
 parser for issue-fix ([one shared review
-profile](design-issue-fix-graph.md#b-one-shared-review-profile-0230)). Its review is
-otherwise still one open-code-review pass. Phase 2 moves `leads.ts` and
-`tools/gometrics` into the kit so issue-fix runs the aspects and leads with
-pr-review's code ([pr-review's review in
-issue-fix](design-issue-fix-graph.md#a-pr-reviews-review-in-issue-fix-phase-2-designed)).
+profile](design-issue-fix-graph.md#b-one-shared-review-profile-0230)). Since
+issue-fix 0.24.0 (pr-review 1.3.1, pr-design-review 0.2.1) the kit also holds `leads.ts`
+(the lead kinds, `LEAD_PRIORITY`, `fixedP0Lead`, `computeLeads` and the lead
+statuses) and the static Go tool, `review-kit/tools/gometrics`, which the vendor step
+copies into each consumer's `tools/gometrics` (checked by the same drift test), so
+issue-fix runs the aspects and leads with pr-review's code ([A as
+built](design-issue-fix-graph.md#a-as-built-0240)). Two kit functions gained an option
+only issue-fix passes: `groundworkState({ inventory: false, baseExport: false })` and
+`measurementState(…, { hunks, base })`, for a change that is the uncommitted worktree.
 
 ## 15. Generic platform changes
 
@@ -3410,6 +3415,9 @@ graph over time.
   before `review.aspects.<aspect>.rules`, its principles file stands for
   `questions.principles`, and each aspect reviewer's assignment names its design and
   context documents. A profile without it reads as before.
+- **1.3.1:** the review kit change of issue-fix 0.24.0: `leads.ts` and
+  `tools/gometrics` moved into the kit ([§14](#14-the-review-kit)). pr-review's
+  behavior is unchanged.
 
 **Where 1.0 differs from its design.** The split design (now
 [a pointer](design-pr-review-split.md)) planned a Checks stage when the profile has

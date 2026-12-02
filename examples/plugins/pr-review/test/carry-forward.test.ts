@@ -12,7 +12,7 @@ import { REVIEW_SCHEMA_NAME, VERIFY_SCHEMA_NAME } from "../src/review.js";
 import { recordedAspect } from "../src/reviewdraft.js";
 import { reviewLedgerJson, type DraftedFinding } from "../src/reviewledger.js";
 import { findingMarker } from "../src/publish.js";
-import type { LeadEntry } from "../src/leads.js";
+import type { LeadEntry } from "../src/kit/leads.js";
 import { parsePatch } from "../src/kit/patch.js";
 import type { PullFile } from "../src/kit/snapshot.js";
 import { scenarioWith, simulate, type Simulation } from "./support.js";

@@ -3,7 +3,10 @@
 
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { COMMAND, MAX_DISCOVERY_ROUNDS, MAX_SWEEP_PASSES, REVIEW_STAGE } from "./constants.js";
-import { agentRuns, latestCheckoutRun, type AgentRun } from "./evidence.js";
+import { agentRuns, forIdentity, latestCheckoutRun, type AgentRun } from "./evidence.js";
+import { ASPECTS, type Aspect } from "./kit/aspects.js";
+import { fixedP0Lead, parseLeadStatuses, type Lead } from "./kit/leads.js";
+import { givenLeads, recordedLeads } from "./review-aspects.js";
 import { contextPrompt, type ContextDocument } from "./context.js";
 import type { Profile } from "./profile.js";
 import type { AcceptanceItem } from "./decision-record.js";
@@ -12,10 +15,13 @@ import {
   describeComment,
   isBlocking,
   isTracked,
+  leadSeverity,
   parseCodeReview,
   reviewComplete,
   type CodeReviewReport,
   type KnownFindings,
+  type LeadRef,
+  type PassAspect,
   type PriorStatus,
   type ReviewComment,
 } from "./ocr.js";
@@ -127,6 +133,12 @@ export interface Finding {
   note?: ReviewerNote;
   /** The review round the pass that raised it belongs to. */
   round?: number;
+  /** The aspect whose reviewer raised it, and so gives it a status in later rounds (correctness for one raised before 0.24.0). */
+  aspect?: Aspect;
+  /** The lead it was raised from: a confirmed reuse, split-function, crap or weak-test one is critical and fixed directly. */
+  lead?: LeadRef;
+  /** A medium comment of a round that passed, tracked when that round became the last discovery round. */
+  promoted?: true;
   /**
    * Later comments of the same round on the same lines, merged into this
    * finding rather than recorded as findings of their own; the history keeps
@@ -199,6 +211,12 @@ export interface ReviewPass {
   missingStatus: string[];
   /** New critical or high comments of a verify-only round, recorded as follow-ups instead of findings. */
   followUps: number;
+  /** The aspect the pass reviewed; `all` for a verify-only pass, a reentered Review's, and one recorded before 0.24.0. */
+  aspect: PassAspect;
+  /** The leads the pass was given (the maintainability reviewer's first usable pass of a discovery round), by id. */
+  leadsGiven?: string[];
+  /** Why the pass's lead statuses cannot be read: a missing, repeated or unknown lead makes the pass unusable. */
+  leadProblems?: string[];
 }
 
 /**
@@ -236,7 +254,15 @@ export interface FindingLedger {
   deferred: DeferredPoint[];
   /** Accepted rulings and deferrals on findings this evidence has not raised yet (a validator's partial view), by finding id. */
   unapplied?: Map<string, { ruling: Ruling; ctx: EventContext } | { defer: string; ctx: EventContext }>;
+  /**
+   * The last discovery round: `MAX_DISCOVERY_ROUNDS`, or an earlier round that passed with medium comments, which were then
+   * tracked as findings (design, "Review aligned with pr-review", decision 3). Later rounds only verify.
+   */
+  lastDiscovery: number;
 }
+
+/** The order an aspect's sweeps run in, a reentered Review's or a verify-only round's pass of every aspect last. */
+const PASS_ORDER: readonly PassAspect[] = [...ASPECTS, "all"];
 
 const OPEN: ReadonlySet<FindingState> = new Set(["pending", "confirmed", "disputed"]);
 export const isOpen = (f: Finding | undefined): f is Finding => f !== undefined && OPEN.has(f.state);
@@ -257,7 +283,7 @@ export function findingLedger(evidence: EvidenceRecord[], options: LedgerOptions
   const env: LedgerEnv = { evidence, profile: options.profile };
   const entered = reviewedCandidates(evidence);
   const accepted = acceptedRulingSources(evidence, options);
-  const ledger: FindingLedger = { findings: [], passes: [], verifications: [], followUps: [], reviewed: entered.map((c) => c.digest), issues: emptyIssueTable(), rulings: [], deferred: [] };
+  const ledger: FindingLedger = { findings: [], passes: [], verifications: [], followUps: [], reviewed: entered.map((c) => c.digest), issues: emptyIssueTable(), rulings: [], deferred: [], lastDiscovery: MAX_DISCOVERY_ROUNDS };
   // The candidate the run was on at each record: an operator's decision carries none of its own.
   let lastDigest: string | undefined;
   for (const [i, record] of evidence.entries()) {
@@ -276,6 +302,7 @@ export function findingLedger(evidence: EvidenceRecord[], options: LedgerOptions
     if (verification !== undefined) applyVerification(ledger, verification, digest, files, ctx);
     const reproduction = reproductionRuns([record])[0];
     if (reproduction !== undefined) applyReproduction(ledger, reproduction, digest, i, env);
+    if (pass !== undefined || verification !== undefined || receipt !== undefined) closeRound(ledger, digest, round);
     const written = issueCommand(record, ISSUES_COMMAND.write);
     if (written?.ok === true) {
       const json = writtenJson(written.argv);
@@ -609,8 +636,8 @@ export function reviewRound(ledger: FindingLedger, digest: string): number {
   return ledger.reviewed.includes(digest) ? ledger.reviewed.length : ledger.reviewed.length + 1;
 }
 
-/** After the discovery rounds the reviewer only verifies the findings already raised. */
-export const verifyOnly = (round: number): boolean => round > MAX_DISCOVERY_ROUNDS;
+/** After the discovery rounds (the last one `MAX_DISCOVERY_ROUNDS`, or an earlier round that passed) the reviewer only verifies the findings already raised. */
+export const verifyOnly = (round: number, last: number = MAX_DISCOVERY_ROUNDS): boolean => round > last;
 
 export type ReviewPhase = "discovery" | "verify-only";
 
@@ -621,12 +648,12 @@ export type ReviewPhase = "discovery" | "verify-only";
  */
 export function reviewPhase(ledger: FindingLedger, digest: string): { round: number; phase: ReviewPhase } {
   const round = reviewRound(ledger, digest);
-  return { round, phase: verifyOnly(round) ? "verify-only" : "discovery" };
+  return { round, phase: verifyOnly(round, ledger.lastDiscovery) ? "verify-only" : "discovery" };
 }
 
 /** The pass read every file on its list, skipped none, and gave every status it owed. */
 export function passUsable(pass: ReviewPass): boolean {
-  return pass.run.producer.readOnly && pass.run.status === "completed" && pass.report !== undefined && reviewComplete(pass.report) && pass.missingStatus.length === 0;
+  return pass.run.producer.readOnly && pass.run.status === "completed" && pass.report !== undefined && reviewComplete(pass.report) && pass.missingStatus.length === 0 && (pass.leadProblems ?? []).length === 0;
 }
 
 /** Findings pending on `digest` that a verifier has yet to judge. */
@@ -640,7 +667,7 @@ export function pathsToObserve(ledger: FindingLedger, digest: string): string[] 
 }
 
 /** What a review pass is told: open findings need a status, settled ones must not come back unnamed. */
-export function knownFindings(ledger: FindingLedger): KnownFindings {
+export function knownFindings(ledger: FindingLedger, aspect: PassAspect = "all"): KnownFindings {
   // By issue id and issue status once the verifier has judged a finding; before that it awaits verification.
   const known = (f: Finding) => {
     const issue = issueById(ledger.issues, issueIdOf(f.id));
@@ -649,8 +676,16 @@ export function knownFindings(ledger: FindingLedger): KnownFindings {
     return { id: issueIdOf(f.id), state, description: `${describeComment(f.comment)}${fixer !== undefined ? ` Fixer's note: ${clip(fixer.note, 800)}` : ""}` };
   };
   const rulings = holdingRulings(ledger);
-  return { open: ledger.findings.filter(isOpen).map(known), settled: ledger.findings.filter((f) => !isOpen(f)).map(known), ...(rulings.length > 0 ? { rulings } : {}) };
+  const open = ledger.findings.filter(isOpen);
+  const others = open.filter((f) => !owes(aspect, f)).map(known);
+  return { open: open.filter((f) => owes(aspect, f)).map(known), settled: ledger.findings.filter((f) => !isOpen(f)).map(known), ...(others.length > 0 ? { others } : {}), ...(rulings.length > 0 ? { rulings } : {}) };
 }
+
+/** The aspect a finding belongs to: the aspect of the pass that raised it, correctness for one raised before 0.24.0. */
+export const aspectOf = (f: Pick<Finding, "aspect">): Aspect => f.aspect ?? "correctness";
+
+/** Whether a pass of `aspect` gives `f` its status: a pass of every aspect gives every finding one, an aspect's pass its own. */
+export const owes = (aspect: PassAspect, f: Pick<Finding, "aspect">): boolean => aspect === "all" || aspectOf(f) === aspect;
 
 /** A finding that no longer blocks a pass: dismissed, or deferred by the operator. */
 export const settledAway = (f: Finding | undefined): boolean => f?.state === "dismissed" || f?.state === "deferred";
@@ -669,9 +704,12 @@ export function roundSummary(ledger: FindingLedger, digest: string, passes: Revi
   const { round, phase } = reviewPhase(ledger, digest);
   const mode = phase === "verify-only" ? `verify-only after ${MAX_DISCOVERY_ROUNDS} discovery rounds` : `discovery round, ${MAX_DISCOVERY_ROUNDS} at most`;
   const followUps = ledger.followUps.filter((f) => f.digest === digest).length;
-  const last = passes.at(-1);
-  const done = last !== undefined && saturated(ledger, last);
-  const sweep = done ? "sweep saturated" : passes.length >= MAX_SWEEP_PASSES ? `sweep stopped at the ${MAX_SWEEP_PASSES}-pass limit` : "sweep not saturated";
+  // Each aspect's sweep (a verify-only round's one `all` pass): saturated when its last pass raised nothing that survived.
+  const sweeps = PASS_ORDER.map((a) => ({ a, mine: passes.filter((p) => p.aspect === a) })).filter((x) => x.mine.length > 0);
+  const done = sweeps.length > 0 && sweeps.every((x) => saturated(ledger, x.mine.at(-1)!));
+  const capped = sweeps.filter((x) => x.mine.length >= MAX_SWEEP_PASSES && !saturated(ledger, x.mine.at(-1)!)).map((x) => x.a);
+  const sweep = done ? "sweep saturated" : capped.length > 0 ? `sweep stopped at the ${MAX_SWEEP_PASSES}-pass limit${sweeps.length > 1 ? ` for ${capped.join(" and ")}` : ""}` : "sweep not saturated";
+  const per = sweeps.length > 1 ? `${sweeps.map((x) => `${x.a} ${x.mine.length}`).join(", ")}; ` : "";
   const count = (keep: (f: Finding) => boolean) => ledger.findings.filter(keep).length;
   const fixed = count((f) => f.state === "fixed" && f.on === digest);
   const dismissed = count((f) => f.state === "dismissed" && passes.some((p) => p.raised.includes(f.id)));
@@ -679,7 +717,7 @@ export function roundSummary(ledger: FindingLedger, digest: string, passes: Revi
   const regressions = count((f) => f.regressedOn === digest);
   const disputed = count((f) => f.state === "disputed");
   return (
-    `review round ${round} (${mode}); passes on this change: ${passes.length} (${sweep}); ${fixed} fixed, ${dismissed} dismissed, ${confirmed} new confirmed, ${regressions} regression(s), ${disputed} disputed` +
+    `review round ${round} (${mode}); passes on this change: ${passes.length} (${per}${sweep}); ${fixed} fixed, ${dismissed} dismissed, ${confirmed} new confirmed, ${regressions} regression(s), ${disputed} disputed` +
     (followUps > 0 ? `, ${followUps} new comment(s) kept as follow-ups` : "") +
     (fixed === 0 && !done ? "; not converging" : "")
   );
@@ -723,10 +761,17 @@ function reviewerLead(note: ReviewerNote, current: string | undefined): string {
 
 function applyPass(ledger: FindingLedger, run: AgentRun, digest: string, files: FileIndex, round: number, env: LedgerEnv): void {
   const parsed = run.status === "completed" ? parseCodeReview(run.output) : { problem: `the code reviewer did not finish (${run.status})` };
-  const phase: ReviewPhase = verifyOnly(round) ? "verify-only" : "discovery";
-  const pass: ReviewPass = { run, digest, round, raised: [], missingStatus: [], followUps: 0, ...("report" in parsed ? { report: parsed.report } : { problem: parsed.problem }) };
+  const phase: ReviewPhase = verifyOnly(round, ledger.lastDiscovery) ? "verify-only" : "discovery";
+  const last = ledger.lastDiscovery;
+  const earlier = ledger.passes.filter((p) => p.digest === digest);
+  // The aspect is the one the graph dispatched, by its order (`nextAspect`), not the one the result names: a crashed pass names
+  // none, and a reviewer that names another aspect still answered the assignment it was given.
+  const aspect: PassAspect = nextAspect(ledger, earlier, phase);
+  const pass: ReviewPass = { run, digest, round, raised: [], missingStatus: [], followUps: 0, aspect, ...("report" in parsed ? { report: parsed.report } : { problem: parsed.problem }) };
   ledger.passes.push(pass);
   if (pass.report === undefined) return;
+  // The maintainability reviewer's first usable pass of a discovery round is given the leads, and must judge each one.
+  const leadOf = phase === "discovery" && aspect === "maintainability" && !earlier.some((p) => p.aspect === "maintainability" && passUsable(p)) ? passLeads(pass, env, digest) : new Map<number, Lead>();
   // The reviewer names findings by their issue ids (I3 is F3); earlier runs used F3.
   const report0 = pass.report;
   const report: CodeReviewReport = {
@@ -735,7 +780,14 @@ function applyPass(ledger: FindingLedger, run: AgentRun, digest: string, files: 
     comments: pass.report.comments
       .map((c) => (c.finding !== undefined ? { ...c, finding: findingIdOf(c.finding) } : c))
       .map((c) => {
-        if (!report0.dedupe || !mergeable(c, round) || (c.finding !== undefined && findingById(ledger, c.finding) !== undefined)) return c;
+        // A comment raised from a lead carries it, and its kind sets the severity (pr-review design §7.3).
+        const lead = c.index !== undefined ? leadOf.get(c.index) : undefined;
+        if (lead === undefined) return c;
+        const severity = leadSeverity(lead.kind, c.severity);
+        return { ...c, ...(severity !== undefined ? { severity } : {}), lead: { id: lead.id, kind: lead.kind, facts: lead.facts } };
+      })
+      .map((c) => {
+        if (!report0.dedupe || !mergeable(c, round, last) || (c.finding !== undefined && findingById(ledger, c.finding) !== undefined)) return c;
         const twin = mergeTarget(ledger.findings, c, round);
         return twin !== undefined ? { ...c, finding: twin.id } : c;
       }),
@@ -743,7 +795,8 @@ function applyPass(ledger: FindingLedger, run: AgentRun, digest: string, files: 
   };
   pass.report = report;
   const before = new Map(ledger.findings.map((f) => [f.id, f.state]));
-  const open = ledger.findings.filter(isOpen);
+  // The open findings this pass gives a status: its aspect's, or every one for a pass of every aspect.
+  const open = ledger.findings.filter((f) => isOpen(f) && owes(aspect, f));
   // A named comment carries the finding's current occurrence, so the verifier and the
   // pull request describe where and how it manifests now, not where it first appeared.
   for (const c of report.comments) {
@@ -757,7 +810,9 @@ function applyPass(ledger: FindingLedger, run: AgentRun, digest: string, files: 
     if (known !== undefined && reason.trim() !== "") known.note = { status: s, reason: reason.trim(), digest, ref: run.record.ref };
   };
   for (const p of report.prior) {
-    if (status.has(p.finding)) continue;
+    // A status for a finding of another aspect is not this pass's to give: its own reviewer gives it.
+    const of = findingById(ledger, p.finding);
+    if (status.has(p.finding) || (of !== undefined && !owes(aspect, of))) continue;
     status.set(p.finding, p.status);
     // The reviewer's latest reason, not only its status: the implementer must
     // read what the reviewer saw on this candidate, not the original report.
@@ -781,13 +836,13 @@ function applyPass(ledger: FindingLedger, run: AgentRun, digest: string, files: 
   for (const c of report.comments.filter((c) => isBlocking(c) || c.severity === "medium")) {
     const known = c.finding !== undefined ? findingById(ledger, c.finding) : undefined;
     // A medium comment is a finding in the last discovery round, and when it names a finding raised as medium; otherwise it is left out.
-    if (!isTracked(c, round) && !(known !== undefined && raisedAsMedium(known))) continue;
+    if (!isTracked(c, round, last) && !(known !== undefined && raisedAsMedium(known))) continue;
     if (known !== undefined && (open.includes(known) || pass.raised.includes(known.id))) continue;
     // A ruled finding this view never saw raised (a validator sees only a candidate's latest pass): the comment
     // naming it stands for it, with the ruling applied, and is then judged as a ruled finding raised again.
     const waiting = known === undefined && c.finding !== undefined ? ledger.unapplied?.get(c.finding) : undefined;
     if (waiting !== undefined) {
-      const f: Finding = { id: c.finding!, comment: c, state: "pending", on: digest, raisedOn: digest, round };
+      const f: Finding = { id: c.finding!, comment: c, state: "pending", on: digest, raisedOn: digest, round, aspect: aspect === "all" ? (c.aspect ?? "correctness") : aspect };
       ledger.findings.push(f);
       ledger.unapplied!.delete(f.id);
       if ("defer" in waiting) {
@@ -823,14 +878,16 @@ function applyPass(ledger: FindingLedger, run: AgentRun, digest: string, files: 
       if (!ledger.followUps.some((f) => followUpKey(f.comment) === key)) ledger.followUps.push({ comment: c, digest, round, ref: run.record.ref });
       continue;
     }
+    // An open finding of another aspect, named again: this pass does not give it a status.
+    if (known !== undefined && isOpen(known)) continue;
     // The same problem raised twice in this pass (per-file and cross-file) is one finding.
-    const twin = pass.report!.dedupe && mergeable(c, round) ? mergeTarget(ledger.findings, c, round) : undefined;
+    const twin = pass.report!.dedupe && mergeable(c, round, last) ? mergeTarget(ledger.findings, c, round) : undefined;
     if (twin !== undefined) {
       mergeInto(twin, c, { digest, ref: run.record.ref });
       continue;
     }
-    // The next number after every finding the ledger holds or a waiting ruling reserves (a partial view may skip ahead).
-    const f: Finding = { id: nextFindingId(ledger), comment: c, state: "pending", on: digest, raisedOn: digest, round };
+    // The next number after every finding the ledger holds or a waiting ruling reserves (a partial view may skip ahead), across aspects.
+    const f: Finding = { id: nextFindingId(ledger), comment: c, state: "pending", on: digest, raisedOn: digest, round, aspect: aspect === "all" ? (c.aspect ?? "correctness") : aspect, ...(c.lead !== undefined ? { lead: c.lead } : {}) };
     ledger.findings.push(f);
     pass.raised.push(f.id);
   }
@@ -936,7 +993,8 @@ function applyVerification(ledger: FindingLedger, run: AgentRun, digest: string,
     f.verifiedOn = digest;
     if (v.designLevel === true) f.designBasis = v.designBasis ?? "";
     else delete f.designBasis;
-    if (v.behavioral === true) f.behavioral = true;
+    // A finding raised from a reuse, split-function, crap or weak-test lead is proven by its lead and fixed directly, never test-first.
+    if (v.behavioral === true && !(f.lead !== undefined && fixedP0Lead(f.lead.kind))) f.behavioral = true;
     else delete f.behavioral;
     // A new verdict starts the finding's test-first story over.
     delete f.claim;
@@ -1017,8 +1075,78 @@ function updateComment(f: Finding, c: ReviewComment, round: number | undefined, 
   f.comment = c;
 }
 
+/**
+ * The leads a maintainability pass was given, read with its statuses: each raised one by the index of the comment that raised
+ * it. Statuses that do not read (a missing, repeated or unknown lead) make the pass unusable; the graph runs it again. No leads
+ * when the candidate's groundwork is not in this evidence (a validator's partial view): the statuses are then not read.
+ */
+function passLeads(pass: ReviewPass, env: LedgerEnv, digest: string): Map<number, Lead> {
+  const out = new Map<number, Lead>();
+  const leads = recordedLeads(forIdentity(env.evidence, digest));
+  if (leads === undefined || pass.report === undefined) return out;
+  const given = givenLeads(leads);
+  pass.leadsGiven = given.map((l) => l.id);
+  const original = [...pass.report.comments].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+  const read = parseLeadStatuses(pass.report.leads, new Set(pass.leadsGiven), original);
+  if ("problems" in read) {
+    pass.leadProblems = read.problems;
+    return out;
+  }
+  for (const e of read.entries) {
+    const lead = given.find((l) => l.id === e.lead);
+    const c = e.status === "raised" ? original[e.comment] : undefined;
+    if (lead !== undefined && c?.index !== undefined) out.set(c.index, lead);
+  }
+  return out;
+}
+
+/**
+ * The aspect whose pass comes next on a candidate, by the graph's order (graph.ts, `review`): the first aspect with no pass, an
+ * unusable last pass under the cap, or a last pass whose finding survived under the cap; `all` in a verify-only round.
+ */
+export function nextAspect(ledger: FindingLedger, passes: readonly ReviewPass[], phase: ReviewPhase): PassAspect {
+  if (phase === "verify-only") return "all";
+  for (const a of ASPECTS) {
+    const mine = passes.filter((p) => p.aspect === a);
+    const latest = mine.at(-1);
+    if (latest === undefined || !passUsable(latest)) return a;
+    // As the graph decides (graph.ts, `review`), after the pass's findings were verified.
+    const survived = latest.raised.some((id) => {
+      const s = findingById(ledger, id)?.state;
+      return s === "confirmed" || s === "disputed";
+    });
+    if (survived && mine.length < MAX_SWEEP_PASSES) return a;
+  }
+  return "all";
+}
+
+/**
+ * A review round that passes is the last discovery round (design, "Review aligned with pr-review", decision 3): once every aspect
+ * of round `round` on `digest` has a usable pass, nothing is pending verification and no finding of the run is open, the round's
+ * medium comments that name no finding become findings, verified and fixed before delivery like round 3's, and later rounds only
+ * verify. A round with no medium comment closes nothing. Round `MAX_DISCOVERY_ROUNDS` tracks its mediums as they come.
+ */
+function closeRound(ledger: FindingLedger, digest: string, round: number): void {
+  if (round >= ledger.lastDiscovery) return;
+  const passes = ledger.passes.filter((p) => p.digest === digest && p.round === round);
+  const done = ASPECTS.every((a) => passes.filter((p) => p.aspect === a).at(-1) !== undefined && passUsable(passes.filter((p) => p.aspect === a).at(-1)!));
+  const reentered = passes.filter((p) => p.aspect === "all").at(-1);
+  if (!done || (reentered !== undefined && !passUsable(reentered)) || ledger.findings.some(isOpen)) return;
+  const mediums = passes.flatMap((p) => (p.report?.comments ?? []).filter((c) => c.severity === "medium" && c.finding === undefined).map((c) => ({ p, c })));
+  if (mediums.length === 0) return;
+  ledger.lastDiscovery = round;
+  for (const { p, c } of mediums) {
+    const twin = p.report!.dedupe && mergeable(c, round, round) ? mergeTarget(ledger.findings, c, round) : undefined;
+    if (twin !== undefined) {
+      mergeInto(twin, c, { digest, ref: p.run.record.ref });
+      continue;
+    }
+    ledger.findings.push({ id: nextFindingId(ledger), comment: c, state: "pending", on: digest, raisedOn: digest, round, aspect: p.aspect === "all" ? (c.aspect ?? "correctness") : p.aspect, promoted: true, ...(c.lead !== undefined ? { lead: c.lead } : {}) });
+  }
+}
+
 /** A new comment that becomes a finding, which the reviewer did not mark distinct and that says where it is: the merge default applies. */
-const mergeable = (c: ReviewComment, round: number): boolean => isTracked(c, round) && c.distinct !== true && c.start_line > 0;
+const mergeable = (c: ReviewComment, round: number, last: number = MAX_DISCOVERY_ROUNDS): boolean => isTracked(c, round, last) && c.distinct !== true && c.start_line > 0;
 
 /** A finding first raised by a medium comment (the last discovery round's): a medium comment naming it later still reads as about it. */
 const raisedAsMedium = (f: Finding): boolean => (f.original ?? f.comment).severity === "medium";
@@ -1110,7 +1238,13 @@ export function verificationInstruction(
     `- \`refuted\`: the claim is false. In \`quotes\`, give at most ${MAX_REFUTATION_QUOTES} lines of the current code that disprove it, such as the lock that is held, the caller that does not exist, or the check that covers the path. A refutation counts only if every quote matches the file.`,
     "- `uncertain`: you cannot decide. Give the argument for and against in `reason`.",
     "",
-    "Set `behavioral` to true when the finding is about runtime behaviour a test can show: wrong output, a crash, a race, a leak, or wrong error handling. Set it false for a finding about the design, the documentation, style or naming, or a missing test, and whenever `designLevel` is true. The reviewer's category is a hint, not the answer. A confirmed behavioral finding is fixed test-first: the implementer must first write a test that fails on the current code.",
+    "Set `behavioral` to true when the finding is about runtime behaviour a test can show: wrong output, a crash, a race, a leak, or wrong error handling. Set it false for a finding about the design, the documentation, style or naming, duplication, complexity, or a missing test, and whenever `designLevel` is true. The reviewer's category is a hint, not the answer. A confirmed behavioral finding is fixed test-first: the implementer must first write a test that fails on the current code.",
+    ...(args.findings.some((f) => f.lead !== undefined)
+      ? [
+          "",
+          "A finding raised from a lead names the lead's measured facts (a whole-repository search hit or a similar body for reuse, the complexity and nesting for split-function and crap, a missing covering test for missing-test). It needs no failing test: its proof is the lead, which the graph recomputed. Confirm it when the facts hold in the current code and the change should act on them (the existing function does what the new one does and can be reused; the function is too complex to keep as it is; the function has no test); refute it, with quotes, when they do not. It is never behavioral.",
+        ]
+      : []),
     "",
     "Set `designLevel` to true when the claim turns on the project's design rather than on the code: whether it is a defect depends on which reading of the issue, its discussion or the design documents is right (an intended behaviour, an API or format choice, a trade-off the design makes), not on what the code does. Then give in `designBasis` the design statement or decision it turns on, in one or two sentences. A design-level finding does not go to the implementer; an independent arbiter rules on it. Otherwise `designLevel` is false and `designBasis` is \"\". A finding that cites an acceptance item or a criterion of the issue is judged against that item's text above: whether the code meets what the issue states is a question about the code, not about the design.",
     ...(rulings.length > 0

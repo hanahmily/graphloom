@@ -215,10 +215,23 @@ const c = (validatorId: string, name: string, evidence: EvidenceRecord[], expect
   validatorId,
   name,
   config,
-  evidence: withRegressionArgv(evidence, config),
+  evidence: withRegressionArgv(validatorId === "open-code-review" ? withOtherAspects(evidence) : evidence, config),
   expected,
   ...(history !== undefined ? { history } : {}),
 });
+
+/**
+ * A code review case's evidence with the rest of its round (issue-fix 0.24.0): a discovery round reviews the correctness,
+ * maintainability and security aspects in turn, so after the case's own passes (the graph's order reads the first as
+ * correctness) come a clean maintainability pass and a clean security pass. A verify-only round's passes are read as passes of
+ * every aspect, and a case with no pass on the change stays without one.
+ */
+function withOtherAspects(evidence: EvidenceRecord[]): EvidenceRecord[] {
+  const last = evidence.filter((e) => (e.payload as { producer?: { purpose?: string } } | undefined)?.producer?.purpose === "review").at(-1);
+  if (last === undefined) return evidence;
+  const digest = last.candidateDigest ?? DIGEST;
+  return [...evidence, codeReviewRun(reviewed([]), { digest }), codeReviewRun(reviewed([]), { digest })];
+}
 
 /**
  * A regression run names its test only in its argv: give each regression run
@@ -494,7 +507,9 @@ export const QUALIFICATION_CASES: readonly QualificationCase[] = [
   c("changes-entry", "CHANGES.md not observed for this change", [file(CHANGES, OTHER), green(), diff("- Warn instead of reporting a timeout for long scheduled actions.")], "inconclusive"),
 
   c("open-code-review", "no comments", [codeReviewRun(reviewed([]))], "passed"),
-  c("open-code-review", "only low and medium comments", [codeReviewRun(reviewed([comment("low"), comment("medium")]))], "passed"),
+  c("open-code-review", "only low comments", [codeReviewRun(reviewed([comment("low")]))], "passed"),
+  // A round that passes is the last discovery round (0.24.0): its medium comment is a finding, verified before the review passes.
+  c("open-code-review", "only low and medium comments", [codeReviewRun(reviewed([comment("low"), comment("medium")]))], "inconclusive"),
   c("open-code-review", "a high comment not yet verified", [codeReviewRun(reviewed([comment("low"), comment("high")]))], "inconclusive"),
   c("open-code-review", "a high comment the verifier confirmed", [codeReviewRun(reviewed([comment("low"), comment("high")])), confirmed()], "failed"),
   c("open-code-review", "a critical comment the verifier confirmed", [codeReviewRun(reviewed([comment("critical")])), confirmed()], "failed"),
