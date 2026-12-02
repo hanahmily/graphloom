@@ -206,6 +206,7 @@ its own keys only.
 | `questions` | `excludeRoots` (generated code only); `similarity` (default 0.5) and `maxCandidates` per query (5) for the searches behind `reuse` leads ([§7.2](#72-deterministic-groundwork)); `designDocs`, the design documents N1 reads first; `principles`, `{ path, ref? }`, the project's design principles file ([design review §5.6.1](design-pr-design-review.md#561-project-design-principles)), which `pr-review`'s reviewers also get; `incremental` (default `true`), whether the design review may carry N1 |
 | `metrics` | Per language: `files`, and `generated` globs. `coverage` (run the pull request's tests for coverage in the Docker sandbox, **default true**); `mutation` (accepted; mutation is not measured yet); and `sandbox`, the Docker sandbox per language: the image by digest, `cpus`, `memory`, `pids`, `tmp`, `wallClockMs`, `readOnly` mounts and, for Go, `setup` (sandboxed code generation run in the checkout before the tests), `buildTags` and `ginkgoLabelFilter` ([§12.2](#122-confinement)) |
 | `context` | issue-fix's [context documents](design-issue-fix-graph.md#context-documents) |
+| `projectReview` | The project's review rules and documents, shared with issue-fix: `context`, `designDocs`, `principles` and per-aspect `rules`, parsed by the kit's `projectreview.ts` ([issue-fix: one shared review profile](design-issue-fix-graph.md#b-one-shared-review-profile-0230)). Its documents join `context` and `questions.designDocs`, its principles stand for `questions.principles` (both at once are refused), and its rules come before `review.aspects.<aspect>.rules` (a `path` in both is refused) |
 | `issues` | Where linked issues live. `Fixes`/`Closes` references are read with `get-issue` |
 | `review` | `aspects.<aspect>.rules`, `[{ path, rule }]` entries that replace the shipped rule of the same `path` or add one ([§8.1](#81-review)); `repro`: `enabled` (**default true**), `perFindingMs` (3 min), `timeBudgetMs` (30 min per head), `maxTestBytes` (16 KiB) ([§8.2](#82-reproducing-tests)); `fork.maxParentTokens`, accepted and vestigial since reviewers start seeded |
 | `comments` | `footer`, appended to every posted review; `designPassedNote` (default `false`), the design review's note on a clean round 1 |
@@ -251,8 +252,15 @@ refuses any key neither reads.
 | `harnesses.reviewer-<aspect>`, `verifier-<aspect>` | accepts unread | reads |
 | `limits.maxNewSymbols` | accepts unread | reads |
 | `rounds`, `comments.questions` | refused | refused |
+| `projectReview` | reads (`rules` accepted unread) | reads |
 
 The validators of each graph see its pinned config only.
+
+A config may also be a *profile set* (`{ description?, projectReview?, graphs: {
+<graph>: <profile> } }`): each graph reads its own entry, a review graph without one
+reads the other review graph's, and the set's `projectReview` is given to it. That
+is how issue-fix and the review graphs share one review profile; see [issue-fix:
+profile sets](design-issue-fix-graph.md#b-one-shared-review-profile-0230).
 
 ### 3.3 Credentials
 
@@ -1661,8 +1669,10 @@ The review layer is `pr-review`'s Review and Draft stages. It runs in every
 `pr-review` run, whatever round 1 found: round 2 does not gate on round 1. It is
 issue-fix's [review convergence](design-issue-fix-graph.md#review-convergence)
 with one candidate per run, the reviewed head, run once per aspect. issue-fix's
-own code review is unchanged: one open-code-review pass with ocr's rules and no
-reproducing tests.
+own code review is still one open-code-review pass with ocr's rules and no
+reproducing tests; since issue-fix 0.23.0 it reads the same `projectReview` rules
+and documents, and its move onto these aspects and leads is designed in [review
+aligned with pr-review](design-issue-fix-graph.md#review-aligned-with-pr-review).
 
 ### 8.1 Review
 
@@ -3157,8 +3167,19 @@ section a ledger write advances. Its README lists them.
 
 What stays in one plugin: N1, the questions, the answers and the gate in
 `pr-design-review`; the context source, the leads, coverage's use, the reproducing
-tests, the review sweep and the draft in `pr-review`. issue-fix does not use the
-kit: its review is one open-code-review pass with ocr's rules, unchanged.
+tests, the review sweep and the draft in `pr-review`.
+
+**issue-fix is the third consumer (since issue-fix 0.23.0).** It vendors the kit the
+same way (`npm run vendor -w @graphloom/plugin-issue-fix`, its own
+`kit-drift.test.ts`) and reads the shared review profile through
+`projectreview.ts`: the `projectReview` section and profile sets, which
+`parseProfile(config, graph)` applies for the review graphs and issue-fix's own
+parser for issue-fix ([one shared review
+profile](design-issue-fix-graph.md#b-one-shared-review-profile-0230)). Its review is
+otherwise still one open-code-review pass. Phase 2 moves `leads.ts` and
+`tools/gometrics` into the kit so issue-fix runs the aspects and leads with
+pr-review's code ([pr-review's review in
+issue-fix](design-issue-fix-graph.md#a-pr-reviews-review-in-issue-fix-phase-2-designed)).
 
 ## 15. Generic platform changes
 
