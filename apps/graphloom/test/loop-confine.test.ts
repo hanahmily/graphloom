@@ -191,7 +191,7 @@ describe.skipIf(unsupported !== undefined)(`the hook child's confinement${unsupp
   it("the evaluator's CLI runs the hook confined, with the token in its own environment", async () => {
     const a = await arena();
     const run = spawnSync(process.execPath, [cli, "loop", "evaluate", "spy", "--out", a.out, "--profile", a.profilePath, "--json"], {
-      env: { PATH: process.env.PATH, HOME: os.homedir(), GRAPHLOOM_TEST_TOKEN: TOKEN },
+      env: { PATH: process.env.PATH, HOME: os.homedir(), GRAPHLOOM_TEST_TOKEN: TOKEN, GITHUB_TOKEN: TOKEN, SOME_SERVICE_TOKEN: "t", OPENAI_API_KEY: "k" },
       encoding: "utf8",
     });
     expect(run.status).toBe(LOOP_EXIT.refused);

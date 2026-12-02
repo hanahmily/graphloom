@@ -12,6 +12,7 @@ import {
   createInProcessPluginHost,
   createScriptedPluginHost,
   dispatch,
+  sanitizedPluginEnv,
   type CallContext,
   type PluginHost,
 } from "../src/index.js";
@@ -535,5 +536,49 @@ describe("launcher", () => {
       entryModule: fixture("looping", "graph.mjs"), activeVersion: "looping@1", generation: 1, workerModule: workerJs,
       launcher: () => ({ command: "/nonexistent/launcher", args: [] }),
     })).rejects.toThrow(/spawn failed/);
+  });
+});
+
+describe("the child's environment", () => {
+  /** A plugin whose prepareTask reports the names (never the values) of the environment it was started with. */
+  const ENV_REPORTER = `export function createGraph() {
+  return {
+    describe: () => ({ graphId: "env", version: "1", stages: [{ id: "s", name: "S", requirementIds: [] }], requirements: [], defaultValidators: [] }),
+    advance: () => ({ action: { type: "stop", stop: { reason: "complete" } }, reason: "x" }),
+    prepareTask: () => ({ refused: Object.keys(process.env).sort().join(",") }),
+  };
+}
+`;
+  const SECRETS = { GITHUB_TOKEN: "s1", GRAPHLOOM_REVIEW_WRITE_TOKEN: "s2", SOME_SERVICE_TOKEN: "s3", ANTHROPIC_API_KEY: "s4", NODE_OPTIONS: "--no-warnings" } as const;
+
+  async function seenNames(env?: NodeJS.ProcessEnv): Promise<string[]> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gl-host-env-"));
+    try {
+      await writeFile(path.join(dir, "graph.mjs"), ENV_REPORTER);
+      const host = await track(createChildPluginHost({ entryModule: path.join(dir, "graph.mjs"), activeVersion: "env@1", generation: 1, workerModule: workerJs, cwd: dir, callbackTimeoutMs: 5_000, ...(env !== undefined ? { env } : {}) }));
+      const r = await host.prepareTask!(ctx("op-env"), { args: [], repo: { remotes: [], head: "" }, options: { dryRun: false } });
+      if (!r.ok) throw new Error(`prepareTask failed: ${JSON.stringify(r.observation)}`);
+      return (r.value as { refused: string }).refused.split(",");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("is the filtered plugin environment when the caller names none: no token or key reaches plugin code", async () => {
+    const saved = { ...process.env };
+    Object.assign(process.env, SECRETS);
+    try {
+      const names = await seenNames();
+      for (const name of Object.keys(SECRETS)) expect(names).not.toContain(name);
+      expect(names).toEqual(expect.arrayContaining(["PATH", "HOME", "GRAPHLOOM_PLUGIN_CWD"]));
+    } finally {
+      process.env = saved;
+    }
+  });
+
+  it("sanitizedPluginEnv filters a caller's own environment the same way", async () => {
+    const names = await seenNames(sanitizedPluginEnv("/bundle", undefined, { PATH: process.env.PATH, HOME: "/home/x", ...SECRETS }));
+    for (const name of Object.keys(SECRETS)) expect(names).not.toContain(name);
+    expect(names).toEqual(expect.arrayContaining(["PATH", "HOME", "GRAPHLOOM_PLUGIN_CWD"]));
   });
 });

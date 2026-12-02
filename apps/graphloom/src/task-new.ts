@@ -14,6 +14,7 @@ import {
   resolveBundleEntryFromManifest,
   sdkProtocolProblem,
   resolveUnderBase,
+  sanitizedPluginEnv,
 } from "@graphloom/controller";
 import { createChildPluginHost } from "@graphloom/plugin-host";
 import {
@@ -457,7 +458,8 @@ async function callHook(loaded: Loaded, graph: string, input: PrepareTaskInput, 
     generation: 1,
     cwd: loaded.bundle,
     callbackTimeoutMs: timeoutMs ?? 20_000,
-    env,
+    // The environment a run's plugin host gets: the hook never sees the GitHub tokens or any other credential.
+    env: sanitizedPluginEnv(loaded.bundle, undefined, env),
   }).catch((e: unknown) => {
     throw new Refused(`the graph's plugin did not start: ${e instanceof Error ? e.message : String(e)}`);
   });

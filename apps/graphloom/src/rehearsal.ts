@@ -250,6 +250,7 @@ async function loadRehearsal(intake: Pick<IntakePin, "bundle" | "config">): Prom
     activeVersion: `${intake.bundle.graphId}@${intake.bundle.version}`,
     generation: 1,
     cwd: intake.bundle.bundlePath,
+    env: sanitizedPluginEnv(intake.bundle.bundlePath),
     ...configOption(intake),
   });
   try {
@@ -567,6 +568,7 @@ export async function check(taskPath: string): Promise<CheckReport> {
       activeVersion: `${intake.bundle.graphId}@${intake.bundle.version}`,
       generation: 1,
       cwd: intake.bundle.bundlePath,
+      env: sanitizedPluginEnv(intake.bundle.bundlePath),
       ...configOption(intake),
     });
     try {
@@ -1207,6 +1209,7 @@ export async function replay(runRef: string, options: { stateRoot?: string; bund
     activeVersion: recorded.activeVersion,
     generation: recorded.generation,
     cwd: bundlePath,
+    env: sanitizedPluginEnv(bundlePath),
     ...configOption(recorded.intake),
   });
   try {
