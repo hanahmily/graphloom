@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -302,6 +303,140 @@ describe("command executor package", () => {
     expect((result.evidence![0]!.payload as { command: CommandOutcome }).command.stdoutTail).toBe("/opt/codex/bin/codex /srv/codex-home");
     expect(() => commandBinding({ env: { GITHUB_TOKEN: "t" } })).toThrow('does not accept configuration "GITHUB_TOKEN"');
   });
+});
+
+describe("a failing check's output and artifacts", () => {
+  // The shape of an e2e check: it saves what a person would read, prints, fails, and its cleanup trap deletes the rest.
+  const failingCheck = [
+    'mkdir -p "$PWD/cluster"; echo pod-log > "$PWD/cluster/pod.log"',
+    'trap \'rm -rf "$PWD/cluster"; echo cleaned >&2\' EXIT',
+    'mkdir -p "$GRAPHLOOM_ARTIFACT_DIR/kubectl"',
+    'printf "NAME READY\\nagent-0 0/1 CrashLoopBackOff\\n" > "$GRAPHLOOM_ARTIFACT_DIR/kubectl/pods.txt"',
+    'cp "$PWD/cluster/pod.log" "$GRAPHLOOM_ARTIFACT_DIR/agent.log"',
+    'head -c 5000 /dev/zero | tr "\\0" x > "$GRAPHLOOM_ARTIFACT_DIR/zz-big.txt"',
+    "ln -s /etc/passwd \"$GRAPHLOOM_ARTIFACT_DIR/link\"",
+    "echo building; echo 'error: timed out waiting for the condition' >&2; exit 2",
+  ].join("\n");
+
+  it("records the output tails and cites the saved artifacts, which stay in the run's state", async () => {
+    const result = await executor.execute({ commands: [{ id: "e2e", argv: ["sh", "-c", failingCheck] }] }, ctx);
+    const [e2e] = outcomes(result);
+    expect(e2e).toMatchObject({ exitCode: 2, stdoutTail: "building\n" });
+    expect(e2e!.stderrTail).toBe("error: timed out waiting for the condition\ncleaned\n");
+    const artifacts = e2e!.artifacts!;
+    expect(artifacts.dir).toBe(path.join(ctx.artifactDir, "reports", "op-1", "e2e.artifacts"));
+    // Regular files in path order, each with its size, digest and a bounded text tail; the link is removed, not followed.
+    expect(artifacts.files.map((f) => f.path)).toEqual(["agent.log", "kubectl/pods.txt", "zz-big.txt"]);
+    expect(artifacts.dropped).toBe(1);
+    const pods = artifacts.files[1]!;
+    const content = "NAME READY\nagent-0 0/1 CrashLoopBackOff\n";
+    expect(pods).toEqual({
+      path: "kubectl/pods.txt",
+      bytes: Buffer.byteLength(content),
+      sha256: createHash("sha256").update(content).digest("hex"),
+      tail: content,
+    });
+    expect(artifacts.files[0]).toMatchObject({ tail: "pod-log\n" });
+    expect(artifacts.files[2]).toMatchObject({ bytes: 5000, truncated: true });
+    expect(artifacts.files[2]!.tail).toHaveLength(2048);
+    // Kept after the job, though the check's own cleanup removed the cluster's files.
+    expect(await readFile(path.join(artifacts.dir, "kubectl", "pods.txt"), "utf8")).toBe(content);
+    await expect(lstat(path.join(artifacts.dir, "link"))).rejects.toThrow();
+    // The outcome, the artifacts and the output come before the long argv in the record.
+    const keys = Object.keys(e2e!);
+    expect(keys.indexOf("artifacts")).toBeLessThan(keys.indexOf("stderrTail"));
+    expect(keys.indexOf("stdoutTail")).toBeLessThan(keys.indexOf("argv"));
+  });
+
+  it("starts each command with an empty artifact directory and cites none when it saved nothing", async () => {
+    const stale = path.join(ctx.artifactDir, "reports", "op-1", "quiet.artifacts");
+    await mkdir(stale, { recursive: true });
+    await writeFile(path.join(stale, "old.txt"), "from an earlier attempt\n");
+    const [quiet] = outcomes(await executor.execute({ commands: [{ id: "quiet", argv: ["sh", "-c", 'ls -A "$GRAPHLOOM_ARTIFACT_DIR"; exit 1'] }] }, ctx));
+    expect(quiet).toMatchObject({ exitCode: 1, stdoutTail: "" });
+    expect(quiet!.artifacts).toBeUndefined();
+  });
+
+  it("refuses an input that sets the artifact directory itself", () => {
+    expect(commandInputProblem({ commands: [{ id: "a", argv: ["x"] }], env: { GRAPHLOOM_ARTIFACT_DIR: "/tmp" } })).toMatch(/^env\.GRAPHLOOM_ARTIFACT_DIR: reserved/);
+  });
+
+  it("keeps the tails and artifacts of a command that times out", async () => {
+    const [slow] = outcomes(
+      await executor.execute(
+        { commands: [{ id: "slow", argv: ["sh", "-c", 'echo saved > "$GRAPHLOOM_ARTIFACT_DIR/state.txt"; echo started; echo waiting >&2; exec sleep 30'], timeoutMs: 500 }] },
+        ctx,
+      ),
+    );
+    expect(slow).toMatchObject({ timedOut: true, stdoutTail: "started\n", stderrTail: "waiting\n" });
+    expect(slow!.artifacts!.files).toEqual([expect.objectContaining({ path: "state.txt", tail: "saved\n" })]);
+  });
+
+  it("reports a stopped command's tails in time, though its cleanup trap outlasts the stop, and fails the job", async () => {
+    const abort = new AbortController();
+    const started = path.join(dir, "started");
+    const holder = path.join(dir, "holder.pid");
+    const running = executor.execute(
+      {
+        commands: [
+          {
+            id: "e2e",
+            // The trap keeps running on TERM (a long cleanup) until SIGKILL, and a descendant in its own session
+            // (as a cluster tool's daemon would be) survives the group kill and keeps the output pipes open.
+            argv: [
+              "sh",
+              "-c",
+              `setsid sh -c 'echo $$ > ${holder}; exec sleep 60' & trap 'echo cleaning >&2; sleep 60' TERM; echo progress; echo saved > "$GRAPHLOOM_ARTIFACT_DIR/a.txt"; while [ ! -s ${holder} ]; do sleep 0.02; done; touch ${started}; while :; do sleep 0.1; done`,
+            ],
+          },
+        ],
+      },
+      { ...ctx, signal: abort.signal },
+    );
+    while (!(await lstat(started).then(() => true, () => false))) await new Promise((r) => setTimeout(r, 20));
+    const stoppedAt = Date.now();
+    abort.abort();
+    const result = await Promise.resolve(running).finally(async () => {
+      const pid = Number(await readFile(holder, "utf8").catch(() => "0"));
+      if (pid > 0) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          /* gone */
+        }
+      }
+    });
+    // Within the runner's stop grace (10 s), though the pipes stay open.
+    expect(Date.now() - stoppedAt).toBeLessThan(9_500);
+    expect(result).toMatchObject({ status: "failed", summary: "e2e stopped" });
+    const [e2e] = outcomes(result);
+    expect(e2e).toMatchObject({ aborted: true, stdoutTail: "progress\n" });
+    expect(e2e!.stderrTail).toContain("cleaning");
+    expect(e2e!.artifacts!.files.map((f) => f.path)).toEqual(["a.txt"]);
+  }, 20_000);
+
+  it("keeps the evidence of a job its runner stops at the job's wall clock", async () => {
+    const { commandBinding, commandExecutorPackage } = await import("../dist/package.js");
+    const runner = createBuiltinExecutorRunner({
+      packages: [{ manifest: commandExecutorPackage, ...commandBinding({ timeoutMs: 1_500 }) }],
+      fallback: { runJob: async () => { throw new Error("not served"); } },
+    });
+    const result = await runner.runJob(
+      {
+        stageId: "review",
+        kind: "command",
+        purpose: "check",
+        instruction: "a check that outlives its job",
+        readOnly: true,
+        input: { commands: [{ id: "e2e", argv: ["sh", "-c", 'echo saved > "$GRAPHLOOM_ARTIFACT_DIR/jobs.txt"; echo deploying; echo pods pending >&2; exec sleep 60'] }] },
+      },
+      { runId: "r1", operationId: "op-4", generation: 1, worktreePath: dir, artifactDir: path.join(dir, ".artifacts") },
+    );
+    expect(result).toMatchObject({ status: "failed", failureKind: "timeout" });
+    const outcome = (result.evidence![0]!.payload as { command: CommandOutcome }).command;
+    expect(outcome).toMatchObject({ id: "e2e", aborted: true, stdoutTail: "deploying\n", stderrTail: "pods pending\n" });
+    expect(outcome.artifacts!.files).toEqual([expect.objectContaining({ path: "jobs.txt", tail: "saved\n" })]);
+  }, 30_000);
 });
 
 describe("command host effect (#165)", () => {

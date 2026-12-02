@@ -1257,6 +1257,12 @@ UMask=0077
 WantedBy=default.target
 ```
 
+`UMask=0077` keeps what the hub and its runs write (state, logs, evidence) private to the
+operator's user. The trees a run checks a repository out into (its worktree and each job's
+checkout) are the exception: they are created with umask 022, the modes of a developer's
+clone, so an image built from them can run as another user (core design
+[§9](design-typescript-core.md#9-worktree-communication-and-durable-state)).
+
 On SIGTERM the hub stops admissions, persists its shutdown intent, asks active
 controllers to yield/stop, and drains them within its 60-second grace period.
 Service shutdown preserves `execute` intent for restart; user pause remains held.

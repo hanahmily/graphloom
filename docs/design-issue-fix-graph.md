@@ -228,6 +228,13 @@ changed no file; a command that did not run is not a pass.
   The implementer is told that review passed and the final checks failed. The
   corrected candidate is a new digest, so the cheap tier, RED, the full tier,
   code review and the final tier all run again.
+- **What a failure leaves.** A final command is often an end-to-end run whose
+  cleanup deletes what would name the cause (a kind cluster and its pod logs).
+  It saves that first to `$GRAPHLOOM_ARTIFACT_DIR`, a directory of the command's
+  own that GraphLoom keeps with the run and cites in the command's evidence, each
+  file with its size, digest and a text tail
+  ([core design](design-typescript-core.md#a-commands-output-and-artifacts)), so
+  the supervisor reads the failure instead of the command's progress output.
 - **Resume.** As for every check ([#154](https://github.com/hanahmily/graphloom/issues/154)),
   a final failure recorded before the operator's latest resume is run once
   more; a failure recorded since then is acted on, so a failing command cannot

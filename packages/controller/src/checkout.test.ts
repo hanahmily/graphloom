@@ -785,3 +785,60 @@ describe("runInCheckout: prepare cache ordering and symlinks (#174)", () => {
     expect(reasons.find((r) => r !== undefined)).toMatch(/in\.txt is tracked/);
   });
 });
+
+describe("checkout file modes", () => {
+  it("checks out with a developer's clone's modes under a private umask, and the state directory stays private", async () => {
+    const previous = process.umask(0o077);
+    try {
+      const { dir } = await candidateRepo();
+      // The base holds an executable script; the worktree adds a file in a new directory, both written under
+      // umask 077, as a coding agent under the hub (UMask=0077) writes them.
+      await writeFile(path.join(dir, "run.sh"), "#!/bin/sh\n", { mode: 0o700 });
+      await execFileAsync("git", ["add", "run.sh"], { cwd: dir });
+      await execFileAsync("git", ["commit", "-q", "-m", "script"], { cwd: dir });
+      const head = (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: dir })).stdout.trim();
+      await mkdir(path.join(dir, "agents", "mock"), { recursive: true });
+      await writeFile(path.join(dir, "agents", "mock", "agent.py"), "print('hi')\n");
+      const job: JobSpec & { checkout: CheckoutSpec } = {
+        stageId: "fix",
+        kind: "command",
+        purpose: "check",
+        instruction: "list modes",
+        readOnly: true,
+        checkout: { from: "candidate", write: [{ path: "supplied/deep/proof.txt", content: "x\n" }] },
+        input: {
+          commands: [
+            {
+              id: "modes",
+              argv: ["sh", "-c", "find . -path ./.git -prune -o -printf '%m %p\\n'; printf '%s parent\\n' \"$(stat -c %a ..)\"; printf '%s state\\n' \"$(stat -c %a ../..)\""],
+            },
+          ],
+        },
+      };
+      const { result } = await run(dir, head, job);
+      expect(result.status).toBe("ok");
+      const modes = new Map(
+        stdout(result.evidence ?? [])
+          .trim()
+          .split("\n")
+          .map((line) => {
+            const [mode, name] = line.split(" ");
+            return [name!, mode!] as const;
+          }),
+      );
+      expect(modes.get(".")).toBe("755");
+      expect(modes.get("./calc.go")).toBe("644");
+      expect(modes.get("./run.sh")).toBe("755");
+      expect(modes.get("./agents")).toBe("755");
+      expect(modes.get("./agents/mock")).toBe("755");
+      expect(modes.get("./agents/mock/agent.py")).toBe("644");
+      expect(modes.get("./supplied/deep")).toBe("755");
+      expect(modes.get("./supplied/deep/proof.txt")).toBe("644");
+      // Only the checkout is opened up: the run's checkouts directory and its state directory keep mode 0700.
+      expect(modes.get("parent")).toBe("700");
+      expect(modes.get("state")).toBe("700");
+    } finally {
+      process.umask(previous);
+    }
+  });
+});

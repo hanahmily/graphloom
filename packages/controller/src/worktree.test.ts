@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   candidateChange,
   changedPaths,
+  createRunWorktree,
   listDirtyPaths,
   pathsOutsideWriteScope,
   readWorktreeFile,
@@ -210,5 +211,31 @@ describe("candidate change", () => {
     const plain = await candidateChange(dir, base);
     await chmod(path.join(dir, "run.sh"), 0o755);
     expect((await candidateChange(dir, base)).digest).not.toBe(plain.digest);
+  });
+});
+
+describe("createRunWorktree modes", () => {
+  it("checks the run's worktree out with a clone's modes under a private umask", async () => {
+    const dir = await repo();
+    await writeFile(path.join(dir, "run.sh"), "#!/bin/sh\n", { mode: 0o755 });
+    await mkdir(path.join(dir, "sub"));
+    await writeFile(path.join(dir, "sub", "file.txt"), "x\n");
+    await execFileAsync("git", ["add", "."], { cwd: dir });
+    await execFileAsync("git", ["commit", "-m", "more"], { cwd: dir });
+    const head = (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: dir })).stdout.trim();
+    const stateDir = await mkdtemp(path.join(os.tmpdir(), "graphloom-worktree-state-"));
+    cleanup.push(stateDir);
+    const previous = process.umask(0o077);
+    try {
+      const { worktreePath } = await createRunWorktree(dir, "run-modes", head, stateDir);
+      const mode = async (rel: string) => ((await stat(path.join(worktreePath, rel))).mode & 0o777).toString(8);
+      expect(await mode("tracked.txt")).toBe("644");
+      expect(await mode("run.sh")).toBe("755");
+      expect(await mode("sub")).toBe("755");
+      expect(await mode("sub/file.txt")).toBe("644");
+      expect(((await stat(stateDir)).mode & 0o777).toString(8)).toBe("700");
+    } finally {
+      process.umask(previous);
+    }
   });
 });

@@ -78,6 +78,19 @@ if (reportFile !== undefined && reportFile !== "" && path.isAbsolute(reportFile)
   writeFileSync(reportFile, "");
   args.splice(spec.reportAt, 0, "-v", `${reportFile}:${reportFile}:rw`, "--env", `GRAPHLOOM_REPORT_FILE=${reportFile}`);
 }
+// So is the command's artifact directory (`GRAPHLOOM_ARTIFACT_DIR`, which the executor created empty and cites in
+// the evidence afterwards): mounted at its own path, and only when it is a real directory, never a link.
+const artifactDir = process.env.GRAPHLOOM_ARTIFACT_DIR;
+if (artifactDir !== undefined && artifactDir !== "" && path.isAbsolute(artifactDir) && !/[:,\n]/.test(artifactDir) && spec.reportAt !== undefined && spec.reportAt >= 0) {
+  let real = false;
+  try {
+    const stat = lstatSync(artifactDir);
+    real = stat.isDirectory() && !stat.isSymbolicLink();
+  } catch {
+    real = false;
+  }
+  if (real) args.splice(spec.reportAt, 0, "-v", `${artifactDir}:${artifactDir}:rw`, "--env", `GRAPHLOOM_ARTIFACT_DIR=${artifactDir}`);
+}
 
 const child = spawn("docker", args, { stdio: ["ignore", "inherit", "inherit"] });
 let stopping: "signal" | "wall-clock" | undefined;

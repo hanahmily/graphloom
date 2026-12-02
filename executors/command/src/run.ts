@@ -2,7 +2,8 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { spawn } from "node:child_process";
-import { mkdir, open } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, mkdir, open, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import {
   BUILTIN_COMMAND_EXECUTOR_ID,
@@ -18,6 +19,14 @@ export const COMMAND_RUN_ID = BUILTIN_COMMAND_EXECUTOR_ID;
 /** Names a file each command may write a machine-readable report to, such as `go test -json` output. */
 export const REPORT_FILE_ENV = "GRAPHLOOM_REPORT_FILE";
 
+/**
+ * Names a directory of each command's own, empty when it starts, that it may save files to for whoever reads
+ * its evidence: what a person would read when the command fails (`kubectl get/describe/logs`, a test's output
+ * directory), saved before a cleanup trap deletes it. The files are kept in the run's state after the command, and
+ * the command's evidence cites each (`artifacts`: path, bytes, sha256, and a text tail).
+ */
+export const ARTIFACT_DIR_ENV = "GRAPHLOOM_ARTIFACT_DIR";
+
 export const DEFAULT_COMMAND_TIMEOUT_MS = 30 * 60_000;
 const MAX_COMMAND_TIMEOUT_MS = 24 * 60 * 60_000;
 const MAX_COMMANDS = 16;
@@ -26,6 +35,18 @@ const MAX_ARG_CHARS = 4_096;
 const OUTPUT_TAIL_BYTES = 8_192;
 const REPORT_TAIL_BYTES = 65_536;
 const KILL_GRACE_MS = 5_000;
+/**
+ * After a stop, how long a command gets before its outcome is reported anyway (its group was sent SIGKILL at
+ * KILL_GRACE_MS): within the runner's stop grace (10 s), so a job stopped at its wall clock still reports its tails.
+ */
+const ABORT_REPORT_MS = 8_000;
+/** What a command's artifact directory keeps: files in path order up to this many bytes in all; the rest is removed. */
+const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
+/** At most this many files are kept and cited. */
+const MAX_ARTIFACT_FILES = 200;
+/** Each cited text file carries its last bytes, up to this many, and all the tails of one command at most ARTIFACT_TAILS_BYTES. */
+const ARTIFACT_TAIL_BYTES = 2_048;
+const ARTIFACT_TAILS_BYTES = 8_192;
 /** A command id. Spelled out with both cases rather than the `i` flag, so the input shape publishes the very pattern the validator applies. */
 const COMMAND_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -46,7 +67,34 @@ export interface CommandInput {
   env?: Record<string, string>;
 }
 
-/** What one command did, recorded as `command` evidence. */
+/** One file a command saved to its artifact directory, as its evidence cites it. */
+export interface CommandArtifact {
+  /** Relative to the artifact directory. */
+  path: string;
+  bytes: number;
+  sha256: string;
+  /** The file's last bytes, when it is text and the command's tail allowance is not spent. */
+  tail?: string;
+  /** `tail` starts mid-file. */
+  truncated?: boolean;
+}
+
+/** What a command saved to `GRAPHLOOM_ARTIFACT_DIR`, kept in the run's state. */
+export interface CommandArtifacts {
+  /** The directory on the host, inside the run's artifact directory. */
+  dir: string;
+  files: CommandArtifact[];
+  /** Entries removed rather than kept: past the size or count limit, or not a regular file (a link, say). */
+  dropped?: number;
+  /** The directory could not be read after the command. */
+  unreadable?: string;
+}
+
+/**
+ * What one command did, recorded as `command` evidence. The executor writes the fields in the order a reader of
+ * a failure needs them, so a bounded view of the record shows the outcome, the artifacts and the output before the
+ * argv.
+ */
 export interface CommandOutcome {
   id: string;
   argv: string[];
@@ -62,6 +110,8 @@ export interface CommandOutcome {
   spawnError?: string;
   /** Tail of the file named by `GRAPHLOOM_REPORT_FILE`, when the command wrote one. */
   report?: { text: string; truncated: boolean };
+  /** The files the command saved to `GRAPHLOOM_ARTIFACT_DIR`, when it saved any. */
+  artifacts?: CommandArtifacts;
 }
 
 export function commandSucceeded(outcome: CommandOutcome): boolean {
@@ -108,7 +158,7 @@ export function commandInputProblem(v: unknown): string | undefined {
     if (o.env === null || typeof o.env !== "object" || Array.isArray(o.env)) return "env: must be an object of string values";
     for (const [name, value] of Object.entries(o.env)) {
       if (!ENV_NAME.test(name)) return `env.${name}: name must match ${ENV_NAME.source}`;
-      if (name === REPORT_FILE_ENV) return `env.${name}: reserved, the executor sets it`;
+      if (name === REPORT_FILE_ENV || name === ARTIFACT_DIR_ENV) return `env.${name}: reserved, the executor sets it`;
       if (typeof value !== "string") return `env.${name}: must be a string`;
     }
   }
@@ -155,7 +205,7 @@ export const COMMAND_INPUT_SHAPE = {
         type: "object",
         propertyNames: { pattern: ENV_NAME.source },
         additionalProperties: { type: "string" },
-        description: `Not ${REPORT_FILE_ENV}.`,
+        description: `Not ${REPORT_FILE_ENV} or ${ARTIFACT_DIR_ENV}.`,
       },
     },
   },
@@ -187,8 +237,10 @@ export function createCommandExecutor(): ExecutorDefinition<CommandInput> {
       }
       const failed = outcomes.filter((o) => !commandSucceeded(o));
       const skipped = input.commands.length - outcomes.length;
+      // A stopped command did not finish: the job failed, and still reports what it had (its output tails), which a
+      // runner keeps for a job stopped at its wall clock only from a failed result.
       return {
-        status: "ok",
+        status: outcomes.some((o) => o.aborted) ? "failed" : "ok",
         summary:
           failed.length === 0 && skipped === 0
             ? `${outcomes.length} command(s) succeeded`
@@ -346,6 +398,10 @@ function describeFailure(o: CommandOutcome): string {
 async function runCommand(spec: CommandSpec, extraEnv: Record<string, string>, ctx: ExecutorContext): Promise<CommandOutcome> {
   const reportFile = path.join(ctx.artifactDir, "reports", ctx.operationId, `${spec.id}.out`);
   await mkdir(path.dirname(reportFile), { recursive: true });
+  // Inside the run's artifact directory, which a confined job may write (bwrap binds it; the docker wrapper mounts it).
+  const artifactDir = path.join(ctx.artifactDir, "reports", ctx.operationId, `${spec.id}.artifacts`);
+  await rm(artifactDir, { recursive: true, force: true });
+  await mkdir(artifactDir, { recursive: true });
   const started = Date.now();
   const stdout = new Tail(OUTPUT_TAIL_BYTES);
   const stderr = new Tail(OUTPUT_TAIL_BYTES);
@@ -366,7 +422,7 @@ async function runCommand(spec: CommandSpec, extraEnv: Record<string, string>, c
         cwd: ctx.worktreePath,
         // A command is the repository's own code: it never sees the variables that
         // configure a rehearsal's stand-ins (they would make its tests run as if a scenario were set).
-        env: { ...withoutRehearsalEnv(process.env), ...extraEnv, [REPORT_FILE_ENV]: reportFile },
+        env: { ...withoutRehearsalEnv(process.env), ...extraEnv, [REPORT_FILE_ENV]: reportFile, [ARTIFACT_DIR_ENV]: artifactDir },
         stdio: ["ignore", "pipe", "pipe"],
         // Its own process group, so a stop reaches everything the command started.
         detached: true,
@@ -377,6 +433,7 @@ async function runCommand(spec: CommandSpec, extraEnv: Record<string, string>, c
     }
     let settled = false;
     let killTimer: NodeJS.Timeout | undefined;
+    let reportTimer: NodeJS.Timeout | undefined;
     const terminate = () => {
       if (child.pid === undefined || killTimer !== undefined) return;
       signalGroup(child.pid, "SIGTERM");
@@ -389,6 +446,13 @@ async function runCommand(spec: CommandSpec, extraEnv: Record<string, string>, c
     const onAbort = () => {
       aborted = true;
       terminate();
+      // Report what the command printed even when it is slow to go (a cleanup trap on TERM, a stuck descendant):
+      // its group has had SIGKILL by then, and the job's containment ends whatever is left.
+      reportTimer = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        settle({ exitCode: child.exitCode, signal: child.signalCode });
+      }, ABORT_REPORT_MS);
     };
     ctx.signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
@@ -400,6 +464,7 @@ async function runCommand(spec: CommandSpec, extraEnv: Record<string, string>, c
       clearTimeout(timer);
       ctx.signal?.removeEventListener("abort", onAbort);
       if (killTimer !== undefined) clearTimeout(killTimer);
+      if (reportTimer !== undefined) clearTimeout(reportTimer);
       resolve(value);
     };
     child.once("error", (err) => settle({ exitCode: null, signal: null, spawnError: err.message }));
@@ -431,19 +496,78 @@ async function runCommand(spec: CommandSpec, extraEnv: Record<string, string>, c
   });
 
   const report = await readTail(reportFile, REPORT_TAIL_BYTES);
+  const artifacts: CommandArtifacts | undefined = await keepArtifacts(artifactDir).catch((err: unknown) => ({
+    dir: artifactDir,
+    files: [],
+    unreadable: err instanceof Error ? err.message : String(err),
+  }));
   return {
     id: spec.id,
-    argv: spec.argv,
     exitCode: result.exitCode,
     signal: result.signal,
     timedOut,
     aborted,
     durationMs: Date.now() - started,
-    stdoutTail: stdout.text(),
-    stderrTail: stderr.text(),
     ...(result.spawnError !== undefined ? { spawnError: result.spawnError } : {}),
+    ...(artifacts !== undefined ? { artifacts } : {}),
+    stderrTail: stderr.text(),
+    stdoutTail: stdout.text(),
     ...(report !== undefined ? { report } : {}),
+    argv: spec.argv,
   };
+}
+
+/**
+ * The files a command left in its artifact directory, bounded: regular files in path order are kept up to
+ * MAX_ARTIFACT_FILES and MAX_ARTIFACT_BYTES, and everything else (the rest, links, sockets) is removed, so what
+ * stays is what the evidence cites. Undefined, and the directory removed, when the command saved nothing.
+ */
+async function keepArtifacts(dir: string): Promise<CommandArtifacts | undefined> {
+  const found: Array<{ rel: string; bytes: number }> = [];
+  const drop: string[] = [];
+  const walk = async (rel: string): Promise<void> => {
+    const entries = await readdir(path.join(dir, rel), { withFileTypes: true });
+    for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      const child = rel === "" ? entry.name : `${rel}/${entry.name}`;
+      if (entry.isDirectory()) await walk(child);
+      else if (entry.isFile()) found.push({ rel: child, bytes: (await lstat(path.join(dir, child))).size });
+      else drop.push(child);
+    }
+  };
+  await walk("");
+  if (found.length === 0 && drop.length === 0) {
+    await rm(dir, { recursive: true, force: true });
+    return undefined;
+  }
+  const files: CommandArtifact[] = [];
+  let total = 0;
+  let tails = 0;
+  for (const { rel, bytes } of found) {
+    if (files.length >= MAX_ARTIFACT_FILES || total + bytes > MAX_ARTIFACT_BYTES) {
+      drop.push(rel);
+      continue;
+    }
+    total += bytes;
+    const file = path.join(dir, rel);
+    const sha256 = await digestFile(file);
+    const tail = tails < ARTIFACT_TAILS_BYTES ? await readTail(file, Math.min(ARTIFACT_TAIL_BYTES, ARTIFACT_TAILS_BYTES - tails)) : undefined;
+    const text = tail !== undefined && !tail.text.includes("\u0000") ? tail : undefined;
+    if (text !== undefined) tails += Buffer.byteLength(text.text);
+    files.push({ path: rel, bytes, sha256, ...(text !== undefined ? { tail: text.text, ...(text.truncated ? { truncated: true } : {}) } : {}) });
+  }
+  for (const rel of drop) await rm(path.join(dir, rel), { recursive: true, force: true });
+  return { dir, files, ...(drop.length > 0 ? { dropped: drop.length } : {}) };
+}
+
+async function digestFile(file: string): Promise<string> {
+  const hash = createHash("sha256");
+  const handle = await open(file, "r");
+  try {
+    for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk as Buffer);
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+  return hash.digest("hex");
 }
 
 function groupAlive(pid: number): boolean {
