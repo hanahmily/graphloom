@@ -83,7 +83,7 @@ export interface PendingDispatch {
    */
   retry?: { attempt: number; limit: number; graphCorrectionTrial: boolean; supervisorWorkDispatch: boolean; reason?: string; timeoutChain?: string };
   /** Set when this dispatch re-runs a requirement's check (`PendingRecheck`); its stage is validated once it settles. */
-  recheck?: RecheckRequest;
+  recheck?: RecheckRequest & { confined: boolean };
 }
 
 /**

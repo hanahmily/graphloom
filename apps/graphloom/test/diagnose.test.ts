@@ -65,7 +65,7 @@ interface Fake {
 }
 
 /** Stand-in kubectl and docker: `config view` prints the file it is given; the rest answer from `containers` and `outputs`. */
-function fakeExec(containers: ReturnType<typeof container>[], outputs: { kubectl?: string; docker?: string } = {}): Fake {
+function fakeExec(containers: ReturnType<typeof container>[], outputs: { kubectl?: string; docker?: string; nodes?: Record<string, string[]> } = {}): Fake {
   const calls: Fake["calls"] = [];
   const ok = (stdout: string): ExecResult => ({ exitCode: 0, signal: null, timedOut: false, stdout, stderr: "" });
   const exec: DiagnoseExec = async (file, args) => {
@@ -73,6 +73,11 @@ function fakeExec(containers: ReturnType<typeof container>[], outputs: { kubectl
     const config = at >= 0 ? args[at + 1] : undefined;
     calls.push({ file, args: [...args], ...(config !== undefined ? { kubeconfig: await readFile(config, "utf8") } : {}) });
     if (file === "kubectl" && args[0] === "config") return ok(await readFile(config!, "utf8"));
+    if (file === "kubectl" && args[0] === "get" && args[1] === "nodes") {
+      // The cluster answers only credentials it issued: here, the contexts `nodes` lists.
+      const nodes = outputs.nodes?.[args[args.indexOf("--context") + 1]!];
+      return nodes === undefined ? { exitCode: 1, signal: null, timedOut: false, stdout: "", stderr: "error: You must be logged in to the server (Unauthorized)" } : ok(nodes.map((n) => `node/${n}\n`).join(""));
+    }
     if (file === "kubectl") return ok(outputs.kubectl ?? "NAME        READY   STATUS             RESTARTS\nmock-agent  0/1     CrashLoopBackOff   4\n");
     if (file === "docker" && args[0] === "ps" && args.includes("-aq")) return ok(containers.map((c) => c.Id).join("\n"));
     if (file === "docker" && args[0] === "inspect" && args[1] === "--type") {
@@ -203,19 +208,24 @@ describe("the diagnostic executor on the run's own cluster and containers", () =
     expect(fake.calls).toEqual([]);
   });
 
-  it("reads only the run's own containers: GraphLoom's label, its kind cluster's nodes, a mount inside the run", async () => {
-    const { ctx, worktreePath } = await runDirs();
+  it("reads only the run's own containers: GraphLoom's label, its authenticated kind cluster's nodes, a mount inside the run", async () => {
+    // The run wrote two kubeconfigs: its own cluster's, and one naming another cluster (and port) it holds no credentials for.
+    const { ctx, worktreePath } = await runDirs({
+      "checkouts/op-1/.build/gl-1/kubeconfig": kubeconfig("obs-gl-1"),
+      "scratch/kubeconfig": kubeconfig("other", "https://127.0.0.1:5432"),
+    });
     const containers = [
       container("aaaaaaaaaaaa", "gl-job", { labels: { "graphloom.run": RUN_ID } }),
       container("bbbbbbbbbbbb", "obs-gl-1-control-plane", { labels: { "io.x-k8s.kind.cluster": "obs-gl-1" }, port: "18143" }),
       container("cccccccccccc", "builder", { mounts: [path.join(worktreePath, "src")] }),
-      container("dddddddddddd", "someone-elses-db", { labels: { "graphloom.run": "another-run", "io.x-k8s.kind.cluster": "other" } }),
+      container("dddddddddddd", "someone-elses-db", { labels: { "graphloom.run": "another-run" }, port: "5432", mounts: [path.join(worktreePath, "src")] }),
+      container("eeeeeeeeeeee", "other-control-plane", { labels: { "io.x-k8s.kind.cluster": "other" }, port: "5432" }),
     ];
-    const fake = fakeExec(containers);
+    const fake = fakeExec(containers, { nodes: { "kind-obs-gl-1": ["obs-gl-1-control-plane"] } });
     const inventory = await run(fake, { tool: "inventory" }, ctx);
     expect((inventory.diagnose.containers as Array<{ name: string; why: string }>).map((c) => [c.name, c.why])).toEqual([
       ["gl-job", `label graphloom.run=${RUN_ID}`],
-      ["obs-gl-1-control-plane", "node of kind cluster obs-gl-1, named by a run kubeconfig"],
+      ["obs-gl-1-control-plane", "node obs-gl-1-control-plane of kind cluster obs-gl-1, which the run's kubeconfig authenticates to"],
       ["builder", `mounts ${path.join(worktreePath, "src")}, inside the run's directories`],
     ]);
 
@@ -229,6 +239,8 @@ describe("the diagnostic executor on the run's own cluster and containers", () =
     expect(logs.diagnose).toMatchObject({ exitCode: 0, container: { name: "obs-gl-1-control-plane" } });
 
     const before = fake.calls.length;
+    const unauthenticated = await run(fake, { tool: "docker", verb: "inspect", target: "other-control-plane" }, ctx);
+    expect(unauthenticated.diagnose.refused).toMatch(/other-control-plane is not a container or image of this run/);
     const foreign = await run(fake, { tool: "docker", verb: "logs", target: "someone-elses-db" }, ctx);
     expect(foreign.diagnose.refused).toMatch(/someone-elses-db is not a container of this run/);
     const image = await run(fake, { tool: "docker", verb: "inspect", target: "postgres:16" }, ctx);

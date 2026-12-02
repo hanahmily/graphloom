@@ -30,13 +30,14 @@ import {
   type RecheckRequest,
 } from "./state.js";
 
-/** A job a recheck may run again: a read-only command job without tools or a continuation, other than a diagnostic one. */
+/** A job a recheck may run again: a read-only command job without tools or a continuation, never a diagnostic one (by purpose or executor). */
 export function isCheckJob(job: JobSpec): boolean {
   return (
     job.kind === "command" &&
     job.readOnly === true &&
     job.tools === undefined &&
     job.continueFrom === undefined &&
+    job.purpose !== "diagnostic" &&
     job.executor?.id !== BUILTIN_DIAGNOSE_EXECUTOR_ID
   );
 }

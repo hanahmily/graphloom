@@ -934,10 +934,14 @@ recorded as evidence that says so.
   checked copy, never the run's file again, with `--request-timeout=20s` and a
   cache directory of its own.
 - **The run's containers.** A container GraphLoom labelled `graphloom.run=<run
-  id>` (a docker confinement's), a node of a kind cluster a run kubeconfig names
-  (`io.x-k8s.kind.cluster`, or the loopback port its API server publishes), or
-  one that mounts a path inside the run's directories. Their images are the
-  run's images. Nothing else is listed, inspected or read.
+  id>` (a docker confinement's), a node of a kind cluster
+  (`io.x-k8s.kind.cluster`) that a run kubeconfig's own credentials open and
+  that lists the node itself (`kubectl get nodes` with them), or one that mounts
+  a path inside the run's directories; never one GraphLoom labelled for another
+  run. A kubeconfig the run (or the supervisor's own job) wrote proves nothing by
+  naming a cluster or a port: only working credentials do, which give no more
+  than the run already holds. Their images are the run's images. Nothing else
+  is listed, inspected or read.
 - **Bounded and recorded.** Each program runs without a shell with a 30-second
   timeout and at most 4 MiB of output read; the job's evidence (kind `other`,
   payload `diagnose`) records the argv, exit, duration and the last 32 KiB of
@@ -960,7 +964,7 @@ third identical proposal is refused. A **recheck** runs the requirement's check
 again instead:
 
 - **What runs.** The newest read-only command job (`kind: "command"`,
-  `readOnly: true`, no tools; never a diagnostic job) settled in the stage that
+  `readOnly: true`, no tools; never a `diagnostic`-purpose or diagnostic-executor job) settled in the stage that
   declares the requirement, dispatched again unchanged on the current candidate
   (a `checkout` of the candidate is made afresh), under a new operation id, with
   its executor pin resolved again against the run's pins and confined as it
@@ -986,7 +990,9 @@ again instead:
   or edge, charged as a job (its checkout's environment setup as another, as for
   any checkout job), with every budget and admission rule of a dispatch. A rerun
   that records new evidence changes the progress mark, so it is not a repeat; one
-  whose evidence repeats byte for byte is.
+  whose evidence repeats byte for byte is. A recheck whose dispatch a stop or
+  crash cut off (or a managed yield held before it ran) is queued again when its
+  pending dispatch is reconciled, so the resume still runs it first.
 - **Shown.** `graphloom inspect` lists `recheckable` (each requirement with the
   job a recheck would run), `pendingRecheck` and `rechecks` (what each did: the
   job, its evidence, the validation); each is also a remedy record, which

@@ -3019,7 +3019,7 @@ async function prepareDispatch(
       ...(notBefore !== undefined ? { notBefore } : {}),
       ...(session !== undefined ? { session } : {}),
       ...(retry !== undefined ? { retry: { ...retry } } : {}),
-      ...(recheck !== undefined ? { recheck: { ...recheck.request } } : {}),
+      ...(recheck !== undefined ? { recheck: { ...recheck.request, confined: recheck.confined } } : {}),
     },
     current: { stageId: job.stageId, attempt: state.current.attempt },
     stageAttempts: { ...state.stageAttempts, [job.stageId]: Math.max(state.stageAttempts?.[job.stageId] ?? 0, state.current.attempt) },

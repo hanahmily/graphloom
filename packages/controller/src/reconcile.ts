@@ -74,7 +74,7 @@ export async function reconcilePendingDispatch(
     const { pendingDispatch: _p, ...rest } = state;
     void _p;
     return {
-      state: { ...rest, outstanding: state.outstanding.filter((o) => o.operationId !== opId) },
+      state: { ...rest, ...requeuedRecheck(state, pending), outstanding: state.outstanding.filter((o) => o.operationId !== opId) },
       settled: true,
       reason: `pending ${opId} cleared: read-only ${job.purpose} job has no effect to reconcile; retry allowed`,
     };
@@ -107,12 +107,28 @@ function dropWaitingDispatch(state: DurableRunState, pending: PendingDispatch): 
     // An unstarted controller retry is queued again, so resume runs it
     // instead of asking the graph or supervisor what to do next.
     ...(pending.retry !== undefined ? { executorRetry: { job: pending.job, ...pending.retry } } : {}),
+    ...requeuedRecheck(state, pending),
     outstanding: state.outstanding.filter((o) => o.operationId !== pending.operationId),
     budgets: { ...state.budgets, waitMs: (state.budgets.waitMs ?? 0) + unspent },
     ...(executorId !== undefined && pending.notBefore !== undefined
       ? { executorRetryAt: { ...state.executorRetryAt, [executorId]: pending.notBefore } }
       : {}),
   };
+}
+
+/**
+ * A recheck's dispatch that never ran, or was cut off, is queued again: the
+ * recheck it carries is the operator's or the supervisor's request, which the
+ * resume must still honour instead of asking the graph or supervisor anew.
+ */
+function requeuedRecheck(state: DurableRunState, pending: PendingDispatch): Pick<DurableRunState, "pendingRecheck"> | Record<string, never> {
+  const recheck = pending.recheck;
+  if (recheck === undefined || state.pendingRecheck !== undefined) return {};
+  const { confined, ...request } = recheck;
+  // The pin's digest resolves again when the recheck is dispatched.
+  const job: JobSpec = { ...pending.job };
+  if (job.executor !== undefined) job.executor = { id: job.executor.id, ...(job.executor.version !== undefined ? { version: job.executor.version } : {}) };
+  return { pendingRecheck: { ...request, confined, job } };
 }
 
 function resetWriterFlags(privateState: string | undefined): string | undefined {

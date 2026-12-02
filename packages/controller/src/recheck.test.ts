@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  BUILTIN_DIAGNOSE_EXECUTOR_ID,
   createScriptedGraph,
   dispatch,
   observe,
@@ -27,6 +28,9 @@ import {
 import { createScriptedRunner, type JobContext, type ScriptedJobHandler } from "@graphloom/runner";
 import { createScriptedSupervisor, type SupervisorInput, type SupervisorProposal } from "@graphloom/supervisor";
 import { createController, loadRunState } from "./index.js";
+import { recordCheckJob } from "./recheck.js";
+import { reconcilePendingDispatch } from "./reconcile.js";
+import type { DurableRunState } from "./state.js";
 import { HELLO_VERSION } from "./testing/hello-version.js";
 
 const execFileAsync = promisify(execFile);
@@ -342,3 +346,30 @@ async function makeEnv(): Promise<{ taskPath: string; stateRoot: string }> {
   await writeFile(taskPath, `graph: hello\nrepo: ./test-repo\nrequest: |\n  Create GREETING.txt.\n`, "utf8");
   return { taskPath, stateRoot: path.join(taskDir, "state") };
 }
+
+describe("which jobs a recheck runs again, and a recheck a stop interrupted", () => {
+  it("keeps read-only command checks, never a diagnostic one by purpose or executor", () => {
+    const base = { checkJobs: [] } as unknown as DurableRunState;
+    const keep = (job: JobSpec) => recordCheckJob(base, { job, operationId: "op-1", confined: false, evidenceRefs: [] }).checkJobs ?? [];
+    expect(keep(E2E_JOB)).toHaveLength(1);
+    expect(keep({ ...E2E_JOB, purpose: "diagnostic" })).toEqual([]);
+    expect(keep({ ...E2E_JOB, executor: { id: BUILTIN_DIAGNOSE_EXECUTOR_ID } })).toEqual([]);
+    expect(keep({ ...E2E_JOB, readOnly: false, writeScope: ["x"] })).toEqual([]);
+    expect(keep({ ...E2E_JOB, kind: "agent" })).toEqual([]);
+  });
+
+  it("queues a recheck again when its dispatch never ran or was cut off, so the resume still honours it", async () => {
+    const request = { requirementId: "independent-review", stageId: "review", by: "operator" as const, sourceOperationId: "op-3-aa", at: "2026-12-02T00:00:00.000Z" };
+    for (const status of ["waiting", "pending"] as const) {
+      const state = {
+        outstanding: [{ operationId: "op-9-bb", kind: "dispatch", stageId: "review" }],
+        budgets: { jobs: 5 },
+        pendingDispatch: { operationId: "op-9-bb", generation: 2, stageId: "review", status, job: { ...E2E_JOB, executor: { id: "graphloom.command/run", digest: "abc" } }, recheck: { ...request, confined: false } },
+      } as unknown as DurableRunState;
+      const reconciled = await reconcilePendingDispatch(state);
+      expect(reconciled.settled).toBe(true);
+      expect(reconciled.state.pendingDispatch).toBeUndefined();
+      expect(reconciled.state.pendingRecheck).toEqual({ ...request, confined: false, job: { ...E2E_JOB, executor: { id: "graphloom.command/run" } } });
+    }
+  });
+});
