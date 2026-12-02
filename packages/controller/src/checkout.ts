@@ -13,6 +13,7 @@ import type { ExecutorSourceOverride, JobEvidenceItem, JobResult, Runner } from 
 import { cacheKey, dropEntry, environmentInput, isCacheable, outputsBlocked, restoreOutputs, saveOutputs } from "./prepare-cache.js";
 import { candidateChange } from "./worktree.js";
 import { removeTree as removeWritableTree } from "./remove-tree.js";
+import { checkoutFileMode, gitWithCheckoutUmask, mkdirCheckout } from "./tree-modes.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -437,7 +438,7 @@ async function writeSupplied(dir: string, entry: CheckoutWrite): Promise<void> {
     const what = existing.isSymbolicLink() ? "a symbolic link" : existing.isDirectory() ? "a directory" : "a file";
     throw new Error(`cannot write ${rel}: the checkout already has ${what} there`);
   }
-  await mkdir(path.dirname(dst), { recursive: true });
+  await mkdirCheckout(dir, path.dirname(dst));
   // `wx` refuses to follow or replace anything that appeared since the checks.
   await writeFile(dst, entry.content, { encoding: "utf8", flag: "wx", mode: 0o644 });
   await chmod(dst, 0o644);
@@ -605,12 +606,14 @@ async function applyPath(from: string, to: string, rel: string): Promise<void> {
   });
   await rm(dst, { recursive: true, force: true });
   if (stat === undefined) return;
-  await mkdir(path.dirname(dst), { recursive: true });
+  await mkdirCheckout(to, path.dirname(dst));
   if (stat.isSymbolicLink()) {
     await symlink(await readlink(src), dst);
   } else if (stat.isFile()) {
     await copyFile(src, dst);
-    await chmod(dst, stat.mode & 0o777);
+    // As git checks a file out under umask 022: a worktree file an agent wrote under the hub's private
+    // umask must still be readable by an image built from the checkout that runs as another user.
+    await chmod(dst, checkoutFileMode(stat.mode));
   } else {
     throw new Error(`cannot copy ${rel}: not a file or symlink`);
   }
@@ -691,10 +694,18 @@ export function describeFailure(command: CommandOutcomeView): string {
   return tail.length > 0 ? `${command.id}: ${how}: ${tail.slice(0, 300)}` : `${command.id}: ${how}`;
 }
 
+/** Git for a checkout, with umask 022 so what it creates there (the clone, a reverted file) has a clone's modes. */
 async function git(cwd: string, args: string[], input?: string): Promise<string> {
-  const pending = execFileAsync("git", args, { cwd, maxBuffer: 64 * 1024 * 1024 });
+  const command = gitWithCheckoutUmask(args);
+  const pending = execFileAsync(command.file, command.args, { cwd, maxBuffer: 64 * 1024 * 1024 });
   if (input !== undefined) pending.child.stdin?.end(input);
-  return (await pending).stdout;
+  try {
+    return (await pending).stdout;
+  } catch (err) {
+    // A failure names the git command, not the shell that set its umask.
+    if (err instanceof Error) err.message = err.message.replace(`Command failed: ${[command.file, ...command.args].join(" ")}`, `Command failed: git ${args.join(" ")}`);
+    throw err;
+  }
 }
 
 /** Remove a tree, best effort, making read-only directories writable first (Go's module cache marks them so). */

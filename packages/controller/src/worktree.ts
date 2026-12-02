@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { writeScopeAllows } from "@graphloom/sdk";
 import { assertSafeRunId } from "./ids.js";
 import { withDirectoryLock } from "./lock.js";
+import { gitWithCheckoutUmask } from "./tree-modes.js";
 
 const execFileRaw = promisify(execFile);
 const gitCancellation = new AsyncLocalStorage<AbortSignal>();
@@ -75,20 +76,25 @@ export async function createRunWorktree(
       // Intent is durable in the controller binding before this owner mark.
       await execFileAsync("git", ["config", runStateDirKey(branchName), path.resolve(stateDir)], { cwd: repoPath });
       if (tip !== undefined) {
-        await execFileAsync("git", ["worktree", "add", worktreePath, branchName], { cwd: repoPath });
+        await worktreeAdd(repoPath, [worktreePath, branchName]);
         return;
       }
     }
     await mkdir(graphloomRoot, { recursive: true });
     await assertNoSymlinkComponent(repoPath, "graphloom");
-    await execFileAsync(
-      "git",
-      ["worktree", "add", "-b", branchName, worktreePath, pinnedHead],
-      { cwd: repoPath },
-    );
+    await worktreeAdd(repoPath, ["-b", branchName, worktreePath, pinnedHead]);
     await execFileAsync("git", ["config", runStateDirKey(branchName), path.resolve(stateDir)], { cwd: repoPath });
   });
   return { worktreePath, branchName };
+}
+
+/**
+ * `git worktree add` with umask 022 (tree-modes.ts): the run's worktree has a developer's clone's modes even
+ * under the hub's private umask, so a check that builds an image from it can read it as another user.
+ */
+async function worktreeAdd(repoPath: string, args: string[]): Promise<void> {
+  const command = gitWithCheckoutUmask(["worktree", "add", ...args]);
+  await execFileAsync(command.file, command.args, { cwd: repoPath });
 }
 
 /** Reject if any path component under base is a symlink. */

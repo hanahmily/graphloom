@@ -504,6 +504,65 @@ them. Node's `vm`
 is not a security mechanism; do not use it as the isolation claim.
 [Node VM documentation](https://nodejs.org/api/vm.html).
 
+### A command's output and artifacts
+
+The command executor (`graphloom.command/run`, `executors/command/src/run.ts`) records one
+`command` evidence record per command it ran, and every record carries the command's
+`stdoutTail` and `stderrTail` (the last 8 KiB of each), whatever ended it: an exit, its own
+`timeoutMs`, a stop, or the job's wall clock. A stopped command is sent SIGTERM, its process group
+SIGKILL 5 s later, and its outcome is reported at most 8 s after the stop even if a descendant
+still holds its output pipes, within the runner's 10-second stop grace; a job with a stopped command
+is `failed`, so the runner keeps that evidence on a job it stopped at its wall clock (it keeps no
+evidence from a late `ok`). A tail over the externalize threshold reads as `null` in `state.json`
+with the part listed in the record's `externalized` ([Evidence storage](#evidence-storage)); it is
+there, and `get_evidence`, `graphloom inspect` and the plugin's view read it back. The record's fields
+go in the order a reader of a failure needs them: the outcome (`exitCode`, `signal`, `timedOut`,
+`aborted`), the `artifacts`, `stderrTail`, `stdoutTail`, the `report`, and the `argv` last, so a
+bounded view (the supervisor's `get_evidence` shows 8,000 characters) shows the failure before a
+long script.
+
+Output tails are not enough when the evidence of a failure lives elsewhere and is deleted when the
+command ends: a Kubernetes end-to-end check whose cleanup trap deletes its kind cluster also deletes
+the pod logs that name the cause. So each command gets a directory of its own,
+**`GRAPHLOOM_ARTIFACT_DIR`**, empty when it starts:
+
+- **Where.** `<run state>/artifacts/reports/<operation>/<command id>.artifacts/`, beside the
+  command's report file (`GRAPHLOOM_REPORT_FILE`). It is inside the run's artifact directory, which a
+  `bwrap`-confined job may write, and a docker-confined command gets it mounted at the same path
+  (like its report file, the only other host path it may write besides its declared mounts). A
+  command cannot set the variable itself (`env.GRAPHLOOM_ARTIFACT_DIR: reserved`).
+- **Kept and cited.** After the command (also after a timeout or stop) the executor keeps the
+  regular files in it, in path order, up to 200 files and 64 MiB in all, and removes everything else
+  (later files, symbolic links, sockets), so the directory holds exactly what the record cites. The
+  record's `artifacts` is `{ dir, files: [{ path, bytes, sha256, tail?, truncated? }], dropped? }`:
+  each file's path relative to `dir`, its size and SHA-256, and, for text, its last 2 KiB (8 KiB of
+  tails in all per command). A command that saved nothing has no `artifacts`. The files stay with the
+  run's state (deleted with the run) and are not copied anywhere else.
+- **Readable.** The tails reach the supervisor through `get_evidence` like the rest of the record;
+  the whole files are on the host at the cited paths, for the operator.
+
+A check saves what a person would read before its cleanup, for example:
+
+```sh
+out="${GRAPHLOOM_ARTIFACT_DIR:-$PWD/.e2e-artifacts}"; mkdir -p "$out"
+save() {
+  kubectl get jobs,pods -A -o wide > "$out/0-get.txt" 2>&1
+  kubectl get jobs -A -o json > "$out/jobs.json" 2>&1
+  kubectl get pods -A --no-headers -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,PHASE:.status.phase |
+    while read -r ns name phase; do
+      case "$phase" in Running|Succeeded) continue ;; esac
+      kubectl -n "$ns" describe pod "$name" > "$out/$ns.$name.describe.txt" 2>&1
+      kubectl -n "$ns" logs "$name" --all-containers --tail=500 > "$out/$ns.$name.log" 2>&1
+    done
+  cp -r test/e2e/output "$out/e2e-output" 2>/dev/null
+}
+trap 'status=$?; [ "$status" -ne 0 ] && save; cleanup; exit "$status"' EXIT
+```
+
+The record carries text tails in file-name order until 8 KiB is spent, so name the summary to sort
+first (`0-get.txt` above). The command executor's digest changes with this behavior, so an existing
+run gets it with `graphloom resume --update-executors`.
+
 ## 4. Public interface and process protocol
 
 The SDK is a small public package. The following is an interface sketch; referenced
@@ -1193,6 +1252,19 @@ uncommitted source changes are not copied. Branch/worktree registration uses
 shared Git metadata under a per-repository lock. Retain the run worktree on
 success, stop, and failure. Missing/mismatched worktrees stop resume; never silently
 recreate or reset them. External edits require assessment and invalidate evidence.
+
+The run's worktree and every job's checkout (`<state>/checkouts/<operation>`) get the file
+modes of a developer's clone, whatever the controller's umask: the run hub's service runs
+with `UMask=0077` so the state it writes stays private, but an image a check builds from a
+checkout and runs as another user (a distroless `65532`, say) must still read its sources.
+So `git worktree add`, and every git command that builds a checkout (clone, checkout,
+revert patch), run under umask 022 (`packages/controller/src/tree-modes.ts`); a changed
+file copied in from the worktree gets git's mode for it (0755 when its owner may execute
+it, else 0644, though an agent wrote it 0600), and so does a file the job supplies
+(`checkout.write`); directories the controller adds are 0755. The state directory and its
+`checkouts/` directory keep mode 0700, so the opened-up tree is reachable only by the
+operator's own user and by what it builds. Files a job's own commands create follow the
+umask they inherit; a check that hands them to another user sets `umask 022` itself.
 
 Jobs exchange explicit immutable artifacts and the admitted workspace revision
 through the controller. Agents return a typed result envelope containing run/job
