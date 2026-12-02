@@ -7,14 +7,17 @@ byte-identical copy in its own `src/kit/`, so the copy is inside the plugin's
 manifest digest and a qualified repair in one plugin's run cannot change another
 plugin.
 
-Consumers: `pr-review` (`examples/plugins/pr-review/src/kit/`) and `pr-design-review`
-(`examples/plugins/pr-design-review/src/kit/`).
+Consumers: `pr-review` (`examples/plugins/pr-review/src/kit/`), `pr-design-review`
+(`examples/plugins/pr-design-review/src/kit/`) and, since issue-fix 0.23.0, `issue-fix`
+(`examples/plugins/issue-fix/src/kit/`), which so far uses only the shared review
+profile (`projectreview.ts`).
 
 ## Changing the kit
 
 1. Edit `src/` here, never a plugin's `src/kit/` copy.
-2. Copy it into each consumer: `npm run vendor -w @graphloom/plugin-pr-review` and
-   `npm run vendor -w @graphloom/plugin-pr-design-review`
+2. Copy it into each consumer: `npm run vendor -w @graphloom/plugin-pr-review`,
+   `npm run vendor -w @graphloom/plugin-pr-design-review` and
+   `npm run vendor -w @graphloom/plugin-issue-fix`
    (runs `vendor.mjs`, which replaces the plugin's `src/kit/`).
 3. Rebuild and regenerate each consumer's manifest:
    `npm run build -w <plugin> && npm run manifest -w <plugin>` for each.
@@ -39,6 +42,12 @@ validator sees only a candidate's latest review evidence, so each graph records 
 claim checks once the report is checked, and `reportFlowOf` puts a check a later
 review of the same candidate superseded back from that record, so a reentry to
 Fetch with the candidate unchanged can accept the Report stage again.
+
+The shared review profile (`projectreview.ts`) is read by all three consumers: a
+profile's `projectReview` section (context documents, design document globs, the
+principles file, per-aspect rules) and profile sets (`graphs`, one entry per graph,
+the section said once), which `profileFor(config, graph)` resolves before any
+graph's own keys are read.
 
 Where the two graphs differ, the kit takes a parameter: `parseProfile(config,
 graph)` (each graph accepts the other's keys unread and refuses `rounds`; the

@@ -3401,6 +3401,15 @@ graph over time.
   ([§9.1](#91-where-the-ledger-lives), [§9.3](#93-re-checking-earlier-findings),
   [§9.5](#95-measuring-consistency-across-runs); apache/skywalking-banyandb#1485 had two
   runs on one head whose first, unposted, left nothing for the second).
+- **1.3.0:** the shared review profile. A profile may carry `projectReview` (context
+  documents, design document globs, the principles file and per-aspect rules), which
+  issue-fix reads too, and a config may be a profile set holding every graph's
+  profile with that section said once ([§3.2](#32-profile), [§3.2.2](#322-keys-per-graph);
+  [issue-fix: one shared review
+  profile](design-issue-fix-graph.md#b-one-shared-review-profile-0230)). Its rules go
+  before `review.aspects.<aspect>.rules`, its principles file stands for
+  `questions.principles`, and each aspect reviewer's assignment names its design and
+  context documents. A profile without it reads as before.
 
 **Where 1.0 differs from its design.** The split design (now
 [a pointer](design-pr-review-split.md)) planned a Checks stage when the profile has

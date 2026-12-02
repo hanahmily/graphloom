@@ -18,7 +18,7 @@ import {
 } from "./evidence.js";
 import { benchGateFailures, benchIncomplete, benchPassedReason, parseBenchReport } from "./bench.js";
 import { arbitration, judgeArbiterRun } from "./arbitration.js";
-import { describeFinding, findingById, findingLedger, settledAway } from "./findings.js";
+import { describeFinding, findingById, findingLedger, settledAway, severityWords } from "./findings.js";
 import { describeTest, regressionState } from "./test-first.js";
 import { isUnsettled, issueIdOf } from "./issues.js";
 import { describeCoverage, isBlocking, reviewComplete } from "./ocr.js";
@@ -352,7 +352,7 @@ export const codeReview: Validator = {
     if (waiting.length > 0) return inconclusive(`finding(s) ${waiting.map((f) => issueIdOf(f.id)).join(", ")} await verification`);
     const blocking = ledger.findings.filter((f) => f.state === "confirmed" || f.state === "disputed");
     if (blocking.length > 0) {
-      return failed(`${blocking.length} critical or high finding(s) confirmed or disputed: ${blocking.slice(0, 3).map((f) => describeFinding(f, input.candidateDigest)).join("; ")}`);
+      return failed(`${blocking.length} ${severityWords(blocking)} finding(s) confirmed or disputed: ${blocking.slice(0, 3).map((f) => describeFinding(f, input.candidateDigest)).join("; ")}`);
     }
     // The issues file's rule, which the ledger's implies: no P0 or P1 issue open, reopened, or fixed but not verified.
     const unsettled = ledger.issues.issues.filter(isUnsettled);

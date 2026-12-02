@@ -83,9 +83,13 @@ report, measurements, groundwork, the profile parser, posting a review, the
 `task new` plan) is the review kit, `examples/plugins/review-kit/src`, a plain
 source tree copied byte for byte into each plugin's `src/kit/` (design
 [§14](docs/design-pr-review-graph.md#14-the-review-kit)): edit the kit, never
-a copy, then `npm run vendor -w @graphloom/plugin-pr-review` and
-`npm run vendor -w @graphloom/plugin-pr-design-review` and regenerate both
+a copy, then `npm run vendor -w @graphloom/plugin-pr-review`,
+`npm run vendor -w @graphloom/plugin-pr-design-review` and
+`npm run vendor -w @graphloom/plugin-issue-fix` and regenerate the three
 manifests; each plugin's `kit-drift.test.ts` fails, naming the file, when they differ.
+issue-fix vendors the kit too for the shared review profile (`projectReview`,
+and profile sets holding every graph's profile in one file) that it reads with
+the review graphs ([design](docs/design-issue-fix-graph.md#review-aligned-with-pr-review)).
 
 The `hub-janitor` graph (`examples/plugins/hub-janitor`) is the hub's housekeeping,
 a single-node graph (`housekeeping`: inspect, plan, apply, report as jobs) with no model and no repository (its manifest declares

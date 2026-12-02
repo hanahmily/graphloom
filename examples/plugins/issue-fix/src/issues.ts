@@ -6,7 +6,8 @@ import type { ReviewComment } from "./ocr.js";
 import { clip } from "./review-common.js";
 
 /**
- * The issues file: the run's critical and high code review findings as
+ * The issues file: the run's critical and high code review findings (and the
+ * last discovery round's medium ones) as
  * issues, in `.graphloom/issues.json` in the run's worktree, with a readable
  * `.graphloom/issues.md` beside it.
  *
@@ -118,9 +119,12 @@ export function severityOf(c: Pick<ReviewComment, "severity">): IssueSeverity {
 
 export const SEVERITY_WORD: Record<IssueSeverity, string> = { P0: "critical", P1: "high", P2: "medium", P3: "low" };
 
-/** An issue that keeps the code review requirement from passing: P0 or P1, and not done, dismissed or deferred. */
+/**
+ * An issue that keeps the code review requirement from passing: not done, dismissed or deferred. Every issue is a
+ * tracked finding: P0 or P1, or P2 for a medium finding of the last discovery round, which blocks the same way.
+ */
 export function isUnsettled(i: Issue): boolean {
-  return (i.severity === "P0" || i.severity === "P1") && (i.status === "open" || i.status === "reopened" || i.status === "fixed" || i.status === "design-conflict");
+  return i.severity !== "P3" && (i.status === "open" || i.status === "reopened" || i.status === "fixed" || i.status === "design-conflict");
 }
 
 /** The fixer's argument on an issue it contests, when its last move was that. */

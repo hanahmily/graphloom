@@ -10,6 +10,7 @@
 import { confinementProblem, GRAPH_BUDGET_KEYS, MAX_JOB_TIMEOUT_MS, SUPERVISOR_HARNESSES, type EnvironmentCommand, type GraphBudgetDefaults, type SupervisorPreference } from "@graphloom/sdk";
 import { ASPECTS, isAspect, type Aspect, type RuleEntry } from "./aspects.js";
 import { RESERVED_CHECKS } from "./constants.js";
+import { checkRuleEntries, mergeDocuments, mergeRules, parseProjectReview, profileFor, ProjectReviewError, type ProjectReview } from "./projectreview.js";
 
 export type SectionId = string;
 
@@ -221,6 +222,8 @@ export interface ProfileData {
   privateRepos?: string[];
   harnesses?: Partial<Record<Role, RoleHarness>>;
   review?: { fork?: { maxParentTokens?: number }; aspects?: Partial<Record<Aspect, { rules?: RuleEntry[] }>> };
+  /** The shared review profile (projectreview.ts), which issue-fix reads too. */
+  projectReview?: unknown;
   supervisor?: SupervisorPreference;
   budgets?: GraphBudgetDefaults;
   limits?: Partial<Limits>;
@@ -254,6 +257,11 @@ export interface Profile {
   review: ReviewConfig;
   /** The comment settings (design-pr-review-split §7.2): the footer both graphs append, and the design review's `designPassedNote`. */
   comments: CommentsConfig;
+  /**
+   * The shared review profile as the profile states it (projectreview.ts). Its documents are also in `context` and, for the
+   * design review, `questions.designDocs`; its principles are `questions.principles`; its rules are in `review.rules`.
+   */
+  projectReview: ProjectReview;
 }
 
 /** What a profile's `review` says: the base session's token bound for forking, and each aspect's rule entries over the shipped ones. */
@@ -779,18 +787,7 @@ function checkReview(raw: unknown): ReviewConfig {
       onlyKeys(v as Record<string, unknown>, `review.aspects.${name}`, ["rules"]);
       const list = (v as Record<string, unknown>).rules;
       if (list === undefined) continue;
-      need(Array.isArray(list) && list.length <= 16, `review.aspects.${name}.rules must be a list of at most 16 entries`);
-      const seen = new Set<string>();
-      for (const [i, e] of (list as unknown[]).entries()) {
-        need(isObject(e), `review.aspects.${name}.rules[${i}] must be an object with a path and a rule`);
-        const entry = e as Record<string, unknown>;
-        onlyKeys(entry, `review.aspects.${name}.rules[${i}]`, ["path", "rule"]);
-        need(isString(entry.path) && !(entry.path as string).startsWith("/") && !(entry.path as string).split("/").includes("..") && !/[\n\u0000]/.test(entry.path as string), `review.aspects.${name}.rules[${i}].path must be a repository-relative glob`);
-        need(isString(entry.rule) && (entry.rule as string).length <= 2_000, `review.aspects.${name}.rules[${i}].rule must be text of at most 2,000 characters`);
-        need(!seen.has(entry.path as string), `review.aspects.${name}.rules has the path ${JSON.stringify(entry.path)} twice`);
-        seen.add(entry.path as string);
-        rules[name as Aspect].push({ path: entry.path as string, rule: entry.rule as string });
-      }
+      rules[name as Aspect].push(...checkRuleEntries(list, `review.aspects.${name}.rules`));
     }
   }
   return out;
@@ -801,6 +798,7 @@ export function parseProfile(config: unknown, graph: ProfileGraph = "pr-review")
   try {
     return parseFor(config, graph);
   } catch (err) {
+    if (err instanceof ProjectReviewError) throw new ProfileError(err.message, graph);
     if (err instanceof ProfileError && graph !== "pr-review") throw new ProfileError(err.detail, graph);
     throw err;
   }
@@ -813,12 +811,13 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
   const design = graph === "pr-design-review";
   if (config === undefined) throw new ProfileError("the task names no profile: set config: to a profile JSON file in the task file");
   need(isObject(config), "the config must be a JSON object");
-  const p = config as Record<string, unknown>;
+  // A profile set gives each graph its own entry, with the set's shared review profile.
+  const p = profileFor(config, graph) as Record<string, unknown>;
   need(p.rounds === undefined, ROUNDS_GONE);
   for (const key of design ? [] : Object.keys(p)) {
     if (LATER_FIELDS[key] !== undefined) throw new ProfileError(`${key} is not supported in this version: it belongs to ${LATER_FIELDS[key]}`);
   }
-  const common = ["name", "description", "project", "baseBranch", "issues", "environment", "report", "symbols", "questions", "metrics", "context", "privateRepos", "harnesses", "supervisor", "budgets", "limits", "agent"];
+  const common = ["name", "description", "project", "baseBranch", "issues", "environment", "report", "symbols", "questions", "metrics", "context", "projectReview", "privateRepos", "harnesses", "supervisor", "budgets", "limits", "agent"];
   onlyKeys(p, "", design ? [...common, "comments", ...REVIEW_ONLY_KEYS] : [...common, "comments", "review"]);
   need(isString(p.name), "name is required");
   need(typeof p.description === "undefined" || isString(p.description), "description must be text");
@@ -861,10 +860,16 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
   }
   // The design review measures statically only (design-pr-review-split §3.4): coverage, mutation and the sandbox are pr-review keys, accepted unread.
   const metrics: MetricsConfig = design ? { ...checkMetrics(without(p.metrics, ["coverage", "mutation", "sandbox"]), { generated: [], coverage: false, mutation: { enabled: false }, files: {} }), coverage: false, mutation: { enabled: false }, staticOnly: true } : checkMetrics(p.metrics, { generated: [], coverage: true, mutation: { enabled: true }, files: {} });
-  const context = checkContext(p.context);
+  const shared = parseProjectReview(p.projectReview);
+  // The shared section's documents join the graph's own; its principles file stands for questions.principles, never beside it.
+  need(questions.principles === undefined || shared.principles === undefined, "questions.principles and projectReview.principles both name a principles file: name it once, in projectReview");
+  questions = { ...questions, ...(shared.principles !== undefined ? { principles: { ...shared.principles } } : {}), designDocs: design ? [...new Set([...questions.designDocs, ...shared.designDocs])] : [] };
+  const context = mergeDocuments(checkContext(p.context), shared.context);
   need(p.privateRepos === undefined || (isStrings(p.privateRepos) && (p.privateRepos as string[]).every((r) => REPO_NAME.test(r))), 'privateRepos must be a list of "owner/name"');
   const { roles, settings: roleSettings } = checkRoles(p.harnesses, graph);
-  const review = checkReview(design ? undefined : p.review);
+  const own = checkReview(design ? undefined : p.review);
+  // The design review accepts the rules unread, as it does review.aspects.
+  const review: ReviewConfig = design ? own : { ...own, rules: mergeRules(shared.rules, own.rules) };
   const comments = checkComments(p.comments, graph);
   const budgets = checkBudgets(p.budgets);
   const supervisorPreference = checkSupervisor(p.supervisor);
@@ -911,6 +916,7 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
     ...(agentTimeoutMs !== undefined ? { agentTimeoutMs } : {}),
     review,
     comments,
+    projectReview: shared,
   };
 }
 

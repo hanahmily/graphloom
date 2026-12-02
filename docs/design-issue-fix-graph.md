@@ -42,6 +42,7 @@ Version 0.20.0, 2026-11-30, adds [Triage](#looping-listing-built-in-0190-triage-
 Version 0.21.0, 2026-12-01, makes design conflicts reach the arbiter: a design-conflict handover leads with its instruction (enter Arbitrate) and offers Arbitrate as required before a stop, Arbitrate is entered only on that offer ([topology §5.6](design-graph-topology.md#56-offers-when-a-node-may-be-entered-and-an-entry-required-before-a-stop)), and the verifier is given the plan's acceptance items and the pinned issue text ([the supervisor judges](#when-the-graph-hands-a-design-conflict-to-the-supervisor), [verifying findings](#verifying-findings)). The topology is unchanged, so a 0.20 run may move onto it with `--update-plugin`.
 Version 0.21.1, 2026-12-01, checks before a run that the profile's documents in the target repository (its `issues.context` files and a principles file read at the base) exist at the base commit: an environment check, `context-documents`, that `graphloom check`, `graphloom doctor --task` and the hub's preflight run, naming each missing document and the commit ([context documents](#context-documents)). The topology is unchanged.
 Version 0.22.0, 2026-12-02, adds the optional profile section [`toolchains`](#what-is-generic-and-what-the-profile-supplies): the exact Go, Node, Java, kind, Helm and kubectl versions the repository needs, which `describe` declares as `GraphDefinition.toolchains` and every run resolves through the operator's toolchains config and pins at intake ([per-run toolchains §2](design-toolchains.md#2-declaration-the-task-file-and-the-graph)). The graph is unchanged.
+Version 0.23.0, 2026-12-02, begins [aligning the review with pr-review](#review-aligned-with-pr-review): the shared review profile `projectReview`, which pr-review and pr-design-review read too, and profile sets that hold every graph's profile in one file ([B](#b-one-shared-review-profile-0230); issue-fix now vendors the review kit), and medium findings verified and fixed in the last discovery round instead of dropped ([C](#c-medium-findings-in-the-last-discovery-round-0230)). Nothing pinned changes, so a 0.22 run may move onto it with `--update-plugin`.
 
 ## Purpose
 
@@ -87,6 +88,7 @@ The profile supplies, as data:
 | `planning` | `reach` (the reach question for the plan), optional `e2e` (what `needsE2E` means) and optional `notes` (guidance the planner and implementer both get) | Go lifecycle wording, Kind tests, no notes | TypeScript lifecycle wording, live-provider tests, [enhancement issues](#enhancement-issues) |
 | `implementation` | `conventions`, optional `selfCheck` (cheap commands the implementer runs and reports in `selfChecks` before returning ready; the graph still runs its own checks), optional `checks` (what the implementer is told is checked; generated from the commands when absent) and `cleanCheckHint` | `run.Go`, `make format` | AGENTS.md rules; generated checks text |
 | `review` | `language`, `testFiles` and `rules`: the extra "what does the change break" rule | the Go rule | the same questions for TypeScript: resume, AbortSignal, rejected promises, locks, persisted state and wire formats, plugin notions in the controller |
+| `projectReview` | Optional shared review profile (since 0.23.0): `context` documents (pinned with `issues.context`), `designDocs` globs, the `principles` file (instead of `review.principles`) and per-aspect `rules`, which pr-review and pr-design-review read too; a config may also be a profile set ([one shared review profile](#b-one-shared-review-profile-0230)) | none | none |
 | `pullRequest` | `checklist` after the title, `footer` (`{issue}` becomes the reference), optional `e2eNote`, and optional `reference` (`{ "style": "implements", "subject": "..." }`: the commit and the pull request say "Implements <subject> <issue title>" and carry no reference to the issues repository; the footer may not use `{issue}`) | BanyanDB's template | a short checklist and `Fixes {issue}.` |
 | `harnesses` | Optional `implementer`, `reviewer`, `verifier`; the verifier must differ from the reviewer | Claude Code, Codex, Claude Code | same |
 | `supervisor` | Optional supervisor preference: `harnesses` (an order of `pi`, `claude-code`, `codex`), optional `models` hints per harness, optional `required`. `describe` declares it as `GraphDefinition.supervisor`; the CLI resolves it against the operator's enabled harnesses and pins one at intake ([supervisor harnesses §7](design-supervisor-harnesses.md#7-selection-and-pinning); since 0.16.0). Independent of `harnesses` | `pi`, `claude-code`, `codex` | same |
@@ -348,7 +350,8 @@ open finding it was shown: `resolved`, `still_present` or `withdrawn` (never a
 defect), with a reason. A comment that names an open finding counts as
 `still_present` for it. A pass that leaves an open finding without a status is
 incomplete. Only critical and high comments, and comments without a severity,
-become findings.
+become findings, and, since 0.23.0, medium comments of the last discovery
+round ([C](#c-medium-findings-in-the-last-discovery-round-0230)).
 
 | Finding | Pass says | Result |
 |---|---|---|
@@ -657,7 +660,9 @@ all raised from round 4 on, would have been follow-ups. A run that adopts the
 rule after round 3 rebuilds its ledger under it: high comments it first
 raised in round 4 or later become follow-ups, even ones already confirmed.
 
-Medium and low comments are unchanged. The requirement statement, the
+Medium and low comments are unchanged, except that since 0.23.0 the last
+discovery round (round 3) tracks medium comments as findings
+([C](#c-medium-findings-in-the-last-discovery-round-0230)). The requirement statement, the
 validator binding and the private state are unchanged, so a running run can
 adopt the rule with `resume --update-plugin`.
 

@@ -9,6 +9,7 @@ import type { Issue } from "./evidence.js";
 import { ISSUES_DIR } from "./issues.js";
 import { issueRef, type Profile } from "./profile.js";
 import { clip, PRIOR_STATUSES, type PriorStatus } from "./review-common.js";
+import { ASPECTS } from "./kit/aspects.js";
 
 export { clip, PRIOR_STATUSES, type PriorStatus } from "./review-common.js";
 
@@ -143,6 +144,9 @@ export function codeReviewInstruction(
   const settled = args.known?.settled ?? [];
   // After the discovery rounds the pass verifies the known findings only.
   const verifying = args.round !== undefined && args.round > MAX_DISCOVERY_ROUNDS;
+  // The last discovery round tracks medium comments too: they are verified and fixed instead of dropped.
+  const last = args.round !== undefined && tracksMedium(args.round);
+  const tracked = last ? "critical, high and medium" : "critical and high";
   const known = [
     ...(open.length > 0
       ? [
@@ -172,11 +176,17 @@ export function codeReviewInstruction(
     ...(args.issues !== undefined && !verifying
       ? [
           "",
-          `The run tracks critical and high findings as issues in \`${args.issues.file}\`: each one you report in \`comments\` becomes an \`open\` issue once an independent verifier confirms it. The graph writes that file from your result; do not edit it.`,
+          `The run tracks ${tracked} findings as issues in \`${args.issues.file}\`: each one you report in \`comments\` becomes an \`open\` issue once an independent verifier confirms it. The graph writes that file from your result; do not edit it.`,
+        ]
+      : []),
+    ...(last
+      ? [
+          "",
+          `This is review round ${args.round}, the last discovery round: after it the review only verifies the findings already raised. In this round medium findings are tracked too: each medium comment is verified like a critical or high one, and a confirmed one must be fixed before the change is delivered. Report a medium issue only when it is a real defect you can show, with the same evidence.`,
         ]
       : []),
     ...(args.sweep === true && !verifying
-      ? ["", "An earlier pass on this same change reported the findings above, and they are being handled. Review every file on your list again and look for critical or high issues that are not on the list."]
+      ? ["", `An earlier pass on this same change reported the findings above, and they are being handled. Review every file on your list again and look for ${last ? "critical, high or medium" : "critical or high"} issues that are not on the list.`]
       : []),
     ...(verifying
       ? [
@@ -201,18 +211,37 @@ export function codeReviewInstruction(
     ...(verifying ? [] : [WHOLE_CHANGE_CHECK, DEDUPE_RULE]),
     verifying
       ? "5. Give every open finding its status in `prior`; a fixed finding whose defect is back is a comment naming it in `finding`, with the path, the line range in the new file, a severity and in `evidence` the concrete failure, with file:line. Check that every file on your list is accounted for."
-      : "5. Report each finding once, with the path, the line range in the new file, a category, a severity, and in `evidence` the concrete failure: the input or sequence of calls and what goes wrong, with file:line. An independent verifier checks every critical and high finding against the code. Drop likely false positives. Check that every file on your list is accounted for.",
+      : `5. Report each finding once, with the path, the line range in the new file, a category, a severity, and in \`evidence\` the concrete failure: the input or sequence of calls and what goes wrong, with file:line. An independent verifier checks every ${tracked} finding against the code. Drop likely false positives. Check that every file on your list is accounted for.`,
     // The extra rule asks for new findings; a verification round raises none.
     ...(verifying ? [] : ["", `Extra rule for ${profile.review.language} files:`, ...profile.review.rules.map((r) => `- ${r}`)]),
+    ...(verifying ? [] : projectRuleLines(profile)),
     ...known,
     ...(args.acceptance !== undefined ? coverageBlock(args.acceptance.items, args.acceptance.coverage) : []),
     "",
     "What the change is for:",
     args.background,
     ...contextPrompt(args.context),
+    ...designDocLines(profile),
     "",
     "Your result: `comments` with your findings (empty when there are none), each with `finding` set to a known finding's name when it reports that finding again and \"\" otherwise; `prior` with a status for every open finding listed above (empty when there are none); and `summary` with `total_files` (the files on your list), `reviewed_files`, and `skipped` (each skipped file with its reason).",
   ].join("\n");
+}
+
+/**
+ * The shared review profile's rules (`projectReview.rules`), which pr-review applies per aspect: each entry applies to the
+ * changed files its glob matches. Empty when the profile has none.
+ */
+export function projectRuleLines(profile: Pick<Profile, "projectReview">): string[] {
+  const entries = ASPECTS.flatMap((a) => profile.projectReview.rules[a].map((e) => `- ${a}, files matching \`${e.path}\`: ${e.rule}`));
+  if (entries.length === 0) return [];
+  return ["", "Project review rules (the project's shared review profile, which its pull request reviews apply too). Review each changed file against every rule whose glob matches it:", ...entries];
+}
+
+/** The shared review profile's design document globs (`projectReview.designDocs`), for the reviewer to read from the base. Empty when there are none. */
+export function designDocLines(profile: Pick<Profile, "projectReview">): string[] {
+  const docs = profile.projectReview.designDocs;
+  if (docs.length === 0) return [];
+  return ["", `Design and architecture documents the project's review profile names (globs; read the ones that bear on the change from the base with \`git show HEAD:<path>\`, and list them with \`git ls-tree -r --name-only HEAD\`): ${docs.join(", ")}. A finding that the change contradicts one cites the document's lines.`];
 }
 
 /** The issues file a pass is pointed at: the JSON the graph maintains and its readable copy. */
@@ -328,6 +357,14 @@ export function describeCoverage(report: CodeReviewReport): string {
 /** A comment without a severity counts as blocking: the change must not pass on a missing label. */
 export function isBlocking(c: Pick<ReviewComment, "severity">): boolean {
   return c.severity === undefined || c.severity === "critical" || c.severity === "high";
+}
+
+/** The last discovery round tracks medium comments as findings too (verified, blocking once confirmed), instead of dropping them. */
+export const tracksMedium = (round: number): boolean => round === MAX_DISCOVERY_ROUNDS;
+
+/** A comment of `round` that becomes a finding: a blocking one, or a medium one in the last discovery round. */
+export function isTracked(c: Pick<ReviewComment, "severity">, round: number): boolean {
+  return isBlocking(c) || (c.severity === "medium" && tracksMedium(round));
 }
 
 export function blockingComments(report: CodeReviewReport): ReviewComment[] {

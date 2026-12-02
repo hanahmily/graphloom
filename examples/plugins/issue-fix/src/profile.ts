@@ -11,6 +11,7 @@
 import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_JOB_TIMEOUT_MS, MAX_TIMEOUT_CONTINUATIONS, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type EnvironmentCommand, type EnvironmentDeclaration, type GraphBudgetDefaults, type SupervisorPreference } from "@graphloom/sdk";
 import { COMMAND, DEFAULT_ARBITER, DEFAULT_MAX_RULINGS } from "./constants.js";
 import { runnerById, RUNNERS, type RegressionRunner, type RunnerId } from "./runners/index.js";
+import { mergeDocuments, parseProjectReview, profileFor, ProjectReviewError, type ProjectReview } from "./kit/projectreview.js";
 
 /**
  * Which requirement a profile command's result counts toward: `passes` and
@@ -219,6 +220,12 @@ export interface ProfileData {
    * resolves only through the operator's toolchains config.
    */
   toolchains?: Record<string, string>;
+  /**
+   * The shared review profile (the review kit's `projectreview.ts`), which
+   * pr-review and pr-design-review read too: context documents, design
+   * document globs, the principles file and per-aspect review rules.
+   */
+  projectReview?: unknown;
 }
 
 /** A checked profile, with its runner resolved and defaults applied. */
@@ -234,6 +241,8 @@ export interface Profile extends ProfileData {
   timeoutContinuations: number;
   /** `supervisor`, defaulted. */
   supervisorPreference: SupervisorPreference;
+  /** `projectReview`, checked; empty when the profile has none. */
+  projectReview: ProjectReview;
 }
 
 const MINUTE = 60_000;
@@ -373,7 +382,10 @@ function checkToolchains(raw: unknown): void {
 export function parseProfile(config: unknown): Profile {
   if (config === undefined) throw new ProfileError("the task names no profile: set config: to a profile JSON file in the task file");
   need(isObject(config), "the config must be a JSON object");
-  const p = config as Record<string, unknown>;
+  // A profile set gives each graph its own entry, with the set's shared review profile.
+  const p = shared(() => profileFor(config, "issue-fix")) as Record<string, unknown>;
+  need(isObject(p), "the config must be a JSON object");
+  const projectReview = shared(() => parseProjectReview(p.projectReview));
   need(isString(p.name), "name is required");
   need(isString(p.project), "project is required");
   need(isObject(p.issues) && isString(p.issues.owner) && isString(p.issues.repo), "issues needs owner and repo");
@@ -442,6 +454,11 @@ export function parseProfile(config: unknown): Profile {
     "review.maxRulings must be a whole number from 0 to 61",
   );
   checkPrinciples((p.review as Record<string, unknown>).principles, p.project as string);
+  need(
+    (p.review as Record<string, unknown>).principles === undefined || projectReview.principles === undefined,
+    "review.principles and projectReview.principles both name a principles file: name it once, in projectReview",
+  );
+  need(projectReview.principles?.ref === undefined || REPO_NAME.test(p.project as string), 'projectReview.principles.ref reads the file from the repository project names, which must then be "owner/name"');
   need(isObject(p.pullRequest) && isStrings(p.pullRequest.checklist) && isStrings(p.pullRequest.footer), "pullRequest needs checklist and footer lists");
   const e2eNote = (p.pullRequest as Record<string, unknown>).e2eNote;
   need(e2eNote === undefined || isString(e2eNote), "pullRequest.e2eNote must be text");
@@ -481,7 +498,7 @@ export function parseProfile(config: unknown): Profile {
     a.timeoutContinuations === undefined || (Number.isSafeInteger(a.timeoutContinuations) && (a.timeoutContinuations as number) >= 0 && (a.timeoutContinuations as number) <= MAX_TIMEOUT_CONTINUATIONS),
     `agent.timeoutContinuations must be a whole number from 0 to ${MAX_TIMEOUT_CONTINUATIONS}`,
   );
-  const data = structuredClone(config) as unknown as ProfileData;
+  const data = structuredClone(p) as unknown as ProfileData;
   return {
     ...data,
     runner: runner!,
@@ -491,7 +508,18 @@ export function parseProfile(config: unknown): Profile {
     maxRulings: (maxRulings as number | undefined) ?? DEFAULT_MAX_RULINGS,
     timeoutContinuations: (a.timeoutContinuations as number | undefined) ?? DEFAULT_TIMEOUT_CONTINUATIONS,
     supervisorPreference,
+    projectReview,
   };
+}
+
+/** A shared-profile parse (the review kit's), its problem reported as this profile's. */
+function shared<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (err) {
+    if (err instanceof ProjectReviewError) throw new ProfileError(err.message);
+    throw err;
+  }
 }
 
 /** A GitHub login: what the `assignee` filter takes, not its `none` and `*` wildcards. */
@@ -556,15 +584,18 @@ function checkPrinciples(raw: unknown, project: string): void {
   need(d.ref === undefined || REPO_NAME.test(project), 'review.principles.ref reads the file from the repository project names, which must then be "owner/name"');
 }
 
-/** The principles file as a document the run reads like a context document: in the worktree at the base, or from `project` at `ref`. */
-export function principlesRef(profile: Pick<ProfileData, "project" | "review">): ContextDocumentRef | undefined {
-  const p = profile.review.principles;
+/**
+ * The principles file as a document the run reads like a context document: in the worktree at the base, or from `project`
+ * at `ref`. It is `review.principles` or the shared review profile's, never both.
+ */
+export function principlesRef(profile: Pick<Profile, "project" | "review" | "projectReview">): ContextDocumentRef | undefined {
+  const p = profile.review.principles ?? profile.projectReview.principles;
   if (p === undefined) return undefined;
   return { path: p.path, ...(p.ref !== undefined ? { repo: profile.project, ref: p.ref } : {}) };
 }
 
 /** Every document the run pins: the context documents, then the principles file. */
-export function pinnedRefs(profile: Pick<ProfileData, "project" | "review" | "issues">): ContextDocumentRef[] {
+export function pinnedRefs(profile: Pick<Profile, "project" | "review" | "issues" | "projectReview">): ContextDocumentRef[] {
   const principles = principlesRef(profile);
   const refs = contextRefs(profile);
   return principles !== undefined && !refs.some((r) => contextName(r) === contextName(principles)) ? [...refs, principles] : refs;
@@ -592,8 +623,8 @@ function checkSupervisor(raw: unknown): SupervisorPreference {
   return structuredClone(s) as unknown as SupervisorPreference;
 }
 
-/** The context documents the profile declares, in order. */
-export const contextRefs = (profile: Pick<ProfileData, "issues">): ContextDocumentRef[] => profile.issues.context ?? [];
+/** The context documents the profile declares, in order: `issues.context`, then the shared review profile's not already named. */
+export const contextRefs = (profile: Pick<Profile, "issues" | "projectReview">): ContextDocumentRef[] => mergeDocuments(profile.issues.context ?? [], profile.projectReview.context);
 
 /** `owner/repo#N`. */
 export function issueRef(profile: Profile, issue: number): string {
