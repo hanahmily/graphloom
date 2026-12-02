@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import type { ExecutorCredentials, ExecutorEffect, ReferenceSet, ToolCallResult } from "@graphloom/sdk";
+import type { ExecutorCredentials, ExecutorEffect, ModelCallRefusal, ReferenceSet, ToolCallResult } from "@graphloom/sdk";
 
 /**
  * Names the result contract (or bare `resultSchema`) a spawned-process
@@ -70,6 +70,8 @@ export interface CodingSessionOptions {
   tools: CodingTool[];
   /** Reserve one provider request against the run budget before making it; false means stop. */
   reserveModelCall(): Promise<boolean>;
+  /** Why the latest refused reservation was refused (a spent budget, a fenced job, a failed reservation). */
+  modelCallRefusal?(): ModelCallRefusal | undefined;
   credentials?: ExecutorCredentials;
   signal?: AbortSignal;
   /** Harness-specific options from the job input (model, limits, scripted steps). */

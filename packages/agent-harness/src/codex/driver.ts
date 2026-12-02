@@ -4,7 +4,7 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import { BUDGET_EXHAUSTED, SESSION_ABORTED, bounded, count, type AgentUsage, type NativeToolUse } from "../common.js";
+import { BUDGET_EXHAUSTED, SESSION_ABORTED, bounded, modelCallRefusedSummary, type ModelCallRefusal, count, type AgentUsage, type NativeToolUse } from "../common.js";
 import { directLaunch, type Launch, type LaunchScope } from "../launch/index.js";
 import { drainOnExit, signalGroup } from "../process/group.js";
 import type { CodexThread } from "./session.js";
@@ -68,6 +68,8 @@ export interface CodexProcessOptions {
    * reserves the first one, before starting the process.
    */
   reserveModelCall(): Promise<boolean>;
+  /** Why the latest refused reservation was refused; without it a refusal reads as a spent budget. */
+  modelCallRefusal?(): ModelCallRefusal | undefined;
   /** Called on each event Codex streams, while its rollout may be growing. */
   onActivity?: () => void;
   /** Sees each event Codex streams, as parsed (the supervisor records its investigation steps from them). */
@@ -235,7 +237,7 @@ export async function runCodexProcess(args: CodexProcessOptions): Promise<CodexP
 
     const outcome = await (async (): Promise<CodexProcessOutcome> => {
       const failed = (summary: string): CodexProcessOutcome => ({ kind: "failed", summary });
-      if (budgetRefused) return failed(BUDGET_EXHAUSTED);
+      if (budgetRefused) return failed(modelCallRefusedSummary(args.modelCallRefusal?.()));
       if (args.signal?.aborted) return failed(SESSION_ABORTED);
       if (stalled) return failed(`Codex stalled: no activity for ${args.responseTimeoutMs / 1000}s`);
       if (accountingFailed) return failed("Codex model request accounting failed");

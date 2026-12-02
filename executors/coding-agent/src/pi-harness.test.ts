@@ -224,6 +224,17 @@ describe("Pi coding harness", () => {
     expect(payload(result)).toMatchObject({ modelCalls: 1 });
   });
 
+  it("reports a failed reservation as a retryable infrastructure failure, not a spent budget", async () => {
+    const h = await setup();
+    let grants = 1;
+    h.faux.setResponses([h.use("read_comments", { issue: 1 }), h.say("never sent")]);
+    const result = await h.executor.execute(
+      { assignment: "work" },
+      h.ctx({ usage: { reserveModelCall: async () => grants-- > 0, refusal: () => ({ cause: "unavailable" as const, detail: "run.exec.lock: timed out" }) } }),
+    );
+    expect(result).toMatchObject({ status: "failed", summary: "model request reservation failed (infrastructure failure, retryable; not a spent budget): run.exec.lock: timed out" });
+  });
+
   it("sends no provider request without host budget accounting", async () => {
     const h = await setup();
     h.faux.setResponses([h.say("never sent")]);

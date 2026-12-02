@@ -65,6 +65,7 @@ export const CONTROLLER_STOP_CLASSES: readonly ControllerStopClass[] = [
     kind: "rechecked on resume",
   },
   { reason: /^(?:supervisor provider |supervisor decide failed$|reviewer_unavailable$|supervisor_inadmissible$)/, retryable: true, kind: "provider failure" },
+  { reason: /^supervisor stalled under memory pressure: /, retryable: true, kind: "memory pressure" },
   // Runs saved by an earlier controller can carry this; the controller no longer produces it.
   { reason: STEP_LIMIT_STOP_REASON, retryable: true, kind: "step limit" },
   { reason: NO_PROGRESS_STOP_REASON, retryable: true, kind: "no-progress loop" },

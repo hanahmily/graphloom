@@ -144,7 +144,7 @@ export async function openJobContainment(runId: string, options: { cgroupParent?
  * carries a marker of the run. Used before a supervisor session starts, so it does
  * not start next to an earlier job's leftovers. Bounded, never throws.
  */
-export async function sweepJobLeftovers(runId: string, options: { cgroupParent?: string | undefined } = {}): Promise<{ cgroups: number; processes: number }> {
+export async function sweepJobLeftovers(runId: string, options: { cgroupParent?: string | undefined; processes?: boolean } = {}): Promise<{ cgroups: number; processes: number }> {
   let cgroups = 0;
   if (options.cgroupParent !== undefined) {
     let names: string[] = [];
@@ -160,9 +160,47 @@ export async function sweepJobLeftovers(runId: string, options: { cgroupParent?:
       await drainCgroup(directory, CGROUP_DRAIN_MS);
     }
   }
+  if (options.processes === false) return { cgroups, processes: 0 };
   const prefix = `${runId}:`;
   const swept = await sweepMarked({ prefix, live: [...liveTokens] });
   return { cgroups, processes: swept.killed };
+}
+
+/** A launch cgroup's memory pressure: what explains a stall that is the host's, not a provider's. */
+export interface LaunchMemoryPressure {
+  cgroup: string;
+  /** `memory.current`. */
+  current?: number;
+  /** `memory.high`; null when `max`. */
+  high?: number | null;
+  /** `memory.events` `high`: times the cgroup was throttled above `memory.high`. */
+  highEvents?: number;
+  /** `memory.pressure` `full avg60`, percent. */
+  fullAvg60?: number;
+  /** Whether it reads as under pressure: at or above `memory.high`, or `full avg60` at least 10 %. */
+  underPressure: boolean;
+}
+
+/** The launch cgroup's memory pressure now; undefined without a usable launch cgroup or its memory files. */
+export async function launchMemoryPressure(cgroup?: string): Promise<LaunchMemoryPressure | undefined> {
+  const directory = cgroup ?? (await usableLaunchCgroup());
+  if (directory === undefined) return undefined;
+  const read = (name: string) => readFile(path.join(directory, name), "utf8").catch(() => undefined);
+  const [events, current, high, psi] = await Promise.all([read("memory.events"), read("memory.current"), read("memory.high"), read("memory.pressure")]);
+  if (events === undefined && current === undefined) return undefined;
+  const number = (text: string | undefined) => (text !== undefined && /^\d+$/.test(text.trim()) ? Number(text.trim()) : undefined);
+  const pressure: LaunchMemoryPressure = { cgroup: directory, underPressure: false };
+  const currentBytes = number(current);
+  if (currentBytes !== undefined) pressure.current = currentBytes;
+  if (high !== undefined) pressure.high = high.trim() === "max" ? null : (number(high) ?? null);
+  const highEvents = number(/^high (\d+)$/m.exec(events ?? "")?.[1]);
+  if (highEvents !== undefined) pressure.highEvents = highEvents;
+  const full = /^full .*\bavg60=(\d+(?:\.\d+)?)/m.exec(psi ?? "");
+  if (full) pressure.fullAvg60 = Number(full[1]);
+  pressure.underPressure =
+    (pressure.high !== undefined && pressure.high !== null && pressure.current !== undefined && pressure.current >= pressure.high) ||
+    (pressure.fullAvg60 !== undefined && pressure.fullAvg60 >= 10);
+  return pressure;
 }
 
 /** Writes `cgroup.kill`; whether the cgroup held processes. */

@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { applyReferenceEnums, checkReferences, validateResultShape } from "@graphloom/sdk";
 import {
-  BUDGET_EXHAUSTED,
+  modelCallRefusedSummary,
   SESSION_ABORTED,
   captureClaudeTurn,
   openClaudeSession,
@@ -232,7 +232,7 @@ async function runClaude(args: RunArgs): Promise<CodingRunResult> {
   if (options.signal?.aborted) return { status: "failed", summary: SESSION_ABORTED };
   // Claude Code has no hook before each provider request: the first is
   // reserved up front, and each later one when the stream shows it coming.
-  if (!(await options.reserveModelCall())) return { status: "failed", summary: BUDGET_EXHAUSTED };
+  if (!(await options.reserveModelCall())) return { status: "failed", summary: modelCallRefusedSummary(options.modelCallRefusal?.()) };
 
   const turn = randomBytes(4).toString("hex");
   let seq = 0;
@@ -294,6 +294,7 @@ async function runClaude(args: RunArgs): Promise<CodingRunResult> {
       responseTimeoutMs: args.responseTimeoutMs,
       toolPolicy: (toolName, input) => evaluateClaudePermission(toolName, input, options),
       reserveModelCall: () => options.reserveModelCall(),
+      modelCallRefusal: () => options.modelCallRefusal?.(),
       ...(bridge !== undefined
         ? { requiredMcpServer: { name: BRIDGE_NAME, failure: "Claude Code could not connect to the GraphLoom tool server" } }
         : {}),

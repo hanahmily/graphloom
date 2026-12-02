@@ -13,7 +13,9 @@ export const executors = [
           continue;
         }
         if (step.model) {
-          calls.push({ model: await ctx.usage.reserveModelCall() });
+          const granted = await ctx.usage.reserveModelCall();
+          const refusal = granted ? undefined : ctx.usage.refusal?.();
+          calls.push({ model: granted, ...(refusal !== undefined ? { refusal } : {}) });
           continue;
         }
         const result = await ctx.tools.call({ toolCallId: step.id, tool: step.tool, input: step.input ?? {} });

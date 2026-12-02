@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import type { ExecutorEffect, ExecutorInputShape, ExecutorSession, JobSpec, ToolCallRequest, ToolCallResult } from "@graphloom/sdk";
+import type { ExecutorEffect, ExecutorInputShape, ExecutorSession, JobSpec, ModelCallRefusal, ToolCallRequest, ToolCallResult } from "@graphloom/sdk";
 
 /**
  * Controller services for a running job: admitted tool calls become child
@@ -10,6 +10,8 @@ import type { ExecutorEffect, ExecutorInputShape, ExecutorSession, JobSpec, Tool
 export interface ChildOperationPort {
   callTool(request: ToolCallRequest): Promise<ToolCallResult>;
   reserveModelCall(): Promise<boolean>;
+  /** Why the latest `reserveModelCall` returned false (budget, fence, or a failed reservation). */
+  modelCallRefusal?(): ModelCallRefusal | undefined;
 }
 
 /**

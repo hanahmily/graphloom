@@ -14,7 +14,7 @@ import {
   type SessionManager,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { BUDGET_EXHAUSTED, type NativeToolUse } from "../common.js";
+import { modelCallRefusedSummary, type ModelCallRefusal, type NativeToolUse } from "../common.js";
 import { minimalEnv } from "../process/env.js";
 
 /** Pi's built-in coding tools, all active: the agent runs unrestricted in its working directory. */
@@ -69,6 +69,8 @@ export interface PiAgentOptions {
   sessionManager: SessionManager;
   /** Reserve one provider request before each one Pi makes; false refuses it and fails the turn. */
   reserveModelCall(): Promise<boolean>;
+  /** Why the latest refused reservation was refused; without it a refusal reads as a spent budget. */
+  modelCallRefusal?(): ModelCallRefusal | undefined;
 }
 
 export interface PiAgent {
@@ -106,7 +108,7 @@ export async function createPiAgent(opts: PiAgentOptions): Promise<PiAgent> {
   agent.agent.streamFunction = async (...args: Parameters<typeof stream>) => {
     if (!(await opts.reserveModelCall())) {
       budgetRefused = true;
-      throw new Error(BUDGET_EXHAUSTED);
+      throw new Error(modelCallRefusedSummary(opts.modelCallRefusal?.()));
     }
     return stream(...args);
   };

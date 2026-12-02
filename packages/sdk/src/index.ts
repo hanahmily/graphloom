@@ -147,6 +147,7 @@ export type {
   ExecutorSession,
   ExecutorTools,
   ExecutorUsage,
+  ModelCallRefusal,
   JsonSchemaValidator,
   ToolBinding,
   ToolCallEvidence,

@@ -2,14 +2,14 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChildExecutorRunner, createScriptedRunner } from "./index.js";
-import { JOB_MARKER_ENV, openJobContainment, resetLaunchCgroupForTests, sweepJobLeftovers, usableLaunchCgroup } from "./job-containment.js";
+import { JOB_MARKER_ENV, launchMemoryPressure, openJobContainment, resetLaunchCgroupForTests, sweepJobLeftovers, usableLaunchCgroup } from "./job-containment.js";
 
 /** The fake cgroup root: a directory made under it gets the control files the kernel would give it. */
 const fake = vi.hoisted(() => ({ root: "" }));
@@ -155,5 +155,42 @@ describe.runIf(process.platform === "linux")("job containment", () => {
     expect(job.kind).toBe("marker");
     expect(job.wrap("/x", ["y"])).toEqual({ command: "/x", args: ["y"] });
     expect((await job.end()).kind).toBe("marker");
+  });
+
+  it("reads the launch cgroup's memory pressure", async () => {
+    const launch = await mkdtemp(path.join(os.tmpdir(), "gl-launch-pressure-"));
+    folders.push(launch);
+    await writeFile(path.join(launch, "memory.events"), "low 0\nhigh 812\nmax 0\noom 0\noom_kill 0\n");
+    await writeFile(path.join(launch, "memory.current"), "3930000000\n");
+    await writeFile(path.join(launch, "memory.high"), "2500000000\n");
+    await writeFile(path.join(launch, "memory.pressure"), "some avg10=97.00 avg60=96.10 avg300=90.00 total=1\nfull avg10=95.00 avg60=94.25 avg300=88.00 total=1\n");
+    expect(await launchMemoryPressure(launch)).toEqual({ cgroup: launch, current: 3930000000, high: 2500000000, highEvents: 812, fullAvg60: 94.25, underPressure: true });
+    await writeFile(path.join(launch, "memory.current"), "1000000000\n");
+    await writeFile(path.join(launch, "memory.pressure"), "some avg10=0.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n");
+    expect((await launchMemoryPressure(launch))?.underPressure).toBe(false);
+    expect(await launchMemoryPressure(path.join(launch, "missing"))).toBeUndefined();
+  });
+
+  it("before a supervisor turn, kills the job cgroups no live job owns and leaves a live job's", async () => {
+    const launch = await mkdtemp(path.join(os.tmpdir(), "gl-launch-sweep-"));
+    folders.push(launch);
+    fake.root = launch;
+    const live = await openJobContainment("run-e", { cgroupParent: launch });
+    const liveDir = live.wrap("/x", []).args[2]!;
+    // A job cgroup an earlier controller of the launch left, still holding processes.
+    const left = path.join(launch, "j-00000000-0000-4000-8000-000000000002");
+    await mkdir(left);
+    const kernel = setInterval(() => {
+      void readFile(path.join(left, "cgroup.kill"), "utf8").then(async (text) => {
+        if (text === "1") for (const name of ["cgroup.kill", "cgroup.procs", "cgroup.events"]) await rm(path.join(left, name), { force: true });
+      }, () => undefined);
+    }, 10);
+    try {
+      expect(await sweepJobLeftovers("run-e", { cgroupParent: launch, processes: false })).toEqual({ cgroups: 1, processes: 0 });
+      await expect(stat(left)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(path.join(liveDir, "cgroup.kill"), "utf8")).toBe("");
+    } finally {
+      clearInterval(kernel);
+    }
   });
 });

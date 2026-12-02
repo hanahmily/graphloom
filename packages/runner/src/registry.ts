@@ -23,6 +23,7 @@ import {
   type ExecutorInputShape,
   type ExecutorPin,
   type JobSpec,
+  type ModelCallRefusal,
   type ToolCallResult,
 } from "@graphloom/sdk";
 import {
@@ -274,7 +275,25 @@ function inProcessCtx(job: JobSpec, ctx: JobContext): ExecutorContext {
     ...(children !== undefined && job.tools !== undefined
       ? { tools: { bindings: toolView(job), call: (req) => children.callTool(req) } }
       : {}),
-    ...(children !== undefined ? { usage: { reserveModelCall: () => children.reserveModelCall() } } : {}),
+    ...(children !== undefined ? { usage: inProcessUsage(children) } : {}),
+  };
+}
+
+/** The run budget for in-process code: a reservation that throws is refused as unavailable, never as a spent budget. */
+function inProcessUsage(children: NonNullable<JobContext["children"]>): NonNullable<ExecutorContext["usage"]> {
+  let refusal: ModelCallRefusal | undefined;
+  return {
+    async reserveModelCall() {
+      try {
+        const granted = await children.reserveModelCall();
+        refusal = granted ? undefined : children.modelCallRefusal?.();
+        return granted;
+      } catch (err) {
+        refusal = { cause: "unavailable", detail: err instanceof Error ? err.message : String(err) };
+        return false;
+      }
+    },
+    refusal: () => refusal,
   };
 }
 
@@ -935,12 +954,22 @@ export function createChildExecutorRunner(
           }
           if (msg.kind === "model_call") {
             const seq = msg.seq;
-            const grant = (granted: boolean) => send({ kind: "model_call_result", seq, granted });
-            if (!children || timedOut) {
+            const grant = (granted: boolean, refusal?: ModelCallRefusal) =>
+              send({ kind: "model_call_result", seq, granted, ...(!granted && refusal !== undefined ? { refusal } : {}) });
+            if (!children) {
               grant(false);
               return;
             }
-            children.reserveModelCall().then(grant, () => grant(false));
+            if (timedOut) {
+              grant(false, { cause: "fenced", detail: "the job ran out of time" });
+              return;
+            }
+            // Why a reservation was refused travels with it: a lock timeout or a failed state write is
+            // not a spent budget, and the executor must not report it as one.
+            children.reserveModelCall().then(
+              (granted) => grant(granted, granted ? undefined : children.modelCallRefusal?.()),
+              (err: unknown) => grant(false, { cause: "unavailable", detail: err instanceof Error ? err.message : String(err) }),
+            );
             return;
           }
           if (msg.kind === "session") {

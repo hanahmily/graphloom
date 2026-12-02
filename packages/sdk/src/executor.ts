@@ -67,10 +67,24 @@ export interface ExecutorTools {
   call(request: ToolCallRequest): Promise<ToolCallResult>;
 }
 
+/**
+ * Why a model request was not reserved: `budget`, the run's agentInvocations budget
+ * (down to its recovery reserve) is spent; `fenced`, the job is no longer current (its
+ * run stopped, or moved on); `unavailable`, the reservation itself failed (the run
+ * lock timed out, the state could not be read or written): an infrastructure fault a
+ * retry can get past, never a spent budget.
+ */
+export interface ModelCallRefusal {
+  cause: "budget" | "fenced" | "unavailable";
+  detail?: string;
+}
+
 /** Shared run budget for model requests made inside an executor. */
 export interface ExecutorUsage {
-  /** Reserve one provider request; false when the run budget is exhausted or the job is fenced. */
+  /** Reserve one provider request; false when the run budget is exhausted, the job is fenced, or the reservation failed. */
   reserveModelCall(): Promise<boolean>;
+  /** Why the latest `reserveModelCall` returned false; undefined when it granted, or the host does not say. */
+  refusal?(): ModelCallRefusal | undefined;
 }
 
 export interface ExecutorContext {
