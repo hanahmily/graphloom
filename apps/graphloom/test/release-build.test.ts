@@ -736,3 +736,26 @@ describe("scripts/release.sh", () => {
     expect(both.stderr).toContain("--signing-key and --unsigned are mutually exclusive");
   });
 });
+
+describe("the smoke rehearsal's verdict (§6 step 8.4)", () => {
+  const load = async () =>
+    (await import(path.join(repoRoot, "scripts", "release", "smoke-verdict.mjs"))) as { smokeVerdictProblem: (report: unknown) => string | undefined };
+  const passed = { status: "passed", notes: [] };
+  const boundaries = (b2: unknown, extra: Record<string, unknown> = {}) => ({ B1: passed, B2: b2, B3: passed, B4: passed, ...extra });
+  const missingClis = { status: "unverified", notes: ["claude-code: claude --help could not be read", "codex: codex exec --help could not be read"] };
+
+  it("passes ready, and inconclusive only when the harness CLIs are missing from the smoke PATH", async () => {
+    const { smokeVerdictProblem } = await load();
+    expect(smokeVerdictProblem({ verdict: "ready", boundaries: boundaries(passed) })).toBeUndefined();
+    expect(smokeVerdictProblem({ verdict: "inconclusive", boundaries: boundaries(missingClis) })).toBeUndefined();
+  });
+
+  it("fails not-ready, another boundary short, or a B2 shortfall of another kind", async () => {
+    const { smokeVerdictProblem } = await load();
+    expect(smokeVerdictProblem({ verdict: "not-ready", boundaries: boundaries(passed) })).toMatch(/not-ready/);
+    expect(smokeVerdictProblem({ verdict: "inconclusive", boundaries: boundaries(missingClis, { B5: { status: "unverified", notes: ["no evidence"] } }) })).toMatch(/B5 unverified \(no evidence\)/);
+    expect(smokeVerdictProblem({ verdict: "inconclusive", boundaries: boundaries({ status: "unverified", notes: ["claude-code: flag --resume missing"] }) })).toMatch(/B2 unverified/);
+    expect(smokeVerdictProblem({ verdict: "inconclusive", boundaries: boundaries({ status: "failed", notes: ["codex: codex exec --help could not be read"] }) })).toMatch(/B2 failed/);
+    expect(smokeVerdictProblem({ verdict: "inconclusive" })).toMatch(/no boundaries/);
+  });
+});

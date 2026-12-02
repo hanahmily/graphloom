@@ -733,9 +733,8 @@ do_build() {
     (cd "$1" && in_smoke "$shim" check task.yaml >"$1/check.json") || { cat "$1/check.json"; echo "graphloom check failed ($3)" >&2; exit 1; }
     echo "check ($3): ok"
     (cd "$1" && in_smoke "$shim" rehearse task.yaml --offline >"$1/rehearse.json") || { cat "$1/rehearse.json"; echo "graphloom rehearse --offline was not-ready ($3)" >&2; exit 1; }
-    verdict=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).verdict' "$1/rehearse.json")
-    echo "rehearse --offline ($3): $verdict"
-    [ "$verdict" != "not-ready" ] || exit 1
+    # Ready, or inconclusive only because the harness CLIs are not on the smoke's stripped PATH (§6 step 8.4).
+    node "$rel/smoke-verdict.mjs" "$1/rehearse.json" "$3" || { cat "$1/rehearse.json"; exit 1; }
   }
   smoke_task "$smoke/hello" "$installed/examples/plugins/hello" "shipped hello"
 
