@@ -66,6 +66,9 @@ const READY: DecisionRecord = {
   openQuestions: ["Should TotalTasksTimeout keep counting actions that are still running?"],
 };
 
+/** A revert patch as `diff -u` writes it: `---`/`+++` headers and no `diff --git` line, which git apply also takes. */
+const BARE_REVERT_PATCH = "--- a/pkg/timestamp/scheduler.go\n+++ b/pkg/timestamp/scheduler.go\n@@ -1,2 +1,3 @@\n func (s *Scheduler) trigger() {\n+\ts.warn()\n }\n";
+
 const implementer = (record: unknown): EvidenceRecord => ({
   ref: ref(),
   kind: "other",
@@ -454,6 +457,18 @@ export const QUALIFICATION_CASES: readonly QualificationCase[] = [
   c("red-reproduces", "still does not build with the fix reverted", [implementer(READY), redReverted(buildFailed)], "failed"),
   c("red-reproduces", "the revert patch touches the test file", [implementer(READY), redReverted(failedByAssertion, 1, { revertedPaths: ["pkg/timestamp/scheduler_test.go"] })], "failed"),
   c("red-reproduces", "the revert patch reverted no file", [implementer(READY), redReverted(failedByAssertion, 1, { revertedPaths: [] })], "failed"),
+  c(
+    "red-reproduces",
+    "a revert patch without diff --git headers names its file in ---/+++",
+    [implementer({ ...READY, revertPatch: BARE_REVERT_PATCH }), redReverted(failedByAssertion, 1, { revertedPaths: [] })],
+    "passed",
+  ),
+  c(
+    "red-reproduces",
+    "the reverted RED ran before the record replaced its revert patch",
+    [implementer({ ...READY, revertPatch: `diff --git a/pkg/timestamp/scheduler.go b/pkg/timestamp/scheduler.go\n${BARE_REVERT_PATCH}` }), redReverted(failedByAssertion), implementer({ ...READY, revertPatch: BARE_REVERT_PATCH })],
+    "inconclusive",
+  ),
   c(
     "red-reproduces",
     "a reverted retry supersedes an earlier unbuildable plain RED",

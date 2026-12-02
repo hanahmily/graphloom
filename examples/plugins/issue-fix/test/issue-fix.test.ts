@@ -8,6 +8,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { triageQueries } from "../src/triage.js";
+import { patchPaths } from "../src/evidence.js";
 import type { AgentSessionView, EvidenceRecord, GraphDecision, JobSpec, Receipt, RunView, Validator } from "@graphloom/sdk";
 import {
   acceptanceItems,
@@ -151,6 +152,8 @@ interface Scenario {
   resumeAfterReverted?: number;
   /** Whether a revert patch applies to the candidate; false reports the controller's failed-apply evidence. */
   revertApplies?: (patch: string) => boolean;
+  /** The paths the controller lists for an applied revert patch; default the scheduler source. */
+  revertedPaths?: (patch: string) => string[];
   /** The code reviewer's result for each review, in order; the last repeats. */
   codeReviews?: Array<{ output: unknown; status?: string }>;
   /** The verifier's result for each verification, in order; the last repeats. By default it confirms every finding it is given. */
@@ -401,7 +404,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         "command",
         {
           ...commandPayload(COMMAND.regression, outcome, input!.commands![0]!.argv),
-          checkout: { from: "candidate", base: "base-sha", commit: `rc-${op}`, paths: CHANGED, prepared: true, mutations: [], phase: "run", reverted: true, revertedPaths: ["pkg/timestamp/scheduler.go"] },
+          checkout: { from: "candidate", base: "base-sha", commit: `rc-${op}`, paths: CHANGED, prepared: true, mutations: [], phase: "run", reverted: true, revertedPaths: scenario.revertedPaths?.(job.checkout.revertPatch) ?? ["pkg/timestamp/scheduler.go"] },
         },
         job,
         op,
@@ -1491,6 +1494,56 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(ask).toContain("Your earlier revertPatch cannot be used");
     expect(ask).toContain("does not apply");
     expect(receipts.some((r) => r.stageId === "fix" && r.requirementId === "reproduces" && r.valid)).toBe(true);
+  });
+
+  describe("a change that adds a package, reproduced with a revert patch (hub run hub-9b7f061d)", () => {
+    // The change adds a new package with its test: the base commit cannot build the test, so RED reverts one rule in a file new in the change.
+    const hunk = "@@ -1,2 +1,3 @@\n func Aggregate() {\n+\tw = completeThrough\n }\n";
+    const bare = `--- a/internal/collector/aggregate.go\n+++ b/internal/collector/aggregate.go\n${hunk}`;
+    const gitDiff = `diff --git a/internal/collector/aggregate.go b/internal/collector/aggregate.go\nindex ec0c9f3..4b113d1 100644\n${bare}`;
+    // GraphLoom 0.2.22's controller lists only `diff --git` headers.
+    const gitHeadersOnly = (patch: string) => [...patch.matchAll(/^diff --git a\/(.+) b\/(.+)$/gm)].map((m) => m[1]!);
+    const buildFailed = { exitCode: 2, report: events({ ImportPath: "p [p.test]", Action: "build-fail" }) };
+
+    it("reads a patch's files from diff --git and ---/+++ headers, never from hunk lines", () => {
+      expect(patchPaths(gitDiff)).toEqual(["internal/collector/aggregate.go"]);
+      expect(patchPaths(bare)).toEqual(["internal/collector/aggregate.go"]);
+      // A removed SQL comment line reads `--- …` inside a hunk; a new file's old side is /dev/null.
+      const sql = "--- /dev/null\n+++ b/migrations/0001.sql\n@@ -0,0 +1,1 @@\n+create table t();\n--- a/migrations/0002.sql\t2026-12-01\n+++ b/migrations/0002.sql\t2026-12-02\n@@ -1,2 +1,2 @@\n--- a note\n+++ b/not-a-header\n keep\n";
+      expect(patchPaths(sql)).toEqual(["migrations/0001.sql", "migrations/0002.sql"]);
+      // Git quotes a name it must escape; git apply decodes it, and so must the test-file check.
+      expect(patchPaths('--- "a/proof_test.go"\n+++ "b/proof_test.go"\n@@ -1 +1 @@\n-old\n+new\n')).toEqual(["proof_test.go"]);
+      expect(patchPaths('diff --git "a/x\\"y_test.go" "b/x\\"y_test.go"\nindex 1..2 100644\n')).toEqual(['x"y_test.go']);
+    });
+
+    it("judges RED by the patch's own headers when the controller lists no reverted path", () => {
+      const { decision, jobs, receipts } = simulate({
+        red: buildFailed,
+        implement: [undefined, { ...PLAN, revertPatch: bare }],
+        redReverted: { exitCode: 1, report: FAILED },
+        revertedPaths: gitHeadersOnly,
+      });
+      expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(jobs.filter((j) => (j.checkout as { revertPatch?: string } | undefined)?.revertPatch !== undefined)).toHaveLength(1);
+      expect(receipts.some((r) => r.stageId === "fix" && r.requirementId === "reproduces" && r.valid)).toBe(true);
+    });
+
+    it("runs RED again when the record replaces its revert patch without changing the candidate", () => {
+      const first = `diff --git a/internal/collector/aggregate.go b/internal/collector/aggregate.go\n--- a/internal/collector/aggregate.go\n+++ b/internal/collector/aggregate.go\n@@ -1,2 +1,3 @@\n func Aggregate() {\n+\tw = closeThrough\n }\n`;
+      const { decision, jobs, receipts } = simulate({
+        red: buildFailed,
+        implement: [undefined, { ...PLAN, revertPatch: first }, { ...PLAN, revertPatch: gitDiff }],
+        // The third pass only rewrites the decision record: the candidate's digest stays.
+        unchangedWork: [3],
+        // The first patch reverts a line the test does not cover: the test still passes.
+        revertedReds: [{ exitCode: 0, report: PASSED }, { exitCode: 1, report: FAILED }],
+        revertedPaths: gitHeadersOnly,
+      });
+      expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      const tried = jobs.map((j) => (j.checkout as { revertPatch?: string } | undefined)?.revertPatch).filter((p) => p !== undefined);
+      expect(tried).toEqual([first, gitDiff]);
+      expect(receipts.some((r) => r.stageId === "fix" && r.requirementId === "reproduces" && r.valid)).toBe(true);
+    });
   });
 
   it("retries an unchanged revert patch at most once per candidate, and hands off once corrections run out", () => {
