@@ -10,7 +10,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import type { EvidenceRecord, JobSpec, RunView } from "@graphloom/sdk";
+import { assertGraphDefinition, type EvidenceRecord, type JobSpec, type RunView } from "@graphloom/sdk";
 import {
   advanceFix,
   exampleBenchReport,
@@ -164,7 +164,7 @@ describe("the graphloom profile", () => {
     expect(statement("passes")).toBe("In a prepared checkout of the full change, the named regression test passes, and the checks changed no file.");
     expect(statement("in-scope")).toBe("Every changed path is inside the repository and outside package-lock.json and .github, except those the decision record names with a reason.");
     expect(statement("reproduces")).toContain("vitest reports it failed with an assertion error in its own body, its file loaded, and no hook, suite or file around it failed");
-    expect(definition.environment!.checks!.map((c) => c.id)).toEqual(["node", "npm", "flock", "git", "ocr", "codex", "claude", "plugin-root", "go-root"]);
+    expect(definition.environment!.checks!.map((c) => c.id)).toEqual(["node", "npm", "flock", "git", "ocr", "codex", "claude", "issue-fix"]);
     expect(definition.environment!.prepare!.map((c) => c.argv.join(" "))).toEqual(["npm ci --include=dev", "npm run build"]);
     expect(graphloom.commands.find((c) => c.id === "test")!.timeoutMs).toBeGreaterThanOrEqual(30 * 60_000);
   });
@@ -347,16 +347,16 @@ describe("profiles", () => {
   it("checks the target repository's context documents exist at the base commit, as an environment check", async () => {
     const profile = (context: unknown, principles?: unknown) =>
       parseProfile({ ...(GRAPHLOOM as object), issues: { owner: "hanahmily", repo: "graphloom", context }, ...(principles !== undefined ? { review: { ...(GRAPHLOOM as { review: object }).review, principles } } : {}) });
-    const checkOf = (p: ReturnType<typeof parseProfile>) => definitionFor(p).environment!.checks!.find((c) => c.id === "context-documents");
-    // No document of the target repository: no check (another repository's are read from GitHub during the run).
-    expect(checkOf(graphloom)).toBeUndefined();
-    expect(checkOf(profile([{ repo: "acme/design", path: "docs/b.md" }]))).toBeUndefined();
-    const check = checkOf(profile([{ path: "docs/present.md" }, { repo: "acme/design", path: "docs/b.md" }, { path: ".claude/skills/build/SKILL.md" }], { path: "PRINCIPLES.md" }))!;
-    expect(check.argv.slice(3)).toEqual(["context-documents", "docs/present.md", ".claude/skills/build/SKILL.md", "PRINCIPLES.md"]);
-    // The profile's own checks come first and keep their ids; the graph's id is reserved.
-    expect(definitionFor(profile([{ path: "a.md" }])).environment!.checks!.map((c) => c.id)).toEqual([...graphloom.environment.checks!.map((c) => c.id), "context-documents", "plugin-root", "go-root"]);
+    const checkOf = (p: ReturnType<typeof parseProfile>) => definitionFor(p).environment!.checks!.find((c) => c.id === "issue-fix")!;
+    // No document of the target repository: the graph's check names none (another repository's are read from GitHub during the run).
+    expect(checkOf(graphloom).argv.slice(3)).toEqual(["issue-fix"]);
+    expect(checkOf(profile([{ repo: "acme/design", path: "docs/b.md" }])).argv.slice(3)).toEqual(["issue-fix"]);
+    const check = checkOf(profile([{ path: "docs/present.md" }, { repo: "acme/design", path: "docs/b.md" }, { path: ".claude/skills/build/SKILL.md" }], { path: "PRINCIPLES.md" }));
+    expect(check.argv.slice(3)).toEqual(["issue-fix", "docs/present.md", ".claude/skills/build/SKILL.md", "PRINCIPLES.md"]);
+    // The profile's own checks come first and keep their ids; the graph adds one check, whose id is reserved.
+    expect(definitionFor(profile([{ path: "a.md" }])).environment!.checks!.map((c) => c.id)).toEqual([...graphloom.environment.checks!.map((c) => c.id), "issue-fix"]);
     const env = GRAPHLOOM as { environment: { checks: unknown[] } };
-    expect(() => parseProfile({ ...(GRAPHLOOM as object), environment: { ...env.environment, checks: [...env.environment.checks, { id: "context-documents", argv: ["true"] }] } })).toThrow(/"context-documents" is the graph's own check/);
+    expect(() => parseProfile({ ...(GRAPHLOOM as object), environment: { ...env.environment, checks: [...env.environment.checks, { id: "issue-fix", argv: ["true"] }] } })).toThrow(/"issue-fix" is the graph's own check/);
 
     // A repository whose base commit has one document and the principles file, and lacks the other; HEAD has moved on.
     const repo = await mkdtemp(path.join(os.tmpdir(), "issue-fix-context-"));
@@ -376,7 +376,7 @@ describe("profiles", () => {
     const head = (await git("rev-parse", "HEAD")).stdout.trim();
     const run = (argv: string[], baseCommit?: string) => {
       const [cmd, ...args] = argv;
-      return execFileAsync(cmd!, args, { cwd: repo, env: { ...process.env, ...(baseCommit !== undefined ? { GRAPHLOOM_BASE_COMMIT: baseCommit } : {}) } }).then(
+      return execFileAsync(cmd!, args, { cwd: repo, env: { ...process.env, GRAPHLOOM_PLUGIN_ROOT: repo, ...(baseCommit !== undefined ? { GRAPHLOOM_BASE_COMMIT: baseCommit } : {}) } }).then(
         () => ({ code: 0, stderr: "" }),
         (err: { code: number; stderr: string }) => ({ code: err.code, stderr: err.stderr.trim() }),
       );
@@ -389,9 +389,54 @@ describe("profiles", () => {
     expect(await run(check.argv, head)).toEqual({ code: 0, stderr: "" });
     // Without $GRAPHLOOM_BASE_COMMIT it reads HEAD; a directory is not a document; every missing one is named.
     expect((await run(check.argv)).code).toBe(0);
-    const several = checkOf(profile([{ path: "docs" }, { path: "docs/present.md" }, { path: "gone.md" }]))!;
+    const several = checkOf(profile([{ path: "docs" }, { path: "docs/present.md" }, { path: "gone.md" }]));
     expect((await run(several.argv, base)).stderr).toContain(`missing at the base commit ${base}: docs, gone.md (`);
     expect((await run(check.argv, "0".repeat(40))).stderr).toBe(`the base commit ${"0".repeat(40)} is not in the target repository`);
+  });
+
+  it("prints where the plugin and Go live from the same check, and fails without the plugin's directory", async () => {
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "issue-fix-root-")));
+    temps.push(root);
+    const [cmd, ...args] = definitionFor(graphloom).environment!.checks!.find((c) => c.id === "issue-fix")!.argv;
+    // No Go on PATH (only sh): go-root is empty, which the review reads as "bind no Go".
+    const bin = path.join(root, "bin");
+    await mkdir(bin);
+    await symlink("/bin/sh", path.join(bin, "sh"));
+    const env = { PATH: bin, GRAPHLOOM_PLUGIN_ROOT: root };
+    const { stdout } = await execFileAsync(cmd!, args, { cwd: root, env });
+    expect(stdout).toBe(`plugin-root=${root}\ngo-root=\n`);
+    await writeFile(path.join(bin, "go"), "#!/bin/sh\necho /opt/go\n", { mode: 0o755 });
+    expect((await execFileAsync(cmd!, args, { cwd: root, env })).stdout).toBe(`plugin-root=${root}\ngo-root=/opt/go\n`);
+    const failed = await execFileAsync(cmd!, args, { cwd: root, env: { PATH: bin } }).then(
+      () => undefined,
+      (err: { code: number; stderr: string }) => err,
+    );
+    expect(failed?.code).toBe(127);
+    expect(failed?.stderr).toContain("GRAPHLOOM_PLUGIN_ROOT is not set");
+  });
+
+  // An environment is one command job of at most 16 commands (the SDK refuses more at describe); the graph adds one check.
+  describe("the environment's command budget", () => {
+    const commands = (n: number, prefix: string) => Array.from({ length: n }, (_, i) => ({ id: `${prefix}-${i}`, argv: ["true"] }));
+    const withEnvironment = (checks: number, prepare: number) => {
+      const own = commands(checks - 1, "check");
+      return { ...(GRAPHLOOM as object), environment: { checks: [{ id: "ocr", argv: ["true"] }, ...own], ...(prepare > 0 ? { prepare: commands(prepare, "prepare") } : {}) } };
+    };
+
+    it("describes a profile of 15 checks and the graph's own, with context documents, within the SDK's bound", () => {
+      // The regression: 0.24.0 added three checks of its own (context-documents, plugin-root, go-root), so 15 made 18.
+      const config = { ...withEnvironment(15, 0), issues: { owner: "hanahmily", repo: "graphloom", context: [{ path: "docs/design.md" }] } };
+      const definition = createGraph().describe(config);
+      expect(definition.environment!.checks!).toHaveLength(16);
+      expect(() => assertGraphDefinition(definition)).not.toThrow();
+      expect(() => assertGraphDefinition(createGraph().describe(withEnvironment(13, 2)))).not.toThrow();
+    });
+
+    it("refuses a profile of 16 commands, checks and preparation together, naming the bound", () => {
+      expect(() => parseProfile(withEnvironment(16, 0))).toThrow(/environment declares 16 checks and 0 preparation commands, 16 in all; at most 15: GraphLoom runs them as one job of at most 16 commands/);
+      expect(() => parseProfile(withEnvironment(14, 2))).toThrow(/14 checks and 2 preparation commands, 16 in all; at most 15/);
+      expect(() => parseProfile({ ...(GRAPHLOOM as object), environment: { checks: [{ id: "ocr", argv: ["true"] }], prepare: [{ id: "issue-fix", argv: ["true"] }] } })).toThrow(/"issue-fix" is the graph's own check/);
+    });
   });
 
   it("declares the profile's measured budgets as the graph's default budgets (#150)", () => {

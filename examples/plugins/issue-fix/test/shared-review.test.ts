@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { codeReviewInstruction, findingLedger, parseProfile, pinnedRefs, principlesRef, shippedProfile } from "../src/index.js";
-import { contextDocumentsCheck } from "../src/context.js";
+import { contextDocumentPaths } from "../src/context.js";
 import { knownFindings, reviewPhase, toVerify } from "../src/findings.js";
 import { isUnsettled } from "../src/issues.js";
 import { isTracked } from "../src/ocr.js";
@@ -34,7 +34,7 @@ describe("the shared review profile (projectReview)", () => {
     // The principles file is pinned after the documents, and the target repository's files are checked at the base.
     expect(principlesRef(p)).toEqual({ path: "skills/design-principles/SKILL.md" });
     expect(pinnedRefs(p).map((r) => r.path)).toEqual(["docs/design/storage.md", "docs/a.md", "docs/plan.md", "skills/design-principles/SKILL.md"]);
-    expect(contextDocumentsCheck(p)!.argv.slice(4)).toEqual(["docs/design/storage.md", "docs/a.md", "skills/design-principles/SKILL.md"]);
+    expect(contextDocumentPaths(p)).toEqual(["docs/design/storage.md", "docs/a.md", "skills/design-principles/SKILL.md"]);
   });
 
   it("refuses a principles file named in both review.principles and projectReview", () => {

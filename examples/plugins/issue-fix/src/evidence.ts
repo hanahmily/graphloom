@@ -116,12 +116,17 @@ export function commandRuns(evidence: EvidenceRecord[], id?: string): CommandRun
 
 /** The last line the latest passing run of environment check `id` printed. */
 export function environmentOutput(evidence: EvidenceRecord[], id: string): string | undefined {
+  return environmentStdout(evidence, id)?.trim().split("\n").at(-1)?.trim() || undefined;
+}
+
+/** What the latest run of environment check `id` printed, when it passed; undefined when it failed or never ran. */
+export function environmentStdout(evidence: EvidenceRecord[], id: string): string | undefined {
   for (const record of [...evidence].reverse()) {
     const payload = object(record.payload);
     const command = object(payload?.command) as CommandOutcome | undefined;
     if (record.kind !== "command" || object(payload?.environment) === undefined || command?.id !== id) continue;
     if (!succeeded(command)) return undefined;
-    return String(command.stdoutTail ?? "").trim().split("\n").at(-1)?.trim() || undefined;
+    return String(command.stdoutTail ?? "");
   }
   return undefined;
 }
