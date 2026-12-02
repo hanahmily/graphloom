@@ -361,7 +361,8 @@ memory, after its job. The runner contains each job it starts in an executor wor
   container cleanup covers them as before.
 
 Settling waits for this, bounded (5 s for a cgroup to empty, 5 s for a marker
-sweep), and never fails the job over it. The confined worker's pid namespace
+sweep, which runs in a disposable child process killed on its timeout, since a
+`/proc` read can stall under memory pressure), and never fails the job over it. The confined worker's pid namespace
 (above) already ended what a bubblewrap-confined job left; containment adds the
 unconfined jobs, which are most agent jobs.
 

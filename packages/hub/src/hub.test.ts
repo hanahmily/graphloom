@@ -1157,6 +1157,22 @@ describe("the launch watchdog (docs/design-run-hub.md §6.3)", () => {
     expect(f.hub.inspect(s.id)).toMatchObject({ state: "blocked", blocker: expect.stringMatching(/happened again on its automatic retry/) });
   });
 
+  it("reconciles first a run that the watchdog's kill left with effects in flight", async () => {
+    const f = await fixture();
+    const s = await accepted(f.hub);
+    await f.hub.tick();
+    const running: HubObservation = { protocolVersion: 1, observedAt: new Date(0).toISOString(), stateRevision: 1, progressRevision: 0, status: "running" };
+    const stalled = () => f.driver.executions.set(f.hub.inspect(s.id).launch!.id, { execution: "live", ownerGone: false, externalStopped: false, observation: running, pressure: { highEvents: 1, fullAvg60: 90 } });
+    stalled(); await f.hub.tick(); f.advance(600_000); stalled(); await f.hub.tick();
+    expect(f.hub.inspect(s.id).launch?.watchdog?.kind).toBe("memory-pressure");
+    f.driver.executions.set(f.hub.inspect(s.id).launch!.id, { execution: "drained", ownerGone: true, externalStopped: true, observation: { ...running, status: "stopped", continuation: { kind: "operator", cause: "reconciliation", evidenceRefs: [] } } });
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id)).toMatchObject({ state: "waiting", reconciliationPending: true });
+    f.advance(1_000);
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id).launch?.mode).toBe("reconcile");
+  });
+
   it("can be turned off", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "graphloom-hub-"));
     folders.push(directory);

@@ -727,9 +727,10 @@ export class Hub {
     const own = continuation?.kind === "automatic" && !(continuation.cause === "service-interruption" && continuation.interruptionCommandId === stopCommandId) ? continuation : undefined;
     if (watchdog.kind === "owner-outlived-run" && own !== undefined) { this.scheduleRetry(s, own, observation, watchdog.detail); return; }
     // As after a kill at the memory limit (settleMemory): the run's state says how it stopped (a yield it recorded,
-    // or `running` for a killed controller, which resumes as from a crash), so only an unobserved run reconciles first.
-    // A reconcile-only launch between would also replace the watchdog's fingerprint before it could repeat.
-    if (!observation) s.reconciliationPending = true;
+    // or `running` for a killed controller, which resumes as from a crash). Only a run the hub could not observe, or
+    // one killed with effects in flight (its stop asks for reconciliation), reconciles first: a reconcile-only launch
+    // replaces the watchdog's fingerprint before it could repeat, so no other run gets one.
+    if (!observation || (continuation?.kind === "operator" && continuation.cause === "reconciliation")) s.reconciliationPending = true;
     const fingerprint = `${watchdog.kind}:${s.runId}`;
     const progressed = observation !== undefined && observation.progressRevision > s.progressRevision;
     if (s.failureFingerprint === fingerprint && !progressed) {

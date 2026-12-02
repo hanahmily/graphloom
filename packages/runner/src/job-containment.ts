@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, mkdir, readdir, readFile, rmdir, writeFile } from "node:fs/promises";
@@ -128,7 +129,7 @@ export async function openJobContainment(runId: string, options: { cgroupParent?
     end: () =>
       (ended ??= (async () => {
         try {
-          const swept = await sweepMarked((value) => value === marker);
+          const swept = await sweepMarked({ exact: marker });
           return { kind: "marker" as const, killed: swept.killed, ...(swept.timedOut ? { leftover: "the process sweep timed out" } : {}) };
         } finally {
           liveTokens.delete(token);
@@ -160,7 +161,7 @@ export async function sweepJobLeftovers(runId: string, options: { cgroupParent?:
     }
   }
   const prefix = `${runId}:`;
-  const swept = await sweepMarked((value) => value.startsWith(prefix) && !liveTokens.has(value.slice(prefix.length)));
+  const swept = await sweepMarked({ prefix, live: [...liveTokens] });
   return { cgroups, processes: swept.killed };
 }
 
@@ -195,64 +196,61 @@ async function populatedAt(directory: string): Promise<boolean> {
   }
 }
 
-/** The proc root the marker sweep reads (tests point it at a fake tree). */
-let procRoot = "/proc";
-/** Test seam: where the marker sweep reads processes, and how it kills them. */
-let killProcess = (pid: number): void => {
-  process.kill(pid, "SIGKILL");
-};
-export function setProcForTests(root: string | undefined, kill?: (pid: number) => void): void {
-  procRoot = root ?? "/proc";
-  killProcess = kill ?? ((pid) => process.kill(pid, "SIGKILL"));
+/**
+ * The marker sweep, run in a disposable child process: a read of `/proc/<pid>/environ`
+ * can stall under memory pressure, and a stalled read in this process would keep it
+ * from exiting. Argument: JSON `{ match: { exact } | { prefix, live }, skip }`; prints
+ * how many processes it killed.
+ */
+const SWEEP_SCRIPT = `
+const fs = require("node:fs");
+const { match, skip, name } = JSON.parse(process.argv[1]);
+const accept = (value) => match.exact !== undefined ? value === match.exact : value.startsWith(match.prefix) && !match.live.includes(value.slice(match.prefix.length));
+let killed = 0;
+for (let pass = 0; pass < 5; pass += 1) {
+  let found = 0;
+  for (const entry of fs.readdirSync("/proc")) {
+    if (!/^\\d+$/.test(entry) || skip.includes(Number(entry)) || Number(entry) === process.pid) continue;
+    let environ;
+    try { environ = fs.readFileSync("/proc/" + entry + "/environ", "latin1"); } catch { continue; }
+    const item = environ.split("\\0").find((v) => v.startsWith(name));
+    if (item === undefined || !accept(item.slice(name.length))) continue;
+    try { process.kill(Number(entry), "SIGKILL"); found += 1; } catch {}
+  }
+  killed += found;
+  if (found === 0) break;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
 }
+process.stdout.write(String(killed));
+`;
 
 /**
  * SIGKILLs every process (not this one) whose environment holds `JOB_MARKER_ENV`
  * with a value `match` accepts, until a pass finds none (at most five passes, so a
- * process forking while it is killed is caught), within MARKER_SWEEP_MS.
+ * process forking while it is killed is caught), within MARKER_SWEEP_MS. On a
+ * timeout the sweeping child is killed and released, so nothing of it holds this
+ * process open.
  */
-async function sweepMarked(match: (value: string) => boolean): Promise<{ killed: number; timedOut: boolean }> {
-  if (process.platform !== "linux" && procRoot === "/proc") return { killed: 0, timedOut: false };
-  const name = `${JOB_MARKER_ENV}=`;
-  let killed = 0;
-  const work = (async () => {
-    for (let pass = 0; pass < 5; pass += 1) {
-      let entries: string[];
-      try {
-        entries = (await readdir(procRoot)).filter((entry) => /^\d+$/.test(entry) && Number(entry) !== process.pid);
-      } catch {
-        return;
-      }
-      let found = 0;
-      for (const entry of entries) {
-        let environ: string;
-        try {
-          environ = await readFile(path.join(procRoot, entry, "environ"), "latin1");
-        } catch {
-          continue; // another user's process, or gone
-        }
-        const value = environ.split("\0").find((item) => item.startsWith(name))?.slice(name.length);
-        if (value === undefined || !match(value)) continue;
-        try {
-          killProcess(Number(entry));
-          found += 1;
-        } catch {
-          /* gone */
-        }
-      }
-      killed += found;
-      if (found === 0) return;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-  })();
-  let timer: NodeJS.Timeout | undefined;
-  const timedOut = await Promise.race([
-    work.then(() => false),
-    new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(true), MARKER_SWEEP_MS);
-      timer.unref();
-    }),
-  ]);
-  clearTimeout(timer);
-  return { killed, timedOut };
+async function sweepMarked(match: { exact: string } | { prefix: string; live: string[] }): Promise<{ killed: number; timedOut: boolean }> {
+  if (process.platform !== "linux") return { killed: 0, timedOut: false };
+  const argument = JSON.stringify({ match, skip: [process.pid], name: `${JOB_MARKER_ENV}=` });
+  return await new Promise((resolve) => {
+    let settled = false;
+    const child = execFile(process.execPath, ["-e", SWEEP_SCRIPT, argument], { encoding: "utf8", maxBuffer: 1024, env: {} }, (error, stdout) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const killed = Number(stdout);
+      resolve({ killed: Number.isSafeInteger(killed) ? killed : 0, timedOut: error !== null && !Number.isSafeInteger(killed) });
+    });
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill("SIGKILL");
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.unref();
+      resolve({ killed: 0, timedOut: true });
+    }, MARKER_SWEEP_MS);
+  });
 }

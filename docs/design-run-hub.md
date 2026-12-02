@@ -861,8 +861,9 @@ passes. Settling then reads the run's state:
   says (its backoff, its allowance), with the watchdog's detail as the last failure;
 - otherwise the launch is retried like a crashed one, under the normal allowance: the
   run resumes from its last accepted state (a yield it recorded for the stop, or a
-  killed controller's `running` state), as after a kill at the memory limit; only a
-  run the hub could not observe reconciles first. Stopped again for the same cause
+  killed controller's `running` state), as after a kill at the memory limit; a run
+  killed with effects in flight (its stop asks for reconciliation), or one the hub
+  could not observe, reconciles first. Stopped again for the same cause
   with no accepted progress between, the submission blocks with the detail and what
   to change, as a second kill at the memory limit does (§6.2).
 
