@@ -214,7 +214,8 @@ export function withHubSnapshot(snapshot: MonitorSnapshot | undefined, submissio
   const controllerDetail = starting ? "starting: run state not written yet" : unavailable ?? (submission.generation === 0 ? "run has not started" : "owning-runtime observation unavailable");
   // An active launch supersedes the earlier stop's blocker; an idle submission keeps the run's
   // (an approval it waits on) unless the hub has its own. A succeeded run has none.
-  const blocker = submission.state === "succeeded" ? null : submission.blocker ?? (superseded !== undefined && launching ? null : base.run.blocker ?? null);
+  // A launch the hub's watchdog is stopping (§6.3) says why while it drains.
+  const blocker = submission.state === "succeeded" ? null : submission.blocker ?? submission.launch?.watchdog?.detail ?? (superseded !== undefined && launching ? null : base.run.blocker ?? null);
   // What the latest finished launch's cgroup recorded at its end (§6.2): its peak once the live cgroup is gone.
   const usage = withRecordedMemory(base.usage, submission);
   const record = submission.lastLaunchMemory;
@@ -232,7 +233,7 @@ export function withHubSnapshot(snapshot: MonitorSnapshot | undefined, submissio
           : marked;
       }),
       ...(snapshot === undefined ? [{ id: "controller", status: "unavailable" as const, observedAt: null, detail: controllerDetail }] : []),
-      { id: "hub", status: "available", observedAt: now, revision: submission.updatedAt },
+      { id: "hub", status: "available", observedAt: now, revision: submission.updatedAt, ...(submission.launch?.watchdog !== undefined ? { detail: `watchdog: ${submission.launch.watchdog.detail}` } : {}) },
       ...(record !== undefined ? [{ id: "launch-memory-record", status: "available" as const, observedAt: record.recordedAt, detail: `launch ${record.launchId}'s cgroup, recorded at its end` }] : []),
     ],
     hub: { occupied: status.occupiedSlots, limit: status.maxConcurrentRuns, queued: status.submissions.filter((item) => item.state === "queued").length, state: submission.state, observationId: submission.updatedAt },

@@ -129,6 +129,59 @@ export async function listDirtyPaths(repoPath: string): Promise<string[]> {
   return parsePorcelainPaths(stdout);
 }
 
+/** How long the source checkout's dirty-path scan for a run report may take before it is skipped. */
+export const SOURCE_SCAN_TIMEOUT_MS = 30_000;
+
+/** The source checkout's dirty paths for a run report, or why the scan was skipped. */
+export interface SourceScan {
+  paths: string[];
+  /** Set when no scan result is reported: it timed out or failed. */
+  skipped?: string;
+}
+
+/**
+ * `listDirtyPaths` for a run report, bounded so it never holds the controller
+ * after the run's state is final: it leaves out GraphLoom's own trees in the
+ * checkout (the run worktrees under `graphloom/`, and `exclude`, such as a
+ * state root inside the repository), and gives up after `timeoutMs`. On a
+ * timeout the git process is killed and released, so a scan stuck in the kernel
+ * (a checkout under memory pressure) cannot keep the process alive.
+ */
+export async function scanSourceDirtyPaths(
+  repoPath: string,
+  options: { timeoutMs?: number; exclude?: readonly string[]; git?: string } = {},
+): Promise<SourceScan> {
+  const timeoutMs = options.timeoutMs ?? SOURCE_SCAN_TIMEOUT_MS;
+  const root = path.resolve(repoPath);
+  const excluded = new Set(["graphloom"]);
+  for (const entry of options.exclude ?? []) {
+    const rel = path.relative(root, path.resolve(entry));
+    if (rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)) excluded.add(rel.split(path.sep).join("/"));
+  }
+  const args = ["status", "--porcelain", "--untracked-files=normal", "--ignored", "--", ".", ...[...excluded].map((rel) => `:(exclude,top)${rel}`)];
+  return await new Promise<SourceScan>((resolve) => {
+    let settled = false;
+    const child = execFile(options.git ?? "git", args, { cwd: repoPath, maxBuffer: 64 * 1024 * 1024, encoding: "utf8" }, (error, stdout) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) resolve({ paths: [], skipped: `the source checkout scan failed: ${String(error.message).split("\n")[0]!.slice(0, 300)}` });
+      else resolve({ paths: parsePorcelainPaths(stdout) });
+    });
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill("SIGKILL");
+      // A process in uninterruptible sleep dies only once it wakes: nothing of it may hold this one open.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.unref();
+      resolve({ paths: [], skipped: `the source checkout scan did not finish within ${timeoutMs} ms and was skipped` });
+    }, timeoutMs);
+    timer.unref();
+  });
+}
+
 /**
  * Workspace change manifest relative to pinned HEAD.
  * Includes tracked, untracked, and ignored paths (excluding .git).

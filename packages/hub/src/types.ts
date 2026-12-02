@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import type { HubLaunchMemory } from "./memory.js";
+import type { HubLaunchMemory, HubLaunchPressure } from "./memory.js";
 import type { HubArchiveEntry, HubConfig, HubInput, HubLaunch, HubLaunchReport, HubObservation, HubProcessIdentity, HubSubmission } from "@graphloom/sdk";
 
 export interface HubExecutionObservation {
@@ -18,6 +18,8 @@ export interface HubExecutionObservation {
    * outcome, never as a plain crash.
    */
   memory?: HubLaunchMemory;
+  /** A live launch cgroup's memory pressure, which the hub's watchdog follows (docs/design-run-hub.md §6.3). */
+  pressure?: HubLaunchPressure;
   reason?: string;
 }
 /** A one-shot child the hub runs in its own cgroup (docs/design-run-hub.md section 6.2, "contained one-shot children"). */

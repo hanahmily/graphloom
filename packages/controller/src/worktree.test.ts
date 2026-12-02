@@ -13,6 +13,7 @@ import {
   listDirtyPaths,
   pathsOutsideWriteScope,
   readWorktreeFile,
+  scanSourceDirtyPaths,
   workspaceChangeManifest,
   worktreeChangeFingerprints,
 } from "./worktree.js";
@@ -73,6 +74,39 @@ describe("source checkout dirt", () => {
 
     expect((await listDirtyPaths(dir)).sort()).toEqual(["build/", "notes.md", "tracked.txt"]);
     expect(await workspaceChangeManifest(dir)).toHaveLength(6002);
+  });
+});
+
+describe("the bounded source checkout scan for a run report", () => {
+  it("leaves out the run worktrees under graphloom/ and an excluded state root", async () => {
+    const dir = await repo();
+    await mkdir(path.join(dir, "graphloom", "run-1"), { recursive: true });
+    await writeFile(path.join(dir, "graphloom", "run-1", "big.txt"), "x\n");
+    await mkdir(path.join(dir, ".state", "runs"), { recursive: true });
+    await writeFile(path.join(dir, ".state", "runs", "state.json"), "{}\n");
+    await writeFile(path.join(dir, "notes.md"), "x\n");
+    const scan = await scanSourceDirtyPaths(dir, { exclude: [path.join(dir, ".state"), "/elsewhere/outside"] });
+    expect(scan).toEqual({ paths: ["notes.md"] });
+    expect((await listDirtyPaths(dir)).sort()).toEqual([".state/", "graphloom/", "notes.md"]);
+  });
+
+  it("gives up on a scan that does not finish, without waiting for git, and says it skipped it", async () => {
+    const dir = await repo();
+    const git = path.join(dir, "slow-git");
+    await writeFile(git, "#!/bin/sh\nexec sleep 60\n");
+    await chmod(git, 0o755);
+    const started = Date.now();
+    const scan = await scanSourceDirtyPaths(dir, { timeoutMs: 200, git });
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(scan.paths).toEqual([]);
+    expect(scan.skipped).toMatch(/did not finish within 200 ms and was skipped/);
+  });
+
+  it("reports a failed scan as skipped rather than failing the report", async () => {
+    const dir = await repo();
+    const scan = await scanSourceDirtyPaths(dir, { git: path.join(dir, "no-such-git") });
+    expect(scan.paths).toEqual([]);
+    expect(scan.skipped).toMatch(/scan failed/);
   });
 });
 

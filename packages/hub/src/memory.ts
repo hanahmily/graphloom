@@ -169,3 +169,33 @@ export async function latestLaunchMemoryRecord(launchesDirectory: string): Promi
     return validLaunchMemory(memory) ? launchMemoryRecord(latest.launchId, new Date(latest.at).toISOString(), memory) : undefined;
   } catch { return undefined; }
 }
+
+/** A live launch cgroup's memory pressure, as the watchdog reads it on each poll (docs/design-run-hub.md §6.3). */
+export interface HubLaunchPressure {
+  /** `memory.current`. */
+  current?: number;
+  /** `memory.high`; null when `max`. */
+  high?: number | null;
+  /** `memory.events` `high`: times the cgroup was throttled above `memory.high`. */
+  highEvents: number;
+  /** `memory.pressure` `full avg60`: the share of the last minute every task of the cgroup stalled on memory, in percent. */
+  fullAvg60?: number;
+}
+
+/** What a live launch cgroup says about memory pressure; undefined without the memory controller's files. */
+export async function readLaunchPressure(directory: string): Promise<HubLaunchPressure | undefined> {
+  let events: string;
+  try { events = await readFile(path.join(directory, "memory.events"), "utf8"); }
+  catch { return undefined; }
+  const pressure: HubLaunchPressure = { highEvents: Number(/^high (\d+)$/m.exec(events)?.[1] ?? 0) };
+  try {
+    const current = Number((await readFile(path.join(directory, "memory.current"), "utf8")).trim());
+    if (Number.isSafeInteger(current) && current >= 0) pressure.current = current;
+  } catch { /* Unreadable: unknown. */ }
+  try { pressure.high = parseCgroupLimit(await readFile(path.join(directory, "memory.high"), "utf8")); } catch { /* Unreadable: unknown. */ }
+  try {
+    const full = /^full .*\bavg60=(\d+(?:\.\d+)?)/m.exec(await readFile(path.join(directory, "memory.pressure"), "utf8"));
+    if (full) pressure.fullAvg60 = Number(full[1]);
+  } catch { /* No PSI on this kernel. */ }
+  return pressure;
+}

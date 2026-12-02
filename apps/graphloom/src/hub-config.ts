@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { HubConfig } from "@graphloom/sdk";
-import { DEFAULT_LAUNCH_MEMORY_MAX, parseMemorySize } from "@graphloom/hub";
+import { DEFAULT_HUB_WATCHDOG, DEFAULT_LAUNCH_MEMORY_MAX, parseMemorySize } from "@graphloom/hub";
 
 /** The loop evaluator child's `memory.max` unless hub.json sets `loopEvaluatorMemory` (docs/design-loop.md section 14.9). */
 export const DEFAULT_LOOP_EVALUATOR_MEMORY = 512 * 1024 * 1024;
@@ -57,11 +57,13 @@ export async function loadHubConfig(file?: string, env: NodeJS.ProcessEnv = proc
   try { raw = JSON.parse(await readFile(source, "utf8")); }
   catch (error) { if (file !== undefined || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   const value = object(raw, "hub configuration");
-  const allowed = new Set(["maxConcurrentRuns", "retry", "pollIntervalMs", "shutdownGraceMs", "directory", "socket", "cgroupRoot", "runnerConfig", "supervisorConfig", "launchMemoryHigh", "launchMemoryMax", "serviceMemoryHigh", "serviceMemoryMax", "loopEvaluatorMemory", "loopEvaluators"]);
+  const allowed = new Set(["maxConcurrentRuns", "retry", "pollIntervalMs", "shutdownGraceMs", "directory", "socket", "cgroupRoot", "runnerConfig", "supervisorConfig", "launchMemoryHigh", "launchMemoryMax", "serviceMemoryHigh", "serviceMemoryMax", "loopEvaluatorMemory", "loopEvaluators", "watchdog"]);
   for (const key of Object.keys(value)) if (!allowed.has(key)) throw new Error(`unknown hub configuration field: ${key}`);
   const retry = object(value.retry ?? {}, "hub retry policy");
   for (const key of Object.keys(retry)) if (!["automatic", "maxAutomaticResumes", "maxElapsedMs", "baseDelayMs", "maxDelayMs"].includes(key)) throw new Error(`unknown hub retry field: ${key}`);
   if (retry.automatic !== undefined && typeof retry.automatic !== "boolean") throw new Error("retry.automatic must be boolean");
+  const watchdog = object(value.watchdog ?? {}, "hub watchdog");
+  for (const key of Object.keys(watchdog)) if (!["ownerExitGraceMs", "memoryPressureMs", "memoryPressureFullPercent"].includes(key)) throw new Error(`unknown hub watchdog field: ${key}`);
   const resolve = (v: unknown, fallback?: string): string => {
     if (v === undefined && fallback !== undefined) return fallback;
     if (typeof v !== "string" || !v || v.includes("\0")) throw new Error("hub paths must be nonempty strings");
@@ -79,6 +81,12 @@ export async function loadHubConfig(file?: string, env: NodeJS.ProcessEnv = proc
     },
     pollIntervalMs: integer(value.pollIntervalMs ?? 5000, "pollIntervalMs", 100, 60_000),
     shutdownGraceMs: integer(value.shutdownGraceMs ?? 60_000, "shutdownGraceMs", 100, 3_600_000),
+    // docs/design-run-hub.md §6.3; 0 turns a check off.
+    watchdog: {
+      ownerExitGraceMs: integer(watchdog.ownerExitGraceMs ?? DEFAULT_HUB_WATCHDOG.ownerExitGraceMs, "watchdog.ownerExitGraceMs", 0, 7 * 86_400_000),
+      memoryPressureMs: integer(watchdog.memoryPressureMs ?? DEFAULT_HUB_WATCHDOG.memoryPressureMs, "watchdog.memoryPressureMs", 0, 7 * 86_400_000),
+      memoryPressureFullPercent: integer(watchdog.memoryPressureFullPercent ?? DEFAULT_HUB_WATCHDOG.memoryPressureFullPercent, "watchdog.memoryPressureFullPercent", 1, 100),
+    },
     directory: resolve(value.directory, defaults.directory),
     socket: resolve(value.socket, defaults.socket),
     cgroupRoot: resolve(value.cgroupRoot, await currentCgroup()),

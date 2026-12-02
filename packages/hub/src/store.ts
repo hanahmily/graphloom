@@ -157,6 +157,12 @@ export function validateConfig(value: unknown): asserts value is HubConfig {
     if (!Number.isSafeInteger(value.retry[key]) || Number(value.retry[key]) < 0 || Number(value.retry[key]) > 365 * 86400000) throw new Error(`invalid retry ${key}`);
   }
   if (Number(value.retry.baseDelayMs) > Number(value.retry.maxDelayMs)) throw new Error("retry base delay exceeds maximum delay");
+  if (value.watchdog !== undefined) {
+    if (!object(value.watchdog)) throw new Error("invalid hub watchdog");
+    for (const [key, max] of [["ownerExitGraceMs", 7 * 86400000], ["memoryPressureMs", 7 * 86400000], ["memoryPressureFullPercent", 100]] as const) {
+      if (!Number.isSafeInteger(value.watchdog[key]) || Number(value.watchdog[key]) < 0 || Number(value.watchdog[key]) > max) throw new Error(`invalid hub watchdog ${key}`);
+    }
+  }
 }
 function validateSnapshot(value: unknown, directory: string): asserts value is HubSnapshot {
   if (object(value) && typeof value.schemaVersion === "number" && value.schemaVersion > HUB_STATE_FORMAT) throw new HubStateFormatError(directory, value.schemaVersion);

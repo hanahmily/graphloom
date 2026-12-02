@@ -515,8 +515,9 @@ describe("createChildExecutorRunner", () => {
       // timeout (300) + grace (400): an immediate kill would take ~300 ms. Node timers can fire a
       // millisecond or two early relative to Date.now(), so allow a small tolerance below 700.
       expect(Date.now() - started).toBeGreaterThanOrEqual(690);
+      // What the executor started in its own process group ended with the job (job containment).
       const pid = await pidIn(pidFile);
-      process.kill(-pid, "SIGKILL");
+      expect(() => process.kill(-pid, 0)).toThrow(/ESRCH/);
     });
   });
 
