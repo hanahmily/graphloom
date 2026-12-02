@@ -66,13 +66,14 @@ import {
   REVIEW_STAGE,
 } from "./constants.js";
 import { acceptanceItems, coverageEntries, coverageFeedback, coverageFiles, coverageProblems, MAX_COVERAGE_FILES, observableCoverageFiles } from "./acceptance.js";
-import { contextCommandId, contextDocuments, contextDocumentsCheck, contextInline, contextPath, describeContext, MAX_CONTEXT_BYTES, readContext, type ContextDocument } from "./context.js";
+import { contextCommandId, contextDocumentPaths, contextDocuments, CONTEXT_CHECK_SCRIPT, contextInline, contextPath, describeContext, MAX_CONTEXT_BYTES, readContext, type ContextDocument } from "./context.js";
 import { DECISION_RECORD_SCHEMA, parseDecisionRecord, writeScopeFor, type DecisionRecord } from "./decision-record.js";
 import {
   agentRuns,
   commandRuns,
   describeCommand,
   environmentOutput,
+  environmentStdout,
   forIdentity,
   issueComments,
   issueSnapshot,
@@ -217,7 +218,7 @@ import { loopCandidates } from "./loop.js";
 import { failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageQueries } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.24.1";
+export const GRAPH_VERSION = "0.24.2";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -405,7 +406,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     ],
     requirements,
     defaultValidators: requirements.map((r) => bindings[r.id]!),
-    environment: withContextCheck(profile),
+    environment: withGraphCheck(profile),
     ...(profile.budgets !== undefined ? { defaultBudgets: { ...profile.budgets } } : {}),
     // The toolchains this repository's runs need (docs/design-toolchains.md §2); the task's own block overrides them.
     ...(profile.toolchains !== undefined ? { toolchains: { ...profile.toolchains } } : {}),
@@ -416,32 +417,53 @@ export function definitionFor(profile: Profile): GraphDefinition {
 }
 
 /**
- * The profile's environment declaration, plus the check that its documents in
- * the target repository exist at the base commit, so a task whose repository
- * dropped one is refused by `graphloom check` and `doctor --task` rather than
- * stopped at the start of Fix.
+ * The profile's environment declaration, plus the graph's own check after the
+ * profile's (`graphCheck`).
  */
-function withContextCheck(profile: Profile): EnvironmentDeclaration {
+function withGraphCheck(profile: Profile): EnvironmentDeclaration {
   const environment = structuredClone(profile.environment);
-  const check = contextDocumentsCheck(profile);
-  const own = new Set((environment.checks ?? []).map((c) => c.id));
-  // Where the plugin and Go live, for the review's confined static tools (as pr-review declares them).
-  const tools = TOOL_CHECKS.filter((c) => !own.has(c.id));
-  return { ...environment, checks: [...(environment.checks ?? []), ...(check !== undefined ? [check] : []), ...tools] };
+  return { ...environment, checks: [...(environment.checks ?? []), graphCheck(profile)] };
 }
 
-/** The environment check that prints the plugin's directory, which the static tools run from. */
+/**
+ * The id of the graph's one environment check. The controller runs a graph's
+ * checks and preparation as one command job, and the SDK refuses a declaration
+ * of more than 16 commands (MAX_ENVIRONMENT_COMMANDS in profile.ts), so what
+ * the graph needs of the environment is one command, not one per need: the
+ * profile keeps 15 (MAX_PROFILE_ENVIRONMENT_COMMANDS).
+ */
+export const GRAPH_CHECK_ID = "issue-fix";
+/** The keys of the lines the graph's check prints: the plugin's directory, which the static tools run from, and Go's root, which the confined Go tool binds (empty when there is no Go). */
 export const ENV_PLUGIN_ROOT = "plugin-root";
-/** The environment check that prints Go's root, which the confined Go tool binds; empty when there is no Go. */
 export const ENV_GO_ROOT = "go-root";
-const TOOL_CHECKS: EnvironmentCommand[] = [
-  {
-    id: ENV_PLUGIN_ROOT,
-    argv: ["sh", "-c", 'r=${GRAPHLOOM_PLUGIN_ROOT:-}; [ -n "$r" ] || { echo "GRAPHLOOM_PLUGIN_ROOT is not set: GraphLoom sets it to the plugin\'s directory for environment checks" >&2; exit 127; }; cd "$r" && pwd -P'],
-  },
-  // An inherited GOROOT naming a toolchain go cannot find stops go; the root go finds for itself is the one to bind then.
-  { id: ENV_GO_ROOT, argv: ["sh", "-c", "go env GOROOT 2>/dev/null || (unset GOROOT; go env GOROOT) 2>/dev/null || true"] },
-];
+
+/**
+ * The graph's environment check: the profile's documents in the target
+ * repository exist at the base commit (so a task whose repository dropped one
+ * is refused by `graphloom check` and `doctor --task` rather than stopped at
+ * the start of Fix), then it prints `plugin-root=<dir>` and `go-root=<dir>`
+ * for the review's confined static tools (as pr-review's `plugin-root` check
+ * finds the plugin). The documents come first, so a missing one leads the
+ * failure's detail.
+ */
+export function graphCheck(profile: Profile): EnvironmentCommand {
+  const script = [
+    CONTEXT_CHECK_SCRIPT,
+    'r=${GRAPHLOOM_PLUGIN_ROOT:-}; [ -n "$r" ] || { echo "GRAPHLOOM_PLUGIN_ROOT is not set: GraphLoom sets it to the plugin\'s directory for environment checks" >&2; exit 127; }',
+    'r=$(cd "$r" && pwd -P) || exit 1',
+    // An inherited GOROOT naming a toolchain go cannot find stops go; the root go finds for itself is the one to bind then.
+    "g=$(go env GOROOT 2>/dev/null || (unset GOROOT; go env GOROOT) 2>/dev/null || true)",
+    `printf '${ENV_PLUGIN_ROOT}=%s\\n${ENV_GO_ROOT}=%s\\n' "$r" "$g"`,
+  ].join("\n");
+  return { id: GRAPH_CHECK_ID, argv: ["sh", "-c", script, GRAPH_CHECK_ID, ...contextDocumentPaths(profile)] };
+}
+
+/** A value the graph's environment check printed (`plugin-root`, `go-root`), from its latest passing run; undefined when empty or absent. */
+function graphEnvironment(evidence: EvidenceRecord[], key: string): string | undefined {
+  const lines = (environmentStdout(evidence, GRAPH_CHECK_ID) ?? "").split("\n");
+  const value = lines.filter((l) => l.startsWith(`${key}=`)).at(-1)?.slice(key.length + 1).trim();
+  return value || undefined;
+}
 
 /**
  * The roles the profile assigns harnesses to, for `graphloom doctor --task`:
@@ -1239,7 +1261,7 @@ function review(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
  * rule files written, its files observed, the base read and the static tools run, each a read-only job; then the leads.
  */
 function reviewGroundwork(profile: Profile, view: RunView, current: EvidenceRecord[], state: FixPrivateState): { decision: GraphDecision } | { leads: Lead[]; changed: string[] } {
-  const root = environmentOutput(view.evidence, ENV_PLUGIN_ROOT);
+  const root = graphEnvironment(view.evidence, ENV_PLUGIN_ROOT);
   const s = leadsState(current, { retryable: (r) => isStaleFailure(r.record, view), ...(root !== undefined ? { toolRoot: root } : {}) });
   const job = (instruction: string, commands: EnvironmentCommand[], extra: Partial<JobSpec> = {}): JobSpec => ({ stageId: REVIEW_STAGE, kind: "command", purpose: "diagnostic", readOnly: true, instruction, input: { commands, continueOnFailure: true }, ...extra });
   switch (s.state) {
@@ -1258,7 +1280,7 @@ function reviewGroundwork(profile: Profile, view: RunView, current: EvidenceReco
     case "baseTools": {
       const binds = root === undefined ? undefined : toolBinds(view, root, s.batches);
       if (binds === undefined) return { decision: supervise({ reason: "the environment check recorded no plugin directory, which the static tools run from" }, "escalate a missing plugin path", JSON.stringify(state)) };
-      const goRoot = environmentOutput(view.evidence, ENV_GO_ROOT);
+      const goRoot = graphEnvironment(view.evidence, ENV_GO_ROOT);
       const goBin = goRoot !== undefined && path.isAbsolute(goRoot) && goRoot !== "/" ? path.join(goRoot, "bin", "go") : "go";
       const commands =
         s.state === "tools"
@@ -1282,7 +1304,7 @@ function reviewGroundwork(profile: Profile, view: RunView, current: EvidenceReco
 /** Where a tool of the confined static job lives: the plugin's directory, the Go and Node installations and the `typescript` package. */
 function toolBinds(view: RunView, root: string, batches: ReadonlyArray<{ language: string }>): Array<{ path: string; readOnly: boolean }> {
   const binds = [{ path: root, readOnly: true }];
-  const goRoot = environmentOutput(view.evidence, ENV_GO_ROOT);
+  const goRoot = graphEnvironment(view.evidence, ENV_GO_ROOT);
   if (batches.some((b) => b.language === "go") && goRoot !== undefined && path.isAbsolute(goRoot) && goRoot !== "/") binds.push({ path: goRoot, readOnly: true });
   const nodeRoot = path.dirname(path.dirname(process.execPath));
   if (batches.some((b) => b.language === "typescript")) {

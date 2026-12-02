@@ -332,7 +332,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
     record("command", { command: { id: "ocr", argv: ["sh"], exitCode: 0, stdoutTail, stderrTail: "" }, environment: { phase: "preflight" } }, undefined, "env-0");
   }
   // The plugin's directory, which the review's static tools run from.
-  record("command", { command: { id: "plugin-root", argv: ["sh"], exitCode: 0, stdoutTail: `${PLUGIN_ROOT}\n`, stderrTail: "" }, environment: { phase: "preflight" } }, undefined, "env-0");
+  record("command", { command: { id: "issue-fix", argv: ["sh"], exitCode: 0, stdoutTail: `plugin-root=${PLUGIN_ROOT}\ngo-root=\n`, stderrTail: "" }, environment: { phase: "preflight" } }, undefined, "env-0");
   const aspectReviewed: Record<string, number> = {};
   const readFile = (p: string): string | undefined => (p === CHANGES_PATH ? (scenario.changes ?? CHANGES) : (scenario.files?.[p] ?? ""));
   const listing = (): string => scenario.changeListing ?? defaultListing(readFile);
@@ -650,9 +650,9 @@ describe("issue-fix graph under the banyandb profile", () => {
   it("declares the contributor checklist the controller checks before any job", () => {
     const definition = createGraph().describe(BANYANDB);
     expect(definition.stages.map((s) => s.id)).toEqual(["triage", "fix", "review", "arbitrate"]);
-    // The profile's environment, and the two checks the review's confined static tools need (where the plugin and Go live).
-    expect({ ...definition.environment, checks: definition.environment!.checks!.slice(0, -2) }).toEqual(ENVIRONMENT);
-    expect(definition.environment!.checks!.slice(-2).map((c) => c.id)).toEqual(["plugin-root", "go-root"]);
+    // The profile's environment, and the graph's one check (where the plugin and Go live, for the review's confined static tools).
+    expect({ ...definition.environment, checks: definition.environment!.checks!.slice(0, -1) }).toEqual(ENVIRONMENT);
+    expect(definition.environment!.checks!.slice(-1).map((c) => c.id)).toEqual(["issue-fix"]);
     expect(ENVIRONMENT.checks!.map((c) => c.id)).toEqual(["go", "git", "ocr", "codex", "claude", "make", "check-req", "node"]);
     // `make generate` split per project so each output is cached on its own inputs (#174).
     expect(ENVIRONMENT.prepare!.map((c) => c.id)).toEqual(["generate-proto", "generate-mcp", "generate-directives", "generate-mocks"]);

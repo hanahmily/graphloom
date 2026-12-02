@@ -1529,6 +1529,15 @@ checkout of a candidate, and under `graphloom check` and `graphloom doctor
 that asks what the base holds (`git cat-file -e "$GRAPHLOOM_BASE_COMMIT:<path>"`)
 gets the same answer in all of them. Nor is it part of the cache key.
 
+An environment declares at most 16 commands, checks and preparation together,
+with unique ids; `describe` validation refuses more (`environment declares more
+than 16 commands`). The bound is the command executor's: the controller runs
+the checks and preparation as one job of it, which takes at most 16 commands,
+so a declaration that passed describe can always run. A graph that adds checks
+of its own to a profile's therefore leaves the profile fewer, and should fold
+what it needs into one command and refuse an over-long profile by name, as
+issue-fix does ([its design](design-issue-fix-graph.md#context-documents)).
+
 ## 15. Opening a recorded agent session
 
 Status: `session list`, `session open`, conversation capture, the launcher

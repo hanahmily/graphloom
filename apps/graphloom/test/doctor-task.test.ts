@@ -205,16 +205,16 @@ describe("graphloom doctor --task", () => {
 
     const { report, code } = await doctorTask(env, "task.yaml");
     expect(code).toBe(1);
-    expect(row(report, "environment context-documents")).toMatchObject({ status: "fail", detail: expect.stringContaining(missing) });
+    expect(row(report, "environment issue-fix")).toMatchObject({ status: "fail", detail: expect.stringContaining(missing) });
     // The reason leads the detail, so the hub preflight's one line names the document.
-    expect(row(report, "environment context-documents").detail.startsWith(missing)).toBe(true);
+    expect(row(report, "environment issue-fix").detail.startsWith(missing)).toBe(true);
     const checked = await env.run(["check", "task.yaml"]);
     expect(checked.code).toBe(1);
-    expect((JSON.parse(checked.stdout) as { problems: string[] }).problems).toContainEqual(expect.stringContaining(`environment check context-documents failed: ${missing}`));
+    expect((JSON.parse(checked.stdout) as { problems: string[] }).problems).toContainEqual(expect.stringContaining(`environment check issue-fix failed: ${missing}`));
 
     // A task based on the commit that still has the skill passes the check, whatever HEAD holds.
     await writeFile(path.join(env.root, "based.yaml"), `graph: issue-fix\nrepo: ./test-repo\nbase: ${withSkill}\nconfig: profiles/graphloom.json\nrequest: "Fix hanahmily/graphloom#1"\n`);
-    expect(row((await doctorTask(env, "based.yaml")).report, "environment context-documents").status).toBe("pass");
+    expect(row((await doctorTask(env, "based.yaml")).report, "environment issue-fix").status).toBe("pass");
   });
 
   it("names a plugin that cannot be loaded", async () => {
