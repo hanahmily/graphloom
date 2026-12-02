@@ -19,6 +19,7 @@ let dir: string;
 let work: string;
 let toolchain: string;
 let jdk: string;
+let kind: string;
 let realHome: string | undefined;
 let withToolchain: Runner;
 let without: Runner;
@@ -38,11 +39,16 @@ beforeAll(async () => {
   await mkdir(path.join(jdk, "bin"), { recursive: true });
   await writeFile(path.join(jdk, "bin", "java"), '#!/bin/sh\necho \'java version "25.0.4" 2026-10-20 LTS\' >&2\n');
   await chmod(path.join(jdk, "bin", "java"), 0o755);
+  // A kind binary there too, as ~/kind-0.31.0/bin/kind is: the other kinds (helm, kubectl) are given back the same way.
+  kind = path.join(home, "kind-0.31.0");
+  await mkdir(path.join(kind, "bin"), { recursive: true });
+  await writeFile(path.join(kind, "bin", "kind"), "#!/bin/sh\necho kind v0.31.0 go1.25.5 linux/amd64\n");
+  await chmod(path.join(kind, "bin", "kind"), 0o755);
   realHome = process.env.HOME;
   process.env.HOME = home;
   const { commandBinding, commandExecutorPackage } = await import("../dist/package.js");
   const options = { packages: [{ manifest: commandExecutorPackage, ...commandBinding() }], fallback: { runJob: async () => { throw new Error("not served"); } } };
-  withToolchain = createBuiltinExecutorRunner({ ...options, toolchainDirs: [toolchain, jdk] });
+  withToolchain = createBuiltinExecutorRunner({ ...options, toolchainDirs: [toolchain, jdk, kind] });
   without = createBuiltinExecutorRunner(options);
 });
 
@@ -86,7 +92,7 @@ describe.skipIf(unsupported !== undefined)("a toolchain under a hidden home", ()
     expect(given).toContain("READ_ONLY");
     expect(given).not.toContain("WROTE");
     // Nothing else of the hidden home came back with it.
-    expect(await stdout(withToolchain, `ls -A "${path.dirname(toolchain)}"`)).toBe("go1.27.4\ngraalvm-jdk-25\n");
+    expect(await stdout(withToolchain, `ls -A "${path.dirname(toolchain)}"`)).toBe("go1.27.4\ngraalvm-jdk-25\nkind-0.31.0\n");
     const hidden = await stdout(without, script);
     expect(hidden).toContain("MISSING");
     expect(hidden).not.toContain("go version");
@@ -101,5 +107,15 @@ describe.skipIf(unsupported !== undefined)("a toolchain under a hidden home", ()
     const hidden = await stdout(without, script);
     expect(hidden).toContain("MISSING");
     expect(hidden).not.toContain("java version");
+  });
+
+  it("gives a kind binary back the same way: it runs, its directory stays read-only", async () => {
+    const script = `"${kind}/bin/kind" version || echo MISSING; if echo x > "${kind}/planted" 2>/dev/null; then echo WROTE; else echo READ_ONLY; fi`;
+    const given = await stdout(withToolchain, script);
+    expect(given).toContain("kind v0.31.0");
+    expect(given).toContain("READ_ONLY");
+    expect(given).not.toContain("WROTE");
+    const hidden = await stdout(without, script);
+    expect(hidden).toContain("MISSING");
   });
 });

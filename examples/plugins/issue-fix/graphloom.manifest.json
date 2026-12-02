@@ -1,6 +1,6 @@
 {
   "graphId": "issue-fix",
-  "version": "0.21.1",
+  "version": "0.22.0",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -22,10 +22,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "3a486fd501ae70da3e10e0c4a238a6b5e7a4095867ab8ab4ffbef81f206a5a4c",
+    "sourceTree": "22a9c80b2372ec41c718d33288c4f420981ccb1b445efc1bfdcde03ceba49dbe",
     "packageLock": "836cb04e6dc8c8a57f9e753b53211c95680c6c4b87ae5f5b62a2d96a6171fc20",
     "files": {
-      "package.json": "efbe15970c1722e1e1a31c5bdf0eeed495a7a33f1435a9680df9a4ed5cab28b6",
+      "package.json": "6f8633790b00bb5722ed2ebde9f5d87fcc4698948d9b48a6f2cedca6580490d1",
       "package-lock.json": "836cb04e6dc8c8a57f9e753b53211c95680c6c4b87ae5f5b62a2d96a6171fc20",
       "tsconfig.json": "3bafb75902b6084b621c996ae838dbfb87088cf095ce411be9809ce79bf3916b",
       "profiles/banyandb-ql.json": "450362287cfbd25773eb38c1f175ae44798b768ddfa9b1993d4cbdca501bc89b",
@@ -43,12 +43,12 @@
       "src/evidence.ts": "f7bede44580cfb444c649311513ef71dc23b68b01de71a08df2f421e49799633",
       "src/final.ts": "4bc011007a06be8ec0547bfa3beb6a886bf859e685741e28c2ed7463be5a8612",
       "src/findings.ts": "7f236b57052105de7629b759ba0de2c0f40088c0a8c41dac8d5278ece0d4c1ac",
-      "src/graph.ts": "71a91289a8179fcf343d7dfdaf88ed08927044e95d850b0de2abffadd5eff859",
+      "src/graph.ts": "f0107c3c45e6227e13dce58671c40290d1a3132460327c23b11eca943f3a3a21",
       "src/index.ts": "af9d50c8971125b224dcb132520ae3243d51de34e9af9fe88884092c4ed043ef",
       "src/issues.ts": "82201b70eac984ce0e13dcd6d53a6622f3afdbd6a3731cfc185a87e559b087fd",
       "src/loop.ts": "3b5e0c81d66a6dedf368c3c19c5e128f8a9f80458932ed67fab7d2520cf7314f",
       "src/ocr.ts": "b7e9504bc7a9770e490e109bbdb32dba06ebdd60eee51fe3569145b20f9dee72",
-      "src/profile.ts": "5fe9ade560cb0cd06f488ccf868aa87e6d8a2069e91d4a09eeecab1352d23941",
+      "src/profile.ts": "dde199d04d739efb763fda1ace9bce867c2d05a883a6d7267b58c912d677d9c8",
       "src/prompts.ts": "770fb1d563c7962e26a15649191e7a05e78acb730fcb7650fc2d8129b2ad88ee",
       "src/qualification.ts": "1401902ea8394324c9cc3d5d5ac3b8c26398f2fcaae9de63be91f395de5320e1",
       "src/rehearsal.ts": "972cc692d2e476e7a78710d3f01b553e6856b174aaa0095201a6de8a8e2b4fe7",
@@ -65,7 +65,7 @@
       "test/issue-fix.test.ts": "89132c732420a35b9be6b2eeae6f284731ce03a793cfce3805ca1ae5e8126d16",
       "test/issues.test.ts": "2002cb4156c8ee5902a90667735a5c506c9d1bb73733023e2b33f5b9ac06c82f",
       "test/loop.test.ts": "6f0da05a49f47b8f96b61b67f828c61dc4593e136050c176a3a66f3ed4f6f135",
-      "test/profiles.test.ts": "c7ca092e6395232b7b8cf617626847727232da90dd90358cd030118c55c0479d",
+      "test/profiles.test.ts": "6cb4f53e8fbc4c0d088bc5c397f3af891a6ca76c5f085e2b636432ab59b22ca9",
       "test/review-dedupe.test.ts": "3a011182eb59bf966a35ea881b02705827bdc41ac1fb61a92f28a785f56ce69a"
     }
   }

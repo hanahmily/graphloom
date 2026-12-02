@@ -11,12 +11,12 @@ import { execFile } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { IntakeError, parseTaskYaml, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type ToolchainPin, type ToolchainRequest } from "@graphloom/controller";
+import { IntakeError, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type ToolchainPin, type ToolchainRequest } from "@graphloom/controller";
 
 export const TOOLCHAINS_CONFIG_ENV = "GRAPHLOOM_TOOLCHAINS_CONFIG";
 
-/** The toolchains GraphLoom knows how to put on a run's PATH. */
-export const TOOLCHAIN_KINDS = ["go", "java", "node"] as const;
+/** The toolchains GraphLoom knows how to put on a run's PATH: an explicit list, each with its own version check (`VERSION_CHECKS`). */
+export const TOOLCHAIN_KINDS = ["go", "helm", "java", "kind", "kubectl", "node"] as const;
 export type ToolchainKind = (typeof TOOLCHAIN_KINDS)[number];
 
 /** Each kind's versions, each mapped to its absolute install directory. */
@@ -57,7 +57,11 @@ export async function loadToolchainsConfig(env: NodeJS.ProcessEnv = process.env)
   return { file, config: parseToolchainsConfig(value, file, env.HOME ?? os.homedir()) };
 }
 
-/** `{ "go": { "1.27.4": "~/go1.27.4" }, "java": { "25.0.4": "~/graalvm-jdk-25" }, "node": { "24.22.3": "~/.nvm/versions/node/v24.22.3" } }`, directories absolute or `~/`. */
+/**
+ * `{ "go": { "1.27.4": "~/go1.27.4" }, "java": { "25.0.4": "~/graalvm-jdk-25" }, "kind": { "0.31.0": "~/kind-0.31.0" } }`, directories
+ * absolute or `~/`, each holding `bin/<name>`. Versions are written without a leading `v` (`0.31.0`, not `v0.31.0`), whatever the tool prints;
+ * a task or graph naming one with the `v` is refused at resolution.
+ */
 export function parseToolchainsConfig(value: unknown, source = "toolchains config", home: string = os.homedir()): ToolchainsConfig {
   if (!isObject(value)) throw new ToolchainError(`${source}: expected an object of toolchain to versions`);
   const config: ToolchainsConfig = {};
@@ -76,6 +80,9 @@ export function parseToolchainsConfig(value: unknown, source = "toolchains confi
   }
   return config;
 }
+
+/** A version written as the tool prints it (`v0.31.0`): GraphLoom's versions never carry the `v`, so it would never match. */
+const LEADING_V = /^v[0-9]/;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -110,9 +117,12 @@ export type ToolchainResolution =
 
 /**
  * Resolves each requested toolchain against the config and checks that the
- * directory holds that exact version: `<dir>/bin/go version` must report
- * `go<version>`, `<dir>/bin/java -version` (on stderr) `version "<version>"`,
- * `<dir>/bin/node --version` `v<version>`.
+ * directory holds that exact version, by its own version command
+ * (`VERSION_CHECKS`): `<dir>/bin/go version` must report `go<version>`,
+ * `<dir>/bin/java -version` (on stderr) `version "<version>"`, `node
+ * --version` and `helm version --template {{.Version}}` `v<version>`, `kind
+ * version` `kind v<version>`, `kubectl version --client -o json` a
+ * `clientVersion.gitVersion` of `v<version>`.
  */
 export async function resolveToolchains(
   requested: Readonly<Record<string, string>>,
@@ -125,6 +135,7 @@ export async function resolveToolchains(
     if (config === undefined) {
       return { name, version, problem: `the task needs ${name} ${version}, but there is no toolchains config (${file}); map each version to its install directory there, e.g. {"${name}": {"${version}": "${exampleDir(name, version)}"}}` };
     }
+    if (LEADING_V.test(version)) return { name, version, problem: `${name} ${version}: write the version without its leading v (${name} ${version.slice(1)})` };
     const dir = config[name]?.[version];
     if (dir === undefined) return { name, version, problem: `${name} ${version} is not in the toolchains config ${file} (${name}: ${configured(config, name)})` };
     try {
@@ -138,7 +149,7 @@ export async function resolveToolchains(
 
 /** An example install directory for the no-config refusal. */
 function exampleDir(kind: ToolchainKind, version: string): string {
-  return kind === "go" ? `~/go${version}` : kind === "java" ? `~/jdk-${version}` : `~/.nvm/versions/node/v${version}`;
+  return kind === "go" ? `~/go${version}` : kind === "java" ? `~/jdk-${version}` : kind === "node" ? `~/.nvm/versions/node/v${version}` : `~/${kind}-${version}`;
 }
 
 /** The pins, or a ToolchainError naming every toolchain that does not resolve. */
@@ -153,15 +164,6 @@ export async function resolveTaskToolchains(requested: Readonly<Record<string, s
   if (requested === undefined || Object.keys(requested).length === 0) return [];
   const { file, config } = await loadToolchainsConfig(env);
   return requireResolved(await resolveToolchains(requested, config, file));
-}
-
-/** The task file's `toolchains`, or undefined when it names none or cannot be read (intake then reports why). */
-export async function taskToolchainsOf(taskPath: string): Promise<Record<string, string> | undefined> {
-  try {
-    return parseTaskYaml(await readFile(taskPath, "utf8")).toolchains;
-  } catch {
-    return undefined;
-  }
 }
 
 /**
@@ -199,37 +201,74 @@ export async function resumeToolchainRequest(
 
 const VERIFY_TIMEOUT_MS = 10_000;
 
+/**
+ * How each kind reports its version: the arguments `<dir>/bin/<kind>` runs with (nothing that reaches a network, a
+ * cluster or a download), and a check of what it printed that returns the line naming the version, or throws saying
+ * what it reported instead.
+ */
+const VERSION_CHECKS: Readonly<Record<ToolchainKind, { args: readonly string[]; check(out: { stdout: string; stderr: string }, version: string, command: string): string }>> = {
+  // `go version go1.27.4 linux/amd64`
+  go: { args: ["version"], check: (out, version, command) => firstLine(out.stdout, command, (line) => new RegExp(`^go version go${escapeRegExp(version)}(?:\\s|$)`).test(line), `go${version}`) },
+  // `v4.1.1`, with no newline
+  helm: { args: ["version", "--template", "{{.Version}}"], check: (out, version, command) => firstLine(out.stdout, command, (line) => line === `v${version}`, `v${version}`) },
+  // On stderr, `openjdk version "25.0.4" 2026-...` or `java version "25.0.4" ...`, possibly after a `Picked up
+  // JAVA_TOOL_OPTIONS` note; the quoted version must be exactly the pinned one.
+  java: {
+    args: ["-version"],
+    check: (out, version, command) => {
+      const lines = out.stderr.split("\n").map((l) => l.trim());
+      const line = lines.find((l) => /^\S+ version "[^"]*"/.test(l)) ?? lines.find((l) => l !== "") ?? "";
+      const reported = /^\S+ version "([^"]*)"/.exec(line)?.[1];
+      if (reported !== version) throw new Error(`${command} reports ${JSON.stringify(line.slice(0, 200))}, not version "${version}"`);
+      return line;
+    },
+  },
+  // `kind v0.31.0 go1.25.5 linux/amd64`
+  kind: { args: ["version"], check: (out, version, command) => firstLine(out.stdout, command, (line) => new RegExp(`^kind v${escapeRegExp(version)}(?:\\s|$)`).test(line), `kind v${version}`) },
+  // `{"clientVersion": {"gitVersion": "v1.35.0", ...}, "kustomizeVersion": "v5..."}`: the client's own, never a server's.
+  kubectl: {
+    args: ["version", "--client", "-o", "json"],
+    check: (out, version, command) => {
+      let reported: unknown;
+      try {
+        reported = (JSON.parse(out.stdout) as { clientVersion?: { gitVersion?: unknown } } | null)?.clientVersion?.gitVersion;
+      } catch {
+        throw new Error(`${command} printed no JSON: ${JSON.stringify(out.stdout.trim().slice(0, 200))}`);
+      }
+      if (reported !== `v${version}`) throw new Error(`${command} reports clientVersion.gitVersion ${JSON.stringify(typeof reported === "string" ? reported.slice(0, 100) : reported ?? null)}, not v${version}`);
+      return `clientVersion.gitVersion ${reported}`;
+    },
+  },
+  // `v24.22.3`
+  node: { args: ["--version"], check: (out, version, command) => firstLine(out.stdout, command, (line) => line === `v${version}`, `v${version}`) },
+};
+
+/** The first line of `text` when `ok` accepts it; else an error naming what the command reported and what it should have. */
+function firstLine(text: string, command: string, ok: (line: string) => boolean, expected: string): string {
+  const line = text.trim().split("\n")[0]?.trim() ?? "";
+  if (!ok(line)) throw new Error(`${command} reports ${JSON.stringify(line.slice(0, 200))}, not ${expected}`);
+  return line;
+}
+
 /** Runs the toolchain's own binary, with nothing that could make it switch or download, and returns the line naming its version. */
 export async function verifyToolchain(kind: ToolchainKind, version: string, dir: string): Promise<string> {
   const info = await stat(dir).catch(() => undefined);
   if (info === undefined || !info.isDirectory()) throw new Error("the directory does not exist");
   const bin = path.join(dir, "bin", kind);
-  const args = kind === "go" ? ["version"] : kind === "java" ? ["-version"] : ["--version"];
+  const { args, check } = VERSION_CHECKS[kind];
   const env: NodeJS.ProcessEnv = {
     PATH: `${path.join(dir, "bin")}${path.delimiter}${process.env.PATH ?? ""}`,
     HOME: process.env.HOME ?? os.homedir(),
     ...(kind === "go" ? { GOROOT: dir, GOTOOLCHAIN: "local" } : {}),
     ...(kind === "java" ? { JAVA_HOME: dir } : {}),
   };
-  const { stdout, stderr } = await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
-    execFile(bin, args, { env, cwd: os.tmpdir(), timeout: VERIFY_TIMEOUT_MS, maxBuffer: 64 * 1024 }, (error, out, err) => {
+  const out = await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+    execFile(bin, [...args], { env, cwd: os.tmpdir(), timeout: VERIFY_TIMEOUT_MS, maxBuffer: 64 * 1024 }, (error, stdout, stderr) => {
       if (error) reject(new Error(`${bin} ${args.join(" ")} failed: ${error.message.split("\n")[0]}`));
-      else resolve({ stdout: out, stderr: err });
+      else resolve({ stdout, stderr });
     });
   });
-  if (kind === "java") {
-    // `java -version` writes to stderr: `openjdk version "25.0.4" 2026-...` or `java version "25.0.4" ...`, possibly after a
-    // `Picked up JAVA_TOOL_OPTIONS` note; the quoted version must be exactly the pinned one.
-    const lines = stderr.split("\n").map((l) => l.trim());
-    const line = lines.find((l) => /^\S+ version "[^"]*"/.test(l)) ?? lines.find((l) => l !== "") ?? "";
-    const reported = /^\S+ version "([^"]*)"/.exec(line)?.[1];
-    if (reported !== version) throw new Error(`${bin} -version reports ${JSON.stringify(line.slice(0, 200))}, not version "${version}"`);
-    return line;
-  }
-  const line = stdout.trim().split("\n")[0]?.trim() ?? "";
-  const ok = kind === "go" ? new RegExp(`^go version go${escapeRegExp(version)}(?:\\s|$)`).test(line) : line === `v${version}`;
-  if (!ok) throw new Error(`${bin} ${args.join(" ")} reports ${JSON.stringify(line.slice(0, 200))}, not ${kind === "go" ? `go${version}` : `v${version}`}`);
-  return line;
+  return check(out, version, `${bin} ${args.join(" ")}`);
 }
 
 function escapeRegExp(text: string): string {

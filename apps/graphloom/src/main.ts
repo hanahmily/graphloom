@@ -18,7 +18,7 @@ import { observeOwnedRun } from "./hub-observe.js";
 import { cleanupOwnedRun } from "./hub-runtime.js";
 import { answerFlags, approvalFlags } from "./approval-flags.js";
 import { createCliRunner } from "./cli-runner.js";
-import { applyRehearsalToolchains, applyToolchains, describePins, resolveTaskToolchains, resumeToolchainRequest, taskToolchainsOf, toolchainFlags } from "./toolchains.js";
+import { applyRehearsalToolchains, applyToolchains, describePins, resolveTaskToolchains, resumeToolchainRequest, toolchainFlags } from "./toolchains.js";
 import { harnessRepairDeps, resolveBundlePath, resolveBundlePathForResume } from "./repair-config.js";
 import { switchModelTarget } from "./switch-model.js";
 import { check, evaluateKeptRehearsal, keptRehearsalRunner, probe, recordScenario, rehearse, rehearseManaged, rehearseStopAt, replay, resumeRehearsal } from "./rehearsal.js";
@@ -26,7 +26,7 @@ import { dispatchToOwner, installHome, recordOwnership, removeOwnershipRecord, s
 import { requireRunnerConfig, runnerConfigPath } from "./runner-config.js";
 import { discover, probeEnabledSupervisors } from "./discovery.js";
 import { doctorReport, formatDoctor, taskProfile, type TaskInputs } from "./doctor.js";
-import { describeTask } from "./rehearsal.js";
+import { declaredTaskToolchains, describeTask } from "./rehearsal.js";
 import { SANDBOX_USAGE, sandboxCommand } from "./sandbox.js";
 import { loopCommand, LOOP_USAGE } from "./loop-cli.js";
 import { loopEvaluateChild } from "./loop-evaluate-child.js";
@@ -214,8 +214,9 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
     const stateRoot = stateRootFlag ? path.resolve(stateRootFlag) : undefined;
     const stopHook = armStopHook(args);
     const runnerConfig = await requireRunnerConfig(process.env, (loaded) => stopHook.useConfig(loaded.notify));
-    // docs/design-toolchains.md: resolved and put on this process's PATH before anything starts, so every process of the run inherits them.
-    const toolchains = await resolveTaskToolchains(await taskToolchainsOf(taskPath));
+    // docs/design-toolchains.md: the graph's declared toolchains with the task's over them, resolved and put on this process's PATH
+    // before anything starts, so every process of the run inherits them; the controller pins exactly these at intake.
+    const toolchains = await resolveTaskToolchains(await declaredTaskToolchains(taskPath));
     applyToolchains(toolchains);
     if (toolchains.length > 0) console.error(`toolchains: ${describePins(toolchains)}`);
     const runner = createCliRunner(runnerConfig);
@@ -807,9 +808,9 @@ async function skillsCommand(args: string[]): Promise<number> {
   return 1;
 }
 
-/** A rehearsal's toolchains, from its task file (docs/design-toolchains.md). */
+/** A rehearsal's toolchains: its graph's declared ones with its task file's over them (docs/design-toolchains.md). */
 async function rehearsalToolchains(taskPath: string, commands: "stub" | "run" | undefined): Promise<void> {
-  await applyRehearsalToolchains(await taskToolchainsOf(taskPath), commands);
+  await applyRehearsalToolchains(await declaredTaskToolchains(taskPath), commands);
 }
 
 function requireCommandsMode(args: string[]): "stub" | "run" | undefined {
@@ -1059,16 +1060,21 @@ not changed. Without it, a changed executor stops the run with "executor pin
 mismatch". It combines with --update-plugin.
 
 A task may name the toolchains its run needs, by exact version, in a block:
-"toolchains:" then "  go: 1.27.4", "  java: 25.0.4" and "  node: 24.22.3" (go,
-java and node are the toolchains it knows). Each is resolved through the
-operator's toolchains config (~/.config/graphloom/toolchains.json, or
-$GRAPHLOOM_TOOLCHAINS_CONFIG: {"go": {"1.27.4": "~/go1.27.4"}, "java": {...}}),
-whose binary must report that version (go version, java -version, node
---version), and pinned on the run; every process of the run gets its bin first
-on PATH (Go also GOROOT and GOTOOLCHAIN=local, Java JAVA_HOME, Node
+"toolchains:" then "  go: 1.27.4", "  java: 25.0.4", "  node: 24.22.3",
+"  kind: 0.31.0", "  helm: 4.1.1" or "  kubectl: 1.35.0" (go, helm, java, kind,
+kubectl and node are the toolchains it knows; versions without a leading v). A
+graph may declare them too, for its task config (GraphDefinition.toolchains);
+the task's block wins per name. Each is resolved through the operator's
+toolchains config (~/.config/graphloom/toolchains.json, or
+$GRAPHLOOM_TOOLCHAINS_CONFIG: {"go": {"1.27.4": "~/go1.27.4"}, "kind":
+{"0.31.0": "~/kind-0.31.0"}}, each directory holding bin/<name>), whose binary
+must report that version (go version, java -version, node --version,
+kind version, helm version --template {{.Version}}, kubectl version --client -o
+json), and pinned on the run; every process of the run gets its bin first on
+PATH (Go also GOROOT and GOTOOLCHAIN=local, Java JAVA_HOME, Node
 COREPACK_ENABLE_DOWNLOAD_PROMPT=0). check and doctor --task resolve them; an
-unconfigured version refuses the run, naming the configured ones. A resume runs on
-the pin: a directory that changed stops it with "toolchain pin mismatch".
+unconfigured version refuses the run, naming the configured ones. A resume runs
+on the pin: a directory that changed stops it with "toolchain pin mismatch".
 Resume --toolchain <name>=<version> (repeatable) moves the pin, recorded in the
 run as a transition (docs/design-toolchains.md).
 

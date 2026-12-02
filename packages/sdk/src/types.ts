@@ -129,6 +129,17 @@ export interface GraphDefinition {
    */
   defaultBudgets?: GraphBudgetDefaults;
   /**
+   * Toolchains this graph (or the task config it was described with) needs on
+   * a run's `PATH`, name to exact version (`{ "go": "1.27.4" }`), as a task
+   * file's `toolchains:` block names them (docs/design-toolchains.md §2).
+   * Intake merges them under the task's own block (the task's version wins
+   * for a name both declare); each still resolves only through the operator's
+   * toolchains config, and the run pins what it resolved. The SDK checks the
+   * names and versions only (`TOOLCHAIN_NAME`, `TOOLCHAIN_VERSION`). Read at
+   * intake only, like `defaultBudgets`: a run keeps its pins on resume.
+   */
+  toolchains?: Record<string, string>;
+  /**
    * The agent roles this graph's jobs play (for the task config it was
    * described with), for the operator's `graphloom doctor --task`
    * (docs/design-release.md §4.4). Returned from code like `defaultBudgets`.
@@ -236,6 +247,13 @@ export interface GraphBudgetDefaults {
   recoveryReserve?: number;
   probes?: number;
 }
+
+/** A toolchain's name, in a task file or a graph's `toolchains`: what the operator's toolchains config keys it by. */
+export const TOOLCHAIN_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+/** A toolchain's exact version: no path, no range. */
+export const TOOLCHAIN_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/;
+/** The most toolchains a graph's `toolchains` may name. */
+export const MAX_GRAPH_TOOLCHAINS = 8;
 
 /** The budget names a graph's `defaultBudgets` may set. */
 export const GRAPH_BUDGET_KEYS = [
