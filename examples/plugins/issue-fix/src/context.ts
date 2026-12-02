@@ -2,7 +2,8 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 /**
- * Context documents (profile `issues.context`): files the issue defers to,
+ * Context documents (profile `issues.context`, and the shared review
+ * profile's `projectReview.context`): files the issue defers to,
  * such as a design or a plan, that the planner, the implementer and the code
  * reviewers read next to the issue. The graph reads each once, in the same Fix
  * step that reads the issue snapshot, and every later step reads them back
@@ -160,7 +161,7 @@ const CONTEXT_CHECK_SCRIPT = [
  * when it names none. A document of another repository is read from GitHub
  * during the run and is not checked here.
  */
-export function contextDocumentsCheck(profile: Pick<Profile, "project" | "review" | "issues">): EnvironmentCommand | undefined {
+export function contextDocumentsCheck(profile: Pick<Profile, "project" | "review" | "issues" | "projectReview">): EnvironmentCommand | undefined {
   const paths = pinnedRefs(profile).filter((r) => r.repo === undefined).map((r) => r.path);
   return paths.length === 0 ? undefined : { id: CONTEXT_CHECK_ID, argv: ["sh", "-c", CONTEXT_CHECK_SCRIPT, CONTEXT_CHECK_ID, ...paths] };
 }

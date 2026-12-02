@@ -1001,6 +1001,7 @@ function review(ctx: Context, view: RunView): GraphDecision {
           ...(f.leads.length > 0 ? { leads: f.leads, leadTotal: mine.length } : {}),
           ...(aspect === "correctness" ? { testGaps: correctnessContext(leads) } : {}),
           ...(reviewPrinciples !== undefined ? { principles: reviewPrinciples, round1 } : {}),
+          documents: { designDocs: profile.projectReview.designDocs, context: profile.projectReview.context },
           ...(baseDir !== undefined ? { baseDir } : {}),
           ...(reviewDir !== undefined ? { reviewDir } : {}),
         });

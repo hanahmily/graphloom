@@ -42,6 +42,7 @@ Version 0.20.0, 2026-11-30, adds [Triage](#looping-listing-built-in-0190-triage-
 Version 0.21.0, 2026-12-01, makes design conflicts reach the arbiter: a design-conflict handover leads with its instruction (enter Arbitrate) and offers Arbitrate as required before a stop, Arbitrate is entered only on that offer ([topology §5.6](design-graph-topology.md#56-offers-when-a-node-may-be-entered-and-an-entry-required-before-a-stop)), and the verifier is given the plan's acceptance items and the pinned issue text ([the supervisor judges](#when-the-graph-hands-a-design-conflict-to-the-supervisor), [verifying findings](#verifying-findings)). The topology is unchanged, so a 0.20 run may move onto it with `--update-plugin`.
 Version 0.21.1, 2026-12-01, checks before a run that the profile's documents in the target repository (its `issues.context` files and a principles file read at the base) exist at the base commit: an environment check, `context-documents`, that `graphloom check`, `graphloom doctor --task` and the hub's preflight run, naming each missing document and the commit ([context documents](#context-documents)). The topology is unchanged.
 Version 0.22.0, 2026-12-02, adds the optional profile section [`toolchains`](#what-is-generic-and-what-the-profile-supplies): the exact Go, Node, Java, kind, Helm and kubectl versions the repository needs, which `describe` declares as `GraphDefinition.toolchains` and every run resolves through the operator's toolchains config and pins at intake ([per-run toolchains §2](design-toolchains.md#2-declaration-the-task-file-and-the-graph)). The graph is unchanged.
+Version 0.23.0, 2026-12-02, begins [aligning the review with pr-review](#review-aligned-with-pr-review): the shared review profile `projectReview`, which pr-review and pr-design-review read too, and profile sets that hold every graph's profile in one file ([B](#b-one-shared-review-profile-0230); issue-fix now vendors the review kit), and medium findings verified and fixed in the last discovery round instead of dropped ([C](#c-medium-findings-in-the-last-discovery-round-0230)). Nothing pinned changes, so a 0.22 run may move onto it with `--update-plugin`.
 
 ## Purpose
 
@@ -87,6 +88,7 @@ The profile supplies, as data:
 | `planning` | `reach` (the reach question for the plan), optional `e2e` (what `needsE2E` means) and optional `notes` (guidance the planner and implementer both get) | Go lifecycle wording, Kind tests, no notes | TypeScript lifecycle wording, live-provider tests, [enhancement issues](#enhancement-issues) |
 | `implementation` | `conventions`, optional `selfCheck` (cheap commands the implementer runs and reports in `selfChecks` before returning ready; the graph still runs its own checks), optional `checks` (what the implementer is told is checked; generated from the commands when absent) and `cleanCheckHint` | `run.Go`, `make format` | AGENTS.md rules; generated checks text |
 | `review` | `language`, `testFiles` and `rules`: the extra "what does the change break" rule | the Go rule | the same questions for TypeScript: resume, AbortSignal, rejected promises, locks, persisted state and wire formats, plugin notions in the controller |
+| `projectReview` | Optional shared review profile (since 0.23.0): `context` documents (pinned with `issues.context`), `designDocs` globs, the `principles` file (instead of `review.principles`) and per-aspect `rules`, which pr-review and pr-design-review read too; a config may also be a profile set ([one shared review profile](#b-one-shared-review-profile-0230)) | none | none |
 | `pullRequest` | `checklist` after the title, `footer` (`{issue}` becomes the reference), optional `e2eNote`, and optional `reference` (`{ "style": "implements", "subject": "..." }`: the commit and the pull request say "Implements <subject> <issue title>" and carry no reference to the issues repository; the footer may not use `{issue}`) | BanyanDB's template | a short checklist and `Fixes {issue}.` |
 | `harnesses` | Optional `implementer`, `reviewer`, `verifier`; the verifier must differ from the reviewer | Claude Code, Codex, Claude Code | same |
 | `supervisor` | Optional supervisor preference: `harnesses` (an order of `pi`, `claude-code`, `codex`), optional `models` hints per harness, optional `required`. `describe` declares it as `GraphDefinition.supervisor`; the CLI resolves it against the operator's enabled harnesses and pins one at intake ([supervisor harnesses §7](design-supervisor-harnesses.md#7-selection-and-pinning); since 0.16.0). Independent of `harnesses` | `pi`, `claude-code`, `codex` | same |
@@ -348,7 +350,8 @@ open finding it was shown: `resolved`, `still_present` or `withdrawn` (never a
 defect), with a reason. A comment that names an open finding counts as
 `still_present` for it. A pass that leaves an open finding without a status is
 incomplete. Only critical and high comments, and comments without a severity,
-become findings.
+become findings, and, since 0.23.0, medium comments of the last discovery
+round ([C](#c-medium-findings-in-the-last-discovery-round-0230)).
 
 | Finding | Pass says | Result |
 |---|---|---|
@@ -657,7 +660,9 @@ all raised from round 4 on, would have been follow-ups. A run that adopts the
 rule after round 3 rebuilds its ledger under it: high comments it first
 raised in round 4 or later become follow-ups, even ones already confirmed.
 
-Medium and low comments are unchanged. The requirement statement, the
+Medium and low comments are unchanged, except that since 0.23.0 the last
+discovery round (round 3) tracks medium comments as findings
+([C](#c-medium-findings-in-the-last-discovery-round-0230)). The requirement statement, the
 validator binding and the private state are unchanged, so a running run can
 adopt the rule with `resume --update-plugin`.
 
@@ -2683,3 +2688,321 @@ test-first") run the controller stand-in through:
 The rehearsal scenarios' verdicts declare `behavioral: false`, so they
 rehearse the paths they did before. No rehearsal scenario covers test-first
 yet.
+
+## Review aligned with pr-review
+
+Status: designed 2026-12-02. Phase 1 (the shared review profile and medium
+findings in the last discovery round, decisions B and C below) is built in
+0.23.0; phase 2 (decision A) waits for the owner's answers to the
+[open decisions](#open-decisions-for-phase-2).
+
+### Why
+
+issue-fix's review and [pr-review](design-pr-review-graph.md)'s shared almost
+nothing at run time. issue-fix ran one open-code-review pass per round, with
+its verifier and the Fix loop, under a profile rule aimed at what the change
+breaks that ends "Do not report style". pr-review runs three aspect reviewers
+(correctness, maintainability, security) with rule files, gives the
+maintainability reviewer deterministic leads (`reuse` from a whole-repository
+similarity search, `split-function`, `crap`, `untested-feature`,
+`missing-test`), verifies every finding on another harness, reproduces
+behavioral ones in a Docker sandbox, and drafts a confirmed `reuse`,
+`split-function`, `crap` or `weak-test` finding at P0 by the owner's rule
+([pr-review §7.3](design-pr-review-graph.md#73-leads)). The two graphs also
+read separate profiles: different rules, and different context documents (in
+the case below issue-fix read 4 documents and the design review 10). And
+issue-fix dropped every medium comment: never verified, never tracked.
+
+The evidence is a live pair of runs on a private repository: a pr-review run on
+the pull request an issue-fix run had delivered raised about 17
+maintainability and duplication findings (3 of them P0 by the lead rule), 2
+security judgments, and a medium bug that issue-fix's reviewer had raised
+twice and the graph had dropped both times.
+
+### The owner's decisions
+
+Encoded as stated, nothing added:
+
+- **A.** issue-fix's Review stage uses pr-review's leads and aspects
+  (correctness, maintainability, security) with the same rules and verifier
+  semantics, and the same P0 rule for lead-based findings: a confirmed
+  `reuse`, `split-function`, `crap` or `weak-test` finding is P0, and in
+  issue-fix it blocks, so Fix resolves it before delivery.
+- **B.** One shared review profile: issue-fix and pr-review read the same
+  project review rules and context documents instead of two separate profiles.
+- **C.** Medium findings are verified and fixed in the last discovery round
+  instead of being dropped.
+
+B and C are small and are built first (0.23.0); A is phase 2.
+
+### B: one shared review profile (0.23.0)
+
+**The section.** A profile may carry `projectReview`, the project's review
+rules and documents. Its shape is defined once, in the
+[review kit](design-pr-review-graph.md#14-the-review-kit)
+(`review-kit/src/projectreview.ts`), and every graph that reads it uses that
+one parser:
+
+```json
+"projectReview": {
+  "context": [ { "path": "docs/design/storage.md" },
+               { "repo": "owner/design-notes", "path": "docs/plan.md", "ref": "main" } ],
+  "designDocs": [ "docs/concept/**/*.md", "docs/design/README.md" ],
+  "principles": { "path": "skills/design-principles/SKILL.md" },
+  "rules": {
+    "correctness": [ { "path": "**/*.go", "rule": "Beyond the diff's own correctness, review what the change breaks: …" } ],
+    "maintainability": [ { "path": "banyand/**", "rule": "…" } ],
+    "security": []
+  }
+}
+```
+
+| Key | Meaning | Checked as |
+|---|---|---|
+| `context` | Documents every review of the project defers to: `{ repo?, path, ref? }`, a file of the target repository without `repo`, else one of another repository at `ref` | issue-fix's `issues.context` rules: repository-relative paths, `ref` only with `repo`, no document twice |
+| `designDocs` | Globs of the repository's design and architecture documents, read from the base by the agent that needs them | the design review's `questions.designDocs` rules (repository-relative, at most 3,000 characters together) |
+| `principles` | The project's design principles file, `{ path, ref? }` | the kit's `questions.principles` rules (a `.md` path, a ref name) |
+| `rules` | Per aspect, `[{ path, rule }]` entries over the shipped aspect rule files | `review.aspects.<aspect>.rules` rules (at most 16 per aspect, a glob, at most 2,000 characters of text) |
+
+**One file for every graph: profile sets.** The section is shared only if
+it lives in one place, and a single operator profile cannot simply hold every
+graph's keys: issue-fix's `environment.prepare` is refused by the review
+graphs (it would run contributor code unconfined), and the graphs' `budgets`,
+`harnesses` and `agent` differ. A config may therefore be a *profile set*:
+
+```json
+{
+  "description": "apache/skywalking-banyandb: every graph's profile",
+  "projectReview": { … },
+  "graphs": {
+    "issue-fix": { "name": "banyandb", "project": "apache/skywalking-banyandb", … },
+    "pr-review": { "name": "banyandb", "project": "apache/skywalking-banyandb", … }
+  }
+}
+```
+
+A config with a `graphs` key is a set. Each graph's parser takes its own
+entry (`graphs["issue-fix"]`, `graphs["pr-review"]`,
+`graphs["pr-design-review"]`); a review graph without its own entry takes the
+other review graph's, since one review profile may already hold both review
+graphs' keys ([pr-review §3.2.2](design-pr-review-graph.md#322-keys-per-graph)).
+The set's `projectReview` is given to that entry; an entry that has its own
+`projectReview` is refused (the section is said once), and so is a set key other
+than `description`, `projectReview` and `graphs`, a set with no entry for the
+graph (naming the entries it has), and an entry that is not an object. The
+task's `config:` names the set file like any profile, `graphloom task new
+<graph> … --profile <path>` accepts it, and a run pins the whole file: the
+controller, SDK and CLI read no field of it, as before. The graphs' other keys
+stay per graph and unchanged.
+
+**How each graph reads it.**
+
+| | issue-fix | pr-review | pr-design-review |
+|---|---|---|---|
+| `context` | pinned and handed over with `issues.context` (that list first, a document named in both once): planner, implementer, code reviewer, verifier, arbiter; a target-repository document is in the `context-documents` check | named in each aspect reviewer's assignment | named in N1's assignment, with the top-level `context` |
+| `designDocs` | named in the code reviewer's assignment, to read from the base | named in each aspect reviewer's assignment | N1 reads them, with `questions.designDocs` |
+| `principles` | the arbiter reads it, as `review.principles` | each reviewer gets the principles that apply to its scope | N1 judges the change against them |
+| `rules` | listed in the code reviewer's assignment per aspect and glob, beside the profile's own `review.rules` | the aspects' effective rule files, before `review.aspects.<aspect>.rules` | accepted, unread |
+
+pr-review and the design review name a document of another repository but do
+not fetch it: they have no GitHub file read, and their agents run confined.
+issue-fix pins its text as it pins `issues.context`.
+
+**Back-compatibility.** Every existing profile parses as before and reads the
+same: `projectReview` and `graphs` are new and optional.
+
+- issue-fix (the shipped banyandb, banyandb-ql, canopy and graphloom profiles,
+  and operators' copies): `issues.context`, `review.rules` and
+  `review.principles` keep their meaning. A profile that names a principles
+  file in both `review.principles` and `projectReview.principles` is refused
+  (two files would be ambiguous); context documents from both places are
+  read, `issues.context` first.
+- pr-review and pr-design-review: the top-level `context`,
+  `questions.designDocs`, `questions.principles` and
+  `review.aspects.<aspect>.rules` keep their meaning. Both principles places
+  at once are refused; context and design documents from both are read; a
+  rule entry whose `path` both `projectReview.rules.<aspect>` and
+  `review.aspects.<aspect>.rules` name is refused, otherwise the shared
+  entries come first.
+- The shipped profiles are not moved into sets: they are examples per graph.
+  An operator who wants one place writes a set.
+
+**The boundary.** Profile sets are plugin data: each plugin picks its entry by
+its own graph id inside its own parser. Nothing in the controller, SDK or CLI
+learns `graphs` or `projectReview`.
+
+**How issue-fix gets the parser.** issue-fix vendors the review kit as the two
+review plugins do: `src/kit/` is a byte-for-byte copy of
+`examples/plugins/review-kit/src`, written by `npm run vendor -w
+@graphloom/plugin-issue-fix`, with a `kit-drift.test.ts`. In 0.23.0 issue-fix
+imports only `kit/projectreview.ts` (and what it imports); phase 2 uses the
+rest. The copy is inside issue-fix's bundle digest, so a qualified repair in an
+issue-fix run cannot change the review graphs, nor theirs issue-fix.
+
+### C: medium findings in the last discovery round (0.23.0)
+
+**The rule.** In the last discovery round (round `MAX_DISCOVERY_ROUNDS`, 3) a
+medium comment is a finding like a critical or high one: it gets an `F`/`I`
+id, is merged with a same-round comment on overlapping lines, goes to the
+verifier, is tracked in the issues file at P2, and, once confirmed, blocks
+until a later candidate fixes it. Rounds 1 and 2 still leave medium comments
+out, as before, and a verify-only round (4 on) still raises nothing new: a new
+medium comment there is not a finding and not a follow-up. Low comments are
+unchanged.
+
+- **Identity.** A medium finding named again (by its id) in a later round is
+  read like any finding: `still_present` keeps it confirmed, `resolved` on a
+  changed candidate fixes it, and a fixed medium finding raised again by name
+  reopens as a regression. A medium comment that names a critical or high
+  finding keeps today's reading (its status counts; it does not raise it).
+- **The assignment.** In round 3 the reviewer is told that this is the last
+  discovery round and that medium findings are verified and must be fixed
+  too; the sweep pass looks for critical, high or medium issues not yet listed.
+- **Blocking and Fix.** A confirmed medium finding blocks like any confirmed
+  finding, goes to Fix with the verifier's witness, and, when the verifier
+  judges it behavioral, is fixed [test-first](#test-first-fixes-of-behavioral-findings-0180);
+  a design-level one goes to [Arbitrate](#arbitrate-designed-for-0170) through
+  the supervisor. The acceptance rule, the requirement statement and the
+  validator binding are unchanged: the statement already requires that no
+  finding of the run is confirmed and unfixed, disputed or awaiting
+  verification.
+- **When Fix cannot close one.** It is then handled as an unfixed high
+  finding: the graph reenters Fix while the loop converges and the
+  `review.maxReentries` cap allows, and otherwise hands the run to the
+  supervisor, which can reenter Fix, take a design conflict to Arbitrate, or
+  stop; it cannot dismiss a finding. The owner may prefer a medium that is
+  still open at the cap to become a pull request follow-up instead; that is an
+  [open decision](#open-decisions-for-phase-2).
+- **Cost.** One more verification per round-3 pass that raised mediums (the
+  verification job is shared by the pass's findings), and the Fix work of the
+  confirmed ones: at most one more Fix-to-Review round trip in a run that
+  reaches round 3 with mediums.
+- **Running runs.** Nothing pinned changes (stages, requirements, statements,
+  bindings, contracts, private state), so a 0.22 run may move onto 0.23 with
+  `resume --update-plugin`. Its ledger is rebuilt under the rule: medium
+  comments it recorded in round 3 become findings and are verified.
+
+### A: pr-review's review in issue-fix (phase 2, designed)
+
+**What issue-fix takes from the kit.** The vendored kit (B) brings: the
+aspects and their rule files (`aspects.ts`), symbol extraction and language
+packs (`symbols.ts`, `packs.ts`), the whole-repository searches and the
+similarity score (`searches.ts`, `similarity.ts`), test mapping
+(`testmap.ts`), the static measurements and CRAP (`measurements.ts`,
+`metrics/`), the principles parse and its per-scope selection
+(`principles.ts`), and the groundwork state (`groundwork.ts`). Two things move
+from pr-review into the kit so both graphs run the same code: `leads.ts` (the
+lead kinds, `LEAD_PRIORITY`, `computeLeads`, the lead statuses and their
+contract) and the lead P0 rule (`fixedP0Lead`); and `tools/gometrics`, which
+pr-review and pr-design-review already copy, becomes a kit tool the vendor
+step copies into each consumer's `tools/`. pr-review's reproducing tests
+(`repro.ts`, the Docker sandbox) stay in pr-review: issue-fix proves
+behavioral findings test-first (below).
+
+**The Review stage, per round** (one candidate, as today):
+
+1. **Groundwork**, read-only command jobs over the base and the candidate:
+   symbols the change adds or modifies, the searches for `reuse` leads (up to
+   `limits.maxNewSymbols`), the test map, and the static measurements of the
+   changed functions. Coverage needs a sandboxed test run; issue-fix has the
+   candidate's own test commands, but no coverage record, so `crap` uses its
+   unknown-coverage rule (complexity at least 10) and `weak-test` does not
+   occur until mutation is measured (as in pr-review today).
+2. **Rule files**: `.graphloom/review/rules/<aspect>.json` written from the
+   shipped aspect rules with the profile's `projectReview.rules` over them, and
+   `ocr delegate rule --rule … --format json` run on every changed file, with
+   the groups asserted by plugin code as pr-review does
+   ([pr-review §8.1](design-pr-review-graph.md#81-review)). The profile's
+   `review.rules` (what the change breaks) become correctness entries; "Do
+   not report style" goes, since maintainability is reviewed.
+3. **Three aspect sweeps, one after another** (correctness, maintainability,
+   security), each in a fresh read-only session on the profile's reviewer for
+   that aspect, each up to `MAX_SWEEP_PASSES` (4) passes, with the
+   whole-change check and the one-entry-per-problem rule. The
+   maintainability reviewer's first pass gets the leads (at most 60) and
+   returns `raised` or `not-an-issue` for each; the correctness reviewer gets
+   the untested functions as context. A pass's comments carry `aspect` and
+   `kind` as `pr-code-review-v1` does; one ledger numbers findings across
+   aspects (`F1`, `F2`, …), so the issues file keeps one `I` sequence.
+4. **Verification** after each pass, on a verifier of another harness than
+   that aspect's reviewer: `confirmed`, `refuted` with matching quotes, or
+   `uncertain`, plus issue-fix's own `behavioral`, `designLevel` and `ruling`,
+   and pr-review's `corrections`. A finding raised from a `reuse`,
+   `split-function`, `crap` or `weak-test` lead needs no reproduction: its
+   proof is the lead, which the code review validator recomputes from the
+   groundwork records and finds raised by that finding.
+5. **Severity by lead.** A confirmed lead-raised finding of those four kinds is
+   critical (P0) whatever the reviewer proposed; `untested-feature` is high
+   (P1); `missing-test` is at most medium (P2). In issue-fix critical and high
+   findings block, so a P0 lead finding goes to Fix and must be fixed (or
+   dismissed by verification or a ruling) before delivery.
+
+**Fix.** A lead finding is non-behavioral (the verifier does not judge a
+`reuse` or `split-function` finding behavioral), so it is fixed directly, not
+test-first: reuse the named function, split the function, add the missing
+test. A correctness or security finding the verifier judges behavioral is
+fixed test-first as today. A finding that turns on the design (a `reuse`
+finding against a decision the plan recorded, a split the issue rules out) is
+design-level, goes to the supervisor, and the supervisor takes it to
+Arbitrate, as today.
+
+**Discovery rounds and caps.** Aspects and leads run in the discovery rounds
+(1 to 3). Leads are computed on each discovered candidate, for the functions
+the change adds or modifies only, so a split the implementer makes is measured
+again on the next candidate. A verify-only round (4 on) runs one pass, not
+three, that gives every open finding of every aspect its status; it computes
+no leads and raises nothing new (a new critical or high comment is a
+follow-up, as today). A lead P0 found in round 3 is still fixed, through the
+verify-only rounds, under `review.maxReentries`; at the cap the supervisor
+decides. C applies per aspect: round 3 tracks mediums in every aspect,
+`missing-test` findings included.
+
+**Budgets and time** (estimates until a live run measures them,
+[budgets](budgets.md)). Today a clean round is one pass (about 20 to 30 agent
+calls) and one verification (about 15). With A a clean round is three passes
+and up to three verifications, about 135 calls, as pr-review's
+([pr-review §13.3](design-pr-review-graph.md#133-budgets)): about **100 more
+calls per discovery round**, so about 300 more for a run that uses all three;
+a failing round's worst case grows from about 200 to about 650 calls. Each
+confirmed lead finding adds a Fix pass (about 30 to 60 implementer calls) and
+a round trip. The groundwork is command jobs only: seconds to a few minutes,
+no agent calls. Wall clock per discovery round grows from one pass (about 15
+to 20 minutes) to three (about 45 to 60 minutes). The graphloom profile's
+`agentInvocations` (1,800) and `activeMs` (10 h) would move to about 2,600 and
+14 h; banyandb's 6,000 calls and 20 h already cover it.
+
+**What stays different, on purpose.** issue-fix keeps its candidate loop
+(review, Fix, review again), its test-first proof of behavioral findings
+instead of pr-review's reviewer-written tests in a sandbox, its issues file,
+its Arbitrate, and its delivery. It posts nothing.
+
+**Verification for phase 2.** Graph tests over the controller stand-in: the
+three sweeps and their rule groups; a `reuse` lead raised, confirmed, drafted
+critical and sent to Fix, then fixed on the next candidate; a lead judged
+`not-an-issue`; a lead finding refuted; a `split-function` lead after round 3
+not computed; C's mediums per aspect; the validator recomputing a lead. A
+rehearsal scenario with a canned `reuse` lead.
+
+### Open decisions for phase 2
+
+1. **Behavioral proof.** Keep issue-fix's test-first proof (the implementer
+   writes the failing test) in place of pr-review's sandboxed reviewer test,
+   so that "the same verifier semantics" means the same verdicts, lead proof
+   and P0 rule but not the same reproduction mechanism? (Recommended: yes; the
+   Docker sandbox would need an image per profile.)
+2. **Leads after round 3.** Not computed (as designed above), or computed and
+   listed in the pull request as unverified follow-ups?
+3. **A medium still open at the cap.** Block and hand the run to the
+   supervisor (built in 0.23.0), or deliver with it listed as a follow-up?
+4. **Mediums before round 3.** The rule covers runs that reach round 3; a run
+   whose review passes in round 1 or 2 delivers with the mediums those rounds
+   raised neither verified nor listed. Keep, or treat the passing round as the
+   last discovery round?
+5. **Reviewer harnesses.** One `harnesses.reviewer` for all three aspects, or
+   pr-review's per-aspect roles (`reviewer-<aspect>`, `verifier-<aspect>`)?
+6. **Budgets.** Raise the shipped profiles' budgets as estimated above before
+   the first live run, or after one measures them?
+7. **Documents of another repository.** Should pr-review fetch a
+   `projectReview` document of another repository (a GitHub read it does not
+   make today), so its reviewers read the text issue-fix pins rather than its
+   name only?

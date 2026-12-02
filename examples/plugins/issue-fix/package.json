@@ -1,6 +1,6 @@
 {
   "name": "@graphloom/plugin-issue-fix",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "description": "Fix → Review graph plugin for bug issues in any repository, driven by a repository profile",
   "license": "Apache-2.0",
   "type": "module",
@@ -27,7 +27,8 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.test.json",
     "test": "tsc -p tsconfig.json && vitest run",
-    "manifest": "node ./scripts/generate-manifest.mjs"
+    "manifest": "node ./scripts/generate-manifest.mjs",
+    "vendor": "node ../review-kit/vendor.mjs"
   },
   "dependencies": {
     "@alibaba-group/open-code-review": "1.13.3",

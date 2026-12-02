@@ -144,6 +144,28 @@ about ten minutes; its commands allow 45.
 GRAPHLOOM_GITHUB_LIVE_TOKEN="$(gh auth token)" node ../apps/graphloom/dist/main.js run issue-fix-graphloom-task.yaml
 ```
 
+## Shared review profile and medium findings (0.23.0)
+
+A profile may carry `projectReview`, the project's review rules and documents,
+which pr-review and pr-design-review read too: `context` (documents pinned and
+handed over like `issues.context`, that list first), `designDocs` (globs the code
+reviewer reads from the base), `principles` (the arbiter's principles file, in
+place of `review.principles`; naming both is refused) and `rules` (per aspect,
+`[{ path, rule }]`, listed in the code reviewer's assignment in the discovery
+rounds). Its parser is the review kit's (`src/kit/projectreview.ts`, a vendored
+copy: edit `examples/plugins/review-kit/src`, then `npm run vendor -w
+@graphloom/plugin-issue-fix`; `test/kit-drift.test.ts` fails when they differ).
+A config may also be a profile set, `{ description?, projectReview?, graphs: {
+"issue-fix": {…}, "pr-review": {…} } }`: each graph reads its own entry with the
+set's `projectReview`, so one file holds the section once. Profiles without
+either read as before.
+
+In the last discovery round (round 3) a medium comment is a finding: verified,
+tracked in the issues file at P2, and, once confirmed, fixed before delivery
+like a critical or high one. Rounds 1 and 2 still leave medium comments out
+([design](../../../docs/design-issue-fix-graph.md#review-aligned-with-pr-review),
+which also designs the move onto pr-review's aspects and leads).
+
 ## Arbitrate: design rulings (0.17.0)
 
 The graph declares its topology (`sdkProtocol: 2`): Fix and Review joined by

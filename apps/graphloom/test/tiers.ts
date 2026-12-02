@@ -56,7 +56,8 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
       "test/matrix/issue-fix-supervisor.test.ts",
       "test/matrix/issue-fix.test.ts",
     ],
-    paths: ["examples/plugins/issue-fix/"],
+    // issue-fix vendors the review kit (its shared review profile).
+    paths: ["examples/plugins/issue-fix/", REVIEW_KIT],
   },
   "hub-rehearsal": {
     files: ["test/hub-rehearsal-shipped.full.test.ts"],

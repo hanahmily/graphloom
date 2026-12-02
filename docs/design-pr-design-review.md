@@ -1,6 +1,6 @@
 # PR design review graph (`pr-design-review`)
 
-Status: implemented, `pr-design-review` 0.1.9 (`examples/plugins/pr-design-review`).
+Status: implemented, `pr-design-review` 0.2.0 (`examples/plugins/pr-design-review`).
 This is round 1 of a pull request's review: the design-level review. Round 2, the
 detail review, is the [PR-review graph](design-pr-review-graph.md) (`pr-review`
 1.x). The two graphs are independent plugins that share the review kit
@@ -694,3 +694,12 @@ and `large-artifacts` exercise the shared report. The design review's own:
   codebase or a declared library already has this". The
   `answer-reuses-existing-feature` scenario rehearses it. An answer recorded
   before 0.1.9 is read as before.
+- **0.2.0:** the shared review profile. The kit's parser reads a profile's
+  `projectReview`, which issue-fix and pr-review read too: its design document
+  globs join `questions.designDocs` and its context documents join `context` for
+  N1, its principles file stands for `questions.principles` (both at once are
+  refused), and its rules are accepted unread. A config may be a profile set; the
+  design review reads its own entry, or pr-review's when it has none
+  ([PR review §3.2.2](design-pr-review-graph.md#322-keys-per-graph),
+  [issue-fix: one shared review
+  profile](design-issue-fix-graph.md#b-one-shared-review-profile-0230)).

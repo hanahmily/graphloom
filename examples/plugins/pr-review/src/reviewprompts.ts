@@ -15,6 +15,8 @@ import type { ContextSource } from "./context.js";
 import { leadLine, MAX_LEADS, type Lead } from "./leads.js";
 import { principlesFrom, type Principle, type PrinciplesContext } from "./kit/principles.js";
 import type { PullRequest } from "./kit/request.js";
+import { documentName } from "./kit/projectreview.js";
+import type { ContextRef } from "./kit/profile.js";
 import { reproLanguage } from "./repro.js";
 import { MAX_CORRECTION_CHARS, MAX_CORRECTIONS, MAX_SUGGESTION_LINES, type Finding, type PriorFinding } from "./review.js";
 import type { Snapshot } from "./kit/snapshot.js";
@@ -132,6 +134,18 @@ export interface ReviewerAssignment {
   reviewDir?: string | undefined;
   /** The profile's `review.repro`: whether the graph runs the tests a behavioral comment carries, and the longest it accepts. */
   repro?: { enabled: boolean; maxTestBytes: number } | undefined;
+  /** The shared review profile's documents (`projectReview.designDocs` and `projectReview.context`), which issue-fix's reviewer reads too. */
+  documents?: { designDocs: readonly string[]; context: readonly ContextRef[] } | undefined;
+}
+
+/** The shared review profile's documents, named for the reviewer; empty when the profile names none. */
+export function documentLines(d: { designDocs: readonly string[]; context: readonly ContextRef[] } | undefined): string[] {
+  if (d === undefined || (d.designDocs.length === 0 && d.context.length === 0)) return [];
+  return [
+    "",
+    ...(d.designDocs.length > 0 ? [`Design and architecture documents the project's review profile names (globs; read the ones that bear on your scope from the base with \`git show HEAD:<path>\`, and list them with \`git ls-tree -r --name-only HEAD\`): ${d.designDocs.join(", ")}. A finding that the change contradicts one cites the document's lines.`] : []),
+    ...(d.context.length > 0 ? [`Context documents the project's review profile names (a path alone is a file of this repository; another repository's document is named only, it is not available to you): ${d.context.map(documentName).join(", ")}.`] : []),
+  ];
 }
 
 /** What a reviewer is told of writing a test (design §8.2), or that none is run. */
@@ -217,6 +231,7 @@ export function planReviewer(a: ReviewerAssignment): Fitted {
       ...groupLines,
       ...(filesInline ? ["Reading order:", ...order] : [`The files, with the rule each falls under and the reading order, are listed in ${reviewFile(a.reviewDir, fileList.name)}; read it and review in that order.`]),
       ...principles,
+      ...documentLines(a.documents),
       "",
       `Method: for each file, read its diff and the code around it and review it against its rule. ${WHOLE_CHANGE_CHECK} ${DEDUPE_RULE}`,
       `Each comment in \`comments\` is one problem: path (a file in scope), side (RIGHT for the head, LEFT for the base), start_line and end_line on that side, aspect, kind (behavioral: it claims the code does something wrong; non-behavioral: naming, duplication, structure, coupling, test quality, a committed credential or a risky new dependency; a correctness comment is always behavioral), severity (${SEVERITY_TEXT}), content (what fails, under which input, what to do; concise, citing path:line; no private reasoning), suggestion (replacement lines for exactly the commented RIGHT range, at most ${MAX_SUGGESTION_LINES} lines; "" for none), finding ("" for a new problem, or the id of a listed finding you are confirming still present), evidence (what you read that shows it), and distinct (true only when two of your comments on nearby lines are different problems), principle (${principles.length > 0 ? "the id of the design principle the comment says the change breaks, \"\" for any other comment" : "always \"\""}).`,

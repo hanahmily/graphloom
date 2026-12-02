@@ -11,6 +11,7 @@ import {
   clip,
   describeComment,
   isBlocking,
+  isTracked,
   parseCodeReview,
   reviewComplete,
   type CodeReviewReport,
@@ -81,6 +82,7 @@ export {
 
 /**
  * The findings ledger: every critical or high code review finding of the run,
+ * and every medium one of the last discovery round,
  * rebuilt from the review passes, verification jobs and file observations in
  * evidence order. It holds no private state, so a resume or a supervisor
  * decision cannot lose it.
@@ -733,7 +735,7 @@ function applyPass(ledger: FindingLedger, run: AgentRun, digest: string, files: 
     comments: pass.report.comments
       .map((c) => (c.finding !== undefined ? { ...c, finding: findingIdOf(c.finding) } : c))
       .map((c) => {
-        if (!report0.dedupe || !mergeable(c) || (c.finding !== undefined && findingById(ledger, c.finding) !== undefined)) return c;
+        if (!report0.dedupe || !mergeable(c, round) || (c.finding !== undefined && findingById(ledger, c.finding) !== undefined)) return c;
         const twin = mergeTarget(ledger.findings, c, round);
         return twin !== undefined ? { ...c, finding: twin.id } : c;
       }),
@@ -776,8 +778,10 @@ function applyPass(ledger: FindingLedger, run: AgentRun, digest: string, files: 
     const r = holdingRuling(ledger, f);
     if (r?.decision === "review-stands" && r.code.length > 0 && r.digest !== digest && checkQuotes(r.code.map(asQuote), digest, files) === "mismatch") delete f.ruling;
   }
-  for (const c of report.comments.filter(isBlocking)) {
+  for (const c of report.comments.filter((c) => isBlocking(c) || c.severity === "medium")) {
     const known = c.finding !== undefined ? findingById(ledger, c.finding) : undefined;
+    // A medium comment is a finding in the last discovery round, and when it names a finding raised as medium; otherwise it is left out.
+    if (!isTracked(c, round) && !(known !== undefined && raisedAsMedium(known))) continue;
     if (known !== undefined && (open.includes(known) || pass.raised.includes(known.id))) continue;
     // A ruled finding this view never saw raised (a validator sees only a candidate's latest pass): the comment
     // naming it stands for it, with the ruling applied, and is then judged as a ruled finding raised again.
@@ -820,7 +824,7 @@ function applyPass(ledger: FindingLedger, run: AgentRun, digest: string, files: 
       continue;
     }
     // The same problem raised twice in this pass (per-file and cross-file) is one finding.
-    const twin = pass.report!.dedupe && mergeable(c) ? mergeTarget(ledger.findings, c, round) : undefined;
+    const twin = pass.report!.dedupe && mergeable(c, round) ? mergeTarget(ledger.findings, c, round) : undefined;
     if (twin !== undefined) {
       mergeInto(twin, c, { digest, ref: run.record.ref });
       continue;
@@ -1013,8 +1017,14 @@ function updateComment(f: Finding, c: ReviewComment, round: number | undefined, 
   f.comment = c;
 }
 
-/** A new blocking comment the reviewer did not mark distinct and that says where it is: the merge default applies. */
-const mergeable = (c: ReviewComment): boolean => isBlocking(c) && c.distinct !== true && c.start_line > 0;
+/** A new comment that becomes a finding, which the reviewer did not mark distinct and that says where it is: the merge default applies. */
+const mergeable = (c: ReviewComment, round: number): boolean => isTracked(c, round) && c.distinct !== true && c.start_line > 0;
+
+/** A finding first raised by a medium comment (the last discovery round's): a medium comment naming it later still reads as about it. */
+const raisedAsMedium = (f: Finding): boolean => (f.original ?? f.comment).severity === "medium";
+
+/** How messages name the severities of `findings`: medium ones exist only from the last discovery round. */
+export const severityWords = (findings: readonly Finding[]): string => (findings.some(raisedAsMedium) ? "critical, high or medium" : "critical or high");
 
 const occurrences = (f: Finding): ReviewComment[] => [f.comment, ...(f.original !== undefined ? [f.original] : []), ...(f.merged ?? []).map((m) => m.comment)];
 const overlaps = (a: ReviewComment, b: ReviewComment): boolean => a.path === b.path && a.start_line > 0 && a.start_line <= Math.max(b.end_line, b.start_line) && b.start_line <= Math.max(a.end_line, a.start_line);

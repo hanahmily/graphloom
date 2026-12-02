@@ -103,6 +103,7 @@ import {
   reviewPhase,
   reviewRound,
   roundSummary,
+  severityWords,
   shortDigest,
   stillPresentNote,
   toVerify,
@@ -207,7 +208,7 @@ import { loopCandidates } from "./loop.js";
 import { failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageQueries } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.22.0";
+export const GRAPH_VERSION = "0.23.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -1175,7 +1176,7 @@ function reviewReentry(profile: Profile, view: RunView, ledger: FindingLedger, l
 
   const named = confirmed.slice(0, 3).map((f) => `${issueIdOf(f.id)} ${f.comment.path}:${f.comment.start_line}-${f.comment.end_line} ${clip(f.comment.content, 100)}`);
   const more = confirmed.length > named.length ? `; and ${confirmed.length - named.length} more` : "";
-  const reason = `code review round ${reviewRound(ledger, digest)} confirmed ${confirmed.length} critical or high finding(s)${previous !== undefined ? ` (${previous} before the last correction)` : ""}: ${named.join("; ")}${more}; send Fix back with them (review reentry ${reentries + 1} of ${cap})`;
+  const reason = `code review round ${reviewRound(ledger, digest)} confirmed ${confirmed.length} ${severityWords(confirmed)} finding(s)${previous !== undefined ? ` (${previous} before the last correction)` : ""}: ${named.join("; ")}${more}; send Fix back with them (review reentry ${reentries + 1} of ${cap})`;
   return reenter({ stageId: FIX_STAGE, reason, evidenceRefs: [last.run.record.ref] }, `send the confirmed code review findings back to Fix (review reentry ${reentries + 1} of ${cap})`, JSON.stringify(state));
 }
 
@@ -1696,7 +1697,7 @@ function reentryFeedback(ctx: Context, view: RunView): string[] {
   // 4c70ff66-dd9, gens 12 and 14), so say plainly that nothing changed.
   const recheckedHere = current !== undefined && lastPassChangedNothing(view) ? shown.filter((f) => stillPresentNote(f)?.digest === current) : [];
   return [
-    `Code review of your previous change found ${confirmed.length} critical or high defect(s), each confirmed by an independent verifier:`,
+    `Code review of your previous change found ${confirmed.length} ${severityWords(confirmed)} defect(s), each confirmed by an independent verifier:`,
     ...(recheckedHere.length > 0
       ? [
           `Your last pass changed nothing: the candidate is byte-identical (digest ${shortDigest(current!)}) to the code the reviewer re-checked. The reviewer re-checked the current code and still reports ${listAnd(recheckedHere.map((f) => issueIdOf(f.id)))} as present, so its latest note below describes the code in your working tree, not an earlier revision. Fix what that note names; if you are sure a finding is wrong, say why in your decision record with file:line evidence from the current tree.`,

@@ -62,3 +62,25 @@ describe("the design review's profile parser (design-pr-review-split §7.2)", ()
     expect(parseProfile(PR_REVIEW).metrics.staticOnly).toBeUndefined();
   });
 });
+
+describe("the shared review profile (projectReview) in the design review", () => {
+  const shared = { context: [{ path: "docs/design/storage.md" }], designDocs: ["docs/concept/tsdb.md", "docs/extra/**/*.md"], rules: { security: [{ path: "**/*.go", rule: "x" }] } };
+
+  it("adds its design and context documents to N1's, the profile's own first, and accepts its rules unread", () => {
+    const p = design({ projectReview: shared });
+    expect(p.questions.designDocs.slice(-1)).toEqual(["docs/extra/**/*.md"]);
+    expect(p.questions.designDocs.filter((g) => g === "docs/concept/tsdb.md")).toHaveLength(1);
+    expect(p.context).toEqual([{ path: "docs/design/storage.md" }]);
+    expect(p.review.rules.security).toEqual([]);
+  });
+
+  it("reads pr-review's entry of a profile set that has none of its own, with the set's section", () => {
+    const p = parseProfile({ projectReview: shared, graphs: { "pr-review": PR_REVIEW } }, "pr-design-review");
+    expect(p.project).toBe("apache/skywalking-banyandb");
+    expect(p.questions.designDocs).toEqual(["docs/concept/tsdb.md", "docs/extra/**/*.md"]);
+  });
+
+  it("refuses a principles file named twice", () => {
+    expect(refusal({ projectReview: { principles: { path: "P.md" } } })).toMatch(/^pr-design-review profile: questions\.principles and projectReview\.principles both name a principles file/);
+  });
+});
