@@ -4,23 +4,30 @@
 
 # Local release procedure (docs/design-release.md §6).
 #
-#   scripts/release.sh prepare <version> [--previous <release.json> | --first] [--no-pr]
+#   scripts/release.sh prepare <version> [--previous <release.json> | --first] [--no-pr [--snapshot]]
 #                      [--remote <name>] [--node-dir <dir>] [--keep-work]
 #   scripts/release.sh build   <version> [--commit <rev>] [--out <dir>] [--keep-work] [--compare-to <dir>]
-#                      [--signing-key <file> | --unsigned] [--previous <release.json>]
+#                      [--signing-key <file> | --unsigned [--snapshot]] [--gate] [--previous <release.json>]
 #   scripts/release.sh publish <version> [--assets <dir>] [--remote <name>] [--signing-key <file>] [--dry-run]
 #
 # `prepare` (steps 1-2) runs on main, equal to <remote>/main: it bumps the
 # lockstep versions, refreshes the lockfiles and plugin manifests, requires a
 # CHANGELOG.md section with upgrade notes (writing a draft when there is
 # none), commits on release/v<version>, gates that commit in a clean staged
-# clone on the pinned Node, checks the component bump rule against the
+# clone on the pinned Node, records the passed gate in
+# release-out/gate/v<version>.json, checks the component bump rule against the
 # previous release, and opens the release PR (or, with --no-pr, prints the
-# commands that would).
+# commands that would). --snapshot (a local snapshot: only with --no-pr) skips
+# the local gate's typecheck and tests when GitHub's full-tier CI run passed on
+# the main commit the release is cut from, and says so in the changelog
+# section; without one, or without gh, it runs the local gate.
 #
 # `build` (steps 3-8) runs on a committed revision (default HEAD) and publishes
 # nothing: it stages a clean checkout of <rev>, fetches and verifies the pinned
-# Node, runs the gate on that Node, packs the SDK, prunes to production
+# Node, runs the gate on that Node (or reuses prepare's gate record when <rev>'s
+# tree is the gated tree or differs from it only by the version bump; --gate
+# always runs it; --snapshot with --unsigned may also rely on a CI run, as
+# prepare --snapshot does), packs the SDK, prunes to production
 # dependencies, assembles the tree, checks licenses and content, packs the
 # tarball deterministically, writes and signs SHA256SUMS, and smoke-tests the
 # result, installed with install.sh, with no Node on PATH, including an
@@ -30,6 +37,7 @@
 # the same commit: the build fails unless its tarball and SDK hashes equal
 # that build's SHA256SUMS (§2.5), and records the match in <out>/reproduced.json,
 # which publish requires. --unsigned makes a development build that publish refuses.
+# release.json's gateResult records the gate result the build relied on.
 #
 # `publish` (steps 9-10) checks the assets of a reproduced, signed build of a
 # commit on <remote>/main, creates and pushes the signed tag, creates the
@@ -74,6 +82,8 @@ unsigned=0
 previous_json=
 first=0
 no_pr=0
+snapshot=0
+force_gate=0
 remote=origin
 node_dir_flag=
 assets=
@@ -89,6 +99,8 @@ while [ $# -gt 0 ]; do
     build:--keep-work | prepare:--keep-work) keep_work=1; shift ;;
     prepare:--first) first=1; shift ;;
     prepare:--no-pr) no_pr=1; shift ;;
+    prepare:--snapshot | build:--snapshot) snapshot=1; shift ;;
+    build:--gate) force_gate=1; shift ;;
     prepare:--node-dir) node_dir_flag=${2:?--node-dir needs a directory}; shift 2 ;;
     prepare:--remote | publish:--remote) remote=${2:?--remote needs a remote name}; shift 2 ;;
     publish:--assets) assets=${2:?--assets needs a directory}; shift 2 ;;
@@ -111,6 +123,16 @@ done
 command -v node >/dev/null || { echo "release.sh needs a host node to fetch the pinned runtime" >&2; exit 2; }
 if [ -n "$previous_json" ] && [ "$first" = 1 ]; then echo "--previous and --first are mutually exclusive" >&2; exit 2; fi
 if [ -n "$signing_key" ] && [ "$unsigned" = 1 ]; then echo "--signing-key and --unsigned are mutually exclusive" >&2; exit 2; fi
+# Trusting CI instead of the local gate is for a local snapshot only (§6 "Reusing a gate result"), never a published release.
+if [ "$snapshot" = 1 ] && [ "$cmd" = prepare ] && [ "$no_pr" = 0 ]; then
+  echo "--snapshot is for a local snapshot release, which opens no PR: pass --no-pr too, or drop --snapshot to run the local gate" >&2
+  exit 2
+fi
+if [ "$snapshot" = 1 ] && [ "$cmd" = build ] && [ "$unsigned" = 0 ]; then
+  echo "--snapshot is for a local snapshot release, which publish never takes: pass --unsigned too, or drop --snapshot to rely on a local gate" >&2
+  exit 2
+fi
+if [ "$snapshot" = 1 ] && [ "$force_gate" = 1 ]; then echo "--gate and --snapshot are mutually exclusive" >&2; exit 2; fi
 if [ -n "$previous_json" ]; then
   [ -f "$previous_json" ] || { echo "--previous $previous_json: no such file" >&2; exit 2; }
   previous_json=$(cd "$(dirname "$previous_json")" && pwd -P)/$(basename "$previous_json")
@@ -134,6 +156,9 @@ show_cmd() {
 }
 started=$(date +%s)
 host_npm_cache=
+# prepare's record of the gate it passed (or the CI run a snapshot trusted), which build may reuse (§6 "Reusing a gate result").
+gate_record=$repo/release-out/gate/v$version.json
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 # ---------------------------------------------------------------- shared
 
@@ -233,12 +258,20 @@ stage_clone() { # commit dest
   [ -z "$(git -C "$2" status --porcelain)" ] || die "the staged checkout is not clean"
 }
 
-# Step 4, the same commands as local CI.
-gate() { # dir
+# The gate's install and build: what every later step needs, whether or not the gate's checks run.
+install_and_build() { # dir
   (
     cd "$1"
     NODE_ENV=development npm ci --include=dev
     npm run build
+  )
+}
+
+# Step 4, the same commands as local CI (assemble.mjs GATE).
+gate() { # dir
+  install_and_build "$1"
+  (
+    cd "$1"
     npm run typecheck
     npm test
   )
@@ -338,6 +371,20 @@ $dirty"
   else
     echo "previous release: none; $version is the first release"
   fi
+  base=$(git rev-parse HEAD)
+  ci_run=
+  if [ "$snapshot" = 1 ]; then
+    # A local snapshot may trust the full-tier CI run on the main commit it is cut from (§6 "Reusing a gate result").
+    if ci_run=$(node "$rel/gate.mjs" ci-run --gh-repo "$gh_repo" --sha "$base" 2>"$work/ci-run.err"); then
+      printf '%s\n' "$ci_run" >"$work/ci-run.json"
+      ci_id=$(node -p 'require(process.argv[1]).id' "$work/ci-run.json")
+      ci_url=$(node -p 'require(process.argv[1]).url' "$work/ci-run.json")
+      echo "gate: CI run $ci_id ($ci_url) passed the full tier on $base; the local gate's typecheck and tests will not run"
+    else
+      ci_run=
+      echo "gate: --snapshot, but $(head -n 1 "$work/ci-run.err"); falling back to the local gate"
+    fi
+  fi
 
   step "2. version $version and changelog"
   if ! node "$rel/prepare.mjs" notes --file CHANGELOG.md --version "$version" >/dev/null 2>&1; then
@@ -356,6 +403,13 @@ $dirty"
     [ "$drafted" = 3 ] || die "could not write a CHANGELOG.md draft"
     die "wrote a draft $version section into CHANGELOG.md from $(wc -l <"$work/subjects") changes on main.
 Edit it to what an operator notices, fill in every TODO (the upgrade notes above all), and run release.sh prepare $version again."
+  fi
+  # A snapshot that trusts a CI run says so in its upgrade notes; any other release carries no such note.
+  if [ -n "$ci_run" ]; then
+    node "$rel/prepare.mjs" gate-note --file CHANGELOG.md --version "$version" \
+      --note "CI run $ci_id ($ci_url) passed the full tier on $base; a local snapshot, so no local gate ran."
+  else
+    node "$rel/prepare.mjs" gate-note --file CHANGELOG.md --version "$version"
   fi
   # Fail on the changelog before changing anything else.
   node "$rel/prepare.mjs" changelog --root "$repo" --version "$version"
@@ -393,11 +447,38 @@ Edit it to what an operator notices, fill in every TODO (the upgrade notes above
   git -c core.hooksPath=/dev/null commit -q -m "release: $tag" -m "Lockstep versions, lockfiles, plugin manifests, and the CHANGELOG.md section for $version (docs/design-release.md §6 step 2)."
   commit=$(git rev-parse HEAD)
   echo "commit: $commit"
+  if [ -n "$ci_run" ] && ! node "$rel/gate.mjs" bump-only --repo "$repo" --from "$base" --to "$commit" >"$work/bump-only" 2>&1; then
+    # CI tested main; the release commit must differ from it only by what the bump writes.
+    echo "gate: the release commit differs from $base beyond the version bump, so CI run $ci_id does not cover it:"
+    sed 's/^/  /' "$work/bump-only"
+    echo "gate: falling back to the local gate"
+    ci_run=
+    node "$rel/prepare.mjs" gate-note --file CHANGELOG.md --version "$version"
+    git add CHANGELOG.md
+    git -c core.hooksPath=/dev/null commit -q --amend --no-edit
+    commit=$(git rev-parse HEAD)
+    echo "commit: $commit"
+  fi
 
-  step "2. gate the release commit in a clean staged clone"
   src=$work/src
-  stage_clone "$commit" "$src"
-  gate "$src"
+  gate_started=$(now)
+  if [ -n "$ci_run" ]; then
+    step "2. install and build the release commit in a clean staged clone (gate: CI run $ci_id)"
+    stage_clone "$commit" "$src"
+    install_and_build "$src"
+    node "$rel/gate.mjs" record --out "$gate_record" --version "$version" --source ci --ci "$work/ci-run.json" \
+      --tested-commit "$base" --tested-tree "$(git rev-parse "$base^{tree}")" --release-commit "$commit" \
+      --started "$gate_started" --finished "$(now)"
+  else
+    step "2. gate the release commit in a clean staged clone"
+    stage_clone "$commit" "$src"
+    gate "$src"
+    # The staged clone is clean (stage_clone), so the tree gated is exactly the commit's tree.
+    node "$rel/gate.mjs" record --out "$gate_record" --version "$version" --source local --node "$node_version" \
+      --tested-commit "$commit" --tested-tree "$(git -C "$src" rev-parse 'HEAD^{tree}')" --release-commit "$commit" \
+      --started "$gate_started" --finished "$(now)"
+  fi
+  echo "gate record: $gate_record"
   # The generated manifests are current: regenerating them changes nothing (§3).
   (cd "$src" && npm run manifest --workspaces --if-present >/dev/null)
   [ -z "$(git -C "$src" status --porcelain)" ] || { git -C "$src" status --porcelain >&2; die "a plugin manifest is not current"; }
@@ -419,7 +500,11 @@ Edit it to what an operator notices, fill in every TODO (the upgrade notes above
       awk '{ printf "- %s %s: %s -> %s\n", $1, $2, $3, $4 }' "$work/component-bumps"
       echo
     fi
-    echo "Gated by \`release.sh prepare\` on $node_version in a clean clone of $commit: \`npm ci --include=dev\`, \`npm run build\`, \`npm run typecheck\`, \`npm test\`."
+    if [ -n "$ci_run" ]; then
+      echo "Gated by CI run $ci_id ($ci_url), the full tier on $base, which this commit changes only by the version bump (a local snapshot: no local gate ran)."
+    else
+      echo "Gated by \`release.sh prepare\` on $node_version in a clean clone of $commit: \`npm ci --include=dev\`, \`npm run build\`, \`npm run typecheck\`, \`npm test\`."
+    fi
     echo
     echo "After merge: \`scripts/release.sh build $version --commit <merge commit> --signing-key <key>\` twice (the second with \`--compare-to\`), then \`scripts/release.sh publish $version\`."
     echo
@@ -494,9 +579,30 @@ do_build() {
   host_npm_cache=$(npm config get cache)
   check_npm_cache "$src/examples/plugins/hello/package-lock.json"
 
-  # 4. Gate.
-  step "4. gate on $node_version: npm ci, build, typecheck, test"
-  gate "$src"
+  # 4. Gate, or reuse prepare's gate result for the same or a bump-only-different tree (§6 "Reusing a gate result").
+  if [ "$force_gate" = 1 ]; then
+    printf '{"reuse":false,"reason":"--gate","gateResult":{"source":"build"}}\n' >"$work/gate-decision.json"
+  elif [ -f "$rel/gate.mjs" ]; then
+    decide_flags=()
+    [ "$snapshot" = 0 ] || decide_flags+=(--snapshot)
+    [ "$unsigned" = 0 ] || decide_flags+=(--unsigned)
+    node "$rel/gate.mjs" decide --repo "$repo" --record "$gate_record" --version "$version" --commit "$commit" \
+      --node "$node_version" --gh-repo "$gh_repo" "${decide_flags[@]}" >"$work/gate-decision.json"
+  else
+    printf '{"reuse":false,"reason":"this commit has no scripts/release/gate.mjs","gateResult":{"source":"build"}}\n' >"$work/gate-decision.json"
+  fi
+  node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));fs.writeFileSync(process.argv[2],JSON.stringify(d.gateResult)+"\n")' \
+    "$work/gate-decision.json" "$work/gate-result.json"
+  reason=$(node -p 'require(process.argv[1]).reason' "$work/gate-decision.json")
+  if [ "$(node -p 'require(process.argv[1]).reuse' "$work/gate-decision.json")" = true ]; then
+    step "4. gate: reused; npm ci and build on $node_version"
+    echo "gate: reused: $reason"
+    install_and_build "$src"
+  else
+    step "4. gate on $node_version: npm ci, build, typecheck, test"
+    echo "gate: running: $reason"
+    gate "$src"
+  fi
 
   # 5. Pack the SDK.
   step "5. pack the SDK"
@@ -517,7 +623,7 @@ do_build() {
   done
   assembly=$work/assembly
   dest=$(node "$rel/assemble.mjs" --src "$src" --out "$assembly" --node "$node_dir" --node-pin "$src/release/node.json" \
-    --version "$version" --commit "$commit" --epoch "$epoch" --sdk-tgz "$sdk" --platform "$platform")
+    --version "$version" --commit "$commit" --epoch "$epoch" --sdk-tgz "$sdk" --platform "$platform" --gate-result "$work/gate-result.json")
   node "$rel/notices.mjs" --root "$dest" --allowlist "$src/release/license-allowlist.json" \
     --out "$dest/THIRD_PARTY_NOTICES" --node-license "$dest/node/LICENSE" --node-version "$node_version"
   forbid=(--forbid "$work" --forbid "$repo")
@@ -572,6 +678,9 @@ do_build() {
         differs=1
       fi
     done
+    if [ "$differs" = 1 ] && ! node -e 'const [a,b]=process.argv.slice(1).map((f)=>JSON.stringify(require(f).gateResult??null));process.exit(a===b?0:1)' "$out/release.json" "$compare_to/release.json" 2>/dev/null; then
+      echo "the two builds relied on different gate results (release.json gateResult): build both reusing the same gate record, or both with --gate" >&2
+    fi
     [ "$differs" = 0 ] || exit 1
     # The record publish requires (§6 "R2 as implemented"); it lands in <out> only once the smoke tests pass.
     node -e 'const fs=require("fs");const [sums,dir,commit]=process.argv.slice(1);const assets={};for(const l of fs.readFileSync(sums,"utf8").trim().split("\n")){const [h,n]=l.split(/\s+\*?/);assets[n]=h}console.log(JSON.stringify({commit,comparedTo:dir,assets},null,2))' \
@@ -686,6 +795,9 @@ do_publish() {
   (cd "$assets" && sha256sum -c --quiet SHA256SUMS) || die "an asset does not match SHA256SUMS"
   commit=$(node -p 'const r=require(process.argv[1]);if(r.product!=="graphloom"||r.version!==process.argv[2]||r.git.tag!==process.argv[3]||r.platform!==process.argv[4])throw new Error("release.json does not name graphloom "+process.argv[2]+" "+process.argv[4]);r.git.commit' \
     "$assets/release.json" "$version" "$tag" "$platform") || die "release.json does not describe $tag"
+  # A CI run stands in for the local gate only in a local snapshot (§6 "Reusing a gate result").
+  node -e 'const g=require(process.argv[1]).gateResult;process.exit(g&&g.source==="ci"?1:0)' "$assets/release.json" ||
+    die "release.json records a build that relied on a CI run instead of a local gate (a local snapshot); build again without --snapshot"
   git -C "$repo" cat-file -e "$commit^{commit}" 2>/dev/null || die "the release commit $commit is not in this repository"
   # The trust anchor is the commit's, never the working tree's or the download's (§4.7).
   git -C "$repo" show "$commit:release/allowed_signers" >"$work/allowed_signers" 2>/dev/null || { signing_instructions; die "release/allowed_signers is not committed at $commit"; }

@@ -8,7 +8,7 @@
  *   node scripts/release/assemble.mjs --src <gated, pruned staging tree> --out <dir>
  *        --node <extracted node-v<v>-linux-x64 dir> --node-pin release/node.json
  *        --version <v> --commit <sha> --epoch <SOURCE_DATE_EPOCH> --sdk-tgz <graphloom-sdk-<v>.tgz>
- *        [--platform linux-x64]
+ *        [--platform linux-x64] [--gate-result <json file>]
  *
  * Creates `<out>/graphloom-<version>-<platform>/` and prints it. The source
  * tree must already be built, gated, and pruned to production dependencies.
@@ -79,7 +79,7 @@ async function dropDanglingLinks(dir) {
   return dropped;
 }
 
-export async function assemble({ src, out, nodeDir, nodePin, version, commit, epoch, sdkTgz, platform = "linux-x64", log = () => {} }) {
+export async function assemble({ src, out, nodeDir, nodePin, version, commit, epoch, sdkTgz, platform = "linux-x64", gateResult, log = () => {} }) {
   const lockstep = checkLockstep(src, version);
   if (lockstep.length > 0) throw new Error(`version lockstep (§3):\n  ${lockstep.join("\n  ")}`);
 
@@ -147,13 +147,18 @@ export async function assemble({ src, out, nodeDir, nodePin, version, commit, ep
   await pruneTree(dest, { platform, log });
   for (const link of await dropDanglingLinks(dest)) log(`assemble: dropped link to an unshipped or pruned package: ${link}`);
 
-  const release = await releaseManifest({ src, dest, version, commit, epoch, sdkTgz, nodePin, platform, repairable });
+  const release = await releaseManifest({ src, dest, version, commit, epoch, sdkTgz, nodePin, platform, repairable, gateResult });
   await writeFile(path.join(dest, "release.json"), `${JSON.stringify(release, null, 2)}\n`);
   return { dest, release };
 }
 
-/** `release.json` (§2.4) for the assembled tree at `dest`. */
-export async function releaseManifest({ src, dest, version, commit, epoch, sdkTgz, nodePin, platform, repairable }) {
+/**
+ * `release.json` (§2.4) for the assembled tree at `dest`. `gateResult` names the
+ * gate result the build relied on (§6, "Reusing a gate result"): `{ source:
+ * "build" }` when it ran the gate, `"prepare"` for prepare's gate of the same or a
+ * bump-only-different tree, `"ci"` for a CI run a local snapshot trusted.
+ */
+export async function releaseManifest({ src, dest, version, commit, epoch, sdkTgz, nodePin, platform, repairable, gateResult }) {
   const { digestExecutorSource } = await import(pathToFileURL(path.join(src, "packages", "runner", "dist", "index.js")).href);
   const { PROTOCOL_VERSION } = await import(pathToFileURL(path.join(src, "packages", "sdk", "dist", "index.js")).href);
   // The run-state format the release writes (§5.2), from the controller that writes it.
@@ -186,6 +191,7 @@ export async function releaseManifest({ src, dest, version, commit, epoch, sdkTg
     executors: executors.sort((a, b) => a.package.localeCompare(b.package)),
     plugins: plugins.sort((a, b) => a.graphId.localeCompare(b.graphId)),
     gate: GATE,
+    ...(gateResult ? { gateResult } : {}),
   };
 }
 
@@ -207,6 +213,7 @@ if (isMain) {
       epoch: flags.epoch,
       sdkTgz: path.resolve(flags["sdk-tgz"]),
       platform: flags.platform ?? "linux-x64",
+      gateResult: flags["gate-result"] ? readJson(path.resolve(flags["gate-result"])) : undefined,
       log: (line) => console.error(line),
     });
     console.log(dest);

@@ -37,7 +37,7 @@ a release asset.
 | License | Apache License 2.0, as for Apache SkyWalking BanyanDB; copyright "Hongtao Gao and the GraphLoom contributors" in `NOTICE` and source headers; SPDX headers on hand-written source (§2.8) |
 | Channel | A GitHub Release of `hanahmily/graphloom`. No npm registry publishing |
 | Access | The repository stays private for now. Installers and plugin authors are granted read access per user and download with an authenticated `gh` (§4.2). Public URLs are a later option, revisited with visibility |
-| Builder | A maintainer's machine. GitHub Actions is intentionally not used; the local CI gate plus release checks (§6) is the release gate |
+| Builder | A maintainer's machine. GitHub Actions builds nothing; the local gate plus release checks (§6) is the release gate. `build` reuses the gate `prepare` passed on the same or a bump-only-different tree, and only a local snapshot may trust GitHub's full-tier CI run instead (§6, "Reusing a gate result") |
 | Artifact form | A pruned, built workspace tree with production `node_modules` and a pinned Node runtime, not a single-file bundle (§2.2, §2.7) |
 | SDK | `npm pack` of `@graphloom/sdk` attached to every release (§3.1) |
 | Platform | `linux-x64` first |
@@ -216,9 +216,15 @@ Executable bits survive packing.
   "stateFormat": 1,
   "executors": [{ "package": "@graphloom/executor-github", "version": "0.1.0", "digest": "<digestExecutorSource>" }],
   "plugins": [{ "graphId": "issue-fix", "version": "0.13.0", "manifestSha256": "<sha256>", "sourceTree": "<manifest digests.sourceTree>" }],
-  "gate": ["npm ci --include=dev", "npm run build", "npm run typecheck", "npm test"]
+  "gate": ["npm ci --include=dev", "npm run build", "npm run typecheck", "npm test"],
+  "gateResult": { "source": "prepare", "testedCommit": "<sha>", "testedTree": "<sha>", "diff": "same", "node": "v24.x.y", "finishedAt": "<ISO time>" }
 }
 ```
+
+`gateResult` names the gate result the build relied on (§6, "Reusing a gate
+result"): `{ "source": "build" }` when the build ran the gate itself,
+`"prepare"` for the gate `release.sh prepare` passed, and `"ci"` (with the run's
+`id` and `url`) for a GitHub CI run that a local snapshot trusted.
 
 `graphloom version` prints the product version and commit from this file.
 `--json` prints the whole file, and `--root` prints the real path of the version
@@ -1575,7 +1581,10 @@ scripts/release.sh publish <version>   # steps 9-10, after the maintainer confir
    `npm run build`, `npm run typecheck`, and `npm test`. Bubblewrap is
    available, as in `.github/workflows/ci.yml`. The test suite includes the
    state-migration fixtures for every earlier release in the major version
-   (§5.2).
+   (§5.2). When `prepare` already gated the same tree, or one that differs from
+   it only by what the version bump writes, the build runs only `npm ci` and
+   `npm run build` and records the gate result it relied on ("Reusing a gate
+   result" below); `--gate` always runs the whole gate.
 5. **Pack the SDK.** Copy `LICENSE` and `NOTICE` into `packages/sdk`. Then run
    `npm pack -w @graphloom/sdk` to produce `graphloom-sdk-<version>.tgz`, and
    check its file list: `package.json`, `dist/`, `LICENSE`, and `NOTICE`.
@@ -1659,9 +1668,8 @@ scripts/release.sh publish <version>   # steps 9-10, after the maintainer confir
     release in a fresh `HOME`, run `graphloom upgrade`, and check that
     `graphloom version` names the new release.
 
-A release's gate is local, like every merge gate today. Its record is the
-`gate` field in `release.json` and the script's log, which is attached to the
-release PR.
+A release's gate is local. Its record is the `gate` and `gateResult` fields
+in `release.json` and the script's log, which is attached to the release PR.
 
 ### Local snapshot releases
 
@@ -1681,6 +1689,16 @@ git checkout release/v<version>
 scripts/release.sh build   <version> --previous "$GRAPHLOOM_HOME/current/release.json"   # plus the signing options
 ```
 
+The build reuses the gate `prepare` just passed on the same commit ("Reusing a
+gate result"). When GitHub's full-tier CI run passed on the `main` commit the
+snapshot is cut from, an unsigned snapshot can skip the local gate altogether:
+
+```text
+scripts/release.sh prepare <version> --no-pr --snapshot --previous "$GRAPHLOOM_HOME/current/release.json"
+git checkout release/v<version>
+scripts/release.sh build   <version> --unsigned --snapshot --previous "$GRAPHLOOM_HOME/current/release.json"
+```
+
 `prepare` moves every component below the installed snapshot's version to one
 patch above it (§3), and the bump rule, in `prepare` and in `build
 --previous`, refuses a component whose version is lower than the previous
@@ -1689,6 +1707,116 @@ release's, or equal to it with a different digest or manifest. `prepare` and
 `<version>`.
 An official release keeps comparing against the newest published release,
 which `main` never lags, so its behaviour is unchanged.
+
+### Reusing a gate result
+
+A gate takes most of a release's time (about 28 minutes on the maintainer's
+machine, almost all of it `npm test`), and the build's gate tested a tree that
+differs from `prepare`'s at most by what the release commit writes. So
+`prepare` records the gate it passed, and `build` runs the gate again only
+when it cannot prove that it is building that tree.
+
+- **The record.** `prepare` gates its release commit, after the version
+  bump, in a clean staged clone. Once the gate passes it writes
+  `release-out/gate/v<version>.json` (Git ignores `release-out/`), by
+  `scripts/release/gate.mjs record`: `result: "pass"`, `source: "local"`,
+  `commands` (`assemble.mjs` `GATE`), `node` (the pinned Node's
+  `node --version`), `startedAt` and `finishedAt`, `testedCommit` and
+  `releaseCommit` (the release commit), and `testedTree`. The tested tree is
+  `git rev-parse HEAD^{tree}` in the staged clone, which `stage_clone` has
+  checked is clean, so it is exactly the tree the gate ran on; ignored and
+  untracked files never enter it.
+- **What the bump writes.** A tree differs from the tested tree "only by the
+  version bump" when every changed path is one of these, compared by content
+  (`gate.mjs bumpOnlyDiff`):
+  - `CHANGELOG.md`, added or modified;
+  - the root's or a workspace's `package.json`, equal once its `version` is
+    removed and the version in each range on an in-repository package is
+    masked (`prepare.mjs` `bumpVersions` and `bumpComponents`); every
+    dependency must still be listed, and a `file:` or other protocol
+    dependency must be unchanged;
+  - the root's or a workspace's `package-lock.json`, equal once its own
+    version and the versions of its local (non-`node_modules/`) entries are
+    removed and the ranges on in-repository packages masked the same way:
+    every registry entry must be unchanged (`npm install --package-lock-only`,
+    and the plugins' own lockfiles);
+  - a plugin's `graphloom.manifest.json`, equal once `version` and `digests`
+    are removed (the regenerated manifests);
+  - a `.ts` file under a plugin's `src/` (not `vendor/`) whose only changed
+    lines are the graph's version declaration, `GRAPH_VERSION = "x"` or
+    `version: "x"`, with the same prefix and suffix (`bumpComponents`).
+
+  Any other change, an added, deleted, or renamed file, or a mode change
+  means the gate runs.
+- **`build`'s decision** (`gate.mjs decide`, in step 4). The build reuses
+  the record when it is a passed record for `<version>`, its commands equal
+  the staged commit's `GATE`, it ran on the same pinned Node, the repository
+  has its tested tree, and the commit's tree is that tree or differs from it
+  only by the version bump. Otherwise it runs the gate and prints why
+  (`gate: running: <reason>`). Reusing, it still runs `npm ci` and
+  `npm run build`, which every later step needs, and prints `gate: reused:
+  <reason>`. `--gate` runs the gate regardless. `release.json`'s `gateResult`
+  records the outcome: `{ "source": "build" }`, or `"prepare"` with the
+  record's `testedCommit`, `testedTree`, `node`, `finishedAt`, and `diff`
+  (`same` or `bump-only`).
+- **What a reused gate proves.** The same as the build's own gate: the gate's
+  commands passed on the pinned Node on these sources, except for the
+  changelog and version strings the bump changed after it ran. It does not
+  prove the gate passes again, so a flaky test is not run twice. The
+  release PR's squash merge into an unchanged `main` has the release
+  commit's tree, so the official build reuses `prepare`'s gate; if `main`
+  moved, the merge commit carries other changes and the build gates it.
+- **Reproducibility.** `gateResult` is part of `release.json`, which the
+  two builds of `--compare-to` must reproduce, so both builds must rely on
+  the same gate result: both reuse the same record (the default), or both
+  pass `--gate`. When they differ, the build says so.
+
+**Local snapshots: trusting CI** (`--snapshot`). Every push to `main` runs
+the full test tier in GitHub CI (`.github/workflows/ci.yml`, core design
+§11.1). A local snapshot may rely on that run instead of a local gate:
+
+- `prepare --no-pr --snapshot` asks `gh run list` (read-only) for the CI
+  workflow's runs on the `main` commit it is cut from (`HEAD`, which step 1
+  requires to equal `<remote>/main`), and takes the newest one that is a
+  `push` to `main`, `completed` with conclusion `success`. Finding one, it
+  writes `- **Gate:** CI run <id> (<url>) passed the full tier on <sha>; a
+  local snapshot, so no local gate ran.` as the last upgrade note of the
+  changelog section, commits, and checks that the release commit differs
+  from that `main` commit only by the version bump. It then runs only
+  `npm ci` and `npm run build` in the staged clone (the manifest and
+  component checks need the build) and writes the record with
+  `source: "ci"`, the run (`ci`: `id`, `url`, `workflow`, `event`,
+  `branch`, `headSha`, `conclusion`), and the `main` commit and tree as
+  `testedCommit` and `testedTree`. With no such run, with `gh` missing or
+  failing, or when the release commit changes more than the bump, it says
+  so and runs the local gate (removing the note and amending the commit in
+  the last case).
+- `build --unsigned --snapshot` reuses a CI record like a local one, by the
+  same tree rule against the `main` tree. With no usable record it asks
+  `gh` for a successful full-tier run on the commit itself, then on its
+  first parent (the `main` commit a snapshot's release commit sits on), and
+  falls back to the local gate when there is none. `gateResult` is
+  `{ "source": "ci", "testedCommit", "testedTree", "diff", "run" }`.
+- Only a local snapshot may trust CI: `prepare --snapshot` needs `--no-pr`
+  and `build --snapshot` needs `--unsigned` (each exits 2 otherwise), a
+  build without `--snapshot` never reuses a CI record, and `publish` refuses
+  a `release.json` whose `gateResult` source is `ci` (it already refuses an
+  unsigned build). `--gate` and `--snapshot` exclude each other.
+- **What a CI gate proves.** The full tier passed on GitHub's hosted
+  runners, on the CI workflow's Node (`setup-node`, not necessarily the
+  pinned one), with npm's registry and Docker available, for the `main`
+  commit whose tree the release differs from only by the bump. It does not
+  prove the tests pass on this machine or on the pinned Node; the packing,
+  reproducibility, and smoke steps (5 to 8), all on the pinned Node, and
+  the npm cache check still run.
+- **Time.** On the maintainer's machine a full gate is about 28 minutes, and
+  `prepare` and `build` each ran one, about an hour per snapshot. With the
+  record, `build` spends `npm ci` and `npm run build` instead (a few
+  minutes), so a release costs one gate plus a few minutes. With
+  `--snapshot` and a passed CI run, neither runs the typecheck or tests: a
+  snapshot takes the two installs and builds of `prepare` (the manifests'
+  copy and the staged clone), the build's install and build, and steps 5 to
+  8, on the order of ten minutes.
 
 ### Offline npm installs
 
@@ -1891,7 +2019,9 @@ runs steps 3 to 8 on `<rev>`, which defaults to `HEAD`. It publishes nothing.
     check, and the lockstep check run, and everything is committed as
     `release: v<version>`.
   - The commit is gated like `build` step 4, in a clean clone on the pinned
-    Node. In that clone, regenerating the manifests must change nothing, and
+    Node, and the passed gate is recorded for `build` ("Reusing a gate
+    result"; `--snapshot` may trust a CI run instead). In that clone,
+    regenerating the manifests must change nothing, and
     the components are computed as `release.json` will record them.
     `check-components` then applies the §3 bump rule against the previous
     release's `release.json` (`--previous`, else downloaded from the newest

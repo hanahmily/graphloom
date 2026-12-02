@@ -108,7 +108,12 @@ Installable releases (tarball, install layout, upgrade, local release
 procedure) follow the [release design](docs/design-release.md).
 `scripts/release.sh build <version>` builds the release assets locally into
 `release-out/<version>/` (gate on the pinned Node, license and content checks,
-smoke tests with no `node` on `PATH`); it publishes nothing. Its smoke tests install
+smoke tests with no `node` on `PATH`); it publishes nothing. It reuses the gate
+`release.sh prepare` passed (recorded in `release-out/gate/v<version>.json`) when its
+tree is the gated one or differs only by what the version bump writes, and `--gate`
+forces the gate; a local snapshot (`prepare --no-pr --snapshot`,
+`build --unsigned --snapshot`) may trust the full-tier CI run on the `main` commit
+instead (design §6 "Reusing a gate result"). Its smoke tests install
 from the npm cache offline, so it checks the cache before the gate and names the
 missing packages; `scripts/release/warm-caches.sh` (with network) fills it.
 `scripts/install.sh` (installer, `upgrade`, `self ...`) and `scripts/shim.sh`

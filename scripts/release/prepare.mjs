@@ -34,6 +34,9 @@
  *        per component.
  *   node scripts/release/prepare.mjs latest --tags <file> [--below <v>]
  *        The newest MAJOR.MINOR.PATCH among `v<version>` tags, one per line.
+ *   node scripts/release/prepare.mjs gate-note --file CHANGELOG.md --version <v> [--note <text>]
+ *        Sets the section's `- **Gate:**` upgrade note to <text> (a local snapshot
+ *        that trusted a CI run), or removes it without --note.
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
@@ -353,6 +356,29 @@ export function draftSection(version, date, subjects, facts = {}) {
   ].join("\n");
 }
 
+const GATE_NOTE = /^- \*\*Gate:\*\*/;
+
+/**
+ * Sets the `- **Gate:** <note>` entry at the end of the section's upgrade notes,
+ * replacing an earlier one; with no note, removes it. A local snapshot that
+ * relied on a CI run instead of the local gate says so here (§6, "Reusing a gate result").
+ */
+export function withGateNote(text, version, note) {
+  const s = findSection(text, version);
+  if (!s) throw new Error(`CHANGELOG.md has no section for ${version}`);
+  const body = s.lines.slice(s.start + 1, s.end).filter((l) => !GATE_NOTE.test(l));
+  if (note !== undefined) {
+    const notes = body.findIndex((l) => /^### Upgrade notes\s*$/.test(l));
+    if (notes < 0) throw new Error(`the ${version} section has no "### Upgrade notes"`);
+    let end = body.findIndex((l, i) => i > notes && /^### /.test(l));
+    if (end < 0) end = body.length;
+    let at = end;
+    while (at > notes + 1 && body[at - 1].trim() === "") at--;
+    body.splice(at, 0, `- **Gate:** ${note}`);
+  }
+  return [...s.lines.slice(0, s.start + 1), ...body, ...s.lines.slice(s.end)].join("\n");
+}
+
 /** Inserts `section` above the newest version section (or at the end), keeping the file's preamble. */
 export function insertSection(text, section) {
   const lines = text.split("\n");
@@ -566,6 +592,14 @@ if (isMain) {
         const problems = componentProblems(previous, current, { migrates, fixtures });
         if (problems.length > 0) throw new Error(`component versions against ${previous.version} (§3):\n  ${problems.join("\n  ")}`);
         console.log(`components: the bump rule holds against ${previous.version}`);
+        return;
+      }
+      case "gate-note": {
+        need("file", "version");
+        const file = path.resolve(flags.file);
+        const text = readFileSync(file, "utf8");
+        const next = withGateNote(text, flags.version, flags.note);
+        if (next !== text) writeFileSync(file, next);
         return;
       }
       case "latest": {
