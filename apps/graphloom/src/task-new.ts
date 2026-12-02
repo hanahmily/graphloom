@@ -27,6 +27,7 @@ import {
   type TaskPlanStep,
 } from "@graphloom/sdk";
 
+import { loadRunnerConfig, type RunnerConfig } from "./runner-config.js";
 import { readRegularFile, UnreadableFileError } from "./safe-read.js";
 
 const execFileAsync = promisify(execFile);
@@ -63,6 +64,82 @@ export interface TaskNewOptions {
   cwd?: string;
   /** Wall clock for the plugin hook (ms). */
   hookTimeoutMs?: number;
+  /** The GitHub web origin whose repositories a fetch authenticates to with the read token; tests point it at a local server. */
+  githubOrigin?: string;
+}
+
+/** Where GitHub's repositories are fetched from. */
+export const GITHUB_ORIGIN = "https://github.com";
+
+/** A GitHub repository a fetch step reads, and the URL git is given for it. */
+export interface GitHubFetchTarget {
+  owner: string;
+  repo: string;
+  /** The remote's https URL exactly as git is given it: the header is configured for this URL alone. */
+  url: string;
+}
+
+/**
+ * The GitHub repository behind a fetch URL: `<origin>/<owner>/<repo>[.git][/]` over https, with no user information,
+ * other port, query or fragment. Anything else is not GitHub's and never gets the token.
+ */
+export function githubFetchTarget(url: string, origin: string = GITHUB_ORIGIN): GitHubFetchTarget | undefined {
+  let base: URL;
+  try {
+    base = new URL(origin);
+  } catch {
+    return undefined;
+  }
+  if (base.protocol !== "https:") return undefined;
+  // Judged on the text git is given, not on a parsed and normalized URL: exactly the origin, an owner and a repository.
+  const prefix = `https://${base.host}/`;
+  if (url.slice(0, prefix.length).toLowerCase() !== prefix) return undefined;
+  const m = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(url.slice(prefix.length));
+  if (m === null || /^\.+$/.test(m[1]!) || /^\.+$/.test(m[2]!)) return undefined;
+  return { owner: m[1]!, repo: m[2]!, url };
+}
+
+/** The read token for GitHub: the runner config's `github.tokenEnv`, its value when set and the config's GitHub is github.com. */
+export function githubReadToken(config: RunnerConfig | undefined, env: NodeJS.ProcessEnv): { name?: string; token?: string } {
+  const github = config?.github;
+  const name = github?.tokenEnv;
+  if (name === undefined) return {};
+  // A runner config pointed at another GitHub (an Enterprise server, a rehearsal's fake) holds a token for that host, not for github.com.
+  if (github?.baseUrl !== undefined && github.baseUrl.replace(/\/+$/, "") !== "https://api.github.com") return { name };
+  const token = env[name];
+  return token !== undefined && token !== "" ? { name, token } : { name };
+}
+
+/** Extra configuration for one git command, through the environment (never argv), and the values to scrub from what it prints. */
+export interface GitAuth {
+  env: Record<string, string>;
+  secrets: string[];
+}
+
+/**
+ * A fetch's authentication to one GitHub repository: `http.<url>.extraHeader` for exactly the remote's URL, given as
+ * `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`, in the HTTP Basic form (`x-access-token:<token>`) GitHub
+ * accepts for classic and fine-grained personal access tokens, OAuth tokens (`gh auth token`) and app installation
+ * tokens alike. Git matches the key against the URL it really contacts, so a remote rewritten elsewhere
+ * (`url.<base>.insteadOf`) does not carry it.
+ */
+export function githubFetchAuth(target: GitHubFetchTarget, token: string): GitAuth {
+  const basic = Buffer.from(`x-access-token:${token}`, "utf8").toString("base64");
+  return {
+    env: {
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: `http.${target.url}.extraheader`,
+      GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basic}`,
+    },
+    secrets: [token, basic],
+  };
+}
+
+/** `text` with every secret replaced. */
+function scrub(text: string, secrets: readonly string[]): string {
+  let out = text;
+  for (const secret of secrets) if (secret !== "") out = out.split(secret).join("***");
+  return out;
 }
 
 /** A failure of a plan step (exit 1), as opposed to a refusal (exit 2). */
@@ -129,15 +206,17 @@ function gitEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return env;
 }
 
-async function git(cwd: string, env: NodeJS.ProcessEnv, args: string[]): Promise<string> {
+async function git(cwd: string, env: NodeJS.ProcessEnv, args: string[], auth?: GitAuth): Promise<string> {
   try {
-    const { stdout } = await execFileAsync("git", [...SAFE_GIT_CONFIG, ...args], { cwd, env: gitEnv(env), maxBuffer: GIT_OUTPUT_LIMIT, encoding: "utf8" });
+    const { stdout } = await execFileAsync("git", [...SAFE_GIT_CONFIG, ...args], { cwd, env: { ...gitEnv(env), ...auth?.env }, maxBuffer: GIT_OUTPUT_LIMIT, encoding: "utf8" });
     return stdout;
   } catch (e) {
     const failure = e as { stderr?: string; message: string };
     const rest = [...args];
     while (rest[0] === "-c") rest.splice(0, 2);
-    throw new StepFailed(`git ${rest[0] ?? ""} failed: ${(failure.stderr ?? failure.message).trim().split("\n").slice(-3).join(" ")}`);
+    // Scrubbed before it is cut to its last lines, so no part of a secret survives either.
+    const said = scrub(failure.stderr ?? failure.message, auth?.secrets ?? []).trim().split("\n").slice(-3).join(" ");
+    throw new StepFailed(`git ${rest[0] ?? ""} failed: ${said}`);
   }
 }
 
@@ -325,6 +404,22 @@ async function run(options: TaskNewOptions, out: (line: string) => void): Promis
   const stand = new Map<string, string>(plan.steps.flatMap((s) => (s.kind === "resolve" ? [[s.name, ZERO_OID] as [string, string]] : [])));
   composeTask(graph, repoField, configField, Object.fromEntries(Object.entries(writeStep.fields).map(([k, v]) => [k, substitutePlan(v, stand)])));
 
+  // A fetch from a GitHub repository reads with the runner config's read token when one is set; the config is read only for such a plan.
+  const origin = options.githubOrigin ?? GITHUB_ORIGIN;
+  let fromGitHub = false;
+  for (const step of plan.steps) {
+    if (step.kind === "fetch" && githubFetchTarget(await httpsRemote(step.remote, repo.remotes, true), origin) !== undefined) fromGitHub = true;
+  }
+  let runnerConfig: RunnerConfig | undefined;
+  if (fromGitHub) {
+    try {
+      runnerConfig = await loadRunnerConfig(env);
+    } catch (e) {
+      throw new Refused(`the runner config, which names the read token for GitHub, cannot be read: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  const github = { origin, ...githubReadToken(runnerConfig, env) };
+
   out(`plan: ${plan.summary}`);
   if (options.dryRun === true) {
     plan.steps.forEach((step, i) => out(`step ${i + 1}: ${describeStep(step)}`));
@@ -335,10 +430,11 @@ async function run(options: TaskNewOptions, out: (line: string) => void): Promis
 
   // Everything is refused up front; from here only a git step can fail.
   const values = new Map<string, string>();
+  const context: StepContext = { graph, repo, values, env, github };
   for (const [i, step] of plan.steps.entries()) {
     if (step.kind === "writeTask") break;
     try {
-      out(`step ${i + 1}: ${await execute(step, graph, repo, values, env)}`);
+      out(`step ${i + 1}: ${await execute(step, context)}`);
     } catch (e) {
       if (e instanceof StepFailed) throw new StepFailed(`step ${i + 1} (${step.kind}) failed, nothing was written: ${e.message}`);
       throw e;
@@ -394,8 +490,27 @@ function composeTaskPreview(graph: string, repo: string, config: string | undefi
   return `${lines.join("\n")}\n`;
 }
 
+interface StepContext {
+  graph: string;
+  repo: { top: string; remotes: Array<{ name: string; url: string }> };
+  values: Map<string, string>;
+  env: NodeJS.ProcessEnv;
+  /** The GitHub origin, and the read token's variable and value when the runner config names one. */
+  github: { origin: string; name?: string; token?: string };
+}
+
+/** What to do about a fetch from GitHub that failed the way a private repository does without a usable token. */
+export function githubFetchHint(target: GitHubFetchTarget, github: { name?: string; token?: string }, message: string): string {
+  if (!/Authentication failed|Repository not found|could not read Username|terminal prompts disabled|\b40[134]\b/i.test(message)) return "";
+  const repository = `${target.owner}/${target.repo}`;
+  if (github.token !== undefined) return ` (the fetch sent the read token in ${github.name!}, the runner config's github.tokenEnv; check that it can read ${repository})`;
+  if (github.name !== undefined) return ` (if ${repository} is private, set the runner config's read token: export ${github.name}=<token>, the variable its github.tokenEnv names, for example "$(gh auth token)")`;
+  return ` (if ${repository} is private, set the runner config's read token: name a variable in its github.tokenEnv and export the token in it, for example "$(gh auth token)")`;
+}
+
 /** Execute one non-write step. Returns the line to print. */
-async function execute(step: TaskPlanStep, graph: string, repo: { top: string; remotes: Array<{ name: string; url: string }> }, values: Map<string, string>, env: NodeJS.ProcessEnv): Promise<string> {
+async function execute(step: TaskPlanStep, context: StepContext): Promise<string> {
+  const { graph, repo, values, env } = context;
   const namespace = taskPlanNamespace(graph);
   const sub = (text: string): string => substitutePlan(text, values);
   const checkRef = async (ref: string): Promise<void> => {
@@ -413,13 +528,21 @@ async function execute(step: TaskPlanStep, graph: string, repo: { top: string; r
       if ((await git(repo.top, env, ["symbolic-ref", "--quiet", into]).catch(() => "")).trim() !== "") {
         throw new Refused(`${into} is a symbolic ref; a fetch would write through it, so it is refused (remove it with git update-ref -d --no-deref ${into})`);
       }
-      await git(repo.top, env, [
-        "-c", "protocol.allow=never",
-        "-c", "protocol.https.allow=always",
-        // An empty --refmap: a configured remote's own fetch mapping must not also write refs/remotes/<name>/*.
-        "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", "--",
-        remote, `+${step.refspec}:${into}`,
-      ]);
+      // A GitHub repository's fetch carries the read token, for its URL alone and through the environment; nothing else does.
+      const target = githubFetchTarget(await httpsRemote(step.remote, repo.remotes, true), context.github.origin);
+      const auth = target !== undefined && context.github.token !== undefined ? githubFetchAuth(target, context.github.token) : undefined;
+      try {
+        await git(repo.top, env, [
+          "-c", "protocol.allow=never",
+          "-c", "protocol.https.allow=always",
+          // An empty --refmap: a configured remote's own fetch mapping must not also write refs/remotes/<name>/*.
+          "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", "--",
+          remote, `+${step.refspec}:${into}`,
+        ], auth);
+      } catch (e) {
+        if (e instanceof StepFailed && target !== undefined) throw new StepFailed(`${e.message}${githubFetchHint(target, context.github, e.message)}`);
+        throw e;
+      }
       return `fetched ${step.refspec} into ${into}`;
     }
     case "resolve": {
@@ -451,8 +574,11 @@ async function execute(step: TaskPlanStep, graph: string, repo: { top: string; r
   }
 }
 
-/** A remote is a configured one whose fetch URL is https://, or an https:// URL without user information. */
-async function httpsRemote(remote: string, remotes: Array<{ name: string; url: string }>): Promise<string> {
+/**
+ * A remote is a configured one whose fetch URL is https://, or an https:// URL without user information. Returns what git
+ * is given (the name, or the URL), or with `asUrl` the URL git fetches from.
+ */
+async function httpsRemote(remote: string, remotes: Array<{ name: string; url: string }>, asUrl = false): Promise<string> {
   if (remote.includes("://")) return remote;
   const found = remotes.find((r) => r.name === remote);
   if (found === undefined) throw new Refused(`remote ${remote} is not configured in the repository`);
@@ -465,7 +591,7 @@ async function httpsRemote(remote: string, remotes: Array<{ name: string; url: s
   if (url.protocol !== "https:" || url.username !== "" || url.password !== "") {
     throw new Refused(`remote ${remote}'s fetch URL ${found.url} must be https:// without user information`);
   }
-  return remote;
+  return asUrl ? found.url : remote;
 }
 
 /** Write to a temporary sibling renamed into place; without `force` an existing task is never replaced. */

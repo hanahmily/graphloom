@@ -14,7 +14,14 @@ export interface HttpsGitServer {
   url(name: string): string;
   /** The self-signed certificate: `http.sslCAInfo` in the fetching repository's own config. */
   caFile: string;
+  /** Every request's path and its `Authorization` header (undefined when none was sent), in order. */
+  requests: Array<{ path: string; authorization: string | undefined }>;
   close(): Promise<void>;
+}
+
+export interface HttpsGitOptions {
+  /** Serve only requests carrying exactly this `Authorization` header, as a private repository does; others get 401. */
+  authorization?: string;
 }
 
 /**
@@ -22,7 +29,8 @@ export interface HttpsGitServer {
  * that fetches only over https. It serves every bare repository under
  * `root`, read-only through the CGI, with a certificate made for the test.
  */
-export async function startHttpsGit(scope: TestScope, root: string): Promise<HttpsGitServer> {
+export async function startHttpsGit(scope: TestScope, root: string, options: HttpsGitOptions = {}): Promise<HttpsGitServer> {
+  const requests: HttpsGitServer["requests"] = [];
   const dir = await scope.tempDir("gl-https-git-");
   const key = path.join(dir, "key.pem");
   const caFile = path.join(dir, "cert.pem");
@@ -37,6 +45,12 @@ export async function startHttpsGit(scope: TestScope, root: string): Promise<Htt
     req.on("end", () => {
       const body = Buffer.concat(chunks);
       const url = new URL(req.url ?? "/", "https://localhost");
+      const authorization = req.headers.authorization;
+      requests.push({ path: url.pathname, authorization });
+      if (options.authorization !== undefined && authorization !== options.authorization) {
+        res.writeHead(401, { "WWW-Authenticate": 'Basic realm="GitHub"' }).end("Repository not found.\n");
+        return;
+      }
       const child = spawn(path.join(backend, "git-http-backend"), [], {
         env: {
           PATH: process.env.PATH ?? "",
@@ -86,6 +100,7 @@ export async function startHttpsGit(scope: TestScope, root: string): Promise<Htt
   return {
     url: (name) => `https://localhost:${port}/${name}`,
     caFile,
+    requests,
     async close() {
       server.closeAllConnections();
       await closed();

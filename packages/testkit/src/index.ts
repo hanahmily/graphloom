@@ -66,7 +66,7 @@ export {
   createTopologyFixture,
   topologyBundle,
 } from "./topology.js";
-export { startHttpsGit, type HttpsGitServer } from "./https-git.js";
+export { startHttpsGit, type HttpsGitOptions, type HttpsGitServer } from "./https-git.js";
 export {
   NO_REPOSITORY_GRAPH,
   NO_REPOSITORY_REQUEST,

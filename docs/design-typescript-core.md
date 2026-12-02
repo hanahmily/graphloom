@@ -1964,6 +1964,41 @@ and no repository code runs at all.
 | `updateRef` | `git update-ref --no-deref <to> <oid of from> <zero oid>`: create only. An existing `to` at the same commit is left as is; at another commit the step fails ("pinned ref moved") |
 | `writeTask` | Writes `graph`, `repo` (relative from the task's directory), `config` (relative, when a profile is given), then the fields with `${name}` substituted, to a temporary sibling renamed into place. When the task's directory is not `--out`, a relative symlink `plugins/<graph>` beside it points at the bundle the CLI loaded, so `run` pins the same bundle; an existing one at another real path is refused without `--force` |
 
+**Reading a private GitHub repository.** Credential helpers stay off, so a
+fetch is anonymous unless the CLI authenticates it. When a `fetch` step's
+URL (the configured remote's fetch URL as `git remote -v` prints it, or the
+plan's literal URL) is exactly `https://github.com/<owner>/<repo>` (with an
+optional `.git` or trailing `/`, no user information, port, query or
+fragment), the CLI reads the runner config, and when its `github.tokenEnv`
+names a set, non-empty variable (and `github.baseUrl` is unset or
+`https://api.github.com`, so the token is github.com's), that fetch, and no
+other git command, runs with one extra setting given through the
+environment, never on the command line:
+
+```
+GIT_CONFIG_COUNT=1
+GIT_CONFIG_KEY_0=http.<that URL>.extraheader
+GIT_CONFIG_VALUE_0=AUTHORIZATION: basic <base64("x-access-token:" + token)>
+```
+
+This is the Basic form GitHub's Git endpoint accepts for classic and
+fine-grained personal access tokens, OAuth tokens (`gh auth token`) and app
+installation tokens. Git matches `http.<url>.*` against the URL it really
+contacts, by scheme, host and port and then path prefix at a `/` boundary,
+so the header reaches that repository's URLs alone: a remote a repository's
+own `url.<base>.insteadOf` rewrites to another host does not carry it, and a
+remote on any other host never gets it. The write token
+(`github.writeTokenEnv`) is never used. The token is not printed (`--dry-run`
+included), logged, written to the repository's config or the task, and git's
+error output is scrubbed of it and of its encoded form. A public repository
+needs no token and no runner config; the runner config is read only for a
+plan that fetches from GitHub, and an unreadable one is refused before any
+step runs. A GitHub fetch that fails as a private repository does without a
+usable token (`Repository not found`, `Authentication failed`) says what to
+do: name a variable in the runner config's `github.tokenEnv` and export the
+token in it, export the variable it names, or, when a token was sent, check
+that it can read the repository.
+
 A failed step stops the plan: the line names the step and git's message, no
 task is written, and refs already written stay in the graph's namespace,
 where a repeated `task new` updates them. On success the CLI prints the
@@ -2004,6 +2039,17 @@ to be in `graphloom --help`.
   the plan; `resolve` binds the right ids and refuses a criss-cross history
   with two merge bases; `updateRef` creates, accepts the same value, and
   fails on a moved ref.
+- A private repository on the local fixture, which serves only requests
+  carrying `AUTHORIZATION: basic <x-access-token:token>` (the tests point
+  the CLI's GitHub origin at it): with the runner config's read token set,
+  the plan succeeds and every request carried the header; a stub `git` on
+  `PATH` shows the token in no argv and the `GIT_CONFIG_*` entry, keyed to
+  the remote's URL, on the two fetches alone; nothing printed (a dry run
+  included) or written holds the token. Without a token, with the variable
+  unset, and with a wrong token, the step fails with the matching advice and
+  no token in the message. A remote outside GitHub's origin, and a GitHub URL
+  the clone's `url.<base>.insteadOf` rewrites to the fixture, reach the
+  server with no header. A public repository fetches with no runner config.
 - `--dry-run` runs only the read-only input commands (a stub `git` on
   `PATH` records the argv), creates no ref and writes no file. An existing
   `task.yaml` is refused without `--force` before any step runs, and
