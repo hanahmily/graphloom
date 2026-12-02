@@ -1151,7 +1151,7 @@ describe("gate.mjs: the bump-only diff and the reuse decision (§6 \"Reusing a g
         "examples/plugins/hello/src/graph.ts",
       ]),
     );
-    expect(spawnSync(process.execPath, [path.join(fx.repo, "scripts/release/gate.mjs"), "bump-only", "--repo", fx.repo, "--from", base, "--to", release], { encoding: "utf8" }).stdout).toBe("bump-only\n");
+    expect(must(spawnSync(process.execPath, [path.join(fx.repo, "scripts/release/gate.mjs"), "bump-only", "--repo", fx.repo, "--from", base, "--to", release], { encoding: "utf8" }), "gate.mjs bump-only")).toBe("bump-only\n");
 
     const hello = path.join(fx.repo, "examples/plugins/hello");
     const editJson = (file: string, f: (j: Record<string, any>) => void) => {
