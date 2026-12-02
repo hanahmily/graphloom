@@ -132,9 +132,11 @@ describe.runIf(process.platform === "linux")("job containment", () => {
     const kernel = setInterval(() => {
       void readFile(path.join(directory, "cgroup.kill"), "utf8").then(async (text) => {
         if (text === "1") {
+          // An empty cgroup's control files vanish with it; the fake removes them so rmdir succeeds,
+          // cgroup.events (what says it is empty) last, so the runner never finds it empty with files left.
+          for (const name of ["cgroup.kill", "cgroup.procs"]) await rm(path.join(directory, name), { force: true });
           await writeFile(path.join(directory, "cgroup.events"), "populated 0\nfrozen 0\n");
-          // An empty cgroup's control files vanish with it; the fake removes them so rmdir succeeds.
-          for (const name of ["cgroup.events", "cgroup.kill", "cgroup.procs"]) await rm(path.join(directory, name), { force: true });
+          await rm(path.join(directory, "cgroup.events"), { force: true });
         }
       }, () => undefined);
     }, 10);
