@@ -55,6 +55,18 @@ describe("supervisor inspection (#119)", () => {
     expect(state.receipts[0]!.valid).toBe(true);
   });
 
+  it("reads a record cited without its hash suffix, when that names exactly one (hub run hub-9b7f061d)", () => {
+    const { state, inspection } = setup();
+    state.evidence.push(
+      { ref: "ev-g1-93-b2b64ecf", kind: "file", generation: 1, payload: { path: "b.txt", bytes: "y" } },
+      { ref: "ev-g1-9-0a", kind: "file", generation: 1, payload: { path: "c.txt", bytes: "z" } },
+      { ref: "ev-g1-9-0b", kind: "file", generation: 1, payload: { path: "d.txt", bytes: "w" } },
+    );
+    expect(inspection.getEvidence("ev-g1-93")).toMatchObject({ ref: "ev-g1-93-b2b64ecf" });
+    expect(inspection.getEvidence("ev-g1-9")).toBeUndefined();
+    expect(inspection.getEvidence("ev-g1-9-0a")).toMatchObject({ ref: "ev-g1-9-0a" });
+  });
+
   it("does not start a probe or a read once the run is stopping or the call was aborted", async () => {
     const stopping = new AbortController();
     stopping.abort();

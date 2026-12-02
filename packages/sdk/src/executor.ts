@@ -354,7 +354,7 @@ export function builtinPinForKind(kind: JobKind): ExecutorPin {
     default: {
       const _exhaustive: never = kind;
       void _exhaustive;
-      throw new Error(`unsupported job kind: ${String(kind)}`);
+      throw new Error(`unsupported job kind: ${(kind as unknown) === undefined ? "the job names none" : JSON.stringify(kind)}; a job without an executor pin needs kind "agent" or "command"`);
     }
   }
 }

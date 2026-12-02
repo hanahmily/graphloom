@@ -114,6 +114,24 @@ describe("revertPatchPaths", () => {
   it("finds nothing in an empty patch", () => {
     expect(revertPatchPaths("")).toEqual([]);
   });
+
+  it("reads the ---/+++ headers of a patch written without diff --git, as git apply does", () => {
+    expect(revertPatchPaths("--- a/internal/collector/aggregate.go\n+++ b/internal/collector/aggregate.go\n@@ -1,2 +1,3 @@\n func A() {\n+\tw = c\n }\n")).toEqual([
+      "internal/collector/aggregate.go",
+    ]);
+    // A timestamp after a tab, and a new file's /dev/null side.
+    expect(revertPatchPaths("--- /dev/null\t1970-01-01\n+++ b/new.sql\t2026-12-02\n@@ -0,0 +1 @@\n+x\n")).toEqual(["new.sql"]);
+  });
+
+  it("decodes the paths Git quotes, so a quoted test file is still seen", () => {
+    expect(revertPatchPaths('--- "a/proof_test.go"\n+++ "b/proof_test.go"\n@@ -1 +1 @@\n-old\n+new\n')).toEqual(["proof_test.go"]);
+    expect(revertPatchPaths('diff --git "a/sp ace\\"q\\303\\251.go" "b/sp ace\\"q\\303\\251.go"\nindex 1..2 100644\n')).toEqual(['sp ace"qé.go']);
+  });
+
+  it("never reads a hunk's removed `--` line as a file header", () => {
+    const patch = ["--- a/m.sql", "+++ b/m.sql", "@@ -1,2 +1,2 @@", "--- a note", "+++ b/not-a-header", " keep", ""].join("\n");
+    expect(revertPatchPaths(patch)).toEqual(["m.sql"]);
+  });
 });
 
 // Real confinement needs bubblewrap and unprivileged user namespaces; hosts without them refuse such jobs.
@@ -186,6 +204,29 @@ describe("runInCheckout: revertPatch", () => {
     const checkout = (item?.payload as { checkout?: { reverted?: boolean; revertedPaths?: string[] } } | undefined)?.checkout;
     expect(checkout?.reverted).toBe(true);
     expect(checkout?.revertedPaths).toEqual(["calc.go"]);
+  });
+
+  it("reverts a rule in a package the change adds, untracked, with or without diff --git headers", async () => {
+    // The change adds a whole package with its test; nothing of it exists at the pinned commit.
+    const { dir, pinnedHead } = await candidateRepo();
+    const pkg = path.join(dir, "internal", "collector");
+    await mkdir(pkg, { recursive: true });
+    const WITH_RULE = "package collector\n\nfunc Window(w, complete int) int {\n\tif w < complete {\n\t\tw = complete\n\t}\n\treturn w\n}\n";
+    const WITHOUT_RULE = "package collector\n\nfunc Window(w, complete int) int {\n\treturn w\n}\n";
+    await writeFile(path.join(pkg, "aggregate.go"), WITH_RULE);
+    await writeFile(path.join(pkg, "aggregate_test.go"), "package collector\n");
+    const body = "@@ -1,5 +1,8 @@\n package collector\n \n func Window(w, complete int) int {\n+\tif w < complete {\n+\t\tw = complete\n+\t}\n \treturn w\n }\n";
+    const bare = `--- a/internal/collector/aggregate.go\n+++ b/internal/collector/aggregate.go\n${body}`;
+    for (const revertPatch of [bare, `diff --git a/internal/collector/aggregate.go b/internal/collector/aggregate.go\n${bare}`]) {
+      const { result } = await run(dir, pinnedHead, { ...catJob("internal/collector/aggregate.go"), checkout: { from: "candidate", revertPatch } });
+      expect(result.status, result.summary).toBe("ok");
+      expect(stdout(result.evidence ?? [])).toBe(WITHOUT_RULE);
+      const item = (result.evidence ?? []).find((e) => e.kind === "command");
+      const checkout = (item?.payload as { checkout: CheckoutRecord }).checkout;
+      expect(checkout.paths).toEqual(["calc.go", "internal/collector/aggregate.go", "internal/collector/aggregate_test.go"]);
+      expect(checkout.reverted).toBe(true);
+      expect(checkout.revertedPaths).toEqual(["internal/collector/aggregate.go"]);
+    }
   });
 
   it("reports a revertPatch that does not apply as evidence, not a failed job", async () => {
@@ -301,12 +342,12 @@ describe("runInCheckout: write (CheckoutSpec.write)", () => {
     expect(result.summary).toBe("checkout failed: cannot write proof_test.go: the revertPatch touches it");
   });
 
-  it("refuses a supplied file a revertPatch without git headers alters, checked on the bytes after the patch", async () => {
+  it("refuses a supplied file a revertPatch without git headers names in its ---/+++ headers", async () => {
     const { dir, pinnedHead } = await writeRepo();
     const revertPatch = "--- a/proof_test.go\n+++ b/proof_test.go\n@@ -1 +1 @@\n-old\n+new\n";
     const { result } = await run(dir, pinnedHead, showJob({ from: "candidate", revertPatch, write: [{ path: "proof_test.go", content: "new\n" }] }, "proof_test.go"));
     expect(result.status).toBe("failed");
-    expect(result.summary).toBe("checkout failed: cannot write proof_test.go: the revertPatch alters it");
+    expect(result.summary).toBe("checkout failed: cannot write proof_test.go: the revertPatch touches it");
   });
 
   it("keeps a supplied file a revertPatch leaves alone", async () => {

@@ -263,6 +263,36 @@ export function supervisorProposalKey(triggerCode: string, action: GraphAction):
  * a bad continueFrom is rejected in-turn like any other malformed job, rather
  * than reaching the controller and hard-stopping the run with no recovery.
  */
+const JOB_KINDS = ["agent", "command"] as const;
+const JOB_PURPOSES = ["work", "check", "review", "repair", "diagnostic", "verify"] as const;
+
+/** A dispatch's job as the controller reads it, for a refusal that teaches it. */
+export const DISPATCH_JOB_SHAPE =
+  '{"type": "dispatch", "job": {"stageId", "kind": "agent" | "command", "purpose": "work" | "check" | "review" | "repair" | "diagnostic", "instruction", "writeScope": [...] (work), "executor": {"id"} and "input" (a pinned executor), "continueFrom"?}}';
+
+/**
+ * The fields every job carries, checked before anything reads them: without
+ * this, a job missing its kind reaches the controller's executor pinning and
+ * comes back as "unsupported job kind: undefined", which names neither the
+ * missing field nor where it goes.
+ */
+export function jobShapeRefusal(job: unknown): string | undefined {
+  if (job === null || typeof job !== "object" || Array.isArray(job)) return `a dispatch needs a job object: ${DISPATCH_JOB_SHAPE}`;
+  const fields = job as Record<string, unknown>;
+  const problems: string[] = [];
+  const nested = ["job", "dispatch"].filter((key) => fields[key] !== null && typeof fields[key] === "object");
+  if (nested.length > 0) problems.push(`the job's own fields go directly in the action's "job", not in a nested ${nested.map((k) => `"${k}"`).join(" or ")} object`);
+  if (typeof fields.stageId !== "string" || fields.stageId === "") problems.push("job.stageId is missing: name the stage the job runs for");
+  if (!(JOB_KINDS as readonly unknown[]).includes(fields.kind)) {
+    problems.push(`job.kind is ${fields.kind === undefined ? "missing" : JSON.stringify(fields.kind)}: it must be "agent" or "command"`);
+  }
+  if (!(JOB_PURPOSES as readonly unknown[]).includes(fields.purpose)) {
+    problems.push(`job.purpose is ${fields.purpose === undefined ? "missing" : JSON.stringify(fields.purpose)}: it must be one of ${JOB_PURPOSES.map((p) => `"${p}"`).join(", ")}`);
+  }
+  if (typeof fields.instruction !== "string" || fields.instruction.trim() === "") problems.push("job.instruction is missing: say what the job does");
+  return problems.length === 0 ? undefined : `${problems.join("; ")}. A dispatch is ${DISPATCH_JOB_SHAPE}`;
+}
+
 /** Mutable work must declare where it may write; the controller hard-stops the run on this, with no recovery. */
 export function writeScopeRefusal(job: { purpose?: unknown; readOnly?: unknown; writeScope?: unknown }): string | undefined {
   if (job.purpose !== "work" || job.readOnly === true) return undefined;
@@ -384,6 +414,10 @@ export function createAdmissionTools(
         if (action === "dispatch" && job !== undefined && job !== null && typeof job === "object") {
           ({ job, paths: normalized } = normalizeJobInput(job, executors));
           if (normalized.length > 0) admission?.normalized?.(normalized);
+        }
+        if (action === "dispatch") {
+          const shape = jobShapeRefusal(job);
+          if (shape !== undefined) return refuse(shape);
         }
         if (action === "dispatch" && job !== undefined) {
           const scopeRefusal = writeScopeRefusal(job);

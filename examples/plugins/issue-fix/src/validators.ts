@@ -12,6 +12,7 @@ import {
   latestCheckoutRun,
   latestFile,
   latestRevertedCheckoutRun,
+  patchPaths,
   sameCheckoutJob,
   succeeded,
   type AgentRun,
@@ -65,6 +66,29 @@ export function implementerRecord(evidence: EvidenceRecord[]): { record?: Decisi
     freeForm ??= parsed.problem;
   }
   return { problem: `the implementer's decision record is invalid: ${freeForm ?? "none was recorded"}` };
+}
+
+/**
+ * The implementer run whose decision record first gave the current
+ * `revertPatch`: the earliest of the latest records that all carry that same
+ * patch. A reverted RED counts only when it ran after it, since a record may
+ * replace its patch without changing the candidate, and so its digest.
+ * Undefined when the latest record has no patch.
+ */
+export function revertPatchSince(evidence: EvidenceRecord[]): EvidenceRecord | undefined {
+  let patch: string | undefined;
+  let since: EvidenceRecord | undefined;
+  for (const run of [...agentRuns(evidence, FIX_STAGE, "work")].reverse()) {
+    const parsed = parseDecisionRecord(run.output);
+    if (!("record" in parsed)) continue;
+    const current = parsed.record.revertPatch;
+    if (since === undefined) {
+      if (current === undefined) return undefined;
+      patch = current;
+    } else if (current !== patch) break;
+    since = run.record;
+  }
+  return since;
 }
 
 /** The latest valid decision record from any work run, however later runs answered: what later stages may rely on. */
@@ -128,7 +152,14 @@ export const reproduces: Validator = profiled((input, profile) => {
   // build-failed result no longer speaks for the current RED attempt.
   // Only runs of this test count: a renamed test on an unchanged candidate needs its own RED.
   const argv = profile.runner.argv(record.test);
-  const red = latestRevertedCheckoutRun(input.evidence, COMMAND.regression, input.candidateDigest, argv) ?? latestCheckoutRun(input.evidence, COMMAND.regression, "base", input.candidateDigest, argv);
+  // Only a reverted RED of the record's current patch counts: one that ran
+  // before the record replaced its patch tested other bytes.
+  const since = revertPatchSince(input.evidence);
+  const revertedRed = latestRevertedCheckoutRun(input.evidence, COMMAND.regression, input.candidateDigest, argv, since);
+  if (revertedRed === undefined && since !== undefined && latestRevertedCheckoutRun(input.evidence, COMMAND.regression, input.candidateDigest, argv) !== undefined) {
+    return inconclusive("RED has not run with the decision record's current revertPatch");
+  }
+  const red = revertedRed ?? latestCheckoutRun(input.evidence, COMMAND.regression, "base", input.candidateDigest, argv);
   if (red === undefined) {
     const candidate = latestCheckoutRun(input.evidence, COMMAND.regression, "candidate", input.candidateDigest);
     if (candidate !== undefined && !candidate.checkout!.paths.some(testPath)) return failed("the change adds or edits no test files");
@@ -138,7 +169,11 @@ export const reproduces: Validator = profiled((input, profile) => {
   if (unclean !== undefined) return failed(unclean);
   const reverted = red.checkout!.reverted === true;
   if (reverted) {
-    const touched = red.checkout!.revertedPaths ?? [];
+    // The controller lists only `diff --git` headers; a patch written without
+    // them (bare `---`/`+++` headers, which git apply also takes) names its
+    // files in those, and this run used the record's current patch.
+    const listed = red.checkout!.revertedPaths ?? [];
+    const touched = listed.length > 0 ? listed : record.revertPatch !== undefined ? patchPaths(record.revertPatch) : [];
     if (touched.length === 0) return failed("the RED checkout's revert patch reverted no file");
     if (touched.some(testPath)) return failed("the RED checkout's revert patch must not touch test files");
   } else if (red.checkout!.paths.length === 0 || !red.checkout!.paths.every(testPath)) {

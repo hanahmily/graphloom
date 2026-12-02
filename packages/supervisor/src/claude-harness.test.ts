@@ -334,6 +334,53 @@ describe("Claude Code supervisor harness: permissions and investigation evidence
     expect(host.drainInvestigation()).toEqual([]);
     await host.close();
   });
+
+  it("refuses a dispatch whose job has no kind by naming what is missing and where it goes, then admits the corrected one (hub run hub-9b7f061d)", async () => {
+    // The shapes a live Claude Code supervisor wrote (episode ep-f77b718f): a "dispatch" object holding a "job",
+    // the job beside the type with the stage outside it, then the job's fields under "dispatch".
+    const assignment = { assignment: "Make the revert patch revert the rule the new test covers." };
+    const wrongShapes = [
+      { type: "dispatch", dispatch: { stageId: "fix", dispatchKey: "implementer", job: { kind: "agent", executorId: "graphloom.coding-agent/run", input: assignment } } },
+      { type: "dispatch", stageId: "fix", dispatchKey: "implementer", job: { kind: "agent", executorId: "graphloom.coding-agent/run", input: assignment } },
+    ];
+    const good = {
+      type: "dispatch",
+      dispatch: { stageId: "fix", kind: "agent", purpose: "work", instruction: "Fix the revert patch.", writeScope: ["."], executor: { id: "graphloom.coding-agent/run" }, input: assignment },
+    };
+    const fake = fakeClaude([...wrongShapes.map((action) => ({ text: decision({ reason: "dispatch the implementer", action } as unknown as GraphDecision) })), { text: decision({ reason: "dispatch the implementer", action: good } as unknown as GraphDecision) }]);
+    const host = await fakeClaudeHarness(fake, { configuredModels: [OPUS] }).start();
+    const refused: string[] = [];
+    const checked: GraphDecision[] = [];
+    const proposal = await host.decide(
+      input({
+        admission: {
+          facts: { inRecovery: true, canQualify: false, qualifiedArtifactIds: [] },
+          async check(d) {
+            checked.push(d as GraphDecision);
+            return undefined;
+          },
+          async refuse(action, reason) {
+            refused.push(`${action}: ${reason}`);
+            return { action, reason, remaining: 3 - refused.length };
+          },
+        },
+      }),
+    );
+    // Both malformed jobs were refused before the controller saw them, each naming the missing fields.
+    expect(refused).toHaveLength(2);
+    expect(refused[0]).toContain(`the job's own fields go directly in the action's "job", not in a nested "job" object`);
+    expect(refused[0]).toContain('job.kind is missing: it must be "agent" or "command"');
+    expect(refused[1]).toContain("job.stageId is missing");
+    expect(refused[1]).toContain("job.purpose is missing");
+    for (const r of refused) expect(r).toContain('{"type": "dispatch", "job": {"stageId", "kind": "agent" | "command"');
+    expect(fake.invocations()[1]!.prompt).toContain('job.kind is missing: it must be "agent" or "command"');
+    // The job written under "dispatch" is read as the action's job and admitted.
+    expect(checked).toHaveLength(1);
+    expect(proposal).toMatchObject({ action: { type: "dispatch", job: { stageId: "fix", kind: "agent", purpose: "work", writeScope: ["."] } } });
+    // The JSON protocol names the dispatch's job object and its fields up front.
+    expect(fake.invocations()[0]!.prompt).toContain('A dispatch\'s own object is "job", not "dispatch"');
+    await host.close();
+  });
 });
 
 describe("Claude Code supervisor harness: switching and restore", () => {

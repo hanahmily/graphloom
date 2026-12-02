@@ -281,7 +281,10 @@ export function createSupervisorInspection(hooks: InspectionHooks): SupervisorIn
 
   const inspection: SupervisorInspection = {
     getEvidence: (ref) => {
-      const found = hooks.state().evidence.find((e) => e.ref === ref);
+      const all = hooks.state().evidence;
+      // A ref cited without its hash suffix (`ev-g1-93` for `ev-g1-93-b2b64ecf`) names the one record it prefixes.
+      const prefixed = all.filter((e) => e.ref.startsWith(`${ref}-`));
+      const found = all.find((e) => e.ref === ref) ?? (prefixed.length === 1 ? prefixed[0] : undefined);
       // The supervisor reads a record's content: hydrate its externalized parts (the tool bounds what it shows).
       return found === undefined ? undefined : structuredClone(hydrateOne(hooks.state().stateDir, found));
     },
