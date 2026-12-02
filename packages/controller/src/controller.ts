@@ -485,8 +485,6 @@ export function createController(): Controller {
         request.stateRoot !== undefined ? { privateRepository: path.join(request.stateRoot, proposedRunId, PRIVATE_REPOSITORY_DIRECTORY) } : {},
       );
       const intake = request.rehearsalGate !== undefined ? { ...taskIntake, rehearsalGate: request.rehearsalGate } : taskIntake;
-      // Refused before anything is written: a run that declares toolchains never starts without exactly those.
-      const toolchains = request.toolchains !== undefined ? intakeToolchains(intake.task, request.toolchains) : undefined;
       const runId = assertSafeRunId(proposedRunId);
       const stateRoot = request.stateRoot ?? defaultStateRoot(intake.repoPath);
       return withDirectoryLock(stateRoot, `intake-${runId}.lock`, async () => {
@@ -540,6 +538,8 @@ export function createController(): Controller {
           }
           const definition = described.value;
           assertDefinitionMatchesPin(definition, intake);
+          // A run that declares toolchains (the task's block over the graph's own) never starts without exactly those.
+          const toolchains = request.toolchains !== undefined ? intakeToolchains(intake.task, request.toolchains, definition) : undefined;
           const stopAfter = request.stopAfterStage !== undefined ? stopNodeNamed(definition, request.stopAfterStage) : undefined;
           // Controller defaults < the graph's declared defaultBudgets < task budgets.
           const budgeted = applyGraphDefaultBudgets(intake, definition);

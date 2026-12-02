@@ -6,7 +6,7 @@ import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { PROTOCOL_VERSION, type GraphBudgetDefaults, type GraphDefinition } from "@graphloom/sdk";
+import { PROTOCOL_VERSION, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type GraphBudgetDefaults, type GraphDefinition } from "@graphloom/sdk";
 import { assertSafeGraphId } from "./ids.js";
 import { resolveBundleEntryFromManifest } from "./bundle.js";
 import { IntakeError } from "./intake-error.js";
@@ -496,10 +496,8 @@ export function parseTaskYaml(text: string): TaskFile {
   return task;
 }
 
-/** A toolchain's name in a task file: what the operator's toolchains config keys it by. */
-export const TOOLCHAIN_NAME = /^[a-z][a-z0-9-]{0,31}$/;
-/** An exact version: no path, no range. */
-export const TOOLCHAIN_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/;
+/** A toolchain's name and exact version in a task file: the SDK's rules, which a graph's `toolchains` follow too. */
+export { TOOLCHAIN_NAME, TOOLCHAIN_VERSION };
 
 function parseBoolYaml(value: string): boolean {
   if (value === "true" || value === "yes" || value === "1") return true;

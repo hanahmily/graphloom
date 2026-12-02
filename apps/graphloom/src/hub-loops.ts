@@ -525,6 +525,8 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
    * the pin is made at the run's intake.
    */
   async function toolchainProblem(definition: LoopDefinition): Promise<string | undefined> {
+    // The loop's own only: the ones its bundle declares for the profile are checked by a live tick's submit preflight
+    // (`doctor --task`, in a child) and pinned at each run's intake; the hub process never runs bundle code itself.
     const declared = definition.task?.toolchains;
     if (declared === undefined) return undefined;
     try { await resolveTaskToolchains(declared, options.env ?? process.env); return undefined; }

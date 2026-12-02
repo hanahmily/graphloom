@@ -8,7 +8,7 @@
  * (the regression runners and their report parsers) is selected by name.
  * See docs/design-issue-fix-graph.md for the schema.
  */
-import { GRAPH_BUDGET_KEYS, MAX_JOB_TIMEOUT_MS, MAX_TIMEOUT_CONTINUATIONS, SUPERVISOR_HARNESSES, type EnvironmentCommand, type EnvironmentDeclaration, type GraphBudgetDefaults, type SupervisorPreference } from "@graphloom/sdk";
+import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_JOB_TIMEOUT_MS, MAX_TIMEOUT_CONTINUATIONS, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type EnvironmentCommand, type EnvironmentDeclaration, type GraphBudgetDefaults, type SupervisorPreference } from "@graphloom/sdk";
 import { COMMAND, DEFAULT_ARBITER, DEFAULT_MAX_RULINGS } from "./constants.js";
 import { runnerById, RUNNERS, type RegressionRunner, type RunnerId } from "./runners/index.js";
 
@@ -211,6 +211,14 @@ export interface ProfileData {
    * `budgets` override them key by key.
    */
   budgets?: GraphBudgetDefaults;
+  /**
+   * The toolchains this repository's runs need first on `PATH`, name to exact
+   * version (`{ "go": "1.27.4", "kind": "0.31.0" }`), docs/design-toolchains.md
+   * §2. The graph declares them as its `toolchains`; the task's own
+   * `toolchains:` block overrides them name by name, and each version
+   * resolves only through the operator's toolchains config.
+   */
+  toolchains?: Record<string, string>;
 }
 
 /** A checked profile, with its runner resolved and defaults applied. */
@@ -345,6 +353,19 @@ function checkBudgets(raw: unknown): void {
   // override them, so the controller checks it after merging every layer.
 }
 
+/** Names and exact versions only: which names a machine can provide, and where, is the operator's toolchains config. */
+function checkToolchains(raw: unknown): void {
+  if (raw === undefined) return;
+  need(isObject(raw), 'toolchains must be an object of toolchain name to exact version, such as { "go": "1.27.4" }');
+  const entries = Object.entries(raw as Record<string, unknown>);
+  need(entries.length > 0, "toolchains names none; list each as \"go\": \"1.27.4\", or remove it");
+  need(entries.length <= MAX_GRAPH_TOOLCHAINS, `toolchains names more than ${MAX_GRAPH_TOOLCHAINS} toolchains`);
+  for (const [name, version] of entries) {
+    need(TOOLCHAIN_NAME.test(name), `toolchains: ${JSON.stringify(name)} is not a toolchain name (lower-case letters, digits and -)`);
+    need(typeof version === "string" && TOOLCHAIN_VERSION.test(version), `toolchains.${name} must be an exact version such as "1.27.4" (no range, no path)`);
+  }
+}
+
 /**
  * The profile the task's config holds, checked, or a ProfileError naming the
  * first problem. Deterministic: the same config always gives the same profile.
@@ -446,6 +467,7 @@ export function parseProfile(config: unknown): Profile {
   // A verifier from the reviewer's own family would judge its own findings.
   need(roles.verifier !== roles.reviewer, "harnesses.verifier must differ from harnesses.reviewer");
   checkBudgets(p.budgets);
+  checkToolchains(p.toolchains);
   const supervisorPreference = checkSupervisor(p.supervisor);
   const agent = p.agent ?? {};
   need(isObject(agent), "agent must be an object");
