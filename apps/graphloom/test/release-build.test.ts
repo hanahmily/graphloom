@@ -748,6 +748,9 @@ describe("the smoke rehearsal's verdict (§6 step 8.4)", () => {
     const { smokeVerdictProblem } = await load();
     expect(smokeVerdictProblem({ verdict: "ready", boundaries: boundaries(passed) })).toBeUndefined();
     expect(smokeVerdictProblem({ verdict: "inconclusive", boundaries: boundaries(missingClis) })).toBeUndefined();
+    // The release smoke's temporary HOME has no runner config, so B2 stops before reading any help.
+    const noRunner = { status: "unverified", notes: ["no runner configured; run graphloom setup (graphloom setup --yes in scripts), or point GRAPHLOOM_RUNNER_CONFIG at a runner config"] };
+    expect(smokeVerdictProblem({ verdict: "inconclusive", boundaries: boundaries(noRunner) })).toBeUndefined();
   });
 
   it("fails not-ready, another boundary short, or a B2 shortfall of another kind", async () => {
