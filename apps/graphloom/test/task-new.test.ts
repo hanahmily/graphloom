@@ -32,6 +32,7 @@ export function createGraph() {
       const [mode, json] = input.args;
       if (mode === "refuse") return { refused: "no such thing: " + json };
       if (mode === "throw") throw new Error("boom");
+      if (mode === "env") return { refused: "env=" + Object.keys(process.env).sort().join(",") };
       if (mode === "echo") return { summary: "echo", steps: [{ kind: "writeTask", path: "echo/task.yaml", fields: { request: JSON.stringify(input) } }] };
       return JSON.parse(json);
     },
@@ -410,6 +411,19 @@ describe("graphloom task new: dry runs, overwrites and refusals", () => {
     const timeout = await run({ graph: "stub", args: ["plan", "{"], repo: w.repo.path, out: w.out });
     expect(timeout.code).toBe(2);
     expect(await w.repo.git("for-each-ref", "--format=%(refname)", "refs/graphloom")).toBe("");
+  }, 60_000);
+
+  it("runs the hook with the filtered plugin environment: no GitHub token, write token or other credential reaches it", async () => {
+    const w = await world();
+    await stubBundle(w.out, "stub");
+    const secrets = { GH_TOKEN: "r", GITHUB_TOKEN: "r", REVIEW_READ_TOKEN: "r", REVIEW_WRITE_TOKEN: "w", SOME_SERVICE_TOKEN: "t", OPENAI_API_KEY: "k", DEPLOY_KEY: "k" };
+    const r = await run({ graph: "stub", args: ["env"], repo: w.repo.path, out: w.out, env: { ...process.env, ...secrets } });
+    expect(r.code).toBe(2);
+    const line = r.errors.join("\n").match(/env=([A-Za-z0-9_,]*)/);
+    expect(line).not.toBeNull();
+    const names = line![1]!.split(",");
+    for (const name of Object.keys(secrets)) expect(names).not.toContain(name);
+    expect(names).toEqual(expect.arrayContaining(["PATH", "HOME", "GRAPHLOOM_PLUGIN_CWD"]));
   }, 60_000);
 
   it("hands the hook what the CLI read: the arguments verbatim, the remotes, HEAD and the profile", async () => {

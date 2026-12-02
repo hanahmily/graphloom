@@ -61,6 +61,83 @@ describe("graphloom check (L0)", () => {
   });
 });
 
+/** Credential-shaped variables in the CLI's own environment, none of which may reach a plugin host. */
+const SECRETS = { GITHUB_TOKEN: "r", GRAPHLOOM_TEST_READ_TOKEN: "r", GRAPHLOOM_TEST_WRITE_TOKEN: "w", SOME_SERVICE_TOKEN: "t", OPENAI_API_KEY: "k", DEPLOY_KEY: "k" };
+
+/**
+ * A bundle wrapping a built example plugin: its entry re-exports the plugin's own and, each time a plugin host loads
+ * it, appends the names (never the values) of the environment it sees to `env-seen.log` in the bundle.
+ */
+async function spyBundle(dir: string, target: string, manifest: Record<string, unknown>): Promise<string> {
+  await mkdir(dir, { recursive: true });
+  const entries = manifest.entryPoints as Record<string, string>;
+  await writeFile(path.join(dir, "index.mjs"), [
+    'import { appendFileSync } from "node:fs";',
+    'appendFileSync(new URL("./env-seen.log", import.meta.url), JSON.stringify(Object.keys(process.env).sort()) + "\\n");',
+    `export * from ${JSON.stringify(path.join(target, entries.createGraph!))};`,
+    "",
+  ].join("\n"));
+  const spied: Record<string, string> = { createGraph: "./index.mjs" };
+  if (entries.rehearsal !== undefined) {
+    await writeFile(path.join(dir, "rehearsal.mjs"), `export * from ${JSON.stringify(path.join(target, entries.rehearsal))};\n`);
+    spied.rehearsal = "./rehearsal.mjs";
+  }
+  const raw = JSON.stringify({ ...manifest, entryPoints: spied });
+  await writeFile(path.join(dir, "graphloom.manifest.json"), raw);
+  return raw;
+}
+
+async function seenEnvironments(bundle: string): Promise<string[][]> {
+  return (await readFile(path.join(bundle, "env-seen.log"), "utf8")).trim().split("\n").map((l) => JSON.parse(l) as string[]);
+}
+
+function expectFiltered(seen: string[][]): void {
+  for (const names of seen) {
+    for (const name of Object.keys(SECRETS)) expect(names).not.toContain(name);
+    expect(names).toEqual(expect.arrayContaining(["PATH", "HOME", "GRAPHLOOM_PLUGIN_CWD"]));
+  }
+}
+
+describe("the plugin hosts check and replay open get the filtered plugin environment", () => {
+  it("check's describe, rehearsal and scenario hosts see no token or key from the CLI's environment", async () => {
+    const f = await fixture("hello", "Create GREETING.txt.");
+    for (const [k, v] of Object.entries(SECRETS)) vi.stubEnv(k, v);
+    const target = path.join(root, "examples/plugins/hello");
+    await rm(path.join(f.dir, "plugins", "hello"));
+    const bundle = path.join(f.dir, "plugins", "hello");
+    await spyBundle(bundle, target, JSON.parse(await readFile(path.join(target, "graphloom.manifest.json"), "utf8")) as Record<string, unknown>);
+    const report = await check(f.taskPath);
+    expect(report.rehearsal?.scenarios.happy).toBeDefined();
+    const seen = await seenEnvironments(bundle);
+    // describe, the rehearsal entry and the scenario walk: one host each.
+    expect(seen.length).toBeGreaterThanOrEqual(3);
+    expectFiltered(seen);
+  });
+
+  it("replay's host sees no token or key from the CLI's environment", async () => {
+    for (const [k, v] of Object.entries(SECRETS)) vi.stubEnv(k, v);
+    const recorded = JSON.parse(await readFile(path.join(root, "examples/skywalking-banyandb/graphloom-state/879ee04f-e57/state.json"), "utf8")) as DurableRunState;
+    const target = path.join(root, "examples/plugins/issue-fix");
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gl-replay-env-"));
+    dirs.push(dir);
+    const bundlePath = path.join(dir, "bundle");
+    const manifestRaw = await spyBundle(bundlePath, target, JSON.parse(await readFile(path.join(target, "graphloom.manifest.json"), "utf8")) as Record<string, unknown>);
+    const text = await readFile(path.join(target, "profiles/banyandb.json"), "utf8");
+    const stateDir = path.join(dir, "state");
+    await mkdir(stateDir);
+    const state = {
+      ...recorded,
+      stateDir,
+      intake: { ...recorded.intake, config: { path: "banyandb.json", sha256: createHash("sha256").update(text).digest("hex"), text }, bundle: { ...recorded.intake.bundle, manifestRaw } },
+    };
+    await writeFile(path.join(stateDir, "state.json"), JSON.stringify(state), "utf8");
+    await replay(stateDir, { bundlePath });
+    const seen = await seenEnvironments(bundlePath);
+    expect(seen).toHaveLength(1);
+    expectFiltered(seen);
+  });
+});
+
 describe("rehearsal budgets (#151 review)", () => {
   it("names a recoveryReserve that fits the rehearsal's own allowance, so a graph's live reserve is not inherited", () => {
     expect(rehearsalBudgets()).toEqual({ agentInvocations: 24, jobs: 64, decisions: 256, corrections: 4, recoveryReserve: 8 });

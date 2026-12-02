@@ -29,6 +29,7 @@ import type {
   HostResult,
   PluginHost,
 } from "./types.js";
+import { sanitizedPluginEnv } from "./plugin-env.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 
@@ -50,7 +51,8 @@ export async function createChildPluginHost(
     [...launch.args],
     {
       stdio: ["pipe", "pipe", "pipe"],
-      env: options.env ?? process.env,
+      // Unset, the child gets the filtered plugin environment, never this process's own (its credentials included).
+      env: options.env ?? sanitizedPluginEnv(options.cwd ?? process.cwd()),
       cwd: options.cwd ?? process.cwd(),
     },
   );

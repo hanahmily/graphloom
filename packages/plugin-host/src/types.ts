@@ -77,6 +77,7 @@ export interface ChildPluginHostOptions {
   callbackTimeoutMs?: number;
   /** Override worker entry (tests). Defaults to package worker. */
   workerModule?: string;
+  /** The child's whole environment. Unset, it is `sanitizedPluginEnv(cwd)`: an allowlist, no credentials, no preload hooks. */
   env?: NodeJS.ProcessEnv;
   cwd?: string;
   /**

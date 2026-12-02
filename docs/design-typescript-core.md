@@ -518,6 +518,13 @@ schema checks. TypeScript types do not validate external data. Requests and repl
 bind run ID, operation ID, generation, expected state revision, active version,
 and the recovery episode when applicable. Unknown, oversized, stale, or malformed
 messages become observations, never state writes. Logs use a separate channel.
+Every plugin host child, in a run or outside one (`task new`, `check`, `doctor
+--task`, `rehearse`, `probe`, `replay`), starts with the same allowlisted
+environment (`PATH`, `HOME`, user, temp-dir and locale variables, the wire bound,
+`GRAPHLOOM_PLUGIN_CWD` and the run's evidence store), and a host given none gets it
+by default: the GitHub read and write tokens and every other credential in the
+operator's shell never reach plugin code. The loop evaluator's `loopCandidates`
+host is narrower still: confined, with `PATH` only.
 
 The view contains task inputs, canonical stage/attempt, receipts, evidence,
 outstanding operations, recovery history, remaining budgets, current validator
@@ -1887,7 +1894,9 @@ graphloom task new <graph> <args…> [--repo <dir>] [--profile <name|path>]
 | `--force` | Replace an existing task file at the plan's path. Without it, an existing file is refused before any step runs |
 
 **The hook.** The CLI loads the bundle in the plugin host, an isolated child
-process as for every other callback, and calls `prepareTask`. A bundle
+process as for every other callback, with the run's allowlisted plugin
+environment ([§4](#4-public-interface-and-process-protocol)), never the CLI's
+own, so no token reaches the hook, and calls `prepareTask`. A bundle
 without it is refused: "graph `<id>` does not prepare tasks; write task.yaml
 by hand". The input is data the CLI read, bounded like every protocol value:
 

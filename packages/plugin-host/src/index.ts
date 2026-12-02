@@ -11,6 +11,7 @@ export type {
 } from "./types.js";
 
 export { createChildPluginHost } from "./child-host.js";
+export { sanitizedPluginEnv } from "./plugin-env.js";
 export {
   createInProcessPluginHost,
   createScriptedPluginHost,
