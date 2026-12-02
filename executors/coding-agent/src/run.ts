@@ -160,6 +160,7 @@ export function createCodingAgentExecutor(
             if (granted) modelCalls += 1;
             return granted;
           },
+          modelCallRefusal: () => ctx.usage?.refusal?.(),
           ...(ctx.writeScope !== undefined ? { writeScope: ctx.writeScope } : {}),
           ...(ctx.credentials !== undefined ? { credentials: ctx.credentials } : {}),
           ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),

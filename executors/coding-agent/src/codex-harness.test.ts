@@ -216,6 +216,16 @@ describe("Codex harness", () => {
     });
   });
 
+  it("reports a failed reservation as a retryable infrastructure failure, not a spent budget", async () => {
+    const h = await setup();
+    let grants = 1;
+    await h.script([command("item_1", "started"), command("item_1", "completed"), { hang: true }]);
+    expect(await h.executor.execute({ assignment: "Review" }, h.ctx({ usage: { reserveModelCall: async () => grants-- > 0, refusal: () => ({ cause: "unavailable" as const, detail: "run.exec.lock: timed out" }) } }))).toMatchObject({
+      status: "failed",
+      summary: "model request reservation failed (infrastructure failure, retryable; not a spent budget): run.exec.lock: timed out",
+    });
+  });
+
   it("stops the Codex process when the job is cancelled", async () => {
     const h = await setup({ responseTimeoutMs: 0 });
     const abort = new AbortController();

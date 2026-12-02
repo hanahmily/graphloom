@@ -742,6 +742,27 @@ describe("child operation protocol", () => {
     };
   }
 
+  it("tells the executor why a model request was refused: the port's cause, or unavailable when the reservation failed", async () => {
+    let call = 0;
+    const children = {
+      async callTool() {
+        return { status: "failed" as const, summary: "no tools" };
+      },
+      async reserveModelCall() {
+        call += 1;
+        if (call === 1) throw new Error("run.exec.lock: timed out waiting for the lock");
+        return false;
+      },
+      modelCallRefusal: () => ({ cause: "budget" as const, detail: "agentInvocations 0 left" }),
+    };
+    const result = await runner().runJob(agentJob({ steps: [{ model: true }, { model: true }] }), { ...ctx, children });
+    expect(result.status, result.summary).toBe("ok");
+    expect((result.evidence?.[0]?.payload as { calls: unknown[] }).calls).toEqual([
+      { model: false, refusal: { cause: "unavailable", detail: "run.exec.lock: timed out waiting for the lock" } },
+      { model: false, refusal: { cause: "budget", detail: "agentInvocations 0 left" } },
+    ]);
+  });
+
   it("services tool calls and model reservations while the executor waits", async () => {
     const p = port(1);
     const result = await runner().runJob(

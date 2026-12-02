@@ -272,6 +272,20 @@ describe("Claude Code harness", () => {
     expect(await none.invocations()).toEqual([]);
   });
 
+  it("reports a failed reservation as a retryable infrastructure failure, not a spent budget", async () => {
+    const h = await setup();
+    await h.script([{ tool: "read_comments", args: {} }, { hang: true }]);
+    let grants = 1;
+    const result = await h.executor.execute(
+      { assignment: "work" },
+      h.ctx({ usage: { reserveModelCall: async () => grants-- > 0, refusal: () => ({ cause: "unavailable" as const, detail: "run.exec.lock: timed out" }) } }),
+    );
+    expect(result).toMatchObject({ status: "failed", summary: "model request reservation failed (infrastructure failure, retryable; not a spent budget): run.exec.lock: timed out" });
+    const first = await setup();
+    await first.script([{ text: "never" }]);
+    expect(await first.executor.execute({ assignment: "work" }, first.ctx({ usage: { reserveModelCall: async () => false, refusal: () => ({ cause: "unavailable" as const, detail: "run.exec.lock: timed out" }) } }))).toMatchObject({ status: "failed", summary: "model request reservation failed (infrastructure failure, retryable; not a spent budget): run.exec.lock: timed out" });
+  });
+
   it("charges one request per model response, even when it makes several tool calls", async () => {
     const h = await setup();
     await h.script([

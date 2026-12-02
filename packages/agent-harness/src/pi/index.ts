@@ -25,4 +25,4 @@ export {
   type PiSavedSession,
   type PiSessionSettings,
 } from "./session.js";
-export { BUDGET_EXHAUSTED, SESSION_ABORTED, type NativeToolUse } from "../common.js";
+export { BUDGET_EXHAUSTED, SESSION_ABORTED, modelCallRefusedSummary, type ModelCallRefusal, type NativeToolUse } from "../common.js";

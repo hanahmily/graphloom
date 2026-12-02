@@ -9,7 +9,7 @@ import path from "node:path";
 import type { ModelRuntime, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { checkReferences, validateResultShape } from "@graphloom/sdk";
 import {
-  BUDGET_EXHAUSTED,
+  modelCallRefusedSummary,
   SESSION_ABORTED,
   assistantText,
   createPiAgent,
@@ -135,6 +135,7 @@ export function createPiHarness(harnessOptions: PiHarnessOptions = {}): CodingHa
             tools,
             sessionManager: saved.manager,
             reserveModelCall: () => options.reserveModelCall(),
+            modelCallRefusal: () => options.modelCallRefusal?.(),
           });
           const { agent } = pi;
           disposed = () => agent.dispose();
@@ -154,7 +155,7 @@ export function createPiHarness(harnessOptions: PiHarnessOptions = {}): CodingHa
           }
 
           const last = lastAssistant(agent.messages);
-          if (pi.budgetRefused()) return finish({ status: "failed", summary: BUDGET_EXHAUSTED, ...output(submitted) });
+          if (pi.budgetRefused()) return finish({ status: "failed", summary: modelCallRefusedSummary(options.modelCallRefusal?.()), ...output(submitted) });
           if (options.signal?.aborted || last?.stopReason === "aborted") {
             return finish({ status: "failed", summary: SESSION_ABORTED, ...output(submitted) });
           }

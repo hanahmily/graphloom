@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { applyReferenceEnums, checkReferences, validateResultShape } from "@graphloom/sdk";
 import {
-  BUDGET_EXHAUSTED,
+  modelCallRefusedSummary,
   SESSION_ABORTED,
   captureCodexTurn,
   openCodexThread,
@@ -167,7 +167,7 @@ async function runCodex(args: RunArgs): Promise<CodingRunResult> {
   if (options.signal?.aborted) return { status: "failed", summary: SESSION_ABORTED };
   // Codex has no hook before each provider request: the first is reserved up
   // front, and one more after each command whose output goes back to the model.
-  if (!(await options.reserveModelCall())) return { status: "failed", summary: BUDGET_EXHAUSTED };
+  if (!(await options.reserveModelCall())) return { status: "failed", summary: modelCallRefusedSummary(options.modelCallRefusal?.()) };
 
   const scratch = await mkdtemp(path.join(os.tmpdir(), "gl-codex-"));
   try {
@@ -210,6 +210,7 @@ async function runCodex(args: RunArgs): Promise<CodingRunResult> {
       responseTimeoutMs: args.responseTimeoutMs,
       killGraceMs: args.killGraceMs,
       reserveModelCall: () => options.reserveModelCall(),
+      modelCallRefusal: () => options.modelCallRefusal?.(),
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
       ...(args.onActivity !== undefined ? { onActivity: args.onActivity } : {}),
     });

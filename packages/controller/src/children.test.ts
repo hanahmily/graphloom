@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { execFile } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -112,6 +112,8 @@ type Step =
   | { tool: string; id: string; input?: unknown }
   | { parallel: Array<{ tool: string; id: string }> }
   | { model: number }
+  /** Reserves once and records why a refusal was refused; `breakState` makes the run state unreadable for that reservation. */
+  | { modelWhy: true; breakState?: true }
   | { toolsUntilRefused: string }
   | { detach: string }
   | { write: true }
@@ -155,6 +157,13 @@ function executors(hooks: Hooks = {}) {
           let granted = 0;
           for (let i = 0; i < step.model; i += 1) if (await ctx.usage!.reserveModelCall()) granted += 1;
           results.push({ granted });
+        } else if ("modelWhy" in step) {
+          const stateFile = path.join(path.dirname(ctx.artifactDir), "state.json");
+          const saved = step.breakState === true ? await readFile(stateFile, "utf8") : undefined;
+          if (saved !== undefined) await writeFile(stateFile, "{ not json");
+          const granted = await ctx.usage!.reserveModelCall();
+          if (saved !== undefined) await writeFile(stateFile, saved);
+          results.push({ granted, ...(granted ? {} : { refusal: ctx.usage!.refusal?.() }) });
         } else if ("toolsUntilRefused" in step) {
           let ok = 0;
           for (;;) {
@@ -437,6 +446,23 @@ describe("agent tool calls as child operations (#40)", () => {
     expect(state.budgets.agentInvocations).toBe(8);
     expect(state.budgets.jobs).toBe(0);
   }, 60_000);
+
+  it("says why a model request was refused: a failed reservation is unavailable, a spent budget is the budget", async () => {
+    const env = await makeEnv({ agentInvocations: 10 }); // recoveryReserve computes to 8
+    const { runner } = executors();
+    const report = await createController().run({
+      taskPath: env.taskPath,
+      plugin: graph([{ modelWhy: true, breakState: true }, { model: 1 }, { modelWhy: true }, { modelWhy: true }]),
+      validators: { "exact-greeting": exactGreeting, "independent-reviewer": independentReview },
+      runner,
+      stateRoot: env.stateRoot,
+      runId: "refusal-causes",
+    });
+    const [unavailable, , second, budget] = agentResults((await loadRunState(report.stateDir)).evidence) as Array<{ granted: boolean; refusal?: { cause: string; detail?: string } }>;
+    expect(unavailable).toMatchObject({ granted: false, refusal: { cause: "unavailable", detail: expect.stringMatching(/^the model request could not be reserved: /) } });
+    expect(second).toEqual({ granted: true });
+    expect(budget).toEqual({ granted: false, refusal: { cause: "budget", detail: "agentInvocations 8 left, at or below the recovery reserve of 8" } });
+  });
 
   it("refuses a normal-mode agent dispatch at the recovery floor instead of admitting and fallback-charging it", async () => {
     // Regression: reserveModelCall's own floor (children.ts) correctly denies

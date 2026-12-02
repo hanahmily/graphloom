@@ -834,7 +834,16 @@ The host's remedy code is unchanged. Each harness maps its failure text into a
   counts as activity, as in the executors' response watchdog) and
   `promptTotalTimeoutMs` keep their meaning. A timeout kills the process
   group, applies `fresh_session_retry` once, then stops by name. Claude
-  Code's startup watchdog also applies.
+  Code's startup watchdog also applies. A timeout while the hub launch's
+  cgroup is under memory pressure (at or above its `memory.high`, or
+  `memory.pressure` `full avg60` at least 10 %) is not the provider's: the
+  run stops, retryable, as `supervisor stalled under memory pressure: …`
+  with the cgroup's figures in the blocker (stop class `memory pressure`),
+  not as `supervisor provider timeout`. And before each recovery episode
+  starts, the controller kills the job cgroups earlier jobs of the run left
+  in the launch's cgroup ([core design, "A job's processes end with
+  it"](design-typescript-core.md#a-jobs-processes-end-with-it)), recorded as a
+  remedy, so the supervisor does not start next to their memory.
 - **Transient:** `classifyTransient(harness, text)` yields `transient`. The
   host applies `backoff_and_retry` (2 s, 4 s, 8 s, charged to `waitMs`), then
   resumes the session and resends the prompt. The executor's own retry loop

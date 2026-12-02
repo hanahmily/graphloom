@@ -34,7 +34,7 @@ import {
   type CheckoutSpec,
   type EnvironmentDeclaration,
 } from "@graphloom/sdk";
-import type { ExecutorSourceOverride, JobConfinement, JobContext, Runner } from "@graphloom/runner";
+import { launchMemoryPressure, sweepJobLeftovers, usableLaunchCgroup, type ExecutorSourceOverride, type JobConfinement, type JobContext, type LaunchMemoryPressure, type Runner } from "@graphloom/runner";
 import type { PluginHost } from "@graphloom/plugin-host";
 import {
   bindingHarness,
@@ -858,6 +858,19 @@ async function runNormalLoopSteps(
         let rejection: SupervisorRejection | undefined;
         // The decide() call being recorded (see episodes.ts); 0 until the first returns.
         let episodeTurn = 0;
+        // The supervisor never starts next to what earlier jobs of the run left running in the
+        // launch's cgroup (job containment): their memory would throttle it, and its stall would
+        // read as the provider's.
+        {
+          const swept = await sweepJobLeftovers(state.runId, { cgroupParent: await usableLaunchCgroup(), processes: false });
+          if (swept.cgroups > 0) {
+            state = recordRemedy(state, {
+              condition: "leftover job processes in the launch's cgroup",
+              remedy: `killed ${swept.cgroups} job cgroup${swept.cgroups === 1 ? "" : "s"} an earlier job of the run left running, before the supervisor turn`,
+              episodeId,
+            });
+          }
+        }
         const episodeRejections = (from: number) => rejections.slice(from).map((r) => `${r.action}: ${r.reason}`);
         for (;;) {
           const recorder = createEpisodeRecorder();
@@ -1078,7 +1091,7 @@ async function runNormalLoopSteps(
               // A refuted review that spent the turn's last call ends it without a decision.
               ...(metered && state.budgets.agentInvocations <= 0 && rejections.length > 0
                 ? { stopReason: "agentInvocations budget exhausted", blocker: "supervisor decide" }
-                : decideFailureStop(decideError)),
+                : decideFailureStop(decideError, await stallPressure(decideError))),
             };
             await saveRunState(state);
             syncRevision(deps, state);
@@ -2091,15 +2104,39 @@ function settleSupervisorRemedies(state: DurableRunState, supervisor: Supervisor
  * its class and the provider's own message (and why no remedy applied);
  * anything else keeps the generic reason.
  */
-function decideFailureStop(err: unknown): { stopReason: string; blocker: string } {
+export function decideFailureStop(err: unknown, pressure?: LaunchMemoryPressure): { stopReason: string; blocker: string } {
   if (isSupervisorProviderError(err)) {
     const named = `supervisor provider ${err.failureClass}: ${err.providerMessage}`;
+    if (pressure?.underPressure === true) {
+      // The launch's cgroup was throttled when the supervisor stalled: the stall is the host's, not the provider's.
+      const stall = `supervisor stalled under memory pressure: ${err.providerMessage}`;
+      return {
+        stopReason: boundText(stall),
+        blocker: boundText(`${stall} (${describePressure(pressure)}; the provider was not shown to fail: kill what holds the memory, or raise the launch's memory.high, and resume)`),
+      };
+    }
     return {
       stopReason: boundText(named),
       blocker: boundText(err.unremedied !== undefined ? `${named} (not remedied: ${err.unremedied})` : named),
     };
   }
   return { stopReason: "supervisor decide failed", blocker: err instanceof Error ? err.message : String(err) };
+}
+
+/** The launch's memory pressure when a supervisor turn timed out (a stall), else undefined. */
+async function stallPressure(err: unknown): Promise<LaunchMemoryPressure | undefined> {
+  if (!isSupervisorProviderError(err) || err.failureClass !== "timeout") return undefined;
+  return launchMemoryPressure().catch(() => undefined);
+}
+
+function describePressure(p: LaunchMemoryPressure): string {
+  const mib = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MiB`;
+  return [
+    p.current !== undefined ? `launch memory ${mib(p.current)}` : undefined,
+    p.high !== undefined ? `memory.high ${p.high === null ? "max" : mib(p.high)}` : undefined,
+    p.highEvents !== undefined ? `memory.events high ${p.highEvents}` : undefined,
+    p.fullAvg60 !== undefined ? `memory pressure full avg60 ${p.fullAvg60}%` : undefined,
+  ].filter(Boolean).join(", ");
 }
 
 /**

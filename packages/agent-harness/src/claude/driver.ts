@@ -4,7 +4,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline";
-import { BUDGET_EXHAUSTED, SESSION_ABORTED, bounded, type AgentUsage, type NativeToolUse } from "../common.js";
+import { BUDGET_EXHAUSTED, SESSION_ABORTED, bounded, modelCallRefusedSummary, type ModelCallRefusal, type AgentUsage, type NativeToolUse } from "../common.js";
 import { directLaunch, type Launch, type LaunchScope } from "../launch/index.js";
 import { drainOnExit, signalGroup } from "../process/group.js";
 import type { ClaudeSession } from "./session.js";
@@ -67,6 +67,8 @@ export interface ClaudeProcessOptions {
    * starting the process.
    */
   reserveModelCall(): Promise<boolean>;
+  /** Why the latest refused reservation was refused; without it a refusal reads as a spent budget. */
+  modelCallRefusal?(): ModelCallRefusal | undefined;
   /** An MCP server that must report connected at `init`, and the failure summary when it does not. */
   requiredMcpServer?: { name: string; failure: string };
   /** Called on each event Claude Code streams, while its transcript may be growing. */
@@ -362,7 +364,7 @@ export async function runClaudeProcess(args: ClaudeProcessOptions): Promise<Clau
 
     const outcome = ((): ClaudeProcessOutcome => {
       const failed = (summary: string): ClaudeProcessOutcome => ({ kind: "failed", summary });
-      if (budgetRefused) return failed(BUDGET_EXHAUSTED);
+      if (budgetRefused) return failed(modelCallRefusedSummary(args.modelCallRefusal?.()));
       if (args.signal?.aborted) return failed(SESSION_ABORTED);
       if (stalled !== undefined) return failed(`Claude Code stalled: ${stalled}`);
       if (bridgeFailed) return failed(args.requiredMcpServer!.failure);

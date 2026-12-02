@@ -366,6 +366,18 @@ sweep, which runs in a disposable child process killed on its timeout, since a
 (above) already ended what a bubblewrap-confined job left; containment adds the
 unconfined jobs, which are most agent jobs.
 
+A job's model requests are reserved against the run's `agentInvocations` budget, and
+a refused reservation says why (`ModelCallRefusal`, through `ExecutorUsage.refusal()`
+and the worker protocol's `model_call_result.refusal`): `budget` (the budget is spent,
+down to the recovery reserve), `fenced` (the job is no longer current: the run
+stopped or moved on), or `unavailable` (the reservation itself failed: the run lock
+timed out, the state could not be read or written). Only `budget` reads as
+`model request budget exhausted`; the agent harnesses (Claude Code, Codex, Pi) report
+`unavailable` as `model request reservation failed (infrastructure failure, retryable;
+not a spent budget): …` and `fenced` as `model request refused: the job is no longer
+current: …`. An executor without the cause (an older host) reads every refusal as a
+spent budget, as before.
+
 The run report's `sourceDirtyAfter` (the source checkout's changed, untracked and
 ignored paths after the run) is bounded the same way: it leaves out GraphLoom's own
 trees in the checkout (the run worktrees under `graphloom/` and a state root inside
@@ -1079,6 +1091,7 @@ controller never learns a plugin's reason strings. On resume:
 | retryable | job/executor failure (`job failed: …`, `stale job result identity`, a recovery trigger with no supervisor) | controller | graph retries |
 | retryable | delivery failure (`delivery failed`) | plugin (`retryable: true`) | graph retries; a failure since the resume stops again |
 | retryable | provider failure (`supervisor provider …`, `supervisor decide failed`, `reviewer_unavailable`, `supervisor_inadmissible`) | controller | graph retries; recovery starts afresh if the failure recurs |
+| retryable | memory pressure (`supervisor stalled under memory pressure: …`: a supervisor turn timed out while the launch's cgroup was throttled; [supervisor harnesses §6.4](design-supervisor-harnesses.md#64-quota-timeouts-and-transient-errors)) | controller | graph retries |
 | retryable | plugin host failure (`plugin host: …`, `plugin host restart failed`) | controller | graph retries |
 | retryable | no-progress loop (`no-progress loop`: 16 consecutive controller steps charged no finite budget; the blocker names the last action) | controller | graph retries |
 | retryable | step limit (retired: a run saved with it by an earlier controller) | controller | the recovery episode continues |

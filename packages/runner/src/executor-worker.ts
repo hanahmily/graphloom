@@ -9,7 +9,7 @@
  *   → { kind: "check", id, version?, effect?, input, allowedEffects?, scope? } ← { kind: "checked", refusal? }
  *   → { kind: "execute", id, version?, effect?, input, ctx, credentials?, allowedEffects?, tools?, usage? }
  *   ← { kind: "tool_call", seq, toolCallId, tool, input }   → { kind: "tool_result", seq, result }
- *   ← { kind: "model_call", seq }                           → { kind: "model_call_result", seq, granted }
+ *   ← { kind: "model_call", seq }                           → { kind: "model_call_result", seq, granted, refusal? }
  *   ← { kind: "session", sessionRef }                       (no reply: a session saved so far, kept if the job is stopped)
  *   ← { kind: "ok", output } | { kind: "error", message }
  *   SIGTERM stops the job: `ctx.signal` aborts and unanswered requests are refused.
@@ -153,8 +153,23 @@ async function execute(req: Record<string, any>): Promise<void> {
     };
   }
   if (req.usage === true) {
+    let refusal: { cause: string; detail?: string } | undefined;
     ctx.usage = {
-      reserveModelCall: async () => (await request({ kind: "model_call" })) === true,
+      reserveModelCall: async () => {
+        const answer = (await request({ kind: "model_call" })) as { granted?: unknown; refusal?: { cause?: unknown; detail?: unknown } } | undefined;
+        if (answer?.granted === true) {
+          refusal = undefined;
+          return true;
+        }
+        const cause = answer?.refusal?.cause;
+        refusal = answer === undefined
+          ? { cause: "fenced", detail: "the executor is stopping" }
+          : cause === "budget" || cause === "fenced" || cause === "unavailable"
+            ? { cause, ...(typeof answer.refusal?.detail === "string" ? { detail: answer.refusal.detail.slice(0, 1_000) } : {}) }
+            : undefined;
+        return false;
+      },
+      refusal: () => refusal,
     };
   }
   try {
@@ -183,7 +198,7 @@ for await (const line of rl) {
   if (msg?.kind === "tool_result" || msg?.kind === "model_call_result") {
     const resolve = waiting.get(msg.seq);
     waiting.delete(msg.seq);
-    resolve?.(msg.kind === "tool_result" ? msg.result : msg.granted);
+    resolve?.(msg.kind === "tool_result" ? msg.result : msg);
     continue;
   }
   if (msg?.kind === "describe") {

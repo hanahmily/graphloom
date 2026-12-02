@@ -6,6 +6,7 @@ import {
   assertBoundedJson,
   type EvidenceRecord,
   type JobSpec,
+  type ModelCallRefusal,
   type ToolBinding,
   type ToolCallRequest,
   type ToolCallResult,
@@ -83,6 +84,8 @@ export function createChildPort(parent: ParentJob, deps: ChildPortDeps): Control
   else deps.signal.addEventListener("abort", onStop, { once: true });
   let closed = false;
   let busy = false;
+  /** Why the latest model request reservation was refused (ChildOperationPort.modelCallRefusal). */
+  let lastRefusal: ModelCallRefusal | undefined;
   let inFlight: Promise<unknown> = Promise.resolve();
 
   async function fence(state: DurableRunState): Promise<string | undefined> {
@@ -293,15 +296,36 @@ export function createChildPort(parent: ParentJob, deps: ChildPortDeps): Control
       await inFlight;
     },
 
+    modelCallRefusal: () => lastRefusal,
+
     async reserveModelCall() {
+      lastRefusal = undefined;
+      try {
+        return await reserve();
+      } catch (err) {
+        // The run lock timed out, or the state could not be read or written: not a spent budget.
+        lastRefusal = { cause: "unavailable", detail: `the model request could not be reserved: ${err instanceof Error ? err.message : String(err)}`.slice(0, 1_000) };
+        return false;
+      }
+    },
+  };
+
+  function reserve(): Promise<boolean> {
       return withRunLock(deps.stateDir, async () => {
         const state = await loadRunState(deps.stateDir);
-        if ((await fence(state)) !== undefined) return false;
+        const fenced = await fence(state);
+        if (fenced !== undefined) {
+          lastRefusal = { cause: "fenced", detail: fenced };
+          return false;
+        }
         // §4.7: normal-mode dispatch stops short of the reserve so recovery
         // (including a metered supervisor's own decide() call) always has
         // budget to act; recovery-mode calls may spend down to zero.
         const floor = state.mode === "recovery" ? 0 : (state.budgets.recoveryReserve ?? 0);
-        if (state.budgets.agentInvocations <= floor) return false;
+        if (state.budgets.agentInvocations <= floor) {
+          lastRefusal = { cause: "budget", detail: `agentInvocations ${state.budgets.agentInvocations} left${floor > 0 ? `, at or below the recovery reserve of ${floor}` : ""}` };
+          return false;
+        }
         const pending = state.pendingDispatch!;
         const stageId = pending.stageId;
         await saveRunState({
@@ -316,8 +340,7 @@ export function createChildPort(parent: ParentJob, deps: ChildPortDeps): Control
         });
         return true;
       });
-    },
-  };
+  }
 
   async function run(binding: ToolBinding, req: ToolCallRequest, input: unknown): Promise<ToolCallResult> {
     try {

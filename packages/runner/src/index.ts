@@ -62,6 +62,8 @@ export {
 export {
   JOB_MARKER_ENV,
   LAUNCH_CGROUP_ENV,
+  launchMemoryPressure,
+  type LaunchMemoryPressure,
   openJobContainment,
   sweepJobLeftovers,
   usableLaunchCgroup,

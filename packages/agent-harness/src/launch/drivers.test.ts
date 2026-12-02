@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runClaudeProcess, type ClaudeSession } from "../claude/index.js";
-import { runCodexProcess, type CodexThread } from "../codex/index.js";
+import { modelCallRefusedSummary, runCodexProcess, type CodexThread } from "../codex/index.js";
 import type { Launch } from "./index.js";
 
 const THREAD = "0199a213-81c0-7800-8aa1-bbab2a035a53";
@@ -123,6 +123,11 @@ describe("runCodexProcess", () => {
       reserveModelCall: async () => false,
     });
     expect(run.outcome).toEqual({ kind: "failed", summary: "model request budget exhausted" });
+    expect(modelCallRefusedSummary({ cause: "budget", detail: "0 left" })).toBe("model request budget exhausted");
+    expect(modelCallRefusedSummary({ cause: "fenced", detail: "run is not running" })).toBe("model request refused: the job is no longer current: run is not running");
+    expect(modelCallRefusedSummary({ cause: "unavailable", detail: "lock timed out" })).toBe("model request reservation failed (infrastructure failure, retryable; not a spent budget): lock timed out");
+    // A summary the transient classifier never reads as a permanent budget failure.
+    expect(/budget exhausted/.test(modelCallRefusedSummary({ cause: "unavailable" }))).toBe(false);
     const argv = await f.argv();
     expect(argv.slice(0, 6)).toEqual(["exec", "--sandbox", "danger-full-access", "--cd", f.dir, "resume"]);
     expect(argv.slice(-2)).toEqual([THREAD, "-"]);
