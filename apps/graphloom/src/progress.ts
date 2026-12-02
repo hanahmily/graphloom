@@ -28,6 +28,7 @@ export const PROGRESS_EVENT_KINDS = [
   "run_stopped",
   "node_entered_by_supervisor",
   "node_settled",
+  "recheck",
 ] as const;
 export type ProgressEventKind = (typeof PROGRESS_EVENT_KINDS)[number];
 
@@ -319,6 +320,11 @@ export function progressSince(mark: ProgressMark, state: DurableRunState): { eve
   }
 
   for (const r of (state.remedies ?? []).filter((r) => after(r.at, mark.remAt))) {
+    // A requirement's check run again on request (`validate` with `rerun`, `resume --recheck`).
+    if (r.condition.startsWith("recheck of ")) {
+      events.push({ kind: "recheck", at: r.at, condition: r.condition, detail: oneLine(`${r.condition}: ${r.remedy}`) });
+      continue;
+    }
     if (!QUOTA.test(r.condition)) continue;
     const resetAt = resetAtOf(state, `${r.remedy} ${r.detail ?? ""}`);
     events.push({

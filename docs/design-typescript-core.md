@@ -539,7 +539,8 @@ the pod logs that name the cause. So each command gets a directory of its own,
   tails in all per command). A command that saved nothing has no `artifacts`. The files stay with the
   run's state (deleted with the run) and are not copied anywhere else.
 - **Readable.** The tails reach the supervisor through `get_evidence` like the rest of the record;
-  the whole files are on the host at the cited paths, for the operator.
+  the whole files are on the host at the cited paths, for the operator, and the supervisor pages
+  through them with `read_artifact` ([Reading cited artifacts](#reading-cited-artifacts)).
 
 A check saves what a person would read before its cleanup, for example:
 
@@ -894,6 +895,113 @@ consume valid repaired results before dispatching duplicate work. The controller
 can validate and accept a repaired candidate while still in recovery, so an
 incorrect normal route cannot withhold acceptance. Routing that remains broken can
 itself be patched through the version procedure below.
+
+### Read-only diagnostics
+
+The supervisor runs confined (bubblewrap for Claude Code and Codex, Pi's own
+tools), with the container runtime sockets masked: it cannot reach Docker, nor
+the kind cluster a check runs, so it cannot read why such a check failed. Docker
+socket access is root-equivalent, so it gets neither the socket nor a shell.
+Instead it dispatches a **diagnostic job**: a `command` job with
+`purpose: "diagnostic"`, `readOnly: true` and executor
+`graphloom.diagnose/run` (`BUILTIN_DIAGNOSE_EXECUTOR_ID`). GraphLoom runs it in
+the launch process, unconfined, where Docker is reachable, and it runs only a
+fixed allowlist, never a command line it was given
+(`apps/graphloom/src/diagnose.ts`):
+
+| `input.tool` | Runs | Reaches only |
+|---|---|---|
+| `inventory` | nothing beyond the lookups below | lists the run's kubeconfigs, containers and their images, each with why it is the run's |
+| `kubectl` | `get` (types, comma-separated), `describe` (one type), `logs` (a pod, `job/<name>` and the like, or a selector), with `namespace`/`allNamespaces`, `selector`, `output` (`wide`, `yaml`, `json`), `container`, `allContainers`, `previous`, `tail` (at most 5000) | a kubeconfig the run wrote |
+| `docker` | `ps`, `inspect`, `logs` (`tail`), `images` | the run's own containers and their images |
+
+Every value is validated (names, namespaces, resource types and selectors by
+pattern, no spaces or shell text, no unknown field); `secrets` are never read.
+A request outside the allowlist is refused by the executor's input check before
+the job is admitted, in the supervisor's own turn (an `executor input rejected`
+rejection); a target that is not the run's own is refused when the job runs,
+recorded as evidence that says so.
+
+- **The run's kubeconfig.** A file named `kubeconfig`, `*.kubeconfig`,
+  `kubeconfig-*` or `.kube/config` under the run's state directory (its
+  checkouts, scratch and artifacts) or its worktree, found by a bounded walk, or
+  named by `input.kubeconfig` (which must resolve inside those directories). It
+  is read through `kubectl config view --raw -o json`, which runs no credential
+  plugin, and used only when every cluster is an `https` server on this
+  machine's loopback and every user carries inline credentials only (no `exec`
+  or `auth-provider` plugin, no file paths): the run's code cannot make
+  `kubectl` run a program or reach another cluster. `kubectl` then reads the
+  checked copy, never the run's file again, with `--request-timeout=20s` and a
+  cache directory of its own.
+- **The run's containers.** A container GraphLoom labelled `graphloom.run=<run
+  id>` (a docker confinement's), a node of a kind cluster a run kubeconfig names
+  (`io.x-k8s.kind.cluster`, or the loopback port its API server publishes), or
+  one that mounts a path inside the run's directories. Their images are the
+  run's images. Nothing else is listed, inspected or read.
+- **Bounded and recorded.** Each program runs without a shell with a 30-second
+  timeout and at most 4 MiB of output read; the job's evidence (kind `other`,
+  payload `diagnose`) records the argv, exit, duration and the last 32 KiB of
+  stdout and 8 KiB of stderr, and cites the whole output in `artifacts` under
+  `<run state>/artifacts/reports/<operation>/diagnose.artifacts/`, which
+  `read_artifact` pages through.
+
+It is a job like any other: admitted by the controller, charged to `jobs`,
+recorded with its producer. It is always available, also to a run pinned before
+it existed, and its pin carries no digest, so a GraphLoom update never holds a
+resume on it; the runner config's `diagnose: { "enabled": false }` turns it off.
+A rehearsal's stand-ins never serve it. The supervisor's prompt names it when
+the run's executors list it.
+
+### Re-running a check
+
+`validate` re-evaluates recorded evidence; repeating it after an environment fix
+(a raised host limit, a restarted daemon) re-reads the same failed run, and a
+third identical proposal is refused. A **recheck** runs the requirement's check
+again instead:
+
+- **What runs.** The newest read-only command job (`kind: "command"`,
+  `readOnly: true`, no tools; never a diagnostic job) settled in the stage that
+  declares the requirement, dispatched again unchanged on the current candidate
+  (a `checkout` of the candidate is made afresh), under a new operation id, with
+  its executor pin resolved again against the run's pins and confined as it
+  originally ran (a graph's check keeps its unconfined run, so a check that
+  needs Docker still reaches it). The controller keeps the last eight such jobs
+  (`checkJobs`); which job belongs to a requirement is the graph's declaration
+  (the stage that names it) and the run's own record, never a field the
+  controller reads in the job. Then the controller validates the stage, as
+  `validate` would, on the evidence the rerun recorded.
+- **The supervisor's.** `validate` with `rerun: { requirementId }` (the stage
+  must be the requirement's and the one it is recovering): queued, it runs
+  before the next decision; the settlement the supervisor reads next says what
+  ran and what validation found. `RunView.recheckable` lists the requirements a
+  rerun can serve now. A graph never proposes it (a graph dispatches its own
+  checks): its `validate` with `rerun` stops the run as a plugin defect.
+- **The operator's.** `graphloom resume <run> --recheck <requirement>` and
+  `graphloom hub resume <submission> --recheck <requirement>` queue the same at
+  the resume's new generation, before the graph or the supervisor is asked
+  anything; it counts as something that changed since a final stop. A
+  requirement with no such job, an unknown one, a finished run or a rehearsal is
+  refused, changing nothing.
+- **Bounded.** A rerun is a re-execution within the existing stage: no new node
+  or edge, charged as a job (its checkout's environment setup as another, as for
+  any checkout job), with every budget and admission rule of a dispatch. A rerun
+  that records new evidence changes the progress mark, so it is not a repeat; one
+  whose evidence repeats byte for byte is.
+- **Shown.** `graphloom inspect` lists `recheckable` (each requirement with the
+  job a recheck would run), `pendingRecheck` and `rechecks` (what each did: the
+  job, its evidence, the validation); each is also a remedy record, which
+  `graphloom watch` reports as a `recheck` move.
+
+### Reading cited artifacts
+
+`get_evidence` shows a record cut at 8,000 characters. A record that cites files
+in an `artifacts` object (`{ dir, files: [{ path, bytes, sha256 }] }`: a check's
+kept logs, a diagnostic job's whole output) is read further with the inspection
+tool `read_artifact` (`ref`, `path` as the record lists it, `offset` in bytes,
+`limit` at most 6,000 bytes), which replies with the page, `nextOffset`, the
+file's size and `eof`. Only a file the named record cites is read, only under the
+run's state directory, never through a symbolic link, and only while its SHA-256
+is still the one the record cites (`packages/controller/src/cited-artifacts.ts`).
 
 ## 7. Repairing plugin code or a defective validator
 

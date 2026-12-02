@@ -190,6 +190,7 @@ function recordedInspection(episode: SupervisorEpisodeRecord, onCall: (name: str
     checkValidate: async (spec) => probe("check_validate", [spec]),
     checkActivation: async (id) => probe("check_activation", [id]),
     checkCheckout: async (spec) => probe("check_checkout", [spec]),
+    readArtifact: async (spec) => lookup("read_artifact", [spec]) as Awaited<ReturnType<NonNullable<SupervisorInspection["readArtifact"]>>>,
   };
 }
 

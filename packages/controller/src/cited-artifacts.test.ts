@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type { EvidenceRecord } from "@graphloom/sdk";
+import { citedArtifacts, MAX_ARTIFACT_READ_BYTES, readCitedArtifact } from "./cited-artifacts.js";
+
+const temps: string[] = [];
+afterEach(async () => {
+  while (temps.length > 0) await rm(temps.pop()!, { recursive: true, force: true });
+});
+
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+
+async function stateWithArtifacts(files: Record<string, string>) {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "gl-artifacts-"));
+  temps.push(stateDir);
+  const dir = path.join(stateDir, "artifacts", "reports", "op-1", "e2e.artifacts");
+  await mkdir(path.join(dir, "kubectl"), { recursive: true });
+  for (const [rel, text] of Object.entries(files)) await writeFile(path.join(dir, rel), text);
+  const record: EvidenceRecord = {
+    ref: "ev-g1-7-abcd",
+    kind: "command",
+    payload: {
+      command: { id: "e2e", exitCode: 2, artifacts: { dir, files: Object.entries(files).map(([p, text]) => ({ path: p, bytes: Buffer.byteLength(text), sha256: sha(text), tail: text.slice(-20) })) } },
+      producer: { operationId: "op-1" },
+    },
+  };
+  return { stateDir, dir, record };
+}
+
+describe("reading a file an evidence record cites (read_artifact)", () => {
+  it("pages through a cited file by byte offset", async () => {
+    const log = `${"pod starting\n".repeat(1000)}agent.py: [Errno 13] Permission denied\n`;
+    const { stateDir, record } = await stateWithArtifacts({ "kubectl/logs.txt": log, "agent.log": "short\n" });
+    expect(citedArtifacts(record.payload).map((a) => a.path)).toEqual(["kubectl/logs.txt", "agent.log"]);
+    const first = await readCitedArtifact(stateDir, record, "kubectl/logs.txt");
+    expect(first).toMatchObject({ offset: 0, nextOffset: MAX_ARTIFACT_READ_BYTES, size: Buffer.byteLength(log), eof: false });
+    let page = first as { nextOffset: number; eof: boolean; text: string };
+    let text = page.text;
+    while (!page.eof) {
+      page = (await readCitedArtifact(stateDir, record, "kubectl/logs.txt", page.nextOffset, 100_000)) as typeof page;
+      text += page.text;
+    }
+    expect(text).toBe(log);
+    expect(await readCitedArtifact(stateDir, record, "agent.log", 0, 3)).toMatchObject({ text: "sho", eof: false });
+  });
+
+  it("refuses a file the record does not cite, one that changed, a symbolic link and one outside the run's state", async () => {
+    const { stateDir, dir, record } = await stateWithArtifacts({ "agent.log": "recorded\n" });
+    expect(await readCitedArtifact(stateDir, record, "../../../../state.json")).toEqual({ error: "ev-g1-7-abcd does not cite ../../../../state.json; it cites agent.log" });
+    await writeFile(path.join(dir, "agent.log"), "rewritten\n");
+    expect(await readCitedArtifact(stateDir, record, "agent.log")).toEqual({ error: "agent.log changed since ev-g1-7-abcd recorded it" });
+
+    const outside = await mkdtemp(path.join(os.tmpdir(), "gl-outside-"));
+    temps.push(outside);
+    await writeFile(path.join(outside, "secret"), "x");
+    await rm(path.join(dir, "agent.log"));
+    await symlink(path.join(outside, "secret"), path.join(dir, "agent.log"));
+    expect(await readCitedArtifact(stateDir, record, "agent.log")).toEqual({ error: "agent.log is not a file under the run's state directory" });
+
+    const foreign: EvidenceRecord = { ...record, payload: { command: { artifacts: { dir: outside, files: [{ path: "secret" }] } } } };
+    expect(await readCitedArtifact(stateDir, foreign, "secret")).toEqual({ error: "secret is not a file under the run's state directory" });
+    expect(await readCitedArtifact(stateDir, { ...record, payload: { command: { id: "x" } } }, "agent.log")).toEqual({ error: "ev-g1-7-abcd cites no artifact" });
+  });
+});

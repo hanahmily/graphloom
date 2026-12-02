@@ -225,6 +225,7 @@ function moveLines(events: ProgressEvent[]): string[] {
     else if (e.kind === "receipt_accepted" && e.stageComplete === true) lines.push(`stage ${e.stage} accepted`);
     else if (e.kind === "episode_started" || e.kind === "episode_ended" || e.kind === "run_resumed") lines.push(e.detail);
     else if (e.kind === "quota_pause") lines.push(`quota pause started${typeof e.resetAt === "string" ? `, resets ${e.resetAt}` : ""}`);
+    else if (e.kind === "recheck") lines.push(e.detail);
   }
   return lines;
 }

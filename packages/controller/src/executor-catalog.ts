@@ -4,6 +4,7 @@
 import {
   BUILTIN_AGENT_EXECUTOR_ID,
   BUILTIN_COMMAND_EXECUTOR_ID,
+  BUILTIN_DIAGNOSE_EXECUTOR_ID,
   type ExecutorInputShape,
   type ExecutorPin,
   type JobSpec,
@@ -113,6 +114,12 @@ export async function verifyExecutorCatalog(
   const catalog: ExecutorCatalogEntry[] = [];
   for (const entry of pinned) {
     const current = byId.get(entry.id);
+    // The diagnostic executor is always available, pinned only so its input shape is shown: it follows the
+    // installed one and never holds a resume, and a runner that no longer serves it drops it.
+    if (entry.id === BUILTIN_DIAGNOSE_EXECUTOR_ID) {
+      if (current !== undefined) catalog.push(installedEntry(current));
+      continue;
+    }
     if (entry.repair !== undefined) {
       const digest = await digestExecutorSource(entry.repair.root).catch(() => undefined);
       if (digest !== entry.digest) {
@@ -236,6 +243,15 @@ export function isKindDefaultExecutor(id: string): boolean {
 }
 
 /**
+ * Executors a job may name though the run did not pin them: the kind
+ * defaults, and the built-in diagnostic executor, so a run pinned before it
+ * existed can still be diagnosed (it runs GraphLoom's own fixed allowlist).
+ */
+export function alwaysAvailableExecutor(id: string): boolean {
+  return isKindDefaultExecutor(id) || id === BUILTIN_DIAGNOSE_EXECUTOR_ID;
+}
+
+/**
  * Bind a job's executor pin to the run's catalog: the pinned digest travels
  * with the job, and an activated repair supplies its run-local source.
  */
@@ -243,10 +259,16 @@ export function resolveExecutorPin(
   state: DurableRunState,
   pin: ExecutorPin,
 ): { pin: ExecutorPin; source?: ExecutorSourceOverride } | { error: string } {
+  // The diagnostic executor runs whatever GraphLoom installed: its pin carries no digest (see verifyExecutorCatalog).
+  if (pin.id === BUILTIN_DIAGNOSE_EXECUTOR_ID) {
+    const { digest: _digest, ...unpinned } = pin;
+    void _digest;
+    return { pin: unpinned };
+  }
   const entry = catalogEntry(state, pin.id);
   if (entry === undefined) {
     // A runner that cannot describe its executors pins nothing to check against.
-    if (state.executorCatalog === undefined || isKindDefaultExecutor(pin.id)) return { pin };
+    if (state.executorCatalog === undefined || alwaysAvailableExecutor(pin.id)) return { pin };
     return { error: `executor ${pin.id} is not pinned for this run` };
   }
   if (pin.digest !== undefined && pin.digest !== entry.digest) {

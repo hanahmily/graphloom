@@ -1,6 +1,6 @@
 ---
 name: graphloom-hub
-description: Drive GraphLoom runs through the run hub, the operator's systemd user service that queues submissions under a concurrency limit and continues them automatically. Checks the hub is reachable (never starts it), submits a checked task with graphloom hub submit, submits rehearsals (hub submit --rehearsal) that exercise the hub on stand-ins with no model calls, reports status with hub list and hub inspect panels, pauses, cancels, resumes (with --approve, --decline, --answer, --reconciled, --update-plugin, --upgrade remedies the user chose), reads launch logs, sets the concurrency limit, archives finished submissions, purges archived run files, and searches past and archived submissions with hub list filters. Every control action only on the user's yes; never diagnoses, fixes or answers a run's questions. Use when the user wants to submit, check, stop, resume or find runs on the hub.
+description: Drive GraphLoom runs through the run hub, the operator's systemd user service that queues submissions under a concurrency limit and continues them automatically. Checks the hub is reachable (never starts it), submits a checked task with graphloom hub submit, submits rehearsals (hub submit --rehearsal) that exercise the hub on stand-ins with no model calls, reports status with hub list and hub inspect panels, pauses, cancels, resumes (with --approve, --decline, --answer, --reconciled, --recheck, --update-plugin, --upgrade remedies the user chose), reads launch logs, sets the concurrency limit, archives finished submissions, purges archived run files, and searches past and archived submissions with hub list filters. Every control action only on the user's yes; never diagnoses, fixes or answers a run's questions. Use when the user wants to submit, check, stop, resume or find runs on the hub.
 ---
 
 # Drive runs through the GraphLoom hub
@@ -30,8 +30,7 @@ Every `graphloom hub` command talks to it over a Unix socket
   never renew a retry allowance or raise a budget on your own.
 - **No placeholder reaches a run.** Task-writing rules are graphloom-run's
   (an unfilled `<...>`, `TODO`, `TBD` is a question for the user).
-- Ask before anything outward-facing (push, pull request, issue creation,
-  release).
+- Ask before anything outward-facing (push, pull request, issue, release).
 - Never print or ask for a token or secret. A hub run gets its tokens from
   the hub service's environment, not from your shell.
 - Read run state only through `graphloom hub status|list|inspect`,
@@ -39,7 +38,7 @@ Every `graphloom hub` command talks to it over a Unix socket
   never edit `state.json` or the hub's `scheduler.json`.
 - Use only commands and flags `graphloom --help` and `graphloom hub --help` list.
 - Never decide liveness with `pgrep`, `ps | grep` or `kill -0`: the hub's
-  scheduling state and the run's durable state are the truth.
+  and the run's recorded states are the truth.
 
 ## 1. Is the hub reachable?
 
@@ -53,7 +52,7 @@ counts. Quote any `Retention error:`, `Monitoring error:` or `Archive index
 error:` line; the hub still admits work. `Installed: GraphLoom <v> is current,
 the hub runs <old>`: the operator's `graphloom hub service --refresh` is due.
 `Restart pending ...`: it restarts on the new version once running launches
-finish, starting none meanwhile. Quote either.
+finish. Quote either.
 
 Exit 3: the hub is `FAULTED` (persistence or reconciliation, `Fault: ...`) or
 shutting down, and admits nothing new until the operator fixes it; quote it.
@@ -66,7 +65,7 @@ systemctl --user status graphloom-hub.service
 systemctl --user start graphloom-hub.service
 ```
 
-(`journalctl --user -u graphloom-hub.service` shows why it stopped).
+(`journalctl --user -u graphloom-hub.service` says why it stopped).
 Never run the start yourself. Meanwhile a run can start directly with
 graphloom-run, outside the hub's limit; the user chooses.
 
@@ -211,6 +210,7 @@ graphloom hub resume <submission> --approve <approval-id> --input <name>=<value>
 graphloom hub resume <submission> --decline <id> --reason "<why>"
 graphloom hub resume <submission> --answer <question-id> --text "<answer>"
 graphloom hub resume <submission> --reconciled
+graphloom hub resume <submission> --recheck <requirement>
 graphloom hub resume <submission> --update-plugin
 graphloom hub resume <submission> --update-executors
 graphloom hub resume <submission> --upgrade
@@ -228,8 +228,8 @@ the run lock:
   asked (`openQuestion`; the run continues from its state). Only the user
   decides and words the answer. Never guess.
 - `--reconciled` only after the user reconciled the worktree and external
-  state; `--update-plugin`, `--update-executors`, `--upgrade`, `--supervisor`
-  only for the cause triage found.
+  state; `--recheck`, `--update-plugin`, `--update-executors`, `--upgrade`,
+  `--supervisor` only for the cause triage found.
 - `--update-plugin` takes the plugin the task's `plugins/<graph>` link names
   when the hub accepts it, as `graphloom resume --update-plugin` does. To move
   a blocked run to a newer plugin, on the user's yes: install the newer

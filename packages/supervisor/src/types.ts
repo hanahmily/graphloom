@@ -151,6 +151,24 @@ export interface SupervisorInspection {
   checkValidate(spec: { stageId: string; requirementIds?: string[] }, signal?: AbortSignal): Promise<ProbeResult>;
   checkActivation(artifactId: string, signal?: AbortSignal): Promise<ProbeResult>;
   checkCheckout(spec: CheckoutSpec, signal?: AbortSignal): Promise<ProbeResult>;
+  /**
+   * A page of a file the evidence record `ref` cites in an `artifacts` object
+   * (a check's kept logs, a diagnostic job's full output), by byte `offset`
+   * and `limit`; only cited files under the run's state directory. Absent
+   * where the controller offers no such read.
+   */
+  readArtifact?(spec: { ref: string; path: string; offset?: number; limit?: number }, signal?: AbortSignal): Promise<ArtifactPage | { error: string }>;
+}
+
+/** One page of a cited artifact file (`SupervisorInspection.readArtifact`). */
+export interface ArtifactPage {
+  ref: string;
+  path: string;
+  offset: number;
+  nextOffset: number;
+  size: number;
+  eof: boolean;
+  text: string;
 }
 
 /** What the controller can tell a supervisor before admission, so tools that cannot hold are not offered. */

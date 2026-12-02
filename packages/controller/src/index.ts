@@ -111,3 +111,4 @@ export {
 export { compareProductVersions, isReleaseVersion, parseProductVersion, UpgradeRefusedError, type ProductVersion, type UpgradeRequest } from "./upgrade.js";
 
 export { EVIDENCE_DIR, evidenceReaderFor, evidenceStoreDir, externalizeRecord, hydrateEvidence, hydrateEvidenceBestEffort, hydrateOne } from "./evidence.js";
+export { citedArtifacts, MAX_ARTIFACT_READ_BYTES, readCitedArtifact, type ArtifactPage, type CitedArtifact } from "./cited-artifacts.js";

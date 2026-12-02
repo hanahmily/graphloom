@@ -74,8 +74,18 @@ describe("hub command over a Unix socket", () => {
     expect(service.hub.inspect(item.id).pendingCommand?.remedy).toEqual({ answer: "grain", text: "Per row: batches are a detail." });
   });
 
+  it("carries a recheck of a requirement's check as a resume remedy (core §6)", async () => {
+    const { socket, service } = await socketEnvironment(cleanups, 0);
+    const item = await hubRequest<HubSubmission>("POST", "/v1/submissions", { taskPath: "/tasks/a.yaml" }, socket);
+    const common = ["--socket", socket];
+    await invoke(["pause", item.id, "--command-id=pause-r", ...common]);
+    await invoke(["resume", item.id, "--recheck", "final-checks", "--command-id=resume-r", ...common]);
+    expect(service.hub.inspect(item.id).pendingCommand?.remedy).toEqual({ recheck: "final-checks" });
+  });
+
   it.each([
     ["list", "--format", "json"], ["list", "unexpected"], ["service", "unexpected"],
+    ["pause", "s", "--recheck", "final-checks"], ["resume", "s", "--recheck", "final-checks", "--decline", "grain"], ["resume", "s", "--recheck", "bad id!"],
     ["inspect", "s", "--format", "bogus"], ["inspect", "s", "--format", "text", "--chat-renderer", "katex"],
     ["inspect", "s", "--panel", "unknown"], ["inspect", "s", "--attempt", "2"],
     ["inspect", "s", "--job", "op", "--follow-current"], ["inspect", "s", "--width", "20", "--width", "30"],

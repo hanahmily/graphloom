@@ -194,6 +194,7 @@ export function remedyArgs(remedy: HubResumeRemedy | undefined): string[] {
     ...(remedy.updateExecutors ? ["--update-executors"] : []), ...(remedy.upgrade ? ["--upgrade"] : []),
     ...(remedy.approve ? ["--approve", remedy.approve] : []), ...(remedy.decline ? ["--decline", remedy.decline] : []),
     ...(remedy.answer ? ["--answer", remedy.answer] : []), ...(remedy.text !== undefined ? ["--text", remedy.text] : []),
+    ...(remedy.recheck ? ["--recheck", remedy.recheck] : []),
     ...(remedy.supervisor ? ["--supervisor", remedy.supervisor] : []), ...(remedy.reason ? ["--reason", remedy.reason] : []),
     ...Object.entries(remedy.inputs ?? {}).flatMap(([key, value]) => ["--input", `${key}=${value}`]),
     ...Object.entries(remedy.toolchains ?? {}).flatMap(([name, version]) => ["--toolchain", `${name}=${version}`]),
@@ -213,7 +214,10 @@ export function parseRemedy(args: string[]): HubResumeRemedy | undefined {
   const supervisor = value("--supervisor");
   const reason = value("--reason");
   const toolchains = toolchainFlags(args);
+  const recheck = value("--recheck");
   if (approval && supervisor && reason) throw new Error("--reason cannot answer both approval and supervisor transition");
+  if (recheck !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(recheck)) throw new Error("--recheck names one requirement id");
+  if (recheck !== undefined && args.includes("--decline")) throw new Error("--recheck runs the run again and --decline leaves it stopped; resume once for each");
   const result: HubResumeRemedy = {
     ...(args.includes("--reconciled") ? { reconciled: true } : {}), ...(args.includes("--update-plugin") ? { updatePlugin: true } : {}),
     ...(args.includes("--update-executors") ? { updateExecutors: true } : {}), ...(args.includes("--upgrade") ? { upgrade: true } : {}),
@@ -223,6 +227,7 @@ export function parseRemedy(args: string[]): HubResumeRemedy | undefined {
     ...(answer !== undefined ? { answer: answer.questionId, text: answer.text! } : {}),
     ...(supervisor !== undefined ? { supervisor } : {}), ...(reason !== undefined ? { reason } : {}),
     ...(toolchains !== undefined ? { toolchains } : {}),
+    ...(recheck !== undefined ? { recheck } : {}),
   };
   return Object.keys(result).length ? result : undefined;
 }

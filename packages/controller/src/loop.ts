@@ -19,6 +19,7 @@ import type {
   ObserveSpec,
   QualifyRepairSpec,
   RunView,
+  ValidateSpec,
 } from "@graphloom/sdk";
 import {
   assertGraphDecision,
@@ -60,7 +61,7 @@ import {
   readSwitchRequest,
   type PendingSwitchRequest,
 } from "./supervisor-switch.js";
-import { catalogEntry, describeInputShape, executorViews, isKindDefaultExecutor, resolveExecutorPin } from "./executor-catalog.js";
+import { alwaysAvailableExecutor, catalogEntry, describeInputShape, executorViews, resolveExecutorPin } from "./executor-catalog.js";
 import { recordExecutorFailure } from "./executor-failure.js";
 import {
   admitValidation,
@@ -139,6 +140,8 @@ import {
 } from "./inadmissible.js";
 import { citedRefs, needsReview, runReview, type OpenReviewInspection, type ProposalReviewer, type ReviewOutcome } from "./proposal-review.js";
 import { citedInvestigationEvidence, episodeInvestigation } from "./investigation.js";
+import { queueRecheck, recheckRefusal, recheckRequest, recheckTarget, recordCheckJob, recordRecheck, takeRecheck } from "./recheck.js";
+import type { RecheckRecord, RecheckRequest } from "./state.js";
 
 /**
  * Consecutive controller steps that charge no finite budget before the loop
@@ -490,6 +493,7 @@ async function runNormalLoopSteps(
       let decision: GraphDecision;
       let priorNoProgress = state.noProgress;
       let retryFlags: RetryFlags | undefined;
+      let recheckFlags: RecheckDispatch | undefined;
       const queuedRetry = state.executorRetry;
       if (queuedRetry !== undefined) {
         // §4.3: a failure its executor declared retryable runs again unchanged,
@@ -509,6 +513,27 @@ async function runNormalLoopSteps(
           ...(queuedRetry.reason !== undefined ? { reason: queuedRetry.reason } : {}),
           ...(queuedRetry.timeoutChain !== undefined ? { timeoutChain: queuedRetry.timeoutChain } : {}),
         };
+      } else if (state.pendingRecheck !== undefined) {
+        // A recheck (`validate` with `rerun`, `resume --recheck`) runs its job before the graph or
+        // the supervisor is asked anything; a job its stage no longer admits is recorded as not run.
+        const taken = takeRecheck(state);
+        const pending = taken.pending!;
+        const admitted = dispatchPreconditions(taken.state, pending.job);
+        const refused = "precondition" in admitted ? admitted : jobShapeRefusal(admitted.job);
+        if (refused !== undefined) {
+          lastAction = "recheck refused";
+          state = recordRecheck(
+            { ...taken.state, stateRevision: taken.state.stateRevision + 1 },
+            { ...recheckRequest(pending), settledAt: new Date().toISOString(), job: "not-run", evidenceRefs: [] },
+            describeInadmissible(refused),
+          );
+          await saveRunState(state);
+          syncRevision(deps, state);
+          return { done: false as const, state };
+        }
+        state = taken.state;
+        decision = dispatch(pending.job, `recheck of ${pending.requirementId} (${pending.by}): run ${pending.sourceOperationId} again on the current candidate`);
+        recheckFlags = { request: recheckRequest(pending), confined: pending.confined };
       } else if (state.mode === "recovery" && deps.supervisor !== undefined && stalledWithFreshEvidence(state)) {
         // §4.3: the run progressed since the last episode, so the stall the
         // trigger reports is already past; hand the run back to its graph.
@@ -1176,7 +1201,15 @@ async function runNormalLoopSteps(
       }
 
       if (decision.action.type === "dispatch") {
-        const prepared = await prepareDispatch(state, decision, deps, retryFlags);
+        const prepared = await prepareDispatch(state, decision, deps, retryFlags, recheckFlags);
+        // A recheck the budgets stopped before it ran is recorded as not run.
+        if (recheckFlags !== undefined && prepared.pending === undefined) {
+          prepared.state = recordRecheck(
+            prepared.state,
+            { ...recheckFlags.request, settledAt: new Date().toISOString(), job: "not-run", evidenceRefs: [] },
+            prepared.state.stopReason !== undefined ? `${prepared.state.stopReason}: ${prepared.state.blocker ?? ""}` : undefined,
+          );
+        }
         if (deps.managed === true && prepared.pending?.notBefore !== undefined && Date.parse(prepared.pending.notBefore) > Date.now()) {
           prepared.state = await stopRequested(deps)
             ? { ...prepared.state, status: "stopped", ...stopCause(deps) }
@@ -1240,7 +1273,7 @@ async function runNormalLoopSteps(
     }
 
     if (turn.pendingJob) {
-      const { job, operationId, generation, isCorrection, graphCorrectionTrial, supervisorWorkDispatch, confined, hostChange, source, notBefore, session } =
+      const { job, operationId, generation, isCorrection, graphCorrectionTrial, supervisorWorkDispatch, confined, hostChange, source, notBefore, session, recheck } =
         turn.pendingJob;
       const abort = new AbortController();
       const stopWatch = watchForStop(state.stateDir, deps, abort);
@@ -1418,7 +1451,10 @@ async function runNormalLoopSteps(
           canRecover: deps.supervisor !== undefined,
           candidateDigest: checkedDigest ?? afterDigest,
           worktreeChanged,
+          confined,
+          hostChange,
         });
+        if (recheck !== undefined) state = await settleRecheck(state, recheck, operationId, outOfScope.length > 0 ? "failed" : result.status, deps);
         syncRevision(deps, state);
         if ((await stopRequested(deps)) && state.status === "running") {
           state = {
@@ -1978,6 +2014,8 @@ export function toRunView(state: DurableRunState, options: { inline?: boolean; r
     view.openAttempt = { ...state.openAttempt };
   }
   view.topology = topologyView(state);
+  const recheckable = state.definition.requirements.map((r) => r.id).filter((id) => !("refusal" in recheckTarget(state, id)));
+  if (recheckable.length > 0) view.recheckable = recheckable;
   if (state.lastResume !== undefined) {
     view.resume = { ...state.lastResume };
   }
@@ -2461,22 +2499,19 @@ async function applyDecision(
       const stageId = action.validate.stageId || (state.mode === "recovery" ? state.current.stageId : action.validate.stageId);
       const undeclared = stopForUndeclaredStage(state, stageId);
       if (undeclared) return undeclared;
-      const result = await admitValidation(state, { ...action.validate, stageId }, deps.validators);
-      // A node no forward move reaches (§4.3): a plugin defect in normal mode, an in-turn rejection in recovery.
-      if (result.refusal !== undefined) return inadmissible(state, result.refusal);
-      const settled = settleCorrectionTrial(result.state, stageId, {
-        evaluated: result.evaluated,
-        accepted: result.accepted,
-      });
-      const validated = clearOpenAttempt(settled, stageId);
-      // §5.2: a validation that settles the open side visit hands the run to the supervisor.
-      if (result.accepted && sideVisitOf(validated)?.stageId === stageId) {
-        const before = new Set(state.receipts.map((r) => r.id));
-        const minted = validated.receipts.filter((r) => r.stageId === stageId && r.valid && !before.has(r.id)).map((r) => r.id);
-        const recorded = recordSettlement(validated, minted, result.requirements ?? []);
-        return openSettledEpisode(recorded) ?? recorded;
+      if (action.validate.rerun !== undefined) {
+        // Re-running a check is the supervisor's (the graph dispatches its own checks): queued, run next.
+        const refused = rerunRefusal(state, stageId, action.validate.rerun.requirementId);
+        if (refused !== undefined) return inadmissible(state, refused);
+        const queued = queueRecheck(state, action.validate.rerun.requirementId, "supervisor");
+        return noteOutcome(
+          queued,
+          `recheck of ${action.validate.rerun.requirementId} queued: ${queued.pendingRecheck!.sourceOperationId} runs again on the current candidate, then stage ${queued.pendingRecheck!.stageId} is validated`,
+        );
       }
-      return validated;
+      // A node no forward move reaches (§4.3): a plugin defect in normal mode, an in-turn rejection in recovery.
+      const validated = await applyValidation(state, { ...action.validate, stageId }, deps);
+      return "refusal" in validated ? inadmissible(state, validated.refusal) : validated.state;
     }
     case "reenter": {
       const stageId = action.reenter.stageId || (state.mode === "recovery" ? state.current.stageId : action.reenter.stageId);
@@ -2690,6 +2725,92 @@ async function applyDecision(
   }
 }
 
+/** Why `validate` with `rerun` is not admitted: a supervisor action, for a requirement of the named stage whose check can run again. */
+function rerunRefusal(state: DurableRunState, stageId: string, requirementId: string): Inadmissible | undefined {
+  if (state.mode !== "recovery") {
+    return { precondition: "recheck rejected", detail: "validate with rerun is a supervisor action; a graph dispatches its own checks" };
+  }
+  const target = recheckTarget(state, requirementId);
+  if (!("refusal" in target) && target.stageId !== stageId) {
+    return { precondition: "recheck rejected", detail: `requirement ${requirementId} belongs to stage ${target.stageId}, not ${stageId}` };
+  }
+  const refused = recheckRefusal(state, requirementId, "supervisor");
+  return refused !== undefined ? { precondition: "recheck rejected", detail: refused } : undefined;
+}
+
+/**
+ * Validate a stage and apply what follows from it (the correction trial it
+ * settles, the open attempt it closes, a settled side visit's episode), or
+ * the refusal of a node no forward move reaches (§4.3).
+ */
+async function applyValidation(
+  state: DurableRunState,
+  spec: ValidateSpec,
+  deps: LoopDeps,
+): Promise<{ state: DurableRunState; result: Awaited<ReturnType<typeof admitValidation>> } | { refusal: Inadmissible }> {
+  const { stageId } = spec;
+  const result = await admitValidation(state, spec, deps.validators);
+  if (result.refusal !== undefined) return { refusal: result.refusal };
+  const settled = settleCorrectionTrial(result.state, stageId, {
+    evaluated: result.evaluated,
+    accepted: result.accepted,
+  });
+  const validated = clearOpenAttempt(settled, stageId);
+  // §5.2: a validation that settles the open side visit hands the run to the supervisor.
+  if (result.accepted && sideVisitOf(validated)?.stageId === stageId) {
+    const before = new Set(state.receipts.map((r) => r.id));
+    const minted = validated.receipts.filter((r) => r.stageId === stageId && r.valid && !before.has(r.id)).map((r) => r.id);
+    const recorded = recordSettlement(validated, minted, result.requirements ?? []);
+    return { state: openSettledEpisode(recorded) ?? recorded, result };
+  }
+  return { state: validated, result };
+}
+
+/**
+ * After a recheck's job settled: validate its stage on what the run recorded
+ * (when the job ran and the run goes on) and record the recheck. The job's
+ * own settlement (evidence, budgets, recovery on a failure) is already applied.
+ */
+async function settleRecheck(
+  state: DurableRunState,
+  request: RecheckRequest,
+  operationId: string,
+  status: string,
+  deps: LoopDeps,
+): Promise<DurableRunState> {
+  const evidenceRefs = state.evidence
+    .filter((e) => {
+      const payload = e.payload as { producer?: { operationId?: unknown } } | null | undefined;
+      return payload !== null && typeof payload === "object" && payload.producer?.operationId === operationId;
+    })
+    .map((e) => e.ref);
+  const record: RecheckRecord = {
+    ...request,
+    operationId,
+    settledAt: new Date().toISOString(),
+    job: status === "ok" ? "ok" : "failed",
+    evidenceRefs,
+  };
+  if (status !== "ok" || state.status !== "running") return recordRecheck(state, record);
+  let validated: Awaited<ReturnType<typeof applyValidation>>;
+  try {
+    validated = await applyValidation(state, { stageId: request.stageId }, deps);
+  } catch (err) {
+    if (err instanceof HostObservationError) {
+      return recordRecheck(state, { ...record, validation: { accepted: false, reason: `the validators could not be asked: ${err.message}` } });
+    }
+    throw err;
+  }
+  if ("refusal" in validated) {
+    return recordRecheck(state, { ...record, validation: { accepted: false, reason: describeInadmissible(validated.refusal) } });
+  }
+  const { result } = validated;
+  return recordRecheck(validated.state, {
+    ...record,
+    validation: { accepted: result.accepted, reason: result.reason, ...(result.requirements !== undefined ? { requirements: result.requirements } : {}) },
+  });
+}
+
 interface PendingJob {
   job: JobSpec;
   operationId: string;
@@ -2706,6 +2827,14 @@ interface PendingJob {
   source?: ExecutorSourceOverride;
   notBefore?: string;
   session?: ExecutorSession;
+  /** Set when the job re-runs a requirement's check; its stage is validated once it settles. */
+  recheck?: RecheckRequest;
+}
+
+/** A recheck's dispatch: the request it carries, and whether the job it runs again ran confined. */
+interface RecheckDispatch {
+  request: RecheckRequest;
+  confined: boolean;
 }
 
 /**
@@ -2732,6 +2861,7 @@ async function prepareDispatch(
   decision: GraphDecision,
   _deps: LoopDeps,
   retry?: RetryFlags,
+  recheck?: RecheckDispatch,
 ): Promise<{ state: DurableRunState; pending?: PendingJob }> {
   const priorPrivateState = state.privateState;
   // Recovery decisions must not overwrite graph-owned private bookkeeping.
@@ -2860,9 +2990,10 @@ async function prepareDispatch(
   }
   const supervisorWorkDispatch = retry?.supervisorWorkDispatch ?? (job.purpose === "work" && state.mode === "recovery");
   // Recovery is the supervisor's, so every job dispatched in it is the supervisor's, whatever its purpose.
-  const supervisorOriginated = state.mode === "recovery";
+  // A recheck runs the graph's (or an earlier supervisor's) own job again, confined as that job ran.
+  const supervisorOriginated = recheck !== undefined ? recheck.confined : state.mode === "recovery";
   const hostGranted = state.intake.grants.hostRepair === true;
-  const hostChange = supervisorOriginated && hostGranted;
+  const hostChange = recheck === undefined && supervisorOriginated && hostGranted;
 
   const shapeProblem = jobShapeRefusal(job);
   if (shapeProblem !== undefined) return { state: inadmissible(state, shapeProblem) };
@@ -2888,6 +3019,7 @@ async function prepareDispatch(
       ...(notBefore !== undefined ? { notBefore } : {}),
       ...(session !== undefined ? { session } : {}),
       ...(retry !== undefined ? { retry: { ...retry } } : {}),
+      ...(recheck !== undefined ? { recheck: { ...recheck.request } } : {}),
     },
     current: { stageId: job.stageId, attempt: state.current.attempt },
     stageAttempts: { ...state.stageAttempts, [job.stageId]: Math.max(state.stageAttempts?.[job.stageId] ?? 0, state.current.attempt) },
@@ -2917,11 +3049,12 @@ async function prepareDispatch(
       isCorrection,
       graphCorrectionTrial: graphCorrection,
       supervisorWorkDispatch,
-      confined: supervisorOriginated && !hostGranted,
+      confined: recheck !== undefined ? recheck.confined : supervisorOriginated && !hostGranted,
       hostChange,
       ...(source !== undefined ? { source } : {}),
       ...(notBefore !== undefined ? { notBefore } : {}),
       ...(session !== undefined ? { session } : {}),
+      ...(recheck !== undefined ? { recheck: recheck.request } : {}),
     },
   };
 }
@@ -3014,7 +3147,11 @@ export function supervisorAdmissionRefusal(
     }
     case "validate": {
       const stageId = action.validate.stageId || state.current.stageId;
-      return undeclaredStage(state, stageId) ?? forwardRefusal(state, stageId);
+      return (
+        undeclaredStage(state, stageId) ??
+        forwardRefusal(state, stageId) ??
+        (action.validate.rerun !== undefined ? rerunRefusal(state, stageId, action.validate.rerun.requirementId) : undefined)
+      );
     }
     case "reenter": {
       const stageId = action.reenter.stageId || state.current.stageId;
@@ -3157,7 +3294,7 @@ function recoveryDispatchRefusal(state: DurableRunState, job: JobSpec): string |
   }
   const pins = [job.executor!, ...(job.tools ?? []).map((t) => t.executor)];
   for (const pin of pins) {
-    if (!isKindDefaultExecutor(pin.id) && catalogEntry(state, pin.id) === undefined) {
+    if (!alwaysAvailableExecutor(pin.id) && catalogEntry(state, pin.id) === undefined) {
       return state.executorCatalog === undefined
         ? `executor ${pin.id} cannot be used in recovery: the runner did not describe its executors, so none were pinned`
         : `executor ${pin.id} is not pinned for this run`;
@@ -3211,10 +3348,24 @@ function applyDispatchResult(
     candidateDigest?: string | undefined;
     /** Whether the job changed the worktree; undefined when it could not be observed. */
     worktreeChanged?: boolean | undefined;
+    /** Whether the job ran confined to the run's scope, and whether it ran outside it as a host change; a recheck runs it again the same way. */
+    confined?: boolean;
+    hostChange?: boolean;
   },
 ): DurableRunState {
   const { job, operationId, generation, isCorrection, result, candidateDigest } = args;
   let next = state;
+  /** A read-only command job, settled either way, is kept for a recheck to run again (recheck.ts). */
+  const keepCheckJob = (s: DurableRunState, evidenceBefore: number): DurableRunState =>
+    args.hostChange === true
+      ? s
+      : recordCheckJob(s, {
+          job,
+          operationId,
+          confined: args.confined === true,
+          candidateDigest,
+          evidenceRefs: s.evidence.slice(evidenceBefore).map((e) => e.ref),
+        });
 
   if (
     result.runId !== state.runId ||
@@ -3288,6 +3439,7 @@ function applyDispatchResult(
   // evidence lookup, unlike the plugin's own round caps.
   next = recordDispatchSettlement(next, job);
 
+  const evidenceBefore = next.evidence.length;
   if (result.status !== "ok") {
     next = recordExecutorFailure(recordJobEvidence(next, job, producer, result.evidence, candidateDigest), {
       producer,
@@ -3300,6 +3452,7 @@ function applyDispatchResult(
       failureKind: result.failureKind,
       resetAt: result.resetAt,
     });
+    next = keepCheckJob(next, evidenceBefore);
     // A run that failed outright (a quota stop, a crash) produced no result to
     // judge: its null output is the executor's failure, handled below, not a
     // contract-invalid answer, so it neither extends nor clears the streak.
@@ -3368,6 +3521,7 @@ function applyDispatchResult(
   }
 
   next = clearRetryCount(recordJobEvidence(next, job, producer, result.evidence, candidateDigest), job);
+  next = keepCheckJob(next, evidenceBefore);
   next = recordContractStreak(next, job, result.evidence);
 
   if (job.purpose === "work") {

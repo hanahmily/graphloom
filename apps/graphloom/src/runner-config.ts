@@ -80,6 +80,12 @@ export interface RunnerConfig {
   /** Settings for command jobs, which run as the user in the job's workspace. */
   command?: { timeoutMs?: number };
   /**
+   * The read-only diagnostic executor (`graphloom.diagnose/run`): allowlisted `kubectl get|describe|logs` against a
+   * kubeconfig the run wrote and `docker ps|inspect|logs|images` of the run's own containers, which the supervisor
+   * dispatches when its confined shell cannot reach Docker. Served unless `enabled` is false.
+   */
+  diagnose?: { enabled?: boolean };
+  /**
    * Limits on the containers of docker-confined command jobs, which run outside the hub's launch
    * cgroup: `maxMemory` (a docker size such as `6g`) caps each container's `--memory` and
    * `--memory-swap`; a job declaring more runs with this instead. Absent: the job's own limit.
@@ -200,7 +206,7 @@ function expandHome(p: string): string {
 }
 
 export function parseRunnerConfig(value: unknown, source = "runner config"): RunnerConfig {
-  const obj = settings(value, source, ["harness", "harnesses", "allowUnrestricted", "timeoutMs", "maxTimeoutMs", "maxConversationBytes", "claude", "codex", "pi", "github", "hubMaintenance", "command", "docker", "confinement", "notify", "autoUpdate", "repositories"]);
+  const obj = settings(value, source, ["harness", "harnesses", "allowUnrestricted", "timeoutMs", "maxTimeoutMs", "maxConversationBytes", "claude", "codex", "pi", "github", "hubMaintenance", "command", "diagnose", "docker", "confinement", "notify", "autoUpdate", "repositories"]);
   if (!isHarness(obj.harness)) throw new Error(`${source}: harness must be one of ${HARNESS_NAMES.join(", ")}`);
   if (obj.allowUnrestricted !== true) throw new Error(`${source}: allowUnrestricted must be true to run an agent with your user permissions`);
   const config: RunnerConfig = { harness: obj.harness, allowUnrestricted: true };
@@ -269,6 +275,11 @@ export function parseRunnerConfig(value: unknown, source = "runner config"): Run
   if (obj.command !== undefined) {
     const c = settings(obj.command, `${source}: command`, ["timeoutMs"]);
     config.command = c.timeoutMs !== undefined ? { timeoutMs: milliseconds(c.timeoutMs, `${source}: command.timeoutMs`, false) } : {};
+  }
+  if (obj.diagnose !== undefined) {
+    const d = settings(obj.diagnose, `${source}: diagnose`, ["enabled"]);
+    if (d.enabled !== undefined && typeof d.enabled !== "boolean") throw new Error(`${source}: diagnose.enabled must be a boolean`);
+    config.diagnose = d.enabled !== undefined ? { enabled: d.enabled as boolean } : {};
   }
   if (obj.docker !== undefined) {
     const d = settings(obj.docker, `${source}: docker`, ["maxMemory"]);

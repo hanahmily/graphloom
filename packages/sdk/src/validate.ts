@@ -655,6 +655,7 @@ export function assertGraphAction(value: unknown): GraphAction {
   }
   if (type === "stop") assertStopQuestion((spec as Record<string, unknown>)["question"]);
   if (type === "enter") assertEnterSpec(spec as Record<string, unknown>);
+  if (type === "validate") assertRecheckSpec((spec as Record<string, unknown>)["rerun"]);
   if (type === "supervise") assertSuperviseOffers((spec as Record<string, unknown>)["offers"]);
   return obj as unknown as GraphAction;
 }
@@ -677,6 +678,18 @@ function assertStopQuestion(value: unknown): void {
   const text = question["text"];
   if (typeof text !== "string" || text.trim() === "" || text.length > MAX_QUESTION_CHARS) {
     throw new WireValidationError("malformed", `stop.question.text must be a non-empty string of at most ${MAX_QUESTION_CHARS} characters`);
+  }
+}
+
+/** `validate.rerun`: names the one requirement whose check to run again; whether it may run is the controller's to admit. */
+function assertRecheckSpec(value: unknown): void {
+  if (value === undefined) return;
+  const rerun = asObject(value, "validate.rerun");
+  for (const key of Object.keys(rerun)) {
+    if (key !== "requirementId") throw new WireValidationError("malformed", `validate.rerun has an unknown field ${key}`);
+  }
+  if (typeof rerun["requirementId"] !== "string" || rerun["requirementId"].trim() === "") {
+    throw new WireValidationError("malformed", "validate.rerun.requirementId must be a non-empty string");
   }
 }
 

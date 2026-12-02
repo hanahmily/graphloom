@@ -184,6 +184,7 @@ export {
   type Supervisor,
   type SupervisorInput,
   type SupervisorInspection,
+  type ArtifactPage,
   type SupervisorProposal,
   type SupervisorRemedy,
   type SupervisorSettlement,

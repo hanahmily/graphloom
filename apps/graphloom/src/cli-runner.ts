@@ -2,8 +2,9 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import path from "node:path";
-import { BUILTIN_AGENT_EXECUTOR_ID, pinJobExecutor, type JobSpec } from "@graphloom/sdk";
-import { createBuiltinExecutorRunner, type ExecutorDescriptor, type JobResult, type Runner } from "@graphloom/runner";
+import { BUILTIN_AGENT_EXECUTOR_ID, BUILTIN_DIAGNOSE_EXECUTOR_ID, pinJobExecutor, type JobSpec } from "@graphloom/sdk";
+import { createBuiltinExecutorRunner, createTrustedInProcessRunner, type ExecutorDescriptor, type JobResult, type Runner } from "@graphloom/runner";
+import { createDiagnoseExecutor } from "./diagnose.js";
 import {
   CLAUDE_BIN_ENV,
   CLAUDE_CONFIG_DIR_ENV,
@@ -179,11 +180,19 @@ export function createCliRunner(
           createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandModule), ...githubPackages, ...hubMaintenancePackages], fallback }),
           environmentCommands ?? new Map(),
         );
+  // The read-only diagnostic executor is GraphLoom's own fixed allowlist, run in this process where Docker is
+  // reachable (docs/design-typescript-core.md §6): served for real runs unless the operator turned it off; a
+  // rehearsal's stand-ins (a command module given) never reach the host.
+  const diagnosed =
+    commandModule === undefined && config.diagnose?.enabled !== false
+      ? createTrustedInProcessRunner({ executors: [createDiagnoseExecutor()], builtin: true, fallback: others })
+      : others;
   const defaultAgent = agents.get(config.harness)!;
   /** The runner a job goes to and the job as its executor sees it, or why no runner serves it. */
   const route = (job: JobSpec): { runner: Runner; job: JobSpec } | { refusal: string } => {
     const pinned = pinJobExecutor(job);
     const id = pinned.executor!.id;
+    if (id === BUILTIN_DIAGNOSE_EXECUTOR_ID) return { runner: diagnosed, job: pinned };
     if (id !== BUILTIN_AGENT_EXECUTOR_ID && id !== CODING_AGENT_RUN_ID) return { runner: others, job: pinned };
     const legacy = id === BUILTIN_AGENT_EXECUTOR_ID;
     // The schema a plugin's resultSchema names (if any) reaches the
@@ -214,7 +223,7 @@ export function createCliRunner(
         const harness = { type: "string", enum: [...agents.keys()], description: `Optional; default ${config.harness}.` };
         return { ...d, inputShape: { ...d.inputShape, schema: { ...schema, properties: { ...properties, harness } } } };
       };
-      return [...(await defaultAgent.describeExecutors!()).map(withHarness), ...(await others.describeExecutors!())];
+      return [...(await defaultAgent.describeExecutors!()).map(withHarness), ...(await diagnosed.describeExecutors!())];
     },
     // The same routing and input shaping runJob applies, so the executor checks
     // exactly the input it would be given.
@@ -235,6 +244,9 @@ export function createCliRunner(
 
 /** What to add to "does not serve executor X" so the operator knows which runner-config grant is missing. */
 function unservedHint(id: string | undefined, config: RunnerConfig): string {
+  if (id === BUILTIN_DIAGNOSE_EXECUTOR_ID) {
+    return config.diagnose?.enabled === false ? ": the runner config turns it off (diagnose.enabled is false)" : ": a rehearsal's stand-ins never reach the host";
+  }
   if (id === undefined || !id.startsWith("graphloom.hub-maintenance/")) return "";
   // The write ids need the read grant first, then their own.
   if ((HUB_MAINTENANCE_WRITE_EXECUTOR_IDS as readonly string[]).includes(id) && config.hubMaintenance?.allowUnrestricted === true) {

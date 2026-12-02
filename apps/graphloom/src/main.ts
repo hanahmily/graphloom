@@ -387,7 +387,7 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
   }
 
   if (cmd === "resume") {
-    const usage = "resume <stateDir|runId> [--state-root <dir>] [--supervisor <harness> [--reason <text>]] [--upgrade] [--update-plugin] [--update-executors] [--toolchain <name>=<version> ...] [--reconciled] [--approve <id> [--input <name>=<value> ...] | --decline <id> [--reason <text>] | --answer <question-id> --text <answer>] [--rehearsal] [--on-stop <command>]";
+    const usage = "resume <stateDir|runId> [--state-root <dir>] [--supervisor <harness> [--reason <text>]] [--upgrade] [--update-plugin] [--update-executors] [--toolchain <name>=<version> ...] [--reconciled] [--approve <id> [--input <name>=<value> ...] | --decline <id> [--reason <text>] | --answer <question-id> --text <answer>] [--recheck <requirement>] [--rehearsal] [--on-stop <command>]";
     if (!args[1] || args[1].startsWith("--")) await requireRunRef(args[1], usage, undefined);
     // Looked up now, awaited where the run is needed: a run that is not found still fires the stop hook as a crash.
     const located = requireRunRef(args[1], usage, flagValue(args, "--state-root"));
@@ -407,6 +407,9 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
       : undefined;
     if (managed) await assertManagedMode(managed.grant, args.includes("--rehearsal"));
     if (args.includes("--rehearsal") && answer !== undefined) throw new Error("--answer answers a real run's supervisor; a rehearsal's supervisor is its scenario's script");
+    const recheckFlag = flagValue(args, "--recheck");
+    if (args.includes("--recheck") && (recheckFlag === undefined || recheckFlag.startsWith("--") || recheckFlag === "")) throw new Error("--recheck needs a requirement id");
+    if (args.includes("--rehearsal") && recheckFlag !== undefined) throw new Error("--recheck runs a real run's check again; a rehearsal replays its scenario");
     if (args.includes("--rehearsal")) {
       // A rehearsal's kept run continues on its own stand-ins (docs/design-release.md §6 step 8.7); no runner config is read.
       // A hub rehearsal submission's scratch lives under its hub (docs/design-run-hub.md §12).
@@ -492,6 +495,7 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
       ...(args.includes("--reconciled") ? { reconciled: true } : {}),
       ...(approval !== undefined ? { approval } : {}),
       ...(answer !== undefined ? { answer } : {}),
+      ...(recheckFlag !== undefined ? { recheck: { requirementId: recheckFlag } } : {}),
       ...(toolchainRequest !== undefined ? { toolchains: toolchainRequest } : {}),
       // The controller has no restore of its own: a run's supervisor binding
       // is restored on the harness it is pinned to, with or without a config.
@@ -869,7 +873,7 @@ Usage:
   graphloom wait <stateDir|runId> [--state-root <dir>] [--until stop|progress] [--since <cursor>] [--timeout <dur>] [--json]
   graphloom watch <stateDir|runId> [--state-root <dir>] [--dir <path>] [--until report|stop] [--timeout <dur>] [--heartbeat <dur>] [--notify <command>] [--json] [--detach]
   graphloom stop <stateDir|runId> [--state-root <dir>]
-  graphloom resume <stateDir|runId> [--state-root <dir>] [--supervisor <harness> [--reason <text>]] [--upgrade] [--update-plugin] [--update-executors] [--toolchain <name>=<version> ...] [--reconciled] [--approve <id> [--input <name>=<value> ...] | --decline <id> [--reason <text>] | --answer <question-id> --text <answer>] [--rehearsal] [--on-stop <command>]
+  graphloom resume <stateDir|runId> [--state-root <dir>] [--supervisor <harness> [--reason <text>]] [--upgrade] [--update-plugin] [--update-executors] [--toolchain <name>=<version> ...] [--reconciled] [--approve <id> [--input <name>=<value> ...] | --decline <id> [--reason <text>] | --answer <question-id> --text <answer>] [--recheck <requirement>] [--rehearsal] [--on-stop <command>]
   graphloom switch-model <stateDir|runId> <model> --reason <text> [--state-root <dir>]
   graphloom delete <stateDir|runId> [--state-root <dir>] [--force]
   graphloom version [--json | --root]
@@ -903,6 +907,12 @@ resume --answer <question-id> --text <answer> answers the question a supervisor 
 with both commands): the answer is recorded as evidence and the run continues from its state, worktree and accepted receipts
 in a supervisor episode that starts with the question and the answer. --decline <question-id> [--reason <text>] records the
 decline and leaves the run stopped. A final supervisor stop that asks no question of its own is answered as question stop.
+
+resume --recheck <requirement> runs the requirement's check again on the current candidate before the graph or the
+supervisor is asked anything: the read-only command job of its stage that last produced its evidence, unchanged and
+charged as a job, then validates the stage (after an environment fix, say; inspect lists the checks it can run again
+as recheckable, and what each recheck did under rechecks). hub resume <submission> --recheck <requirement> does the
+same for a hub run. The supervisor asks for the same with validate and rerun.
 
 task new asks the graph's own prepareTask hook what its arguments mean (for pr-review, a pull
 request: pr-review owner/repo#N --repo <clone> --profile <name>), validates the plan it returns, fetches
