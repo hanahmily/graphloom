@@ -1620,8 +1620,9 @@ scripts/release.sh publish <version>   # steps 9-10, after the maintainer confir
       must not be `not-ready`. It must be `ready` when Claude Code and Codex are
       on the maintainer's `PATH`, and it is `inconclusive` without them. The
       build's smoke runs with a stripped `PATH`, so it accepts `inconclusive`
-      only when every boundary passed except B2, unverified because a harness
-      CLI's help could not be read (`scripts/release/smoke-verdict.mjs`); any
+      only when every boundary passed except B2, unverified because no runner
+      is configured in the smoke's temporary home or a harness CLI's help could
+      not be read (`scripts/release/smoke-verdict.mjs`); any
       other shortfall fails the build.
       Rehearsal uses only the shipped stand-ins and makes zero provider calls.
    5. **Rollback round trip.** Install the previous release, then the new one.
