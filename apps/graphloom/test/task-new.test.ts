@@ -1,15 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { chmod, lstat, mkdir, readFile, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createGitRepo, createScope, execFileAsync, exampleBundle, startHttpsGit, type GitRepo } from "@graphloom/testkit";
-import { parseTaskNewArgs, taskNew, type TaskNewOptions } from "../src/task-new.js";
+import { githubFetchAuth, githubFetchHint, githubFetchTarget, githubReadToken, parseTaskNewArgs, taskNew, type TaskNewOptions } from "../src/task-new.js";
 import { check } from "../src/rehearsal.js";
 
 const scope = createScope();
 afterEach(() => scope.dispose());
+
+// The operator's own runner config (and its read token) never reaches these tests: each run names a config of the test's.
+let runnerConfigDir: string;
+let noTokenConfig: string;
+beforeAll(async () => {
+  runnerConfigDir = await mkdtemp(path.join(os.tmpdir(), "gl-tasknew-runner-"));
+  noTokenConfig = path.join(runnerConfigDir, "runner.json");
+  await writeFile(noTokenConfig, JSON.stringify({ harness: "codex", allowUnrestricted: true }));
+});
+afterAll(() => rm(runnerConfigDir, { recursive: true, force: true }));
+const testEnv = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({ ...process.env, GRAPHLOOM_RUNNER_CONFIG: noTokenConfig, ...extra });
 
 const STUB_SOURCE = `
 export function createGraph() {
@@ -43,7 +55,7 @@ function output() {
 }
 
 async function run(options: Partial<TaskNewOptions> & { graph: string; args: string[] }, io = output()) {
-  const code = await taskNew({ env: process.env, ...options }, io.out, io.err);
+  const code = await taskNew({ env: testEnv(), ...options }, io.out, io.err);
   return { code, ...io };
 }
 
@@ -171,7 +183,7 @@ describe("graphloom task new: the plan runs as the plan says", () => {
     const config = `[core]\n\thooksPath = ${globalHooks}\n[credential]\n\thelper = !sh -c 'echo helper >> ${marker}'\n`;
     await writeFile(path.join(home, ".gitconfig"), config);
     await writeFile(path.join(home, ".config", "git", "config"), config);
-    const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig") };
+    const env = { ...testEnv(), HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig") };
     // Even a repository-level hooks path is overridden.
     await w.repo.git("config", "core.hooksPath", path.join(w.repo.path, ".git", "hooks"));
     const r = await run({ graph: "stub", args: ["plan", fetchPlan(w)], repo: w.repo.path, out: w.out, env });
@@ -284,7 +296,7 @@ describe("graphloom task new: dry runs, overwrites and refusals", () => {
     const realGit = (await execFileAsync("sh", ["-c", "command -v git"])).stdout.trim();
     await writeFile(path.join(bin, "git"), `#!/bin/sh\necho "$@" >> ${log}\nexec ${realGit} "$@"\n`);
     await chmod(path.join(bin, "git"), 0o755);
-    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+    const env = { ...testEnv(), PATH: `${bin}:${process.env.PATH}` };
     const fields = { base: "${mergeBase}", request: "Report at ${headSha}." };
     const r = await run({ graph: "stub", args: ["plan", fetchPlan(w, [], fields)], repo: w.repo.path, out: w.out, dryRun: true, env });
     expect(r.errors).toEqual([]);
@@ -544,4 +556,210 @@ describe("pr-design-review: graphloom task new, end to end against a fixture rem
     const refused = await run({ graph: "pr-design-review", args: ["acme/widgets#7", "--no-report"], repo: w.repo.path, out: w.out, profile: "widgets", force: true });
     expect(refused.errors.join("\n")).toMatch(/--no-report is not an option of pr-design-review/);
   }, 120_000);
+});
+
+describe("graphloom task new: a fetch from a private GitHub repository reads with the runner config's read token", () => {
+  const TOKEN = "ghp_secretReadToken0123456789";
+  const BASIC = Buffer.from(`x-access-token:${TOKEN}`).toString("base64");
+  const TOKEN_ENV = "GL_TEST_READ_TOKEN";
+
+  it("recognises exactly https://github.com/<owner>/<repo>[.git][/] as GitHub's", () => {
+    for (const url of ["https://github.com/acme/widgets", "https://github.com/acme/widgets.git", "https://github.com/acme/widgets/", "https://GitHub.com/acme/my_repo.js.git"]) {
+      expect(githubFetchTarget(url), url).toMatchObject({ owner: "acme", url });
+    }
+    expect(githubFetchTarget("https://github.com/acme/widgets.git")).toEqual({ owner: "acme", repo: "widgets", url: "https://github.com/acme/widgets.git" });
+    for (const url of [
+      "http://github.com/acme/widgets", "ssh://git@github.com/acme/widgets", "git@github.com:acme/widgets.git",
+      "https://x-access-token:t@github.com/acme/widgets", "https://user@github.com/acme/widgets", "https://github.com@evil.example/acme/widgets",
+      "https://github.com.evil.example/acme/widgets", "https://gist.github.com/acme/widgets", "https://api.github.com/acme/widgets",
+      "https://github.com:8443/acme/widgets", "https://github.com/acme/widgets?x=1", "https://github.com/acme/widgets#x",
+      "https://github.com/acme/widgets/extra", "https://github.com/acme", "https://github.com/../widgets", "https://github.com/acme/%2e%2e",
+      "https://localhost:1234/acme/widgets.git", "origin",
+    ]) expect(githubFetchTarget(url), url).toBeUndefined();
+    // A test origin is matched the same way, port included.
+    expect(githubFetchTarget("https://localhost:1234/acme/widgets.git", "https://localhost:1234")).toMatchObject({ owner: "acme", repo: "widgets" });
+    expect(githubFetchTarget("https://localhost:1235/acme/widgets.git", "https://localhost:1234")).toBeUndefined();
+  });
+
+  it("composes the header for the remote's URL alone, through GIT_CONFIG_* and never as an argument", () => {
+    const auth = githubFetchAuth(githubFetchTarget("https://github.com/acme/widgets.git")!, TOKEN);
+    expect(auth.env).toEqual({
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "http.https://github.com/acme/widgets.git.extraheader",
+      GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${BASIC}`,
+    });
+    expect(Buffer.from(auth.env.GIT_CONFIG_VALUE_0!.split(" ").at(-1)!, "base64").toString()).toBe(`x-access-token:${TOKEN}`);
+    expect(auth.secrets).toEqual([TOKEN, BASIC]);
+  });
+
+  it("takes the token from the runner config's github.tokenEnv, only when it is set and the config's GitHub is github.com", () => {
+    const env = { [TOKEN_ENV]: TOKEN };
+    expect(githubReadToken(undefined, env)).toEqual({});
+    expect(githubReadToken({ harness: "codex", allowUnrestricted: true }, env)).toEqual({});
+    expect(githubReadToken({ harness: "codex", allowUnrestricted: true, github: { tokenEnv: TOKEN_ENV } }, env)).toEqual({ name: TOKEN_ENV, token: TOKEN });
+    expect(githubReadToken({ harness: "codex", allowUnrestricted: true, github: { tokenEnv: TOKEN_ENV } }, {})).toEqual({ name: TOKEN_ENV });
+    expect(githubReadToken({ harness: "codex", allowUnrestricted: true, github: { tokenEnv: TOKEN_ENV } }, { [TOKEN_ENV]: "" })).toEqual({ name: TOKEN_ENV });
+    // The write token is never the fetch's.
+    expect(githubReadToken({ harness: "codex", allowUnrestricted: true, github: { writeTokenEnv: TOKEN_ENV } }, env)).toEqual({});
+    expect(githubReadToken({ harness: "codex", allowUnrestricted: true, github: { tokenEnv: TOKEN_ENV, baseUrl: "https://api.github.com/" } }, env)).toEqual({ name: TOKEN_ENV, token: TOKEN });
+    expect(githubReadToken({ harness: "codex", allowUnrestricted: true, github: { tokenEnv: TOKEN_ENV, baseUrl: "https://ghe.example/api/v3" } }, env)).toEqual({ name: TOKEN_ENV });
+  });
+
+  it("says what to do about an authentication failure, and nothing about any other", () => {
+    const target = githubFetchTarget("https://github.com/acme/widgets.git")!;
+    const denied = "remote: Repository not found. fatal: Authentication failed for 'https://github.com/acme/widgets.git/'";
+    expect(githubFetchHint(target, {}, denied)).toMatch(/if acme\/widgets is private, set the runner config's read token: name a variable in its github\.tokenEnv/);
+    expect(githubFetchHint(target, { name: TOKEN_ENV }, denied)).toMatch(new RegExp(`export ${TOKEN_ENV}=<token>`));
+    expect(githubFetchHint(target, { name: TOKEN_ENV, token: TOKEN }, denied)).toMatch(new RegExp(`sent the read token in ${TOKEN_ENV}.*can read acme/widgets`));
+    expect(githubFetchHint(target, { name: TOKEN_ENV, token: TOKEN }, denied)).not.toContain(TOKEN);
+    expect(githubFetchHint(target, {}, "fatal: couldn't find remote ref refs/heads/nope")).toBe("");
+  });
+
+  interface Private {
+    w: { dir: string; out: string; repo: GitRepo; head: string; base: string };
+    server: Awaited<ReturnType<typeof startHttpsGit>>;
+    origin: string;
+    url: string;
+    tokenConfig: string;
+  }
+
+  /** A clone whose origin is a private acme/widgets on a local https server that serves only `AUTHORIZATION: basic <x-access-token:TOKEN>`. */
+  async function privateWorld(): Promise<Private> {
+    const dir = await scope.tempDir("gl-tasknew-private-");
+    const serve = path.join(dir, "serve");
+    await mkdir(path.join(serve, "acme"), { recursive: true });
+    const upstream = await createGitRepo(path.join(dir, "upstream"), { files: { "a.txt": "one\n" } });
+    const base = await upstream.git("rev-parse", "HEAD");
+    await upstream.git("checkout", "-q", "-b", "feature");
+    await upstream.write({ "b.txt": "two\n" });
+    await upstream.commit("feature");
+    const head = await upstream.git("rev-parse", "HEAD");
+    const bare = path.join(serve, "acme", "widgets.git");
+    await execFileAsync("git", ["clone", "-q", "--bare", upstream.path, bare]);
+    await execFileAsync("git", ["update-ref", "refs/pull/7/head", head], { cwd: bare });
+    await execFileAsync("git", ["update-ref", "refs/heads/main", base], { cwd: bare });
+    const server = await startHttpsGit(scope, serve, { authorization: `basic ${BASIC}` });
+    const url = server.url("acme/widgets.git");
+    const repo = await createGitRepo(path.join(dir, "clone"), { files: { "a.txt": "one\n" } });
+    await repo.git("remote", "add", "origin", url);
+    await repo.git("config", "http.sslCAInfo", server.caFile);
+    const out = path.join(dir, "ws");
+    await mkdir(out, { recursive: true });
+    await stubBundle(out, "stub");
+    const tokenConfig = path.join(dir, "runner.json");
+    await writeFile(tokenConfig, JSON.stringify({ harness: "codex", allowUnrestricted: true, github: { tokenEnv: TOKEN_ENV } }));
+    return { w: { dir, out, repo, head, base }, server, origin: new URL(url).origin, url, tokenConfig };
+  }
+
+  const plan = (remote: string) => JSON.stringify({
+    summary: "private plan",
+    steps: [
+      { kind: "fetch", remote, refspec: "refs/pull/7/head", intoRef: `${NS}/7/head` },
+      { kind: "fetch", remote, refspec: "refs/heads/main", intoRef: `${NS}/7/base` },
+      { kind: "resolve", name: "headSha", revParse: `${NS}/7/head` },
+      { kind: "writeTask", path: "t/task.yaml", fields: { request: "Review at ${headSha}." } },
+    ],
+  });
+
+  /** Nothing the CLI printed holds the token, raw or encoded. */
+  const clean = (r: { lines: string[]; errors: string[] }): void => {
+    const all = [...r.lines, ...r.errors].join("\n");
+    expect(all).not.toContain(TOKEN);
+    expect(all).not.toContain(BASIC);
+  };
+
+  it("fetches a private repository with the token, sent as the header to that repository only, and never prints or writes it", async () => {
+    const p = await privateWorld();
+    // A git on PATH that records each command's argv and its GIT_CONFIG_* environment, then runs the real git.
+    const bin = path.join(p.w.dir, "bin");
+    await mkdir(bin);
+    const log = path.join(p.w.dir, "git.log");
+    const realGit = (await execFileAsync("sh", ["-c", "command -v git"])).stdout.trim();
+    await writeFile(path.join(bin, "git"), `#!/bin/sh\necho "ARGV $*" >> ${log}\nenv | grep '^GIT_CONFIG_' | sort >> ${log}\nexec ${realGit} "$@"\n`);
+    await chmod(path.join(bin, "git"), 0o755);
+    const env = testEnv({ GRAPHLOOM_RUNNER_CONFIG: p.tokenConfig, [TOKEN_ENV]: TOKEN, PATH: `${bin}:${process.env.PATH}` });
+
+    const dry = await run({ graph: "stub", args: ["plan", plan("origin")], repo: p.w.repo.path, out: p.w.out, env, githubOrigin: p.origin, dryRun: true });
+    expect(dry.code).toBe(0);
+    clean(dry);
+    expect(p.server.requests).toEqual([]);
+
+    const r = await run({ graph: "stub", args: ["plan", plan("origin")], repo: p.w.repo.path, out: p.w.out, env, githubOrigin: p.origin });
+    expect(r.errors).toEqual([]);
+    expect(r.code).toBe(0);
+    clean(r);
+    expect(await p.w.repo.git("rev-parse", `${NS}/7/head`)).toBe(p.w.head);
+    expect(await p.w.repo.git("rev-parse", `${NS}/7/base`)).toBe(p.w.base);
+    // Every request the server saw carried the header.
+    expect(p.server.requests.length).toBeGreaterThan(0);
+    for (const request of p.server.requests) expect(request.authorization).toBe(`basic ${BASIC}`);
+    // The token is in no argument, and in the environment of the two fetches alone, keyed to the remote's URL.
+    const entries = (await readFile(log, "utf8")).split("ARGV ").filter((e) => e.trim() !== "");
+    const isFetch = (argv: string): boolean => / fetch /.test(` ${argv} `);
+    expect(entries.filter((e) => isFetch(e.split("\n")[0]!))).toHaveLength(2);
+    for (const entry of entries) {
+      const [argv, ...envLines] = entry.trim().split("\n");
+      expect(argv).not.toContain(TOKEN);
+      expect(argv).not.toContain(BASIC);
+      const configured = envLines.filter((l) => /^GIT_CONFIG_(COUNT|KEY_|VALUE_)/.test(l));
+      if (isFetch(argv!)) {
+        expect(configured).toEqual(["GIT_CONFIG_COUNT=1", `GIT_CONFIG_KEY_0=http.${p.url}.extraheader`, `GIT_CONFIG_VALUE_0=AUTHORIZATION: basic ${BASIC}`]);
+      } else {
+        expect(configured, argv).toEqual([]);
+      }
+    }
+    // Nothing the run wrote holds it either.
+    expect(await readFile(path.join(p.w.out, "t", "task.yaml"), "utf8")).not.toContain(TOKEN);
+    expect(await readFile(path.join(p.w.repo.path, ".git", "config"), "utf8")).not.toContain(BASIC);
+  }, 120_000);
+
+  it("without a token the failure says to set the runner config's read token; a wrong token is named but never shown", async () => {
+    const p = await privateWorld();
+    const noName = await run({ graph: "stub", args: ["plan", plan("origin")], repo: p.w.repo.path, out: p.w.out, githubOrigin: p.origin });
+    expect(noName.code).toBe(1);
+    expect(noName.errors.join("\n")).toMatch(/step 1 \(fetch\) failed.*if acme\/widgets is private, set the runner config's read token: name a variable in its github\.tokenEnv/);
+    for (const request of p.server.requests) expect(request.authorization).toBeUndefined();
+
+    const unset = await run({ graph: "stub", args: ["plan", plan("origin")], repo: p.w.repo.path, out: p.w.out, githubOrigin: p.origin, env: testEnv({ GRAPHLOOM_RUNNER_CONFIG: p.tokenConfig }) });
+    expect(unset.code).toBe(1);
+    expect(unset.errors.join("\n")).toContain(`set the runner config's read token: export ${TOKEN_ENV}=<token>`);
+
+    const wrong = "ghp_wrongToken987654321";
+    const bad = await run({ graph: "stub", args: ["plan", plan("origin")], repo: p.w.repo.path, out: p.w.out, githubOrigin: p.origin, env: testEnv({ GRAPHLOOM_RUNNER_CONFIG: p.tokenConfig, [TOKEN_ENV]: wrong }) });
+    expect(bad.code).toBe(1);
+    const said = bad.errors.join("\n");
+    expect(said).toContain(`the fetch sent the read token in ${TOKEN_ENV}`);
+    expect(said).not.toContain(wrong);
+    expect(said).not.toContain(Buffer.from(`x-access-token:${wrong}`).toString("base64"));
+    expect(await stat(path.join(p.w.out, "t", "task.yaml")).catch(() => undefined)).toBeUndefined();
+  }, 120_000);
+
+  it("no other host gets the header: not a remote outside GitHub's origin, nor a GitHub URL the repository rewrites elsewhere", async () => {
+    const p = await privateWorld();
+    const env = testEnv({ GRAPHLOOM_RUNNER_CONFIG: p.tokenConfig, [TOKEN_ENV]: TOKEN });
+    // GitHub is github.com (the default origin): the local server is another host, so its fetch carries no token.
+    const other = await run({ graph: "stub", args: ["plan", plan("origin")], repo: p.w.repo.path, out: p.w.out, env });
+    expect(other.code).toBe(1);
+    expect(other.errors.join("\n")).not.toMatch(/read token/);
+    clean(other);
+    // A literal GitHub URL the clone's own config rewrites to the local server: the header is keyed to github.com, which git never contacts.
+    await p.w.repo.git("config", `url.${p.url}.insteadOf`, "https://github.com/acme/widgets.git");
+    const rewritten = await run({ graph: "stub", args: ["plan", plan("https://github.com/acme/widgets.git")], repo: p.w.repo.path, out: p.w.out, env });
+    expect(rewritten.code).toBe(1);
+    clean(rewritten);
+    expect(p.server.requests.length).toBeGreaterThan(0);
+    for (const request of p.server.requests) expect(request.authorization).toBeUndefined();
+  }, 120_000);
+
+  it("a public GitHub repository keeps working with no runner config and no token", async () => {
+    const w = await worldWithMain();
+    await stubBundle(w.out, "stub");
+    // The literal GitHub URL (the fixture's clone rewrites it to its public server) makes the CLI look for a runner config, and there is none.
+    const literal = fetchPlan(w).replaceAll('"remote":"origin"', '"remote":"https://github.com/acme/widgets.git"');
+    expect(literal).toContain("https://github.com/acme/widgets.git");
+    const r = await run({ graph: "stub", args: ["plan", literal], repo: w.repo.path, out: w.out, env: testEnv({ GRAPHLOOM_RUNNER_CONFIG: undefined, HOME: w.dir }) });
+    expect(r.errors).toEqual([]);
+    expect(r.code).toBe(0);
+    expect(await w.repo.git("rev-parse", `${NS}/7/head`)).toBe(w.head);
+  }, 60_000);
 });

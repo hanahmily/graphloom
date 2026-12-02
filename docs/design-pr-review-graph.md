@@ -171,6 +171,18 @@ pull requests.
 - Only `git fetch`, `git rev-parse`, `git merge-base`, `git update-ref` and
   the task write run, with hooks and the user's Git config disabled; no
   repository code runs, and nothing is checked out.
+- **A private repository.** Credential helpers stay off, so the two fetches
+  read with the runner config's read token instead: when `github.tokenEnv`
+  names a set variable, the CLI gives each fetch from
+  `https://github.com/<owner>/<repo>` an `http.<that URL>.extraheader` of
+  `AUTHORIZATION: basic <base64("x-access-token:" + token)>` through
+  `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`, never on the
+  command line, and never prints or writes the token
+  ([core §16](design-typescript-core.md#16-preparing-a-task-graphloom-task-new)).
+  The write token (`github.writeTokenEnv`) is never used; the plugin's plan
+  names no token, and no other host gets the header. A public repository
+  needs none; without one, a private repository's fetch fails saying to set the
+  runner config's read token.
 - Fetch checks the task against GitHub: the pull request's head sha must equal
   the request's, and `base` must be an ancestor of the head and of the base
   commit the metadata names. A mismatch stops the run with reason "incompatible
