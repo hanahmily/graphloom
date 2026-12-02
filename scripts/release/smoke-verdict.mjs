@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
-// Copyright The GraphLoom Authors
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 /**
  * Judges a smoke rehearsal's report (release design §6 step 8.4): `ready` passes; `inconclusive`
