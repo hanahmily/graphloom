@@ -175,7 +175,7 @@ function simulate(s: Scenario) {
     return e;
   };
   push("command", { command: { id: "ocr", argv: ["sh"], exitCode: 0, stdoutTail: "/opt/ocr\n", stderrTail: "" }, environment: { phase: "preflight" } }, undefined, "env", false);
-  push("command", { command: { id: "plugin-root", argv: ["sh"], exitCode: 0, stdoutTail: `${PLUGIN_ROOT}\n`, stderrTail: "" }, environment: { phase: "preflight" } }, undefined, "env", false);
+  push("command", { command: { id: "issue-fix", argv: ["sh"], exitCode: 0, stdoutTail: `plugin-root=${PLUGIN_ROOT}\ngo-root=\n`, stderrTail: "" }, environment: { phase: "preflight" } }, undefined, "env", false);
   // The change listing the review's groundwork reads: every changed file, a modified one changed on every line.
   const listing = (): string =>
     changeReport(

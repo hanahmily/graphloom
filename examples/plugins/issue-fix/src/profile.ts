@@ -343,9 +343,26 @@ function checkEnvironment(env: unknown): void {
     }
   }
   const checks = (e.checks as Array<{ id: string }> | undefined) ?? [];
-  need(!checks.some((c) => c.id === "context-documents"), 'environment.checks: the id "context-documents" is the graph\'s own check that the context documents exist at the base commit');
+  const prepare = (e.prepare as unknown[] | undefined) ?? [];
+  need(
+    !checks.some((c) => c.id === "issue-fix") && !prepare.some((c) => (c as { id: string }).id === "issue-fix"),
+    'environment: the id "issue-fix" is the graph\'s own check (the context documents exist at the base commit; where the plugin and Go live)',
+  );
+  need(
+    checks.length + prepare.length <= MAX_PROFILE_ENVIRONMENT_COMMANDS,
+    `environment declares ${checks.length} checks and ${prepare.length} preparation commands, ${checks.length + prepare.length} in all; at most ${MAX_PROFILE_ENVIRONMENT_COMMANDS}: GraphLoom runs them as one job of at most ${MAX_ENVIRONMENT_COMMANDS} commands, and the graph adds one check of its own`,
+  );
   need(checks.some((c) => c.id === "ocr"), 'environment.checks must include an "ocr" check that prints the path of open-code-review, which the code reviewer runs');
 }
+
+/**
+ * Most commands an environment declaration holds, checks and preparation
+ * together: the SDK's describe validation refuses more, because the controller
+ * runs them as one job of the command executor, which takes at most 16.
+ */
+export const MAX_ENVIRONMENT_COMMANDS = 16;
+/** Most the profile declares: the graph adds its one check (`issue-fix`) to them. */
+export const MAX_PROFILE_ENVIRONMENT_COMMANDS = MAX_ENVIRONMENT_COMMANDS - 1;
 
 const BUDGET_NAMES: ReadonlySet<string> = new Set(GRAPH_BUDGET_KEYS);
 

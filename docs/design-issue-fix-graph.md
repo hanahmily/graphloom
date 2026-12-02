@@ -45,6 +45,7 @@ Version 0.22.0, 2026-12-02, adds the optional profile section [`toolchains`](#wh
 Version 0.23.0, 2026-12-02, begins [aligning the review with pr-review](#review-aligned-with-pr-review): the shared review profile `projectReview`, which pr-review and pr-design-review read too, and profile sets that hold every graph's profile in one file ([B](#b-one-shared-review-profile-0230); issue-fix now vendors the review kit), and medium findings verified and fixed in the last discovery round instead of dropped ([C](#c-medium-findings-in-the-last-discovery-round-0230)). Nothing pinned changes, so a 0.22 run may move onto it with `--update-plugin`.
 Version 0.24.0, 2026-12-02, completes [aligning the review with pr-review](#review-aligned-with-pr-review) ([A as built](#a-as-built-0240)): each discovery round reviews the correctness, maintainability and security aspects in turn with pr-review's rule files, each with its sweep and verifier, and the maintainability reviewer judges the leads the review kit computes from the change's static measurements, test map and whole-repository searches; a confirmed `reuse`, `split-function`, `crap` or `weak-test` finding is critical and blocks; a review round that passes is the last discovery round, so its medium findings are verified and fixed; the result contract is `code-review-v3`, so a 0.23 run keeps its version.
 Version 0.24.1, 2026-12-02, fixes the reverted RED for a change that adds files (hub run `hub-9b7f061d`, a new Go package whose test cannot build at the base): RED runs again when the implementer's decision record replaces its `revertPatch` on an unchanged candidate, instead of judging the earlier patch's run forever; and a patch written with only `---`/`+++` headers, which `git apply` takes, no longer fails as having "reverted no file". Nothing pinned changes. A hotfix 0.22.2, the same fix on 0.22.1, lets a run pinned to 0.22.1 on GraphLoom 0.2.22 take it with `--update-plugin`.
+Version 0.24.2, 2026-12-02, makes the graph's needs of the environment one check, `issue-fix` (the context documents at the base commit, then where the plugin and Go live), in place of 0.24.0's three (`context-documents`, `plugin-root`, `go-root`), which took a profile of 15 checks to 18 commands, over the SDK's bound of 16, so `graphloom check` refused it as `environment declares more than 16 commands`; a profile declares at most 15 commands, checks and preparation together, and the profile parser refuses a 16th by name ([why](#context-documents)). The topology is unchanged.
 
 ## Purpose
 
@@ -81,7 +82,7 @@ The profile supplies, as data:
 |---|---|---|---|
 | `name`, `project` | Names for messages; the repository agents are told they work in | `apache/skywalking-banyandb` | `hanahmily/graphloom` |
 | `issues` | Where issues live; the request names `owner/repo#N`. Optional `context`: [documents](#context-documents) the issue defers to | `apache/skywalking` | `hanahmily/graphloom` |
-| `environment` | The SDK `EnvironmentDeclaration`: checks, preparation, pinned files. Must include an `ocr` check that prints open-code-review's path; the shipped profiles run the plugin's `scripts/ocr-path.sh`, which finds the [bundled copy](#bundled-open-code-review) first | BanyanDB's checklist, `make generate`, `CONTRIBUTING.md` pinned | Node.js 22+, npm, flock, git, ocr, codex, claude; `npm ci --include=dev`, `npm run build`; nothing pinned |
+| `environment` | The SDK `EnvironmentDeclaration`: checks, preparation, pinned files; at most 15 commands, checks and preparation together, since the graph adds one check of its own ([why](#context-documents)). Must include an `ocr` check that prints open-code-review's path; the shipped profiles run the plugin's `scripts/ocr-path.sh`, which finds the [bundled copy](#bundled-open-code-review) first | BanyanDB's checklist, `make generate`, `CONTRIBUTING.md` pinned | Node.js 22+, npm, flock, git, ocr, codex, claude; `npm ci --include=dev`, `npm run build`; nothing pinned |
 | `regression` | `runner` (a built-in, below) and `timeoutMs` | `go-test`, 30 min | `vitest`, 20 min |
 | `commands` | GREEN's further checks and the build checks, run in order in the committed candidate checkout. Each has `id`, `argv`, `timeoutMs`, `requirement` (`passes`, `builds`, or `final-checks`/`bench-gates` for a `final` tier command), and optional `tier` (`cheap`, `full` or `final`, default `full`; a `final` command runs once, after review, see [the final tier](#the-final-command-tier), and has optional `section`; once any command is `cheap`, GREEN and the cheap commands run first in one checkout job and the full commands run in a second job only after those passed on the same candidate digest, and Fix needs both) and optional `label`, `statement` and `summary` wording, and optional `writes` (repository-relative files or directories, a trailing `/**` allowed, that the command regenerates and a failure tells the author to commit, such as license artifacts: the implementer's write scope covers them even under a protected path) | `test-ci` (passes); `build`, `lint`, `check` (builds; `make check` already runs license-check); `test-ci` and `lint` are cheap | `npm run typecheck`, `npm run build`, `npm test` (builds; the full suite takes about ten minutes, so 45 min) |
 | `testPaths` | `suffixes`, and `directories` whose contents count as test files; RED applies only these | `_test.go`, `testdata/` | `.test.ts`, `test/`, `fixtures/` |
@@ -282,8 +283,9 @@ stops the run, naming it.
 
 A document of the target repository that the base commit lacks is caught
 before the run (since 0.21.1): when the profile names any such file (a context
-document or a principles file without `ref`), the graph adds an environment
-check, `context-documents`, after the profile's own. It asks Git whether each
+document or a principles file without `ref`), the graph's own environment
+check, `issue-fix`, after the profile's own, checks them (0.21.1 to 0.24.1 did
+this in a check of its own, `context-documents`). It asks Git whether each
 path is a file at `$GRAPHLOOM_BASE_COMMIT`, the commit the run starts from,
 which GraphLoom sets for every environment check (also in `graphloom check` and
 `graphloom doctor --task`, which run the checks in the repository as it stands,
@@ -291,8 +293,21 @@ so a task whose `base` is not `HEAD` is still checked at its base), and fails
 naming every missing document and the commit. `graphloom check`, `graphloom
 doctor --task` and the hub's submit preflight therefore refuse the task; the
 run's own stop at the start of Fix remains for a document lost after the check.
-A profile may not declare a check of that id. Documents of another repository
+A profile may not declare a check or preparation command of that id. Documents of another repository
 are read from GitHub during the run and are not checked before it.
+
+The graph's needs of the environment are that one command, never one per need
+(since 0.24.2): the same `issue-fix` check then prints `plugin-root=<dir>` and
+`go-root=<dir>` for the review's confined static tools
+([Review aligned with pr-review](#review-aligned-with-pr-review)). The SDK
+refuses at describe an environment of more than 16 commands, checks and
+preparation together, because the controller runs them as one job of the
+command executor, which takes at most 16 commands
+([core design](design-typescript-core.md#14-prepare-cache)). So a profile
+declares at most 15, and the profile parser refuses a 16th by that bound;
+0.24.0 and 0.24.1 added three checks (`context-documents`, `plugin-root`,
+`go-root`) and so broke a profile of more than 13 at describe, which
+`graphloom check` reported only as `environment declares more than 16 commands`.
 
 Three bounds apply, each a stop with reason "incompatible task" before the job
 runs: the documents together may be at most 200,000 bytes; every agent job's
@@ -3051,8 +3066,9 @@ above:
   and runs the whole-repository searches for the new symbols (up to
   `limits.maxNewSymbols`, 200); the kit's measurements run gometrics and
   tsmetrics confined with no network (bwrap, the plugin root, Go and Node
-  bound read-only; issue-fix declares the `plugin-root` and `go-root`
-  environment checks pr-review has, and now depends on `typescript` at run
+  bound read-only; issue-fix's own environment check, `issue-fix`, prints the
+  plugin root and Go's root, which 0.24.0 and 0.24.1 declared as two checks,
+  `plugin-root` and `go-root` ([why one](#context-documents)), and now depends on `typescript` at run
   time for tsmetrics), over the changed functions and, for a modified one, its
   base. With no coverage `crap` uses its unknown-coverage rule (complexity of
   10 or more). There is no `untested-feature` lead (issue-fix has no change
