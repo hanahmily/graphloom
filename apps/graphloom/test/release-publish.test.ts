@@ -1165,6 +1165,11 @@ describe("gate.mjs: the bump-only diff and the reuse decision (§6 \"Reusing a g
     ).toEqual(["M examples/plugins/hello/package-lock.json"]);
     // A package.json change beyond versions, and a source change beyond the version declaration.
     expect((await tryChange(fx, base, () => editJson(path.join(hello, "package.json"), (j) => (j.scripts.build = "tsc")))).others).toEqual(["M examples/plugins/hello/package.json"]);
+    // Adding or removing a dependency on an in-repository package is no version bump, though its range is one.
+    const runnerPkg = path.join(fx.repo, "packages/runner/package.json");
+    expect((await tryChange(fx, base, () => editJson(runnerPkg, (j) => delete j.dependencies["@graphloom/sdk"]))).others).toEqual(["M packages/runner/package.json"]);
+    expect((await tryChange(fx, base, () => editJson(runnerPkg, (j) => (j.dependencies["@graphloom/controller"] = "0.1.0")))).others).toEqual(["M packages/runner/package.json"]);
+    expect((await tryChange(fx, base, () => editJson(runnerPkg, (j) => (j.dependencies["@graphloom/sdk"] = "file:../sdk")))).others).toEqual(["M packages/runner/package.json"]);
     expect((await tryChange(fx, base, () => writeFileSync(path.join(hello, "src/graph.ts"), readFileSync(path.join(hello, "src/graph.ts"), "utf8").replace("steps = 1", "steps = 2")))).others).toEqual([
       "M examples/plugins/hello/src/graph.ts",
     ]);

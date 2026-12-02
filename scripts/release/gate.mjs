@@ -84,13 +84,21 @@ function packageNames(repo, tree, parents) {
   return names;
 }
 
-/** A package.json without what the bump sets: its version and its ranges on in-repository packages. */
+/**
+ * A package.json without what the bump sets: its version, and the version in
+ * each range on an in-repository package (`bumpVersions` writes an exact
+ * version, `bumpComponents` keeps a `^` or `~`). Every dependency stays
+ * listed, so adding or removing one is a change; a `file:` or other protocol
+ * dependency is kept as it is.
+ */
 function normalizePackage(pkg, names) {
   const out = structuredClone(pkg);
   delete out.version;
   for (const field of DEP_FIELDS) {
-    if (!out[field]) continue;
-    for (const dep of Object.keys(out[field])) if (names.has(dep)) delete out[field][dep];
+    if (!out[field] || typeof out[field] !== "object") continue;
+    for (const [dep, range] of Object.entries(out[field])) {
+      if (names.has(dep) && typeof range === "string" && /^[\^~]?\d/.test(range)) out[field][dep] = "<version>";
+    }
   }
   return out;
 }

@@ -1730,14 +1730,16 @@ when it cannot prove that it is building that tree.
   version bump" when every changed path is one of these, compared by content
   (`gate.mjs bumpOnlyDiff`):
   - `CHANGELOG.md`, added or modified;
-  - the root's or a workspace's `package.json`, equal once its `version` and
-    its ranges on in-repository packages are removed (`prepare.mjs`
-    `bumpVersions` and `bumpComponents`);
+  - the root's or a workspace's `package.json`, equal once its `version` is
+    removed and the version in each range on an in-repository package is
+    masked (`prepare.mjs` `bumpVersions` and `bumpComponents`); every
+    dependency must still be listed, and a `file:` or other protocol
+    dependency must be unchanged;
   - the root's or a workspace's `package-lock.json`, equal once its own
-    version, the versions of its local (non-`node_modules/`) entries, and the
-    ranges on in-repository packages are removed: every registry entry must
-    be unchanged (`npm install --package-lock-only`, and the plugins' own
-    lockfiles);
+    version and the versions of its local (non-`node_modules/`) entries are
+    removed and the ranges on in-repository packages masked the same way:
+    every registry entry must be unchanged (`npm install --package-lock-only`,
+    and the plugins' own lockfiles);
   - a plugin's `graphloom.manifest.json`, equal once `version` and `digests`
     are removed (the regenerated manifests);
   - a `.ts` file under a plugin's `src/` (not `vendor/`) whose only changed
