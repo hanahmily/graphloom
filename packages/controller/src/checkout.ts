@@ -502,12 +502,81 @@ async function applyRevertPatch(dir: string, patch: string): Promise<void> {
   }
 }
 
-/** Paths a unified diff's headers name, both sides of a rename included. */
+/** A path as Git quotes it (`"a/x\"y"`, C escapes, octal bytes), decoded; any other text as it is. */
+export function unquoteGitPath(name: string): string {
+  if (name.length < 2 || !name.startsWith('"') || !name.endsWith('"')) return name;
+  const bytes: number[] = [];
+  const body = name.slice(1, -1);
+  const escapes: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, '"': 34, "\\": 92 };
+  for (let i = 0; i < body.length; i += 1) {
+    const c = body[i]!;
+    if (c !== "\\") {
+      bytes.push(...Buffer.from(c, "utf8"));
+      continue;
+    }
+    const next = body[i + 1] ?? "";
+    const octal = /^[0-7]{3}/.exec(body.slice(i + 1));
+    if (octal !== null) {
+      bytes.push(parseInt(octal[0], 8));
+      i += 3;
+    } else {
+      bytes.push(escapes[next] ?? next.charCodeAt(0));
+      i += 1;
+    }
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+/**
+ * Paths a unified diff's headers name, as `git apply` (`-p1`) touches them:
+ * both sides of every `diff --git` header (a rename's included), and the
+ * `---`/`+++` pair of a patch written without one, which `git apply` takes
+ * too (`/dev/null` left out). Hunk lines are skipped by their counts, so a
+ * removed line that starts with `--` is never read as a header.
+ */
 export function revertPatchPaths(patch: string): string[] {
   const paths = new Set<string>();
-  for (const match of patch.matchAll(/^diff --git a\/(.+) b\/(.+)$/gm)) {
-    paths.add(match[1]!);
-    paths.add(match[2]!);
+  const side = (header: string): string | undefined => {
+    const name = unquoteGitPath(header.replace(/\t.*$/, "").trim());
+    if (name === "" || name === "/dev/null") return undefined;
+    const slash = name.indexOf("/");
+    return slash < 0 ? name : name.slice(slash + 1);
+  };
+  const lines = patch.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const git = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
+    // Git quotes a name with special characters: `diff --git "a/x\"y" "b/x\"y"`.
+    const quoted = /^diff --git ("(?:[^"\\]|\\.)*"|a\/\S+) ("(?:[^"\\]|\\.)*"|b\/\S+)$/.exec(line);
+    if (git !== null && quoted === null) {
+      paths.add(git[1]!);
+      paths.add(git[2]!);
+      continue;
+    }
+    if (quoted !== null) {
+      for (const name of [side(quoted[1]!), side(quoted[2]!)]) if (name !== undefined) paths.add(name);
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+    if (hunk !== null) {
+      let removed = hunk[1] === undefined ? 1 : Number(hunk[1]);
+      let added = hunk[2] === undefined ? 1 : Number(hunk[2]);
+      while ((removed > 0 || added > 0) && i + 1 < lines.length) {
+        const next = lines[i + 1]!;
+        if (next.startsWith("-")) removed -= 1;
+        else if (next.startsWith("+")) added -= 1;
+        else if (next.startsWith(" ") || next === "") {
+          removed -= 1;
+          added -= 1;
+        } else if (!next.startsWith("\\")) break;
+        i += 1;
+      }
+      continue;
+    }
+    if (line.startsWith("--- ") && lines[i + 1]?.startsWith("+++ ")) {
+      for (const name of [side(line.slice(4)), side(lines[i + 1]!.slice(4))]) if (name !== undefined) paths.add(name);
+      i += 1;
+    }
   }
   return [...paths].sort();
 }

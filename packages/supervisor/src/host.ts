@@ -25,6 +25,8 @@ import {
   rejectionText,
   supervisorProposalKey,
   writeScopeRefusal,
+  jobShapeRefusal,
+  DISPATCH_JOB_SHAPE,
   type GraphLoomSupervisorAction,
 } from "./tools.js";
 import {
@@ -986,7 +988,7 @@ function localRefusal(
   generation: number,
 ): string | undefined {
   if (action.type === "dispatch") {
-    return writeScopeRefusal(action.job) ?? continuationRefusal(action.job, agentSessions, generation);
+    return jobShapeRefusal(action.job) ?? writeScopeRefusal(action.job) ?? continuationRefusal(action.job, agentSessions, generation);
   }
   if (action.type === "observe") {
     const escaping = escapingObservePath(action.observe.paths);
@@ -1239,6 +1241,7 @@ export function buildRecoveryPrompt(
           `Propose exactly one action of type ${actionList(offered)}: end your reply with one JSON object, optionally in a \`\`\`json fence, and nothing after it.`,
           "The controller admits and settles it and reports the outcome at the start of your next turn.",
           'A decision is a GraphDecision: {"reason", "action": {"type", ...the action\'s own object, e.g. "reenter": {"stageId", "reason"}}, "evidence": [refs or probe ids], "findings": [...]}.',
+          `A dispatch's own object is "job", not "dispatch", and holds the job's fields directly: ${DISPATCH_JOB_SHAPE}.`,
           `To read the run or dry-run the controller's checks first, reply {"inspect": [{"tool", "args"}]} instead; GraphLoom answers in your next turn (at most ${MAX_INSPECT_ROUNDS} inspect rounds a turn).`,
           "Your own tools are for investigation only: you change the run only by deciding.",
           // With tools, the stop tool's own `question` field says this.

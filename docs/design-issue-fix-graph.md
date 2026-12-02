@@ -44,6 +44,7 @@ Version 0.21.1, 2026-12-01, checks before a run that the profile's documents in 
 Version 0.22.0, 2026-12-02, adds the optional profile section [`toolchains`](#what-is-generic-and-what-the-profile-supplies): the exact Go, Node, Java, kind, Helm and kubectl versions the repository needs, which `describe` declares as `GraphDefinition.toolchains` and every run resolves through the operator's toolchains config and pins at intake ([per-run toolchains §2](design-toolchains.md#2-declaration-the-task-file-and-the-graph)). The graph is unchanged.
 Version 0.23.0, 2026-12-02, begins [aligning the review with pr-review](#review-aligned-with-pr-review): the shared review profile `projectReview`, which pr-review and pr-design-review read too, and profile sets that hold every graph's profile in one file ([B](#b-one-shared-review-profile-0230); issue-fix now vendors the review kit), and medium findings verified and fixed in the last discovery round instead of dropped ([C](#c-medium-findings-in-the-last-discovery-round-0230)). Nothing pinned changes, so a 0.22 run may move onto it with `--update-plugin`.
 Version 0.24.0, 2026-12-02, completes [aligning the review with pr-review](#review-aligned-with-pr-review) ([A as built](#a-as-built-0240)): each discovery round reviews the correctness, maintainability and security aspects in turn with pr-review's rule files, each with its sweep and verifier, and the maintainability reviewer judges the leads the review kit computes from the change's static measurements, test map and whole-repository searches; a confirmed `reuse`, `split-function`, `crap` or `weak-test` finding is critical and blocks; a review round that passes is the last discovery round, so its medium findings are verified and fixed; the result contract is `code-review-v3`, so a 0.23 run keeps its version.
+Version 0.24.1, 2026-12-02, fixes the reverted RED for a change that adds files (hub run `hub-9b7f061d`, a new Go package whose test cannot build at the base): RED runs again when the implementer's decision record replaces its `revertPatch` on an unchanged candidate, instead of judging the earlier patch's run forever; and a patch written with only `---`/`+++` headers, which `git apply` takes, no longer fails as having "reverted no file". Nothing pinned changes. A hotfix 0.22.2, the same fix on 0.22.1, lets a run pinned to 0.22.1 on GraphLoom 0.2.22 take it with `--update-plugin`.
 
 ## Purpose
 
@@ -185,7 +186,14 @@ the implementer that:
   to load it (`build-failed`). The graph then asks for a revert patch, and the
   implementer supplies one that keeps the new names and signatures but
   restores the old behaviour behind them, so RED fails by assertion on the
-  candidate with that patch reversed;
+  candidate with that patch reversed. The candidate checkout holds every file
+  the change adds, so the patch may revert a rule in a file or package the
+  change itself adds. RED counts only when it ran after the decision record
+  that gave the current patch: a record that replaces its patch leaves the
+  candidate's digest as it was, so RED runs again for the new patch. The files
+  the patch reverts are read from its `diff --git` headers, or from its
+  `---`/`+++` headers when it has none, as `git apply` reads them (since
+  0.24.1);
 - `cannot_reproduce` is only for an issue that does not say what the new
   behaviour must be.
 

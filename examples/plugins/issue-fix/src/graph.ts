@@ -212,12 +212,12 @@ import {
   testFile,
   type FindingTest,
 } from "./test-first.js";
-import { cleanRun, codeReview, finalRun, implementerRecord, latestImplementerRecord, plannerRecord, reportText, validatorById, verifiedChecks } from "./validators.js";
+import { cleanRun, codeReview, finalRun, implementerRecord, latestImplementerRecord, plannerRecord, reportText, revertPatchSince, validatorById, verifiedChecks } from "./validators.js";
 import { loopCandidates } from "./loop.js";
 import { failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageQueries } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.24.0";
+export const GRAPH_VERSION = "0.24.1";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -778,12 +778,19 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
             );
           }
         } else {
-          const reverted = latestRevertedCheckoutRun(current, COMMAND.regression, digest, argv);
+          // A record that replaced its patch leaves the candidate, and so its
+          // digest, unchanged: only a RED run since the current patch counts.
+          const reverted = latestRevertedCheckoutRun(current, COMMAND.regression, digest, argv, revertPatchSince(view.evidence));
           if (reverted === undefined || blockedBeforeResume(profile, reverted, test, view)) {
+            const replaced = reverted === undefined && latestRevertedCheckoutRun(current, COMMAND.regression, digest, argv) !== undefined;
             return withPrivate(
               dispatch(
                 checkJob("RED check (reverted)", { from: "candidate", revertPatch: record.revertPatch }, redCommands(profile, test), false),
-                reverted === undefined ? "run RED against the candidate with this round's behavioral fix reverted" : "run RED against the reverted candidate again: it could not run before the operator's resume",
+                reverted === undefined
+                  ? replaced
+                    ? "run RED against the candidate with the decision record's new revert patch reverted"
+                    : "run RED against the candidate with this round's behavioral fix reverted"
+                  : "run RED against the reverted candidate again: it could not run before the operator's resume",
               ),
               state,
             );

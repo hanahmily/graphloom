@@ -162,10 +162,109 @@ export function ranArgv(run: CommandRun, argv: readonly string[] | undefined): b
  * candidate has, including earlier-round infrastructure a later test may
  * depend on to even build.
  */
-export function latestRevertedCheckoutRun(evidence: EvidenceRecord[], id: string, digest: string | undefined, argv?: readonly string[]): CommandRun | undefined {
+export function latestRevertedCheckoutRun(
+  evidence: EvidenceRecord[],
+  id: string,
+  digest: string | undefined,
+  argv?: readonly string[],
+  after?: EvidenceRecord,
+): CommandRun | undefined {
   return commandRuns(evidence, id)
     .filter((r) => r.checkout?.from === "candidate" && r.checkout.reverted === true && r.checkout.phase === "run" && digest !== undefined && r.record.candidateDigest === digest && ranArgv(r, argv))
+    .filter((r) => after === undefined || recordedAfter(evidence, r.record, after))
     .at(-1);
+}
+
+/**
+ * Whether `record` was recorded after `than`: by the run's record sequence in
+ * their refs when both carry one, else by their position in `evidence`.
+ */
+export function recordedAfter(evidence: EvidenceRecord[], record: EvidenceRecord, than: EvidenceRecord): boolean {
+  const a = SEQUENCED_REF.exec(record.ref)?.[1];
+  const b = SEQUENCED_REF.exec(than.ref)?.[1];
+  if (a !== undefined && b !== undefined) return Number(a) > Number(b);
+  return evidence.indexOf(record) > evidence.indexOf(than);
+}
+
+/** A path as Git quotes it (`"a/x\"y"`, C escapes, octal bytes), decoded; any other text as it is. */
+export function unquoteGitPath(name: string): string {
+  if (name.length < 2 || !name.startsWith('"') || !name.endsWith('"')) return name;
+  const bytes: number[] = [];
+  const body = name.slice(1, -1);
+  const escapes: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, '"': 34, "\\": 92 };
+  for (let i = 0; i < body.length; i += 1) {
+    const c = body[i]!;
+    if (c !== "\\") {
+      bytes.push(...Buffer.from(c, "utf8"));
+      continue;
+    }
+    const next = body[i + 1] ?? "";
+    const octal = /^[0-7]{3}/.exec(body.slice(i + 1));
+    if (octal !== null) {
+      bytes.push(parseInt(octal[0], 8));
+      i += 3;
+    } else {
+      bytes.push(escapes[next] ?? next.charCodeAt(0));
+      i += 1;
+    }
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+/**
+ * The files a unified diff names, as `git apply` (`-p1`) would touch them:
+ * both sides of every `diff --git` header, and the `---`/`+++` header pair of a
+ * patch written without one (`/dev/null` left out). Hunk lines are skipped by
+ * their counts, so a removed line that starts with `--` is never read as a header.
+ */
+export function patchPaths(patch: string): string[] {
+  const paths = new Set<string>();
+  const strip = (header: string): string | undefined => {
+    const name = unquoteGitPath(header.replace(/\t.*$/, "").trim());
+    if (name === "/dev/null" || name === "") return undefined;
+    const slash = name.indexOf("/");
+    return slash < 0 ? name : name.slice(slash + 1);
+  };
+  const lines = patch.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const git = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
+    const quoted = /^diff --git ("(?:[^"\\]|\\.)*"|a\/\S+) ("(?:[^"\\]|\\.)*"|b\/\S+)$/.exec(line);
+    if (git !== null && quoted === null) {
+      paths.add(git[1]!);
+      paths.add(git[2]!);
+      continue;
+    }
+    if (quoted !== null) {
+      for (const side of [strip(quoted[1]!), strip(quoted[2]!)]) if (side !== undefined) paths.add(side);
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+    if (hunk !== null) {
+      let old = hunk[1] === undefined ? 1 : Number(hunk[1]);
+      let added = hunk[2] === undefined ? 1 : Number(hunk[2]);
+      while ((old > 0 || added > 0) && i + 1 < lines.length) {
+        const next = lines[i + 1]!;
+        if (next.startsWith("\\")) {
+          i += 1;
+          continue;
+        }
+        if (next.startsWith("-")) old -= 1;
+        else if (next.startsWith("+")) added -= 1;
+        else if (next.startsWith(" ") || next === "") {
+          old -= 1;
+          added -= 1;
+        } else break;
+        i += 1;
+      }
+      continue;
+    }
+    if (line.startsWith("--- ") && lines[i + 1]?.startsWith("+++ ")) {
+      for (const side of [strip(line.slice(4)), strip(lines[i + 1]!.slice(4))]) if (side !== undefined) paths.add(side);
+      i += 1;
+    }
+  }
+  return [...paths].sort();
 }
 
 /**

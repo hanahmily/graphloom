@@ -47,12 +47,22 @@ export function parseSupervisorDecision(text: string): GraphDecision {
   );
 }
 
-/** Models writing JSON by hand often put an action's fields beside its type. */
+/**
+ * Models writing JSON by hand often put an action's fields beside its type,
+ * or, for the one action whose object is not named after its type, name it
+ * after the type (`"dispatch": {…}` for `"job": {…}`, by analogy with
+ * `"reenter": {…}`). Both are read as the action's own object; a job that is
+ * still wrong is refused by name (tools.ts jobShapeRefusal).
+ */
 function nestActionFields(value: unknown): unknown {
   const action = (value as { action?: unknown } | null)?.action as Record<string, unknown> | undefined;
   if (action === null || typeof action !== "object" || Array.isArray(action) || typeof action.type !== "string") return value;
   const key = ACTION_SPEC_KEYS[action.type];
   if (key === undefined || action[key] !== undefined) return value;
   const { type, ...fields } = action;
+  const named = fields[type];
+  if (key !== type && Object.keys(fields).length === 1 && named !== null && typeof named === "object" && !Array.isArray(named)) {
+    return { ...(value as object), action: { type, [key]: named } };
+  }
   return { ...(value as object), action: { type, [key]: fields } };
 }
