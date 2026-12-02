@@ -371,6 +371,29 @@ describe("a failing check's output and artifacts", () => {
     await expect(lstat(swap!.artifacts!.dir)).rejects.toThrow();
   });
 
+  it("keeps the readable artifacts when one cannot be read, and still enforces the size limit", async () => {
+    const [mixed] = outcomes(
+      await executor.execute(
+        {
+          commands: [
+            {
+              id: "mixed",
+              argv: ["sh", "-c", 'cd "$GRAPHLOOM_ARTIFACT_DIR"; echo useful > a.txt; echo private > b.txt; chmod 000 b.txt; truncate -s 70000000 z.bin; exit 1'],
+            },
+          ],
+        },
+        ctx,
+      ),
+    );
+    // Root reads a mode-000 file.
+    const root = process.getuid?.() === 0;
+    expect(mixed!.artifacts!.files.map((f) => f.path)).toEqual(root ? ["a.txt", "b.txt"] : ["a.txt"]);
+    expect(mixed!.artifacts!.files[0]).toMatchObject({ tail: "useful\n" });
+    expect(mixed!.artifacts!.dropped).toBe(root ? 1 : 2);
+    await expect(lstat(path.join(mixed!.artifacts!.dir, "z.bin"))).rejects.toThrow();
+    if (!root) await expect(lstat(path.join(mixed!.artifacts!.dir, "b.txt"))).rejects.toThrow();
+  });
+
   it("refuses an input that sets the artifact directory itself", () => {
     expect(commandInputProblem({ commands: [{ id: "a", argv: ["x"] }], env: { GRAPHLOOM_ARTIFACT_DIR: "/tmp" } })).toMatch(/^env\.GRAPHLOOM_ARTIFACT_DIR: reserved/);
   });

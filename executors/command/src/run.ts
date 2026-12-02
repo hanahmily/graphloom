@@ -3,7 +3,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, open, readdir, rm, unlink } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, rm, unlink } from "node:fs/promises";
 import path from "node:path";
 import {
   BUILTIN_COMMAND_EXECUTOR_ID,
@@ -533,17 +533,27 @@ async function keepArtifacts(dir: string): Promise<CommandArtifacts | undefined>
   }
   const found: Array<{ rel: string; bytes: number }> = [];
   const drop: string[] = [];
+  // Subdirectories that could not be listed: removed whole (they are real directories, never links).
+  const dropDirs: string[] = [];
   const walk = async (rel: string): Promise<void> => {
-    const entries = await readdir(path.join(dir, rel), { withFileTypes: true });
+    const entries = await readdir(path.join(dir, rel), { withFileTypes: true }).catch(() => undefined);
+    if (entries === undefined) {
+      if (rel === "") throw new Error("the artifact directory cannot be listed");
+      dropDirs.push(rel);
+      return;
+    }
     for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
       const child = rel === "" ? entry.name : `${rel}/${entry.name}`;
       if (entry.isDirectory()) await walk(child);
-      else if (entry.isFile()) found.push({ rel: child, bytes: (await lstat(path.join(dir, child))).size });
-      else drop.push(child);
+      else if (entry.isFile()) {
+        const stat = await lstat(path.join(dir, child)).catch(() => undefined);
+        if (stat?.isFile() === true) found.push({ rel: child, bytes: stat.size });
+        else drop.push(child);
+      } else drop.push(child);
     }
   };
   await walk("");
-  if (found.length === 0 && drop.length === 0) {
+  if (found.length === 0 && drop.length === 0 && dropDirs.length === 0) {
     await rm(dir, { recursive: true, force: true });
     return undefined;
   }
@@ -555,17 +565,27 @@ async function keepArtifacts(dir: string): Promise<CommandArtifacts | undefined>
       drop.push(rel);
       continue;
     }
-    total += bytes;
+    // A file that cannot be read (its mode, say) is not kept; the others still are.
     const file = path.join(dir, rel);
-    const sha256 = await digestFile(file);
-    const tail = tails < ARTIFACT_TAILS_BYTES ? await readTail(file, Math.min(ARTIFACT_TAIL_BYTES, ARTIFACT_TAILS_BYTES - tails)) : undefined;
-    const text = tail !== undefined && !tail.text.includes("\u0000") ? tail : undefined;
-    if (text !== undefined) tails += Buffer.byteLength(text.text);
-    files.push({ path: rel, bytes, sha256, ...(text !== undefined ? { tail: text.text, ...(text.truncated ? { truncated: true } : {}) } : {}) });
+    try {
+      const sha256 = await digestFile(file);
+      const tail = tails < ARTIFACT_TAILS_BYTES ? await readTail(file, Math.min(ARTIFACT_TAIL_BYTES, ARTIFACT_TAILS_BYTES - tails)) : undefined;
+      const text = tail !== undefined && !tail.text.includes("\u0000") ? tail : undefined;
+      if (text !== undefined) tails += Buffer.byteLength(text.text);
+      total += bytes;
+      files.push({ path: rel, bytes, sha256, ...(text !== undefined ? { tail: text.text, ...(text.truncated ? { truncated: true } : {}) } : {}) });
+    } catch {
+      drop.push(rel);
+    }
   }
   // Never a directory (the walk descends those): unlink removes a link itself, not what it points at.
   for (const rel of drop) await unlink(path.join(dir, rel)).catch(() => undefined);
-  return { dir, files, ...(drop.length > 0 ? { dropped: drop.length } : {}) };
+  for (const rel of dropDirs) {
+    await chmod(path.join(dir, rel), 0o700).catch(() => undefined);
+    await rm(path.join(dir, rel), { recursive: true, force: true }).catch(() => undefined);
+  }
+  const dropped = drop.length + dropDirs.length;
+  return { dir, files, ...(dropped > 0 ? { dropped } : {}) };
 }
 
 async function digestFile(file: string): Promise<string> {
