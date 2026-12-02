@@ -305,7 +305,7 @@ function rehearsalMark(item: HubSubmission, status: HubStatus): string {
 export function formatHubList(status: HubStatus): string {
   return [`Hub ${status.hubId} · occupied ${status.occupiedSlots}/${status.maxConcurrentRuns}${status.occupiedSlots > status.maxConcurrentRuns ? " · new starts held" : ""}`,
     ...(status.fault ? [`Fault: ${safeText(status.fault)}`] : []),
-    ...status.submissions.map((item) => `${item.id}  ${item.state.padEnd(10)}  ${item.runId}${rehearsalMark(item, status)}${oomMark(item.lastLaunchMemory)}${item.blocker ? `  ${safeText(item.blocker).replace(/\s+/g, " ")}` : ""}`),
+    ...status.submissions.map((item) => `${item.id}  ${item.state.padEnd(10)}  ${item.runId}${rehearsalMark(item, status)}${oomMark(item.lastLaunchMemory)}${item.launch?.watchdog !== undefined && !item.blocker ? `  watchdog: ${safeText(item.launch.watchdog.detail).replace(/\s+/g, " ")}` : ""}${item.blocker ? `  ${safeText(item.blocker).replace(/\s+/g, " ")}` : ""}`),
     ...(status.submissions.length ? [] : ["No submissions."]),
   ].join("\n");
 }

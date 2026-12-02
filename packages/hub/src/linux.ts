@@ -4,13 +4,13 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
-import { createWriteStream, constants } from "node:fs";
-import { access, appendFile, mkdir, open, readFile, realpath, rename, rmdir, statfs, writeFile } from "node:fs/promises";
+import { createWriteStream, constants, type Dirent } from "node:fs";
+import { access, appendFile, mkdir, open, readdir, readFile, realpath, rename, rmdir, statfs, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Duplex, Readable } from "node:stream";
 import type { HubLaunch, HubProcessIdentity, HubSubmission } from "@graphloom/sdk";
 import { HubContainmentUnavailable, type HubContainedResult, type HubContainedSpec, type HubDriver, type HubExecutionObservation } from "./types.js";
-import { formatBytes, parseMemoryEvents, readLaunchMemory, validLaunchMemory, type HubLaunchMemory, type HubMemoryLimits } from "./memory.js";
+import { formatBytes, parseMemoryEvents, readLaunchMemory, readLaunchPressure, validLaunchMemory, type HubLaunchMemory, type HubMemoryLimits } from "./memory.js";
 
 export interface HubCommandSpec { executable: string; args: string[]; cwd?: string; env?: NodeJS.ProcessEnv; }
 export interface HubGrantMessage {
@@ -115,7 +115,7 @@ export function createLinuxHubDriver(options: LinuxHubDriverOptions): HubDriver 
         // A durable grant is the only permission for graph or external execution. Earlier
         // generations were fully drained before reservation; this gated attempt adds none.
         if (active || identityAlive) return { execution: "live", ownerGone: false, externalStopped: true };
-        await rmdir(cgroup(launch)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+        await removeCgroupTree(cgroup(launch));
         children.delete(launch.id);
         return { execution: "drained", ownerGone: true, externalStopped: true };
       }
@@ -127,7 +127,10 @@ export function createLinuxHubDriver(options: LinuxHubDriverOptions): HubDriver 
       if (!active && state.ownerGone) state = await options.cleanup(launch, submission, state);
       const error = children.get(launch.id)?.error;
       if (error && (active || identityAlive)) return { ...state, execution: "uncertain", reason: error };
-      if (active || identityAlive) return { ...state, execution: "live" };
+      if (active || identityAlive) {
+        const pressure = active ? await readLaunchPressure(cgroup(launch)) : undefined;
+        return { ...state, execution: "live", ...(pressure !== undefined ? { pressure } : {}) };
+      }
       if (!state.ownerGone || !state.externalStopped) return { ...state, execution: "uncertain", reason: state.reason ?? "controller owner or external execution remains unverified" };
       // What the cgroup recorded about memory goes with it: read it before it is removed (§6.2).
       // Kept durably beside the launch's report first: a hub that stops before this launch settles
@@ -136,7 +139,7 @@ export function createLinuxHubDriver(options: LinuxHubDriverOptions): HubDriver 
       let memory = await readLaunchMemory(cgroup(launch));
       if (memory !== undefined) await writeDurably(record, JSON.stringify(memory));
       else memory = await readMemoryRecord(record);
-      await rmdir(cgroup(launch)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+      await removeCgroupTree(cgroup(launch));
       children.delete(launch.id);
       return { ...state, execution: "drained", ...(memory !== undefined ? { memory } : {}) };
     } catch (error) { return { execution: "uncertain", ownerGone: false, externalStopped: false, reason: String(error instanceof Error ? error.message : error).slice(0, 1024) }; }
@@ -327,6 +330,17 @@ async function applyMemoryLimits(directory: string, limits: HubMemoryLimits, req
   await write("memory.max", limits.max === null ? "max" : String(limits.max));
   await write("memory.high", limits.high === null ? "max" : String(limits.high));
   await write("memory.oom.group", "1");
+}
+/**
+ * Removes an empty launch cgroup and the empty job cgroups (`j-*`) its runner left
+ * in it: the kernel refuses to remove a cgroup that has children.
+ */
+async function removeCgroupTree(directory: string): Promise<void> {
+  let entries: Dirent[] = [];
+  try { entries = await readdir(directory, { withFileTypes: true }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+  for (const entry of entries) if (entry.isDirectory()) await removeCgroupTree(path.join(directory, entry.name));
+  await rmdir(directory).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
 }
 async function writeDurably(file: string, text: string): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });

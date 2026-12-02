@@ -46,6 +46,8 @@ const BASE_ENV = new Set([
   "NODE_EXTRA_CA_CERTS",
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
+  // The runner's job marker (runner job-containment.ts): what the agent starts is found and killed when its job settles.
+  "GRAPHLOOM_JOB_MARKER",
 ]);
 
 /** The basics and locale (`LC_*`) from `env`, plus the names in `passEnv`; never the rest. */

@@ -5,9 +5,9 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { mkdir, readFile } from "node:fs/promises";
 import { HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT } from "@graphloom/sdk";
-import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubContinuation, HubKeyLookup, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubStatus, HubSubmission } from "@graphloom/sdk";
+import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubLaunchWatchdog, HubWatchdogConfig, HubContinuation, HubKeyLookup, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubStatus, HubSubmission } from "@graphloom/sdk";
 import { acquireHubLock } from "./lock.js";
-import { latestLaunchMemoryRecord, launchMemoryEnd, launchMemoryRecord, validLaunchMemory, type HubLaunchMemory } from "./memory.js";
+import { formatBytes, latestLaunchMemoryRecord, launchMemoryEnd, launchMemoryRecord, validLaunchMemory, type HubLaunchMemory } from "./memory.js";
 import { HubArchiveIndex } from "./archive.js";
 import { assertCapacity, durableWrite, HubStore, syncDirectory, validateConfig } from "./store.js";
 import type { HubSnapshot } from "./store.js";
@@ -19,6 +19,10 @@ export const DEFAULT_HUB_CONFIG: HubConfig = {
   pollIntervalMs: 5000,
   shutdownGraceMs: 60000,
 };
+/** The watchdog's defaults (docs/design-run-hub.md §6.3). */
+export const DEFAULT_HUB_WATCHDOG: HubWatchdogConfig = { ownerExitGraceMs: 600_000, memoryPressureMs: 600_000, memoryPressureFullPercent: 50 };
+/** A run status after which its controller has nothing left to do but exit. */
+const finalRunStatuses = new Set(["stopped", "succeeded", "failed"]);
 const automaticCauses = new Set(["provider-cooldown", "executor-retry", "transient-provider", "transient-launch", "controller-crash", "service-interruption", "initialization-failed"]);
 const operatorCauses = new Set(["approval", "authority", "budget", "pin-drift", "question", "reconciliation", "unknown", "operator-stop"]);
 const copy = <T>(value: T): T => structuredClone(value);
@@ -88,6 +92,8 @@ export class Hub {
   private readonly monotonic: () => number;
   private readonly random: () => number;
   private readonly deadlines = new Map<string, number>();
+  /** What the watchdog has seen of each live launch, by launch id (monotonic times; not durable: a restart starts over). */
+  private readonly watched = new Map<string, { finalSince?: number; pressureSince?: number; highEvents?: number }>();
   private readonly driver: HubDriver;
   constructor(private readonly store: HubStore, private snapshot: HubSnapshot, private readonly options: OpenHubOptions, private readonly release: () => Promise<void>, private readonly archiveIndex: HubArchiveIndex) {
     this.now = options.now ?? Date.now;
@@ -439,6 +445,7 @@ export class Hub {
             delete current.blocker;
           }
         });
+        await this.watchdog(s.id, result);
         const current = this.get(s.id);
         if (current.launch?.stopRequestedAt) {
           await this.signalStop(s.id);
@@ -461,6 +468,62 @@ export class Hub {
       }
       await this.launch(candidate.id);
     }
+  }
+  /**
+   * Stops a launch that will not end by itself (docs/design-run-hub.md §6.3): its run's
+   * state is final but its processes are still running past `ownerExitGraceMs`, or its
+   * cgroup stayed under memory pressure for `memoryPressureMs`. The stop goes through
+   * the ordinary drain path (a stop request, then `cgroup.kill` after shutdownGraceMs);
+   * the record on the launch says why, and settling decides what follows.
+   */
+  private async watchdog(id: string, result: Awaited<ReturnType<HubDriver["inspect"]>>): Promise<void> {
+    const s = this.get(id);
+    const launch = s.launch;
+    if (!launch || launch.phase !== "granted" || launch.stopRequestedAt || launch.failure || result.execution === "drained") return;
+    const config = { ...DEFAULT_HUB_WATCHDOG, ...this.snapshot.config.watchdog };
+    const now = this.monotonic();
+    const seen = this.watched.get(launch.id) ?? {};
+    this.watched.set(launch.id, seen);
+    let trip: Omit<HubLaunchWatchdog, "detectedAt"> | undefined;
+    const status = result.observation?.status;
+    if (config.ownerExitGraceMs > 0 && status !== undefined && finalRunStatuses.has(status)) {
+      seen.finalSince ??= now;
+      if (now - seen.finalSince >= config.ownerExitGraceMs) {
+        trip = { kind: "owner-outlived-run", detail: `the run is ${status}, but its launch was still running ${duration(config.ownerExitGraceMs)} later (its controller did not exit); the hub stopped the launch` };
+      }
+    } else delete seen.finalSince;
+    const pressure = result.pressure;
+    if (config.memoryPressureMs > 0 && pressure !== undefined) {
+      const throttled = pressure.high !== undefined && pressure.high !== null && pressure.current !== undefined && pressure.current >= pressure.high
+        && seen.highEvents !== undefined && pressure.highEvents > seen.highEvents;
+      const stalled = pressure.fullAvg60 !== undefined && pressure.fullAvg60 >= config.memoryPressureFullPercent;
+      seen.highEvents = pressure.highEvents;
+      if (throttled || stalled) {
+        seen.pressureSince ??= now;
+        if (trip === undefined && now - seen.pressureSince >= config.memoryPressureMs) {
+          const what = [
+            throttled ? `memory ${formatBytes(pressure.current)} above its memory.high ${formatBytes(pressure.high)}, throttled on every poll` : undefined,
+            pressure.fullAvg60 !== undefined ? `memory pressure full avg60 ${pressure.fullAvg60}%` : undefined,
+          ].filter(Boolean).join(", ");
+          trip = { kind: "memory-pressure", detail: `the launch stayed under memory pressure for ${duration(config.memoryPressureMs)} (${what}); the hub stopped the launch` };
+        }
+      } else delete seen.pressureSince;
+    }
+    if (trip === undefined) return;
+    const commandId = randomUUID();
+    await this.commit((next) => {
+      const item = next.submissions[id]!;
+      const current = item.launch!;
+      current.watchdog = { ...trip, detail: trip.detail.slice(0, 1024), detectedAt: this.stamp() };
+      // A service interruption, as the managed protocol knows it: a running controller yields at
+      // its next safe point and records nothing the operator must answer. Settling reads the watchdog.
+      current.stopRequestedAt = this.stamp();
+      current.stopReason = "service-interruption";
+      current.stopCommandId = commandId;
+      item.state = "stopping";
+      item.updatedAt = this.stamp();
+    });
+    await this.driver.appendLog?.(copy(launch), copy(this.get(id)), `graphloom: hub watchdog: ${trip.detail}`).catch(() => undefined);
   }
   private ready(s: HubSubmission): boolean {
     return (!s.eligibleAt || Date.parse(s.eligibleAt) <= this.now()) && (!this.deadlines.has(s.id) || this.deadlines.get(s.id)! <= this.monotonic());
@@ -573,6 +636,11 @@ export class Hub {
       const continuation = observation?.continuation;
       if (continuation?.kind === "complete" && observation?.status === "succeeded") { s.state = "succeeded"; return; }
       if (continuation?.kind === "terminal") { s.state = "failed"; s.blocker = continuation.cause; return; }
+      // Stopped by the watchdog (§6.3): a stop the run recorded for the operator stands; otherwise the watchdog's cause decides.
+      if (launch.watchdog !== undefined && !(continuation?.kind === "operator" && continuation.cause !== "reconciliation")) {
+        this.settleWatchdog(s, launch.watchdog, launch.stopCommandId, observation);
+        return;
+      }
       const interruptionId = launch.stopReason === "service-interruption" ? launch.stopCommandId : launch.command?.kind === "service-interruption" ? launch.command.id : undefined;
       if (interruptionId && launch.mode !== "reconcile" && continuation?.kind === "operator" && continuation.cause === "reconciliation") {
         s.state = "queued"; s.queueSequence = ++next.sequence; s.reconciliationPending = true;
@@ -614,11 +682,12 @@ export class Hub {
       }
       this.scheduleRetry(s, continuation, observation, report?.error ?? unreported);
     });
+    this.watched.delete(before.launch!.id);
     this.rememberDeadline(this.get(id));
     // A launch that ended without reporting its end (killed, or crashed) gets its log's closing line from the hub (§8).
     if (before.launch!.phase === "granted" && report === undefined && this.driver.appendLog) {
       const after = this.get(id);
-      const line = `graphloom: run ${after.runId} ${after.state}: ${memoryEnd !== undefined ? `the launch was ${memoryEnd.kind === "limit" ? "killed: " : ""}${memoryEnd.text}` : "the launch ended without reporting its end"}; the hub settled it${after.blocker ? `; blocker: ${after.blocker}` : after.eligibleAt ? `; next attempt at ${after.eligibleAt}` : ""}`;
+      const line = `graphloom: run ${after.runId} ${after.state}: ${before.launch!.watchdog !== undefined ? before.launch!.watchdog.detail : memoryEnd !== undefined ? `the launch was ${memoryEnd.kind === "limit" ? "killed: " : ""}${memoryEnd.text}` : "the launch ended without reporting its end"}; the hub settled it${after.blocker ? `; blocker: ${after.blocker}` : after.eligibleAt ? `; next attempt at ${after.eligibleAt}` : ""}`;
       await this.driver.appendLog(copy(before.launch!), copy(after), line).catch(() => undefined);
     }
   }
@@ -646,6 +715,31 @@ export class Hub {
       kind: "automatic", cause: "controller-crash", fingerprint, stateRevision: observation?.stateRevision ?? s.observation?.stateRevision ?? 0,
       ...(continuation?.notBefore ? { notBefore: continuation.notBefore } : {}),
     }, observation, end.text);
+  }
+  /**
+   * A launch the watchdog stopped (§6.3). One whose run had already stopped retryably
+   * continues as that stop says. Otherwise it is retried like a crash, from its last
+   * accepted state; stopped again for the same cause with no accepted progress between,
+   * it blocks for the operator, as a second kill at the memory limit does.
+   */
+  private settleWatchdog(s: HubSubmission, watchdog: HubLaunchWatchdog, stopCommandId: string | undefined, observation?: HubObservation): void {
+    const continuation = observation?.continuation;
+    const own = continuation?.kind === "automatic" && !(continuation.cause === "service-interruption" && continuation.interruptionCommandId === stopCommandId) ? continuation : undefined;
+    if (watchdog.kind === "owner-outlived-run" && own !== undefined) { this.scheduleRetry(s, own, observation, watchdog.detail); return; }
+    s.reconciliationPending = true;
+    const fingerprint = `${watchdog.kind}:${s.runId}`;
+    const progressed = observation !== undefined && observation.progressRevision > s.progressRevision;
+    if (s.failureFingerprint === fingerprint && !progressed) {
+      s.failureRepeats++;
+      s.lastFailure = `${watchdog.kind}: ${watchdog.detail}`.slice(0, 512);
+      s.state = "blocked";
+      const advice = watchdog.kind === "memory-pressure"
+        ? "find what holds the memory (graphloom hub inspect --panel usage), raise launchMemoryHigh in hub.json or lower the run's parallel jobs"
+        : "find why its controller does not exit (graphloom hub logs)";
+      s.blocker = `${watchdog.detail}; it happened again on its automatic retry with no accepted progress, so the hub does not retry it: ${advice}, then graphloom hub resume ${s.id}`.slice(0, 1024);
+      return;
+    }
+    this.scheduleRetry(s, { kind: "automatic", cause: "controller-crash", fingerprint, stateRevision: observation?.stateRevision ?? s.observation?.stateRevision ?? 0 }, observation, watchdog.detail);
   }
   private scheduleRetry(s: HubSubmission, continuation: Extract<HubContinuation, { kind: "automatic" }>, observation?: HubObservation, detail?: string): void {
     if (observation && observation.progressRevision > s.progressRevision) { s.failureRepeats = 0; delete s.failureFingerprint; s.progressRevision = observation.progressRevision; }

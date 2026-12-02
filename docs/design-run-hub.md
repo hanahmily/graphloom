@@ -160,7 +160,12 @@ Example configuration:
     "maxDelayMs": 1800000
   },
   "pollIntervalMs": 5000,
-  "shutdownGraceMs": 60000
+  "shutdownGraceMs": 60000,
+  "watchdog": {
+    "ownerExitGraceMs": 600000,
+    "memoryPressureMs": 600000,
+    "memoryPressureFullPercent": 50
+  }
 }
 ```
 
@@ -175,6 +180,7 @@ Two more `hub.json` settings belong to the loop evaluator child (§6.2, [loop de
 `loopEvaluatorMemory` (bytes or a size such as `512M`, at least 256M; `max` for no
 limit; default `512M`), its cgroup's `memory.max`, and `loopEvaluators` (1 to 8, default
 1), how many evaluator children run at once across all loops, the rest waiting in order.
+`watchdog` holds the launch watchdog's thresholds ([§6.3](#63-the-launch-watchdog)).
 
 ### 3.1 Status and history search
 
@@ -630,7 +636,22 @@ and create one cgroup per launch. Put the hub itself in a separate leaf. Ordinar
 descendants inherit membership even when they change process group. Use the
 cgroup's populated state to verify drainage, and its kill facility when graceful
 termination expires. Probe these capabilities before accepting runnable work;
-PID polling alone is not a supported substitute. These facilities are documented
+PID polling alone is not a supported substitute.
+
+Inside a launch, each executor job runs in a child cgroup of the launch's own,
+`<launch cgroup>/j-<uuid>`. The hub names the launch cgroup to the launch in
+`GRAPHLOOM_LAUNCH_CGROUP`; the runner uses it only when its own process is in
+that cgroup and may write its children's control files. The job's worker moves
+itself into its cgroup before it executes, so everything the job starts is in it,
+a background shell that started its own session (`setsid`, `nohup … &`) included,
+and when the job settles (success, failure, timeout, cancellation) the runner
+writes `cgroup.kill`, waits up to 5 s for the cgroup to empty, and removes it. A
+cgroup that does not empty in time stays until the launch drains, when the hub
+kills and removes the launch cgroup with any job cgroups left in it. Job cgroups
+get no controllers of their own: their memory counts against the launch's limits.
+Without a usable launch cgroup (a plain `graphloom run`) the runner falls back to
+an environment marker ([core design, "A job's processes end with
+it"](design-typescript-core.md#a-jobs-processes-end-with-it)). These facilities are documented
 in the [kernel cgroup v2 interface](https://docs.kernel.org/admin-guide/cgroup-v2.html)
 and [systemd delegation](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html#Delegate=).
 
@@ -814,6 +835,38 @@ is reported as a memory kill too, and so is a PID 1 that itself exits with
 status 137 (a shell whose last command was SIGKILLed). The basis tells the two
 apart, and a `docker run` client that was itself killed, with no exit code,
 infers nothing.
+
+### 6.3 The launch watchdog
+
+A launch the hub cannot settle holds its run slot, and blocks an idle restart onto a
+newer version, until something ends it. Two such states are recognised on each poll
+of a granted launch that has no stop requested yet:
+
+| Condition | Default | Seen as |
+| --- | --- | --- |
+| The run's state is final (`stopped`, `succeeded`, `failed`) but the launch's processes are still running | `ownerExitGraceMs`, 10 minutes | `owner-outlived-run`: a controller that did not exit after saving its final state (a cleanup step stuck in the kernel, say) |
+| The launch cgroup is under memory pressure on every poll: at or above its `memory.high` with its `memory.events` `high` count rising, or its `memory.pressure` `full avg60` at least `memoryPressureFullPercent` | `memoryPressureMs`, 10 minutes; 50 % | `memory-pressure`: a launch thrashing at its throttle, where nothing it runs makes progress |
+
+The time runs from the first poll that saw the condition and restarts when a poll does
+not (and when the hub restarts). Past it, the hub records `watchdog` on the launch
+(`kind`, `detectedAt`, `detail`), shows the detail in `hub list`, as the submission's
+blocker and on the `hub` source while the launch drains, appends `graphloom: hub
+watchdog: <detail>` to the launch's log, and requests the stop through the ordinary
+drain path: a `service-interruption` stop, then `cgroup.kill` once `shutdownGraceMs`
+passes. Settling then reads the run's state:
+
+- a run that completed or failed settles as it ended; a run whose stop waits on the
+  operator keeps that stop;
+- `owner-outlived-run` with a retryable stop of the run's own continues as that stop
+  says (its backoff, its allowance), with the watchdog's detail as the last failure;
+- otherwise the launch is retried like a crashed one, from its last accepted state
+  (`reconcile` first), under the normal allowance. Stopped again for the same cause
+  with no accepted progress between, the submission blocks with the detail and what
+  to change, as a second kill at the memory limit does (§6.2).
+
+`hub.json`'s `watchdog` sets the three thresholds; a duration of `0` turns its check
+off. Jobs whose processes are killed when they settle (§6) make both conditions rarer;
+the watchdog covers what job cleanup cannot, a controller stuck outside any job.
 
 ## 7. Automatic continuation
 

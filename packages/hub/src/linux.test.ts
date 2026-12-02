@@ -28,7 +28,12 @@ vi.mock("node:fs/promises", async (original) => {
       }
       return value;
     },
-    rmdir: async (file: string) => file.startsWith(`${cgroups.root}/`) ? actual.rm(file, { recursive: true }) : actual.rmdir(file),
+    // As the kernel does, a cgroup with child cgroups is not removed.
+    rmdir: async (file: string) => {
+      if (!file.startsWith(`${cgroups.root}/`)) return actual.rmdir(file);
+      if ((await actual.readdir(file, { withFileTypes: true }).catch(() => [])).some((entry) => entry.isDirectory())) throw Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${file}'`), { code: "EBUSY" });
+      return actual.rm(file, { recursive: true });
+    },
     writeFile: async (file: string, data: string, options?: Parameters<typeof writeFile>[2]) => {
       // A cgroup without the memory controller has no memory.* files, and none can be created.
       if (file.startsWith(`${cgroups.root}/`) && path.basename(file).startsWith("memory.") && !cgroups.memoryFiles) throw Object.assign(new Error(`ENOENT: no such file or directory, open '${file}'`), { code: "ENOENT" });
@@ -99,6 +104,24 @@ describe("Linux managed launch adapter with an emulated cgroup filesystem", () =
     f.owner();
     await eventually(async () => expect((await f.driver.inspect(f.launch, f.submission)).execution).toBe("drained"));
     await expect(readFile(path.join(launchCgroupPath(cgroups.root, f.launch.id), "cgroup.procs"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+  it("reports a live launch's memory pressure, and removes the job cgroups its runner left when the launch drains", async () => {
+    const f = await fixture(); await f.driver.probe();
+    f.launch.identity = await f.driver.prepare(f.launch, f.submission);
+    f.launch.phase = "granted"; await f.driver.grant(f.launch, f.submission);
+    await eventually(async () => expect(await readFile(f.marker, "utf8")).toContain("grant"));
+    const directory = launchCgroupPath(cgroups.root, f.launch.id);
+    await writeFile(path.join(directory, "memory.events"), "low 0\nhigh 812\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n");
+    await writeFile(path.join(directory, "memory.current"), "3930000000\n");
+    await writeFile(path.join(directory, "memory.high"), "2500000000\n");
+    await writeFile(path.join(directory, "memory.pressure"), "some avg10=97.00 avg60=96.10 avg300=90.00 total=1\nfull avg10=95.00 avg60=94.25 avg300=88.00 total=1\n");
+    expect(await f.driver.inspect(f.launch, f.submission)).toMatchObject({ execution: "live", pressure: { current: 3930000000, high: 2500000000, highEvents: 812, fullAvg60: 94.25 } });
+    // An empty job cgroup the runner could not remove (and one nested in it).
+    await mkdir(path.join(directory, `j-${randomUUID()}`, "inner"), { recursive: true });
+    await f.driver.stop(f.launch, f.submission, "pause", "stop-1");
+    f.owner();
+    await eventually(async () => expect((await f.driver.inspect(f.launch, f.submission)).execution).toBe("drained"));
+    await expect(readdir(directory)).rejects.toMatchObject({ code: "ENOENT" });
   });
   it("appends the hub's closing line to a launch's stderr log as one line", async () => {
     const f = await fixture();

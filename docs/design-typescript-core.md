@@ -341,6 +341,37 @@ confinement; each such job is then recorded in `state.hostChanges`, in `inspect`
 as `hostChange` evidence. Environment faults outside the run are the operator's: the
 supervisor reports them as a blocker with evidence.
 
+### A job's processes end with it
+
+Everything an executor job starts ends when the job settles, whether it succeeded,
+failed, timed out or was cancelled: an agent's background shell (`make e2e &`, a
+`setsid` or `nohup` process in its own session) must not keep running, and holding
+memory, after its job. The runner contains each job it starts in an executor worker:
+
+- **Under the run hub**, the job runs in a child cgroup of its launch's cgroup
+  ([run hub §6](design-run-hub.md#6-launch-containment-and-restart)). The worker
+  enters it before it executes, so no descendant escapes it by changing session or
+  process group, and settling writes `cgroup.kill` and removes the cgroup.
+- **Otherwise** (a plain `graphloom run`, a host without a delegated cgroup), the
+  job's environment carries `GRAPHLOOM_JOB_MARKER=<run>:<token>`, which the agent
+  harnesses pass on to the agent CLIs and their shells, and settling kills (SIGKILL)
+  every process of the user whose environment holds the job's marker. The limit: a
+  process that clears or replaces its environment (`env -i`, a daemon that resets
+  it) is not found. Docker containers are outside both; the runner's run-labelled
+  container cleanup covers them as before.
+
+Settling waits for this, bounded (5 s for a cgroup to empty, 5 s for a marker
+sweep), and never fails the job over it. The confined worker's pid namespace
+(above) already ended what a bubblewrap-confined job left; containment adds the
+unconfined jobs, which are most agent jobs.
+
+The run report's `sourceDirtyAfter` (the source checkout's changed, untracked and
+ignored paths after the run) is bounded the same way: it leaves out GraphLoom's own
+trees in the checkout (the run worktrees under `graphloom/` and a state root inside
+it), and a scan that does not finish within 30 s is abandoned, its `git` killed and
+released, with `sourceDirtyAfterSkipped` saying so. The state is final by then, and
+nothing may keep the controller from exiting.
+
 ### A job's own confinement
 
 **Host control sockets.** A Unix socket is reached through the filesystem, not the network

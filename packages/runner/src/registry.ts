@@ -41,6 +41,7 @@ import { digestExecutorSource } from "./digest.js";
 import type { HostSocketGroup } from "./host-sockets.js";
 import { withDockerConfinement, type DockerSandboxOptions } from "./sandbox-docker.js";
 import { assertSandboxSupported, packageClosure, packageRootOf, sandboxNodeArgs } from "./sandbox.js";
+import { LAUNCH_CGROUP_ENV, openJobContainment, usableLaunchCgroup } from "./job-containment.js";
 import type { ExecutorDescriptor, ExecutorSourceOverride, JobContext, JobEvidenceItem, JobResult, Runner } from "./types.js";
 
 /** Qualified ids under this namespace belong to GraphLoom built-in packages. */
@@ -797,9 +798,16 @@ export function createChildExecutorRunner(
           ...(late?.evidence !== undefined && late.status !== "ok" ? { evidence: late.evidence } : {}),
         };
       };
+      // Everything the job starts, background shells in their own sessions included, ends when it settles.
+      const containment = await openJobContainment(ctx.runId, { cgroupParent: await usableLaunchCgroup() });
+      {
+        const { [LAUNCH_CGROUP_ENV]: _launchCgroup, ...jobEnv } = launch.env;
+        void _launchCgroup;
+        launch = { ...launch, ...containment.wrap(launch.command, launch.args), env: { ...jobEnv, ...containment.env } };
+      }
       return await new Promise<JobResult>((resolve) => {
         if (ctx.signal?.aborted) {
-          resolve(failed("executor cancelled before start"));
+          void containment.end().then(() => resolve(failed("executor cancelled before start")));
           return;
         }
         const confinedLaunch = "infoFd" in launch;
@@ -837,7 +845,9 @@ export function createChildExecutorRunner(
           clearTimeout(graceTimer);
           ctx.signal?.removeEventListener("abort", onAbort);
           child.stdin.end();
-          const settle = () => resolve(redactCredentials(result, options.credentials));
+          const settle = () => {
+            void containment.end().then(() => resolve(redactCredentials(result, options.credentials)));
+          };
           const gone = () => child.exitCode !== null || child.signalCode !== null;
           if (!executing || gone()) {
             child.kill("SIGKILL");

@@ -12,6 +12,7 @@ import type { HubServiceConfig } from "./hub-config.js";
 import { hubLaunchEnvironment } from "./hub-environment.js";
 import { boundedText, verifyHubInput, verifyHubTaskInput } from "./hub-input.js";
 import { createCliRunner } from "./cli-runner.js";
+import { LAUNCH_CGROUP_ENV } from "@graphloom/runner";
 import { loadRunnerConfig } from "./runner-config.js";
 import type { OwnedMonitorResult } from "./hub-observe.js";
 import { observeInitialization } from "./hub-initialization.js";
@@ -81,7 +82,9 @@ export function createHubRuntime(config: HubServiceConfig, wake: () => void): { 
       }
       // Before the child starts: an accepted --update-plugin moves the run's private plugin link.
       await preparePluginLink(launch, submission);
-      return { ...command, args: [...command.args, "__hub-managed", config.directory, submission.id], cwd: config.directory, env: hubLaunchEnvironment(process.env, config) };
+      return { ...command, args: [...command.args, "__hub-managed", config.directory, submission.id], cwd: config.directory,
+        // The launch's own cgroup: the runner starts each job in a child cgroup of it and kills that when the job settles.
+        env: { ...hubLaunchEnvironment(process.env, config), [LAUNCH_CGROUP_ENV]: launchCgroupPath(config.cgroupRoot, launch.id) } };
     },
   });
   return { driver, cache, async monitor(submission) {

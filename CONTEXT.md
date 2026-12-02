@@ -87,6 +87,14 @@ _Avoid_: Optional stage
 One bounded agent or command execution requested during normal operation or recovery.
 _Avoid_: Stage
 
+**Job containment**:
+What makes everything a job started end when the job settles: a child cgroup of
+the hub launch's cgroup, or, without one, an environment marker the runner sweeps for.
+
+**Launch watchdog**:
+The hub's check that stops a launch whose controller outlives its run's final
+state, or whose cgroup stays under memory pressure, through the ordinary drain path.
+
 **Observation**:
 A recorded result of executing a job or inspecting its inputs and outputs.
 An observation alone does not establish accepted progress.

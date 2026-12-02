@@ -59,3 +59,12 @@ export {
   type BuiltinExecutorPackage,
   type BuiltinExecutorRunnerOptions,
 } from "./builtin.js";
+export {
+  JOB_MARKER_ENV,
+  LAUNCH_CGROUP_ENV,
+  openJobContainment,
+  sweepJobLeftovers,
+  usableLaunchCgroup,
+  type JobContainment,
+  type JobContainmentEnd,
+} from "./job-containment.js";

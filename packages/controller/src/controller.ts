@@ -113,7 +113,8 @@ import { classifyStop, decideResume, FINAL_STOP_HELD_REMEDY, resumeView, stopMar
 import {
   assertWorktreeMatches,
   createRunWorktree,
-  listDirtyPaths,
+  scanSourceDirtyPaths,
+  type SourceScan,
 } from "./worktree.js";
 
 /** Where a supervisor's transcripts live, and the logical session it continues on another harness. */
@@ -346,6 +347,8 @@ export interface RunReport {
   bundlePath: string;
   sourceDirtyBefore: string[];
   sourceDirtyAfter: string[];
+  /** Why `sourceDirtyAfter` is empty without a scan: the bounded scan timed out or failed. */
+  sourceDirtyAfterSkipped?: string;
   stateDir: string;
   /** The gate in `run` (docs/design-graph-rehearsal.md §3.5): whether (and how) this run was rehearsed before it was intaken. Absent for runs intaken un-gated. */
   rehearsalGate?: IntakePin["rehearsalGate"];
@@ -505,7 +508,7 @@ export function createController(): Controller {
         const existing = stateExists ? await loadRunState(intakeDir) : undefined;
         if (existing !== undefined) {
           if (request.managed === undefined) throw new Error(`run ${runId} already exists; resume it instead`);
-          return toReport(existing, await listDirtyPaths(existing.intake.repoPath));
+          return toReport(existing, await reportScan(existing));
         }
         const activeVersion = `${intake.bundle.graphId}@${intake.bundle.version}`;
 
@@ -561,7 +564,7 @@ export function createController(): Controller {
           );
 
           if (manifestRepository(intake.bundle.manifestRaw) === "none") await createPrivateRepository(intake.repoPath);
-          const sourceDirtyBefore = await listDirtyPaths(intake.repoPath);
+          const sourceDirtyBefore = (await scanSourceDirtyPaths(intake.repoPath, { exclude: [stateRoot] })).paths;
           const { worktreePath, branchName } = await createRunWorktree(
             intake.repoPath,
             runId,
@@ -628,8 +631,8 @@ export function createController(): Controller {
             }),
           });
 
-          const sourceDirtyAfter = await listDirtyPaths(intake.repoPath);
-          return toReport(state, sourceDirtyAfter);
+          // Bounded: the state is final, and the controller must exit whatever the checkout's scan does.
+          return toReport(state, await reportScan(state));
         } finally {
           await clearStopRequest(session.stateDir);
           await supervisor?.close?.().catch(() => undefined);
@@ -729,7 +732,7 @@ export function createController(): Controller {
       if (request.upgrade === undefined && (state.status === "succeeded" || state.status === "failed")) {
         // A crash after the finished state was saved can leave them behind.
         await wipeAgentSessions(state);
-        return toReport(state, await listDirtyPaths(state.intake.repoPath));
+        return toReport(state, await reportScan(state));
       }
 
       // Claim the run under the exec lock, then release before the loop
@@ -1094,7 +1097,7 @@ export function createController(): Controller {
 
       if (state.status !== "running" || !session) {
         await settleManagedCommand();
-        return toReport(state, await listDirtyPaths(state.intake.repoPath));
+        return toReport(state, await reportScan(state));
       }
 
       try {
@@ -1122,7 +1125,7 @@ export function createController(): Controller {
           };
           await saveRunState(state);
           await settleManagedCommand();
-          return toReport(state, await listDirtyPaths(state.intake.repoPath));
+          return toReport(state, await reportScan(state));
         }
         try {
           assertDefinitionMatchesPin(described.value, pluginUpdate !== undefined ? { ...state.intake, bundle: pluginUpdate } : state.intake);
@@ -1140,7 +1143,7 @@ export function createController(): Controller {
           };
           await saveRunState(state);
           await settleManagedCommand();
-          return toReport(state, await listDirtyPaths(state.intake.repoPath));
+          return toReport(state, await reportScan(state));
         }
         const executorCheck = await verifyExecutorCatalog(state, request.runner, request.updateExecutors === true).catch(
           (err: unknown) => ({ blocker: `executor catalog unreadable: ${err instanceof Error ? err.message : String(err)}` }),
@@ -1149,7 +1152,7 @@ export function createController(): Controller {
           state = { ...state, status: "stopped", stopReason: "executor pin mismatch", blocker: executorCheck.blocker };
           await saveRunState(state);
           await settleManagedCommand();
-          return toReport(state, await listDirtyPaths(state.intake.repoPath));
+          return toReport(state, await reportScan(state));
         }
         const executorUpdate: { catalog: ExecutorCatalogEntry[]; repins: ExecutorRepin[] } | undefined = executorCheck;
 
@@ -1168,7 +1171,7 @@ export function createController(): Controller {
           };
           await saveRunState(state);
           await settleManagedCommand();
-          return toReport(state, await listDirtyPaths(state.intake.repoPath));
+          return toReport(state, await reportScan(state));
         }
 
         const revisionBridge = { current: state.stateRevision };
@@ -1271,7 +1274,7 @@ export function createController(): Controller {
               : {}),
           }),
         });
-        return toReport(state, await listDirtyPaths(state.intake.repoPath));
+        return toReport(state, await reportScan(state));
       } finally {
         await clearStopRequest(stateDir);
         await request.supervisor?.close?.().catch(() => undefined);
@@ -1892,7 +1895,12 @@ function assertDefinitionUnchanged(live: GraphDefinition, pinned: GraphDefinitio
   }
 }
 
-function toReport(state: DurableRunState, sourceDirtyAfter: string[]): RunReport {
+/** The source checkout's dirty paths for a run report: bounded, and without GraphLoom's own trees in it. */
+function reportScan(state: DurableRunState): Promise<SourceScan> {
+  return scanSourceDirtyPaths(state.intake.repoPath, { exclude: [path.dirname(state.stateDir)] });
+}
+
+function toReport(state: DurableRunState, scan: SourceScan): RunReport {
   const report: RunReport = {
     runId: state.runId,
     status: state.status,
@@ -1903,7 +1911,8 @@ function toReport(state: DurableRunState, sourceDirtyAfter: string[]): RunReport
     pinnedHead: state.intake.pinnedHead,
     bundlePath: state.intake.bundle.bundlePath,
     sourceDirtyBefore: state.sourceDirtyBefore,
-    sourceDirtyAfter,
+    sourceDirtyAfter: scan.paths,
+    ...(scan.skipped !== undefined ? { sourceDirtyAfterSkipped: scan.skipped } : {}),
     stateDir: state.stateDir,
   };
   if (state.stopReason !== undefined) {

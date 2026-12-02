@@ -1030,3 +1030,120 @@ describe("a launch the OOM killer ended (docs/design-run-hub.md §6.2)", () => {
     expect(quiet.hub.inspect(b.id).lastFailure).toBe("controller-crash: the launch ended without reporting its end (killed or crashed)");
   });
 });
+
+describe("the launch watchdog (docs/design-run-hub.md §6.3)", () => {
+  /** As the real driver does, a killed launch still reports the run state its controller saved. */
+  const keepStateOnKill = (driver: FakeDriver) => {
+    driver.kill = async (launch: HubLaunch) => {
+      const observed = driver.executions.get(launch.id)?.observation;
+      driver.executions.set(launch.id, { execution: "drained", ownerGone: true, externalStopped: true, ...(observed !== undefined ? { observation: observed } : {}) });
+    };
+  };
+  it("stops a launch whose run is final but whose controller does not exit, and settles it as the run's own stop says", async () => {
+    const f = await fixture();
+    keepStateOnKill(f.driver);
+    const s = await accepted(f.hub);
+    await f.hub.tick();
+    const launch = f.hub.inspect(s.id).launch!;
+    // The run saved a retryable stop, but its controller is stuck (an exit-time scan in D state).
+    f.driver.observe(f.hub.inspect(s.id), observation(retry()));
+    await f.hub.tick();
+    f.advance(599_000);
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id).launch?.watchdog).toBeUndefined();
+    expect(f.driver.stops).toEqual([]);
+    f.advance(1_000);
+    await f.hub.tick();
+    const stopping = f.hub.inspect(s.id);
+    expect(stopping.state).toBe("stopping");
+    expect(stopping.launch).toMatchObject({ stopReason: "service-interruption", watchdog: { kind: "owner-outlived-run", detail: expect.stringMatching(/the run is stopped, but its launch was still running 10m later/) } });
+    expect(f.driver.stops).toContain(launch.id);
+    expect(f.driver.logs.some((line) => line.startsWith("graphloom: hub watchdog: the run is stopped"))).toBe(true);
+    // shutdownGraceMs (0 here) passes: the drain path kills the launch; the next poll settles it.
+    await f.hub.tick();
+    await f.hub.tick();
+    const settled = f.hub.inspect(s.id);
+    expect(settled.launch).toBeUndefined();
+    expect(settled.state).toBe("waiting");
+    expect(settled.lastFailure).toMatch(/^transient-provider: the run is stopped, but its launch was still running/);
+    expect(f.driver.logs.at(-1)).toMatch(/the run is stopped, but its launch was still running 10m later.*the hub settled it/);
+  });
+
+  it("settles a succeeded run whose controller hung as succeeded", async () => {
+    const f = await fixture();
+    keepStateOnKill(f.driver);
+    const s = await accepted(f.hub);
+    await f.hub.tick();
+    f.driver.observe(f.hub.inspect(s.id), observation({ kind: "complete" }));
+    await f.hub.tick();
+    f.advance(600_000);
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id).launch?.watchdog?.kind).toBe("owner-outlived-run");
+    await f.hub.tick();
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id).state).toBe("succeeded");
+  });
+
+  it("leaves a running run alone, and a final run whose controller exits within the grace", async () => {
+    const f = await fixture();
+    const s = await accepted(f.hub);
+    await f.hub.tick();
+    f.driver.observe(f.hub.inspect(s.id), { protocolVersion: 1, observedAt: new Date(0).toISOString(), stateRevision: 1, progressRevision: 0, status: "running" });
+    for (let i = 0; i < 5; i++) { f.advance(600_000); await f.hub.tick(); }
+    expect(f.hub.inspect(s.id).state).toBe("running");
+    expect(f.driver.stops).toEqual([]);
+  });
+
+  it("stops a launch stuck above memory.high, retries it once, and blocks when it happens again without progress", async () => {
+    const f = await fixture();
+    keepStateOnKill(f.driver);
+    const s = await accepted(f.hub);
+    await f.hub.tick();
+    const running: HubObservation = { protocolVersion: 1, observedAt: new Date(0).toISOString(), stateRevision: 1, progressRevision: 0, status: "running" };
+    let events = 100;
+    const thrash = (id: string) => {
+      events += 50;
+      f.driver.executions.set(id, { execution: "live", ownerGone: false, externalStopped: false, observation: running, pressure: { current: 3_900_000_000, high: 2_500_000_000, highEvents: events, fullAvg60: 12 } });
+    };
+    thrash(f.hub.inspect(s.id).launch!.id);
+    await f.hub.tick();
+    // Throttled but recovering (no new high events) resets the clock.
+    f.advance(300_000);
+    f.driver.executions.set(f.hub.inspect(s.id).launch!.id, { execution: "live", ownerGone: false, externalStopped: false, observation: running, pressure: { current: 1_000_000_000, high: 2_500_000_000, highEvents: events, fullAvg60: 0 } });
+    await f.hub.tick();
+    for (let i = 0; i < 10; i++) { thrash(f.hub.inspect(s.id).launch!.id); f.advance(60_000); await f.hub.tick(); }
+    expect(f.hub.inspect(s.id).launch?.watchdog).toBeUndefined();
+    thrash(f.hub.inspect(s.id).launch!.id); f.advance(60_000); await f.hub.tick();
+    expect(f.hub.inspect(s.id).launch?.watchdog).toMatchObject({ kind: "memory-pressure", detail: expect.stringMatching(/memory 3\.6 GiB above its memory\.high 2\.3 GiB/) });
+    expect(f.hub.list().submissions[0]!.state).toBe("stopping");
+    // The controller does not answer; the drain kills the launch (it records no stop of its own).
+    await f.hub.tick(); await f.hub.tick();
+    const retried = f.hub.inspect(s.id);
+    expect(retried.state).toBe("waiting");
+    expect(retried.reconciliationPending).toBe(true);
+    expect(retried.lastFailure).toMatch(/^controller-crash: the launch stayed under memory pressure/);
+    f.advance(1_000);
+    await f.hub.tick();
+    const second = f.hub.inspect(s.id);
+    expect(second.launch?.mode).toBe("reconcile");
+    for (let i = 0; i < 12; i++) { thrash(f.hub.inspect(s.id).launch!.id); f.advance(60_000); await f.hub.tick(); }
+    await f.hub.tick(); await f.hub.tick();
+    const blocked = f.hub.inspect(s.id);
+    expect(blocked.state).toBe("blocked");
+    expect(blocked.blocker).toMatch(/memory pressure.*happened again on its automatic retry with no accepted progress/);
+  });
+
+  it("can be turned off", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "graphloom-hub-"));
+    folders.push(directory);
+    const driver = new FakeDriver();
+    let mono = 0;
+    const hub = await openHub({ directory, driver, autoPoll: false, monotonic: () => mono, random: () => 0, config: { maxConcurrentRuns: 1, shutdownGraceMs: 0, watchdog: { ownerExitGraceMs: 0, memoryPressureMs: 0, memoryPressureFullPercent: 50 } } });
+    hubs.push(hub);
+    const s = await accepted(hub);
+    await hub.tick();
+    driver.observe(hub.inspect(s.id), observation(retry()));
+    for (let i = 0; i < 5; i++) { mono += 3_600_000; await hub.tick(); }
+    expect(hub.inspect(s.id).state).toBe("running");
+  });
+});

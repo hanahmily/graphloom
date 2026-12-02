@@ -14,6 +14,30 @@ export interface HubConfig {
   retry: HubRetryPolicy;
   pollIntervalMs: number;
   shutdownGraceMs: number;
+  /** The launch watchdog's thresholds (docs/design-run-hub.md §6.3); absent: the defaults. */
+  watchdog?: HubWatchdogConfig;
+}
+/**
+ * When the hub stops a launch on its own (docs/design-run-hub.md §6.3). A duration
+ * of 0 turns that check off.
+ */
+export interface HubWatchdogConfig {
+  /** How long a launch's processes may outlive its run's final state (stopped, succeeded, failed). Default 10 minutes. */
+  ownerExitGraceMs: number;
+  /** How long a launch cgroup may stay under memory pressure (see below) before the hub stops it. Default 10 minutes. */
+  memoryPressureMs: number;
+  /**
+   * A poll counts as under pressure when the cgroup is at or above `memory.high` and its
+   * `memory.events` `high` count rose since the last poll, or when its `memory.pressure`
+   * `full avg60` is at least this percentage. Default 50.
+   */
+  memoryPressureFullPercent: number;
+}
+/** Why the hub's watchdog stopped a launch, and what it saw. */
+export interface HubLaunchWatchdog {
+  kind: "owner-outlived-run" | "memory-pressure";
+  detectedAt: string;
+  detail: string;
 }
 export type HubAutomaticCause = "provider-cooldown" | "executor-retry" | "transient-provider" | "transient-launch" | "controller-crash" | "service-interruption" | "initialization-failed";
 export type HubOperatorCause = "approval" | "authority" | "budget" | "pin-drift" | "question" | "reconciliation" | "unknown" | "operator-stop";
@@ -206,6 +230,8 @@ export interface HubLaunch {
   stopRequestedAt?: string;
   stopReason?: "pause" | "cancel" | "service-interruption";
   stopCommandId?: string;
+  /** Set when the hub's watchdog requested this launch's stop (docs/design-run-hub.md §6.3). */
+  watchdog?: HubLaunchWatchdog;
 }
 /**
  * What a finished launch's cgroup recorded about memory when the launch drained
