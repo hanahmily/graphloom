@@ -1120,17 +1120,41 @@ describe("the launch watchdog (docs/design-run-hub.md §6.3)", () => {
     await f.hub.tick(); await f.hub.tick();
     const retried = f.hub.inspect(s.id);
     expect(retried.state).toBe("waiting");
-    expect(retried.reconciliationPending).toBe(true);
+    expect(retried.reconciliationPending).toBeUndefined();
     expect(retried.lastFailure).toMatch(/^controller-crash: the launch stayed under memory pressure/);
     f.advance(1_000);
     await f.hub.tick();
     const second = f.hub.inspect(s.id);
-    expect(second.launch?.mode).toBe("reconcile");
+    expect(second.launch).toMatchObject({ mode: "resume", automatic: true });
     for (let i = 0; i < 12; i++) { thrash(f.hub.inspect(s.id).launch!.id); f.advance(60_000); await f.hub.tick(); }
     await f.hub.tick(); await f.hub.tick();
     const blocked = f.hub.inspect(s.id);
     expect(blocked.state).toBe("blocked");
     expect(blocked.blocker).toMatch(/memory pressure.*happened again on its automatic retry with no accepted progress/);
+  });
+
+  it("resumes a run that yielded to the watchdog's stop, and blocks when the resumed run is stopped again without progress", async () => {
+    const f = await fixture();
+    const s = await accepted(f.hub);
+    await f.hub.tick();
+    const running: HubObservation = { protocolVersion: 1, observedAt: new Date(0).toISOString(), stateRevision: 1, progressRevision: 0, status: "running" };
+    const stalled = () => f.driver.executions.set(f.hub.inspect(s.id).launch!.id, { execution: "live", ownerGone: false, externalStopped: false, observation: running, pressure: { highEvents: 1, fullAvg60: 90 } });
+    const trip = async () => { stalled(); await f.hub.tick(); f.advance(600_000); stalled(); await f.hub.tick(); };
+    await trip();
+    const stopId = f.hub.inspect(s.id).launch!.stopCommandId!;
+    // The controller answers the stop: it records the hub's interruption and exits.
+    const yielded: HubObservation = { protocolVersion: 1, observedAt: new Date(0).toISOString(), stateRevision: 2, progressRevision: 0, status: "stopped", continuation: { kind: "automatic", cause: "service-interruption", fingerprint: "yield-2", stateRevision: 2, interruptionCommandId: stopId } };
+    f.driver.executions.set(f.hub.inspect(s.id).launch!.id, { execution: "drained", ownerGone: true, externalStopped: true, observation: yielded });
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id)).toMatchObject({ state: "waiting", failureFingerprint: `memory-pressure:${s.runId}` });
+    f.advance(1_000);
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id).launch).toMatchObject({ mode: "resume", automatic: true, continuationFingerprint: "yield-2" });
+    // The resumed run makes no progress and stalls again.
+    await trip();
+    f.driver.executions.set(f.hub.inspect(s.id).launch!.id, { execution: "drained", ownerGone: true, externalStopped: true, observation: { ...yielded, stateRevision: 3, continuation: { ...yielded.continuation!, stateRevision: 3, interruptionCommandId: f.hub.inspect(s.id).launch!.stopCommandId! } as HubContinuation } });
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id)).toMatchObject({ state: "blocked", blocker: expect.stringMatching(/happened again on its automatic retry/) });
   });
 
   it("can be turned off", async () => {

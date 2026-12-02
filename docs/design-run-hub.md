@@ -859,8 +859,10 @@ passes. Settling then reads the run's state:
   operator keeps that stop;
 - `owner-outlived-run` with a retryable stop of the run's own continues as that stop
   says (its backoff, its allowance), with the watchdog's detail as the last failure;
-- otherwise the launch is retried like a crashed one, from its last accepted state
-  (`reconcile` first), under the normal allowance. Stopped again for the same cause
+- otherwise the launch is retried like a crashed one, under the normal allowance: the
+  run resumes from its last accepted state (a yield it recorded for the stop, or a
+  killed controller's `running` state), as after a kill at the memory limit; only a
+  run the hub could not observe reconciles first. Stopped again for the same cause
   with no accepted progress between, the submission blocks with the detail and what
   to change, as a second kill at the memory limit does (§6.2).
 

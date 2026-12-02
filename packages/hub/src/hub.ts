@@ -719,14 +719,17 @@ export class Hub {
   /**
    * A launch the watchdog stopped (§6.3). One whose run had already stopped retryably
    * continues as that stop says. Otherwise it is retried like a crash, from its last
-   * accepted state; stopped again for the same cause with no accepted progress between,
+   * accepted state (resumed directly, as after a kill at the memory limit); stopped again for the same cause with no accepted progress between,
    * it blocks for the operator, as a second kill at the memory limit does.
    */
   private settleWatchdog(s: HubSubmission, watchdog: HubLaunchWatchdog, stopCommandId: string | undefined, observation?: HubObservation): void {
     const continuation = observation?.continuation;
     const own = continuation?.kind === "automatic" && !(continuation.cause === "service-interruption" && continuation.interruptionCommandId === stopCommandId) ? continuation : undefined;
     if (watchdog.kind === "owner-outlived-run" && own !== undefined) { this.scheduleRetry(s, own, observation, watchdog.detail); return; }
-    s.reconciliationPending = true;
+    // As after a kill at the memory limit (settleMemory): the run's state says how it stopped (a yield it recorded,
+    // or `running` for a killed controller, which resumes as from a crash), so only an unobserved run reconciles first.
+    // A reconcile-only launch between would also replace the watchdog's fingerprint before it could repeat.
+    if (!observation) s.reconciliationPending = true;
     const fingerprint = `${watchdog.kind}:${s.runId}`;
     const progressed = observation !== undefined && observation.progressRevision > s.progressRevision;
     if (s.failureFingerprint === fingerprint && !progressed) {
