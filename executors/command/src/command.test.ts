@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -355,6 +355,20 @@ describe("a failing check's output and artifacts", () => {
     const [quiet] = outcomes(await executor.execute({ commands: [{ id: "quiet", argv: ["sh", "-c", 'ls -A "$GRAPHLOOM_ARTIFACT_DIR"; exit 1'] }] }, ctx));
     expect(quiet).toMatchObject({ exitCode: 1, stdoutTail: "" });
     expect(quiet!.artifacts).toBeUndefined();
+  });
+
+  it("reads and removes nothing through an artifact directory the command replaced with a link", async () => {
+    const victim = path.join(dir, "victim");
+    await mkdir(victim);
+    await writeFile(path.join(victim, "keep.txt"), "important\n");
+    await symlink("keep.txt", path.join(victim, "keep-link"));
+    const [swap] = outcomes(
+      await executor.execute({ commands: [{ id: "swap", argv: ["sh", "-c", `rmdir "$GRAPHLOOM_ARTIFACT_DIR"; ln -s ${victim} "$GRAPHLOOM_ARTIFACT_DIR"`] }] }, ctx),
+    );
+    expect(swap!.artifacts).toMatchObject({ files: [], unreadable: expect.stringContaining("symbolic link") });
+    expect(await readFile(path.join(victim, "keep.txt"), "utf8")).toBe("important\n");
+    expect((await lstat(path.join(victim, "keep-link"))).isSymbolicLink()).toBe(true);
+    await expect(lstat(swap!.artifacts!.dir)).rejects.toThrow();
   });
 
   it("refuses an input that sets the artifact directory itself", () => {

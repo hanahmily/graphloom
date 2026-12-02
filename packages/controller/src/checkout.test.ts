@@ -799,6 +799,9 @@ describe("checkout file modes", () => {
       const head = (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: dir })).stdout.trim();
       await mkdir(path.join(dir, "agents", "mock"), { recursive: true });
       await writeFile(path.join(dir, "agents", "mock", "agent.py"), "print('hi')\n");
+      // A name that starts with two dots is still inside the checkout.
+      await mkdir(path.join(dir, "..cache"));
+      await writeFile(path.join(dir, "..cache", "entry"), "x\n");
       const job: JobSpec & { checkout: CheckoutSpec } = {
         stageId: "fix",
         kind: "command",
@@ -832,6 +835,8 @@ describe("checkout file modes", () => {
       expect(modes.get("./agents")).toBe("755");
       expect(modes.get("./agents/mock")).toBe("755");
       expect(modes.get("./agents/mock/agent.py")).toBe("644");
+      expect(modes.get("./..cache")).toBe("755");
+      expect(modes.get("./..cache/entry")).toBe("644");
       expect(modes.get("./supplied/deep")).toBe("755");
       expect(modes.get("./supplied/deep/proof.txt")).toBe("644");
       // Only the checkout is opened up: the run's checkouts directory and its state directory keep mode 0700.

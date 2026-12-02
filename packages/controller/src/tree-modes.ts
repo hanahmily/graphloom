@@ -30,7 +30,7 @@ export function checkoutFileMode(mode: number): number {
 export async function mkdirCheckout(root: string, dir: string): Promise<void> {
   const rel = path.relative(root, dir);
   if (rel === "") return;
-  if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error(`${dir} is not inside ${root}`);
+  if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new Error(`${dir} is not inside ${root}`);
   let current = root;
   for (const part of rel.split(path.sep)) {
     current = path.join(current, part);

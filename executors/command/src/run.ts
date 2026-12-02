@@ -3,7 +3,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, open, readdir, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rm, unlink } from "node:fs/promises";
 import path from "node:path";
 import {
   BUILTIN_COMMAND_EXECUTOR_ID,
@@ -523,6 +523,14 @@ async function runCommand(spec: CommandSpec, extraEnv: Record<string, string>, c
  * stays is what the evidence cites. Undefined, and the directory removed, when the command saved nothing.
  */
 async function keepArtifacts(dir: string): Promise<CommandArtifacts | undefined> {
+  // A command that replaced its directory with a link (or anything else) gets nothing kept, and nothing is read or
+  // removed through the link: only the link itself goes.
+  const root = await lstat(dir).catch(() => undefined);
+  if (root === undefined) return undefined;
+  if (!root.isDirectory()) {
+    await unlink(dir).catch(() => undefined);
+    return { dir, files: [], unreadable: `the command replaced its artifact directory with ${root.isSymbolicLink() ? "a symbolic link" : "a file"}; nothing was kept` };
+  }
   const found: Array<{ rel: string; bytes: number }> = [];
   const drop: string[] = [];
   const walk = async (rel: string): Promise<void> => {
@@ -555,7 +563,8 @@ async function keepArtifacts(dir: string): Promise<CommandArtifacts | undefined>
     if (text !== undefined) tails += Buffer.byteLength(text.text);
     files.push({ path: rel, bytes, sha256, ...(text !== undefined ? { tail: text.text, ...(text.truncated ? { truncated: true } : {}) } : {}) });
   }
-  for (const rel of drop) await rm(path.join(dir, rel), { recursive: true, force: true });
+  // Never a directory (the walk descends those): unlink removes a link itself, not what it points at.
+  for (const rel of drop) await unlink(path.join(dir, rel)).catch(() => undefined);
   return { dir, files, ...(drop.length > 0 ? { dropped: drop.length } : {}) };
 }
 
