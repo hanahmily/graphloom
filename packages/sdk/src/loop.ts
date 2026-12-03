@@ -17,11 +17,16 @@ export interface LoopCandidatesInput {
 export interface LoopRead { id: string; executor: string; input: Record<string, unknown> }
 export interface LoopReadResult { id: string; ok: boolean; output?: unknown; error?: string }
 export interface LoopCandidate { key: string; taskArgs: string[]; observedState?: string }
+/**
+ * A subject the hook looked at and does not offer this tick, with its reason (docs/design-loop.md section 14.2). The loop
+ * records it as a skip decision and never starts it; the bundle owns what the reason says.
+ */
+export interface LoopSkipped { key: string; reason: string }
 
 export type LoopCandidatesReply =
   | { refused: string }
   | { reads: LoopRead[] }
-  | { candidates: LoopCandidate[] };
+  | { candidates: LoopCandidate[]; skipped?: LoopSkipped[] };
 
 export interface LoopReplyLimits { maxReadsPerRound: number; maxCandidates: number }
 
@@ -35,6 +40,8 @@ export class LoopReplyError extends Error {
 const KEY = /^[A-Za-z0-9:._#/@-]{1,200}$/;
 const MAX_TASK_ARGS = 16;
 const MAX_TASK_ARG_LENGTH = 512;
+/** The longest reason a skipped subject may carry. */
+export const MAX_LOOP_SKIP_REASON = 512;
 
 function plain(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -81,13 +88,27 @@ function validateCandidate(candidate: unknown, index: number, keys: Set<string>)
   if (candidate.observedState !== undefined && typeof candidate.observedState !== "string") throw new LoopReplyError(`${where}: observedState must be a string`);
 }
 
+function validateSkipped(skipped: unknown, index: number, keys: Set<string>, candidates: Set<string>): void {
+  const where = `skipped[${index}]`;
+  if (!plain(skipped)) throw new LoopReplyError(`${where}: must be an object`);
+  extras(where, skipped, ["key", "reason"]);
+  if (typeof skipped.key !== "string" || !KEY.test(skipped.key)) throw new LoopReplyError(`${where}: key must be 1 to 200 characters from [A-Za-z0-9:._#/@-]`);
+  if (keys.has(skipped.key)) throw new LoopReplyError(`${where}: duplicate skipped key ${JSON.stringify(skipped.key)}`);
+  if (candidates.has(skipped.key)) throw new LoopReplyError(`${where}: key ${JSON.stringify(skipped.key)} is also a candidate`);
+  keys.add(skipped.key);
+  if (typeof skipped.reason !== "string" || skipped.reason === "" || skipped.reason.length > MAX_LOOP_SKIP_REASON) throw new LoopReplyError(`${where}: reason must be a string of 1 to ${MAX_LOOP_SKIP_REASON} characters`);
+  noNul(where, "reason", skipped.reason);
+  if (/[\r\n]/.test(skipped.reason)) throw new LoopReplyError(`${where}: reason must be a single line`);
+}
+
 /** Check a hook reply; returns it typed, or throws a LoopReplyError naming the rule. */
 export function validateLoopReply(reply: unknown, limits: LoopReplyLimits): LoopCandidatesReply {
   if (!plain(reply)) throw new LoopReplyError("reply must be an object");
-  extras("reply", reply, ["refused", "reads", "candidates"]);
+  extras("reply", reply, ["refused", "reads", "candidates", "skipped"]);
   const present = ["refused", "reads", "candidates"].filter((name) => reply[name] !== undefined);
   if (present.length > 1) throw new LoopReplyError(`reply must have exactly one of refused, reads, candidates; got ${present.join(", ")}`);
   if (present.length === 0) throw new LoopReplyError("reply must have one of refused, reads, candidates");
+  if (reply.skipped !== undefined && reply.candidates === undefined) throw new LoopReplyError("skipped is allowed only beside candidates");
   if (reply.refused !== undefined) {
     if (typeof reply.refused !== "string" || reply.refused === "") throw new LoopReplyError("refused must be a non-empty string");
     if (reply.refused.includes("\0")) throw new LoopReplyError("refused must not contain a NUL character");
@@ -102,6 +123,12 @@ export function validateLoopReply(reply: unknown, limits: LoopReplyLimits): Loop
     if (reply.candidates.length > limits.maxCandidates) throw new LoopReplyError(`candidates has more than ${limits.maxCandidates} entries`);
     const keys = new Set<string>();
     reply.candidates.forEach((c, i) => validateCandidate(c, i, keys));
+    if (reply.skipped !== undefined) {
+      if (!Array.isArray(reply.skipped)) throw new LoopReplyError("skipped must be an array");
+      if (reply.skipped.length > limits.maxCandidates) throw new LoopReplyError(`skipped has more than ${limits.maxCandidates} entries`);
+      const skippedKeys = new Set<string>();
+      reply.skipped.forEach((s, i) => validateSkipped(s, i, skippedKeys, keys));
+    }
   }
   return reply as LoopCandidatesReply;
 }

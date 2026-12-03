@@ -16,6 +16,12 @@ export interface FakeIssue {
   body?: string;
   milestone?: number | null;
   updatedAt?: string;
+  /** Creation time; "2026-09-01T00:00:00Z" when absent. */
+  createdAt?: string;
+  /** Issues of this repository that block this one (GraphQL `blockedBy`); their state is read from `issues`, open when unknown. */
+  blockedBy?: number[];
+  /** Issues of this repository that are its sub-issues (GraphQL `subIssues`). */
+  subIssues?: number[];
 }
 
 export interface FakeComment {
@@ -115,6 +121,8 @@ export interface FakeMilestone {
   number: number;
   title: string;
   state: "open" | "closed";
+  /** Due date (GraphQL `dueOn`, REST `due_on`); none when absent. */
+  dueOn?: string | null;
 }
 
 export interface FakeFile {
@@ -158,6 +166,8 @@ export interface FakeGitHub {
   files: FakeFile[];
   /** Answer the next N requests with a primary rate-limit 403. */
   rateLimitNext(count: number, resetInSeconds: number): void;
+  /** Answer the next N GraphQL requests with a GraphQL error (no data), as GitHub does when a query fails. */
+  graphqlErrorNext(count: number): void;
   /** Apply the next write, then drop the connection before responding. */
   dropAfterNextWrite(): void;
   /** Apply the next write and never respond (the caller dies mid-request). */
@@ -194,6 +204,7 @@ export async function startFakeGitHub(
   const checkRuns = new Map<string, FakeCheckRun[]>();
   const requests: FakeRequest[] = [];
   let rateLimited = 0;
+  let graphqlErrors = 0;
   let resetIn = 60;
   let dropNextWrite = false;
   let hangNextWrite = false;
@@ -255,7 +266,12 @@ export async function startFakeGitHub(
     res.setHeader("x-ratelimit-reset", String(Math.floor(Date.now() / 1000) + 3600));
 
     if (url.pathname === "/graphql" && method === "POST") {
-      graphql(res, body as { query?: string; variables?: Record<string, unknown> }, pulls, reviewThreads, issues, closingPulls);
+      if (graphqlErrors > 0) {
+        graphqlErrors -= 1;
+        send(res, 200, { data: null, errors: [{ message: "Something went wrong while executing your query." }] });
+        return;
+      }
+      graphql(res, body as { query?: string; variables?: Record<string, unknown> }, pulls, reviewThreads, issues, closingPulls, milestones);
       return;
     }
 
@@ -516,6 +532,9 @@ export async function startFakeGitHub(
       rateLimited = count;
       resetIn = resetInSeconds;
     },
+    graphqlErrorNext(count) {
+      graphqlErrors = count;
+    },
     dropAfterNextWrite() {
       dropNextWrite = true;
     },
@@ -572,7 +591,7 @@ function rawIssue(owner: string, repo: string, issue: FakeIssue, milestoneOf: Mi
     labels: issue.labels.map(rawLabel),
     milestone: milestoneOf(issue.milestone),
     comments: 0,
-    created_at: "2026-09-01T00:00:00Z",
+    created_at: issue.createdAt ?? "2026-09-01T00:00:00Z",
     updated_at: issue.updatedAt ?? "2026-09-02T00:00:00Z",
     closed_at: null,
     ...(issue.pullRequest ? { pull_request: { url: "x" } } : {}),
@@ -630,7 +649,7 @@ function rawMilestone(milestones: FakeMilestone[], n: number | null | undefined)
     number: m.number,
     title: m.title,
     state: m.state,
-    due_on: null,
+    due_on: m.dueOn ?? null,
     open_issues: 0,
     closed_issues: 0,
     html_url: `https://github.com/acme/app/milestone/${m.number}`,
@@ -739,9 +758,60 @@ function graphql(
   threads: Map<number, FakeThread[]>,
   issues: FakeIssue[] = [],
   closing: Map<number, FakeClosingPull[]> = new Map(),
+  milestones: FakeMilestone[] = [],
 ): void {
   const query = body.query ?? "";
   const vars = body.variables ?? {};
+  if (query.includes("blockedBy")) {
+    // list-issue-relations: one aliased issue field i<k> per variable n<k>.
+    const repository: Record<string, unknown> = {};
+    const missing: number[] = [];
+    for (let k = 0; vars[`n${k}`] !== undefined; k++) {
+      const number = Number(vars[`n${k}`]);
+      const issue = issues.find((i) => i.number === number && !i.pullRequest);
+      if (issue === undefined) { repository[`i${k}`] = null; missing.push(number); continue; }
+      const m = issue.milestone === undefined || issue.milestone === null ? undefined : milestones.find((x) => x.number === issue.milestone);
+      const blockers = (issue.blockedBy ?? []).map((n) => ({ number: n, state: issues.find((i) => i.number === n)?.state === "closed" ? "CLOSED" : "OPEN", repository: { nameWithOwner: `${String(vars.owner)}/${String(vars.name)}` } }));
+      repository[`i${k}`] = {
+        number,
+        state: issue.state === "closed" ? "CLOSED" : "OPEN",
+        createdAt: issue.createdAt ?? "2026-09-01T00:00:00Z",
+        milestone: m === undefined ? null : { number: m.number, title: m.title, dueOn: m.dueOn ?? null },
+        blockedBy: { totalCount: blockers.length, nodes: blockers.slice(0, 20) },
+        subIssues: { totalCount: (issue.subIssues ?? []).length },
+      };
+    }
+    if (missing.length > 0) {
+      send(res, 200, { data: { repository }, errors: missing.map((n) => ({ type: "NOT_FOUND", message: `Could not resolve to an Issue with the number of ${n}.` })) });
+      return;
+    }
+    send(res, 200, { data: { repository } });
+    return;
+  }
+  if (query.includes("milestones(")) {
+    // list-milestone-open-issues: milestones by number, each with its open issues, oldest first.
+    const states = Array.isArray(vars.states) ? (vars.states as string[]).map((x) => x.toLowerCase()) : ["open", "closed"];
+    const all = [...milestones].filter((m) => states.includes(m.state)).sort((a, b) => a.number - b.number);
+    const start = indexOf(vars.after);
+    const slice = all.slice(start, start + Number(vars.first ?? 30));
+    const end = start + slice.length;
+    const sample = Number(vars.sample ?? 5);
+    const created = (i: FakeIssue) => i.createdAt ?? "2026-09-01T00:00:00Z";
+    send(res, 200, {
+      data: {
+        repository: {
+          milestones: {
+            pageInfo: { hasNextPage: end < all.length, endCursor: cursorOf(end) },
+            nodes: slice.map((m) => {
+              const open = issues.filter((i) => i.milestone === m.number && i.state === "open" && !i.pullRequest).sort((a, b) => (created(a) < created(b) ? -1 : created(a) > created(b) ? 1 : a.number - b.number));
+              return { number: m.number, title: m.title, state: m.state.toUpperCase(), dueOn: m.dueOn ?? null, issues: { totalCount: open.length, nodes: open.slice(0, sample).map((i) => ({ number: i.number })) } };
+            }),
+          },
+        },
+      },
+    });
+    return;
+  }
   if (query.includes("closedByPullRequestsReferences")) {
     const number = Number(vars.number);
     if (!issues.some((i) => i.number === number)) {

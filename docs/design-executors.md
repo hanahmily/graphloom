@@ -155,7 +155,13 @@ described below, but not effects elsewhere on the machine.
   other events are counted in `excludedEvents`), `list-issue-closing-pulls` (the
   pull requests GitHub records as closing an issue, GraphQL
   `closedByPullRequestsReferences` with closed ones: number, repository, state
-  `open`, `closed` or `merged`, head branch), `list-labels`, and
+  `open`, `closed` or `merged`, head branch), `list-issue-relations` (0.4.0: up
+  to 100 issues in one GraphQL query, each with its state, creation time,
+  milestone and due date, `blockedBy` total with the first 20 blockers' number,
+  repository and state, and its sub-issue count; an unknown issue fails the
+  read), `list-milestone-open-issues` (0.4.0: GraphQL milestones, open, closed
+  or all, with `dueOn`, their open issues' count, pull requests not counted,
+  and the oldest few numbers, bounded pages), `list-labels`, and
   `list-milestones`. `list-issues` also takes an `assignee` (a login, `none` or
   `*`, GitHub's own filter). The pull request snapshot reads are `list-pull-files`
   (status, previous path of a rename, counts, patch, and `patchOmitted` when

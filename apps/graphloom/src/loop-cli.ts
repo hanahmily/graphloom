@@ -575,6 +575,10 @@ function report(outcome: EvaluateOutcome, json: boolean, out: (line: string) => 
     case "candidates":
       out(`candidates: ${outcome.candidates.length}`);
       for (const c of outcome.candidates) out(`  ${c.key}  ${JSON.stringify(c.taskArgs)}`);
+      if (outcome.skipped !== undefined && outcome.skipped.length > 0) {
+        out(`skipped by the plugin: ${outcome.skipped.length}`);
+        for (const s of outcome.skipped) out(`  ${s.key}: ${s.reason}`);
+      }
       break;
     case "refused":
       out(`refused: ${outcome.reason}`);

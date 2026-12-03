@@ -1,19 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopRead, LoopReadResult } from "@graphloom/sdk";
+import type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopRead, LoopReadResult, LoopSkipped } from "@graphloom/sdk";
 import { issueRef, ProfileError, parseProfile, sinceMs, type LoopSelection, type Profile } from "./profile.js";
 
 export const LIST_ISSUES = "graphloom.github/list-issues";
+/** The selection rules' reads (`loop.skipBlocked`, `loop.skipUmbrellas`, `loop.milestones`). */
+export const LIST_ISSUE_RELATIONS = "graphloom.github/list-issue-relations";
+export const LIST_MILESTONE_OPEN_ISSUES = "graphloom.github/list-milestone-open-issues";
 /** Issues per page. */
 const PER_PAGE = 100;
 /** The wide listing: this many reads of `PAGES_PER_READ` pages each, from the first page. */
 const WIDE_READS = 4;
 const PAGES_PER_READ = 2;
 const MAX_LISTED = WIDE_READS * PAGES_PER_READ * PER_PAGE;
-/** The hook protocol's limit on candidates in one reply (validateLoopReply); the SDK exports no constant for it. */
+/** The hook protocol's limit on candidates in one reply (validateLoopReply); the SDK exports no constant for it. Skipped subjects have the same limit. */
 const MAX_CANDIDATES = 500;
 const REFUSAL_CHARS = 300;
+/** Issues one relations read covers (the executor's limit), and the relations reads of one round: with the milestone read, the protocol's 8. */
+const RELATION_CHUNK = 100;
+const RELATION_READS = 7;
+const MAX_RELATED = RELATION_CHUNK * RELATION_READS;
+/** The milestone read: up to this many pages of 100 milestones, each with this many of its oldest open issues named. */
+const MILESTONE_PAGES = 3;
+const MILESTONE_SAMPLE = 5;
+/** Open issues a reason names before "and N more". */
+const NAMED = 5;
+/** The protocol's limit on a skip reason (MAX_LOOP_SKIP_REASON). */
+const REASON_CHARS = 512;
 
 interface IssueItem {
   number: number;
@@ -21,6 +35,9 @@ interface IssueItem {
   createdAt: string | null;
   pullRequest: boolean;
 }
+
+/** The selection rules the profile turns on; each is off unless set. */
+interface Rules { blocked: boolean; umbrellas: boolean; milestones: boolean }
 
 /**
  * The issues a loop may start a run for, as the hook protocol's multi-round, pure `loopCandidates` (design-loop.md 14):
@@ -36,7 +53,14 @@ interface IssueItem {
  * Candidates drop pull requests, apply `labels.any`, `labels.none` and `since`, and go oldest first (creation time,
  * then number; at most {@link MAX_CANDIDATES}, the oldest, since the protocol rejects more and the engine skips keys it
  * already started, so the rest follow on later ticks), each keyed `github:<owner>/<repo>#<n>` with the issue reference `owner/repo#N` as the one task argument.
- * A failed read throws, which blocks this tick only; the profile's own errors are refused.
+ *
+ * The selection rules (`skipBlocked`, `skipUmbrellas`, `milestones: "in-order"`; each off unless set, see {@link applyRules})
+ * need one more round once the listing is complete: the relations of the listed issues in reads of {@link RELATION_CHUNK}
+ * (more than {@link MAX_RELATED} after the filters is refused), and, for the milestone rule, every milestone with its open issues. Since a round sees
+ * only the round before it, the answer is built from those reads alone, in the listing's order (their items come in the
+ * order asked). An issue a rule skips is returned in `skipped` with its reason, which the loop records as a skip decision.
+ *
+ * A failed read throws, which blocks this tick only (a rule never picks on a partial answer); the profile's own errors are refused.
  */
 export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply {
   const profile = input.profile;
@@ -55,18 +79,21 @@ export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply 
     throw err;
   }
   const loop = parsed.loop!;
+  const rules: Rules = { blocked: loop.skipBlocked === true, umbrellas: loop.skipUmbrellas === true, milestones: loop.milestones === "in-order" };
 
   if (input.round === 0) return { reads: [read("first", parsed, loop, 1, 1)] };
 
   if (input.round === 1) {
     const first = listing(input.results, 1);
-    if (first.complete) return { candidates: select(parsed, loop, first.items) };
+    if (first.complete) return listed(parsed, loop, rules, first.items);
     return { reads: Array.from({ length: WIDE_READS }, (_, i) => read(`wide${i + 1}`, parsed, loop, 1 + i * PAGES_PER_READ, PAGES_PER_READ)) };
   }
 
+  if (input.results[0]?.id.startsWith("rel") === true) return applyRules(parsed, loop, rules, input.results);
+
   const wide = listing(input.results, WIDE_READS);
   if (!wide.complete) return { refused: `profile ${name}: more than ${MAX_LISTED} issues and pull requests match on GitHub (pull requests count); only a single loop.labels.any label or fewer issues assigned to ${loop.assignee} narrows the listing` };
-  return { candidates: select(parsed, loop, wide.items) };
+  return listed(parsed, loop, rules, wide.items);
 }
 
 function read(id: string, profile: Profile, loop: LoopSelection, page: number, pages: number): LoopRead {
@@ -95,9 +122,7 @@ function listing(results: LoopReadResult[], count: number): { items: IssueItem[]
   let complete = false;
   for (const result of results) {
     if (!result.ok) throw new Error(`listing issues failed (${result.id}): ${(result.error ?? "no reason given").slice(0, REFUSAL_CHARS)}`);
-    // The read host gives the executor's evidence payload, `{ github: { items, page, ... } }`.
-    const payload = result.output as { github?: unknown } | undefined;
-    const output = (payload !== undefined && payload !== null && typeof payload === "object" && "github" in payload ? payload.github : payload) as { items?: unknown; page?: { complete?: unknown } } | undefined;
+    const output = githubOf(result) as { items?: unknown; page?: { complete?: unknown } } | undefined;
     if (output === undefined || output === null || typeof output !== "object" || !Array.isArray(output.items) || typeof output.page?.complete !== "boolean") {
       throw new Error(`listing issues (${result.id}) returned no items and page`);
     }
@@ -115,8 +140,34 @@ function listing(results: LoopReadResult[], count: number): { items: IssueItem[]
   return { items, complete };
 }
 
-/** The candidates among the listed issues, oldest first. */
-function select(profile: Profile, loop: LoopSelection, items: IssueItem[]): LoopCandidate[] {
+/** The read host gives the executor's evidence payload, `{ github: { ... } }`; a bare object is taken as is. */
+function githubOf(result: LoopReadResult): unknown {
+  const payload = result.output as { github?: unknown } | undefined;
+  return payload !== undefined && payload !== null && typeof payload === "object" && "github" in payload ? payload.github : payload;
+}
+
+/** The answer to a complete listing: the candidates, or with a selection rule on, the reads the rules need. */
+function listed(profile: Profile, loop: LoopSelection, rules: Rules, items: IssueItem[]): LoopCandidatesReply {
+  const kept = select(loop, items);
+  if (!rules.blocked && !rules.umbrellas && !rules.milestones) return { candidates: kept.slice(0, MAX_CANDIDATES).map((n) => candidate(profile, n)) };
+  if (kept.length === 0) return { candidates: [] };
+  // Refused, never cut: a skipped issue stays in the listing, so the oldest MAX_RELATED could be skipped on every tick
+  // and an issue past them (perhaps the very blocker that holds them) would never be read.
+  if (kept.length > MAX_RELATED) {
+    return { refused: `profile ${profile.name.replace(/[\r\n\0]+/g, " ").slice(0, 100)}: ${kept.length} issues pass the loop's filters, more than the ${MAX_RELATED} the selection rules (loop.skipBlocked, loop.skipUmbrellas, loop.milestones) read in one tick; narrow loop.labels or loop.since` };
+  }
+  const reads: LoopRead[] = [];
+  for (let i = 0; i < kept.length; i += RELATION_CHUNK) {
+    reads.push({ id: `rel${reads.length + 1}`, executor: LIST_ISSUE_RELATIONS, input: { owner: profile.issues.owner, repo: profile.issues.repo, numbers: kept.slice(i, i + RELATION_CHUNK) } });
+  }
+  if (rules.milestones) {
+    reads.push({ id: "milestones", executor: LIST_MILESTONE_OPEN_ISSUES, input: { owner: profile.issues.owner, repo: profile.issues.repo, state: "all", sample: MILESTONE_SAMPLE, perPage: 100, maxPages: MILESTONE_PAGES } });
+  }
+  return { reads };
+}
+
+/** The numbers of the listed issues a loop may consider, oldest first: today's filters, before any selection rule. */
+function select(loop: LoopSelection, items: IssueItem[]): number[] {
   const any = (loop.labels?.any ?? []).map((l) => l.toLowerCase());
   const none = new Set((loop.labels?.none ?? []).map((l) => l.toLowerCase()));
   const since = loop.since === undefined ? undefined : sinceMs(loop.since);
@@ -136,8 +187,168 @@ function select(profile: Profile, loop: LoopSelection, items: IssueItem[]): Loop
   });
   const order = (i: IssueItem): number => (Number.isNaN(created(i)) ? Number.POSITIVE_INFINITY : created(i));
   kept.sort((a, b) => (order(a) === order(b) ? a.number - b.number : order(a) < order(b) ? -1 : 1));
-  return kept.slice(0, MAX_CANDIDATES).map((i) => {
-    const ref = issueRef(profile, i.number);
-    return { key: `github:${ref}`, taskArgs: [ref] };
+  return kept.map((i) => i.number);
+}
+
+function candidate(profile: Profile, issue: number): LoopCandidate {
+  const ref = issueRef(profile, issue);
+  return { key: `github:${ref}`, taskArgs: [ref] };
+}
+
+interface Related {
+  number: number;
+  open: boolean;
+  milestone: number | null;
+  milestoneTitle: string;
+  blockers: { total: number; items: Array<{ number: number; repository: string | null; open: boolean }> };
+  subIssues: number;
+}
+
+interface Milestone { number: number; title: string; due: number; open: number; sample: number[] }
+
+/**
+ * The answer from the rules' reads, in the order the listing gave (oldest first). Each enabled rule must pass, with the
+ * listing's own filters already applied:
+ *
+ * - `skipBlocked`: an issue with any open "blocked by" issue is skipped, `blocked by #20 (open)`; a closed blocker does not
+ *   count, and an issue with more blockers than the read lists, none of the listed ones open, is skipped too (they were
+ *   not all seen).
+ * - `skipUmbrellas`: an issue with sub-issues is skipped, `umbrella: N sub-issues`.
+ * - `milestones: "in-order"`: milestones are ordered by due date, then number, undated ones last; only the first that
+ *   still has an open issue (any open issue, whatever its labels, assignee or eligibility) supplies candidates, and an
+ *   issue with no milestone is eligible only when no milestone has an open issue.
+ *
+ * An issue the relations read shows closed since the listing (with the default `state: open`) is left out, as a fresh
+ * listing would.
+ */
+function applyRules(profile: Profile, loop: LoopSelection, rules: Rules, results: LoopReadResult[]): LoopCandidatesReply {
+  const related: Related[] = [];
+  let milestones: Milestone[] | undefined;
+  for (const result of results) {
+    if (!result.ok) throw new Error(`${result.id === "milestones" ? "reading milestones" : "reading issue relations"} failed (${result.id}): ${(result.error ?? "no reason given").slice(0, REFUSAL_CHARS)}`);
+    if (result.id === "milestones") milestones = milestoneList(result);
+    else if (result.id.startsWith("rel")) related.push(...relations(result));
+    else throw new Error(`unexpected read result ${JSON.stringify(result.id.slice(0, 40))} beside the relations reads`);
+  }
+  if (rules.milestones && milestones === undefined) throw new Error("the milestone read is missing beside the relations reads");
+  const active = milestones === undefined ? undefined : activeMilestone(milestones);
+  const byNumber = new Map((milestones ?? []).map((m) => [m.number, m]));
+  const own = `${profile.issues.owner}/${profile.issues.repo}`.toLowerCase();
+
+  const candidates: LoopCandidate[] = [];
+  const skipped: LoopSkipped[] = [];
+  const seen = new Set<number>();
+  for (const issue of related) {
+    if (seen.has(issue.number)) continue;
+    seen.add(issue.number);
+    if (!issue.open && (loop.state ?? "open") === "open") continue;
+    const reasons: string[] = [];
+    if (rules.blocked) {
+      const open = issue.blockers.items.filter((b) => b.open);
+      if (open.length > 0) {
+        const named = open.slice(0, NAMED).map((b) => `${b.repository === null || b.repository.toLowerCase() === own ? "" : b.repository}#${b.number} (open)`);
+        reasons.push(`blocked by ${named.join(", ")}${open.length > NAMED ? ` and ${open.length - NAMED} more` : ""}`);
+      } else if (issue.blockers.total > issue.blockers.items.length) {
+        reasons.push(`blocked by: ${issue.blockers.total} blockers, only ${issue.blockers.items.length} read (none of them open)`);
+      }
+    }
+    if (rules.umbrellas && issue.subIssues > 0) reasons.push(`umbrella: ${issue.subIssues} sub-issue${issue.subIssues === 1 ? "" : "s"}`);
+    if (rules.milestones) {
+      if (issue.milestone === null) {
+        if (active !== undefined) reasons.push(`no milestone: waits for ${title(active)} (${openList(active)})`);
+      } else if (active === undefined || active.number !== issue.milestone) {
+        const mine = byNumber.get(issue.milestone);
+        const named = mine !== undefined ? title(mine) : clean(issue.milestoneTitle) || `#${issue.milestone}`;
+        if (mine === undefined) reasons.push(`milestone ${named} is not in the milestone listing`);
+        else if (active === undefined) reasons.push(`milestone ${named}: no open issue listed in any milestone (read again next tick)`);
+        else reasons.push(`milestone ${named} waits for ${title(active)} (${openList(active)})`);
+      }
+    }
+    const subject = candidate(profile, issue.number);
+    if (reasons.length === 0) {
+      if (candidates.length < MAX_CANDIDATES) candidates.push(subject);
+    } else if (skipped.length < MAX_CANDIDATES) {
+      skipped.push({ key: subject.key, reason: cut(reasons.join("; ")) });
+    }
+  }
+  return skipped.length > 0 ? { candidates, skipped } : { candidates };
+}
+
+/** The issues of one relations read, checked. */
+function relations(result: LoopReadResult): Related[] {
+  const output = githubOf(result) as { items?: unknown } | undefined;
+  if (output === undefined || output === null || typeof output !== "object" || !Array.isArray(output.items)) throw new Error(`reading issue relations (${result.id}) returned no items`);
+  return (output.items as unknown[]).map((raw): Related => {
+    const item = raw as { number?: unknown; state?: unknown; milestone?: unknown; blockedBy?: { total?: unknown; items?: unknown }; subIssues?: { total?: unknown } } | null;
+    const malformed = (): never => { throw new Error(`reading issue relations (${result.id}) returned a malformed item`); };
+    if (item === null || typeof item !== "object" || !Number.isSafeInteger(item.number) || (item.state !== "open" && item.state !== "closed")) return malformed();
+    const blockedBy = item.blockedBy;
+    if (blockedBy === null || typeof blockedBy !== "object" || !Number.isSafeInteger(blockedBy.total) || !Array.isArray(blockedBy.items)) return malformed();
+    const blockers = (blockedBy.items as unknown[]).map((b) => {
+      const x = b as { number?: unknown; repository?: unknown; state?: unknown } | null;
+      if (x === null || typeof x !== "object" || !Number.isSafeInteger(x.number) || (x.state !== "open" && x.state !== "closed")) return malformed();
+      return { number: x.number as number, repository: typeof x.repository === "string" ? x.repository : null, open: x.state === "open" };
+    });
+    const sub = item.subIssues;
+    if (sub === null || typeof sub !== "object" || !Number.isSafeInteger(sub.total)) return malformed();
+    const milestone = item.milestone as { number?: unknown; title?: unknown } | null | undefined;
+    if (milestone !== null && (typeof milestone !== "object" || !Number.isSafeInteger(milestone.number))) return malformed();
+    return {
+      number: item.number as number,
+      open: item.state === "open",
+      milestone: milestone === null ? null : (milestone.number as number),
+      milestoneTitle: milestone !== null && typeof milestone.title === "string" ? milestone.title : "",
+      blockers: { total: blockedBy.total as number, items: blockers },
+      subIssues: sub.total as number,
+    };
   });
+}
+
+/** The milestones of the milestone read, checked; an incomplete listing throws, since the earliest open milestone could be missing. */
+function milestoneList(result: LoopReadResult): Milestone[] {
+  const output = githubOf(result) as { items?: unknown; page?: { complete?: unknown } } | undefined;
+  if (output === undefined || output === null || typeof output !== "object" || !Array.isArray(output.items) || typeof output.page?.complete !== "boolean") throw new Error("reading milestones returned no items and page");
+  if (!output.page.complete) throw new Error(`reading milestones: more than ${MILESTONE_PAGES * 100} milestones, so the earliest one with open issues cannot be known`);
+  return (output.items as unknown[]).map((raw): Milestone => {
+    const m = raw as { number?: unknown; title?: unknown; dueOn?: unknown; openIssues?: { total?: unknown; sample?: unknown } } | null;
+    if (m === null || typeof m !== "object" || !Number.isSafeInteger(m.number) || m.openIssues === null || typeof m.openIssues !== "object" || !Number.isSafeInteger(m.openIssues.total) || !Array.isArray(m.openIssues.sample)) {
+      throw new Error("reading milestones returned a malformed milestone");
+    }
+    const due = typeof m.dueOn === "string" ? Date.parse(m.dueOn) : Number.NaN;
+    return {
+      number: m.number as number,
+      title: typeof m.title === "string" ? m.title : "",
+      due: Number.isNaN(due) ? Number.POSITIVE_INFINITY : due,
+      open: m.openIssues.total as number,
+      sample: (m.openIssues.sample as unknown[]).filter((n): n is number => Number.isSafeInteger(n)),
+    };
+  });
+}
+
+/** The earliest milestone by due date (undated last), then number, that still has an open issue. */
+function activeMilestone(milestones: Milestone[]): Milestone | undefined {
+  const ordered = [...milestones].sort((a, b) => (a.due === b.due ? a.number - b.number : a.due < b.due ? -1 : 1));
+  return ordered.find((m) => m.open > 0);
+}
+
+/** `open: #5, #7 and 3 more`: the milestone's oldest open issues the read named, and how many more it holds. */
+function openList(m: Milestone): string {
+  const named = m.sample.slice(0, NAMED);
+  if (named.length === 0) return `${m.open} open`;
+  const more = m.open - named.length;
+  return `open: ${named.map((n) => `#${n}`).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+}
+
+function title(m: Milestone): string {
+  return clean(m.title) || `#${m.number}`;
+}
+
+/** A name for a one-line reason: control characters to spaces, trimmed, at most 80 characters. */
+function clean(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 80);
+}
+
+function cut(text: string): string {
+  return text.length <= REASON_CHARS ? text : `${text.slice(0, REASON_CHARS - 3)}...`;
 }

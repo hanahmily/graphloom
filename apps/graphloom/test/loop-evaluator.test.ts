@@ -174,6 +174,15 @@ describe("parseEvaluatorResult", () => {
   it("takes one JSON line with a trailing newline", () => {
     expect(parseEvaluatorResult(result({ stdout: line({ kind: "candidates", candidates: [] }) }))).toMatchObject({ kind: "candidates", candidates: [] });
   });
+
+  it("keeps the plugin's skipped subjects with their reasons, checked", () => {
+    const skipped = [{ key: "github:o/r#2", reason: "blocked by #20 (open)" }];
+    expect(parseEvaluatorResult(result({ stdout: line({ kind: "candidates", candidates: [], skipped }) }))).toMatchObject({ kind: "candidates", candidates: [], skipped });
+    expect("skipped" in parseEvaluatorResult(result({ stdout: line({ kind: "candidates", candidates: [], skipped: [] }) }))).toBe(false);
+    for (const bad of [{}, [{ key: "k" }], [{ key: "k", reason: "a\nb" }], [{ key: "k", reason: "x".repeat(513) }], Array.from({ length: 501 }, (_, i) => ({ key: `k${i}`, reason: "x" }))]) {
+      expect(() => parseEvaluatorResult(result({ stdout: line({ kind: "candidates", candidates: [], skipped: bad }) })), JSON.stringify(bad).slice(0, 40)).toThrow(/skipped/);
+    }
+  });
 });
 
 describe("Semaphore", () => {

@@ -102,6 +102,15 @@ export interface LoopSelection {
   labels?: { any?: string[]; none?: string[] };
   /** Ignore issues created before this date (`YYYY-MM-DD`) or instant (`YYYY-MM-DDTHH:MM:SSZ`). */
   since?: string;
+  /** Skip an issue that any open issue blocks (GitHub's "blocked by"); closed blockers do not count. Default off. */
+  skipBlocked?: boolean;
+  /** Skip an issue that has sub-issues (an umbrella); its sub-issues are candidates in their own right. Default off. */
+  skipUmbrellas?: boolean;
+  /**
+   * `in-order`: only the earliest milestone (by due date, then number; undated ones last) that still has an open issue may
+   * supply candidates, and issues with no milestone only when no milestone has an open issue. Default off.
+   */
+  milestones?: "in-order";
 }
 
 /** The profile JSON, as the task's config file holds it. */
@@ -605,7 +614,7 @@ function checkLoop(raw: unknown, issues: Record<string, unknown>): void {
   for (const key of ["owner", "repo"]) need(typeof issues[key] === "string" && NAME_PART.test(issues[key] as string), `issues.${key} must match ${NAME_PART} for a loop`);
   need(isObject(raw), 'loop must be an object such as { "assignee": "<login>" }');
   const l = raw as Record<string, unknown>;
-  for (const key of Object.keys(l)) need(["assignee", "state", "labels", "since"].includes(key), `loop.${key} is not a loop setting; they are assignee, state, labels and since`);
+  for (const key of Object.keys(l)) need(["assignee", "state", "labels", "since", "skipBlocked", "skipUmbrellas", "milestones"].includes(key), `loop.${key} is not a loop setting; they are assignee, state, labels, since, skipBlocked, skipUmbrellas and milestones`);
   need(typeof l.assignee === "string" && LOGIN.test(l.assignee) && l.assignee !== "none", "loop.assignee is required: a GitHub login (the loop runs only for that user's issues)");
   need(l.state === undefined || l.state === "open" || l.state === "closed" || l.state === "all", "loop.state must be open, closed or all");
   if (l.labels !== undefined) {
@@ -618,6 +627,8 @@ function checkLoop(raw: unknown, issues: Record<string, unknown>): void {
     }
   }
   need(l.since === undefined || (typeof l.since === "string" && sinceMs(l.since) !== undefined), "loop.since must be a date such as 2026-11-01 or an instant such as 2026-11-01T00:00:00Z");
+  for (const key of ["skipBlocked", "skipUmbrellas"]) need(l[key] === undefined || typeof l[key] === "boolean", `loop.${key} must be true or false`);
+  need(l.milestones === undefined || l.milestones === "in-order", 'loop.milestones must be "in-order" (or absent: milestones do not order the loop)');
 }
 
 /** `review.arbiter`, checked, or the default model and effort. */

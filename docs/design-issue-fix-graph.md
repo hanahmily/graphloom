@@ -51,6 +51,8 @@ Version 0.25.0, 2026-12-03, speeds up the final tier: a final command may declar
 
 Version 0.26.0, 2026-12-03, makes [Triage](#looping-listing-built-in-0190-triage-built-in-0200) skip only an issue a pull request *closes* (a closing keyword in its title or body, GitHub's closing reference, or the head branch `fix/<issue>`), never one a pull request only mentions; adds a fourth read, `graphloom.github/list-issue-closing-pulls` (executor-github 0.3.0, which also reports what each timeline pull request closes); lets the request override Triage for its one run (`ignorePullRequests: [n, ...]`, `force: true`); and ends a skip with the outcome `skipped` ([`StopSpec.outcome`](design-typescript-core.md#the-outcome-of-a-success)), shown as `succeeded (skipped)`. The topology is unchanged; the requirement statement changed, so a 0.25 run keeps its version.
 
+Version 0.27.0, 2026-12-03, adds three optional [loop selection rules](#looping-listing-built-in-0190-triage-built-in-0200) to the profile's `loop` section, each off unless set: `skipBlocked` (skip an issue an open issue blocks), `skipUmbrellas` (skip an issue with sub-issues) and `milestones: "in-order"` (only the earliest milestone, by due date, that still has an open issue supplies candidates; issues with no milestone come last). Their reads are `graphloom.github/list-issue-relations` and `graphloom.github/list-milestone-open-issues` (executor-github 0.4.0), and a skipped issue reaches `loop decisions` with its reason through the hook protocol's new `skipped` list ([loop design §14.2](design-loop.md#142-shapes)). The graph is unchanged; the manifest's `loop.reads` grows, so a loop over 0.26 needs `loop add --replace` to accept it.
+
 ## Purpose
 
 `issue-fix` resolves one issue, a bug or an
@@ -1904,7 +1906,10 @@ It selects which issues the bundle's `loopCandidates` hook lists:
   "assignee": "hanahmily",                 // required: the loop runs only for this login
   "state": "open",                         // default open
   "labels": { "any": [], "none": ["wontfix", "needs-design"] },
-  "since": "2026-11-01"                    // optional: ignore older issues
+  "since": "2026-11-01",                   // optional: ignore older issues
+  "skipBlocked": true,                     // optional (0.27.0), default off: skip an issue an open issue blocks
+  "skipUmbrellas": true,                   // optional (0.27.0), default off: skip an issue with sub-issues
+  "milestones": "in-order"                 // optional (0.27.0), default off: earliest open milestone first, strictly
 }
 ```
 
@@ -1928,6 +1933,67 @@ so it reads page 1, and for a longer listing re-reads pages 1 to 8 in one wide r
 only a single `labels.any` label or fewer assigned issues narrows it, not `since`)
 instead of cutting it. A reply is at most 500 candidates, the oldest; the engine skips
 keys it already started.
+
+**Selection rules (0.27.0).** Three optional settings of the `loop` section,
+each off unless set, so a profile without them selects exactly as before (and
+makes no further read). A candidate must pass every rule that is on, after the
+listing's own filters (assignee, state, labels, `since`), which still drop an
+issue silently; an issue a rule holds back is returned in the reply's `skipped`
+list with its reason ([loop design §14.2](design-loop.md#142-shapes)), which
+the loop records as a skip decision, so `loop decisions`, the tick file and
+`loop status` show it:
+
+- `skipBlocked: true` skips an issue that has any **open** "blocked by" issue
+  (GitHub's issue dependencies); a closed blocker does not count. The reason
+  names the open blockers, `blocked by #20 (open)` (another repository's as
+  `owner/repo#N`, five at most, then `and N more`). Once its blockers close it
+  is a candidate again on the next tick, with nothing to unpark. GitHub lists
+  20 blockers per issue with their total; an issue with more blockers than
+  that and none of the listed ones open is skipped too (`blocked by: N
+  blockers, only 20 read (none of them open)`), since the rest were not seen.
+- `skipUmbrellas: true` skips an issue that has sub-issues, any number,
+  `umbrella: 15 sub-issues`. Its sub-issues are candidates in their own right
+  (they pass the same filters and rules).
+- `milestones: "in-order"` orders the repository's milestones, open and
+  closed, by due date ascending, then by milestone number, a milestone with no
+  due date after every dated one. Only the earliest that still has **any** open
+  issue, whatever its labels, assignee or eligibility, may supply candidates:
+  the rule is strict, so a milestone waits until every issue of the one before
+  it is closed. A candidate from a later milestone is skipped, `milestone M2
+  waits for M1 (open: #5, #7 and 3 more)` (the five oldest open issues of the
+  earliest milestone, then how many more). Within the active milestone the
+  order is the listing's, oldest first. An issue with no milestone comes after
+  all milestones: it is a candidate only when no milestone has an open issue,
+  else `no milestone: waits for M1 (open: ...)`. A closed milestone that still
+  holds an open issue counts, as the rule names any milestone with an open
+  issue; close or move that issue to release the next one.
+
+Reads. With any rule on, the round that has the complete listing reads
+`graphloom.github/list-issue-relations` for the listed issues that pass the
+filters, in reads of 100 issues (one GraphQL query each, `issue(number:)` per issue:
+state, creation time, milestone with due date, `blockedBy(first: 20)` with
+`totalCount` and each blocker's state, `subIssues` `totalCount`), and, with the
+milestone rule, `graphloom.github/list-milestone-open-issues` (one GraphQL query
+per 100 milestones, at most 3 pages: every milestone with `dueOn` and its open
+issues' `totalCount` and five oldest numbers; GraphQL's milestone issues hold
+no pull requests, unlike REST's `open_issues`). The next round answers from
+those reads alone, in the listing's order, since a round sees only the round
+before it. That is at most four rounds and 13 reads (1 + 4 + 7 + 1) within the
+protocol's 5 rounds, 8 reads a round and 20 a tick. More than 700 issues
+passing the filters is refused (`N issues pass the loop's filters, more than
+the 700 the selection rules ... read in one tick; narrow loop.labels or
+loop.since`), never cut: a skipped issue stays in the listing, so the same
+oldest 700 could be skipped every tick while an issue past them, perhaps the
+blocker they wait for, is never read. At most 500 skipped issues are reported
+per tick, the oldest. Both reads run under the
+runner config's read token, and a rate-limited one defers the tick
+([loop design §14.5](design-loop.md#145-rate-limits)). The rules fail closed: a
+failed or malformed read, a milestone listing of more than 300 milestones, or a
+relations read with no milestone read beside it throws, which blocks the tick
+with the reason (`reading issue relations failed (rel1): ...`); an issue whose
+milestone the milestone read does not list is skipped. An issue the relations
+read shows closed since the listing is left out. The transcript holds every
+read and reply, so `loop evaluate --replay` reproduces a tick.
 
 **The delivery step (Triage, built in 0.20.0).** A new first node in the graph,
 *Triage* (`src/triage.ts`), runs before Fix and needs no model, no agent job and no

@@ -17,6 +17,13 @@ describe("validateLoopReply", () => {
     expect(validateLoopReply({ candidates: [] }, limits)).toEqual({ candidates: [] });
   });
 
+  it("accepts skipped subjects with their reasons beside candidates", () => {
+    const reply = { candidates: [cand("a")], skipped: [{ key: "b", reason: "blocked by #20 (open)" }, { key: "c", reason: "r".repeat(512) }] };
+    expect(validateLoopReply(reply, limits)).toEqual(reply);
+    expect(validateLoopReply({ candidates: [], skipped: [] }, limits)).toEqual({ candidates: [], skipped: [] });
+    expect(() => validateLoopReply({ candidates: [], skipped: Array.from({ length: 500 }, (_, i) => ({ key: `k${i}`, reason: "x" })) }, limits)).not.toThrow();
+  });
+
   const refusals: Array<[string, unknown, RegExp]> = [
     ["not an object", [], /must be an object/],
     ["null", null, /must be an object/],
@@ -47,6 +54,18 @@ describe("validateLoopReply", () => {
     ["newline in refused", { refused: "a\nb" }, /refused must be a single line/],
     ["carriage return in refused", { refused: "a\rb" }, /single line/],
     ["NUL in read id", { reads: [read("a\0")] }, /id must not contain a NUL/],
+    ["skipped without candidates", { reads: [], skipped: [] }, /skipped is allowed only beside candidates/],
+    ["skipped alone", { skipped: [] }, /must have one of/],
+    ["skipped not an array", { candidates: [], skipped: {} }, /skipped must be an array/],
+    ["501 skipped", { candidates: [], skipped: Array.from({ length: 501 }, (_, i) => ({ key: `k${i}`, reason: "x" })) }, /skipped has more than 500/],
+    ["skipped with a bad key", { candidates: [], skipped: [{ key: "a b", reason: "x" }] }, /skipped\[0\]: key must be/],
+    ["skipped twice", { candidates: [], skipped: [{ key: "a", reason: "x" }, { key: "a", reason: "y" }] }, /duplicate skipped key/],
+    ["skipped and a candidate", { candidates: [cand("a")], skipped: [{ key: "a", reason: "x" }] }, /also a candidate/],
+    ["skipped without a reason", { candidates: [], skipped: [{ key: "a" }] }, /reason must be a string of 1 to 512/],
+    ["skipped with an empty reason", { candidates: [], skipped: [{ key: "a", reason: "" }] }, /reason must be a string/],
+    ["skipped with a long reason", { candidates: [], skipped: [{ key: "a", reason: "x".repeat(513) }] }, /reason must be a string/],
+    ["skipped with a two-line reason", { candidates: [], skipped: [{ key: "a", reason: "a\nb" }] }, /reason must be a single line/],
+    ["skipped with an extra property", { candidates: [], skipped: [{ key: "a", reason: "x", more: 1 }] }, /unknown property "more"/],
     ["NUL in executor", { reads: [read("a", { executor: "x\0y" })] }, /executor must not contain a NUL/],
   ];
   it.each(refusals)("refuses %s", (_name, reply, rule) => {

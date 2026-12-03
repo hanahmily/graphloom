@@ -3,7 +3,7 @@
 
 import { validateLoopReply } from "@graphloom/sdk";
 import { validInstant } from "./instant.js";
-import type { LoopCandidate, LoopCandidatesInput, LoopRead, LoopReadResult } from "@graphloom/sdk";
+import type { LoopCandidate, LoopCandidatesInput, LoopRead, LoopReadResult, LoopSkipped } from "@graphloom/sdk";
 
 export interface ReadOutcome {
   status: "ok" | "failed" | "conflict";
@@ -68,7 +68,8 @@ export interface Transcript {
 }
 
 export type EvaluateOutcome =
-  | { kind: "candidates"; candidates: LoopCandidate[]; transcript: Transcript }
+  /** `skipped`: the subjects the hook looked at and does not offer, with its reasons (absent when it named none). */
+  | { kind: "candidates"; candidates: LoopCandidate[]; skipped?: LoopSkipped[]; transcript: Transcript }
   | { kind: "refused"; reason: string; transcript: Transcript }
   | { kind: "blocked"; reason: string; transcript: Transcript }
   | { kind: "deferred"; until: string; reason: string; transcript: Transcript };
@@ -320,7 +321,7 @@ async function evaluateRounds(
       }
       if ("candidates" in reply && reply.candidates !== undefined) {
         transcript.rounds.push({ round, reads: [], results: [], reply: raw });
-        return { kind: "candidates", candidates: reply.candidates, transcript };
+        return { kind: "candidates", candidates: reply.candidates, ...(reply.skipped !== undefined && reply.skipped.length > 0 ? { skipped: reply.skipped } : {}), transcript };
       }
       if (!("reads" in reply) || reply.reads === undefined) return blocked(`invalid hook reply at round ${round}: no usable kind`);
 
