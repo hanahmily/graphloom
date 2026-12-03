@@ -19,10 +19,10 @@
  *   code cannot make `kubectl` run anything or reach another cluster;
  * - `docker ps|inspect|logs|images` of the run's own containers and their
  *   images: a container GraphLoom labelled with the run's id, a node of a kind
- *   cluster that the run's kubeconfig authenticates to and that lists the node
- *   itself (`kubectl get nodes` with those credentials; naming a cluster or a
- *   port proves nothing), or one that mounts a path inside the run's
- *   directories; never a container GraphLoom labelled for another run.
+ *   cluster whose own API endpoint (the loopback port Docker says the cluster
+ *   publishes) accepts the run's kubeconfig credentials, or one that mounts a
+ *   path inside the run's directories; never a container GraphLoom labelled
+ *   for another run.
  *
  * Every argument is validated, every command has a timeout and bounded
  * output, and what it printed is recorded as the job's evidence. Anything
@@ -326,6 +326,8 @@ interface Kubeconfig {
   clusters: string[];
   kindClusters: string[];
   contexts: string[];
+  /** Each context's API server port on loopback (absent when its server names none). */
+  contextPorts: Record<string, number | undefined>;
   /** The checked configuration as kubectl printed it (JSON, which kubectl reads as a kubeconfig). */
   checked: string;
 }
@@ -355,6 +357,7 @@ async function readKubeconfig(file: string, exec: DiagnoseExec, env: NodeJS.Proc
   }
   const list = (v: unknown): Array<Record<string, unknown>> => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => x !== null && typeof x === "object") : []);
   const clusters: string[] = [];
+  const clusterPorts: Record<string, number | undefined> = {};
   for (const entry of list(config.clusters)) {
     const name = String(entry.name ?? "");
     const cluster = (entry.cluster ?? {}) as Record<string, unknown>;
@@ -370,6 +373,7 @@ async function readKubeconfig(file: string, exec: DiagnoseExec, env: NodeJS.Proc
       return { refused: `cluster ${name} is at ${url.protocol}//${url.host}, not on this machine's loopback: only the run's own local cluster is read` };
     }
     clusters.push(name);
+    clusterPorts[name] = url.port !== "" ? Number(url.port) : undefined;
   }
   for (const entry of list(config.users)) {
     const user = (entry.user ?? {}) as Record<string, unknown>;
@@ -378,8 +382,13 @@ async function readKubeconfig(file: string, exec: DiagnoseExec, env: NodeJS.Proc
   }
   if (clusters.length === 0) return { refused: "it names no cluster" };
   const contexts = list(config.contexts).map((c) => String(c.name ?? ""));
+  const contextPorts: Record<string, number | undefined> = {};
+  for (const c of list(config.contexts)) {
+    const cluster = String(((c.context ?? {}) as { cluster?: unknown }).cluster ?? "");
+    contextPorts[String(c.name ?? "")] = Object.hasOwn(clusterPorts, cluster) ? clusterPorts[cluster] : undefined;
+  }
   const kindClusters = [...clusters, ...contexts].filter((n) => n.startsWith("kind-")).map((n) => n.slice("kind-".length));
-  return { path: file, clusters, kindClusters: [...new Set(kindClusters)], contexts, checked: viewed.stdout };
+  return { path: file, clusters, kindClusters: [...new Set(kindClusters)], contexts, contextPorts, checked: viewed.stdout };
 }
 
 interface DockerContainer {
@@ -391,40 +400,58 @@ interface DockerContainer {
   why: string;
 }
 
+/** The port each kind cluster's API server is published on, on this machine's loopback, read from Docker (kind publishes it to 6443/tcp). */
+function kindApiPorts(records: ReadonlyArray<Record<string, unknown>>): Map<string, Set<number>> {
+  const ports = new Map<string, Set<number>>();
+  for (const r of records) {
+    const cluster = ((r.Config ?? {}) as { Labels?: Record<string, string> | null }).Labels?.[KIND_CLUSTER_LABEL];
+    if (cluster === undefined) continue;
+    const bindings = ((r.NetworkSettings ?? {}) as { Ports?: Record<string, Array<{ HostIp?: string; HostPort?: string }> | null> }).Ports?.["6443/tcp"] ?? [];
+    for (const b of bindings ?? []) {
+      if (b.HostIp !== undefined && b.HostIp !== "" && !LOOPBACK_HOSTS.has(b.HostIp)) continue;
+      const port = Number(b.HostPort);
+      if (Number.isInteger(port) && port > 0) ports.set(cluster, (ports.get(cluster) ?? new Set()).add(port));
+    }
+  }
+  return ports;
+}
+
 /**
- * Per kind cluster a run kubeconfig names, the nodes the cluster lists when asked with that kubeconfig's own
- * credentials (`kubectl get nodes`); a cluster the credentials do not open lists none.
+ * The kind clusters the run's own kubeconfig opens: a `kind-<cluster>` context whose server is the loopback port
+ * Docker says that cluster's API server is published on (a port only that cluster's container holds), and whose
+ * credentials that server accepts (`kubectl get nodes`). A kubeconfig the run wrote proves nothing by naming a
+ * cluster, a context or a port; it proves ownership only by working against the cluster's own endpoint.
  */
-async function authenticatedKindNodes(
+async function authenticatedKindClusters(
   kubeconfigs: readonly Kubeconfig[],
+  apiPorts: Map<string, Set<number>>,
   exec: DiagnoseExec,
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal,
-): Promise<Map<string, Set<string>>> {
-  const nodes = new Map<string, Set<string>>();
-  if (!kubeconfigs.some((k) => k.kindClusters.length > 0)) return nodes;
+): Promise<Set<string>> {
+  const opened = new Set<string>();
+  const candidates = kubeconfigs.flatMap((config, i) =>
+    Object.entries(config.contextPorts)
+      .filter(([context, port]) => context.startsWith("kind-") && port !== undefined && apiPorts.get(context.slice("kind-".length))?.has(port) === true)
+      .map(([context]) => ({ i, context })),
+  );
+  if (candidates.length === 0) return opened;
   const dir = await mkdtemp(path.join(os.tmpdir(), "graphloom-diagnose-"));
   try {
-    for (const [i, config] of kubeconfigs.entries()) {
+    for (const { i, context } of candidates) {
       const checked = path.join(dir, `kubeconfig-${i}.json`);
-      await writeFile(checked, config.checked, { mode: 0o600 });
-      for (const context of config.contexts.filter((c) => c.startsWith("kind-"))) {
-        const ran = await exec(
-          "kubectl",
-          ["get", "nodes", "--output", "name", "--context", context, "--kubeconfig", checked, "--cache-dir", path.join(dir, "cache"), "--request-timeout=10s"],
-          { env: { ...env, KUBECONFIG: checked }, timeoutMs: DIAGNOSE_COMMAND_TIMEOUT_MS, ...(signal !== undefined ? { signal } : {}) },
-        );
-        if (ran.exitCode !== 0) continue;
-        const cluster = context.slice("kind-".length);
-        const listed = nodes.get(cluster) ?? new Set<string>();
-        for (const line of ran.stdout.split("\n")) if (line.startsWith("node/")) listed.add(line.slice("node/".length).trim());
-        nodes.set(cluster, listed);
-      }
+      await writeFile(checked, kubeconfigs[i]!.checked, { mode: 0o600 });
+      const ran = await exec(
+        "kubectl",
+        ["get", "nodes", "--output", "name", "--context", context, "--kubeconfig", checked, "--cache-dir", path.join(dir, "cache"), "--request-timeout=10s"],
+        { env: { ...env, KUBECONFIG: checked }, timeoutMs: DIAGNOSE_COMMAND_TIMEOUT_MS, ...(signal !== undefined ? { signal } : {}) },
+      );
+      if (ran.exitCode === 0) opened.add(context.slice("kind-".length));
     }
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
-  return nodes;
+  return opened;
 }
 
 /** Inspect every container Docker knows, and keep the run's own, with why each is the run's. */
@@ -450,11 +477,10 @@ async function runContainers(
   } catch {
     return { unavailable: "docker inspect did not print JSON" };
   }
-  // A kind node is the run's only when the run's kubeconfig holds working credentials for its cluster and the
-  // cluster itself names the node: a kubeconfig the run wrote proves nothing by naming a cluster or a port.
-  const kindNodes = await authenticatedKindNodes(kubeconfigs, exec, env, signal);
+  const list = Array.isArray(records) ? records : [];
+  const kindClusters = await authenticatedKindClusters(kubeconfigs, kindApiPorts(list), exec, env, signal);
   const containers: DockerContainer[] = [];
-  for (const r of Array.isArray(records) ? records : []) {
+  for (const r of list) {
     const config = (r.Config ?? {}) as { Labels?: Record<string, string> | null; Image?: string };
     const labels = config.Labels ?? {};
     const mounts = Array.isArray(r.Mounts) ? (r.Mounts as Array<{ Source?: unknown }>) : [];
@@ -464,7 +490,7 @@ async function runContainers(
     const cluster = labels[KIND_CLUSTER_LABEL];
     let why: string | undefined;
     if (labels[RUN_LABEL] === runId) why = `label ${RUN_LABEL}=${runId}`;
-    else if (cluster !== undefined && kindNodes.get(cluster)?.has(name) === true) why = `node ${name} of kind cluster ${cluster}, which the run's kubeconfig authenticates to`;
+    else if (cluster !== undefined && kindClusters.has(cluster)) why = `node of kind cluster ${cluster}, whose API server accepts the run's kubeconfig`;
     else {
       const source = mounts.map((m) => (typeof m.Source === "string" ? m.Source : "")).find((s) => s !== "" && inside(roots, s));
       if (source !== undefined) why = `mounts ${source}, inside the run's directories`;

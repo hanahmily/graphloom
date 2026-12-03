@@ -513,6 +513,11 @@ async function runNormalLoopSteps(
           ...(queuedRetry.reason !== undefined ? { reason: queuedRetry.reason } : {}),
           ...(queuedRetry.timeoutChain !== undefined ? { timeoutChain: queuedRetry.timeoutChain } : {}),
         };
+        // A recheck's job retried is still that recheck: confined as before, its stage validated once it ran.
+        if (queuedRetry.recheck !== undefined) {
+          const { confined, ...request } = queuedRetry.recheck;
+          recheckFlags = { request, confined };
+        }
       } else if (state.pendingRecheck !== undefined) {
         // A recheck (`validate` with `rerun`, `resume --recheck`) runs its job before the graph or
         // the supervisor is asked anything; a job its stage no longer admits is recorded as not run.
@@ -1454,7 +1459,14 @@ async function runNormalLoopSteps(
           confined,
           hostChange,
         });
-        if (recheck !== undefined) state = await settleRecheck(state, recheck, operationId, outOfScope.length > 0 ? "failed" : result.status, deps);
+        if (recheck !== undefined) {
+          // A retry the controller queued for this job carries the recheck on; the last try settles it.
+          if (state.executorRetry !== undefined && state.executorRetry.recheck === undefined) {
+            state = { ...state, executorRetry: { ...state.executorRetry, recheck: { ...recheck, confined } } };
+          } else {
+            state = await settleRecheck(state, recheck, operationId, outOfScope.length > 0 ? "failed" : result.status, deps);
+          }
+        }
         syncRevision(deps, state);
         if ((await stopRequested(deps)) && state.status === "running") {
           state = {

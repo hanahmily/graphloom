@@ -209,10 +209,12 @@ describe("the diagnostic executor on the run's own cluster and containers", () =
   });
 
   it("reads only the run's own containers: GraphLoom's label, its authenticated kind cluster's nodes, a mount inside the run", async () => {
-    // The run wrote two kubeconfigs: its own cluster's, and one naming another cluster (and port) it holds no credentials for.
+    // The run wrote three kubeconfigs: its own cluster's; one naming another cluster at that cluster's port, without
+    // its credentials; one naming a third cluster but pointing at a server of the run's own, which accepts anything.
     const { ctx, worktreePath } = await runDirs({
       "checkouts/op-1/.build/gl-1/kubeconfig": kubeconfig("obs-gl-1"),
       "scratch/kubeconfig": kubeconfig("other", "https://127.0.0.1:5432"),
+      "scratch/fake/kubeconfig": kubeconfig("third", "https://127.0.0.1:19999"),
     });
     const containers = [
       container("aaaaaaaaaaaa", "gl-job", { labels: { "graphloom.run": RUN_ID } }),
@@ -220,12 +222,13 @@ describe("the diagnostic executor on the run's own cluster and containers", () =
       container("cccccccccccc", "builder", { mounts: [path.join(worktreePath, "src")] }),
       container("dddddddddddd", "someone-elses-db", { labels: { "graphloom.run": "another-run" }, port: "5432", mounts: [path.join(worktreePath, "src")] }),
       container("eeeeeeeeeeee", "other-control-plane", { labels: { "io.x-k8s.kind.cluster": "other" }, port: "5432" }),
+      container("ffffffffffff", "third-control-plane", { labels: { "io.x-k8s.kind.cluster": "third" }, port: "24443" }),
     ];
-    const fake = fakeExec(containers, { nodes: { "kind-obs-gl-1": ["obs-gl-1-control-plane"] } });
+    const fake = fakeExec(containers, { nodes: { "kind-obs-gl-1": ["obs-gl-1-control-plane"], "kind-third": ["third-control-plane"] } });
     const inventory = await run(fake, { tool: "inventory" }, ctx);
     expect((inventory.diagnose.containers as Array<{ name: string; why: string }>).map((c) => [c.name, c.why])).toEqual([
       ["gl-job", `label graphloom.run=${RUN_ID}`],
-      ["obs-gl-1-control-plane", "node obs-gl-1-control-plane of kind cluster obs-gl-1, which the run's kubeconfig authenticates to"],
+      ["obs-gl-1-control-plane", "node of kind cluster obs-gl-1, whose API server accepts the run's kubeconfig"],
       ["builder", `mounts ${path.join(worktreePath, "src")}, inside the run's directories`],
     ]);
 
@@ -241,6 +244,10 @@ describe("the diagnostic executor on the run's own cluster and containers", () =
     const before = fake.calls.length;
     const unauthenticated = await run(fake, { tool: "docker", verb: "inspect", target: "other-control-plane" }, ctx);
     expect(unauthenticated.diagnose.refused).toMatch(/other-control-plane is not a container or image of this run/);
+    // A server of the run's own answering for another cluster is never asked: its port is not that cluster's.
+    const spoofed = await run(fake, { tool: "docker", verb: "logs", target: "third-control-plane" }, ctx);
+    expect(spoofed.diagnose.refused).toMatch(/third-control-plane is not a container of this run/);
+    expect(fake.calls.some((c) => c.args.includes("kind-third"))).toBe(false);
     const foreign = await run(fake, { tool: "docker", verb: "logs", target: "someone-elses-db" }, ctx);
     expect(foreign.diagnose.refused).toMatch(/someone-elses-db is not a container of this run/);
     const image = await run(fake, { tool: "docker", verb: "inspect", target: "postgres:16" }, ctx);

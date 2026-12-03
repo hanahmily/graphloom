@@ -935,12 +935,16 @@ recorded as evidence that says so.
   cache directory of its own.
 - **The run's containers.** A container GraphLoom labelled `graphloom.run=<run
   id>` (a docker confinement's), a node of a kind cluster
-  (`io.x-k8s.kind.cluster`) that a run kubeconfig's own credentials open and
-  that lists the node itself (`kubectl get nodes` with them), or one that mounts
-  a path inside the run's directories; never one GraphLoom labelled for another
-  run. A kubeconfig the run (or the supervisor's own job) wrote proves nothing by
-  naming a cluster or a port: only working credentials do, which give no more
-  than the run already holds. Their images are the run's images. Nothing else
+  (`io.x-k8s.kind.cluster`) whose own API endpoint accepts a run kubeconfig's
+  credentials, or one that mounts a path inside the run's directories; never one
+  GraphLoom labelled for another run. The endpoint is the loopback port Docker
+  says that cluster publishes its API server on (`6443/tcp`), a port only it
+  holds; the kubeconfig's `kind-<cluster>` context must name that port, and
+  `kubectl get nodes` with its credentials must succeed there. A kubeconfig the
+  run (or the supervisor's own job) wrote proves nothing by naming a cluster, a
+  context or a port, nor by pointing at a server of its own: only credentials
+  that work against the cluster's own endpoint do, which give no more than the
+  run already holds. Their images are the run's images. Nothing else
   is listed, inspected or read.
 - **Bounded and recorded.** Each program runs without a shell with a 30-second
   timeout and at most 4 MiB of output read; the job's evidence (kind `other`,

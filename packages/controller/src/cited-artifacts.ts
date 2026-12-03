@@ -106,7 +106,10 @@ export async function readCitedArtifact(
   }
   const info = await stat(real);
   if (!info.isFile()) return { error: `${file} is not a regular file` };
-  if (match.sha256 !== undefined && info.size <= MAX_DIGEST_BYTES) {
+  // Only the bytes the record cites are read: a size that differs, or one too large to check, is refused.
+  if (match.bytes !== undefined && info.size !== match.bytes) return { error: `${file} changed since ${record.ref} recorded it` };
+  if (match.sha256 !== undefined && info.size > MAX_DIGEST_BYTES) return { error: `${file} is too large to check against ${record.ref}` };
+  if (match.sha256 !== undefined) {
     const handle = await open(real, "r");
     try {
       const hash = createHash("sha256");

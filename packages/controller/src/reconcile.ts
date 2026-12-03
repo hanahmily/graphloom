@@ -106,8 +106,7 @@ function dropWaitingDispatch(state: DurableRunState, pending: PendingDispatch): 
     ...rest,
     // An unstarted controller retry is queued again, so resume runs it
     // instead of asking the graph or supervisor what to do next.
-    ...(pending.retry !== undefined ? { executorRetry: { job: pending.job, ...pending.retry } } : {}),
-    ...requeuedRecheck(state, pending),
+    ...(pending.retry !== undefined ? { executorRetry: { job: pending.job, ...pending.retry, ...(pending.recheck !== undefined ? { recheck: pending.recheck } : {}) } } : requeuedRecheck(state, pending)),
     outstanding: state.outstanding.filter((o) => o.operationId !== pending.operationId),
     budgets: { ...state.budgets, waitMs: (state.budgets.waitMs ?? 0) + unspent },
     ...(executorId !== undefined && pending.notBefore !== undefined

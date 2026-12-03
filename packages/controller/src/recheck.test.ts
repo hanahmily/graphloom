@@ -309,6 +309,23 @@ describe("resume --recheck <requirement>", () => {
     expect(state.pendingRecheck).toBeUndefined();
   }, 60_000);
 
+  it("carries the recheck through a retry its executor asked for: the retry's run is validated", async () => {
+    const { controller, report } = await stoppedOnFailedCheck("retried");
+    const ran = recordingRunner([() => ({ status: "failed", summary: "docker daemon restarting", retryLimit: 1 }), e2e(0, 300_000)]);
+    const done = await controller.resume({
+      runRef: report.stateDir,
+      plugin: graph([stop({ reason: "complete", blocker: "none" }, "done")]).plugin,
+      validators,
+      runner: ran.runner,
+      supervisor: createScriptedSupervisor({ decisions: [] }),
+      recheck: { requirementId: "independent-review" },
+    });
+    expect(done.status, `${done.stopReason}: ${done.blocker}`).toBe("succeeded");
+    expect(ran.jobs).toHaveLength(2);
+    const state = await loadRunState(report.stateDir);
+    expect(state.rechecks).toEqual([expect.objectContaining({ job: "ok", validation: expect.objectContaining({ accepted: true }) })]);
+  }, 60_000);
+
   it("refuses a requirement the run cannot recheck, changing nothing", async () => {
     const { controller, report } = await stoppedOnFailedCheck("refused");
     const before = await loadRunState(report.stateDir);

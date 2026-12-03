@@ -545,6 +545,8 @@ export interface DurableRunState {
     reason?: string;
     /** The attempt whose timeout-continuation allowance this run shares (see `timeoutContinuations`). */
     timeoutChain?: string;
+    /** The recheck this job runs for: the retry settles it, validating the stage once the job ran. */
+    recheck?: RecheckRequest & { confined: boolean };
   };
   /** Per `${stageId}:${purpose}:${executorId}`, consecutive retryable failures retried so far. */
   executorRetryCounts?: Record<string, number>;
