@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import { submissionOutcome } from "@graphloom/hub";
 import { livePath, loadRunState, managedObservation, nodeAccepted, openQuestion, type DurableRunState } from "@graphloom/controller";
 import type { HubObservation, HubStatus, HubSubmission, MonitorActivity, MonitorJob, MonitorMetric, MonitorSnapshot, MonitorTopology } from "@graphloom/sdk";
 import { normalizeTopology, stableHash } from "@graphloom/sdk";
@@ -101,6 +102,7 @@ export function snapshotOf(state: DurableRunState, observedAt: string): MonitorS
     run: {
       id: state.runId, graph: state.definition.graphId, status: state.status, controllerRevision: String(state.stateRevision),
       currentStage: state.current.stageId, currentAttempt: state.current.attempt, blocker: state.status === "succeeded" ? null : questionBlocker(state),
+      ...(state.status === "succeeded" && state.outcome !== undefined ? { outcome: { ...state.outcome } } : {}),
     },
     sources: [
       { id: "controller", status: "available", observedAt, revision: String(state.stateRevision) },
@@ -198,6 +200,11 @@ export function stateNotWritten(error: string | undefined): boolean {
   return error !== undefined && /ENOENT/.test(error) && /state\.json/.test(error);
 }
 
+function withoutOutcome(run: MonitorSnapshot["run"]): MonitorSnapshot["run"] {
+  const { outcome: _outcome, ...rest } = run;
+  return rest;
+}
+
 export function withHubSnapshot(snapshot: MonitorSnapshot | undefined, submission: HubSubmission, status: HubStatus, now = new Date().toISOString(), unavailable?: string, request: { graph?: string } = {}): MonitorSnapshot {
   // While a launch is active the hub's scheduling state is current; the controller's last
   // record may predate the launch (a resumed run still reads "stopped" until its first save).
@@ -216,6 +223,8 @@ export function withHubSnapshot(snapshot: MonitorSnapshot | undefined, submissio
   // (an approval it waits on) unless the hub has its own. A succeeded run has none.
   // A launch the hub's watchdog is stopping (§6.3) says why while it drains.
   const blocker = submission.state === "succeeded" ? null : submission.blocker ?? submission.launch?.watchdog?.detail ?? (superseded !== undefined && launching ? null : base.run.blocker ?? null);
+  // A succeeded run's plugin-defined outcome (a skip, say): the hub's record of it, else the run's; none for any other state.
+  const outcome = submission.state === "succeeded" ? submissionOutcome(submission) ?? base.run.outcome ?? null : null;
   // What the latest finished launch's cgroup recorded at its end (§6.2): its peak once the live cgroup is gone.
   const usage = withRecordedMemory(base.usage, submission);
   const record = submission.lastLaunchMemory;
@@ -224,7 +233,7 @@ export function withHubSnapshot(snapshot: MonitorSnapshot | undefined, submissio
   return {
     ...base, ...(activity !== undefined ? { activity } : {}), frameId: `${base.frameId}:hub:${submission.updatedAt}`, observedAt: now,
     ...(usage !== undefined ? { usage } : {}),
-    run: { ...base.run, ...(base.run.graph === undefined && request.graph !== undefined ? { graph: request.graph } : {}), ...(superseded !== undefined ? { status: submission.state } : {}), submissionId: submission.id, nextEligibleAt: submission.eligibleAt ?? null, blocker },
+    run: { ...withoutOutcome(base.run), ...(base.run.graph === undefined && request.graph !== undefined ? { graph: request.graph } : {}), ...(superseded !== undefined ? { status: submission.state } : {}), submissionId: submission.id, nextEligibleAt: submission.eligibleAt ?? null, blocker, ...(outcome !== null ? { outcome } : {}) },
     sources: [
       ...base.sources.map((source) => {
         const marked = unavailable !== undefined && source.status === "available" ? { ...source, status: "stale" as const, detail: unavailable } : source;

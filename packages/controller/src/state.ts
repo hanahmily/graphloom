@@ -13,6 +13,7 @@ import type {
   JobSpec,
   OutstandingOperation,
   Receipt,
+  RunOutcome,
   StageAttempt,
   ValidatorBinding,
 } from "@graphloom/sdk";
@@ -456,6 +457,12 @@ export interface DurableRunState {
   blocker?: string;
   /** Recorded evidence the stop cites, such as the failing validation of an opaque gate. */
   stopEvidenceRefs?: string[];
+  /**
+   * A succeeded run's plugin-defined outcome (`StopSpec.outcome`, such as
+   * `skipped`) and its result, the completing stop's blocker. Recorded
+   * opaquely; absent for a plain success and for any run that is not succeeded.
+   */
+  outcome?: RunOutcome;
   /**
    * How the graph or supervisor classified its own stop (`StopSpec.retryable`,
    * default retryable). Absent when the controller stopped the run: its own

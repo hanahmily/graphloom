@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  assertGraphDecision,
   createScriptedGraph,
   dispatch,
   observe,
@@ -255,6 +256,37 @@ describe("reviewer calls reduce the running supervisor prompt's allowance", () =
     expect(supervisorCalls + reviewerCalls).toBeLessThanOrEqual(2);
     expect(report.status).toBe("stopped");
     expect((await loadRunState(report.stateDir)).stopReason).toMatch(/budgets? exhausted/);
+  });
+});
+
+describe("a complete stop's plugin-defined outcome", () => {
+  it("records the label and the blocker as the run's outcome, opaquely, and reports it on run and inspect", async () => {
+    const env = await makeEnv();
+    const skipped = "skipped (nothing delivered): pull request #37 already closes acme/app#40";
+    const report = await createController().run({
+      taskPath: env.taskPath,
+      plugin: createScriptedGraph({ definition, advances: [...finish.slice(0, -1), stop({ reason: "complete", blocker: skipped, outcome: "skipped" }, "skip")] }),
+      validators,
+      runner: runner(),
+      stateRoot: env.stateRoot,
+      runId: "complete-with-outcome",
+    });
+    expect(report.status).toBe("succeeded");
+    expect(report.outcome).toEqual({ label: "skipped", summary: skipped });
+    expect((await loadRunState(report.stateDir)).outcome).toEqual({ label: "skipped", summary: skipped });
+    expect((await createController().inspect(report.stateDir)).outcome).toEqual({ label: "skipped", summary: skipped });
+    // A plain success records none.
+    const plainEnv = await makeEnv();
+    const plain = await createController().run({ taskPath: plainEnv.taskPath, plugin: createScriptedGraph({ definition, advances: finish }), validators, runner: runner(), stateRoot: plainEnv.stateRoot, runId: "complete-plain" });
+    expect(plain.outcome).toBeUndefined();
+    expect((await loadRunState(plain.stateDir)).outcome).toBeUndefined();
+  });
+
+  it("refuses an outcome that is not a label at the wire", () => {
+    for (const outcome of ["Skipped", "", "skipped!", "x".repeat(33), 3]) {
+      expect(() => assertGraphDecision({ action: { type: "stop", stop: { reason: "complete", blocker: "b", outcome } }, reason: "r" })).toThrow(/stop.outcome/);
+    }
+    expect(assertGraphDecision({ action: { type: "stop", stop: { reason: "complete", blocker: "b", outcome: "skipped" } }, reason: "r" }).action).toMatchObject({ stop: { outcome: "skipped" } });
   });
 });
 

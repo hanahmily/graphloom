@@ -14,6 +14,7 @@ import {
   type GitHubClientOptions,
   type RateLimitSnapshot,
 } from "./client.js";
+import { closingReferences } from "./closing.js";
 import { GITHUB_CREDENTIAL } from "./package.js";
 
 export const GITHUB_EXECUTOR_VERSION = "1";
@@ -205,6 +206,8 @@ interface RawTimelineEvent {
       number?: number;
       state?: string;
       html_url?: string;
+      title?: string | null;
+      body?: string | null;
       repository?: { full_name?: string } | null;
       pull_request?: { merged_at?: string | null } | null;
       head?: { ref?: string } | null;
@@ -952,6 +955,85 @@ export const listIssueTimeline = defineExecutor<ListCommentsInput, JobOutput>({
   },
 });
 
+// GitHub's own closing references of an issue (the pull requests a closing keyword or a manual Development link
+// connects to it) exist only in GraphQL: `Issue.closedByPullRequestsReferences`.
+const CLOSING_PULLS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $first: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      closedByPullRequestsReferences(first: $first, after: $after, includeClosedPrs: true) {
+        pageInfo { hasNextPage endCursor }
+        nodes { number state merged url headRefName repository { nameWithOwner } }
+      }
+    }
+  }
+}`;
+
+interface RawClosingPull {
+  number?: number;
+  state?: string;
+  merged?: boolean;
+  url?: string;
+  headRefName?: string | null;
+  repository?: { nameWithOwner?: string } | null;
+}
+
+interface RawClosingPullsPage {
+  repository: {
+    issue: { closedByPullRequestsReferences: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: (RawClosingPull | null)[] } } | null;
+  } | null;
+}
+
+/**
+ * The pull requests GitHub records as closing an issue (`closedByPullRequestsReferences`, closed ones included):
+ * those whose closing keywords name it and those linked to it by hand in the issue's Development section. A plain
+ * mention is not among them. Each names its number, repository, state (`open`, `closed` or `merged`) and head branch.
+ */
+export const listIssueClosingPulls = defineExecutor<ListCommentsInput, JobOutput>({
+  id: "graphloom.github/list-issue-closing-pulls",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...readShape(["number"], { number: NUMBER, perPage: PAGE_PROPERTIES.perPage, maxPages: PAGE_PROPERTIES.maxPages }, { number: 1 }),
+  inputSchema: (v): v is ListCommentsInput =>
+    isRepoInput(v) && isPositiveInt(field(v, "number")) && field(v, "cursor") === undefined && isPageInput(v),
+  async execute(input, ctx) {
+    const query = { owner: input.owner, repo: input.repo, number: input.number, perPage: input.perPage ?? 50 };
+    return runRead(ctx, "list-issue-closing-pulls", query, async (client) => {
+      const maxPages = input.maxPages ?? 1;
+      const items: Array<{ number: number; repository: string | null; url: string | null; state: "open" | "closed" | "merged"; headRef: string | null }> = [];
+      let cursor: string | null = null;
+      let pagesFetched = 0;
+      let rateLimit: RateLimitSnapshot = {};
+      let more = true;
+      while (more && pagesFetched < maxPages) {
+        const res: { data: RawClosingPullsPage; rateLimit: RateLimitSnapshot } = await githubGraphql<RawClosingPullsPage>(client, CLOSING_PULLS_QUERY, {
+          owner: input.owner,
+          name: input.repo,
+          number: input.number,
+          first: query.perPage,
+          after: cursor,
+        });
+        rateLimit = res.rateLimit;
+        const refs = res.data.repository?.issue?.closedByPullRequestsReferences;
+        if (refs === undefined) throw new GitHubHttpError(`GitHub GraphQL returned 404: no issue #${input.number} in ${input.owner}/${input.repo}`, 404);
+        for (const pull of refs.nodes) {
+          if (pull === null || typeof pull.number !== "number") continue;
+          const state = pull.merged === true || pull.state === "MERGED" ? "merged" : pull.state === "CLOSED" ? "closed" : "open";
+          items.push({ number: pull.number, repository: pull.repository?.nameWithOwner ?? null, url: pull.url ?? null, state, headRef: pull.headRefName ?? null });
+        }
+        pagesFetched += 1;
+        more = refs.pageInfo.hasNextPage;
+        cursor = refs.pageInfo.endCursor;
+      }
+      const page = { pagesFetched, perPage: query.perPage, complete: !more, nextCursor: more ? cursor : null };
+      return {
+        summary: `listed ${items.length} pull requests that close #${input.number}; ${page.complete ? "complete" : `more after cursor ${page.nextCursor}`}`,
+        github: { items, page, rateLimit },
+      };
+    });
+  },
+});
+
 export const listLabels = defineExecutor<RepoInput & PageInput, JobOutput>({
   id: "graphloom.github/list-labels",
   version: GITHUB_EXECUTOR_VERSION,
@@ -1501,6 +1583,7 @@ export const executors = [
   getFile,
   listIssueComments,
   listIssueTimeline,
+  listIssueClosingPulls,
   listLabels,
   listMilestones,
   listPullFiles,
@@ -1735,8 +1818,10 @@ function summarizePull(pull: RawPull) {
 /**
  * A `cross-referenced` or `closed` event, bounded to the fields a caller decides on; undefined for any other event.
  * A cross-reference from a pull request names it (number, state, merged, repository, and the head ref when the API
- * exposes it: the timeline's source issue carries none today, so `headRef` is then null); one from a plain issue
- * is reported with `pullRequest: null`.
+ * exposes it: the timeline's source issue carries none today, so `headRef` is then null), its title (bounded), and
+ * `closes`: the issues its title and body close with GitHub's closing keywords (`closingReferences`), read from the
+ * whole text, so a mention alone closes nothing; one from a plain issue is reported with `pullRequest: null`.
+ * A bare `#N` resolves against the pull request's repository (its URL's when the API names none), never the timeline's.
  */
 function summarizeTimelineEvent(e: RawTimelineEvent) {
   if (e.event === "closed") {
@@ -1766,7 +1851,12 @@ function summarizeTimelineEvent(e: RawTimelineEvent) {
               pullRequest:
                 pull === undefined || pull === null
                   ? null
-                  : { merged: pull.merged_at !== undefined && pull.merged_at !== null, headRef: source.head?.ref ?? null },
+                  : {
+                      merged: pull.merged_at !== undefined && pull.merged_at !== null,
+                      headRef: source.head?.ref ?? null,
+                      title: boundTitle(source.title),
+                      closes: closingReferences(`${source.title ?? ""}\n${source.body ?? ""}`, source.repository?.full_name ?? repositoryOf(source.html_url), webHost(source.html_url)),
+                    },
             },
     };
   }
@@ -1824,6 +1914,31 @@ function toApiReviewComment(c: ReviewComment) {
 /** GitHub stores bodies with CRLF line endings when edited in the browser. */
 function normalizeBody(body: string | null | undefined): string {
   return (body ?? "").replace(/\r\n/g, "\n");
+}
+
+/** The `owner/repo` a pull request's URL (`https://<host>/<owner>/<repo>/pull/<n>`) names, or undefined. */
+function repositoryOf(url: string | null | undefined): string | undefined {
+  try {
+    const parts = url ? new URL(url).pathname.split("/").filter((p) => p !== "") : [];
+    return parts.length >= 4 && (parts[2] === "pull" || parts[2] === "issues") ? `${parts[0]}/${parts[1]}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The GitHub web host a pull request's URL is on (`github.com` when it has none): where its issue URLs close issues. */
+function webHost(url: string | null | undefined): string {
+  try {
+    return url ? new URL(url).host : "github.com";
+  } catch {
+    return "github.com";
+  }
+}
+
+/** A pull request's title as a timeline event reports it: at most 200 characters. */
+function boundTitle(title: string | null | undefined): string | null {
+  if (title === null || title === undefined) return null;
+  return title.length > 200 ? `${title.slice(0, 200)}…` : title;
 }
 
 function boundBody(body: string | null | undefined): string | null {

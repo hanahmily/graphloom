@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { triageQueries } from "../src/triage.js";
+import { triageOverride, triageQueries } from "../src/triage.js";
 import { assignedAspect, changeReport, groundworkAnswer, PLUGIN_ROOT, withAspect } from "./review-stub.js";
 import { givenLeads, leadsState } from "../src/review-aspects.js";
 import { existsSync as existsSyncNode, readFileSync as readFileSyncNode, writeFileSync as writeFileSyncNode } from "node:fs";
@@ -196,6 +196,8 @@ interface Scenario {
   issueState?: string;
   timeline?: Array<Record<string, unknown>>;
   timelineComplete?: boolean;
+  /** The pull requests GitHub records as closing the issue (`list-issue-closing-pulls` items). */
+  closing?: Array<Record<string, unknown>>;
   pulls?: Array<Record<string, unknown>>;
   pullsComplete?: boolean;
   /** The first this many reads by each executor id fail, as a rate limit or a network error does. */
@@ -361,6 +363,10 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
     }
     if (triageId === "graphloom.github/list-issue-timeline") {
       record("other", { github: { operation: "list-issue-timeline", query: job.input, items: scenario.timeline ?? [], page: { complete: scenario.timelineComplete ?? true } } }, job, op);
+      return;
+    }
+    if (triageId === "graphloom.github/list-issue-closing-pulls") {
+      record("other", { github: { operation: "list-issue-closing-pulls", query: job.input, items: scenario.closing ?? [], page: { complete: true } } }, job, op);
       return;
     }
     if (triageId === "graphloom.github/list-pulls") {
@@ -736,7 +742,7 @@ describe("issue-fix graph under the banyandb profile", () => {
     const { decision, jobs } = simulate({});
     expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
 
-    const [issue, timeline, pulls, comments, plan, implement, candidate, red, full] = jobs;
+    const [issue, timeline, closing, pulls, comments, plan, implement, candidate, red, full] = jobs;
     const deliver = jobs.at(-1);
     // Review: the change listed with the aspects' rule files written, the leads' groundwork, then one pass per aspect in turn.
     const reviews = jobs.filter((j) => j.stageId === "review" && j.purpose === "review");
@@ -747,9 +753,10 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(groundwork.some((j) => j.confinement?.kind === "bwrap" && j.confinement.network === false)).toBe(true);
     expect(issue!.executor!.id).toBe("graphloom.github/get-issue");
     expect(issue!.input).toMatchObject({ owner: "apache", repo: "skywalking", number: ISSUE });
-    // Triage reads before Fix: the issue (Fix reuses it), its timeline, and the repository's pull requests of every state.
-    expect([issue, timeline, pulls].map((j) => j!.stageId)).toEqual(["triage", "triage", "triage"]);
+    // Triage reads before Fix: the issue (Fix reuses it), its timeline, GitHub's closing references, and the repository's pull requests of every state.
+    expect([issue, timeline, closing, pulls].map((j) => j!.stageId)).toEqual(["triage", "triage", "triage", "triage"]);
     expect(timeline!.executor!.id).toBe("graphloom.github/list-issue-timeline");
+    expect(closing!.executor!.id).toBe("graphloom.github/list-issue-closing-pulls");
     expect(pulls!.executor!.id).toBe("graphloom.github/list-pulls");
     expect(pulls!.input).toMatchObject({ state: "all", owner: "apache", repo: "skywalking-banyandb" });
     expect(comments!.executor!.id).toBe("graphloom.github/list-issue-comments");
@@ -759,7 +766,7 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(assignment(plan)).toContain("It should not be an error.");
     expect(assignment(plan)).toContain("names each caller and lifecycle path that depends on the old behaviour");
 
-    expect(implement).toMatchObject({ jobId: "implementer", purpose: "work", continueFrom: "op-5", input: { harness: "claude-code" } });
+    expect(implement).toMatchObject({ jobId: "implementer", purpose: "work", continueFrom: "op-6", input: { harness: "claude-code" } });
     expect(implement!.writeScope).toEqual([".", "!api/proto", "!go.mod", "!go.sum", "!.github"]);
 
     expect(candidate).toMatchObject({ kind: "command", readOnly: true, checkout: { from: "candidate" } });
@@ -1283,8 +1290,8 @@ describe("issue-fix graph under the banyandb profile", () => {
     const correction = (work[1]!.input as { assignment: string }).assignment;
     expect(correction).toContain("lint exited 2");
     expect(correction).toContain("scheduler.go:12: unused variable");
-    expect(work[0]!.continueFrom).toBe("op-5");
-    expect(work[1]!.continueFrom).toBe("op-6");
+    expect(work[0]!.continueFrom).toBe("op-6");
+    expect(work[1]!.continueFrom).toBe("op-7");
     // The cheap tier failed, so the first round never reached the full tier; the corrected change runs both.
     expect(candidateJobs(jobs).map(jobTier)).toEqual(["cheap", "cheap", "full"]);
   });
@@ -3326,9 +3333,14 @@ describe("the banyandb-ql profile and its benchmark gates (#197)", () => {
 });
 
 describe("Triage, the graph's first node (0.20.0)", () => {
-  const SKIPPED = (decision: GraphDecision) => decision.action as { type: string; stop?: { reason: string; blocker?: string; evidenceRefs?: string[] } };
-  /** A timeline event: `number` cross-references the issue, from a pull request or a plain issue. */
-  const crossRef = (number: number, state: string, o: { merged?: boolean; plain?: boolean; repository?: string } = {}) => ({
+  const SKIPPED = (decision: GraphDecision) => decision.action as { type: string; stop?: { reason: string; blocker?: string; evidenceRefs?: string[]; outcome?: string } };
+  const THIS = `apache/skywalking#${ISSUE}`;
+  /**
+   * A timeline event: `number` cross-references the issue, from a pull request or a plain issue. A pull request's
+   * text closes `closes` (by default this issue, as `Fixes #N` does; `[]` is a plain mention; `null` a read without
+   * the field, from an executor older than it).
+   */
+  const crossRef = (number: number, state: string, o: { merged?: boolean; plain?: boolean; repository?: string; closes?: string[] | null } = {}) => ({
     event: "cross-referenced",
     createdAt: "2026-11-01T00:00:00Z",
     actor: "dev",
@@ -3337,26 +3349,29 @@ describe("Triage, the graph's first node (0.20.0)", () => {
       repository: o.repository ?? "apache/skywalking",
       url: `https://github.com/apache/skywalking/pull/${number}`,
       state,
-      pullRequest: o.plain === true ? null : { merged: o.merged === true, headRef: null },
+      pullRequest: o.plain === true ? null : { merged: o.merged === true, headRef: null, title: null, ...(o.closes === null ? {} : { closes: o.closes ?? [THIS] }) },
     },
   });
   const pull = (number: number, ref: string, state = "open", merged = false, owner = "apache") => ({ number, state, merged, head: { ref, sha: "abc", label: `${owner}:${ref}` }, base: { ref: "main", sha: "def", label: "apache:main" } });
   const reads = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "triage").map((j) => j.executor!.id.split("/")[1]);
   const skipped = (scenario: Scenario) => {
     const run = simulate(scenario);
-    expect(SKIPPED(run.decision)).toMatchObject({ type: "stop", stop: { reason: "complete", blocker: run.decision.reason } });
-    // No agent ran and nothing was delivered: three reads and the validation.
-    expect(run.jobs.map((j) => j.executor!.id)).toEqual(["graphloom.github/get-issue", "graphloom.github/list-issue-timeline", "graphloom.github/list-pulls"]);
+    // A success with the outcome `skipped`, so no operator surface reads it as delivered work.
+    expect(SKIPPED(run.decision)).toMatchObject({ type: "stop", stop: { reason: "complete", blocker: run.decision.reason, outcome: "skipped" } });
+    expect(run.decision.reason).toMatch(/^skipped \(nothing delivered\): /);
+    // No agent ran and nothing was delivered: four reads and the validation.
+    expect(run.jobs.map((j) => j.executor!.id)).toEqual(["graphloom.github/get-issue", "graphloom.github/list-issue-timeline", "graphloom.github/list-issue-closing-pulls", "graphloom.github/list-pulls"]);
     expect(run.receipts.map((r) => `${r.stageId}/${r.requirementId}`)).toEqual(["triage/triaged"]);
     return run;
   };
 
-  it("reads the issue, its timeline and every pull request before Fix, and proceeds when there is none", () => {
+  it("reads the issue, its timeline, its closing references and every pull request before Fix, and proceeds when there is none", () => {
     const run = simulate({ pulls: [pull(5, "someone/else")], timeline: [crossRef(9, "open", { plain: true })] });
-    expect(reads(run.jobs)).toEqual(["get-issue", "list-issue-timeline", "list-pulls"]);
+    expect(reads(run.jobs)).toEqual(["get-issue", "list-issue-timeline", "list-issue-closing-pulls", "list-pulls"]);
     expect(run.jobs[1]!.input).toEqual({ owner: "apache", repo: "skywalking", number: ISSUE, perPage: 100, maxPages: 5 });
+    expect(run.jobs[2]!.input).toEqual({ owner: "apache", repo: "skywalking", number: ISSUE, perPage: 50, maxPages: 2 });
     // The pull requests are read where the delivered one is opened: the task repository (profile project), not the tracker.
-    expect(run.jobs[2]!.input).toEqual({ owner: "apache", repo: "skywalking-banyandb", state: "all", perPage: 100, maxPages: 3 });
+    expect(run.jobs[3]!.input).toEqual({ owner: "apache", repo: "skywalking-banyandb", state: "all", perPage: 100, maxPages: 3 });
     expect(run.jobs.every((j) => j.executor === undefined || j.executor.id.startsWith("graphloom.github/") || j.executor.id === "graphloom.coding-agent/run")).toBe(true);
     expect(run.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
     expect(run.receipts.map((r) => r.stageId)).toContain("fix");
@@ -3364,45 +3379,114 @@ describe("Triage, the graph's first node (0.20.0)", () => {
     expect(run.receipts[0]).toMatchObject({ stageId: "triage", requirementId: "triaged" });
   });
 
-  it("skips an issue with an open pull request that cross-references it, naming the pull request", () => {
+  it("skips an issue with an open pull request whose text closes it, naming the pull request", () => {
     const run = skipped({ timeline: [crossRef(77, "open")] });
-    expect(run.decision.reason).toBe("skipped: pull request #77 (open, cross-reference) already exists for apache/skywalking#14111");
-    expect(SKIPPED(run.decision).stop!.evidenceRefs).toHaveLength(3);
+    expect(run.decision.reason).toBe("skipped (nothing delivered): pull request #77 (open, closing keyword) already closes apache/skywalking#14111");
+    expect(SKIPPED(run.decision).stop!.evidenceRefs).toHaveLength(4);
   });
 
-  it("skips an issue whose pull request is merged", () => {
-    expect(skipped({ timeline: [crossRef(78, "closed", { merged: true })] }).decision.reason).toContain("pull request #78 (merged, cross-reference)");
+  it("skips an issue whose closing pull request is merged", () => {
+    expect(skipped({ timeline: [crossRef(78, "closed", { merged: true })] }).decision.reason).toContain("pull request #78 (merged, closing keyword)");
   });
 
-  it("skips an issue whose pull request was closed without merging", () => {
-    expect(skipped({ timeline: [crossRef(79, "closed")] }).decision.reason).toContain("pull request #79 (closed, cross-reference)");
+  it("skips an issue whose closing pull request was closed without merging", () => {
+    expect(skipped({ timeline: [crossRef(79, "closed")] }).decision.reason).toContain("pull request #79 (closed, closing keyword)");
+  });
+
+  it("goes on to Fix when merged pull requests only mention the issue (follow-ups split off from another one), naming them as context", () => {
+    // The real case: #37 delivered another issue and lists this one among the follow-ups its review split off.
+    const run = simulate({ timeline: [crossRef(37, "closed", { merged: true, closes: ["apache/skywalking#36"] }), crossRef(38, "open", { closes: [] })] });
+    expect(run.receipts.map((r) => r.stageId)).toContain("fix");
+    const triage = run.receipts.find((r) => r.stageId === "triage")!;
+    const reason = validatorById("triage-decision")!.evaluate({ requirementId: "triaged", statement: "s", evidence: run.evidence.filter((e) => triage.evidenceRefs.includes(e.ref)), config: BANYANDB, request: `Fix ${THIS}.` }) as { reason: string };
+    expect(reason.reason).toBe(`proceed: no pull request closes ${THIS} (by a closing keyword, a GitHub closing reference or the head branch fix/${ISSUE}) and the issue is open; mentioned only by #37 (merged), #38 (open)`);
+  });
+
+  it("skips on a closing keyword naming the issue by owner/repo#N, in any case, from another repository's pull request", () => {
+    // What the executor reads from `CLOSES Apache/Skywalking#N` in a fork's pull request: lower-cased, qualified.
+    expect(skipped({ timeline: [crossRef(12, "open", { repository: "someone/fork", closes: [THIS.toLowerCase()] })] }).decision.reason).toContain("someone/fork#12 (open, closing keyword)");
+    // `Fixes #N` in another repository's pull request closes that repository's #N, not this issue.
+    expect(simulate({ timeline: [crossRef(13, "open", { repository: "someone/fork", closes: [`someone/fork#${ISSUE}`] })] }).receipts.map((r) => r.stageId)).toContain("fix");
+  });
+
+  it("skips an issue GitHub records a closing reference for (a closing keyword or a Development link), with no closing text the timeline shows", () => {
+    const run = skipped({ timeline: [crossRef(90, "open", { closes: [] })], closing: [{ number: 90, repository: "apache/skywalking", url: "u", state: "open", headRef: "topic" }, { number: 7, repository: "apache/skywalking-banyandb", state: "merged", headRef: "x" }] });
+    expect(run.decision.reason).toBe("skipped (nothing delivered): pull requests #90 (open, GitHub closing reference), apache/skywalking-banyandb#7 (merged, GitHub closing reference) already close apache/skywalking#14111");
   });
 
   it("skips an issue with a pull request on the branch the graph delivers, with no cross-reference (a private reference keeps the number out)", () => {
     const run = skipped({ pulls: [pull(80, `fix/${ISSUE}`)] });
-    expect(run.decision.reason).toBe("skipped: pull request #80 (open, head-branch) already exists for apache/skywalking#14111");
+    expect(run.decision.reason).toBe("skipped (nothing delivered): pull request #80 (open, head branch) already closes apache/skywalking#14111");
     // A branch for another issue is not this issue's pull request.
     expect(simulate({ pulls: [pull(81, `fix/${ISSUE + 1}`), pull(82, `rehearsal/x/fix-${ISSUE}`)] }).receipts.map((r) => r.stageId)).toContain("fix");
   });
 
-  it("names one pull request found both ways once, and counts the rest", () => {
-    const run = skipped({ timeline: [crossRef(80, "open"), crossRef(81, "open"), crossRef(82, "open"), crossRef(83, "closed", { merged: true }), crossRef(90, "open", { plain: true })], pulls: [pull(80, `fix/${ISSUE}`)] });
-    expect(run.decision.reason).toBe("skipped: pull requests #80 (open, cross-reference and head-branch), #81 (open, cross-reference), #82 (open, cross-reference) and 1 more already exist for apache/skywalking#14111");
+  it("names one pull request found several ways once, and counts the rest", () => {
+    const run = skipped({ timeline: [crossRef(80, "open"), crossRef(81, "open"), crossRef(82, "open"), crossRef(83, "closed", { merged: true }), crossRef(90, "open", { plain: true })], closing: [{ number: 80, repository: "apache/skywalking", state: "open" }], pulls: [pull(80, `fix/${ISSUE}`)] });
+    expect(run.decision.reason).toBe("skipped (nothing delivered): pull requests #80 (open, closing keyword and GitHub closing reference and head branch), #81 (open, closing keyword), #82 (open, closing keyword) and 1 more already close apache/skywalking#14111");
   });
 
   it("skips a closed issue, and says so beside a pull request", () => {
-    expect(skipped({ issueState: "closed" }).decision.reason).toBe("skipped: apache/skywalking#14111 is closed");
+    expect(skipped({ issueState: "closed" }).decision.reason).toBe("skipped (nothing delivered): apache/skywalking#14111 is closed");
     expect(skipped({ issueState: "closed", timeline: [crossRef(77, "closed", { merged: true })] }).decision.reason).toContain("; the issue is closed");
   });
 
   it("ignores a cross-reference from a plain issue, and names a pull request from another repository by it", () => {
     expect(simulate({ timeline: [crossRef(9, "open", { plain: true })] }).receipts.map((r) => r.stageId)).toContain("fix");
-    expect(skipped({ timeline: [crossRef(12, "open", { repository: "someone/fork" })] }).decision.reason).toContain("pull request someone/fork#12 (open, cross-reference)");
+    expect(skipped({ timeline: [crossRef(12, "open", { repository: "someone/fork" })] }).decision.reason).toContain("pull request someone/fork#12 (open, closing keyword)");
+  });
+
+  it("escalates a timeline read that does not say what its pull requests close, rather than guessing", () => {
+    const stale = simulate({ timeline: [crossRef(37, "closed", { merged: true, closes: null })] });
+    expect(stale.decision.action).toMatchObject({ type: "supervise" });
+    expect(JSON.stringify(stale.decision.action)).toContain("--update-executors");
+    expect(stale.receipts).toEqual([]);
+  });
+
+  describe("the request's override for one run", () => {
+    const request = (...lines: string[]) => [`Fix ${THIS}.`, ...lines].join("\n");
+
+    it("leaves out the pull requests ignorePullRequests names, and still skips on another that closes the issue", () => {
+      const ignored = simulate({ timeline: [crossRef(37, "closed", { merged: true })], pulls: [pull(37, `fix/${ISSUE}`, "closed", true)] }, request("ignorePullRequests: [37]"));
+      expect(ignored.receipts.map((r) => r.stageId)).toContain("fix");
+      const still = simulate({ timeline: [crossRef(37, "closed", { merged: true }), crossRef(39, "open")] }, request("ignorePullRequests: [#37]"));
+      expect(still.decision.reason).toBe("skipped (nothing delivered): pull request #39 (open, closing keyword) already closes apache/skywalking#14111; the request ignores #37 (merged, closing keyword)");
+      // A closed issue stays skipped: ignoring a pull request does not reopen it.
+      expect(simulate({ issueState: "closed", timeline: [crossRef(37, "closed", { merged: true })] }, request("ignorePullRequests: [37]")).decision.reason).toContain("apache/skywalking#14111 is closed");
+    });
+
+    it("goes on to Fix with force: true whatever the reads found, a closed issue included", () => {
+      const forced = simulate({ issueState: "closed", timeline: [crossRef(37, "closed", { merged: true })], pulls: [pull(80, `fix/${ISSUE}`)] }, request("force: true"));
+      expect(forced.receipts.map((r) => r.stageId)).toContain("fix");
+      // The planner is shown the request without the override lines.
+      const plan = forced.jobs.find((j) => j.kind === "agent")!;
+      expect(assignment(plan)).not.toContain("force: true");
+      expect(simulate({ timeline: [crossRef(37, "open")] }, request("force: false")).decision.reason).toMatch(/^skipped \(nothing delivered\)/);
+    });
+
+    it("refuses a malformed override line instead of silently ignoring it", () => {
+      for (const line of ["force: yes", "ignorePullRequests: 37", "ignorePullRequests: [x]"]) {
+        const run = simulate({ timeline: [crossRef(37, "open")] }, request(line));
+        expect(run.decision.action).toMatchObject({ type: "stop", stop: { reason: "incompatible task", retryable: false } });
+        expect(run.jobs).toEqual([]);
+      }
+    });
+
+    it("parses only lines of their own", () => {
+      expect(triageOverride("Fix #1.\nignorePullRequests: [37, #39]\n  force: true")).toEqual({ override: { ignorePullRequests: [37, 39], force: true } });
+      expect(triageOverride("Fix #1; we could force: true it")).toEqual({ override: { ignorePullRequests: [], force: false } });
+      expect(triageOverride("force: true\nforce: false")).toMatchObject({ problem: expect.stringContaining("twice") });
+      // A pull request number written #37 on an override line is never taken for the issue.
+      expect(requestedIssue("ignorePullRequests: [#37]\nFix #40.", PROFILE)).toBe(40);
+      const run = simulate({ timeline: [crossRef(37, "open")] }, `ignorePullRequests: [#37]\nFix #${ISSUE}.`);
+      expect(run.jobs[0]!.input).toMatchObject({ number: ISSUE });
+      expect(run.receipts.map((r) => r.stageId)).toContain("fix");
+    });
   });
 
   it("never proceeds on a read it did not get: a failed read is retried, then handed to the supervisor", () => {
     const once = simulate({ failTriageReads: { "graphloom.github/list-pulls": 1 } });
-    expect(reads(once.jobs)).toEqual(["get-issue", "list-issue-timeline", "list-pulls", "list-pulls"]);
+    expect(reads(once.jobs)).toEqual(["get-issue", "list-issue-timeline", "list-issue-closing-pulls", "list-pulls", "list-pulls"]);
     expect(once.receipts.map((r) => r.stageId)).toContain("fix");
     const twice = simulate({ failTriageReads: { "graphloom.github/list-issue-timeline": 2 } });
     expect(reads(twice.jobs)).toEqual(["get-issue", "list-issue-timeline", "list-issue-timeline"]);
@@ -3509,7 +3593,7 @@ describe("Triage, the graph's first node (0.20.0)", () => {
 
   it("does not count a pull request on fix/<issue> from another owner's fork", () => {
     expect(simulate({ pulls: [pull(83, `fix/${ISSUE}`, "open", false, "someone")] }).receipts.map((r) => r.stageId)).toContain("fix");
-    expect(skipped({ pulls: [pull(84, `fix/${ISSUE}`)] }).decision.reason).toContain("#84 (open, head-branch)");
+    expect(skipped({ pulls: [pull(84, `fix/${ISSUE}`)] }).decision.reason).toContain("#84 (open, head branch)");
   });
 
   it("restarts at Triage on a new candidate identity by reading again, instead of looping on stale reads", () => {
@@ -3538,7 +3622,7 @@ describe("Triage, the graph's first node (0.20.0)", () => {
     const definition = createGraph().describe(BANYANDB);
     const triageEvidence = run.evidence.filter((e) => (e.payload as { producer?: { stageId?: string } }).producer?.stageId === "triage");
     const receipt = run.receipts.find((r) => r.stageId === "triage")!;
-    expect(receipt.evidenceRefs).toHaveLength(3);
+    expect(receipt.evidenceRefs).toHaveLength(4);
     const later: EvidenceRecord = {
       ref: "ev-later",
       kind: "other",
@@ -3565,7 +3649,7 @@ describe("Triage, the graph's first node (0.20.0)", () => {
 
   describe("the triage-decision validator", () => {
     const validator = validatorById("triage-decision")!;
-    const evidence = (o: { timeline?: unknown[]; pulls?: unknown[]; state?: string; complete?: boolean } = {}): EvidenceRecord[] => {
+    const evidence = (o: { timeline?: unknown[]; closing?: unknown[]; pulls?: unknown[]; state?: string; complete?: boolean } = {}): EvidenceRecord[] => {
       const rec = (id: string, github: Record<string, unknown>): EvidenceRecord => ({
         ref: `t-${id}`,
         kind: "other",
@@ -3575,18 +3659,24 @@ describe("Triage, the graph's first node (0.20.0)", () => {
       return [
         rec("get-issue", { query: { ...query, number: ISSUE }, item: { number: ISSUE, state: o.state ?? "open" } }),
         rec("list-issue-timeline", { query: { ...query, number: ISSUE }, items: o.timeline ?? [], page: { complete: o.complete ?? true } }),
+        rec("list-issue-closing-pulls", { query: { ...query, number: ISSUE }, items: o.closing ?? [], page: { complete: true } }),
         rec("list-pulls", { query: { owner: "apache", repo: "skywalking-banyandb", state: "all" }, items: o.pulls ?? [], page: { complete: true } }),
       ];
     };
     const run = (records: EvidenceRecord[], request = `Fix apache/skywalking#${ISSUE}.`) => validator.evaluate({ requirementId: "triaged", statement: "s", evidence: records, config: BANYANDB, request }) as { status: string; reason: string };
 
     it("passes a proceed and a skip, recomputing each from the evidence and naming it", () => {
-      expect(run(evidence())).toMatchObject({ status: "passed", reason: expect.stringContaining("proceed: no pull request references apache/skywalking#14111") });
-      expect(run(evidence({ timeline: [crossRef(77, "open")] }))).toMatchObject({ status: "passed", reason: expect.stringContaining("skip: skipped: pull request #77") });
+      expect(run(evidence())).toMatchObject({ status: "passed", reason: expect.stringContaining("proceed: no pull request closes apache/skywalking#14111") });
+      expect(run(evidence({ timeline: [crossRef(77, "open")] }))).toMatchObject({ status: "passed", reason: expect.stringContaining("skip: skipped (nothing delivered): pull request #77") });
+      expect(run(evidence({ timeline: [crossRef(77, "open", { closes: [] })] }))).toMatchObject({ status: "passed", reason: expect.stringContaining("proceed: ") });
+      // The request's override decides with the evidence: the graph and the validator agree on it.
+      expect(run(evidence({ timeline: [crossRef(77, "open")] }), `Fix ${THIS}.\nignorePullRequests: [77]`)).toMatchObject({ status: "passed", reason: expect.stringContaining("proceed: ") });
+      expect(run(evidence(), `Fix ${THIS}.\nforce: maybe`)).toMatchObject({ status: "failed" });
     });
 
     it("is inconclusive while a read is missing, for another issue or repository, or incomplete without a pull request", () => {
       expect(run(evidence().slice(0, 2)).status).toBe("inconclusive");
+      expect(run(evidence().slice(0, 3)).status).toBe("inconclusive");
       expect(run([])).toMatchObject({ status: "inconclusive", reason: expect.stringContaining("get-issue has not been read") });
       expect(run(evidence(), "Fix apache/skywalking#1.").status).toBe("inconclusive");
       expect(run(evidence(), "no issue").status).toBe("inconclusive");

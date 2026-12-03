@@ -102,7 +102,9 @@ Follow the report's last line.
   do next; then end your turn. Do not re-arm after a stop, do not resume, do
   not start graphloom-triage or graphloom-deliver yourself, and do not answer
   the run's questions: offer them as next steps (triage for a stop the user
-  wants diagnosed, deliver for `succeeded`; for a question, show its `answer:`
+  wants diagnosed, deliver for `succeeded`; never for `succeeded (<outcome>)`,
+  such as `succeeded (skipped)`, which delivered nothing: quote its `result:`;
+  for a question, show its `answer:`
   command for the user to answer in their own words, which continues the run
   without a new one). For a stall, a budget over 80% or
   a repeated failure on a run that is still running, report it, ask, and
@@ -154,7 +156,9 @@ foreground), and act on its line:
   (`unknown`: the hub is unreachable or the submission archived;
   `graphloom hub status` tells which: exit 1 or 3 is the hub, see
   graphloom-hub section 1; exit 0 means archived, and
-  `graphloom hub list --archived --key <key>` shows its final state). Offer graphloom-deliver for `succeeded`.
+  `graphloom hub list --archived --key <key>` shows its final state). Offer graphloom-deliver for `succeeded`,
+  unless the overview's status is `succeeded (<outcome>)` (`skipped`: nothing
+  was delivered); then quote its `Result` instead.
 - `fault: ...`: the hub has a persistence or reconciliation fault and starts
   nothing until the operator fixes it. Quote it and ask; do not re-arm.
 - `blocker: ...` on a launch that still holds its slot (for example

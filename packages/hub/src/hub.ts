@@ -4,8 +4,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { mkdir, readFile } from "node:fs/promises";
-import { HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT } from "@graphloom/sdk";
-import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubLaunchWatchdog, HubWatchdogConfig, HubContinuation, HubKeyLookup, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubStatus, HubSubmission } from "@graphloom/sdk";
+import { HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT, STOP_OUTCOME } from "@graphloom/sdk";
+import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubLaunchWatchdog, HubWatchdogConfig, HubContinuation, HubKeyLookup, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubStatus, HubSubmission, RunOutcome } from "@graphloom/sdk";
 import { acquireHubLock } from "./lock.js";
 import { formatBytes, latestLaunchMemoryRecord, launchMemoryEnd, launchMemoryRecord, validLaunchMemory, type HubLaunchMemory } from "./memory.js";
 import { HubArchiveIndex } from "./archive.js";
@@ -394,6 +394,7 @@ export class Hub {
         acceptedAt: s.acceptedAt, settledAt: s.updatedAt, archivedAt: this.stamp(), state: s.state as HubArchiveEntry["state"],
         ...(described.stateDir !== undefined ? { stateDir: described.stateDir } : {}),
         ...(blocker ? { blocker } : {}),
+        ...(submissionOutcome(s) !== undefined ? { outcome: submissionOutcome(s)! } : {}),
         ...(s.input.rehearsal !== undefined ? { rehearsal: s.input.rehearsal } : {}),
         ...(described.rehearsalVerdict !== undefined ? { rehearsalVerdict: described.rehearsalVerdict } : {}),
         ...(s.lastLaunchMemory !== undefined ? { lastLaunchMemory: s.lastLaunchMemory } : {}),
@@ -857,6 +858,13 @@ export function submissionBlocker(s: HubSubmission): string | undefined {
   if (s.state === "succeeded") return undefined;
   return s.blocker ?? (s.observation?.status === "succeeded" ? undefined : s.observation?.blocker);
 }
+/**
+ * A succeeded submission's plugin-defined outcome (`skipped`, say) and its result, from the run's last
+ * observation; undefined for any other state. The hub shows it and never reads it.
+ */
+export function submissionOutcome(s: HubSubmission): RunOutcome | undefined {
+  return s.state === "succeeded" && s.observation?.status === "succeeded" ? s.observation.outcome : undefined;
+}
 /** Whether a retried resume `commandId` was never applied, so its retry applies it (§3.2). */
 function reapplicable(s: HubSubmission, commandId: string): boolean {
   const last = s.lastResume;
@@ -937,6 +945,8 @@ function validPluginBundle(value: unknown): value is { bundlePath: string; bundl
 }
 function validObservation(observation: HubObservation): boolean {
   if (observation.protocolVersion !== 1 || !Number.isSafeInteger(observation.stateRevision) || observation.stateRevision < 0 || !Number.isSafeInteger(observation.progressRevision) || observation.progressRevision < 0 || !Number.isFinite(Date.parse(observation.observedAt)) || typeof observation.status !== "string" || Buffer.byteLength(JSON.stringify(observation)) > 4096) return false;
+  const o = observation.outcome;
+  if (o !== undefined && (observation.status !== "succeeded" || typeof o !== "object" || o === null || typeof o.label !== "string" || !STOP_OUTCOME.test(o.label) || typeof o.summary !== "string")) return false;
   const c = observation.continuation;
   if (!c) return true;
   if (c.kind === "complete") return observation.status === "succeeded";

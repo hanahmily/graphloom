@@ -71,9 +71,14 @@ request: "Fix acme/widgets#42."                   # what to do; issue-fix names 
 - A worked example ships with the install:
   `$(graphloom version --root)/examples/issue-fix-banyandb-task.yaml`.
 - issue-fix first reads the issue and its pull requests from GitHub (Triage).
-  An issue that is closed, or already has a pull request (open, merged or
-  closed), ends the run as `succeeded` with a `skipped: pull request #N ...`
-  decision and no agent work: report that as the result, not as a failure.
+  An issue that is closed, or that a pull request (open, merged or closed)
+  already closes (closing keyword, GitHub's closing reference, or head branch
+  `fix/<issue>`; a mere mention does not), ends the run as
+  `succeeded (skipped)` with a `skipped (nothing delivered): ...` result and no
+  agent work: report that as the result, neither a failure nor a delivery. To
+  run it anyway, only on the user's word, add a line of its own to the
+  request: `ignorePullRequests: [37]` (those pull requests did not fix it) or
+  `force: true`.
 
 ### Start from a fresh base
 

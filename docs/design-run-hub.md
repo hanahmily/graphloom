@@ -225,6 +225,14 @@ Exit codes are doctor's: 0 when no check failed, 1 when one did, and 1 when no
 hub answers. `graphloom doctor` in a shell and `graphloom hub doctor` can
 disagree; the second is what hub runs see.
 
+A succeeded run whose completing stop named an outcome
+([core design, the outcome of a success](design-typescript-core.md#the-outcome-of-a-success),
+such as issue-fix's `skipped`) stays in the scheduling state `succeeded`; its
+observation carries the outcome, which the submission keeps and its archive entry
+copies, and `hub list`, its search and `hub inspect`'s overview show the state as
+`succeeded (<label>)` with the result (`result: ...`, `Result: ...`). The hub never
+reads the label.
+
 `graphloom hub list` without flags lists the retained queue in queue order. Any
 search flag turns it into a history search over the same records, newest
 acceptance first:
@@ -236,7 +244,7 @@ acceptance first:
 | `--repo <path-or-substring>` | An argument starting with `/`, `.` or `~` is resolved (and real-pathed) by the CLI and matches the repository exactly; anything else is a substring of its path |
 | `--key <substring>` | A substring of the idempotency key |
 | `--since`, `--until` | Inclusive bounds on acceptance time: an ISO time, or a duration before now (`90s`, `10m`, `2h`, `3d`, `1w`) resolved by the CLI |
-| `--grep <text>` | Case-insensitive text in the request or the blocker; a live submission's whole request, an archived entry's first line |
+| `--grep <text>` | Case-insensitive text in the request, the blocker, or a success's outcome label and result; a live submission's whole request, an archived entry's first line |
 | `--limit <n>` | At most `n` rows (1 to 10,000) after sorting; `matched` reports the count before it |
 | `--archived` | Also search the archive index (§4.1) |
 

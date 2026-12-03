@@ -26,6 +26,16 @@ export interface FakeComment {
 /** A timeline event as GitHub's REST API returns it (`event`, `created_at`, `source`, ...). */
 export type FakeTimelineEvent = Record<string, unknown> & { event: string };
 
+/** A pull request GitHub records as closing an issue, as GraphQL's `closedByPullRequestsReferences` returns it. */
+export interface FakeClosingPull {
+  number: number;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  merged?: boolean;
+  url?: string;
+  headRefName?: string;
+  repository?: { nameWithOwner: string };
+}
+
 export interface FakePull {
   number: number;
   title: string;
@@ -131,6 +141,8 @@ export interface FakeGitHub {
   comments: Map<number, FakeComment[]>;
   /** Per issue number, served at `/issues/:n/timeline`. */
   timeline: Map<number, FakeTimelineEvent[]>;
+  /** Per issue number, served through GraphQL's `closedByPullRequestsReferences`. */
+  closingPulls: Map<number, FakeClosingPull[]>;
   pulls: FakePull[];
   reviews: Map<number, FakeReview[]>;
   /** Per pull request number. */
@@ -173,6 +185,7 @@ export async function startFakeGitHub(
   const files = [...(seed.files ?? [])];
   const comments = new Map<number, FakeComment[]>();
   const timeline = new Map<number, FakeTimelineEvent[]>();
+  const closingPulls = new Map<number, FakeClosingPull[]>();
   const reviews = new Map<number, FakeReview[]>();
   const pullFiles = new Map<number, FakePullFile[]>();
   const pullCommits = new Map<number, FakeCommit[]>();
@@ -242,7 +255,7 @@ export async function startFakeGitHub(
     res.setHeader("x-ratelimit-reset", String(Math.floor(Date.now() / 1000) + 3600));
 
     if (url.pathname === "/graphql" && method === "POST") {
-      graphql(res, body as { query?: string; variables?: Record<string, unknown> }, pulls, reviewThreads);
+      graphql(res, body as { query?: string; variables?: Record<string, unknown> }, pulls, reviewThreads, issues, closingPulls);
       return;
     }
 
@@ -488,6 +501,7 @@ export async function startFakeGitHub(
     issues,
     comments,
     timeline,
+    closingPulls,
     pulls,
     reviews,
     pullFiles,
@@ -723,9 +737,24 @@ function graphql(
   body: { query?: string; variables?: Record<string, unknown> },
   pulls: FakePull[],
   threads: Map<number, FakeThread[]>,
+  issues: FakeIssue[] = [],
+  closing: Map<number, FakeClosingPull[]> = new Map(),
 ): void {
   const query = body.query ?? "";
   const vars = body.variables ?? {};
+  if (query.includes("closedByPullRequestsReferences")) {
+    const number = Number(vars.number);
+    if (!issues.some((i) => i.number === number)) {
+      send(res, 200, { data: { repository: { issue: null } }, errors: [{ type: "NOT_FOUND", message: `Could not resolve to an Issue with the number of ${number}.` }] });
+      return;
+    }
+    const all = closing.get(number) ?? [];
+    const start = indexOf(vars.after);
+    const slice = all.slice(start, start + Number(vars.first ?? 30));
+    const end = start + slice.length;
+    send(res, 200, { data: { repository: { issue: { closedByPullRequestsReferences: { pageInfo: { hasNextPage: end < all.length, endCursor: cursorOf(end) }, nodes: slice.map((p) => ({ merged: p.state === "MERGED", ...p })) } } } } });
+    return;
+  }
   if (query.includes("reviewThreads")) {
     const number = Number(vars.number);
     if (!pulls.some((p) => p.number === number)) {

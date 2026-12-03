@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import type { RunOutcome } from './types.js';
+
 /** Read-only monitoring values. These are not controller observations or acceptance evidence. */
 export type MonitorPanelKind = 'overview' | 'topology' | 'stages' | 'jobs' | 'activity' | 'job' | 'usage' | 'output';
 
@@ -22,6 +24,8 @@ export interface MonitorRun {
   currentAttempt?: number | null;
   blocker?: string | null;
   nextEligibleAt?: string | null;
+  /** A succeeded run's plugin-defined outcome (`skipped`, say) and its result: the status reads `succeeded (<label>)`. */
+  outcome?: RunOutcome | null;
 }
 
 export interface MonitorHub {

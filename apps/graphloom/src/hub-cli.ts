@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { projectPanels, renderPanels, type ChatRenderer, type MonitorFormat } from "@graphloom/monitor";
 import type { HubEnvironmentSummary, HubHealth, HubLaunchMemoryRecord, HubPurgeReport, HubRehearsal, HubSchedulingState, HubStatus, HubSubmission, HubRetryPolicy, MonitorPanelKind, MonitorSnapshot, PanelSelection } from "@graphloom/sdk";
-import { HUB_REHEARSAL_STOP_AT } from "@graphloom/sdk";
+import { HUB_REHEARSAL_STOP_AT, statusWithOutcome, type RunOutcome } from "@graphloom/sdk";
 import { formatBytes } from "@graphloom/hub";
 import { hubPaths, integer, loadHubConfig } from "./hub-config.js";
 import { hubRequest } from "./hub-client.js";
@@ -17,7 +17,7 @@ import { captureLoginEnvironment, dropInPath, environmentDropIn, tokenEnvFileTex
 import { formatDoctor } from "./doctor.js";
 import { limitsDropIn, memoryLines } from "./hub-memory.js";
 import { loadRunnerConfig } from "./runner-config.js";
-import { blockerOf, HUB_LIST_LIMIT_MAX, HUB_STATES, listQuery, type HubListFilter } from "./hub-history.js";
+import { blockerOf, outcomeOf, HUB_LIST_LIMIT_MAX, HUB_STATES, listQuery, type HubListFilter } from "./hub-history.js";
 import { serveHub, type HubLogPage } from "./hub-server.js";
 import type { HubEventPage } from "./hub-events.js";
 import { parseRemedy } from "./hub-managed.js";
@@ -305,9 +305,14 @@ function rehearsalMark(item: HubSubmission, status: HubStatus): string {
 export function formatHubList(status: HubStatus): string {
   return [`Hub ${status.hubId} · occupied ${status.occupiedSlots}/${status.maxConcurrentRuns}${status.occupiedSlots > status.maxConcurrentRuns ? " · new starts held" : ""}`,
     ...(status.fault ? [`Fault: ${safeText(status.fault)}`] : []),
-    ...status.submissions.map((item) => `${item.id}  ${item.state.padEnd(10)}  ${item.runId}${rehearsalMark(item, status)}${oomMark(item.lastLaunchMemory)}${item.launch?.watchdog !== undefined && !item.blocker ? `  watchdog: ${safeText(item.launch.watchdog.detail).replace(/\s+/g, " ")}` : ""}${item.blocker ? `  ${safeText(item.blocker).replace(/\s+/g, " ")}` : ""}`),
+    ...status.submissions.map((item) => `${item.id}  ${statusWithOutcome(item.state, outcomeOf(item)).padEnd(10)}  ${item.runId}${rehearsalMark(item, status)}${oomMark(item.lastLaunchMemory)}${item.launch?.watchdog !== undefined && !item.blocker ? `  watchdog: ${safeText(item.launch.watchdog.detail).replace(/\s+/g, " ")}` : ""}${item.blocker ? `  ${safeText(item.blocker).replace(/\s+/g, " ")}` : ""}${resultMark(outcomeOf(item))}`),
     ...(status.submissions.length ? [] : ["No submissions."]),
   ].join("\n");
+}
+
+/** `hub list`'s mark for a succeeded submission with a plugin-defined outcome: its result, so a skip never reads as delivered work. */
+function resultMark(outcome: RunOutcome | undefined): string {
+  return outcome !== undefined && outcome.summary.trim() !== "" ? `  result: ${safeText(outcome.summary).replace(/\s+/g, " ").trim()}` : "";
 }
 
 /**
@@ -359,13 +364,13 @@ export function pointInTime(value: string, now: number, name: string): string {
 export function formatHubSearch(status: HubStatus): string {
   const one = (value: string) => safeText(value).replace(/\s+/g, " ").trim();
   const rows = [
-    ...status.submissions.map((item) => ({ at: item.acceptedAt, id: item.id, state: item.state, runId: item.runId, graph: status.summaries?.[item.id]?.graph, line: status.summaries?.[item.id]?.firstLine, blocker: blockerOf(item), archived: false, purged: false, rehearsal: item.input.rehearsal !== undefined ? status.rehearsals?.[item.id]?.verdict ?? "pending" : undefined })),
-    ...(status.archived ?? []).map((entry) => ({ at: entry.acceptedAt, id: entry.id, state: entry.state, runId: entry.runId, graph: entry.graph, line: entry.request?.firstLine, blocker: entry.state === "succeeded" ? undefined : entry.blocker, archived: true, purged: entry.purgedAt !== undefined, rehearsal: entry.rehearsal !== undefined ? entry.rehearsalVerdict ?? "pending" : undefined })),
+    ...status.submissions.map((item) => ({ at: item.acceptedAt, id: item.id, state: statusWithOutcome(item.state, outcomeOf(item)), outcome: outcomeOf(item), runId: item.runId, graph: status.summaries?.[item.id]?.graph, line: status.summaries?.[item.id]?.firstLine, blocker: blockerOf(item), archived: false, purged: false, rehearsal: item.input.rehearsal !== undefined ? status.rehearsals?.[item.id]?.verdict ?? "pending" : undefined })),
+    ...(status.archived ?? []).map((entry) => ({ at: entry.acceptedAt, id: entry.id, state: statusWithOutcome(entry.state, entry.outcome), outcome: entry.outcome, runId: entry.runId, graph: entry.graph, line: entry.request?.firstLine, blocker: entry.state === "succeeded" ? undefined : entry.blocker, archived: true, purged: entry.purgedAt !== undefined, rehearsal: entry.rehearsal !== undefined ? entry.rehearsalVerdict ?? "pending" : undefined })),
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id.localeCompare(a.id));
   const matched = status.matched ?? rows.length;
   return [`Hub ${status.hubId} · ${rows.length === matched ? `${matched}` : `${rows.length} of ${matched}`} matching submission${matched === 1 ? "" : "s"}`,
     ...(status.fault ? [`Fault: ${safeText(status.fault)}`] : []),
-    ...rows.map((row) => [row.at, row.id, `${row.state}${row.purged ? " (archived, purged)" : row.archived ? " (archived)" : ""}`.padEnd(21), row.runId, row.graph ?? "-", row.line ? one(row.line) : "-", ...(row.rehearsal !== undefined ? [`rehearsal: ${row.rehearsal}`] : []), ...(row.blocker ? [`blocker: ${one(row.blocker)}`] : [])].join("  ")),
+    ...rows.map((row) => [row.at, row.id, `${row.state}${row.purged ? " (archived, purged)" : row.archived ? " (archived)" : ""}`.padEnd(21), row.runId, row.graph ?? "-", row.line ? one(row.line) : "-", ...(row.rehearsal !== undefined ? [`rehearsal: ${row.rehearsal}`] : []), ...(row.blocker ? [`blocker: ${one(row.blocker)}`] : []), ...(row.outcome !== undefined && row.outcome.summary.trim() !== "" ? [`result: ${one(row.outcome.summary)}`] : [])].join("  ")),
     ...(rows.length ? [] : ["No matching submissions."]),
   ].join("\n");
 }

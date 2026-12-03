@@ -308,5 +308,6 @@ describe("the launch's last log line", () => {
       .toBe("graphloom: run r-1 stopped: environment check go-version failed: go: not found; blocker: Fetch cannot build without go (final)");
     expect(launchEndLine({ runId: "r-1", status: "stopped", stopReason: "quota", blocker: "quota", stopRetryable: true })).toBe("graphloom: run r-1 stopped: quota (retryable)");
     expect(launchEndLine({ runId: "r-1", status: "succeeded" })).toBe("graphloom: run r-1 succeeded");
+    expect(launchEndLine({ runId: "r-1", status: "succeeded", outcome: { label: "skipped", summary: "skipped (nothing delivered): acme/app#40 is closed" } })).toBe("graphloom: run r-1 succeeded (skipped): skipped (nothing delivered): acme/app#40 is closed");
   });
 });

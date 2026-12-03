@@ -265,6 +265,18 @@ describe("attention", () => {
     expect(only(await c.watch()).message).toContain("· final");
   });
 
+  it("a success with a plugin-defined outcome names it and its result, so a skip never reads as delivered work", async () => {
+    const b = await bed();
+    const result = "skipped (nothing delivered): pull request #37 (merged, closing keyword) already closes acme/app#40";
+    await b.mutate((s) => ({ ...s, status: "succeeded", stopReason: "complete", blocker: result, outcome: { label: "skipped", summary: result }, stateRevision: s.stateRevision + 1 }));
+    const text = body(only(await b.watch()));
+    expect(text).toContain("stopped: succeeded (skipped) (complete)");
+    expect(text).toContain(`result: "${result}"`);
+    const c = await bed();
+    await c.mutate((s) => ({ ...s, status: "succeeded", stopReason: "complete", blocker: "none", stateRevision: s.stateRevision + 1 }));
+    expect(body(only(await c.watch()))).toContain("stopped: succeeded (complete)");
+  });
+
   it("a stop that waits for the operator's answer: the question id, its text and the commands that answer and decline it (core §19)", async () => {
     const b = await bed();
     const question = { id: "grain", text: "Per row or per batch?", askedAt: "2026-10-27T12:00:00.000Z", resumeCommand: "graphloom hub resume s-1" };

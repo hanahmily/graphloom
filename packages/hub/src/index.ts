@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-export { assertHubGrant, DEFAULT_HUB_CONFIG, DEFAULT_HUB_WATCHDOG, Hub, openHub, submissionBlocker } from "./hub.js";
+export { assertHubGrant, DEFAULT_HUB_CONFIG, DEFAULT_HUB_WATCHDOG, Hub, openHub, submissionBlocker, submissionOutcome } from "./hub.js";
 export { createLinuxHubDriver, launchCgroupPath } from "./linux.js";
 export type { LinuxHubDriverOptions, HubCommandSpec, HubGrantMessage, HubStopMessage } from "./linux.js";
 export type { HubContainedResult, HubContainedSpec, HubDriver, HubExecutionObservation, HubSubmitRequest, OpenHubOptions } from "./types.js";

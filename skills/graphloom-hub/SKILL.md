@@ -154,7 +154,7 @@ a yes continues it on the stand-ins.
 | `waiting` | Stopped safely; the hub continues it at `Next eligible` by itself (cooldown or automatic retry). Nothing to do |
 | `paused` | Held by an operator `hub pause`; holds no slot |
 | `blocked` | Needs a person: an approval or question, reconciliation, budget, pin drift, a failed launch, or a spent retry allowance; the blocker says which |
-| `succeeded`, `failed`, `canceled` | Terminal |
+| `succeeded`, `failed`, `canceled` | Terminal; `succeeded (skipped)`: nothing delivered, quote `result:` |
 
 ```sh
 graphloom hub inspect <submission>
@@ -286,8 +286,7 @@ It leaves `hub list`'s queue; run state, worktree and branch stay; its key
 stays reserved (the same task with it returns the archived result, never a new
 run). The archive index keeps a compact entry (ids, key, graph, repository,
 request line, times, final state, state directory, blocker) that
-`hub list --archived` searches; the newest 5,000, older ones drop out of
-search but stay on disk. Ask first. `graphloom hub purge <submission>` (or
+`hub list --archived` searches. Ask first. `graphloom hub purge <submission>` (or
 `--archived` with list filters, `--before <iso|duration>`; `--dry-run` first)
 deletes its run directory, worktree and branch, keeping the entry marked
 purged; ask first.

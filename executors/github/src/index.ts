@@ -15,3 +15,4 @@ export {
   parseNextPage,
   type RateLimitSnapshot,
 } from "./client.js";
+export { closingReferences, MAX_CLOSING_REFERENCES } from "./closing.js";

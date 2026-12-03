@@ -4,7 +4,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { access, open, readFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
-import type { HubContinuation, HubObservation } from "@graphloom/sdk";
+import { HUB_OUTCOME_SUMMARY_CHARS, type HubContinuation, type HubObservation } from "@graphloom/sdk";
 import type { Runner } from "@graphloom/runner";
 import type { IntakePin } from "./intake.js";
 import { isClaimStale, readOwnerClaim } from "./owner.js";
@@ -204,7 +204,16 @@ export function managedObservation(state: DurableRunState): HubObservation {
   return { protocolVersion: 1, observedAt: new Date().toISOString(), stateRevision: state.stateRevision,
     progressRevision: state.receipts.length, status: state.status, continuation: observeContinuation(state),
     // A succeeded run has no blocker, whatever its completion stop recorded (often "none").
-    ...(state.blocker !== undefined && state.status !== "succeeded" ? { blocker: state.blocker } : {}) };
+    ...(state.blocker !== undefined && state.status !== "succeeded" ? { blocker: state.blocker } : {}),
+    // A plugin-defined outcome of a success (`skipped`, say) and its result, bounded to fit the observation.
+    ...(state.status === "succeeded" && state.outcome !== undefined ? { outcome: { label: state.outcome.label, summary: boundedSummary(state.outcome.summary) } } : {}) };
+}
+
+/** An outcome's summary as an observation carries it: at most HUB_OUTCOME_SUMMARY_CHARS characters and 1 KiB, so the observation stays within the hub's 4 KiB bound. */
+function boundedSummary(summary: string): string {
+  let text = summary.slice(0, HUB_OUTCOME_SUMMARY_CHARS);
+  while (Buffer.byteLength(text) > 1024) text = text.slice(0, -16);
+  return text;
 }
 
 /** Reconcile existing dispatch journals in a reservation, without loading graph code or executing a job. */

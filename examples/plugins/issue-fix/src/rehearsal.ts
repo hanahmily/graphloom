@@ -864,6 +864,9 @@ function issueReads(config: unknown, triage: TriageStandIn = {}): NonNullable<Re
     "graphloom.github/list-issue-timeline": [
       { operation: "list-issue-timeline", query: { ...query, perPage: 100 }, items: triage.timeline ?? [], page: { complete: true, excludedEvents: 0 }, rateLimit: {} },
     ],
+    "graphloom.github/list-issue-closing-pulls": [
+      { operation: "list-issue-closing-pulls", query: { ...query, perPage: 50 }, items: triage.closing ?? [], page: { complete: true, pagesFetched: 1, perPage: 50, nextCursor: null }, rateLimit: {} },
+    ],
     "graphloom.github/list-pulls": [
       { operation: "list-pulls", query: { ...pullsRepositoryOf(config), state: "all", perPage: 100 }, items: triage.pulls ?? [], page: { complete: true, excludedPullRequests: 0 }, rateLimit: {} },
     ],
@@ -892,17 +895,19 @@ function issueReads(config: unknown, triage: TriageStandIn = {}): NonNullable<Re
   return reads;
 }
 
-/** What Triage's stand-in GitHub serves: the issue's state, its timeline's events and the repository's pull requests. */
+/** What Triage's stand-in GitHub serves: the issue's state, its timeline's events, its closing references and the repository's pull requests. */
 interface TriageStandIn {
   state?: string;
   timeline?: unknown[];
+  closing?: unknown[];
   pulls?: unknown[];
 }
 
 /**
- * Triage's rehearsal scenario: a plain issue cross-reference (not a pull request) and no pull request go on to Fix and
- * Review, with Triage's reads counted. The decisions that end a run at Triage (an open, merged or closed pull request,
- * a closed issue, a cross-reference alone) have no scenario: they script no agent reply, so B5 has nothing to exercise
+ * Triage's rehearsal scenario: a plain issue cross-reference (not a pull request) and a merged pull request that only
+ * mentions the issue (it delivered another one and lists this one as a follow-up) go on to Fix and Review, with
+ * Triage's reads counted. The decisions that end a run at Triage (an open, merged or closed pull request that closes
+ * the issue, a closed issue) have no scenario: they script no agent reply, so B5 has nothing to exercise
  * and the verdict is `inconclusive` for a graph that declares result contracts (docs/design-graph-rehearsal.md §4.7),
  * which the shipped rehearsal suites do not accept. Unit tests, qualification cases and the controller e2e cover them.
  */
@@ -911,8 +916,16 @@ function triageScenarios(config: unknown, happy: RehearsalScenario): Record<stri
   return {
     "triage-no-pull-request-proceeds": {
       ...happy,
-      reads: { ...happy.reads, ...issueReads(config, { timeline: [{ event: "cross-referenced", createdAt: null, actor: "someone", source: { number: 9, repository: `${owner}/${repo}`, url: `https://github.com/${owner}/${repo}/issues/9`, state: "open", pullRequest: null } }] }) },
-      expect: { ...happy.expect, receipts: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE], path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE], executorCalls: { "graphloom.github/list-issue-timeline": 1, "graphloom.github/list-pulls": 1 } },
+      reads: {
+        ...happy.reads,
+        ...issueReads(config, {
+          timeline: [
+            { event: "cross-referenced", createdAt: null, actor: "someone", source: { number: 9, repository: `${owner}/${repo}`, url: `https://github.com/${owner}/${repo}/issues/9`, state: "open", pullRequest: null } },
+            { event: "cross-referenced", createdAt: null, actor: "someone", source: { number: 8, repository: `${owner}/${repo}`, url: `https://github.com/${owner}/${repo}/pull/8`, state: "closed", pullRequest: { merged: true, headRef: null, title: "Fix another issue", closes: [`${owner}/${repo}#${REHEARSAL_ISSUE.number + 1}`.toLowerCase()] } } },
+          ],
+        }),
+      },
+      expect: { ...happy.expect, receipts: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE], path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE], executorCalls: { "graphloom.github/list-issue-timeline": 1, "graphloom.github/list-issue-closing-pulls": 1, "graphloom.github/list-pulls": 1 } },
     },
   };
 }

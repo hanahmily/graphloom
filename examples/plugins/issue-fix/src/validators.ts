@@ -27,7 +27,7 @@ import { describeTest, regressionState } from "./test-first.js";
 import { isUnsettled, issueIdOf } from "./issues.js";
 import { describeCoverage, isBlocking, reviewComplete } from "./ocr.js";
 import { recordedLeads } from "./review-aspects.js";
-import { triageOf } from "./triage.js";
+import { triageOf, triageOverride } from "./triage.js";
 import { commandsFor, finalCommands, isTestPath, issueRef, parseProfile, requestedIssue, ProfileError, type Profile, type ProfileCommand } from "./profile.js";
 
 const passed = (reason: string): ValidationResult => ({ status: "passed", reason });
@@ -474,7 +474,8 @@ export const codeReview: Validator = {
 
 /**
  * `triage-decision`: the reads Triage decides from answer for the issue the
- * request names, and the decision recomputes from them (triage.ts). Passes on a
+ * request names, and the decision recomputes from them and the request's
+ * override (triage.ts). Passes on a
  * skip as well as on a proceed: both are decisions, and the reason names
  * which, so the receipt records the pull request a skip rests on. Inconclusive
  * while a read is missing or the timeline's last page was not reached without
@@ -484,7 +485,9 @@ export const codeReview: Validator = {
 export const triageDecisionValidator: Validator = profiled((input, profile) => {
   const issue = input.request === undefined ? undefined : requestedIssue(input.request, profile);
   if (issue === undefined) return inconclusive(`the request names no ${profile.issues.owner}/${profile.issues.repo} issue`);
-  const got = triageOf(input.evidence, profile, issue);
+  const overridden = triageOverride(input.request!);
+  if ("problem" in overridden) return failed(overridden.problem);
+  const got = triageOf(input.evidence, profile, issue, overridden.override);
   if ("missing" in got) return inconclusive(`${got.missing} has not been read for ${issueRef(profile, issue)}`);
   if (got.triage.kind === "unresolved") return inconclusive(got.triage.problem);
   return passed(`${got.triage.outcome === "skip" ? "skip" : "proceed"}: ${got.triage.message}`);

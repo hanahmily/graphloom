@@ -200,6 +200,35 @@ describe("graphloom.github/list-issues assignee", () => {
   });
 });
 
+describe("graphloom.github/list-issue-closing-pulls", () => {
+  it("lists the pull requests GitHub records as closing the issue, with their state and head branch", async () => {
+    const server = await fake({ issues });
+    server.closingPulls.set(1, [
+      { number: 30, state: "MERGED", url: "https://github.com/acme/app/pull/30", headRefName: "fix/1", repository: { nameWithOwner: "acme/app" } },
+      { number: 31, state: "OPEN", headRefName: "topic", repository: { nameWithOwner: "other/app" } },
+      { number: 32, state: "CLOSED" },
+    ]);
+    const r = await run(runner(server), "list-issue-closing-pulls", { owner: "acme", repo: "app", number: 1, perPage: 2, maxPages: 5 });
+    expect(r.status).toBe("ok");
+    expect(github(r).items).toEqual([
+      { number: 30, repository: "acme/app", url: "https://github.com/acme/app/pull/30", state: "merged", headRef: "fix/1" },
+      { number: 31, repository: "other/app", url: null, state: "open", headRef: "topic" },
+      { number: 32, repository: null, url: null, state: "closed", headRef: null },
+    ]);
+    expect(github(r).page).toMatchObject({ complete: true, pagesFetched: 2, nextCursor: null });
+    expect(server.requests.map((q) => q.path)).toEqual(["/graphql", "/graphql"]);
+  });
+
+  it("is incomplete when its pages run out, and fails on an unknown issue", async () => {
+    const server = await fake({ issues });
+    server.closingPulls.set(1, [{ number: 30, state: "OPEN" }, { number: 31, state: "OPEN" }]);
+    const first = await run(runner(server), "list-issue-closing-pulls", { owner: "acme", repo: "app", number: 1, perPage: 1, maxPages: 1 });
+    expect(github(first).page).toMatchObject({ complete: false });
+    const missing = await run(runner(server), "list-issue-closing-pulls", { owner: "acme", repo: "app", number: 99 });
+    expect(missing.status).toBe("failed");
+  });
+});
+
 describe("graphloom.github/list-issue-timeline", () => {
   const crossRef = (n: number, state: string, extra: Record<string, unknown> = {}) => ({
     event: "cross-referenced",
@@ -223,14 +252,38 @@ describe("graphloom.github/list-issue-timeline", () => {
     expect(r.status).toBe("ok");
     const out = github(r);
     expect(out.items).toEqual([
-      { event: "cross-referenced", createdAt: "2026-09-02T00:00:00Z", actor: "octo", source: { number: 10, repository: "acme/app", url: "https://github.com/acme/app/pull/10", state: "open", pullRequest: { merged: false, headRef: null } } },
-      { event: "cross-referenced", createdAt: "2026-09-02T00:00:00Z", actor: "octo", source: { number: 11, repository: "acme/app", url: "https://github.com/acme/app/pull/11", state: "closed", pullRequest: { merged: true, headRef: null } } },
+      { event: "cross-referenced", createdAt: "2026-09-02T00:00:00Z", actor: "octo", source: { number: 10, repository: "acme/app", url: "https://github.com/acme/app/pull/10", state: "open", pullRequest: { merged: false, headRef: null, title: null, closes: [] } } },
+      { event: "cross-referenced", createdAt: "2026-09-02T00:00:00Z", actor: "octo", source: { number: 11, repository: "acme/app", url: "https://github.com/acme/app/pull/11", state: "closed", pullRequest: { merged: true, headRef: null, title: null, closes: [] } } },
       { event: "cross-referenced", createdAt: "2026-09-02T00:00:00Z", actor: "octo", source: { number: 12, repository: "acme/app", url: "https://github.com/acme/app/pull/12", state: "open", pullRequest: null } },
       { event: "closed", createdAt: "2026-09-04T00:00:00Z", actor: "octo", commitId: "abc", stateReason: "completed" },
     ]);
     expect(out.page).toMatchObject({ complete: true, nextCursor: null, excludedEvents: 2 });
     expect(out.query).toEqual({ owner: "acme", repo: "app", number: 1, perPage: 30 });
     expect(server.requests[0]?.path).toMatch(/^\/repos\/acme\/app\/issues\/1\/timeline\?/);
+  });
+
+  it("reports the issues a pull request's title and body close, and nothing for a mention", async () => {
+    const server = await fake({ issues });
+    const long = `${"x".repeat(10_000)}\nFixes #1`;
+    server.timeline.set(1, [
+      crossRef(20, "closed", { pull_request: { merged_at: "2026-09-03T00:00:00Z" }, title: "Split from #1", body: "Follow-ups: #1 and acme/app#2 are left for later." }),
+      crossRef(21, "open", { pull_request: { merged_at: null }, title: "RESOLVES acme/app#1", body: null }),
+      crossRef(22, "open", { pull_request: { merged_at: null }, title: "t", body: long }),
+      crossRef(23, "open", { pull_request: { merged_at: null }, title: "t", body: "closes: #3, fixes other/repo#1" }),
+      // No repository named: a bare #N is the pull request's own repository's, from its URL, never the timeline's.
+      crossRef(24, "open", { pull_request: { merged_at: null }, title: "t", body: "Fixes #1", repository: null, html_url: "https://github.com/fork/app/pull/24" }),
+      crossRef(25, "open", { pull_request: { merged_at: null }, title: "t", body: "Fixes #1", repository: null, html_url: null }),
+    ]);
+    const r = await run(runner(server), "list-issue-timeline", { owner: "acme", repo: "app", number: 1 });
+    const closes = (github(r).items as Array<{ source: { number: number; pullRequest: { closes: string[]; title: string | null } } }>).map((i) => [i.source.number, i.source.pullRequest.closes]);
+    expect(closes).toEqual([
+      [20, []],
+      [21, ["acme/app#1"]],
+      [22, ["acme/app#1"]],
+      [23, ["acme/app#3", "other/repo#1"]],
+      [24, ["fork/app#1"]],
+      [25, []],
+    ]);
   });
 
   it("pages with cursors and reports the next one", async () => {
@@ -739,7 +792,7 @@ describe("read executors declare their input shape", () => {
   const reads = executors.filter((e) => e.effect === "read") as ExecutorDefinition[];
 
   it("declares a shape, with an example its predicate accepts, for every read", () => {
-    expect(reads).toHaveLength(16);
+    expect(reads).toHaveLength(17);
     for (const def of reads) {
       expect(def.inputShape?.schema, def.id).toBeDefined();
       expect(def.inputSchema!(def.inputShape!.example), def.id).toBe(true);

@@ -49,6 +49,8 @@ Version 0.24.2, 2026-12-02, makes the graph's needs of the environment one check
 
 Version 0.25.0, 2026-12-03, speeds up the final tier: a final command may declare `inputs`, and when every final command does, a candidate whose inputs match those of an earlier candidate's passing final run [reuses that pass](#reusing-a-passed-final-check-0250) instead of running the e2e again (never a failure; a recheck always runs it); and a final command may declare `keepResources`, so its cluster [stays across review rounds](#keeping-a-final-checks-resources-across-rounds-0250) until the profile's `environment.teardown`, which GraphLoom runs when the run ends ([run-end teardown](design-typescript-core.md#20-run-end-teardown)). The topology is unchanged.
 
+Version 0.26.0, 2026-12-03, makes [Triage](#looping-listing-built-in-0190-triage-built-in-0200) skip only an issue a pull request *closes* (a closing keyword in its title or body, GitHub's closing reference, or the head branch `fix/<issue>`), never one a pull request only mentions; adds a fourth read, `graphloom.github/list-issue-closing-pulls` (executor-github 0.3.0, which also reports what each timeline pull request closes); lets the request override Triage for its one run (`ignorePullRequests: [n, ...]`, `force: true`); and ends a skip with the outcome `skipped` ([`StopSpec.outcome`](design-typescript-core.md#the-outcome-of-a-success)), shown as `succeeded (skipped)`. The topology is unchanged; the requirement statement changed, so a 0.25 run keeps its version.
+
 ## Purpose
 
 `issue-fix` resolves one issue, a bug or an
@@ -1929,24 +1931,41 @@ keys it already started.
 
 **The delivery step (Triage, built in 0.20.0).** A new first node in the graph,
 *Triage* (`src/triage.ts`), runs before Fix and needs no model, no agent job and no
-change to the worktree. It skips an issue that is closed or already has a pull
-request, **open, merged or closed** (loop decision 1), naming the pull request in
-the run's final decision. Evidence it reads, all with read executors under the
+change to the worktree. It skips an issue that is closed or that a pull request,
+**open, merged or closed** (loop decision 1), already *closes*, naming the pull
+request in the run's final decision. Since 0.26.0 a pull request closes the issue
+when its title or body names it with a GitHub closing keyword (`close`, `closes`,
+`closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`, any case, an
+optional colon, then `#N` of the pull request's own repository, `owner/repo#N` or the
+issue's URL; each reference needs its own keyword), when GitHub records it as closing
+the issue (a keyword GitHub honoured or a link in the issue's Development section), or
+when its head branch is `fix/<issue>`. A plain mention or cross-reference never skips:
+0.20 to 0.25 skipped on any referencing pull request, so an issue an earlier pull
+request listed as a follow-up could never be run (a hub run on a private repository's
+issue #40 ended `succeeded` in 30 s on a merged pull request that delivered another
+issue and only mentioned #40). Evidence it reads, all with read executors under the
 runner's read token (the write token is not involved), in this order:
 
 1. `graphloom.github/get-issue`: the issue's state. A closed issue is skipped, and
    Fix reuses this read as its issue snapshot instead of fetching it again.
 2. `graphloom.github/list-issue-timeline` (5 pages of 100 events, in the issues
    repository): the pull requests that cross-reference the issue, through closing
-   keywords and plain mentions alike. A cross-reference exists only when the pull
-   request's text names the issue: under `pullRequest.reference` (a private tracker)
-   the body may name no issue at all, and then the timeline sees nothing and only
-   the head-branch check in step 3 can catch the pull request. A cross-reference from a
-   plain issue is ignored; one from a pull request in another repository counts and
-   is named with its repository. Pull requests linked only through GitHub's
-   Development sidebar (a `connected` event, with no mention in the text) are not
-   seen: the read keeps `cross-referenced` and `closed` events only.
-3. `graphloom.github/list-pulls` with `state: all` (3 pages of 100, the 300
+   keywords and plain mentions alike, each with `closes`: the issues its title and
+   body close, which the executor reads from the whole text (executor-github 0.3.0,
+   `closingReferences`) and reports as lower-case `owner/repo#N`. A pull request
+   whose `closes` names the issue closes it; any other only mentions it. A
+   cross-reference exists only when the pull request's text names the issue: under
+   `pullRequest.reference` (a private tracker) the body may name no issue at all,
+   and then the timeline sees nothing. A cross-reference from a plain issue is
+   ignored; one from a pull request in another repository counts and is named with
+   its repository. A read from an older executor, with no `closes`, is unresolved
+   (resume with `--update-executors`), never guessed.
+3. `graphloom.github/list-issue-closing-pulls` (GraphQL
+   `Issue.closedByPullRequestsReferences`, closed ones included, 2 pages of 50, in
+   the issues repository): the pull requests GitHub records as closing the issue,
+   including one linked only through the issue's Development section, which no text
+   names.
+4. `graphloom.github/list-pulls` with `state: all` (3 pages of 100, the 300
    newest), read from the **task repository** (the profile's `project`, where the
    delivered pull request is opened), not the issues repository; a `project` that is
    not an `owner/repo` slug falls back to the issues repository. It matches a pull
@@ -1964,21 +1983,40 @@ runner's read token (the write token is not involved), in this order:
 trailer is `Fixes <issue>` or, under `pullRequest.reference`, a tracker line, and
 neither is a delivery marker. The run's worktree branch `graphloom/<run-id>` is
 never the pull request's head unless the operator pushes it, and the listing
-cannot tie such a head to an issue. So Triage relies on the timeline's
-cross-references (which see a closing keyword) and the head branch `fix/<issue>`.
+cannot tie such a head to an issue. So Triage relies on the closing keywords of the
+timeline's cross-references, GitHub's closing references and the head branch `fix/<issue>`.
 A pull request with neither (a differently named branch whose body leaves out
 the issue) is not seen; that is the residual miss, and the loop's `labels.none`
 and `assignee` rules remain the guard for it.
 
-**Decision.** Pure over those three records (`triageDecision`): *skip* when the
-issue is closed or any pull request is found, else *proceed*. The skip is a
-terminal successful stop (`complete`) whose decision text, repeated as the run's
-`blocker` (a delivery's is `none`), is
-`skipped: pull request #N (open, cross-reference) already exists for
+**Decision.** Pure over those four records and the request's override
+(`triageDecision`): *skip* when the issue is closed or any pull request closes it,
+else *proceed*; pull requests that only mention the issue are named in the decision as
+context (`mentioned only by #37 (merged)`). The skip is a terminal successful stop
+(`complete`) with the outcome `skipped`
+([`StopSpec.outcome`](design-typescript-core.md#the-outcome-of-a-success)), whose
+decision text, repeated as the run's `blocker` (a delivery's is `none`) and recorded
+as the outcome's result, is
+`skipped (nothing delivered): pull request #N (open, closing keyword) already closes
 <owner>/<repo>#<issue>` (up to three pull requests named, the rest counted; each
-with its state, `open`, `merged` or `closed`, and how it was found), or
-`skipped: <owner>/<repo>#<issue> is closed`. The run is `succeeded`, so the loop does
-not rerun it and the hub does not retry it. A hand-started `graphloom run` gets the
+with its state, `open`, `merged` or `closed`, and how it was found: `closing keyword`,
+`GitHub closing reference`, `head branch`), or
+`skipped (nothing delivered): <owner>/<repo>#<issue> is closed`. The run is
+`succeeded`, so the loop does not rerun it and the hub does not retry it; `hub list`,
+`hub inspect`, `graphloom inspect`, `graphloom watch` and the launch log show it as
+`succeeded (skipped)` with the result, so a skip never reads as delivered work.
+
+**The request's override (0.26.0).** An issue a pull request closes without having
+fixed it can still be run: the task's `request` may carry, on lines of their own,
+`ignorePullRequests: [37, 39]` (pull request numbers, `#` optional, in any
+repository), which leaves those pull requests out of the decision, and `force: true`,
+which proceeds whatever the reads found, a closed issue included (ignoring a pull
+request does not reopen a closed issue). A line that starts with either key in
+another form is refused as an `incompatible task`, never ignored. The request is the
+task's existing data channel to the plugin: the controller pins it and passes it to
+`advance` and every validator without reading it, so no controller, SDK or CLI
+change was needed for the override, and the graph and the validator decide from the
+same text. The override lines are left out of the request the agents are shown. A hand-started `graphloom run` gets the
 same protection, which is the reason it is a graph step. The cost is one hub slot,
 a run record, and a worktree with its branch in the task repository per skipped
 issue (until worktree release exists, see the loop design's open items), with no
@@ -1987,16 +2025,16 @@ model call.
 **A read that failed is never "no pull request".** A failed read is dispatched
 again; after two failures of one read since the last resume the graph hands the
 run to the supervisor, naming the failure. A timeline that stopped before its last
-page, with no pull request found in it, is unresolved and goes to the supervisor
-too: the missing events could hold one. (A pull request found in a partial timeline
-still skips.) The pull request listing is bounded by design; when it did not reach
+page, or a closing-reference read that did, with no closing pull request found, is
+unresolved and goes to the supervisor too: the missing part could hold one. (A
+closing pull request found in a partial read still skips.) The pull request listing is bounded by design; when it did not reach
 its last page the proceed decision says only the newest 300 were checked. An
 issue state other than `open` or `closed` is unresolved.
 
 **Requirement and validator.** Triage has one requirement, `triaged`, bound to the
-validator `triage-decision` v1. It passes only when the three reads are of the one
+validator `triage-decision` v1. It passes only when the four reads are of the one
 issue the request names in the profile's repository and the decision recomputes
-from them; its reason says `skip: ...` or `proceed: ...`, so the receipt records the
+from them and the request's override (a malformed override fails it); its reason says `skip: ...` or `proceed: ...`, so the receipt records the
 pull request a skip rests on. It reads the receipt's own evidence (a resume
 rechecks it on exactly what it first saw), and a missing or incomplete read is
 inconclusive. The receipt anchors to the pull request listing's content
@@ -2029,10 +2067,11 @@ as a proceed, Fix. The fixed topology is a plugin version bump (a minor release:
 existing runs keep their pinned version, and nothing in the loop depends on it
 beyond the hook).
 
-**Rehearsal.** Every scenario replays Triage's reads (`list-issue-timeline` and
-`list-pulls` beside the issue and its comments), and `triage-no-pull-request-proceeds`
-rehearses the proceed decision (a plain-issue cross-reference does not count) with the
-reads counted. The decisions that end a run at Triage have **no rehearsal scenario**: a
+**Rehearsal.** Every scenario replays Triage's reads (`list-issue-timeline`,
+`list-issue-closing-pulls` and `list-pulls` beside the issue and its comments), and
+`triage-no-pull-request-proceeds` rehearses the proceed decision (a plain-issue
+cross-reference and a merged pull request that only mentions the issue do not count)
+with the reads counted. The decisions that end a run at Triage have **no rehearsal scenario**: a
 scenario that skips scripts no agent reply, and a graph that declares result contracts
 and never has an agent result leaves B5 `unexercised`, so the verdict is `inconclusive`
 ([rehearsal design section 4.7](design-graph-rehearsal.md)), which the shipped rehearsal
@@ -2050,9 +2089,16 @@ branch with no cross-reference, a cross-reference with no number in the body, a
 cross-reference from a plain issue, a closed issue, a failed read retried and then
 escalated, a failure from before a resume retried, an incomplete timeline,
 Triage not repeated and a skip staying a skip after a resume, and the validator's
-recomputation; qualification cases for `triage-decision`; the proceed rehearsal
-scenario; and an e2e run on the real controller and a fake GitHub that skips an
-issue a pull request references and completes at Triage with no agent job.
+recomputation; since 0.26.0 a merged pull request that only mentions the issue
+(proceeds), closing keywords in any case and as `owner/repo#N` (skip; another
+repository's bare `#N` does not), a GitHub closing reference (skip), a timeline read
+without `closes` (escalated), `ignorePullRequests` and `force` (graph and validator),
+a malformed override (refused), and the `skipped` outcome; the executor's
+`closingReferences` and `list-issue-closing-pulls` against a fake GitHub;
+qualification cases for `triage-decision`; the proceed rehearsal scenario; and an
+e2e run on the real controller and a fake GitHub that skips an issue a pull request
+closes (beside one that only mentions it) and completes at Triage, `skipped`, with
+no agent job.
 
 ## Migration from banyandb-fix
 

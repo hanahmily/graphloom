@@ -40,6 +40,7 @@ import {
   DESIGN_RULING_APPROVAL,
   FIX_STAGE,
   LIST_ISSUE_TIMELINE,
+  LIST_ISSUE_CLOSING_PULLS,
   LIST_PULLS,
   OPERATOR_VISITS,
   REQUIREMENT_RULING,
@@ -218,10 +219,10 @@ import {
 import { describeReuse, inputsComputed, inputsJob } from "./final-reuse.js";
 import { cleanRun, codeReview, finalRun, implementerRecord, latestImplementerRecord, plannerRecord, reportText, resolvedFinalRun, revertPatchSince, validatorById, verifiedChecks } from "./validators.js";
 import { loopCandidates } from "./loop.js";
-import { failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageQueries } from "./triage.js";
+import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.25.0";
+export const GRAPH_VERSION = "0.26.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -244,6 +245,8 @@ const asSchema = (text: string): Record<string, unknown> => JSON.parse(text) as 
 interface Context {
   profile: Profile;
   definition: GraphDefinition;
+  /** The request's override of Triage for this run (`triageOverride`). */
+  override: TriageOverride;
 }
 
 /**
@@ -259,7 +262,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     // Triage's one requirement (docs/design-issue-fix-graph.md, "The delivery step").
     {
       id: REQUIREMENT_TRIAGE,
-      statement: `The issue's state, its timeline's pull request cross-references (up to ${TIMELINE_PER_PAGE * TIMELINE_MAX_PAGES} events, read to the last page unless a pull request was found) and the ${PULLS_PER_PAGE * PULLS_MAX_PAGES} newest pull requests of every state of ${profile.issues.owner}/${profile.issues.repo} (for the head branch fix/<issue> the graph delivers) were read for the one issue the request names, and the decision recomputes from them: the run is skipped, as a success naming the pull request, when the issue is closed or any pull request, open, merged or closed, references it or has that head branch, and goes on to Fix otherwise.`,
+      statement: `The issue's state, its timeline's pull request cross-references with the issues each closes (up to ${TIMELINE_PER_PAGE * TIMELINE_MAX_PAGES} events, read to the last page unless a pull request closes the issue), the pull requests GitHub records as closing it (up to ${CLOSING_PER_PAGE * CLOSING_MAX_PAGES}) and the ${PULLS_PER_PAGE * PULLS_MAX_PAGES} newest pull requests of every state of ${profile.issues.owner}/${profile.issues.repo} (for the head branch fix/<issue> the graph delivers) were read for the one issue the request names, and the decision recomputes from them and the request's override (ignorePullRequests, force): the run is skipped, as a success with the outcome skipped naming the pull request, when the issue is closed or any pull request, open, merged or closed, closes it (a closing keyword in its title or body, a GitHub closing reference, or that head branch), and goes on to Fix otherwise; a pull request that only mentions the issue never skips it.`,
       evidenceSchema: "github-read-v1",
       // The receipt rests on what was read, not on the workspace: Fix's changes never invalidate it.
       identityArtifactSchema: TRIAGE_READ_CONTRACT,
@@ -503,11 +506,14 @@ export function advanceFix(view: RunView): GraphDecision {
     if (!(err instanceof ProfileError)) throw err;
     return stop({ reason: "incompatible task", blocker: err.message, retryable: false }, "reject a task without a usable profile");
   }
-  const ctx: Context = { profile, definition: definitionFor(profile) };
   const issue = requestedIssue(view.task.request, profile);
   if (issue === undefined) {
     return stop({ reason: "incompatible task", blocker: `the request names no ${profile.issues.owner}/${profile.issues.repo} issue`, retryable: false }, "reject a request without an issue");
   }
+  // The request's override of Triage for this run (ignorePullRequests, force), data only the plugin reads.
+  const overridden = triageOverride(view.task.request);
+  if ("problem" in overridden) return stop({ reason: "incompatible task", blocker: overridden.problem, retryable: false }, "reject a request with a malformed Triage override");
+  const ctx: Context = { profile, definition: definitionFor(profile), override: overridden.override };
   const state = readPrivate(view);
   const accepted = (id: string): boolean => {
     const stage = ctx.definition.stages.find((s) => s.id === id)!;
@@ -518,10 +524,11 @@ export function advanceFix(view: RunView): GraphDecision {
   if (accepted(TRIAGE_STAGE)) {
     // From the accepted receipt's own evidence: a later read (a supervisor's) cannot turn a proceed into a skip.
     const refs = new Set(view.receipts.filter((x) => x.stageId === TRIAGE_STAGE && x.valid).flatMap((x) => x.evidenceRefs));
-    const decided = triageOf(view.evidence.filter((e) => refs.has(e.ref)), profile, issue);
+    const decided = triageOf(view.evidence.filter((e) => refs.has(e.ref)), profile, issue, ctx.override);
     if ("triage" in decided && decided.triage.kind === "decided" && decided.triage.outcome === "skip") {
-      // The run's result: a success whose blocker field, "none" for a delivery, says what was skipped and why.
-      return stop({ reason: "complete", blocker: clip(decided.triage.message, 500), evidenceRefs: decided.triage.refs }, decided.triage.message);
+      // The run's result: a success with the outcome `skipped`, whose blocker field, "none" for a delivery, says
+      // what was skipped and why, so no operator surface reads it as delivered work.
+      return stop({ reason: "complete", blocker: clip(decided.triage.message, 500), evidenceRefs: decided.triage.refs, outcome: SKIPPED_OUTCOME }, decided.triage.message);
     }
   }
   const topology = view.topology;
@@ -621,7 +628,7 @@ function arbitrationOffer(conflicts: Finding[]): EntryOffer {
 function triage(ctx: Context, view: RunView, issue: number, state: FixPrivateState): GraphDecision {
   const { profile } = ctx;
   // The reads of the current candidate identity, as Fix and Review take theirs: a restart at Triage reads again.
-  const decided = triageOf(view.candidateDigest === undefined ? view.evidence : forIdentity(view.evidence, view.candidateDigest), profile, issue);
+  const decided = triageOf(view.candidateDigest === undefined ? view.evidence : forIdentity(view.evidence, view.candidateDigest), profile, issue, ctx.override);
   const queries = triageQueries(profile, issue);
   if ("missing" in decided) {
     const failed = failedReads(view.evidence, decided.missing, (r) => isStaleFailure(r, view));
@@ -639,8 +646,18 @@ function triage(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
         ? triageJob(GET_ISSUE, "Fetch the issue", queries.issue)
         : decided.missing === LIST_ISSUE_TIMELINE.id
         ? triageJob(LIST_ISSUE_TIMELINE, "Fetch the issue's cross-references", queries.timeline)
+        : decided.missing === LIST_ISSUE_CLOSING_PULLS.id
+        ? triageJob(LIST_ISSUE_CLOSING_PULLS, "Fetch the pull requests GitHub records as closing the issue", queries.closing)
         : { ...triageJob(LIST_PULLS, "Fetch the repository's pull requests", queries.pulls), resultSchema: TRIAGE_READ_CONTRACT };
-    return withPrivate(dispatch(job, `${retry}${decided.missing === GET_ISSUE.id ? `read ${issueRef(profile, issue)}` : decided.missing === LIST_ISSUE_TIMELINE.id ? `read the pull requests that cross-reference ${issueRef(profile, issue)}` : "list the repository's pull requests of every state"} (Triage)`), state);
+    const what =
+      decided.missing === GET_ISSUE.id
+        ? `read ${issueRef(profile, issue)}`
+        : decided.missing === LIST_ISSUE_TIMELINE.id
+        ? `read the pull requests that cross-reference ${issueRef(profile, issue)}`
+        : decided.missing === LIST_ISSUE_CLOSING_PULLS.id
+        ? `read the pull requests GitHub records as closing ${issueRef(profile, issue)}`
+        : "list the repository's pull requests of every state";
+    return withPrivate(dispatch(job, `${retry}${what} (Triage)`), state);
   }
   if (decided.triage.kind === "unresolved") {
     return supervise({ reason: `Triage cannot decide: ${decided.triage.problem}`, evidenceRefs: decided.triage.refs }, "escalate a Triage read that does not settle the decision", JSON.stringify(state));
@@ -685,7 +702,7 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
     const revisit = agentRuns(view.evidence, FIX_STAGE, "diagnostic").some((r) => r.status === "completed");
     const assignment = revisit
       ? planRevisionInstruction(profile, { issue, feedback: reentryFeedback(ctx, view), changed: agentRuns(view.evidence, FIX_STAGE, "work").length > 0 })
-      : planInstruction(profile, { issue, request: view.task.request, snapshot: snapshotBody, context: context.docs });
+      : planInstruction(profile, { issue, request: requestWithoutOverride(view.task.request), snapshot: snapshotBody, context: context.docs });
     return dispatchAgent(view, planJob(ctx, view, assignment), revisit ? "revisit the plan after returning to Fix (read-only)" : "plan the fix (read-only)", state);
   }
   const plan = parseDecisionRecord(planRun.output);

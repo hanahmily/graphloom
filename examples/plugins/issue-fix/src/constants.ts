@@ -45,6 +45,7 @@ export const GET_ISSUE: ExecutorPin = { id: "graphloom.github/get-issue", versio
 export const LIST_ISSUE_COMMENTS: ExecutorPin = { id: "graphloom.github/list-issue-comments", version: "1" };
 export const GET_FILE: ExecutorPin = { id: "graphloom.github/get-file", version: "1" };
 export const LIST_ISSUE_TIMELINE: ExecutorPin = { id: "graphloom.github/list-issue-timeline", version: "1" };
+export const LIST_ISSUE_CLOSING_PULLS: ExecutorPin = { id: "graphloom.github/list-issue-closing-pulls", version: "1" };
 export const LIST_PULLS: ExecutorPin = { id: "graphloom.github/list-pulls", version: "1" };
 
 /** Corrections the graph dispatches itself in Fix before it asks the supervisor. */

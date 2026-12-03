@@ -27,6 +27,7 @@ import {
   checkReferences,
   isEvidenceUnavailable,
   dispatch,
+  MAX_OUTCOME_SUMMARY_CHARS,
   MAX_TIMEOUT_CONTINUATIONS,
   returnToNormal,
   pinJobExecutor,
@@ -2731,8 +2732,12 @@ async function applyDecision(
       const asked = !complete && action.stop.question !== undefined
         ? recordQuestion(state, action.stop.question, action.stop.blocker, deps.resumeCommand ?? `graphloom resume ${state.runId}`)
         : undefined;
+      // A plugin-defined outcome of a success (`skipped`, say) is recorded opaquely, with the blocker as its result.
+      const { outcome: _earlier, ...unlabeled } = complete ? carried : state;
+      const outcome = complete && typeof action.stop.outcome === "string" ? { label: action.stop.outcome, summary: String(action.stop.blocker ?? "").slice(0, MAX_OUTCOME_SUMMARY_CHARS) } : undefined;
       return {
-        ...(complete ? carried : state),
+        ...unlabeled,
+        ...(outcome !== undefined ? { outcome } : {}),
         status: complete ? "succeeded" : "stopped",
         stopReason: action.stop.reason,
         blocker: asked?.blocker ?? action.stop.blocker,
