@@ -1487,6 +1487,20 @@ describe("the subject lock (docs/design-run-hub.md §3.4)", () => {
     expect(reopened.lookupSubject("s", false)?.id).toBe(real.id);
   });
 
+  it("refuses to resume a failed submission whose subject another submission took since", async () => {
+    const { hub, driver } = await fixture(1);
+    const failing = await hub.submit(subjected("a", "s")) as HubSubmission;
+    await hub.tick();
+    driver.finish(hub.inspect(failing.id), { kind: "terminal", cause: "failed" });
+    await hub.tick();
+    const next = await hub.submit(subjected("b", "s")) as HubSubmission;
+    await expect(hub.resume(failing.id)).rejects.toThrow(`subject s is already held by submission ${next.id}`);
+    expect(hub.inspect(failing.id).state).toBe("failed");
+    await hub.cancel(next.id);
+    for (let i = 0; i < 5 && hub.inspect(next.id).state !== "canceled"; i++) await hub.tick();
+    expect((await hub.resume(failing.id)).state).toBe("queued");
+  });
+
   it("lookupKey reports a succeeded run's outcome label", async () => {
     const { hub, driver } = await fixture(1);
     const s = await hub.submit(subjected("k", "s")) as HubSubmission;

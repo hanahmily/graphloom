@@ -316,6 +316,11 @@ export class Hub {
       }
       if (submission.desiredAction === "cancel") throw new Error("canceled submissions cannot be resumed or changed");
       if (submission.state === "succeeded") throw new Error("completed submissions cannot be restarted");
+      // A failed submission released its subject (§3.4): resumed, it takes it back only when no other submission has it since.
+      if (kind === "resume" && submission.state === "failed" && submission.subject !== undefined) {
+        const holder = this.lookupSubject(submission.subject, submission.input.rehearsal !== undefined);
+        if (holder && holder.id !== submission.id) throw new HubSubjectHeldError(submission.subject, holder, `cancel or archive ${holder.id} before resuming ${submission.id}`);
+      }
       // A rehearsal's supervisor is the scenario's script: there is no harness to move it to.
       if (kind === "resume" && remedy?.supervisor !== undefined && submission.input.rehearsal !== undefined) throw new Error("a rehearsal submission's supervisor is its scenario's script; --supervisor applies to real submissions only");
       if (kind === "resume" && remedy?.answer !== undefined && submission.input.rehearsal !== undefined) throw new Error("a rehearsal submission's supervisor is its scenario's script; --answer applies to real submissions only");

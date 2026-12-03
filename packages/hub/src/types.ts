@@ -122,8 +122,8 @@ export interface HubSubmitRequest {
 }
 /** A submission refused because another submission holds its subject (docs/design-run-hub.md §3.4). */
 export class HubSubjectHeldError extends Error {
-  constructor(readonly subject: string, readonly holder: { id: string; runId: string; state: string; key?: string }) {
-    super(`subject ${subject} is already held by submission ${holder.id} (${holder.state}${holder.key !== undefined ? `, key ${holder.key}` : ""}): one submission per subject until it fails, is canceled or is archived; --force-subject submits anyway`);
+  constructor(readonly subject: string, readonly holder: { id: string; runId: string; state: string; key?: string }, advice = "--force-subject submits anyway") {
+    super(`subject ${subject} is already held by submission ${holder.id} (${holder.state}${holder.key !== undefined ? `, key ${holder.key}` : ""}): one submission per subject until it fails, is canceled or is archived; ${advice}`);
     this.name = "HubSubjectHeldError";
   }
 }

@@ -344,7 +344,9 @@ The hub refuses a new submission (`409`, `subject <s> is already held by
 submission <id> (<state>, key <key>)`) while another submission of the same
 subject is live (queued, starting, running, exiting, stopping, waiting, paused or
 blocked) or succeeded and not archived, that is not yet delivered or cleared. A
-failed or canceled submission, and an archived one, releases the subject. The
+failed or canceled submission, and an archived one, releases the subject; a
+`hub resume` of a failed one is refused (`409`) while another submission holds
+its subject since, naming it (cancel or archive that one first). The
 check runs in the hub's serialized writer, after the key check (a retry with a
 known key returns its submission whatever holds the subject), and once more in
 the route before the preflight and the capture, so a refused submit costs no
