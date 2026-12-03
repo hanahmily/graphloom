@@ -306,7 +306,7 @@ none absolute or with `..`.
 #### Reuse and a recheck
 
 A recheck (`validate` with `rerun` from the supervisor, `resume --recheck
-final-checks` from the operator; [core design §6](design-typescript-core.md#6-supervisor-authority-and-routing))
+final-checks` from the operator; [core design](design-typescript-core.md#re-running-a-check))
 runs the newest settled read-only check job of Review again, unchanged, on the
 current candidate. The `final-inputs` job is a diagnostic, which a recheck never
 picks, so it picks the newest final job, which holds every final command (all or
