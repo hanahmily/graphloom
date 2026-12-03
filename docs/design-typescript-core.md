@@ -2645,8 +2645,10 @@ Each command sees `GRAPHLOOM_RUN_ID` (the run's id), `GRAPHLOOM_TEARDOWN_TRIGGER
 first, so a teardown that a hub or a delete runs finds the same `kind` the job
 used. A rehearsal's run ends through its own runner: in quick mode the command
 stand-in answers the teardown, and with `--commands run`, whose real commands may
-have created what it removes, it runs for real. A delete, a purge or the hub never
-runs the teardown of a rehearsal's run (`rehearsal-` id) on the host.
+have created what it removes, it runs for real; a hub rehearsal's teardown, which
+the hub runs after the launch, uses the runner kept in its rehearsal root, as its
+reconciliation does. A delete or a purge never runs the teardown of a rehearsal's
+run (`rehearsal-` id) on the operator's runner.
 
 **Record.** The outcome is recorded in the run's state as `teardown`: the
 generation, the trigger, when, `ok` or `failed`, and each command's exit and the

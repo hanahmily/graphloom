@@ -12,7 +12,7 @@ import type { HubServiceConfig } from "./hub-config.js";
 import { hubLaunchEnvironment } from "./hub-environment.js";
 import { boundedText, verifyHubInput, verifyHubTaskInput } from "./hub-input.js";
 import { createCliRunner } from "./cli-runner.js";
-import { LAUNCH_CGROUP_ENV } from "@graphloom/runner";
+import { LAUNCH_CGROUP_ENV, type Runner } from "@graphloom/runner";
 import { loadRunnerConfig } from "./runner-config.js";
 import type { OwnedMonitorResult } from "./hub-observe.js";
 import { observeInitialization } from "./hub-initialization.js";
@@ -235,17 +235,21 @@ export async function cleanupOwnedRun(stateDir: string, runId: string, runnerCon
 
 /**
  * The run-end teardown a drained run still owes (docs/design-typescript-core.md §20), run by the run's pinned
- * GraphLoom for the hub once its submission ended (canceled, or succeeded or failed with a controller that ended
- * before it recorded one). Nothing runs while a controller owns the run, or for a rehearsal, whose teardown runs on
- * the stand-ins at its run's end.
+ * GraphLoom for the hub once a launch drained or its submission was canceled. Nothing runs while a controller owns
+ * the run; a rehearsal's runs through `rehearsal`, the runner its launches ran on.
  */
-export async function teardownOwnedRun(stateDir: string, runId: string, runnerConfigFile: string, trigger: TeardownTrigger | "run-end", rehearsal = false): Promise<{ ran: boolean; status?: "ok" | "failed"; detail?: string }> {
+export async function teardownOwnedRun(stateDir: string, runId: string, runnerConfigFile: string, trigger: TeardownTrigger | "run-end", rehearsal?: Runner): Promise<{ ran: boolean; status?: "ok" | "failed"; detail?: string }> {
   if (path.basename(stateDir) !== runId) throw new Error("teardown run identity mismatch");
-  if (rehearsal) return { ran: false, detail: "a rehearsal tears down on its stand-ins" };
-  const config = await loadRunnerConfig({ ...process.env, ...(runnerConfigFile ? { GRAPHLOOM_RUNNER_CONFIG: runnerConfigFile } : {}) });
-  if (!config) return { ran: false, detail: "runner configuration unavailable for the teardown" };
+  // A rehearsal's teardown runs through the runner its launches ran on (stand-ins, or with --commands run the real
+  // command executor), never the operator's.
+  let runner = rehearsal;
+  if (runner === undefined) {
+    const config = await loadRunnerConfig({ ...process.env, ...(runnerConfigFile ? { GRAPHLOOM_RUNNER_CONFIG: runnerConfigFile } : {}) });
+    if (!config) return { ran: false, detail: "runner configuration unavailable for the teardown" };
+    runner = createCliRunner(config);
+  }
   const owned = async () => { const owner = await readOwnerClaim(stateDir); return owner !== undefined && !isClaimStale(owner); };
-  const record = await teardownEndedRun(stateDir, createCliRunner(config), trigger, owned);
+  const record = await teardownEndedRun(stateDir, runner, trigger, owned);
   if (record === undefined) return { ran: false };
   return { ran: true, status: record.status, ...(record.status === "failed" ? { detail: describeTeardownFailure(record) } : {}) };
 }
