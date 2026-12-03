@@ -20,6 +20,7 @@ import {
 } from "./evidence.js";
 import { benchGateFailures, benchIncomplete, benchPassedReason, parseBenchReport } from "./bench.js";
 import { arbitration, judgeArbiterRun } from "./arbitration.js";
+import { describeReuse, reuseCandidate, type ReusedRun } from "./final-reuse.js";
 import { describeFinding, findingById, findingLedger, passUsable, reviewPhase, settledAway, severityWords } from "./findings.js";
 import { ASPECTS } from "./kit/aspects.js";
 import { describeTest, regressionState } from "./test-first.js";
@@ -136,7 +137,7 @@ export function verifiedChecks(evidence: EvidenceRecord[], profile: Profile, dig
     return run !== undefined && cleanRun(run) === undefined && succeeded(run.command);
   });
   // The final tier's commands ran in their own checkout of the same candidate, after review.
-  const final = finalCommands(profile).filter((c) => finalRunProblem(finalRun(evidence, c.id, digest), c.id) === undefined);
+  const final = finalCommands(profile).filter((c) => finalRunProblem(resolvedFinalRun(profile, forIdentity(evidence, digest), evidence, c.id, digest).run, c.id) === undefined);
   return [...fix, ...final];
 }
 
@@ -264,19 +265,51 @@ export function finalRunProblem(run: CommandRun | undefined, id: string): string
   return succeeded(run.command) ? undefined : describeCommand(run.command);
 }
 
+/** Whether a final run passed as its requirement judges it: clean and succeeded, and for a benchmark, a complete report whose hard gates hold. */
+export function finalRunPasses(c: ProfileCommand, run: CommandRun): boolean {
+  if (finalRunProblem(run, c.id) !== undefined) return false;
+  if (c.requirement !== "bench-gates") return true;
+  const parsed = parseBenchReport(reportText(run));
+  return !("problem" in parsed) && benchGateFailures(parsed.report).length === 0 && benchIncomplete(parsed.report).length === 0;
+}
+
+/**
+ * The run that speaks for final command `id` on candidate `digest`: its own
+ * latest run there, or, when no final command ran on this candidate at all,
+ * the earlier candidate's pass its unchanged inputs reuse (final-reuse.ts). A
+ * reused run that did not pass is no run: a failure is never reused.
+ * `current` is the candidate's evidence; `all` every record, oldest first.
+ */
+export function resolvedFinalRun(profile: Profile, current: EvidenceRecord[], all: EvidenceRecord[], id: string, digest: string | undefined): { run?: CommandRun; reused?: ReusedRun } {
+  const own = finalRun(current, id, digest);
+  if (own !== undefined) return { run: own };
+  // All or nothing: a candidate with any final run of its own is judged on its own runs alone.
+  if (finalCommands(profile).some((c) => finalRun(current, c.id, digest) !== undefined)) return {};
+  const c = finalCommands(profile).find((f) => f.id === id);
+  if (c === undefined) return {};
+  const reused = reuseCandidate(profile, all, c, digest, (d) => finalRun(all, id, d));
+  return reused !== undefined && finalRunPasses(c, reused.run) ? { run: reused.run, reused } : {};
+}
+
+/** A validator's evidence and history as one chronological list: history holds the other candidates' records. */
+const everything = (input: { evidence: EvidenceRecord[]; history?: EvidenceRecord[] }): EvidenceRecord[] => chronological([...(input.history ?? []), ...input.evidence]);
+
 export const finalChecks: Validator = profiled((input, profile) => {
   const commands = commandsFor(profile, "final-checks");
   if (commands.length === 0) return inconclusive(`the ${profile.name} profile has no final-checks command`);
   const problems: string[] = [];
+  const reused: string[] = [];
   let ran = 0;
   for (const c of commands) {
-    const run = finalRun(input.evidence, c.id, input.candidateDigest);
-    if (run !== undefined) ran += 1;
-    const problem = finalRunProblem(run, c.id);
+    const resolved = resolvedFinalRun(profile, input.evidence, everything(input), c.id, input.candidateDigest);
+    if (resolved.run !== undefined) ran += 1;
+    if (resolved.reused !== undefined) reused.push(describeReuse(c.id, resolved.reused));
+    const problem = finalRunProblem(resolved.run, c.id);
     if (problem !== undefined) problems.push(problem);
   }
   if (ran === 0) return inconclusive("the final checks have not run on the current change");
-  return problems.length === 0 ? passed(`${commands.map((c) => c.id).join(", ")} pass on the reviewed change`) : failed(problems.join("; "));
+  if (problems.length > 0) return failed(problems.join("; "));
+  return passed(`${commands.map((c) => c.id).join(", ")} pass on the reviewed change${reused.length > 0 ? `; ${reused.join("; ")}` : ""}`);
 });
 
 /**
@@ -292,13 +325,15 @@ export const benchGates: Validator = profiled((input, profile) => {
   const reasons: string[] = [];
   let ran = 0;
   for (const c of commands) {
-    const run = finalRun(input.evidence, c.id, input.candidateDigest);
+    const resolved = resolvedFinalRun(profile, input.evidence, everything(input), c.id, input.candidateDigest);
+    const run = resolved.run;
     if (run !== undefined) ran += 1;
     const problem = finalRunProblem(run, c.id);
     if (problem !== undefined) {
       problems.push(problem);
       continue;
     }
+    if (resolved.reused !== undefined) reasons.push(describeReuse(c.id, resolved.reused));
     const parsed = parseBenchReport(reportText(run!));
     if ("problem" in parsed) {
       problems.push(`${c.id}: ${parsed.problem}`);

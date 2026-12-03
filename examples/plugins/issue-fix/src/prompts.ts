@@ -234,8 +234,12 @@ export function candidateCommands(profile: Profile, test: NonNullable<DecisionRe
 
 /** The `final` tier commands, in the profile's order: one job in a checkout of the candidate whose code review converged. */
 export function finalJobCommands(profile: Profile): EnvironmentCommand[] {
-  return finalCommands(profile).map((c) => ({ id: c.id, argv: [...c.argv], ...(c.timeoutMs !== undefined ? { timeoutMs: c.timeoutMs } : {}) }));
+  // A command that keeps its resources across rounds is told so (docs/design-issue-fix-graph.md, "Keeping a final check's resources").
+  return finalCommands(profile).map((c) => ({ id: c.id, argv: [...(c.keepResources === true ? ["env", `${KEEP_RESOURCES_ENV}=1`] : []), ...c.argv], ...(c.timeoutMs !== undefined ? { timeoutMs: c.timeoutMs } : {}) }));
 }
+
+/** What a final command that keeps its resources sees set to `1`. */
+export const KEEP_RESOURCES_ENV = "GRAPHLOOM_KEEP_RESOURCES";
 
 const DELIVER =
   'set -eu; branch="$1"; n="$2"; shift 2; message=""; while [ "$n" -gt 0 ]; do message="$message$1"; shift; n=$((n - 1)); done; ' +

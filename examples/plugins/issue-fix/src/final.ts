@@ -10,7 +10,8 @@
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { benchSectionLines, parseBenchReport } from "./bench.js";
 import { commandSummary, finalCommands, type Profile } from "./profile.js";
-import { finalRun, finalRunProblem, reportText } from "./validators.js";
+import { forIdentity } from "./evidence.js";
+import { finalRunProblem, reportText, resolvedFinalRun } from "./validators.js";
 
 export interface FinalSection {
   heading: string;
@@ -40,17 +41,20 @@ export function finalSections(profile: Profile, evidence: EvidenceRecord[], dige
   for (const c of finalCommands(profile)) {
     // A benchmark command's section is rendered from its report's own schema, under "Benchmark" unless the profile names it.
     if (c.section === undefined && c.requirement !== "bench-gates") continue;
-    const run = finalRun(evidence, c.id, digest);
+    const resolved = resolvedFinalRun(profile, forIdentity(evidence, digest), evidence, c.id, digest);
+    const run = resolved.run;
     if (run === undefined || finalRunProblem(run, c.id) !== undefined) continue;
+    // A reused pass says so: it ran on an earlier round's candidate whose inputs this one shares.
+    const reusedNote = resolved.reused !== undefined ? [`Reused from an earlier review round: its declared inputs are unchanged (${resolved.reused.run.record.ref}, inputs ${resolved.reused.inputDigest.slice(0, 12)}).`] : [];
     if (c.requirement === "bench-gates") {
       const parsed = parseBenchReport(reportText(run));
-      if (!("problem" in parsed)) sections.push({ heading: c.section ?? "Benchmark", lines: benchSectionLines(commandSummary(c), parsed) });
+      if (!("problem" in parsed)) sections.push({ heading: c.section ?? "Benchmark", lines: [...reusedNote, ...benchSectionLines(commandSummary(c), parsed)] });
       continue;
     }
     const summary = reportSummaryLines(reportText(run));
     sections.push({
       heading: c.section ?? "Final checks",
-      lines: [`Reported by ${commandSummary(c)}; the run gated only on its exit status.`, ...(summary.length > 0 ? ["", ...summary] : [])],
+      lines: [`Reported by ${commandSummary(c)}; the run gated only on its exit status.`, ...reusedNote, ...(summary.length > 0 ? ["", ...summary] : [])],
     });
   }
   return sections;

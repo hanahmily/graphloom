@@ -420,6 +420,18 @@ export interface VisitRecord {
   settlement?: { receipts: string[]; reasons: Array<{ requirementId: string; reason: string }> };
 }
 
+/** One run-end teardown (docs/design-typescript-core.md §20): when, why, and each command's outcome. */
+export interface TeardownRecord {
+  /** The run's generation when it ran: a resume starts a new one, which owes a teardown again. */
+  generation: number;
+  trigger: import("@graphloom/sdk").TeardownTrigger;
+  at: string;
+  status: "ok" | "failed";
+  /** The job's summary when it did not finish (an executor failure, a stale identity). */
+  summary?: string;
+  commands: Array<{ id: string; exitCode: number | null; timedOut?: boolean; spawnError?: string; stderrTail?: string }>;
+}
+
 export interface DurableRunState {
   /** A controller-owned safe scheduling yield, never a graph reason string. */
   managedContinuation?: {
@@ -463,6 +475,11 @@ export interface DurableRunState {
    * Absent in runs that stopped before it existed; they are retried.
    */
   stopMark?: StopMark;
+  /**
+   * The latest run-end teardown (docs/design-typescript-core.md §20) and what it did; absent before one ran.
+   * Owed while the graph declares one and no `ok` record exists for the current generation (teardown.ts).
+   */
+  teardown?: TeardownRecord;
   /**
    * The question a supervisor stop asked, kept while a resume's preflight stopped the run on
    * something else (a pin or worktree mismatch), so it can still be answered (docs §19). Cleared

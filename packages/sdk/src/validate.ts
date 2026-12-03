@@ -3,7 +3,7 @@
 
 import type { GraphRehearsal, RehearsalAnswer, RehearsalExpectation, RehearsalReply, RehearsalScenario } from "./rehearsal.js";
 import { topologyProblem } from "./topology.js";
-import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, PROTOCOL_VERSION, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type GraphAction, type GraphDecision, type GraphDefinition, type RunView, type ValidationInput, type ValidationResult, type WireRequest, type WireResponse } from "./types.js";
+import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_TEARDOWN_COMMANDS, MAX_TEARDOWN_TIMEOUT_MS, PROTOCOL_VERSION, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type GraphAction, type GraphDecision, type GraphDefinition, type RunView, type ValidationInput, type ValidationResult, type WireRequest, type WireResponse } from "./types.js";
 
 /**
  * A run's RunView grows with its evidence (command stdout/stderr tails, file
@@ -547,7 +547,8 @@ const SHA256 = /^[0-9a-f]{64}$/;
 function assertEnvironment(value: unknown): void {
   const env = asObject(value, "environment");
   const ids = new Set<string>();
-  for (const key of ["checks", "prepare"]) {
+  let teardownCount = 0;
+  for (const key of ["checks", "prepare", "teardown"]) {
     if (env[key] === undefined) continue;
     requireArray(env, key).forEach((raw, i) => {
       const label = `environment.${key}[${i}]`;
@@ -557,6 +558,7 @@ function assertEnvironment(value: unknown): void {
         throw new WireValidationError("malformed", `${label}.id must be a unique name of letters, digits, ".", "_" or "-"`);
       }
       ids.add(id);
+      if (key === "teardown") teardownCount += 1;
       const argv = requireArray(c, "argv");
       if (argv.length === 0 || !argv.every((a) => typeof a === "string") || (argv[0] as string).length === 0) {
         throw new WireValidationError("malformed", `${label}.argv must be a non-empty array of strings`);
@@ -564,10 +566,15 @@ function assertEnvironment(value: unknown): void {
       if (c["timeoutMs"] !== undefined && (typeof c["timeoutMs"] !== "number" || !Number.isSafeInteger(c["timeoutMs"]) || c["timeoutMs"] < 1)) {
         throw new WireValidationError("malformed", `${label}.timeoutMs must be a positive integer`);
       }
+      if (key === "teardown" && typeof c["timeoutMs"] === "number" && c["timeoutMs"] > MAX_TEARDOWN_TIMEOUT_MS) {
+        throw new WireValidationError("malformed", `${label}.timeoutMs must be at most ${MAX_TEARDOWN_TIMEOUT_MS}`);
+      }
       assertCacheGlobs(c, label, key === "prepare");
     });
   }
-  if (ids.size > 16) throw new WireValidationError("malformed", "environment declares more than 16 commands");
+  // The run-end teardown runs as a job of its own (§20): it has its own bound and does not count toward the 16.
+  if (teardownCount > MAX_TEARDOWN_COMMANDS) throw new WireValidationError("malformed", `environment declares more than ${MAX_TEARDOWN_COMMANDS} teardown commands`);
+  if (ids.size - teardownCount > 16) throw new WireValidationError("malformed", "environment declares more than 16 commands");
   if (env["pinnedFiles"] !== undefined) {
     requireArray(env, "pinnedFiles").forEach((raw, i) => {
       const label = `environment.pinnedFiles[${i}]`;

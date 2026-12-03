@@ -2639,8 +2639,9 @@ Each command sees `GRAPHLOOM_RUN_ID` (the run's id), `GRAPHLOOM_TEARDOWN_TRIGGER
 (`succeeded`, `final-stop`, `canceled` or `deleted`), `$GRAPHLOOM_PLUGIN_ROOT` and
 `$GRAPHLOOM_BASE_COMMIT` (§14), and a `PATH` with the run's pinned toolchains
 first, so a teardown that a hub or a delete runs finds the same `kind` the job
-used. A rehearsal's runner answers it with its stand-in, so a rehearsal tears
-nothing down on the host.
+used. A rehearsal's runner answers it with its stand-in, and a delete, a purge or
+the hub never runs the teardown of a rehearsal's run (`rehearsal-` id), so a
+rehearsal tears nothing down on the host.
 
 **Record.** The outcome is recorded in the run's state as `teardown`: the
 generation, the trigger, when, `ok` or `failed`, and each command's exit and the

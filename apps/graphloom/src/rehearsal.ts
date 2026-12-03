@@ -1152,7 +1152,7 @@ export async function keptRehearsalRunner(stateDir: string, rehearsalRoot: strin
 async function cleanUpRehearsal(run: RehearsalRun): Promise<void> {
   if (run.stateDir !== undefined) {
     const state = await loadRunState(run.stateDir).catch(() => undefined);
-    await createController().delete(run.stateDir, { force: true }).catch(() => undefined);
+    await createController().delete(run.stateDir, { force: true, teardown: "skip" }).catch(() => undefined);
     if (state !== undefined) await removeRehearsalBranches(state.intake.repoPath, state.runId);
   }
   await rm(run.rehearsalRoot, { recursive: true, force: true });

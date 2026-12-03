@@ -5,9 +5,9 @@ import { execFile } from "node:child_process";
 import { access, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { isClaimStale, readOwnerClaim, releaseManagedRun } from "@graphloom/controller";
+import { describeTeardownFailure, isClaimStale, readOwnerClaim, releaseManagedRun, teardownEndedRun } from "@graphloom/controller";
 import { createLinuxHubDriver, formatBytes, launchCgroupPath, parseCgroupLimit, parseMemoryEvents, type HubDriver } from "@graphloom/hub";
-import type { HubLaunch, HubSubmission, HubObservation, MonitorSnapshot, MonitorSeries } from "@graphloom/sdk";
+import type { HubLaunch, HubSubmission, HubObservation, MonitorSnapshot, MonitorSeries, TeardownTrigger } from "@graphloom/sdk";
 import type { HubServiceConfig } from "./hub-config.js";
 import { hubLaunchEnvironment } from "./hub-environment.js";
 import { boundedText, verifyHubInput, verifyHubTaskInput } from "./hub-input.js";
@@ -21,6 +21,8 @@ import { readLaunchReport } from "./hub-launch-report.js";
 import { selfInstall, type SelfInstall } from "./ownership.js";
 
 const exec = promisify(execFile);
+/** How long the hub waits for a run's teardown: four commands at their longest, and some room. */
+const TEARDOWN_CALL_TIMEOUT_MS = 4 * 30 * 60_000 + 60_000;
 export interface HubMonitorCache { snapshot?: MonitorSnapshot; error?: string; refreshedAt?: number; }
 
 /** Disposable observations have a global bound as well as per-frame byte limits. */
@@ -70,6 +72,12 @@ export function createHubRuntime(config: HubServiceConfig, wake: () => void): { 
     directory: config.directory, cgroupRoot: config.cgroupRoot, onWake: wake, observe, cleanup,
     memory: { high: config.launchMemoryHigh ?? null, max: config.launchMemoryMax ?? null },
     settleInput: settlePluginLink,
+    // §20: a submission that ended runs the teardown its run still owes, through the run's pinned GraphLoom. A runtime
+    // older than the teardown has no `__hub-teardown`, and its runs declare none: the failure is the hub's to ignore.
+    async ended(submission) {
+      const trigger: TeardownTrigger = submission.state === "canceled" ? "canceled" : submission.state === "succeeded" ? "succeeded" : "final-stop";
+      await runtimeJson(submission, "__hub-teardown", [stateDir(submission), submission.runId, submission.input.runtimeConfig?.runner?.path ?? "", trigger, ...(submission.input.rehearsal !== undefined ? ["--rehearsal"] : [])], TEARDOWN_CALL_TIMEOUT_MS);
+    },
     async command(launch, submission) {
       const command = await verifyHubExecutionInput(submission, { initial: launch.mode === "initial", upgrade: launch.command?.remedy?.upgrade === true });
       const key = JSON.stringify(command);
@@ -190,9 +198,9 @@ async function runtimeCommand(submission: HubSubmission, upgrade = false, self: 
   return { executable: process.execPath, args: [main], root: owner.root, version: owner.version };
 }
 
-async function runtimeJson<T>(submission: HubSubmission, command: string, args: string[]): Promise<T> {
+async function runtimeJson<T>(submission: HubSubmission, command: string, args: string[], timeout = 20_000): Promise<T> {
   const runtime = await runtimeCommand(submission);
-  const { stdout } = await exec(runtime.executable, [...runtime.args, command, ...args], { timeout: 20_000, maxBuffer: 8 * 1024 * 1024 });
+  const { stdout } = await exec(runtime.executable, [...runtime.args, command, ...args], { timeout, maxBuffer: 8 * 1024 * 1024 });
   return JSON.parse(stdout) as T;
 }
 
@@ -222,6 +230,23 @@ export async function cleanupOwnedRun(stateDir: string, runId: string, runnerCon
     : await loadRunnerConfig({ ...process.env, ...(runnerConfigFile ? { GRAPHLOOM_RUNNER_CONFIG: runnerConfigFile } : {}) });
   if (!config) return { drained: false, resources: ["runner configuration unavailable for external cleanup"] };
   return releaseManagedRun(createCliRunner(config), runId, stateDir);
+}
+
+/**
+ * The run-end teardown a drained run still owes (docs/design-typescript-core.md §20), run by the run's pinned
+ * GraphLoom for the hub once its submission ended (canceled, or succeeded or failed with a controller that ended
+ * before it recorded one). Nothing runs while a controller owns the run, or for a rehearsal, whose teardown runs on
+ * the stand-ins at its run's end.
+ */
+export async function teardownOwnedRun(stateDir: string, runId: string, runnerConfigFile: string, trigger: TeardownTrigger, rehearsal = false): Promise<{ ran: boolean; status?: "ok" | "failed"; detail?: string }> {
+  if (path.basename(stateDir) !== runId) throw new Error("teardown run identity mismatch");
+  if (rehearsal) return { ran: false, detail: "a rehearsal tears down on its stand-ins" };
+  const config = await loadRunnerConfig({ ...process.env, ...(runnerConfigFile ? { GRAPHLOOM_RUNNER_CONFIG: runnerConfigFile } : {}) });
+  if (!config) return { ran: false, detail: "runner configuration unavailable for the teardown" };
+  const owned = async () => { const owner = await readOwnerClaim(stateDir); return owner !== undefined && !isClaimStale(owner); };
+  const record = await teardownEndedRun(stateDir, createCliRunner(config), trigger, owned);
+  if (record === undefined) return { ran: false };
+  return { ran: true, status: record.status, ...(record.status === "failed" ? { detail: describeTeardownFailure(record) } : {}) };
 }
 
 /** A launch cgroup's memory limits, peak and OOM kills, each unknown when unreadable. */

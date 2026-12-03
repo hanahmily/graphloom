@@ -14,6 +14,7 @@ import {
   type StageAttempt,
 } from "@graphloom/sdk";
 import type { Runner } from "@graphloom/runner";
+import { teardownOwed } from "./teardown.js";
 import {
   createChildPluginHost,
   createInProcessPluginHost,
@@ -99,6 +100,7 @@ import {
   type ToolchainTransitionRecord,
   type VersionRecord,
   type VisitRecord,
+  type TeardownRecord,
 } from "./state.js";
 import { intakeToolchains, resumeToolchains, type ToolchainRequest } from "./toolchains.js";
 import { returnToGraphOnResume } from "./resume-recovery.js";
@@ -368,6 +370,10 @@ export interface RunReport {
 
 export interface InspectReport {
   runId: string;
+  /** The latest run-end teardown (docs §20) and what it did; absent before one ran. */
+  teardown?: TeardownRecord;
+  /** Set while the graph declares a teardown that has not succeeded in the current generation. */
+  teardownOwed?: true;
   status: RunStatus;
   mode: "normal" | "recovery";
   /** The nodes in declared order (docs/design-graph-topology.md §8). */
@@ -481,7 +487,8 @@ export interface Controller {
    * directory. Refuses a run a controller is driving, and discards uncommitted
    * changes or branch commits only with `force`.
    */
-  delete(runRef: string, options?: { stateRoot?: string; force?: boolean }): Promise<DeleteReport>;
+  /** `teardown`: what runs the run-end teardown the delete owes (docs §20; `DeleteOptions.teardown`). */
+  delete(runRef: string, options?: { stateRoot?: string; force?: boolean; teardown?: { runner: Runner } | "skip" }): Promise<DeleteReport>;
   /** @deprecated Prefer resume(); retained for #25 tests. */
   continueAfterRestart(
     stateDir: string,
@@ -718,7 +725,7 @@ export function createController(): Controller {
         const { runId } = await loadRunState(stateDir);
         throw new Error(`cannot delete run ${runId}: it has an active controller session; stop it first`);
       }
-      return deleteRun(stateDir, { force: options?.force === true });
+      return deleteRun(stateDir, { force: options?.force === true, ...(options?.teardown !== undefined ? { teardown: options.teardown } : {}) });
     },
 
     async switchModel(runRef, order, options): Promise<void> {
@@ -1830,6 +1837,8 @@ function toInspect(state: DurableRunState): InspectReport {
     budgets: { ...state.budgets },
     versionHistory: structuredClone(state.versionHistory ?? []),
     executorTransitions: structuredClone(state.executorTransitions ?? []),
+    ...(state.teardown !== undefined ? { teardown: structuredClone(state.teardown) } : {}),
+    ...(teardownOwed(state) ? { teardownOwed: true } : {}),
     ...(state.toolchains !== undefined ? { toolchains: structuredClone(state.toolchains) } : {}),
     ...(state.toolchainTransitions !== undefined ? { toolchainTransitions: structuredClone(state.toolchainTransitions) } : {}),
     ...(state.supervisorSelection !== undefined ? { supervisorSelection: structuredClone(state.supervisorSelection) } : {}),
