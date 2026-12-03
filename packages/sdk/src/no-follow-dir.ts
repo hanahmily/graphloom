@@ -30,7 +30,10 @@ export interface HeldDir {
   close(): Promise<void>;
 }
 
-const viaProc = existsSync("/proc/self/fd");
+// Asked on first use, never at import: a sandboxed executor child (Node's permission model) imports the SDK but
+// may not read /proc, and never calls these helpers.
+let procFds: boolean | undefined;
+const viaProc = (): boolean => (procFds ??= existsSync("/proc/self/fd"));
 
 async function openDir(at: string, shown: string): Promise<FileHandle> {
   let handle: FileHandle;
@@ -58,7 +61,7 @@ async function openDir(at: string, shown: string): Promise<FileHandle> {
  */
 export async function holdDirBelow(root: string, parts: readonly string[], options: { create?: boolean; mode?: number } = {}): Promise<HeldDir> {
   for (const part of parts) if (!NAME.test(part)) throw new Error(`${JSON.stringify(part)} is not a single path component`);
-  if (!viaProc) {
+  if (!viaProc()) {
     // No /proc: check each component as it is reached (not proof against a concurrent swap).
     let dir = root;
     for (const part of [undefined, ...parts]) {
