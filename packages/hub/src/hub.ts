@@ -343,6 +343,8 @@ export class Hub {
         }
       });
       this.rememberDeadline(this.get(id));
+      // A cancel with no launch to drain ends the submission now.
+      if (kind === "cancel" && this.get(submission.id).state === "canceled") this.notifyEnded(submission.id);
       // The desired state is durable before signalling; failures leave a held reservation.
       if (kind !== "resume") await this.signalStop(submission.id);
       this.wake();
@@ -545,6 +547,12 @@ export class Hub {
   private async blockLaunch(id: string, reason: string): Promise<void> {
     await this.commit((next) => { const s = next.submissions[id]!; s.state = "blocked"; s.blocker = reason.slice(0, 1024); });
   }
+  /** A launch settled, or a submission was canceled with none: the driver runs its run's owed teardown (§20), in the background. */
+  private notifyEnded(id: string): void {
+    const s = this.get(id);
+    if (s.launch || !this.driver.settled) return;
+    void this.driver.settled(copy(s)).catch(() => undefined);
+  }
   private async signalStop(id: string): Promise<void> {
     const s = this.get(id);
     if (!s.launch?.stopReason || !s.launch.stopCommandId) return;
@@ -689,6 +697,7 @@ export class Hub {
     });
     this.watched.delete(before.launch!.id);
     this.rememberDeadline(this.get(id));
+    this.notifyEnded(id);
     // A launch that ended without reporting its end (killed, or crashed) gets its log's closing line from the hub (§8).
     if (before.launch!.phase === "granted" && report === undefined && this.driver.appendLog) {
       const after = this.get(id);

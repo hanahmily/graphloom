@@ -309,6 +309,21 @@ export const PLUGIN_ROOT_ENV = "GRAPHLOOM_PLUGIN_ROOT";
  */
 export const BASE_COMMIT_ENV = "GRAPHLOOM_BASE_COMMIT";
 
+/**
+ * Environment variable every run-end teardown command sees (docs/design-typescript-core.md §20): the run's id,
+ * so it removes exactly what the run's jobs created. A graph may pass the same variable to its own jobs.
+ */
+export const RUN_ID_ENV = "GRAPHLOOM_RUN_ID";
+/** Environment variable a run-end teardown command sees: why the run ended (`TeardownTrigger`). */
+export const TEARDOWN_TRIGGER_ENV = "GRAPHLOOM_TEARDOWN_TRIGGER";
+/** Why GraphLoom ran a run's teardown: it succeeded, stopped with a final stop, was canceled (hub), or deleted or purged. */
+export type TeardownTrigger = "succeeded" | "final-stop" | "canceled" | "deleted";
+/** The most commands an environment's `teardown` may declare. */
+export const MAX_TEARDOWN_COMMANDS = 4;
+/** A teardown command's wall clock when it names none, and the most it may name. */
+export const DEFAULT_TEARDOWN_TIMEOUT_MS = 10 * 60_000;
+export const MAX_TEARDOWN_TIMEOUT_MS = 30 * 60_000;
+
 export interface EnvironmentDeclaration {
   /**
    * Tools the run needs. The controller runs them in the worktree before any
@@ -332,6 +347,18 @@ export interface EnvironmentDeclaration {
    * observed digest once the checks pass against it.
    */
   pinnedFiles?: Array<{ path: string; sha256: string }>;
+  /**
+   * Run-end teardown (docs/design-typescript-core.md §20): commands GraphLoom
+   * runs once the run ends (it succeeded, stopped with a final stop, its hub
+   * submission was canceled, or it is deleted or purged) to remove what the
+   * graph's jobs left outside the worktree on purpose, such as a kept test
+   * cluster. Run in the worktree with RUN_ID_ENV, TEARDOWN_TRIGGER_ENV,
+   * PLUGIN_ROOT_ENV and BASE_COMMIT_ENV set; each must succeed when there is
+   * nothing to remove, since it may run on a run that created nothing and more
+   * than once. At most MAX_TEARDOWN_COMMANDS; not counted with the checks and
+   * preparation; no `inputs` or `outputs`.
+   */
+  teardown?: EnvironmentCommand[];
 }
 
 export interface TaskInputs {

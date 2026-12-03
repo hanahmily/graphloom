@@ -2,6 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { execFile, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -15,6 +16,7 @@ import { existsSync as existsSyncNode, readFileSync as readFileSyncNode, writeFi
 /** The review groundwork's command ids (src/review-aspects.ts and the kit's groundwork and measurements). */
 const GROUNDWORK = /^(change-files|change-text-|review-rules-|base-defs-|search-|cand-|static-|base-file-)/;
 import { patchPaths } from "../src/evidence.js";
+import { definitionDigest, inputsCommand } from "../src/final-reuse.js";
 import type { AgentSessionView, EvidenceRecord, GraphDecision, JobSpec, Receipt, RunView, Validator } from "@graphloom/sdk";
 import {
   acceptanceItems,
@@ -225,6 +227,12 @@ interface Scenario {
   resumeAfterFailedDelivery?: boolean;
   /** The run's id; default "run". */
   runId?: string;
+  /** What a final command's input digest names on a candidate (hashed into the printed digest); default the candidate digest itself. */
+  inputDigests?: (candidate: string, id: string) => string;
+  /** The input digest job fails on these candidates. */
+  inputsFail?: string[];
+  /** After this final job (1-based) passed, the supervisor sends Fix back instead of letting Review validate (a later round). */
+  reenterAfterFinal?: number;
 }
 
 const OCR = "/opt/open code review/bin/ocr";
@@ -298,6 +306,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
   let failedReads = 0;
   let failedDeliveries = 0;
   let resumedDelivery = false;
+  let reenteredAfterFinal = false;
   let seq = 0;
   let generation = 1;
   // What the controller tells the graph about the operator's latest resume.
@@ -500,6 +509,11 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       } else if (c.id === COMMAND.deliver && failedDeliveries < (scenario.failDeliveries ?? 0)) {
         failedDeliveries += 1;
         record("command", commandPayload(c.id, { exitCode: 1, stderr: "The following paths are ignored by one of your .gitignore files:\n.graphloom\n" }, c.argv), job, op);
+      } else if (c.id.startsWith("final-inputs-")) {
+        // The final checks' input digest, on the candidate as it stands.
+        const named = scenario.inputDigests?.(digest, c.id.slice("final-inputs-".length)) ?? digest;
+        const hex = createHash("sha256").update(named).digest("hex");
+        record("command", commandPayload(c.id, (scenario.inputsFail ?? []).includes(digest) ? { exitCode: 1, stderr: "fatal: not a git repository\n" } : { stdout: `digest=${hex}\nfiles=3\n` }, c.argv), job, op);
       } else if (c.id.startsWith("context-write-")) {
         record("command", commandPayload(c.id, scenario.failContextWrites === true ? { exitCode: 1, stderr: "chmod: denied\n" } : { stdout: "written\n" }, c.argv), job, op);
       } else if (c.id === "issues-read") {
@@ -562,6 +576,12 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         // A null file is one the worktree does not have: the controller records it as missing.
         if (scenario.files?.[p] === null || bytes === null) file.fingerprint = "missing";
       }
+    } else if (action.type === "validate" && action.validate.stageId === "review" && scenario.reenterAfterFinal !== undefined && scenario.reenterAfterFinal === finalJobs && !reenteredAfterFinal) {
+      // The supervisor sends Fix back after the final tier passed: the next round is a new candidate.
+      reenteredAfterFinal = true;
+      openAttempt.fix = true;
+      generation += 1;
+      attempt += 1;
     } else if (action.type === "validate") {
       const stage = definition.stages.find((s) => s.id === action.validate.stageId)!;
       const visible = candidateEvidence(evidence, digest);
@@ -3861,5 +3881,221 @@ describe("review groundwork: reading the change", () => {
     expect(assignment(correctness)).toContain("- `**/*.go`: Aspect: correctness. Go code: review only this");
     expect(assignment(correctness)).toContain("Files: those of your list its glob matches that no entry above takes.");
     expect(assignment(correctness)).toContain("Also, for Go files: Beyond the diff's own correctness");
+  });
+});
+
+describe("reusing a passed final check and keeping its resources (0.25.0)", () => {
+  const E2E = { id: "e2e", argv: ["make", "e2e"], timeoutMs: 2_700_000, requirement: "final-checks", tier: "final", label: "make e2e", section: "End-to-end", inputs: ["**/*.go", "test/e2e/**", "!**/*_unit_test.go"] };
+  const TEARDOWN = [{ id: "e2e-cluster", argv: ["sh", "-c", "kind delete cluster --name \"gl-$GRAPHLOOM_RUN_ID\""], timeoutMs: 300_000 }];
+  const profileWith = (commands: object[], teardown?: object[]): unknown => {
+    const profile = structuredClone(BANYANDB) as { commands: object[]; environment: Record<string, unknown> };
+    profile.commands.push(...commands);
+    if (teardown !== undefined) profile.environment.teardown = teardown;
+    return profile;
+  };
+  const REUSABLE = profileWith([E2E]);
+  const finalJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "review" && j.purpose === "check");
+  const inputJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "review" && j.purpose === "diagnostic" && j.kind === "command" && j.instruction.startsWith("Digest the final checks"));
+  const commandIds = (job: JobSpec | undefined) => (job!.input as { commands: Array<{ id: string }> }).commands.map((c) => c.id);
+  const E2E_FAILED: CommandResult = { exitCode: 2, stderr: "e2e: the agents scenario timed out\n" };
+
+  it("reuses the earlier round's pass while the inputs are unchanged, says so, and runs no e2e", () => {
+    const { decision, decisions, jobs, receipts } = simulate({ profile: REUSABLE, reenterAfterFinal: 1, inputDigests: () => "only tests changed" });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    // One e2e, on the first round; each round digested its inputs first, as a read-only diagnostic in the worktree.
+    expect(finalJobs(jobs)).toHaveLength(1);
+    expect(inputJobs(jobs)).toHaveLength(2);
+    expect(inputJobs(jobs)[0]).toMatchObject({ readOnly: true, kind: "command" });
+    expect(inputJobs(jobs)[0]!.checkout).toBeUndefined();
+    expect(commandIds(inputJobs(jobs)[0])).toEqual(["final-inputs-e2e"]);
+    expect(jobs.indexOf(inputJobs(jobs)[0]!)).toBeLessThan(jobs.indexOf(finalJobs(jobs)[0]!));
+    // The second round validates Review on the reused pass, naming it.
+    const reuse = decisions.filter((d) => d.action.type === "validate" && d.reason.includes("reusing the final checks"));
+    expect(reuse).toHaveLength(1);
+    expect(reuse[0]!.reason).toMatch(/e2e: reused the pass of ev-\d+ on candidate d1 \(inputs [0-9a-f]{12} unchanged\)/);
+    expect(receipts.filter((r) => r.stageId === "review").map((r) => r.requirementId)).toEqual(["code-review", "final-checks"]);
+    const { body } = deliverArgs(jobs);
+    expect(body).toContain("## End-to-end\nReported by `make e2e`; the run gated only on its exit status.\nReused from an earlier review round: its declared inputs are unchanged (ev-");
+    expect(body).toContain("`make e2e` (reused from an earlier review round: its inputs are unchanged)");
+  });
+
+  it("runs the e2e again when the inputs changed", () => {
+    const { decision, jobs } = simulate({ profile: REUSABLE, reenterAfterFinal: 1 });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(finalJobs(jobs)).toHaveLength(2);
+    expect(deliverArgs(jobs).body).not.toContain("Reused from an earlier review round");
+  });
+
+  it("never reuses a failure: the next round with the same inputs runs the e2e", () => {
+    const { decision, jobs, reenterDecisions } = simulate({ profile: REUSABLE, graphReenters: {}, finals: [{ e2e: E2E_FAILED }, {}], inputDigests: () => "unchanged" });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(reenterDecisions).toBe(1);
+    expect(finalJobs(jobs)).toHaveLength(2);
+  });
+
+  it("runs the final job when the input digest job fails, rather than stopping", () => {
+    const { decision, jobs } = simulate({ profile: REUSABLE, reenterAfterFinal: 1, inputDigests: () => "same", inputsFail: ["d2"] });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(finalJobs(jobs)).toHaveLength(2);
+  });
+
+  it("is all or nothing: a final command without inputs is never reused, so no input digest is taken; every final job holds every command", () => {
+    const smoke = { id: "smoke", argv: ["make", "smoke"], requirement: "final-checks", tier: "final" };
+    const mixed = simulate({ profile: profileWith([E2E, smoke]), reenterAfterFinal: 1, inputDigests: () => "same" });
+    expect(mixed.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(inputJobs(mixed.jobs)).toEqual([]);
+    expect(finalJobs(mixed.jobs).map(commandIds)).toEqual([["e2e", "smoke"], ["e2e", "smoke"]]);
+    // Both declare inputs: the e2e's are unchanged but the smoke's are not, so the next final job runs both again.
+    const both = simulate({ profile: profileWith([E2E, { ...smoke, inputs: ["smoke/**"] }]), reenterAfterFinal: 1, inputDigests: (candidate, id) => (id === "e2e" ? "same" : candidate) });
+    expect(both.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(finalJobs(both.jobs).map(commandIds)).toEqual([["e2e", "smoke"], ["e2e", "smoke"]]);
+  });
+
+  describe("the validators", () => {
+    const run = (ref: string, digest: string, exitCode: number, generation = 1): EvidenceRecord => ({
+      ref,
+      kind: "command",
+      generation,
+      candidateDigest: digest,
+      payload: { command: { id: "e2e", argv: ["make", "e2e"], exitCode, stdoutTail: "", stderrTail: "" }, checkout: { from: "candidate", base: "b", commit: `c-${ref}`, paths: CHANGED, prepared: true, mutations: [], phase: "run" }, producer: { operationId: `op-${ref}`, stageId: "review", purpose: "check", readOnly: true, kind: "command" } },
+    });
+    const inputs = (ref: string, digest: string, named: string): EvidenceRecord => ({
+      ref,
+      kind: "command",
+      candidateDigest: digest,
+      payload: { command: { id: "final-inputs-e2e", argv: ["node"], exitCode: 0, stdoutTail: `digest=${createHash("sha256").update(named).digest("hex")}\nfiles=2\n`, stderrTail: "" }, producer: { operationId: `op-${ref}`, stageId: "review", purpose: "diagnostic", readOnly: true, kind: "command" } },
+    });
+    const evaluate = (all: EvidenceRecord[], digest: string) =>
+      validatorById("final-checks")!.evaluate({
+        requirementId: "final-checks",
+        statement: "s",
+        evidence: all.filter((e) => e.candidateDigest === digest),
+        history: all.filter((e) => e.candidateDigest !== digest),
+        candidateDigest: digest,
+        config: REUSABLE,
+      }) as { status: string; reason: string };
+
+    it("accept a reused pass only with this candidate's input digest, which is current evidence", () => {
+      expect(evaluate([inputs("i1", "d1", "X"), run("f1", "d1", 0), inputs("i2", "d2", "X")], "d2")).toMatchObject({ status: "passed", reason: expect.stringContaining("e2e: reused the pass of f1 on candidate d1") });
+      // Never from history alone: without this candidate's digest there is nothing to reuse.
+      expect(evaluate([inputs("i1", "d1", "X"), run("f1", "d1", 0)], "d2")).toMatchObject({ status: "inconclusive" });
+      expect(evaluate([inputs("i1", "d1", "X"), run("f1", "d1", 0), inputs("i2", "d2", "Y")], "d2")).toMatchObject({ status: "inconclusive" });
+    });
+
+    it("never reuse a failure, even with an older pass on the same inputs behind it", () => {
+      expect(evaluate([inputs("i1", "d1", "X"), run("f1", "d1", 2), inputs("i2", "d2", "X")], "d2")).toMatchObject({ status: "inconclusive" });
+      const history = [inputs("i1", "d1", "X"), run("f1", "d1", 0), inputs("i2", "d2", "X"), run("f2", "d2", 2), inputs("i3", "d3", "X")];
+      expect(evaluate(history, "d3")).toMatchObject({ status: "inconclusive" });
+      // Only a candidate's latest run speaks for it: a pass there after a failure counts.
+      const rerun = [inputs("i1", "d1", "X"), run("f1", "d1", 2), run("f1b", "d1", 0, 2), inputs("i2", "d2", "X")];
+      expect(evaluate(rerun, "d2")).toMatchObject({ status: "passed", reason: expect.stringContaining("reused the pass of f1b") });
+    });
+
+    it("judge a run on the current candidate, as a recheck's, never a reuse", () => {
+      // A recheck runs the newest final job again on the current candidate: its failure stands, whatever an earlier pass says.
+      expect(evaluate([inputs("i1", "d1", "X"), run("f1", "d1", 0), inputs("i2", "d2", "X"), run("f2", "d2", 2)], "d2")).toMatchObject({ status: "failed", reason: expect.stringContaining("e2e") });
+      const passed = evaluate([inputs("i1", "d1", "X"), run("f1", "d1", 0), inputs("i2", "d2", "X"), run("f2", "d2", 0)], "d2");
+      expect(passed).toMatchObject({ status: "passed" });
+      expect(passed.reason).not.toContain("reused");
+    });
+  });
+
+  it("digests the files the globs match, with the command's definition, and nothing else", async () => {
+    const repo = await mkdtemp(path.join(os.tmpdir(), "issue-fix-inputs-"));
+    try {
+      const vcs = (...args: string[]) => spawnSync("git", args, { cwd: repo, encoding: "utf8" });
+      vcs("init", "-q");
+      await mkdir(path.join(repo, "pkg"), { recursive: true });
+      await mkdir(path.join(repo, "test/e2e"), { recursive: true });
+      await writeFile(path.join(repo, "pkg/a.go"), "package pkg\n");
+      await writeFile(path.join(repo, "pkg/a_unit_test.go"), "package pkg\n");
+      await writeFile(path.join(repo, "test/e2e/run.sh"), "echo e2e\n");
+      await writeFile(path.join(repo, "README.md"), "docs\n");
+      await writeFile(path.join(repo, ".gitignore"), "out/\n");
+      vcs("add", "-A");
+      vcs("-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "base");
+      const profile = parseProfile(REUSABLE);
+      const e2e = profile.commands.find((c) => c.id === "e2e")!;
+      const digestOf = (c = e2e): string => {
+        const cmd = inputsCommand(c);
+        expect(cmd.id).toBe("final-inputs-e2e");
+        const r = spawnSync(cmd.argv[0]!, cmd.argv.slice(1), { cwd: repo, encoding: "utf8" });
+        expect(r.status, r.stderr).toBe(0);
+        return /^digest=([0-9a-f]{64})$/m.exec(r.stdout)![1]!;
+      };
+      const base = digestOf();
+      expect(digestOf()).toBe(base);
+      // A document, an excluded unit test, an ignored build output and the graph's own files are not inputs.
+      await writeFile(path.join(repo, "README.md"), "more docs\n");
+      await writeFile(path.join(repo, "pkg/a_unit_test.go"), "package pkg\n// more\n");
+      await mkdir(path.join(repo, "out"), { recursive: true });
+      await writeFile(path.join(repo, "out/bin.go"), "package out\n");
+      await mkdir(path.join(repo, ".graphloom"), { recursive: true });
+      await writeFile(path.join(repo, ".graphloom/x.go"), "package x\n");
+      expect(digestOf()).toBe(base);
+      // A change to an input, a new untracked input, a deleted input or an executable bit is.
+      await writeFile(path.join(repo, "pkg/a.go"), "package pkg\n// changed\n");
+      expect(digestOf()).not.toBe(base);
+      await writeFile(path.join(repo, "pkg/a.go"), "package pkg\n");
+      expect(digestOf()).toBe(base);
+      await writeFile(path.join(repo, "pkg/b.go"), "package pkg\n");
+      expect(digestOf()).not.toBe(base);
+      await rm(path.join(repo, "pkg/b.go"));
+      await rm(path.join(repo, "test/e2e/run.sh"));
+      expect(digestOf()).not.toBe(base);
+      await writeFile(path.join(repo, "test/e2e/run.sh"), "echo e2e\n");
+      expect(digestOf()).toBe(base);
+      spawnSync("chmod", ["755", path.join(repo, "test/e2e/run.sh")]);
+      expect(digestOf()).not.toBe(base);
+      spawnSync("chmod", ["644", path.join(repo, "test/e2e/run.sh")]);
+      expect(digestOf()).toBe(base);
+      // The command's own definition is part of it.
+      expect(digestOf({ ...e2e, argv: ["make", "e2e", "V=1"] })).not.toBe(base);
+      // A submodule counts by its checked-out commit (a nested repository added as a gitlink).
+      const sub = path.join(repo, "pkg/vendored");
+      await mkdir(sub, { recursive: true });
+      const inSub = (...args: string[]) => spawnSync("git", args, { cwd: sub, encoding: "utf8" });
+      inSub("init", "-q");
+      await writeFile(path.join(sub, "x.go"), "package vendored\n");
+      inSub("add", "-A");
+      inSub("-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "one");
+      vcs("add", "pkg/vendored");
+      const withSub = { ...e2e, inputs: [...e2e.inputs!, "pkg/vendored"] };
+      const pinned = digestOf(withSub);
+      await writeFile(path.join(sub, "x.go"), "package vendored\n// two\n");
+      inSub("-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qam", "two");
+      expect(digestOf(withSub)).not.toBe(pinned);
+      expect(definitionDigest(e2e)).toBe(definitionDigest(structuredClone(e2e)));
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("gives every final command the run's id, and one that keeps its resources GRAPHLOOM_KEEP_RESOURCES=1", () => {
+    const profile = profileWith([{ ...E2E, keepResources: true }, { id: "smoke", argv: ["make", "smoke"], requirement: "final-checks", tier: "final", inputs: ["smoke/**"] }], TEARDOWN);
+    const { decision, jobs } = simulate({ profile, runId: "run-42" });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const input = finalJobs(jobs)[0]!.input as { commands: Array<{ id: string; argv: string[] }>; env: Record<string, string> };
+    expect(input.env).toEqual({ GRAPHLOOM_RUN_ID: "run-42" });
+    expect(input.commands).toEqual([
+      { id: "e2e", argv: ["env", "GRAPHLOOM_KEEP_RESOURCES=1", "make", "e2e"], timeoutMs: 2_700_000 },
+      { id: "smoke", argv: ["make", "smoke"] },
+    ]);
+    // The teardown is the SDK's run-end teardown: the graph declares it and never runs it.
+    expect(createGraph().describe(profile).environment!.teardown).toEqual(TEARDOWN);
+    expect(jobs.some((j) => JSON.stringify(j.input ?? {}).includes("kind delete cluster"))).toBe(false);
+  });
+
+  it("refuses kept resources without a teardown, and inputs or keepResources outside the final tier", () => {
+    const at = (BANYANDB as { commands: unknown[] }).commands.length;
+    expect(() => parseProfile(profileWith([{ ...E2E, keepResources: true }]))).toThrow(`commands[${at}].keepResources needs environment.teardown: the commands GraphLoom runs when the run ends, to remove what e2e kept`);
+    expect(() => parseProfile(profileWith([{ id: "x", argv: ["true"], requirement: "builds", inputs: ["**"] }]))).toThrow("only a final tier command declares the inputs its pass is reused on");
+    expect(() => parseProfile(profileWith([{ id: "x", argv: ["true"], requirement: "builds", keepResources: true }], TEARDOWN))).toThrow("only a final tier command keeps its resources across rounds");
+    expect(() => parseProfile(profileWith([{ ...E2E, inputs: ["!**/*.md"] }]))).toThrow(/at least one not starting with "!"/);
+    expect(() => parseProfile(profileWith([{ ...E2E, inputs: ["../x"] }]))).toThrow(/repository-relative/);
+    const five = ["a", "b", "c", "d", "e"].map((id) => ({ id, argv: ["true"] }));
+    expect(() => parseProfile(profileWith([E2E], five))).toThrow("environment.teardown declares 5 commands; at most 4");
+    expect(() => parseProfile(profileWith([E2E], [{ id: "go", argv: ["true"] }]))).toThrow(/the id "go" is repeated/);
+    expect(parseProfile(profileWith([{ ...E2E, keepResources: true }], TEARDOWN)).commands.at(-1)).toMatchObject({ keepResources: true });
   });
 });

@@ -8,7 +8,7 @@
  * (the regression runners and their report parsers) is selected by name.
  * See docs/design-issue-fix-graph.md for the schema.
  */
-import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_JOB_TIMEOUT_MS, MAX_TIMEOUT_CONTINUATIONS, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type EnvironmentCommand, type EnvironmentDeclaration, type GraphBudgetDefaults, type SupervisorPreference } from "@graphloom/sdk";
+import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_JOB_TIMEOUT_MS, MAX_TEARDOWN_COMMANDS, MAX_TEARDOWN_TIMEOUT_MS, MAX_TIMEOUT_CONTINUATIONS, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type EnvironmentCommand, type EnvironmentDeclaration, type GraphBudgetDefaults, type SupervisorPreference } from "@graphloom/sdk";
 import { COMMAND, DEFAULT_ARBITER, DEFAULT_MAX_RULINGS } from "./constants.js";
 import { runnerById, RUNNERS, type RegressionRunner, type RunnerId } from "./runners/index.js";
 import { mergeDocuments, parseProjectReview, profileFor, ProjectReviewError, type ProjectReview } from "./kit/projectreview.js";
@@ -59,6 +59,20 @@ export interface ProfileCommand extends EnvironmentCommand {
    * under a protected path.
    */
   writes?: string[];
+  /**
+   * For a `final` command: Git pathspec globs of the repository files its result
+   * depends on (a leading `!` excludes). When every final command declares
+   * them, a candidate whose inputs match an earlier candidate's passing run
+   * reuses that pass instead of running again (docs/design-issue-fix-graph.md,
+   * "Reusing a passed final check"). Unrelated to a prepare command's cache.
+   */
+  inputs?: string[];
+  /**
+   * For a `final` command: it keeps what it creates (a cluster) across review
+   * rounds, told so by `GRAPHLOOM_KEEP_RESOURCES=1`; the profile's
+   * `environment.teardown` removes it when the run ends.
+   */
+  keepResources?: boolean;
 }
 
 /** The only changelog rule so far: a new list entry inside the first `## ` section. */
@@ -293,6 +307,18 @@ function checkCacheGlobs(c: Record<string, unknown>, where: string, allowed: boo
   }
 }
 
+/** A final command's `inputs`: 1 to 64 Git pathspec globs, at least one not excluding, repository-relative. */
+function checkInputGlobs(raw: unknown, where: string): void {
+  need(isStrings(raw) && raw.length > 0 && raw.length <= 64 && raw.some((g) => !g.startsWith("!")), `${where} must list 1 to 64 globs, at least one not starting with "!"`);
+  for (const g of raw as string[]) {
+    const glob = g.startsWith("!") ? g.slice(1) : g;
+    need(
+      glob.length > 0 && glob.length <= 512 && !glob.startsWith("/") && !glob.startsWith(":") && !glob.endsWith("/") && !glob.split("/").some((part) => part === ".." || part === "." || part === ""),
+      `${where} glob "${g}" must be repository-relative, without "..", "." or empty segments`,
+    );
+  }
+}
+
 const REPO_NAME = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const REF_NAME = /^[A-Za-z0-9_.\/:-]{1,255}$/;
 
@@ -328,7 +354,7 @@ function checkContext(raw: unknown): void {
 function checkEnvironment(env: unknown): void {
   need(isObject(env), "environment must be an object");
   const e = env as Record<string, unknown>;
-  for (const key of ["checks", "prepare"] as const) {
+  for (const key of ["checks", "prepare", "teardown"] as const) {
     if (e[key] === undefined) continue;
     need(Array.isArray(e[key]), `environment.${key} must be a list`);
     (e[key] as unknown[]).forEach((c, i) => {
@@ -336,6 +362,14 @@ function checkEnvironment(env: unknown): void {
       checkCacheGlobs(c as Record<string, unknown>, `environment.${key}[${i}]`, key === "prepare");
     });
   }
+  // The run-end teardown (docs/design-typescript-core.md §20): its own bound, apart from the checks' 15.
+  const teardown = (e.teardown as Array<{ id: string; timeoutMs?: number }> | undefined) ?? [];
+  need(teardown.length <= MAX_TEARDOWN_COMMANDS, `environment.teardown declares ${teardown.length} commands; at most ${MAX_TEARDOWN_COMMANDS}`);
+  for (const [i, c] of teardown.entries()) need(c.timeoutMs === undefined || c.timeoutMs <= MAX_TEARDOWN_TIMEOUT_MS, `environment.teardown[${i}].timeoutMs must be at most ${MAX_TEARDOWN_TIMEOUT_MS} (30 minutes)`);
+  const envIds = [...((e.checks as Array<{ id: string }> | undefined) ?? []), ...((e.prepare as Array<{ id: string }> | undefined) ?? []), ...teardown].map((c) => c.id);
+  const repeated = envIds.find((id, i) => envIds.indexOf(id) !== i);
+  need(repeated === undefined, `environment: the id ${JSON.stringify(repeated)} is repeated; checks, preparation and teardown ids are unique together`);
+  need(!teardown.some((c) => c.id === "issue-fix"), 'environment: the id "issue-fix" is the graph\'s own check');
   if (e.pinnedFiles !== undefined) {
     need(Array.isArray(e.pinnedFiles), "environment.pinnedFiles must be a list");
     for (const [i, f] of (e.pinnedFiles as unknown[]).entries()) {
@@ -431,6 +465,18 @@ export function parseProfile(config: unknown): Profile {
     need(!ids.has(c.id as string), `commands[${i}].id ${JSON.stringify(c.id)} is repeated`);
     ids.add(c.id as string);
     for (const key of ["label", "statement", "summary"]) need(c[key] === undefined || isString(c[key]), `commands[${i}].${key} must be text`);
+    if (c.inputs !== undefined) {
+      need(c.tier === "final", `commands[${i}].inputs: only a final tier command declares the inputs its pass is reused on`);
+      checkInputGlobs(c.inputs, `commands[${i}].inputs`);
+      // Its digest command is `final-inputs-<id>`, and a command id is at most 64 characters.
+      need((c.id as string).length <= 51, `commands[${i}].id must be at most 51 characters to declare inputs`);
+    }
+    need(c.keepResources === undefined || c.keepResources === true || c.keepResources === false, `commands[${i}].keepResources must be true or false`);
+    need(c.keepResources !== true || c.tier === "final", `commands[${i}].keepResources: only a final tier command keeps its resources across rounds`);
+    need(
+      c.keepResources !== true || ((p.environment as { teardown?: unknown[] }).teardown ?? []).length > 0,
+      `commands[${i}].keepResources needs environment.teardown: the commands GraphLoom runs when the run ends, to remove what ${String(c.id)} kept`,
+    );
     need(c.statement === undefined || c.requirement === "passes", `commands[${i}].statement applies only to a passes command`);
     if (c.writes !== undefined) {
       need(isStrings(c.writes) && c.writes.length > 0, `commands[${i}].writes must be a non-empty list of paths`);
@@ -695,6 +741,12 @@ export const checkCommands = (profile: Pick<ProfileData, "commands">): ProfileCo
 
 /** The commands that run once, after code review converged: the `final` tier. */
 export const finalCommands = (profile: Pick<ProfileData, "commands">): ProfileCommand[] => profile.commands.filter((c) => commandTier(c) === "final");
+
+/** Whether a passed final run may be reused: every final command declares the inputs it depends on. */
+export const finalReusable = (profile: Pick<ProfileData, "commands">): boolean => {
+  const finals = finalCommands(profile);
+  return finals.length > 0 && finals.every((c) => c.inputs !== undefined);
+};
 
 export const commandLabel = (c: ProfileCommand): string => c.label ?? c.argv.join(" ");
 export const commandStatement = (c: ProfileCommand): string => c.statement ?? `${commandLabel(c)} passes`;

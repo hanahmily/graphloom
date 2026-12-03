@@ -36,6 +36,7 @@ import {
   type EnvironmentDeclaration,
 } from "@graphloom/sdk";
 import { launchMemoryPressure, sweepJobLeftovers, usableLaunchCgroup, type ExecutorSourceOverride, type JobConfinement, type JobContext, type LaunchMemoryPressure, type Runner } from "@graphloom/runner";
+import { runEndTrigger, runTeardown, saveTeardownRecord, teardownOwed } from "./teardown.js";
 import type { PluginHost } from "@graphloom/plugin-host";
 import {
   bindingHarness,
@@ -232,10 +233,34 @@ export async function runNormalLoop(
       await timing.clock.close();
     }
     if (final !== undefined) final = await recordStopMark(final);
+    // §20: a run that ended (succeeded, or a final stop) runs its declared teardown while it still owns the run. A hub
+    // launch leaves it to the hub, which runs it once the launch drained: the hub's watchdog stops a launch whose run
+    // is final and whose controller has not exited, and a teardown may take longer than that grace.
+    if (final !== undefined && deps.managed !== true) {
+      const ended = final;
+      final = await teardownAtRunEnd(ended, deps.runner).catch(() => ended);
+    }
     await clearOwnerClaim(state.stateDir);
   }
   await wipeAgentSessions(final);
   return final;
+}
+
+/**
+ * §20: the run ended in this loop (it succeeded, or stopped with a final stop
+ * other than an operator stop), so the teardown the graph declares runs now,
+ * before ownership is released, and its outcome is recorded. A failure is
+ * recorded and leaves the run's end as it was; the next trigger (the hub's,
+ * a delete or purge) runs it again.
+ */
+async function teardownAtRunEnd(state: DurableRunState, runner: Runner): Promise<DurableRunState> {
+  const trigger = runEndTrigger(state);
+  if (trigger === undefined || !teardownOwed(state)) return state;
+  const record = await runTeardown(state, runner, trigger);
+  return withRunLock(state.stateDir, async () => {
+    const saved = await saveTeardownRecord(state.stateDir, record);
+    return { ...state, teardown: saved.teardown! };
+  });
 }
 
 /**

@@ -46,6 +46,8 @@ export interface LinuxHubDriverOptions {
   memory?: HubMemoryLimits;
   /** See HubDriver.settleInput. */
   settleInput?: NonNullable<HubDriver["settleInput"]>;
+  /** See HubDriver.settled. */
+  settled?: NonNullable<HubDriver["settled"]>;
 }
 interface Child { process: ChildProcess; control: Duplex; error?: string; }
 const CONTROL_LIMIT = 16 * 1024;
@@ -226,6 +228,7 @@ export function createLinuxHubDriver(options: LinuxHubDriverOptions): HubDriver 
     probe,
     runContained,
     ...(options.settleInput ? { settleInput: options.settleInput } : {}),
+    ...(options.settled ? { settled: options.settled } : {}),
     async prepare(launch, submission) {
       const directory = cgroup(launch);
       await mkdir(directory); // An existing generation is never reused for a second child.

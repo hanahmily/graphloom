@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import {
   dispatch,
+  RUN_ID_ENV,
   executorFailureOf,
   MAX_EXECUTOR_INPUT_BYTES,
   isStaleFailure,
@@ -156,6 +157,7 @@ import {
   commandStatement,
   enforcedProtectedPaths,
   finalCommands,
+  finalReusable,
   harnessName,
   isTestPath,
   contextName,
@@ -213,12 +215,13 @@ import {
   testFile,
   type FindingTest,
 } from "./test-first.js";
-import { cleanRun, codeReview, finalRun, implementerRecord, latestImplementerRecord, plannerRecord, reportText, revertPatchSince, validatorById, verifiedChecks } from "./validators.js";
+import { describeReuse, inputsComputed, inputsJob } from "./final-reuse.js";
+import { cleanRun, codeReview, finalRun, implementerRecord, latestImplementerRecord, plannerRecord, reportText, resolvedFinalRun, revertPatchSince, validatorById, verifiedChecks } from "./validators.js";
 import { loopCandidates } from "./loop.js";
 import { failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageQueries } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.24.2";
+export const GRAPH_VERSION = "0.25.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -1386,8 +1389,12 @@ function reentryCount(view: RunView): { corrections: Array<{ e: EvidenceRecord; 
   return { corrections, reentries: firstReview < 0 ? 0 : corrections.length };
 }
 
-/** The job that runs the final tier's commands, once, in a checkout of the reviewed candidate. */
-function finalJob(profile: Profile): JobSpec {
+/**
+ * The job that runs the final tier's commands, once, in a checkout of the reviewed candidate. Every final command, always:
+ * a recheck runs the newest such job again, so it must hold the whole tier (docs/design-issue-fix-graph.md, "Reuse and a
+ * recheck"). Each command sees the run's id, which a command that keeps its resources names them by.
+ */
+function finalJob(profile: Profile, runId: string): JobSpec {
   return {
     stageId: REVIEW_STAGE,
     kind: "command",
@@ -1395,7 +1402,7 @@ function finalJob(profile: Profile): JobSpec {
     readOnly: true,
     instruction: "Final candidate checks",
     checkout: { from: "candidate" },
-    input: { commands: finalJobCommands(profile), continueOnFailure: true },
+    input: { commands: finalJobCommands(profile), continueOnFailure: true, env: { [RUN_ID_ENV]: runId } },
   };
 }
 
@@ -1412,6 +1419,18 @@ function finalStep(ctx: Context, view: RunView, state: FixPrivateState, digest: 
   const { profile } = ctx;
   const finals = finalCommands(profile);
   if (finals.length === 0) return undefined;
+  // Reuse (docs/design-issue-fix-graph.md, "Reusing a passed final check"): with no final run on this candidate, its
+  // inputs are digested first; when every final command's latest run with the same inputs passed, nothing runs.
+  const ownRuns = finals.some((c) => finalRun(current, c.id, digest) !== undefined);
+  if (finalReusable(profile) && !ownRuns) {
+    if (!inputsComputed(profile, current, digest)) {
+      return withPrivate(dispatch(inputsJob(profile), "digest the final checks' declared inputs on the reviewed change, to see whether an earlier round's pass still holds"), state);
+    }
+    const reused = finals.map((c) => ({ c, resolved: resolvedFinalRun(profile, current, view.evidence, c.id, digest) }));
+    if (reused.every((r) => r.resolved.reused !== undefined)) {
+      return withPrivate(validate({ stageId: REVIEW_STAGE }, `validate the reviewed change, reusing the final checks: ${reused.map((r) => describeReuse(r.c.id, r.resolved.reused!)).join("; ")}`), state);
+    }
+  }
   const results = evaluateFinal(ctx, view, current, digest);
   const runs = finals.map((c) => finalRun(current, c.id, digest));
   const missing = runs.some((r) => r === undefined);
@@ -1419,7 +1438,7 @@ function finalStep(ctx: Context, view: RunView, state: FixPrivateState, digest: 
   const stale = !missing && failed.length > 0 && runs.some((r) => r !== undefined && isStaleFailure(r.record, view));
   if (missing || stale) {
     return withPrivate(
-      dispatch(finalJob(profile), missing ? "run the final checks once on the reviewed change: code review passed" : "run the final checks again: they failed before the operator's resume"),
+      dispatch(finalJob(profile, view.runId), missing ? "run the final checks once on the reviewed change: code review passed" : "run the final checks again: they failed before the operator's resume"),
       state,
     );
   }
@@ -1699,7 +1718,9 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
       issueTitle,
       record,
       ...(plan !== undefined ? { plan } : {}),
-      verified: verifiedChecks(view.evidence, profile, view.candidateDigest).map(commandSummary),
+      verified: verifiedChecks(view.evidence, profile, view.candidateDigest).map((c) =>
+        resolvedFinalRun(profile, forIdentity(view.evidence, view.candidateDigest), view.evidence, c.id, view.candidateDigest).reused !== undefined ? `${commandSummary(c)} (reused from an earlier review round: its inputs are unchanged)` : commandSummary(c),
+      ),
       base: green?.checkout?.base ?? "",
       ...reviewSummary(profile, view),
       sections: finalSections(profile, view.evidence, view.candidateDigest),
@@ -1994,7 +2015,9 @@ function evaluateStage(ctx: Context, view: RunView, requirementIds: string[], ev
   return requirementIds.map((requirementId) => {
     const binding = definition.defaultValidators.find((b) => b.requirementId === requirementId)!;
     const statement = definition.requirements.find((r) => r.id === requirementId)!.statement;
-    const input = { requirementId, statement, evidence, candidateDigest: digest, config: view.config };
+    // The other candidates' records are history, as the controller gives them: a reused final pass is read from there.
+    const history = view.evidence.filter((e) => e.candidateDigest !== undefined && e.candidateDigest !== digest);
+    const input = { requirementId, statement, evidence, history, candidateDigest: digest, config: view.config };
     return { requirementId, result: validatorById(binding.validatorId)!.evaluate(input) as ValidationResult };
   });
 }

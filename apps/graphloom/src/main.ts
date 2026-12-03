@@ -9,13 +9,13 @@ import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createController, loadRunState, resolveStateDir, reconcileManagedRun } from "@graphloom/controller";
-import type { GraphRehearsal } from "@graphloom/sdk";
+import type { GraphRehearsal, TeardownTrigger } from "@graphloom/sdk";
 import type { RunReport } from "@graphloom/controller";
 import { hubCommand, HUB_USAGE } from "./hub-cli.js";
 import { assertManagedMode, launchEndLine, managedMain, routeManagedCommand, type ManagedExecution } from "./hub-managed.js";
 import { HUB_REPORT_FILE, HUB_VERDICT_FILE, hubRehearsalRoot, readHubVerdict, recordHubVerdict } from "./hub-rehearsal.js";
 import { observeOwnedRun } from "./hub-observe.js";
-import { cleanupOwnedRun } from "./hub-runtime.js";
+import { cleanupOwnedRun, teardownOwnedRun } from "./hub-runtime.js";
 import { answerFlags, approvalFlags } from "./approval-flags.js";
 import { createCliRunner } from "./cli-runner.js";
 import { applyRehearsalToolchains, applyToolchains, describePins, resolveTaskToolchains, resumeToolchainRequest, toolchainFlags } from "./toolchains.js";
@@ -23,7 +23,7 @@ import { harnessRepairDeps, resolveBundlePath, resolveBundlePathForResume } from
 import { switchModelTarget } from "./switch-model.js";
 import { check, evaluateKeptRehearsal, keptRehearsalRunner, probe, recordScenario, rehearse, rehearseManaged, rehearseStopAt, replay, resumeRehearsal } from "./rehearsal.js";
 import { dispatchToOwner, installHome, recordOwnership, removeOwnershipRecord, selfInstall } from "./ownership.js";
-import { requireRunnerConfig, runnerConfigPath } from "./runner-config.js";
+import { loadRunnerConfig, requireRunnerConfig, runnerConfigPath } from "./runner-config.js";
 import { discover, probeEnabledSupervisors } from "./discovery.js";
 import { doctorReport, formatDoctor, taskProfile, type TaskInputs } from "./doctor.js";
 import { declaredTaskToolchains, describeTask } from "./rehearsal.js";
@@ -66,6 +66,16 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
   if (cmd === "__hub-cleanup") {
     if ((args.length !== 4 && !(args.length === 5 && args[4] === "--rehearsal")) || !path.isAbsolute(args[1]!)) throw new Error("invalid owning-runtime cleanup request");
     console.log(JSON.stringify(await cleanupOwnedRun(args[1]!, args[2]!, args[3]!, args[4] === "--rehearsal"))); return;
+  }
+  if (cmd === "__hub-teardown") {
+    const triggers = ["canceled", "run-end"];
+    if ((args.length !== 5 && !(args.length === 6 && args[5] === "--rehearsal")) || !path.isAbsolute(args[1]!) || !triggers.includes(args[4]!)) throw new Error("invalid owning-runtime teardown request");
+    // A hub rehearsal's run tears down on the runner its launches ran on, kept in its rehearsal root.
+    const kept = args[5] === "--rehearsal" ? await keptRehearsalRunner(args[1]!, hubRehearsalRoot(path.dirname(path.dirname(args[1]!)), args[2]!)) : undefined;
+    try {
+      console.log(JSON.stringify(await teardownOwnedRun(args[1]!, args[2]!, args[3]!, args[4] as TeardownTrigger | "run-end", kept?.runner)));
+    } finally { kept?.restore(); }
+    return;
   }
   if (cmd === "__hub-reconcile") {
     if (!managed || (args.length !== 2 && !(args.length === 3 && args[2] === "--rehearsal"))) throw new Error("reconciliation requires a managed launch grant");
@@ -518,9 +528,12 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
   if (cmd === "delete") {
     const runRef = await requireRunRef(args[1], "delete <stateDir|runId> [--state-root <dir>] [--force]", flagValue(args, "--state-root"));
     const stateRoot = flagValue(args, "--state-root");
+    // The run-end teardown a run still owes (docs §20) runs with the operator's runner before anything is removed.
+    const runnerConfig = await loadRunnerConfig().catch(() => undefined);
     const report = await controller.delete(runRef, {
       ...(stateRoot ? { stateRoot: path.resolve(stateRoot) } : {}),
       force: args.includes("--force"),
+      ...(runnerConfig !== undefined ? { teardown: { runner: createCliRunner(runnerConfig) } } : {}),
     });
     await removeOwnershipRecord(installHome(self), report.runId, report.stateDir).catch(() => undefined);
     console.log(JSON.stringify(report, null, 2));
@@ -984,6 +997,13 @@ too, for inspection. Remove one with
 git worktree prune clears that). To clear every kept rehearsal:
   for d in "\${TMPDIR:-/tmp}"/graphloom-rehearsal-*; do
     graphloom delete "$d"/state/rehearsal-* --force; rm -rf "$d"; done
+
+Delete removes a run's worktree, branch and state directory. When its graph
+declares a run-end teardown (environment.teardown) the run still owes, delete
+runs it first, with the runner config's runner; a teardown that fails, or no
+runner config, refuses the delete unless --force. A run that ended (succeeded,
+or a final stop) ran its teardown already; inspect shows teardown and
+teardownOwed.
 
 Stats reports what a run used, per stage and in total: agent calls, jobs,
 budgets (used, left, the run's budget with operator raises, and intake's),

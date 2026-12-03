@@ -11,7 +11,10 @@ import { makeWritable, removeTree } from "./remove-tree.js";
 import { assertSafeRunId } from "./ids.js";
 import { withDirectoryLock } from "./lock.js";
 import { isClaimStale, readOwnerClaim } from "./owner.js";
-import { loadRunState } from "./state.js";
+import { loadRunState, saveRunState } from "./state.js";
+import { describeTeardownFailure, runTeardown, teardownOwed } from "./teardown.js";
+import type { Runner } from "@graphloom/runner";
+import { isRehearsalRunId } from "@graphloom/sdk";
 import { runStateDirKey, workspaceChangeManifest } from "./worktree.js";
 import { PRIVATE_REPOSITORY_DIRECTORY, isPrivateRepository } from "./private-repository.js";
 
@@ -46,6 +49,12 @@ export interface DeleteOptions {
    * tree) cannot be previewed. A hub's purge preview uses it, so a preview does not promise a purge the hub would refuse.
    */
   dryRun?: boolean;
+  /**
+   * The run-end teardown a delete owes (docs/design-typescript-core.md §20): the runner that runs it, after the
+   * checks and before anything is removed, or `skip` (a rehearsal, whose run tore down on stand-ins). Absent: a delete
+   * that owes one refuses unless `force`. A teardown that fails refuses the delete unless `force`.
+   */
+  teardown?: { runner: Runner } | "skip";
 }
 
 export async function deleteRun(stateDir: string, options: DeleteOptions = {}): Promise<DeleteReport> {
@@ -68,6 +77,21 @@ export async function deleteRun(stateDir: string, options: DeleteOptions = {}): 
     // A run of a graph that works without a repository keeps a private one in its state directory. If an
     // interrupted delete took it before `state.json`, there is nothing to unregister, and taking the lock
     // would recreate it as an empty directory that `git worktree prune` then fails in: skip the git steps.
+    // §20: the teardown runs once, after every check and before the first removal.
+    let tornDown = false;
+    const teardownStep = async () => {
+      if (tornDown || options.dryRun === true) return;
+      tornDown = true;
+      // A rehearsal's run tore down on its stand-ins; a delete never runs its teardown on the host.
+      if (!teardownOwed(state) || options.teardown === "skip" || isRehearsalRunId(state.runId)) return;
+      if (options.teardown === undefined) {
+        if (options.force === true) return;
+        throw refuse("it owes its run-end teardown and no runner was given to run it; pass force to delete it without one");
+      }
+      const record = await runTeardown(state, options.teardown.runner, "deleted");
+      await saveRunState({ ...state, stateDir, teardown: record });
+      if (record.status === "failed" && options.force !== true) throw refuse(`its run-end teardown failed (${describeTeardownFailure(record)}); pass force to delete it anyway`);
+    };
     const isPrivate = path.resolve(repo) === path.join(path.resolve(stateDir), PRIVATE_REPOSITORY_DIRECTORY);
     // Only a private repository that is still whole (GraphLoom's marker and its fixed commit) is asked about branches and
     // worktrees; one a crash left half-removed has no owner record to read, and everything in it goes with the state directory.
@@ -97,6 +121,7 @@ export async function deleteRun(stateDir: string, options: DeleteOptions = {}): 
         }
       }
       if (options.dryRun === true) return;
+      await teardownStep();
       // git refuses a path that is not one of this repo's worktrees, so nothing else is removed.
       if (hasWorktree) await removeWorktree(repo, worktreePath);
       await git(repo, "worktree", "prune");
@@ -110,6 +135,7 @@ export async function deleteRun(stateDir: string, options: DeleteOptions = {}): 
     });
 
     if (options.dryRun === true) return { runId, stateDir, worktreePath, branch };
+    await teardownStep();
     // The private repository goes last, just before `state.json`: until then it is whole for a retry.
     for (const entry of await readdir(stateDir)) {
       if (entry !== "state.json" && entry !== "run.exec.lock" && entry !== PRIVATE_REPOSITORY_DIRECTORY) await removeTree(path.join(stateDir, entry));
@@ -130,12 +156,12 @@ export async function deleteRun(stateDir: string, options: DeleteOptions = {}): 
  * records for this state directory is removed only with `force`. Returns undefined
  * when the state directory is already gone.
  */
-export async function deleteManagedRun(stateDir: string, options: { hubStateDir: string; submissionId: string; runId: string; repoPath: string; force?: boolean; dryRun?: boolean }): Promise<DeleteReport | undefined> {
+export async function deleteManagedRun(stateDir: string, options: { hubStateDir: string; submissionId: string; runId: string; repoPath: string; force?: boolean; dryRun?: boolean; teardown?: DeleteOptions["teardown"] }): Promise<DeleteReport | undefined> {
   const runId = assertSafeRunId(options.runId);
   if (path.basename(stateDir) !== runId) throw new Error(`cannot delete run ${runId}: its state directory ${stateDir} is not named for it`);
   if (!existsSync(stateDir)) return undefined;
   const managed = { hubStateDir: options.hubStateDir, submissionId: options.submissionId };
-  if (existsSync(path.join(stateDir, "state.json"))) return deleteRun(stateDir, { managed, ...(options.force === true ? { force: true } : {}), ...(options.dryRun === true ? { dryRun: true } : {}) });
+  if (existsSync(path.join(stateDir, "state.json"))) return deleteRun(stateDir, { managed, ...(options.force === true ? { force: true } : {}), ...(options.dryRun === true ? { dryRun: true } : {}), ...(options.teardown !== undefined ? { teardown: options.teardown } : {}) });
   // A run of a graph that works without a repository keeps a private one inside its state directory.
   const privateRepository = path.join(stateDir, PRIVATE_REPOSITORY_DIRECTORY);
   const repo = existsSync(path.join(privateRepository, ".git")) ? privateRepository : options.repoPath;

@@ -82,6 +82,12 @@ export interface HubDriver {
    */
   appendLog?(launch: HubLaunch, submission: HubSubmission, line: string): Promise<void>;
   /**
+   * Called, without waiting, once a launch settled and once a submission was canceled with no launch: the driver runs
+   * the run-end teardown its run owes (docs/design-typescript-core.md §20) when the run ended (its state says so, or
+   * the submission was canceled). Best effort: a failure leaves it owed for the purge; the record is not changed.
+   */
+  settled?(submission: HubSubmission): Promise<void>;
+  /**
    * Runs one child to its end in its own cgroup, killed whole on a timeout or too much output, and reports how it ended. It
    * holds no run slot. Fails closed: a host that cannot contain it throws HubContainmentUnavailable and nothing runs.
    * A driver without this method cannot run one.

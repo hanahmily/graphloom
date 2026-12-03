@@ -460,6 +460,14 @@ repairs a private link an interrupted update left behind. A failure of this
 reconciliation blocks the submission with `plugin reconciliation failed: …`
 (unless the run succeeded), dropping a resume accepted while the launch drained.
 
+Once a launch drained, and at once for a submission canceled with no launch, the
+hub runs the run's [run-end teardown](design-typescript-core.md#20-run-end-teardown)
+in the background through the run's pinned GraphLoom (`__hub-teardown`), outside the
+launch and its watchdog: for a canceled submission always, otherwise when the run's
+own state says it ended (it succeeded, or a final stop). A hub launch's controller
+leaves it to the hub, since the owner-exit watchdog would stop a launch whose final
+run is still tearing down. A teardown it could not run stays owed for the purge.
+
 ### 4.3 Purging an archived submission's run files
 
 Archiving keeps the run's files: its state directory `<hub directory>/runs/<runId>`
@@ -500,6 +508,11 @@ For each submission the hub:
    scratch or the worktree, are made writable and removed. The hub drained the
    run before archiving it, so a `running` status a killed controller left is not
    a refusal here.
+   Before it removes anything it runs the run's [run-end
+   teardown](design-typescript-core.md#20-run-end-teardown) when the graph declares
+   one and it is still owed, with the hub's runner (a rehearsal submission's is
+   skipped: its run tore down on stand-ins); a teardown that fails refuses the purge,
+   naming the command, unless `--force`.
 3. Removes the run's ownership record (`<install home>/runs/<runId>.json`, in the
    home the run's state names and in the hub's own home) when it names this state
    directory.

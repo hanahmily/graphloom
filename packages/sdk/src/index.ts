@@ -5,6 +5,7 @@ export type * from "./hub.js";
 export { HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT, RequestRefusedError } from "./hub.js";
 export type * from "./monitor.js";
 
+export type { TeardownTrigger } from "./types.js";
 export type {
   ContractCheck,
   ReferenceSet,
@@ -156,7 +157,7 @@ export type {
   ToolCallResult,
 } from "./executor.js";
 
-export { BASE_COMMIT_ENV, GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, PLUGIN_ROOT_ENV, PROTOCOL_VERSION, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, TOOLCHAIN_VERSION } from "./types.js";
+export { BASE_COMMIT_ENV, DEFAULT_TEARDOWN_TIMEOUT_MS, MAX_TEARDOWN_COMMANDS, MAX_TEARDOWN_TIMEOUT_MS, RUN_ID_ENV, TEARDOWN_TRIGGER_ENV, GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, PLUGIN_ROOT_ENV, PROTOCOL_VERSION, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, TOOLCHAIN_VERSION } from "./types.js";
 
 export {
   BUILTIN_AGENT_EXECUTOR_ID,

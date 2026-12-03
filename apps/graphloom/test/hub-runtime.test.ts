@@ -6,10 +6,10 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { digestExecutorSource } from "@graphloom/runner";
+import { digestExecutorSource, type Runner } from "@graphloom/runner";
 import type { HubSubmission } from "@graphloom/sdk";
 import { runtimeDigest } from "../src/hub-input.js";
-import { createExecutionObservationReader, verifyHubExecutionInput } from "../src/hub-runtime.js";
+import { createExecutionObservationReader, teardownOwnedRun, verifyHubExecutionInput } from "../src/hub-runtime.js";
 import { selfInstall } from "../src/ownership.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -123,5 +123,40 @@ describe("execution observation polling", () => {
     const observe = createExecutionObservationReader(read);
     await observe(f.submission); await observe(f.submission);
     expect(read).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("teardownOwnedRun (core design §20)", () => {
+  it("runs a drained run's owed teardown when its state says it ended, on the runner given (a hub rehearsal's own)", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "gl-hub-teardown-"));
+    try {
+      const runId = "rehearsal-hub-x";
+      const stateDir = path.join(root, "runs", runId);
+      await mkdir(stateDir, { recursive: true });
+      const state = (status: string) => JSON.stringify({
+        runId, stateDir, status, generation: 2, current: { stageId: "write", attempt: 1 }, evidence: [], receipts: [], worktreePath: path.join(root, "gone"),
+        intake: { pinnedHead: "a".repeat(40), bundle: { bundlePath: root } },
+        definition: { environment: { teardown: [{ id: "cluster", argv: ["true"] }] } },
+      });
+      const jobs: string[] = [];
+      const runner: Runner = {
+        async runJob(job, ctx) {
+          jobs.push(JSON.stringify((job.input as { env: Record<string, string> }).env));
+          return { status: "ok", summary: "ran", runId: ctx.runId, operationId: ctx.operationId, generation: ctx.generation, evidence: [{ kind: "command", payload: { command: { id: "cluster", exitCode: 0, stdoutTail: "", stderrTail: "" } } }] };
+        },
+      };
+      // A retryable stop has not ended the run: nothing runs.
+      await writeFile(path.join(stateDir, "state.json"), state("stopped"));
+      expect(await teardownOwnedRun(stateDir, runId, "", "run-end", runner)).toEqual({ ran: false });
+      expect(jobs).toEqual([]);
+      await writeFile(path.join(stateDir, "state.json"), state("succeeded"));
+      expect(await teardownOwnedRun(stateDir, runId, "", "run-end", runner)).toEqual({ ran: true, status: "ok" });
+      expect(jobs[0]).toContain('"GRAPHLOOM_TEARDOWN_TRIGGER":"succeeded"');
+      // Recorded: a second call runs nothing.
+      expect(await teardownOwnedRun(stateDir, runId, "", "run-end", runner)).toEqual({ ran: false });
+      expect(jobs).toHaveLength(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

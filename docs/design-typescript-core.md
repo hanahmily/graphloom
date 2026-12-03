@@ -1782,7 +1782,8 @@ the checks and preparation as one job of it, which takes at most 16 commands,
 so a declaration that passed describe can always run. A graph that adds checks
 of its own to a profile's therefore leaves the profile fewer, and should fold
 what it needs into one command and refuse an over-long profile by name, as
-issue-fix does ([its design](design-issue-fix-graph.md#context-documents)).
+issue-fix does ([its design](design-issue-fix-graph.md#context-documents)). The run-end `teardown` commands (§20) are
+bounded on their own and do not count.
 
 ## 15. Opening a recorded agent session
 
@@ -2593,3 +2594,79 @@ with `implicit: true`, and the hub's overview appends the two commands to the
 blocker. A graph's own final stop, a controller stop, and a stop recorded
 before stop classes existed have no question: they are resumed as §8 says, and
 a decision the graph declared is given with `--approve` (§17).
+
+## 20. Run-end teardown
+
+Status: implemented with issue-fix 0.25.0.
+
+A graph's jobs may create resources outside the worktree and the state
+directory that outlive the job by design: a kind cluster an end-to-end check keeps
+between review rounds ([issue-fix](design-issue-fix-graph.md#keeping-a-final-checks-resources-across-rounds-0250)).
+Nothing else removes them: a job's processes end with it (§3), but Docker
+containers are outside the job's cgroup and its marker sweep, and the runner's
+container cleanup covers only containers it labelled `graphloom.run`. A graph
+therefore declares how its resources go, as data, and GraphLoom runs that when the
+run ends, without knowing what it does.
+
+**Declaration.** `EnvironmentDeclaration.teardown`: at most 4 commands
+(`MAX_TEARDOWN_COMMANDS`), each `{ id, argv, timeoutMs? }` as a check is, with
+ids unique across the whole declaration; no `inputs` or `outputs`; `timeoutMs`
+defaults to 10 minutes and is at most 30. They do not count toward the 16 commands
+of the checks and preparation (§14), which run as one job of their own. The
+declaration is part of the definition, so it is pinned at intake with the rest of
+the environment.
+
+**When the run ends.** Teardown is owed once the run ends:
+
+1. it succeeded;
+2. it stopped with a final stop (§8) other than an operator stop, which a resume
+   lifts;
+3. its hub submission was canceled (a canceled submission is never resumed);
+4. it is deleted (`graphloom delete`) or its files are purged (`hub purge`).
+
+A retryable stop and an operator stop are not an end: the run may resume, and
+until then its resources stay, also for the supervisor or the operator to read
+what a failed check left. In cases 1 and 2 the controller runs the teardown at the
+end of its loop, before it gives up ownership; a hub launch's controller leaves it
+to the hub instead, because the hub's watchdog stops a launch whose run is final
+while its controller has not exited (`ownerExitGraceMs`, ten minutes by default),
+and a teardown may take longer. The hub, once a launch has drained, runs it through
+the run's pinned GraphLoom (`__hub-teardown`, outside the launch), as it reconciles
+a run: for every settled launch it asks whether the run's own state says it ended
+(cases 1 and 2), and for case 3 once the submission is canceled. In case 4 the
+delete runs it after its checks and before it removes anything.
+
+**How.** One job of the built-in command executor through the runner, as the
+environment checks run: in the run's worktree (the state directory when the
+worktree is gone), purpose `diagnostic`, every command run even after one fails.
+Each command sees `GRAPHLOOM_RUN_ID` (the run's id), `GRAPHLOOM_TEARDOWN_TRIGGER`
+(`succeeded`, `final-stop`, `canceled` or `deleted`), `$GRAPHLOOM_PLUGIN_ROOT` and
+`$GRAPHLOOM_BASE_COMMIT` (§14), and a `PATH` with the run's pinned toolchains
+first, so a teardown that a hub or a delete runs finds the same `kind` the job
+used. A rehearsal's run ends through its own runner: in quick mode the command
+stand-in answers the teardown, and with `--commands run`, whose real commands may
+have created what it removes, it runs for real; a hub rehearsal's teardown, which
+the hub runs after the launch, uses the runner kept in its rehearsal root, as its
+reconciliation does. A delete or a purge never runs the teardown of a rehearsal's
+run (`rehearsal-` id) on the operator's runner.
+
+**Record.** The outcome is recorded in the run's state as `teardown`: the
+generation, the trigger, when, `ok` or `failed`, and each command's exit and the
+tail of its error output. `graphloom inspect` shows it, and `teardownOwed` while
+one is owed. Teardown is owed when the definition declares one and no `ok` record
+exists for the run's current generation: a resume starts a new generation, so a
+run that is resumed after a final stop and ends again owes it again.
+
+**Idempotent, at least once.** A teardown may run on a run that never created
+anything, and may run more than once for the same end: a controller that crashes
+after running it and before recording it, a hub restarted while it ran, and a
+failed teardown are all retried by the next trigger (the hub's call after the next
+settled launch or a cancel, then the delete or purge). Its
+commands must therefore succeed when there is nothing to remove (`kind delete
+cluster` of a cluster that does not exist does).
+
+**Failure.** A failed teardown never changes how the run ended; it is recorded and
+owed again. A delete or purge refuses while the teardown it ran fails, naming the
+command and its error, unless it is forced: it does not drop the record of a
+resource it could not remove. A delete with no runner to run it (no runner
+config) refuses likewise unless forced.

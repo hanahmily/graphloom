@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 import { lstat, readdir, readlink } from "node:fs/promises";
 import path from "node:path";
 import { assertSafeRunId, deleteManagedRun, PRIVATE_REPOSITORY_DIRECTORY } from "@graphloom/controller";
+import type { Runner } from "@graphloom/runner";
 import type { HubPurgeReport } from "@graphloom/sdk";
 import { boundedText } from "./hub-input.js";
 import { removeOwnershipRecord } from "./ownership.js";
@@ -33,6 +34,11 @@ export interface PurgeOptions {
   force?: boolean;
   /** Install homes whose `runs/<runId>.json` may name this run, besides the one its state records. */
   installHomes?: readonly string[];
+  /**
+   * What runs the run-end teardown the run still owes (docs/design-typescript-core.md §20): the hub's runner, or
+   * `skip` for a rehearsal submission, whose run tore down on stand-ins. Absent: a run that owes one is refused unless forced.
+   */
+  teardown?: { runner: Runner } | "skip";
 }
 
 /** What the run's state says about its worktree, owner and repository; empty when it cannot be read. */
@@ -115,7 +121,7 @@ export async function purgeRunFiles(target: PurgeTarget, options: PurgeOptions =
   if (present) {
     if (repoPath === undefined || !path.isAbsolute(repoPath)) throw new Error(`cannot purge run ${runId}: its repository is unknown`);
     // A dry run makes every check the purge makes (it throws the same refusals) and removes nothing.
-    await deleteManagedRun(stateDir, { hubStateDir: hubDirectory, submissionId: target.submissionId, runId, repoPath, ...(options.force ? { force: true } : {}), ...(options.dryRun ? { dryRun: true } : {}) });
+    await deleteManagedRun(stateDir, { hubStateDir: hubDirectory, submissionId: target.submissionId, runId, repoPath, ...(options.force ? { force: true } : {}), ...(options.dryRun ? { dryRun: true } : {}), ...(options.teardown !== undefined ? { teardown: options.teardown } : {}) });
   }
   if (options.dryRun) return { ...base, dryRun: true };
   // The run's ownership record pins its version (and its plugin link's) while the state

@@ -17,7 +17,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HubPurgeReport, HubStatus, HubSubmission } from "@graphloom/sdk";
 import { createPrivateRepository, PRIVATE_REPOSITORY_COMMIT } from "@graphloom/controller";
 import { hubCommand } from "../src/hub-cli.js";
-import { treeBytes } from "../src/hub-purge.js";
+import { purgeRunFiles, treeBytes } from "../src/hub-purge.js";
+import type { Runner } from "@graphloom/runner";
 import { hubRequest } from "../src/hub-client.js";
 import { fakeInput, socketEnvironment } from "./hub-test-env.js";
 
@@ -359,5 +360,42 @@ describe("hub purge", () => {
     const help = await invoke(["purge", "--help"]);
     expect(help.out).toContain("graphloom hub purge <submission>... | --archived");
     expect(help.out).toContain("--dry-run");
+  });
+});
+
+describe("hub purge and the run-end teardown (core design §20)", () => {
+  it("runs the teardown a run still owes before its files go; with no runner it refuses", async () => {
+    const hub = await purgeHub();
+    const item = await finishedAndArchived(hub, "teardown");
+    const run = await runFor(hub, item);
+    const state = JSON.parse(await readFile(path.join(run.stateDir, "state.json"), "utf8")) as Record<string, unknown>;
+    const marker = path.join(await tempDir("gl-hub-teardown-"), "teardown.log");
+    await writeFile(path.join(run.stateDir, "state.json"), JSON.stringify({
+      ...state,
+      status: "stopped",
+      generation: 1,
+      current: { stageId: "write", attempt: 1 },
+      evidence: [],
+      receipts: [],
+      intake: { ...(state.intake as object), bundle: { bundlePath: hub.directory } },
+      definition: { environment: { teardown: [{ id: "cluster", argv: ["sh", "-c", `printf '%s %s\\n' "$GRAPHLOOM_RUN_ID" "$GRAPHLOOM_TEARDOWN_TRIGGER" >> '${marker}'`] }] } },
+    }));
+    const target = { hubDirectory: hub.directory, submissionId: item.id, runId: item.runId, repoPath: hub.repo };
+    await expect(purgeRunFiles(target)).rejects.toThrow(`cannot delete run ${item.runId}: it owes its run-end teardown and no runner was given to run it; pass force to delete it without one`);
+    expect(existsSync(run.stateDir)).toBe(true);
+    const jobs: Array<{ argv: string[]; env: Record<string, string> }> = [];
+    const runner: Runner = {
+      async runJob(job, ctx) {
+        const input = job.input as { commands: Array<{ id: string; argv: string[] }>; env: Record<string, string> };
+        jobs.push({ argv: input.commands[0]!.argv, env: input.env });
+        await execFileAsync(input.commands[0]!.argv[0]!, input.commands[0]!.argv.slice(1), { env: { ...process.env, ...input.env } });
+        return { status: "ok", summary: "ran", runId: ctx.runId, operationId: ctx.operationId, generation: ctx.generation, evidence: [{ kind: "command", payload: { command: { id: "cluster", exitCode: 0, stdoutTail: "", stderrTail: "" } } }] };
+      },
+    };
+    await purgeRunFiles(target, { teardown: { runner } });
+    expect(await readFile(marker, "utf8")).toBe(`${item.runId} deleted\n`);
+    expect(jobs[0]!.env).toMatchObject({ GRAPHLOOM_RUN_ID: item.runId, GRAPHLOOM_TEARDOWN_TRIGGER: "deleted" });
+    expect(existsSync(run.stateDir)).toBe(false);
+    expect(existsSync(run.worktreePath)).toBe(false);
   });
 });

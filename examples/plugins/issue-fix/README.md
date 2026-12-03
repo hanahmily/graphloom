@@ -526,6 +526,20 @@ reported. Profiles without final commands behave as before
 ([#196](https://github.com/hanahmily/graphloom/issues/196); see
 [the design](../../../docs/design-issue-fix-graph.md#the-final-command-tier)).
 
+Since 0.25.0 a final command may declare `inputs`, Git pathspec globs of the
+files its result depends on (a leading `!` excludes). When every final command
+declares them, each candidate first gets a read-only input digest job
+(`final-inputs-<id>` commands, in the worktree); a candidate with no final run
+of its own whose inputs match those of an earlier candidate's latest passing
+final run reuses that pass instead of running the tier again. A failure is
+never reused, any final job runs every final command, and a recheck runs the
+e2e again ([reuse](../../../docs/design-issue-fix-graph.md#reusing-a-passed-final-check-0250)).
+A final command may also declare `keepResources: true`: it then runs with
+`GRAPHLOOM_KEEP_RESOURCES=1` (every final command gets `GRAPHLOOM_RUN_ID`) and
+keeps what it creates across rounds; the profile must then declare
+`environment.teardown`, which GraphLoom runs when the run ends
+([kept resources](../../../docs/design-issue-fix-graph.md#keeping-a-final-checks-resources-across-rounds-0250)).
+
 ## Context documents (0.12.0)
 
 A profile may declare `issues.context`, a list of `{ repo?, path, ref? }`:

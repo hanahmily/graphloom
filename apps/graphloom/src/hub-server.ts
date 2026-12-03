@@ -23,6 +23,8 @@ import { parseListQuery, readLiveRequest, searchHub, type LiveRequest } from "./
 import { hubRunEnvironment, runHubDoctor, summarizeHubEnvironment, type HubDoctorResult } from "./hub-environment.js";
 import { environmentFingerprint, PreflightCache, preflightNote, preflightRefusal, preflightVerdict } from "./hub-preflight.js";
 import { loadRunnerConfig, runnerConfigPath } from "./runner-config.js";
+import { createCliRunner } from "./cli-runner.js";
+import type { Runner } from "@graphloom/runner";
 import { supervisorConfigPath } from "./supervisor-config.js";
 import { toolchainsConfigPath } from "./toolchains.js";
 import { createHubLoops, type HubLoopsOptions } from "./hub-loops.js";
@@ -215,6 +217,11 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
   // Purges in progress, by submission: a second purge of the same one is refused, not raced.
   const purging = new Set<string>();
   const installHomes = options.installHomes ?? (options.driver === undefined ? [installHome(selfInstall())] : []);
+  /** The runner a purge runs a run's owed teardown with: the one the hub's runs use; undefined without a runner config. */
+  const purgeTeardownRunner = async (): Promise<{ runner: Runner } | undefined> => {
+    const runnerConfig = await loadRunnerConfig(hubRunEnvironment(environment, config)).catch(() => undefined);
+    return runnerConfig === undefined ? undefined : { runner: createCliRunner(runnerConfig) };
+  };
   /** `hub purge` (§4.3): an archived submission's run files, never a live submission's. */
   const purge = async (id: string, dryRun: boolean, force: boolean): Promise<HubPurgeReport> => {
     const archived = scheduler.archivedSubmission(id);
@@ -228,7 +235,9 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     if (purging.has(tombstone.id)) throw new HubHttpError(`a purge of submission ${tombstone.id} is already running`, 409);
     purging.add(tombstone.id);
     try {
-      const report = await purgeRunFiles({ hubDirectory: config.directory, submissionId: tombstone.id, runId: tombstone.runId, ...(entry?.repoPath !== undefined ? { repoPath: entry.repoPath } : {}) }, { dryRun, force, installHomes });
+      // §4.3: the run-end teardown the run still owes runs before its files go; a rehearsal's ran on stand-ins.
+      const teardown = dryRun ? undefined : entry?.rehearsal !== undefined ? ("skip" as const) : await purgeTeardownRunner();
+      const report = await purgeRunFiles({ hubDirectory: config.directory, submissionId: tombstone.id, runId: tombstone.runId, ...(entry?.repoPath !== undefined ? { repoPath: entry.repoPath } : {}) }, { dryRun, force, installHomes, ...(teardown !== undefined ? { teardown } : {}) });
       if (dryRun) return { ...report, ...(entry?.purgedAt !== undefined ? { purgedAt: entry.purgedAt } : {}) };
       let purgedAt: string | undefined;
       let indexError: string | undefined;
