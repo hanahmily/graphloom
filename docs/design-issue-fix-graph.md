@@ -47,6 +47,8 @@ Version 0.24.0, 2026-12-02, completes [aligning the review with pr-review](#revi
 Version 0.24.1, 2026-12-02, fixes the reverted RED for a change that adds files (hub run `hub-9b7f061d`, a new Go package whose test cannot build at the base): RED runs again when the implementer's decision record replaces its `revertPatch` on an unchanged candidate, instead of judging the earlier patch's run forever; and a patch written with only `---`/`+++` headers, which `git apply` takes, no longer fails as having "reverted no file". Nothing pinned changes. A hotfix 0.22.2, the same fix on 0.22.1, lets a run pinned to 0.22.1 on GraphLoom 0.2.22 take it with `--update-plugin`.
 Version 0.24.2, 2026-12-02, makes the graph's needs of the environment one check, `issue-fix` (the context documents at the base commit, then where the plugin and Go live), in place of 0.24.0's three (`context-documents`, `plugin-root`, `go-root`), which took a profile of 15 checks to 18 commands, over the SDK's bound of 16, so `graphloom check` refused it as `environment declares more than 16 commands`; a profile declares at most 15 commands, checks and preparation together, and the profile parser refuses a 16th by name ([why](#context-documents)). The topology is unchanged.
 
+Version 0.25.0, 2026-12-03, speeds up the final tier: a final command may declare `inputs`, and when every final command does, a candidate whose inputs match those of an earlier candidate's passing final run [reuses that pass](#reusing-a-passed-final-check-0250) instead of running the e2e again (never a failure; a recheck always runs it); and a final command may declare `keepResources`, so its cluster [stays across review rounds](#keeping-a-final-checks-resources-across-rounds-0250) until the profile's `environment.teardown`, which GraphLoom runs when the run ends ([run-end teardown](design-typescript-core.md#20-run-end-teardown)). The topology is unchanged.
+
 ## Purpose
 
 `issue-fix` resolves one issue, a bug or an
@@ -82,9 +84,9 @@ The profile supplies, as data:
 |---|---|---|---|
 | `name`, `project` | Names for messages; the repository agents are told they work in | `apache/skywalking-banyandb` | `hanahmily/graphloom` |
 | `issues` | Where issues live; the request names `owner/repo#N`. Optional `context`: [documents](#context-documents) the issue defers to | `apache/skywalking` | `hanahmily/graphloom` |
-| `environment` | The SDK `EnvironmentDeclaration`: checks, preparation, pinned files; at most 15 commands, checks and preparation together, since the graph adds one check of its own ([why](#context-documents)). Must include an `ocr` check that prints open-code-review's path; the shipped profiles run the plugin's `scripts/ocr-path.sh`, which finds the [bundled copy](#bundled-open-code-review) first | BanyanDB's checklist, `make generate`, `CONTRIBUTING.md` pinned | Node.js 22+, npm, flock, git, ocr, codex, claude; `npm ci --include=dev`, `npm run build`; nothing pinned |
+| `environment` | The SDK `EnvironmentDeclaration`: checks, preparation, pinned files; at most 15 commands, checks and preparation together, since the graph adds one check of its own ([why](#context-documents)); optional `teardown`, the commands GraphLoom runs when the run ends ([since 0.25.0](#keeping-a-final-checks-resources-across-rounds-0250)), which do not count toward the 15. Must include an `ocr` check that prints open-code-review's path; the shipped profiles run the plugin's `scripts/ocr-path.sh`, which finds the [bundled copy](#bundled-open-code-review) first | BanyanDB's checklist, `make generate`, `CONTRIBUTING.md` pinned | Node.js 22+, npm, flock, git, ocr, codex, claude; `npm ci --include=dev`, `npm run build`; nothing pinned |
 | `regression` | `runner` (a built-in, below) and `timeoutMs` | `go-test`, 30 min | `vitest`, 20 min |
-| `commands` | GREEN's further checks and the build checks, run in order in the committed candidate checkout. Each has `id`, `argv`, `timeoutMs`, `requirement` (`passes`, `builds`, or `final-checks`/`bench-gates` for a `final` tier command), and optional `tier` (`cheap`, `full` or `final`, default `full`; a `final` command runs once, after review, see [the final tier](#the-final-command-tier), and has optional `section`; once any command is `cheap`, GREEN and the cheap commands run first in one checkout job and the full commands run in a second job only after those passed on the same candidate digest, and Fix needs both) and optional `label`, `statement` and `summary` wording, and optional `writes` (repository-relative files or directories, a trailing `/**` allowed, that the command regenerates and a failure tells the author to commit, such as license artifacts: the implementer's write scope covers them even under a protected path) | `test-ci` (passes); `build`, `lint`, `check` (builds; `make check` already runs license-check); `test-ci` and `lint` are cheap | `npm run typecheck`, `npm run build`, `npm test` (builds; the full suite takes about ten minutes, so 45 min) |
+| `commands` | GREEN's further checks and the build checks, run in order in the committed candidate checkout. Each has `id`, `argv`, `timeoutMs`, `requirement` (`passes`, `builds`, or `final-checks`/`bench-gates` for a `final` tier command), and optional `tier` (`cheap`, `full` or `final`, default `full`; a `final` command runs once, after review, see [the final tier](#the-final-command-tier), and has optional `section`; once any command is `cheap`, GREEN and the cheap commands run first in one checkout job and the full commands run in a second job only after those passed on the same candidate digest, and Fix needs both) and optional `label`, `statement` and `summary` wording, and optional `writes` (repository-relative files or directories, a trailing `/**` allowed, that the command regenerates and a failure tells the author to commit, such as license artifacts: the implementer's write scope covers them even under a protected path); a `final` command may also declare `inputs` (globs of the files its result depends on, so a pass is [reused](#reusing-a-passed-final-check-0250) while they are unchanged) and `keepResources` (its resources [stay across rounds](#keeping-a-final-checks-resources-across-rounds-0250) until the run-end teardown) | `test-ci` (passes); `build`, `lint`, `check` (builds; `make check` already runs license-check); `test-ci` and `lint` are cheap | `npm run typecheck`, `npm run build`, `npm test` (builds; the full suite takes about ten minutes, so 45 min) |
 | `testPaths` | `suffixes`, and `directories` whose contents count as test files; RED applies only these | `_test.go`, `testdata/` | `.test.ts`, `test/`, `fixtures/` |
 | `protectedPaths` | Excluded from the write scope unless the record justifies one, or a command's `writes` declares it regenerated (since 0.10.0) | `api/proto`, `go.mod`, `go.sum`, `.github` | `package-lock.json`, `.github`, `legacy` |
 | `changelog` | Optional `{ path, rule }`; absent means no `changelog-entry` requirement. The one rule, `first-release-section-entry`, needs a new list entry inside the first `## ` section | `CHANGES.md` | none: the repository keeps no changelog |
@@ -244,6 +246,107 @@ changed no file; a command that did not run is not a pass.
   line, or a list of markdown lines), under a line saying it is reported and the
   run gated only on the exit status. The command's summary also joins the test
   plan's list of checks that passed.
+
+### Reusing a passed final check (0.25.0)
+
+An end-to-end final command is often the longest step of a run (one repository's
+takes about 12 minutes: image builds, a kind cluster, a Helm install, the
+scenarios), and every review round that changes the candidate pays it again,
+also when the round changed only unit tests or documents the e2e never reads.
+A final command may therefore declare `inputs`: the files its result depends on,
+as repository-relative globs.
+
+```json
+{ "id": "e2e", "argv": ["make", "e2e"], "timeoutMs": 2700000, "tier": "final", "requirement": "final-checks",
+  "inputs": ["**/*.go", "go.mod", "go.sum", "Makefile", "test/e2e/**", "deploy/**", "!**/*_unit_test.go"] }
+```
+
+The globs are Git pathspec globs (`**` crosses directories, `*` and `?` do not
+cross `/`); a leading `!` excludes; 1 to 64 of them, at least one not excluding,
+none absolute or with `..`.
+
+- **The input digest.** When every final command declares `inputs`, Review runs,
+  before the final tier on a candidate, one read-only diagnostic job in the
+  worktree, `final-inputs`, with one command per final command
+  (`final-inputs-<id>`). It lists the files Git tracks or does not ignore
+  (`git ls-files -c -o --exclude-standard`) that the globs match, and hashes each
+  one's path, kind (file, executable, link) and content, together with the
+  SHA-256 of the command's definition as the profile states it (every field of
+  the command entry) and the job's `PATH`, which names the run's toolchains. It
+  prints `digest=<hex>` and `files=<n>`. The record carries the candidate digest
+  it was computed on, like any job's evidence. A file outside the repository (a
+  pulled image, a host setting) is not in it: the profile lists what it can, and
+  a [recheck](#reuse-and-a-recheck) runs the command regardless.
+- **Reuse.** When no final command has run on the current candidate and, for
+  every final command, the latest final run among earlier candidates whose input
+  digest equals the current one passed (prepared, clean, succeeded, and for a
+  `bench-gates` command its hard gates hold), the graph runs no final job: it
+  validates Review, naming each reused run in the decision's reason. The
+  `final-checks` and `bench-gates` validators accept the earlier pass, which they
+  read from the validation's history, together with the current candidate's
+  `final-inputs` record, which is current evidence, so a receipt never rests on
+  history alone. Their reason names the reused run:
+  `e2e: reused the pass of <evidence ref> on candidate <digest> (inputs <digest> unchanged)`.
+  The pull request's section for the command and its test plan line say it was
+  reused from an earlier round with its inputs unchanged.
+- **A failure is never reused.** The run that decides is the latest one with
+  the same input digest: if it failed, the command runs again, even when an
+  older run with the same inputs passed.
+- **All or nothing.** Whenever the final job runs, it runs every final command,
+  as before 0.25.0; there is no partial reuse. A final command without `inputs`
+  is never reused, so a profile in which one final command declares none never
+  reuses any. This keeps the newest final job a run of the whole tier, which a
+  recheck depends on (below).
+- **Failure of the digest job.** The `final-inputs` job is a diagnostic: if it
+  fails, the graph runs the final job without reuse rather than stopping.
+- **Resume.** A reused pass is a pass: one recorded before the operator's latest
+  resume stands, as a final run that passed does.
+
+#### Reuse and a recheck
+
+A recheck (`validate` with `rerun` from the supervisor, `resume --recheck
+final-checks` from the operator; [core design §6](design-typescript-core.md#6-supervisor-authority-and-routing))
+runs the newest settled read-only check job of Review again, unchanged, on the
+current candidate. The `final-inputs` job is a diagnostic, which a recheck never
+picks, so it picks the newest final job, which holds every final command (all or
+nothing, above). Its runs are on the current candidate, and a final run on the
+current candidate always takes precedence over reuse: the validators judge it,
+and reuse is considered only for a candidate with no final run at all. A recheck
+therefore always runs the e2e again.
+
+### Keeping a final check's resources across rounds (0.25.0)
+
+The same e2e spends minutes creating a kind cluster, loading images and
+installing charts, and deletes it all at its end; the next round creates it
+again. A final command may declare `keepResources: true`:
+
+- The final job gives every final command `GRAPHLOOM_RUN_ID` (the run's id), and
+  a command with `keepResources` also `GRAPHLOOM_KEEP_RESOURCES=1`. The command
+  (the repository's own script) then names what it creates from the run id,
+  reuses it when a later round finds it, and leaves it at its end, also when it
+  fails, so its state stays for diagnosis. What to keep and how to reuse it is the
+  script's; GraphLoom only says so.
+- A profile that keeps resources must declare how they go: `parseProfile`
+  refuses `keepResources` unless `environment.teardown` names at least one
+  command. The teardown is the SDK's [run-end
+  teardown](design-typescript-core.md#20-run-end-teardown): GraphLoom runs it when
+  the run ends (it succeeded, it stopped with a final stop, its hub submission was
+  canceled, or it was deleted or purged) and the graph is not involved. It sees
+  `GRAPHLOOM_RUN_ID`, so it removes exactly the run's resources, and it must
+  succeed when there is nothing to remove.
+- A retryable stop keeps the resources: the run may resume, and the supervisor or
+  the operator may read the cluster first.
+- A job's processes end with it ([core design §3](design-typescript-core.md#a-jobs-processes-end-with-it)),
+  but a kind cluster's nodes are Docker containers, outside the job's cgroup and
+  its marker sweep, and they carry no `graphloom.run` label, so the runner's
+  container cleanup leaves them too. The teardown is what removes them.
+
+```json
+"environment": {
+  "checks": [ ... ],
+  "teardown": [{ "id": "e2e-cluster", "argv": ["make", "e2e-teardown"], "timeoutMs": 300000 }]
+}
+```
 
 ## Context documents
 
