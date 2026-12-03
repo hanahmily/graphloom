@@ -126,8 +126,15 @@ describe("reading a file an evidence record cites (read_artifact)", () => {
     await symlink(path.join(outside, "secret"), path.join(dir, "agent.log"));
     expect(await readCitedArtifact(stateDir, record, "agent.log")).toEqual({ error: "agent.log is not a file under the run's state directory" });
 
-    const foreign: EvidenceRecord = { ...record, payload: { command: { artifacts: { dir: outside, files: [{ path: "secret" }] } } } };
+    const foreign: EvidenceRecord = { ...record, payload: { command: { artifacts: { dir: outside, files: [{ path: "secret", sha256: sha("x") }] } } } };
     expect(await readCitedArtifact(stateDir, foreign, "secret")).toEqual({ error: "secret is not a file under the run's state directory" });
     expect(await readCitedArtifact(stateDir, { ...record, payload: { command: { id: "x" } } }, "agent.log")).toEqual({ error: "ev-g1-7-abcd cites no artifact" });
+  });
+
+  it("refuses a citation without a digest: its bytes could not be told from a replacement", async () => {
+    const { stateDir, dir, record } = await stateWithArtifacts({ "agent.log": "original" });
+    await writeFile(path.join(dir, "agent.log"), "replaced");
+    const undigested: EvidenceRecord = { ...record, payload: { command: { artifacts: { dir, files: [{ path: "agent.log", bytes: 8 }] } } } };
+    expect(await readCitedArtifact(stateDir, undigested, "agent.log")).toEqual({ error: "ev-g1-7-abcd cites agent.log without its SHA-256, so it cannot be read as the cited bytes" });
   });
 });

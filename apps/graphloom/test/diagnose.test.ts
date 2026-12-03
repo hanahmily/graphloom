@@ -216,6 +216,7 @@ describe("the diagnostic executor on the run's own cluster and containers", () =
       "checkouts/op-1/.build/gl-1/kubeconfig": kubeconfig("obs-gl-1"),
       "scratch/kubeconfig": kubeconfig("other", "https://127.0.0.1:5432"),
       "scratch/fake/kubeconfig": kubeconfig("third", "https://127.0.0.1:19999"),
+      "scratch/v6/kubeconfig": kubeconfig("fourth", "https://[::1]:25443"),
     });
     const containers = [
       container("aaaaaaaaaaaa", "gl-job", { labels: { "graphloom.run": RUN_ID } }),
@@ -224,8 +225,10 @@ describe("the diagnostic executor on the run's own cluster and containers", () =
       container("dddddddddddd", "someone-elses-db", { labels: { "graphloom.run": "another-run" }, port: "5432", mounts: [path.join(worktreePath, "src")] }),
       container("eeeeeeeeeeee", "other-control-plane", { labels: { "io.x-k8s.kind.cluster": "other" }, port: "5432" }),
       container("ffffffffffff", "third-control-plane", { labels: { "io.x-k8s.kind.cluster": "third" }, port: "24443" }),
+      // Published on 127.0.0.1 only: a listener of the run's own at [::1] with the same port is not this cluster.
+      container("abababababab", "fourth-control-plane", { labels: { "io.x-k8s.kind.cluster": "fourth" }, port: "25443" }),
     ];
-    const fake = fakeExec(containers, { nodes: { "kind-obs-gl-1": ["obs-gl-1-control-plane"], "kind-third": ["third-control-plane"] } });
+    const fake = fakeExec(containers, { nodes: { "kind-obs-gl-1": ["obs-gl-1-control-plane"], "kind-third": ["third-control-plane"], "kind-fourth": ["fourth-control-plane"] } });
     const inventory = await run(fake, { tool: "inventory" }, ctx);
     expect((inventory.diagnose.containers as Array<{ name: string; why: string }>).map((c) => [c.name, c.why])).toEqual([
       ["gl-job", `label graphloom.run=${RUN_ID}`],
@@ -249,6 +252,8 @@ describe("the diagnostic executor on the run's own cluster and containers", () =
     const spoofed = await run(fake, { tool: "docker", verb: "logs", target: "third-control-plane" }, ctx);
     expect(spoofed.diagnose.refused).toMatch(/third-control-plane is not a container of this run/);
     expect(fake.calls.some((c) => c.args.includes("kind-third"))).toBe(false);
+    expect((await run(fake, { tool: "docker", verb: "logs", target: "fourth-control-plane" }, ctx)).diagnose.refused).toMatch(/is not a container of this run/);
+    expect(fake.calls.some((c) => c.args.includes("kind-fourth"))).toBe(false);
     const foreign = await run(fake, { tool: "docker", verb: "logs", target: "someone-elses-db" }, ctx);
     expect(foreign.diagnose.refused).toMatch(/someone-elses-db is not a container of this run/);
     const image = await run(fake, { tool: "docker", verb: "inspect", target: "postgres:16" }, ctx);

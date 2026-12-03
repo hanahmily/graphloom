@@ -327,7 +327,8 @@ interface Kubeconfig {
   kindClusters: string[];
   contexts: string[];
   /** Each context's API server port on loopback (absent when its server names none). */
-  contextPorts: Record<string, number | undefined>;
+  /** Each context's API endpoint, `127.0.0.1:<port>` or `::1:<port>` (absent for `localhost`, which names either, or no port). */
+  contextEndpoints: Record<string, string | undefined>;
   /** The checked configuration as kubectl printed it (JSON, which kubectl reads as a kubeconfig). */
   checked: string;
 }
@@ -357,7 +358,7 @@ async function readKubeconfig(file: string, exec: DiagnoseExec, env: NodeJS.Proc
   }
   const list = (v: unknown): Array<Record<string, unknown>> => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => x !== null && typeof x === "object") : []);
   const clusters: string[] = [];
-  const clusterPorts: Record<string, number | undefined> = {};
+  const clusterEndpoints: Record<string, string | undefined> = {};
   for (const entry of list(config.clusters)) {
     const name = String(entry.name ?? "");
     const cluster = (entry.cluster ?? {}) as Record<string, unknown>;
@@ -373,7 +374,8 @@ async function readKubeconfig(file: string, exec: DiagnoseExec, env: NodeJS.Proc
       return { refused: `cluster ${name} is at ${url.protocol}//${url.host}, not on this machine's loopback: only the run's own local cluster is read` };
     }
     clusters.push(name);
-    clusterPorts[name] = url.port !== "" ? Number(url.port) : undefined;
+    const host = url.hostname === "127.0.0.1" ? "127.0.0.1" : url.hostname === "[::1]" || url.hostname === "::1" ? "::1" : undefined;
+    clusterEndpoints[name] = host !== undefined && url.port !== "" ? `${host}:${Number(url.port)}` : undefined;
   }
   for (const entry of list(config.users)) {
     const user = (entry.user ?? {}) as Record<string, unknown>;
@@ -382,13 +384,13 @@ async function readKubeconfig(file: string, exec: DiagnoseExec, env: NodeJS.Proc
   }
   if (clusters.length === 0) return { refused: "it names no cluster" };
   const contexts = list(config.contexts).map((c) => String(c.name ?? ""));
-  const contextPorts: Record<string, number | undefined> = {};
+  const contextEndpoints: Record<string, string | undefined> = {};
   for (const c of list(config.contexts)) {
     const cluster = String(((c.context ?? {}) as { cluster?: unknown }).cluster ?? "");
-    contextPorts[String(c.name ?? "")] = Object.hasOwn(clusterPorts, cluster) ? clusterPorts[cluster] : undefined;
+    contextEndpoints[String(c.name ?? "")] = Object.hasOwn(clusterEndpoints, cluster) ? clusterEndpoints[cluster] : undefined;
   }
   const kindClusters = [...clusters, ...contexts].filter((n) => n.startsWith("kind-")).map((n) => n.slice("kind-".length));
-  return { path: file, clusters, kindClusters: [...new Set(kindClusters)], contexts, contextPorts, checked: viewed.stdout };
+  return { path: file, clusters, kindClusters: [...new Set(kindClusters)], contexts, contextEndpoints, checked: viewed.stdout };
 }
 
 interface DockerContainer {
@@ -400,39 +402,44 @@ interface DockerContainer {
   why: string;
 }
 
-/** The port each kind cluster's API server is published on, on this machine's loopback, read from Docker (kind publishes it to 6443/tcp). */
-function kindApiPorts(records: ReadonlyArray<Record<string, unknown>>): Map<string, Set<number>> {
-  const ports = new Map<string, Set<number>>();
+/**
+ * The loopback endpoints (`127.0.0.1:<port>`, `::1:<port>`) each kind cluster's API server is published on, read
+ * from Docker (kind publishes it to 6443/tcp). A binding to all IPv4 addresses covers 127.0.0.1 only, and one to
+ * all IPv6 addresses ::1 only: the other family's loopback at the same port can be another process's listener.
+ */
+function kindApiEndpoints(records: ReadonlyArray<Record<string, unknown>>): Map<string, Set<string>> {
+  const endpoints = new Map<string, Set<string>>();
   for (const r of records) {
     const cluster = ((r.Config ?? {}) as { Labels?: Record<string, string> | null }).Labels?.[KIND_CLUSTER_LABEL];
     if (cluster === undefined) continue;
     const bindings = ((r.NetworkSettings ?? {}) as { Ports?: Record<string, Array<{ HostIp?: string; HostPort?: string }> | null> }).Ports?.["6443/tcp"] ?? [];
     for (const b of bindings ?? []) {
-      if (b.HostIp !== undefined && b.HostIp !== "" && !LOOPBACK_HOSTS.has(b.HostIp)) continue;
+      const ip = b.HostIp ?? "";
+      const host = ip === "127.0.0.1" || ip === "0.0.0.0" || ip === "" ? "127.0.0.1" : ip === "::1" || ip === "::" ? "::1" : undefined;
       const port = Number(b.HostPort);
-      if (Number.isInteger(port) && port > 0) ports.set(cluster, (ports.get(cluster) ?? new Set()).add(port));
+      if (host !== undefined && Number.isInteger(port) && port > 0) endpoints.set(cluster, (endpoints.get(cluster) ?? new Set()).add(`${host}:${port}`));
     }
   }
-  return ports;
+  return endpoints;
 }
 
 /**
- * The kind clusters the run's own kubeconfig opens: a `kind-<cluster>` context whose server is the loopback port
- * Docker says that cluster's API server is published on (a port only that cluster's container holds), and whose
+ * The kind clusters the run's own kubeconfig opens: a `kind-<cluster>` context whose server is exactly the loopback
+ * address and port Docker says that cluster's API server is published on (an endpoint only its container holds), and whose
  * credentials that server accepts (`kubectl get nodes`). A kubeconfig the run wrote proves nothing by naming a
  * cluster, a context or a port; it proves ownership only by working against the cluster's own endpoint.
  */
 async function authenticatedKindClusters(
   kubeconfigs: readonly Kubeconfig[],
-  apiPorts: Map<string, Set<number>>,
+  apiEndpoints: Map<string, Set<string>>,
   exec: DiagnoseExec,
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal,
 ): Promise<Set<string>> {
   const opened = new Set<string>();
   const candidates = kubeconfigs.flatMap((config, i) =>
-    Object.entries(config.contextPorts)
-      .filter(([context, port]) => context.startsWith("kind-") && port !== undefined && apiPorts.get(context.slice("kind-".length))?.has(port) === true)
+    Object.entries(config.contextEndpoints)
+      .filter(([context, endpoint]) => context.startsWith("kind-") && endpoint !== undefined && apiEndpoints.get(context.slice("kind-".length))?.has(endpoint) === true)
       .map(([context]) => ({ i, context })),
   );
   if (candidates.length === 0) return opened;
@@ -478,7 +485,7 @@ async function runContainers(
     return { unavailable: "docker inspect did not print JSON" };
   }
   const list = Array.isArray(records) ? records : [];
-  const kindClusters = await authenticatedKindClusters(kubeconfigs, kindApiPorts(list), exec, env, signal);
+  const kindClusters = await authenticatedKindClusters(kubeconfigs, kindApiEndpoints(list), exec, env, signal);
   const containers: DockerContainer[] = [];
   for (const r of list) {
     const config = (r.Config ?? {}) as { Labels?: Record<string, string> | null; Image?: string };

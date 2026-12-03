@@ -937,9 +937,9 @@ recorded as evidence that says so.
   id>` (a docker confinement's), a node of a kind cluster
   (`io.x-k8s.kind.cluster`) whose own API endpoint accepts a run kubeconfig's
   credentials, or one that mounts a path inside the run's directories; never one
-  GraphLoom labelled for another run. The endpoint is the loopback port Docker
-  says that cluster publishes its API server on (`6443/tcp`), a port only it
-  holds; the kubeconfig's `kind-<cluster>` context must name that port, and
+  GraphLoom labelled for another run. The endpoint is the loopback address and port Docker
+  says that cluster publishes its API server on (`6443/tcp`; a binding to all IPv4 addresses is `127.0.0.1` only, to all IPv6 ones `::1` only), which only it
+  holds; the kubeconfig's `kind-<cluster>` context must name exactly that address and port (`localhost`, which names either, never counts), and
   `kubectl get nodes` with its credentials must succeed there. A kubeconfig the
   run (or the supervisor's own job) wrote proves nothing by naming a cluster, a
   context or a port, nor by pointing at a server of its own: only credentials
@@ -1013,7 +1013,7 @@ tool `read_artifact` (`ref`, `path` as the record lists it, `offset` in bytes,
 the reply always fits the tools' 8,000-character bound uncut (a page is read shorter when it
 would not) and following `nextOffset` reads every byte once. Only a file the named record cites is read, only under the
 run's state directory, never through a symbolic link, and only while its SHA-256
-is still the one the record cites, all on one handle opened without following a link
+is still the one the record cites (a citation without a SHA-256 is refused), all on one handle opened without following a link
 (`packages/controller/src/cited-artifacts.ts`). A page ends on a UTF-8 character boundary (at
 least one whole character a page), so the pages join back to the file losslessly.
 

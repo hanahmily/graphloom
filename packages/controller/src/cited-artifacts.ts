@@ -89,6 +89,7 @@ export async function readCitedArtifact(
     const named = cited.map((c) => c.path);
     return { error: named.length === 0 ? `${record.ref} cites no artifact` : `${record.ref} does not cite ${file}; it cites ${named.slice(0, 20).join(", ")}${named.length > 20 ? ", ..." : ""}` };
   }
+  if (match.sha256 === undefined || !/^[0-9a-f]{64}$/.test(match.sha256)) return { error: `${record.ref} cites ${file} without its SHA-256, so it cannot be read as the cited bytes` };
   if (!Number.isInteger(offset) || offset < 0) return { error: "offset must be a non-negative integer" };
   if (!Number.isInteger(limit) || limit < 1) return { error: "limit must be a positive integer" };
   // At least one whole UTF-8 character (four bytes) a page, so a page never has to cut one.
@@ -121,7 +122,7 @@ export async function readCitedArtifact(
     const again = await realpath(resolved).catch(() => undefined);
     const named = again === real ? await stat(real).catch(() => undefined) : undefined;
     if (named === undefined || named.ino !== info.ino || named.dev !== info.dev) return { error: `${file} is not a file under the run's state directory` };
-    // Only the bytes the record cites are read: a size that differs, or one too large to check, is refused.
+    // Only the bytes the record cites are read: a citation without a digest, a size that differs, or one too large to check, is refused.
     if (match.bytes !== undefined && info.size !== match.bytes) return { error: `${file} changed since ${record.ref} recorded it` };
     if (match.sha256 !== undefined && info.size > MAX_DIGEST_BYTES) return { error: `${file} is too large to check against ${record.ref}` };
     if (match.sha256 !== undefined) {
