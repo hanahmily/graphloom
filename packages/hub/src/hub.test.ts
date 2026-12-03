@@ -1425,3 +1425,74 @@ describe("a launch whose run is final while its processes still exit (docs/desig
     expect(f.driver.logs.some((line) => line.includes("watchdog"))).toBe(false);
   });
 });
+
+describe("the subject lock (docs/design-run-hub.md §3.4)", () => {
+  const subjected = (key: string, subject: string, extra: Partial<HubSubmitRequest> = {}): HubSubmitRequest => ({ ...request(key), subject, ...extra });
+
+  it("refuses a second submission of a live subject, naming the holder; forceSubject admits it", async () => {
+    const { hub } = await fixture(0);
+    const first = await hub.submit(subjected("hand", "github:o/r#1")) as HubSubmission;
+    expect(first.subject).toBe("github:o/r#1");
+    expect(hub.lookupSubject("github:o/r#1", false)).toEqual({ id: first.id, runId: first.runId, state: "queued", key: "hand" });
+    await expect(hub.submit(subjected("loop:a:github:o/r#1:0", "github:o/r#1"))).rejects.toThrow(`subject github:o/r#1 is already held by submission ${first.id} (queued, key hand)`);
+    // Another subject, or none, is not locked.
+    await hub.submit(subjected("other", "github:o/r#2"));
+    await hub.submit(request("plain"));
+    const forced = await hub.submit(subjected("forced", "github:o/r#1", { forceSubject: true })) as HubSubmission;
+    expect(forced.subject).toBe("github:o/r#1");
+    // The holder named is the oldest live one.
+    expect(hub.lookupSubject("github:o/r#1", false)?.id).toBe(first.id);
+  });
+
+  it("a retried submit with the same key returns its submission, whatever holds the subject", async () => {
+    const { hub } = await fixture(0);
+    const first = await hub.submit(subjected("k", "s1")) as HubSubmission;
+    expect(((await hub.submit(subjected("k", "s1"))) as HubSubmission).id).toBe(first.id);
+  });
+
+  it("a canceled, failed or archived holder releases the subject; a succeeded one holds it until archived", async () => {
+    const { hub, driver } = await fixture(1);
+    const canceled = await hub.submit(subjected("a", "s")) as HubSubmission;
+    await hub.cancel(canceled.id);
+    expect(hub.lookupSubject("s", false)).toBeUndefined();
+    const failing = await hub.submit(subjected("b", "s")) as HubSubmission;
+    await hub.tick();
+    driver.finish(hub.inspect(failing.id), { kind: "terminal", cause: "failed" });
+    await hub.tick();
+    expect(hub.inspect(failing.id).state).toBe("failed");
+    expect(hub.lookupSubject("s", false)).toBeUndefined();
+    const done = await hub.submit(subjected("c", "s")) as HubSubmission;
+    await hub.tick();
+    driver.finish(hub.inspect(done.id));
+    await hub.tick();
+    expect(hub.inspect(done.id).state).toBe("succeeded");
+    expect(hub.lookupSubject("s", false)?.id).toBe(done.id);
+    await expect(hub.submit(subjected("d", "s"))).rejects.toThrow(/already held by submission/);
+    await hub.archive(done.id);
+    expect(hub.lookupSubject("s", false)).toBeUndefined();
+    await hub.submit(subjected("d", "s"));
+  });
+
+  it("keeps a rehearsal's subject apart from a real one's, validates the subject and survives a restart", async () => {
+    const f = await fixture(0);
+    const real = await f.hub.submit(subjected("r", "s")) as HubSubmission;
+    await f.hub.submit({ ...subjected("r", "s"), input: { ...request().input, rehearsal: {} } });
+    expect(f.hub.lookupSubject("s", true)).toBeDefined();
+    for (const subject of ["", "a\nb", "x".repeat(257)]) await expect(f.hub.submit(subjected(`v${subject.length}`, subject))).rejects.toThrow(/invalid subject/);
+    await expect(f.hub.submit({ ...request("nosubject"), forceSubject: true })).rejects.toThrow(/forceSubject/);
+    await f.hub.close({ graceMs: 0 });
+    hubs.splice(hubs.indexOf(f.hub), 1);
+    const reopened = await openHub(f.options);
+    hubs.push(reopened);
+    expect(reopened.lookupSubject("s", false)?.id).toBe(real.id);
+  });
+
+  it("lookupKey reports a succeeded run's outcome label", async () => {
+    const { hub, driver } = await fixture(1);
+    const s = await hub.submit(subjected("k", "s")) as HubSubmission;
+    await hub.tick();
+    driver.executions.set(hub.inspect(s.id).launch!.id, { execution: "drained", ownerGone: true, externalStopped: true, observation: { ...observation({ kind: "complete" }), outcome: { label: "skipped", summary: "closed by a PR" } } });
+    await hub.tick();
+    expect(hub.lookupKey("k", false)).toMatchObject({ state: "succeeded", outcome: "skipped" });
+  });
+});

@@ -8,8 +8,61 @@ import { decide, runKey, type Decision, type KnownKey, type SubmissionState } fr
 /** The longest idempotency key the hub accepts, in bytes (its store and its submit route both enforce it). */
 export const MAX_RUN_KEY_BYTES = 256;
 
-/** What the host knows of a key: the hub's scheduling state (absent for an archived entry the index no longer holds) and whether it is archived. */
-export interface KeyView { state?: string; archived: boolean }
+/**
+ * What the host knows of a key: the hub's scheduling state (absent for an archived entry the index no longer holds) and whether
+ * it is archived; for the outcome scan also its submission id, a succeeded run's plugin outcome label (`skipped`) and whether
+ * its last launch was killed for memory.
+ */
+export interface KeyView { state?: string; archived: boolean; id?: string; outcome?: string; memoryKilled?: boolean }
+
+/** What the hub's subject lock says of a subject: the submission holding it and its state. */
+export interface SubjectView { id: string; state: string }
+
+/**
+ * What a loop's run became, as the loop's stop-the-line rule reads it (docs/design-loop.md section 8.1): undefined while it is
+ * live (queued, starting, running, exiting, stopping, waiting, paused); otherwise its outcome text and whether it is bad. Bad
+ * is `blocked` (the hub needs the operator), `failed` and `canceled`, live or archived; a succeeded run (`succeeded (skipped)`
+ * included) is not, nor an archived one whose final state the archive index no longer holds.
+ */
+export function runOutcome(view: KeyView): { outcome: string; bad: boolean } | undefined {
+  const memory = view.memoryKilled === true ? " (killed for memory)" : "";
+  if (view.archived) {
+    if (view.state === "failed" || view.state === "canceled") return { outcome: `${view.state}${memory} (archived)`, bad: true };
+    if (view.state === "succeeded") return { outcome: `succeeded${view.outcome !== undefined ? ` (${view.outcome})` : ""} (archived)`, bad: false };
+    return { outcome: "archived", bad: false };
+  }
+  if (view.state === "blocked" || view.state === "failed" || view.state === "canceled") return { outcome: `${view.state}${memory}`, bad: true };
+  if (view.state === "succeeded") return { outcome: `succeeded${view.outcome !== undefined ? ` (${view.outcome})` : ""}`, bad: false };
+  return undefined;
+}
+
+/** A loop's run records as the outcome scan needs them (the loop store's `LoopState`). */
+export interface ScanState {
+  generations: Readonly<Record<string, number>>;
+  submissions: Readonly<Record<string, { subject: string; key: string; generation: number; intentAt: string; runId?: string; abandonedAt?: string; settled?: unknown }>>;
+}
+
+/**
+ * Pure: the outcomes the loop has not recorded yet, oldest intent first, and the first bad one (the hold it triggers). Only a
+ * started, unsettled run of its subject's current generation is looked at: an older generation was unparked, so the operator
+ * has seen it. A key the hub does not know, or a live one, is left for a later scan.
+ */
+export function scanOutcomes(state: ScanState, lookup: (key: string) => KeyView | undefined): { settled: Array<{ key: string; outcome: string; bad: boolean }>; first?: { subject: string; key: string; runId: string; submissionId?: string; outcome: string } } {
+  const records = Object.values(state.submissions)
+    .filter((r) => r.runId !== undefined && r.abandonedAt === undefined && r.settled === undefined && r.generation === (Object.hasOwn(state.generations, r.subject) ? state.generations[r.subject]! : 0))
+    .sort((a, b) => (a.intentAt < b.intentAt ? -1 : a.intentAt > b.intentAt ? 1 : a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const settled: Array<{ key: string; outcome: string; bad: boolean }> = [];
+  let first: ReturnType<typeof scanOutcomes>["first"];
+  for (const r of records) {
+    const view = lookup(r.key);
+    if (view === undefined) continue;
+    const end = runOutcome(view);
+    if (end === undefined) continue;
+    settled.push({ key: r.key, ...end });
+    if (end.bad && first === undefined) first = { subject: r.subject, key: r.key, runId: r.runId!, ...(view.id !== undefined ? { submissionId: view.id } : {}), outcome: end.outcome };
+  }
+  return { settled, ...(first !== undefined ? { first } : {}) };
+}
 
 /**
  * The engine's state for a hub submission. A tombstone is `archived` whatever its final state was; starting, exiting and
@@ -58,6 +111,10 @@ export interface TickDecisionsInput {
   /** Live hub submissions whose key starts with `loop:<name>:`. */
   liveRunCount: number;
   startsToday: number;
+  /** The hub's subject lock: the submission holding a subject, or undefined when none does (scoped as the loop's submissions are). */
+  lookupSubject?: (subject: string) => SubjectView | undefined;
+  /** The loop is held (docs/design-loop.md section 8.1): nothing starts. */
+  held?: { subject: string; outcome: string };
 }
 
 function generationOf(generations: TickDecisionsInput["generations"], subject: string): number {
@@ -95,9 +152,17 @@ export function tickDecisions(input: TickDecisionsInput): TickResult {
     if (found !== undefined) knownKeys.set(key, { state: mapHubState(found.state, { archived: found.archived }), generation: generationOf(input.generations, candidate.key) });
   });
   const rest = outcome.candidates.filter((_, index) => !tooLong.has(index));
+  const subjectLocks = new Map<string, string>();
+  if (input.lookupSubject !== undefined) {
+    for (const candidate of rest) {
+      if (subjectLocks.has(candidate.key)) continue;
+      const holder = input.lookupSubject(candidate.key);
+      if (holder !== undefined) subjectLocks.set(candidate.key, `held by ${holder.id} (${holder.state})`);
+    }
+  }
   const decided = decide({
     loop, now: input.now, candidates: rest, knownKeys, ...(input.generations !== undefined ? { generations: input.generations } : {}),
-    liveRunCount: input.liveRunCount, startsToday: input.startsToday,
+    liveRunCount: input.liveRunCount, startsToday: input.startsToday, subjectLocks, ...(input.held !== undefined ? { held: input.held } : {}),
   });
   let next = 0;
   const decisions = outcome.candidates.map((candidate, index): Decision => tooLong.has(index)

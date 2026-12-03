@@ -19,6 +19,13 @@ export interface DecideInput {
   generations?: ReadonlyMap<string, number> | Readonly<Record<string, number>>;
   liveRunCount: number;
   startsToday: number;
+  /**
+   * The hub's subject lock (docs/design-run-hub.md): a subject another submission holds, with the reason to show (`held by
+   * s-... (running)`). Such a candidate is skipped; it is not a stop of the line.
+   */
+  subjectLocks?: ReadonlyMap<string, string>;
+  /** The loop is held (stop the line, docs/design-loop.md section 8.1): no candidate starts, each is skipped with this. */
+  held?: { subject: string; outcome: string };
 }
 
 export type Decision =
@@ -53,7 +60,10 @@ function existingReason(state: SubmissionState): string {
   }
 }
 
-/** Pure: which candidates to start this tick, and why each other one is skipped. */
+/**
+ * Pure: which candidates to start this tick, and why each other one is skipped. In order: a duplicate, a key the hub knows, a
+ * subject another submission holds, a held loop, then the caps.
+ */
 export function decide(input: DecideInput): Decision[] {
   const { loop, candidates, liveRunCount, startsToday } = input;
   const caps = [
@@ -72,6 +82,9 @@ export function decide(input: DecideInput): Decision[] {
     if (duplicate) return { action: "skip", subject, key, generation, reason: "duplicate subject in this tick" };
     const known = lookup(input.knownKeys, key);
     if (known) return { action: "skip", subject, key, generation, reason: existingReason(known.state) };
+    const locked = input.subjectLocks?.get(subject);
+    if (locked !== undefined) return { action: "skip", subject, key, generation, reason: locked };
+    if (input.held !== undefined) return { action: "skip", subject, key, generation, reason: `held by ${input.held.subject} (${input.held.outcome})` };
     const blocking = caps.find((c) => c.room - started <= 0);
     if (blocking) return { action: "skip", subject, key, generation, reason: `${blocking.name} reached` };
     started += 1;

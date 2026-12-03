@@ -82,6 +82,7 @@ graphloom hub service --refresh
 graphloom hub status
 graphloom hub doctor --task ./tasks/fix/task.yaml
 graphloom hub submit ./tasks/fix/task.yaml --key fix-14169
+graphloom hub submit ./tasks/fix/task.yaml --subject github:apache/skywalking-banyandb#14169
 graphloom hub submit ./tasks/fix/task.yaml --rehearsal --scenario operator
 graphloom hub list
 graphloom hub list --state blocked --state failed --since 3d
@@ -119,6 +120,9 @@ the same task twice deliberately creates two runs. The CLI always generates and
 prints a key **before its first request** unless `--key` supplies one, and reuses
 it after an uncertain response. A new invocation gets a new key. Raw API clients
 may omit a key, but cannot safely retry an uncertain unkeyed submission.
+`--subject <s>` names the work, so a second submission of it is refused while
+this one holds it ([§3.4](#34-one-submission-per-subject)); `--force-subject`
+overrides that.
 `--rehearsal` makes a rehearsal submission, whose run runs on stand-ins with no
 model calls ([§12](#12-rehearsal-submissions)). Before it queues anything, the
 hub runs the submission's preflight ([§3.3](#33-submit-preflight));
@@ -190,7 +194,9 @@ limit; default `512M`), its cgroup's `memory.max`, and `loopEvaluators` (1 to 8,
 `graphloom hub status [--json]` reads `GET /v1/health`: hub ID, socket, the running
 hub's GraphLoom version, the limit, occupied slots, per-state submission counts
 (and, apart, the rehearsal submissions' per-state counts, [§12](#12-rehearsal-submissions)),
-an `Exiting:` line per `exiting` submission ([§6.3](#63-the-launch-watchdog)), the archive index's size, and any fault, retention, monitoring or archive-index
+an `Exiting:` line per `exiting` submission ([§6.3](#63-the-launch-watchdog)), a `Loop held:` line per
+loop held by a run that ended badly ([loop design §8.1](design-loop.md#81-stop-the-line);
+`loops.held` in the JSON), the archive index's size, and any fault, retention, monitoring or archive-index
 error. It is the reachability check for scripts and agent skills: exit 0 when the
 hub answers without a fault, 1 when nothing answers on the socket, 3 when it
 answers with a persistence fault or is shutting down. A retention, monitoring or
@@ -322,6 +328,42 @@ refuses the unknown field; the CLI then runs the preflight itself against
 `POST /v1/doctor` with the same rules, and submits without the field.
 `--no-preflight` is for an operator who knows better (a check that fails for
 a reason the run does not meet); it prints `preflight: skipped`.
+
+### 3.4 One submission per subject
+
+A key dedups one submitter's retries; it does not stop two submitters (a hand
+`hub submit` and a loop, two loops whose profiles overlap) from running the same
+work at once. A submission may therefore carry a **subject**: `hub submit
+--subject <s>`, the submit route's `subject` field, and a loop's submissions,
+whose subject is the candidate's key ([loop design
+§7](design-loop.md#7-dedup-and-idempotency)). The hub treats it as an opaque
+string (one line, 1 to 256 bytes, no control character; anything else is `400`)
+and stores it with the submission (`subject`); it knows nothing of what it names.
+
+The hub refuses a new submission (`409`, `subject <s> is already held by
+submission <id> (<state>, key <key>)`) while another submission of the same
+subject is live (queued, starting, running, exiting, stopping, waiting, paused or
+blocked) or succeeded and not archived, that is not yet delivered or cleared. A
+failed or canceled submission, and an archived one, releases the subject. The
+check runs in the hub's serialized writer, after the key check (a retry with a
+known key returns its submission whatever holds the subject), and once more in
+the route before the preflight and the capture, so a refused submit costs no
+doctor run. `--force-subject` (`forceSubject: true`) is the operator's override:
+the submission is admitted beside the holder and records the subject, so later
+ones see it held. A rehearsal's subject is scoped apart from a real one's, as its
+key is (§12). `Hub.lookupSubject` answers the holder (the oldest live one); `hub
+list` shows a submission's `subject`.
+
+**Inference.** `hub submit` without `--subject` carries none, and no lock
+applies: nothing is inferred. A subject could only be read from the request text
+("Fix owner/repo#N.") or from a format the graph declares, and no graph declares
+one (a manifest's `loop` key names only its protocol and reads), so inferring
+would put a plugin's notion of its work into the CLI or the hub. The skills that
+submit an issue's task (graphloom-run, graphloom-hub) pass `--subject
+github:<owner>/<repo>#<n>`, the subject issue-fix's loop uses.
+
+**Out of scope.** A detached `graphloom run` outside the hub takes no lock and is
+not seen by it: the lock covers hub submissions only.
 
 ## 4. Submission inputs and durable state
 

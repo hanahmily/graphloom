@@ -113,4 +113,23 @@ export interface OpenHubOptions {
   /** Tests shrink the archive index's retention bounds. */
   archiveIndexBounds?: { entries: number; bytes: number };
 }
-export interface HubSubmitRequest { key?: string; requestDigest: string; input: HubInput; }
+export interface HubSubmitRequest {
+  key?: string; requestDigest: string; input: HubInput;
+  /** The submission's subject (docs/design-run-hub.md §3.4): refused while another submission holds it, unless `forceSubject`. */
+  subject?: string;
+  /** The operator's override of the subject lock: admitted beside the holder (the subject is still recorded). */
+  forceSubject?: boolean;
+}
+/** A submission refused because another submission holds its subject (docs/design-run-hub.md §3.4). */
+export class HubSubjectHeldError extends Error {
+  constructor(readonly subject: string, readonly holder: { id: string; runId: string; state: string; key?: string }) {
+    super(`subject ${subject} is already held by submission ${holder.id} (${holder.state}${holder.key !== undefined ? `, key ${holder.key}` : ""}): one submission per subject until it fails, is canceled or is archived; --force-subject submits anyway`);
+    this.name = "HubSubjectHeldError";
+  }
+}
+/** The longest subject the hub records, in bytes. */
+export const HUB_SUBJECT_MAX_BYTES = 256;
+/** A subject: non-empty, at most 256 bytes, no control character. */
+export function validSubject(value: unknown): value is string {
+  return typeof value === "string" && value !== "" && Buffer.byteLength(value) <= HUB_SUBJECT_MAX_BYTES && !/[\u0000-\u001f\u007f]/.test(value);
+}

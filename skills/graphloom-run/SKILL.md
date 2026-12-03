@@ -187,7 +187,8 @@ graphloom hub status
 ```
 
 Exit 0 (healthy): submit as graphloom-hub section 2 says
-(`graphloom hub submit task.yaml --key <name>`, the submission id recorded in
+(`graphloom hub submit task.yaml --key <name>`, with `--subject
+github:<owner>/<repo>#<n>` for an issue, the submission id recorded in
 `.graphloom-watch/submission`), tell the user the submission id, run id and
 queue state, and continue with section 5. Never start the hub yourself.
 Start directly instead, as below, when it is unreachable (exit 1, `cannot

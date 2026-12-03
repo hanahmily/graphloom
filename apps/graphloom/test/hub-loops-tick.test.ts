@@ -404,6 +404,9 @@ describe("unpark", () => {
     expect(JSON.parse(await readFile(path.join(w.dir, "state.json"), "utf8")).generations).toEqual({});
     await w.env.service.hub.cancel(run.id, { commandId: "c" });
     expect(await w.loops.unpark("nightly", "a")).toEqual({ name: "nightly", subject: "a", previousKey: "loop:nightly:a:0", key: "loop:nightly:a:1", generation: 1 });
+    // The canceled run stopped the line (docs/design-loop.md section 8.1), and the unpark does not lift that: only a release does.
+    expect((await w.tick()).decisions).toEqual([{ subject: "a", action: "skip", key: "loop:nightly:a:1", generation: 1, reason: "held by a (canceled)" }]);
+    await w.loops.release("nightly", "tester");
     expect((await w.tick()).decisions).toEqual([{ subject: "a", action: "start", key: "loop:nightly:a:1", generation: 1 }]);
     // The writer lock was released: another writer can open the store.
     await (await LoopStore.open(w.dir)).close();

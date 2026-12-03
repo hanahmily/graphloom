@@ -3,6 +3,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { open, realpath } from "node:fs/promises";
+import { userInfo } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { IntakeError } from "@graphloom/controller";
@@ -11,7 +12,7 @@ import { createChildPluginHost, type PluginHost } from "@graphloom/plugin-host";
 import { LoopReplyError, validateLoopManifest, type LoopCandidatesInput, type LoopManifest } from "@graphloom/sdk";
 import { hubPaths } from "./hub-config.js";
 import { hubRequest } from "./hub-client.js";
-import { type DisableAllReply, type LoopAddReply, type LoopDecisionsReply, type LoopRemoveReply, type LoopStatusReply, type LoopSummary, type LoopUnparkReply, type TickReport, type TickStatusReply } from "./hub-loops.js";
+import { type DisableAllReply, type LoopAddReply, type LoopDecisionsReply, type LoopHeld, type LoopReleaseReply, type LoopRemoveReply, type LoopStatusReply, type LoopSummary, type LoopUnparkReply, type TickReport, type TickStatusReply } from "./hub-loops.js";
 import { confinedHookLauncher, defaultConfinementProbe, type ConfinementProbe } from "./loop-confine.js";
 import { createLoopReadHost, type LoopReadHost } from "./loop-read-host.js";
 import { loadRunnerConfig, RUNNER_CONFIG_ENV, type RunnerConfig } from "./runner-config.js";
@@ -29,9 +30,10 @@ export const LOOP_USAGE = [
   "graphloom loop tick <name> [--dry-run] [--socket <path>] [--json]",
   "graphloom loop decisions <name> [--limit <n>] [--socket <path>] [--json]",
   "graphloom loop unpark <name> <subject> [--socket <path>] [--json]",
+  "graphloom loop release <name> [--socket <path>] [--json]",
 ];
 
-const HUB_SUBCOMMANDS = ["add", "list", "status", "rm", "enable", "disable", "tick", "decisions", "unpark"];
+const HUB_SUBCOMMANDS = ["add", "list", "status", "rm", "enable", "disable", "tick", "decisions", "unpark", "release"];
 /** How `loop tick` waits for the hub's answer: it polls the tick's route and gives up after a minute. */
 export interface LoopCliTiming { pollMs: number; timeoutMs: number }
 const DEFAULT_TIMING: LoopCliTiming = { pollMs: 500, timeoutMs: 60_000 };
@@ -189,6 +191,14 @@ const LOOP_HELP = [
   "10). unpark bumps a subject's generation so its next run key is new: it is refused while the subject's current run is live",
   "(queued, running or waiting) and for a subject the loop never recorded; the next tick may then start it again.",
   "",
+  "Stop the line: when a run the loop started becomes blocked or ends failed or canceled (a memory kill included; succeeded and",
+  "succeeded (skipped) are success), the loop is held: its ticks still run and record each candidate as \"held by <subject>",
+  "(<outcome>)\", but it starts nothing until release <name>, which records who released it and when and acknowledges every",
+  "run that had ended badly by then. The hold is kept in the loop's state.json, so it survives a hub restart; enable, disable",
+  "and unpark do not lift it. status, list and decisions show it, and so does hub status. A loop's submissions carry their",
+  "subject (the candidate's key): the hub runs one submission per subject, so a candidate whose subject another submission",
+  "holds (a hand hub submit --subject, another loop) is skipped as \"held by <submission> (<state>)\", which does not hold the loop.",
+  "",
   "evaluate runs the hook (the manifest's loop key names the reads it may ask for, run with the runner config's read token) in a",
   "sandbox with no network, no home and no credentials, and prints the candidates it found. It refuses to run where the sandbox",
   "(bubblewrap) is not available. Exits 0 candidates (or a replay that reproduced), 1 the evaluator could not run (usage, a bundle",
@@ -291,6 +301,10 @@ async function loopHubCommand(argv: string[], out: (line: string) => void, err: 
     } else if (sub === "decisions") {
       const reply = await hubRequest<LoopDecisionsReply>("GET", `/v1/loops/${encodeURIComponent(name)}/decisions${limit !== undefined ? `?limit=${limit}` : ""}`, undefined, socket);
       out(json ? JSON.stringify(reply) : reply.entries.length === 0 ? "no decisions logged" : reply.entries.map((e) => formatLogEntry(e as Partial<TickReport> & { at?: string })).join("\n"));
+    } else if (sub === "release") {
+      const reply = await hubRequest<LoopReleaseReply>("POST", `/v1/loops/${encodeURIComponent(name)}/release`, { by: operatorName() }, socket);
+      out(json ? JSON.stringify(reply) : [`released loop ${reply.name}: it was held by ${reply.released.subject} (${reply.released.outcome}, ${reply.released.key}); released by ${reply.by} at ${reply.at}`,
+        ...reply.acknowledged.map((a) => `acknowledged with it: ${a.key} (${a.outcome})`)].join("\n"));
     } else if (sub === "unpark") {
       const reply = await hubRequest<LoopUnparkReply>("POST", `/v1/loops/${encodeURIComponent(name)}/unpark`, { subject: operands[1] }, socket);
       out(json ? JSON.stringify(reply) : `unparked ${reply.subject} in loop ${reply.name}: generation ${reply.generation}, the next run key is ${reply.key} (was ${reply.previousKey})${(reply.warnings ?? []).map((w) => `\nwarning: ${w}`).join("")}`);
@@ -312,10 +326,20 @@ function formatDisableAll(r: DisableAllReply): string {
   return lines.join("\n");
 }
 
+/** Who runs `loop release`: the user's login name, recorded with the release. */
+function operatorName(): string {
+  try { return userInfo().username || "operator"; } catch { return "operator"; }
+}
+
+/** A hold as one phrase. */
+function heldText(h: LoopHeld): string {
+  return `HELD by ${h.subject} (${h.outcome})${h.recorded ? "" : " [recorded at the next tick]"}`;
+}
+
 function formatLoopList(loops: LoopSummary[]): string {
   if (loops.length === 0) return "no loops";
   return loops.map((l) => (l.complete
-    ? `${l.name}  ${l.graph}/${l.profile}  every ${l.every}  ${l.enabled ? `enabled (${l.mode})` : "disabled"}  ${l.definitionDigest.slice(0, 12)}`
+    ? `${l.name}  ${l.graph}/${l.profile}  every ${l.every}  ${l.enabled ? `enabled (${l.mode})` : "disabled"}  ${l.definitionDigest.slice(0, 12)}${l.held !== undefined ? `  ${heldText(l.held)}` : ""}`
     : `${l.name}  incomplete: ${l.reason} (graphloom loop add <file> --replace repairs it, graphloom loop rm ${l.name} removes it)`)).join("\n");
 }
 
@@ -329,6 +353,7 @@ function formatOutcome(result: TickReport["result"], decisions: TickReport["deci
 
 function formatTick(name: string, t: TickReport): string {
   const lines = [`${t.dryRun ? "dry-run tick" : t.rehearsal === true ? "rehearsal tick" : "tick"} ${t.tickId} of loop ${name} at ${t.now}: ${formatOutcome(t.result, t.decisions)}`];
+  if (t.held !== undefined) lines.push(`the loop is held by ${t.held.subject} (${t.held.outcome}): it starts nothing until graphloom loop release ${name}`);
   if (t.bundleDigest !== undefined) lines.push(`bundle version ${t.version}, manifest ${t.bundleDigest.slice(0, 12)}`);
   if (t.detail !== undefined) lines.push(`bundle: ${t.detail}`);
   for (const d of t.decisions) lines.push(`  ${d.action === "start" ? (t.dryRun ? "would start" : "started    ") : "skip       "} ${d.subject} (${d.key})${d.reason !== undefined ? `: ${d.reason}` : ""}`);
@@ -341,7 +366,7 @@ function formatTick(name: string, t: TickReport): string {
 
 function formatLogEntry(e: Partial<TickReport> & { at?: string; candidates?: number }): string {
   const decisions = e.decisions ?? [];
-  const head = `${e.at ?? "?"} ${e.tickId ?? "?"}${e.dryRun === true ? " (dry run)" : e.rehearsal === true ? " (rehearsal)" : ""}: ${e.result !== undefined ? formatOutcome(e.result, decisions) : "unreadable entry"}`;
+  const head = `${e.at ?? "?"} ${e.tickId ?? "?"}${e.dryRun === true ? " (dry run)" : e.rehearsal === true ? " (rehearsal)" : ""}: ${e.result !== undefined ? formatOutcome(e.result, decisions) : "unreadable entry"}${e.held !== undefined ? `; held by ${e.held.subject} (${e.held.outcome})` : ""}`;
   return [head, ...decisions.map((d) => `    ${d.action} ${d.subject}${d.reason !== undefined ? `: ${d.reason}` : ""}`)].join("\n");
 }
 
@@ -349,6 +374,8 @@ function formatLoopStatus(l: LoopStatusReply): string {
   if (!l.complete) return `loop ${l.name}: incomplete: ${l.reason}\nrepair it with graphloom loop add <file> --replace, or remove it with graphloom loop rm ${l.name}`;
   const lines = [
     `loop ${l.name}: ${l.enabled ? "enabled" : "disabled"} (${l.mode})`,
+    ...(l.held !== undefined ? [`${heldText(l.held)}: ${l.held.key}${l.held.submissionId !== undefined ? `, submission ${l.held.submissionId}` : ""}, run ${l.held.runId}${l.held.at !== undefined ? `, since ${l.held.at}` : ""}; it starts nothing until graphloom loop release ${l.name}`] : []),
+    ...(l.lastRelease !== undefined ? [`last released by ${l.lastRelease.by} at ${l.lastRelease.at} (it was held by ${l.lastRelease.hold.subject} (${l.lastRelease.hold.outcome}))`] : []),
     `graph ${l.graph}, profile ${l.profile} (digest ${l.profileDigest.slice(0, 12)}), every ${l.every}`,
     `definition ${l.definitionDigest.slice(0, 12)} from ${l.source}, captured ${l.capturedAt}`,
     `plugin link ${l.pluginLink}`,

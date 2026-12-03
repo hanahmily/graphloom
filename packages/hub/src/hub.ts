@@ -5,13 +5,13 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { mkdir, readFile } from "node:fs/promises";
 import { HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT, STOP_OUTCOME } from "@graphloom/sdk";
-import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubLaunchWatchdog, HubWatchdogConfig, HubContinuation, HubKeyLookup, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubStatus, HubSubmission, RunOutcome } from "@graphloom/sdk";
+import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubLaunchWatchdog, HubWatchdogConfig, HubContinuation, HubKeyLookup, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubStatus, HubSubjectHolder, HubSubmission, RunOutcome } from "@graphloom/sdk";
 import { acquireHubLock } from "./lock.js";
 import { formatBytes, latestLaunchMemoryRecord, launchMemoryEnd, launchMemoryRecord, validLaunchMemory, type HubLaunchMemory } from "./memory.js";
 import { HubArchiveIndex } from "./archive.js";
 import { assertCapacity, durableWrite, HubStore, syncDirectory, validateConfig } from "./store.js";
 import type { HubSnapshot } from "./store.js";
-import type { HubDriver, HubSubmitRequest, OpenHubOptions } from "./types.js";
+import { HUB_SUBJECT_MAX_BYTES, HubSubjectHeldError, validSubject, type HubDriver, type HubSubmitRequest, type OpenHubOptions } from "./types.js";
 
 export const DEFAULT_HUB_CONFIG: HubConfig = {
   maxConcurrentRuns: 2,
@@ -161,11 +161,28 @@ export class Hub {
   lookupKey(key: string, rehearsal: boolean): HubKeyLookup | undefined {
     const scoped = rehearsal ? `${HUB_REHEARSAL_KEY_PREFIX}${key}` : key;
     const live = Object.values(this.snapshot.submissions).find((s) => s.key === scoped);
-    if (live) return { id: live.id, runId: live.runId, state: live.state, archived: false };
+    if (live) {
+      const label = submissionOutcome(live)?.label;
+      return { id: live.id, runId: live.runId, state: live.state, archived: false, ...(label !== undefined ? { outcome: label } : {}), ...((live.lastLaunchMemory?.oomKills ?? 0) > 0 ? { memoryKilled: true as const } : {}) };
+    }
     const tombstone = this.snapshot.tombstones.find((s) => s.key === scoped);
     if (!tombstone) return undefined;
     const entry = this.archiveIndex.get(tombstone.id);
-    return { id: tombstone.id, runId: tombstone.runId, archived: true, ...(entry ? { state: entry.state } : {}), ...(entry?.purgedAt !== undefined ? { purged: true as const } : {}) };
+    return {
+      id: tombstone.id, runId: tombstone.runId, archived: true, ...(entry ? { state: entry.state } : {}), ...(entry?.purgedAt !== undefined ? { purged: true as const } : {}),
+      ...(entry?.outcome !== undefined ? { outcome: entry.outcome.label } : {}), ...((entry?.lastLaunchMemory?.oomKills ?? 0) > 0 ? { memoryKilled: true as const } : {}),
+    };
+  }
+  /**
+   * The submission holding a subject (docs/design-run-hub.md §3.4), scoped as keys are (a rehearsal's subject lives apart from
+   * a real one's): one that is live (any state but failed, canceled and succeeded) or succeeded and not yet archived. A failed
+   * or canceled submission, and an archived one, releases its subject. Undefined when none holds it.
+   */
+  lookupSubject(subject: string, rehearsal: boolean): HubSubjectHolder | undefined {
+    const holder = Object.values(this.snapshot.submissions)
+      .filter((s) => s.subject === subject && (s.input.rehearsal !== undefined) === rehearsal && s.state !== "failed" && s.state !== "canceled")
+      .sort((a, b) => a.queueSequence - b.queueSequence)[0];
+    return holder === undefined ? undefined : { id: holder.id, runId: holder.runId, state: holder.state, ...(holder.key !== undefined ? { key: holder.key } : {}) };
   }
   /**
    * How many live (not yet succeeded, failed or canceled) submissions have a key starting with `prefix`, scoped as
@@ -227,6 +244,11 @@ export class Hub {
           return copy(existing);
         }
       }
+      // One submission per subject (§3.4), checked after the key: a retried submit returns its submission whatever holds the subject.
+      if (request.subject !== undefined && request.forceSubject !== true) {
+        const holder = this.lookupSubject(request.subject, request.input.rehearsal !== undefined);
+        if (holder) throw new HubSubjectHeldError(request.subject, holder);
+      }
       const id = `s-${randomUUID()}`;
       const directory = path.join(this.store.directory, "submissions", id);
       const { task, config, ...metadata } = request.input;
@@ -234,7 +256,7 @@ export class Hub {
       const submission: HubSubmission = {
         // A rehearsal's run carries the rehearsal run-ID prefix, so a plugin keeps its refs in the rehearsal namespace.
         id, runId: `${request.input.rehearsal !== undefined ? "rehearsal-" : ""}hub-${randomUUID()}`, hubId: this.snapshot.hubId, acceptedAt: this.stamp(), updatedAt: this.stamp(), requestDigest: request.requestDigest, contentDigest: canonicalDigest(request.input),
-        ...(request.key === undefined ? {} : { key: request.key }), input: stored, desiredAction: "execute", state: "queued", queueSequence: this.snapshot.sequence + 1,
+        ...(request.key === undefined ? {} : { key: request.key }), ...(request.subject === undefined ? {} : { subject: request.subject }), input: stored, desiredAction: "execute", state: "queued", queueSequence: this.snapshot.sequence + 1,
         generation: 0, automaticResumes: 0, retry: copy(this.snapshot.config.retry), failureRepeats: 0, progressRevision: 0, journalBytes: 0,
       };
       // Capacity rejection is an ordinary admission error, not a store fault.
@@ -919,6 +941,8 @@ function validateSubmit(request: HubSubmitRequest): void {
   if (!/^[a-f0-9]{64}$/.test(request.requestDigest)) throw new Error("requestDigest must be SHA-256");
   if (request.key !== undefined) bounded(request.key, "idempotency key", 256);
   if (request.key !== undefined && request.input?.rehearsal === undefined && request.key.startsWith(HUB_REHEARSAL_KEY_PREFIX)) throw new Error(`idempotency key prefix ${HUB_REHEARSAL_KEY_PREFIX} is reserved for rehearsal submissions`);
+  if (request.subject !== undefined && !validSubject(request.subject)) throw new Error(`invalid subject: one line of at most ${HUB_SUBJECT_MAX_BYTES} bytes with no control character`);
+  if (request.forceSubject !== undefined && (typeof request.forceSubject !== "boolean" || (request.forceSubject && request.subject === undefined))) throw new Error("forceSubject is a boolean and needs a subject");
   if (!request.input || typeof request.input !== "object") throw new Error("submission input is required");
   bounded(request.input.task, "task bytes", 2 * 1024 * 1024);
   if (request.input.config !== undefined) bounded(request.input.config, "config bytes", 2 * 1024 * 1024);
