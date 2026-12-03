@@ -173,6 +173,10 @@ describe("stop the line (docs/design-loop.md section 8.1)", () => {
     await w.tick();
     await w.end("loop:nightly:a:0", "canceled");
     await w.end("loop:nightly:b:0", "failed");
+    // A tick records both (the first holds the loop); the release still names the second.
+    w.state.next = cands("x");
+    expect(reasons((await w.tick()).decisions)).toEqual([["x", "held by a (canceled)"]]);
+    expect((await w.peek()).submissions["loop:nightly:b:0"]!.settled).toMatchObject({ outcome: "failed", bad: true });
     const released = await w.loops.release("nightly");
     expect(released.released).toMatchObject({ subject: "a", outcome: "canceled" });
     expect(released.acknowledged).toEqual([{ key: "loop:nightly:b:0", outcome: "failed" }]);

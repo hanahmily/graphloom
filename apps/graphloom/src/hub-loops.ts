@@ -1478,7 +1478,11 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           let released: LoopRelease;
           try { released = await store.release(who, at, outcomes.settled, outcomes.first); }
           catch (error) { if (error instanceof LoopStoreError) return bad(`loop ${name}: ${error.message}`, 409); throw error; }
-          const acknowledged = outcomes.settled.filter((o) => o.bad && o.key !== released.hold.key).map((o) => ({ key: o.key, outcome: o.outcome }));
+          // Every bad outcome the release acknowledges: those ticks recorded since the hold, and those found now.
+          const recorded = Object.values(state.submissions)
+            .filter((r) => r.settled?.bad === true && state.hold !== undefined && r.settled.at >= state.hold.at)
+            .map((r) => ({ key: r.key, outcome: r.settled!.outcome }));
+          const acknowledged = [...recorded, ...outcomes.settled.filter((o) => o.bad).map((o) => ({ key: o.key, outcome: o.outcome }))].filter((o) => o.key !== released.hold.key);
           return { name, released: released.hold, by: released.by, at: released.at, acknowledged };
         } finally { await store.close(); }
       });

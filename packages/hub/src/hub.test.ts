@@ -1495,6 +1495,7 @@ describe("the subject lock (docs/design-run-hub.md §3.4)", () => {
     await hub.tick();
     const next = await hub.submit(subjected("b", "s")) as HubSubmission;
     await expect(hub.resume(failing.id)).rejects.toThrow(`subject s is already held by submission ${next.id}`);
+    await expect(hub.pause(failing.id)).rejects.toThrow(`subject s is already held by submission ${next.id}`);
     expect(hub.inspect(failing.id).state).toBe("failed");
     await hub.cancel(next.id);
     for (let i = 0; i < 5 && hub.inspect(next.id).state !== "canceled"; i++) await hub.tick();
