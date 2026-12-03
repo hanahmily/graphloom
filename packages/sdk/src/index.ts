@@ -303,3 +303,4 @@ export {
 
 export type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopManifest, LoopRead, LoopReadResult, LoopReplyLimits } from "./loop.js";
 export { LoopReplyError, MAX_LOOP_MANIFEST_READS, validateLoopManifest, validateLoopReply } from "./loop.js";
+export { holdDirBelow, removeIn, writeNewFileIn, type HeldDir } from "./no-follow-dir.js";

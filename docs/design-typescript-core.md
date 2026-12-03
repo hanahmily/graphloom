@@ -537,7 +537,12 @@ the pod logs that name the cause. So each command gets a directory of its own,
   record's `artifacts` is `{ dir, files: [{ path, bytes, sha256, tail?, truncated? }], dropped? }`:
   each file's path relative to `dir`, its size and SHA-256, and, for text, its last 2 KiB (8 KiB of
   tails in all per command). A command that saved nothing has no `artifacts`. The files stay with the
-  run's state (deleted with the run) and are not copied anywhere else.
+  run's state (deleted with the run) and are not copied anywhere else. The artifact directory is
+  one a confined job writes, so the executor (which may run unconfined) opens `reports/<operation>/`
+  and the command's directory one component at a time without following a link, and reads, keeps
+  and removes only through them: a link an earlier job (or the command) left in their place is
+  refused, never followed. The docker wrapper's spec files under `docker/<operation>/` are written the
+  same way.
 - **Readable.** The tails reach the supervisor through `get_evidence` like the rest of the record;
   the whole files are on the host at the cited paths, for the operator, and the supervisor pages
   through them with `read_artifact` ([Reading cited artifacts](#reading-cited-artifacts)).
@@ -950,8 +955,10 @@ recorded as evidence that says so.
   timeout and at most 4 MiB of output read; the job's evidence (kind `other`,
   payload `diagnose`) records the argv, exit, duration and the last 32 KiB of
   stdout and 8 KiB of stderr, and cites the whole output in `artifacts` under
-  `<run state>/artifacts/reports/<operation>/diagnose.artifacts/`, which
-  `read_artifact` pages through.
+  `<run state>/diagnose/<operation>/`, which `read_artifact` pages through. It is
+  under the run's state directory, which no job writes (a confined job writes the
+  artifact directory), each directory opened and each file created without
+  following a link (`holdDirBelow`, `writeNewFileIn` in `@graphloom/sdk`).
 
 It is a job like any other: admitted by the controller, charged to `jobs`,
 recorded with its producer. It is always available, also to a run pinned before

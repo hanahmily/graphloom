@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -302,6 +302,36 @@ describe("command executor package", () => {
     );
     expect((result.evidence![0]!.payload as { command: CommandOutcome }).command.stdoutTail).toBe("/opt/codex/bin/codex /srv/codex-home");
     expect(() => commandBinding({ env: { GITHUB_TOKEN: "t" } })).toThrow('does not accept configuration "GITHUB_TOKEN"');
+  });
+});
+
+describe("links a job planted in the artifact directory", () => {
+  it("are never followed: nothing is created, read or removed outside it, at any level", async () => {
+    const outside = path.join(dir, "host");
+    for (const level of [["reports"], ["reports", "op-1"]]) {
+      await rm(ctx.artifactDir, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+      await mkdir(path.join(outside, "e2e.artifacts"), { recursive: true });
+      await writeFile(path.join(outside, "e2e.artifacts", "host-file"), "the operator's");
+      await mkdir(path.join(ctx.artifactDir, ...level.slice(0, -1)), { recursive: true });
+      // An earlier confined job left a link where the executor creates its directories.
+      await symlink(outside, path.join(ctx.artifactDir, ...level));
+      const run = executor.execute({ commands: [{ id: "e2e", argv: ["sh", "-c", "echo hi > \"$GRAPHLOOM_ARTIFACT_DIR/x\""] }] }, ctx);
+      await expect(run).rejects.toThrow(/is not a real directory/);
+      expect((await readdir(outside)).sort()).toEqual(["e2e.artifacts"]);
+      expect(await readdir(path.join(outside, "e2e.artifacts"))).toEqual(["host-file"]);
+    }
+  });
+
+  it("keeps nothing and removes nothing when the command swaps its directories for a link", async () => {
+    const outside = path.join(dir, "host");
+    await mkdir(path.join(outside, "e2e.artifacts"), { recursive: true });
+    await writeFile(path.join(outside, "e2e.artifacts", "host-file"), "the operator's");
+    // The command moves its own operation directory away and leaves a link to a host directory in its place.
+    const swap = `d=$(dirname "$GRAPHLOOM_ARTIFACT_DIR"); mv "$d" "$d.moved"; ln -s "${outside}" "$d"; exit 1`;
+    const [e2e] = outcomes(await executor.execute({ commands: [{ id: "e2e", argv: ["sh", "-c", swap] }] }, ctx));
+    expect(e2e!.artifacts).toMatchObject({ files: [], unreadable: expect.stringMatching(/is not a real directory/) });
+    expect(await readFile(path.join(outside, "e2e.artifacts", "host-file"), "utf8")).toBe("the operator's");
   });
 });
 

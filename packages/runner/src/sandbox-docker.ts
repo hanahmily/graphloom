@@ -4,11 +4,11 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile, open, access } from "node:fs/promises";
+import { mkdir, readFile, open, access } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { BUILTIN_COMMAND_EXECUTOR_ID, SCRATCH_MOUNT_PREFIX, pinJobExecutor, type DockerConfinement, type JobSpec } from "@graphloom/sdk";
+import { BUILTIN_COMMAND_EXECUTOR_ID, SCRATCH_MOUNT_PREFIX, holdDirBelow, pinJobExecutor, removeIn, writeNewFileIn, type DockerConfinement, type JobSpec } from "@graphloom/sdk";
 import { ensureRealDir, ensureRealDirBelow } from "./confine.js";
 import type { JobContext, JobEvidenceItem, JobResult, Runner } from "./types.js";
 
@@ -366,7 +366,10 @@ async function prepareDockerJob(job: JobSpec, declared: DockerConfinement, ctx: 
   const specWithEnv: DockerConfinement = { ...spec, env };
 
   const specDir = path.join(ctx.artifactDir, "docker", ctx.operationId);
-  await mkdir(specDir, { recursive: true });
+  // The artifact directory is one a confined job writes: the spec directory is opened without following a link one
+  // planted, so a spec is never written where a job could rewrite it before the wrapper reads it.
+  await mkdir(ctx.artifactDir, { recursive: true });
+  const specHeld = await holdDirBelow(ctx.artifactDir, ["docker", ctx.operationId], { create: true });
   const guards: Array<{ root: string; rel: string }> = [];
   for (const mount of [...spec.writable, ...spec.readOnly]) {
     if (mount.startsWith(SCRATCH_MOUNT_PREFIX) && ctx.scratchDir !== undefined) guards.push({ root: ctx.scratchDir, rel: mount.slice(SCRATCH_MOUNT_PREFIX.length) });
@@ -393,15 +396,18 @@ async function prepareDockerJob(job: JobSpec, declared: DockerConfinement, ctx: 
         ...containerIdentity(await daemonIsRootless(), process.getuid?.() ?? 0, process.getgid?.() ?? 0),
       });
     } catch (err) {
+      await specHeld.close();
       return { refusal: err instanceof Error ? err.message : String(err) };
     }
     const specFile = path.join(specDir, `${index}.json`);
     const runSpec: DockerRunSpec = { name, wallClockMs: spec.wallClockMs, args, guards, reportAt: args.indexOf("-w"), memory: spec.memory };
-    await writeFile(specFile, JSON.stringify(runSpec, null, 2), "utf8");
-    await rm(`${specFile}.end.json`, { force: true });
+    await removeIn(specHeld, `${index}.json`);
+    await writeNewFileIn(specHeld, `${index}.json`, JSON.stringify(runSpec, null, 2));
+    await removeIn(specHeld, `${index}.json.end.json`);
     specFiles.set(raw.id, specFile);
     rewritten.push({ ...(raw as object), argv: [process.execPath, DOCKER_RUN_MODULE, specFile] });
   }
+  await specHeld.close();
   return { job: { ...plain, input: { ...(input as object), commands: rewritten } }, names, originals, specFiles };
 }
 

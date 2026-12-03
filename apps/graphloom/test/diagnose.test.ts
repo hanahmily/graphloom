@@ -3,7 +3,7 @@
 
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -178,12 +178,28 @@ describe("the diagnostic executor on the run's own cluster and containers", () =
     expect(Buffer.byteLength(diagnose.stdoutTail as string)).toBeLessThanOrEqual(MAX_STDOUT_TAIL_BYTES);
     expect(diagnose.stdoutTail).toContain("the last line names the cause");
     // The whole output is kept in the run's artifacts and cited, so read_artifact pages past the tail.
-    expect(diagnose.artifacts).toMatchObject({ dir: path.join(stateDir, "artifacts", "reports", "op-9", "diagnose.artifacts"), files: [{ path: "stdout.txt", bytes: Buffer.byteLength(big) }] });
+    expect(diagnose.artifacts).toMatchObject({ dir: path.join(stateDir, "diagnose", "op-9"), files: [{ path: "stdout.txt", bytes: Buffer.byteLength(big) }] });
     const record = { ref: "ev-g1-3-aaaa", kind: "other" as const, payload: { diagnose } };
     const first = await readCitedArtifact(stateDir, record, "stdout.txt");
     expect(first).toMatchObject({ offset: 0, size: Buffer.byteLength(big), eof: false, text: "x".repeat(6000) });
     const last = await readCitedArtifact(stateDir, record, "stdout.txt", Buffer.byteLength(big) - 30);
     expect(last).toMatchObject({ eof: true, text: "\nthe last line names the cause\n".slice(-30) });
+  });
+
+  it("keeps its output only where no job writes, and never through a link", async () => {
+    // A confined job writes the run's artifact directory: links it planted there are never reached.
+    const { ctx, stateDir, root } = await runDirs();
+    const outside = path.join(root, "host");
+    await mkdir(outside);
+    await symlink(outside, path.join(stateDir, "artifacts", "reports"));
+    const kept = await run(fakeExec([]), { tool: "kubectl", verb: "get", resource: "pods" }, ctx);
+    expect(kept.diagnose.artifacts).toMatchObject({ dir: path.join(stateDir, "diagnose", "op-9"), files: [{ path: "stdout.txt" }] });
+    // And a link in its own place (no job can put one there) is refused, not followed.
+    const again = await runDirs();
+    await symlink(outside, path.join(again.stateDir, "diagnose"));
+    const refused = await run(fakeExec([]), { tool: "kubectl", verb: "get", resource: "pods" }, again.ctx);
+    expect(refused.diagnose.artifacts).toMatchObject({ files: [], unreadable: expect.stringMatching(/is not a real directory/) });
+    expect(await readdir(outside)).toEqual([]);
   });
 
   it("refuses a kubeconfig that could run code or reach another cluster, one outside the run, and a run with none", async () => {

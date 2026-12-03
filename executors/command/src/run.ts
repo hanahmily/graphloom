@@ -3,12 +3,16 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, rm, unlink } from "node:fs/promises";
 import path from "node:path";
 import {
   BUILTIN_COMMAND_EXECUTOR_ID,
   defineExecutor,
+  holdDirBelow,
+  removeIn,
   withoutRehearsalEnv,
+  type HeldDir,
   type ExecutorContext,
   type ExecutorDefinition,
   type ExecutorScope,
@@ -397,11 +401,19 @@ function describeFailure(o: CommandOutcome): string {
 
 async function runCommand(spec: CommandSpec, extraEnv: Record<string, string>, ctx: ExecutorContext): Promise<CommandOutcome> {
   const reportFile = path.join(ctx.artifactDir, "reports", ctx.operationId, `${spec.id}.out`);
-  await mkdir(path.dirname(reportFile), { recursive: true });
-  // Inside the run's artifact directory, which a confined job may write (bwrap binds it; the docker wrapper mounts it).
+  // Inside the run's artifact directory, which a confined job may write (bwrap binds it; the docker wrapper mounts it):
+  // each directory is opened without following a link an earlier job planted, so nothing is created or removed
+  // outside it (the executor may run unconfined).
   const artifactDir = path.join(ctx.artifactDir, "reports", ctx.operationId, `${spec.id}.artifacts`);
-  await rm(artifactDir, { recursive: true, force: true });
-  await mkdir(artifactDir, { recursive: true });
+  // The artifact directory itself is GraphLoom's (a job cannot replace it); what is below it is opened link-free.
+  await mkdir(ctx.artifactDir, { recursive: true });
+  const reports = await holdDirBelow(ctx.artifactDir, ["reports", ctx.operationId], { create: true });
+  try {
+    await removeIn(reports, `${spec.id}.artifacts`);
+    await (await holdDirBelow(ctx.artifactDir, ["reports", ctx.operationId, `${spec.id}.artifacts`], { create: true })).close();
+  } finally {
+    await reports.close();
+  }
   const started = Date.now();
   const stdout = new Tail(OUTPUT_TAIL_BYTES);
   const stderr = new Tail(OUTPUT_TAIL_BYTES);
@@ -495,8 +507,18 @@ async function runCommand(spec: CommandSpec, extraEnv: Record<string, string>, c
     });
   });
 
-  const report = await readTail(reportFile, REPORT_TAIL_BYTES);
-  const artifacts: CommandArtifacts | undefined = await keepArtifacts(artifactDir).catch((err: unknown) => ({
+  // Read through its directory as opened, never a link planted above it.
+  const report = await holdDirBelow(ctx.artifactDir, ["reports", ctx.operationId]).then(
+    async (held) => {
+      try {
+        return await readTail(`${held.path}/${spec.id}.out`, REPORT_TAIL_BYTES);
+      } finally {
+        await held.close();
+      }
+    },
+    () => undefined,
+  );
+  const artifacts: CommandArtifacts | undefined = await keepArtifacts(artifactDir, ctx.artifactDir, ["reports", ctx.operationId, `${spec.id}.artifacts`]).catch((err: unknown) => ({
     dir: artifactDir,
     files: [],
     unreadable: err instanceof Error ? err.message : String(err),
@@ -522,14 +544,31 @@ async function runCommand(spec: CommandSpec, extraEnv: Record<string, string>, c
  * MAX_ARTIFACT_FILES and MAX_ARTIFACT_BYTES, and everything else (the rest, links, sockets) is removed, so what
  * stays is what the evidence cites. Undefined, and the directory removed, when the command saved nothing.
  */
-async function keepArtifacts(dir: string): Promise<CommandArtifacts | undefined> {
+async function keepArtifacts(shown: string, artifactRoot: string, parts: string[]): Promise<CommandArtifacts | undefined> {
+  // The directories above it are opened without following a link the command (or an earlier job) planted: nothing
+  // is read or removed outside the run's artifact directory.
+  let parent: HeldDir;
+  try {
+    parent = await holdDirBelow(artifactRoot, parts.slice(0, -1));
+  } catch (err) {
+    return { dir: shown, files: [], unreadable: `${err instanceof Error ? err.message : String(err)}; nothing was kept` };
+  }
+  try {
+    return await keepArtifactsIn(`${parent.path}/${parts.at(-1)!}`, shown);
+  } finally {
+    await parent.close();
+  }
+}
+
+/** `keepArtifacts` on the artifact directory `dir` (named through its held parent), reported as `shown`. */
+async function keepArtifactsIn(dir: string, shown: string): Promise<CommandArtifacts | undefined> {
   // A command that replaced its directory with a link (or anything else) gets nothing kept, and nothing is read or
   // removed through the link: only the link itself goes.
   const root = await lstat(dir).catch(() => undefined);
   if (root === undefined) return undefined;
   if (!root.isDirectory()) {
     await unlink(dir).catch(() => undefined);
-    return { dir, files: [], unreadable: `the command replaced its artifact directory with ${root.isSymbolicLink() ? "a symbolic link" : "a file"}; nothing was kept` };
+    return { dir: shown, files: [], unreadable: `the command replaced its artifact directory with ${root.isSymbolicLink() ? "a symbolic link" : "a file"}; nothing was kept` };
   }
   const found: Array<{ rel: string; bytes: number }> = [];
   const drop: string[] = [];
@@ -585,7 +624,7 @@ async function keepArtifacts(dir: string): Promise<CommandArtifacts | undefined>
     await rm(path.join(dir, rel), { recursive: true, force: true }).catch(() => undefined);
   }
   const dropped = drop.length + dropDirs.length;
-  return { dir, files, ...(dropped > 0 ? { dropped } : {}) };
+  return { dir: shown, files, ...(dropped > 0 ? { dropped } : {}) };
 }
 
 async function digestFile(file: string): Promise<string> {
@@ -651,7 +690,8 @@ class Tail {
 }
 
 async function readTail(file: string, limit: number): Promise<{ text: string; truncated: boolean } | undefined> {
-  const handle = await open(file, "r").catch(() => undefined);
+  // Never through a link a command left in its place.
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => undefined);
   if (handle === undefined) return undefined;
   try {
     const { size } = await handle.stat();

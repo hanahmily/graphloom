@@ -31,10 +31,10 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { BUILTIN_DIAGNOSE_EXECUTOR_ID, defineExecutor, type ExecutorContext, type ExecutorDefinition, type ExecutorInputShape } from "@graphloom/sdk";
+import { BUILTIN_DIAGNOSE_EXECUTOR_ID, defineExecutor, holdDirBelow, writeNewFileIn, type HeldDir, type ExecutorContext, type ExecutorDefinition, type ExecutorInputShape } from "@graphloom/sdk";
 
 export const DIAGNOSE_EXECUTOR_VERSION = "1";
 
@@ -542,18 +542,24 @@ function refused(input: DiagnoseInput, reason: string, extra: Record<string, unk
 async function keepOutput(ctx: Pick<ExecutorContext, "artifactDir" | "operationId">, ran: ExecResult): Promise<Record<string, unknown>> {
   const outputs = [["stdout.txt", ran.stdout], ["stderr.txt", ran.stderr]].filter(([, text]) => text !== "") as Array<[string, string]>;
   if (outputs.length === 0) return {};
-  const dir = path.join(ctx.artifactDir, "reports", ctx.operationId, "diagnose.artifacts");
+  // Under the run's state directory, which no job may write (unlike its artifact directory, which confined jobs
+  // write): `<run state>/diagnose/<operation>/`, every component opened without following a link, every file new.
+  const stateDir = path.dirname(ctx.artifactDir);
+  const dir = path.join(stateDir, "diagnose", ctx.operationId);
+  let held: HeldDir | undefined;
   try {
-    await mkdir(dir, { recursive: true });
+    held = await holdDirBelow(stateDir, ["diagnose", ctx.operationId], { create: true });
     const files = [];
     for (const [name, text] of outputs) {
       const bytes = Buffer.from(text, "utf8");
-      await writeFile(path.join(dir, name), bytes, { mode: 0o644 });
+      await writeNewFileIn(held, name, bytes);
       files.push({ path: name, bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
     }
     return { artifacts: { dir, files } };
   } catch (err) {
     return { artifacts: { dir, files: [], unreadable: err instanceof Error ? err.message : String(err) } };
+  } finally {
+    await held?.close();
   }
 }
 
