@@ -443,6 +443,18 @@ describe("the loop's selection rules", () => {
     expect(skips(out.reply)).toEqual([[2, "umbrella: 2 sub-issues"]]);
   });
 
+  it("refuses, rather than cuts, more than 700 issues passing the filters: one past the cut could be what the rest wait for", () => {
+    const issues: RepoIssue[] = Array.from({ length: 701 }, (_, i) => ({ number: i + 1, createdAt: new Date(Date.UTC(2026, 9, 1) + i * 60_000).toISOString(), ...(i < 700 ? { blockedBy: [701] } : {}) }));
+    const out = play(profileWith({ ...LOOP, skipBlocked: true }), { issues });
+    expect(out.reply).toEqual({ refused: expect.stringMatching(/: 701 issues pass the loop's filters, more than the 700 the selection rules .* read in one tick; narrow loop\.labels or loop\.since$/) });
+    expect(out.reads.flat().map((r) => r.executor)).not.toContain("graphloom.github/list-issue-relations");
+    // Filtered down to 700, the rules read them all.
+    const narrowed = play(profileWith({ ...LOOP, skipBlocked: true, labels: { none: ["later"] } }), { issues: issues.map((i) => (i.number === 1 ? { ...i, labels: ["later"] } : i)) });
+    expect(narrowed.reads[2]).toHaveLength(7);
+    expect(picked(narrowed.reply)).toEqual([701]);
+    expect(skips(narrowed.reply)).toHaveLength(500);
+  });
+
   it("leaves out an issue closed between the listing and the relations read", () => {
     const out = play(profileWith({ ...LOOP, skipBlocked: true }), { issues: [{ number: 1, createdAt: day(1) }, { number: 2, createdAt: day(2) }] }, {
       alter: (id, output) => { if (id === "rel1") (output.items as Array<{ state: string }>)[0]!.state = "closed"; },

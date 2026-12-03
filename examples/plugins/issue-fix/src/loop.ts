@@ -55,8 +55,8 @@ interface Rules { blocked: boolean; umbrellas: boolean; milestones: boolean }
  * already started, so the rest follow on later ticks), each keyed `github:<owner>/<repo>#<n>` with the issue reference `owner/repo#N` as the one task argument.
  *
  * The selection rules (`skipBlocked`, `skipUmbrellas`, `milestones: "in-order"`; each off unless set, see {@link applyRules})
- * need one more round once the listing is complete: the relations of the oldest {@link MAX_RELATED} listed issues in
- * reads of {@link RELATION_CHUNK}, and, for the milestone rule, every milestone with its open issues. Since a round sees
+ * need one more round once the listing is complete: the relations of the listed issues in reads of {@link RELATION_CHUNK}
+ * (more than {@link MAX_RELATED} after the filters is refused), and, for the milestone rule, every milestone with its open issues. Since a round sees
  * only the round before it, the answer is built from those reads alone, in the listing's order (their items come in the
  * order asked). An issue a rule skips is returned in `skipped` with its reason, which the loop records as a skip decision.
  *
@@ -151,11 +151,14 @@ function listed(profile: Profile, loop: LoopSelection, rules: Rules, items: Issu
   const kept = select(loop, items);
   if (!rules.blocked && !rules.umbrellas && !rules.milestones) return { candidates: kept.slice(0, MAX_CANDIDATES).map((n) => candidate(profile, n)) };
   if (kept.length === 0) return { candidates: [] };
-  // Only the oldest MAX_RELATED are read; the rest wait for a later tick, as candidates past MAX_CANDIDATES do.
-  const related = kept.slice(0, MAX_RELATED);
+  // Refused, never cut: a skipped issue stays in the listing, so the oldest MAX_RELATED could be skipped on every tick
+  // and an issue past them (perhaps the very blocker that holds them) would never be read.
+  if (kept.length > MAX_RELATED) {
+    return { refused: `profile ${profile.name.replace(/[\r\n\0]+/g, " ").slice(0, 100)}: ${kept.length} issues pass the loop's filters, more than the ${MAX_RELATED} the selection rules (loop.skipBlocked, loop.skipUmbrellas, loop.milestones) read in one tick; narrow loop.labels or loop.since` };
+  }
   const reads: LoopRead[] = [];
-  for (let i = 0; i < related.length; i += RELATION_CHUNK) {
-    reads.push({ id: `rel${reads.length + 1}`, executor: LIST_ISSUE_RELATIONS, input: { owner: profile.issues.owner, repo: profile.issues.repo, numbers: related.slice(i, i + RELATION_CHUNK) } });
+  for (let i = 0; i < kept.length; i += RELATION_CHUNK) {
+    reads.push({ id: `rel${reads.length + 1}`, executor: LIST_ISSUE_RELATIONS, input: { owner: profile.issues.owner, repo: profile.issues.repo, numbers: kept.slice(i, i + RELATION_CHUNK) } });
   }
   if (rules.milestones) {
     reads.push({ id: "milestones", executor: LIST_MILESTONE_OPEN_ISSUES, input: { owner: profile.issues.owner, repo: profile.issues.repo, state: "all", sample: MILESTONE_SAMPLE, perPage: 100, maxPages: MILESTONE_PAGES } });

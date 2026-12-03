@@ -1099,8 +1099,10 @@ what a loop may read is visible to the operator.
 - **issue-fix selection rules (0.27.0):** with any of the profile's
   `loop.skipBlocked`, `loop.skipUmbrellas` or `loop.milestones: "in-order"`
   set, the round that has the complete listing replies `reads` instead of
-  candidates: `graphloom.github/list-issue-relations` for the oldest 700
-  listed issues in reads of 100 (`rel1`..`rel7`: each issue's state, creation
+  candidates: `graphloom.github/list-issue-relations` for the listed issues
+  (more than 700 after the filters is refused, never cut, since a skipped
+  issue stays listed and one past a cut could be what the rest wait for) in
+  reads of 100 (`rel1`..`rel7`: each issue's state, creation
   time, milestone, `blockedBy` and sub-issue count, one GraphQL query per read)
   and, for the milestone rule, `graphloom.github/list-milestone-open-issues`
   (`milestones`: every milestone with its due date, its open issue count and

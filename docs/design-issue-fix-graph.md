@@ -1969,8 +1969,8 @@ the loop records as a skip decision, so `loop decisions`, the tick file and
   issue; close or move that issue to release the next one.
 
 Reads. With any rule on, the round that has the complete listing reads
-`graphloom.github/list-issue-relations` for the oldest 700 listed issues, in
-reads of 100 issues (one GraphQL query each, `issue(number:)` per issue:
+`graphloom.github/list-issue-relations` for the listed issues that pass the
+filters, in reads of 100 issues (one GraphQL query each, `issue(number:)` per issue:
 state, creation time, milestone with due date, `blockedBy(first: 20)` with
 `totalCount` and each blocker's state, `subIssues` `totalCount`), and, with the
 milestone rule, `graphloom.github/list-milestone-open-issues` (one GraphQL query
@@ -1979,8 +1979,13 @@ issues' `totalCount` and five oldest numbers; GraphQL's milestone issues hold
 no pull requests, unlike REST's `open_issues`). The next round answers from
 those reads alone, in the listing's order, since a round sees only the round
 before it. That is at most four rounds and 13 reads (1 + 4 + 7 + 1) within the
-protocol's 5 rounds, 8 reads a round and 20 a tick; issues past the oldest 700
-wait for a later tick, as candidates past 500 do. Both reads run under the
+protocol's 5 rounds, 8 reads a round and 20 a tick. More than 700 issues
+passing the filters is refused (`N issues pass the loop's filters, more than
+the 700 the selection rules ... read in one tick; narrow loop.labels or
+loop.since`), never cut: a skipped issue stays in the listing, so the same
+oldest 700 could be skipped every tick while an issue past them, perhaps the
+blocker they wait for, is never read. At most 500 skipped issues are reported
+per tick, the oldest. Both reads run under the
 runner config's read token, and a rate-limited one defers the tick
 ([loop design §14.5](design-loop.md#145-rate-limits)). The rules fail closed: a
 failed or malformed read, a milestone listing of more than 300 milestones, or a
