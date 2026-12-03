@@ -511,9 +511,10 @@ export class Hub {
     const seen = this.watched.get(launch.id) ?? {};
     this.watched.set(launch.id, seen);
     let trip: Omit<HubLaunchWatchdog, "detectedAt"> | undefined;
-    // Counted on the wall clock from the durable record, so a hub restart does not start it over. A launch whose
-    // controller is gone has nothing left to stop, only its cleanup, which blocks it instead (tickInside).
-    if (config.ownerExitGraceMs > 0 && launch.runEndedAt !== undefined && !result.ownerGone && this.now() - Date.parse(launch.runEndedAt) >= config.ownerExitGraceMs) {
+    // Counted on the wall clock from the durable record, so a hub restart does not start it over. A launch with nothing
+    // left running (its owner gone, its cgroup empty) has nothing to stop, only its cleanup, which blocks it instead
+    // (tickInside). A cleared owner claim alone is not that: its process may still be alive.
+    if (config.ownerExitGraceMs > 0 && launch.runEndedAt !== undefined && !(result.ownerGone && result.execution !== "live") && this.now() - Date.parse(launch.runEndedAt) >= config.ownerExitGraceMs) {
       trip = { kind: "owner-outlived-run", detail: `the run is ${s.observation?.status ?? "final"} since ${launch.runEndedAt}, but its launch was still running ${duration(config.ownerExitGraceMs)} later (its controller did not exit); the hub killed the launch` };
     }
     const pressure = result.pressure;

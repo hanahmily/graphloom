@@ -1399,6 +1399,20 @@ describe("a launch whose run is final while its processes still exit (docs/desig
     expect(f.hub.inspect(s.id).launch).toBeUndefined();
   });
 
+  it("still stops a launch whose controller cleared its owner claim but whose process lives on", async () => {
+    const f = await fixture();
+    const s = await accepted(f.hub);
+    await f.hub.tick();
+    const launch = f.hub.inspect(s.id).launch!;
+    f.driver.executions.set(launch.id, { execution: "live", ownerGone: true, externalStopped: false, observation: stopped() });
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id).state).toBe("exiting");
+    f.advance(120_000);
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id).launch?.watchdog?.kind).toBe("owner-outlived-run");
+    expect(f.driver.stops).toEqual([launch.id]);
+  });
+
   it("leaves a launch that exits promptly as before: running, then settled, with no exiting record left", async () => {
     const f = await fixture();
     const s = await accepted(f.hub);
