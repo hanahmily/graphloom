@@ -144,8 +144,11 @@ The loop needs a list of candidate keys from somewhere, and listing needs forge
 vocabulary, so it is a bundle hook, a sibling of `prepareTask`:
 `loopCandidates({ profile, now }) -> { candidates: [{ key, taskArgs }] }`; the
 hook is pure, so `now` is an input (housekeeping needs it for its daily key).
-It lists by the profile's `loop` section only (assignee, labels, state) and does
-not judge delivery; that stays in the graph step. The hook reads nothing and has no network like `prepareTask`, so listing GitHub
+It lists by the profile's `loop` section only (assignee, labels, state, and
+issue-fix's optional selection rules: blocked issues, umbrella issues,
+milestones in order) and does not judge delivery; that stays in the graph step.
+A subject the section's rules hold back is returned as `skipped` with its
+reason, so `loop decisions` shows why it waits (section 14.2). The hook reads nothing and has no network like `prepareTask`, so listing GitHub
 issues needs a request and response protocol: the CLI performs the reads the
 hook requests, with the runner config's read token, and hands the results back.
 The protocol is section 14. The loop never sees the word
@@ -951,11 +954,12 @@ interface LoopCandidatesInput {
 type LoopCandidatesReply =
   | { refused: string }                              // profile or usage error, shown as is
   | { reads: LoopRead[] }                            // call me again with these results
-  | { candidates: LoopCandidate[] };
+  | { candidates: LoopCandidate[]; skipped?: LoopSkipped[] };
 
 interface LoopRead { id: string; executor: string; input: Record<string, unknown> }
 interface LoopReadResult { id: string; ok: boolean; output?: unknown; error?: string }
 interface LoopCandidate { key: string; taskArgs: string[]; observedState?: string }
+interface LoopSkipped { key: string; reason: string }
 ```
 
 - `key`: at most 200 characters from `[A-Za-z0-9:._#/@-]`, unique in the reply.
@@ -968,6 +972,18 @@ interface LoopCandidate { key: string; taskArgs: string[]; observedState?: strin
   `maxStartsPerTick`; the hook should return the oldest work first.
 - At most 500 candidates per reply. Beyond that, the reply is refused as
   malformed, so a profile that matches too much fails visibly.
+- `skipped` (optional, only beside `candidates`): subjects the hook looked at
+  and does not offer this tick, each with its reason, so an operator sees why
+  a subject waits. At most 500; `key` as a candidate's, unique, and never also
+  a candidate; `reason` one line of 1 to 512 characters. The engine records
+  each as a skip decision with that reason, after the candidates' decisions
+  (in the decision log, the tick file and `loop status`'s latest decision per
+  subject); it never starts one and it uses none of the caps. The bundle owns
+  what a reason says; the loop shows it as is. Being optional, it leaves
+  protocol 1 as it was: a hook that names no skips replies as before. An
+  evaluator older than this field refuses a reply that carries it as
+  malformed (a blocked tick naming `unknown property "skipped"`), so a bundle
+  that uses it needs this GraphLoom or later.
 
 ### 14.3 Reads
 
@@ -1080,6 +1096,30 @@ what a loop may read is visible to the operator.
   replies with them all, or refuses a listing that still is not complete. Candidates:
   pull requests dropped, `labels.any`/`none` and `since` applied, oldest first, key
   `github:<owner>/<repo>#<n>`, `taskArgs` the issue reference `owner/repo#N`.
+- **issue-fix selection rules (0.27.0):** with any of the profile's
+  `loop.skipBlocked`, `loop.skipUmbrellas` or `loop.milestones: "in-order"`
+  set, the round that has the complete listing replies `reads` instead of
+  candidates: `graphloom.github/list-issue-relations` for the oldest 700
+  listed issues in reads of 100 (`rel1`..`rel7`: each issue's state, creation
+  time, milestone, `blockedBy` and sub-issue count, one GraphQL query per read)
+  and, for the milestone rule, `graphloom.github/list-milestone-open-issues`
+  (`milestones`: every milestone with its due date, its open issue count and
+  its five oldest open issues). The next round answers from those reads alone,
+  in the listing's order:
+
+  ```json
+  { "candidates": [{ "key": "github:acme/app#44", "taskArgs": ["acme/app#44"] }],
+    "skipped": [
+      { "key": "github:acme/app#10", "reason": "blocked by #20 (open)" },
+      { "key": "github:acme/app#11", "reason": "umbrella: 15 sub-issues" },
+      { "key": "github:acme/app#42", "reason": "milestone M3 waits for M2 (open: #44, #41)" },
+      { "key": "github:acme/app#43", "reason": "no milestone: waits for M2 (open: #44, #41)" } ] }
+  ```
+
+  Four rounds and at most 13 reads with a wide listing, within the limits of
+  14.4; a failed, incomplete or malformed rules read throws (a blocked tick),
+  and a rate-limited one defers, so a rule never picks on a partial answer
+  ([issue-fix design](design-issue-fix-graph.md#looping-listing-built-in-0190-triage-built-in-0200)).
 - **Refusal:** a profile with no `loop.assignee` replies `{ refused: "profile
   <p> has no loop.assignee" }`.
 
@@ -1203,7 +1243,9 @@ SIGTERM and SIGINT close both hosts and exit 143 or 130.
   result-too-large, rate-limit deferral, each limit, `refused`.
 - Replay: a recorded transcript reproduces; a changed hook fails the replay.
 - Credentials: a hook that echoes its environment or input sees no token.
-- Issue-fix and janitor hooks against fake GitHub and no reads respectively.
+- Issue-fix and janitor hooks against fake GitHub and no reads respectively;
+  issue-fix's selection rules against the fake's `blockedBy`, sub-issues and
+  milestones, and the engine recording a hook's `skipped` as skip decisions.
 
 ## 15. Open items
 

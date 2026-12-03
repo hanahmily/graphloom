@@ -292,15 +292,19 @@ a merged pull request that only mentions the issue). Design:
 
 A profile may carry a `loop` section, and the plugin then answers
 `loopCandidates` for a [loop](../../../docs/design-loop.md) (the manifest's
-`loop` key declares protocol 1 and the one read it may ask for,
-`graphloom.github/list-issues`):
+`loop` key declares protocol 1 and the reads it may ask for,
+`graphloom.github/list-issues` and, since 0.27.0, `list-issue-relations` and
+`list-milestone-open-issues`):
 
 ```jsonc
 "loop": {
   "assignee": "hanahmily",   // required: a GitHub login; the loop runs only for this user's issues
   "state": "open",           // open (default), closed or all
   "labels": { "any": [], "none": ["wontfix", "needs-design"] },  // at least one of any (when non-empty); none of none
-  "since": "2026-11-01"      // optional: ignore issues created before this date or UTC instant
+  "since": "2026-11-01",     // optional: ignore issues created before this date or UTC instant
+  "skipBlocked": true,       // optional (0.27.0): skip an issue any open issue blocks ("blocked by")
+  "skipUmbrellas": true,     // optional (0.27.0): skip an issue that has sub-issues
+  "milestones": "in-order"   // optional (0.27.0): only the earliest milestone with an open issue supplies candidates
 }
 ```
 
@@ -319,6 +323,25 @@ issues and pull requests (pull requests count toward the 800; only a single
 `labels.any` label, or fewer open issues assigned to the user, narrows what
 GitHub lists; `since` and `labels.none` apply after listing) rather than cut it. Try it with
 `graphloom loop evaluate issue-fix --profile <file> --runner-config <file>`.
+
+The three selection rules (0.27.0) are each off unless set, so a profile
+without them behaves as before. A candidate passes every rule that is on:
+`skipBlocked` skips an issue with an open "blocked by" issue (a closed blocker
+does not count; it is picked again once its blockers close); `skipUmbrellas`
+skips an issue with sub-issues (its sub-issues are candidates themselves);
+`milestones: "in-order"` orders milestones by due date, then number, undated
+ones last, and lets only the earliest that still has any open issue (anyone's,
+eligible or not) supply candidates, oldest first, and issues with no milestone
+only once no milestone has an open issue. Each skipped issue is returned with
+its reason (`blocked by #20 (open)`, `umbrella: 15 sub-issues`, `milestone M2
+waits for M1 (open: #5, #7)`, `no milestone: waits for M1 (open: ...)`), which
+`graphloom loop decisions` and `loop status` show. The rules read each listed
+issue's relations (GraphQL, 100 issues a read) and the milestones with their
+open issues; a failed read blocks the tick rather than picking. Design:
+[selection rules](../../../docs/design-issue-fix-graph.md#looping-listing-built-in-0190-triage-built-in-0200).
+After upgrading, a loop added over an earlier version needs `graphloom loop add
+<file> --replace`, since the manifest's reads changed.
+
 The graph step that makes a loop safe, [Triage](#triage-0200), is described next.
 
 ## Test-first fixes of behavioral findings (0.18.0)

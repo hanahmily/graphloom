@@ -50,6 +50,23 @@ describe("tickDecisions", () => {
     expect(asked).toEqual(["loop:L:a:0"]);
   });
 
+  it("records each subject the hook skipped as a skip with its reason, after the candidates, using none of the caps", () => {
+    const asked: string[] = [];
+    const result = tickDecisions(input({
+      limits: { maxStartsPerTick: 1 },
+      generations: { c: 3 },
+      outcome: { kind: "candidates", candidates: [cand("a")], skipped: [{ key: "b", reason: "blocked by #20 (open)" }, { key: "c", reason: "umbrella: 15 sub-issues" }, { key: "a", reason: "ignored: also a candidate" }, { key: "b", reason: "ignored: twice" }] },
+      lookup: (key) => { asked.push(key); return undefined; },
+    }));
+    expect(result).toEqual({ kind: "decided", decisions: [
+      { action: "start", subject: "a", key: "loop:L:a:0", generation: 0, taskArgs: ["arg-a"] },
+      { action: "skip", subject: "b", key: "loop:L:b:0", generation: 0, reason: "blocked by #20 (open)" },
+      { action: "skip", subject: "c", key: "loop:L:c:3", generation: 3, reason: "umbrella: 15 sub-issues" },
+    ] });
+    // A skipped subject is not looked up: nothing about it can start.
+    expect(asked).toEqual(["loop:L:a:0"]);
+  });
+
   it("looks a key up with the subject's current generation", () => {
     const asked: string[] = [];
     const result = tickDecisions(input({ generations: { a: 2 }, lookup: (key) => { asked.push(key); return key === "loop:L:a:1" ? { state: "failed", archived: false } : undefined; } }));

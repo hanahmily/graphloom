@@ -1034,6 +1034,167 @@ export const listIssueClosingPulls = defineExecutor<ListCommentsInput, JobOutput
   },
 });
 
+// Issue dependencies ("blocked by") and sub-issues exist only in GraphQL (`Issue.blockedBy`, `Issue.subIssues`).
+/** Issues one `list-issue-relations` read covers: one GraphQL query of that many aliased `issue` fields. */
+export const MAX_RELATION_ISSUES = 100;
+/** Blockers listed per issue; `blockedBy.total` counts them all, so a caller knows when the list is cut. */
+export const MAX_BLOCKERS_LISTED = 20;
+const RELATION_FIELDS = `number state createdAt
+      milestone { number title dueOn }
+      blockedBy(first: ${MAX_BLOCKERS_LISTED}) { totalCount nodes { number state repository { nameWithOwner } } }
+      subIssues(first: 1) { totalCount }`;
+
+/** The query for `count` issues: variables `$n0`..`$n<count-1>`, each the number of the issue aliased `i<k>`. */
+function relationsQuery(count: number): string {
+  const variables = Array.from({ length: count }, (_, i) => `$n${i}: Int!`).join(", ");
+  const fields = Array.from({ length: count }, (_, i) => `    i${i}: issue(number: $n${i}) { ${RELATION_FIELDS} }`).join("\n");
+  return `query($owner: String!, $name: String!, ${variables}) {\n  repository(owner: $owner, name: $name) {\n${fields}\n  }\n}`;
+}
+
+interface RelationsInput extends RepoInput {
+  numbers: number[];
+}
+
+interface RawRelationIssue {
+  number?: number;
+  state?: string;
+  createdAt?: string | null;
+  milestone?: { number?: number; title?: string; dueOn?: string | null } | null;
+  blockedBy?: { totalCount?: number; nodes?: ({ number?: number; state?: string; repository?: { nameWithOwner?: string } | null } | null)[] } | null;
+  subIssues?: { totalCount?: number } | null;
+}
+
+/**
+ * The relations of up to {@link MAX_RELATION_ISSUES} issues of one repository in one GraphQL query: each issue's state,
+ * creation time and milestone (with its due date), the issues it is blocked by (`blockedBy`: their total, and the first
+ * {@link MAX_BLOCKERS_LISTED} with number, repository and state) and how many sub-issues it has. Items come in the order
+ * of `numbers`. An issue that does not exist fails the read (GitHub answers the whole query with an error), so a caller
+ * never decides on a partial answer.
+ */
+export const listIssueRelations = defineExecutor<RelationsInput, JobOutput>({
+  id: "graphloom.github/list-issue-relations",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...readShape(["numbers"], { numbers: { type: "array", minItems: 1, maxItems: MAX_RELATION_ISSUES, uniqueItems: true, items: NUMBER } }, { numbers: [1, 2] }),
+  inputSchema: (v): v is RelationsInput => {
+    if (!isRepoInput(v)) return false;
+    const numbers = field(v, "numbers");
+    return Array.isArray(numbers) && numbers.length > 0 && numbers.length <= MAX_RELATION_ISSUES && numbers.every(isPositiveInt) && new Set(numbers).size === numbers.length;
+  },
+  async execute(input, ctx) {
+    const query = { owner: input.owner, repo: input.repo, numbers: [...input.numbers] };
+    return runRead(ctx, "list-issue-relations", query, async (client) => {
+      const variables: Record<string, unknown> = { owner: input.owner, name: input.repo };
+      input.numbers.forEach((n, i) => { variables[`n${i}`] = n; });
+      const res = await githubGraphql<{ repository: Record<string, RawRelationIssue | null> | null }>(client, relationsQuery(input.numbers.length), variables);
+      const repository = res.data.repository;
+      if (repository === null || repository === undefined) throw new GitHubHttpError(`GitHub GraphQL returned 404: no repository ${input.owner}/${input.repo}`, 404);
+      const items = input.numbers.map((n, i) => {
+        const issue = repository[`i${i}`];
+        if (issue === null || issue === undefined) throw new GitHubHttpError(`GitHub GraphQL returned 404: no issue #${n} in ${input.owner}/${input.repo}`, 404);
+        const blockers = (issue.blockedBy?.nodes ?? []).flatMap((b) => (b === null || typeof b.number !== "number" ? [] : [{ number: b.number, repository: b.repository?.nameWithOwner ?? null, state: b.state === "CLOSED" ? "closed" : "open" }]));
+        const milestone = issue.milestone !== null && issue.milestone !== undefined && typeof issue.milestone.number === "number" ? { number: issue.milestone.number, title: issue.milestone.title ?? "", dueOn: issue.milestone.dueOn ?? null } : null;
+        return {
+          number: typeof issue.number === "number" ? issue.number : n,
+          state: issue.state === "CLOSED" ? "closed" : "open",
+          createdAt: issue.createdAt ?? null,
+          milestone,
+          blockedBy: { total: issue.blockedBy?.totalCount ?? blockers.length, items: blockers },
+          subIssues: { total: issue.subIssues?.totalCount ?? 0 },
+        };
+      });
+      return { summary: `read the relations of ${items.length} issues`, github: { items, rateLimit: res.rateLimit } };
+    });
+  },
+});
+
+/** Open issues sampled per milestone by `list-milestone-open-issues` (oldest first); `openIssues.total` counts them all. */
+export const MAX_MILESTONE_SAMPLE = 10;
+const MILESTONE_OPEN_ISSUES_QUERY = `query($owner: String!, $name: String!, $first: Int!, $after: String, $states: [MilestoneState!], $sample: Int!) {
+  repository(owner: $owner, name: $name) {
+    milestones(first: $first, after: $after, states: $states, orderBy: { field: NUMBER, direction: ASC }) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number title state dueOn
+        issues(states: [OPEN], first: $sample, orderBy: { field: CREATED_AT, direction: ASC }) { totalCount nodes { number } }
+      }
+    }
+  }
+}`;
+
+interface MilestoneOpenIssuesInput extends RepoInput {
+  state?: "open" | "closed" | "all";
+  sample?: number;
+  perPage?: number;
+  maxPages?: number;
+}
+
+interface RawMilestoneOpenIssues {
+  repository: {
+    milestones: {
+      pageInfo: { hasNextPage: boolean; endCursor: string | null };
+      nodes: ({ number?: number; title?: string; state?: string; dueOn?: string | null; issues?: { totalCount?: number; nodes?: ({ number?: number } | null)[] } | null } | null)[];
+    };
+  } | null;
+}
+
+/**
+ * A repository's milestones (`state`: open, closed or, the default, all) with their due dates and their open issues: how
+ * many (`openIssues.total`, issues only; pull requests are not counted) and the numbers of the oldest `sample` of them.
+ * GraphQL's milestone issue list, unlike REST's `open_issues`, holds no pull requests.
+ */
+export const listMilestoneOpenIssues = defineExecutor<MilestoneOpenIssuesInput, JobOutput>({
+  id: "graphloom.github/list-milestone-open-issues",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...readShape([], { state: STATE, sample: { type: "integer", minimum: 1, maximum: MAX_MILESTONE_SAMPLE }, perPage: PAGE_PROPERTIES.perPage, maxPages: PAGE_PROPERTIES.maxPages }, { state: "all", sample: 5 }),
+  inputSchema: (v): v is MilestoneOpenIssuesInput => {
+    if (!isRepoInput(v) || !optionalEnum(v, "state", ["open", "closed", "all"]) || field(v, "cursor") !== undefined || !isPageInput(v)) return false;
+    const sample = field(v, "sample");
+    return sample === undefined || (isPositiveInt(sample) && sample <= MAX_MILESTONE_SAMPLE);
+  },
+  async execute(input, ctx) {
+    const query = { owner: input.owner, repo: input.repo, state: input.state ?? "all", sample: input.sample ?? 5, perPage: input.perPage ?? 100 };
+    return runRead(ctx, "list-milestone-open-issues", query, async (client) => {
+      const maxPages = input.maxPages ?? 1;
+      const states = query.state === "all" ? ["OPEN", "CLOSED"] : [query.state.toUpperCase()];
+      const items: Array<{ number: number; title: string; state: "open" | "closed"; dueOn: string | null; openIssues: { total: number; sample: number[] } }> = [];
+      let cursor: string | null = null;
+      let pagesFetched = 0;
+      let rateLimit: RateLimitSnapshot = {};
+      let more = true;
+      while (more && pagesFetched < maxPages) {
+        const res: { data: RawMilestoneOpenIssues; rateLimit: RateLimitSnapshot } = await githubGraphql<RawMilestoneOpenIssues>(client, MILESTONE_OPEN_ISSUES_QUERY, {
+          owner: input.owner,
+          name: input.repo,
+          first: query.perPage,
+          after: cursor,
+          states,
+          sample: query.sample,
+        });
+        rateLimit = res.rateLimit;
+        const milestones = res.data.repository?.milestones;
+        if (milestones === undefined) throw new GitHubHttpError(`GitHub GraphQL returned 404: no repository ${input.owner}/${input.repo}`, 404);
+        for (const m of milestones.nodes) {
+          if (m === null || typeof m.number !== "number") continue;
+          const open = (m.issues?.nodes ?? []).flatMap((i) => (i === null || typeof i.number !== "number" ? [] : [i.number]));
+          items.push({ number: m.number, title: m.title ?? "", state: m.state === "CLOSED" ? "closed" : "open", dueOn: m.dueOn ?? null, openIssues: { total: m.issues?.totalCount ?? open.length, sample: open } });
+        }
+        pagesFetched += 1;
+        more = milestones.pageInfo.hasNextPage;
+        cursor = milestones.pageInfo.endCursor;
+      }
+      const page = { pagesFetched, perPage: query.perPage, complete: !more, nextCursor: more ? cursor : null };
+      return {
+        summary: `listed ${items.length} ${query.state} milestones with their open issues; ${page.complete ? "complete" : `more after cursor ${page.nextCursor}`}`,
+        github: { items, page, rateLimit },
+      };
+    });
+  },
+});
+
 export const listLabels = defineExecutor<RepoInput & PageInput, JobOutput>({
   id: "graphloom.github/list-labels",
   version: GITHUB_EXECUTOR_VERSION,
@@ -1584,6 +1745,8 @@ export const executors = [
   listIssueComments,
   listIssueTimeline,
   listIssueClosingPulls,
+  listIssueRelations,
+  listMilestoneOpenIssues,
   listLabels,
   listMilestones,
   listPullFiles,

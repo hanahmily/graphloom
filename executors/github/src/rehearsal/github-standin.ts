@@ -38,6 +38,8 @@ const READ_EXECUTOR_IDS = [
   "graphloom.github/list-issue-comments",
   "graphloom.github/list-issue-timeline",
   "graphloom.github/list-issue-closing-pulls",
+  "graphloom.github/list-issue-relations",
+  "graphloom.github/list-milestone-open-issues",
   "graphloom.github/list-labels",
   "graphloom.github/list-milestones",
   "graphloom.github/list-pull-files",

@@ -53,7 +53,7 @@ describe("the profile's loop section", () => {
   });
 
   it("accepts the documented section, with every field", () => {
-    const loop = { assignee: "hanahmily", state: "open", labels: { any: [], none: ["wontfix", "needs-design"] }, since: "2026-11-01" };
+    const loop = { assignee: "hanahmily", state: "open", labels: { any: [], none: ["wontfix", "needs-design"] }, since: "2026-11-01", skipBlocked: true, skipUmbrellas: false, milestones: "in-order" };
     expect(parseProfile(profileWith(loop)).loop).toEqual(loop);
     expect(parseProfile(profileWith(LOOP)).loop).toEqual(LOOP);
     expect(parseProfile(profileWith({ ...LOOP, since: "2026-11-01T08:30:00Z", state: "all", labels: { any: ["bug"] } })).loop?.state).toBe("all");
@@ -76,6 +76,10 @@ describe("the profile's loop section", () => {
       [{ ...LOOP, since: "2026-02-30" }, /loop\.since/],
       [{ ...LOOP, since: "2026-11-01T00:00:00+02:00" }, /loop\.since/],
       [{ ...LOOP, every: "1h" }, /loop\.every is not a loop setting/],
+      [{ ...LOOP, skipBlocked: "yes" }, /loop\.skipBlocked must be true or false/],
+      [{ ...LOOP, skipUmbrellas: 1 }, /loop\.skipUmbrellas must be true or false/],
+      [{ ...LOOP, milestones: "by-due-date" }, /loop\.milestones must be "in-order"/],
+      [{ ...LOOP, milestones: true }, /loop\.milestones must be "in-order"/],
       ["hanahmily", /loop must be an object/],
       [null, /loop must be an object/],
     ];
@@ -93,10 +97,10 @@ describe("the profile's loop section", () => {
 });
 
 describe("the manifest declares the hook's reads", () => {
-  it("lists exactly graphloom.github/list-issues at protocol 1, in package.json and the generated manifest", () => {
+  it("lists list-issues and the selection rules' two reads at protocol 1, in package.json and the generated manifest", () => {
     const manifest = JSON.parse(readFileSync(path.join(here, "..", "graphloom.manifest.json"), "utf8")) as { loop: unknown };
     const pkg = JSON.parse(readFileSync(path.join(here, "..", "package.json"), "utf8")) as { graphloom: { loop: unknown } };
-    expect(validateLoopManifest(manifest.loop)).toEqual({ protocol: 1, reads: ["graphloom.github/list-issues"] });
+    expect(validateLoopManifest(manifest.loop)).toEqual({ protocol: 1, reads: ["graphloom.github/list-issues", "graphloom.github/list-issue-relations", "graphloom.github/list-milestone-open-issues"] });
     expect(manifest.loop).toEqual(pkg.graphloom.loop);
   });
 });
@@ -209,5 +213,264 @@ describe("loopCandidates", () => {
     expect(JSON.stringify(drive(profile, [...issues].reverse()).reply)).toBe(a);
     expect(JSON.stringify(drive(profile, issues).reply)).toBe(a);
     expect(JSON.stringify(profile)).toBe(before);
+  });
+});
+
+/** A synthetic repository: issues (listed when open and assigned to the loop's assignee) and milestones, served as the three reads answer. */
+interface RepoIssue {
+  number: number;
+  createdAt: string;
+  state?: "open" | "closed";
+  assignee?: string;
+  labels?: string[];
+  milestone?: number;
+  blockedBy?: Array<number | { number: number; repository: string; state: "open" | "closed" }>;
+  /** The blocker count GitHub reports, when more than it lists. */
+  blockersTotal?: number;
+  subIssues?: number;
+}
+interface RepoMilestone { number: number; title: string; dueOn?: string | null; state?: "open" | "closed" }
+interface Repo { issues: RepoIssue[]; milestones?: RepoMilestone[] }
+
+const day = (d: number) => `2026-10-${String(d).padStart(2, "0")}T00:00:00Z`;
+
+/** Plays the evaluator against a synthetic repository; `fail` makes the named read ids fail, `alter` rewrites a read's output. */
+function play(profile: unknown, model: Repo, opts: { fail?: string[]; alter?: (id: string, output: Record<string, unknown>) => void } = {}) {
+  const reads: LoopRead[][] = [];
+  let results: LoopReadResult[] = [];
+  const state = (n: number) => model.issues.find((i) => i.number === n)?.state ?? "open";
+  for (let round = 0; round < 5; round++) {
+    const reply = loopCandidates({ protocol: 1, profile, now: NOW, round, results: structuredClone(results) });
+    validateLoopReply(reply, { maxReadsPerRound: 8, maxCandidates: 500 });
+    if (!("reads" in reply)) return { reply, reads, rounds: round + 1 };
+    reads.push(reply.reads);
+    results = reply.reads.map((r): LoopReadResult => {
+      if (opts.fail?.includes(r.id)) return { id: r.id, ok: false, error: `${r.id} boom` };
+      let github: Record<string, unknown>;
+      if (r.executor === "graphloom.github/list-issues") {
+        const listed = model.issues.filter((i) => (i.state ?? "open") === "open" && (i.assignee ?? "hanahmily") === r.input.assignee);
+        const perPage = r.input.perPage as number;
+        const first = r.input.cursor === undefined ? 1 : Number(r.input.cursor);
+        const maxPages = r.input.maxPages as number;
+        const items = listed.slice((first - 1) * perPage, (first - 1 + maxPages) * perPage).map((i) => ({ number: i.number, labels: i.labels ?? [], createdAt: i.createdAt }));
+        github = { items, page: { complete: (first - 1 + maxPages) * perPage >= listed.length } };
+      } else if (r.executor === "graphloom.github/list-issue-relations") {
+        github = {
+          items: (r.input.numbers as number[]).map((n) => {
+            const i = model.issues.find((x) => x.number === n)!;
+            const m = model.milestones?.find((x) => x.number === i.milestone);
+            const blockers = (i.blockedBy ?? []).map((b) => (typeof b === "number" ? { number: b, repository: `${owner}/${repo}`, state: state(b) } : b));
+            return { number: n, state: i.state ?? "open", createdAt: i.createdAt, milestone: m === undefined ? null : { number: m.number, title: m.title, dueOn: m.dueOn ?? null }, blockedBy: { total: i.blockersTotal ?? blockers.length, items: blockers }, subIssues: { total: i.subIssues ?? 0 } };
+          }),
+        };
+      } else if (r.executor === "graphloom.github/list-milestone-open-issues") {
+        github = {
+          items: (model.milestones ?? []).map((m) => {
+            const open = model.issues.filter((i) => i.milestone === m.number && (i.state ?? "open") === "open").sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.number - b.number));
+            return { number: m.number, title: m.title, state: m.state ?? "open", dueOn: m.dueOn ?? null, openIssues: { total: open.length, sample: open.slice(0, r.input.sample as number).map((i) => i.number) } };
+          }),
+          page: { complete: true },
+        };
+      } else throw new Error(`unexpected read ${r.executor}`);
+      opts.alter?.(r.id, github);
+      return { id: r.id, ok: true, output: { github } };
+    });
+  }
+  throw new Error("the hook never answered");
+}
+const keyOf = (n: number) => `github:${owner}/${repo}#${n}`;
+const picked = (r: LoopCandidatesReply) => candidates(r).map((c) => Number(c.key.split("#")[1]));
+const skips = (r: LoopCandidatesReply) => ("candidates" in r ? (r.skipped ?? []).map((s) => [Number(s.key.split("#")[1]), s.reason]) : []);
+
+describe("the loop's selection rules", () => {
+  const M = { M1: { number: 1, title: "M1", dueOn: "2026-12-08T00:00:00Z" }, M2: { number: 2, title: "M2", dueOn: "2026-12-10T00:00:00Z" }, M3: { number: 3, title: "M3", dueOn: "2026-12-11T00:00:00Z" } };
+  const rich: Repo = {
+    milestones: [M.M3, M.M1, M.M2],
+    issues: [
+      { number: 10, createdAt: day(1), blockedBy: [20] },
+      { number: 11, createdAt: day(2), subIssues: 15 },
+      { number: 12, createdAt: day(3), milestone: 2 },
+      { number: 13, createdAt: day(4) },
+      { number: 20, createdAt: day(5), assignee: "other", milestone: 1 },
+    ],
+  };
+
+  it("are off by default: a profile without them selects as before, with no further read and no skipped list", () => {
+    const { reply, reads, rounds } = play(profileWith(LOOP), rich);
+    expect(rounds).toBe(2);
+    expect(reads.flat().map((r) => r.executor)).toEqual(["graphloom.github/list-issues"]);
+    expect(reply).toEqual({ candidates: [10, 11, 12, 13].map((n) => ({ key: keyOf(n), taskArgs: [`${owner}/${repo}#${n}`] })) });
+    // Turned off explicitly, the same.
+    expect(play(profileWith({ ...LOOP, skipBlocked: false, skipUmbrellas: false }), rich).reply).toEqual(reply);
+  });
+
+  it("skipBlocked: an issue an open issue blocks is skipped, naming it; once its blockers close it is picked", () => {
+    const repoWith = (blockerState: "open" | "closed"): Repo => ({
+      issues: [
+        { number: 10, createdAt: day(1), blockedBy: [20, 21] },
+        { number: 11, createdAt: day(2), blockedBy: [21] },
+        { number: 12, createdAt: day(3) },
+        { number: 20, createdAt: day(4), assignee: "other", state: blockerState },
+        { number: 21, createdAt: day(5), assignee: "other", state: "closed" },
+      ],
+    });
+    const loop = profileWith({ ...LOOP, skipBlocked: true });
+    const blocked = play(loop, repoWith("open"));
+    expect(blocked.rounds).toBe(3);
+    expect(blocked.reads[1]).toEqual([{ id: "rel1", executor: "graphloom.github/list-issue-relations", input: { owner, repo, numbers: [10, 11, 12] } }]);
+    expect(picked(blocked.reply)).toEqual([11, 12]);
+    expect(skips(blocked.reply)).toEqual([[10, "blocked by #20 (open)"]]);
+    const freed = play(loop, repoWith("closed"));
+    expect(picked(freed.reply)).toEqual([10, 11, 12]);
+    expect("skipped" in freed.reply).toBe(false);
+  });
+
+  it("skipBlocked names a blocker in another repository by its reference, and skips when GitHub reports more blockers than it listed", () => {
+    const out = play(profileWith({ ...LOOP, skipBlocked: true }), { issues: [
+      { number: 10, createdAt: day(1), blockedBy: [{ number: 7, repository: "acme/other", state: "open" }, 20] },
+      { number: 11, createdAt: day(2), blockedBy: [{ number: 8, repository: "acme/other", state: "closed" }], blockersTotal: 25 },
+      { number: 20, createdAt: day(3), assignee: "other" },
+    ] });
+    expect(picked(out.reply)).toEqual([]);
+    expect(skips(out.reply)).toEqual([[10, "blocked by acme/other#7 (open), #20 (open)"], [11, "blocked by: 25 blockers, only 1 read (none of them open)"]]);
+  });
+
+  it("skipUmbrellas: an issue with sub-issues is skipped; its sub-issues are candidates in their own right", () => {
+    const out = play(profileWith({ ...LOOP, skipUmbrellas: true }), { issues: [
+      { number: 30, createdAt: day(1), subIssues: 15 },
+      { number: 31, createdAt: day(2) },
+      { number: 32, createdAt: day(3), subIssues: 1 },
+    ] });
+    expect(picked(out.reply)).toEqual([31]);
+    expect(skips(out.reply)).toEqual([[30, "umbrella: 15 sub-issues"], [32, "umbrella: 1 sub-issue"]]);
+  });
+
+  describe("milestones: in-order (strict)", () => {
+    const loop = profileWith({ ...LOOP, milestones: "in-order" });
+    const repoWith = (m1Open: boolean): Repo => ({
+      milestones: [M.M3, M.M2, M.M1],
+      issues: [
+        // M1's one open issue is not the loop's (another assignee): it still holds M2 and M3 back.
+        { number: 40, createdAt: day(1), milestone: 1, assignee: "other", state: m1Open ? "open" : "closed" },
+        { number: 41, createdAt: day(5), milestone: 2 },
+        { number: 44, createdAt: day(3), milestone: 2 },
+        { number: 42, createdAt: day(2), milestone: 3 },
+        { number: 43, createdAt: day(4) },
+      ],
+    });
+
+    it("while the earliest milestone has an open issue, even one the loop would not take, later milestones and unmilestoned issues wait", () => {
+      const out = play(loop, repoWith(true));
+      expect(out.reads[1]!.map((r) => [r.id, r.executor])).toEqual([["rel1", "graphloom.github/list-issue-relations"], ["milestones", "graphloom.github/list-milestone-open-issues"]]);
+      expect(out.reads[1]![1]!.input).toEqual({ owner, repo, state: "all", sample: 5, perPage: 100, maxPages: 3 });
+      expect(picked(out.reply)).toEqual([]);
+      expect(skips(out.reply)).toEqual([
+        [42, "milestone M3 waits for M1 (open: #40)"],
+        [44, "milestone M2 waits for M1 (open: #40)"],
+        [43, "no milestone: waits for M1 (open: #40)"],
+        [41, "milestone M2 waits for M1 (open: #40)"],
+      ]);
+    });
+
+    it("once every issue of the earliest milestone is closed, the next one's issues are picked, oldest first", () => {
+      const out = play(loop, repoWith(false));
+      expect(picked(out.reply)).toEqual([44, 41]);
+      expect(skips(out.reply)).toEqual([
+        [42, "milestone M3 waits for M2 (open: #44, #41)"],
+        [43, "no milestone: waits for M2 (open: #44, #41)"],
+      ]);
+    });
+
+    it("orders by due date, then number, an undated milestone last, and names a few open issues of a long one", () => {
+      const out = play(loop, {
+        milestones: [{ number: 1, title: "Someday" }, { number: 5, title: "Later", dueOn: "2026-12-20T00:00:00Z" }, { number: 7, title: "Soon B", dueOn: "2026-12-09T00:00:00Z" }, { number: 6, title: "Soon A", dueOn: "2026-12-09T00:00:00Z" }],
+        issues: [
+          { number: 50, createdAt: day(1), milestone: 1 },
+          { number: 51, createdAt: day(2), milestone: 5 },
+          { number: 52, createdAt: day(3), milestone: 7 },
+          ...Array.from({ length: 7 }, (_, i) => ({ number: 60 + i, createdAt: day(10 + i), milestone: 6, assignee: "other" })),
+        ],
+      });
+      expect(picked(out.reply)).toEqual([]);
+      expect(skips(out.reply)).toEqual([
+        [50, "milestone Someday waits for Soon A (open: #60, #61, #62, #63, #64 and 2 more)"],
+        [51, "milestone Later waits for Soon A (open: #60, #61, #62, #63, #64 and 2 more)"],
+        [52, "milestone Soon B waits for Soon A (open: #60, #61, #62, #63, #64 and 2 more)"],
+      ]);
+      // With every dated milestone done, the undated one is next.
+      const undated = play(loop, { milestones: [{ number: 1, title: "Someday" }, { number: 5, title: "Later", dueOn: "2026-12-20T00:00:00Z" }], issues: [{ number: 50, createdAt: day(1), milestone: 1 }, { number: 51, createdAt: day(2), milestone: 5, state: "closed" }] });
+      expect(picked(undated.reply)).toEqual([50]);
+    });
+
+    it("issues with no milestone are picked only when no milestone has an open issue (closed milestones count too)", () => {
+      const done = play(loop, { milestones: [M.M1, { ...M.M2, state: "closed" }], issues: [{ number: 40, createdAt: day(1), milestone: 1, state: "closed" }, { number: 43, createdAt: day(4) }, { number: 45, createdAt: day(2) }] });
+      expect(picked(done.reply)).toEqual([45, 43]);
+      const lingering = play(loop, { milestones: [M.M1, { ...M.M2, state: "closed" }], issues: [{ number: 41, createdAt: day(1), milestone: 2, assignee: "other" }, { number: 43, createdAt: day(4) }] });
+      expect(skips(lingering.reply)).toEqual([[43, "no milestone: waits for M2 (open: #41)"]]);
+      const none = play(loop, { issues: [{ number: 43, createdAt: day(4) }] });
+      expect(picked(none.reply)).toEqual([43]);
+    });
+  });
+
+  it("compose: a candidate passes every enabled rule, and a skip names each rule it fails", () => {
+    const out = play(profileWith({ ...LOOP, skipBlocked: true, skipUmbrellas: true, milestones: "in-order" }), {
+      milestones: [M.M1, M.M2],
+      issues: [
+        { number: 1, createdAt: day(1), milestone: 1, blockedBy: [2] },
+        { number: 2, createdAt: day(2), milestone: 1, assignee: "other" },
+        { number: 3, createdAt: day(3), milestone: 1, subIssues: 2 },
+        { number: 4, createdAt: day(4), milestone: 1 },
+        { number: 5, createdAt: day(5), milestone: 2, subIssues: 3, blockedBy: [2] },
+      ],
+    });
+    expect(picked(out.reply)).toEqual([4]);
+    expect(skips(out.reply)).toEqual([
+      [1, "blocked by #2 (open)"],
+      [3, "umbrella: 2 sub-issues"],
+      [5, "blocked by #2 (open); umbrella: 3 sub-issues; milestone M2 waits for M1 (open: #1, #2, #3, #4)"],
+    ]);
+  });
+
+  it("apply after the listing's own filters, and read relations in chunks of 100 after a wide listing, within the protocol's limits", () => {
+    const issues: RepoIssue[] = Array.from({ length: 250 }, (_, i) => ({ number: i + 1, createdAt: new Date(Date.UTC(2026, 9, 1) + i * 60_000).toISOString(), labels: i === 0 ? ["wontfix"] : [], ...(i === 1 ? { subIssues: 2 } : {}) }));
+    const out = play(profileWith({ ...LOOP, labels: { none: ["wontfix"] }, skipUmbrellas: true }), { issues });
+    expect(out.rounds).toBe(4);
+    expect(out.reads.map((r) => r.map((x) => x.id))).toEqual([["first"], ["wide1", "wide2", "wide3", "wide4"], ["rel1", "rel2", "rel3"]]);
+    expect(out.reads[2]!.map((r) => (r.input.numbers as number[]).length)).toEqual([100, 100, 49]);
+    expect(picked(out.reply)).toHaveLength(248);
+    expect(picked(out.reply)[0]).toBe(3);
+    // The wontfix issue is filtered as before, not reported as skipped; only a rule's skip is.
+    expect(skips(out.reply)).toEqual([[2, "umbrella: 2 sub-issues"]]);
+  });
+
+  it("leaves out an issue closed between the listing and the relations read", () => {
+    const out = play(profileWith({ ...LOOP, skipBlocked: true }), { issues: [{ number: 1, createdAt: day(1) }, { number: 2, createdAt: day(2) }] }, {
+      alter: (id, output) => { if (id === "rel1") (output.items as Array<{ state: string }>)[0]!.state = "closed"; },
+    });
+    expect(picked(out.reply)).toEqual([2]);
+  });
+
+  it("fails closed: a failed, incomplete or malformed rules read blocks the tick instead of picking", () => {
+    const loop = profileWith({ ...LOOP, skipBlocked: true, milestones: "in-order" });
+    expect(() => play(loop, rich, { fail: ["rel1"] })).toThrow(/reading issue relations failed \(rel1\): rel1 boom/);
+    expect(() => play(loop, rich, { fail: ["milestones"] })).toThrow(/reading milestones failed \(milestones\): milestones boom/);
+    expect(() => play(loop, rich, { alter: (id, o) => { if (id === "milestones") o.page = { complete: false }; } })).toThrow(/more than 300 milestones/);
+    expect(() => play(loop, rich, { alter: (id, o) => { if (id === "rel1") delete (o.items as Array<Record<string, unknown>>)[0]!.blockedBy; } })).toThrow(/malformed item/);
+    expect(() => play(loop, rich, { alter: (id, o) => { if (id === "milestones") delete o.items; } })).toThrow(/reading milestones returned no items/);
+    // Relations without the milestone read the profile's rule needs are no answer either.
+    expect(() => loopCandidates({ protocol: 1, profile: loop, now: NOW, round: 2, results: [{ id: "rel1", ok: true, output: { github: { items: [] } } }] })).toThrow(/milestone read is missing/);
+  });
+
+  it("skips, never picks, an issue whose milestone the milestone read does not list", () => {
+    const out = play(profileWith({ ...LOOP, milestones: "in-order" }), { milestones: [M.M1], issues: [{ number: 1, createdAt: day(1), milestone: 1 }] }, {
+      alter: (id, o) => { if (id === "rel1") (o.items as Array<Record<string, unknown>>)[0]!.milestone = { number: 9, title: "M9", dueOn: null }; },
+    });
+    expect(picked(out.reply)).toEqual([]);
+    expect(skips(out.reply)).toEqual([[1, "milestone M9 is not in the milestone listing"]]);
+  });
+
+  it("is deterministic: the same reads give the same reply", () => {
+    const loop = profileWith({ ...LOOP, skipBlocked: true, skipUmbrellas: true, milestones: "in-order" });
+    expect(JSON.stringify(play(loop, rich).reply)).toBe(JSON.stringify(play(loop, rich).reply));
   });
 });

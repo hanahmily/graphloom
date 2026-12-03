@@ -5,7 +5,7 @@ import { chmod, copyFile, lstat, mkdir, rm, symlink } from "node:fs/promises";
 import path from "node:path";
 import { formatBytes, HubContainmentUnavailable, type HubContainedResult, type HubContainedSpec } from "@graphloom/hub";
 import { validInstant, type EvaluateOutcome, type Transcript } from "@graphloom/loop";
-import type { LoopCandidate } from "@graphloom/sdk";
+import { MAX_LOOP_SKIP_REASON, type LoopCandidate, type LoopSkipped } from "@graphloom/sdk";
 import { DEFAULT_LOOP_EVALUATOR_MEMORY, DEFAULT_LOOP_EVALUATORS, type HubServiceConfig } from "./hub-config.js";
 import { hubRunEnvironment } from "./hub-environment.js";
 import type { LoopEvaluationRequest } from "./hub-loops.js";
@@ -104,6 +104,17 @@ function candidates(value: unknown): LoopCandidate[] {
   });
 }
 
+/** The skipped subjects of a successful run, checked: absent, or a bounded list of keys with one-line reasons. */
+function skippedOf(value: unknown): LoopSkipped[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > MAX_CANDIDATES) throw new Error(`the evaluator reported ${Array.isArray(value) ? value.length : "no"} skipped subjects (at most ${MAX_CANDIDATES})`);
+  return value.map((item): LoopSkipped => {
+    const s = item as { key?: unknown; reason?: unknown };
+    if (typeof s !== "object" || s === null || typeof s.key !== "string" || s.key === "" || typeof s.reason !== "string" || s.reason === "" || s.reason.length > MAX_LOOP_SKIP_REASON || /[\r\n\0]/.test(s.reason)) throw new Error("the evaluator reported a malformed skipped subject");
+    return { key: s.key, reason: s.reason };
+  });
+}
+
 /** What the child printed, as the evaluator's outcome. Throws when it is not one line of the protocol, or disagrees with its exit code. */
 export function parseEvaluatorResult(result: Pick<HubContainedResult, "exitCode" | "stdout" | "stderrTail">): EvaluateOutcome {
   const lines = result.stdout.split("\n").filter((line) => line.trim() !== "");
@@ -116,14 +127,17 @@ export function parseEvaluatorResult(result: Pick<HubContainedResult, "exitCode"
   if (typeof value !== "object" || value === null) throw new Error("the evaluator's output is not an object");
   const record = value as { outcome?: unknown; transcript?: unknown; error?: unknown };
   if (result.exitCode === LOOP_EXIT.failed) throw new Error(oneLine(typeof record.error === "string" ? record.error : result.stderrTail) || "the evaluator could not run");
-  const outcome = record.outcome as { kind?: unknown; candidates?: unknown; reason?: unknown; until?: unknown } | undefined;
+  const outcome = record.outcome as { kind?: unknown; candidates?: unknown; skipped?: unknown; reason?: unknown; until?: unknown } | undefined;
   const transcript = record.transcript as Transcript | undefined;
   if (typeof outcome !== "object" || outcome === null || typeof transcript !== "object" || transcript === null || transcript.protocol !== 1 || !Array.isArray(transcript.rounds)) throw new Error("the evaluator's output has no outcome and transcript");
   const expected = result.exitCode === LOOP_EXIT.ok ? "candidates" : result.exitCode === LOOP_EXIT.refused ? "refused" : result.exitCode === LOOP_EXIT.blocked ? "blocked" : result.exitCode === LOOP_EXIT.deferred ? "deferred" : undefined;
   if (expected === undefined) throw new Error(`the evaluator exited with ${result.exitCode}${result.stderrTail.trim() !== "" ? `: ${oneLine(result.stderrTail)}` : ""}`);
   if (outcome.kind !== expected) throw new Error(`the evaluator's outcome (${String(outcome.kind)}) does not match its exit code ${result.exitCode}`);
   const reason = typeof outcome.reason === "string" ? outcome.reason : "";
-  if (expected === "candidates") return { kind: "candidates", candidates: candidates(outcome.candidates), transcript };
+  if (expected === "candidates") {
+    const skipped = skippedOf(outcome.skipped);
+    return { kind: "candidates", candidates: candidates(outcome.candidates), ...(skipped !== undefined && skipped.length > 0 ? { skipped } : {}), transcript };
+  }
   if (expected === "deferred") {
     if (typeof outcome.until !== "string" || !validInstant(outcome.until)) throw new Error("the evaluator's deferred outcome has no valid until");
     return { kind: "deferred", until: outcome.until, reason, transcript };

@@ -144,6 +144,19 @@ describe("a dry-run tick on a real hub", () => {
     expect((await w.tick()).decisions).toEqual([{ subject: "b", action: "skip", key: "loop:nightly:b:0", generation: 0, reason: "maxLiveRuns reached" }]);
   });
 
+  it("records each subject the plugin skipped, with its reason, in the decisions, the log and loop status", async () => {
+    const w = await world({}, stub({ ...cands("a"), skipped: [{ key: "b", reason: "blocked by #20 (open)" }, { key: "c", reason: "milestone M2 waits for M1 (open: #5)" }] } as EvaluateOutcome));
+    const report = await w.tick();
+    expect(report.decisions).toEqual([
+      { subject: "a", action: "start", key: "loop:nightly:a:0", generation: 0 },
+      { subject: "b", action: "skip", key: "loop:nightly:b:0", generation: 0, reason: "blocked by #20 (open)" },
+      { subject: "c", action: "skip", key: "loop:nightly:c:0", generation: 0, reason: "milestone M2 waits for M1 (open: #5)" },
+    ]);
+    expect(JSON.parse((await readFile(path.join(w.dir, "decisions.ndjson"), "utf8")).trim())).toMatchObject({ candidates: 1, started: 1, skipped: 2 });
+    const status = (await w.loops.loopStatus("nightly")) as LoopStatus;
+    expect(JSON.stringify(status)).toContain("blocked by #20 (open)");
+  });
+
   it("skips a candidate whose run key is too long, and a duplicate subject", async () => {
     const long = "x".repeat(250);
     const w = await world({}, stub(cands(long, "a", "a")));

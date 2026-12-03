@@ -36,6 +36,16 @@ describe("evaluate replies", () => {
     expect(seen[1]!.now).toBe("2026-01-01T00:00:00.000Z");
   });
 
+  it("passes the hook's skipped subjects and reasons through beside the candidates, and keeps them in the transcript", async () => {
+    const reply = { candidates: [cand("a")], skipped: [{ key: "b", reason: "blocked by #20 (open)" }] };
+    const out = await run(scripted(reply));
+    expect(out).toEqual({ kind: "candidates", candidates: [cand("a")], skipped: [{ key: "b", reason: "blocked by #20 (open)" }], transcript: { protocol: 1, now: "2026-01-01T00:00:00.000Z", rounds: [{ round: 0, reads: [], results: [], reply }] } });
+    // An empty list is no list.
+    expect("skipped" in await run(scripted({ candidates: [], skipped: [] }))).toBe(false);
+    const bad = await run(scripted({ candidates: [], skipped: [{ key: "b", reason: "two\nlines" }] }));
+    expect(bad).toMatchObject({ kind: "blocked", reason: expect.stringMatching(/skipped\[0\]: reason must be a single line/) });
+  });
+
   it("passes refused through as given", async () => {
     const out = await run(scripted({ refused: "profile p has no assignee" }));
     expect(out).toMatchObject({ kind: "refused", reason: "profile p has no assignee" });

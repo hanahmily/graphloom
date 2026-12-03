@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import type { LoopCandidate } from "@graphloom/sdk";
+import type { LoopCandidate, LoopSkipped } from "@graphloom/sdk";
 import type { LoopDefinition } from "./definition.js";
 import { decide, runKey, type Decision, type KnownKey, type SubmissionState } from "./engine.js";
 
@@ -88,7 +88,7 @@ export function mapHubState(hubState: string | undefined, options: { archived: b
 
 /** The evaluator's outcome without its transcript (what a tick needs of it). */
 export type TickOutcome =
-  | { kind: "candidates"; candidates: readonly LoopCandidate[] }
+  | { kind: "candidates"; candidates: readonly LoopCandidate[]; skipped?: readonly LoopSkipped[] }
   | { kind: "refused"; reason: string }
   | { kind: "blocked"; reason: string }
   | { kind: "deferred"; until: string; reason: string };
@@ -127,7 +127,8 @@ function generationOf(generations: TickDecisionsInput["generations"], subject: s
 /**
  * Pure: the engine's decisions for one tick, and the evaluator's outcome as a tick result. A candidate whose run key would
  * exceed the hub's key limit is skipped with `run key too long` (never truncated, and it uses none of the caps); every other
- * candidate goes through `decide()` with the keys the hub already knows.
+ * candidate goes through `decide()` with the keys the hub already knows. Each subject the hook skipped (its `skipped`, with its
+ * reason) follows as a skip decision with that reason; it is never started and uses none of the caps.
  */
 export function tickDecisions(input: TickDecisionsInput): TickResult {
   const { outcome } = input;
@@ -168,5 +169,14 @@ export function tickDecisions(input: TickDecisionsInput): TickResult {
   const decisions = outcome.candidates.map((candidate, index): Decision => tooLong.has(index)
     ? { action: "skip", subject: candidate.key, key: keys[index]!, generation: generationOf(input.generations, candidate.key), reason: "run key too long" }
     : decided[next++]!);
+  const offered = new Set(outcome.candidates.map((c) => c.key));
+  const seen = new Set<string>();
+  for (const skip of outcome.skipped ?? []) {
+    // The reply was validated (no key twice, none also a candidate); this keeps the decisions sound for any caller.
+    if (offered.has(skip.key) || seen.has(skip.key)) continue;
+    seen.add(skip.key);
+    const generation = generationOf(input.generations, skip.key);
+    decisions.push({ action: "skip", subject: skip.key, key: runKey(loop.name, skip.key, generation), generation, reason: skip.reason });
+  }
   return { kind: "decided", decisions };
 }

@@ -229,6 +229,81 @@ describe("graphloom.github/list-issue-closing-pulls", () => {
   });
 });
 
+describe("graphloom.github/list-issue-relations", () => {
+  const seed = {
+    milestones: [{ number: 1, title: "M1", state: "open" as const, dueOn: "2026-12-08T00:00:00Z" }],
+    issues: [
+      { number: 10, title: "blocked", state: "open" as const, labels: [], milestone: 1, createdAt: "2026-10-01T00:00:00Z", blockedBy: [20, 21] },
+      { number: 11, title: "umbrella", state: "open" as const, labels: [], subIssues: [12, 13, 14] },
+      { number: 20, title: "open blocker", state: "open" as const, labels: [] },
+      { number: 21, title: "closed blocker", state: "closed" as const, labels: [] },
+    ],
+  };
+
+  it("reads each issue's state, creation time, milestone, blockers and sub-issue count in one GraphQL query, in the given order", async () => {
+    const server = await fake(seed);
+    const r = await run(runner(server), "list-issue-relations", { owner: "acme", repo: "app", numbers: [11, 10] });
+    expect(r.status).toBe("ok");
+    expect(github(r).items).toEqual([
+      { number: 11, state: "open", createdAt: "2026-09-01T00:00:00Z", milestone: null, blockedBy: { total: 0, items: [] }, subIssues: { total: 3 } },
+      { number: 10, state: "open", createdAt: "2026-10-01T00:00:00Z", milestone: { number: 1, title: "M1", dueOn: "2026-12-08T00:00:00Z" }, blockedBy: { total: 2, items: [{ number: 20, repository: "acme/app", state: "open" }, { number: 21, repository: "acme/app", state: "closed" }] }, subIssues: { total: 0 } },
+    ]);
+    expect(github(r).query).toEqual({ owner: "acme", repo: "app", numbers: [11, 10] });
+    expect(server.requests.map((q) => q.path)).toEqual(["/graphql"]);
+  });
+
+  it("fails on an unknown issue rather than answering in part, and refuses a malformed list of numbers", async () => {
+    const server = await fake(seed);
+    const missing = await run(runner(server), "list-issue-relations", { owner: "acme", repo: "app", numbers: [10, 99] });
+    expect(missing.status).toBe("failed");
+    expect(missing.summary).toMatch(/99/);
+    for (const numbers of [[], [0], [1, 1], Array.from({ length: 101 }, (_, i) => i + 1), "10"]) {
+      expect((await run(runner(server), "list-issue-relations", { owner: "acme", repo: "app", numbers })).summary, JSON.stringify(numbers)).toMatch(/schema validation/);
+    }
+    expect(server.requests).toHaveLength(1);
+  });
+});
+
+describe("graphloom.github/list-milestone-open-issues", () => {
+  const seed = {
+    milestones: [
+      { number: 1, title: "M1", state: "open" as const, dueOn: "2026-12-08T00:00:00Z" },
+      { number: 2, title: "M2", state: "closed" as const },
+      { number: 3, title: "M3", state: "open" as const, dueOn: null },
+    ],
+    issues: [
+      { number: 5, title: "b", state: "open" as const, labels: [], milestone: 1, createdAt: "2026-10-02T00:00:00Z" },
+      { number: 6, title: "a", state: "open" as const, labels: [], milestone: 1, createdAt: "2026-10-01T00:00:00Z" },
+      { number: 7, title: "c", state: "closed" as const, labels: [], milestone: 1 },
+      { number: 8, title: "d", state: "open" as const, labels: [], milestone: 1, createdAt: "2026-10-03T00:00:00Z" },
+      { number: 9, title: "e", state: "open" as const, labels: [], milestone: 2 },
+      { number: 15, title: "pr", state: "open" as const, labels: [], milestone: 1, pullRequest: true },
+    ],
+  };
+
+  it("lists every milestone with its due date, its open issues' count (pull requests not counted) and the oldest few", async () => {
+    const server = await fake(seed);
+    const r = await run(runner(server), "list-milestone-open-issues", { owner: "acme", repo: "app", sample: 2, perPage: 2, maxPages: 3 });
+    expect(r.status).toBe("ok");
+    expect(github(r).items).toEqual([
+      { number: 1, title: "M1", state: "open", dueOn: "2026-12-08T00:00:00Z", openIssues: { total: 3, sample: [6, 5] } },
+      { number: 2, title: "M2", state: "closed", dueOn: null, openIssues: { total: 1, sample: [9] } },
+      { number: 3, title: "M3", state: "open", dueOn: null, openIssues: { total: 0, sample: [] } },
+    ]);
+    expect(github(r).page).toMatchObject({ complete: true, pagesFetched: 2 });
+    const open = await run(runner(server), "list-milestone-open-issues", { owner: "acme", repo: "app", state: "open" });
+    expect((github(open).items as Array<{ number: number }>).map((m) => m.number)).toEqual([1, 3]);
+  });
+
+  it("is incomplete when its pages run out, and refuses a cursor or an oversized sample", async () => {
+    const server = await fake(seed);
+    const r = await run(runner(server), "list-milestone-open-issues", { owner: "acme", repo: "app", perPage: 1, maxPages: 1 });
+    expect(github(r).page).toMatchObject({ complete: false });
+    expect((await run(runner(server), "list-milestone-open-issues", { owner: "acme", repo: "app", cursor: "2" })).summary).toMatch(/schema validation/);
+    expect((await run(runner(server), "list-milestone-open-issues", { owner: "acme", repo: "app", sample: 11 })).summary).toMatch(/schema validation/);
+  });
+});
+
 describe("graphloom.github/list-issue-timeline", () => {
   const crossRef = (n: number, state: string, extra: Record<string, unknown> = {}) => ({
     event: "cross-referenced",
@@ -792,7 +867,7 @@ describe("read executors declare their input shape", () => {
   const reads = executors.filter((e) => e.effect === "read") as ExecutorDefinition[];
 
   it("declares a shape, with an example its predicate accepts, for every read", () => {
-    expect(reads).toHaveLength(17);
+    expect(reads).toHaveLength(19);
     for (const def of reads) {
       expect(def.inputShape?.schema, def.id).toBeDefined();
       expect(def.inputSchema!(def.inputShape!.example), def.id).toBe(true);
