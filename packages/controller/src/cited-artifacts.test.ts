@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { EvidenceRecord } from "@graphloom/sdk";
+import { ARTIFACT_PAGE_MARKER, createAdmissionTools, type SupervisorInspection } from "@graphloom/supervisor";
 import { citedArtifacts, MAX_ARTIFACT_READ_BYTES, readCitedArtifact } from "./cited-artifacts.js";
 
 const temps: string[] = [];
@@ -76,6 +77,40 @@ describe("reading a file an evidence record cites (read_artifact)", () => {
       joined += tiny.text;
     }
     expect(joined).toBe("你好🌏");
+  });
+
+  it("pages through the supervisor's read_artifact tool losslessly, an escape-heavy log included, never cut", async () => {
+    // Every byte JSON would escape: ANSI colour codes, quotes, backslashes, tabs and newlines, plus multibyte text.
+    const line = `\u001b[31mERROR\u001b[0m "pod" \\ C:\\tmp\t${"\u0001".repeat(3)} 你好 🌏\n`;
+    const log = line.repeat(Math.ceil(40_000 / Buffer.byteLength(line)));
+    const { stateDir, record } = await stateWithArtifacts({ "kubectl/logs.txt": log });
+    const inspect = {
+      getEvidence: () => record,
+      listEvidence: () => [record],
+      listReceipts: () => [],
+      readCandidate: async () => ({ error: "none" }),
+      diffCandidate: async () => ({ error: "none" }),
+      checkValidate: async () => ({ probeId: "p", accepted: false, reason: "", stateRevision: 0 }),
+      checkActivation: async () => ({ probeId: "p", accepted: false, reason: "", stateRevision: 0 }),
+      checkCheckout: async () => ({ probeId: "p", accepted: false, reason: "", stateRevision: 0 }),
+      readArtifact: (spec: { ref: string; path: string; offset?: number; limit?: number }) => readCitedArtifact(stateDir, record, spec.path, spec.offset ?? 0, spec.limit),
+    } satisfies SupervisorInspection;
+    const tool = createAdmissionTools([{ provider: "p", modelId: "m" }], [], 1, undefined, {}, undefined, undefined, inspect).tools.find((t) => t.name === "read_artifact")!;
+    const execute = (tool as unknown as { execute: (id: string, p: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }> }).execute;
+    let offset = 0;
+    let joined = "";
+    for (let pages = 0; pages < 100; pages += 1) {
+      const reply = (await execute("1", { ref: record.ref, path: "kubectl/logs.txt", offset })).content[0]!.text;
+      expect(reply.length).toBeLessThanOrEqual(8_000);
+      expect(reply).not.toContain("[truncated:");
+      const at = reply.indexOf(`\n${ARTIFACT_PAGE_MARKER}\n`);
+      const header = JSON.parse(reply.slice(0, at)) as { offset: number; nextOffset: number; eof: boolean };
+      expect(header.offset).toBe(offset);
+      joined += reply.slice(at + ARTIFACT_PAGE_MARKER.length + 2);
+      offset = header.nextOffset;
+      if (header.eof) break;
+    }
+    expect(joined).toBe(log);
   });
 
   it("refuses a file the record does not cite, one that changed, a symbolic link and one outside the run's state", async () => {

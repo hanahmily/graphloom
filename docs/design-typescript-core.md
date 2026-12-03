@@ -1008,8 +1008,10 @@ again instead:
 in an `artifacts` object (`{ dir, files: [{ path, bytes, sha256 }] }`: a check's
 kept logs, a diagnostic job's whole output) is read further with the inspection
 tool `read_artifact` (`ref`, `path` as the record lists it, `offset` in bytes,
-`limit` at most 6,000 bytes), which replies with the page, `nextOffset`, the
-file's size and `eof`. Only a file the named record cites is read, only under the
+`limit` at most 6,000 bytes), which replies with one JSON header line (`offset`,
+`nextOffset`, the file's size, `eof`) and then the page verbatim, never JSON-escaped, so
+the reply always fits the tools' 8,000-character bound uncut (a page is read shorter when it
+would not) and following `nextOffset` reads every byte once. Only a file the named record cites is read, only under the
 run's state directory, never through a symbolic link, and only while its SHA-256
 is still the one the record cites, all on one handle opened without following a link
 (`packages/controller/src/cited-artifacts.ts`). A page ends on a UTF-8 character boundary (at

@@ -7,6 +7,7 @@ import { ACTION_SPEC_KEYS, assertGraphDecision, stableHash, type AgentSessionVie
 import { normalizationNote, normalizeJobInput } from "./item-arrays.js";
 import type {
   AdmissionFacts,
+  ArtifactPage,
   EvidenceFilter,
   ModelRef,
   SupervisorAdmission,
@@ -661,19 +662,42 @@ function createInspectionTools(inspect: SupervisorInspection): ToolDefinition[] 
       ["ref", "path"],
       async (p, signal) => {
         if (inspect.readArtifact === undefined) return "Error: this controller offers no artifact reads";
-        const read = await inspect.readArtifact(
-          {
-            ref: str(p, "ref"),
-            path: str(p, "path"),
-            ...(typeof p.offset === "number" ? { offset: p.offset } : {}),
-            ...(typeof p.limit === "number" ? { limit: p.limit } : {}),
-          },
-          signal,
-        );
-        return "error" in read ? `Error: ${read.error}` : read;
+        let limit = typeof p.limit === "number" ? p.limit : undefined;
+        // The whole reply fits the bound uncut: a page that would not (a very long path in its header) is read shorter.
+        for (;;) {
+          const read = await inspect.readArtifact(
+            {
+              ref: str(p, "ref"),
+              path: str(p, "path"),
+              ...(typeof p.offset === "number" ? { offset: p.offset } : {}),
+              ...(limit !== undefined ? { limit } : {}),
+            },
+            signal,
+          );
+          if ("error" in read) return `Error: ${read.error}`;
+          const reply = artifactPageText(read);
+          const excess = reply.length - MAX_INSPECTION_CHARS;
+          const bytes = read.nextOffset - read.offset;
+          if (excess <= 0 || bytes <= 4) return reply;
+          limit = Math.max(4, bytes - excess);
+        }
       },
     ),
   ];
+}
+
+/** Separates a `read_artifact` reply's header line from the page, which follows it verbatim. */
+export const ARTIFACT_PAGE_MARKER = "--- page (verbatim, not JSON) ---";
+
+/**
+ * A `read_artifact` reply: one JSON header line (where the page is, `nextOffset`, `eof`), then the page's text as
+ * it is in the file, never JSON-escaped. A page holds at most 6,000 bytes, so at most 6,000 characters, and the
+ * header stays far under the rest of the 8,000-character bound: the reply is never cut, and following
+ * `nextOffset` reads every byte once.
+ */
+export function artifactPageText(page: ArtifactPage): string {
+  const { text, ...where } = page;
+  return `${JSON.stringify(where)}\n${ARTIFACT_PAGE_MARKER}\n${text}`;
 }
 
 /** How a controller rejection reads to the model: the failed precondition and current value, and what is left this turn. */

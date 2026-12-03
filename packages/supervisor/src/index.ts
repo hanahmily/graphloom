@@ -153,6 +153,8 @@ export {
 } from "./restore.js";
 
 export {
+  ARTIFACT_PAGE_MARKER,
+  artifactPageText,
   createAdmissionTools,
   offeredActions,
   GRAPHLOOM_SUPERVISOR_ACTIONS,
