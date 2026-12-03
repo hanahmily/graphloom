@@ -3,7 +3,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -163,8 +163,13 @@ describe("hub submit never waits on a FIFO", () => {
     fifo(path.join(env.dir, "cfg.json"));
     await expect(captureHubInput(taskPath, { runnerConfig: runner }, env.env)).rejects.toThrow(/task config .* is not a regular file/);
     await rm(path.join(env.dir, "cfg.json")); await writeFile(taskPath, text);
-    // The bundle's manifest.
-    const manifest = path.join(env.dir, "plugins", "hello", "graphloom.manifest.json");
+    // The bundle's manifest, in a private copy: plugins/hello links to the repository's bundle, which
+    // tests in other workers read, so a FIFO (or a moment with no manifest) there would break them.
+    const link = path.join(env.dir, "plugins", "hello");
+    const bundle = path.join(env.dir, "hello-bundle");
+    await cp(await realpath(link), bundle, { recursive: true });
+    await rm(link); await symlink(bundle, link);
+    const manifest = path.join(bundle, "graphloom.manifest.json");
     const kept = await readFile(manifest);
     await rm(manifest); fifo(manifest);
     await expect(captureHubInput(taskPath, { runnerConfig: runner }, env.env)).rejects.toThrow(/bundle manifest .* is not a regular file/);
