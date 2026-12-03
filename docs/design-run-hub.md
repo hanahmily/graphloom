@@ -165,7 +165,7 @@ Example configuration:
   "pollIntervalMs": 5000,
   "shutdownGraceMs": 60000,
   "watchdog": {
-    "ownerExitGraceMs": 600000,
+    "ownerExitGraceMs": 120000,
     "memoryPressureMs": 600000,
     "memoryPressureFullPercent": 50
   }
@@ -190,7 +190,7 @@ limit; default `512M`), its cgroup's `memory.max`, and `loopEvaluators` (1 to 8,
 `graphloom hub status [--json]` reads `GET /v1/health`: hub ID, socket, the running
 hub's GraphLoom version, the limit, occupied slots, per-state submission counts
 (and, apart, the rehearsal submissions' per-state counts, [§12](#12-rehearsal-submissions)),
-the archive index's size, and any fault, retention, monitoring or archive-index
+an `Exiting:` line per `exiting` submission ([§6.3](#63-the-launch-watchdog)), the archive index's size, and any fault, retention, monitoring or archive-index
 error. It is the reachability check for scripts and agent skills: exit 0 when the
 hub answers without a fault, 1 when nothing answers on the socket, 3 when it
 answers with a persistence fault or is shutting down. A retention, monitoring or
@@ -239,7 +239,7 @@ acceptance first:
 
 | Flag | Matches |
 | --- | --- |
-| `--state <s>` | Repeatable; any of the scheduling states (an archived entry's final state) |
+| `--state <s>` | Repeatable; any of the scheduling states (an archived entry's final state). `exiting` is apart from `running`: `--state running --state exiting` lists every launch that holds a slot |
 | `--graph <id>` | The task's graph, read from the captured task |
 | `--repo <path-or-substring>` | An argument starting with `/`, `.` or `~` is resolved (and real-pathed) by the CLI and matches the repository exactly; anything else is a substring of its path |
 | `--key <substring>` | A substring of the idempotency key |
@@ -380,12 +380,15 @@ The scheduling record has two independent axes:
 | Field | Values and meaning |
 | --- | --- |
 | Desired action | `execute`, `hold`, `cancel`; only an operator command changes a hold/cancel |
-| Scheduling state | `queued`, `starting`, `running`, `stopping`, `waiting`, `paused`, `blocked`, `succeeded`, `failed`, `canceled` |
+| Scheduling state | `queued`, `starting`, `running`, `exiting`, `stopping`, `waiting`, `paused`, `blocked`, `succeeded`, `failed`, `canceled` |
 | Run observation | Controller status, revision, stage, attempts, stop/continuation information; read-only and timestamped |
 | Launch | Generation, reservation, process identity, cgroup, command identity, launch/exit/cleanup observations |
 
-`blocked` means a human decision, changed input, reconciliation, or renewed retry
-allowance is needed. `failed` is a terminal controller failure or unrecoverable
+`exiting` is a granted launch whose run's state is already final while its
+processes have not exited (§6.3): it holds its slot, counts as live, and settles
+like `running` once the launch drains. `blocked` means a human decision, changed input, reconciliation, or renewed retry
+allowance is needed, or (with the launch still holding its slot) confirmation that
+a run's out-of-cgroup work stopped (§6). `failed` is a terminal controller failure or unrecoverable
 initialization failure. Waiting and blocked submissions can have no live process.
 A scheduling label alone never releases a reservation.
 
@@ -686,6 +689,13 @@ and inspection, or be refused in managed mode. A reservation releases only after
 the launch cgroup is empty, no live controller owner remains, and runner-managed
 external execution is confirmed stopped. Cleanup failure holds the slot and
 reports the resource; it never gets a replacement run on an assumed-free slot.
+When the run's state is final and its controller has exited but the cleanup
+cannot be confirmed, the submission is `blocked` (not `running`) with a blocker
+naming what is left (`the run is <status> and its controller exited, but cleanup
+outside the launch is not confirmed, so the launch keeps its slot: <resources>`);
+every poll tries the cleanup again, and the first that confirms it settles the
+launch as the run's state says, as does an operator who removed the resources by
+hand. The watchdog (§6.3) does not stop such a launch: nothing of it runs.
 Uncertainty about a completed external effect can block resume even after all
 execution has drained and its slot has been released.
 
@@ -863,21 +873,41 @@ infers nothing.
 ### 6.3 The launch watchdog
 
 A launch the hub cannot settle holds its run slot, and blocks an idle restart onto a
-newer version, until something ends it. Two such states are recognised on each poll
-of a granted launch that has no stop requested yet:
+newer version, until something ends it.
+
+**A run that ended before its launch.** The first poll of a granted launch that reads
+its run's state as final (`stopped`, `succeeded`, `failed`) while the launch has not
+drained records `runEndedAt` on the launch, durably in the hub's state, and the
+submission becomes `exiting` (§4) until the launch drains: `hub list` shows `run
+<status> at <runEndedAt>; launch still exiting` on its line, `hub status` an
+`Exiting: <submission> <run>: …` line, and `hub inspect`'s overview an `Exiting:`
+line beside the run's own final status. A final state at or below the revision the
+run had when the launch was reserved (`priorStateRevision`) is the run's earlier
+stop, which a resumed run reads until its first save, and counts for nothing; a later
+non-final state clears the record. Most launches drain within a poll or two of their
+run's end and never show it. An `exiting` launch holds its slot and is live for loops
+(`maxLiveRuns`) and the janitor alike; `--state running` does not match it.
+
+Two states are then recognised on each poll of a granted launch that has no stop
+requested yet:
 
 | Condition | Default | Seen as |
 | --- | --- | --- |
-| The run's state is final (`stopped`, `succeeded`, `failed`) but the launch's processes are still running | `ownerExitGraceMs`, 10 minutes | `owner-outlived-run`: a controller that did not exit after saving its final state (a cleanup step stuck in the kernel, say) |
+| The launch has a `runEndedAt` and its processes are still running, its controller among them | `ownerExitGraceMs`, 2 minutes | `owner-outlived-run`: a controller that did not exit after saving its final state (a cleanup step stuck in the kernel, say); a controller's exit-time scan is bounded at 30 s |
 | The launch cgroup is under memory pressure on every poll: at or above its `memory.high` with its `memory.events` `high` count rising, or its `memory.pressure` `full avg60` at least `memoryPressureFullPercent` | `memoryPressureMs`, 10 minutes; 50 % | `memory-pressure`: a launch thrashing at its throttle, where nothing it runs makes progress |
 
-The time runs from the first poll that saw the condition and restarts when a poll does
+The owner-exit time runs on the wall clock from the launch's durable `runEndedAt`, so a
+hub restart (a crash; an orderly stop drains every launch) does not start it over. The
+pressure time runs from the first poll that saw the condition and restarts when a poll does
 not, when a poll could not read the cgroup's pressure, and when the hub restarts. Past it, the hub records `watchdog` on the launch
 (`kind`, `detectedAt`, `detail`), shows the detail in `hub list`, as the submission's
 blocker and on the `hub` source while the launch drains, appends `graphloom: hub
 watchdog: <detail>` to the launch's log, and requests the stop through the ordinary
-drain path: a `service-interruption` stop, then `cgroup.kill` once `shutdownGraceMs`
-passes. Settling then reads the run's state:
+drain path: a `service-interruption` stop, then `cgroup.kill`. For `memory-pressure`
+the kill waits `shutdownGraceMs`, so the run can yield; for `owner-outlived-run` it
+comes in the same poll, since the run already saved its final state. A launch whose
+controller has exited but whose out-of-cgroup cleanup is not confirmed is not stopped:
+it is `blocked` until the cleanup is (§6). Settling then reads the run's state:
 
 - a run that completed or failed settles as it ended; a run whose stop waits on the
   operator keeps that stop;

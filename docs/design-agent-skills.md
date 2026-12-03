@@ -101,7 +101,7 @@ not, names the operator's `systemctl --user start` for the user.
   itself (`waiting` after a cooldown or transient failure, `queued`), and
   `graphloom watch` returns at once while a run is not running, so for a hub
   submission a small helper polls `hub list --json` (bounded, one minute
-  apart) while the submission is `queued`, `starting`, `stopping` or
+  apart) while the submission is `queued`, `starting`, `exiting`, `stopping` or
   `waiting`, then re-arms `graphloom watch` when the run works again, or
   raises an attention for `paused`, `blocked`, `failed`, `canceled` or
   `succeeded`, a hub `fault`, a blocker on a launch that still holds its

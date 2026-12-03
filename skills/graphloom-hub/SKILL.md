@@ -66,7 +66,7 @@ systemctl --user start graphloom-hub.service
 ```
 
 (`journalctl --user -u graphloom-hub.service` says why it stopped).
-Never run the start yourself. Meanwhile a run can start directly with
+Meanwhile a run can start directly with
 graphloom-run, outside the hub's limit; the user chooses.
 
 `graphloom hub status --json`: `reachable`, `healthy` (and `version`,
@@ -150,10 +150,11 @@ a yes continues it on the stand-ins.
 |---|---|
 | `queued` | Waiting for a slot (or its eligible time) |
 | `starting`, `running` | Holds a slot; the run is launching or working |
+| `exiting` | Holds a slot; run final, launch still exiting (killed after 2 min); not `--state running` |
 | `stopping` | A pause or cancel is draining the run |
 | `waiting` | Stopped safely; the hub continues it at `Next eligible` by itself (cooldown or automatic retry). Nothing to do |
 | `paused` | Held by an operator `hub pause`; holds no slot |
-| `blocked` | Needs a person: an approval or question, reconciliation, budget, pin drift, a failed launch, or a spent retry allowance; the blocker says which |
+| `blocked` | Needs a person: an approval or question, reconciliation, budget, pin drift, a failed launch, a spent retry allowance, or cleanup it cannot confirm; the blocker says which |
 | `succeeded`, `failed`, `canceled` | Terminal; `succeeded (skipped)`: nothing delivered, quote `result:` |
 
 ```sh
@@ -236,7 +237,7 @@ the run lock:
   GraphLoom (`graphloom upgrade` restarts the hub on it, at once or when
   idle); repoint the link if it names the old `versions/<old>/...`; then
   `graphloom hub resume <submission> --update-plugin` (`--upgrade` moves the
-  run's GraphLoom too). A gone or dangling link is refused; an update the
+  run's GraphLoom too). An update the
   controller refuses (changed stages) keeps the pinned plugin.
 - A rehearsal (2.1) resumes only as a rehearsal, at its script's next
   decision; it refuses `--supervisor` and `--answer`.
@@ -245,7 +246,7 @@ the run lock:
   `hub resume`. `succeeded` and `canceled` submissions cannot resume.
 
 The reply is the accepted command, not the result; follow it with `hub list`
-or graphloom-watch; `lastResume` says what became of it (`refused` with the
+or graphloom-watch. `lastResume` says what became of it (`refused` with the
 run's reason; a pause keeps an unapplied one).
 `graphloom resume` on a hub run is routed to the hub and refuses `--on-stop`.
 
@@ -273,7 +274,7 @@ graphloom hub limit 3
 
 Sets the hub-wide `maxConcurrentRuns` at once, durably. Lowering never kills
 a run (`occupied 4/2 · new starts held`); `0` admits nothing new; raising
-starts queued runs at once. It affects every user: ask first.
+starts queued runs at once.
 
 ## 8. Archive
 
@@ -283,13 +284,12 @@ graphloom hub archive <submission>
 
 Only a `succeeded`, `failed` or `canceled` submission whose run has drained.
 It leaves `hub list`'s queue; run state, worktree and branch stay; its key
-stays reserved (the same task with it returns the archived result, never a new
-run). The archive index keeps a compact entry (ids, key, graph, repository,
+stays reserved (the same task returns the archived result). The archive index keeps a compact entry (ids, key, graph, repository,
 request line, times, final state, state directory, blocker) that
-`hub list --archived` searches. Ask first. `graphloom hub purge <submission>` (or
+`hub list --archived` searches. `graphloom hub purge <submission>` (or
 `--archived` with list filters, `--before <iso|duration>`; `--dry-run` first)
 deletes its run directory, worktree and branch, keeping the entry marked
-purged; ask first.
+purged.
 
 ## 9. Search past submissions
 

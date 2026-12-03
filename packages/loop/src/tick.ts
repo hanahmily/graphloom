@@ -12,8 +12,8 @@ export const MAX_RUN_KEY_BYTES = 256;
 export interface KeyView { state?: string; archived: boolean }
 
 /**
- * The engine's state for a hub submission. A tombstone is `archived` whatever its final state was; starting and stopping
- * are running, paused is waiting. A state this code does not know is treated as live (never restarted).
+ * The engine's state for a hub submission. A tombstone is `archived` whatever its final state was; starting, exiting and
+ * stopping are running (each holds a slot), paused is waiting. A state this code does not know is treated as live (never restarted).
  */
 export function mapHubState(hubState: string | undefined, options: { archived: boolean }): SubmissionState {
   if (options.archived) return "archived";
@@ -21,6 +21,7 @@ export function mapHubState(hubState: string | undefined, options: { archived: b
     case "queued": return "queued";
     case "starting":
     case "running":
+    case "exiting":
     case "stopping": return "running";
     case "paused":
     case "waiting": return "waiting";

@@ -27,7 +27,7 @@ describe("hub configuration", () => {
     const { file } = await config(value); await expect(loadHubConfig(file)).rejects.toThrow();
   });
   it("watches launches with the default thresholds; hub.json sets them, 0 turns a check off", async () => {
-    expect(await loadHubConfig((await config({ cgroupRoot: "delegated" })).file)).toMatchObject({ watchdog: { ownerExitGraceMs: 600_000, memoryPressureMs: 600_000, memoryPressureFullPercent: 50 } });
+    expect(await loadHubConfig((await config({ cgroupRoot: "delegated" })).file)).toMatchObject({ watchdog: { ownerExitGraceMs: 120_000, memoryPressureMs: 600_000, memoryPressureFullPercent: 50 } });
     expect(await loadHubConfig((await config({ cgroupRoot: "delegated", watchdog: { ownerExitGraceMs: 0, memoryPressureFullPercent: 80 } })).file)).toMatchObject({ watchdog: { ownerExitGraceMs: 0, memoryPressureMs: 600_000, memoryPressureFullPercent: 80 } });
     for (const bad of [{ watchdog: { extra: 1 } }, { watchdog: { memoryPressureMs: -1 } }, { watchdog: { memoryPressureFullPercent: 0 } }, { watchdog: { memoryPressureFullPercent: 101 } }, { watchdog: [] }]) {
       await expect(loadHubConfig((await config({ cgroupRoot: "delegated", ...bad })).file), JSON.stringify(bad)).rejects.toThrow();

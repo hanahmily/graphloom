@@ -24,7 +24,10 @@ export interface HubConfig {
  * of 0 turns that check off.
  */
 export interface HubWatchdogConfig {
-  /** How long a launch's processes may outlive its run's final state (stopped, succeeded, failed). Default 10 minutes. */
+  /**
+   * How long a launch's processes may outlive its run's final state (stopped, succeeded, failed), counted from the
+   * launch's durable `runEndedAt`. Default 2 minutes.
+   */
   ownerExitGraceMs: number;
   /** How long a launch cgroup may stay under memory pressure (see below) before the hub stops it. Default 10 minutes. */
   memoryPressureMs: number;
@@ -164,7 +167,11 @@ export interface HubResumeRemedy {
   plugin?: { bundlePath: string; bundleDigest: string };
 }
 export type HubDesiredAction = "execute" | "hold" | "cancel";
-export type HubSchedulingState = "queued" | "starting" | "running" | "stopping" | "waiting" | "paused" | "blocked" | "succeeded" | "failed" | "canceled";
+/**
+ * `exiting`: the launch still holds its slot, but its run's state is already final (stopped, succeeded or failed)
+ * and the hub waits for its processes to exit (docs/design-run-hub.md §6.3).
+ */
+export type HubSchedulingState = "queued" | "starting" | "running" | "exiting" | "stopping" | "waiting" | "paused" | "blocked" | "succeeded" | "failed" | "canceled";
 export interface HubProcessIdentity { bootId: string; pid: number; startTime: string; }
 export interface HubCommand {
   id: string;
@@ -244,6 +251,16 @@ export interface HubLaunch {
   stopCommandId?: string;
   /** Set when the hub's watchdog requested this launch's stop (docs/design-run-hub.md §6.3). */
   watchdog?: HubLaunchWatchdog;
+  /**
+   * The run's state revision when this launch was reserved: a final status read at or below it is the run's earlier
+   * stop, not this launch's end (a resumed run reads its old stop until its first save).
+   */
+  priorStateRevision?: number;
+  /**
+   * When the hub first saw this launch's run in a final state (stopped, succeeded, failed) while the launch had not
+   * drained (docs/design-run-hub.md §6.3). Durable: the owner-exit watchdog counts from it across hub restarts.
+   */
+  runEndedAt?: string;
 }
 /**
  * What a finished launch's cgroup recorded about memory when the launch drained

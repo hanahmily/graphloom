@@ -2648,7 +2648,7 @@ until then its resources stay, also for the supervisor or the operator to read
 what a failed check left. In cases 1 and 2 the controller runs the teardown at the
 end of its loop, before it gives up ownership; a hub launch's controller leaves it
 to the hub instead, because the hub's watchdog stops a launch whose run is final
-while its controller has not exited (`ownerExitGraceMs`, ten minutes by default),
+while its controller has not exited (`ownerExitGraceMs`, two minutes by default),
 and a teardown may take longer. The hub, once a launch has drained, runs it through
 the run's pinned GraphLoom (`__hub-teardown`, outside the launch), as it reconciles
 a run: for every settled launch it asks whether the run's own state says it ended

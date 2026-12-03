@@ -93,7 +93,8 @@ the hub launch's cgroup, or, without one, an environment marker the runner sweep
 
 **Launch watchdog**:
 The hub's check that stops a launch whose controller outlives its run's final
-state, or whose cgroup stays under memory pressure, through the ordinary drain path.
+state (while it does, the submission is `exiting`), or whose cgroup stays under
+memory pressure, through the ordinary drain path.
 
 **Observation**:
 A recorded result of executing a job or inspecting its inputs and outputs.

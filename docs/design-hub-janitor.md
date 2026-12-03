@@ -324,7 +324,7 @@ headroom against, `queue.headroom`.) Three layers, by risk:
   skips a key that is archived ("archived; not restarted"). Archiving does not
   free a key, so it cannot make a loop restart an old issue. A janitor feature
   that pruned tombstones would break the loop and is out of scope.
-- Non-terminal submissions: `queued`, `starting`, `running`, `stopping`,
+- Non-terminal submissions: `queued`, `starting`, `running`, `exiting`, `stopping`,
   `waiting`, `paused` and `blocked` (a blocker needs the operator).
 - A submission whose launch has not drained.
 
@@ -622,7 +622,7 @@ does not start it: a submit while it is down fails and the next day tries again.
   label; `docker system prune` and `docker image prune -a` are never used; a
   container that is not stopped; one whose run the hub's lookup does not say is
   over (terminal and drained, archived or purged).
-- A submission that is queued, starting, running, stopping, waiting, paused or
+- A submission that is queued, starting, running, exiting, stopping, waiting, paused or
   blocked, or whose launch has not drained, and its own run.
 - A failed run before `archiveFailedAfterDays`, and any archived run before
   `purgeAfterDays` after it was archived.

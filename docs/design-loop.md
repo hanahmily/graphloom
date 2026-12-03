@@ -436,7 +436,7 @@ its file. One tick:
 3. `tickDecisions` (packages/loop, pure) maps the outcome: `candidates` go through
    `decide()` with the hub's answer for each candidate's run key (`Hub.lookupKey`,
    the same key scoping as `knowsKey`; a live state maps to queued, running or
-   waiting, starting and stopping to running, paused to waiting, a tombstone to
+   waiting, starting, exiting and stopping to running, paused to waiting, a tombstone to
    archived), the loop's live count and today's starts (abandoned intents are not
    starts), and the generations from the loop store (`peek` for a dry run, the
    writer-locked store for a live tick); `refused`, `blocked` and `deferred`

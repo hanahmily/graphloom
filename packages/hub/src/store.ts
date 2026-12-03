@@ -174,7 +174,7 @@ function validateSnapshot(value: unknown, directory: string): asserts value is H
   for (const [key, item] of Object.entries(value.submissions)) {
     if (!object(item) || item.id !== key || !/^s-[a-f0-9-]{36}$/.test(key) || typeof item.runId !== "string" || runIds.has(item.runId) || item.hubId !== value.hubId || !object(item.input)) throw new Error("invalid or duplicate hub submission binding");
     runIds.add(item.runId);
-    if (!["execute", "hold", "cancel"].includes(String(item.desiredAction)) || !["queued", "starting", "running", "stopping", "waiting", "paused", "blocked", "succeeded", "failed", "canceled"].includes(String(item.state))) throw new Error("invalid hub submission state");
+    if (!["execute", "hold", "cancel"].includes(String(item.desiredAction)) || !["queued", "starting", "running", "exiting", "stopping", "waiting", "paused", "blocked", "succeeded", "failed", "canceled"].includes(String(item.state))) throw new Error("invalid hub submission state");
     for (const key of ["queueSequence", "generation", "automaticResumes", "failureRepeats", "progressRevision", "journalBytes"]) {
       if (!Number.isSafeInteger(item[key]) || Number(item[key]) < 0) throw new Error(`invalid hub record ${key}`);
     }
@@ -191,6 +191,8 @@ function validateSnapshot(value: unknown, directory: string): asserts value is H
       if (!object(launch) || typeof launch.id !== "string" || !/^l-[a-f0-9-]{36}$/.test(launch.id) || launch.generation !== item.generation || !["reserved", "prepared", "granted"].includes(String(launch.phase)) || !["initial", "resume", "reconcile"].includes(String(launch.mode))) throw new Error("invalid hub launch reservation");
       if (launch.failure !== undefined && (!object(launch.failure) || typeof launch.failure.occurredAt !== "string" || !Number.isFinite(Date.parse(launch.failure.occurredAt)) || typeof launch.failure.message !== "string" || launch.failure.message.length === 0 || launch.failure.message.length > 1024)) throw new Error("invalid hub launch failure");
       if (launch.priorBlocker !== undefined && (typeof launch.priorBlocker !== "string" || launch.priorBlocker.length > 1024)) throw new Error("invalid hub launch prior blocker");
+      if (launch.priorStateRevision !== undefined && (!Number.isSafeInteger(launch.priorStateRevision) || Number(launch.priorStateRevision) < 0)) throw new Error("invalid hub launch prior state revision");
+      if (launch.runEndedAt !== undefined && (typeof launch.runEndedAt !== "string" || !Number.isFinite(Date.parse(launch.runEndedAt)))) throw new Error("invalid hub launch run end");
     }
   }
   for (const tombstone of value.tombstones) if (!object(tombstone) || tombstone.archived !== true || typeof tombstone.id !== "string" || typeof tombstone.runId !== "string" || typeof tombstone.requestDigest !== "string") throw new Error("invalid hub archive tombstone");

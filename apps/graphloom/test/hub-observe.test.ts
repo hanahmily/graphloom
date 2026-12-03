@@ -10,7 +10,7 @@ import { livePath, loadRunState, managedObservation, nodeAccepted, type DurableR
 import type { HubStatus, HubSubmission } from "@graphloom/sdk";
 import { projectPanels, renderPanels } from "@graphloom/monitor";
 import { observeOwnedRun, snapshotOf, withHubSnapshot } from "../src/hub-observe.js";
-import { formatHubList, formatHubSearch } from "../src/hub-cli.js";
+import { formatHubList, formatHubSearch, formatHubStatus, listFilter } from "../src/hub-cli.js";
 import { runStats } from "../src/stats.js";
 
 const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/stats/395ec998-6e4");
@@ -320,5 +320,33 @@ describe("hub/frame composition", () => {
       expect(report.output).toContain("Result: skipped (nothing delivered)");
     }
     expect(snapshotOf(plain, observedAt).run.outcome).toBeUndefined();
+  });
+
+  it("shows a launch whose run is final while its processes still exit as exiting, with when the run ended, everywhere at once", async () => {
+    const run = await state(); run.status = "stopped";
+    const owned = snapshotOf(run, observedAt);
+    const item = submission(); item.runId = run.runId; item.generation = 1; item.state = "exiting";
+    item.launch = { ...launch("initial"), runEndedAt: "2026-11-20T12:00:05.000Z" };
+    item.observation = { protocolVersion: 1, observedAt: hubAt, stateRevision: 3, progressRevision: 1, status: "stopped" };
+    const note = "run stopped at 2026-11-20T12:00:05.000Z; launch still exiting";
+    expect(formatHubList(hub(item))).toContain(`submission-1  exiting     ${item.runId}  ${note}`);
+    expect(formatHubSearch(hub(item))).toContain(`exiting  `);
+    expect(formatHubSearch(hub(item))).toContain(note);
+    const status = formatHubStatus({ ...hub(item), counts: { exiting: 1 } }, "/sock");
+    expect(status).toContain("Submissions: 1 (exiting 1)");
+    expect(status).toContain(`Exiting: ${item.id} ${item.runId}: ${note}`);
+    // hub inspect's overview: the run's own final status, the hub's state, and the line.
+    const merged = withHubSnapshot(owned, item, hub(item), hubAt);
+    expect(merged.run.status).toBe("stopped");
+    expect(merged.hub).toMatchObject({ state: "exiting", exiting: note });
+    const report = await renderPanels(projectPanels(merged, { kinds: ["overview"] }), { format: "text", width: 200, noColor: true });
+    expect(report.output).toContain("Status: stopped");
+    expect(report.output).toContain("state: exiting");
+    expect(report.output).toContain(`Exiting: ${note}`);
+    // A running launch carries no such line; --state takes exiting apart from running.
+    const running = { ...item, state: "running" as const, launch: launch("initial") };
+    expect(formatHubList(hub(running))).not.toContain("launch still exiting");
+    expect(withHubSnapshot(owned, running, hub(running), hubAt).hub?.exiting).toBeUndefined();
+    expect(listFilter({ state: ["running", "exiting"] }, Date.now()).states).toEqual(["running", "exiting"]);
   });
 });

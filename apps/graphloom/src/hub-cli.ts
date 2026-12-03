@@ -10,7 +10,7 @@ import path from "node:path";
 import { projectPanels, renderPanels, type ChatRenderer, type MonitorFormat } from "@graphloom/monitor";
 import type { HubEnvironmentSummary, HubHealth, HubLaunchMemoryRecord, HubPurgeReport, HubRehearsal, HubSchedulingState, HubStatus, HubSubmission, HubRetryPolicy, MonitorPanelKind, MonitorSnapshot, PanelSelection } from "@graphloom/sdk";
 import { HUB_REHEARSAL_STOP_AT, statusWithOutcome, type RunOutcome } from "@graphloom/sdk";
-import { formatBytes } from "@graphloom/hub";
+import { formatBytes, submissionExiting } from "@graphloom/hub";
 import { hubPaths, integer, loadHubConfig } from "./hub-config.js";
 import { hubRequest } from "./hub-client.js";
 import { captureLoginEnvironment, dropInPath, environmentDropIn, tokenEnvFileText, tokensDropIn, writeOwnerOnly, type CapturedEnvironment, type HubDoctorResult } from "./hub-environment.js";
@@ -53,7 +53,7 @@ const HUB_HELP: Record<string, string> = {
   doctor: "Runs graphloom doctor's checks (with --task, the task's too) inside the running hub's environment:\nwhat its runs find, not what your shell has. Exit 0 no check failed, 1 one did or the hub is unreachable.",
   status: "Reports whether the hub is reachable and healthy: id, socket, version, limit, slot and state counts, faults,\nand its environment (PATH head, where the agent CLIs resolve, which token variables are set; names only).\nExit 0 healthy, 1 unreachable, 3 faulted or shutting down.",
   submit: "Submits a task to the queue; the same --key and task return the same submission.\nFirst the hub runs the doctor for the task in its own environment (preflight): a failing check refuses\nthe submission with its fix, warnings do not; a rehearsal needs only the host checks, the plugin and,\nwith --commands run, the task's environment checks. A pass is reused for 5 minutes. --no-preflight skips it.\n--rehearsal makes a rehearsal submission: queued, launched, contained, continued and stopped like any other,\nbut its run runs on graphloom rehearse's stand-ins (scripted agents and supervisor, stubbed commands,\nno provider calls). --scenario names the bundle's scenario (default happy), --commands stub|run,\n--offline and --stop-at <stage> are rehearse's (under --stop-at the verdict is the stop's); all need\n--rehearsal. Its key is scoped apart from real submissions';\nhub resume continues it as a rehearsal, and hub list/inspect show its verdict once recorded.",
-  list: "Lists submissions in queue order. Any filter, --limit or --archived searches instead, newest first:\n--state is repeatable (any of); --repo is an exact path (starting with /, . or ~) or a substring;\n--key is a substring; --since/--until bound acceptance time by an ISO time or a duration ago\n(90s, 10m, 2h, 3d, 1w); --grep is case-insensitive text in the request or the blocker (an archived\nentry keeps only the request's first line); --archived adds the archive index.",
+  list: "Lists submissions in queue order. Any filter, --limit or --archived searches instead, newest first:\n--state is repeatable (any of); exiting (the run is final, its launch still exiting) is its own state,\nso --state running --state exiting lists every launch holding a slot; --repo is an exact path (starting with /, . or ~) or a substring;\n--key is a substring; --since/--until bound acceptance time by an ISO time or a duration ago\n(90s, 10m, 2h, 3d, 1w); --grep is case-insensitive text in the request or the blocker (an archived\nentry keeps only the request's first line); --archived adds the archive index.",
   inspect: "Renders a submission's monitoring panels. --stage narrows to one stage's neighbourhood;\n--follow-current selects the current stage's running job (instead of --job).",
   watch: "Live view of all submissions or one; never exits without --once.",
   logs: "Reads the latest (or --launch) launch's stderr or stdout.",
@@ -305,9 +305,15 @@ function rehearsalMark(item: HubSubmission, status: HubStatus): string {
 export function formatHubList(status: HubStatus): string {
   return [`Hub ${status.hubId} · occupied ${status.occupiedSlots}/${status.maxConcurrentRuns}${status.occupiedSlots > status.maxConcurrentRuns ? " · new starts held" : ""}`,
     ...(status.fault ? [`Fault: ${safeText(status.fault)}`] : []),
-    ...status.submissions.map((item) => `${item.id}  ${statusWithOutcome(item.state, outcomeOf(item)).padEnd(10)}  ${item.runId}${rehearsalMark(item, status)}${oomMark(item.lastLaunchMemory)}${item.launch?.watchdog !== undefined && !item.blocker ? `  watchdog: ${safeText(item.launch.watchdog.detail).replace(/\s+/g, " ")}` : ""}${item.blocker ? `  ${safeText(item.blocker).replace(/\s+/g, " ")}` : ""}${resultMark(outcomeOf(item))}`),
+    ...status.submissions.map((item) => `${item.id}  ${statusWithOutcome(item.state, outcomeOf(item)).padEnd(10)}  ${item.runId}${rehearsalMark(item, status)}${oomMark(item.lastLaunchMemory)}${exitingMark(item)}${item.launch?.watchdog !== undefined && !item.blocker ? `  watchdog: ${safeText(item.launch.watchdog.detail).replace(/\s+/g, " ")}` : ""}${item.blocker ? `  ${safeText(item.blocker).replace(/\s+/g, " ")}` : ""}${resultMark(outcomeOf(item))}`),
     ...(status.submissions.length ? [] : ["No submissions."]),
   ].join("\n");
+}
+
+/** `hub list`'s mark for an `exiting` submission (docs/design-run-hub.md §6.3): when its run ended, and that its launch still holds the slot. */
+function exitingMark(item: HubSubmission): string {
+  const note = submissionExiting(item);
+  return note !== undefined ? `  ${note}` : "";
 }
 
 /** `hub list`'s mark for a succeeded submission with a plugin-defined outcome: its result, so a skip never reads as delivered work. */
@@ -364,13 +370,13 @@ export function pointInTime(value: string, now: number, name: string): string {
 export function formatHubSearch(status: HubStatus): string {
   const one = (value: string) => safeText(value).replace(/\s+/g, " ").trim();
   const rows = [
-    ...status.submissions.map((item) => ({ at: item.acceptedAt, id: item.id, state: statusWithOutcome(item.state, outcomeOf(item)), outcome: outcomeOf(item), runId: item.runId, graph: status.summaries?.[item.id]?.graph, line: status.summaries?.[item.id]?.firstLine, blocker: blockerOf(item), archived: false, purged: false, rehearsal: item.input.rehearsal !== undefined ? status.rehearsals?.[item.id]?.verdict ?? "pending" : undefined })),
-    ...(status.archived ?? []).map((entry) => ({ at: entry.acceptedAt, id: entry.id, state: statusWithOutcome(entry.state, entry.outcome), outcome: entry.outcome, runId: entry.runId, graph: entry.graph, line: entry.request?.firstLine, blocker: entry.state === "succeeded" ? undefined : entry.blocker, archived: true, purged: entry.purgedAt !== undefined, rehearsal: entry.rehearsal !== undefined ? entry.rehearsalVerdict ?? "pending" : undefined })),
+    ...status.submissions.map((item) => ({ at: item.acceptedAt, id: item.id, state: statusWithOutcome(item.state, outcomeOf(item)), outcome: outcomeOf(item), runId: item.runId, graph: status.summaries?.[item.id]?.graph, line: status.summaries?.[item.id]?.firstLine, blocker: blockerOf(item), exiting: submissionExiting(item), archived: false, purged: false, rehearsal: item.input.rehearsal !== undefined ? status.rehearsals?.[item.id]?.verdict ?? "pending" : undefined })),
+    ...(status.archived ?? []).map((entry) => ({ at: entry.acceptedAt, id: entry.id, state: statusWithOutcome(entry.state, entry.outcome), outcome: entry.outcome, runId: entry.runId, graph: entry.graph, line: entry.request?.firstLine, blocker: entry.state === "succeeded" ? undefined : entry.blocker, exiting: undefined, archived: true, purged: entry.purgedAt !== undefined, rehearsal: entry.rehearsal !== undefined ? entry.rehearsalVerdict ?? "pending" : undefined })),
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id.localeCompare(a.id));
   const matched = status.matched ?? rows.length;
   return [`Hub ${status.hubId} · ${rows.length === matched ? `${matched}` : `${rows.length} of ${matched}`} matching submission${matched === 1 ? "" : "s"}`,
     ...(status.fault ? [`Fault: ${safeText(status.fault)}`] : []),
-    ...rows.map((row) => [row.at, row.id, `${row.state}${row.purged ? " (archived, purged)" : row.archived ? " (archived)" : ""}`.padEnd(21), row.runId, row.graph ?? "-", row.line ? one(row.line) : "-", ...(row.rehearsal !== undefined ? [`rehearsal: ${row.rehearsal}`] : []), ...(row.blocker ? [`blocker: ${one(row.blocker)}`] : []), ...(row.outcome !== undefined && row.outcome.summary.trim() !== "" ? [`result: ${one(row.outcome.summary)}`] : [])].join("  ")),
+    ...rows.map((row) => [row.at, row.id, `${row.state}${row.purged ? " (archived, purged)" : row.archived ? " (archived)" : ""}`.padEnd(21), row.runId, row.graph ?? "-", row.line ? one(row.line) : "-", ...(row.rehearsal !== undefined ? [`rehearsal: ${row.rehearsal}`] : []), ...(row.exiting !== undefined ? [row.exiting] : []), ...(row.blocker ? [`blocker: ${one(row.blocker)}`] : []), ...(row.outcome !== undefined && row.outcome.summary.trim() !== "" ? [`result: ${one(row.outcome.summary)}`] : [])].join("  ")),
     ...(rows.length ? [] : ["No matching submissions."]),
   ].join("\n");
 }
@@ -465,6 +471,7 @@ export function formatHubStatus(health: HubHealth, socket: string): string {
     `Limit ${health.maxConcurrentRuns} · occupied ${health.occupiedSlots}/${health.maxConcurrentRuns}${health.occupiedSlots > health.maxConcurrentRuns ? " · new starts held" : ""} · queued ${counts.queued ?? 0}`,
     `Submissions: ${health.submissions.length}${states.length ? ` (${states.join(", ")})` : ""}${health.archivedEntries !== undefined ? ` · archive index ${health.archivedEntries}` : ""}`,
     ...rehearsalCountLine(health.rehearsalCounts),
+    ...health.submissions.flatMap((item) => { const note = submissionExiting(item); return note !== undefined ? [`Exiting: ${item.id} ${item.runId}: ${note}`] : []; }),
     ...(health.fault ? [`Fault: ${safeText(health.fault)}`] : []),
     ...(health.retentionError ? [`Retention error: ${safeText(health.retentionError)}`] : []),
     ...(health.monitoringError ? [`Monitoring error: ${safeText(health.monitoringError)}`] : []),
