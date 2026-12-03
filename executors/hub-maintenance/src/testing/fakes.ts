@@ -74,7 +74,7 @@ export interface FakeHubData {
 
 const LIST_PARAMS = ["state", "graph", "repo", "key", "since", "until", "grep", "limit", "archived"];
 const LIST_LIMIT_MAX = 10_000;
-const HUB_STATES = ["queued", "starting", "running", "stopping", "waiting", "paused", "blocked", "succeeded", "failed", "canceled"];
+const HUB_STATES = ["queued", "starting", "running", "exiting", "stopping", "waiting", "paused", "blocked", "succeeded", "failed", "canceled"];
 
 /**
  * `GET /v1/submissions?...` as the real hub answers it (apps/graphloom/src/hub-history.ts

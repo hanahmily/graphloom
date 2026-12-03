@@ -24,7 +24,7 @@ export interface HubListFilter {
   archived?: boolean;
 }
 
-export const HUB_STATES: readonly HubSchedulingState[] = ["queued", "starting", "running", "stopping", "waiting", "paused", "blocked", "succeeded", "failed", "canceled"];
+export const HUB_STATES: readonly HubSchedulingState[] = ["queued", "starting", "running", "exiting", "stopping", "waiting", "paused", "blocked", "succeeded", "failed", "canceled"];
 export const HUB_LIST_LIMIT_MAX = 10_000;
 const SEARCH_PARAMS = ["state", "graph", "repo", "key", "since", "until", "grep", "limit", "archived"];
 

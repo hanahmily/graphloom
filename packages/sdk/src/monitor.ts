@@ -36,6 +36,8 @@ export interface MonitorHub {
   observationId?: string;
   /** A rehearsal submission's one-line summary: its settings and recorded verdict. */
   rehearsal?: string;
+  /** An `exiting` submission's line: when its run ended, and that its launch still holds the slot (docs/design-run-hub.md §6.3). */
+  exiting?: string;
 }
 
 export interface MonitorStage {

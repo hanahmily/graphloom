@@ -14,7 +14,7 @@ const reasons = (result: ReturnType<typeof tickDecisions>) => (result.kind === "
 
 describe("mapHubState", () => {
   it.each([
-    ["queued", false, "queued"], ["starting", false, "running"], ["running", false, "running"], ["stopping", false, "running"],
+    ["queued", false, "queued"], ["starting", false, "running"], ["running", false, "running"], ["exiting", false, "running"], ["stopping", false, "running"],
     ["paused", false, "waiting"], ["waiting", false, "waiting"], ["blocked", false, "blocked"], ["failed", false, "failed"],
     ["succeeded", false, "succeeded"], ["canceled", false, "canceled"],
     ["succeeded", true, "archived"], ["failed", true, "archived"], [undefined, true, "archived"],

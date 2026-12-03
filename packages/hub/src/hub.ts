@@ -19,8 +19,11 @@ export const DEFAULT_HUB_CONFIG: HubConfig = {
   pollIntervalMs: 5000,
   shutdownGraceMs: 60000,
 };
-/** The watchdog's defaults (docs/design-run-hub.md §6.3). */
-export const DEFAULT_HUB_WATCHDOG: HubWatchdogConfig = { ownerExitGraceMs: 600_000, memoryPressureMs: 600_000, memoryPressureFullPercent: 50 };
+/**
+ * The watchdog's defaults (docs/design-run-hub.md §6.3). The owner-exit grace is short: a controller's exit scan is
+ * bounded at 30 s, so a launch whose run has been final for 2 minutes is stuck.
+ */
+export const DEFAULT_HUB_WATCHDOG: HubWatchdogConfig = { ownerExitGraceMs: 120_000, memoryPressureMs: 600_000, memoryPressureFullPercent: 50 };
 /** A run status after which its controller has nothing left to do but exit. */
 const finalRunStatuses = new Set(["stopped", "succeeded", "failed"]);
 const automaticCauses = new Set(["provider-cooldown", "executor-retry", "transient-provider", "transient-launch", "controller-crash", "service-interruption", "initialization-failed"]);
@@ -92,8 +95,11 @@ export class Hub {
   private readonly monotonic: () => number;
   private readonly random: () => number;
   private readonly deadlines = new Map<string, number>();
-  /** What the watchdog has seen of each live launch, by launch id (monotonic times; not durable: a restart starts over). */
-  private readonly watched = new Map<string, { finalSince?: number; pressureSince?: number; highEvents?: number }>();
+  /**
+   * What the memory-pressure watchdog has seen of each live launch, by launch id (monotonic times; not durable: a
+   * restart starts over). The owner-exit watchdog counts from the launch's durable `runEndedAt` instead.
+   */
+  private readonly watched = new Map<string, { pressureSince?: number; highEvents?: number }>();
   private readonly driver: HubDriver;
   constructor(private readonly store: HubStore, private snapshot: HubSnapshot, private readonly options: OpenHubOptions, private readonly release: () => Promise<void>, private readonly archiveIndex: HubArchiveIndex) {
     this.now = options.now ?? Date.now;
@@ -438,14 +444,28 @@ export class Hub {
       } else {
         await this.commit((next) => {
           const current = next.submissions[s.id]!;
+          const launch = current.launch!;
           if (observation && observation.stateRevision >= (current.observation?.stateRevision ?? 0)) current.observation = observation;
-          if (current.launch?.failure) {
+          // §6.3: the first poll that sees this launch's run final while the launch has not drained records when,
+          // durably (the owner-exit watchdog counts from it, across hub restarts). A final status at or below the
+          // revision the run had when the launch was reserved is its earlier stop: a resumed run reads it until its first save.
+          if (launch.phase === "granted" && observation && observation.stateRevision > (launch.priorStateRevision ?? -1)) {
+            if (finalRunStatuses.has(observation.status)) launch.runEndedAt ??= this.stamp();
+            else delete launch.runEndedAt;
+          }
+          // The run ended and its controller exited, but what it ran outside the launch is not confirmed stopped:
+          // the operator is needed (the slot stays held), and the next poll that confirms the cleanup settles it.
+          const leftovers = launch.runEndedAt !== undefined && result.ownerGone && !result.externalStopped && result.execution !== "live";
+          if (launch.failure) {
             current.state = "blocked";
-            current.blocker = current.launch.failure.message;
+            current.blocker = launch.failure.message;
+          } else if (leftovers) {
+            current.state = "blocked";
+            current.blocker = `the run is ${current.observation?.status ?? "final"} and its controller exited, but cleanup outside the launch is not confirmed, so the launch keeps its slot: ${result.reason ?? "external execution remains unverified"}`.slice(0, 1024);
           } else if (result.execution === "uncertain" || !result.externalStopped && result.execution === "drained") {
             current.blocker = (result.reason ?? "execution drainage is not verified").slice(0, 1024);
-          } else if (!current.launch?.stopRequestedAt) {
-            current.state = current.launch?.phase === "granted" ? "running" : "starting";
+          } else if (!launch.stopRequestedAt) {
+            current.state = launch.phase !== "granted" ? "starting" : launch.runEndedAt !== undefined ? "exiting" : "running";
             delete current.blocker;
           }
         });
@@ -453,7 +473,8 @@ export class Hub {
         const current = this.get(s.id);
         if (current.launch?.stopRequestedAt) {
           await this.signalStop(s.id);
-          if (this.now() - Date.parse(current.launch.stopRequestedAt) >= this.snapshot.config.shutdownGraceMs) {
+          // A launch whose run is final and whose controller outlived the grace has nothing left to save: killed now (§6.3).
+          if (current.launch.watchdog?.kind === "owner-outlived-run" || this.now() - Date.parse(current.launch.stopRequestedAt) >= this.snapshot.config.shutdownGraceMs) {
             try { await this.driver.kill(copy(current.launch), copy(current)); }
             catch (error) { await this.blockLaunch(s.id, `forced cleanup failed: ${message(error)}`); }
           }
@@ -475,9 +496,10 @@ export class Hub {
   }
   /**
    * Stops a launch that will not end by itself (docs/design-run-hub.md §6.3): its run's
-   * state is final but its processes are still running past `ownerExitGraceMs`, or its
-   * cgroup stayed under memory pressure for `memoryPressureMs`. The stop goes through
-   * the ordinary drain path (a stop request, then `cgroup.kill` after shutdownGraceMs);
+   * state is final but its processes are still running `ownerExitGraceMs` after the
+   * launch's durable `runEndedAt`, or its cgroup stayed under memory pressure for
+   * `memoryPressureMs`. The stop goes through the ordinary drain path (a stop request,
+   * then `cgroup.kill`: at once for a run already final, else after shutdownGraceMs);
    * the record on the launch says why, and settling decides what follows.
    */
   private async watchdog(id: string, result: Awaited<ReturnType<HubDriver["inspect"]>>): Promise<void> {
@@ -489,13 +511,12 @@ export class Hub {
     const seen = this.watched.get(launch.id) ?? {};
     this.watched.set(launch.id, seen);
     let trip: Omit<HubLaunchWatchdog, "detectedAt"> | undefined;
-    const status = result.observation?.status;
-    if (config.ownerExitGraceMs > 0 && status !== undefined && finalRunStatuses.has(status)) {
-      seen.finalSince ??= now;
-      if (now - seen.finalSince >= config.ownerExitGraceMs) {
-        trip = { kind: "owner-outlived-run", detail: `the run is ${status}, but its launch was still running ${duration(config.ownerExitGraceMs)} later (its controller did not exit); the hub stopped the launch` };
-      }
-    } else delete seen.finalSince;
+    // Counted on the wall clock from the durable record, so a hub restart does not start it over. A launch with nothing
+    // left running (its owner gone, its cgroup empty) has nothing to stop, only its cleanup, which blocks it instead
+    // (tickInside). A cleared owner claim alone is not that: its process may still be alive.
+    if (config.ownerExitGraceMs > 0 && launch.runEndedAt !== undefined && !(result.ownerGone && result.execution !== "live") && this.now() - Date.parse(launch.runEndedAt) >= config.ownerExitGraceMs) {
+      trip = { kind: "owner-outlived-run", detail: `the run is ${s.observation?.status ?? "final"} since ${launch.runEndedAt}, but its launch was still running ${duration(config.ownerExitGraceMs)} later (its controller did not exit); the hub killed the launch` };
+    }
     const pressure = result.pressure;
     if (config.memoryPressureMs > 0 && pressure !== undefined) {
       const throttled = pressure.high !== undefined && pressure.high !== null && pressure.current !== undefined && pressure.current >= pressure.high
@@ -790,6 +811,7 @@ export class Hub {
       s.launch = {
         id: `l-${randomUUID()}`, generation: s.generation, mode,
         phase: "reserved", reservedAt: this.stamp(), automatic,
+        ...(s.observation !== undefined ? { priorStateRevision: s.observation.stateRevision } : {}),
         ...(s.pendingCommand ? { command: s.pendingCommand } : {}),
         ...(priorBlocker ? { priorBlocker: priorBlocker.slice(0, 1024) } : {}),
         ...(automatic && s.observation?.continuation?.kind === "automatic" ? { continuationFingerprint: s.observation.continuation.fingerprint } : automatic && s.failureFingerprint ? { continuationFingerprint: s.failureFingerprint } : {}),
@@ -857,6 +879,14 @@ export class Hub {
 export function submissionBlocker(s: HubSubmission): string | undefined {
   if (s.state === "succeeded") return undefined;
   return s.blocker ?? (s.observation?.status === "succeeded" ? undefined : s.observation?.blocker);
+}
+/**
+ * What an `exiting` submission shows (docs/design-run-hub.md §6.3): when its run reached its final state, and that
+ * its launch still holds the slot while its processes exit. Undefined for any other state.
+ */
+export function submissionExiting(s: HubSubmission): string | undefined {
+  if (s.state !== "exiting" || s.launch?.runEndedAt === undefined) return undefined;
+  return `run ${s.observation?.status ?? "ended"} at ${s.launch.runEndedAt}; launch still exiting`;
 }
 /**
  * A succeeded submission's plugin-defined outcome (`skipped`, say) and its result, from the run's last

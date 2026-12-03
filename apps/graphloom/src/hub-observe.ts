@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { submissionOutcome } from "@graphloom/hub";
+import { submissionExiting, submissionOutcome } from "@graphloom/hub";
 import { livePath, loadRunState, managedObservation, nodeAccepted, openQuestion, type DurableRunState } from "@graphloom/controller";
 import type { HubObservation, HubStatus, HubSubmission, MonitorActivity, MonitorJob, MonitorMetric, MonitorSnapshot, MonitorTopology } from "@graphloom/sdk";
 import { normalizeTopology, stableHash } from "@graphloom/sdk";
@@ -228,6 +228,8 @@ export function withHubSnapshot(snapshot: MonitorSnapshot | undefined, submissio
   // What the latest finished launch's cgroup recorded at its end (§6.2): its peak once the live cgroup is gone.
   const usage = withRecordedMemory(base.usage, submission);
   const record = submission.lastLaunchMemory;
+  // A launch whose run is final while its processes still exit (§6.3): when the run ended, shown at once.
+  const exiting = submissionExiting(submission);
   // The run-complete line is dated by the hub's own record of when the submission succeeded.
   const activity = base.activity?.map((event) => (event.id === "run-settled" && submission.state === "succeeded" ? { ...event, observedAt: submission.updatedAt } : event));
   return {
@@ -245,6 +247,6 @@ export function withHubSnapshot(snapshot: MonitorSnapshot | undefined, submissio
       { id: "hub", status: "available", observedAt: now, revision: submission.updatedAt, ...(submission.launch?.watchdog !== undefined ? { detail: `watchdog: ${submission.launch.watchdog.detail}` } : {}) },
       ...(record !== undefined ? [{ id: "launch-memory-record", status: "available" as const, observedAt: record.recordedAt, detail: `launch ${record.launchId}'s cgroup, recorded at its end` }] : []),
     ],
-    hub: { occupied: status.occupiedSlots, limit: status.maxConcurrentRuns, queued: status.submissions.filter((item) => item.state === "queued").length, state: submission.state, observationId: submission.updatedAt },
+    hub: { occupied: status.occupiedSlots, limit: status.maxConcurrentRuns, queued: status.submissions.filter((item) => item.state === "queued").length, state: submission.state, observationId: submission.updatedAt, ...(exiting !== undefined ? { exiting } : {}) },
   };
 }

@@ -7,7 +7,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import type { HubContinuation, HubLaunch, HubLaunchReport, HubObservation, HubSubmission } from "@graphloom/sdk";
-import { assertHubGrant, openHub, submissionBlocker } from "./hub.js";
+import { assertHubGrant, openHub, submissionBlocker, submissionExiting } from "./hub.js";
 import { checkHubStateFormat, HubStateFormatError } from "./store.js";
 import type { Hub } from "./hub.js";
 import type { HubDriver, HubExecutionObservation, HubSubmitRequest } from "./types.js";
@@ -951,7 +951,7 @@ describe("operator commands and launch reports (campaign findings)", () => {
     // The run records its pin mismatch before its launch drains, and a poll sees it first:
     // the submission's observation is no longer the approval wait when the launch settles.
     driver.observe(hub.inspect(a.id), drift); await hub.tick();
-    expect(hub.inspect(a.id)).toMatchObject({ state: "running", observation: { blocker: drift.blocker }, launch: { priorBlocker: waiting().blocker } });
+    expect(hub.inspect(a.id)).toMatchObject({ state: "exiting", observation: { blocker: drift.blocker }, launch: { priorBlocker: waiting().blocker } });
     end(driver, hub.inspect(a.id), drift, { outcome: "completed", command: { id: "update", applied: true } });
     await hub.tick();
     expect(hub.inspect(a.id).blocker).toBe(`plugin update refused: ${drift.blocker}; the run still stops on: ${waiting().blocker}`);
@@ -1084,7 +1084,7 @@ describe("the launch watchdog (docs/design-run-hub.md §6.3)", () => {
     // The run saved a retryable stop, but its controller is stuck (an exit-time scan in D state).
     f.driver.observe(f.hub.inspect(s.id), observation(retry()));
     await f.hub.tick();
-    f.advance(599_000);
+    f.advance(119_000);
     await f.hub.tick();
     expect(f.hub.inspect(s.id).launch?.watchdog).toBeUndefined();
     expect(f.driver.stops).toEqual([]);
@@ -1092,7 +1092,7 @@ describe("the launch watchdog (docs/design-run-hub.md §6.3)", () => {
     await f.hub.tick();
     const stopping = f.hub.inspect(s.id);
     expect(stopping.state).toBe("stopping");
-    expect(stopping.launch).toMatchObject({ stopReason: "service-interruption", watchdog: { kind: "owner-outlived-run", detail: expect.stringMatching(/the run is stopped, but its launch was still running 10m later/) } });
+    expect(stopping.launch).toMatchObject({ stopReason: "service-interruption", watchdog: { kind: "owner-outlived-run", detail: expect.stringMatching(/the run is stopped since \S+, but its launch was still running 2m later/) } });
     expect(f.driver.stops).toContain(launch.id);
     expect(f.driver.logs.some((line) => line.startsWith("graphloom: hub watchdog: the run is stopped"))).toBe(true);
     // shutdownGraceMs (0 here) passes: the drain path kills the launch; the next poll settles it.
@@ -1101,8 +1101,8 @@ describe("the launch watchdog (docs/design-run-hub.md §6.3)", () => {
     const settled = f.hub.inspect(s.id);
     expect(settled.launch).toBeUndefined();
     expect(settled.state).toBe("waiting");
-    expect(settled.lastFailure).toMatch(/^transient-provider: the run is stopped, but its launch was still running/);
-    expect(f.driver.logs.at(-1)).toMatch(/the run is stopped, but its launch was still running 10m later.*the hub settled it/);
+    expect(settled.lastFailure).toMatch(/^transient-provider: the run is stopped since \S+, but its launch was still running/);
+    expect(f.driver.logs.at(-1)).toMatch(/the run is stopped since \S+, but its launch was still running 2m later.*the hub settled it/);
   });
 
   it("settles a succeeded run whose controller hung as succeeded", async () => {
@@ -1229,12 +1229,199 @@ describe("the launch watchdog (docs/design-run-hub.md §6.3)", () => {
     folders.push(directory);
     const driver = new FakeDriver();
     let mono = 0;
-    const hub = await openHub({ directory, driver, autoPoll: false, monotonic: () => mono, random: () => 0, config: { maxConcurrentRuns: 1, shutdownGraceMs: 0, watchdog: { ownerExitGraceMs: 0, memoryPressureMs: 0, memoryPressureFullPercent: 50 } } });
+    let now = 100_000;
+    const hub = await openHub({ directory, driver, autoPoll: false, now: () => now, monotonic: () => mono, random: () => 0, config: { maxConcurrentRuns: 1, shutdownGraceMs: 0, watchdog: { ownerExitGraceMs: 0, memoryPressureMs: 0, memoryPressureFullPercent: 50 } } });
     hubs.push(hub);
     const s = await accepted(hub);
     await hub.tick();
     driver.observe(hub.inspect(s.id), observation(retry()));
-    for (let i = 0; i < 5; i++) { mono += 3_600_000; await hub.tick(); }
-    expect(hub.inspect(s.id).state).toBe("running");
+    for (let i = 0; i < 5; i++) { mono += 3_600_000; now += 3_600_000; await hub.tick(); }
+    expect(hub.inspect(s.id)).toMatchObject({ state: "exiting", launch: { runEndedAt: new Date(100_000 + 3_600_000).toISOString() } });
+    expect(hub.inspect(s.id).launch?.watchdog).toBeUndefined();
+    expect(driver.stops).toEqual([]);
+  });
+});
+
+describe("a launch whose run is final while its processes still exit (docs/design-run-hub.md §6.3)", () => {
+  const stopped = (stateRevision = 1): HubObservation => ({ ...observation(retry()), stateRevision, continuation: { ...retry(), stateRevision } as HubContinuation });
+  it("shows exiting on the first poll that sees the run final, with when the run ended, and keeps the slot", async () => {
+    const f = await fixture();
+    const s = await accepted(f.hub);
+    const queued = await accepted(f.hub);
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id).state).toBe("running");
+    f.advance(5_000);
+    f.driver.observe(f.hub.inspect(s.id), stopped());
+    await f.hub.tick();
+    const exiting = f.hub.inspect(s.id);
+    const at = new Date(100_000 + 5_000).toISOString();
+    expect(exiting).toMatchObject({ state: "exiting", launch: { runEndedAt: at } });
+    expect(exiting.blocker).toBeUndefined();
+    expect(submissionExiting(exiting)).toBe(`run stopped at ${at}; launch still exiting`);
+    // It holds its slot: the next submission waits, and a key prefix still counts it live.
+    expect(f.hub.list().occupiedSlots).toBe(1);
+    expect(f.hub.inspect(queued.id).state).toBe("queued");
+    // A later poll keeps the first time; the record is durable.
+    f.advance(30_000);
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id).launch?.runEndedAt).toBe(at);
+    const snapshot = JSON.parse(await readFile(path.join(f.directory, "scheduler.json"), "utf8"));
+    expect(snapshot.submissions[s.id]).toMatchObject({ state: "exiting", launch: { runEndedAt: at } });
+    // The controller exits: the launch settles as the run's stop says, and the queued one starts.
+    f.driver.finish(f.hub.inspect(s.id), retry());
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id).state).toBe("waiting");
+    expect(submissionExiting(f.hub.inspect(s.id))).toBeUndefined();
+    expect(f.hub.inspect(queued.id).state).toBe("running");
+  });
+
+  it("does not count a resumed run's earlier stop, read before its first save, as its end", async () => {
+    const f = await fixture();
+    const s = await accepted(f.hub);
+    await f.hub.tick();
+    f.driver.finish(f.hub.inspect(s.id), retry());
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id).state).toBe("waiting");
+    f.advance(1_000);
+    await f.hub.tick();
+    const resumed = f.hub.inspect(s.id);
+    expect(resumed.launch).toMatchObject({ mode: "resume", priorStateRevision: 1 });
+    // The resumed controller has not saved yet: its state still reads the earlier stop.
+    f.driver.observe(resumed, stopped(1));
+    for (let i = 0; i < 3; i++) { f.advance(120_000); await f.hub.tick(); }
+    expect(f.hub.inspect(s.id).state).toBe("running");
+    expect(f.hub.inspect(s.id).launch?.runEndedAt).toBeUndefined();
+    expect(f.driver.stops).toEqual([]);
+    // Its own final save is.
+    f.driver.observe(f.hub.inspect(s.id), stopped(2));
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id).state).toBe("exiting");
+  });
+
+  it("kills the launch once the configured grace passes, without the extra shutdown grace", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "graphloom-hub-"));
+    folders.push(directory);
+    const driver = new FakeDriver();
+    const kills: string[] = [];
+    const kill = driver.kill.bind(driver);
+    driver.kill = async (launch: HubLaunch) => {
+      kills.push(launch.id);
+      const observed = driver.executions.get(launch.id)?.observation;
+      await kill(launch);
+      driver.executions.set(launch.id, { ...driver.executions.get(launch.id)!, ...(observed !== undefined ? { observation: observed } : {}) });
+    };
+    let now = 100_000;
+    const hub = await openHub({ directory, driver, autoPoll: false, now: () => now, monotonic: () => now, random: () => 0, config: { maxConcurrentRuns: 1, shutdownGraceMs: 600_000, retry: { baseDelayMs: 10, maxDelayMs: 100, maxElapsedMs: 100000 }, watchdog: { ownerExitGraceMs: 45_000, memoryPressureMs: 0, memoryPressureFullPercent: 50 } } });
+    hubs.push(hub);
+    const s = await accepted(hub);
+    await hub.tick();
+    const launch = hub.inspect(s.id).launch!;
+    driver.observe(hub.inspect(s.id), stopped());
+    await hub.tick();
+    now += 44_000;
+    await hub.tick();
+    expect(hub.inspect(s.id).state).toBe("exiting");
+    expect(kills).toEqual([]);
+    now += 1_000;
+    await hub.tick();
+    expect(hub.inspect(s.id).launch).toMatchObject({ watchdog: { kind: "owner-outlived-run", detail: expect.stringMatching(/still running 45s later/) } });
+    expect(driver.stops).toEqual([launch.id]);
+    // Killed in the same poll, not shutdownGraceMs (10 minutes here) later.
+    expect(kills).toEqual([launch.id]);
+    await hub.tick();
+    expect(hub.inspect(s.id)).toMatchObject({ state: "waiting" });
+    expect(hub.inspect(s.id).launch).toBeUndefined();
+  });
+
+  it("counts the grace from the persisted run end across a hub restart", async () => {
+    const f = await fixture();
+    const s = await accepted(f.hub);
+    await f.hub.tick();
+    const launch = f.hub.inspect(s.id).launch!;
+    f.driver.observe(f.hub.inspect(s.id), stopped());
+    await f.hub.tick();
+    const at = f.hub.inspect(s.id).launch!.runEndedAt!;
+    f.advance(90_000);
+    await f.hub.tick();
+    // The hub process dies (a crash: nothing stops the launch, which keeps running) and starts again, its monotonic clock anew.
+    const file = path.join(f.directory, "scheduler.json");
+    const saved = await readFile(file, "utf8");
+    const live = f.driver.executions.get(launch.id)!;
+    hubs.splice(hubs.indexOf(f.hub), 1);
+    await f.hub.close({ graceMs: 0 });
+    await writeFile(file, saved);
+    f.driver.executions.set(launch.id, live);
+    f.driver.stops.length = 0;
+    const kills: string[] = [];
+    const kill = f.driver.kill.bind(f.driver);
+    f.driver.kill = async (l: HubLaunch) => {
+      kills.push(l.id);
+      await kill(l);
+      f.driver.executions.set(l.id, { ...f.driver.executions.get(l.id)!, observation: live.observation! });
+    };
+    let mono = 0;
+    let now = 100_000 + 90_000;
+    const reopened = await openHub({ ...f.options, now: () => now, monotonic: () => mono });
+    hubs.push(reopened);
+    expect(reopened.inspect(s.id)).toMatchObject({ state: "exiting", launch: { id: launch.id, runEndedAt: at } });
+    expect(kills).toEqual([]);
+    // 30 s after the restart is 2 minutes after the run ended: the watchdog fires, though this hub saw it for 30 s only.
+    now += 30_000; mono += 30_000;
+    await reopened.tick();
+    expect(reopened.inspect(s.id).launch?.watchdog?.kind).toBe("owner-outlived-run");
+    expect(kills).toEqual([launch.id]);
+    await reopened.tick();
+    expect(reopened.inspect(s.id).state).toBe("waiting");
+  });
+
+  it("blocks, naming what is left, when the controller exited but cleanup outside the launch is not confirmed", async () => {
+    const f = await fixture();
+    const s = await accepted(f.hub);
+    await f.hub.tick();
+    const launch = f.hub.inspect(s.id).launch!;
+    f.driver.observe(f.hub.inspect(s.id), stopped());
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id).state).toBe("exiting");
+    f.driver.executions.set(launch.id, { execution: "uncertain", ownerGone: true, externalStopped: false, observation: stopped(), reason: "container gl-run-x-exec is still running" });
+    await f.hub.tick();
+    const blocked = f.hub.inspect(s.id);
+    expect(blocked).toMatchObject({ state: "blocked", blocker: expect.stringMatching(/the run is stopped and its controller exited, but cleanup outside the launch is not confirmed.*container gl-run-x-exec is still running/) });
+    expect(f.hub.list().occupiedSlots).toBe(1);
+    // Neither the poll nor the watchdog (its controller is gone: nothing to stop) moves it back to running.
+    for (let i = 0; i < 3; i++) { f.advance(120_000); await f.hub.tick(); }
+    expect(f.hub.inspect(s.id).state).toBe("blocked");
+    expect(f.hub.inspect(s.id).launch?.watchdog).toBeUndefined();
+    // The operator removed the container: the next poll confirms the cleanup and the launch settles as the run's stop says.
+    f.driver.finish(f.hub.inspect(s.id), retry());
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id)).toMatchObject({ state: "waiting" });
+    expect(f.hub.inspect(s.id).blocker).toBeUndefined();
+    expect(f.hub.inspect(s.id).launch).toBeUndefined();
+  });
+
+  it("still stops a launch whose controller cleared its owner claim but whose process lives on", async () => {
+    const f = await fixture();
+    const s = await accepted(f.hub);
+    await f.hub.tick();
+    const launch = f.hub.inspect(s.id).launch!;
+    f.driver.executions.set(launch.id, { execution: "live", ownerGone: true, externalStopped: false, observation: stopped() });
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id).state).toBe("exiting");
+    f.advance(120_000);
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id).launch?.watchdog?.kind).toBe("owner-outlived-run");
+    expect(f.driver.stops).toEqual([launch.id]);
+  });
+
+  it("leaves a launch that exits promptly as before: running, then settled, with no exiting record left", async () => {
+    const f = await fixture();
+    const s = await accepted(f.hub);
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id).state).toBe("running");
+    f.driver.finish(f.hub.inspect(s.id));
+    await f.hub.tick();
+    expect(f.hub.inspect(s.id)).toMatchObject({ state: "succeeded" });
+    expect(f.driver.stops).toEqual([]);
+    expect(f.driver.logs.some((line) => line.includes("watchdog"))).toBe(false);
   });
 });
