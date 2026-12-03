@@ -16,6 +16,10 @@ describe("closingReferences", () => {
     expect(closingReferences("Fixes Acme/App#40", "other/repo")).toEqual(["acme/app#40"]);
     expect(closingReferences("Resolves https://github.com/acme/app/issues/40.", "other/repo")).toEqual(["acme/app#40"]);
     expect(closingReferences("Closes #40", "Other/Repo")).toEqual(["other/repo#40"]);
+    // An issue URL closes only on the pull request's own GitHub host: another tracker's issue is not this one.
+    expect(closingReferences("Fixes https://gitlab.com/acme/app/issues/40", "acme/app")).toEqual([]);
+    expect(closingReferences("Fixes https://ghe.example.com/acme/app/issues/40", "acme/app", "ghe.example.com")).toEqual(["acme/app#40"]);
+    expect(closingReferences("Fixes https://github.com/acme/app/issues/40", "acme/app", "ghe.example.com")).toEqual([]);
   });
 
   it("closes nothing on a mention, a keyword inside a word, or a reference without its own keyword", () => {

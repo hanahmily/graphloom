@@ -1855,7 +1855,7 @@ function summarizeTimelineEvent(e: RawTimelineEvent, repository: string) {
                       merged: pull.merged_at !== undefined && pull.merged_at !== null,
                       headRef: source.head?.ref ?? null,
                       title: boundTitle(source.title),
-                      closes: closingReferences(`${source.title ?? ""}\n${source.body ?? ""}`, source.repository?.full_name ?? repository),
+                      closes: closingReferences(`${source.title ?? ""}\n${source.body ?? ""}`, source.repository?.full_name ?? repository, webHost(source.html_url)),
                     },
             },
     };
@@ -1914,6 +1914,15 @@ function toApiReviewComment(c: ReviewComment) {
 /** GitHub stores bodies with CRLF line endings when edited in the browser. */
 function normalizeBody(body: string | null | undefined): string {
   return (body ?? "").replace(/\r\n/g, "\n");
+}
+
+/** The GitHub web host a pull request's URL is on (`github.com` when it has none): where its issue URLs close issues. */
+function webHost(url: string | null | undefined): string {
+  try {
+    return url ? new URL(url).host : "github.com";
+  } catch {
+    return "github.com";
+  }
 }
 
 /** A pull request's title as a timeline event reports it: at most 200 characters. */
