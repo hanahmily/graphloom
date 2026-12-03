@@ -151,7 +151,19 @@ export async function verifyExecutorCatalog(
     catalog.push(installedEntry(current));
     repins.push({ id: entry.id, fromDigest: entry.digest, toDigest: current.digest, fromSource: entry.source, toSource: current.source });
   }
+  // A run pinned before the diagnostic executor existed (or while it was turned off) gets it once the runner serves
+  // it, so its input shape is shown like any pinned executor's.
+  const diagnose = byId.get(BUILTIN_DIAGNOSE_EXECUTOR_ID);
+  if (diagnose !== undefined && !catalog.some((e) => e.id === BUILTIN_DIAGNOSE_EXECUTOR_ID)) catalog.push(installedEntry(diagnose));
   return { catalog, repins };
+}
+
+/** Whether a checked catalog differs from the pinned one by the diagnostic executor alone (added, dropped or moved). */
+export function diagnoseEntryChanged(pinned: readonly ExecutorCatalogEntry[] | undefined, catalog: readonly ExecutorCatalogEntry[]): boolean {
+  const find = (list: readonly ExecutorCatalogEntry[] | undefined) => list?.find((e) => e.id === BUILTIN_DIAGNOSE_EXECUTOR_ID);
+  const before = find(pinned);
+  const after = find(catalog);
+  return before?.digest !== after?.digest || JSON.stringify(before?.inputShape) !== JSON.stringify(after?.inputShape) || (before === undefined) !== (after === undefined);
 }
 
 /** An entry pinned from what the runner serves, as at intake. */

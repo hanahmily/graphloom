@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   BUILTIN_DIAGNOSE_EXECUTOR_ID,
   createScriptedGraph,
+  defineExecutor,
   stop,
   supervise,
   type ExecutorContext,
@@ -285,6 +286,42 @@ describe("the supervisor's diagnostic job", () => {
       job: { stageId: "write", kind: "command", purpose: "diagnostic", readOnly: true, instruction: "list the e2e cluster's jobs and pods", executor: { id: BUILTIN_DIAGNOSE_EXECUTOR_ID }, input },
     },
   });
+
+  it("reaches a run pinned before it existed: a resume adds it to the run's executors, input shape and all", async () => {
+    const env = await makeEnv();
+    const echo = defineExecutor({ id: "test.echo/run", effect: "read", execute: () => ({ status: "ok", summary: "echo" }) });
+    const older = createTrustedInProcessRunner({ executors: [echo], fallback: createScriptedRunner({ jobs: [] }) });
+    const controller = createController();
+    const plugin = () => createScriptedGraph({ definition, advances: [supervise({ reason: "the e2e check failed" }, "hand over")] });
+    const report = await controller.run({
+      taskPath: env.taskPath,
+      plugin: plugin(),
+      validators: { never: { evaluate: () => ({ status: "inconclusive", reason: "test" }) } },
+      runner: older,
+      stateRoot: env.stateRoot,
+      runId: "pinned-before",
+      supervisor: createScriptedSupervisor({ decisions: [stop({ reason: "host limits", blocker: "raise them" }, "stop")] }),
+    });
+    expect((await loadRunState(report.stateDir)).executorCatalog?.map((e) => e.id)).toEqual(["test.echo/run"]);
+
+    const current = createTrustedInProcessRunner({
+      executors: [createDiagnoseExecutor({ exec: fakeExec([]).exec, env: {} })],
+      builtin: true,
+      fallback: older,
+    });
+    const seen: SupervisorInput[] = [];
+    const resumed = await controller.resume({
+      runRef: report.stateDir,
+      plugin: plugin(),
+      validators: { never: { evaluate: () => ({ status: "inconclusive", reason: "test" }) } },
+      runner: current,
+      supervisor: createScriptedSupervisor({ decisions: [(input) => (seen.push(input), stop({ reason: "seen", blocker: "test ends here" }, "stop"))] }),
+    });
+    expect(resumed.stopReason, resumed.blocker).toBe("seen");
+    expect((await loadRunState(report.stateDir)).executorCatalog?.map((e) => e.id)).toEqual(["test.echo/run", BUILTIN_DIAGNOSE_EXECUTOR_ID]);
+    const view = seen[0]!.view.executors?.find((e) => e.id === BUILTIN_DIAGNOSE_EXECUTOR_ID);
+    expect(view?.inputShape?.example).toMatchObject({ tool: "kubectl", verb: "get" });
+  }, 60_000);
 
   it("is dispatched in recovery, refused in-turn outside the allowlist, charged as a job, and recorded as evidence", async () => {
     const env = await makeEnv();

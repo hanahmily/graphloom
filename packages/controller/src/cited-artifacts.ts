@@ -124,9 +124,28 @@ export async function readCitedArtifact(
   try {
     const buffer = Buffer.alloc(Math.min(take, info.size - start));
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
-    const next = start + bytesRead;
-    return { ref: record.ref, path: file, offset: start, nextOffset: next, size: info.size, eof: next >= info.size, text: buffer.subarray(0, bytesRead).toString("utf8") };
+    // A page that is not the file's last ends before a UTF-8 character it would cut, which the next page starts with.
+    const end = start + bytesRead < info.size ? utf8Boundary(buffer, bytesRead) : bytesRead;
+    const next = start + end;
+    return { ref: record.ref, path: file, offset: start, nextOffset: next, size: info.size, eof: next >= info.size, text: buffer.subarray(0, end).toString("utf8") };
   } finally {
     await handle.close();
   }
+}
+
+/**
+ * The largest length at most `length` that does not end inside a UTF-8
+ * character: a trailing lead byte whose continuation bytes are not all there is
+ * left for the next page. Text that is not UTF-8 (no lead byte within four
+ * bytes of the end) is cut where it is.
+ */
+export function utf8Boundary(buffer: Buffer, length: number): number {
+  for (let i = length - 1; i >= Math.max(0, length - 4); i -= 1) {
+    const byte = buffer[i]!;
+    if ((byte & 0xc0) === 0x80) continue; // a continuation byte: look further back for its lead
+    const size = byte < 0x80 ? 1 : (byte & 0xe0) === 0xc0 ? 2 : (byte & 0xf0) === 0xe0 ? 3 : (byte & 0xf8) === 0xf0 ? 4 : 1;
+    // Never an empty page: a character cut at the very start of the page is returned as is.
+    return i + size <= length || i === 0 ? length : i;
+  }
+  return length;
 }

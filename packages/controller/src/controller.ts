@@ -64,7 +64,7 @@ import {
 import { isUnsettled, reconcilePendingDispatch } from "./reconcile.js";
 import { reconcileChildOperations } from "./children.js";
 import { wipeAgentSessions } from "./agent-sessions.js";
-import { applyExecutorRepin, currentExecutorGrants, pinExecutorCatalog, verifyExecutorCatalog, type ExecutorRepin } from "./executor-catalog.js";
+import { applyExecutorRepin, currentExecutorGrants, diagnoseEntryChanged, pinExecutorCatalog, verifyExecutorCatalog, type ExecutorRepin } from "./executor-catalog.js";
 import {
   getSession,
   registerSession,
@@ -1253,6 +1253,13 @@ export function createController(): Controller {
           await saveRunState(state);
         }
 
+        if (executorUpdate !== undefined && executorUpdate.repins.length === 0 && diagnoseEntryChanged(state.executorCatalog, executorUpdate.catalog)) {
+          // The always-available diagnostic executor follows what the runner serves; no operator re-pin is involved.
+          state = { ...state, executorCatalog: executorUpdate.catalog, stateRevision: state.stateRevision + 1 };
+          revisionBridge.current = state.stateRevision;
+          await beforeManagedMutation();
+          await saveRunState(state);
+        }
         if (executorUpdate !== undefined && executorUpdate.repins.length > 0) {
           state = applyExecutorRepin(state, executorUpdate.catalog, executorUpdate.repins);
           revisionBridge.current = state.stateRevision;

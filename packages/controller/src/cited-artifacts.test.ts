@@ -50,6 +50,23 @@ describe("reading a file an evidence record cites (read_artifact)", () => {
     expect(await readCitedArtifact(stateDir, record, "agent.log", 0, 3)).toMatchObject({ text: "sho", eof: false });
   });
 
+  it("never cuts a UTF-8 character at a page's end: the pages join back to the file losslessly", async () => {
+    const log = `${"a".repeat(MAX_ARTIFACT_READ_BYTES - 1)}你好, 🌏 done\n${"é".repeat(5000)}`;
+    const { stateDir, record } = await stateWithArtifacts({ "agent.log": log });
+    const first = (await readCitedArtifact(stateDir, record, "agent.log")) as { nextOffset: number; eof: boolean; text: string };
+    // 5,999 ASCII bytes, then a three-byte character the limit would cut: the page ends before it.
+    expect(first.nextOffset).toBe(MAX_ARTIFACT_READ_BYTES - 1);
+    expect(first.text).not.toContain("�");
+    let page = first;
+    let text = first.text;
+    while (!page.eof) {
+      page = (await readCitedArtifact(stateDir, record, "agent.log", page.nextOffset, 4097)) as typeof page;
+      expect(page.text).not.toContain("�");
+      text += page.text;
+    }
+    expect(text).toBe(log);
+  });
+
   it("refuses a file the record does not cite, one that changed, a symbolic link and one outside the run's state", async () => {
     const { stateDir, dir, record } = await stateWithArtifacts({ "agent.log": "recorded\n" });
     expect(await readCitedArtifact(stateDir, record, "../../../../state.json")).toEqual({ error: "ev-g1-7-abcd does not cite ../../../../state.json; it cites agent.log" });
