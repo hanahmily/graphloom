@@ -293,6 +293,11 @@ export interface HubSubmission {
   requestDigest: string;
   contentDigest: string;
   key?: string;
+  /**
+   * The subject the submission works on (an opaque string such as `github:owner/repo#12`), when its submitter named one: the
+   * hub admits no second submission of a subject while this one is live or succeeded and not archived (docs/design-run-hub.md §3.4).
+   */
+  subject?: string;
   input: HubStoredInput;
   desiredAction: HubDesiredAction;
   state: HubSchedulingState;
@@ -325,7 +330,15 @@ export interface HubArchivedSubmission { archived: true; id: string; runId: stri
  * What a key lookup finds (`Hub.lookupKey`): a live submission, or the tombstone of an archived one. `state` is the live
  * submission's scheduling state, or an archived one's final state while the archive index still holds its entry.
  */
-export interface HubKeyLookup { id: string; runId: string; state?: HubSchedulingState; archived: boolean; purged?: true; }
+export interface HubKeyLookup {
+  id: string; runId: string; state?: HubSchedulingState; archived: boolean; purged?: true;
+  /** A succeeded run's plugin-defined outcome label (`skipped`), as the hub keeps it. */
+  outcome?: string;
+  /** Its latest finished launch's cgroup recorded an OOM kill (docs/design-run-hub.md §6.2). */
+  memoryKilled?: true;
+}
+/** What the subject lock finds (`Hub.lookupSubject`): the submission holding a subject. */
+export interface HubSubjectHolder { id: string; runId: string; state: HubSchedulingState; key?: string }
 /** What a task asked for, read from its captured task file: never authority, only search text. */
 export interface HubRequestSummary {
   /** The task's graph id, when the captured task could be read. */
@@ -444,6 +457,8 @@ export interface HubLoopsSummary {
   ticking: number;
   scheduler: "running" | "stopped";
   next?: { loop: string; at: string };
+  /** Loops held by a run that ended other than in success (docs/design-loop.md section 8.1), until `graphloom loop release`. */
+  held?: Array<{ loop: string; subject: string; outcome: string; recorded: boolean }>;
 }
 /**
  * Memory containment as the hub reads it from its cgroups (docs/design-run-hub.md

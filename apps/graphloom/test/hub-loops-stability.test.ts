@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { LoopStore, type EvaluateOutcome } from "@graphloom/loop";
+import type { HubHealth, HubObservation, HubSubmission } from "@graphloom/sdk";
+import { formatHubStatus, hubCommand } from "../src/hub-cli.js";
+import { hubRequest, type HubHttpError } from "../src/hub-client.js";
+import { inputDigest } from "../src/hub-input.js";
+import { createHubLoops, type HubLoops, type HubLoopsOptions, type LoopStatus, type LoopSummary } from "../src/hub-loops.js";
+import { loopCommand } from "../src/loop-cli.js";
+import { fakeInput, socketEnvironment } from "./hub-test-env.js";
+
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => { vi.restoreAllMocks(); while (cleanups.length) await cleanups.pop()!(); });
+const sha = (value: string) => createHash("sha256").update(value).digest("hex");
+const transcript = { protocol: 1 as const, now: "", rounds: [] };
+const cands = (...keys: string[]): EvaluateOutcome => ({ kind: "candidates", candidates: keys.map((key) => ({ key, taskArgs: [] })), transcript });
+const refusal = async (promise: Promise<unknown>) => promise.then(() => undefined, (error: unknown) => error as HubHttpError);
+const reasons = (decisions: Array<{ subject: string; action: string; reason?: string }>) => decisions.map((d) => [d.subject, d.action === "start" ? "start" : d.reason]);
+
+/** A hub (one slot, the test driver) with loops `nightly` (and, on request, `other`) over a synthetic bundle; ticks see `state.next`. */
+async function world(names: string[] = ["nightly"]) {
+  const base = await mkdtemp(path.join(os.tmpdir(), "gl-loop-stability-"));
+  cleanups.push(() => rm(base, { recursive: true, force: true }));
+  const hubDir = path.join(base, "hub");
+  const work = path.join(base, "work");
+  await mkdir(hubDir, { mode: 0o700 });
+  await mkdir(path.join(work, "bundle"), { recursive: true });
+  await mkdir(path.join(work, "plugins"));
+  await mkdir(path.join(work, "profiles"));
+  await symlink(path.join(work, "bundle"), path.join(work, "plugins", "g"));
+  await writeFile(path.join(work, "bundle", "graphloom.manifest.json"), JSON.stringify({ graphId: "g", version: "1.0.0", sdkProtocol: 1, entryPoints: { createGraph: "./index.mjs" }, repository: "none", loop: { protocol: 1, reads: [] } }));
+  await writeFile(path.join(work, "bundle", "index.mjs"), "export function createGraph() { return {}; }\n");
+  await writeFile(path.join(work, "profiles", "p.json"), JSON.stringify({ name: "p" }));
+  const env = await socketEnvironment(cleanups, 1);
+  const hub = env.service.hub;
+  const state = { next: cands("a", "b"), afterIntent: undefined as undefined | ((key: string) => Promise<void>) };
+  const options = (): HubLoopsOptions => ({
+    directory: hubDir, now: (() => { let t = Date.parse("2026-11-30T10:00:00Z"); return () => new Date(t += 1000); })(), hub,
+    evaluate: async () => state.next,
+    captureInput: async (taskFile) => { const task = await readFile(taskFile, "utf8"); return { ...fakeInput(taskFile), task, taskDigest: sha(task) }; },
+    preflight: async () => ({ ok: true, note: "preflight: passed" }),
+    submit: async (input, key, subject) => {
+      const result = await hub.submit({ key, requestDigest: inputDigest(input), input, ...(subject !== undefined ? { subject } : {}) });
+      return { id: result.id, runId: result.runId };
+    },
+    afterStep: async (step, key) => { if (step === "intent" && state.afterIntent !== undefined) { const run = state.afterIntent; state.afterIntent = undefined; await run(key); } },
+  });
+  let loops: HubLoops = createHubLoops(options());
+  for (const name of names) {
+    const file = path.join(work, `${name}.json`);
+    await writeFile(file, JSON.stringify({ name, every: "1d", graph: "g", profile: "p", sink: "hub", limits: { maxStartsPerTick: 1, maxLiveRuns: 5, maxStartsPerDay: 20 }, task: { request: "Handle {key}." } }));
+    await loops.addLoop(file);
+    await loops.enableLoop(name, { dryRun: false });
+  }
+  const id = (key: string) => hub.lookupKey(key, false)!.id;
+  /** Drive the hub until the submission's launch is granted, then end it as `how` and settle it. */
+  async function end(key: string, how: "failed" | "blocked" | "oom" | "succeeded" | "skipped" | "canceled"): Promise<HubSubmission> {
+    const sid = id(key);
+    for (let i = 0; i < 100 && hub.inspect(sid).launch?.phase !== "granted"; i++) { await hub.tick(); await new Promise((r) => setTimeout(r, 5)); }
+    if (how === "canceled") await hub.cancel(sid);
+    else {
+      const observation = (status: string, continuation: HubObservation["continuation"], outcome?: HubObservation["outcome"]): HubObservation => ({ protocolVersion: 1, observedAt: new Date().toISOString(), stateRevision: 1, progressRevision: 1, status, continuation, ...(outcome !== undefined ? { outcome } : {}) } as HubObservation);
+      const operator = { kind: "operator", cause: "question", evidenceRefs: [] } as HubObservation["continuation"];
+      const seen = how === "failed" ? observation("failed", { kind: "terminal", cause: "failed" })
+        : how === "blocked" || how === "oom" ? observation("stopped", operator)
+          : observation("succeeded", { kind: "complete" }, how === "skipped" ? { label: "skipped", summary: "a pull request closes it" } : undefined);
+      env.driver.executions.set(hub.inspect(sid).launch!.id, { execution: "drained", ownerGone: true, externalStopped: true, observation: seen, ...(how === "oom" ? { memory: { oom: 1, oomKill: 1, oomGroupKill: 1, maxBytes: 1 << 30 } } : {}) });
+    }
+    for (let i = 0; i < 100 && hub.inspect(sid).launch !== undefined; i++) { await hub.tick(); await new Promise((r) => setTimeout(r, 5)); }
+    return hub.inspect(sid);
+  }
+  return {
+    hubDir, work, env, hub, state, options, end, id, socket: env.socket,
+    get loops() { return loops; },
+    restart: () => { loops = createHubLoops(options()); return loops; },
+    tick: (name = "nightly") => loops.tickLoop(name, { dryRun: false }),
+    status: async (name = "nightly") => (await loops.loopStatus(name)) as LoopStatus,
+    peek: (name = "nightly") => LoopStore.peek(path.join(hubDir, "loops", name)),
+  };
+}
+
+describe("stop the line (docs/design-loop.md section 8.1)", () => {
+  it.each([
+    ["failed", "failed", "failed"],
+    ["canceled", "canceled", "canceled"],
+    ["blocked", "blocked", "blocked"],
+    ["oom", "blocked", "blocked (killed for memory)"],
+  ] as const)("a run that ends %s holds the loop: nothing further starts, and every surface shows it", async (how, state, outcome) => {
+    const w = await world();
+    w.state.next = cands("a");
+    expect(reasons((await w.tick()).decisions)).toEqual([["a", "start"]]);
+    expect((await w.end("loop:nightly:a:0", how)).state).toBe(state);
+    w.state.next = cands("a", "b", "c");
+    const held = await w.tick();
+    expect(held.held).toEqual({ subject: "a", outcome });
+    expect(reasons(held.decisions)).toEqual([["a", expect.any(String)], ["b", `held by a (${outcome})`], ["c", `held by a (${outcome})`]]);
+    expect(held.submissions).toEqual([]);
+    expect(w.hub.lookupKey("loop:nightly:b:0", false)).toBeUndefined();
+    // Durable, in the loop's own store.
+    expect((await w.peek()).hold).toMatchObject({ subject: "a", key: "loop:nightly:a:0", outcome, submissionId: w.id("loop:nightly:a:0") });
+    // status, list, decisions and the hub's health show it.
+    expect((await w.status()).held).toMatchObject({ subject: "a", outcome, recorded: true });
+    expect(((await w.loops.listLoops()).loops[0] as LoopSummary & { held?: unknown }).held).toMatchObject({ subject: "a", outcome });
+    expect((await w.loops.decisions("nightly", 1)).entries[0]).toMatchObject({ held: { subject: "a", outcome } });
+    expect((await w.loops.health()).held).toEqual([{ loop: "nightly", subject: "a", outcome, recorded: true }]);
+  });
+
+  it.each(["succeeded", "skipped"] as const)("a run that %s does not hold the loop", async (how) => {
+    const w = await world();
+    w.state.next = cands("a");
+    await w.tick();
+    expect((await w.end("loop:nightly:a:0", how)).state).toBe("succeeded");
+    w.state.next = cands("a", "b");
+    const next = await w.tick();
+    expect(next.held).toBeUndefined();
+    expect(reasons(next.decisions)).toEqual([["a", "already succeeded; not restarted"], ["b", "start"]]);
+    expect((await w.peek()).submissions["loop:nightly:a:0"]!.settled).toMatchObject({ outcome: how === "skipped" ? "succeeded (skipped)" : "succeeded", bad: false });
+    expect((await w.status()).held).toBeUndefined();
+  });
+
+  it("a live, exiting or waiting run is not an end: the loop is not held while it runs", async () => {
+    const w = await world();
+    w.state.next = cands("a");
+    await w.tick();
+    const sid = w.id("loop:nightly:a:0");
+    for (let i = 0; i < 100 && w.hub.inspect(sid).state !== "running"; i++) { await w.hub.tick(); await new Promise((r) => setTimeout(r, 5)); }
+    w.state.next = cands("a", "b");
+    const next = await w.tick();
+    expect(next.held).toBeUndefined();
+    expect(reasons(next.decisions)).toEqual([["a", "live: already running"], ["b", "start"]]);
+  });
+
+  it("shows a bad end no tick has recorded yet, and persists the hold across a restart; disable, enable and unpark keep it; release lifts it", async () => {
+    const w = await world();
+    w.state.next = cands("a");
+    await w.tick();
+    await w.end("loop:nightly:a:0", "failed");
+    // Before any tick: shown, not yet recorded.
+    expect((await w.status()).held).toMatchObject({ subject: "a", outcome: "failed", recorded: false });
+    // Unpark records it first, so it cannot hide it.
+    expect((await w.loops.unpark("nightly", "a")).generation).toBe(1);
+    expect((await w.peek()).hold).toMatchObject({ subject: "a", outcome: "failed" });
+    await w.loops.disableLoop("nightly");
+    await w.loops.enableLoop("nightly", { dryRun: false });
+    // A new hub process (the loops host rebuilt on the same directory) reads the hold back.
+    w.restart();
+    w.state.next = cands("a", "b");
+    expect(reasons((await w.tick()).decisions)).toEqual([["a", "held by a (failed)"], ["b", "held by a (failed)"]]);
+    // A dry run shows the hold too.
+    expect((await w.loops.tickLoop("nightly", { dryRun: true })).held).toEqual({ subject: "a", outcome: "failed" });
+
+    const released = await w.loops.release("nightly", "gao");
+    expect(released).toMatchObject({ name: "nightly", by: "gao", released: { subject: "a", key: "loop:nightly:a:0", outcome: "failed" }, acknowledged: [] });
+    expect((await w.status()).lastRelease).toMatchObject({ by: "gao", hold: { subject: "a" } });
+    expect((await w.status()).held).toBeUndefined();
+    expect(await refusal(w.loops.release("nightly"))).toMatchObject({ status: 409, message: expect.stringMatching(/not held/) });
+    // The line runs again: the unparked subject starts under its new key.
+    expect(reasons((await w.tick()).decisions)).toEqual([["a", "start"], ["b", "maxStartsPerTick reached"]]);
+    expect(w.hub.lookupKey("loop:nightly:a:1", false)).toBeDefined();
+  });
+
+  it("release acknowledges every run that had ended badly, so the next tick is not held by another", async () => {
+    const w = await world();
+    w.state.next = cands("a");
+    await w.tick();
+    w.state.next = cands("b");
+    await w.tick();
+    await w.end("loop:nightly:a:0", "canceled");
+    await w.end("loop:nightly:b:0", "failed");
+    // A tick records both (the first holds the loop); the release still names the second.
+    w.state.next = cands("x");
+    expect(reasons((await w.tick()).decisions)).toEqual([["x", "held by a (canceled)"]]);
+    expect((await w.peek()).submissions["loop:nightly:b:0"]!.settled).toMatchObject({ outcome: "failed", bad: true });
+    const released = await w.loops.release("nightly");
+    expect(released.released).toMatchObject({ subject: "a", outcome: "canceled" });
+    expect(released.acknowledged).toEqual([{ key: "loop:nightly:b:0", outcome: "failed" }]);
+    expect(released.by).not.toBe("");
+    w.state.next = cands("c");
+    expect(reasons((await w.tick()).decisions)).toEqual([["c", "start"]]);
+  });
+});
+
+describe("the subject lock in a loop (docs/design-run-hub.md §3.4)", () => {
+  it("a subject held by a hand submission is skipped, naming it, and does not hold the loop", async () => {
+    const w = await world();
+    const hand = await w.hub.submit({ key: "hand", requestDigest: "d".repeat(64), input: fakeInput("/tasks/hand.yaml"), subject: "a" }) as HubSubmission;
+    w.state.next = cands("a", "b");
+    const report = await w.tick();
+    expect(reasons(report.decisions)).toEqual([["a", expect.stringMatching(new RegExp(`^held by ${hand.id} \\((queued|starting|running)\\)$`))], ["b", "start"]]);
+    expect(report.held).toBeUndefined();
+    // The loop's submission carries its subject.
+    expect(w.hub.inspect(w.id("loop:nightly:b:0")).subject).toBe("b");
+  });
+
+  it("two loops on one subject do not both start it", async () => {
+    const w = await world(["nightly", "other"]);
+    w.state.next = cands("a");
+    expect(reasons((await w.tick("nightly")).decisions)).toEqual([["a", "start"]]);
+    const first = w.id("loop:nightly:a:0");
+    expect(reasons((await w.tick("other")).decisions)).toEqual([["a", expect.stringMatching(new RegExp(`^held by ${first} \\((queued|starting|running)\\)$`))]]);
+    expect(w.hub.lookupKey("loop:other:a:0", false)).toBeUndefined();
+  });
+
+  it("a submission that takes the subject after the decision wins: the start is skipped and its intent abandoned, not failed", async () => {
+    const w = await world();
+    let hand: HubSubmission | undefined;
+    w.state.afterIntent = async () => { hand = await w.hub.submit({ key: "hand", requestDigest: "d".repeat(64), input: fakeInput("/tasks/hand.yaml"), subject: "a" }) as HubSubmission; };
+    w.state.next = cands("a");
+    const report = await w.tick();
+    expect(report.result).toEqual({ kind: "decided" });
+    expect(reasons(report.decisions)).toEqual([["a", expect.stringMatching(new RegExp(`^held by ${hand!.id} \\(`))]]);
+    expect((await w.peek()).submissions["loop:nightly:a:0"]).toMatchObject({ abandonedAt: expect.any(String) });
+    expect(w.hub.lookupKey("loop:nightly:a:0", false)).toBeUndefined();
+  });
+
+  it("a canceled holder releases the subject for the loop", async () => {
+    const w = await world();
+    const hand = await w.hub.submit({ key: "hand", requestDigest: "d".repeat(64), input: fakeInput("/tasks/hand.yaml"), subject: "a" }) as HubSubmission;
+    w.state.next = cands("a");
+    expect(reasons((await w.tick()).decisions)[0]![1]).toMatch(/^held by s-/);
+    await w.end("hand", "canceled");
+    expect(reasons((await w.tick()).decisions)).toEqual([["a", "start"]]);
+  });
+});
+
+describe("hub submit --subject and loop release over the socket", () => {
+  async function invoke(args: string[]) {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try { const code = await hubCommand(args); return { code, out: log.mock.calls.map((c) => c.join(" ")).join("\n"), err: error.mock.calls.map((c) => c.join(" ")).join("\n") }; }
+    finally { log.mockRestore(); error.mockRestore(); }
+  }
+
+  it("refuses a second submit of a held subject with 409 naming the holder; --force-subject submits it", async () => {
+    const { socket } = await socketEnvironment(cleanups, 0);
+    const common = ["--socket", socket, "--no-preflight"];
+    const first = JSON.parse((await invoke(["submit", "/tasks/a.yaml", "--subject", "github:o/r#1", ...common])).out) as HubSubmission;
+    expect(first.subject).toBe("github:o/r#1");
+    const refused = await refusal(invoke(["submit", "/tasks/b.yaml", "--subject", "github:o/r#1", ...common]));
+    expect(refused).toMatchObject({ status: 409, message: expect.stringContaining(`subject github:o/r#1 is already held by submission ${first.id} (queued`) });
+    const forced = JSON.parse((await invoke(["submit", "/tasks/b.yaml", "--subject", "github:o/r#1", "--force-subject", ...common])).out) as HubSubmission;
+    expect(forced.subject).toBe("github:o/r#1");
+    expect(forced.id).not.toBe(first.id);
+    await expect(invoke(["submit", "/tasks/c.yaml", "--force-subject", ...common])).rejects.toThrow(/--force-subject needs --subject/);
+    expect(await refusal(hubRequest("POST", "/v1/submissions", { taskPath: "/tasks/d.yaml", subject: "a\nb" }, socket))).toMatchObject({ status: 400 });
+    // The list shows the subject.
+    expect((await invoke(["list", "--socket", socket])).out).toContain("subject github:o/r#1");
+  });
+
+  it("loop release over the socket refuses a loop that is not held, and an unknown loop", async () => {
+    const w = await world();
+    const out: string[] = [], err: string[] = [];
+    // The test's loops host is not the socket's; the socket's hub has no loops: an unknown loop is 404.
+    expect(await loopCommand(["release", "nightly", "--socket", w.socket], (l) => out.push(l), (l) => err.push(l))).toBe(1);
+    expect(err.join("\n")).toMatch(/unknown loop nightly/);
+  });
+
+  it("hub status names a held loop", () => {
+    const text = formatHubStatus({ hubId: "h-1", maxConcurrentRuns: 1, occupiedSlots: 0, submissions: [], loops: { total: 1, incomplete: 0, enabled: 1, live: 1, dryRun: 0, rehearsal: 0, ticking: 0, scheduler: "running", held: [{ loop: "nightly", subject: "github:o/r#1", outcome: "failed", recorded: true }] } } as HubHealth, "/s");
+    expect(text).toContain("Loop held: nightly by github:o/r#1 (failed): it starts nothing until graphloom loop release nightly");
+  });
+});

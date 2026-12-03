@@ -318,9 +318,9 @@ repository use separate worktrees, and `maxLiveRuns` still caps them. The prefli
 with its repository. `repo:` is written only by `composeLoopTask`, never from a
 request.
 
-`loop` commands: `loop add|list|status|rm` are built; `enable|disable|tick
-[--dry-run]|unpark` are not. When ticking exists, `loop status` also prints, per
-key, its latest decision and reason; today it prints the capture (section 6.1).
+`loop` commands: `loop add|list|status|rm|enable|disable|tick [--dry-run]|decisions|unpark|release`
+(section 6.1; `release` lifts a hold, section 8.1). `loop status` prints the
+capture and, per subject, its latest decision and reason.
 
 A manifest that declares `"optional"` is refused by the manifest check itself
 (only `required` and `none` exist), so `loop add` accepts exactly the graphs whose
@@ -336,7 +336,7 @@ written temp, fsync, rename):
 | `definition.json` | The capture record: the definition as written (a task's declared toolchains included, never resolved directories), the sha256 of the source bytes, the source path, the loop dir, the **unresolved** plugin link `<loop dir>/plugins/<graph>`, the profile's name, source path and sha256, the bundle's manifest sha256 and version, the resolved task repository (path and source) for a graph that needs one, the capture time |
 | `profile.json` | The profile's bytes as they were at `loop add` (at most 256 KiB, a JSON object) |
 | `loop.json` | The control file, schema `graphloom-loop-control-v1`: `enabled` (false when added), `mode` (`live`, `dry-run` or `rehearsal`) and the schedule: `lastTickStartedAt`, `nextTickAt`, `deferredUntil` and `lastTick` (`tickId`, `at`, `dryRun`, `result`, `reason?`), all optional; read strictly, no other property. `loop enable` and `loop disable` rewrite it atomically and change nothing else; the scheduler and a finished tick write only the schedule fields (and a pending kill switch's `enabled: false`) |
-| `state.json` | The loop store (generations, run ledger of intents and runs); `loop add` and a dry-run tick never write it, a live tick, intent recovery and `unpark` do, `loop rm` keeps it |
+| `state.json` | The loop store (generations, run ledger of intents and runs, each run's `settled` outcome once seen, the `hold` and the `lastRelease` of section 8.1); `loop add` and a dry-run tick never write it, a live tick, intent recovery, `unpark` and `release` do, `loop rm` keeps it |
 | `rehearsal/` | A loop in `rehearsal` mode uses `rehearsal/state.json` (and its lock) and `rehearsal/tasks/` instead of `state.json` and `tasks/`: its generations and ledger are apart from the real ones, as the hub keeps rehearsal keys apart; `loop rm` keeps it |
 | `eval/` | Rebuilt for each evaluator run: `plugins/<graph>` linked to the tick's **resolved** bundle and a copy of `profile.json`; the evaluator child's `--out` |
 | `tasks/<sha256(key)[:16]>/` | One per start: `task.yaml`, `profile.json` (the config it names) and `plugins/<graph>` linked to the resolved bundle (0700; at most 5000 per loop); a graph with no repository takes this directory as its input, so the task has no `repo:` line; a graph that needs one has `repo: repo` and a `repo` symlink to the resolved repository |
@@ -442,7 +442,12 @@ its file. One tick:
    writer-locked store for a live tick); `refused`, `blocked` and `deferred`
    outcomes are the tick's result as they are. A candidate whose run key would
    exceed the hub's 256-byte key limit is skipped with `run key too long`, never
-   truncated, and spends no cap;
+   truncated, and spends no cap. Before deciding, the tick scans its runs' outcomes
+   and, a live tick, records them and any hold (section 8.1); a held loop's
+   candidates are skipped `held by <subject> (<outcome>)`, and one whose subject
+   another hub submission holds is skipped `held by <submission> (<state>)`
+   ([run hub §3.4](design-run-hub.md#34-one-submission-per-subject)). The order is:
+   a duplicate, a key the hub knows, a held subject, a held loop, the caps;
 4. (live only) the **starts**, below;
 5. write the tick's file, then append the log line; a failed append removes a dry
    run's tick file again (a live tick's file stays: its submissions happened).
@@ -477,9 +482,13 @@ decisions made:
 3. for each start, in order: `intent(subject, key, now)` in the loop store (fsynced),
    write the task directory again to the same bytes, `captureHubInput` on the task
    (the hub's own intake, as `hub submit` does), the hub's own `submit` in process
-   with the key `loop:<name>:<subject>:<generation>` (through the same retention
-   guard as the submit route), then `started(key, runId)`. Any failure after the
-   intent **keeps the intent** for recovery, ends the tick (`blocked: start failed
+   with the key `loop:<name>:<subject>:<generation>` and the candidate's key as the
+   submission's subject (through the same retention guard as the submit route),
+   then `started(key, runId)`. The subject lock is asked again just before the
+   intent, and a submit the hub refuses for the lock (a submission took the subject
+   since the decision) leaves nothing to recover: the intent is abandoned and the
+   candidate reported `held by <submission> (<state>)`, not a failure. Any other
+   failure after the intent **keeps the intent** for recovery, ends the tick (`blocked: start failed
    for <key>: ...`) and reports the later candidates `not attempted`. The hub never
    resumes, approves, cancels or archives a loop's runs, never passes
    `--update-plugin`, writes no token into a task, and never submits after a failed
@@ -520,7 +529,10 @@ blocked, failed, canceled, succeeded or archived key may be unparked), and while
 tick is in flight, then bumps the generation and answers `{ name, subject,
 previousKey, key, generation, warnings? }`. The hub never resubmits the old key.
 When the old key's submission is `blocked` it can still be resumed, so the reply
-(and the CLI) warns and names `hub cancel <id>` to run first.
+(and the CLI) warns and names `hub cancel <id>` to run first; while it (or a
+succeeded one not yet archived) holds the subject in the hub, the new key does not
+start, and the warning says so. Unpark first records any bad outcome no tick has
+recorded yet (section 8.1), so it never lifts a hold: only `release` does.
 
 **Still to keep (not built):**
 
@@ -615,6 +627,7 @@ Routes, on the hub's socket (bodies are JSON, at most 64 KiB):
 | `GET /v1/loops/:name/decisions?limit=n` | `{ entries }`: the newest `n` log entries, newest first (`n` from 1 to 50, default 10), across the rotated file |
 | `POST /v1/loops-all/disable` | The kill switch: `{ disabled, alreadyDisabled, pending, incomplete }`; a tick in flight is not interrupted (`pending`: disabled when it finishes) |
 | `POST /v1/loops/:name/unpark` `{ subject }` | `{ name, subject, previousKey, key, generation }`; 404 unknown loop or subject, 409 live key, tick in flight or incomplete |
+| `POST /v1/loops/:name/release` `{ by? }` | Lifts the hold (section 8.1): `{ name, released, by, at, acknowledged }`; 404 unknown, 409 not held, tick in flight or incomplete |
 
 A name that is not a plain directory name (a path, a `.`-leading name, more than
 64 characters) is 400, and a loop directory that is a symbolic link or a file is
@@ -633,7 +646,17 @@ Reuse the hub's semantics: the same key and task returns the same submission.
 - **Never auto-resubmit** a key whose last submission is `blocked` or `failed`:
   the hub already blocks after its retries, and resubmitting would loop on the
   same failure. It needs the operator (`loop unpark`, which bumps the
-  generation). `canceled` and archived are respected, not resubmitted.
+  generation). `canceled` and archived are respected, not resubmitted. Such an
+  end also stops the whole loop until the operator releases it (section 8.1), so
+  a fault that fails every run fast cannot walk the loop through every subject.
+- **One submission per subject across submitters.** Every loop submission carries
+  the candidate's key as its hub **subject**, and the hub admits no second
+  submission of a subject while one is live or succeeded and not archived
+  ([run hub §3.4](design-run-hub.md#34-one-submission-per-subject)). A hand
+  `hub submit --subject github:owner/repo#N` and a loop, or two loops whose
+  profiles overlap, therefore never run one issue at once: the second is skipped
+  `held by <submission> (<state>)`, which is not an error and does not hold the
+  loop. A failed, canceled or archived holder releases the subject.
 - **No automatic re-run on item change in v1.** An updated issue or new comment
   does not bump the generation: with decision 13.1 (an issue with a PR is
   skipped) and a failed key never rerun, an automatic bump could only restart
@@ -670,13 +693,73 @@ Reuse the hub's semantics: the same key and task returns the same submission.
 - Hard caps: `maxStartsPerTick`, `maxLiveRuns`, `maxStartsPerDay`; also a global
   kill switch (`loop disable --all`: it does not interrupt a tick in flight).
 - The loop never answers a run's approvals, resumes, or raises budgets. Stopped
-  runs stay the supervisor's and operator's concern; the loop only counts them as
-  live.
+  runs stay the supervisor's and operator's concern; a run that is still live
+  counts as live, and the first that becomes blocked or ends badly stops the line
+  (section 8.1).
 - The graph's own delivery rules apply (graphloom-deliver still needs an
   explicit yes to push).
 - Discovery abuse: only items the profile's `loop` section matches are listed, so a
   stranger cannot trigger a run by filing an issue unless it is assigned to the
   operator. Issue text is untrusted input, as the graph already treats it.
+
+### 8.1 Stop the line
+
+Without it, a run that fails fast (a broken toolchain, a GraphLoom fault, a
+memory limit too low) frees its slot, and the next tick starts the next issue,
+which fails the same way: one tick at a time the loop burns through every issue
+its profile matches. So the first bad outcome of any run a loop started **holds
+the loop** until a human has looked.
+
+**The trigger.** A live tick looks at each run it started whose outcome it has not
+recorded yet (its subject's current generation; an older generation was unparked,
+so the operator has seen it), by the hub's key lookup, oldest intent first:
+
+| Hub state of the run's submission | Loop's reading |
+| --- | --- |
+| `queued`, `starting`, `running`, `exiting`, `stopping`, `waiting`, `paused` | Live: looked at again next tick. `exiting` is a run that ended whose launch still exits; its end is read once it settles. A memory kill the hub retries automatically is `waiting`, still live |
+| `succeeded`, `succeeded (<label>)` (such as issue-fix's `skipped`) | Success: recorded, no hold |
+| `blocked` | Bad: the hub needs the operator. Shown `blocked (killed for memory)` when its last launch was OOM-killed |
+| `failed`, `canceled` | Bad, live or archived |
+| Archived, final state unknown (the index dropped it) | Recorded as `archived`, no hold |
+
+The hold triggers when a run **becomes blocked or ends** failed or canceled, not
+only when it ends: a blocked run waits for the operator, and its slot is not the
+issue; the next subject would meet the same fault. A run still live keeps counting
+as live, as before. Each run's outcome is recorded once (`settled` on its ledger
+record), so one bad run holds the loop once; a blocked run the operator later
+resumes is not looked at again.
+
+**The hold.** The first bad outcome is written to the loop store as `hold`
+(`subject`, `key`, `runId`, `submissionId`, `outcome`, `at`), in the same durable
+write that records the outcomes, so it survives a hub restart. While held, ticks
+still run on their schedule (the evaluator, the decisions, the log) and every
+candidate that would have started is skipped `held by <subject> (<outcome>)`; the
+tick report and its log line carry `held`. A dry-run tick reads the same hold
+without writing. A bad outcome no tick has recorded yet already shows as a hold
+(`recorded: false`) in `loop status`, `loop list` and the hub's health.
+`loop disable`, `loop enable` (any mode) and `loop unpark` do not lift it; unpark
+records an unrecorded one first. A loop in rehearsal mode keeps its hold in its
+rehearsal store, apart from the real one.
+
+**Release.** `graphloom loop release <name>` (`POST /v1/loops/<name>/release`)
+lifts the hold: refused (409) when the loop is not held, while a tick is in flight,
+or incomplete. It records `lastRelease` (`at`, `by`: the CLI's login name, the
+hub's own user otherwise, and the hold it lifted) and settles every run that had
+ended badly by then as acknowledged, listing them in the reply, so the next tick
+is not held again by a failure the operator was just shown. A run that ends badly
+after the release holds the loop again.
+
+**Shown.** `loop status` prints `HELD by <subject> (<outcome>)` with the key,
+submission, run and time, and the last release; `loop list` marks a held loop;
+`loop decisions` prints `held by ...` on each tick's line and each skip's reason;
+`hub status` prints a `Loop held:` line per held loop (`loops.held` in its JSON).
+
+**Not configurable.** The rule is always on; there is no per-loop switch.
+
+**Upgrade note.** The ledgers of loops that ran before this rule record no
+outcomes, so the first tick after an upgrade reads every run of a subject's
+current generation once: a run that had already failed or blocked holds the loop
+once, and one `loop release` acknowledges them all.
 
 ## 9. Prior art (from memory)
 

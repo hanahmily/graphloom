@@ -182,6 +182,7 @@ function validateSnapshot(value: unknown, directory: string): asserts value is H
     if (typeof item.requestDigest !== "string" || !/^[a-f0-9]{64}$/.test(item.requestDigest)) throw new Error("invalid hub request digest");
     if (typeof item.contentDigest !== "string" || !/^[a-f0-9]{64}$/.test(item.contentDigest)) throw new Error("invalid hub content digest");
     if (item.key !== undefined && (typeof item.key !== "string" || Buffer.byteLength(item.key) > 256)) throw new Error("invalid idempotency key");
+    if (item.subject !== undefined && (typeof item.subject !== "string" || item.subject === "" || Buffer.byteLength(item.subject) > 256)) throw new Error("invalid hub submission subject");
     for (const field of ["eligibleAt", "retryStartedAt"]) if (item[field] !== undefined && (typeof item[field] !== "string" || !Number.isFinite(Date.parse(String(item[field]))))) throw new Error("invalid hub deadline");
     for (const field of ["taskFile", "taskPath", "repoPath", "bundlePath", "runtimePath"]) if (typeof item.input[field] !== "string" || !path.isAbsolute(String(item.input[field]))) throw new Error("invalid hub input path");
     if (item.input.pluginLink !== undefined && (typeof item.input.pluginLink !== "string" || !path.isAbsolute(item.input.pluginLink))) throw new Error("invalid hub input path");

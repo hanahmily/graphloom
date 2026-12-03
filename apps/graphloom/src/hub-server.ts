@@ -6,7 +6,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { createConnection } from "node:net";
 import { chmod, lstat, mkdir, open, readdir, unlink } from "node:fs/promises";
 import path from "node:path";
-import { checkHubStateFormat, openHub, type Hub, type HubDriver } from "@graphloom/hub";
+import { checkHubStateFormat, HUB_SUBJECT_MAX_BYTES, HubSubjectHeldError, openHub, validSubject, type Hub, type HubDriver } from "@graphloom/hub";
 import type { HubHealth, HubInput, HubPurgeReport, HubRehearsal, HubRehearsalVerdict, HubResumeRemedy, HubRetryPolicy, HubStatus, HubSubmission, MonitorSnapshot } from "@graphloom/sdk";
 import { parseRehearsalSettings, readHubVerdict, rehearsalLine } from "./hub-rehearsal.js";
 import { object, integer, type HubServiceConfig } from "./hub-config.js";
@@ -265,8 +265,8 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
   // loop's key; enabled loops tick on a schedule (a 30 s poll, started once recovery is done, stopped at close). The evaluator is
   // the contained child unless a test injects one.
   const driver = options.driver ?? runtime!.driver;
-  const submitLoopRun = async (input: HubInput, key: string) => {
-    const submit = () => scheduler.submit({ input, requestDigest: inputDigest(input), key });
+  const submitLoopRun = async (input: HubInput, key: string, subject?: string) => {
+    const submit = () => scheduler.submit({ input, requestDigest: inputDigest(input), key, ...(subject !== undefined ? { subject } : {}) });
     const result = retention ? await retention.protect(inputReferences({ input }), submit) : await submit();
     await capture();
     return { id: result.id, runId: result.runId };
@@ -324,21 +324,34 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
           return respond(response, 200, await withRehearsals(searchHub(status, scheduler.archived(), live, filter)));
         }
         if (request.method === "POST") {
-          const body = await payload(request, ["taskPath", "key", "rehearsal", "preflight"]);
+          const body = await payload(request, ["taskPath", "key", "rehearsal", "preflight", "subject", "forceSubject"]);
           const file = text(body.taskPath, "taskPath");
           if (!path.isAbsolute(file)) throw new HubHttpError("taskPath must be absolute on the hub's machine", 400);
           const key = body.key === undefined ? undefined : text(body.key, "key", 256);
           if (body.preflight !== undefined && typeof body.preflight !== "boolean") throw new HubHttpError("preflight must be a boolean", 400);
+          // The subject lock (§3.4): an opaque subject, one submission at a time unless the operator forces it.
+          if (body.subject !== undefined && !validSubject(body.subject)) throw new HubHttpError(`subject must be one line of at most ${HUB_SUBJECT_MAX_BYTES} bytes with no control character`, 400);
+          const subject = body.subject as string | undefined;
+          if (body.forceSubject !== undefined && typeof body.forceSubject !== "boolean") throw new HubHttpError("forceSubject must be a boolean", 400);
+          if (body.forceSubject === true && subject === undefined) throw new HubHttpError("forceSubject needs a subject", 400);
           // A rehearsal submission (§12): its settings are part of the captured input, so of its digest and key scope.
           let rehearsal: HubRehearsal | undefined;
           try { rehearsal = body.rehearsal === undefined ? undefined : parseRehearsalSettings(body.rehearsal); }
           catch (error) { throw new HubHttpError(error instanceof Error ? error.message : String(error), 400); }
+          const retry = key !== undefined && scheduler.knowsKey(key, rehearsal !== undefined);
+          // Refused before the preflight and the capture; the hub's submit checks again under its writer.
+          if (subject !== undefined && body.forceSubject !== true && !retry) {
+            const holder = scheduler.lookupSubject(subject, rehearsal !== undefined);
+            if (holder !== undefined) throw new HubHttpError(new HubSubjectHeldError(subject, holder).message, 409);
+          }
           // A key the hub already holds answers with its submission (or a conflict): no preflight for a retry.
-          const preflightLine = body.preflight === true && !(key !== undefined && scheduler.knowsKey(key, rehearsal !== undefined)) ? await preflight(file, rehearsal) : undefined;
+          const preflightLine = body.preflight === true && !retry ? await preflight(file, rehearsal) : undefined;
           const captured = await (options.captureInput?.(file, rehearsal) ?? captureHubInput(file, config, process.env, rehearsal));
           const input: HubInput = rehearsal !== undefined ? { ...captured, rehearsal } : captured;
-          const submit = () => scheduler.submit({ input, requestDigest: inputDigest(input), ...(key !== undefined ? { key } : {}) });
-          const result = retention ? await retention.protect(inputReferences({ input }), submit) : await submit();
+          const submit = () => scheduler.submit({ input, requestDigest: inputDigest(input), ...(key !== undefined ? { key } : {}), ...(subject !== undefined ? { subject } : {}), ...(body.forceSubject === true ? { forceSubject: true } : {}) });
+          let result;
+          try { result = retention ? await retention.protect(inputReferences({ input }), submit) : await submit(); }
+          catch (error) { if (error instanceof HubSubjectHeldError) throw new HubHttpError(error.message, 409); throw error; }
           await capture();
           return respond(response, 202, preflightLine !== undefined ? { ...result, preflight: preflightLine } : result);
         }
@@ -381,7 +394,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
         await payload(request, []);
         return respond(response, 200, await loops.disableAll());
       }
-      const loopMatch = /^\/v1\/loops(?:\/([^/]+)(?:\/(remove|tick|decisions|unpark|enable|disable)|\/ticks\/([^/]+))?)?$/.exec(url.pathname);
+      const loopMatch = /^\/v1\/loops(?:\/([^/]+)(?:\/(remove|tick|decisions|unpark|enable|disable|release)|\/ticks\/([^/]+))?)?$/.exec(url.pathname);
       if (loopMatch) {
         const name = loopMatch[1] === undefined ? undefined : decodeURIComponent(loopMatch[1]);
         const action = loopMatch[2];
@@ -425,6 +438,11 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
         if (name !== undefined && action === "unpark" && request.method === "POST") {
           const body = await payload(request, ["subject"]);
           return respond(response, 200, await loops.unpark(name, text(body.subject, "subject", 2048)));
+        }
+        // Stop the line (docs/design-loop.md section 8.1): only the operator lifts a hold.
+        if (name !== undefined && action === "release" && request.method === "POST") {
+          const body = await payload(request, ["by"]);
+          return respond(response, 200, await loops.release(name, body.by === undefined ? undefined : text(body.by, "by", 128)));
         }
       }
       if (url.pathname === "/v1/events" && request.method === "GET") {

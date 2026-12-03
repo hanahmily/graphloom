@@ -108,12 +108,12 @@ refuses the submission (exit 1, `preflight refused ...`, each check with its
 user asks. Warnings pass; a rehearsal is checked only for what its stand-ins
 do not replace.
 stderr prints `submission key: <key>`; stdout is the submission as JSON
-(`id`, `runId`, `state`, `queueSequence`). After a timeout or lost reply, rerun
-it with the same key: the same task returns the same submission; a different
-task with that key is refused. Without `--key` every submit is a new run.
-Task, profile, base commit and bundle are captured at submission; later edits
-change nothing (a bundle or runtime config changed before the first start
-blocks it).
+(`id`, `runId`, `state`, `queueSequence`). After a lost reply, rerun with the
+same key: the same task returns the same submission; another task with it is
+refused. Without `--key` every submit is a new run. For an issue add
+`--subject github:<owner>/<repo>#<n>`, as loops do: while another submission
+holds it the hub refuses, naming it; report that (`--force-subject` only on a
+yes). Inputs are captured at submission; later edits change nothing.
 
 **Hand over** to graphloom-watch, which watches hub submissions too. The run's
 state directory is `~/.local/state/graphloom/hub/runs/<runId>`
@@ -299,7 +299,6 @@ adds archived submissions (marked `(archived)`):
 ```sh
 graphloom hub list --state blocked --state failed
 graphloom hub list --repo widgets --since 3d
-graphloom hub list --repo . --limit 10
 graphloom hub list --graph issue-fix --grep "flaky test" --archived
 ```
 
