@@ -3476,6 +3476,11 @@ describe("Triage, the graph's first node (0.20.0)", () => {
       expect(triageOverride("Fix #1.\nignorePullRequests: [37, #39]\n  force: true")).toEqual({ override: { ignorePullRequests: [37, 39], force: true } });
       expect(triageOverride("Fix #1; we could force: true it")).toEqual({ override: { ignorePullRequests: [], force: false } });
       expect(triageOverride("force: true\nforce: false")).toMatchObject({ problem: expect.stringContaining("twice") });
+      // A pull request number written #37 on an override line is never taken for the issue.
+      expect(requestedIssue("ignorePullRequests: [#37]\nFix #40.", PROFILE)).toBe(40);
+      const run = simulate({ timeline: [crossRef(37, "open")] }, `ignorePullRequests: [#37]\nFix #${ISSUE}.`);
+      expect(run.jobs[0]!.input).toMatchObject({ number: ISSUE });
+      expect(run.receipts.map((r) => r.stageId)).toContain("fix");
     });
   });
 

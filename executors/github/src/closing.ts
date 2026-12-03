@@ -20,15 +20,17 @@ export const MAX_CLOSING_REFERENCES = 50;
 /**
  * The issues a pull request's text closes, as lower-case `owner/repo#N`,
  * deduplicated, in order of appearance, at most `MAX_CLOSING_REFERENCES`. A
- * bare `#N` is an issue of `repository` (`owner/repo`), the pull request's own;
+ * bare `#N` is an issue of `repository` (`owner/repo`), the pull request's own,
+ * and is left out when that is unknown;
  * an issue URL counts only on `host`, the GitHub web host the pull request is
  * on (`github.com`, or an Enterprise host).
  */
-export function closingReferences(text: string, repository: string, host = "github.com"): string[] {
+export function closingReferences(text: string, repository: string | undefined, host = "github.com"): string[] {
   const found = new Set<string>();
-  const own = repository.toLowerCase();
+  const own = repository?.toLowerCase();
   for (const m of text.matchAll(CLOSING)) {
     if (m[5] !== undefined && m[5].toLowerCase() !== host.toLowerCase()) continue;
+    if (m[4] !== undefined && own === undefined) continue;
     const ref = m[3] !== undefined ? `${m[1]}/${m[2]}#${m[3]}` : m[4] !== undefined ? `${own}#${m[4]}` : `${m[6]}/${m[7]}#${m[8]}`;
     found.add(ref.toLowerCase().replace(/#0*(\d)/, "#$1"));
     if (found.size >= MAX_CLOSING_REFERENCES) break;

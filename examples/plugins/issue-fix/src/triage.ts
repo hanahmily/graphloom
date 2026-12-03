@@ -43,7 +43,7 @@
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { GET_ISSUE, LIST_ISSUE_CLOSING_PULLS, LIST_ISSUE_TIMELINE, LIST_PULLS, TRIAGE_STAGE } from "./constants.js";
 import { producer } from "./evidence.js";
-import { issueRef, type Profile } from "./profile.js";
+import { issueRef, TRIAGE_OVERRIDE_LINE as OVERRIDE_LINE, type Profile } from "./profile.js";
 
 /** Timeline events per page and pages read: 500 events, then the read is incomplete. */
 export const TIMELINE_PER_PAGE = 100;
@@ -134,7 +134,6 @@ export function triageQueries(profile: Profile, issue: number) {
   };
 }
 
-const OVERRIDE_LINE = /^\s*(ignorePullRequests|force)\s*:/;
 const IGNORE_LINE = /^\s*ignorePullRequests\s*:\s*\[\s*((?:#?\d{1,10}\s*,\s*)*#?\d{1,10})?\s*\]\s*$/;
 const FORCE_LINE = /^\s*force\s*:\s*(true|false)\s*$/;
 

@@ -270,6 +270,9 @@ describe("graphloom.github/list-issue-timeline", () => {
       crossRef(21, "open", { pull_request: { merged_at: null }, title: "RESOLVES acme/app#1", body: null }),
       crossRef(22, "open", { pull_request: { merged_at: null }, title: "t", body: long }),
       crossRef(23, "open", { pull_request: { merged_at: null }, title: "t", body: "closes: #3, fixes other/repo#1" }),
+      // No repository named: a bare #N is the pull request's own repository's, from its URL, never the timeline's.
+      crossRef(24, "open", { pull_request: { merged_at: null }, title: "t", body: "Fixes #1", repository: null, html_url: "https://github.com/fork/app/pull/24" }),
+      crossRef(25, "open", { pull_request: { merged_at: null }, title: "t", body: "Fixes #1", repository: null, html_url: null }),
     ]);
     const r = await run(runner(server), "list-issue-timeline", { owner: "acme", repo: "app", number: 1 });
     const closes = (github(r).items as Array<{ source: { number: number; pullRequest: { closes: string[]; title: string | null } } }>).map((i) => [i.source.number, i.source.pullRequest.closes]);
@@ -278,6 +281,8 @@ describe("graphloom.github/list-issue-timeline", () => {
       [21, ["acme/app#1"]],
       [22, ["acme/app#1"]],
       [23, ["acme/app#3", "other/repo#1"]],
+      [24, ["fork/app#1"]],
+      [25, []],
     ]);
   });
 

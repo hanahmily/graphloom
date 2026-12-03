@@ -941,7 +941,7 @@ export const listIssueTimeline = defineExecutor<ListCommentsInput, JobOutput>({
       );
       // Only the events that say whether a pull request exists or the issue was closed; the rest of the timeline is not read.
       const items = pages.items.flatMap((e) => {
-        const item = summarizeTimelineEvent(e, `${input.owner}/${input.repo}`);
+        const item = summarizeTimelineEvent(e);
         return item === undefined ? [] : [item];
       });
       const excludedEvents = pages.items.length - items.length;
@@ -1821,9 +1821,9 @@ function summarizePull(pull: RawPull) {
  * exposes it: the timeline's source issue carries none today, so `headRef` is then null), its title (bounded), and
  * `closes`: the issues its title and body close with GitHub's closing keywords (`closingReferences`), read from the
  * whole text, so a mention alone closes nothing; one from a plain issue is reported with `pullRequest: null`.
- * `repository` is the timeline's own (`owner/repo`), what a bare `#N` in a source of unknown repository resolves to.
+ * A bare `#N` resolves against the pull request's repository (its URL's when the API names none), never the timeline's.
  */
-function summarizeTimelineEvent(e: RawTimelineEvent, repository: string) {
+function summarizeTimelineEvent(e: RawTimelineEvent) {
   if (e.event === "closed") {
     return {
       event: "closed",
@@ -1855,7 +1855,7 @@ function summarizeTimelineEvent(e: RawTimelineEvent, repository: string) {
                       merged: pull.merged_at !== undefined && pull.merged_at !== null,
                       headRef: source.head?.ref ?? null,
                       title: boundTitle(source.title),
-                      closes: closingReferences(`${source.title ?? ""}\n${source.body ?? ""}`, source.repository?.full_name ?? repository, webHost(source.html_url)),
+                      closes: closingReferences(`${source.title ?? ""}\n${source.body ?? ""}`, source.repository?.full_name ?? repositoryOf(source.html_url), webHost(source.html_url)),
                     },
             },
     };
@@ -1914,6 +1914,16 @@ function toApiReviewComment(c: ReviewComment) {
 /** GitHub stores bodies with CRLF line endings when edited in the browser. */
 function normalizeBody(body: string | null | undefined): string {
   return (body ?? "").replace(/\r\n/g, "\n");
+}
+
+/** The `owner/repo` a pull request's URL (`https://<host>/<owner>/<repo>/pull/<n>`) names, or undefined. */
+function repositoryOf(url: string | null | undefined): string | undefined {
+  try {
+    const parts = url ? new URL(url).pathname.split("/").filter((p) => p !== "") : [];
+    return parts.length >= 4 && (parts[2] === "pull" || parts[2] === "issues") ? `${parts[0]}/${parts[1]}` : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The GitHub web host a pull request's URL is on (`github.com` when it has none): where its issue URLs close issues. */
