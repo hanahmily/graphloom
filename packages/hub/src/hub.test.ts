@@ -27,7 +27,7 @@ class FakeDriver implements HubDriver {
   prepareFailure = false;
   unknownCleanup = false;
   settleInput?: NonNullable<HubDriver["settleInput"]>;
-  ended?: NonNullable<HubDriver["ended"]>;
+  settled?: NonNullable<HubDriver["settled"]>;
   logs: string[] = [];
   async probe(): Promise<void> {}
   async appendLog(_launch: HubLaunch, _submission: HubSubmission, line: string): Promise<void> { this.logs.push(line); }
@@ -151,36 +151,38 @@ describe("durable shared run slots", () => {
     expect(hub.inspect(s.id).state).toBe("canceled");
     await expect(hub.resume(s.id)).rejects.toThrow(/canceled/);
   });
-  it("tells the driver a submission ended, so its run's teardown runs: a cancel with or without a launch, and a completed run (§20)", async () => {
+  it("tells the driver each launch that settled and each cancel without one, so a run that ended gets its teardown (§20)", async () => {
     const { hub, driver } = await fixture(2);
-    const ended: Array<{ id: string; state: string; launch: boolean }> = [];
-    driver.ended = async (submission) => { ended.push({ id: submission.id, state: submission.state, launch: submission.launch !== undefined }); };
+    const seen: Array<{ id: string; state: string; launch: boolean }> = [];
+    driver.settled = async (submission) => { seen.push({ id: submission.id, state: submission.state, launch: submission.launch !== undefined }); };
     // Canceled while it ran: once its launch drained, not before.
     const running = await accepted(hub, "running"); await hub.tick();
     await hub.cancel(running.id);
-    expect(ended).toEqual([]);
+    expect(seen).toEqual([]);
     driver.finish(hub.inspect(running.id), retry()); await hub.tick();
-    expect(ended).toEqual([{ id: running.id, state: "canceled", launch: false }]);
+    expect(seen).toEqual([{ id: running.id, state: "canceled", launch: false }]);
     // Canceled before any launch: at once.
     await hub.setLimit(0);
     const queued = await accepted(hub, "queued");
     await hub.cancel(queued.id);
-    expect(ended.at(-1)).toEqual({ id: queued.id, state: "canceled", launch: false });
-    // A completed run: the driver runs what its controller left owed (nothing, usually).
+    expect(seen.at(-1)).toEqual({ id: queued.id, state: "canceled", launch: false });
+    // A completed run, and a paused one: the driver asks the run's own state whether it ended.
     await hub.setLimit(1);
     const done = await accepted(hub, "done"); await hub.tick();
     driver.finish(hub.inspect(done.id)); await hub.tick();
-    expect(hub.inspect(done.id).state).toBe("succeeded");
-    expect(ended.at(-1)).toEqual({ id: done.id, state: "succeeded", launch: false });
-    // A pause is no end.
+    expect(seen.at(-1)).toEqual({ id: done.id, state: "succeeded", launch: false });
     const paused = await accepted(hub, "paused"); await hub.tick();
     await hub.pause(paused.id); driver.finish(hub.inspect(paused.id), retry()); await hub.tick();
-    expect(hub.inspect(paused.id).state).toBe("paused");
-    expect(ended.map((e) => e.id)).not.toContain(paused.id);
-    // A driver failure changes nothing about the submission.
-    driver.ended = async () => { throw new Error("runtime gone"); };
-    const failing = await accepted(hub, "failing");
+    expect(seen.at(-1)).toEqual({ id: paused.id, state: "paused", launch: false });
+    // A pause with nothing launched settles nothing.
     await hub.setLimit(0);
+    const held = await accepted(hub, "held");
+    const count = seen.length;
+    await hub.pause(held.id);
+    expect(seen).toHaveLength(count);
+    // A driver failure changes nothing about the submission.
+    driver.settled = async () => { throw new Error("runtime gone"); };
+    const failing = await accepted(hub, "failing");
     await hub.cancel(failing.id);
     expect(hub.inspect(failing.id).state).toBe("canceled");
   });

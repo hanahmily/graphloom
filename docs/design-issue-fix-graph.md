@@ -270,7 +270,8 @@ none absolute or with `..`.
   worktree, `final-inputs`, with one command per final command
   (`final-inputs-<id>`). It lists the files Git tracks or does not ignore
   (`git ls-files -c -o --exclude-standard`) that the globs match, and hashes each
-  one's path, kind (file, executable, link) and content, together with the
+  one's path, kind (file, executable, link, or a submodule by its checked-out
+  commit; anything else fails the digest, so nothing is reused) and content, together with the
   SHA-256 of the command's definition as the profile states it (every field of
   the command entry) and the job's `PATH`, which names the run's toolchains. It
   prints `digest=<hex>` and `files=<n>`. The record carries the candidate digest

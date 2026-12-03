@@ -138,17 +138,20 @@ export async function saveTeardownRecord(stateDir: string, record: TeardownRecor
 
 /**
  * Run the teardown a run owes and record it, under the run's lock, for a run
- * no controller drives (the hub, once a canceled submission drained). Returns
- * undefined when nothing was owed or a live controller owns the run (its own
- * end runs it).
+ * no controller drives: the hub, once a launch drained (`run-end`: when the
+ * run's state says it ended) or a submission was canceled. Returns undefined
+ * when nothing was owed, the run has not ended, or a live controller owns it.
  */
-export async function teardownEndedRun(stateDir: string, runner: Runner, trigger: TeardownTrigger, isOwned: () => Promise<boolean>): Promise<TeardownRecord | undefined> {
+export async function teardownEndedRun(stateDir: string, runner: Runner, trigger: TeardownTrigger | "run-end", isOwned: () => Promise<boolean>): Promise<TeardownRecord | undefined> {
   return withDirectoryLock(stateDir, "run.exec.lock", async () => {
     if (await isOwned()) return undefined;
     // A `running` label a killed controller left is no refusal: the caller drained the run, and no live owner holds it.
     const state = await loadRunState(stateDir);
     if (!teardownOwed(state)) return undefined;
-    const record = await runTeardown(state, runner, trigger);
+    // `run-end`: whatever the run's own state says ended it (a hub launch's run leaves its teardown to the hub).
+    const why = trigger === "run-end" ? runEndTrigger(state) : trigger;
+    if (why === undefined) return undefined;
+    const record = await runTeardown(state, runner, why);
     await saveTeardownRecord(stateDir, record);
     return record;
   });

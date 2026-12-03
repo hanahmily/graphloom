@@ -189,10 +189,24 @@ describe("run-end teardown (docs/design-typescript-core.md §20)", () => {
     expect(await lines(env.marker)).toEqual(["again final-stop", "again canceled"]);
   });
 
+  it("runs what a run's state says ended it when the hub asks after a drained launch (a hub launch leaves it to the hub)", async () => {
+    const env = await makeEnv();
+    const { report } = await runWith(env, "managed", [check, stop({ reason: "blocked", blocker: "decide", retryable: false }, "stop")]);
+    // Its controller ran it (this run is not a hub launch); as a hub launch's, it would still be owed.
+    const state = await loadRunState(report.stateDir);
+    const { teardown: _ran, ...untorn } = state;
+    void _ran;
+    await saveRunState(untorn);
+    expect(await teardownEndedRun(report.stateDir, realRunner(), "run-end", async () => false)).toMatchObject({ status: "ok", trigger: "final-stop" });
+    expect(await lines(env.marker)).toEqual(["managed final-stop", "managed final-stop"]);
+  });
+
   it("runs on a hub cancel only once no controller owns the run, and tolerates a run that created nothing", async () => {
     const env = await makeEnv();
     const { report } = await runWith(env, "canceled", [check, stop({ reason: "flaky", blocker: "try again" }, "stop")], realRunner(), teardownOf(env.marker, ["kind_cluster=none", "exit 0"]));
     expect(await teardownEndedRun(report.stateDir, realRunner(), "canceled", async () => true)).toBeUndefined();
+    // After a drained launch the hub asks the run's state: a retryable stop has not ended the run.
+    expect(await teardownEndedRun(report.stateDir, realRunner(), "run-end", async () => false)).toBeUndefined();
     expect(await lines(env.marker)).toEqual([]);
     expect(await teardownEndedRun(report.stateDir, realRunner(), "canceled", async () => false)).toMatchObject({ status: "ok" });
     expect(await lines(env.marker)).toEqual(["canceled canceled"]);

@@ -68,9 +68,9 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
     console.log(JSON.stringify(await cleanupOwnedRun(args[1]!, args[2]!, args[3]!, args[4] === "--rehearsal"))); return;
   }
   if (cmd === "__hub-teardown") {
-    const triggers = ["succeeded", "final-stop", "canceled", "deleted"];
+    const triggers = ["canceled", "run-end"];
     if ((args.length !== 5 && !(args.length === 6 && args[5] === "--rehearsal")) || !path.isAbsolute(args[1]!) || !triggers.includes(args[4]!)) throw new Error("invalid owning-runtime teardown request");
-    console.log(JSON.stringify(await teardownOwnedRun(args[1]!, args[2]!, args[3]!, args[4] as TeardownTrigger, args[5] === "--rehearsal"))); return;
+    console.log(JSON.stringify(await teardownOwnedRun(args[1]!, args[2]!, args[3]!, args[4] as TeardownTrigger | "run-end", args[5] === "--rehearsal"))); return;
   }
   if (cmd === "__hub-reconcile") {
     if (!managed || (args.length !== 2 && !(args.length === 3 && args[2] === "--rehearsal"))) throw new Error("reconciliation requires a managed launch grant");

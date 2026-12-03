@@ -233,8 +233,10 @@ export async function runNormalLoop(
       await timing.clock.close();
     }
     if (final !== undefined) final = await recordStopMark(final);
-    // §20: a run that ended (succeeded, or a final stop) runs its declared teardown while it still owns the run.
-    if (final !== undefined) {
+    // §20: a run that ended (succeeded, or a final stop) runs its declared teardown while it still owns the run. A hub
+    // launch leaves it to the hub, which runs it once the launch drained: the hub's watchdog stops a launch whose run
+    // is final and whose controller has not exited, and a teardown may take longer than that grace.
+    if (final !== undefined && deps.managed !== true) {
       const ended = final;
       final = await teardownAtRunEnd(ended, deps.runner).catch(() => ended);
     }

@@ -2627,10 +2627,14 @@ the environment.
 A retryable stop and an operator stop are not an end: the run may resume, and
 until then its resources stay, also for the supervisor or the operator to read
 what a failed check left. In cases 1 and 2 the controller runs the teardown at the
-end of its loop, before it gives up ownership. In case 3 the hub, once the launch
-has drained and the submission is canceled, runs it through the run's pinned
-GraphLoom (`__hub-teardown`), as it reconciles a run. In case 4 the delete runs it
-after its checks and before it removes anything.
+end of its loop, before it gives up ownership; a hub launch's controller leaves it
+to the hub instead, because the hub's watchdog stops a launch whose run is final
+while its controller has not exited (`ownerExitGraceMs`, ten minutes by default),
+and a teardown may take longer. The hub, once a launch has drained, runs it through
+the run's pinned GraphLoom (`__hub-teardown`, outside the launch), as it reconciles
+a run: for every settled launch it asks whether the run's own state says it ended
+(cases 1 and 2), and for case 3 once the submission is canceled. In case 4 the
+delete runs it after its checks and before it removes anything.
 
 **How.** One job of the built-in command executor through the runner, as the
 environment checks run: in the run's worktree (the state directory when the
@@ -2639,9 +2643,10 @@ Each command sees `GRAPHLOOM_RUN_ID` (the run's id), `GRAPHLOOM_TEARDOWN_TRIGGER
 (`succeeded`, `final-stop`, `canceled` or `deleted`), `$GRAPHLOOM_PLUGIN_ROOT` and
 `$GRAPHLOOM_BASE_COMMIT` (§14), and a `PATH` with the run's pinned toolchains
 first, so a teardown that a hub or a delete runs finds the same `kind` the job
-used. A rehearsal's runner answers it with its stand-in, and a delete, a purge or
-the hub never runs the teardown of a rehearsal's run (`rehearsal-` id), so a
-rehearsal tears nothing down on the host.
+used. A rehearsal's run ends through its own runner: in quick mode the command
+stand-in answers the teardown, and with `--commands run`, whose real commands may
+have created what it removes, it runs for real. A delete, a purge or the hub never
+runs the teardown of a rehearsal's run (`rehearsal-` id) on the host.
 
 **Record.** The outcome is recorded in the run's state as `teardown`: the
 generation, the trigger, when, `ok` or `failed`, and each command's exit and the
@@ -2653,8 +2658,8 @@ run that is resumed after a final stop and ends again owes it again.
 **Idempotent, at least once.** A teardown may run on a run that never created
 anything, and may run more than once for the same end: a controller that crashes
 after running it and before recording it, a hub restarted while it ran, and a
-failed teardown are all retried by the next trigger (the hub's own end hook, which
-it also calls for a succeeded or failed submission, then the delete or purge). Its
+failed teardown are all retried by the next trigger (the hub's call after the next
+settled launch or a cancel, then the delete or purge). Its
 commands must therefore succeed when there is nothing to remove (`kind delete
 cluster` of a cluster that does not exist does).
 

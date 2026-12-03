@@ -72,10 +72,11 @@ export function createHubRuntime(config: HubServiceConfig, wake: () => void): { 
     directory: config.directory, cgroupRoot: config.cgroupRoot, onWake: wake, observe, cleanup,
     memory: { high: config.launchMemoryHigh ?? null, max: config.launchMemoryMax ?? null },
     settleInput: settlePluginLink,
-    // §20: a submission that ended runs the teardown its run still owes, through the run's pinned GraphLoom. A runtime
-    // older than the teardown has no `__hub-teardown`, and its runs declare none: the failure is the hub's to ignore.
-    async ended(submission) {
-      const trigger: TeardownTrigger = submission.state === "canceled" ? "canceled" : submission.state === "succeeded" ? "succeeded" : "final-stop";
+    // §20: once a launch drained, the run's owed teardown runs through its pinned GraphLoom, outside the launch (and its
+    // watchdog). A runtime older than the teardown has no `__hub-teardown`, and its runs declare none: the hub ignores that.
+    async settled(submission) {
+      // A canceled submission's run has ended; otherwise the run's own state says whether it ended (succeeded, a final stop).
+      const trigger = submission.state === "canceled" ? "canceled" : "run-end";
       await runtimeJson(submission, "__hub-teardown", [stateDir(submission), submission.runId, submission.input.runtimeConfig?.runner?.path ?? "", trigger, ...(submission.input.rehearsal !== undefined ? ["--rehearsal"] : [])], TEARDOWN_CALL_TIMEOUT_MS);
     },
     async command(launch, submission) {
@@ -238,7 +239,7 @@ export async function cleanupOwnedRun(stateDir: string, runId: string, runnerCon
  * before it recorded one). Nothing runs while a controller owns the run, or for a rehearsal, whose teardown runs on
  * the stand-ins at its run's end.
  */
-export async function teardownOwnedRun(stateDir: string, runId: string, runnerConfigFile: string, trigger: TeardownTrigger, rehearsal = false): Promise<{ ran: boolean; status?: "ok" | "failed"; detail?: string }> {
+export async function teardownOwnedRun(stateDir: string, runId: string, runnerConfigFile: string, trigger: TeardownTrigger | "run-end", rehearsal = false): Promise<{ ran: boolean; status?: "ok" | "failed"; detail?: string }> {
   if (path.basename(stateDir) !== runId) throw new Error("teardown run identity mismatch");
   if (rehearsal) return { ran: false, detail: "a rehearsal tears down on its stand-ins" };
   const config = await loadRunnerConfig({ ...process.env, ...(runnerConfigFile ? { GRAPHLOOM_RUNNER_CONFIG: runnerConfigFile } : {}) });

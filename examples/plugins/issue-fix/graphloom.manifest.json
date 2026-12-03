@@ -21,7 +21,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "227e5b9136156590339e65fa6208b8f2e451bb445f349e86688ef9d656680f67",
+    "sourceTree": "e43230545cb5a3b1b299fc15ff12b5ade24741cd5f6b101eacf2e75cb3dbf19a",
     "packageLock": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
     "files": {
       "package.json": "ed7166a13997b402a8b89b96324c3d50f2d5ebb2022ac6be6f879d725fa68b22",
@@ -40,7 +40,7 @@
       "src/context.ts": "f9f18aee8f2dbd4fada01c3624c0043a0e4b8d9e645b2ea7669d158d91eb8ff9",
       "src/decision-record.ts": "376ef8443a09cc48a0a86da3e7b18963b218cee37f702e801a777fe693709848",
       "src/evidence.ts": "3f7acc5c872d92612e01733b148ebe202d157c25baedf8bdedcdfa9681a80569",
-      "src/final-reuse.ts": "fcb074f9e57e7065dd2c89a7cb2e7379b13a2bc4119235559a7ad40f37323939",
+      "src/final-reuse.ts": "da05501c572d8e9ffe17189ce88d96c3b6fd532cbea56117bab5e341bf5155eb",
       "src/final.ts": "45335e4c7037bf13f5ea54cf10014cac20b9d6bcc7538c7a3d7047c5c16b3bff",
       "src/findings.ts": "9ee3d622a5866f36df143615ba8cb57c97103bafff84835448c613f304c6affb",
       "src/graph.ts": "763273326e1e869c7ea483339cd337bdd1a92d07865fe0754aeb7cab076609b4",
@@ -144,7 +144,7 @@
       "tools/gometrics/testdata/corpus/closures.go": "454bbc3416c0183cddbf9d17cbe27f46e58b3e871518dad8d7ee357a3020c29f",
       "tools/gometrics/testdata/gocyclo-expected.json": "9c6a7cc52edfce37fb13dec96efb4b8a789ff108b0a504b6571272b49049f6b8",
       "test/arbitrate.test.ts": "6d2d820224ea3dfc4a4d4e6680c771d31681bb3318d6c858bac10ae9e9f89975",
-      "test/issue-fix.test.ts": "ba257114e8cbee9280961f5226bcda67f7dd819c04ff65479416a05642608528",
+      "test/issue-fix.test.ts": "05b40470e88b10bb78ef3e6c8621569e129f4621ede70dd6615d39bfed598e42",
       "test/issues.test.ts": "2002cb4156c8ee5902a90667735a5c506c9d1bb73733023e2b33f5b9ac06c82f",
       "test/kit-drift.test.ts": "a5288353181a83d1aed4e6b0adb330c4a8044f7e3ed7ae10d9a149a8210ef0b3",
       "test/loop.test.ts": "6f0da05a49f47b8f96b61b67f828c61dc4593e136050c176a3a66f3ed4f6f135",

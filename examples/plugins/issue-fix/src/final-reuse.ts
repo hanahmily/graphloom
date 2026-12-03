@@ -43,7 +43,9 @@ export const INPUTS_SCRIPT = [
   '  if (st === undefined) fp = "missing";',
   '  else if (st.isSymbolicLink()) fp = `link:${fs.readlinkSync(f)}`;',
   '  else if (st.isFile()) fp = `${(st.mode & 0o111) !== 0 ? "exec" : "file"}:${crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex")}`;',
-  '  else fp = "other";',
+  // A submodule is listed by its gitlink: its checked-out commit is what the command sees; one that cannot be read fails the digest, so nothing is reused.
+  '  else if (st.isDirectory()) fp = `commit:${execFileSync("git", ["-C", f, "rev-parse", "HEAD"]).toString("utf8").trim()}`;',
+  '  else throw new Error(`${f}: not a file, link or submodule`);',
   "  h.update(`${f}\\0${fp}\\0`);",
   "}",
   'process.stdout.write(`digest=${h.digest("hex")}\\nfiles=${files.length}\\n`);',

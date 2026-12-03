@@ -4051,6 +4051,20 @@ describe("reusing a passed final check and keeping its resources (0.25.0)", () =
       expect(digestOf()).toBe(base);
       // The command's own definition is part of it.
       expect(digestOf({ ...e2e, argv: ["make", "e2e", "V=1"] })).not.toBe(base);
+      // A submodule counts by its checked-out commit (a nested repository added as a gitlink).
+      const sub = path.join(repo, "pkg/vendored");
+      await mkdir(sub, { recursive: true });
+      const inSub = (...args: string[]) => spawnSync("git", args, { cwd: sub, encoding: "utf8" });
+      inSub("init", "-q");
+      await writeFile(path.join(sub, "x.go"), "package vendored\n");
+      inSub("add", "-A");
+      inSub("-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "one");
+      vcs("add", "pkg/vendored");
+      const withSub = { ...e2e, inputs: [...e2e.inputs!, "pkg/vendored"] };
+      const pinned = digestOf(withSub);
+      await writeFile(path.join(sub, "x.go"), "package vendored\n// two\n");
+      inSub("-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qam", "two");
+      expect(digestOf(withSub)).not.toBe(pinned);
       expect(definitionDigest(e2e)).toBe(definitionDigest(structuredClone(e2e)));
     } finally {
       await rm(repo, { recursive: true, force: true });
