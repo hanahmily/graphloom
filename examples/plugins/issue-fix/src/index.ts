@@ -214,4 +214,4 @@ export {
   validatorById,
   validatorsFor,
 } from "./validators.js";
-export { deliveredBranch, failedReads, triageDecision, triageOf, triageQueries, triageReads, type Triage, type TriagePull, type TriageReads } from "./triage.js";
+export { deliveredBranch, failedReads, NO_OVERRIDE, requestWithoutOverride, SKIPPED_OUTCOME, triageDecision, triageOf, triageOverride, triageQueries, triageReads, type Triage, type TriageOverride, type TriagePull, type TriageReads, type TriageVia } from "./triage.js";

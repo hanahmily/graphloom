@@ -14,6 +14,7 @@
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import { classifyStop, isClaimStale, openQuestion, loadRunState, readOwnerClaim, resolveStateDir, topologyView, type DurableRunState } from "@graphloom/controller";
+import { statusWithOutcome } from "@graphloom/sdk";
 import { recordedVisits, runStats } from "./stats.js";
 
 export const PROGRESS_EVENT_KINDS = [
@@ -350,7 +351,7 @@ export function progressSince(mark: ProgressMark, state: DurableRunState): { eve
       status: state.status,
       ...(state.stopReason !== undefined ? { stopReason: state.stopReason } : {}),
       ...(cls !== undefined ? { retryable: cls.retryable } : {}),
-      detail: oneLine(`run ${state.status}${state.stopReason !== undefined ? `: ${state.stopReason}` : ""}${cls !== undefined ? (cls.retryable ? " (retryable)" : " (final)") : ""}`),
+      detail: oneLine(`run ${statusWithOutcome(state.status, state.status === "succeeded" ? state.outcome : undefined)}${state.stopReason !== undefined ? `: ${state.stopReason}` : ""}${cls !== undefined ? (cls.retryable ? " (retryable)" : " (final)") : ""}`),
     });
   }
   return { events, mark: next };

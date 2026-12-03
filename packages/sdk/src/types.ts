@@ -919,6 +919,35 @@ export interface StopSpec {
    * a question means. A graph asks through its declared approvals instead.
    */
   question?: StopQuestionSpec;
+  /**
+   * A plugin-defined label for what a `complete` stop's success amounts to
+   * (`STOP_OUTCOME`: `[a-z][a-z0-9-]{0,31}`), such as `skipped` for a run that
+   * delivered nothing (docs/design-typescript-core.md §8). The run still
+   * succeeds; the controller records the label and the stop's blocker as the
+   * run's `outcome` without reading either, and operator surfaces show the
+   * status as `succeeded (<label>)` with the blocker as its result. Absent:
+   * a plain success. Ignored on any other stop.
+   */
+  outcome?: string;
+}
+
+/** `StopSpec.outcome`: a plugin-defined label, never interpreted by the controller. */
+export const STOP_OUTCOME = /^[a-z][a-z0-9-]{0,31}$/;
+
+/**
+ * A succeeded run's recorded outcome (`StopSpec.outcome`): the plugin's label
+ * and the completing stop's blocker as its result, at most
+ * `MAX_OUTCOME_SUMMARY_CHARS`. The controller records both opaquely.
+ */
+export interface RunOutcome {
+  label: string;
+  summary: string;
+}
+export const MAX_OUTCOME_SUMMARY_CHARS = 1_000;
+
+/** How an operator surface shows a run's status: `succeeded (<label>)` for a succeeded run with an outcome. */
+export function statusWithOutcome(status: string, outcome: RunOutcome | undefined): string {
+  return status === "succeeded" && outcome !== undefined ? `${status} (${outcome.label})` : status;
 }
 
 /** `StopSpec.question`: what the supervisor asks the operator. */

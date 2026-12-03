@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 export type * from "./hub.js";
-export { HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT, RequestRefusedError } from "./hub.js";
+export { HUB_OUTCOME_SUMMARY_CHARS, HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT, RequestRefusedError } from "./hub.js";
 export type * from "./monitor.js";
 
 export type { TeardownTrigger } from "./types.js";
@@ -119,6 +119,7 @@ export type {
   StageId,
   StopSpec,
   StopQuestionSpec,
+  RunOutcome,
   SuperviseSpec,
   SupervisorRepeatEntry,
   TaskInputs,
@@ -157,6 +158,7 @@ export type {
   ToolCallResult,
 } from "./executor.js";
 
+export { MAX_OUTCOME_SUMMARY_CHARS, STOP_OUTCOME, statusWithOutcome } from "./types.js";
 export { BASE_COMMIT_ENV, DEFAULT_TEARDOWN_TIMEOUT_MS, MAX_TEARDOWN_COMMANDS, MAX_TEARDOWN_TIMEOUT_MS, RUN_ID_ENV, TEARDOWN_TRIGGER_ENV, GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, PLUGIN_ROOT_ENV, PROTOCOL_VERSION, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, TOOLCHAIN_VERSION } from "./types.js";
 
 export {

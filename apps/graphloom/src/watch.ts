@@ -17,6 +17,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { appendFile, mkdir, open, readFile, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { statusWithOutcome } from "@graphloom/sdk";
 import { isClaimStale, loadRunState, readOwnerClaim, resolveStateDir, type DurableRunState } from "@graphloom/controller";
 import { BUDGET_THRESHOLD, decodeCursor, encodeCursor, markOf, progressSince, progressSummary, type ProgressEvent, type ProgressSummary } from "./progress.js";
 import { formatDuration, recordedVisits, runStats } from "./stats.js";
@@ -333,7 +334,9 @@ export function evaluate(
   if (!running) {
     const reason = state.stopReason ?? "";
     const retry = summary.stopRetryable === undefined ? "" : summary.stopRetryable ? " · retryable" : " · final";
-    const lines = [`stopped: ${state.status}${reason !== "" ? ` (${oneLine(reason, 160)})` : ""}${retry}`];
+    // A succeeded run with a plugin-defined outcome (a skip, say) names it, so it never reads as delivered work.
+    const outcome = state.status === "succeeded" ? state.outcome : undefined;
+    const lines = [`stopped: ${statusWithOutcome(state.status, outcome)}${reason !== "" ? ` (${oneLine(reason, 160)})` : ""}${retry}`];
     // A question the stop waits on (core §19) comes before the blocker, so a cut to fit shortens the blocker first.
     const question = summary.openQuestion;
     if (question !== undefined) {
@@ -342,7 +345,7 @@ export function evaluate(
     }
     if (state.blocker !== undefined && state.blocker.trim() !== "") {
       const b = state.blocker.trim();
-      lines.push(`blocker: "${b.length > BLOCKER_CHARS ? `${b.slice(0, BLOCKER_CHARS)}…` : b}"`);
+      lines.push(`${outcome !== undefined ? "result" : "blocker"}: "${b.length > BLOCKER_CHARS ? `${b.slice(0, BLOCKER_CHARS)}…` : b}"`);
     }
     attention.set(`stop:${state.status}@${state.stateRevision}`, lines);
   }

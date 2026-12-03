@@ -10,6 +10,7 @@ import { livePath, loadRunState, managedObservation, nodeAccepted, type DurableR
 import type { HubStatus, HubSubmission } from "@graphloom/sdk";
 import { projectPanels, renderPanels } from "@graphloom/monitor";
 import { observeOwnedRun, snapshotOf, withHubSnapshot } from "../src/hub-observe.js";
+import { formatHubList, formatHubSearch } from "../src/hub-cli.js";
 import { runStats } from "../src/stats.js";
 
 const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/stats/395ec998-6e4");
@@ -289,5 +290,35 @@ describe("hub/frame composition", () => {
     // A running controller needs no reconciliation.
     run.status = "running"; item.state = "running"; item.launch = launch("resume");
     expect(withHubSnapshot(snapshotOf(run, observedAt), item, hub(item), hubAt).sources.find(source => source.id === "controller")?.detail ?? "").not.toContain("last recorded");
+  });
+
+  it("shows a skipped run (a success with a plugin-defined outcome) distinctly: hub list, search, inspect and the observation", async () => {
+    const run = await state(); run.status = "succeeded"; run.stopReason = "complete";
+    run.blocker = "skipped (nothing delivered): pull request #37 (merged, closing keyword) already closes acme/app#40";
+    run.outcome = { label: "skipped", summary: run.blocker };
+    // The observation the hub keeps carries it; a plain success carries none.
+    const observation = managedObservation(run);
+    expect(observation).toMatchObject({ status: "succeeded", continuation: { kind: "complete" }, outcome: { label: "skipped", summary: run.blocker } });
+    expect(observation.blocker).toBeUndefined();
+    const plain = await state(); plain.status = "succeeded"; plain.stopReason = "complete";
+    expect(managedObservation(plain).outcome).toBeUndefined();
+    const item = submission(); item.state = "succeeded"; item.generation = 1; item.observation = observation;
+    // hub list and its search: the state reads succeeded (skipped), with the result.
+    const list = formatHubList(hub(item));
+    expect(list).toContain("succeeded (skipped)");
+    expect(list).toContain("result: skipped (nothing delivered): pull request #37");
+    expect(formatHubSearch({ ...hub(item), summaries: { [item.id]: { digest: "d", firstLine: "Fix acme/app#40." } } })).toMatch(/succeeded \(skipped\).*result: skipped \(nothing delivered\)/);
+    expect(formatHubList(hub({ ...item, observation: managedObservation(plain) }))).not.toContain("(skipped)");
+    // An archived entry keeps it.
+    const archived = { archived: true as const, id: "s-2", runId: "run-2", repoPath: "/repo", taskPath: "/task.yaml", requestDigest: "r", acceptedAt: observedAt, settledAt: hubAt, archivedAt: hubAt, state: "succeeded" as const, outcome: observation.outcome! };
+    expect(formatHubSearch({ ...hub(item), submissions: [], archived: [archived] })).toMatch(/succeeded \(skipped\) \(archived\).*result: skipped/);
+    // hub inspect: the overview's status and result, from the run and from the hub's record alike.
+    for (const snapshot of [withHubSnapshot(snapshotOf(run, observedAt), item, hub(item), hubAt), withHubSnapshot(undefined, item, hub(item), hubAt, "owning runtime timed out")]) {
+      expect(snapshot.run.outcome).toEqual({ label: "skipped", summary: run.blocker });
+      const report = await renderPanels(projectPanels(snapshot, { kinds: ["overview"] }), { format: "text", width: 200, noColor: true });
+      expect(report.output).toContain("Status: succeeded (skipped)");
+      expect(report.output).toContain("Result: skipped (nothing delivered)");
+    }
+    expect(snapshotOf(plain, observedAt).run.outcome).toBeUndefined();
   });
 });

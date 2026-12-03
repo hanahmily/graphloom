@@ -149,8 +149,13 @@ described below, but not effects elsewhere on the machine.
 - Reads (effect `read`): `graphloom.github/list-issues`, `list-pulls`,
   `get-issue`, `get-pull`, `get-viewer` (the authenticated login), `get-file`, `list-issue-comments`, `list-issue-timeline` (the
   `cross-referenced` and `closed` events of an issue, bounded: a cross-reference
-  names its source number, state and, for a pull request, whether it merged;
-  other events are counted in `excludedEvents`), `list-labels`, and
+  names its source number, state and, for a pull request, whether it merged,
+  its title, and `closes`: the issues its title and body close with GitHub's
+  closing keywords, read from the whole text as lower-case `owner/repo#N`;
+  other events are counted in `excludedEvents`), `list-issue-closing-pulls` (the
+  pull requests GitHub records as closing an issue, GraphQL
+  `closedByPullRequestsReferences` with closed ones: number, repository, state
+  `open`, `closed` or `merged`, head branch), `list-labels`, and
   `list-milestones`. `list-issues` also takes an `assignee` (a login, `none` or
   `*`, GitHub's own filter). The pull request snapshot reads are `list-pull-files`
   (status, previous path of a rename, counts, patch, and `patchOmitted` when

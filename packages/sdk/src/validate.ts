@@ -3,7 +3,7 @@
 
 import type { GraphRehearsal, RehearsalAnswer, RehearsalExpectation, RehearsalReply, RehearsalScenario } from "./rehearsal.js";
 import { topologyProblem } from "./topology.js";
-import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_TEARDOWN_COMMANDS, MAX_TEARDOWN_TIMEOUT_MS, PROTOCOL_VERSION, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type GraphAction, type GraphDecision, type GraphDefinition, type RunView, type ValidationInput, type ValidationResult, type WireRequest, type WireResponse } from "./types.js";
+import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_TEARDOWN_COMMANDS, MAX_TEARDOWN_TIMEOUT_MS, PROTOCOL_VERSION, STOP_OUTCOME, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type GraphAction, type GraphDecision, type GraphDefinition, type RunView, type ValidationInput, type ValidationResult, type WireRequest, type WireResponse } from "./types.js";
 
 /**
  * A run's RunView grows with its evidence (command stdout/stderr tails, file
@@ -661,6 +661,10 @@ export function assertGraphAction(value: unknown): GraphAction {
     throw new WireValidationError("malformed", "stop.retryable must be boolean");
   }
   if (type === "stop") assertStopQuestion((spec as Record<string, unknown>)["question"]);
+  const outcome = (spec as Record<string, unknown>)["outcome"];
+  if (type === "stop" && outcome !== undefined && (typeof outcome !== "string" || !STOP_OUTCOME.test(outcome))) {
+    throw new WireValidationError("malformed", "stop.outcome must be a label of lower-case letters, digits and -, starting with a letter, at most 32 characters");
+  }
   if (type === "enter") assertEnterSpec(spec as Record<string, unknown>);
   if (type === "validate") assertRecheckSpec((spec as Record<string, unknown>)["rerun"]);
   if (type === "supervise") assertSuperviseOffers((spec as Record<string, unknown>)["offers"]);

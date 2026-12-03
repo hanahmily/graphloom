@@ -4,8 +4,8 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { parseTaskYaml } from "@graphloom/controller";
-import { submissionBlocker } from "@graphloom/hub";
-import type { HubArchiveEntry, HubRequestSummary, HubSchedulingState, HubStatus, HubSubmission } from "@graphloom/sdk";
+import { submissionBlocker, submissionOutcome } from "@graphloom/hub";
+import type { HubArchiveEntry, HubRequestSummary, HubSchedulingState, HubStatus, HubSubmission, RunOutcome } from "@graphloom/sdk";
 import { boundedText } from "./hub-input.js";
 
 /** History search over live submissions and the archive index (docs/design-run-hub.md §3.1). */
@@ -76,7 +76,7 @@ export function listQuery(filter: HubListFilter): URLSearchParams {
 }
 
 /** A row both a live submission and an archive entry project to. */
-interface Row { id: string; state: string; acceptedAt: string; key?: string; graph?: string; repoPath: string; request: string; blocker?: string; }
+interface Row { id: string; state: string; acceptedAt: string; key?: string; graph?: string; repoPath: string; request: string; blocker?: string; result?: string; }
 
 function matches(filter: HubListFilter, row: Row): boolean {
   if (filter.states && !filter.states.includes(row.state as HubSchedulingState)) return false;
@@ -88,7 +88,7 @@ function matches(filter: HubListFilter, row: Row): boolean {
   if (filter.until !== undefined && accepted > Date.parse(filter.until)) return false;
   if (filter.grep !== undefined) {
     const needle = filter.grep.toLowerCase();
-    if (!row.request.toLowerCase().includes(needle) && !(row.blocker ?? "").toLowerCase().includes(needle)) return false;
+    if (!row.request.toLowerCase().includes(needle) && !(row.blocker ?? "").toLowerCase().includes(needle) && !(row.result ?? "").toLowerCase().includes(needle)) return false;
   }
   return true;
 }
@@ -104,12 +104,13 @@ export interface LiveRequest { summary: HubRequestSummary; text: string; }
 export function searchHub(status: HubStatus, archive: readonly HubArchiveEntry[], requests: ReadonlyMap<string, LiveRequest>, filter: HubListFilter): HubStatus {
   const live = status.submissions.filter((item) => {
     const request = requests.get(item.id);
-    return matches(filter, { id: item.id, state: item.state, acceptedAt: item.acceptedAt, ...(item.key !== undefined ? { key: item.key } : {}), ...(request?.summary.graph !== undefined ? { graph: request.summary.graph } : {}), repoPath: item.input.repoPath, request: request?.text ?? "", ...(blockerOf(item) !== undefined ? { blocker: blockerOf(item)! } : {}) });
+    return matches(filter, { id: item.id, state: item.state, acceptedAt: item.acceptedAt, ...(item.key !== undefined ? { key: item.key } : {}), ...(request?.summary.graph !== undefined ? { graph: request.summary.graph } : {}), repoPath: item.input.repoPath, request: request?.text ?? "", ...(blockerOf(item) !== undefined ? { blocker: blockerOf(item)! } : {}), ...(outcomeOf(item) !== undefined ? { result: `${outcomeOf(item)!.label} ${outcomeOf(item)!.summary}` } : {}) });
   });
   const liveIds = new Set(status.submissions.map((item) => item.id));
   const archived = filter.archived ? archive.filter((entry) => !liveIds.has(entry.id) && matches(filter, {
     id: entry.id, state: entry.state, acceptedAt: entry.acceptedAt, ...(entry.key !== undefined ? { key: entry.key } : {}), ...(entry.graph !== undefined ? { graph: entry.graph } : {}),
     repoPath: entry.repoPath, request: entry.request?.firstLine ?? "", ...(entry.blocker !== undefined ? { blocker: entry.blocker } : {}),
+    ...(entry.outcome !== undefined ? { result: `${entry.outcome.label} ${entry.outcome.summary}` } : {}),
   })) : [];
   const rows = [...live.map((item) => ({ at: item.acceptedAt, id: item.id, live: item as HubSubmission | undefined, entry: undefined as HubArchiveEntry | undefined })),
     ...archived.map((entry) => ({ at: entry.acceptedAt, id: entry.id, live: undefined, entry }))];
@@ -125,6 +126,9 @@ export function searchHub(status: HubStatus, archive: readonly HubArchiveEntry[]
 
 /** A live submission's blocker, none for a succeeded one. */
 export function blockerOf(item: HubSubmission): string | undefined { return submissionBlocker(item); }
+
+/** A succeeded submission's plugin-defined outcome (`skipped`, say) and its result; none otherwise. */
+export function outcomeOf(item: HubSubmission): RunOutcome | undefined { return submissionOutcome(item); }
 
 /** The request summary and text of a captured task; never throws (unreadable means no graph, empty request). */
 export async function readLiveRequest(taskFile: string): Promise<LiveRequest> {

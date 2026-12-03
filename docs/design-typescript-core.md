@@ -1292,6 +1292,25 @@ controller never learns a plugin's reason strings. On resume:
 | final | `unsupported action in …` (a plugin defect) | controller | same blocker until the plugin changes |
 | final | operator stop | controller | the resume is the operator's answer: the run runs again |
 
+### The outcome of a success
+
+A `complete` stop may label what its success amounts to, as data the controller
+does not interpret: `StopSpec.outcome`, a plugin-defined label
+(`[a-z][a-z0-9-]{0,31}`, the wire refuses any other), such as issue-fix's
+`skipped` for a run that delivered nothing because a pull request already closes
+its issue. The run still succeeds (the loop does not rerun it, the hub does not
+retry it); the controller records `{ label, summary }` as the run's `outcome`, the
+summary being the stop's blocker (at most 1,000 characters), and drops it on any
+other end and when the run is resumed. `run`/`resume` reports and `inspect` carry
+it as `outcome`; the hub's observation carries it (summary at most 500
+characters), and so do its submission and archive entry; `hub list` and its
+search, `hub inspect`'s overview, `graphloom watch`, the progress stop event and
+a managed launch's last log line show the status as `succeeded (<label>)` with the
+summary as its result. The hub's scheduling state stays `succeeded`
+(`--state succeeded` finds it; `--grep` matches the label and result). A
+success without a label is shown as before. The controller, SDK and CLI know no
+label: what one means is the plugin's.
+
 A stop's class is visible as `stopRetryable` in `run`/`resume` reports and
 `inspect`. What a final stop depends on is recorded when the run stops
 (`stopMark`): the plugin and executors, the active version, the workspace

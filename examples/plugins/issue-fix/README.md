@@ -239,19 +239,53 @@ so a finding that cites `A6` is judged against what `A6` says.
 
 ## Triage (0.20.0)
 
-The graph's first node reads the issue, its timeline (`graphloom.github/list-issue-timeline`) and the
+The graph's first node reads the issue, its timeline (`graphloom.github/list-issue-timeline`), the pull
+requests GitHub records as closing it (`graphloom.github/list-issue-closing-pulls`, since 0.26.0) and the
 task repository's (the profile's `project`) pull requests of every state (`graphloom.github/list-pulls`, 300 newest) with the read
-executors alone, and decides with no model. An issue that is closed, or that a pull request references
-(open, merged or closed, from a closing keyword or a plain mention) or whose head branch is `fix/<issue>`, is
-skipped: the run ends `succeeded` with `skipped: pull request #N (...) already exists for <issue>` as its
-decision, and no agent runs. Anything else goes on to Fix, which reuses the issue read. A failed read is retried
-and then handed to the supervisor, and an incomplete timeline with no pull request in it is too: a read that was
-not made never counts as "no pull request". A hand-started run is protected the same way. The delivered pull
+executors alone, and decides with no model. An issue that is closed, or that a pull request (open, merged or
+closed) *closes*, is skipped. Since 0.26.0 a pull request closes the issue when:
+
+- its title or body names it with a GitHub closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`,
+  `fixed`, `resolve`, `resolves`, `resolved`, any case, optionally with a colon) followed by `#N` (an issue of
+  the pull request's own repository), `owner/repo#N` or the issue's URL; the GitHub executor reads the whole
+  text and reports the issues each pull request closes;
+- GitHub records it as closing the issue (a closing keyword it honoured, or a link in the issue's Development
+  section); or
+- its head branch is `fix/<issue>` (of the newest 300 pull requests, from the project's owner, not a fork).
+
+A plain mention or cross-reference never skips: a pull request that delivered another issue and lists this one
+among its follow-ups is named as context (`mentioned only by #37 (merged)`) and the run goes on to Fix, which
+reuses the issue read. Before 0.26.0 any referencing pull request skipped the issue.
+
+A skipped run ends `succeeded` with the outcome `skipped` and the result
+`skipped (nothing delivered): pull request #N (merged, closing keyword) already closes <issue>`, and no agent
+runs; `hub list`, `hub inspect`, `graphloom inspect` (`outcome`), `graphloom watch` and the launch log show it
+as `succeeded (skipped)` with that result, so it never reads as delivered work.
+
+To run an issue a pull request closes but did not actually fix, override Triage for that one run with a line
+of its own in the task's `request`:
+
+```yaml
+request: |
+  Fix apache/skywalking#40.
+  ignorePullRequests: [37]
+```
+
+`ignorePullRequests: [37, 39]` leaves those pull requests (by number, `#` optional) out of the decision: the
+run goes on unless another pull request closes the issue or the issue is closed. `force: true` goes on to Fix
+whatever Triage found, a closed issue included. A line that starts with either key and has another form is
+refused (`incompatible task`), never ignored; the lines are not shown to the agents. The controller reads
+nothing in the request.
+
+A failed read is retried and then handed to the supervisor, and an incomplete timeline or closing-reference
+read with no closing pull request in it is too: a read that was not made never counts as "no pull request".
+So is a timeline read from an executor-github older than 0.3.0, which does not report what a pull request
+closes (resume with `--update-executors`). A hand-started run is protected the same way. The delivered pull
 request carries no marker in its body today. Under a private tracker reference the body may name no issue, so
-only the head branch `fix/<issue>` (of the newest 300 pull requests, from the project's owner, not a fork) can
-catch it; a pull request with another branch name whose body leaves the issue out, or one linked only through
-the Development sidebar, is not seen. A supervisor `stop complete` right after a proceed would still succeed
-with nothing delivered (a known limit, see the design). The rehearsal replays Triage's reads in every scenario and adds `triage-no-pull-request-proceeds`. Design:
+only the head branch `fix/<issue>` or a Development link can catch it. A supervisor `stop complete` right after
+a proceed would still succeed with nothing delivered (a known limit, see the design). The rehearsal replays
+Triage's reads in every scenario and adds `triage-no-pull-request-proceeds` (a plain issue cross-reference and
+a merged pull request that only mentions the issue). Design:
 [the delivery step](../../../docs/design-issue-fix-graph.md#looping-listing-built-in-0190-triage-built-in-0200).
 
 ## The loop hook (0.19.0)

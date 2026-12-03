@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import type { RunOutcome } from "./types.js";
+
 /** Hub scheduling contracts. These describe observations, never controller authority. */
 export interface HubRetryPolicy {
   automatic: boolean;
@@ -55,7 +57,15 @@ export interface HubObservation {
   status: string;
   continuation?: HubContinuation;
   blocker?: string;
+  /**
+   * A succeeded run's plugin-defined outcome (`StopSpec.outcome`): its label and
+   * result, the summary at most `HUB_OUTCOME_SUMMARY_CHARS`. The hub shows the
+   * state as `succeeded (<label>)` and never reads either.
+   */
+  outcome?: RunOutcome;
 }
+/** The most characters of an outcome's summary an observation carries. */
+export const HUB_OUTCOME_SUMMARY_CHARS = 500;
 /** Files are captured by read-only CLI intake. Relative task paths are resolved before submission. */
 export interface HubInput {
   task: string;
@@ -334,6 +344,8 @@ export interface HubArchiveEntry {
   /** A rehearsal submission's settings and its verdict, when one was recorded. */
   rehearsal?: HubRehearsal;
   rehearsalVerdict?: HubRehearsalVerdict["verdict"];
+  /** A succeeded submission's plugin-defined outcome, kept from its last observation. */
+  outcome?: RunOutcome;
   /** The memory its latest finished launch recorded at its end, kept from the submission. */
   lastLaunchMemory?: HubLaunchMemoryRecord;
   /** When `hub purge` removed the run's files (state directory, worktree, branch) (docs/design-run-hub.md §4.3). */

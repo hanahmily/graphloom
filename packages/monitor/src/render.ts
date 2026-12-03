@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import type { MonitorPage, MonitorPanel } from '@graphloom/sdk';
+import { statusWithOutcome, type MonitorPage, type MonitorPanel } from '@graphloom/sdk';
 import { box, cleanText, graphemes, toneFor } from './cells.js';
 import type { Line } from './cells.js';
 import { areaChart, numeric } from './chart.js';
@@ -29,7 +29,8 @@ async function panelLines(panel: MonitorPanel, width: number, fallbackReasons: s
     case 'overview': {
       const { run, hub } = panel.content;
       return [
-        { text: `Status: ${run.status}`, tone: toneFor(run.status) },
+        { text: `Status: ${statusWithOutcome(run.status, run.outcome ?? undefined)}`, tone: run.outcome ? 'warning' : toneFor(run.status) },
+        ...(run.outcome ? [{ text: `Result: ${run.outcome.summary || run.outcome.label}`, tone: 'warning' as const }] : []),
         { text: `Graph: ${run.graph ?? 'unknown'}; submission: ${run.submissionId ?? 'unmanaged/unknown'}` },
         { text: `Current: ${run.currentStage ?? 'unknown'}; attempt: ${run.currentAttempt ?? 'unknown'}` },
         { text: `Controller revision: ${run.controllerRevision ?? 'unknown'}` },

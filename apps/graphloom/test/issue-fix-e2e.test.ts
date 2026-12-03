@@ -100,10 +100,12 @@ function fixRunner(env: IssueFixFixture) {
 }
 
 describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go repository", () => {
-  it("skips an issue that a pull request already references: the run succeeds at Triage with no agent job, on the real controller (0.20.0)", async () => {
+  it("skips an issue that a pull request already closes: the run succeeds at Triage, skipped, with no agent job, on the real controller (0.26.0)", async () => {
     const env = await makeEnv();
     env.github.timeline.set(14111, [
-      { event: "cross-referenced", created_at: "2026-11-01T00:00:00Z", actor: { login: "dev" }, source: { issue: { number: 77, state: "open", html_url: "https://github.com/apache/skywalking/pull/77", pull_request: { merged_at: null }, repository: { full_name: "apache/skywalking" } } } },
+      // A merged pull request that only mentions the issue does not skip it; the open one whose body closes it does.
+      { event: "cross-referenced", created_at: "2026-11-01T00:00:00Z", actor: { login: "dev" }, source: { issue: { number: 37, state: "closed", html_url: "https://github.com/apache/skywalking/pull/37", title: "Fix #36", body: "Fixes #36. Follow-ups: #14111.", pull_request: { merged_at: "2026-11-01T00:00:00Z" }, repository: { full_name: "apache/skywalking" } } } },
+      { event: "cross-referenced", created_at: "2026-11-02T00:00:00Z", actor: { login: "dev" }, source: { issue: { number: 77, state: "open", html_url: "https://github.com/apache/skywalking/pull/77", title: "Scheduler status", body: "CLOSES apache/skywalking#14111", pull_request: { merged_at: null }, repository: { full_name: "apache/skywalking" } } } },
     ]);
     const { runner, agentJobs } = fixRunner(env);
     const report = await createController().run({ taskPath: env.taskPath, runner, stateRoot: env.stateRoot, runId: "bydb-14111-skip" });
@@ -112,7 +114,8 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
     expect(state.receipts.filter((r) => r.valid).map((r) => `${r.stageId}/${r.requirementId}`)).toEqual(["triage/triaged"]);
     expect(agentJobs).toEqual([]);
     // The run's result names the pull request.
-    expect(report.blocker).toBe("skipped: pull request #77 (open, cross-reference) already exists for apache/skywalking#14111");
+    expect(report.blocker).toBe("skipped (nothing delivered): pull request #77 (open, closing keyword) already closes apache/skywalking#14111; mentioned only by #37 (merged)");
+    expect(report.outcome).toEqual({ label: "skipped", summary: report.blocker });
   }, 60_000);
 
   it("checks the environment, plans and fixes the issue with RED and GREEN proof, reviews the code, and delivers a local branch", async () => {
@@ -211,7 +214,9 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
     expect(body).not.toMatch(/rcpt|receipt/);
     expect(execFileSync("git", ["status", "--porcelain"], { cwd: report.worktreePath, encoding: "utf8" })).toContain("M pkg/timestamp/scheduler.go");
     expect(await readFile(path.join(report.worktreePath, "pkg/timestamp/mock_limit.go"), "utf8")).toContain("generatedLimit");
-    expect(env.github.requests.every((r) => r.method === "GET")).toBe(true);
+    // Reads only: REST GETs, and Triage's one GraphQL query of the issue's closing references.
+    expect(env.github.requests.every((r) => r.method === "GET" || (r.method === "POST" && r.path === "/graphql"))).toBe(true);
+    expect(env.github.requests.filter((r) => r.method === "POST")).toHaveLength(1);
   }, 600_000);
 
   // Resume conformance (#145): a delivery that failed before the resume is

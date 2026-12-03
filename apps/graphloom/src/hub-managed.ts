@@ -273,9 +273,9 @@ export function launchStartLine(launch: { runId: string; launchId: string; gener
  * how the launch ended: the run's status, its stop reason, the blocker when it
  * says more, and whether a resume runs the graph again.
  */
-export function launchEndLine(report: { runId: string; status: string; stopReason?: string; blocker?: string; stopRetryable?: boolean }): string {
-  if (report.status === "succeeded") return `graphloom: run ${report.runId} succeeded`;
+export function launchEndLine(report: { runId: string; status: string; stopReason?: string; blocker?: string; stopRetryable?: boolean; outcome?: { label: string; summary: string } }): string {
   const one = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 2000);
+  if (report.status === "succeeded") return `graphloom: run ${report.runId} succeeded${report.outcome !== undefined ? ` (${report.outcome.label})${report.outcome.summary.trim() !== "" ? `: ${one(report.outcome.summary)}` : ""}` : ""}`;
   const reason = report.stopReason !== undefined ? one(report.stopReason) : undefined;
   const blocker = report.blocker !== undefined ? one(report.blocker) : undefined;
   return `graphloom: run ${report.runId} ${report.status}${reason ? `: ${reason}` : ""}${blocker && blocker !== reason ? `; blocker: ${blocker}` : ""}${report.stopRetryable !== undefined ? ` (${report.stopRetryable ? "retryable" : "final"})` : ""}`;

@@ -11,6 +11,7 @@ import {
   type BudgetRemaining,
   type GraphDefinition,
   type GraphPlugin,
+  type RunOutcome,
   type StageAttempt,
 } from "@graphloom/sdk";
 import type { Runner } from "@graphloom/runner";
@@ -351,6 +352,8 @@ export interface RunReport {
   stopRetryable?: boolean;
   /** Recorded evidence the stop cites. */
   stopEvidenceRefs?: string[];
+  /** A succeeded run's plugin-defined outcome (`StopSpec.outcome`, such as `skipped`) and its result; its status reads `succeeded (<label>)`. */
+  outcome?: RunOutcome;
   /** The question the run's stop waits on, with the commands that answer and decline it (docs §19). */
   openQuestion?: OpenQuestion;
   receipts: DurableRunState["receipts"];
@@ -439,6 +442,8 @@ export interface InspectReport {
   stopRetryable?: boolean;
   /** Recorded evidence the stop cites. */
   stopEvidenceRefs?: string[];
+  /** A succeeded run's plugin-defined outcome (`StopSpec.outcome`, such as `skipped`) and its result; its status reads `succeeded (<label>)`. */
+  outcome?: RunOutcome;
   /** The question the run's stop waits on, with the commands that answer and decline it (docs §19). */
   openQuestion?: OpenQuestion;
   /** The operator's latest resume, as the graph sees it (`RunView.resume`). */
@@ -891,12 +896,14 @@ export function createController(): Controller {
           stopEvidenceRefs: _staleEvidence,
           stopClass: _staleClass,
           stopMark: _staleMark,
+          outcome: _staleOutcome,
           resumedSinceLastDecision: _resumed,
           ...resumable
         } = state as DurableRunState & { resumedSinceLastDecision?: boolean };
         void _staleEvidence;
         void _staleClass;
         void _staleMark;
+        void _staleOutcome;
         void _resumed;
         // The question the stop asked outlives a preflight stop below (a pin or worktree mismatch), so the
         // operator can fix that and still answer it; it goes once the run runs again (§19).
@@ -1878,6 +1885,9 @@ function toInspect(state: DurableRunState): InspectReport {
   if (state.stopEvidenceRefs !== undefined) {
     report.stopEvidenceRefs = [...state.stopEvidenceRefs];
   }
+  if (state.status === "succeeded" && state.outcome !== undefined) {
+    report.outcome = { ...state.outcome };
+  }
   const question = openQuestion(state);
   if (question !== undefined) {
     report.openQuestion = question;
@@ -1984,6 +1994,9 @@ function toReport(state: DurableRunState, scan: SourceScan): RunReport {
   }
   if (state.stopEvidenceRefs !== undefined) {
     report.stopEvidenceRefs = [...state.stopEvidenceRefs];
+  }
+  if (state.status === "succeeded" && state.outcome !== undefined) {
+    report.outcome = { ...state.outcome };
   }
   const question = openQuestion(state);
   if (question !== undefined) {

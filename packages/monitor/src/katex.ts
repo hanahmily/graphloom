@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import type { MonitorPanel } from '@graphloom/sdk';
+import { statusWithOutcome, type MonitorPanel } from '@graphloom/sdk';
 import { cleanText, toneFor } from './cells.js';
 import type { Tone } from './cells.js';
 import { numeric } from './chart.js';
@@ -18,7 +18,7 @@ export function mathSummary(panel: MonitorPanel, options: RenderOptions): { math
   switch (panel.kind) {
     case 'overview': {
       const { run, hub } = panel.content;
-      add(`Status: ${run.status}`, toneFor(run.status));
+      add(`Status: ${statusWithOutcome(run.status, run.outcome ?? undefined)}`, run.outcome ? 'warning' : toneFor(run.status));
       add(`Stage: ${run.currentStage ?? 'unknown'} / attempt ${run.currentAttempt ?? 'unknown'}`);
       if (hub) add(`Slots: ${hub.occupied}/${hub.limit}; queued: ${hub.queued}`, hub.queued ? 'warning' : 'active');
       if (hub?.rehearsal) add(`Rehearsal: ${hub.rehearsal}`);
