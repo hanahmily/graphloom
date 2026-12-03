@@ -917,7 +917,7 @@ function validateRemedy(remedy: HubResumeRemedy | undefined): void {
   if ((remedy.answer === undefined) !== (remedy.text === undefined)) throw new Error("an answer needs both the question id and its text");
   if (remedy.answer && (remedy.approve || remedy.decline)) throw new Error("an answer is one decision; approve or decline in another resume");
   if (remedy.plugin && remedy.updatePlugin !== true) throw new Error("a resume plugin bundle needs updatePlugin");
-  if (remedy.recheck !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(remedy.recheck)) throw new Error("a recheck names one requirement id");
+  if (remedy.recheck !== undefined && (remedy.recheck === "" || remedy.recheck.length > 256 || /[\u0000-\u001f\u007f]/.test(remedy.recheck))) throw new Error("a recheck names one requirement id");
   if (remedy.recheck !== undefined && remedy.decline !== undefined) throw new Error("a recheck runs the run again and a decline leaves it stopped; resume once for each");
 }
 function validPluginBundle(value: unknown): value is { bundlePath: string; bundleDigest: string } {

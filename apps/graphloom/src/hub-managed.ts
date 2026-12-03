@@ -216,7 +216,8 @@ export function parseRemedy(args: string[]): HubResumeRemedy | undefined {
   const toolchains = toolchainFlags(args);
   const recheck = value("--recheck");
   if (approval && supervisor && reason) throw new Error("--reason cannot answer both approval and supervisor transition");
-  if (recheck !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(recheck)) throw new Error("--recheck names one requirement id");
+  // A requirement id is any non-empty string (the SDK's contract); the controller refuses one the run does not have.
+  if (recheck !== undefined && (recheck === "" || recheck.startsWith("--") || recheck.length > 256 || /[\u0000-\u001f\u007f]/.test(recheck))) throw new Error("--recheck names one requirement id");
   if (recheck !== undefined && args.includes("--decline")) throw new Error("--recheck runs the run again and --decline leaves it stopped; resume once for each");
   const result: HubResumeRemedy = {
     ...(args.includes("--reconciled") ? { reconciled: true } : {}), ...(args.includes("--update-plugin") ? { updatePlugin: true } : {}),

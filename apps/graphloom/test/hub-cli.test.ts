@@ -81,11 +81,16 @@ describe("hub command over a Unix socket", () => {
     await invoke(["pause", item.id, "--command-id=pause-r", ...common]);
     await invoke(["resume", item.id, "--recheck", "final-checks", "--command-id=resume-r", ...common]);
     expect(service.hub.inspect(item.id).pendingCommand?.remedy).toEqual({ recheck: "final-checks" });
+    // Requirement ids are any non-empty string (the SDK's contract), e.g. "tests:e2e".
+    const other = await hubRequest<HubSubmission>("POST", "/v1/submissions", { taskPath: "/tasks/b.yaml" }, socket);
+    await invoke(["pause", other.id, "--command-id=pause-r2", ...common]);
+    await invoke(["resume", other.id, "--recheck", "tests:e2e", "--command-id=resume-r2", ...common]);
+    expect(service.hub.inspect(other.id).pendingCommand?.remedy).toEqual({ recheck: "tests:e2e" });
   });
 
   it.each([
     ["list", "--format", "json"], ["list", "unexpected"], ["service", "unexpected"],
-    ["pause", "s", "--recheck", "final-checks"], ["resume", "s", "--recheck", "final-checks", "--decline", "grain"], ["resume", "s", "--recheck", "bad id!"],
+    ["pause", "s", "--recheck", "final-checks"], ["resume", "s", "--recheck", "final-checks", "--decline", "grain"], ["resume", "s", "--recheck", "bad\u0007id"],
     ["inspect", "s", "--format", "bogus"], ["inspect", "s", "--format", "text", "--chat-renderer", "katex"],
     ["inspect", "s", "--panel", "unknown"], ["inspect", "s", "--attempt", "2"],
     ["inspect", "s", "--job", "op", "--follow-current"], ["inspect", "s", "--width", "20", "--width", "30"],
