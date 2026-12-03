@@ -1011,7 +1011,9 @@ tool `read_artifact` (`ref`, `path` as the record lists it, `offset` in bytes,
 `limit` at most 6,000 bytes), which replies with the page, `nextOffset`, the
 file's size and `eof`. Only a file the named record cites is read, only under the
 run's state directory, never through a symbolic link, and only while its SHA-256
-is still the one the record cites (`packages/controller/src/cited-artifacts.ts`).
+is still the one the record cites, all on one handle opened without following a link
+(`packages/controller/src/cited-artifacts.ts`). A page ends on a UTF-8 character boundary (at
+least one whole character a page), so the pages join back to the file losslessly.
 
 ## 7. Repairing plugin code or a defective validator
 

@@ -13,7 +13,8 @@
  * The controller reads no other field of the payload.
  */
 import { createHash } from "node:crypto";
-import { open, realpath, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, realpath, stat, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import type { EvidenceRecord } from "@graphloom/sdk";
 
@@ -90,7 +91,8 @@ export async function readCitedArtifact(
   }
   if (!Number.isInteger(offset) || offset < 0) return { error: "offset must be a non-negative integer" };
   if (!Number.isInteger(limit) || limit < 1) return { error: "limit must be a positive integer" };
-  const take = Math.min(limit, MAX_ARTIFACT_READ_BYTES);
+  // At least one whole UTF-8 character (four bytes) a page, so a page never has to cut one.
+  const take = Math.min(Math.max(limit, 4), MAX_ARTIFACT_READ_BYTES);
   const resolved = path.resolve(match.dir, match.path);
   let real: string;
   let root: string;
@@ -104,24 +106,36 @@ export async function readCitedArtifact(
   if (real !== resolved || rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
     return { error: `${file} is not a file under the run's state directory` };
   }
-  const info = await stat(real);
-  if (!info.isFile()) return { error: `${file} is not a regular file` };
-  // Only the bytes the record cites are read: a size that differs, or one too large to check, is refused.
-  if (match.bytes !== undefined && info.size !== match.bytes) return { error: `${file} changed since ${record.ref} recorded it` };
-  if (match.sha256 !== undefined && info.size > MAX_DIGEST_BYTES) return { error: `${file} is too large to check against ${record.ref}` };
-  if (match.sha256 !== undefined) {
-    const handle = await open(real, "r");
-    try {
-      const hash = createHash("sha256");
-      for await (const chunk of handle.createReadStream()) hash.update(chunk as Buffer);
-      if (hash.digest("hex") !== match.sha256) return { error: `${file} changed since ${record.ref} recorded it` };
-    } finally {
-      await handle.close().catch(() => undefined);
-    }
-  }
-  const start = Math.min(offset, info.size);
-  const handle = await open(real, "r");
+  // One handle, opened without following a symbolic link, is checked, verified and read: a file swapped after the
+  // checks is never the one read.
+  let handle: FileHandle;
   try {
+    handle = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch {
+    return { error: `${file} is not a file under the run's state directory` };
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) return { error: `${file} is not a regular file` };
+    // The path still names the file the handle holds, inside the run's state.
+    const again = await realpath(resolved).catch(() => undefined);
+    const named = again === real ? await stat(real).catch(() => undefined) : undefined;
+    if (named === undefined || named.ino !== info.ino || named.dev !== info.dev) return { error: `${file} is not a file under the run's state directory` };
+    // Only the bytes the record cites are read: a size that differs, or one too large to check, is refused.
+    if (match.bytes !== undefined && info.size !== match.bytes) return { error: `${file} changed since ${record.ref} recorded it` };
+    if (match.sha256 !== undefined && info.size > MAX_DIGEST_BYTES) return { error: `${file} is too large to check against ${record.ref}` };
+    if (match.sha256 !== undefined) {
+      const hash = createHash("sha256");
+      const chunk = Buffer.alloc(1024 * 1024);
+      for (let at = 0; at < info.size; ) {
+        const { bytesRead } = await handle.read(chunk, 0, chunk.length, at);
+        if (bytesRead === 0) break;
+        hash.update(chunk.subarray(0, bytesRead));
+        at += bytesRead;
+      }
+      if (hash.digest("hex") !== match.sha256) return { error: `${file} changed since ${record.ref} recorded it` };
+    }
+    const start = Math.min(offset, info.size);
     const buffer = Buffer.alloc(Math.min(take, info.size - start));
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
     // A page that is not the file's last ends before a UTF-8 character it would cut, which the next page starts with.
@@ -129,7 +143,7 @@ export async function readCitedArtifact(
     const next = start + end;
     return { ref: record.ref, path: file, offset: start, nextOffset: next, size: info.size, eof: next >= info.size, text: buffer.subarray(0, end).toString("utf8") };
   } finally {
-    await handle.close();
+    await handle.close().catch(() => undefined);
   }
 }
 

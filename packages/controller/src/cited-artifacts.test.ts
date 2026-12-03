@@ -47,7 +47,7 @@ describe("reading a file an evidence record cites (read_artifact)", () => {
       text += page.text;
     }
     expect(text).toBe(log);
-    expect(await readCitedArtifact(stateDir, record, "agent.log", 0, 3)).toMatchObject({ text: "sho", eof: false });
+    expect(await readCitedArtifact(stateDir, record, "agent.log", 0, 5)).toMatchObject({ text: "short", eof: false });
   });
 
   it("never cuts a UTF-8 character at a page's end: the pages join back to the file losslessly", async () => {
@@ -65,6 +65,17 @@ describe("reading a file an evidence record cites (read_artifact)", () => {
       text += page.text;
     }
     expect(text).toBe(log);
+
+    // A page limit smaller than a character still returns whole characters.
+    const small = await stateWithArtifacts({ "cn.log": "你好🌏" });
+    let tiny = { nextOffset: 0, eof: false, text: "" };
+    let joined = "";
+    while (!tiny.eof) {
+      tiny = (await readCitedArtifact(small.stateDir, small.record, "cn.log", tiny.nextOffset, 1)) as typeof tiny;
+      expect(tiny.text).not.toContain("�");
+      joined += tiny.text;
+    }
+    expect(joined).toBe("你好🌏");
   });
 
   it("refuses a file the record does not cite, one that changed, a symbolic link and one outside the run's state", async () => {
