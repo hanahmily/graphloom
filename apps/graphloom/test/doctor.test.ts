@@ -296,15 +296,27 @@ describe("graphloom doctor: configuration", () => {
     expect(row(set.report, "supervisor config").status).toBe("pass");
   });
 
-  it("reports why automatic updates are a no-op: off by the environment, off in the runner config, and a clone", async () => {
-    const env = await makeDoctorEnv({});
-    expect(row((await doctor(env)).report, "updates")).toMatchObject({ status: "warn", detail: expect.stringContaining("not an installed release") });
-    expect(row((await doctor(env, [], { GRAPHLOOM_DISABLE_AUTOUPDATE: "1" })).report, "updates")).toMatchObject({
-      status: "warn",
-      detail: expect.stringContaining("off (from GRAPHLOOM_DISABLE_AUTOUPDATE=1)"),
+  // Why automatic updates are a no-op, one case per test: each doctor() is two cold CLI starts, and six
+  // in one test outgrew the default timeout on a CI shard busy with the hub rehearsals (#422).
+  describe("reports why automatic updates are a no-op", () => {
+    it("a clone", async () => {
+      const env = await makeDoctorEnv({});
+      expect(row((await doctor(env)).report, "updates")).toMatchObject({ status: "warn", detail: expect.stringContaining("not an installed release") });
     });
-    await mkdir(path.dirname(env.runnerFile), { recursive: true });
-    await writeFile(env.runnerFile, JSON.stringify({ harness: "claude-code", allowUnrestricted: true, autoUpdate: "off" }));
-    expect(row((await doctor(env)).report, "updates")).toMatchObject({ status: "warn", detail: expect.stringContaining(`off (from ${env.runnerFile})`) });
+
+    it("off by the environment", async () => {
+      const env = await makeDoctorEnv({});
+      expect(row((await doctor(env, [], { GRAPHLOOM_DISABLE_AUTOUPDATE: "1" })).report, "updates")).toMatchObject({
+        status: "warn",
+        detail: expect.stringContaining("off (from GRAPHLOOM_DISABLE_AUTOUPDATE=1)"),
+      });
+    });
+
+    it("off in the runner config", async () => {
+      const env = await makeDoctorEnv({});
+      await mkdir(path.dirname(env.runnerFile), { recursive: true });
+      await writeFile(env.runnerFile, JSON.stringify({ harness: "claude-code", allowUnrestricted: true, autoUpdate: "off" }));
+      expect(row((await doctor(env)).report, "updates")).toMatchObject({ status: "warn", detail: expect.stringContaining(`off (from ${env.runnerFile})`) });
+    });
   });
 });
