@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -130,6 +131,13 @@ describe("reading a file an evidence record cites (read_artifact)", () => {
     expect(await readCitedArtifact(stateDir, foreign, "secret")).toEqual({ error: "secret is not a file under the run's state directory" });
     expect(await readCitedArtifact(stateDir, { ...record, payload: { command: { id: "x" } } }, "agent.log")).toEqual({ error: "ev-g1-7-abcd cites no artifact" });
   });
+
+  it("refuses a FIFO left in a cited file's place at once, never blocking on it", async () => {
+    const { stateDir, dir, record } = await stateWithArtifacts({ "agent.log": "recorded\n" });
+    await rm(path.join(dir, "agent.log"));
+    execFileSync("mkfifo", [path.join(dir, "agent.log")]);
+    expect(await readCitedArtifact(stateDir, record, "agent.log")).toEqual({ error: "agent.log is not a regular file" });
+  }, 5_000);
 
   it("refuses a citation without a digest: its bytes could not be told from a replacement", async () => {
     const { stateDir, dir, record } = await stateWithArtifacts({ "agent.log": "original" });

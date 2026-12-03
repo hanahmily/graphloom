@@ -111,7 +111,7 @@ export async function readCitedArtifact(
   // checks is never the one read.
   let handle: FileHandle;
   try {
-    handle = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW);
+    handle = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
     return { error: `${file} is not a file under the run's state directory` };
   }

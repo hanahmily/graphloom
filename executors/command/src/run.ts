@@ -691,10 +691,13 @@ class Tail {
 
 async function readTail(file: string, limit: number): Promise<{ text: string; truncated: boolean } | undefined> {
   // Never through a link a command left in its place.
-  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => undefined);
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
   if (handle === undefined) return undefined;
   try {
-    const { size } = await handle.stat();
+    const info = await handle.stat();
+    // Only a regular file is read: a FIFO or device a command left in its place is not (opened nonblocking, it never hangs).
+    if (!info.isFile()) return undefined;
+    const { size } = info;
     const length = Math.min(size, limit);
     const buffer = Buffer.alloc(length);
     await handle.read(buffer, 0, length, size - length);

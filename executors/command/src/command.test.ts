@@ -323,6 +323,12 @@ describe("links a job planted in the artifact directory", () => {
     }
   });
 
+  it("never blocks on a FIFO a command left as its report", async () => {
+    const [out] = outcomes(await executor.execute({ commands: [{ id: "fifo", argv: ["sh", "-c", 'rm -f "$GRAPHLOOM_REPORT_FILE"; mkfifo "$GRAPHLOOM_REPORT_FILE"'] }] }, ctx));
+    expect(out).toMatchObject({ exitCode: 0 });
+    expect(out!.report).toBeUndefined();
+  }, 10_000);
+
   it("keeps nothing and removes nothing when the command swaps its directories for a link", async () => {
     const outside = path.join(dir, "host");
     await mkdir(path.join(outside, "e2e.artifacts"), { recursive: true });
