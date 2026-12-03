@@ -108,6 +108,17 @@ describe("progress events from durable state", () => {
     expect(events[0]!.detail).toBe("supervisor episode ep-s ended: stop: the issue needs a maintainer decision");
   });
 
+  it("recheck: a requirement's check run again on request is a move, once", async () => {
+    const s = await running();
+    const rechecked = {
+      ...s,
+      remedies: [{ at: "2026-10-27T13:00:00.000Z", condition: "recheck of final-checks (operator)", remedy: "ran the job of op-5-aa again on the current candidate as op-9-bb (ok; evidence ev-g3-9); stage review validated and accepted" }],
+    };
+    const { events, mark } = progressSince(markOf(s), rechecked);
+    expect(events).toEqual([expect.objectContaining({ kind: "recheck", detail: expect.stringContaining("recheck of final-checks (operator): ran the job of op-5-aa again") })]);
+    expect(progressSince(mark, rechecked).events).toEqual([]);
+  });
+
   it("quota_pause: a quota or usage-limit remedy, with resetAt; other remedies are not events", async () => {
     const s = await running();
     const until = "2026-10-27T14:05:30.000Z";

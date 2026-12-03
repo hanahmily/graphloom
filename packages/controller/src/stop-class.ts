@@ -130,8 +130,9 @@ function grantChange(before: StopMark["executorGrants"], after: StopMark["execut
 }
 
 /** What changed since `mark` that a final stop depends on, or undefined when nothing did. */
-export function changeSinceStop(mark: StopMark, now: { pluginUpdated: boolean; executorsUpdated?: boolean; toolchainsUpdated?: boolean; approval?: string; answer?: string; mark: StopMark }): string | undefined {
+export function changeSinceStop(mark: StopMark, now: { pluginUpdated: boolean; executorsUpdated?: boolean; toolchainsUpdated?: boolean; approval?: string; answer?: string; recheck?: string; mark: StopMark }): string | undefined {
   if (now.answer !== undefined) return now.answer;
+  if (now.recheck !== undefined) return now.recheck;
   if (now.approval !== undefined) return now.approval;
   if (now.pluginUpdated) return "the operator updated the plugin";
   if (now.executorsUpdated === true) return "the operator updated the executors";
@@ -171,7 +172,7 @@ export type ResumeDecision =
  */
 export function decideResume(
   state: DurableRunState,
-  now: { pluginUpdated: boolean; executorsUpdated?: boolean; toolchainsUpdated?: boolean; approval?: string; answer?: string; mark: StopMark },
+  now: { pluginUpdated: boolean; executorsUpdated?: boolean; toolchainsUpdated?: boolean; approval?: string; answer?: string; recheck?: string; mark: StopMark },
 ): ResumeDecision {
   const previous = classifyStop(state);
   const mark = state.stopMark;

@@ -138,6 +138,8 @@ export interface HubResumeRemedy {
   /** `--answer <question-id>` with `--text <answer>`: the operator's answer to the question the run's supervisor stop asked. */
   answer?: string;
   text?: string;
+  /** `--recheck <requirement>`: run the requirement's check again on the current candidate, then validate its stage (docs/design-typescript-core.md §6). */
+  recheck?: string;
   updateExecutors?: boolean;
   updatePlugin?: boolean;
   upgrade?: boolean;

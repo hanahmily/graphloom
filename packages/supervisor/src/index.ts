@@ -153,6 +153,8 @@ export {
 } from "./restore.js";
 
 export {
+  ARTIFACT_PAGE_MARKER,
+  artifactPageText,
   createAdmissionTools,
   offeredActions,
   GRAPHLOOM_SUPERVISOR_ACTIONS,
@@ -184,6 +186,7 @@ export {
   type Supervisor,
   type SupervisorInput,
   type SupervisorInspection,
+  type ArtifactPage,
   type SupervisorProposal,
   type SupervisorRemedy,
   type SupervisorSettlement,

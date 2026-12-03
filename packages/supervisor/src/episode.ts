@@ -207,6 +207,7 @@ export function inspectionToolInput(name: string, args: readonly unknown[]): unk
     case "check_activation":
       return { artifactId: args[0] };
     case "list_evidence":
+    case "read_artifact":
     case "check_validate":
     case "check_checkout":
       return args[0] ?? {};
@@ -316,6 +317,15 @@ export function createEpisodeRecorder(): EpisodeRecorder {
           (spec: Parameters<SupervisorInspection["checkCheckout"]>[0], s?: AbortSignal) => i.checkCheckout(spec, s),
           (a) => inspectionToolInput("check_checkout", a),
         ),
+        ...(i.readArtifact !== undefined
+          ? {
+              readArtifact: wrap(
+                "read_artifact",
+                (spec: Parameters<NonNullable<SupervisorInspection["readArtifact"]>>[0], s?: AbortSignal) => i.readArtifact!(spec, s),
+                (a) => inspectionToolInput("read_artifact", a),
+              ),
+            }
+          : {}),
       };
     },
     recordFinding(fn) {

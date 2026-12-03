@@ -291,6 +291,7 @@ export class Hub {
       // A rehearsal's supervisor is the scenario's script: there is no harness to move it to.
       if (kind === "resume" && remedy?.supervisor !== undefined && submission.input.rehearsal !== undefined) throw new Error("a rehearsal submission's supervisor is its scenario's script; --supervisor applies to real submissions only");
       if (kind === "resume" && remedy?.answer !== undefined && submission.input.rehearsal !== undefined) throw new Error("a rehearsal submission's supervisor is its scenario's script; --answer applies to real submissions only");
+      if (kind === "resume" && remedy?.recheck !== undefined && submission.input.rehearsal !== undefined) throw new Error("a rehearsal submission replays its scenario; --recheck applies to real submissions only");
       if (kind === "resume" && remedy && incompleteInitialization(submission)) throw new Error("resume remedies cannot be applied before initialization; retry without a remedy");
       // A resume held by a pause is replaced by a new remedy; any other pending command is not.
       const held = submission.desiredAction === "hold" && !submission.launch ? submission.pendingCommand : undefined;
@@ -902,7 +903,7 @@ function validateRemedy(remedy: HubResumeRemedy | undefined): void {
   // An answer's text (at most 2,000 characters) fits in 8 KiB with the rest.
   if (typeof remedy !== "object" || Array.isArray(remedy) || Buffer.byteLength(JSON.stringify(remedy)) > 8192) throw new Error("resume remedy exceeds its 8 KiB bound");
   const booleanKeys = new Set(["reconciled", "updateExecutors", "updatePlugin", "upgrade"]);
-  const stringKeys = new Set(["approve", "decline", "supervisor", "reason", "answer", "text"]);
+  const stringKeys = new Set(["approve", "decline", "supervisor", "reason", "answer", "text", "recheck"]);
   for (const [key, value] of Object.entries(remedy)) {
     if (booleanKeys.has(key) && typeof value === "boolean") continue;
     if (stringKeys.has(key) && typeof value === "string" && value.length > 0) continue;
@@ -916,6 +917,8 @@ function validateRemedy(remedy: HubResumeRemedy | undefined): void {
   if ((remedy.answer === undefined) !== (remedy.text === undefined)) throw new Error("an answer needs both the question id and its text");
   if (remedy.answer && (remedy.approve || remedy.decline)) throw new Error("an answer is one decision; approve or decline in another resume");
   if (remedy.plugin && remedy.updatePlugin !== true) throw new Error("a resume plugin bundle needs updatePlugin");
+  if (remedy.recheck !== undefined && (remedy.recheck === "" || remedy.recheck.length > 256 || /[\u0000-\u001f\u007f]/.test(remedy.recheck))) throw new Error("a recheck names one requirement id");
+  if (remedy.recheck !== undefined && remedy.decline !== undefined) throw new Error("a recheck runs the run again and a decline leaves it stopped; resume once for each");
 }
 function validPluginBundle(value: unknown): value is { bundlePath: string; bundleDigest: string } {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;

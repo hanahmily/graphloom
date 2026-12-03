@@ -287,6 +287,13 @@ describe("managed operator remedy argv", () => {
     expect(parseRemedy(["resume", "run", "--decline", "grain", "--reason", "not now"])).toEqual({ decline: "grain", reason: "not now" });
   });
 
+  it("carries the operator's recheck to the resume as --recheck (core §6, re-running a check)", () => {
+    const remedy = { recheck: "final-checks" };
+    expect(remedyArgs(remedy)).toEqual(["--recheck", "final-checks"]);
+    expect(parseRemedy(["resume", "run", ...remedyArgs(remedy)])).toEqual(remedy);
+    expect(() => parseRemedy(["resume", "run", "--recheck"])).toThrow(/--recheck needs a value/);
+  });
+
   it("carries the operator's toolchain moves to the resume as --toolchain flags (docs/design-toolchains.md)", () => {
     const remedy = { toolchains: { go: "1.27.4", node: "24.22.3" } };
     expect(remedyArgs(remedy)).toEqual(["--toolchain", "go=1.27.4", "--toolchain", "node=24.22.3"]);

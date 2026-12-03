@@ -516,6 +516,12 @@ export interface RunView {
    * the path's tail; `current` keeps its meaning.
    */
   topology?: TopologyView;
+  /**
+   * Requirements whose check a supervisor's `validate` with `rerun` can run
+   * again now (a read-only command job of their stage has settled in this
+   * run). Absent when there is none.
+   */
+  recheckable?: RequirementId[];
 }
 
 /** What the controller tells a graph about the operator's latest resume (docs/design-typescript-core.md §8). */
@@ -773,6 +779,20 @@ export interface ValidateSpec {
   stageId: StageId;
   candidateFingerprint?: Fingerprint;
   requirementIds?: RequirementId[];
+  /**
+   * A supervisor action only (docs/design-typescript-core.md §6, "Re-running
+   * a check"): before validating, the controller runs again, unchanged and on
+   * the current candidate, the read-only command job of `stageId` that
+   * produced the named requirement's evidence (its newest settled one), then
+   * validates the stage on what that run records. A re-execution within the
+   * existing stage, charged as a job; no new node or edge.
+   */
+  rerun?: RecheckSpec;
+}
+
+/** `ValidateSpec.rerun`: the requirement whose check to run again. */
+export interface RecheckSpec {
+  requirementId: RequirementId;
 }
 
 export interface ReenterSpec {

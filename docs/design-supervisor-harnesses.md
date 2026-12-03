@@ -289,6 +289,22 @@ these forms:
 { "switch_model": { "provider": "claude-code", "modelId": "opus", "reason": "…" } }
 ```
 
+The supervisor's confinement masks the Docker socket, so neither harness's
+shell reaches the run's containers or kind cluster. What it needs from them it
+reads through two GraphLoom routes that every harness shares
+([core §6](design-typescript-core.md#read-only-diagnostics)): a diagnostic
+job, `dispatch` of executor `graphloom.diagnose/run` (an allowlist of
+`kubectl get|describe|logs` against the run's own kubeconfig and `docker
+ps|inspect|logs|images` of the run's own containers, run by GraphLoom outside
+the confinement and recorded as evidence), and the inspection tool
+`read_artifact` (`{ "tool": "read_artifact", "args": { "ref": "ev-…", "path":
+"kubectl/pods.txt", "offset": 0 } }`), which pages through a file an evidence
+record cites (a check's kept artifacts, a diagnostic job's whole output) past
+`get_evidence`'s 8,000-character cut. After an environment fix, `validate`
+with `rerun: { "requirementId" }` runs that requirement's check again
+([core §6](design-typescript-core.md#re-running-a-check)) instead of
+re-reading the failed run.
+
 Entering a supervisor-only node is a decision like any other,
 `{ "action": { "type": "enter", "enter": { "stageId": "arb", "reason": "…" } }, … }`,
 and leaving it is a `reenter` along one of its out-edges

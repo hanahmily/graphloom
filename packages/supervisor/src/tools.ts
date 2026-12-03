@@ -7,6 +7,7 @@ import { ACTION_SPEC_KEYS, assertGraphDecision, stableHash, type AgentSessionVie
 import { normalizationNote, normalizeJobInput } from "./item-arrays.js";
 import type {
   AdmissionFacts,
+  ArtifactPage,
   EvidenceFilter,
   ModelRef,
   SupervisorAdmission,
@@ -50,6 +51,7 @@ export const INSPECTION_TOOL_NAMES = [
   "check_validate",
   "check_activation",
   "check_checkout",
+  "read_artifact",
 ] as const;
 
 /** Upper bound of one inspection tool's reply, so a large payload never floods the session. */
@@ -82,7 +84,8 @@ function spec(
 const ACTION_TOOLS: Record<GraphLoomSupervisorAction, ActionTool> = {
   dispatch: {
     specKey: "job",
-    description: "Run one job for the current stage. You write its instruction for this trial. Work jobs need a writeScope.",
+    description:
+      "Run one job for the current stage. You write its instruction for this trial. Work jobs need a writeScope. Executor graphloom.diagnose/run (kind command, purpose diagnostic, readOnly true) reads the run's own Docker containers and kind cluster where your shell cannot.",
     spec: spec(
       {
         stageId: STRING,
@@ -113,8 +116,22 @@ const ACTION_TOOLS: Record<GraphLoomSupervisorAction, ActionTool> = {
   },
   validate: {
     specKey: "validate",
-    description: "Evaluate a stage's requirements against current evidence.",
-    spec: spec({ stageId: STRING }, { requirementIds: STRINGS }),
+    description:
+      "Evaluate a stage's requirements against current evidence. A plain validate only re-reads recorded evidence; with rerun it first runs again, unchanged and on the current candidate, the read-only command job of this stage that produced the named requirement's evidence (one job), then validates the stage on what that run records.",
+    spec: spec(
+      { stageId: STRING },
+      {
+        requirementIds: STRINGS,
+        rerun: {
+          type: "object",
+          description:
+            "Run the requirement's check again first (after an environment fix, say): a re-execution within the stage, charged as a job. Refused when no read-only command job of the stage has settled in this run.",
+          properties: { requirementId: STRING },
+          required: ["requirementId"],
+          additionalProperties: false,
+        },
+      },
+    ),
   },
   reenter: {
     specKey: "reenter",
@@ -638,7 +655,49 @@ function createInspectionTools(inspect: SupervisorInspection): ToolDefinition[] 
       ["spec"],
       (p, signal) => inspect.checkCheckout(p.spec as Parameters<SupervisorInspection["checkCheckout"]>[0], signal),
     ),
+    tool(
+      "read_artifact",
+      "Read a file an evidence record cites under artifacts (a check's kept logs, a diagnostic job's full output), a page at a time: path as the record lists it, offset in bytes (default 0), limit at most 6000 bytes. The reply says nextOffset and eof.",
+      { ref: STRING, path: STRING, offset: { type: "number" }, limit: { type: "number" } },
+      ["ref", "path"],
+      async (p, signal) => {
+        if (inspect.readArtifact === undefined) return "Error: this controller offers no artifact reads";
+        let limit = typeof p.limit === "number" ? p.limit : undefined;
+        // The whole reply fits the bound uncut: a page that would not (a very long path in its header) is read shorter.
+        for (;;) {
+          const read = await inspect.readArtifact(
+            {
+              ref: str(p, "ref"),
+              path: str(p, "path"),
+              ...(typeof p.offset === "number" ? { offset: p.offset } : {}),
+              ...(limit !== undefined ? { limit } : {}),
+            },
+            signal,
+          );
+          if ("error" in read) return `Error: ${read.error}`;
+          const reply = artifactPageText(read);
+          const excess = reply.length - MAX_INSPECTION_CHARS;
+          const bytes = read.nextOffset - read.offset;
+          if (excess <= 0 || bytes <= 4) return reply;
+          limit = Math.max(4, bytes - excess);
+        }
+      },
+    ),
   ];
+}
+
+/** Separates a `read_artifact` reply's header line from the page, which follows it verbatim. */
+export const ARTIFACT_PAGE_MARKER = "--- page (verbatim, not JSON) ---";
+
+/**
+ * A `read_artifact` reply: one JSON header line (where the page is, `nextOffset`, `eof`), then the page's text as
+ * it is in the file, never JSON-escaped. A page holds at most 6,000 bytes, so at most 6,000 characters, and the
+ * header stays far under the rest of the 8,000-character bound: the reply is never cut, and following
+ * `nextOffset` reads every byte once.
+ */
+export function artifactPageText(page: ArtifactPage): string {
+  const { text, ...where } = page;
+  return `${JSON.stringify(where)}\n${ARTIFACT_PAGE_MARKER}\n${text}`;
 }
 
 /** How a controller rejection reads to the model: the failed precondition and current value, and what is left this turn. */

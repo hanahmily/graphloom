@@ -1,6 +1,6 @@
 ---
 name: graphloom-triage
-description: Diagnose a stopped GraphLoom run before anything else. Reads graphloom inspect, graphloom stats, the stop reason and class, the cited evidence, supervisor episodes and remedies; finds the cause first; only then proposes how to resume (--reconciled after reconciling ambiguous effects, --update-executors or --update-plugin, --upgrade, --supervisor) and confirms with the user before resuming. For a hub submission it also reads the hub state (blocked reasons, spent retry allowance, launch failures, initialization-failed) and resumes through graphloom hub resume. Never resets or raises budgets reflexively; when the cause is a GraphLoom or plugin bug, fixes the real bug instead of routing around the stuck run. Never answers a question the run asks the user, and changes nothing without a yes. Use when the user asks why a run stopped, failed, or its controller died.
+description: Diagnose a stopped GraphLoom run before anything else. Reads graphloom inspect, graphloom stats, the stop reason and class, the cited evidence, supervisor episodes and remedies; finds the cause first; only then proposes how to resume (--reconciled after reconciling ambiguous effects, --recheck after an environment fix, --update-executors or --update-plugin, --upgrade, --supervisor) and confirms with the user before resuming. For a hub submission it also reads the hub state (blocked reasons, spent retry allowance, launch failures, initialization-failed) and resumes through graphloom hub resume. Never resets or raises budgets reflexively; when the cause is a GraphLoom or plugin bug, fixes the real bug instead of routing around the stuck run. Never answers a question the run asks the user, and changes nothing without a yes. Use when the user asks why a run stopped, failed, or its controller died.
 ---
 
 # Triage a stopped run
@@ -133,6 +133,7 @@ option that addresses it:
 | Situation | Command |
 |---|---|
 | Transient failure, quota reset passed, fixed environment | `graphloom resume <run>` |
+| A final check failed on the environment, which the user has since fixed (a host limit raised, a daemon restarted) | `graphloom resume <run> --recheck <requirement>` (inspect lists `recheckable`) |
 | Partial effects reconciled by hand (you checked the worktree and external state, the user agreed) | `graphloom resume <run> --reconciled` |
 | A GraphLoom upgrade changed a built-in executor | `graphloom resume <run> --update-executors` |
 | The user moved a pinned toolchain on purpose | `graphloom resume <run> --toolchain <name>=<version>` |

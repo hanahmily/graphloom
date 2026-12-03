@@ -274,6 +274,16 @@ export const BUILTIN_AGENT_EXECUTOR_ID = "graphloom.agent/run";
 /** Built-in command executor id — legacy `kind: "command"` jobs pin to this. */
 export const BUILTIN_COMMAND_EXECUTOR_ID = "graphloom.command/run";
 
+/**
+ * Built-in read-only diagnostic executor (docs/design-typescript-core.md §6,
+ * "Read-only diagnostics"): a fixed allowlist of `kubectl get|describe|logs`
+ * against a kubeconfig the run wrote and `docker ps|inspect|logs|images` of
+ * the run's own containers and images, run by GraphLoom where Docker is
+ * reachable. Dispatched as a `command` job with `purpose: "diagnostic"` and
+ * `readOnly: true`; a run pinned before it existed may still use it.
+ */
+export const BUILTIN_DIAGNOSE_EXECUTOR_ID = "graphloom.diagnose/run";
+
 const QUALIFIED_ID = /^[a-z][a-z0-9._-]*\/[a-z][a-z0-9._-]*$/i;
 
 export function assertExecutorId(id: unknown): asserts id is ExecutorId {

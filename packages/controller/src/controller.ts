@@ -36,6 +36,7 @@ import type { AdmissionValidator } from "./admit.js";
 import { resolveBundleEntry } from "./bundle.js";
 import { createHostValidators } from "./host-validators.js";
 import { applyApproval, approvalRefusal, type ApprovalRequest } from "./approvals.js";
+import { queueRecheck, recheckRefusal, recheckRequest, recheckTarget } from "./recheck.js";
 import { answerRefusal, applyAnswer, applyQuestionDecline, openQuestion, routeQuestionDecline, type AnswerRequest, type OpenQuestion } from "./questions.js";
 import { applyGraphDefaultBudgets, intakeTask, manifestRepository, protocolLevelChange, repositoryModeChange, sdkProtocolProblem, taskConfigValue, topologyLevelProblem, type IntakePin } from "./intake.js";
 import { assertSafeRunId } from "./ids.js";
@@ -63,7 +64,7 @@ import {
 import { isUnsettled, reconcilePendingDispatch } from "./reconcile.js";
 import { reconcileChildOperations } from "./children.js";
 import { wipeAgentSessions } from "./agent-sessions.js";
-import { applyExecutorRepin, currentExecutorGrants, pinExecutorCatalog, verifyExecutorCatalog, type ExecutorRepin } from "./executor-catalog.js";
+import { applyExecutorRepin, currentExecutorGrants, diagnoseEntryChanged, pinExecutorCatalog, verifyExecutorCatalog, type ExecutorRepin } from "./executor-catalog.js";
 import {
   getSession,
   registerSession,
@@ -82,6 +83,8 @@ import {
   saveRunState,
   type DurableRunState,
   type RemedyRecord,
+  type RecheckRecord,
+  type RecheckRequest,
   type HostChangeRecord,
   type RunStatus,
   type SupervisorOutcomeRecord,
@@ -256,6 +259,15 @@ export interface ResumeRequest {
    * routed here when the id is the open question's and no declared approval's.
    */
   answer?: AnswerRequest;
+  /**
+   * `--recheck <requirement>` (docs §6, "Re-running a check"): before the
+   * graph or the supervisor is asked anything, run again on the current
+   * candidate the read-only command job of the requirement's stage that
+   * produced its evidence, then validate the stage. Refused, changing
+   * nothing, when the run has no such job to run again. Counts as something
+   * that changed since a final stop.
+   */
+  recheck?: { requirementId: string };
   /** Absolute state directory, or runId under stateRoot. */
   runRef: string;
   runner: Runner;
@@ -440,6 +452,12 @@ export interface InspectReport {
   config?: { path: string; sha256: string };
   /** Deterministic remedies applied without a model decision (quota waits, compactions, re-asks, retries), newest last. */
   remedies: RemedyRecord[];
+  /** Requirement checks run again on request (`validate` with `rerun`, `resume --recheck`), oldest first (docs §6). */
+  rechecks: RecheckRecord[];
+  /** A recheck queued to run before the graph or the supervisor is asked anything. */
+  pendingRecheck?: RecheckRequest;
+  /** The checks a recheck could run again now: per requirement, the job of its stage it would run. */
+  recheckable: Array<{ requirementId: string; stageId: string; operationId: string; settledAt: string }>;
   /** Supervisor turns that ended without an admitted proposal (#117), such as `supervisor_inadmissible`. */
   supervisorOutcomes: SupervisorOutcomeRecord[];
   /** The supervisor's case file (#120), stale entries included and marked; empty when none was kept. */
@@ -713,7 +731,7 @@ export function createController(): Controller {
     },
 
     async resume(request: ResumeRequest): Promise<RunReport> {
-      if (request.managed?.automatic === true && (request.reconciled === true || request.approval !== undefined || request.answer !== undefined || request.upgrade !== undefined || request.updatePlugin === true || request.updateExecutors === true || request.supervisorPin !== undefined || (request.toolchains?.moved?.length ?? 0) > 0)) {
+      if (request.managed?.automatic === true && (request.reconciled === true || request.approval !== undefined || request.answer !== undefined || request.recheck !== undefined || request.upgrade !== undefined || request.updatePlugin === true || request.updateExecutors === true || request.supervisorPin !== undefined || (request.toolchains?.moved?.length ?? 0) > 0)) {
         throw new Error("automatic managed resume cannot apply operator remedies");
       }
       const stateDir = await resolveStateDir(request.runRef, request.stateRoot);
@@ -728,6 +746,9 @@ export function createController(): Controller {
         request.upgrade !== undefined ? (undefined as unknown as DurableRunState) : await loadCurrentFormat(stateDir, stateFormats);
       if ((request.approval !== undefined || request.answer !== undefined) && request.upgrade === undefined && (state.status === "succeeded" || state.status === "failed") && !(request.managed?.commandId !== undefined && await managedCommandApplied(stateDir, request.managed.commandId))) {
         throw new RequestRefusedError(request.answer !== undefined ? answerRefusal(state, request.answer)! : approvalRefusal(state, request.approval!)!, "invalid-remedy");
+      }
+      if (request.recheck !== undefined && request.upgrade === undefined && (state.status === "succeeded" || state.status === "failed") && !(request.managed?.commandId !== undefined && await managedCommandApplied(stateDir, request.managed.commandId))) {
+        throw new RequestRefusedError(`run ${state.runId} is ${state.status}: there is nothing to recheck`, "invalid-remedy");
       }
       if (request.upgrade === undefined && (state.status === "succeeded" || state.status === "failed")) {
         // A crash after the finished state was saved can leave them behind.
@@ -778,7 +799,7 @@ export function createController(): Controller {
         if (request.managed?.commandId !== undefined) {
           const command = await checkManagedCommand(stateDir, request.managed.commandId);
           if (command === "applied") {
-            const { approval: _approval, answer: _answer, reconciled: _reconciled, upgrade: _upgrade, updatePlugin: _plugin, updateExecutors: _executors, supervisorPin: _supervisor, ...withoutRemedy } = request;
+            const { approval: _approval, answer: _answer, recheck: _recheck, reconciled: _reconciled, upgrade: _upgrade, updatePlugin: _plugin, updateExecutors: _executors, supervisorPin: _supervisor, ...withoutRemedy } = request;
             request = withoutRemedy;
           }
         }
@@ -803,6 +824,10 @@ export function createController(): Controller {
                 const unanswerable = answerRefusal(current, routed.answer);
                 if (unanswerable !== undefined) throw new RequestRefusedError(unanswerable, "invalid-remedy");
               }
+              if (routed.recheck !== undefined) {
+                const unrunnable = recheckRefusal(current, routed.recheck.requirementId, "operator");
+                if (unrunnable !== undefined) throw new RequestRefusedError(unrunnable, "invalid-remedy");
+              }
               if (routed.approval === undefined) return;
               const problem = approvalRefusal(current, routed.approval);
               if (problem !== undefined) throw new RequestRefusedError(problem, "invalid-remedy");
@@ -819,6 +844,7 @@ export function createController(): Controller {
           // After an upgrade the state was loaded only now: a decision on a finished run is still refused.
           if (request.answer !== undefined) throw new RequestRefusedError(answerRefusal(state, request.answer)!, "invalid-remedy");
           if (request.approval !== undefined) throw new RequestRefusedError(approvalRefusal(state, request.approval)!, "invalid-remedy");
+          if (request.recheck !== undefined) throw new RequestRefusedError(`run ${state.runId} is ${state.status}: there is nothing to recheck`, "invalid-remedy");
           return;
         }
         assertAutomaticContinuation(state, request.managed);
@@ -828,6 +854,12 @@ export function createController(): Controller {
         // So is an answer to a question the run does not wait on (§19).
         const answerProblem = request.answer !== undefined ? answerRefusal(state, request.answer) : undefined;
         if (answerProblem !== undefined) throw new RequestRefusedError(answerProblem, "invalid-remedy");
+        // And a recheck of a requirement whose check the run cannot run again (docs §6, "Re-running a check").
+        if (request.recheck !== undefined && request.answer?.decision === "decline") {
+          throw new RequestRefusedError("--recheck runs the run again; a decline leaves it stopped: resume once for each", "invalid-remedy");
+        }
+        const recheckProblem = request.recheck !== undefined ? recheckRefusal(state, request.recheck.requirementId, "operator") : undefined;
+        if (recheckProblem !== undefined) throw new RequestRefusedError(recheckProblem, "invalid-remedy");
         // The question being answered and the episode that asked it, as the run stopped.
         const answering = request.answer?.decision === "answer" ? openQuestion(state) : undefined;
         const askingTrigger = state.recoveryTrigger;
@@ -990,6 +1022,7 @@ export function createController(): Controller {
           ...(toolchainsMoved ? { toolchainsUpdated: true } : {}),
           ...(request.approval !== undefined ? { approval: `the operator recorded ${request.approval.decision === "approve" ? "an approval of" : "a decline of"} ${request.approval.approvalId}` } : {}),
           ...(answering !== undefined ? { answer: `the operator answered question ${answering.id}` } : {}),
+          ...(request.recheck !== undefined ? { recheck: `the operator asked to run the check of ${request.recheck.requirementId} again` } : {}),
           mark: stopMarkOf(request.hostBuild !== undefined ? { ...state, hostBuild: request.hostBuild } : state, live),
         });
         if (!decided.run) {
@@ -1072,7 +1105,9 @@ export function createController(): Controller {
         // At the new generation: the decision is current evidence for this run of the graph.
         if (request.approval !== undefined) state = await applyApproval(state, request.approval);
         if (answering !== undefined && request.answer !== undefined) state = applyAnswer(state, answering, request.answer, askingTrigger);
-        if (request.approval !== undefined || answering !== undefined || supervisorPinChanged || reconciliationAcknowledged) await beforeManagedMutation();
+        // Queued at the new generation: its job runs before the graph or the supervisor is asked anything.
+        if (request.recheck !== undefined) state = queueRecheck(state, request.recheck.requirementId, "operator");
+        if (request.approval !== undefined || answering !== undefined || request.recheck !== undefined || supervisorPinChanged || reconciliationAcknowledged) await beforeManagedMutation();
         else await verifyManagedExecution();
         await clearStopRequest(stateDir);
         // Own the run before durable state says `running` again (see `run`).
@@ -1218,6 +1253,13 @@ export function createController(): Controller {
           await saveRunState(state);
         }
 
+        if (executorUpdate !== undefined && executorUpdate.repins.length === 0 && diagnoseEntryChanged(state.executorCatalog, executorUpdate.catalog)) {
+          // The always-available diagnostic executor follows what the runner serves; no operator re-pin is involved.
+          state = { ...state, executorCatalog: executorUpdate.catalog, stateRevision: state.stateRevision + 1 };
+          revisionBridge.current = state.stateRevision;
+          await beforeManagedMutation();
+          await saveRunState(state);
+        }
         if (executorUpdate !== undefined && executorUpdate.repins.length > 0) {
           state = applyExecutorRepin(state, executorUpdate.catalog, executorUpdate.repins);
           revisionBridge.current = state.stateRevision;
@@ -1805,6 +1847,12 @@ function toInspect(state: DurableRunState): InspectReport {
     contracts: contractSummary(state.evidence),
     dispatchesSinceReceipt: structuredClone(state.dispatchesSinceReceipt ?? {}),
     remedies: structuredClone(state.remedies ?? []),
+    rechecks: structuredClone(state.rechecks ?? []),
+    ...(state.pendingRecheck !== undefined ? { pendingRecheck: recheckRequest(state.pendingRecheck) } : {}),
+    recheckable: state.definition.requirements.flatMap((r) => {
+      const target = recheckTarget(state, r.id);
+      return "refusal" in target ? [] : [{ requirementId: r.id, stageId: target.stageId, operationId: target.record.operationId, settledAt: target.record.settledAt }];
+    }),
     supervisorOutcomes: structuredClone(state.supervisorOutcomes ?? []),
     caseFile: structuredClone(state.caseFile ?? emptyCaseFile()),
   };
@@ -1943,7 +1991,7 @@ export { admitValidation, freshEvidence } from "./admit.js";
 export { toRunView, bumpGeneration, classifyAgentResult } from "./loop.js";
 export type { ContractOutcome } from "./loop.js";
 export { loadRunState, saveRunState } from "./state.js";
-export type { DurableRunState, ExecutorTransitionRecord, HostChangeRecord, RemedyRecord, RunStatus, SupervisorOutcomeRecord, ToolchainPin, ToolchainTransitionRecord, VersionRecord } from "./state.js";
+export type { DurableRunState, ExecutorTransitionRecord, HostChangeRecord, RecheckRecord, RecheckRequest, RemedyRecord, RunStatus, SupervisorOutcomeRecord, ToolchainPin, ToolchainTransitionRecord, VersionRecord } from "./state.js";
 export type { ToolchainRequest } from "./toolchains.js";
 export type { DeleteReport } from "./delete-run.js";
 export type { IntakePin, TaskConfigPin } from "./intake.js";

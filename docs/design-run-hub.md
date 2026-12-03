@@ -139,6 +139,9 @@ finish. Lowering a limit never kills an existing run.
 resume: approval inputs, the answer to a supervisor stop's question (`--answer
 <id> --text <answer>`, [core §19](design-typescript-core.md#19-questions-a-supervisor-stop-asks-the-operator);
 the run's observation names such a stop with the operator cause `question`),
+a recheck of a requirement's check (`--recheck <requirement>`, run again on the
+current candidate before anything else,
+[core §6](design-typescript-core.md#re-running-a-check)),
 reconciliation acknowledgement, and plugin, executor or product upgrades. They
 are stored as a typed, single-use command of at most 8 KiB and applied by the
 owning CLI under the run lock. `--update-plugin` follows the operator's task's
@@ -1691,7 +1694,8 @@ recorded supervisor episodes, as `resume --rehearsal` does
 ([rehearsal design](design-graph-rehearsal.md), decided 2026-11-19).
 `--approve`, `--decline`, `--reconciled`, `--update-plugin`,
 `--update-executors` and `--upgrade` behave as for a real run;
-`--supervisor` and `--answer` are refused, since the supervisor is the script. Automatic
+`--supervisor` and `--answer` are refused, since the supervisor is the script, and so is
+`--recheck`, since a rehearsal replays its scenario. Automatic
 continuation, pause, cancel, service interruption, retention and archive are
 unchanged.
 

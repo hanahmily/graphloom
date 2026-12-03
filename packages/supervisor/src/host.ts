@@ -2,6 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import type { AgentSessionView, CaseFile, EvidenceRecord, GraphAction, StageAttempt } from "@graphloom/sdk";
+import { BUILTIN_DIAGNOSE_EXECUTOR_ID } from "@graphloom/sdk";
 import { parseSupervisorDecision } from "./decision.js";
 import {
   type HarnessSession,
@@ -1263,12 +1264,22 @@ export function buildRecoveryPrompt(
       : []),
     ...(input.inspect !== undefined
       ? [
-          `Claims must be checkable. get_evidence, list_evidence, list_receipts, read_candidate and diff_candidate read the run without changing it, and check_validate, check_activation and check_checkout dry-run the controller's own checks on a copy of state (each returns a probeId; probes are limited)${tools ? "" : "; ask for them with an inspect reply"}. A stop, a reenter, or a qualify_repair that blames a validator or executor is refused unless its evidence lists an evidence ref or a probe id from this episode that supports it; check before you claim that validate cannot pass.`,
+          `Claims must be checkable. get_evidence, list_evidence, list_receipts, read_artifact (a file a record cites), read_candidate and diff_candidate read the run without changing it, and check_validate, check_activation and check_checkout dry-run the controller's own checks on a copy of state (each returns a probeId; probes are limited)${tools ? "" : "; ask for them with an inspect reply"}. A stop, a reenter, or a qualify_repair that blames a validator or executor is refused unless its evidence lists an evidence ref or a probe id from this episode that supports it; check before you claim that validate cannot pass.`,
         ]
       : []),
     "A proposal the controller would not admit is returned to you in this same turn with the failed precondition and the current value; correct it and propose again.",
     "repairAuthority shows what the operator granted and whether the graph bundle's code can be patched. An opaque bundle's code cannot be: retry the work or repair its environment instead. Substitute a validator (qualify_repair target validator with requirementId, adding files without editing existing ones) only when validatorSubstitution is granted and that requirement has a readable statement. Otherwise stop, citing the failing validation's evidenceRefs; never invent a replacement criterion.",
     "Environment faults outside the run (a full disk, a missing tool, a broken user-level config or cache) are not yours to repair: the operator owns the machine. Report them to the operator as a blocker (stop, retryable false) with the evidence that shows the fault; do not delete caches, rewrite global configuration (go env -w, git config --global, npm config), or install software to work around them. Jobs you originate run confined to the run's worktree and run-scoped temp and cache directories, and one that would change anything else is refused unless repairAuthority.grants.hostRepair is true, which the operator sets.",
+    ...(input.view.executors?.some((e) => e.id === BUILTIN_DIAGNOSE_EXECUTOR_ID)
+      ? [
+          `Your shell cannot reach Docker or a cluster: to read the run's own containers and kind cluster, dispatch executor ${BUILTIN_DIAGNOSE_EXECUTOR_ID} (kind command, purpose diagnostic, readOnly true; input {"tool": "inventory"}, or kubectl get|describe|logs, docker ps|inspect|logs|images as its input shape says).`,
+        ]
+      : []),
+    ...((input.view.recheckable ?? []).length > 0
+      ? [
+          `validate only re-reads evidence. Once the environment a check failed on changed, validate with rerun {"requirementId"} runs that check again on the current candidate (one job), then validates; recheckable: ${input.view.recheckable!.join(", ")}.`,
+        ]
+      : []),
     "reenter starts a new attempt but runs nothing. To have the graph run that attempt's own jobs (its instructions, result schemas and write scopes), return after reentering; dispatch only work the graph would not run itself.",
     ...supervisorOnlyGuidance(input),
     ...(input.view.executors?.some((e) => e.inputShape !== undefined)

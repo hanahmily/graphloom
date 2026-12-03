@@ -82,7 +82,61 @@ export interface PendingDispatch {
    * a crash during its backoff) is queued again on resume, not lost.
    */
   retry?: { attempt: number; limit: number; graphCorrectionTrial: boolean; supervisorWorkDispatch: boolean; reason?: string; timeoutChain?: string };
+  /** Set when this dispatch re-runs a requirement's check (`PendingRecheck`); its stage is validated once it settles. */
+  recheck?: RecheckRequest & { confined: boolean };
 }
+
+/**
+ * A settled read-only command job a recheck may run again (docs/design-typescript-core.md §6,
+ * "Re-running a check"): the job as admitted, minus its executor digest, which a re-run
+ * resolves again against the run's current pins.
+ */
+export interface CheckJobRecord {
+  operationId: string;
+  stageId: string;
+  job: JobSpec;
+  /** Whether it ran confined to the run's scope (a supervisor's job without `hostRepair`); a re-run keeps it. */
+  confined: boolean;
+  settledAt: string;
+  /** The workspace change it ran against. */
+  candidateDigest?: string;
+  /** The evidence its run recorded. */
+  evidenceRefs: string[];
+}
+
+/** Most check jobs a run keeps for re-running; older ones are dropped. */
+export const MAX_CHECK_JOB_RECORDS = 8;
+
+/** Who asked a requirement's check to run again, and which. */
+export interface RecheckRequest {
+  requirementId: string;
+  stageId: string;
+  /** `supervisor`: `validate` with `rerun`; `operator`: `resume --recheck`. */
+  by: "supervisor" | "operator";
+  /** The check job run again. */
+  sourceOperationId: string;
+  at: string;
+}
+
+/** A recheck queued to run before the graph or the supervisor is asked anything. */
+export interface PendingRecheck extends RecheckRequest {
+  job: JobSpec;
+  confined: boolean;
+}
+
+/** What one recheck did: the job it ran and what validating its stage then found. */
+export interface RecheckRecord extends RecheckRequest {
+  operationId?: string;
+  settledAt: string;
+  /** `ok`/`failed`: the job's status; `not-run`: it was refused before it ran. */
+  job: "ok" | "failed" | "not-run";
+  evidenceRefs: string[];
+  /** The validation of the stage after the job; absent when the job did not run or its run stopped. */
+  validation?: { accepted: boolean; reason: string; requirements?: Array<{ requirementId: string; status: string; reason: string }> };
+}
+
+/** Most recheck records a run keeps. */
+export const MAX_RECHECK_RECORDS = 20;
 
 /** A supervisor-originated job that was allowed to change the host beyond the run's scope. */
 export interface HostChangeRecord {
@@ -491,9 +545,17 @@ export interface DurableRunState {
     reason?: string;
     /** The attempt whose timeout-continuation allowance this run shares (see `timeoutContinuations`). */
     timeoutChain?: string;
+    /** The recheck this job runs for: the retry settles it, validating the stage once the job ran. */
+    recheck?: RecheckRequest & { confined: boolean };
   };
   /** Per `${stageId}:${purpose}:${executorId}`, consecutive retryable failures retried so far. */
   executorRetryCounts?: Record<string, number>;
+  /** Settled read-only command jobs a recheck may run again, oldest first (at most MAX_CHECK_JOB_RECORDS). */
+  checkJobs?: CheckJobRecord[];
+  /** A requirement's check to run again before anything else (`validate` with `rerun`, `resume --recheck`). */
+  pendingRecheck?: PendingRecheck;
+  /** Rechecks run, oldest first (at most MAX_RECHECK_RECORDS); inspect and watch show them. */
+  rechecks?: RecheckRecord[];
   /**
    * Per attempt, agent sessions the controller continued after a timeout that
    * changed the worktree (`JobSpec.timeoutContinuations`). Keyed by the

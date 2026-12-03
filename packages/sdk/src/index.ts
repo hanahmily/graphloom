@@ -103,6 +103,7 @@ export type {
   OutstandingOperation,
   QualifyRepairSpec,
   QualifyTarget,
+  RecheckSpec,
   RepairAuthorityView,
   RepairTarget,
   Receipt,
@@ -160,6 +161,7 @@ export { BASE_COMMIT_ENV, GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, PLUGIN_ROOT_E
 export {
   BUILTIN_AGENT_EXECUTOR_ID,
   BUILTIN_COMMAND_EXECUTOR_ID,
+  BUILTIN_DIAGNOSE_EXECUTOR_ID,
   MAX_EXECUTOR_INPUT_BYTES,
   MAX_SESSION_REF_CHARS,
   MAX_JOB_TIMEOUT_MS,
@@ -301,3 +303,4 @@ export {
 
 export type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopManifest, LoopRead, LoopReadResult, LoopReplyLimits } from "./loop.js";
 export { LoopReplyError, MAX_LOOP_MANIFEST_READS, validateLoopManifest, validateLoopReply } from "./loop.js";
+export { holdDirBelow, removeIn, writeNewFileIn, type HeldDir } from "./no-follow-dir.js";

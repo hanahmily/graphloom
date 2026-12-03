@@ -10,6 +10,7 @@ import type { EvidenceFilter, ProbeResult, SupervisorInspection } from "@graphlo
 import { admitValidation, AdmissionError, type AdmissionValidator } from "./admit.js";
 import { HostObservationError } from "./host-validators.js";
 import { hydrateOne } from "./evidence.js";
+import { readCitedArtifact } from "./cited-artifacts.js";
 import { activateRefusal, checkoutSpecRefusal, describeInadmissible } from "./inadmissible.js";
 import type { DurableRunState, ProbeRecord } from "./state.js";
 import { selectPaths, writeConflict } from "./checkout.js";
@@ -299,6 +300,16 @@ export function createSupervisorInspection(hooks: InspectionHooks): SupervisorIn
         ),
       ),
     listReceipts: (): Receipt[] => structuredClone(hooks.state().receipts),
+
+    async readArtifact(spec, callSignal) {
+      try {
+        const record = inspection.getEvidence(spec.ref);
+        if (record === undefined) return { error: `no evidence ${spec.ref} in this run` };
+        return await raceAbort(() => readCitedArtifact(hooks.state().stateDir, record, spec.path, spec.offset ?? 0, spec.limit), scope(callSignal));
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    },
 
     async readCandidate(relativePath, callSignal) {
       try {
