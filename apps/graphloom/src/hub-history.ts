@@ -94,7 +94,7 @@ function matches(filter: HubListFilter, row: Row): boolean {
 }
 
 /** What a live submission asked for: the request's full text (for --grep) and its summary. */
-export interface LiveRequest { summary: HubRequestSummary; text: string; }
+export interface LiveRequest { summary: HubRequestSummary; text: string; /** Whether the captured task names a repository (`repo:`); unknown when it could not be read. */ repository?: boolean; }
 
 /**
  * Filters live submissions and (with `archived`) the archive index, newest acceptance
@@ -134,7 +134,7 @@ export function outcomeOf(item: HubSubmission): RunOutcome | undefined { return 
 export async function readLiveRequest(taskFile: string): Promise<LiveRequest> {
   try {
     const task = parseTaskYaml(await boundedText(taskFile, 256 * 1024));
-    return { summary: summarizeRequest(task.graph, task.request), text: task.request };
+    return { summary: summarizeRequest(task.graph, task.request), text: task.request, repository: task.repo !== undefined };
   } catch {
     return { summary: summarizeRequest(undefined, ""), text: "" };
   }

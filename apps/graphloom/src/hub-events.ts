@@ -2,72 +2,364 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import path from "node:path";
-import type { HubStatus } from "@graphloom/sdk";
-import { stableHash } from "@graphloom/sdk";
+import type { HubStatus, HubSubmission } from "@graphloom/sdk";
+import { HUB_REHEARSAL_KEY_PREFIX, stableHash } from "@graphloom/sdk";
+import { submissionOutcome } from "@graphloom/hub";
 import { boundedText, writePrivateJsonOrText } from "./hub-input.js";
 
+/** How much an event asks of the operator (docs/design-run-hub.md §8.1): `attention` waits in the inbox until acknowledged. */
+export type HubEventSeverity = "attention" | "info";
+/**
+ * What an event records (docs/design-run-hub.md §8.1). Submission events come from the hub's own state changes; loop events from
+ * a live tick's result and the operator's release. `submission.moved` and `hub.capacity` are every other observed change.
+ */
+export const HUB_EVENT_TYPES = [
+  "hub.capacity", "submission.moved", "submission.blocked", "submission.succeeded", "submission.failed", "submission.canceled", "submission.memory-killed",
+  "loop.started", "loop.blocked", "loop.held", "loop.released",
+] as const;
+export type HubEventType = typeof HUB_EVENT_TYPES[number];
+/** The types `--until done` adds to attention: a submission's end, a skip included. */
+const DONE_TYPES: ReadonlySet<HubEventType> = new Set(["submission.succeeded", "submission.failed", "submission.canceled"]);
+
 export interface HubEvent {
+  /** Stable for the life of the hub's event history: `e<sequence>`. */
+  id: string;
   sequence: number;
   at: string;
+  /** The older name of what changed: a scheduling state or `capacity` (kept for `hub watch --json` readers). */
   kind: string;
+  type: HubEventType;
+  severity: HubEventSeverity;
   submissionId?: string;
   runId?: string;
+  /** The loop a loop event, or a loop's submission (its key `loop:<name>:...`), belongs to. */
+  loop?: string;
+  subject?: string;
+  /** A succeeded submission's plugin-defined outcome label (`skipped`). */
+  outcome?: string;
+  rehearsal?: true;
   controllerRevision?: number;
   message: string;
+  /** The exact commands the operator runs next, in order; empty for a move. */
+  next: string[];
+  /** When the operator acknowledged it (`hub inbox --ack`); hub-wide, not per session. */
+  ackedAt?: string;
 }
 export interface HubEventPage { cursor: number; gap: boolean; events: HubEvent[]; }
-interface State { version: 1; hubId: string; sequence: number; marks: Record<string, string>; events: HubEvent[]; }
+/** Which events a wait or the inbox looks at: all of them, or those of the named loops and submissions (ids or run ids). */
+export type HubEventScope = { all: true } | { all?: false; loops: string[]; submissions: string[] };
+export type HubWaitUntil = "attention" | "done" | "moves";
+export const HUB_WAIT_UNTIL: readonly HubWaitUntil[] = ["attention", "done", "moves"];
+export interface HubWaitReply {
+  hubId: string;
+  /** Where the next wait resumes: every event up to it that matched is in `events`. */
+  cursor: number;
+  /** Events after the cursor asked for were dropped by retention, or the cursor is not this history's. */
+  gap: boolean;
+  /** The cursor asked for belonged to another hub: the wait started at the current position. */
+  hubChanged?: true;
+  timedOut: boolean;
+  events: HubEvent[];
+}
+export interface HubInboxReply { hubId: string; cursor: number; events: HubEvent[]; }
+export interface HubAckReply { acknowledged: string[]; already: string[]; unknown: string[]; }
 
-/** A bounded event history, independent from scheduling durability and authority. */
+/** Retention (docs/design-run-hub.md §8.1): the newest moves and acknowledged events, and every unacknowledged attention event within its window. */
+export const HUB_EVENTS_KEPT = 512;
+export const HUB_ATTENTION_KEPT = 1024;
+export const HUB_ATTENTION_WINDOW_MS = 30 * 24 * 3_600_000;
+/** The most events one wait or inbox reply carries; the cursor then stops at the last one returned. */
+const REPLY_EVENTS = 100;
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
+
+interface Seen { state: string; blocker?: string; oom?: string }
+interface LoopMarks { blocked?: string; held?: string }
+interface State {
+  version: 2; hubId: string; sequence: number;
+  /** Events with a sequence at or below it may have been dropped: a cursor below it has a gap. */
+  floor: number;
+  /** False until the first capture recorded each submission's state without raising old news as new. */
+  seeded: boolean;
+  marks: Record<string, string>; seen: Record<string, Seen>; loops: Record<string, LoopMarks>; events: HubEvent[];
+}
+type NewEvent = Omit<HubEvent, "id" | "sequence" | "at" | "kind" | "next"> & { kind?: string; next?: string[] };
+
+/** What a submission's next step is, besides what the run's blocker names; the hub server knows whether its task has a repository. */
+export interface CaptureHints { repository?(submission: HubSubmission): boolean | undefined }
+
+/** The loop a submission key belongs to (`loop:<name>:<subject>:<generation>`, a rehearsal's under `rehearsal:`). */
+export function loopOfKey(key: string | undefined): string | undefined {
+  if (key === undefined) return undefined;
+  const bare = key.startsWith(HUB_REHEARSAL_KEY_PREFIX) ? key.slice(HUB_REHEARSAL_KEY_PREFIX.length) : key;
+  return /^loop:([A-Za-z0-9][A-Za-z0-9._-]{0,63}):/.exec(bare)?.[1];
+}
+
+/** Does `event` belong to `scope`? A hub-wide event (capacity) belongs only to the whole hub. */
+export function inScope(event: HubEvent, scope: HubEventScope): boolean {
+  if (scope.all === true) return true;
+  if (event.loop !== undefined && scope.loops.includes(event.loop)) return true;
+  return scope.submissions.some((id) => id === event.submissionId || id === event.runId);
+}
+/** Does `event` end a wait `--until <until>`? */
+export function untilMatches(event: HubEvent, until: HubWaitUntil): boolean {
+  if (until === "moves") return true;
+  if (event.severity === "attention") return true;
+  return until === "done" && DONE_TYPES.has(event.type);
+}
+function inboxMatches(event: HubEvent, done: boolean): boolean { return event.severity === "attention" || (done && DONE_TYPES.has(event.type)); }
+
+/**
+ * The commands a blocker names (`graphloom hub resume <s> --answer q1 --text "<answer>"`, ...), a plain `graphloom resume <run>`
+ * rewritten to the hub's resume of this submission: the hub resumes its runs. Read for display only; never acted on.
+ */
+export function blockerCommands(blocker: string, submissionId: string): string[] {
+  const found: string[] = [];
+  const pattern = /graphloom (?:hub )?resume [^\s;`"'<>]+(?: --[a-z][a-z-]*(?: (?!--)(?:"[^"]*"|[^\s;`"]+))?)*/g;
+  for (const match of blocker.matchAll(pattern)) {
+    let command = match[0].replace(/[.,:)\]']+$/, "");
+    command = command.replace(/^graphloom (?:hub )?resume [^\s]+/, `graphloom hub resume ${submissionId}`);
+    if (!found.includes(command)) found.push(command);
+  }
+  return found.slice(0, 4);
+}
+
+function clip(text: string, max: number): string { return text.length > max ? `${text.slice(0, max - 1)}…` : text; }
+/** A word as a POSIX shell reads it: as is when plain, else single-quoted, so a path with spaces or metacharacters is one argument and runs nothing. */
+export function shellQuote(word: string): string { return /^[A-Za-z0-9_\/.:@%+=,-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`; }
+
+/** The typed event a submission's change raises, or a move. */
+function submissionEvent(item: HubSubmission, previous: Seen | undefined, current: Seen, seeded: boolean, hints: CaptureHints): NewEvent {
+  const outcome = submissionOutcome(item);
+  const base = {
+    kind: item.state, submissionId: item.id, runId: item.runId,
+    ...(loopOfKey(item.key) !== undefined ? { loop: loopOfKey(item.key)! } : {}),
+    ...(item.subject !== undefined ? { subject: item.subject } : {}),
+    ...(item.input.rehearsal !== undefined ? { rehearsal: true as const } : {}),
+    ...(item.observation !== undefined ? { controllerRevision: item.observation.stateRevision } : {}),
+  };
+  const line = `${item.id} · ${item.runId} · ${item.state}`;
+  const moved: NewEvent = { ...base, type: "submission.moved", severity: "info", message: clip(`${line}${item.eligibleAt ? `; eligible ${item.eligibleAt}` : ""}${item.blocker ? `; ${item.blocker}` : ""}`, 1500) };
+  const changed = previous === undefined || previous.state !== item.state || (item.state === "blocked" && previous.blocker !== current.blocker);
+  if (!seeded || !changed) return moved;
+  const inspect = `graphloom hub inspect ${item.id}`;
+  if (item.state === "blocked") {
+    const commands = blockerCommands(item.blocker ?? "", item.id);
+    return { ...base, type: "submission.blocked", severity: "attention", message: clip(`${line}: waiting for the operator${item.blocker ? `: ${item.blocker}` : ""}`, 1500),
+      next: [inspect, ...(commands.length > 0 ? commands : [`graphloom hub logs ${item.id}`, `graphloom hub resume ${item.id}`])] };
+  }
+  if (item.state === "succeeded") {
+    if (outcome?.label === "skipped") {
+      return { ...base, type: "submission.succeeded", severity: "info", outcome: outcome.label, message: clip(`${line} (skipped): ${outcome.summary}`, 1500), next: [inspect, `graphloom hub archive ${item.id}`] };
+    }
+    const repository = item.input.rehearsal === undefined && hints.repository?.(item) !== false;
+    const branch = `graphloom/${item.runId}`;
+    // Nothing to deliver (a graph with no repository, a rehearsal): news, not a call for the operator.
+    if (!repository) {
+      return { ...base, type: "submission.succeeded", severity: "info", ...(outcome !== undefined ? { outcome: outcome.label } : {}),
+        message: clip(`${line}${outcome !== undefined ? ` (${outcome.label}): ${outcome.summary}` : ""}; nothing to deliver`, 1500), next: [inspect, `graphloom hub archive ${item.id}`] };
+    }
+    return { ...base, type: "submission.succeeded", severity: "attention", ...(outcome !== undefined ? { outcome: outcome.label } : {}),
+      message: clip(`${line}${outcome !== undefined ? ` (${outcome.label}): ${outcome.summary}` : ""}; deliver branch ${branch} of ${item.input.repoPath}`, 1500),
+      next: [`graphloom inspect ${item.runId}`, `git -C ${shellQuote(item.input.repoPath)} log --oneline ${item.input.baseCommit}..${branch}`, `graphloom hub archive ${item.id}`] };
+  }
+  if (item.state === "failed" || item.state === "canceled") {
+    return { ...base, type: `submission.${item.state}`, severity: "attention", message: clip(`${line}${item.blocker ? `: ${item.blocker}` : ""}`, 1500),
+      next: [inspect, `graphloom hub logs ${item.id}`, `graphloom hub archive ${item.id}`] };
+  }
+  return moved;
+}
+
+/**
+ * The hub's sequenced event history (docs/design-run-hub.md §8.1), independent from scheduling durability and authority: what
+ * changed, how much it asks of the operator, and the commands that answer it. Waits resolve as events are appended.
+ */
 export class HubEvents {
   private serial: Promise<unknown> = Promise.resolve();
-  private constructor(private file: string | undefined, private state: State) {}
-  static volatile(hubId: string): HubEvents {
+  private readonly waiters = new Set<() => void>();
+  private constructor(private file: string | undefined, private state: State, private readonly now: () => number) {}
+  get hubId(): string { return this.state.hubId; }
+  static volatile(hubId: string, now: () => number = Date.now): HubEvents {
     // A new high watermark makes previous durable cursors request a fresh snapshot.
-    return new HubEvents(undefined, { version: 1, hubId, sequence: Date.now(), marks: {}, events: [] });
+    const sequence = now();
+    return new HubEvents(undefined, { version: 2, hubId, sequence, floor: sequence, seeded: false, marks: {}, seen: {}, loops: {}, events: [] }, now);
   }
-  static async open(directory: string, hubId: string): Promise<HubEvents> {
+  static async open(directory: string, hubId: string, now: () => number = Date.now): Promise<HubEvents> {
     const file = path.join(directory, "events.json");
     let state: State;
     try {
-      state = JSON.parse(await boundedText(file, 2 * 1024 * 1024)) as State;
-      if (state.version !== 1 || state.hubId !== hubId || !Number.isSafeInteger(state.sequence) || !Array.isArray(state.events) || state.events.length > 512 || !state.marks || typeof state.marks !== "object") throw new Error("invalid monitoring event history");
+      state = upgrade(JSON.parse(await boundedText(file, MAX_FILE_BYTES)) as Record<string, unknown>, hubId);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      state = { version: 1, hubId, sequence: 0, marks: {}, events: [] };
+      state = { version: 2, hubId, sequence: 0, floor: 0, seeded: false, marks: {}, seen: {}, loops: {}, events: [] };
     }
-    return new HubEvents(file, state);
+    return new HubEvents(file, state, now);
   }
-  capture(status: HubStatus): Promise<void> {
-    const next = this.serial.then(async () => {
-      const copy = structuredClone(this.state);
+
+  /** Records what changed in the hub's status since the last capture. */
+  capture(status: HubStatus, hints: CaptureHints = {}): Promise<void> {
+    return this.change((copy, add) => {
       const marks: Record<string, string> = {};
-      const add = (event: Omit<HubEvent, "sequence" | "at">) => copy.events.push({ ...event, sequence: ++copy.sequence, at: new Date().toISOString() });
+      const seen: Record<string, Seen> = {};
       marks.hub = stableHash({ limit: status.maxConcurrentRuns, occupied: status.occupiedSlots, fault: status.fault });
-      if (marks.hub !== copy.marks.hub) add({ kind: "capacity", message: `Hub occupied ${status.occupiedSlots}/${status.maxConcurrentRuns}${status.fault ? `; ${status.fault}` : ""}` });
+      if (marks.hub !== copy.marks.hub) add({ kind: "capacity", type: "hub.capacity", severity: "info", message: `Hub occupied ${status.occupiedSlots}/${status.maxConcurrentRuns}${status.fault ? `; ${status.fault}` : ""}` });
       for (const item of status.submissions) {
+        const previous = copy.seen[item.id];
+        const memory = item.lastLaunchMemory;
+        const current: Seen = { state: item.state, ...(item.state === "blocked" ? { blocker: stableHash(item.blocker ?? "") } : {}), ...((memory?.oomKills ?? 0) > 0 ? { oom: memory!.launchId } : previous?.oom !== undefined ? { oom: previous.oom } : {}) };
+        seen[item.id] = current;
+        if (copy.seeded && current.oom !== undefined && current.oom !== previous?.oom) {
+          add({ kind: "memory-killed", type: "submission.memory-killed", severity: "attention", submissionId: item.id, runId: item.runId,
+            ...(loopOfKey(item.key) !== undefined ? { loop: loopOfKey(item.key)! } : {}), ...(item.subject !== undefined ? { subject: item.subject } : {}),
+            message: clip(`${item.id} · ${item.runId} · launch ${current.oom} was killed for memory; the submission is ${item.state}${item.blocker ? `: ${item.blocker}` : ""}`, 1500),
+            next: [`graphloom hub inspect ${item.id}`, `graphloom hub status`, ...(item.state === "blocked" ? [`graphloom hub resume ${item.id}`] : [])] });
+        }
         const summary = { state: item.state, desired: item.desiredAction, progress: item.progressRevision, controllerRevision: item.observation?.stateRevision, blocker: item.blocker, eligibleAt: item.eligibleAt, generation: item.generation };
         marks[item.id] = stableHash(summary);
         if (marks[item.id] === copy.marks[item.id]) continue;
-        add({ kind: item.state, submissionId: item.id, runId: item.runId,
-          ...(item.observation !== undefined ? { controllerRevision: item.observation.stateRevision } : {}),
-          message: `${item.id} · ${item.runId} · ${item.state}${item.eligibleAt ? `; eligible ${item.eligibleAt}` : ""}${item.blocker ? `; ${item.blocker}` : ""}`.slice(0, 1500) });
+        add(submissionEvent(item, previous, current, copy.seeded, hints));
       }
       copy.marks = marks;
-      copy.events = copy.events.slice(-512);
-      if (copy.sequence !== this.state.sequence || Object.keys(copy.marks).length !== Object.keys(this.state.marks).length) {
-        if (this.file !== undefined) await writePrivateJsonOrText(this.file, JSON.stringify(copy));
-        this.state = copy;
+      copy.seen = seen;
+      const wasSeeded = copy.seeded;
+      copy.seeded = true;
+      return !wasSeeded;
+    });
+  }
+
+  /** Records an event the hub observed elsewhere (a loop's tick, a release). */
+  record(event: NewEvent): Promise<HubEvent | undefined> {
+    let recorded: HubEvent | undefined;
+    return this.change((_copy, add) => { recorded = add(event); return false; }).then(() => recorded);
+  }
+
+  /**
+   * A loop tick's or release's events, raised only when the loop's condition changes: a loop blocked again for the same reason, or
+   * still held by the same run, raises nothing new.
+   */
+  loopMark(loop: string, kind: keyof LoopMarks, mark: string | undefined, event?: NewEvent): Promise<HubEvent | undefined> {
+    let recorded: HubEvent | undefined;
+    return this.change((copy, add) => {
+      const marks = { ...copy.loops[loop] };
+      const same = marks[kind] === mark;
+      if (mark === undefined) delete marks[kind]; else marks[kind] = mark;
+      if (Object.keys(marks).length > 0) copy.loops[loop] = marks; else delete copy.loops[loop];
+      if (!same && mark !== undefined && event !== undefined) recorded = add(event);
+      return !same;
+    }).then(() => recorded);
+  }
+
+  /** Acknowledges events by id, or every unacknowledged one in `scope` the inbox shows. */
+  acknowledge(request: { ids: string[] } | { scope: HubEventScope; done: boolean }): Promise<HubAckReply> {
+    const reply: HubAckReply = { acknowledged: [], already: [], unknown: [] };
+    return this.change((copy) => {
+      const at = new Date(this.now()).toISOString();
+      if ("ids" in request) {
+        for (const id of request.ids) {
+          const event = copy.events.find((item) => item.id === id);
+          if (event === undefined) reply.unknown.push(id);
+          else if (event.ackedAt !== undefined) reply.already.push(id);
+          else { event.ackedAt = at; reply.acknowledged.push(id); }
+        }
+      } else {
+        for (const event of copy.events) {
+          if (event.ackedAt !== undefined || !inboxMatches(event, request.done) || !inScope(event, request.scope)) continue;
+          event.ackedAt = at; reply.acknowledged.push(event.id);
+        }
       }
+      return reply.acknowledged.length > 0;
+    }).then(() => reply);
+  }
+
+  read(since?: number, submissionId?: string): HubEventPage {
+    const cursor = this.state.sequence;
+    if (since !== undefined && (!Number.isSafeInteger(since) || since < 0)) throw new Error("event cursor must be a nonnegative integer");
+    const gap = since !== undefined && (since > cursor || since < this.state.floor);
+    return { cursor, gap, events: since === undefined || gap ? [] : this.state.events.filter((event) => event.sequence > since && (!submissionId || event.submissionId === submissionId || !event.submissionId)) };
+  }
+
+  /** Every retained unacknowledged attention event in scope (and, with `done`, a submission's end that is info: a skip), oldest first: at most what retention keeps. */
+  inbox(scope: HubEventScope, done: boolean): HubInboxReply {
+    return { hubId: this.state.hubId, cursor: this.state.sequence, events: this.state.events.filter((event) => event.ackedAt === undefined && inboxMatches(event, done) && inScope(event, scope)) };
+  }
+
+  /** The matching events after `since` now, without waiting. */
+  poll(request: { since?: number; hubId?: string; scope: HubEventScope; until: HubWaitUntil }): HubWaitReply {
+    const cursor = this.state.sequence;
+    const hubChanged = request.hubId !== undefined && request.hubId !== this.state.hubId;
+    const since = request.since === undefined || hubChanged ? cursor : request.since;
+    if (!Number.isSafeInteger(since) || since < 0) throw new Error("event cursor must be a nonnegative integer");
+    // A cursor ahead of this history (an event file that was lost) or behind what retention kept: what is retained is returned, marked.
+    const gap = since > cursor || since < this.state.floor;
+    const from = since > cursor ? 0 : since;
+    const matching = this.state.events.filter((event) => event.sequence > from && inScope(event, request.scope) && untilMatches(event, request.until));
+    const events = matching.slice(0, REPLY_EVENTS);
+    return { hubId: this.state.hubId, cursor: events.length < matching.length ? events.at(-1)!.sequence : cursor, gap, ...(hubChanged ? { hubChanged: true as const } : {}), timedOut: false, events };
+  }
+
+  /** Resolves with the first matching events after `since`, or with none when `timeoutMs` passes or `signal` aborts. Never polls. */
+  async wait(request: { since?: number; hubId?: string; scope: HubEventScope; until: HubWaitUntil }, timeoutMs: number, signal?: AbortSignal): Promise<HubWaitReply> {
+    const first = this.poll(request);
+    if (first.events.length > 0 || signal?.aborted) return first;
+    // Later checks start from where the first one stopped: nothing between is lost, and the hub change is reported once.
+    const next = { ...request, since: first.cursor, hubId: this.state.hubId };
+    return new Promise<HubWaitReply>((resolve) => {
+      const finish = (reply: HubWaitReply) => { clearTimeout(timer); this.waiters.delete(check); signal?.removeEventListener("abort", stop); resolve(reply); };
+      const merge = (reply: HubWaitReply): HubWaitReply => ({ ...reply, gap: reply.gap || first.gap, ...(first.hubChanged ? { hubChanged: true as const } : {}) });
+      const check = () => { const reply = this.poll(next); if (reply.events.length > 0) finish(merge(reply)); };
+      const stop = () => finish(merge({ ...this.poll(next), timedOut: true }));
+      const timer = setTimeout(stop, Math.max(0, timeoutMs));
+      timer.unref?.();
+      signal?.addEventListener("abort", stop, { once: true });
+      this.waiters.add(check);
+    });
+  }
+
+  /** Applies `edit` to a copy, persists it when it changed, then wakes the waiters. `edit` returns true for a change that added no event. */
+  private change(edit: (copy: State, add: (event: NewEvent) => HubEvent) => boolean): Promise<void> {
+    const next = this.serial.then(async () => {
+      const copy = structuredClone(this.state);
+      let added = 0;
+      const add = (event: NewEvent): HubEvent => {
+        const sequence = ++copy.sequence;
+        const full: HubEvent = { ...event, id: `e${sequence}`, sequence, at: new Date(this.now()).toISOString(), kind: event.kind ?? event.type, next: (event.next ?? []).map((item) => clip(item, 600)).slice(0, 6) };
+        copy.events.push(full); added++;
+        return full;
+      };
+      const other = edit(copy, add);
+      if (added === 0 && !other) return;
+      retain(copy, this.now());
+      if (this.file !== undefined) await writePrivateJsonOrText(this.file, JSON.stringify(copy));
+      this.state = copy;
+      for (const waiter of [...this.waiters]) waiter();
     });
     this.serial = next.catch(() => undefined);
     return next;
   }
-  read(since?: number, submissionId?: string): HubEventPage {
-    const cursor = this.state.sequence;
-    if (since !== undefined && (!Number.isSafeInteger(since) || since < 0)) throw new Error("event cursor must be a nonnegative integer");
-    const first = this.state.events[0]?.sequence ?? cursor + 1;
-    const gap = since !== undefined && (since > cursor || since < first - 1);
-    return { cursor, gap, events: since === undefined || gap ? [] : this.state.events.filter((event) => event.sequence > since && (!submissionId || event.submissionId === submissionId || !event.submissionId)) };
+}
+
+/** Keeps every unacknowledged attention event within the window (at most `HUB_ATTENTION_KEPT`) and the newest others; raises the floor past what it drops. */
+function retain(state: State, now: number): void {
+  const protectedIds = new Set(state.events.filter((event) => event.severity === "attention" && event.ackedAt === undefined && now - Date.parse(event.at) < HUB_ATTENTION_WINDOW_MS).slice(-HUB_ATTENTION_KEPT).map((event) => event.id));
+  const others = state.events.filter((event) => !protectedIds.has(event.id)).slice(-HUB_EVENTS_KEPT);
+  const kept = new Set([...protectedIds, ...others.map((event) => event.id)]);
+  for (const event of state.events) if (!kept.has(event.id)) state.floor = Math.max(state.floor, event.sequence);
+  state.events = state.events.filter((event) => kept.has(event.id));
+}
+
+/** A stored history, version 1 (moves only) read as version 2: its events are moves, and the next capture records states without raising them. */
+function upgrade(raw: Record<string, unknown>, hubId: string): State {
+  const fail = () => { throw new Error("invalid monitoring event history"); };
+  if (raw.hubId !== hubId || !Number.isSafeInteger(raw.sequence) || !Array.isArray(raw.events) || !raw.marks || typeof raw.marks !== "object") fail();
+  const events = raw.events as Array<Partial<HubEvent> & { sequence: number; at: string; kind: string; message: string }>;
+  if (raw.version === 1) {
+    if (events.length > 512) fail();
+    return {
+      version: 2, hubId, sequence: raw.sequence as number, floor: Math.max(0, (events[0]?.sequence ?? (raw.sequence as number) + 1) - 1), seeded: false,
+      marks: raw.marks as Record<string, string>, seen: {}, loops: {},
+      events: events.map((event) => ({ ...event, id: `e${event.sequence}`, type: event.kind === "capacity" ? "hub.capacity" : "submission.moved", severity: "info", next: [] })),
+    };
   }
+  if (raw.version !== 2 || events.length > HUB_EVENTS_KEPT + HUB_ATTENTION_KEPT || !Number.isSafeInteger(raw.floor) || typeof raw.seeded !== "boolean" || !raw.seen || typeof raw.seen !== "object" || !raw.loops || typeof raw.loops !== "object") fail();
+  if (events.some((event) => typeof event.id !== "string" || !HUB_EVENT_TYPES.includes(event.type as HubEventType) || (event.severity !== "attention" && event.severity !== "info") || !Array.isArray(event.next))) fail();
+  return raw as unknown as State;
 }

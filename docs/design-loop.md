@@ -759,10 +759,34 @@ submission, run and time, and the last release; `loop list` marks a held loop;
 
 **Not configurable.** The rule is always on; there is no per-loop switch.
 
+**Events.** A hold, and its release, are also hub events (below), so a session
+listening with `graphloom hub wait --loop <name>` hears of it without reading
+`loop status`.
+
 **Upgrade note.** The ledgers of loops that ran before this rule record no
 outcomes, so the first tick after an upgrade reads every run of a subject's
 current generation once: a run that had already failed or blocked holds the loop
 once, and one `loop release` acknowledges them all.
+
+### 8.2 Events a loop emits
+
+Every live tick (the loop enabled live or in rehearsal mode; a dry run emits
+nothing) tells the hub its result, and the hub records these events in its event
+log ([run-hub design §8.1](design-run-hub.md#81-events-waiting-and-the-inbox)),
+each with a severity and the exact commands the operator runs next:
+
+| Event | Severity | When | `next` |
+| --- | --- | --- | --- |
+| `loop.started` | info | A tick submitted a run: one per start, with the loop, the subject, the submission and the run | `graphloom hub wait --submission <s>`, `graphloom hub inspect <s>` |
+| `loop.blocked` | attention | A tick was blocked (preflight failed, bundle changed or missing, the repository or a toolchain no longer resolves, recovery, the evaluator or `state.json` failed) or the tick itself failed. Raised once per reason: a loop blocked again for the same reason raises nothing until a tick that is not blocked | `graphloom loop status <name>`, then `graphloom hub doctor` (a preflight) or `graphloom loop add <definition> --replace` (a bundle change), then `graphloom loop tick <name>` |
+| `loop.held` | attention | A tick found the loop held (section 8.1). Raised once per hold: a tick still held by the same run raises nothing | `graphloom loop status <name>`, `graphloom hub inspect <s>`, `graphloom loop release <name>` |
+| `loop.released` | info | The operator released the hold | `graphloom loop status <name>` |
+
+A skip whose reason did not change raises nothing; skips are in `loop decisions`.
+The submissions a loop started carry its name (their key is
+`loop:<name>:<subject>:<generation>`), so their own events (blocked, succeeded,
+failed, canceled, killed for memory) are in the loop's scope too: `hub wait --loop
+<name>` hears both. The loop never reads these events; they are the operator's.
 
 ## 9. Prior art (from memory)
 
