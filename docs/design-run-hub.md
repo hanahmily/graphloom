@@ -1359,15 +1359,16 @@ severity, id, time, type and message, then a `next:` line per command, then
 `cursor <n>`; with `--json`, the reply) and exits 0. At `--timeout` it prints
 `nothing yet` and the cursor with the command that resumes from it, and exits 3.
 Without `--since` it starts where the last wait on the same scope and `--until`
-ended: the cursor each reply gives is saved, with the hub's id, in
-`$XDG_STATE_HOME/graphloom/hub-wait/cursors.json` (the CLI's state, owner-only,
-the newest 256 scopes), so an event between two waits is printed by the second; a
-first wait on a scope starts now, and `hub inbox` lists what came before. A hub it
-cannot reach is an error (exit 1, naming the socket and `graphloom hub status`); a
-hub that goes away mid-wait (a restart) is reconnected to, with backoff up to 5 s,
-for up to 2 minutes, then an error naming the cursor to resume from. Sessions that
-want their own position pass `--since`; two sessions waiting on one scope share
-its saved cursor.
+ended: the cursor each reply gives is saved, with the hub's id, in a file of its
+own per scope under `$XDG_STATE_HOME/graphloom/hub-wait/` (the CLI's state,
+owner-only, replaced atomically, so waits on different scopes never overwrite each
+other's), and an event between two waits is printed by the second; a first wait on
+a scope starts now, and `hub inbox` lists what came before. Its first request
+answers at once, so a hub it cannot reach is an error (exit 1, naming the socket
+and `graphloom hub status`), and a hub that goes away after that (a restart, mid
+wait) is reconnected to, with backoff up to 5 s, for up to 2 minutes, then an error
+naming the cursor to resume from. Sessions that want their own position pass
+`--since`; two sessions waiting on one scope share its saved cursor.
 
 **The inbox.** `GET /v1/inbox` (same scope parameters, `done=1` to add a skip)
 lists the unacknowledged attention events, oldest first; `graphloom hub inbox`

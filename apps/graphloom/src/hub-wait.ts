@@ -5,7 +5,8 @@
  * `graphloom hub wait` and `graphloom hub inbox` (docs/design-run-hub.md §8.1): a session listens for what needs the operator by
  * one blocking command that waits in code on the hub's event feed, and reads or acknowledges what is still open.
  */
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -28,8 +29,8 @@ export interface WaitOptions {
   timeoutMs?: number;
   json: boolean;
   socket: string;
-  /** Where the per-scope cursors are kept; default `$XDG_STATE_HOME/graphloom/hub-wait/cursors.json`. */
-  cursorFile?: string;
+  /** Where the per-scope cursors are kept; default `$XDG_STATE_HOME/graphloom/hub-wait`. */
+  cursorDir?: string;
   out?: (line: string) => void;
   err?: (line: string) => void;
   /** Test seams. */
@@ -37,37 +38,36 @@ export interface WaitOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
-/** The file per-scope cursors are kept in: the CLI's own state, not the hub's. */
-export function waitCursorFile(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(env.XDG_STATE_HOME || path.join(env.HOME ?? os.homedir(), ".local", "state"), "graphloom", "hub-wait", "cursors.json");
+/** The directory per-scope cursors are kept in: the CLI's own state, not the hub's. */
+export function waitCursorDirectory(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(env.XDG_STATE_HOME || path.join(env.HOME ?? os.homedir(), ".local", "state"), "graphloom", "hub-wait");
 }
 /** The key a scope's cursor is kept under: what it watches and until when (another `--until` skips other events, so has its own). */
 export function scopeKey(scope: WaitScope, until: HubWaitUntil): string {
   const parts = scope.all || scope.loops.length + scope.submissions.length === 0 ? ["all"] : [...scope.loops.map((name) => `loop:${name}`), ...scope.submissions.map((id) => `submission:${id}`)].sort();
   return `${[...new Set(parts)].join(",")}|${until}`;
 }
-
-interface CursorFile { version: 1; cursors: Record<string, { hubId: string; cursor: number; at: string }> }
-async function readCursors(file: string): Promise<CursorFile> {
+/** One file per scope, so waits on different scopes never overwrite each other's cursor. */
+export function cursorFile(directory: string, key: string): string {
+  return path.join(directory, `${createHash("sha256").update(key).digest("hex").slice(0, 32)}.json`);
+}
+interface StoredCursor { version: 1; key: string; hubId: string; cursor: number; at: string }
+/** Records a scope's cursor, owner-only and atomically (a temporary file renamed over it). */
+export async function saveCursor(directory: string, key: string, hubId: string, cursor: number): Promise<void> {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const file = cursorFile(directory, key);
+  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  const stored: StoredCursor = { version: 1, key, hubId, cursor, at: new Date().toISOString() };
   try {
-    const parsed = JSON.parse(await readFile(file, "utf8")) as CursorFile;
-    if (parsed.version === 1 && parsed.cursors && typeof parsed.cursors === "object") return parsed;
-  } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !(error instanceof SyntaxError)) throw error; }
-  return { version: 1, cursors: {} };
+    await writeFile(temporary, `${JSON.stringify(stored)}\n`, { mode: 0o600 });
+    await rename(temporary, file);
+  } finally { await unlink(temporary).catch(() => undefined); }
 }
-/** Records a scope's cursor (owner-only, atomically); the newest 256 scopes are kept. */
-export async function saveCursor(file: string, key: string, hubId: string, cursor: number): Promise<void> {
-  const stored = await readCursors(file);
-  stored.cursors[key] = { hubId, cursor, at: new Date().toISOString() };
-  const entries = Object.entries(stored.cursors).sort((a, b) => b[1].at.localeCompare(a[1].at)).slice(0, 256);
-  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temporary = `${file}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify({ version: 1, cursors: Object.fromEntries(entries) }, null, 2)}\n`, { mode: 0o600 });
-  await rename(temporary, file);
-}
-export async function loadCursor(file: string, key: string): Promise<{ hubId: string; cursor: number } | undefined> {
-  const found = (await readCursors(file)).cursors[key];
-  return found !== undefined && typeof found.hubId === "string" && Number.isSafeInteger(found.cursor) ? found : undefined;
+export async function loadCursor(directory: string, key: string): Promise<{ hubId: string; cursor: number } | undefined> {
+  let found: Partial<StoredCursor>;
+  try { found = JSON.parse(await readFile(cursorFile(directory, key), "utf8")) as Partial<StoredCursor>; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT" || error instanceof SyntaxError) return undefined; throw error; }
+  return found.version === 1 && found.key === key && typeof found.hubId === "string" && Number.isSafeInteger(found.cursor) ? { hubId: found.hubId, cursor: found.cursor! } : undefined;
 }
 
 function scopeQuery(scope: WaitScope): URLSearchParams {
@@ -103,9 +103,9 @@ export async function hubWait(options: WaitOptions): Promise<number> {
   const out = options.out ?? ((line: string) => console.log(line));
   const err = options.err ?? ((line: string) => console.error(line));
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const file = options.cursorFile ?? waitCursorFile();
+  const directory = options.cursorDir ?? waitCursorDirectory();
   const key = scopeKey(options.scope, options.until);
-  const stored = options.since === undefined ? await loadCursor(file, key) : undefined;
+  const stored = options.since === undefined ? await loadCursor(directory, key) : undefined;
   let cursor = options.since ?? stored?.cursor;
   let hubId = stored?.hubId;
   const deadline = options.timeoutMs === undefined ? Infinity : Date.now() + options.timeoutMs;
@@ -116,7 +116,8 @@ export async function hubWait(options: WaitOptions): Promise<number> {
   base.set("until", options.until);
   for (;;) {
     const remaining = deadline - Date.now();
-    const slice = Math.max(0, Math.min(REQUEST_WAIT_MS, remaining));
+    // The first request answers at once: once it has, the hub was reached, and a wait it then loses is reconnected to.
+    const slice = connected ? Math.max(0, Math.min(REQUEST_WAIT_MS, remaining)) : 0;
     const query = new URLSearchParams(base);
     query.set("timeoutMs", String(Math.floor(slice)));
     if (cursor !== undefined) query.set("since", String(cursor));
@@ -145,7 +146,7 @@ export async function hubWait(options: WaitOptions): Promise<number> {
     if (reply.gap) err("graphloom hub wait: some events after the cursor were dropped by retention; graphloom hub inbox lists every unacknowledged one");
     connected = true; lostAt = undefined; backoff = 500;
     cursor = reply.cursor; hubId = reply.hubId;
-    await saveCursor(file, key, hubId, cursor);
+    await saveCursor(directory, key, hubId, cursor);
     if (reply.events.length > 0) {
       if (options.json) out(JSON.stringify({ hubId, cursor, gap: reply.gap, timedOut: false, events: reply.events }));
       else { for (const event of reply.events) out(formatEvent(event)); out(`cursor ${cursor}`); }

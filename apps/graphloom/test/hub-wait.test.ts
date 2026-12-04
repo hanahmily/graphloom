@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -12,7 +12,7 @@ import { hubRequest } from "../src/hub-client.js";
 import { blockerCommands, HubEvents, type HubAckReply, type HubEvent, type HubInboxReply, type HubWaitReply } from "../src/hub-events.js";
 import { serveHub } from "../src/hub-server.js";
 import { hubCommand } from "../src/hub-cli.js";
-import { HUB_WAIT_TIMEOUT_EXIT, hubAcknowledge, hubInbox, hubWait, type WaitOptions } from "../src/hub-wait.js";
+import { cursorFile, HUB_WAIT_TIMEOUT_EXIT, hubAcknowledge, hubInbox, hubWait, type WaitOptions } from "../src/hub-wait.js";
 import { fakeInput, passingDoctor, socketEnvironment } from "./hub-test-env.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -98,6 +98,15 @@ describe("the event log", () => {
     // Acknowledged, it is an ordinary event again: retention drops it with the oldest moves.
     expect(events.read(0).events.some((event) => event.id === canceled.id)).toBe(false);
     expect(await events.acknowledge({ ids: [canceled.id] })).toMatchObject({ unknown: [canceled.id] });
+  });
+
+  it("lists every retained unacknowledged attention event in the inbox, not a page of it", async () => {
+    const events = await HubEvents.open(await temporary("gl-hub-events-"), "hub-wait-test");
+    await events.capture(status());
+    await events.capture(status(...Array.from({ length: 1100 }, (_, index) => submission({ id: `s-${index}`, runId: `r-${index}`, state: "canceled" }))));
+    const inbox = events.inbox({ all: true }, false).events;
+    expect(inbox).toHaveLength(1100);
+    expect(inbox.at(-1)?.submissionId).toBe("s-1099");
   });
 
   it("reads a version 1 history as moves and raises nothing for what it already knew", async () => {
@@ -197,11 +206,11 @@ describe("loop events on a real hub", () => {
   });
 });
 
-/** `hub wait` against a socket, its output captured, its cursors in a temporary file. */
-function waiter(socket: string, cursorFile: string) {
+/** `hub wait` against a socket, its output captured, its cursors in a temporary directory. */
+function waiter(socket: string, cursorDir: string) {
   return async (over: Partial<WaitOptions> = {}) => {
     const out: string[] = [], err: string[] = [];
-    const code = await hubWait({ scope: { all: true, loops: [], submissions: [] }, until: "attention", json: false, socket, cursorFile, out: (line) => out.push(line), err: (line) => err.push(line), ...over });
+    const code = await hubWait({ scope: { all: true, loops: [], submissions: [] }, until: "attention", json: false, socket, cursorDir, out: (line) => out.push(line), err: (line) => err.push(line), ...over });
     return { code, out: out.join("\n"), err: err.join("\n") };
   };
 }
@@ -210,8 +219,8 @@ const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 describe("graphloom hub wait and inbox", () => {
   it("returns on a matching event, ignores others, honours --until, and times out with exit 3 and a resumable cursor", async () => {
     const { service, socket } = await socketEnvironment(cleanups, 0);
-    const cursorFile = path.join(await temporary("gl-hub-wait-state-"), "cursors.json");
-    const wait = waiter(socket, cursorFile);
+    const cursorDir = path.join(await temporary("gl-hub-wait-state-"), "hub-wait");
+    const wait = waiter(socket, cursorDir);
     const first = await wait({ timeoutMs: 0 });
     expect(first.code).toBe(HUB_WAIT_TIMEOUT_EXIT);
     expect(first.out).toMatch(/^nothing yet; cursor \d+ \(resume: graphloom hub wait --all --since \d+/);
@@ -239,8 +248,8 @@ describe("graphloom hub wait and inbox", () => {
 
   it("picks up an event that happened between two waits from the saved cursor", async () => {
     const { service, socket } = await socketEnvironment(cleanups, 0);
-    const cursorFile = path.join(await temporary("gl-hub-wait-state-"), "cursors.json");
-    const wait = waiter(socket, cursorFile);
+    const cursorDir = path.join(await temporary("gl-hub-wait-state-"), "hub-wait");
+    const wait = waiter(socket, cursorDir);
     expect((await wait({ timeoutMs: 0 })).code).toBe(HUB_WAIT_TIMEOUT_EXIT);
     // No wait is running while this happens.
     const a = await service.hub.submit({ key: "a", requestDigest: sha("a"), input: fakeInput() });
@@ -252,14 +261,18 @@ describe("graphloom hub wait and inbox", () => {
     expect(next.out).toContain(`next: graphloom hub inspect ${a.id}`);
     // Delivered once: the same wait again has nothing.
     expect((await wait({ timeoutMs: 0 })).code).toBe(HUB_WAIT_TIMEOUT_EXIT);
-    const saved = JSON.parse(await readFile(cursorFile, "utf8")) as { cursors: Record<string, { cursor: number }> };
-    expect(Object.keys(saved.cursors)).toEqual(["all|attention"]);
+    // One file per scope: a wait on another scope keeps its own cursor and leaves this one alone.
+    const before = await readFile(cursorFile(cursorDir, "all|attention"), "utf8");
+    expect(JSON.parse(before)).toMatchObject({ version: 1, key: "all|attention", cursor: expect.any(Number) });
+    expect((await wait({ timeoutMs: 0, until: "moves", since: 0 })).code).toBe(0);
+    expect(await readFile(cursorFile(cursorDir, "all|attention"), "utf8")).toBe(before);
+    expect((await readdir(cursorDir)).sort()).toEqual([path.basename(cursorFile(cursorDir, "all|attention")), path.basename(cursorFile(cursorDir, "all|moves"))].sort());
   });
 
   it("survives a hub restart mid-wait, and fails clearly when no hub is reachable", async () => {
     const env = await socketEnvironment(cleanups, 0);
-    const cursorFile = path.join(await temporary("gl-hub-wait-state-"), "cursors.json");
-    const wait = waiter(env.socket, cursorFile);
+    const cursorDir = path.join(await temporary("gl-hub-wait-state-"), "hub-wait");
+    const wait = waiter(env.socket, cursorDir);
     expect((await wait({ timeoutMs: 0 })).code).toBe(HUB_WAIT_TIMEOUT_EXIT);
     const pending = wait({ timeoutMs: 30_000, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 200))) });
     await new Promise((resolve) => setTimeout(resolve, 300));

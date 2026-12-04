@@ -270,9 +270,9 @@ export class HubEvents {
     return { cursor, gap, events: since === undefined || gap ? [] : this.state.events.filter((event) => event.sequence > since && (!submissionId || event.submissionId === submissionId || !event.submissionId)) };
   }
 
-  /** Unacknowledged attention events in scope (and, with `done`, a submission's end that is info: a skip), oldest first. */
+  /** Every retained unacknowledged attention event in scope (and, with `done`, a submission's end that is info: a skip), oldest first: at most what retention keeps. */
   inbox(scope: HubEventScope, done: boolean): HubInboxReply {
-    return { hubId: this.state.hubId, cursor: this.state.sequence, events: this.state.events.filter((event) => event.ackedAt === undefined && inboxMatches(event, done) && inScope(event, scope)).slice(-REPLY_EVENTS * 5) };
+    return { hubId: this.state.hubId, cursor: this.state.sequence, events: this.state.events.filter((event) => event.ackedAt === undefined && inboxMatches(event, done) && inScope(event, scope)) };
   }
 
   /** The matching events after `since` now, without waiting. */
