@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import type { RunOutcome } from "./types.js";
+import type { ApprovalDeclaration, RunOutcome } from "./types.js";
 
 /** Hub scheduling contracts. These describe observations, never controller authority. */
 export interface HubRetryPolicy {
@@ -66,9 +66,79 @@ export interface HubObservation {
    * state as `succeeded (<label>)` and never reads either.
    */
   outcome?: RunOutcome;
+  /**
+   * The declared approvals a stopped run's blocker names, as their declarations
+   * say them (id, description, each input's name, pattern, description and
+   * required flag), so the hub shows and builds the commands that answer the
+   * stop from data, not from the blocker's text. Absent from an owning runtime
+   * that predates it.
+   */
+  approvals?: ApprovalDeclaration[];
 }
 /** The most characters of an outcome's summary an observation carries. */
 export const HUB_OUTCOME_SUMMARY_CHARS = 500;
+/** The most UTF-8 bytes of one observation the hub accepts (it was 4 KiB before approvals and longer blockers). */
+export const HUB_OBSERVATION_BYTES = 8_192;
+/** The most UTF-8 bytes of a run's blocker an observation carries, cut at a line boundary. */
+export const HUB_BLOCKER_BYTES = 4_096;
+/** The most UTF-8 bytes of a run's stop the hub's own record of a blocked submission keeps (hub list, events), cut at a line boundary. */
+export const HUB_STOP_BLOCKER_BYTES = 3_072;
+
+/** The hub's record of a run's stop: the run's blocker within `HUB_STOP_BLOCKER_BYTES`, cut at a line boundary, naming where the rest is. */
+export function hubStopBlocker(submissionId: string, blocker: string): string {
+  return clipLines(blocker, HUB_STOP_BLOCKER_BYTES, `…(clipped; graphloom hub inspect ${submissionId} shows the whole blocker)`);
+}
+
+/**
+ * `text` within `maxBytes` UTF-8 bytes, cut at a line boundary (never inside a
+ * line, so a command on its own line is whole or absent), with `marker` on its
+ * own line saying it was clipped. A single first line longer than the bound
+ * is cut inside it, marked the same way.
+ */
+export function clipLines(text: string, maxBytes: number, marker = "…(clipped; graphloom hub inspect shows the whole text)"): string {
+  if (Buffer.byteLength(text) <= maxBytes) return text;
+  const room = Math.max(0, maxBytes - Buffer.byteLength(marker) - 1);
+  const lines = text.split("\n");
+  const kept: string[] = [];
+  let used = 0;
+  for (const line of lines) {
+    const size = Buffer.byteLength(line) + (kept.length > 0 ? 1 : 0);
+    if (used + size > room) break;
+    kept.push(line);
+    used += size;
+  }
+  if (kept.length === 0) {
+    let first = lines[0] ?? "";
+    while (first.length > 0 && Buffer.byteLength(first) > room) first = first.slice(0, Math.max(0, Math.min(first.length - 1, Math.floor(first.length * 0.9))));
+    return `${first}\n${marker}`;
+  }
+  return `${kept.join("\n")}\n${marker}`;
+}
+
+/**
+ * The commands that answer a declared approval, built from its declaration
+ * (never from a blocker's text): an approve naming every input, required ones
+ * as `--input <name>=<pattern>` and optional ones in brackets, and a decline.
+ * `resume` is the run's own resume command (`graphloom hub resume <s>`).
+ */
+export function approvalCommands(resume: string, approval: ApprovalDeclaration): { approve: string; decline: string } {
+  const inputs = (approval.inputs ?? []).map((i) => {
+    const flag = `--input ${i.name}=<${i.pattern !== undefined && i.pattern.length <= 80 ? i.pattern : i.name}>`;
+    return i.required === true ? flag : `[${flag}]`;
+  });
+  return {
+    approve: [`${resume} --approve ${approval.id}`, ...inputs].join(" "),
+    decline: `${resume} --decline ${approval.id} [--reason "<why>"]`,
+  };
+}
+
+/** Lines describing a pending approval and its inputs, for an operator-facing panel. */
+export function describeApproval(approval: ApprovalDeclaration): string[] {
+  return [
+    `Approval ${approval.id}${approval.stageId !== undefined ? ` (stage ${approval.stageId})` : ""}${approval.description !== undefined ? `: ${approval.description}` : ""}${approval.unavailable !== undefined ? ` [unavailable: ${approval.unavailable}]` : ""}`,
+    ...(approval.inputs ?? []).map((i) => `  --input ${i.name}=<value>: ${i.required === true ? "required" : "optional"}${i.pattern !== undefined ? `; matches ${i.pattern}` : ""}${i.description !== undefined ? `; ${i.description}` : ""}`),
+  ];
+}
 /** Files are captured by read-only CLI intake. Relative task paths are resolved before submission. */
 export interface HubInput {
   task: string;

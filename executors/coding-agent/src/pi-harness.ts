@@ -26,7 +26,7 @@ import {
 } from "#agent-harness/pi";
 import { envList } from "#agent-harness/process";
 import type { CodingHarness, CodingResultContract, CodingRunRequest, CodingRunResult, CodingSession, CodingSessionOptions, CodingTool, NativeToolUse } from "./harness.js";
-import { bounded, inlineObjectSchema, scopeNotes } from "./assignment.js";
+import { bounded, inlineObjectSchema, MAX_RESULT_TEXT_CHARS, scopeNotes } from "./assignment.js";
 import { PI_AGENT_DIR_ENV, PI_API_KEY_CREDENTIAL, PI_MODEL_ENV, PI_PASS_ENV_ENV, PI_PROVIDER_ENV } from "./pi-config.js";
 
 export interface PiHarnessOptions {
@@ -181,6 +181,8 @@ export function createPiHarness(harnessOptions: PiHarnessOptions = {}): CodingHa
             status: "completed",
             summary: bounded(text || submittedSummary(submitted) || "agent completed"),
             ...output(submitted),
+            // With no structured result asked for, the final message is the result.
+            ...(resultName === undefined && text.trim() !== "" ? { text: bounded(text.trim(), MAX_RESULT_TEXT_CHARS) } : {}),
           });
         },
         async dispose() {

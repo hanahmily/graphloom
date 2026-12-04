@@ -22,6 +22,9 @@ export function scopeNotes(options: CodingSessionOptions): string[] {
   return [];
 }
 
+/** Most characters of an agent's final message a job records as its result text. */
+export const MAX_RESULT_TEXT_CHARS = 16_000;
+
 export function bounded(text: string, max = 4_000): string {
   return text.length <= max ? text : `${text.slice(0, max)}…`;
 }

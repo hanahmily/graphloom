@@ -363,7 +363,7 @@ function assertStageAttempt(value: unknown, label: string): void {
 }
 
 const APPROVAL_KEYS: ReadonlySet<string> = new Set(["id", "stageId", "description", "files", "unavailable", "inputs"]);
-const APPROVAL_INPUT_KEYS: ReadonlySet<string> = new Set(["name", "description", "pattern"]);
+const APPROVAL_INPUT_KEYS: ReadonlySet<string> = new Set(["name", "description", "pattern", "required"]);
 /** Most characters one approval input value may have, and most inputs one approval may declare. */
 export const MAX_APPROVAL_INPUT_CHARS = 2_000;
 export const MAX_APPROVAL_INPUTS = 8;
@@ -414,6 +414,9 @@ function assertApprovalInputs(inputs: unknown[], label: string): void {
     names.add(name);
     if (input["description"] !== undefined && (typeof input["description"] !== "string" || (input["description"] as string).trim() === "")) {
       throw new WireValidationError("malformed", `${at}.description must be a non-empty string`);
+    }
+    if (input["required"] !== undefined && typeof input["required"] !== "boolean") {
+      throw new WireValidationError("malformed", `${at}.required must be boolean`);
     }
     if (input["pattern"] !== undefined) {
       const pattern = input["pattern"];

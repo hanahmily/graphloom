@@ -2735,12 +2735,17 @@ async function applyDecision(
       // A plugin-defined outcome of a success (`skipped`, say) is recorded opaquely, with the blocker as its result.
       const { outcome: _earlier, ...unlabeled } = complete ? carried : state;
       const outcome = complete && typeof action.stop.outcome === "string" ? { label: action.stop.outcome, summary: String(action.stop.blocker ?? "").slice(0, MAX_OUTCOME_SUMMARY_CHARS) } : undefined;
+      // Every stop that is not a success says why and what is in the operator's way: a stop that
+      // names no reason or blocker of its own records the decision's stated reason for both.
+      const stated = (text: unknown): string | undefined => (typeof text === "string" && text.trim() !== "" ? text : undefined);
+      const stopReason = complete ? action.stop.reason : stated(action.stop.reason) ?? stated(decision.reason) ?? "stopped";
+      const blocker = asked?.blocker ?? (complete ? action.stop.blocker : stated(action.stop.blocker) ?? stated(decision.reason) ?? stopReason);
       return {
         ...unlabeled,
         ...(outcome !== undefined ? { outcome } : {}),
         status: complete ? "succeeded" : "stopped",
-        stopReason: action.stop.reason,
-        blocker: asked?.blocker ?? action.stop.blocker,
+        stopReason,
+        blocker,
         ...(cited.length > 0 ? { stopEvidenceRefs: cited } : {}),
         // §8: the graph or supervisor classifies its own stop; unmarked, it is retryable.
         ...(complete
@@ -2749,7 +2754,7 @@ async function applyDecision(
               stopClass: {
                 by: state.mode === "recovery" ? ("supervisor" as const) : ("graph" as const),
                 retryable: asked === undefined && action.stop.retryable !== false,
-                reason: action.stop.reason,
+                reason: stopReason,
                 ...(asked !== undefined ? { question: asked.question } : {}),
               },
             }),

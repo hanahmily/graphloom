@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { statusWithOutcome, type MonitorPage, type MonitorPanel } from '@graphloom/sdk';
+import { approvalCommands, describeApproval, statusWithOutcome, type MonitorPage, type MonitorPanel } from '@graphloom/sdk';
 import { box, cleanText, graphemes, toneFor } from './cells.js';
 import type { Line } from './cells.js';
 import { areaChart, numeric } from './chart.js';
@@ -35,6 +35,11 @@ async function panelLines(panel: MonitorPanel, width: number, fallbackReasons: s
         { text: `Current: ${run.currentStage ?? 'unknown'}; attempt: ${run.currentAttempt ?? 'unknown'}` },
         { text: `Controller revision: ${run.controllerRevision ?? 'unknown'}` },
         { text: `Blocker: ${run.blocker ?? 'none reported'}`, tone: run.blocker ? 'warning' : 'neutral' },
+        ...(run.approvals ?? []).flatMap(approval => describeApproval(approval).map(text => ({ text, tone: 'warning' as const }))),
+        ...(run.approvals ?? []).flatMap(approval => {
+          const commands = approvalCommands(run.submissionId ? `graphloom hub resume ${run.submissionId}` : `graphloom resume ${run.id}`, approval);
+          return [{ text: `  approve: ${commands.approve}` }, { text: `  decline: ${commands.decline}` }];
+        }),
         { text: `Next eligible: ${run.nextEligibleAt ?? 'not reported'}` },
         { text: hub ? `Hub slots: ${hub.occupied}/${hub.limit}; queued: ${hub.queued}; state: ${hub.state ?? 'unknown'}; observation: ${hub.observationId ?? 'unknown'}` : 'Hub: unmanaged or unavailable' },
         ...(hub?.exiting ? [{ text: `Exiting: ${hub.exiting}`, tone: 'warning' as const }] : []),

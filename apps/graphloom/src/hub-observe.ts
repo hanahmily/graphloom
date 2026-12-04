@@ -2,9 +2,9 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { submissionExiting, submissionOutcome } from "@graphloom/hub";
-import { livePath, loadRunState, managedObservation, nodeAccepted, openQuestion, type DurableRunState } from "@graphloom/controller";
+import { livePath, loadRunState, managedObservation, nodeAccepted, openQuestion, pendingApprovals, type DurableRunState } from "@graphloom/controller";
 import type { HubObservation, HubStatus, HubSubmission, MonitorActivity, MonitorJob, MonitorMetric, MonitorSnapshot, MonitorTopology } from "@graphloom/sdk";
-import { normalizeTopology, stableHash } from "@graphloom/sdk";
+import { hubStopBlocker, normalizeTopology, stableHash } from "@graphloom/sdk";
 import { runStats } from "./stats.js";
 import { withRecordedMemory } from "./hub-memory.js";
 
@@ -102,6 +102,7 @@ export function snapshotOf(state: DurableRunState, observedAt: string): MonitorS
     run: {
       id: state.runId, graph: state.definition.graphId, status: state.status, controllerRevision: String(state.stateRevision),
       currentStage: state.current.stageId, currentAttempt: state.current.attempt, blocker: state.status === "succeeded" ? null : questionBlocker(state),
+      ...(pendingApprovals(state).length > 0 ? { approvals: pendingApprovals(state) } : {}),
       ...(state.status === "succeeded" && state.outcome !== undefined ? { outcome: { ...state.outcome } } : {}),
     },
     sources: [
@@ -201,7 +202,7 @@ export function stateNotWritten(error: string | undefined): boolean {
 }
 
 function withoutOutcome(run: MonitorSnapshot["run"]): MonitorSnapshot["run"] {
-  const { outcome: _outcome, ...rest } = run;
+  const { outcome: _outcome, approvals: _approvals, ...rest } = run;
   return rest;
 }
 
@@ -222,7 +223,14 @@ export function withHubSnapshot(snapshot: MonitorSnapshot | undefined, submissio
   // An active launch supersedes the earlier stop's blocker; an idle submission keeps the run's
   // (an approval it waits on) unless the hub has its own. A succeeded run has none.
   // A launch the hub's watchdog is stopping (§6.3) says why while it drains.
-  const blocker = submission.state === "succeeded" ? null : submission.blocker ?? submission.launch?.watchdog?.detail ?? (superseded !== undefined && launching ? null : base.run.blocker ?? null);
+  // The hub's record of the run's own stop is a bounded copy of it: the run's whole blocker is shown instead when the run's view has it.
+  const runStop = submission.blocker !== undefined && submission.observation?.blocker !== undefined && snapshot !== undefined && typeof base.run.blocker === "string"
+    && submission.blocker === hubStopBlocker(submission.id, submission.observation.blocker) && base.run.blocker.startsWith(submission.observation.blocker.split("\n")[0]!);
+  const blocker = submission.state === "succeeded" ? null : runStop ? base.run.blocker! : submission.blocker ?? submission.launch?.watchdog?.detail ?? (superseded !== undefined && launching ? null : base.run.blocker ?? null);
+  // The approvals a blocked submission waits on, as declared: the run's own view, else the hub's last observation of it.
+  // Shown only while the run's stop is the submission's blocker (no launch has superseded it).
+  const pendingApproval = submission.state === "succeeded" || (superseded !== undefined && launching) ? undefined : base.run.approvals ?? submission.observation?.approvals;
+  const approvals = pendingApproval !== undefined && pendingApproval.length > 0 ? pendingApproval : undefined;
   // A succeeded run's plugin-defined outcome (a skip, say): the hub's record of it, else the run's; none for any other state.
   const outcome = submission.state === "succeeded" ? submissionOutcome(submission) ?? base.run.outcome ?? null : null;
   // What the latest finished launch's cgroup recorded at its end (§6.2): its peak once the live cgroup is gone.
@@ -235,7 +243,7 @@ export function withHubSnapshot(snapshot: MonitorSnapshot | undefined, submissio
   return {
     ...base, ...(activity !== undefined ? { activity } : {}), frameId: `${base.frameId}:hub:${submission.updatedAt}`, observedAt: now,
     ...(usage !== undefined ? { usage } : {}),
-    run: { ...withoutOutcome(base.run), ...(base.run.graph === undefined && request.graph !== undefined ? { graph: request.graph } : {}), ...(superseded !== undefined ? { status: submission.state } : {}), submissionId: submission.id, nextEligibleAt: submission.eligibleAt ?? null, blocker, ...(outcome !== null ? { outcome } : {}) },
+    run: { ...withoutOutcome(base.run), ...(base.run.graph === undefined && request.graph !== undefined ? { graph: request.graph } : {}), ...(superseded !== undefined ? { status: submission.state } : {}), submissionId: submission.id, nextEligibleAt: submission.eligibleAt ?? null, blocker, ...(outcome !== null ? { outcome } : {}), ...(approvals !== undefined ? { approvals } : {}) },
     sources: [
       ...base.sources.map((source) => {
         const marked = unavailable !== undefined && source.status === "available" ? { ...source, status: "stale" as const, detail: unavailable } : source;

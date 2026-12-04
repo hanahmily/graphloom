@@ -343,6 +343,13 @@ describe("wire validation", () => {
     expect(() => assertGraphDefinition(withPreference({ harnesses: ["pi"], required: "yes" }))).toThrow(/required must be a boolean/);
     expect(() => assertGraphDefinition(withPreference({ harnesses: ["pi"], select: "pi" }))).toThrow(/select is not a supervisor preference field/);
   });
+
+  it("accepts an approval input's required flag as a boolean, and nothing else", () => {
+    const withInputs = (inputs: unknown[]) => ({ ...helloDefinition, approvals: [{ id: "pick", inputs }] });
+    const parsed = assertGraphDefinition(withInputs([{ name: "side", pattern: "left|right", required: true }, { name: "note", required: false }, { name: "more" }]));
+    expect(parsed.approvals?.[0]?.inputs?.map((i) => i.required)).toEqual([true, false, undefined]);
+    expect(() => assertGraphDefinition(withInputs([{ name: "side", required: "yes" }]))).toThrow(/required must be boolean/);
+  });
 });
 
 describe("GraphDecision.evidence (#119)", () => {

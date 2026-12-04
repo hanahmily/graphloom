@@ -217,6 +217,24 @@ describe("configured CLI runner", () => {
     expect(await readdir(f.repo)).not.toContain("GREETING.txt");
   });
 
+  it("refuses, before running it, an agent job that is not readOnly on a harness that runs read-only jobs only", async () => {
+    const f = await fixture();
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(f.dir, "claude"));
+    const base = JSON.parse(await readFile(f.config, "utf8")) as Record<string, unknown>;
+    const runner = createCliRunner(parseRunnerConfig({ ...base, harnesses: ["claude-code", "codex"] }));
+    const job = (readOnly: boolean | undefined, harness: string) => ({
+      stageId: "decide", kind: "agent" as const, purpose: "review" as const, instruction: "unused", ...(readOnly !== undefined ? { readOnly } : {}),
+      executor: { id: "graphloom.coding-agent/run", version: "1" }, input: { assignment: "Rule on the point", harness },
+    });
+    const refusal = "agent job runs on harness codex, which runs read-only jobs only, but the job is not readOnly: set readOnly true for a job that changes nothing, or name a harness that writes (claude-code)";
+    expect(await runner.checkJob!(job(false, "codex"))).toBe(refusal);
+    expect(await runner.checkJob!(job(undefined, "codex"))).toBe(refusal);
+    expect(await runner.checkJob!(job(true, "codex"))).toBeUndefined();
+    expect(await runner.checkJob!(job(false, "claude-code"))).toBeUndefined();
+    const ran = await runner.runJob(job(false, "codex"), { runId: "direct", operationId: "op-1", generation: 1, worktreePath: f.repo, artifactDir: f.dir });
+    expect(ran).toMatchObject({ status: "failed", summary: refusal });
+  });
+
   it("runs each agent job on the harness it names, and refuses one the config does not enable", async () => {
     const f = await fixture();
     vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(f.dir, "claude"));

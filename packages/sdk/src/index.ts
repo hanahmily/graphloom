@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 export type * from "./hub.js";
-export { HUB_OUTCOME_SUMMARY_CHARS, HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT, RequestRefusedError } from "./hub.js";
+export { HUB_BLOCKER_BYTES, HUB_OBSERVATION_BYTES, HUB_STOP_BLOCKER_BYTES, hubStopBlocker, HUB_OUTCOME_SUMMARY_CHARS, HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT, RequestRefusedError, approvalCommands, clipLines, describeApproval } from "./hub.js";
 export type * from "./monitor.js";
 
 export type { TeardownTrigger } from "./types.js";

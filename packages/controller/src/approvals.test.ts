@@ -105,6 +105,36 @@ describe("approval decisions", () => {
     expect(approvalRefusal(state, { ...request, inputs: { finding: "F1", ruling: "maybe" } })).toMatch(/does not match the declared pattern/);
   });
 
+  it("refuses an approve that leaves out a required input, naming each with its pattern and description; a decline needs none", async () => {
+    const state = await stateWith(
+      [{ id: "pick", description: "Pick a side", inputs: [{ name: "item", pattern: "[A-Z][0-9]+", required: true, description: "The item the blocker names" }, { name: "side", pattern: "left|right", required: true }, { name: "note" }] }],
+      { stopClass: { by: "supervisor", retryable: true }, blocker: "the supervisor stopped" } as Partial<DurableRunState>,
+    );
+    const ask = (over: Partial<Parameters<typeof approvalRefusal>[1]>) => approvalRefusal(state, { approvalId: "pick", decision: "approve", ...over });
+    expect(ask({ inputs: { item: "A7" } })).toBe(
+      'approval "pick" needs input side: --input side=<left|right>; nothing was recorded (graphloom hub inspect <submission> or graphloom inspect <run> lists every input of a pending approval)',
+    );
+    expect(ask({})).toMatch(/needs inputs item, side: --input item=<\[A-Z\]\[0-9\]\+> \(The item the blocker names\); --input side=<left\|right>/);
+    // Complete: accepted on a retryable supervisor stop too (an approval answers any stop, core §17); the optional note may be left out.
+    expect(ask({ inputs: { item: "A7", side: "left" } })).toBeUndefined();
+    expect(ask({ inputs: { item: "A7", side: "up" } })).toMatch(/does not match the declared pattern left\|right/);
+    expect(approvalRefusal(state, { approvalId: "pick", decision: "decline", reason: "not now" })).toBeUndefined();
+  });
+
+  it("lists the declared approvals a stopped run's blocker names, as declared, for the operator's view", async () => {
+    const { pendingApprovals } = await import("./approvals.js");
+    const approvals = [
+      { id: "pick", description: "Pick a side", inputs: [{ name: "item", pattern: "[A-Z][0-9]+", required: true }, { name: "note", description: "Why" }] },
+      { id: "pick-more", inputs: [] },
+      { id: "publish" },
+    ];
+    const state = await stateWith(approvals, { blocker: "Decide.\nRule: graphloom hub resume s-1 --approve pick --input item=A7\nOr: graphloom hub resume s-1 --decline pick" });
+    expect(pendingApprovals(state)).toEqual([{ id: "pick", description: "Pick a side", inputs: [{ name: "item", pattern: "[A-Z][0-9]+", required: true }, { name: "note", description: "Why" }] }]);
+    expect(pendingApprovals({ ...state, blocker: "graphloom resume r1 --decline pick-more" })).toEqual([{ id: "pick-more", inputs: [] }]);
+    expect(pendingApprovals({ ...state, status: "running" } as DurableRunState)).toEqual([]);
+    expect(pendingApprovals({ ...state, blocker: "the budget is spent" })).toEqual([]);
+  });
+
   it("refuses a declared file that is missing, not a regular file, a link out of the worktree, or past 256 KiB together", async () => {
     const state = await stateWith([{ id: "p", files: ["a.md"] }]);
     await expect(applyApproval(state, { approvalId: "p", decision: "approve" })).rejects.toThrow(/does not exist/);

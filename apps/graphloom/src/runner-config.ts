@@ -29,6 +29,8 @@ export const RUNNER_SETUP_ENV: readonly string[] = [
 ];
 
 export type HarnessName = "claude-code" | "codex" | "pi";
+/** Harnesses whose agent jobs may write; Codex serves read-only jobs only (`executors/coding-agent/src/codex-harness.ts`). */
+export const WRITING_HARNESSES: readonly HarnessName[] = ["claude-code", "pi"];
 const HARNESS_NAMES: readonly HarnessName[] = ["claude-code", "codex", "pi"];
 
 /**

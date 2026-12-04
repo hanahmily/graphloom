@@ -48,8 +48,8 @@ import { skillsStatus, type SkillsStatus } from "./skills.js";
 
 export const HARNESS_ORDER: readonly HarnessName[] = ["claude-code", "codex", "pi"];
 export const HARNESS_LABEL: Readonly<Record<HarnessName, string>> = { "claude-code": "Claude Code", codex: "Codex", pi: "Pi" };
-/** Harnesses whose agent jobs may write; Codex serves read-only jobs only (`executors/coding-agent/src/codex-harness.ts`). */
-export const WRITING_HARNESSES: readonly HarnessName[] = ["claude-code", "pi"];
+/** Harnesses whose agent jobs may write (defined beside the runner config, whose agent router refuses a writing job on another). */
+export { WRITING_HARNESSES } from "./runner-config.js";
 /** The built-in supervisor order with no plugin preference (docs/design-supervisor-harnesses.md §7.3). */
 export const SUPERVISOR_ORDER: readonly HarnessName[] = ["pi", "claude-code", "codex"];
 /**

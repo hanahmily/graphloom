@@ -222,7 +222,7 @@ import { loopCandidates } from "./loop.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.27.0";
+export const GRAPH_VERSION = "0.28.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -404,8 +404,8 @@ export function definitionFor(profile: Profile): GraphDefinition {
         stageId: ARBITRATE_STAGE,
         description: "Rule on a design question the arbiter could not decide",
         inputs: [
-          { name: "finding", pattern: "[FI][0-9]+" },
-          { name: "ruling", pattern: "implementation-stands|review-stands" },
+          { name: "finding", pattern: "[FI][0-9]+", required: true, description: "The design point the blocker names (F<n> or I<n>)" },
+          { name: "ruling", pattern: "implementation-stands|review-stands", required: true, description: "Which design stands" },
           { name: "note", description: "The design basis, in a sentence or two" },
         ],
       },
@@ -1549,6 +1549,11 @@ function arbitrate(ctx: Context, view: RunView, issue: number, state: FixPrivate
   const run = arb.runs.at(-1);
   if (arb.approval !== undefined && (run === undefined || arb.approval.index > run.index)) {
     const a = arb.approval;
+    // An approve of this point with no ruling (one recorded before the approval declared its inputs required) answers
+    // nothing: the operator is asked again, told what was missing, rather than the validator failing on it forever.
+    if (a.decision === "approve" && a.finding === arb.point && a.ruling === undefined) {
+      return operatorStop(view, arb, point, `the operator's approval of ${DESIGN_RULING_APPROVAL} on ${issueIdOf(arb.point)} gives no ruling (--input ruling=review-stands or --input ruling=implementation-stands)`, undefined, [a.record.ref]);
+    }
     if (a.decision === "decline" || a.finding === arb.point) {
       return withPrivate(validate({ stageId: ARBITRATE_STAGE }, `validate the operator's ${a.decision === "decline" ? "decline of" : "ruling on"} ${issueIdOf(arb.point)}`), state);
     }
@@ -1651,21 +1656,22 @@ function arbiterDocuments(view: RunView, profile: Profile): ContextDocument[] {
 
 /**
  * The run waits for the operator: a final stop, lifted by the `design-ruling`
- * approval, whose blocker states the question, both cases with their
- * citations, and the two commands that answer it.
+ * approval, whose blocker states the question, the two commands that answer
+ * it, and both cases with their citations.
  */
 function operatorStop(view: RunView, arb: Arbitration, point: Finding | undefined, why: string, undecided?: Undecidable, refs: string[] = []): GraphDecision {
   const id = arb.point ?? point?.id ?? "F?";
   const cases = undecided ?? (point !== undefined ? pointCases(arb.ledger, point) : { question: `Does ${issueIdOf(id)} hold against the project's design?`, implementation: "", review: "" });
   // The run's own resume command: `graphloom hub resume <submission>` for a hub run, which `graphloom resume` refuses.
   const resume = view.resumeCommand ?? `graphloom resume ${view.runId}`;
+  // The commands come before the cases, so a view that bounds the blocker (the hub's) keeps them whole.
   const blocker = [
     `${why}. The design point is ${issueIdOf(id)}.`,
     `Question: ${clip(cases.question, 800)}`,
-    `The implementation's case: ${clip(cases.implementation, 1_200)}`,
-    `The review's case: ${clip(cases.review, 1_200)}`,
     `Rule on it: ${resume} --approve ${DESIGN_RULING_APPROVAL} --input finding=${id} --input ruling=review-stands --input note="…" (or ruling=implementation-stands)`,
     `Or leave it open, as an open design question in the pull request: ${resume} --decline ${DESIGN_RULING_APPROVAL} --reason "…"`,
+    `The implementation's case: ${clip(cases.implementation, 1_200)}`,
+    `The review's case: ${clip(cases.review, 1_200)}`,
   ].join("\n");
   return stop({ reason: "design ruling needs the operator", blocker, evidenceRefs: refs, retryable: false }, `wait for the operator's design ruling on ${issueIdOf(id)}`);
 }

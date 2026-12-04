@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import type { RunOutcome } from './types.js';
+import type { ApprovalDeclaration, RunOutcome } from './types.js';
 
 /** Read-only monitoring values. These are not controller observations or acceptance evidence. */
 export type MonitorPanelKind = 'overview' | 'topology' | 'stages' | 'jobs' | 'activity' | 'job' | 'usage' | 'output';
@@ -26,6 +26,11 @@ export interface MonitorRun {
   nextEligibleAt?: string | null;
   /** A succeeded run's plugin-defined outcome (`skipped`, say) and its result: the status reads `succeeded (<label>)`. */
   outcome?: RunOutcome | null;
+  /**
+   * The declared approvals a stopped run's blocker names, as their declarations say them: what
+   * `--approve <id> --input <name>=<value>` takes (each input's name, pattern, description, required flag).
+   */
+  approvals?: ApprovalDeclaration[];
 }
 
 export interface MonitorHub {

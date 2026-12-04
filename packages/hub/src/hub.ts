@@ -4,7 +4,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { mkdir, readFile } from "node:fs/promises";
-import { HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT, STOP_OUTCOME } from "@graphloom/sdk";
+import { HUB_OBSERVATION_BYTES, HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT, STOP_OUTCOME, hubStopBlocker } from "@graphloom/sdk";
 import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubLaunchWatchdog, HubWatchdogConfig, HubContinuation, HubKeyLookup, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubStatus, HubSubjectHolder, HubSubmission, RunOutcome } from "@graphloom/sdk";
 import { acquireHubLock } from "./lock.js";
 import { formatBytes, latestLaunchMemoryRecord, launchMemoryEnd, launchMemoryRecord, validLaunchMemory, type HubLaunchMemory } from "./memory.js";
@@ -717,8 +717,11 @@ export class Hub {
         const blocker = memoryEnd !== undefined ? `the launch was ${memoryEnd.kind === "limit" ? "killed: " : ""}${memoryEnd.text}; the run stops on: ${stop}` : stop;
         // A refused plugin update replaces the run's stop with the pin mismatch; the stop it
         // answered (an approval it waits on, say) is still in force, so both are shown.
-        s.blocker = (pluginRefused !== undefined
-          ? `plugin update refused: ${blocker.slice(0, 500)}${earlier && earlier !== blocker ? `; the run still stops on: ${earlier}` : ""}` : blocker).slice(0, 1024);
+        // The run's own stop is kept whole up to its bound, cut only at a line boundary, so a command
+        // the blocker names (an approval's, say) is never cut in the middle.
+        s.blocker = pluginRefused !== undefined
+          ? `plugin update refused: ${blocker.slice(0, 500)}${earlier && earlier !== blocker ? `; the run still stops on: ${earlier}` : ""}`.slice(0, 1024)
+          : hubStopBlocker(s.id, blocker);
         return;
       }
       const planned = interruptionId && continuation?.kind === "automatic" && continuation.cause === "service-interruption" && continuation.interruptionCommandId === interruptionId;
@@ -1004,7 +1007,9 @@ function validPluginBundle(value: unknown): value is { bundlePath: string; bundl
     && path.isAbsolute((value as { bundlePath: string }).bundlePath);
 }
 function validObservation(observation: HubObservation): boolean {
-  if (observation.protocolVersion !== 1 || !Number.isSafeInteger(observation.stateRevision) || observation.stateRevision < 0 || !Number.isSafeInteger(observation.progressRevision) || observation.progressRevision < 0 || !Number.isFinite(Date.parse(observation.observedAt)) || typeof observation.status !== "string" || Buffer.byteLength(JSON.stringify(observation)) > 4096) return false;
+  if (observation.protocolVersion !== 1 || !Number.isSafeInteger(observation.stateRevision) || observation.stateRevision < 0 || !Number.isSafeInteger(observation.progressRevision) || observation.progressRevision < 0 || !Number.isFinite(Date.parse(observation.observedAt)) || typeof observation.status !== "string" || Buffer.byteLength(JSON.stringify(observation)) > HUB_OBSERVATION_BYTES) return false;
+  if (observation.blocker !== undefined && typeof observation.blocker !== "string") return false;
+  if (observation.approvals !== undefined && !validApprovals(observation.approvals)) return false;
   const o = observation.outcome;
   if (o !== undefined && (observation.status !== "succeeded" || typeof o !== "object" || o === null || typeof o.label !== "string" || !STOP_OUTCOME.test(o.label) || typeof o.summary !== "string")) return false;
   const c = observation.continuation;
@@ -1014,6 +1019,19 @@ function validObservation(observation: HubObservation): boolean {
   if (c.kind === "operator") return operatorCauses.has(c.cause) && Array.isArray(c.evidenceRefs) && c.evidenceRefs.every((e) => typeof e === "string");
   if (c.kind === "automatic" && c.cause === "initialization-failed" && (observation.status !== "initialization-failed" || observation.stateRevision !== 0 || observation.progressRevision !== 0)) return false;
   return c.kind === "automatic" && automaticCauses.has(c.cause) && typeof c.fingerprint === "string" && c.fingerprint.length > 0 && c.fingerprint.length <= 512 && c.stateRevision === observation.stateRevision && (!c.notBefore || Number.isFinite(Date.parse(c.notBefore)));
+}
+
+/** The declared approvals an observation names: ids, inputs and texts as an SDK declaration has them. */
+function validApprovals(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length > 8) return false;
+  const text = (v: unknown) => v === undefined || (typeof v === "string" && v.length <= 1024);
+  return value.every((a) => a !== null && typeof a === "object" && typeof a.id === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(a.id)
+    && text(a.stageId) && text(a.description) && text(a.unavailable)
+    && (a.inputs === undefined || (Array.isArray(a.inputs) && a.inputs.length <= 8 && a.inputs.every((i: unknown) => {
+      const input = i as Record<string, unknown> | null;
+      return input !== null && typeof input === "object" && typeof input.name === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(input.name)
+        && text(input.description) && text(input.pattern) && (input.required === undefined || typeof input.required === "boolean");
+    }))));
 }
 
 /** Used under the controller lock immediately before managed side effects. */

@@ -85,7 +85,7 @@ const ACTION_TOOLS: Record<GraphLoomSupervisorAction, ActionTool> = {
   dispatch: {
     specKey: "job",
     description:
-      "Run one job for the current stage. You write its instruction for this trial. Work jobs need a writeScope. Executor graphloom.diagnose/run (kind command, purpose diagnostic, readOnly true) reads the run's own Docker containers and kind cluster where your shell cannot.",
+      "Run one job for the current stage. You write its instruction for this trial. Work jobs need a writeScope. A job that changes nothing sets readOnly true (a read-only harness such as codex runs only those). An agent job whose result the graph reads names the stage's result contract in resultSchema. Executor graphloom.diagnose/run (kind command, purpose diagnostic, readOnly true) reads the run's own Docker containers and kind cluster where your shell cannot.",
     spec: spec(
       {
         stageId: STRING,
@@ -105,6 +105,11 @@ const ACTION_TOOLS: Record<GraphLoomSupervisorAction, ActionTool> = {
           type: "string",
           description:
             "An operationId from agentSessions for this stage and dispatch key: the agent resumes that session with its earlier context. Omit to start fresh.",
+        },
+        resultSchema: {
+          type: "string",
+          description:
+            "For an agent job: the name of a result contract the plugin declared, as the graph's own job for this stage carries it (its evidence records it as resultSchema). The agent's result is then constrained to and validated against that contract, and the graph reads it as it reads its own job's. Without it the agent's final message is recorded only as text, which a graph expecting a contract cannot read.",
         },
       },
     ),
@@ -285,7 +290,7 @@ const JOB_PURPOSES = ["work", "check", "review", "repair", "diagnostic", "verify
 
 /** A dispatch's job as the controller reads it, for a refusal that teaches it. */
 export const DISPATCH_JOB_SHAPE =
-  '{"type": "dispatch", "job": {"stageId", "kind": "agent" | "command", "purpose": "work" | "check" | "review" | "repair" | "diagnostic", "instruction", "writeScope": [...] (work), "executor": {"id"} and "input" (a pinned executor), "continueFrom"?}}';
+  '{"type": "dispatch", "job": {"stageId", "kind": "agent" | "command", "purpose": "work" | "check" | "review" | "repair" | "diagnostic", "instruction", "writeScope": [...] (work), "readOnly"? (true for a job that changes nothing), "executor": {"id"} and "input" (a pinned executor), "resultSchema"? (an agent job: the stage\'s declared result contract), "continueFrom"?}}';
 
 /**
  * The fields every job carries, checked before anything reads them: without

@@ -187,7 +187,8 @@ export interface ApprovalDeclaration {
   /**
    * Named values the operator may give with `--approve <id> --input
    * <name>=<value>`, as data. The controller checks each against its
-   * declaration (declared name, `pattern`, `MAX_APPROVAL_INPUT_CHARS`), records
+   * declaration (declared name, `pattern`, `MAX_APPROVAL_INPUT_CHARS`, and that
+   * every `required` one is given), records
    * the values in the `operator-approval` evidence and never reads what one
    * means; the graph's `advance` does.
    */
@@ -202,6 +203,12 @@ export interface ApprovalInputDeclaration {
   description?: string;
   /** A regular expression the whole value must match (the controller anchors it); absent, any value of up to `MAX_APPROVAL_INPUT_CHARS`. */
   pattern?: string;
+  /**
+   * Set when an approve must give this input: `--approve <id>` without it is
+   * refused before anything is recorded, naming the missing inputs. Default
+   * false (the input is one the operator may give). A decline takes no inputs.
+   */
+  required?: boolean;
 }
 
 /** The supervisor harnesses a graph may name (docs/design-supervisor-harnesses.md §7.1). */

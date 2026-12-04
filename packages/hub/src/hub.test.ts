@@ -934,6 +934,35 @@ describe("operator commands and launch reports (campaign findings)", () => {
     expect(driver.logs[0]).toMatch(new RegExp(`^graphloom: run ${a.runId} waiting: the launch ended without reporting its end; the hub settled it; next attempt at `));
   });
 
+  it("keeps a long approval stop whole, with its declared approvals, and cuts one past its bound only at a line boundary", async () => {
+    const command = "Rule on it: graphloom hub resume s --approve pick --input item=A7 --input side=left";
+    const approvals = [{ id: "pick", inputs: [{ name: "item", pattern: "[A-Z][0-9]+", required: true }, { name: "note" }] }];
+    {
+      const { hub, driver } = await fixture(); const a = await accepted(hub); await hub.tick();
+      const blocker = [`Case one: ${"x".repeat(1200)}`, `Case two: ${"y".repeat(1200)}`, command].join("\n");
+      end(driver, hub.inspect(a.id), { ...waiting(blocker), approvals }, { outcome: "completed" }); await hub.tick();
+      // Well past the old 1024-character cut: the whole stop, its command intact.
+      expect(hub.inspect(a.id)).toMatchObject({ state: "blocked", blocker, observation: { approvals } });
+    }
+    {
+      const { hub, driver } = await fixture(); const a = await accepted(hub); await hub.tick();
+      const blocker = [command, ...Array.from({ length: 6 }, (_, i) => `Line ${i}: ${"z".repeat(990)}`), command].join("\n");
+      end(driver, hub.inspect(a.id), waiting(blocker), { outcome: "completed" }); await hub.tick();
+      const kept = hub.inspect(a.id).blocker!;
+      expect(Buffer.byteLength(kept)).toBeLessThanOrEqual(3072);
+      expect(kept.startsWith(`${command}\n`)).toBe(true);
+      expect(kept).toMatch(new RegExp(`\\nLine 1: z{990}\\n…\\(clipped; graphloom hub inspect ${a.id} shows the whole blocker\\)$`));
+      // The observation keeps the run's own (bounded) text; only the hub's copy is cut.
+      expect(hub.inspect(a.id).observation?.blocker).toBe(blocker);
+    }
+    {
+      // A runtime that sends more than the hub's observation bound is still refused.
+      const { hub, driver } = await fixture(); const a = await accepted(hub); await hub.tick();
+      end(driver, hub.inspect(a.id), waiting("w".repeat(9_000)), { outcome: "completed" }); await hub.tick();
+      expect(hub.inspect(a.id)).toMatchObject({ state: "blocked", blocker: "owning runtime returned an invalid continuation observation" });
+    }
+  });
+
   it("records no blocker for a succeeded submission, whatever its completion stop said", async () => {
     const { hub, driver } = await fixture(); const a = await accepted(hub); await hub.tick();
     end(driver, hub.inspect(a.id), { ...observation({ kind: "complete" }), blocker: "none" }); await hub.tick();

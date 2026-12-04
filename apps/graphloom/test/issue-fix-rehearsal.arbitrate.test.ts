@@ -3,7 +3,7 @@
 
 // The issue-fix rehearsal's Arbitrate scenarios (full tier; test/tiers.ts).
 
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { evaluateKeptRehearsal, rehearse, resumeRehearsal } from "../src/rehearsal.js";
@@ -85,6 +85,28 @@ describe.skipIf(GO === undefined)("graphloom rehearse (L1) of issue-fix's Arbitr
     // The verdict judges the answer's own expectation, and the run met it.
     const { report: verdict } = await evaluateKeptRehearsal(stateDir!, path.dirname(path.dirname(stateDir!)));
     expect(verdict.verdict, JSON.stringify({ blocker: verdict.blocker, convergence: verdict.convergence })).toBe("ready");
+  }, 300_000);
+
+  it("finishes arbitrate-operator from a supervisor's retryable stop that holds an approval with no ruling, once the operator approves completely", async () => {
+    const env = await rehearsal.ready();
+    let stateDir: string | undefined;
+    const report = await rehearse(env.taskPath, { commands: "run", scenario: "arbitrate-operator", keep: true, onRunCreated: ({ stateDir: dir }: { stateDir: string }) => void (stateDir = dir) } as Parameters<typeof rehearse>[1]);
+    expect(report.verdict).toBe("ready");
+    // The state a run reached before approvals declared their inputs required: an approve of the point with no ruling,
+    // then a supervisor stop that named no reason or blocker, retryable.
+    const file = path.join(stateDir!, "state.json");
+    const state = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown> & { evidence: Array<Record<string, unknown>>; evidenceSeq: number; generation: number; stateRevision: number };
+    state.evidenceSeq += 1;
+    state.evidence.push({ ref: `ev-g${state.generation}-${state.evidenceSeq}-0000beef`, kind: "other", generation: state.generation, payload: { type: "operator-approval", approvalId: "design-ruling", decision: "approve", files: [], inputs: { finding: "F1" }, operator: "maintainer", at: new Date().toISOString(), generation: state.generation } });
+    delete state.stopReason;
+    delete state.blocker;
+    state.stopClass = { by: "supervisor", retryable: true };
+    state.stateRevision += 1;
+    await writeFile(file, JSON.stringify(state));
+    const resumed = await resumeRehearsal(stateDir!, { approval: { approvalId: "design-ruling", decision: "approve", inputs: { finding: "F1", ruling: "implementation-stands", note: "The thread asks only that a running backup be reported as running." }, operator: "maintainer" } });
+    expect(resumed.status, JSON.stringify({ stopReason: resumed.stopReason, blocker: resumed.blocker })).toBe("succeeded");
+    const delivered = resumed.evidence.find((e) => (e.payload as { command?: { id?: string } } | undefined)?.command?.id === "deliver");
+    expect((delivered?.payload as { command: { report?: { text: string } } } | undefined)?.command.report?.text ?? "").toContain("**R1** on I1: `implementation-stands`, decided by the operator (maintainer)");
   }, 300_000);
 
   // Each answer the blocker names (docs/design-issue-fix-graph.md, "Leaving Arbitrate"): the scenario scripts the leave

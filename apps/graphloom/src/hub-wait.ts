@@ -13,6 +13,7 @@ import { stripVTControlCharacters } from "node:util";
 import { HubHttpError, hubRequest } from "./hub-client.js";
 import type { HubAckReply, HubEvent, HubInboxReply, HubWaitReply, HubWaitUntil } from "./hub-events.js";
 import { HUB_WAIT_UNTIL } from "./hub-events.js";
+import { describeApproval } from "@graphloom/sdk";
 
 /** `hub wait`'s exit when `--timeout` passed with nothing matching: distinct from an event (0) and an error (1). */
 export const HUB_WAIT_TIMEOUT_EXIT = 3;
@@ -84,6 +85,7 @@ function safe(value: string): string { return stripVTControlCharacters(value).re
 /** An event as a person reads it: one line, then each next command. */
 export function formatEvent(event: HubEvent): string {
   return [`[${event.severity}] ${event.id} ${event.at} ${event.type}: ${safe(event.message).replace(/\s+/g, " ").trim()}${event.ackedAt !== undefined ? ` (acknowledged ${event.ackedAt})` : ""}`,
+    ...(event.approvals ?? []).flatMap((approval) => describeApproval(approval).map((text) => `  ${safe(text)}`)),
     ...event.next.map((command) => `  next: ${safe(command)}`)].join("\n");
 }
 
