@@ -73,10 +73,9 @@ request: "Fix acme/widgets#42."                   # what to do; issue-fix names 
   `$(graphloom version --root)/examples/issue-fix-banyandb-task.yaml`.
 - issue-fix first reads the issue and its pull requests from GitHub (Triage).
   An issue that is closed, or that a pull request (open, merged or closed)
-  already closes (closing keyword, GitHub's closing reference, or head branch
-  `fix/<issue>`; a mere mention does not), ends the run as
-  `succeeded (skipped)` with a `skipped (nothing delivered): ...` result and no
-  agent work: report that as the result, neither a failure nor a delivery. To
+  already closes (a closing keyword or reference, or head branch
+  `fix/<issue>`), ends the run as `succeeded (skipped)` with no agent work:
+  report that as the result, neither a failure nor a delivery. To
   run it anyway, only on the user's word, add a line of its own to the
   request: `ignorePullRequests: [37]` (those pull requests did not fix it) or
   `force: true`.
@@ -160,9 +159,8 @@ Each then goes through sections 2 to 5 like any task. When a
 `pr-design-review` run completes, relay its result line from `graphloom
 inspect` as it is. A clean design review posts nothing and its result names
 the next command (`Next: graphloom task new pr-review …`); tell the user, and
-start that `pr-review` task only when the user asks for it. A clean design
-review is never a reason to start the PR review by yourself. A design review
-with open items names no next command: it posted them on the pull request.
+start that `pr-review` task only when the user asks for it, never by
+yourself. A design review with open items posted them on the pull request.
 
 ## 2. Check before spending
 
@@ -243,7 +241,7 @@ Read it from `.graphloom-watch/run.log` (retry for a few seconds; intake and
 the environment checks come first). If the log ends with an error and no such
 line, the run never started: show the error and stop here.
 
-Confirm it is alive from durable state:
+Confirm it is alive:
 
 ```sh
 graphloom wait <stateDir> --until progress --timeout 30s --json
@@ -255,10 +253,13 @@ died (see graphloom-triage).
 ## 5. Listen
 
 Listen with one blocking command, never a polling loop, heartbeat or timed
-wake-up (graphloom-watch has the full rules):
+wake-up (graphloom-watch has the full rules). A first wait starts at "now",
+so read the inbox once first (handle any event in it) and start the first wait
+from its JSON `cursor`; later waits drop `--since`:
 
 ```sh
-graphloom hub wait --submission <s> --until done --timeout 9m
+graphloom hub inbox --submission <s> --done --json
+graphloom hub wait --submission <s> --until done --since <cursor> --timeout 9m
 ```
 
 For a detached run outside the hub, record the state directory in

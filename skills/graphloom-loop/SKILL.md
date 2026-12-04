@@ -133,10 +133,13 @@ tick); the rest follow, tick by tick.
 ## 5. Listen
 
 Once something was started (or the loop is live), listen to the loop; its
-runs' events are in its scope:
+runs' events are in its scope. A first wait starts at "now", so read the
+loop's inbox once first (handle any event in it, section 6) and start the
+first wait from its JSON `cursor`; later waits drop `--since`:
 
 ```sh
-graphloom hub wait --loop <name> --until attention --timeout 9m
+graphloom hub inbox --loop <name> --json
+graphloom hub wait --loop <name> --until attention --since <cursor> --timeout 9m
 ```
 
 It blocks in the hub and exits 0 with the event, 3 with `nothing yet` at the

@@ -48,8 +48,12 @@ a rehearsal) is an `info` event: `--until done` adds it, so listening to one
 submission ends whenever it does.
 `--loop` and `--submission` repeat. Without `--since` each wait resumes where
 the last wait on the same scope and `--until` ended (the cursor is kept per
-scope), so an event between two waits is printed by the second; a first wait
-starts now, and `graphloom hub inbox` lists what came before.
+scope), so an event between two waits is printed by the second. A first wait
+on a scope starts now, so an event raised between submitting (or a tick) and
+that wait would be missed: before the first wait, read the scope's inbox once
+with `--json` (`graphloom hub inbox --submission <s> --done --json`), handle
+any event in it, and pass its `cursor` to the first wait as `--since
+<cursor>`.
 
 Exit 0: events were printed. Exit 3: `nothing yet` at `--timeout`. Exit 1:
 the hub is unreachable or refused: show the error, and `graphloom hub status`

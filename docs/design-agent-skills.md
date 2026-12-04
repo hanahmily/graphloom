@@ -129,7 +129,11 @@ use two commands ([run hub §8.1](design-run-hub.md#81-events-waiting-and-the-in
   `graphloom hub wait --loop <name> --until attention` for a loop and every
   run it starts. It exits 0 with an event, 3 with `nothing yet` at
   `--timeout`, and keeps its cursor per scope, so an event between two waits
-  is not lost. No polling loop, heartbeat, timed wake-up or stage-move
+  is not lost. A first wait on a scope starts at the current position, so
+  before it the skill reads the scope's inbox once with `--json`, handles any
+  event already there, and starts the first wait from the reply's `cursor`
+  (`--since`): an event raised between the submit (or tick) and the wait is
+  never missed. No polling loop, heartbeat, timed wake-up or stage-move
   chatter.
 - **How each agent runs it.** An agent whose background commands re-invoke it
   on exit (Claude Code) runs it in the background, with the command's time
