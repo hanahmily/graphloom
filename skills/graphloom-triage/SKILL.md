@@ -1,6 +1,6 @@
 ---
 name: graphloom-triage
-description: Diagnose a stopped GraphLoom run before anything else. Reads graphloom inspect, graphloom stats, the stop reason and class, the cited evidence, supervisor episodes and remedies; finds the cause first; only then proposes how to resume (--reconciled after reconciling ambiguous effects, --recheck after an environment fix, --update-executors or --update-plugin, --upgrade, --supervisor) and confirms with the user before resuming. For a hub submission it also reads the hub state (blocked reasons, spent retry allowance, launch failures, initialization-failed) and resumes through graphloom hub resume. Never resets or raises budgets reflexively; when the cause is a GraphLoom or plugin bug, fixes the real bug instead of routing around the stuck run. Never answers a question the run asks the user, and changes nothing without a yes. Use when the user asks why a run stopped, failed, or its controller died.
+description: Diagnose a stopped GraphLoom run before anything else. Reads graphloom inspect, graphloom stats, the stop reason and class, the cited evidence, supervisor episodes and remedies; finds the cause first; only then proposes how to resume (--reconciled after reconciling ambiguous effects, --recheck after an environment fix, --update-executors or --update-plugin, --upgrade, --supervisor) and confirms with the user before resuming. For a hub submission it also reads the hub state and its inbox events (blocked reasons, spent retry allowance, launch failures, initialization-failed) and resumes through graphloom hub resume. Never resets or raises budgets reflexively; when the cause is a GraphLoom or plugin bug, fixes the real bug instead of routing around the stuck run. Never answers a question the run asks the user, and changes nothing without a yes. Use when the user asks why a run stopped, failed, or its controller died.
 ---
 
 # Triage a stopped run
@@ -10,7 +10,8 @@ Diagnose first. A resume is a decision the user makes once the cause is known.
 ## Hard rules
 
 - **Only when the user asks.** Triage runs when the user asks why a run
-  stopped; graphloom-run and graphloom-watch never start it on their own.
+  stopped; graphloom-run, graphloom-loop and graphloom-watch never start it on
+  their own.
 - **A question the run asks is the user's.** A stop that asks for a decision
   (a graph's own stop such as `needs maintainer decision`, a declared
   approval, or a supervisor stop's `openQuestion`) is answered by the user.
@@ -38,7 +39,8 @@ Diagnose first. A resume is a decision the user makes once the cause is known.
 - Never print or ask for a token or secret.
 - Read run state only through `graphloom inspect`, `graphloom stats` and
   `graphloom wait`, and a hub submission's through `graphloom hub status`,
-  `graphloom hub list`, `graphloom hub inspect` and `graphloom hub logs`;
+  `graphloom hub list`, `graphloom hub inspect`, `graphloom hub inbox` and
+  `graphloom hub logs`;
   never edit `state.json` or the hub's `scheduler.json`.
 - Use only commands and flags `graphloom --help` lists.
 - Never decide liveness with `pgrep`/`ps`: use `graphloom wait`.
@@ -79,13 +81,19 @@ state directory is `~/.local/state/graphloom/hub/runs/<runId>`) has a second
 layer of state: the hub's. Read it as well as the run's:
 
 ```sh
+graphloom hub inbox --submission <submission>
 graphloom hub inspect <submission>
 graphloom hub list --json | jq '.submissions[] | select(.id == "<submission>") | {state, blocker, eligibleAt, automaticResumes, failureRepeats, retry, retryStartedAt, launch, observation}'
 graphloom hub logs <submission>
 ```
 
-(The `jq` line reads one submission's full record; `hub list` has no
-filter by submission id.)
+`hub inbox` lists the submission's unacknowledged events (blocked, failed,
+canceled, killed for memory), each with its `next` commands: the blocker in
+the hub's words and the resume it names, a starting point, not the diagnosis.
+`hub inspect` (overview: status, `Blocker`, `Next eligible`) is the stopped
+submission's current state. The `jq` line reads its full record (`hub list`
+has no filter by submission id). A loop's run that stopped badly also holds
+its loop (`graphloom loop status <name>`); releasing it is graphloom-loop's.
 
 | Hub says | Cause | What to check |
 |---|---|---|
@@ -171,5 +179,6 @@ with `rm -f .graphloom-watch/stopped` first and the same `on-stop.sh`), never as
 an agent tool's background command: its time limit would stop the run as an
 `operator stop`. Then hand back to graphloom-watch. A hub resume is not
 started detached: run `graphloom hub resume <submission> ...` once (it
-returns at once with the accepted command), then hand back to
-graphloom-watch section 4.
+returns at once with the accepted command), acknowledge the event that
+reported the stop (`graphloom hub inbox --ack <event-id>`), then listen again
+as graphloom-watch says.

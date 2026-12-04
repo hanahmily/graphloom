@@ -1,6 +1,6 @@
 ---
 name: graphloom-hub
-description: Drive GraphLoom runs through the run hub, the operator's systemd user service that queues submissions under a concurrency limit and continues them automatically. Checks the hub is reachable (never starts it), submits a checked task with graphloom hub submit, submits rehearsals (hub submit --rehearsal) that exercise the hub on stand-ins with no model calls, reports status with hub list and hub inspect panels, pauses, cancels, resumes (with --approve, --decline, --answer, --reconciled, --recheck, --update-plugin, --upgrade remedies the user chose), reads launch logs, sets the concurrency limit, archives finished submissions, purges archived run files, and searches past and archived submissions with hub list filters. Every control action only on the user's yes; never diagnoses, fixes or answers a run's questions. Use when the user wants to submit, check, stop, resume or find runs on the hub.
+description: Drive GraphLoom runs through the run hub, the operator's systemd user service that queues submissions under a concurrency limit and continues them automatically. Checks the hub is reachable (never starts it), submits a checked task with graphloom hub submit (and rehearsals with --rehearsal), reports status with hub list and hub inspect panels, reads the events that need the user (hub inbox, one hub wait) and acknowledges them, pauses, cancels, resumes (with --approve, --decline, --answer, --reconciled, --recheck, --update-plugin, --upgrade remedies the user chose), reads launch logs, sets the concurrency limit, archives and purges, searches past submissions with hub list filters, and runs one-shot loop commands (status, decisions, tick, release, unpark, enable, disable). Every control action only on the user's yes; never diagnoses, fixes or answers a run's questions. Use when the user wants to submit, check, stop, resume or find runs on the hub.
 ---
 
 # Drive runs through the GraphLoom hub
@@ -19,8 +19,9 @@ Every `graphloom hub` command talks to it over a Unix socket
   `systemctl --user start|stop|restart`: it is the operator's service; when
   unreachable, say so and give the operator the command (section 1).
 - **Control only on a yes.** `hub submit`, `hub pause`, `hub cancel`,
-  `hub resume`, `hub limit`, `hub policy`, `hub archive` and `hub purge`
-  change what runs. Show the exact command and run it only after the user
+  `hub resume`, `hub limit`, `hub policy`, `hub archive`, `hub purge`,
+  `hub inbox --ack` and the loop commands other than `status`, `decisions`
+  and `tick --dry-run` change what runs or what is pending. Show the exact command and run it only after the user
   says yes to it. `hub cancel` and `hub purge` cannot be undone. `hub limit`
   affects every queued run.
 - **Report; never diagnose, fix or answer.** On a blocked, failed or paused
@@ -33,7 +34,7 @@ Every `graphloom hub` command talks to it over a Unix socket
 - Ask before anything outward-facing (push, pull request, issue, release).
 - Never print or ask for a token or secret. A hub run gets its tokens from
   the hub service's environment, not from your shell.
-- Read run state only through `graphloom hub status|list|inspect`,
+- Read run state only through `graphloom hub status|list|inspect|inbox|wait`,
   `graphloom inspect`, `graphloom stats` and `graphloom wait`;
   never edit `state.json` or the hub's `scheduler.json`.
 - Use only commands and flags `graphloom --help` and `graphloom hub --help` list.
@@ -46,13 +47,10 @@ Every `graphloom hub` command talks to it over a Unix socket
 graphloom hub status
 ```
 
-Exit 0: the hub answers with no fault: `Hub <id> · healthy`, its GraphLoom
-version, socket, `Limit <n> · occupied <n>/<limit> · queued <n>`, per-state
-counts. Quote any `Retention error:`, `Monitoring error:` or `Archive index
-error:` line; the hub still admits work. `Installed: GraphLoom <v> is current,
-the hub runs <old>`: the operator's `graphloom hub service --refresh` is due.
-`Restart pending ...`: it restarts on the new version once running launches
-finish. Quote either.
+Exit 0: the hub answers with no fault: `Hub <id> · healthy`, version,
+`Limit <n> · occupied <n>/<limit> · queued <n>`, per-state counts. Quote any
+`... error:`, `Installed: ...` (the operator's `graphloom hub service
+--refresh` is due), `Restart pending ...` or `Loop held:` line.
 
 Exit 3: the hub is `FAULTED` (persistence or reconciliation, `Fault: ...`) or
 shutting down, and admits nothing new until the operator fixes it; quote it.
@@ -66,11 +64,8 @@ systemctl --user start graphloom-hub.service
 ```
 
 (`journalctl --user -u graphloom-hub.service` says why it stopped).
-Meanwhile a run can start directly with
-graphloom-run, outside the hub's limit; the user chooses.
-
-`graphloom hub status --json`: `reachable`, `healthy` (and `version`,
-`counts`, `fault`).
+Meanwhile a run can start directly with graphloom-run; the user chooses.
+`--json` gives `reachable` and `healthy`.
 
 ## 2. Submit a run
 
@@ -105,44 +100,33 @@ printf '%s\n' <submission-id> > .graphloom-watch/submission
 First the hub runs that doctor for the task (**preflight**): a failing check
 refuses the submission (exit 1, `preflight refused ...`, each check with its
 `fix:`), queuing nothing; quote it as above. `--no-preflight` only when the
-user asks. Warnings pass; a rehearsal is checked only for what its stand-ins
-do not replace.
-stderr prints `submission key: <key>`; stdout is the submission as JSON
-(`id`, `runId`, `state`, `queueSequence`). After a lost reply, rerun with the
+user asks. stdout is the submission as JSON (`id`, `runId`, `state`). After a lost reply, rerun with the
 same key: the same task returns the same submission; another task with it is
 refused. Without `--key` every submit is a new run. For an issue add
 `--subject github:<owner>/<repo>#<n>`, as loops do: while another submission
 holds it the hub refuses, naming it; report that (`--force-subject` only on a
 yes). Inputs are captured at submission; later edits change nothing.
 
-**Hand over** to graphloom-watch, which watches hub submissions too. The run's
-state directory is `~/.local/state/graphloom/hub/runs/<runId>`
-(`$XDG_STATE_HOME` or the hub config's `directory` moves it).
+**Listen** as graphloom-watch says (`graphloom hub wait --submission <s>
+--until done`). The run's state directory is
+`~/.local/state/graphloom/hub/runs/<runId>` (`$XDG_STATE_HOME` or the hub
+config's `directory` moves it).
 
 ### 2.1 Rehearse through the hub
 
 To exercise the hub or a graph's journey with no model call, submit a
-**rehearsal** (on a yes), queued and run like any submission on
-`graphloom rehearse`'s stand-ins.
+**rehearsal** (on a yes), queued and run on `graphloom rehearse`'s stand-ins:
 
 ```sh
 graphloom hub submit task.yaml --rehearsal --scenario operator --commands stub --offline
 ```
 
-`--scenario`, `--commands`, `--offline` and `--stop-at <stage>` need
-`--rehearsal`. Its key is scoped apart (`rehearsal:<key>`); it takes a slot.
-`hub list` marks it `[rehearsal <scenario>: <verdict>]`; `hub list --json` has
-the verdict and each B-check under `rehearsals`. Report it; for `not-ready`
-quote the blocker. An approval stop blocks it as a real run (section 6).
-
-`--offline` asks no GitHub: shipped scenarios replay recorded reads.
-issue-fix's are for `--commands run` (checks read real test output) on a task
-naming the issue they replay; the review graphs' stop at Publish with
-`posting not enabled` (a rehearsal never posts).
-`--stop-at <stage>` (id or name) stops once that stage is accepted, as
-`graphloom rehearse --stop-at` does: the verdict is the stop's (`ready` when
-it stopped there), the submission shows `blocked`, and a plain `hub resume` on
-a yes continues it on the stand-ins.
+`--scenario`, `--commands`, `--offline` (no GitHub: recorded reads) and
+`--stop-at <stage>` need `--rehearsal`. Its key is scoped apart; it takes a
+slot. `hub list` marks it `[rehearsal <scenario>: <verdict>]`; quote the
+blocker of a `not-ready`. A rehearsal never posts. `--stop-at` stops once that
+stage is accepted (`blocked`, verdict `ready`); a plain `hub resume` on a yes
+continues it on the stand-ins.
 
 ## 3. Status
 
@@ -170,11 +154,10 @@ graphloom hub inspect <submission> --panel output --job <operation-id>
 graph, stage and attempt, `Blocker`, `Next eligible`, slots);
 `topology`: live path and declared graph; `stages`, `jobs`: progress; `usage`:
 budgets, model calls, tokens, CPU/memory; `activity`: recent events; `job`,
-`output`: one job (`--job`, an operation id from `jobs`). `--format text`
-(default) is for you; in chat `--format markdown` (`--chat-renderer katex`
-only when the user asked and their host renders it); `--format json` for
-`jq`. A truncated panel names the `--cursor <cursor>` or `--page-size <n>`
-that continues it. `hub list`'s line is usually enough; open panels on request.
+`output`: one job (`--job`, an operation id from `jobs`). In chat use
+`--format markdown`; `--format json` for `jq`. A truncated panel names the
+`--cursor <cursor>` that continues it. `hub list`'s line is usually enough;
+open panels on request.
 
 `graphloom hub watch [<submission>]` is the user's live view and never exits:
 suggest it. One snapshot: `graphloom hub watch <submission> --once --plain`.
@@ -262,9 +245,8 @@ graphloom hub policy <submission> --automatic false
 ```
 
 A blocker `memory limit reached (<limit>)`: the launch hit `launchMemoryMax`
-(retried once); `--panel usage` shows peak vs limit; `hub status`'s `Recorded
-launch peaks:` line the highest and how many came within 80%. Raising it in
-`hub.json` is the operator's.
+(retried once); `--panel usage` shows peak vs limit. Raising it in `hub.json`
+is the operator's.
 
 ## 7. Concurrency limit
 
@@ -284,9 +266,7 @@ graphloom hub archive <submission>
 
 Only a `succeeded`, `failed` or `canceled` submission whose run has drained.
 It leaves `hub list`'s queue; run state, worktree and branch stay; its key
-stays reserved (the same task returns the archived result). The archive index keeps a compact entry (ids, key, graph, repository,
-request line, times, final state, state directory, blocker) that
-`hub list --archived` searches. `graphloom hub purge <submission>` (or
+stays reserved; `hub list --archived` still finds it. `graphloom hub purge <submission>` (or
 `--archived` with list filters, `--before <iso|duration>`; `--dry-run` first)
 deletes its run directory, worktree and branch, keeping the entry marked
 purged.
@@ -308,21 +288,56 @@ graphloom hub list --graph issue-fix --grep "flaky test" --archived
 | `--graph <id>` | The task's graph |
 | `--repo <path-or-text>` | A path (starting with `/`, `.` or `~`) is the exact repository; other text is part of its path |
 | `--key <text>` | Part of the idempotency key |
-| `--since`, `--until` | Accepted at or after / at or before an ISO time, or a duration ago (`90s`, `10m`, `2h`, `3d`, `1w`) |
-| `--grep <text>` | Text in the request or the blocker, any case (an archived entry keeps only the request's first line) |
-| `--limit <n>` | The newest `n` matches; the header says `<n> of <total>` |
+| `--since`, `--until` | An ISO time, or a duration ago (`2h`, `3d`, `1w`) |
+| `--grep <text>` | Text in the request or the blocker, any case |
+| `--limit <n>` | The newest `n` matches |
 
-Each line: `<acceptedAt>  <submission>  <state>  <runId>  <graph>  <request
-first line>`, then any `blocker: ...`. `--json`: `submissions` (full records),
-`summaries` (graph, request line), `archived` (index entries with `stateDir`),
-`matched`. Use `jq` on it only for a field the flags miss (e.g.
-`automaticResumes`, `launch.failure`):
+`--json` has the full records (`submissions`, `archived` with `stateDir`);
+use `jq` only for a field the flags miss:
 
 ```sh
 graphloom hub list --state blocked --json | jq '.submissions[] | {id, automaticResumes, failureRepeats, launch}'
 ```
 
-One run's history, also for a run missing from the index: `graphloom inspect
-<runId>` and `graphloom stats <runId>`; a bare run id is found under the
-hub's runs (`~/.local/state/graphloom/hub/runs`, an archived entry's
-`stateDir`) when the repository's own state root does not hold it.
+One run's history: `graphloom inspect <runId>` and `graphloom stats <runId>`
+(a bare run id is found under the hub's runs).
+
+## 10. Events and loops
+
+The hub keeps a durable event log; each event has an id, a severity
+(`attention` waits for the user) and `next`, the exact commands to run next.
+
+```sh
+graphloom hub inbox
+graphloom hub inbox --loop <name> --submission <s> --done
+graphloom hub inbox --ack <event-id>
+graphloom hub wait --submission <s> --until done --timeout 9m
+```
+
+`hub inbox` lists the unacknowledged attention events, oldest first (`--done`
+adds the `info` successes with nothing to deliver: skipped, no repository, a
+rehearsal); relay each with its `next`. `--ack <id>...` (`--ack-all` for a
+scope) marks them seen for every session, changing no run; ack once the user
+has decided. `hub wait` blocks until an event in
+scope arrives (exit 0), or `nothing yet` at `--timeout` (exit 3); listening
+with it is graphloom-watch's.
+
+One-shot loop reads, and actions on a yes (graphloom-loop explains a loop's
+selection and listens to it):
+
+```sh
+graphloom loop status <name>
+graphloom loop decisions <name> --limit 5
+graphloom loop tick <name> --dry-run
+graphloom loop tick <name>
+graphloom loop release <name>
+graphloom loop unpark <name> <subject>
+graphloom loop enable <name> --dry-run
+graphloom loop disable <name>
+```
+
+`tick --dry-run` writes and submits nothing; a live `tick` needs the loop
+enabled live (`loop enable <name>`). `release` lifts a hold (stop the line)
+once the user dealt with the run that caused it; `unpark` lets the loop run a
+subject again under a new generation. `loop disable --all` stops every loop
+starting runs; running ones go on.

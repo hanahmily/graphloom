@@ -1,10 +1,11 @@
 # Agent skills: driving GraphLoom from a coding agent
 
 Status: implemented (skills, `wait --until progress`, `graphloom watch`, `graphloom skills`,
-the `graphloom-hub` skill and hub-aware run, watch and triage, §1.1).
+the `graphloom-hub` skill and hub-aware run, watch and triage, §1.1, the
+`graphloom-loop` skill and listening with `hub wait` and `hub inbox`, §1.2).
 
 An operator often drives GraphLoom from an interactive coding agent (Claude
-Code, Codex or opencode) rather than by hand: set the machine up, shape a
+Code, Codex, Cursor or opencode) rather than by hand: set the machine up, shape a
 request into an issue, start a run, watch it for hours, diagnose a stop, check
 the delivered branch. This design ships that knowledge as agent skills, adds the CLI
 features watching needs (`graphloom wait --until progress`, and `graphloom watch` on top of it), and distributes the
@@ -20,10 +21,11 @@ repository holds them in top-level [`skills/`](../skills):
 |---|---|
 | `graphloom-setup` | `graphloom doctor`, explains each warn/fail, runs the `fix:` commands with the user's consent, then `graphloom setup`; supervisor routes per vendor |
 | `graphloom-issue` | Shapes a requirement into an issue one run handles well: one deliverable PR, acceptance criteria, context documents (issue-fix `issues.context`), split or merged to size; the private-tracker option (`pullRequest.reference`) |
-| `graphloom-run` | Refuses a request with unfilled placeholders, checks the checkout against the upstream default branch (asks before using a fresh base), writes `task.yaml`, `graphloom check`, starts the run fully detached (`setsid nohup`, in every agent: a tool's background-command time limit would otherwise stop it as an `operator stop`) with an `--on-stop` marker file and the repository's pinned toolchain on `PATH`, hands off to watch (inside a HAPI session, to a detached `graphloom watch` and ends its turn) |
-| `graphloom-watch` | A thin wrapper around `graphloom watch` (§2.1): Claude Code runs it as a background command and re-arms; Codex and opencode, which have no background-command notifications, loop in the foreground with `--timeout 9m` and re-arm silently on exit 2. Relays a move or heartbeat in one or two lines; on attention reports and asks the user; follows the last line of a `[graphloom watch]` message a HAPI watcher sends |
+| `graphloom-run` | Refuses a request with unfilled placeholders, checks the checkout against the upstream default branch (asks before using a fresh base), writes `task.yaml`, `graphloom check`, submits to the hub (`--subject` for an issue) and listens with `hub wait --submission <s> --until done` (§1.2); without a reachable hub starts the run fully detached (`setsid nohup`, in every agent: a tool's background-command time limit would otherwise stop it as an `operator stop`) with an `--on-stop` marker file and the repository's pinned toolchain on `PATH`, and listens with `graphloom watch` |
+| `graphloom-loop` | "Run issue N", "run my ready issues", "start the loop": reads `loop status`, explains the selection (the issue-fix profile's `loop` section: assignee, labels, `skipBlocked`, `skipUmbrellas`, strict milestone order; the loop's own skips and limits) and why an issue is or is not picked (`loop tick --dry-run`, `loop decisions`), assigns an issue with `gh issue edit --add-assignee` and enables the loop live only on a yes, ticks to start now, then listens with `hub wait --loop <name>`; handles a blocked run (the user's answer), a success (graphloom-deliver), a held loop (`loop release` after the user decided, `loop unpark`) and a blocked tick (`loop add --replace`, `hub doctor`) |
+| `graphloom-watch` | The listening rules (§1.2): `hub wait` for a submission, a loop or the hub; `hub inbox` once for "check GraphLoom"; on an event relays it with its `next`, proposes one step, acts on a yes, acknowledges it with `hub inbox --ack`, listens again. `graphloom watch` (§2.1) only for a detached run outside the hub, with the same background/foreground rule |
 | `graphloom-triage` | A stopped run the user asks about: diagnose the cause from `inspect`, `stats` and evidence first, then choose the resume form with the user |
-| `graphloom-hub` | Drives the [run hub](design-run-hub.md) (§1.1): checks it is reachable (never starts it), submits a checked task, reports status with `hub list` and `hub inspect` panels, pauses, cancels, resumes with the remedies the user chose, reads launch logs, sets the concurrency limit, archives, purges archived run files (`hub purge`), and searches past submissions with `hub list` filters (`--state`, `--repo`, `--grep`, `--since`, `--archived`, ...) |
+| `graphloom-hub` | Drives the [run hub](design-run-hub.md) (§1.1): checks it is reachable (never starts it), submits a checked task, reports status with `hub list` and `hub inspect` panels, pauses, cancels, resumes with the remedies the user chose, reads launch logs, sets the concurrency limit, archives, purges archived run files (`hub purge`), searches past submissions with `hub list` filters (`--state`, `--repo`, `--grep`, `--since`, `--archived`, ...), reads and acknowledges events (`hub inbox`, `--ack`), and runs one-shot loop commands (`status`, `decisions`, `tick`, `release`, `unpark`, `enable`, `disable`) on a yes |
 | `graphloom-deliver` | Verifies the delivered branch (commit message, PR body, required sections), rebases onto a newer upstream base only on the user's yes, then runs the repository's checks once on a clean copy of the tree to push (helper files kept outside it), then pushes or opens the PR only with explicit approval |
 
 `graphloom-run` prepares the task with `graphloom task new`
@@ -95,28 +97,63 @@ not, names the operator's `systemctl --user start` for the user.
   starts the run detached (`setsid nohup`) as before when the hub is
   unreachable or faulted, or when the run needs a `PATH` prefix or an
   exported token only the user's shell has. A hub submission records its id
-  in `.graphloom-watch/submission`.
-- **`graphloom-watch`** keeps `graphloom watch` for wake-ups (the hub stores
-  no chat destinations). A stopped hub run may be one the hub continues by
-  itself (`waiting` after a cooldown or transient failure, `queued`), and
-  `graphloom watch` returns at once while a run is not running, so for a hub
-  submission a small helper polls `hub list --json` (bounded, one minute
-  apart) while the submission is `queued`, `starting`, `exiting`, `stopping` or
-  `waiting`, then re-arms `graphloom watch` when the run works again, or
-  raises an attention for `paused`, `blocked`, `failed`, `canceled` or
-  `succeeded`, a hub `fault`, a blocker on a launch that still holds its
-  slot (unverified drainage), or a `graphloom watch` error. Inside a HAPI session one detached loop does both, keeps
-  waiting for as long as the hub keeps the submission queued or waiting, and
-  messages the session. `hub watch` is a live view that never exits; the skill leaves
-  it to the user's terminal.
+  in `.graphloom-watch/submission` and is listened to with `hub wait` (§1.2).
+- **`graphloom-watch`** listens to a hub submission with `hub wait` (§1.2),
+  which knows which stops the hub continues by itself: a submission that is
+  `waiting` or `queued` raises no attention event. `hub watch` is a live view
+  that never exits; the skill leaves it to the user's terminal. (Before
+  `hub wait` the skill polled `hub list --json` while a submission was queued
+  or waiting and re-armed `graphloom watch` per launch, with a separate
+  detached loop for HAPI sessions; both are gone.)
 - **`graphloom-triage`** also reads the hub's state for a hub submission: the
   blocker, a spent retry allowance or repeated failure fingerprint, a launch
   failure or unverified drainage, `initialization-failed` (only a plain `hub
   resume` retries it), and the continuation the controller reported; it
   proposes `hub resume` with the remedy, never `--on-stop`, which the hub and
-  `graphloom resume` on a hub run refuse.
+  `graphloom resume` on a hub run refuse. It starts from the submission's
+  `hub inbox` events (the blocker in the hub's words and the resume it names)
+  and `hub inspect`, and acknowledges the event once the user resumed.
 - **`graphloom-deliver`** is unchanged except for finding a hub run's state
   directory under the hub.
+
+### 1.2 Listening: `hub wait` and `hub inbox`
+
+A coding session that starts work (a submission, a loop) also listens for what
+needs the user, cheaply and the same way in every agent. GraphLoom has no
+agent-specific mechanism: the hub keeps a durable event log, and the skills
+use two commands ([run hub §8.1](design-run-hub.md#81-events-waiting-and-the-inbox)):
+
+- **Listening** is one blocking command that waits in the hub:
+  `graphloom hub wait --submission <s> --until done` for one submission
+  (`done` so a success with nothing to deliver, an `info` event, ends it too),
+  `graphloom hub wait --loop <name> --until attention` for a loop and every
+  run it starts. It exits 0 with an event, 3 with `nothing yet` at
+  `--timeout`, and keeps its cursor per scope, so an event between two waits
+  is not lost. A first wait on a scope starts at the current position, so
+  before it the skill reads the scope's inbox once with `--json`, handles any
+  event already there, and starts the first wait from the reply's `cursor`
+  (`--since`): an event raised between the submit (or tick) and the wait is
+  never missed. No polling loop, heartbeat, timed wake-up or stage-move
+  chatter.
+- **How each agent runs it.** An agent whose background commands re-invoke it
+  on exit (Claude Code) runs it in the background, with the command's time
+  limit at its maximum and `--timeout` a little under it, and stays usable.
+  Codex, Cursor and opencode run it in the foreground with `--timeout 9m`
+  (under their shell tool's limit) and, on exit 3, silently run it again; to
+  talk, the user interrupts, then says "keep listening".
+- **On an event** the skill relays it in one or two lines with the event's
+  `next` commands, proposes the one next step, acts only on the user's yes,
+  acknowledges it (`graphloom hub inbox --ack <id>`), and listens again (for a
+  submission, until it ended). An `info` success (skipped, or a graph with no
+  repository, or a rehearsal) is relayed with nothing to deliver.
+- **Catch-up.** When a session (re)opens and the user says "check GraphLoom",
+  the skill reads `graphloom hub inbox` once (the unacknowledged attention
+  events with their next commands), relays them, acts on a yes, and
+  acknowledges them.
+
+A detached run outside the hub has no hub events; graphloom-watch keeps
+`graphloom watch <run> --until report --heartbeat 24h` for it (§2.1), run the
+same way, relaying only attention reports.
 
 ## 2. `graphloom wait --until progress`
 
@@ -238,14 +275,10 @@ message on stdin and `GRAPHLOOM_WATCH_KIND` (`move`, `heartbeat`, `attention`),
 seconds. A failing command is logged to `<dir>/watch.log` and does not stop the
 watch. The command is generic shell; the CLI knows no agent host.
 
-**The HAPI watcher.** An agent without background notifications that runs inside a
-HAPI session (`HAPI_SESSION_ID` set) spends nothing while a run works: graphloom-run
-starts, from the task directory,
-`graphloom watch <run> --until stop --notify 'hapi ping-peer
-"$HAPI_SESSION_ID" --message-file -' --detach` and, unless it exits 1 with a
-refusal, ends its turn. Each
-report arrives as a message in that session; graphloom-watch tells the agent to
-follow the message's last line.
+**No agent host.** `--notify` and `--detach` are generic: the command is any
+shell command the operator names. The skills no longer start a detached
+watcher that messages a particular agent host (an earlier version did, for
+HAPI sessions); a hub submission is listened to with `hub wait` (§1.2).
 
 ## 3. Distribution: `graphloom skills`
 
@@ -338,13 +371,18 @@ opencode was a target are GraphLoom's own copies there and `update`,
 - `apps/graphloom/test/skills-lint.test.ts`: every skill's frontmatter parses,
   `name` equals its directory, `description` is present and within bounds, the
   body is within size bounds, and each skill carries the hard rules.
+- `skills-lint.test.ts` also fixes the set of skills (eight, `graphloom-loop`
+  included).
 - `skills-drift.test.ts`: extracts every `graphloom <command> [<sub>]
   [--flags]` from the skills' code spans and blocks and fails when the built
   CLI's own `--help` lacks the command or the flag. A `graphloom hub <sub>`
   is checked against `graphloom hub --help` (one line per subcommand,
   `pause|cancel|archive` sharing one), and the skills together must name
   every hub operator command (`submit`, `list`, `inspect`, `watch`, `logs`,
-  `limit`, `policy`, `pause`, `cancel`, `archive`, `resume`).
+  `limit`, `policy`, `pause`, `cancel`, `archive`, `resume`), the listening
+  commands (`hub wait`, `hub inbox`) and the loop commands the loop skill
+  drives (`status`, `decisions`, `tick`, `enable`, `disable`, `release`,
+  `unpark`).
 - `skills-install.test.ts`: install, list, update, remove, edit detection,
   foreign directories, `--force`, and the marker digest against `sha256sum`,
   all in a temporary `HOME`; every target with its variables (opencode with
