@@ -100,6 +100,12 @@ describe("the event log", () => {
       "graphloom hub resume s-o --approve pick --input item=A7 --input side=left",
       'graphloom hub resume s-o --decline pick --reason "…"',
     ]);
+    // An approval with eight required inputs and long patterns: its approve command is kept whole.
+    const wide = { id: "wide", inputs: Array.from({ length: 8 }, (_, i) => ({ name: `input-${i}`, pattern: `(${"a".repeat(36)}|${"b".repeat(36)})`, required: true })) };
+    await events.capture(status(submission({ id: "s-w", runId: "r-w", state: "blocked", blocker: "decide: --approve wide", observation: observation("stopped", { blocker: "decide: --approve wide", approvals: [wide] }) })));
+    const approve = typed(events.read(0).events).find((e) => e.submissionId === "s-w")!.next[1]!;
+    expect(approve.length).toBeGreaterThan(600);
+    expect(approve).toMatch(/--input input-7=<\(a{36}\|b{36}\)>$/);
     // An approve missing a required input is refused by the hub at once, as the controller would refuse it.
     const blocked = submission({ id: "s-a", runId: "r-a", state: "blocked", observation: observation("stopped", { blocker, approvals: [pick] }) });
     expect(missingApprovalInputs(blocked, "pick", { item: "A7" })).toBe('approval "pick" needs input side: --input side=<left|right> (Which side stands); nothing was recorded (graphloom hub inspect s-a lists every input)');

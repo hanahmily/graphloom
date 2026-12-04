@@ -956,6 +956,16 @@ describe("operator commands and launch reports (campaign findings)", () => {
       expect(hub.inspect(a.id).observation?.blocker).toBe(blocker);
     }
     {
+      // Quotes grow when stored (JSON escapes them): the hub's copy is bounded as stored, and the record settles.
+      const { hub, driver } = await fixture(); const a = await accepted(hub); await hub.tick();
+      const quoted = [command, ...Array.from({ length: 3 }, () => '"'.repeat(1290))].join("\n");
+      end(driver, hub.inspect(a.id), waiting(quoted), { outcome: "completed" }); await hub.tick();
+      const kept = hub.inspect(a.id);
+      expect(kept.state).toBe("blocked");
+      expect(Buffer.byteLength(JSON.stringify(kept.blocker))).toBeLessThanOrEqual(3072 + 2);
+      expect(Buffer.byteLength(JSON.stringify(kept))).toBeLessThanOrEqual(16 * 1024);
+    }
+    {
       // A runtime that sends more than the hub's observation bound is still refused.
       const { hub, driver } = await fixture(); const a = await accepted(hub); await hub.tick();
       end(driver, hub.inspect(a.id), waiting("w".repeat(9_000)), { outcome: "completed" }); await hub.tick();

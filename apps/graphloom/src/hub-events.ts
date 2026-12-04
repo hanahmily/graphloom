@@ -128,6 +128,8 @@ export function blockerCommands(blocker: string, submissionId: string): string[]
   return found.slice(0, 4);
 }
 
+/** Most characters of one next command: enough for an approval's approve with its 8 inputs and their patterns, whole. */
+const MAX_NEXT_CHARS = 2_000;
 function clip(text: string, max: number): string { return text.length > max ? `${text.slice(0, max - 1)}…` : text; }
 /** `text` within `max` characters, cut at a line boundary (a command on its own line is whole or absent), saying where the rest is. */
 function clipAtLine(text: string, max: number, submissionId: string): string {
@@ -339,7 +341,7 @@ export class HubEvents {
       let added = 0;
       const add = (event: NewEvent): HubEvent => {
         const sequence = ++copy.sequence;
-        const full: HubEvent = { ...event, id: `e${sequence}`, sequence, at: new Date(this.now()).toISOString(), kind: event.kind ?? event.type, next: (event.next ?? []).map((item) => clip(item, 600)).slice(0, 6) };
+        const full: HubEvent = { ...event, id: `e${sequence}`, sequence, at: new Date(this.now()).toISOString(), kind: event.kind ?? event.type, next: (event.next ?? []).map((item) => clip(item, MAX_NEXT_CHARS)).slice(0, 6) };
         copy.events.push(full); added++;
         return full;
       };

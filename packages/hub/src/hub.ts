@@ -9,7 +9,7 @@ import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, Hub
 import { acquireHubLock } from "./lock.js";
 import { formatBytes, latestLaunchMemoryRecord, launchMemoryEnd, launchMemoryRecord, validLaunchMemory, type HubLaunchMemory } from "./memory.js";
 import { HubArchiveIndex } from "./archive.js";
-import { assertCapacity, durableWrite, HubStore, syncDirectory, validateConfig } from "./store.js";
+import { assertCapacity, durableWrite, HubStore, RECORD_LIMIT, syncDirectory, validateConfig } from "./store.js";
 import type { HubSnapshot } from "./store.js";
 import { HUB_SUBJECT_MAX_BYTES, HubSubjectHeldError, validSubject, type HubDriver, type HubSubmitRequest, type OpenHubOptions } from "./types.js";
 
@@ -722,6 +722,9 @@ export class Hub {
         s.blocker = pluginRefused !== undefined
           ? `plugin update refused: ${blocker.slice(0, 500)}${earlier && earlier !== blocker ? `; the run still stops on: ${earlier}` : ""}`.slice(0, 1024)
           : hubStopBlocker(s.id, blocker);
+        // The hub's copy never pushes the submission's record past its bound: it gives way to the observation, which keeps the run's text.
+        const over = Buffer.byteLength(JSON.stringify(s)) - (RECORD_LIMIT - 512);
+        if (over > 0 && pluginRefused === undefined) s.blocker = hubStopBlocker(s.id, blocker, Math.max(256, Buffer.byteLength(JSON.stringify(s.blocker)) - over));
         return;
       }
       const planned = interruptionId && continuation?.kind === "automatic" && continuation.cause === "service-interruption" && continuation.interruptionCommandId === interruptionId;

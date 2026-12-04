@@ -85,31 +85,33 @@ export const HUB_BLOCKER_BYTES = 4_096;
 export const HUB_STOP_BLOCKER_BYTES = 3_072;
 
 /** The hub's record of a run's stop: the run's blocker within `HUB_STOP_BLOCKER_BYTES`, cut at a line boundary, naming where the rest is. */
-export function hubStopBlocker(submissionId: string, blocker: string): string {
-  return clipLines(blocker, HUB_STOP_BLOCKER_BYTES, `…(clipped; graphloom hub inspect ${submissionId} shows the whole blocker)`);
+export function hubStopBlocker(submissionId: string, blocker: string, maxBytes = HUB_STOP_BLOCKER_BYTES): string {
+  return clipLines(blocker, Math.min(maxBytes, HUB_STOP_BLOCKER_BYTES), `…(clipped; graphloom hub inspect ${submissionId} shows the whole blocker)`);
 }
 
 /**
- * `text` within `maxBytes` UTF-8 bytes, cut at a line boundary (never inside a
+ * `text` within `maxBytes` UTF-8 bytes as a JSON string, cut at a line boundary (never inside a
  * line, so a command on its own line is whole or absent), with `marker` on its
  * own line saying it was clipped. A single first line longer than the bound
  * is cut inside it, marked the same way.
  */
 export function clipLines(text: string, maxBytes: number, marker = "…(clipped; graphloom hub inspect shows the whole text)"): string {
-  if (Buffer.byteLength(text) <= maxBytes) return text;
-  const room = Math.max(0, maxBytes - Buffer.byteLength(marker) - 1);
+  // Measured as the text is stored, a JSON string (quotes, backslashes and newlines escaped), so a bound holds in a record.
+  const size = (value: string) => Buffer.byteLength(JSON.stringify(value)) - 2;
+  if (size(text) <= maxBytes) return text;
+  const room = Math.max(0, maxBytes - size(marker) - 2);
   const lines = text.split("\n");
   const kept: string[] = [];
   let used = 0;
   for (const line of lines) {
-    const size = Buffer.byteLength(line) + (kept.length > 0 ? 1 : 0);
-    if (used + size > room) break;
+    const bytes = size(line) + (kept.length > 0 ? 2 : 0);
+    if (used + bytes > room) break;
     kept.push(line);
-    used += size;
+    used += bytes;
   }
   if (kept.length === 0) {
     let first = lines[0] ?? "";
-    while (first.length > 0 && Buffer.byteLength(first) > room) first = first.slice(0, Math.max(0, Math.min(first.length - 1, Math.floor(first.length * 0.9))));
+    while (first.length > 0 && size(first) > room) first = first.slice(0, Math.max(0, Math.min(first.length - 1, Math.floor(first.length * 0.9))));
     return `${first}\n${marker}`;
   }
   return `${kept.join("\n")}\n${marker}`;
