@@ -76,11 +76,22 @@ describe("the event log", () => {
     expect(reopened.read(0).events.map((event) => event.id)).toEqual(events.read(0).events.map((event) => event.id));
   });
 
-  it("says nothing of delivery for a success with no repository, and names the hub's resume for a plain run resume", async () => {
+  it("makes a success with nothing to deliver (no repository, a rehearsal) info, keeps failures attention, and names the hub's resume for a plain run resume", async () => {
     const events = await HubEvents.open(await temporary("gl-hub-events-"), "hub-wait-test");
     await events.capture(status());
     await events.capture(status(submission({ id: "s-j", runId: "r-j", state: "succeeded", observation: observation("succeeded") })), { repository: () => false });
-    expect(events.read(0).events.find((event) => event.type === "submission.succeeded")).toMatchObject({ severity: "attention", next: ["graphloom inspect r-j", "graphloom hub archive s-j"] });
+    expect(events.read(0).events.find((event) => event.type === "submission.succeeded")).toMatchObject({ severity: "info", message: expect.stringContaining("nothing to deliver"), next: ["graphloom hub inspect s-j", "graphloom hub archive s-j"] });
+    // A rehearsal's success is news too; failures still need the operator, for every graph.
+    const rehearsalInput = { ...submission().input, rehearsal: {} };
+    await events.capture(status(
+      submission({ id: "s-rh", runId: "r-rh", state: "succeeded", observation: observation("succeeded"), input: rehearsalInput }),
+      submission({ id: "s-rf", runId: "r-rf", state: "failed", input: rehearsalInput }),
+      submission({ id: "s-nf", runId: "r-nf", state: "failed" }),
+    ), { repository: () => false });
+    const after = events.read(0).events;
+    expect(after.find((event) => event.submissionId === "s-rh")).toMatchObject({ type: "submission.succeeded", severity: "info", rehearsal: true, next: ["graphloom hub inspect s-rh", "graphloom hub archive s-rh"] });
+    expect(after.find((event) => event.submissionId === "s-rf")).toMatchObject({ type: "submission.failed", severity: "attention" });
+    expect(after.find((event) => event.submissionId === "s-nf")).toMatchObject({ type: "submission.failed", severity: "attention" });
     expect(blockerCommands("reconcile it, then `graphloom resume r-9 --reconciled`: maybe", "s-9")).toEqual(["graphloom hub resume s-9 --reconciled"]);
     expect(blockerCommands("restore it, or resume with --toolchain go=1.22 to move it", "s-9")).toEqual([]);
     expect(shellQuote("/home/me/my repo/it's")).toBe("'/home/me/my repo/it'\\''s'");

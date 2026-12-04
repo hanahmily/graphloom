@@ -1320,8 +1320,8 @@ controller revision when present. The hub records:
 | Type | Severity | When | `next` |
 | --- | --- | --- | --- |
 | `submission.blocked` | attention | A submission becomes blocked, or its blocker changes while blocked: a question, an approval, a recheck, a refused launch, spent retries | `hub inspect`, then the resume commands the blocker names (`graphloom hub resume <s> --answer <q> --text "<answer>"`, `--decline`, `--approve`, `--recheck`, `--reconciled`; a plain `graphloom resume <run>` is shown as the hub's resume), else `hub logs` and `hub resume` |
-| `submission.succeeded` | attention | A plain success: work to deliver | `graphloom inspect <run>`, `git -C <repo> log --oneline <base>..graphloom/<run>` (a task with a repository, not a rehearsal), `graphloom hub archive <s>` |
-| `submission.succeeded` | info | A success whose outcome is `skipped` (`outcome: "skipped"`) | `hub inspect`, `hub archive` |
+| `submission.succeeded` | attention | A plain success of a task with a repository, not a rehearsal: a branch to deliver | `graphloom inspect <run>`, `git -C <repo> log --oneline <base>..graphloom/<run>`, `graphloom hub archive <s>` |
+| `submission.succeeded` | info | A success that leaves nothing to deliver: its outcome is `skipped` (`outcome: "skipped"`), its graph has no repository (such as the hub-janitor loop's), or it is a rehearsal. Failed, canceled and blocked stay attention for every graph | `hub inspect`, `hub archive` |
 | `submission.failed`, `submission.canceled` | attention | The submission ended so | `hub inspect`, `hub logs`, `hub archive` |
 | `submission.memory-killed` | attention | Its latest launch was OOM-killed (§6.2), whatever the hub does next (an automatic retry is `waiting`) | `hub inspect`, `hub status`, and `hub resume` when blocked |
 | `submission.moved` | info | Any other observed change: queued, starting, running, a new progress or controller revision, waiting, paused | none |

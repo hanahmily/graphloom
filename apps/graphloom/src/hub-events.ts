@@ -153,9 +153,14 @@ function submissionEvent(item: HubSubmission, previous: Seen | undefined, curren
     }
     const repository = item.input.rehearsal === undefined && hints.repository?.(item) !== false;
     const branch = `graphloom/${item.runId}`;
+    // Nothing to deliver (a graph with no repository, a rehearsal): news, not a call for the operator.
+    if (!repository) {
+      return { ...base, type: "submission.succeeded", severity: "info", ...(outcome !== undefined ? { outcome: outcome.label } : {}),
+        message: clip(`${line}${outcome !== undefined ? ` (${outcome.label}): ${outcome.summary}` : ""}; nothing to deliver`, 1500), next: [inspect, `graphloom hub archive ${item.id}`] };
+    }
     return { ...base, type: "submission.succeeded", severity: "attention", ...(outcome !== undefined ? { outcome: outcome.label } : {}),
-      message: clip(`${line}${outcome !== undefined ? ` (${outcome.label}): ${outcome.summary}` : ""}${repository ? `; deliver branch ${branch} of ${item.input.repoPath}` : ""}`, 1500),
-      next: [`graphloom inspect ${item.runId}`, ...(repository ? [`git -C ${shellQuote(item.input.repoPath)} log --oneline ${item.input.baseCommit}..${branch}`] : []), `graphloom hub archive ${item.id}`] };
+      message: clip(`${line}${outcome !== undefined ? ` (${outcome.label}): ${outcome.summary}` : ""}; deliver branch ${branch} of ${item.input.repoPath}`, 1500),
+      next: [`graphloom inspect ${item.runId}`, `git -C ${shellQuote(item.input.repoPath)} log --oneline ${item.input.baseCommit}..${branch}`, `graphloom hub archive ${item.id}`] };
   }
   if (item.state === "failed" || item.state === "canceled") {
     return { ...base, type: `submission.${item.state}`, severity: "attention", message: clip(`${line}${item.blocker ? `: ${item.blocker}` : ""}`, 1500),
