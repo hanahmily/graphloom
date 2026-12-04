@@ -720,7 +720,7 @@ describe("buildRecoveryPrompt: the graph topology (docs/design-graph-topology.md
     expect(prompt).toContain("- operator answer to question grain (asked in ep-1) (generation 4; ev-9): Q: Per row or per batch? A: Per row.");
     // The tool protocol carries the question's guidance in the stop tool; the reply protocol says it in the prompt.
     expect(prompt).not.toContain('stop with "question"');
-    expect(buildRecoveryPrompt(input, { current: { provider: "p", modelId: "m" }, configured: [], protocol: "reply" })).toContain('When only the operator can decide, stop with "question": {"id", "text"}');
+    expect(buildRecoveryPrompt(input, { current: { provider: "p", modelId: "m" }, configured: [], protocol: "reply" })).toContain('When only the operator can decide, the stop object also carries "question": {"id", "text"}');
   });
 
   it("shows only the live path for an implicit chain, and no supervisor-only guidance", () => {

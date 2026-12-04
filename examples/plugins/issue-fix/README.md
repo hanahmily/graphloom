@@ -220,9 +220,11 @@ graphloom resume <run> --approve design-ruling --input finding=F5 --input ruling
 graphloom resume <run> --decline design-ruling --reason "…"
 ```
 
-`review-stands` sends the run back to Fix with the finding confirmed;
-`implementation-stands` dismisses it and moves on to Review. A decline defers
-the point. Rulings (`R1`, …) persist in the findings ledger, reach later
+`finding` and `ruling` are required (since 0.28.0): an approve without them
+is refused and records nothing, and `graphloom hub inspect <submission>` lists
+the approval's inputs. `review-stands` sends the run back to Fix with the
+finding confirmed; `implementation-stands` dismisses it and moves on to
+Review. A decline defers the point. Rulings (`R1`, …) persist in the findings ledger, reach later
 review passes, the verifier and the fixer, and are listed in the pull
 request's "Design rulings"; deferred points under "Open design questions".
 The go-test profiles' rehearsal adds the scenarios `arbitrate-review`,

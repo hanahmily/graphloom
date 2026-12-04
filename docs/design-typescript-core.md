@@ -1263,7 +1263,10 @@ after it.
 Every stop is classified when the run stops. The controller classifies its own
 stop reasons by a fixed table (`stop-class.ts`); a graph or supervisor stop
 carries its own class as data, `StopSpec.retryable` (default `true`), so the
-controller never learns a plugin's reason strings. On resume:
+controller never learns a plugin's reason strings. Every stop that is not a
+success records a stop reason and a blocker: a graph or supervisor stop whose
+`StopSpec` names neither records its decision's stated `reason` for both, so an
+operator (and the hub) always sees why the run stopped. On resume:
 
 - after a **retryable** stop, the run runs again: the graph's `advance()` decides
   from current evidence and retries what failed;
@@ -1592,8 +1595,10 @@ controller, so the continuation is a generic contract declared on the job, not
 plugin code.
 
 The Codex harness keeps and resumes sessions (`codex exec resume`), but it
-serves read-only jobs only, so a Codex job never changes the worktree and is
-never continued after a timeout: the worktree change is the controller's
+serves read-only jobs only (the CLI's agent router refuses an agent job that is
+not `readOnly` on it before the job is admitted, so a supervisor's dispatch is
+refused in its turn as executor input it can correct), so a Codex job never
+changes the worktree and is never continued after a timeout: the worktree change is the controller's
 proof that the timed-out try made progress worth continuing, and a read-only
 job offers none. Its kept session stays available to an explicit
 `continueFrom` from the supervisor or the graph.
@@ -2399,15 +2404,20 @@ graphloom resume <run> --approve review-layer --input areas=A3,A17,A18
   `=`; a name given twice, or a value with no name, is refused by the CLI,
   and so is `--input` without `--approve`.
 - `ApprovalInputDeclaration` has `name` (`[a-z][a-z0-9-]{0,31}`, unique in
-  the approval; at most 8 inputs), an optional one-line `description` and an
+  the approval; at most 8 inputs), an optional one-line `description`, an
   optional `pattern`, a regular expression (at most 500 characters) that the
-  whole value must match (the controller anchors it). `assertGraphDefinition`
-  checks the shape and that the pattern compiles.
-- Before anything changes, `approvalRefusal` refuses an input the approval
-  does not declare (naming those it does), a value over
-  `MAX_APPROVAL_INPUT_CHARS` (2,000) or with a control character, a value that
-  does not match its pattern, and any input on a `--decline`. A refused resume
-  records nothing.
+  whole value must match (the controller anchors it), and an optional
+  `required` flag (default false). `assertGraphDefinition` checks the shape,
+  that the pattern compiles and that `required` is a boolean.
+- Before anything changes, `approvalRefusal` refuses an approve that leaves
+  out a `required` input (naming each missing one with its pattern and
+  description), an input the approval does not declare (naming those it
+  does), a value over `MAX_APPROVAL_INPUT_CHARS` (2,000) or with a control
+  character, a value that does not match its pattern, and any input on a
+  `--decline` (a decline needs none). A refused resume records nothing; a hub
+  resume is refused the same way, by the hub at once when the run's last
+  observation lists the approval as pending, else by the controller when the
+  launch starts.
 - The accepted values are recorded with the decision, as
   `inputs: { <name>: <value> }` in the `operator-approval` payload (absent when
   none were given). The record is run evidence like any other, so
@@ -2416,17 +2426,34 @@ graphloom resume <run> --approve review-layer --input areas=A3,A17,A18
 - `graphloom --help` names `--input`; the `graphloom-run` skill tells an agent to
   ask the user for the values.
 
+**Showing a pending approval.** A stopped run's *pending approvals* are the
+declared approvals its blocker names (`--approve <id>` or `--decline <id>`),
+as their declarations say them (`pendingApprovals`): the blocker, the graph's
+own text, only picks which declared ids are meant, and what each takes comes
+from the declaration. `graphloom inspect` reports them as `pendingApprovals`;
+the run's hub observation carries them (`HubObservation.approvals`), and `hub
+inspect` (overview panel and `--format json`) and the hub's
+`submission.blocked` event show each one's id, description and inputs (name,
+pattern, description, required) with the commands that answer it, built from
+the declaration (`approvalCommands`: `--input <name>=<pattern>` for a required
+input, an optional one in brackets) rather than cut from the blocker's text.
+The observation bounds the blocker at a line boundary (4 KiB, within the
+hub's 8 KiB observation), and the hub keeps a copy of it bounded the same way
+(3 KiB, `hubStopBlocker`), so a command on its own line is whole or absent,
+never cut in the middle; `hub inspect` shows the run's whole blocker.
+
 **What the controller does not check, by design.** It records an approval of a
 declared id on any stopped run, whether or not the stop was waiting for that
-approval, and an approve that gives only some of the declared inputs (inputs
-are values the operator *may* give; a declaration has no "required"). A stop
-names no approval it waits for: which decision answers which stop, and what an
-incomplete answer means, is the graph's reading of its evidence, a plugin notion
-the controller does not learn. The graph decides on the record: it may act on it,
-ignore it, or stop again saying why (issue-fix's `design-ruling` validator fails
-an approval that names no finding or no ruling, and its Arbitrate stops again
-when the approval names another finding than the one waiting). Like any approval,
-the record lifts a final stop so the graph sees it (§8); the latest approve wins.
+approval (a retryable supervisor stop included), and an approve that gives only
+some of the declared inputs when none of the missing ones is `required`. A stop
+names no approval it waits for: which decision answers which stop, and what the
+values mean, is the graph's reading of its evidence, a plugin notion the
+controller does not learn. The graph decides on the record: it may act on it,
+ignore it, or stop again saying why (issue-fix declares `finding` and `ruling`
+required; its Arbitrate stops again when an approval it holds, recorded before
+they were, gives no ruling, or names another finding than the one waiting).
+Like any approval, the record lifts a final stop so the graph sees it (§8); the
+latest approve wins.
 
 **The command a blocker names.** A graph's blocker that asks for a decision
 names the run's own resume command, `RunView.resumeCommand`, followed by

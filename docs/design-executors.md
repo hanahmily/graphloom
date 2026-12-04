@@ -330,6 +330,12 @@ protocol:
   `maxTimeoutMs` (default four hours, the default active-run budget).
 - The job result is the agent's claim: its status, structured output, the tool
   calls it made with their child operation ids, and its model request count.
+  A job that asked for no structured result records the agent's final message
+  as `text` (at most 16,000 characters), so whoever reads the evidence sees
+  what the agent concluded. A run that ends "completed" with nothing to show
+  (no structured result, no final message, no graph tool call, and no native
+  tool use the harness reported) is a failed job, `empty result: …`, never a
+  success.
 
 Both production harnesses provide coding tools in the worktree and include
 `writeScope` and `readOnly` in the assignment. Claude also checks file-tool

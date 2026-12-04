@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { WireValidationError, type CaseFinding, type GraphDecision } from "@graphloom/sdk";
-import { parseSupervisorDecision } from "./decision.js";
+import { parseSupervisorDecision, replyJsonCandidates } from "./decision.js";
 
 /** `inspect` rounds one decision turn may take before the host asks for a decision (§4.2). */
 export const MAX_INSPECT_ROUNDS = 4;
@@ -31,7 +31,6 @@ export type SupervisorReply =
   | { kind: "inspect"; requests: InspectRequest[] }
   | { kind: "switch_model"; provider: string; modelId: string; reason: string };
 
-const FENCED_JSON = /```(?:json)?\s*([\s\S]*?)```/i;
 const FINDING_KINDS = new Set(["fact", "refuted", "open"]);
 const DEPENDS_ON = new Set(["candidate", "plugin"]);
 
@@ -45,12 +44,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 /** The reply's JSON object: a fenced block first, else the whole text. */
 function replyObject(text: string): Record<string, unknown> | undefined {
-  const trimmed = text.trim();
-  const candidates: string[] = [];
-  const fenced = trimmed.match(FENCED_JSON);
-  if (fenced?.[1]) candidates.push(fenced[1].trim());
-  candidates.push(trimmed);
-  for (const candidate of candidates) {
+  for (const candidate of replyJsonCandidates(text)) {
     try {
       const parsed: unknown = JSON.parse(candidate);
       if (isObject(parsed)) return parsed;

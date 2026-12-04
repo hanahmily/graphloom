@@ -453,8 +453,8 @@ describe("issue-fix 0.17.0 topology", () => {
         stageId: "arbitrate",
         description: "Rule on a design question the arbiter could not decide",
         inputs: [
-          { name: "finding", pattern: "[FI][0-9]+" },
-          { name: "ruling", pattern: "implementation-stands|review-stands" },
+          { name: "finding", pattern: "[FI][0-9]+", required: true, description: "The design point the blocker names (F<n> or I<n>)" },
+          { name: "ruling", pattern: "implementation-stands|review-stands", required: true, description: "Which design stands" },
           { name: "note", description: "The design basis, in a sentence or two" },
         ],
       },
@@ -614,6 +614,31 @@ describe("a design conflict the review raises", () => {
     const sim = simulate(scenario([{ output: undecidable }], { approvals: [{ decision: "approve", inputs: { finding: "F7", ruling: "review-stands", note: "x" } }] }));
     expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "design ruling needs the operator" } });
     expect((sim.decision.action as { stop: { blocker: string } }).stop.blocker).toContain("the operator's approval names I7, but the design point waiting is I1");
+  });
+
+  it("asks the operator again, saying what is missing, for an approval of the point with no ruling; the newer complete approval then settles it", () => {
+    // An approval recorded before the approval declared its inputs required (finding only): the run's evidence can hold one.
+    const s = scenario([{ output: undecidable }], {
+      approvals: [
+        { decision: "approve", inputs: { finding: "F1" } },
+        { decision: "approve", inputs: { finding: "F1", ruling: "review-stands", note: "The status must tell a caller the action is past its limit." } },
+      ],
+      supervisor: [enter, back, leaveTo("fix"), back],
+    });
+    s.results["decision-record-v2"] = [...PLAN_AND_FIX(), { output: RECORD, files: { [SCHEDULER]: `${FIXED}// tells a caller the action is past its limit\n` } }];
+    s.results["code-review-v3"] = [{ output: pass([FINDING]) }, { output: pass([], [["F1", "still_present"]]) }, { output: pass([], [["I1", "resolved"]]) }];
+    const sim = simulate(s);
+    const stops = sim.decisions.filter((d) => d.action.type === "stop" && d.action.stop.reason === "design ruling needs the operator");
+    expect(stops).toHaveLength(2);
+    const again = (stops[1]!.action as { stop: { blocker: string; retryable: boolean } }).stop;
+    expect(again.blocker).toContain("the operator's approval of design-ruling on I1 gives no ruling (--input ruling=review-stands or --input ruling=implementation-stands)");
+    expect(again.blocker).toContain("Rule on it: graphloom resume run --approve design-ruling --input finding=F1 --input ruling=review-stands");
+    expect(again.retryable).toBe(false);
+    // Never validated on the incomplete approval: the graph asked instead of failing the validator over and over.
+    const between = sim.decisions.slice(sim.decisions.indexOf(stops[0]!), sim.decisions.indexOf(stops[1]!));
+    expect(between.some((d) => d.action.type === "validate" && d.action.validate.stageId === "arbitrate")).toBe(false);
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(sim.ledger.rulings.map((r) => [r.id, r.decision, r.decider.kind])).toEqual([["R1", "review-stands", "operator"]]);
   });
 
   it("defers a declined point: it no longer blocks, and the pull request lists it as an open design question", () => {

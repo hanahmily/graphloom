@@ -16,7 +16,7 @@ import {
   type CodexThread,
 } from "#agent-harness/codex";
 import { envList, minimalEnv } from "#agent-harness/process";
-import { bounded, inlineObjectSchema, scopeNotes } from "./assignment.js";
+import { bounded, inlineObjectSchema, MAX_RESULT_TEXT_CHARS, scopeNotes } from "./assignment.js";
 import {
   CODEX_BIN_ENV,
   CODEX_DEFAULT_RESPONSE_TIMEOUT_MS,
@@ -227,7 +227,10 @@ async function runCodex(args: RunArgs): Promise<CodingRunResult> {
 
 /** A completed turn's final message as the job's result: JSON checked against the job's result contract, or plain text. */
 function interpretMessage(message: string, request: CodingRunRequest, wantsResult: boolean, constrained: boolean): CodingRunResult {
-  if (!wantsResult) return { status: "completed", summary: bounded(message || "Codex completed") };
+  if (!wantsResult) {
+    const text = message.trim();
+    return { status: "completed", summary: bounded(text || "Codex completed"), ...(text ? { text: bounded(text, MAX_RESULT_TEXT_CHARS) } : {}) };
+  }
   const kind = request.resultContract?.name ?? (constrained ? "structured" : request.resultSchema);
   const output = parseJson(message);
   if (output === undefined) return { status: "failed", summary: `agent finished without submitting a ${kind} result` };

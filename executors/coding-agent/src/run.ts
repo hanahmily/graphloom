@@ -279,6 +279,12 @@ export function createCodingAgentExecutor(
           }
         }
         result = usage !== undefined ? { ...result, usage } : result;
+        // A run that "completed" with nothing to show (no structured result, no final message, no graph
+        // tool call, and no native tool use the harness reported) did no work: it is a failed, empty
+        // result, never a success a graph or supervisor reads as done.
+        if (result.status === "completed" && result.output === undefined && result.text === undefined && toolCalls.length === 0 && toolAttempts === 0 && result.nativeTools !== undefined && result.nativeTools.length === 0) {
+          result = { ...result, status: "failed", summary: `empty result: the agent finished without a result, a final message, or any tool use (${result.summary})` };
+        }
         const sessionRef = ctx.session !== undefined ? result.sessionRef : undefined;
         return {
           status: result.status === "completed" ? "ok" : "failed",
@@ -297,6 +303,8 @@ export function createCodingAgentExecutor(
                   harness: h.name,
                   status: result.status,
                   output: result.output ?? null,
+                  // The agent's final message when it was asked for no structured result: what it concluded.
+                  ...(result.text !== undefined ? { text: result.text } : {}),
                   toolCalls,
                   modelCalls,
                   attempts: executed,

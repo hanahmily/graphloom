@@ -157,6 +157,25 @@ describe("graphloom.coding-agent/run", () => {
     expect(refused).toEqual({ status: "failed", summary: "harness one-shot cannot continue agent session scripted-deadbeef" });
   });
 
+  it("records an agent's final message as its result text, and fails a run that completed with nothing at all", async () => {
+    const harness = (result: Awaited<ReturnType<Awaited<ReturnType<CodingHarness["createSession"]>>["run"]>>): CodingHarness => ({
+      name: "fixed",
+      async createSession() { return { async run() { return result; } }; },
+    });
+    const said = await createCodingAgentExecutor(harness({ status: "completed", summary: "The implementation stands.", text: "The implementation stands.", nativeTools: [] })).execute({ assignment: "Rule" }, await ctx());
+    expect(said).toMatchObject({ status: "ok", summary: "The implementation stands." });
+    expect(payload(said)).toMatchObject({ status: "completed", output: null, text: "The implementation stands." });
+    // No result, no message, no tool use of either kind: an empty result, failed, with the reason in its evidence.
+    const empty = await createCodingAgentExecutor(harness({ status: "completed", summary: "agent completed", nativeTools: [] })).execute({ assignment: "Rule" }, await ctx());
+    expect(empty).toMatchObject({ status: "failed", summary: "empty result: the agent finished without a result, a final message, or any tool use (agent completed)" });
+    expect(payload(empty)).toMatchObject({ status: "failed", output: null });
+    // Native tool use (or a harness that cannot tell) is work done: the run stays completed.
+    const worked = await createCodingAgentExecutor(harness({ status: "completed", summary: "agent completed", nativeTools: [{ name: "Edit" }] })).execute({ assignment: "Edit" }, await ctx());
+    expect(worked).toMatchObject({ status: "ok" });
+    const unknown = await createCodingAgentExecutor(harness({ status: "completed", summary: "agent completed" })).execute({ assignment: "Edit" }, await ctx());
+    expect(unknown).toMatchObject({ status: "ok" });
+  });
+
   it("names no session when the controller gave the job no session directory", async () => {
     const result = await executor.execute({ assignment: "work" }, await ctx());
     expect(result).not.toHaveProperty("sessionRef");

@@ -312,6 +312,17 @@ describe("a supervisor stop that asks the operator a question (§19)", () => {
     expect(seen).toEqual([OPERATOR_ANSWER_TRIGGER, "grant read-only to the reporting role"]);
   }, 60_000);
 
+  it("records a supervisor stop that names no reason or blocker of its own with its decision's stated reason, so the operator sees why", async () => {
+    const bare = { reason: "only the operator can settle the design conflict", action: { type: "stop" as const, stop: {} } } as unknown as SupervisorProposal;
+    const { report } = await stoppedOnQuestion("bare", bare as unknown as typeof asks);
+    expect(report).toMatchObject({ status: "stopped", stopReason: bare.reason, blocker: bare.reason, stopRetryable: true });
+    const state = await loadRunState(report.stateDir);
+    expect(state.stopClass).toEqual({ by: "supervisor", retryable: true, reason: bare.reason });
+    // The hub shows the blocker, never "unknown" alone.
+    const { managedObservation } = await import("./managed.js");
+    expect(managedObservation(state)).toMatchObject({ blocker: bare.reason, continuation: { kind: "operator" } });
+  }, 60_000);
+
   it("refuses a graph's stop that carries a question as a plugin defect", async () => {
     const env = await makeEnv();
     const report = await createController().run({

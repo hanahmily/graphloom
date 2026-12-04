@@ -567,6 +567,10 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
           else if (action === "resume") {
             let remedy = body.remedy !== undefined ? object(body.remedy, "remedy") as HubResumeRemedy : undefined;
             if (remedy !== undefined && Object.hasOwn(remedy, "plugin")) throw new HubHttpError("remedy.plugin is set by the hub, not a client", 400);
+            // An approve of a pending approval that leaves out a required input is refused here, as the run's controller
+            // would refuse it, so nothing launches for it; an approval the observation does not list is the controller's to judge.
+            const missing = remedy?.approve !== undefined ? missingApprovalInputs(submission, remedy.approve, remedy.inputs) : undefined;
+            if (missing !== undefined) throw new HubHttpError(missing, 400);
             // --update-plugin follows the operator's task's plugin link to the bundle it names now (§4.2).
             // A retried command ID is answered from the hub's record, never resolved again.
             if (remedy?.updatePlugin === true && !(commandId !== undefined && await scheduler.knownCommand(id, commandId))) {
@@ -633,6 +637,18 @@ async function payload(request: IncomingMessage, keys: string[]): Promise<Record
 }
 /** The longest one wait request is held open; the client asks again, from the cursor it was given. */
 export const HUB_WAIT_MAX_MS = 25_000;
+/**
+ * Why an approve of `approvalId` would be refused for a missing required input, from the approvals the run's
+ * last observation lists as pending (their declarations), or undefined. Matches the controller's own refusal
+ * (`approvalRefusal`); an approval the observation does not list is left to it.
+ */
+export function missingApprovalInputs(submission: HubSubmission, approvalId: string, inputs: Record<string, string> | undefined): string | undefined {
+  const approval = submission.observation?.approvals?.find((a) => a.id === approvalId);
+  const missing = (approval?.inputs ?? []).filter((i) => i.required === true && !Object.hasOwn(inputs ?? {}, i.name));
+  if (approval === undefined || missing.length === 0) return undefined;
+  return `approval ${JSON.stringify(approvalId)} needs ${missing.length === 1 ? "input" : "inputs"} ${missing.map((i) => i.name).join(", ")}: ${missing.map((i) => `--input ${i.name}=<${i.pattern ?? "value"}>${i.description !== undefined ? ` (${i.description})` : ""}`).join("; ")}; nothing was recorded (graphloom hub inspect ${submission.id} lists every input)`;
+}
+
 /** A wait's or the inbox's scope from its query: `loop` and `submission` (repeatable), else the whole hub. */
 function eventScope(query: URLSearchParams): HubEventScope {
   const loops = query.getAll("loop");

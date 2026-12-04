@@ -18,7 +18,7 @@ import {
   type ClaudeSessionStore,
 } from "#agent-harness/claude";
 import { envList, minimalEnv } from "#agent-harness/process";
-import { bounded, inlineObjectSchema, scopeNotes } from "./assignment.js";
+import { bounded, inlineObjectSchema, MAX_RESULT_TEXT_CHARS, scopeNotes } from "./assignment.js";
 import {
   CLAUDE_API_KEY_CREDENTIAL,
   CLAUDE_BIN_ENV,
@@ -354,5 +354,6 @@ function interpretResult(result: ClaudeResultEvent, request: CodingRunRequest): 
       output,
     };
   }
-  return { status: "completed", summary: bounded(result.result?.trim() || "Claude Code completed") };
+  const text = result.result?.trim();
+  return { status: "completed", summary: bounded(text || "Claude Code completed"), ...(text ? { text: bounded(text, MAX_RESULT_TEXT_CHARS) } : {}) };
 }

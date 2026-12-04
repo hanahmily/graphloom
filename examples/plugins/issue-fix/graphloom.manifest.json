@@ -1,6 +1,6 @@
 {
   "graphId": "issue-fix",
-  "version": "0.27.0",
+  "version": "0.28.0",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -23,10 +23,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "d7828e7d69d82ffc7c94fcd66ba44189435a3f9ebc413d85a1e60476eb07dc32",
+    "sourceTree": "b290308fb2a4d774f340087770b8ef77f4bc2a9693cc3573484beb08b9d73198",
     "packageLock": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
     "files": {
-      "package.json": "59dc7e952b5fdc643c325c35c42f04e9bcee6bbe95ce8d9c753f34669cbffa7e",
+      "package.json": "fa07e39841bc4ae56e3ef4a2dedd20a4d78c94a8e0a2e49b80bd495a3d9afcac",
       "package-lock.json": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
       "tsconfig.json": "3bafb75902b6084b621c996ae838dbfb87088cf095ce411be9809ce79bf3916b",
       "profiles/banyandb-ql.json": "04adc2de673a92724269946a40c78c4c4f3df068ef47a8e939ae88ed8e49bdde",
@@ -45,7 +45,7 @@
       "src/final-reuse.ts": "da05501c572d8e9ffe17189ce88d96c3b6fd532cbea56117bab5e341bf5155eb",
       "src/final.ts": "45335e4c7037bf13f5ea54cf10014cac20b9d6bcc7538c7a3d7047c5c16b3bff",
       "src/findings.ts": "9ee3d622a5866f36df143615ba8cb57c97103bafff84835448c613f304c6affb",
-      "src/graph.ts": "cd93164e3924333f000a62393171a3617a4060ba739d752924246be1089b8b18",
+      "src/graph.ts": "9fdebebb37d0ab21fc60cd54b15ecaca97dc3a805c2d90bac70cfb5f4540dde4",
       "src/index.ts": "4308baf4c4bebc6daf7b523d1d3588a81f5b141fd4d13f0be8fca3d539575dd6",
       "src/issues.ts": "719afea3420dc0e3cc8e24fb37d4b9ec8fcd1fef65a26f8becb6cd205b8ffc00",
       "src/kit/analysis.ts": "98e49401ab61e25e0663a6b8aeecf0903eca7e12b81f859654c08332fde597fa",
@@ -145,7 +145,7 @@
       "tools/gometrics/testdata/corpus/basic.go": "85ef0acab8043f7693d7b013d1c79ae1cf4266552407cc0af448451740eaec08",
       "tools/gometrics/testdata/corpus/closures.go": "454bbc3416c0183cddbf9d17cbe27f46e58b3e871518dad8d7ee357a3020c29f",
       "tools/gometrics/testdata/gocyclo-expected.json": "9c6a7cc52edfce37fb13dec96efb4b8a789ff108b0a504b6571272b49049f6b8",
-      "test/arbitrate.test.ts": "6d2d820224ea3dfc4a4d4e6680c771d31681bb3318d6c858bac10ae9e9f89975",
+      "test/arbitrate.test.ts": "89c347a35dd40a16f92a4c6011796cd941b30eb6b215018b2f9d848a87b70a6a",
       "test/issue-fix.test.ts": "5cf341e0163cd3a83eb8abe64df026170ec61ea8c7b3c0cc6bf00e6bbff5f152",
       "test/issues.test.ts": "2002cb4156c8ee5902a90667735a5c506c9d1bb73733023e2b33f5b9ac06c82f",
       "test/kit-drift.test.ts": "a5288353181a83d1aed4e6b0adb330c4a8044f7e3ed7ae10d9a149a8210ef0b3",

@@ -275,7 +275,12 @@ harness, `provider` is the harness name: `claude-code/opus`,
   native tools are for investigation only. GraphLoom gives them no tools.
 
 The reply is one JSON object, in a `json` code fence or bare, in one of
-these forms:
+these forms (a bare object may end a reply after prose, as the prompt asks,
+when that prose has no brace of its own: which object is meant is then
+certain; prose after the object, or a second object, leaves the reply
+malformed and re-asked). A stop's `question`, `blocker` or `retryable`
+written beside its action, rather than in its `stop` object, is read into the
+stop object:
 
 ```jsonc
 // 1. A decision: today's GraphDecision, parsed by parseSupervisorDecision.

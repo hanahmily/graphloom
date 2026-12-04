@@ -913,8 +913,10 @@ exits, as an operator conversation a later open continues (--from-original start
 
 resume --approve <id> records the operator's decision on an approval the graph declared; an approval that declares inputs takes
 one --input <name>=<value> for each value it asks for (pr-review: --approve review-layer --input areas=A3,A17), which the
-controller checks against the declared name and pattern and records with the approval for the graph to read. --decline <id>
-[--reason <text>] takes no input.
+controller checks against the declared name and pattern and records with the approval for the graph to read; an approve that
+leaves out an input the approval declares required is refused and records nothing. inspect lists a stop's pending approvals
+(pendingApprovals: each input's name, pattern, description and whether it is required); graphloom hub inspect <submission>
+shows them for a hub run. --decline <id> [--reason <text>] takes no input.
 
 resume --answer <question-id> --text <answer> answers the question a supervisor stop asked (inspect shows it as openQuestion,
 with both commands): the answer is recorded as evidence and the run continues from its state, worktree and accepted receipts

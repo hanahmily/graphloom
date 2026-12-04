@@ -1246,7 +1246,7 @@ export function buildRecoveryPrompt(
           `To read the run or dry-run the controller's checks first, reply {"inspect": [{"tool", "args"}]} instead; GraphLoom answers in your next turn (at most ${MAX_INSPECT_ROUNDS} inspect rounds a turn).`,
           "Your own tools are for investigation only: you change the run only by deciding.",
           // With tools, the stop tool's own `question` field says this.
-          'When only the operator can decide, stop with "question": {"id", "text"}: the next episode starts with the answer.',
+          'Every stop says why and what the operator must do: {"action": {"type": "stop", "stop": {"reason", "blocker"}}}. When only the operator can decide, the stop object also carries "question": {"id", "text"} ({"type": "stop", "stop": {"reason", "blocker", "question": {"id", "text"}}}): the next episode starts with the answer.',
         ]),
     "Never propose Accept. Never add, remove, rename, or reorder graph steps (nodes), or change the graph's edges, start or terminal nodes: the topology is fixed for the run.",
     "Prefer further authorized remedies over Stop while budgets and authority remain.",

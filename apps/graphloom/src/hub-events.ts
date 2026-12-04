@@ -2,8 +2,8 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import path from "node:path";
-import type { HubStatus, HubSubmission } from "@graphloom/sdk";
-import { HUB_REHEARSAL_KEY_PREFIX, stableHash } from "@graphloom/sdk";
+import type { ApprovalDeclaration, HubStatus, HubSubmission } from "@graphloom/sdk";
+import { HUB_REHEARSAL_KEY_PREFIX, approvalCommands, stableHash } from "@graphloom/sdk";
 import { submissionOutcome } from "@graphloom/hub";
 import { boundedText, writePrivateJsonOrText } from "./hub-input.js";
 
@@ -42,6 +42,11 @@ export interface HubEvent {
   message: string;
   /** The exact commands the operator runs next, in order; empty for a move. */
   next: string[];
+  /**
+   * A blocked submission's pending approvals, as the graph declared them (id, description, each input's name,
+   * pattern, description and required flag): what `--approve <id> --input <name>=<value>` takes.
+   */
+  approvals?: ApprovalDeclaration[];
   /** When the operator acknowledged it (`hub inbox --ack`); hub-wide, not per session. */
   ackedAt?: string;
 }
@@ -123,7 +128,16 @@ export function blockerCommands(blocker: string, submissionId: string): string[]
   return found.slice(0, 4);
 }
 
+/** Most characters of one next command: enough for an approval's approve with its 8 inputs and their patterns, whole. */
+const MAX_NEXT_CHARS = 2_000;
 function clip(text: string, max: number): string { return text.length > max ? `${text.slice(0, max - 1)}…` : text; }
+/** `text` within `max` characters, cut at a line boundary (a command on its own line is whole or absent), saying where the rest is. */
+function clipAtLine(text: string, max: number, submissionId: string): string {
+  if (text.length <= max) return text;
+  const marker = `…(clipped; graphloom hub inspect ${submissionId} shows the whole blocker)`;
+  const cut = text.lastIndexOf("\n", max - marker.length - 1);
+  return cut > 0 ? `${text.slice(0, cut)}\n${marker}` : clip(text, max);
+}
 /** A word as a POSIX shell reads it: as is when plain, else single-quoted, so a path with spaces or metacharacters is one argument and runs nothing. */
 export function shellQuote(word: string): string { return /^[A-Za-z0-9_\/.:@%+=,-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`; }
 
@@ -143,9 +157,15 @@ function submissionEvent(item: HubSubmission, previous: Seen | undefined, curren
   if (!seeded || !changed) return moved;
   const inspect = `graphloom hub inspect ${item.id}`;
   if (item.state === "blocked") {
-    const commands = blockerCommands(item.blocker ?? "", item.id);
-    return { ...base, type: "submission.blocked", severity: "attention", message: clip(`${line}: waiting for the operator${item.blocker ? `: ${item.blocker}` : ""}`, 1500),
-      next: [inspect, ...(commands.length > 0 ? commands : [`graphloom hub logs ${item.id}`, `graphloom hub resume ${item.id}`])] };
+    // The run's pending approvals, as data: their commands are built from the declarations, never cut from the blocker's text.
+    const approvals = item.observation?.approvals ?? [];
+    const declared = approvals.flatMap((a) => { const c = approvalCommands(`graphloom hub resume ${item.id}`, a); return [c.approve, c.decline]; });
+    const named = new Set(approvals.map((a) => a.id));
+    const commands = blockerCommands(item.blocker ?? "", item.id).filter((c) => !named.has(/ --(?:approve|decline) ([a-z][a-z0-9-]*)/.exec(c)?.[1] ?? ""));
+    const all = [...declared, ...commands];
+    return { ...base, type: "submission.blocked", severity: "attention", message: clipAtLine(`${line}: waiting for the operator${item.blocker ? `: ${item.blocker}` : ""}`, 3000, item.id),
+      next: [inspect, ...(all.length > 0 ? all : [`graphloom hub logs ${item.id}`, `graphloom hub resume ${item.id}`])],
+      ...(approvals.length > 0 ? { approvals } : {}) };
   }
   if (item.state === "succeeded") {
     if (outcome?.label === "skipped") {
@@ -321,7 +341,7 @@ export class HubEvents {
       let added = 0;
       const add = (event: NewEvent): HubEvent => {
         const sequence = ++copy.sequence;
-        const full: HubEvent = { ...event, id: `e${sequence}`, sequence, at: new Date(this.now()).toISOString(), kind: event.kind ?? event.type, next: (event.next ?? []).map((item) => clip(item, 600)).slice(0, 6) };
+        const full: HubEvent = { ...event, id: `e${sequence}`, sequence, at: new Date(this.now()).toISOString(), kind: event.kind ?? event.type, next: (event.next ?? []).map((item) => clip(item, MAX_NEXT_CHARS)).slice(0, 6) };
         copy.events.push(full); added++;
         return full;
       };

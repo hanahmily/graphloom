@@ -20,7 +20,7 @@ import {
 import { commandBinding, commandExecutorPackage, type CommandBindingOptions } from "@graphloom/executor-command";
 import { githubBinding, githubExecutorPackage } from "@graphloom/executor-github";
 import { HUB_MAINTENANCE_READ_EXECUTOR_IDS, HUB_MAINTENANCE_WRITE_EXECUTOR_IDS, hubMaintenanceBinding, hubMaintenanceExecutorPackage } from "@graphloom/executor-hub-maintenance";
-import { enabledHarnesses, withoutLauncher, type HarnessName, type RunnerConfig } from "./runner-config.js";
+import { enabledHarnesses, withoutLauncher, WRITING_HARNESSES, type HarnessName, type RunnerConfig } from "./runner-config.js";
 import { appliedToolchainDirs } from "./toolchains.js";
 
 const INSTALLED_HARNESSES: Record<HarnessName, string> = {
@@ -203,6 +203,13 @@ export function createCliRunner(
     const agent = chosen === undefined ? defaultAgent : agents.get(chosen as HarnessName);
     if (agent === undefined) {
       return { refusal: `agent job asks for harness ${JSON.stringify(chosen)}, which the runner config does not enable (harnesses: ${[...agents.keys()].join(", ")})` };
+    }
+    // A harness that runs read-only jobs only (Codex) would refuse a writing job when its session opens; refused here
+    // instead, before the job is admitted, so a supervisor's dispatch is corrected in its turn.
+    const harnessName = (chosen ?? config.harness) as HarnessName;
+    if (job.readOnly !== true && !WRITING_HARNESSES.includes(harnessName)) {
+      const writers = WRITING_HARNESSES.filter((h) => agents.has(h));
+      return { refusal: `agent job runs on harness ${harnessName}, which runs read-only jobs only, but the job is not readOnly: set readOnly true for a job that changes nothing${writers.length > 0 ? `, or name a harness that writes (${writers.join(", ")})` : ""}` };
     }
     // stageId/purpose travel only as far as the job's own identity for B3's
     // provenance check (docs/design-graph-rehearsal.md §4.1, §4.7); a

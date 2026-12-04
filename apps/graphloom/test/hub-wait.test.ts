@@ -10,7 +10,7 @@ import type { EvaluateOutcome } from "@graphloom/loop";
 import type { HubStatus, HubSubmission, LoopCandidate } from "@graphloom/sdk";
 import { hubRequest } from "../src/hub-client.js";
 import { blockerCommands, HubEvents, shellQuote, type HubAckReply, type HubEvent, type HubInboxReply, type HubWaitReply } from "../src/hub-events.js";
-import { serveHub } from "../src/hub-server.js";
+import { missingApprovalInputs, serveHub } from "../src/hub-server.js";
 import { hubCommand } from "../src/hub-cli.js";
 import { cursorFile, HUB_WAIT_TIMEOUT_EXIT, hubAcknowledge, hubInbox, hubWait, type WaitOptions } from "../src/hub-wait.js";
 import { fakeInput, passingDoctor, socketEnvironment } from "./hub-test-env.js";
@@ -74,6 +74,43 @@ describe("the event log", () => {
     // Durable: a reopened history has the same ids and raises nothing again.
     const reopened = await HubEvents.open(dir, "hub-wait-test");
     expect(reopened.read(0).events.map((event) => event.id)).toEqual(events.read(0).events.map((event) => event.id));
+  });
+
+  it("builds a blocked approval's commands from its declared inputs, not from the blocker's text, and keeps a long blocker's lines whole", async () => {
+    const events = await HubEvents.open(await temporary("gl-hub-events-"), "hub-wait-test");
+    await events.capture(status());
+    const pick = { id: "pick", description: "Pick a side", inputs: [{ name: "item", pattern: "[A-Z][0-9]+", required: true }, { name: "side", pattern: "left|right", required: true, description: "Which side stands" }, { name: "note" }] };
+    // The run's blocker: long cases, then its own (example) command on the last line, which a mid-line cut once truncated.
+    const blocker = [`Decide on A7.`, `Case one: ${"x".repeat(1400)}`, `Case two: ${"y".repeat(1400)}`, "Rule on it: graphloom hub resume s-a --approve pick --input item=A7 --input side=left (or side=right)", "Or: graphloom hub resume s-a --decline pick --reason \"…\""].join("\n");
+    await events.capture(status(submission({ id: "s-a", runId: "r-a", state: "blocked", blocker, observation: observation("stopped", { blocker, approvals: [pick] }) })));
+    const event = typed(events.read(0).events).find((e) => e.submissionId === "s-a")!;
+    expect(event).toMatchObject({ type: "submission.blocked", approvals: [pick] });
+    expect(event.next).toEqual([
+      "graphloom hub inspect s-a",
+      "graphloom hub resume s-a --approve pick --input item=<[A-Z][0-9]+> --input side=<left|right> [--input note=<note>]",
+      'graphloom hub resume s-a --decline pick [--reason "<why>"]',
+    ]);
+    // The message is cut at a line boundary, saying where the rest is; never inside a line.
+    expect(event.message).toMatch(/\n…\(clipped; graphloom hub inspect s-a shows the whole blocker\)$/);
+    expect(event.message).not.toContain("Rule on it");
+    // Without declared approvals (an owning runtime that predates them) the blocker's own whole commands are named.
+    await events.capture(status(submission({ id: "s-o", runId: "r-o", state: "blocked", blocker, observation: observation("stopped", { blocker }) })));
+    expect(typed(events.read(0).events).find((e) => e.submissionId === "s-o")!.next).toEqual([
+      "graphloom hub inspect s-o",
+      "graphloom hub resume s-o --approve pick --input item=A7 --input side=left",
+      'graphloom hub resume s-o --decline pick --reason "…"',
+    ]);
+    // An approval with eight required inputs and long patterns: its approve command is kept whole.
+    const wide = { id: "wide", inputs: Array.from({ length: 8 }, (_, i) => ({ name: `input-${i}`, pattern: `(${"a".repeat(36)}|${"b".repeat(36)})`, required: true })) };
+    await events.capture(status(submission({ id: "s-w", runId: "r-w", state: "blocked", blocker: "decide: --approve wide", observation: observation("stopped", { blocker: "decide: --approve wide", approvals: [wide] }) })));
+    const approve = typed(events.read(0).events).find((e) => e.submissionId === "s-w")!.next[1]!;
+    expect(approve.length).toBeGreaterThan(600);
+    expect(approve).toMatch(/--input input-7=<\(a{36}\|b{36}\)>$/);
+    // An approve missing a required input is refused by the hub at once, as the controller would refuse it.
+    const blocked = submission({ id: "s-a", runId: "r-a", state: "blocked", observation: observation("stopped", { blocker, approvals: [pick] }) });
+    expect(missingApprovalInputs(blocked, "pick", { item: "A7" })).toBe('approval "pick" needs input side: --input side=<left|right> (Which side stands); nothing was recorded (graphloom hub inspect s-a lists every input)');
+    expect(missingApprovalInputs(blocked, "pick", { item: "A7", side: "left" })).toBeUndefined();
+    expect(missingApprovalInputs(blocked, "other", {})).toBeUndefined();
   });
 
   it("makes a success with nothing to deliver (no repository, a rehearsal) info, keeps failures attention, and names the hub's resume for a plain run resume", async () => {

@@ -37,7 +37,7 @@ import { invalidateNodes, livePath, nodeAccepted, nodeChanges, nodeComplete, pat
 import type { AdmissionValidator } from "./admit.js";
 import { resolveBundleEntry } from "./bundle.js";
 import { createHostValidators } from "./host-validators.js";
-import { applyApproval, approvalRefusal, type ApprovalRequest } from "./approvals.js";
+import { applyApproval, approvalRefusal, pendingApprovals, type ApprovalRequest } from "./approvals.js";
 import { queueRecheck, recheckRefusal, recheckRequest, recheckTarget } from "./recheck.js";
 import { answerRefusal, applyAnswer, applyQuestionDecline, openQuestion, routeQuestionDecline, type AnswerRequest, type OpenQuestion } from "./questions.js";
 import { applyGraphDefaultBudgets, intakeTask, manifestRepository, protocolLevelChange, repositoryModeChange, sdkProtocolProblem, taskConfigValue, topologyLevelProblem, type IntakePin } from "./intake.js";
@@ -356,6 +356,8 @@ export interface RunReport {
   outcome?: RunOutcome;
   /** The question the run's stop waits on, with the commands that answer and decline it (docs §19). */
   openQuestion?: OpenQuestion;
+  /** The declared approvals the stop's blocker names, as declared: what `--approve <id> --input <name>=<value>` takes (docs §17). */
+  pendingApprovals?: import("@graphloom/sdk").ApprovalDeclaration[];
   receipts: DurableRunState["receipts"];
   evidence: DurableRunState["evidence"];
   generation: number;
@@ -446,6 +448,8 @@ export interface InspectReport {
   outcome?: RunOutcome;
   /** The question the run's stop waits on, with the commands that answer and decline it (docs §19). */
   openQuestion?: OpenQuestion;
+  /** The declared approvals the stop's blocker names, as declared: what `--approve <id> --input <name>=<value>` takes (docs §17). */
+  pendingApprovals?: import("@graphloom/sdk").ApprovalDeclaration[];
   /** The operator's latest resume, as the graph sees it (`RunView.resume`). */
   lastResume?: import("@graphloom/sdk").ResumeView;
   /** Agent results checked against a declared result contract (§4.1), by outcome and by contract name. */
@@ -1892,6 +1896,8 @@ function toInspect(state: DurableRunState): InspectReport {
   if (question !== undefined) {
     report.openQuestion = question;
   }
+  const approvals = pendingApprovals(state);
+  if (approvals.length > 0) report.pendingApprovals = approvals;
   if (state.lastResume !== undefined) {
     report.lastResume = { ...state.lastResume };
   }
@@ -2002,6 +2008,8 @@ function toReport(state: DurableRunState, scan: SourceScan): RunReport {
   if (question !== undefined) {
     report.openQuestion = question;
   }
+  const approvals = pendingApprovals(state);
+  if (approvals.length > 0) report.pendingApprovals = approvals;
   if (state.intake.rehearsalGate !== undefined) {
     report.rehearsalGate = structuredClone(state.intake.rehearsalGate);
   }

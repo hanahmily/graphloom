@@ -101,6 +101,30 @@ describe("managed controller", () => {
     expect(await answers()).toHaveLength(1);
   });
 
+  it("refuses an approve missing a required input; after a retryable supervisor stop holding an incomplete approval, a complete one is recorded and the graph runs on it", async () => {
+    const env = await stoppedRun();
+    // The shape of a run that stopped this way: an approval recorded without one of its inputs (before they were required),
+    // then a supervisor stop that named neither a reason nor a blocker, retryable, inside a supervisor side visit.
+    const pick = { id: "pick", stageId: "greet", inputs: [{ name: "item", pattern: "[A-Z][0-9]+", required: true }, { name: "side", pattern: "left|right", required: true }, { name: "note" }] };
+    const incomplete = { ref: "ev-g1-90-0000aaaa", kind: "other" as const, generation: 1, payload: { type: "operator-approval", approvalId: "pick", decision: "approve", files: [], inputs: { item: "A7" }, operator: "op", at: new Date().toISOString(), generation: 1 } };
+    const { stopReason: _reason, blocker: _blocker, ...rest } = env.state;
+    const held = { ...rest, mode: "recovery" as const, definition: { ...env.state.definition, approvals: [pick] }, evidence: [...env.state.evidence, incomplete], stopClass: { by: "supervisor" as const, retryable: true } };
+    await saveRunState(held);
+    const missing = { runRef: env.stateDir, managed: env.managed, runner: runner([]), approval: { approvalId: "pick", decision: "approve" as const, inputs: { item: "A7" } } };
+    await expect(env.controller.resume(missing)).rejects.toThrow('approval "pick" needs input side: --input side=<left|right>');
+    expect(await env.commandFiles()).toEqual([]);
+    expect((await loadRunState(env.stateDir)).evidence.at(-1)!.ref).toBe(incomplete.ref);
+    // The complete approval: accepted on the retryable supervisor stop, recorded after the incomplete one, and the graph reads it as the newest.
+    const seen: unknown[] = [];
+    const plugin = createScriptedGraph({ definition: held.definition, advances: [(view) => {
+      seen.push(...view.evidence.filter((e) => (e.payload as { type?: string } | undefined)?.type === "operator-approval").map((e) => (e.payload as { inputs?: unknown }).inputs));
+      return stop({ reason: "fixture pause", blocker: "test" }, "pause");
+    }] });
+    await env.controller.resume({ runRef: env.stateDir, managed: env.managed, runner: runner([]), plugin, validators: {}, approval: { approvalId: "pick", decision: "approve", inputs: { item: "A7", side: "right", note: "the declared design" }, operator: "op" } });
+    expect(seen).toEqual([{ item: "A7" }, { item: "A7", side: "right", note: "the declared design" }]);
+    expect(await env.commandFiles()).toHaveLength(1);
+  });
+
   it("keeps invalid approval preflight retryable under the same command ID", async () => {
     const env = await stoppedRun();
     const request = { runRef: env.stateDir, managed: env.managed, runner: runner([]), approval: { approvalId: "missing", decision: "approve" as const } };

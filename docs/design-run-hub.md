@@ -991,6 +991,16 @@ type Continuation =
   | { kind: "terminal"; cause: string };
 ```
 
+The observation (at most 8 KiB) also carries the run's
+blocker, bounded at a line boundary to 4 KiB, and `approvals`: the declared
+approvals the stop's blocker names, as their declarations say them
+([core §17](design-typescript-core.md#17-operator-approvals-and-their-inputs)).
+The hub keeps its own copy of an operator stop's blocker, bounded at a line
+boundary to 3 KiB with a marker naming `hub inspect`, which shows the whole
+blocker and the pending approvals with their inputs. An `--approve` that
+leaves out an input a pending approval declares required is refused at
+acceptance.
+
 `cause` is a closed set of controller classifications, not free-form log matching.
 The implementation must enumerate it and validate it on the wire. Unknown values
 require operator action. The fingerprint binds the failed operation, cause and
@@ -1319,7 +1329,7 @@ controller revision when present. The hub records:
 
 | Type | Severity | When | `next` |
 | --- | --- | --- | --- |
-| `submission.blocked` | attention | A submission becomes blocked, or its blocker changes while blocked: a question, an approval, a recheck, a refused launch, spent retries | `hub inspect`, then the resume commands the blocker names (`graphloom hub resume <s> --answer <q> --text "<answer>"`, `--decline`, `--approve`, `--recheck`, `--reconciled`; a plain `graphloom resume <run>` is shown as the hub's resume), else `hub logs` and `hub resume` |
+| `submission.blocked` | attention | A submission becomes blocked, or its blocker changes while blocked: a question, an approval, a recheck, a refused launch, spent retries | `hub inspect`, then, for each approval the run's observation lists as pending (`approvals`, which the event carries too: id, description, each input's name, pattern, description and required flag), the approve and decline commands built from its declaration (`--input <name>=<pattern>`, an optional input in brackets); then the other resume commands the blocker names (`graphloom hub resume <s> --answer <q> --text "<answer>"`, `--recheck`, `--reconciled`; a plain `graphloom resume <run>` is shown as the hub's resume), else `hub logs` and `hub resume` |
 | `submission.succeeded` | attention | A plain success of a task with a repository, not a rehearsal: a branch to deliver | `graphloom inspect <run>`, `git -C <repo> log --oneline <base>..graphloom/<run>`, `graphloom hub archive <s>` |
 | `submission.succeeded` | info | A success that leaves nothing to deliver: its outcome is `skipped` (`outcome: "skipped"`), its graph has no repository (such as the hub-janitor loop's), or it is a rehearsal. Failed, canceled and blocked stay attention for every graph | `hub inspect`, `hub archive` |
 | `submission.failed`, `submission.canceled` | attention | The submission ended so | `hub inspect`, `hub logs`, `hub archive` |

@@ -152,6 +152,13 @@ export interface CodingRunResult {
   summary: string;
   /** Structured output matching `resultSchema`/`resultContract`, when requested. */
   output?: unknown;
+  /**
+   * The agent's own final message on a completed run that asked for no
+   * structured result (bounded), absent when it said nothing. The executor
+   * records it as the job's result text, so whoever reads the evidence sees
+   * what the agent concluded.
+   */
+  text?: string;
   /** Identifies the saved session in `sessionDir`, so a later job can continue it. */
   sessionRef?: string;
   /** Token usage, when the harness can report it. */

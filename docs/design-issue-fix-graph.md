@@ -53,6 +53,8 @@ Version 0.26.0, 2026-12-03, makes [Triage](#looping-listing-built-in-0190-triage
 
 Version 0.27.0, 2026-12-03, adds three optional [loop selection rules](#looping-listing-built-in-0190-triage-built-in-0200) to the profile's `loop` section, each off unless set: `skipBlocked` (skip an issue an open issue blocks), `skipUmbrellas` (skip an issue with sub-issues) and `milestones: "in-order"` (only the earliest milestone, by due date, that still has an open issue supplies candidates; issues with no milestone come last). Their reads are `graphloom.github/list-issue-relations` and `graphloom.github/list-milestone-open-issues` (executor-github 0.4.0), and a skipped issue reaches `loop decisions` with its reason through the hook protocol's new `skipped` list ([loop design §14.2](design-loop.md#142-shapes)). The graph is unchanged; the manifest's `loop.reads` grows, so a loop over 0.26 needs `loop add --replace` to accept it.
 
+Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
+
 ## Purpose
 
 `issue-fix` resolves one issue, a bug or an
@@ -2488,15 +2490,15 @@ The graph declares one approval
 { id: "design-ruling", stageId: "arbitrate",
   description: "Rule on a design question the arbiter could not decide",
   inputs: [
-    { name: "finding", pattern: "[FI][0-9]+" },
-    { name: "ruling", pattern: "implementation-stands|review-stands" },
+    { name: "finding", pattern: "[FI][0-9]+", required: true, description: "The design point the blocker names (F<n> or I<n>)" },
+    { name: "ruling", pattern: "implementation-stands|review-stands", required: true, description: "Which design stands" },
     { name: "note", description: "The design basis, in a sentence or two" },
   ] }
 ```
 
 When a point needs the operator, the graph stops with `retryable: false`,
 reason `design ruling needs the operator`, and a blocker that states the
-question, both cases with their citations, and the two commands:
+question, the two commands, and both cases with their citations:
 
 ```text
 graphloom resume <run> --approve design-ruling --input finding=F5 --input ruling=review-stands --input note="…"
@@ -2504,7 +2506,11 @@ graphloom resume <run> --decline design-ruling --reason "…"
 ```
 
 The approval lifts the final stop. An approval naming another finding than the
-one waiting stops again, naming the expected one. The approved answer is the
+one waiting stops again, naming the expected one; so does an approval of the
+waiting point that gives no ruling (the controller refuses one since 0.28.0,
+when `finding` and `ruling` became required, but a run may hold one recorded
+before), saying the ruling is missing. The newest approval is the one read, so
+the operator's complete approval after it settles the point. The approved answer is the
 ruling, decided by the operator, with the note as its basis. A **decline**
 defers the point: the finding stops blocking, becomes `deferred`, and the pull
 request lists it as an open design question with both cases. Either way the

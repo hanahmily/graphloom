@@ -49,6 +49,28 @@ describe("parseSupervisorReply", () => {
     expect(() => parseSupervisorReply("I would retry the stage.")).toThrow(/neither a tool call nor GraphDecision JSON/);
   });
 
+  it("reads the one JSON object that ends a reply after brace-free prose, as the JSON-reply prompt asks; never one among several", () => {
+    const inspect = { inspect: [{ tool: "get_evidence", args: { ref: "ev-1" } }] };
+    expect(parseSupervisorReply(`I'll check the failed job's evidence first.\n\n${JSON.stringify(inspect)}`)).toEqual({ kind: "inspect", requests: [{ tool: "get_evidence", args: { ref: "ev-1" } }] });
+    const decision = { reason: "r", action: { type: "return", return: { summary: "s" } } };
+    expect(parseSupervisorReply(`Returning to the graph.\n${JSON.stringify(decision)}`)).toEqual({ kind: "decision", decision, findings: [] });
+    // Prose after the object, or prose that holds braces of its own, stays malformed: which object is meant is not certain.
+    expect(() => parseSupervisorReply(`Checking.\n${JSON.stringify(inspect)}\nThen I decide.`)).toThrow(/neither a tool call nor GraphDecision JSON/);
+    expect(() => parseSupervisorReply(`Either {"a": 1} or:\n${JSON.stringify(decision)}`)).toThrow(/neither a tool call nor GraphDecision JSON/);
+  });
+
+  it("reads a stop's question, blocker and retryable written beside its action into its stop object", () => {
+    const reply = { question: { id: "pick-side", text: "Which side stands?" }, blocker: "only the operator can settle it", reason: "the design conflict needs the operator", action: { type: "stop" }, evidence: ["ev-1"] };
+    expect(parseSupervisorReply(JSON.stringify(reply))).toEqual({
+      kind: "decision",
+      decision: { reason: reply.reason, evidence: ["ev-1"], action: { type: "stop", stop: { question: reply.question, blocker: reply.blocker } } },
+      findings: [],
+    });
+    // The stop object's own fields win over ones beside it.
+    const own = { ...reply, action: { type: "stop", stop: { reason: "x", blocker: "its own" } } };
+    expect(parseSupervisorReply(JSON.stringify(own))).toMatchObject({ decision: { blocker: "only the operator can settle it", action: { stop: { reason: "x", blocker: "its own", question: reply.question } } } });
+  });
+
   it("keeps a decision whose findings are not findings, saying why each was left out", () => {
     const decision = { reason: "r", action: { type: "return", return: { summary: "s" } } };
     const good = { kind: "fact", text: "x.go lacks the check", evidence: ["inv-1"] };

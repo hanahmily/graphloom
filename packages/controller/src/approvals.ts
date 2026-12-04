@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
-import { MAX_APPROVAL_FILE_BYTES, MAX_APPROVAL_INPUT_CHARS } from "@graphloom/sdk";
+import { MAX_APPROVAL_FILE_BYTES, MAX_APPROVAL_INPUT_CHARS, type ApprovalDeclaration, type ApprovalInputDeclaration } from "@graphloom/sdk";
 import { newEvidenceRef } from "./admit.js";
 import type { DurableRunState } from "./state.js";
 
@@ -41,10 +41,11 @@ export const MAX_APPROVAL_REASON = 1_000;
  * resume changes anything: the run is stopped (an approval answers a stop),
  * the graph declared the id, and an approval the graph marks `unavailable`
  * is refused with the graph's own message (a decline still records).
+ * An approve must give every input the approval declares `required`.
  * Deliberately not checked (docs/design-typescript-core.md §17): whether the
- * stop waits for this approval, and whether every declared input was given.
- * A stop names no approval and inputs are optional; the graph judges the
- * record from its evidence, as it judges any other.
+ * stop waits for this approval, and what the values mean. A stop names no
+ * approval; the graph judges the record from its evidence, as it judges any
+ * other.
  */
 export function approvalRefusal(state: DurableRunState, request: ApprovalRequest): string | undefined {
   if (state.status === "succeeded" || state.status === "failed") {
@@ -68,11 +69,15 @@ export function approvalRefusal(state: DurableRunState, request: ApprovalRequest
 }
 
 /** Why the `--input` values do not fit what the approval declared, or undefined. */
-function inputRefusal(entry: { id: string; inputs?: Array<{ name: string; pattern?: string }> }, request: ApprovalRequest): string | undefined {
+function inputRefusal(entry: ApprovalDeclaration, request: ApprovalRequest): string | undefined {
   const given = Object.entries(request.inputs ?? {});
-  if (given.length === 0) return undefined;
-  if (request.decision === "decline") return "--input goes with --approve: a decline takes no input";
+  if (request.decision === "decline") return given.length === 0 ? undefined : "--input goes with --approve: a decline takes no input";
   const declared = entry.inputs ?? [];
+  const missing = declared.filter((d) => d.required === true && !Object.hasOwn(request.inputs ?? {}, d.name));
+  if (missing.length > 0) {
+    return `approval ${JSON.stringify(entry.id)} needs ${missing.length === 1 ? "input" : "inputs"} ${missing.map((d) => d.name).join(", ")}: ${missing.map(describeInput).join("; ")}; nothing was recorded (graphloom hub inspect <submission> or graphloom inspect <run> lists every input of a pending approval)`;
+  }
+  if (given.length === 0) return undefined;
   if (declared.length === 0) return `approval ${JSON.stringify(entry.id)} declares no inputs`;
   for (const [name, value] of given) {
     const input = declared.find((d) => d.name === name);
@@ -82,6 +87,51 @@ function inputRefusal(entry: { id: string; inputs?: Array<{ name: string; patter
     if (input.pattern !== undefined && !new RegExp(`^(?:${input.pattern})$`).test(value)) return `input ${name} is ${JSON.stringify(value.length > 80 ? `${value.slice(0, 79)}…` : value)}, which does not match the declared pattern ${input.pattern}`;
   }
   return undefined;
+}
+
+/** One declared input as `--input` takes it: `--input <name>=<pattern>`, with its description. */
+function describeInput(input: ApprovalInputDeclaration): string {
+  return `--input ${input.name}=<${input.pattern ?? "value"}>${input.description !== undefined ? ` (${input.description})` : ""}`;
+}
+
+/** Most declared approvals one stop's view lists, and most characters of one description or pattern it repeats. */
+const MAX_PENDING_APPROVALS = 4;
+const MAX_PENDING_TEXT = 300;
+
+const clipText = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+/**
+ * The declared approvals a stopped run's blocker names (`--approve <id>` or
+ * `--decline <id>`), as their declarations say them, for whoever shows the
+ * stop to the operator. A stop names no approval structurally
+ * (docs/design-typescript-core.md §17), so its blocker, the graph's own text,
+ * picks which declared ids are meant; what each takes comes from the
+ * declaration, never from that text. Empty for a run that is not stopped.
+ */
+export function pendingApprovals(state: Pick<DurableRunState, "status" | "blocker" | "definition">): ApprovalDeclaration[] {
+  if (state.status !== "stopped" || state.blocker === undefined) return [];
+  const blocker = state.blocker;
+  // Declared ids are [a-z][a-z0-9-]*, so they need no escaping in a pattern.
+  const named = (id: string) => new RegExp(`--(?:approve|decline)\\s+${id}(?![a-z0-9-])`).test(blocker);
+  return (state.definition.approvals ?? [])
+    .filter((a) => /^[a-z][a-z0-9-]{0,63}$/.test(a.id) && named(a.id))
+    .slice(0, MAX_PENDING_APPROVALS)
+    .map((a) => ({
+      id: a.id,
+      ...(a.stageId !== undefined ? { stageId: a.stageId } : {}),
+      ...(a.description !== undefined ? { description: clipText(a.description, MAX_PENDING_TEXT) } : {}),
+      ...(a.unavailable !== undefined ? { unavailable: clipText(a.unavailable, MAX_PENDING_TEXT) } : {}),
+      ...(a.inputs !== undefined
+        ? {
+            inputs: a.inputs.map((i) => ({
+              name: i.name,
+              ...(i.description !== undefined ? { description: clipText(i.description, MAX_PENDING_TEXT) } : {}),
+              ...(i.pattern !== undefined ? { pattern: clipText(i.pattern, MAX_PENDING_TEXT) } : {}),
+              ...(i.required === true ? { required: true } : {}),
+            })),
+          }
+        : {}),
+    }));
 }
 
 /** Read the declared files under the worktree: regular files below it, 256 KiB together. */

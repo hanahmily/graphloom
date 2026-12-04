@@ -7,7 +7,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { livePath, loadRunState, managedObservation, nodeAccepted, type DurableRunState, type VisitRecord } from "@graphloom/controller";
-import type { HubStatus, HubSubmission } from "@graphloom/sdk";
+import { hubStopBlocker, type HubStatus, type HubSubmission } from "@graphloom/sdk";
 import { projectPanels, renderPanels } from "@graphloom/monitor";
 import { observeOwnedRun, snapshotOf, withHubSnapshot } from "../src/hub-observe.js";
 import { formatHubList, formatHubSearch, formatHubStatus, listFilter } from "../src/hub-cli.js";
@@ -97,6 +97,36 @@ describe("owning-runtime monitoring projection", () => {
     const asked = await state(); asked.status = "stopped"; asked.stopReason = "needs maintainer decision"; asked.blocker = "grain. Answer: graphloom hub resume s --answer grain --text \"<answer>\"";
     asked.stopClass = { by: "supervisor", retryable: false, reason: "needs maintainer decision", question: { id: "grain", text: "q", askedAt: observedAt, resumeCommand: "graphloom hub resume s" } };
     expect(snapshotOf(asked, observedAt).run.blocker).toBe(asked.blocker);
+  });
+
+  it("shows a stop's pending approval with its inputs, as declared, in the observation, the hub's overview panel and its JSON, and the whole blocker", async () => {
+    const run = await state(); run.status = "stopped"; run.stopReason = "a ruling needs the operator";
+    run.stopClass = { by: "graph", retryable: false, reason: "a ruling needs the operator" };
+    const pick = { id: "pick", stageId: "decide", description: "Pick a side", inputs: [{ name: "item", pattern: "[A-Z][0-9]+", required: true, description: "The item the blocker names" }, { name: "note" }] };
+    run.definition = { ...run.definition, approvals: [pick, { id: "other" }] };
+    run.blocker = ["The point is A7.", "Rule on it: graphloom hub resume submission-1 --approve pick --input item=A7", ...Array.from({ length: 4 }, (_, i) => `Case ${i}: ${"c".repeat(900)}`)].join("\n");
+    const observation = managedObservation(run);
+    expect(observation.approvals).toEqual([pick]);
+    // The run's blocker fits the observation whole here; the hub keeps its own copy bounded at a line boundary.
+    expect(observation.blocker).toBe(run.blocker);
+    const item = submission(); item.state = "blocked"; item.generation = 1; item.observation = observation;
+    item.blocker = hubStopBlocker(item.id, run.blocker);
+    expect(item.blocker).toMatch(/…\(clipped; graphloom hub inspect submission-1 shows the whole blocker\)$/);
+    const frame = withHubSnapshot(snapshotOf(run, observedAt), item, hub(item), hubAt);
+    // hub inspect shows the run's whole blocker, not the hub's bounded copy, and the approval as data.
+    expect(frame.run).toMatchObject({ blocker: run.blocker, approvals: [pick] });
+    const text = (await renderPanels(projectPanels(frame, { kinds: ["overview"] }), { format: "text", width: 200, noColor: true })).output;
+    expect(text).toContain("Approval pick (stage decide): Pick a side");
+    expect(text).toContain("--input item=<value>: required; matches [A-Z][0-9]+; The item the blocker names");
+    expect(text).toContain("--input note=<value>: optional");
+    expect(text).toContain("approve: graphloom hub resume submission-1 --approve pick --input item=<[A-Z][0-9]+> [--input note=<note>]");
+    const json = JSON.parse((await renderPanels(projectPanels(frame, { kinds: ["overview"] }), { format: "json", width: 200 })).output) as unknown;
+    expect(JSON.stringify(json)).toContain('"approvals":[{"id":"pick"');
+    // Without a snapshot (the owning runtime unavailable), the hub's last observation still names it.
+    expect(withHubSnapshot(undefined, item, hub(item), hubAt).run.approvals).toEqual([pick]);
+    // Nothing pending on a run that is not stopped on it.
+    const moving = await state(); moving.status = "running";
+    expect(managedObservation(moving).approvals).toBeUndefined();
   });
 
   it("dates the run-complete line by a stable time, not by when the panel was drawn", async () => {

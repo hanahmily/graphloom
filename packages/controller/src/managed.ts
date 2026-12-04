@@ -4,7 +4,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { access, open, readFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
-import { HUB_OUTCOME_SUMMARY_CHARS, type HubContinuation, type HubObservation } from "@graphloom/sdk";
+import { HUB_BLOCKER_BYTES, HUB_OBSERVATION_BYTES, HUB_OUTCOME_SUMMARY_CHARS, clipLines, type HubContinuation, type HubObservation } from "@graphloom/sdk";
 import type { Runner } from "@graphloom/runner";
 import type { IntakePin } from "./intake.js";
 import { isClaimStale, readOwnerClaim } from "./owner.js";
@@ -14,6 +14,7 @@ import { withDirectoryLock } from "./lock.js";
 import { reconcileChildOperations } from "./children.js";
 import { isUnsettled, reconcilePendingDispatch } from "./reconcile.js";
 import { openQuestion } from "./questions.js";
+import { pendingApprovals } from "./approvals.js";
 
 /** The hub binding is deliberately separate from mutable execution state. */
 export interface ManagedRunBinding {
@@ -200,13 +201,26 @@ function continuationFingerprint(state: DurableRunState, cause: string): string 
   })).digest("hex");
 }
 
+/** The most bytes of declared approvals one observation carries; the rest of the room is the blocker's. */
+const MAX_OBSERVED_APPROVAL_BYTES = 2_048;
+
 export function managedObservation(state: DurableRunState): HubObservation {
-  return { protocolVersion: 1, observedAt: new Date().toISOString(), stateRevision: state.stateRevision,
+  // The declared approvals the stop names, as data: the hub shows them and builds their commands from them.
+  const approvals: HubObservation["approvals"] = [];
+  for (const approval of pendingApprovals(state)) {
+    if (Buffer.byteLength(JSON.stringify([...approvals, approval])) > MAX_OBSERVED_APPROVAL_BYTES) break;
+    approvals.push(approval);
+  }
+  const base: HubObservation = { protocolVersion: 1, observedAt: new Date().toISOString(), stateRevision: state.stateRevision,
     progressRevision: state.receipts.length, status: state.status, continuation: observeContinuation(state),
-    // A succeeded run has no blocker, whatever its completion stop recorded (often "none").
-    ...(state.blocker !== undefined && state.status !== "succeeded" ? { blocker: state.blocker } : {}),
     // A plugin-defined outcome of a success (`skipped`, say) and its result, bounded to fit the observation.
-    ...(state.status === "succeeded" && state.outcome !== undefined ? { outcome: { label: state.outcome.label, summary: boundedSummary(state.outcome.summary) } } : {}) };
+    ...(state.status === "succeeded" && state.outcome !== undefined ? { outcome: { label: state.outcome.label, summary: boundedSummary(state.outcome.summary) } } : {}),
+    ...(approvals.length > 0 ? { approvals } : {}) };
+  // A succeeded run has no blocker, whatever its completion stop recorded (often "none").
+  if (state.blocker === undefined || state.status === "succeeded") return base;
+  // Bounded at a line boundary, never inside a command, within what the hub accepts of the whole observation.
+  const room = Math.min(HUB_BLOCKER_BYTES, HUB_OBSERVATION_BYTES - Buffer.byteLength(JSON.stringify(base)) - 256);
+  return { ...base, blocker: clipLines(state.blocker, Math.max(256, room)) };
 }
 
 /** An outcome's summary as an observation carries it: at most HUB_OUTCOME_SUMMARY_CHARS characters and 1 KiB, so the observation stays within the hub's 4 KiB bound. */
