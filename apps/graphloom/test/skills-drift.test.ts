@@ -164,5 +164,7 @@ describe("skills reference only real CLI commands and flags", () => {
     for (const key of ["doctor", "setup", "check", "run", "wait", "stats", "inspect", "resume", "skills install"]) expect(seen, key).toContain(key);
     // The hub skill covers the hub's operator commands (docs/design-run-hub.md §3).
     for (const key of ["status", "submit", "list", "inspect", "watch", "logs", "limit", "policy", "pause", "cancel", "archive", "resume"]) expect(seen, `hub ${key}`).toContain(`hub ${key}`);
+    // Listening is hub wait, catching up hub inbox (docs/design-agent-skills.md §1.2); the loop skill drives a loop.
+    for (const key of ["hub wait", "hub inbox", "loop status", "loop decisions", "loop tick", "loop enable", "loop disable", "loop release", "loop unpark"]) expect(seen, key).toContain(key);
   });
 });

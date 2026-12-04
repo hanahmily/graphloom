@@ -1,6 +1,6 @@
 ---
 name: graphloom-run
-description: Start a GraphLoom run. Writes task.yaml (graph, repo, config profile, request), checks it with graphloom check, submits it to the run hub with graphloom hub submit when the hub is reachable, else starts graphloom run fully detached (setsid nohup) with an --on-stop hook that writes a marker file, captures the run id from the start line, and hands the run to the graphloom-watch skill (or, inside a HAPI session, to a detached graphloom watch that messages the session). Never polls the process table. Use when the user wants to run a graph (for example issue-fix on an issue, or pr-design-review or pr-review on a pull request) on a repository.
+description: Start a GraphLoom run. Writes task.yaml (graph, repo, config profile, request), checks it with graphloom check, submits it to the run hub with graphloom hub submit when the hub is reachable (with --subject for an issue) and then listens with graphloom hub wait --submission until it needs the user, else starts graphloom run fully detached (setsid nohup) with an --on-stop hook that writes a marker file, captures the run id from the start line, and listens with graphloom watch. Listening is one blocking command (background in Claude Code, foreground and silently repeated in Codex, Cursor and opencode), never a polling loop. Use when the user wants to run a graph (for example issue-fix on an issue, or pr-design-review or pr-review on a pull request) on a repository; for issues a loop picks, see graphloom-loop.
 ---
 
 # Start a GraphLoom run
@@ -26,8 +26,9 @@ description: Start a GraphLoom run. Writes task.yaml (graph, repo, config profil
   the shell that starts the run (for example
   `export GRAPHLOOM_GITHUB_LIVE_TOKEN="$(gh auth token)"`, run by the user).
   Never echo it.
-- Read run state only through `graphloom inspect`, `graphloom stats` and
-  `graphloom wait`; never edit `state.json`.
+- Read run state only through `graphloom inspect`, `graphloom stats`,
+  `graphloom wait`, `graphloom watch` and `graphloom hub wait|inbox|inspect`;
+  never edit `state.json`.
 - Use only commands and flags `graphloom --help` lists.
 - **Never use `pgrep`, `ps | grep`, or `kill -0` to decide whether a run is
   alive.** A `pgrep -f <pattern>` started from a shell matches that shell's own
@@ -186,11 +187,18 @@ continues them after cooldowns), submit to it instead of starting a process:
 graphloom hub status
 ```
 
-Exit 0 (healthy): submit as graphloom-hub section 2 says
-(`graphloom hub submit task.yaml --key <name>`, with `--subject
-github:<owner>/<repo>#<n>` for an issue, the submission id recorded in
-`.graphloom-watch/submission`), tell the user the submission id, run id and
-queue state, and continue with section 5. Never start the hub yourself.
+Exit 0 (healthy): submit as graphloom-hub section 2 says, on the user's yes,
+and record the submission id beside the task:
+
+```sh
+graphloom hub submit task.yaml --key <name> --subject github:<owner>/<repo>#<n>
+mkdir -p .graphloom-watch
+printf '%s\n' <submission-id> > .graphloom-watch/submission
+```
+
+(`--subject` for an issue: while another submission, a loop's included, holds
+it the hub refuses, naming it; report that.) Tell the user the submission id,
+run id and queue state, and listen (section 5). Never start the hub yourself.
 Start directly instead, as below, when it is unreachable (exit 1, `cannot
 reach hub at ...`; say so, and that the operator starts it with `systemctl
 --user start`), when it is faulted or shutting down (exit 3; quote its
@@ -214,18 +222,14 @@ setsid nohup sh -c 'graphloom run task.yaml --on-stop "sh .graphloom-watch/on-st
 ```
 
 Every agent, Claude Code included, starts it this way, never as the agent
-tool's own background command. A tool's background command has a time limit (in
-Claude Code, 2 hours); when it expires the command is terminated, `graphloom run`
-receives the signal and records it as `operator stop`, so a long run (an
-issue-fix routinely takes more than 2 hours) would be stopped by the tool, not
-by the operator. A tool's time limit or the end of the agent session must never
-stop a run. You learn of progress and stops from the run's own `--on-stop`
-marker and from `graphloom watch` (section 5), not from the process's exit.
+tool's own background command: when a tool's time limit (2 hours in Claude
+Code) ends that command, `graphloom run` records the signal as `operator
+stop`, and an issue-fix routinely takes longer. You learn of stops from the
+`--on-stop` marker and `graphloom watch` (section 5), not the process's exit.
 
-The hook runs once when the run leaves `running` (or the CLI crashes); its
-environment carries `GRAPHLOOM_RUN_ID`, `GRAPHLOOM_STATUS`,
-`GRAPHLOOM_STOP_REASON`, `GRAPHLOOM_STOP_RETRYABLE` and
-`GRAPHLOOM_STATE_DIR`. The final report JSON lands in `report.json`.
+The hook runs once when the run leaves `running` (or the CLI crashes), with
+`GRAPHLOOM_RUN_ID`, `GRAPHLOOM_STATUS` and `GRAPHLOOM_STOP_REASON` set. The
+final report JSON lands in `report.json`.
 
 ## 4. Find the run
 
@@ -237,10 +241,9 @@ graphloom: run 1a2b3c4d-5e6 started; state /path/to/widgets/graphloom-state/1a2b
 
 Read it from `.graphloom-watch/run.log` (retry for a few seconds; intake and
 the environment checks come first). If the log ends with an error and no such
-line, the run never started: show the error and stop here. The state directory
-works anywhere a run id does (`graphloom stats <stateDir>`).
+line, the run never started: show the error and stop here.
 
-Confirm it is alive from durable state, not the process table:
+Confirm it is alive from durable state:
 
 ```sh
 graphloom wait <stateDir> --until progress --timeout 30s --json
@@ -249,32 +252,39 @@ graphloom wait <stateDir> --until progress --timeout 30s --json
 Exit 0 or 2 with `summary.status` `running` is alive; 3 is a controller that
 died (see graphloom-triage).
 
-## 5. Hand over
+## 5. Listen
 
-Record the state directory in `.graphloom-watch/run` (for a hub submission,
-`~/.local/state/graphloom/hub/runs/<runId>`, the run id from `hub submit`).
+Listen with one blocking command, never a polling loop, heartbeat or timed
+wake-up (graphloom-watch has the full rules):
 
-- **A hub submission**: hand over to graphloom-watch section 4, which waits
-  for the hub to start the run and knows which stops the hub continues by
-  itself. Inside a HAPI session, start the detached loop described there
-  (`hub-hapi.sh`) instead of the watcher below, and end your turn.
-- **Inside a HAPI session** (`HAPI_SESSION_ID` is set): start a detached
-  watcher from the task directory and end your turn, so no tokens are spent
-  while the run works:
+```sh
+graphloom hub wait --submission <s> --until done --timeout 9m
+```
 
-  ```sh
-  graphloom watch <stateDir> --until stop --notify 'hapi ping-peer "$HAPI_SESSION_ID" --message-file -' --detach
-  ```
+For a detached run outside the hub, record the state directory in
+`.graphloom-watch/run` and use `graphloom watch <stateDir> --until report
+--heartbeat 24h --timeout 9m` instead (graphloom-watch section 5).
 
-  `--detach` checks first and starts the watcher in the background only then:
-  exit 1 is a refusal on stderr (nothing started); show it, do not end your
-  turn. Tell the user the run id and that the run is running, and that progress, a
-  15-minute heartbeat and anything needing attention will arrive as messages in
-  this session. Each message starts with `[graphloom watch]` and ends with what
-  to do; graphloom-watch says how to handle it.
-- **Otherwise** hand over to the graphloom-watch skill. Tell the user: the run
-  id, the stage it is in, where the marker and log are, and that watch reports
-  only changes.
+- **Claude Code** (a background command re-invokes you when it exits): run it
+  as a background command, the command's time limit at its maximum and
+  `--timeout` a little under it (`--timeout 110m` under a 2-hour limit), and
+  stay available to the user.
+- **Codex, Cursor, opencode**: run it in the foreground with `--timeout 9m`
+  (under the shell tool's limit). The user interrupts to talk, and says "keep
+  listening" to resume.
+
+On exit 3 (`nothing yet`; for `graphloom watch` exit 2 or a `move` report) run
+it again at once, saying nothing.
+
+`--until done` returns when the submission needs the user (a question, an
+approval, a blocker, a failure) or ends, a success with nothing to deliver
+(`[info]`: skipped, no repository, a rehearsal) included: relay it in a
+line, offer no delivery.
+On an event, relay it in one or two lines with its `next` commands, propose
+the one next step (the user's own answer, graphloom-triage, graphloom-deliver),
+act only on a yes, acknowledge it (`graphloom hub inbox --ack <event-id>`), and
+listen again until the submission ended. A later session catches up with
+`graphloom hub inbox`.
 
 ## 6. A run that stops for a decision
 
@@ -300,7 +310,5 @@ graphloom resume <stateDir> --decline <approval-id> --reason "the report is enou
   An approval that declares inputs takes `--input <name>=<value>` with
   `--approve`, for example `graphloom resume <stateDir> --approve <approval-id>
   --input <name>=<value>`; ask the user for the values, never guess them.
-- For a hub submission the same decisions go through the hub:
-  `graphloom hub resume <submission> --decline <approval-id> --reason "<why>"`
-  or `graphloom hub resume <submission> --approve <approval-id> --input
-  <name>=<value>` (graphloom-hub section 6), on the same terms.
+- For a hub submission the same decisions go through `graphloom hub resume
+  <submission>` (graphloom-hub section 6), on the same terms.
