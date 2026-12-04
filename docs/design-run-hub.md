@@ -1360,7 +1360,7 @@ severity, id, time, type and message, then a `next:` line per command, then
 `nothing yet` and the cursor with the command that resumes from it, and exits 3.
 Without `--since` it starts where the last wait on the same scope and `--until`
 ended: the cursor each reply gives is saved, with the hub's id, in a file of its
-own per scope under `$XDG_STATE_HOME/graphloom/hub-wait/` (the CLI's state,
+own per scope and hub socket under `$XDG_STATE_HOME/graphloom/hub-wait/` (the CLI's state,
 owner-only, replaced atomically, so waits on different scopes never overwrite each
 other's), and an event between two waits is printed by the second; a first wait on
 a scope starts now, and `hub inbox` lists what came before. Its first request

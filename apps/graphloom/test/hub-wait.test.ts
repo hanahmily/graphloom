@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { EvaluateOutcome } from "@graphloom/loop";
 import type { HubStatus, HubSubmission, LoopCandidate } from "@graphloom/sdk";
 import { hubRequest } from "../src/hub-client.js";
-import { blockerCommands, HubEvents, type HubAckReply, type HubEvent, type HubInboxReply, type HubWaitReply } from "../src/hub-events.js";
+import { blockerCommands, HubEvents, shellQuote, type HubAckReply, type HubEvent, type HubInboxReply, type HubWaitReply } from "../src/hub-events.js";
 import { serveHub } from "../src/hub-server.js";
 import { hubCommand } from "../src/hub-cli.js";
 import { cursorFile, HUB_WAIT_TIMEOUT_EXIT, hubAcknowledge, hubInbox, hubWait, type WaitOptions } from "../src/hub-wait.js";
@@ -83,6 +83,8 @@ describe("the event log", () => {
     expect(events.read(0).events.find((event) => event.type === "submission.succeeded")).toMatchObject({ severity: "attention", next: ["graphloom inspect r-j", "graphloom hub archive s-j"] });
     expect(blockerCommands("reconcile it, then `graphloom resume r-9 --reconciled`: maybe", "s-9")).toEqual(["graphloom hub resume s-9 --reconciled"]);
     expect(blockerCommands("restore it, or resume with --toolchain go=1.22 to move it", "s-9")).toEqual([]);
+    expect(shellQuote("/home/me/my repo/it's")).toBe("'/home/me/my repo/it'\\''s'");
+    expect(shellQuote("/repo/a-b_c.d")).toBe("/repo/a-b_c.d");
   });
 
   it("keeps unacknowledged attention events past the move retention, drops them once acknowledged, and reports the gap", async () => {
@@ -262,11 +264,11 @@ describe("graphloom hub wait and inbox", () => {
     // Delivered once: the same wait again has nothing.
     expect((await wait({ timeoutMs: 0 })).code).toBe(HUB_WAIT_TIMEOUT_EXIT);
     // One file per scope: a wait on another scope keeps its own cursor and leaves this one alone.
-    const before = await readFile(cursorFile(cursorDir, "all|attention"), "utf8");
-    expect(JSON.parse(before)).toMatchObject({ version: 1, key: "all|attention", cursor: expect.any(Number) });
+    const before = await readFile(cursorFile(cursorDir, `${socket}|all|attention`), "utf8");
+    expect(JSON.parse(before)).toMatchObject({ version: 1, key: `${socket}|all|attention`, cursor: expect.any(Number) });
     expect((await wait({ timeoutMs: 0, until: "moves", since: 0 })).code).toBe(0);
-    expect(await readFile(cursorFile(cursorDir, "all|attention"), "utf8")).toBe(before);
-    expect((await readdir(cursorDir)).sort()).toEqual([path.basename(cursorFile(cursorDir, "all|attention")), path.basename(cursorFile(cursorDir, "all|moves"))].sort());
+    expect(await readFile(cursorFile(cursorDir, `${socket}|all|attention`), "utf8")).toBe(before);
+    expect((await readdir(cursorDir)).sort()).toEqual([path.basename(cursorFile(cursorDir, `${socket}|all|attention`)), path.basename(cursorFile(cursorDir, `${socket}|all|moves`))].sort());
   });
 
   it("survives a hub restart mid-wait, and fails clearly when no hub is reachable", async () => {

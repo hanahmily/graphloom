@@ -104,7 +104,8 @@ export async function hubWait(options: WaitOptions): Promise<number> {
   const err = options.err ?? ((line: string) => console.error(line));
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const directory = options.cursorDir ?? waitCursorDirectory();
-  const key = scopeKey(options.scope, options.until);
+  // Kept per hub socket too: alternating between two hubs keeps each one's position.
+  const key = `${path.resolve(options.socket)}|${scopeKey(options.scope, options.until)}`;
   const stored = options.since === undefined ? await loadCursor(directory, key) : undefined;
   let cursor = options.since ?? stored?.cursor;
   let hubId = stored?.hubId;

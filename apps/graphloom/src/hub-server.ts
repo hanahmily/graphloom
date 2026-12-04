@@ -18,7 +18,7 @@ import { HubInstallationRetention, inputReferences } from "./hub-retention.js";
 import { resolveOperatorPlugin } from "./hub-plugin.js";
 import { installHome, selfInstall, type SelfInstall } from "./ownership.js";
 import { purgeRunFiles } from "./hub-purge.js";
-import { HUB_WAIT_UNTIL, HubEvents, loopOfKey, type HubEventScope, type HubWaitUntil } from "./hub-events.js";
+import { HUB_WAIT_UNTIL, HubEvents, loopOfKey, shellQuote, type HubEventScope, type HubWaitUntil } from "./hub-events.js";
 import { parseListQuery, readLiveRequest, searchHub, type LiveRequest } from "./hub-history.js";
 import { hubRunEnvironment, runHubDoctor, summarizeHubEnvironment, type HubDoctorResult } from "./hub-environment.js";
 import { environmentFingerprint, PreflightCache, preflightNote, preflightRefusal, preflightVerdict } from "./hub-preflight.js";
@@ -284,7 +284,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     const blockedNext = (reason: string) => [
       `graphloom loop status ${name}`,
       ...(/^preflight/.test(reason) ? ["graphloom hub doctor"] : []),
-      ...(/^bundle (changed|missing)/.test(reason) ? [`graphloom loop add ${tick.source} --replace`] : []),
+      ...(/^bundle (changed|missing)/.test(reason) ? [`graphloom loop add ${shellQuote(tick.source)} --replace`] : []),
       `graphloom loop tick ${name}`,
     ];
     if (tick.report === undefined) {

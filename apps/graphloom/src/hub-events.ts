@@ -124,6 +124,8 @@ export function blockerCommands(blocker: string, submissionId: string): string[]
 }
 
 function clip(text: string, max: number): string { return text.length > max ? `${text.slice(0, max - 1)}…` : text; }
+/** A word as a POSIX shell reads it: as is when plain, else single-quoted, so a path with spaces or metacharacters is one argument and runs nothing. */
+export function shellQuote(word: string): string { return /^[A-Za-z0-9_\/.:@%+=,-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`; }
 
 /** The typed event a submission's change raises, or a move. */
 function submissionEvent(item: HubSubmission, previous: Seen | undefined, current: Seen, seeded: boolean, hints: CaptureHints): NewEvent {
@@ -153,7 +155,7 @@ function submissionEvent(item: HubSubmission, previous: Seen | undefined, curren
     const branch = `graphloom/${item.runId}`;
     return { ...base, type: "submission.succeeded", severity: "attention", ...(outcome !== undefined ? { outcome: outcome.label } : {}),
       message: clip(`${line}${outcome !== undefined ? ` (${outcome.label}): ${outcome.summary}` : ""}${repository ? `; deliver branch ${branch} of ${item.input.repoPath}` : ""}`, 1500),
-      next: [`graphloom inspect ${item.runId}`, ...(repository ? [`git -C ${item.input.repoPath} log --oneline ${item.input.baseCommit}..${branch}`] : []), `graphloom hub archive ${item.id}`] };
+      next: [`graphloom inspect ${item.runId}`, ...(repository ? [`git -C ${shellQuote(item.input.repoPath)} log --oneline ${item.input.baseCommit}..${branch}`] : []), `graphloom hub archive ${item.id}`] };
   }
   if (item.state === "failed" || item.state === "canceled") {
     return { ...base, type: `submission.${item.state}`, severity: "attention", message: clip(`${line}${item.blocker ? `: ${item.blocker}` : ""}`, 1500),
