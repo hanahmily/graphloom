@@ -248,7 +248,17 @@ export interface HubLoopsOptions {
   canTick?: () => boolean;
   /** Test seam: called after each capture file is durable, so a test can stop the capture between files. */
   afterWrite?: (file: CaptureFile, name: string) => void | Promise<void>;
+  /**
+   * Told each tick's end (docs/design-run-hub.md §8.1): its report, or the error it failed with. The hub records its events from
+   * it. Never changes the tick: a throw here is ignored.
+   */
+  onTick?: (tick: LoopTickNotice) => void | Promise<void>;
+  /** Told each release of a hold, after it is durable; a throw here is ignored. */
+  onRelease?: (reply: LoopReleaseReply) => void | Promise<void>;
 }
+
+/** A finished tick as `HubLoopsOptions.onTick` is told it: its loop's definition file (`source`), and its report or its error. */
+export interface LoopTickNotice { name: string; tickId: string; live: boolean; rehearsal: boolean; source: string; report?: TickReport; error?: string }
 
 export type LiveStep = "intent" | "task" | "captured" | "submitted" | "started";
 
@@ -864,15 +874,21 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       tickId, startedAt,
       run: async () => {
         let record: ((control: LoopControl) => LoopControl) | undefined;
+        let notice: LoopTickNotice | undefined;
         try {
           if (counts) await updateControl(name, (c) => ({ ...c, lastTickStartedAt: startedAt, nextTickAt: nextTickAfter(complete.definition, startedAt, jitter) }));
           const report = await runTick(name, complete, tickId, startedAt, live, rehearsal);
           if (counts) record = (c) => finished(c, { tickId, at: startedAt, dryRun: !live, result: report.result.kind, ...(report.result.reason !== undefined ? { reason: clip(report.result.reason, 1024) } : {}) }, report.result.until);
+          notice = { name, tickId, live, rehearsal, source: complete.record.source, report };
           return report;
         } catch (error) {
           if (counts) record = (c) => finished(c, { tickId, at: startedAt, dryRun: !live, result: "failed", reason: clip(error instanceof Error ? error.message : String(error), 1024) }, undefined);
+          notice = { name, tickId, live, rehearsal, source: complete.record.source, error: clip(error instanceof Error ? error.message : String(error), 1024) };
           throw error;
-        } finally { await release(name, record); }
+        } finally {
+          await release(name, record);
+          if (notice !== undefined) await Promise.resolve().then(() => options.onTick?.(notice!)).catch(() => undefined);
+        }
       },
     };
   }
@@ -1458,7 +1474,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       const who = by ?? defaultOperator();
       if (typeof who !== "string" || who === "" || who.length > 128 || hasControlCharacter(who)) bad("by must be one line of at most 128 characters");
       if (options.hub === undefined) bad("this host has no hub to look run keys up in", 503);
-      return withLock(name, async () => {
+      const reply = await withLock(name, async (): Promise<LoopReleaseReply> => {
         const loaded = await load(name);
         if (loaded.kind === "absent") return bad(`unknown loop ${name}`, 404);
         if (loaded.kind === "incomplete") return bad(`loop ${name} is incomplete (${loaded.reason}); add it again with --replace to repair it`, 409);
@@ -1486,6 +1502,8 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           return { name, released: released.hold, by: released.by, at: released.at, acknowledged };
         } finally { await store.close(); }
       });
+      await Promise.resolve().then(() => options.onRelease?.(reply)).catch(() => undefined);
+      return reply;
     },
 
     async enableLoop(name, enableOptions) {

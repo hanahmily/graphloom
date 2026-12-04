@@ -18,7 +18,7 @@ import { HubInstallationRetention, inputReferences } from "./hub-retention.js";
 import { resolveOperatorPlugin } from "./hub-plugin.js";
 import { installHome, selfInstall, type SelfInstall } from "./ownership.js";
 import { purgeRunFiles } from "./hub-purge.js";
-import { HubEvents } from "./hub-events.js";
+import { HUB_WAIT_UNTIL, HubEvents, loopOfKey, type HubEventScope, type HubWaitUntil } from "./hub-events.js";
 import { parseListQuery, readLiveRequest, searchHub, type LiveRequest } from "./hub-history.js";
 import { hubRunEnvironment, runHubDoctor, summarizeHubEnvironment, type HubDoctorResult } from "./hub-environment.js";
 import { environmentFingerprint, PreflightCache, preflightNote, preflightRefusal, preflightVerdict } from "./hub-preflight.js";
@@ -27,7 +27,7 @@ import { createCliRunner } from "./cli-runner.js";
 import type { Runner } from "@graphloom/runner";
 import { supervisorConfigPath } from "./supervisor-config.js";
 import { toolchainsConfigPath } from "./toolchains.js";
-import { createHubLoops, type HubLoopsOptions } from "./hub-loops.js";
+import { createHubLoops, validLoopName, type HubLoopsOptions, type LoopReleaseReply, type LoopTickNotice } from "./hub-loops.js";
 import { createContainedEvaluator } from "./loop-evaluator.js";
 import { memoryChecks, summarizeHubMemory, withMemoryChecks } from "./hub-memory.js";
 
@@ -138,7 +138,10 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     try {
       try { await retention?.refresh(); retentionError = undefined; }
       catch (error) { retentionError = String(error); }
-      await events.capture(scheduler.list()); monitoringError = undefined;
+      const status = scheduler.list();
+      // A success's next step depends on whether its task has a repository: read once per submission (cached), only for those.
+      for (const item of status.submissions) if (item.state === "succeeded" && !requests.has(item.id)) await liveRequest(item);
+      await events.capture(status, { repository: (item) => requests.get(item.id)?.repository }); monitoringError = undefined;
     }
     catch (error) { monitoringError = error instanceof Error ? error.message : String(error); }
     finally { capturing = false; }
@@ -178,6 +181,8 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
   let version: string | undefined;
   try { version = selfInstall().record.version; } catch { version = undefined; }
   let closing = false;
+  // Aborted at close: a long wait answers at once (empty), so the server can stop; its client reconnects.
+  const shutdown = new AbortController();
   const environment = options.environment ?? process.env;
   let doctoring = false;
   // Doctor runs, the endpoint's and the submit preflight's, one at a time.
@@ -271,8 +276,46 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     await capture();
     return { id: result.id, runId: result.runId };
   };
+  /** A live tick's events (docs/design-run-hub.md §8.1): each start, and a block or a hold only when it is new. */
+  const tickEvents = async (tick: LoopTickNotice) => {
+    if (!tick.live) return;
+    const { name } = tick;
+    const common = { loop: name, ...(tick.rehearsal ? { rehearsal: true as const } : {}) };
+    const blockedNext = (reason: string) => [
+      `graphloom loop status ${name}`,
+      ...(/^preflight/.test(reason) ? ["graphloom hub doctor"] : []),
+      ...(/^bundle (changed|missing)/.test(reason) ? [`graphloom loop add ${tick.source} --replace`] : []),
+      `graphloom loop tick ${name}`,
+    ];
+    if (tick.report === undefined) {
+      const reason = `the tick failed: ${tick.error ?? "unknown error"}`;
+      await events.loopMark(name, "blocked", reason, { ...common, type: "loop.blocked", severity: "attention", message: `loop ${name}: tick ${tick.tickId} blocked: ${reason}`.slice(0, 1500), next: blockedNext(reason) });
+      return;
+    }
+    const report = tick.report;
+    for (const started of report.submissions ?? []) {
+      await events.record({ ...common, type: "loop.started", severity: "info", subject: started.subject, submissionId: started.submissionId, runId: started.runId,
+        message: `loop ${name}: tick ${report.tickId} started ${started.submissionId} (run ${started.runId}) for ${started.subject}`.slice(0, 1500),
+        next: [`graphloom hub wait --submission ${started.submissionId}`, `graphloom hub inspect ${started.submissionId}`] });
+    }
+    const reason = report.result.kind === "blocked" ? report.result.reason ?? "blocked" : undefined;
+    await events.loopMark(name, "blocked", reason, reason === undefined ? undefined : { ...common, type: "loop.blocked", severity: "attention", message: `loop ${name}: tick ${report.tickId} blocked: ${reason}`.slice(0, 1500), next: blockedNext(reason) });
+    const held = report.held;
+    const holder = held === undefined ? undefined : scheduler.list().submissions.filter((item) => item.subject === held.subject && loopOfKey(item.key) === name).at(-1);
+    await events.loopMark(name, "held", held === undefined ? undefined : `${held.subject}\n${held.outcome}`, held === undefined ? undefined : {
+      ...common, type: "loop.held", severity: "attention", subject: held.subject, ...(holder !== undefined ? { submissionId: holder.id, runId: holder.runId } : {}),
+      message: `loop ${name} is held (stop the line): ${held.subject} ended ${held.outcome}; it starts nothing until it is released`.slice(0, 1500),
+      next: [`graphloom loop status ${name}`, ...(holder !== undefined ? [`graphloom hub inspect ${holder.id}`] : []), `graphloom loop release ${name}`],
+    });
+  };
+  const releaseEvents = async (reply: LoopReleaseReply) => {
+    await events.loopMark(reply.name, "held", undefined);
+    await events.record({ type: "loop.released", severity: "info", loop: reply.name, subject: reply.released.subject,
+      message: `loop ${reply.name} released by ${reply.by}: the hold of ${reply.released.subject} (${reply.released.outcome}) is lifted${reply.acknowledged.length > 0 ? `, with ${reply.acknowledged.length} more run(s) acknowledged` : ""}`.slice(0, 1500),
+      next: [`graphloom loop status ${reply.name}`] });
+  };
   const loops = createHubLoops({
-    directory: config.directory, hub: scheduler,
+    directory: config.directory, hub: scheduler, onTick: tickEvents, onRelease: releaseEvents,
     protectedDirectories: runtimeProtectedDirectories(),
     evaluate: options.loopEvaluate ?? createContainedEvaluator({ runContained: driver.runContained?.bind(driver), environment, config }),
     submit: submitLoopRun,
@@ -292,6 +335,9 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
   // Unfinished intents of a hub that stopped mid-tick are settled before anything can tick: found in the hub, or abandoned. Never re-submitted.
   await loops.recover();
   const server = createServer((request, response) => {
+    // While closing, every reply closes its connection: a client that reuses it (a wait reconnecting) cannot keep the server open.
+    const closeAfter = () => { if (closing && !response.headersSent) response.setHeader("connection", "close"); };
+    closeAfter();
     void (async () => {
       const url = new URL(request.url ?? "/", "http://hub.local");
       if (request.method === "GET" && url.pathname === "/v1/health") {
@@ -445,6 +491,40 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
           return respond(response, 200, await loops.release(name, body.by === undefined ? undefined : text(body.by, "by", 128)));
         }
       }
+      // Waiting in code (docs/design-run-hub.md §8.1): the reply comes when a matching event is appended, or empty at the timeout.
+      if (url.pathname === "/v1/events/wait" && request.method === "GET") {
+        await capture();
+        const until = (url.searchParams.get("until") ?? "attention") as HubWaitUntil;
+        if (!HUB_WAIT_UNTIL.includes(until)) throw new HubHttpError(`until must be one of ${HUB_WAIT_UNTIL.join(", ")}`, 400);
+        const since = url.searchParams.has("since") ? integer(Number(url.searchParams.get("since")), "since") : undefined;
+        const hubId = url.searchParams.get("hubId") ?? undefined;
+        if (hubId !== undefined && (hubId.length === 0 || hubId.length > 128)) throw new HubHttpError("invalid hubId", 400);
+        const timeoutMs = url.searchParams.has("timeoutMs") ? integer(Number(url.searchParams.get("timeoutMs")), "timeoutMs", 0, HUB_WAIT_MAX_MS) : HUB_WAIT_MAX_MS;
+        const gone = new AbortController();
+        response.once("close", () => gone.abort());
+        const stop = AbortSignal.any([gone.signal, shutdown.signal]);
+        const reply = await events.wait({ ...(since !== undefined ? { since } : {}), ...(hubId !== undefined ? { hubId } : {}), scope: eventScope(url.searchParams), until }, timeoutMs, stop);
+        if (gone.signal.aborted) return;
+        closeAfter();
+        return respond(response, 200, reply);
+      }
+      if (url.pathname === "/v1/inbox" && request.method === "GET") {
+        await capture();
+        return respond(response, 200, events.inbox(eventScope(url.searchParams), url.searchParams.get("done") === "1"));
+      }
+      if (url.pathname === "/v1/inbox/ack" && request.method === "POST") {
+        const body = await payload(request, ["ids", "all", "loops", "submissions", "done"]);
+        if (body.ids !== undefined) {
+          if (body.all !== undefined || body.loops !== undefined || body.submissions !== undefined || body.done !== undefined) throw new HubHttpError("ids acknowledges the events named; scope fields go with all", 400);
+          return respond(response, 200, await events.acknowledge({ ids: texts(body.ids, "ids", 1, 256) }));
+        }
+        if (body.all !== true) throw new HubHttpError("acknowledge events by ids, or every one in a scope with all: true", 400);
+        if (body.done !== undefined && typeof body.done !== "boolean") throw new HubHttpError("done must be a boolean", 400);
+        const query = new URLSearchParams();
+        for (const name of body.loops === undefined ? [] : texts(body.loops, "loops", 0, 64)) query.append("loop", name);
+        for (const id of body.submissions === undefined ? [] : texts(body.submissions, "submissions", 0, 64)) query.append("submission", id);
+        return respond(response, 200, await events.acknowledge({ scope: eventScope(query), done: body.done === true }));
+      }
       if (url.pathname === "/v1/events" && request.method === "GET") {
         await capture();
         const since = url.searchParams.has("since") ? integer(Number(url.searchParams.get("since")), "since") : undefined;
@@ -527,7 +607,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     hub: scheduler, socket: config.socket,
     async close() {
       if (closing) return;
-      closing = true; clearInterval(timer); loops.stopScheduler();
+      closing = true; clearInterval(timer); loops.stopScheduler(); shutdown.abort();
       const stopped = new Promise<void>((resolve) => server.close(() => resolve()));
       server.closeIdleConnections();
       let failure: unknown;
@@ -550,6 +630,22 @@ async function payload(request: IncomingMessage, keys: string[]): Promise<Record
   const value = object(await readJson(request, 64 * 1024), "request");
   for (const key of Object.keys(value)) if (!keys.includes(key)) throw new HubHttpError(`unknown request field: ${key}`, 400);
   return value;
+}
+/** The longest one wait request is held open; the client asks again, from the cursor it was given. */
+export const HUB_WAIT_MAX_MS = 25_000;
+/** A wait's or the inbox's scope from its query: `loop` and `submission` (repeatable), else the whole hub. */
+function eventScope(query: URLSearchParams): HubEventScope {
+  const loops = query.getAll("loop");
+  const submissions = query.getAll("submission");
+  if (loops.length + submissions.length > 64) throw new HubHttpError("at most 64 loops and submissions per scope", 400);
+  for (const name of loops) if (!validLoopName(name)) throw new HubHttpError(`invalid loop name ${JSON.stringify(String(name).slice(0, 80))}`, 400);
+  for (const id of submissions) if (id.length === 0 || id.length > 256 || /[\u0000-\u001f]/.test(id)) throw new HubHttpError("invalid submission", 400);
+  if (query.get("all") === "1" || loops.length + submissions.length === 0) return { all: true };
+  return { loops, submissions };
+}
+function texts(value: unknown, name: string, min: number, max: number): string[] {
+  if (!Array.isArray(value) || value.length < min || value.length > max) throw new HubHttpError(`${name} must be a list of ${min} to ${max} strings`, 400);
+  return value.map((item) => text(item, name, 256));
 }
 function text(value: unknown, name: string, max = 4096): string {
   if (typeof value !== "string" || !value || value.includes("\0") || Buffer.byteLength(value) > max) throw new HubHttpError(`invalid ${name}`, 400);

@@ -97,6 +97,10 @@ graphloom hub inspect <submission> --panel topology --stage review
 graphloom hub inspect <submission> --panel job --follow-current
 graphloom hub watch <submission> --panel usage
 graphloom hub logs <submission> --follow
+graphloom hub wait --loop issue-fix --timeout 10m
+graphloom hub wait --submission <submission> --until done
+graphloom hub inbox
+graphloom hub inbox --ack <event-id>
 graphloom hub limit 3
 graphloom hub pause <submission>
 graphloom hub resume <submission>
@@ -1295,6 +1299,85 @@ buffers and retention, and surface stale data or disconnected viewers. Event
 production reflects recorded facts and observed changes; it is not a complete
 trace of every intermediate controller transition between samples.
 
+### 8.1 Events, waiting and the inbox
+
+A coding session that starts work, whatever agent runs it, listens for what needs
+the operator with one blocking command that waits in code on the hub, never with a
+polling loop or a heartbeat of its own. Events are durable, so a session that
+closes misses nothing: the next one reads them from its cursor or from the inbox.
+The hub, the controller and the CLI know no agent: every surface is a command, its
+text output and its JSON.
+
+**The event log.** `<hub>/events.json` (owner-only, written atomically, version 2;
+a version 1 file is read as moves) holds the hub's sequenced events. Each has a
+stable `id` (`e<sequence>`), its `sequence` (hub-local, monotonic: the cursor), the
+time, a `type`, a `severity` (`attention`: something waits for the operator;
+`info`: news) and `next`, the exact commands the operator runs next, plus the
+submission and run, the loop (a loop event, or a submission whose key is
+`loop:<name>:...`), the subject, a succeeded run's outcome label and the
+controller revision when present. The hub records:
+
+| Type | Severity | When | `next` |
+| --- | --- | --- | --- |
+| `submission.blocked` | attention | A submission becomes blocked, or its blocker changes while blocked: a question, an approval, a recheck, a refused launch, spent retries | `hub inspect`, then the resume commands the blocker names (`graphloom hub resume <s> --answer <q> --text "<answer>"`, `--decline`, `--approve`, `--recheck`, `--reconciled`; a plain `graphloom resume <run>` is shown as the hub's resume), else `hub logs` and `hub resume` |
+| `submission.succeeded` | attention | A plain success: work to deliver | `graphloom inspect <run>`, `git -C <repo> log --oneline <base>..graphloom/<run>` (a task with a repository, not a rehearsal), `graphloom hub archive <s>` |
+| `submission.succeeded` | info | A success whose outcome is `skipped` (`outcome: "skipped"`) | `hub inspect`, `hub archive` |
+| `submission.failed`, `submission.canceled` | attention | The submission ended so | `hub inspect`, `hub logs`, `hub archive` |
+| `submission.memory-killed` | attention | Its latest launch was OOM-killed (§6.2), whatever the hub does next (an automatic retry is `waiting`) | `hub inspect`, `hub status`, and `hub resume` when blocked |
+| `submission.moved` | info | Any other observed change: queued, starting, running, a new progress or controller revision, waiting, paused | none |
+| `hub.capacity` | info | The limit, the occupied slots or the fault changed | none |
+| `loop.started`, `loop.blocked`, `loop.held`, `loop.released` | info, attention, attention, info | A loop's live tick and the operator's release ([loop design §8.2](design-loop.md#82-events-a-loop-emits)) | as there |
+
+Submission events come from the hub's own state, compared at each capture (at most
+every second, and before each event request); the states each submission was last
+seen in are kept with the log, so a restart raises nothing twice. The first capture
+of a log (a new one, or one upgraded from version 1) records the states it finds
+without raising them as news. Loop events come from the tick's result: a block and
+a hold are raised once per reason and per hold.
+
+**Retention.** Every unacknowledged attention event is kept for 30 days (at most
+the newest 1024); everything else, an acknowledged attention event included, the
+newest 512. A cursor below what was dropped reports `gap`; the inbox still lists
+every unacknowledged attention event retention kept.
+
+**Waiting.** `GET /v1/events/wait?since=<cursor>&hubId=<id>&loop=<name>&submission=<s>&all=1&until=<attention|done|moves>&timeoutMs=<ms>`
+answers as soon as an event after the cursor is in scope and matches `until`, and at
+the latest after `timeoutMs` (at most 25 s) with none: a long-poll, woken by the
+append itself. Scope: `loop` and `submission` (repeatable; a submission by its id or
+its run id), else the whole hub. `until=attention` matches attention events;
+`done` adds a submission's end that is info (a skip); `moves` matches every event.
+The reply is `{hubId, cursor, gap, hubChanged?, timedOut, events}` (at most 100
+events; the cursor is then the last one returned); its `cursor` is where the next
+wait resumes, and every matching event up to it is in the reply. A `hubId` that is
+not this hub's (another hub, a reset history) starts at the current position. At
+close the hub answers waits at once and closes their connections.
+
+`graphloom hub wait [--loop <name>... | --submission <s>... | --all] [--until
+attention|done|moves] [--since <cursor>] [--timeout <duration>] [--json]` asks again
+from each reply's cursor until an event arrives, prints it (a line per event:
+severity, id, time, type and message, then a `next:` line per command, then
+`cursor <n>`; with `--json`, the reply) and exits 0. At `--timeout` it prints
+`nothing yet` and the cursor with the command that resumes from it, and exits 3.
+Without `--since` it starts where the last wait on the same scope and `--until`
+ended: the cursor each reply gives is saved, with the hub's id, in
+`$XDG_STATE_HOME/graphloom/hub-wait/cursors.json` (the CLI's state, owner-only,
+the newest 256 scopes), so an event between two waits is printed by the second; a
+first wait on a scope starts now, and `hub inbox` lists what came before. A hub it
+cannot reach is an error (exit 1, naming the socket and `graphloom hub status`); a
+hub that goes away mid-wait (a restart) is reconnected to, with backoff up to 5 s,
+for up to 2 minutes, then an error naming the cursor to resume from. Sessions that
+want their own position pass `--since`; two sessions waiting on one scope share
+its saved cursor.
+
+**The inbox.** `GET /v1/inbox` (same scope parameters, `done=1` to add a skip)
+lists the unacknowledged attention events, oldest first; `graphloom hub inbox`
+prints them with their next commands. `POST /v1/inbox/ack` with `{"ids": [...]}`,
+or `{"all": true, "loops"?, "submissions"?, "done"?}` for every one in a scope,
+acknowledges them (`graphloom hub inbox --ack <id>...`, `--ack-all`), answering
+what it acknowledged, what already was and what it does not know. Acknowledgement
+is the hub's, durable and the same for every session; it changes no submission or
+loop, and an event is never acknowledged by the hub itself.
+
 ## 9. Transport and deployment
 
 Use HTTP/JSON over an owner-only Unix socket in `$XDG_RUNTIME_DIR/graphloom/`.
@@ -1320,6 +1403,8 @@ its authentication remain a separately designed feature.
 | `GET /v1/health` | Health and aggregate scheduling state: version, socket, counts, faults, archive index size, the hub's environment summary (§3.1), and a `loops` summary (counts by mode, ticks in flight, the earliest next tick) |
 | `POST /v1/doctor` | Doctor's checks run by the hub in its own environment; body `{"taskPath"?}` (absolute); one at a time (§3.1) |
 | `GET /v1/events?since=<cursor>` | Bounded NDJSON observation stream; reconnect cursor and explicit retention gaps |
+| `GET /v1/events/wait?since=&hubId=&loop=&submission=&all=1&until=&timeoutMs=` | Long-poll for the next event in scope that `until` (`attention`, `done`, `moves`) matches; at most 25 s, then an empty reply with the cursor (§8.1) |
+| `GET /v1/inbox?loop=&submission=&all=1&done=1`, `POST /v1/inbox/ack` | Unacknowledged attention events in scope; acknowledge by `{"ids"}` or `{"all": true, "loops"?, "submissions"?, "done"?}` (§8.1) |
 | `GET /v1/submissions/:id/logs` | Bounded log read/follow with offset |
 
 Submissions are idempotent by their body `key` and submission commands by their body `commandId`. Resume remedies use a command ID

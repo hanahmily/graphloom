@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type { EvaluateOutcome } from "@graphloom/loop";
+import type { HubStatus, HubSubmission, LoopCandidate } from "@graphloom/sdk";
+import { hubRequest } from "../src/hub-client.js";
+import { blockerCommands, HubEvents, type HubAckReply, type HubEvent, type HubInboxReply, type HubWaitReply } from "../src/hub-events.js";
+import { serveHub } from "../src/hub-server.js";
+import { hubCommand } from "../src/hub-cli.js";
+import { HUB_WAIT_TIMEOUT_EXIT, hubAcknowledge, hubInbox, hubWait, type WaitOptions } from "../src/hub-wait.js";
+import { fakeInput, passingDoctor, socketEnvironment } from "./hub-test-env.js";
+
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); });
+async function temporary(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** A submission as the hub's status lists it, in `state`. */
+function submission(over: Partial<HubSubmission> = {}): HubSubmission {
+  return {
+    id: "s-1", runId: "r-1", hubId: "hub-wait-test", acceptedAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", requestDigest: "x", contentDigest: "y",
+    input: { taskFile: "/t/task.yaml", taskPath: "/t/task.yaml", repoPath: "/repo", baseCommit: "a".repeat(40), bundlePath: "/b", bundleDigest: "d", runtimePath: "/r" } as HubSubmission["input"],
+    desiredAction: "execute", state: "queued", queueSequence: 1, generation: 0, automaticResumes: 0,
+    retry: { automatic: true, maxAutomaticResumes: 5, maxElapsedMs: 60000, baseDelayMs: 1000, maxDelayMs: 10000 }, failureRepeats: 0, progressRevision: 0, journalBytes: 0, ...over,
+  };
+}
+const status = (...submissions: HubSubmission[]): HubStatus => ({ hubId: "hub-wait-test", maxConcurrentRuns: 3, occupiedSlots: 0, submissions });
+const observation = (status: string, extra: Record<string, unknown> = {}) => ({ protocolVersion: 1 as const, observedAt: "2026-12-01T00:00:00Z", stateRevision: 2, progressRevision: 1, status, ...extra });
+const typed = (events: HubEvent[]) => events.filter((event) => event.type !== "submission.moved" && event.type !== "hub.capacity");
+
+describe("the event log", () => {
+  it("records each submission event with its severity and next commands, and raises nothing for what the first capture already found", async () => {
+    const dir = await temporary("gl-hub-events-");
+    const events = await HubEvents.open(dir, "hub-wait-test");
+    // Already blocked when the history starts: recorded as the baseline, not raised as new.
+    await events.capture(status(submission({ id: "s-old", runId: "r-old", state: "blocked", blocker: "old news" })));
+    expect(typed(events.read(0).events)).toEqual([]);
+    const question = "the supervisor stopped. Waiting for the operator's answer to question q1: which base? Answer: graphloom hub resume s-b --answer q1 --text \"<answer>\"; or decline: graphloom hub resume s-b --decline q1 --reason \"<why>\"";
+    await events.capture(status(
+      submission({ id: "s-b", runId: "r-b", state: "blocked", blocker: question, key: "loop:nightly:github:o/r#1:0", subject: "github:o/r#1" }),
+      submission({ id: "s-ok", runId: "r-ok", state: "succeeded", observation: observation("succeeded") }),
+      submission({ id: "s-skip", runId: "r-skip", state: "succeeded", observation: observation("succeeded", { outcome: { label: "skipped", summary: "a pull request already closes it" } }) }),
+      submission({ id: "s-f", runId: "r-f", state: "failed", blocker: "terminal: budget exhausted" }),
+      submission({ id: "s-c", runId: "r-c", state: "canceled" }),
+      submission({ id: "s-m", runId: "r-m", state: "waiting", lastLaunchMemory: { launchId: "l-1", recordedAt: "2026-12-01T00:00:00Z", oom: 1, oomKills: 1 } as NonNullable<HubSubmission["lastLaunchMemory"]> }),
+      submission({ id: "s-q", runId: "r-q", state: "running" }),
+    ));
+    const all = events.read(0).events;
+    const byId = (id: string, type: string) => all.find((event) => event.submissionId === id && event.type === type)!;
+    expect(byId("s-b", "submission.blocked")).toMatchObject({ severity: "attention", loop: "nightly", subject: "github:o/r#1",
+      next: ["graphloom hub inspect s-b", "graphloom hub resume s-b --answer q1 --text \"<answer>\"", "graphloom hub resume s-b --decline q1 --reason \"<why>\""] });
+    expect(byId("s-ok", "submission.succeeded")).toMatchObject({ severity: "attention", message: expect.stringContaining("deliver branch graphloom/r-ok of /repo"),
+      next: ["graphloom inspect r-ok", `git -C /repo log --oneline ${"a".repeat(40)}..graphloom/r-ok`, "graphloom hub archive s-ok"] });
+    expect(byId("s-skip", "submission.succeeded")).toMatchObject({ severity: "info", outcome: "skipped", message: expect.stringContaining("a pull request already closes it") });
+    expect(byId("s-f", "submission.failed")).toMatchObject({ severity: "attention", next: expect.arrayContaining(["graphloom hub logs s-f"]) });
+    expect(byId("s-c", "submission.canceled")).toMatchObject({ severity: "attention" });
+    expect(byId("s-m", "submission.memory-killed")).toMatchObject({ severity: "attention", message: expect.stringContaining("killed for memory") });
+    expect(byId("s-q", "submission.moved")).toMatchObject({ severity: "info", next: [] });
+    for (const event of all) expect(event.id).toBe(`e${event.sequence}`);
+    // The same state again raises nothing; a new blocker while blocked does.
+    const cursor = events.read().cursor;
+    await events.capture(status(submission({ id: "s-b", runId: "r-b", state: "blocked", blocker: question, key: "loop:nightly:github:o/r#1:0", subject: "github:o/r#1" })));
+    expect(typed(events.read(cursor).events)).toEqual([]);
+    await events.capture(status(submission({ id: "s-b", runId: "r-b", state: "blocked", blocker: "approval publish: graphloom hub resume s-b --approve publish", key: "loop:nightly:github:o/r#1:0" })));
+    expect(typed(events.read(cursor).events)).toEqual([expect.objectContaining({ type: "submission.blocked", next: ["graphloom hub inspect s-b", "graphloom hub resume s-b --approve publish"] })]);
+    // Durable: a reopened history has the same ids and raises nothing again.
+    const reopened = await HubEvents.open(dir, "hub-wait-test");
+    expect(reopened.read(0).events.map((event) => event.id)).toEqual(events.read(0).events.map((event) => event.id));
+  });
+
+  it("says nothing of delivery for a success with no repository, and names the hub's resume for a plain run resume", async () => {
+    const events = await HubEvents.open(await temporary("gl-hub-events-"), "hub-wait-test");
+    await events.capture(status());
+    await events.capture(status(submission({ id: "s-j", runId: "r-j", state: "succeeded", observation: observation("succeeded") })), { repository: () => false });
+    expect(events.read(0).events.find((event) => event.type === "submission.succeeded")).toMatchObject({ severity: "attention", next: ["graphloom inspect r-j", "graphloom hub archive s-j"] });
+    expect(blockerCommands("reconcile it, then `graphloom resume r-9 --reconciled`: maybe", "s-9")).toEqual(["graphloom hub resume s-9 --reconciled"]);
+    expect(blockerCommands("restore it, or resume with --toolchain go=1.22 to move it", "s-9")).toEqual([]);
+  });
+
+  it("keeps unacknowledged attention events past the move retention, drops them once acknowledged, and reports the gap", async () => {
+    const events = await HubEvents.open(await temporary("gl-hub-events-"), "hub-wait-test");
+    await events.capture(status());
+    await events.capture(status(submission({ id: "s-c", runId: "r-c", state: "canceled" })));
+    const canceled = events.read(0).events.find((event) => event.type === "submission.canceled")!;
+    for (let index = 0; index < 600; index++) await events.capture({ ...status(), maxConcurrentRuns: index % 2 });
+    expect(events.inbox({ all: true }, false).events.map((event) => event.id)).toEqual([canceled.id]);
+    expect(events.read(0).gap).toBe(true);
+    expect(events.poll({ since: 0, scope: { all: true }, until: "attention" })).toMatchObject({ gap: true, events: [expect.objectContaining({ id: canceled.id })] });
+    expect(await events.acknowledge({ ids: [canceled.id, "e999999"] })).toEqual({ acknowledged: [canceled.id], already: [], unknown: ["e999999"] });
+    // Acknowledged, it is an ordinary event again: retention drops it with the oldest moves.
+    expect(events.read(0).events.some((event) => event.id === canceled.id)).toBe(false);
+    expect(await events.acknowledge({ ids: [canceled.id] })).toMatchObject({ unknown: [canceled.id] });
+  });
+
+  it("reads a version 1 history as moves and raises nothing for what it already knew", async () => {
+    const dir = await temporary("gl-hub-events-");
+    const v1 = { version: 1, hubId: "hub-wait-test", sequence: 7, marks: {}, events: [{ sequence: 7, at: "2026-12-01T00:00:00Z", kind: "blocked", submissionId: "s-1", runId: "r-1", message: "s-1 · r-1 · blocked" }] };
+    await writeFile(path.join(dir, "events.json"), JSON.stringify(v1));
+    const events = await HubEvents.open(dir, "hub-wait-test");
+    expect(events.read(6).events).toEqual([expect.objectContaining({ id: "e7", type: "submission.moved", severity: "info", next: [] })]);
+    await events.capture(status(submission({ state: "blocked", blocker: "x" })));
+    expect(typed(events.read(7).events)).toEqual([]);
+    expect(JSON.parse(await readFile(path.join(dir, "events.json"), "utf8"))).toMatchObject({ version: 2, seeded: true });
+  });
+
+  it("resolves a wait when a matching event is appended, not for others, and at the timeout with the cursor", async () => {
+    const events = await HubEvents.open(await temporary("gl-hub-events-"), "hub-wait-test");
+    await events.capture(status());
+    const start = events.read().cursor;
+    const waiting = events.wait({ since: start, scope: { loops: [], submissions: ["s-2"] }, until: "attention" }, 10_000);
+    await events.capture(status(submission({ id: "s-1", state: "canceled" }), submission({ id: "s-2", state: "running" })));
+    await events.capture(status(submission({ id: "s-1", state: "canceled" }), submission({ id: "s-2", state: "failed" })));
+    const reply = await waiting;
+    expect(reply.events).toEqual([expect.objectContaining({ submissionId: "s-2", type: "submission.failed" })]);
+    expect(reply.cursor).toBe(events.read().cursor);
+    const timedOut = await events.wait({ since: reply.cursor, scope: { all: true }, until: "attention" }, 20);
+    expect(timedOut).toMatchObject({ timedOut: true, events: [], cursor: reply.cursor });
+  });
+});
+
+/** A synthetic bundle `g` (no repository) with a loop `nightly` definition, as the loop tests build it. */
+async function loopWork(): Promise<{ work: string; file: string; manifest: string }> {
+  const work = await temporary("gl-hub-wait-loop-");
+  await mkdir(path.join(work, "plugins"), { recursive: true });
+  await mkdir(path.join(work, "bundles", "v1"), { recursive: true });
+  await mkdir(path.join(work, "profiles"));
+  await symlink(path.join(work, "bundles", "v1"), path.join(work, "plugins", "g"));
+  const manifest = path.join(work, "plugins", "g", "graphloom.manifest.json");
+  await writeFile(manifest, JSON.stringify({ graphId: "g", version: "1.0.0", sdkProtocol: 1, entryPoints: { createGraph: "./index.mjs" }, repository: "none", loop: { protocol: 1, reads: [] } }));
+  await writeFile(path.join(work, "plugins", "g", "index.mjs"), "export function createGraph() { return {}; }\n");
+  await writeFile(path.join(work, "profiles", "p.json"), JSON.stringify({ name: "p" }));
+  const file = path.join(work, "nightly.json");
+  await writeFile(file, JSON.stringify({ name: "nightly", every: "1h", graph: "g", profile: "p", sink: "hub", limits: { maxStartsPerTick: 5, maxLiveRuns: 5, maxStartsPerDay: 50 }, task: { request: "Handle {key}." } }));
+  return { work, file, manifest };
+}
+const transcript = { protocol: 1 as const, now: "", rounds: [] };
+const candidates = (...keys: string[]): EvaluateOutcome => ({ kind: "candidates", candidates: keys.map((key): LoopCandidate => ({ key, taskArgs: [] })), transcript });
+
+async function loopHub() {
+  const next = { outcome: candidates("a") };
+  const env = await socketEnvironment(cleanups, 0, undefined, fakeInput, undefined, undefined, { loopEvaluate: async () => next.outcome, loopTimer: { every: () => () => undefined } });
+  const { file, manifest } = await loopWork();
+  await hubRequest("POST", "/v1/loops", { definitionPath: file }, env.socket);
+  await hubRequest("POST", "/v1/loops/nightly/enable", {}, env.socket);
+  const tick = async () => {
+    const { tickId } = await hubRequest<{ tickId: string }>("POST", "/v1/loops/nightly/tick", {}, env.socket);
+    for (let i = 0; i < 500; i++) {
+      const reply = await hubRequest<{ status: string }>("GET", `/v1/loops/nightly/ticks/${tickId}`, undefined, env.socket);
+      if (reply.status !== "running") return reply;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("tick did not finish");
+  };
+  const all = async () => (await hubRequest<HubWaitReply>("GET", "/v1/events/wait?all=1&until=moves&since=0&timeoutMs=0", undefined, env.socket)).events;
+  return { ...env, next, file, manifest, tick, all };
+}
+
+describe("loop events on a real hub", () => {
+  it("records a start, a hold and its release, and a block only when it is new", async () => {
+    const h = await loopHub();
+    await h.tick();
+    const started = (await h.all()).find((event) => event.type === "loop.started")!;
+    expect(started).toMatchObject({ severity: "info", loop: "nightly", subject: "a", next: [`graphloom hub wait --submission ${started.submissionId}`, `graphloom hub inspect ${started.submissionId}`] });
+    // The loop's submission is canceled: the next live tick holds the loop (stop the line).
+    await hubRequest("POST", `/v1/submissions/${started.submissionId}/cancel`, {}, h.socket);
+    await h.tick();
+    await h.tick();
+    const held = (await h.all()).filter((event) => event.type === "loop.held");
+    expect(held).toEqual([expect.objectContaining({ severity: "attention", loop: "nightly", subject: "a", submissionId: started.submissionId, next: ["graphloom loop status nightly", `graphloom hub inspect ${started.submissionId}`, "graphloom loop release nightly"] })]);
+    // The canceled submission is in the loop's scope too.
+    const inbox = await hubRequest<HubInboxReply>("GET", "/v1/inbox?loop=nightly", undefined, h.socket);
+    expect(inbox.events.map((event) => event.type)).toEqual(["submission.canceled", "loop.held"]);
+    await hubRequest("POST", "/v1/loops/nightly/release", { by: "tester" }, h.socket);
+    expect((await h.all()).filter((event) => event.type === "loop.released")).toEqual([expect.objectContaining({ severity: "info", loop: "nightly", message: expect.stringContaining("released by tester") })]);
+
+    // A changed bundle blocks every tick; only the first is raised, and again after a tick that was not blocked.
+    const original = await readFile(h.manifest, "utf8");
+    await writeFile(h.manifest, original.replace("1.0.0", "1.0.1"));
+    await h.tick(); await h.tick();
+    const blocked = (await h.all()).filter((event) => event.type === "loop.blocked");
+    expect(blocked).toEqual([expect.objectContaining({ severity: "attention", message: expect.stringContaining("bundle changed since add"),
+      next: ["graphloom loop status nightly", `graphloom loop add ${h.file} --replace`, "graphloom loop tick nightly"] })]);
+    await writeFile(h.manifest, original);
+    h.next.outcome = candidates();
+    await h.tick();
+    await writeFile(h.manifest, original.replace("1.0.0", "1.0.1"));
+    await h.tick();
+    expect((await h.all()).filter((event) => event.type === "loop.blocked")).toHaveLength(2);
+  });
+});
+
+/** `hub wait` against a socket, its output captured, its cursors in a temporary file. */
+function waiter(socket: string, cursorFile: string) {
+  return async (over: Partial<WaitOptions> = {}) => {
+    const out: string[] = [], err: string[] = [];
+    const code = await hubWait({ scope: { all: true, loops: [], submissions: [] }, until: "attention", json: false, socket, cursorFile, out: (line) => out.push(line), err: (line) => err.push(line), ...over });
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  };
+}
+const sha = (value: string) => createHash("sha256").update(value).digest("hex");
+
+describe("graphloom hub wait and inbox", () => {
+  it("returns on a matching event, ignores others, honours --until, and times out with exit 3 and a resumable cursor", async () => {
+    const { service, socket } = await socketEnvironment(cleanups, 0);
+    const cursorFile = path.join(await temporary("gl-hub-wait-state-"), "cursors.json");
+    const wait = waiter(socket, cursorFile);
+    const first = await wait({ timeoutMs: 0 });
+    expect(first.code).toBe(HUB_WAIT_TIMEOUT_EXIT);
+    expect(first.out).toMatch(/^nothing yet; cursor \d+ \(resume: graphloom hub wait --all --since \d+/);
+    expect(first.err).toContain("first wait on this scope");
+    const a = await service.hub.submit({ key: "a", requestDigest: sha("a"), input: fakeInput() });
+    const b = await service.hub.submit({ key: "b", requestDigest: sha("b"), input: fakeInput() });
+    // Waiting on b: a's cancel does not end it, b's does.
+    const pending = wait({ scope: { all: false, loops: [], submissions: [b.id] }, timeoutMs: 20_000, json: true });
+    await service.hub.cancel(a.id);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await service.hub.cancel(b.id);
+    const done = await pending;
+    expect(done.code).toBe(0);
+    const reply = JSON.parse(done.out) as HubWaitReply;
+    expect(reply.events).toEqual([expect.objectContaining({ submissionId: b.id, type: "submission.canceled", severity: "attention" })]);
+    // --until attention ignores a move; --until moves returns it.
+    const c = await service.hub.submit({ key: "c", requestDigest: sha("c"), input: fakeInput() });
+    const quiet = await wait({ scope: { all: false, loops: [], submissions: [c.id] }, timeoutMs: 1500, since: reply.cursor - 5 });
+    expect(quiet.code).toBe(HUB_WAIT_TIMEOUT_EXIT);
+    const moves = await wait({ scope: { all: false, loops: [], submissions: [c.id] }, until: "moves", since: reply.cursor, timeoutMs: 5000 });
+    expect(moves.code).toBe(0);
+    expect(moves.out).toMatch(/\[info\] e\d+ .* submission\.moved: .*queued/);
+    expect(moves.out).toMatch(/\ncursor \d+$/);
+  });
+
+  it("picks up an event that happened between two waits from the saved cursor", async () => {
+    const { service, socket } = await socketEnvironment(cleanups, 0);
+    const cursorFile = path.join(await temporary("gl-hub-wait-state-"), "cursors.json");
+    const wait = waiter(socket, cursorFile);
+    expect((await wait({ timeoutMs: 0 })).code).toBe(HUB_WAIT_TIMEOUT_EXIT);
+    // No wait is running while this happens.
+    const a = await service.hub.submit({ key: "a", requestDigest: sha("a"), input: fakeInput() });
+    await service.hub.cancel(a.id);
+    await hubRequest("GET", "/v1/inbox", undefined, socket);
+    const next = await wait({ timeoutMs: 0 });
+    expect(next.code).toBe(0);
+    expect(next.out).toContain(`submission.canceled: ${a.id}`);
+    expect(next.out).toContain(`next: graphloom hub inspect ${a.id}`);
+    // Delivered once: the same wait again has nothing.
+    expect((await wait({ timeoutMs: 0 })).code).toBe(HUB_WAIT_TIMEOUT_EXIT);
+    const saved = JSON.parse(await readFile(cursorFile, "utf8")) as { cursors: Record<string, { cursor: number }> };
+    expect(Object.keys(saved.cursors)).toEqual(["all|attention"]);
+  });
+
+  it("survives a hub restart mid-wait, and fails clearly when no hub is reachable", async () => {
+    const env = await socketEnvironment(cleanups, 0);
+    const cursorFile = path.join(await temporary("gl-hub-wait-state-"), "cursors.json");
+    const wait = waiter(env.socket, cursorFile);
+    expect((await wait({ timeoutMs: 0 })).code).toBe(HUB_WAIT_TIMEOUT_EXIT);
+    const pending = wait({ timeoutMs: 30_000, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 200))) });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await env.service.close();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const restarted = await serveHub({ config: env.config, driver: env.driver, doctor: passingDoctor, environment: { HOME: env.directory, PATH: process.env.PATH }, captureInput: async (file) => fakeInput(file) });
+    cleanups.push(() => restarted.close());
+    const a = await restarted.hub.submit({ key: "after-restart", requestDigest: sha("after"), input: fakeInput() });
+    await restarted.hub.cancel(a.id);
+    const done = await pending;
+    expect(done.code).toBe(0);
+    expect(done.out).toContain(`submission.canceled: ${a.id}`);
+    expect(done.err).toContain("lost the hub");
+    await restarted.close();
+    const unreachable = await wait({ timeoutMs: 1000 }).then(() => undefined, (error: unknown) => error as Error);
+    expect(unreachable?.message).toMatch(/cannot reach hub at .*is the hub running\? \(graphloom hub status\)/);
+  });
+
+  it("lists the inbox by scope, acknowledges by id and by scope, durably and for every session", async () => {
+    const { service, socket, directory } = await socketEnvironment(cleanups, 0);
+    const a = await service.hub.submit({ key: "loop:nightly:x:0", requestDigest: sha("a"), input: fakeInput() });
+    const b = await service.hub.submit({ key: "b", requestDigest: sha("b"), input: fakeInput() });
+    await hubRequest("GET", "/v1/inbox", undefined, socket);
+    await service.hub.cancel(a.id); await service.hub.cancel(b.id);
+    const lines: string[] = [];
+    expect(await hubInbox({ scope: { all: true, loops: [], submissions: [] }, done: false, json: false, socket, out: (line) => lines.push(line) })).toBe(0);
+    expect(lines.join("\n")).toMatch(/\[attention\] e\d+ .* submission\.canceled: /);
+    const loopOnly = await hubRequest<HubInboxReply>("GET", "/v1/inbox?loop=nightly", undefined, socket);
+    expect(loopOnly.events.map((event) => event.submissionId)).toEqual([a.id]);
+    const bySubmission = await hubRequest<HubInboxReply>("GET", `/v1/inbox?submission=${b.runId}`, undefined, socket);
+    expect(bySubmission.events.map((event) => event.submissionId)).toEqual([b.id]);
+    const out: string[] = [];
+    expect(await hubAcknowledge({ ids: [loopOnly.events[0]!.id], done: false, json: false, socket, out: (line) => out.push(line) })).toBe(0);
+    expect(out[0]).toBe(`acknowledged 1: ${loopOnly.events[0]!.id}`);
+    expect(await hubAcknowledge({ ids: ["e424242"], done: false, json: false, socket, out: () => undefined })).toBe(1);
+    expect((await hubRequest<HubInboxReply>("GET", "/v1/inbox", undefined, socket)).events.map((event) => event.submissionId)).toEqual([b.id]);
+    const scoped = await hubRequest<HubAckReply>("POST", "/v1/inbox/ack", { all: true, submissions: [b.id] }, socket);
+    expect(scoped.acknowledged).toHaveLength(1);
+    expect((await hubRequest<HubInboxReply>("GET", "/v1/inbox", undefined, socket)).events).toEqual([]);
+    const stored = JSON.parse(await readFile(path.join(directory, "events.json"), "utf8")) as { events: HubEvent[] };
+    expect(stored.events.filter((event) => event.type === "submission.canceled").every((event) => event.ackedAt !== undefined)).toBe(true);
+    await expect(hubRequest("POST", "/v1/inbox/ack", { ids: ["e1"], all: true }, socket)).rejects.toMatchObject({ status: 400 });
+    await expect(hubRequest("GET", "/v1/inbox?loop=..bad", undefined, socket)).rejects.toMatchObject({ status: 400 });
+    await expect(hubRequest("GET", "/v1/events/wait?until=never", undefined, socket)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("parses its flags and documents wait and inbox in hub --help", async () => {
+    const printed: string[] = [];
+    const log = console.log;
+    console.log = (line: string) => { printed.push(line); };
+    try {
+      expect(await hubCommand(["wait", "--help"])).toBe(0);
+      expect(await hubCommand(["inbox", "--help"])).toBe(0);
+    } finally { console.log = log; }
+    expect(printed.join("\n")).toContain("graphloom hub wait [--loop <name> ... | --submission <submission> ... | --all] [--until <attention|done|moves>]");
+    expect(printed.join("\n")).toContain("--ack-all");
+    await expect(hubCommand(["wait", "--all", "--loop", "x"])).rejects.toThrow(/alternative scopes/);
+    await expect(hubCommand(["wait", "--until", "soon"])).rejects.toThrow(/--until must be one of attention, done, moves/);
+    await expect(hubCommand(["wait", "--timeout", "forever"])).rejects.toThrow(/--timeout must be a duration/);
+    await expect(hubCommand(["inbox", "--ack", "e1", "--ack-all"])).rejects.toThrow(/--ack names events/);
+  });
+});
