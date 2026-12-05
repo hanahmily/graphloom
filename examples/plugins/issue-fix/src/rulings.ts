@@ -329,11 +329,11 @@ export function proofTestRef(profile: Profile, t: Pick<ProofTest, "path" | "name
  * profile's formatter leaves it, once the graph formatted it (format.ts); the
  * arbiter's own bytes when no formatter applies or formatting failed.
  */
-export const proofContent = (evidence: EvidenceRecord[], profile: Profile, t: Pick<ProofTest, "path" | "content">): string => formattedContent(evidence, profile, t.path, t.content);
+export const proofContent = (evidence: EvidenceRecord[], profile: Profile, t: Pick<ProofTest, "path" | "content">, digest: string | undefined): string => formattedContent(evidence, profile, t.path, t.content, digest);
 
 /** The newest run of `t`, after the record at `after`: its regression command in a candidate checkout of `digest` with exactly its bytes (formatted) added. */
 export function proofRun(evidence: EvidenceRecord[], profile: Profile, t: ProofTest, digest: string | undefined, after: number): CommandRun | undefined {
-  const wanted = checkoutWriteDigest(proofContent(evidence, profile, t));
+  const wanted = checkoutWriteDigest(proofContent(evidence, profile, t, digest));
   const argv = profile.runner.argv(proofTestRef(profile, t));
   const index = new Map(evidence.map((e, i) => [e.ref, i]));
   return commandRuns(evidence, COMMAND.proof)

@@ -26,6 +26,8 @@ import {
   designConflicts,
   emptyIssueTable,
   findingLedger,
+  formatJob,
+  formatOutcome,
   formatPath,
   formattersFor,
   GRAPH_VERSION,
@@ -320,11 +322,13 @@ function simulate(s: Scenario) {
       const written = "write" in checkout && checkout.write !== undefined ? checkout.write.map((w) => ({ path: w.path, digest: `sha256:${createHash("sha256").update(w.content, "utf8").digest("hex")}`, bytes: Buffer.byteLength(w.content) })) : undefined;
       const green = checkout.from === "candidate" && input.commands!.some((c) => c.id === "regression");
       if (green) candidates += 1;
-      let formatted = "write" in checkout && checkout.write !== undefined ? checkout.write[0]?.content : undefined;
+      let formatted: string | undefined;
       for (const c of input.commands!) {
         let exitCode = 0;
         let text: string | undefined;
-        if (c.id === "pin-format-read") {
+        if (c.id === "pin-format-write") {
+          formatted = c.argv[5];
+        } else if (c.id === "pin-format-read") {
           text = formatted ?? "";
         } else if (c.id.startsWith("pin-format-")) {
           const out = s.format !== undefined && formatted !== undefined ? s.format(formatted) : formatted;
@@ -1278,14 +1282,42 @@ describe("formatting, testing rules and pinned tests (0.30.0)", () => {
     expect(bad({ commands: [{ id: "pin-format-x", argv: ["true"], requirement: "builds" }] })).toThrow(/is reserved/);
   });
 
+  it("reads a content's formatted form from a formatter job on the same candidate only", () => {
+    const p = parseProfile(FORMATTED_PROFILE);
+    const job = formatJob(p, "fix", PROOF.path, PROOF_TEXT);
+    const commands = (job.input as { commands: Array<{ id: string; argv: string[] }> }).commands;
+    const record = (c: { id: string; argv: string[] }, i: number, digest: string, report?: string): EvidenceRecord => ({
+      ref: `f-${digest}-${i}`,
+      kind: "command",
+      candidateDigest: digest,
+      payload: {
+        command: { id: c.id, argv: c.argv, exitCode: 0, stdoutTail: "", stderrTail: "", ...(report !== undefined ? { report: { text: report, truncated: false } } : {}) },
+        checkout: { from: "candidate", base: "b", commit: `c-${digest}`, paths: [], prepared: true, mutations: [], phase: "run" },
+        producer: { operationId: `op-${digest}`, stageId: "fix", purpose: "check", readOnly: true, kind: "command" },
+      },
+    });
+    const ran = commands.map((c, i) => record(c, i, "d1", c.id === "pin-format-read" ? tidy(PROOF_TEXT) : undefined));
+    expect(formatOutcome(ran, p, PROOF.path, PROOF_TEXT, "d1")).toEqual({ kind: "formatted", text: tidy(PROOF_TEXT) });
+    // The formatter's own output counts as formatted on that candidate; on another candidate both are formatted again.
+    expect(formatOutcome(ran, p, PROOF.path, tidy(PROOF_TEXT), "d1")).toEqual({ kind: "formatted", text: tidy(PROOF_TEXT) });
+    expect(formatOutcome(ran, p, PROOF.path, PROOF_TEXT, "d2")).toEqual({ kind: "pending" });
+    expect(formatOutcome(ran, p, "ui/a.ts", PROOF_TEXT, "d1")).toEqual({ kind: "none" });
+    const failed = [record(commands[0]!, 0, "d1"), { ...record(commands[1]!, 1, "d1"), payload: { ...(record(commands[1]!, 1, "d1").payload as object), command: { id: commands[1]!.id, argv: commands[1]!.argv, exitCode: 2, stdoutTail: "", stderrTail: "syntax error" } } }];
+    expect(formatOutcome(failed, p, PROOF.path, PROOF_TEXT, "d1")).toMatchObject({ kind: "failed" });
+  });
+
   it("formats the arbiter's proof test before it runs, and pins the formatted bytes", () => {
     const formattedProof = tidy(PROOF_TEXT);
     const sim = simulate(scenario({ fixes: [{ output: RECORD, files: { [PROOF.path]: formattedProof, [SCHEDULER]: FIX_AGAIN } }] }));
     expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
     const [fmt] = formatJobs(sim.jobs);
     const [proof] = proofJobs(sim.jobs);
-    expect(fmt).toMatchObject({ stageId: "arbitrate", kind: "command", readOnly: true, checkout: { from: "candidate", write: [{ path: formatPath(PROOF.path, PROOF_TEXT), content: PROOF_TEXT }] } });
-    expect((fmt!.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv).toEqual(["gofmt", "-w", formatPath(PROOF.path, PROOF_TEXT)]);
+    // The copy is written by the job's first command, after the checkout's preparation, never by the checkout itself.
+    expect(fmt).toMatchObject({ stageId: "arbitrate", kind: "command", readOnly: true, checkout: { from: "candidate" } });
+    const commands = (fmt!.input as { commands: Array<{ id: string; argv: string[] }> }).commands;
+    expect(commands.map((c) => c.id)).toEqual(["pin-format-write", "pin-format-1", "pin-format-read"]);
+    expect(commands[0]!.argv.slice(4)).toEqual([formatPath(PROOF.path, PROOF_TEXT), PROOF_TEXT]);
+    expect(commands[1]!.argv).toEqual(["gofmt", "-w", formatPath(PROOF.path, PROOF_TEXT)]);
     expect(sim.jobs.indexOf(fmt!)).toBeLessThan(sim.jobs.indexOf(proof!));
     expect(proof!.checkout).toEqual({ from: "candidate", write: [{ path: PROOF.path, content: formattedProof }] });
     expect(sim.ledger.findings[0]).toMatchObject({ state: "fixed", reproduction: { by: "R1", test: { path: PROOF.path, content: formattedProof } } });
@@ -1297,12 +1329,13 @@ describe("formatting, testing rules and pinned tests (0.30.0)", () => {
   });
 
   it("holds a pinned test that differs only in formatting, and sends back a token change", () => {
-    // The implementer's version of the proof test re-aligns it; the formatter leaves both the same.
+    // The implementer's version of the proof test re-aligns it; the formatter leaves both the same. Both are formatted on
+    // the change being checked, so a formatter configuration the change alters applies to both.
     const realigned = tidy(PROOF_TEXT).replace("got := Status", "got    := Status");
     const held = simulate(scenario({ fixes: [{ output: RECORD, files: { [PROOF.path]: realigned, [SCHEDULER]: FIX_AGAIN } }] }));
     expect(held.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
     expect(held.jobs.filter((j) => j.purpose === "work")).toHaveLength(3);
-    expect(formatJobs(held.jobs).filter((j) => j.stageId === "fix").map((j) => (j.checkout as { write: Array<{ content: string }> }).write[0]!.content)).toEqual([realigned]);
+    expect(formatJobs(held.jobs).filter((j) => j.stageId === "fix").map((j) => (j.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv[5])).toEqual([tidy(PROOF_TEXT), realigned]);
     // A changed value is not formatting: the change goes back, naming the first differing line.
     const changed = tidy(PROOF_TEXT).replace('!= "running"', '!= "timed out"');
     const back = simulate(scenario({ fixes: [{ output: RECORD, files: { [PROOF.path]: changed, [SCHEDULER]: FIX_AGAIN } }, { output: RECORD, files: { [PROOF.path]: tidy(PROOF_TEXT) } }] }));

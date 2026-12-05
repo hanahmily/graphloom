@@ -545,7 +545,7 @@ function applyRuling(ledger: FindingLedger, evidence: EvidenceRecord[], at: numb
     const proofTests = r.proofTests.map((t) => {
       if (profile === undefined) return { ...t, result: "recorded with the ruling" };
       const run = proofRun(evidence, profile, t, record.candidateDigest, at);
-      const pinned = proofContent(evidence, profile, t);
+      const pinned = proofContent(evidence, profile, t, record.candidateDigest);
       return { ...t, result: proofResult(profile, t, run), ...(run !== undefined && proofProblem(profile, t, run) === undefined ? { run: run.record.ref } : {}), ...(pinned !== t.content ? { pinned } : {}) };
     });
     ruling = {

@@ -153,7 +153,7 @@ export function regressionState(evidence: EvidenceRecord[], profile: Profile, t:
     return { kind: "problem", differs: true, problem: `the regression test file ${t.path} must be part of the change with exactly the bytes that failed on the reviewed change; it is missing` };
   }
   if (checkoutWriteDigest(file.bytes) !== checkoutWriteDigest(t.content)) {
-    const pin = pinComparison(evidence, profile, t, file.bytes);
+    const pin = pinComparison(evidence, profile, t, file.bytes, digest);
     if (pin !== undefined) return pin;
   }
   const run = greenRun(evidence, profile, t, digest);
@@ -166,7 +166,7 @@ export function regressionState(evidence: EvidenceRecord[], profile: Profile, t:
  * A pinned test whose file differs from the pin: undefined when the profile's formatter leaves both the same (the
  * difference is formatting only), contents still to format, or the problem, which says what the implementer can do.
  */
-function pinComparison(evidence: EvidenceRecord[], profile: Profile, t: FindingTest, bytes: string): RegressionState | undefined {
+function pinComparison(evidence: EvidenceRecord[], profile: Profile, t: FindingTest, bytes: string, digest: string): RegressionState | undefined {
   const formatters = formattersFor(profile, t.path);
   if (formatters.length === 0) {
     return {
@@ -175,8 +175,8 @@ function pinComparison(evidence: EvidenceRecord[], profile: Profile, t: FindingT
       problem: `the regression test file ${t.path} must be part of the change with exactly the bytes that failed on the reviewed change; it is different. The profile declares no formatter for it (\`format\`), so even a whitespace change counts: restore the pinned bytes`,
     };
   }
-  const pinned = formatOutcome(evidence, profile, t.path, t.content);
-  const current = formatOutcome(evidence, profile, t.path, bytes);
+  const pinned = formatOutcome(evidence, profile, t.path, t.content, digest);
+  const current = formatOutcome(evidence, profile, t.path, bytes, digest);
   const pending = [...(pinned.kind === "pending" ? [t.content] : []), ...(current.kind === "pending" ? [bytes] : [])];
   if (pending.length > 0) return { kind: "format", contents: pending };
   const failed = [pinned, current].find((o): o is { kind: "failed"; why: string } => o.kind === "failed");

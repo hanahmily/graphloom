@@ -117,7 +117,7 @@ export function judgeArbiterRun(arb: Arbitration, at: { run: AgentRun; index: nu
   if (result.ruling === "undecidable") return { kind: "undecidable", result };
   if (check.observe.length > 0) return { kind: "observe", paths: check.observe, result };
   // Formatted before they run, so the bytes that run are the bytes a review-stands ruling pins (format.ts).
-  const unformatted = result.proofTests.filter((t) => formatOutcome(args.evidence, args.profile, t.path, t.content).kind === "pending");
+  const unformatted = result.proofTests.filter((t) => formatOutcome(args.evidence, args.profile, t.path, t.content, args.digest).kind === "pending");
   if (unformatted.length > 0) return { kind: "format", tests: unformatted, result };
   // Held to the repository's testing rules by an independent check, after this run of the arbiter.
   if (result.proofTests.length > 0 && hasTestingRules(args.profile)) {

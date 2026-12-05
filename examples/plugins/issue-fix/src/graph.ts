@@ -1648,14 +1648,14 @@ function arbitrate(ctx: Context, view: RunView, issue: number, state: FixPrivate
       // 5b. An independent check of the proof tests against the repository's testing rules.
       return dispatchAgent(
         view,
-        proofRulesJob(profile, proofRulesInstruction(profile, judged.tests.map((t) => ({ ...t, content: proofContent(view.evidence, profile, t) })))),
+        proofRulesJob(profile, proofRulesInstruction(profile, judged.tests.map((t) => ({ ...t, content: proofContent(view.evidence, profile, t, digest) })))),
         `check the arbiter's proof test(s) against the repository's testing rules (${harnessName(profile.roles.verifier)}, read-only)`,
         state,
       );
     case "proofs": {
       // 5. One read-only checkout job per proof test, the test (formatted) added to a checkout of the candidate.
       const t = judged.tests[0]!;
-      return withPrivate(dispatch(proofJob(profile, t, proofContent(view.evidence, profile, t)), `run the arbiter's proof test ${t.name} (${t.path}) in a checkout of the candidate, expecting it to ${t.expect}`), state);
+      return withPrivate(dispatch(proofJob(profile, t, proofContent(view.evidence, profile, t, digest)), `run the arbiter's proof test ${t.name} (${t.path}) in a checkout of the candidate, expecting it to ${t.expect}`), state);
     }
     case "problems": {
       // 6. One revision, continuing the arbiter's own session; a second failure goes to the operator.

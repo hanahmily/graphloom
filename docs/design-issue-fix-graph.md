@@ -3030,17 +3030,21 @@ fields in `src/profile.ts`.
 The profile's `format` entries are data: a formatter is whatever command the
 repository uses, never one GraphLoom knows. To format a content as the file
 `path`, the graph runs a read-only command job in a prepared checkout of the
-candidate with the content added beside `path` under a name of its own that
-keeps the file's base name (`<dir>/graphloom-format-<12 hex>-<base>`, so it
-never collides with a file the candidate has and keeps the extension a
-formatter may read). The job runs each matching entry with `{file}` replaced
-by that path (`pin-format-1`, `pin-format-2`, …) and then copies the file to
-its report (`pin-format-read`). The formatted form of a content is a pure
-function of evidence: the newest such run on exactly its bytes (the checkout
-records each added file's digest). A content that some run already returned
-as the formatter's output counts as formatted (formatting it again changes
-nothing). A formatter that fails, or output larger than a report, leaves the
-content as it is.
+candidate. Its first command (`pin-format-write`) writes the content beside
+`path` under a name of its own that keeps the file's base name
+(`<dir>/graphloom-format-<12 hex>-<base>`, so it never collides with a file the
+candidate has and keeps the extension a formatter may read); a command, not the
+checkout's own `write`, so the copy is not there while the profile's
+preparation runs (a preparation that compiles the package would otherwise see
+the test twice). The job then runs each matching entry with `{file}` replaced
+by that path (`pin-format-1`, `pin-format-2`, …) and copies the file to its
+report (`pin-format-read`). The formatted form of a content is a pure function
+of evidence: the newest such job on exactly its bytes, on the candidate being
+checked (the formatter's configuration and version are the candidate's, so the
+pinned content and the change's file are always formatted under the same
+ones). A content that a job on that candidate returned as the formatter's
+output counts as formatted (formatting it again changes nothing). A formatter
+that fails, or output larger than a report, leaves the content as it is.
 
 ### Formatted before a proof test is pinned
 
