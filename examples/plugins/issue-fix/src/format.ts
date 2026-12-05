@@ -19,7 +19,8 @@ import { FORMAT_COMMAND_PREFIX, formattersFor, type FormatterEntry, type Profile
 export const FORMAT_WRITE_COMMAND = `${FORMAT_COMMAND_PREFIX}-write`;
 /** The last command of a formatter job: it copies the formatted file to the report. */
 export const FORMAT_READ_COMMAND = `${FORMAT_COMMAND_PREFIX}-read`;
-const WRITE_SCRIPT = 'set -eu; [ ! -e "$1" ] || { echo "$1 already exists" >&2; exit 1; }; printf "%s" "$2" > "$1"';
+// A proof test may go to a directory the candidate does not have yet: create it, as a checkout's own `write` would.
+const WRITE_SCRIPT = 'set -eu; [ ! -e "$1" ] || { echo "$1 already exists" >&2; exit 1; }; mkdir -p -- "$(dirname -- "$1")"; printf "%s" "$2" > "$1"';
 const READ_SCRIPT = 'cat -- "$1" > "$GRAPHLOOM_REPORT_FILE"';
 
 /**
