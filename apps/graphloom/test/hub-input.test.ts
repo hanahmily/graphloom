@@ -59,6 +59,9 @@ describe("hub immutable input capture", () => {
     const captured = await captureHubInput(taskPath, { runnerConfig: runner }, env.env);
     expect(captured.baseCommit).toBe(head);
     expect(captured.base).toMatchObject({ source: "remote", commit: head, remote: "origin" });
+    // A retry with the same key reuses the captured base: the same request even after the remote moved on.
+    commit(upstream, "moved on");
+    expect(inputDigest(await captureHubInput(taskPath, { runnerConfig: runner }, env.env, undefined, { resolvedBase: captured.base! }))).toBe(inputDigest(captured));
     // The clone's checked-out branch and working tree are untouched.
     expect(await env.git("rev-parse", "HEAD")).toBe(local);
     expect(await env.git("status", "--porcelain")).toBe("");

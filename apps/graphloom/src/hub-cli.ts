@@ -521,16 +521,19 @@ export function versionLines(running: string | undefined, current: string | unde
  * Submits, with the hub's preflight unless skipped (docs/design-run-hub.md §3.3). A hub older
  * than the preflight refuses the field: then it runs here, on the hub's doctor endpoint, with the same rules.
  */
+/** A submit waits for the hub's capture, which fetches the repository's remote (§3.5): its ls-remote, fetch and one retry. */
+const SUBMIT_TIMEOUT_MS = 3 * 120_000 + 30_000;
+
 async function submitWithPreflight(body: Record<string, unknown>, rehearsal: HubRehearsal | undefined, preflight: boolean, socket: string): Promise<Record<string, unknown>> {
-  if (!preflight) return hubRequest("POST", "/v1/submissions", body, socket);
-  try { return await hubRequest("POST", "/v1/submissions", { ...body, preflight: true }, socket, 240_000); }
+  if (!preflight) return hubRequest("POST", "/v1/submissions", body, socket, SUBMIT_TIMEOUT_MS);
+  try { return await hubRequest("POST", "/v1/submissions", { ...body, preflight: true }, socket, 240_000 + SUBMIT_TIMEOUT_MS); }
   catch (error) {
     if (!(error instanceof HubHttpError) || error.status !== 400 || !/unknown request field: preflight/.test(error.message)) throw error;
   }
   const { report } = await hubRequest<HubDoctorResult>("POST", "/v1/doctor", { taskPath: body.taskPath }, socket, 240_000);
   const verdict = preflightVerdict(report, rehearsal);
   if (verdict.failures.length > 0) throw new HubHttpError(preflightRefusal(verdict, String(body.taskPath), rehearsal !== undefined), 422);
-  return { ...(await hubRequest<Record<string, unknown>>("POST", "/v1/submissions", body, socket)), preflight: preflightNote(verdict, false) };
+  return { ...(await hubRequest<Record<string, unknown>>("POST", "/v1/submissions", body, socket, SUBMIT_TIMEOUT_MS)), preflight: preflightNote(verdict, false) };
 }
 /** The rehearsal submissions among the counts, when there are any. */
 function rehearsalCountLine(counts: HubHealth["rehearsalCounts"]): string[] {

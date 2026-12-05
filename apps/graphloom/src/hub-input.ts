@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { MAX_TASK_CONFIG_BYTES, parseTaskYaml, readTaskIntake, resolveUnderBase } from "@graphloom/controller";
 import { digestExecutorSource } from "@graphloom/runner";
-import type { HubInput, HubRehearsal, HubStoredInput } from "@graphloom/sdk";
+import type { HubInput, HubRehearsal, HubStoredInput, RunBase } from "@graphloom/sdk";
 import { stableHash } from "@graphloom/sdk";
 import type { HubServiceConfig } from "./hub-config.js";
 import { runnerConfigPath } from "./runner-config.js";
@@ -19,14 +19,14 @@ import { MAX_MANIFEST_BYTES } from "./task-new.js";
 const MAX_TASK_BYTES = 256 * 1024;
 
 /** Read-only intake: no graph callback, worktree, rehearsal or provider is run here. */
-export async function captureHubInput(taskPath: string, config: Pick<HubServiceConfig, "runnerConfig" | "supervisorConfig">, env: NodeJS.ProcessEnv = process.env, rehearsal?: HubRehearsal): Promise<HubInput> {
+export async function captureHubInput(taskPath: string, config: Pick<HubServiceConfig, "runnerConfig" | "supervisorConfig">, env: NodeJS.ProcessEnv = process.env, rehearsal?: HubRehearsal, options: { resolvedBase?: RunBase } = {}): Promise<HubInput> {
   const absolute = await realpath(taskPath);
   const task = await boundedText(absolute, MAX_TASK_BYTES);
   await refuseUnreadableInputs(absolute, task);
   // A hub submission (a loop's start included) starts from the remote's default branch as it is now, fetched here in the
   // hub's process (docs/design-run-hub.md §3.5), unless the task says baseSource: local or names its base:. A rehearsal
   // runs on stand-ins and may be offline, so it starts from the clone's HEAD unless its task asks for the remote.
-  const intake = await readTaskIntake(absolute, { defaultBaseSource: rehearsal === undefined ? "remote" : "local", base: { env } });
+  const intake = await readTaskIntake(absolute, { defaultBaseSource: rehearsal === undefined ? "remote" : "local", base: { env }, ...(options.resolvedBase !== undefined ? { resolvedBase: options.resolvedBase } : {}) });
   if (task !== await boundedText(absolute, MAX_TASK_BYTES) || JSON.stringify(parseTaskYaml(task)) !== JSON.stringify(intake.task)) throw new Error("task changed during submission; submit again");
   const self = selfInstall();
   const runnerPath = config.runnerConfig ?? runnerConfigPath(env).file;

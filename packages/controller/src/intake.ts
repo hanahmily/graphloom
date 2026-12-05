@@ -572,6 +572,11 @@ export interface TaskIntakeOptions {
   defaultBaseSource?: BaseSource;
   /** Test seam and environment for the fetch. */
   base?: ResolveBaseOptions;
+  /**
+   * A base already resolved for this task (a hub submission's retry with the same key reuses the base its first capture
+   * recorded, so a retry is the same request even when the remote moved since); its commit must be in the clone.
+   */
+  resolvedBase?: RunBase;
 }
 
 /**
@@ -715,6 +720,10 @@ async function gitRepository(repoPath: string, task: TaskFile, options: TaskInta
   if (task.base !== undefined) {
     const commit = await resolveBaseCommit(repoPath, task.base);
     return { mode: "git", repoPath, pinnedHead: commit, base: { source: "task", commit, requested: task.base } };
+  }
+  if (options.resolvedBase !== undefined) {
+    const commit = await resolveBaseCommit(repoPath, options.resolvedBase.commit);
+    return { mode: "git", repoPath, pinnedHead: commit, base: { ...options.resolvedBase, commit } };
   }
   const base = await resolveRunBase(repoPath, task.baseSource ?? options.defaultBaseSource ?? "local", options.base);
   return { mode: "git", repoPath, pinnedHead: base.commit, base };

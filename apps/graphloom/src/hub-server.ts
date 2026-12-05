@@ -392,7 +392,10 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
           }
           // A key the hub already holds answers with its submission (or a conflict): no preflight for a retry.
           const preflightLine = body.preflight === true && !retry ? await preflight(file, rehearsal) : undefined;
-          const captured = await (options.captureInput?.(file, rehearsal) ?? captureHubInput(file, config, process.env, rehearsal));
+          // A retry of a known key reuses the base its submission captured (docs/design-run-hub.md §3.5): it fetches nothing,
+          // and stays the same request even when the remote moved since.
+          const known = retry ? scheduler.list().submissions.find((item) => item.id === scheduler.lookupKey(key!, rehearsal !== undefined)?.id)?.input.base : undefined;
+          const captured = await (options.captureInput?.(file, rehearsal) ?? captureHubInput(file, config, process.env, rehearsal, known !== undefined ? { resolvedBase: known } : {}));
           const input: HubInput = rehearsal !== undefined ? { ...captured, rehearsal } : captured;
           const submit = () => scheduler.submit({ input, requestDigest: inputDigest(input), ...(key !== undefined ? { key } : {}), ...(subject !== undefined ? { subject } : {}), ...(body.forceSubject === true ? { forceSubject: true } : {}) });
           let result;
