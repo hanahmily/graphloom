@@ -1,6 +1,6 @@
 {
   "graphId": "issue-fix",
-  "version": "0.28.0",
+  "version": "0.29.0",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -23,10 +23,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "b290308fb2a4d774f340087770b8ef77f4bc2a9693cc3573484beb08b9d73198",
+    "sourceTree": "2bc8f3338057cb4f8b078406f4b19997f3d6435656b17ec0c0c2796d7fe3a205",
     "packageLock": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
     "files": {
-      "package.json": "fa07e39841bc4ae56e3ef4a2dedd20a4d78c94a8e0a2e49b80bd495a3d9afcac",
+      "package.json": "28817be7fb69cec1f7d847687161d6ca9032c248033b9b0a7cae02381e8e3d99",
       "package-lock.json": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
       "tsconfig.json": "3bafb75902b6084b621c996ae838dbfb87088cf095ce411be9809ce79bf3916b",
       "profiles/banyandb-ql.json": "04adc2de673a92724269946a40c78c4c4f3df068ef47a8e939ae88ed8e49bdde",
@@ -45,7 +45,8 @@
       "src/final-reuse.ts": "da05501c572d8e9ffe17189ce88d96c3b6fd532cbea56117bab5e341bf5155eb",
       "src/final.ts": "45335e4c7037bf13f5ea54cf10014cac20b9d6bcc7538c7a3d7047c5c16b3bff",
       "src/findings.ts": "9ee3d622a5866f36df143615ba8cb57c97103bafff84835448c613f304c6affb",
-      "src/graph.ts": "9fdebebb37d0ab21fc60cd54b15ecaca97dc3a805c2d90bac70cfb5f4540dde4",
+      "src/fit-assignment.ts": "3dbc253bcc3bda74ad143329e29aabab3e52fa4b7d583bb2cd0792d840c276c7",
+      "src/graph.ts": "ad68bfc5b6c0c7ca74dbe5c9ebc8c77bb1a4a72b51552757d461e80229b01038",
       "src/index.ts": "4308baf4c4bebc6daf7b523d1d3588a81f5b141fd4d13f0be8fca3d539575dd6",
       "src/issues.ts": "719afea3420dc0e3cc8e24fb37d4b9ec8fcd1fef65a26f8becb6cd205b8ffc00",
       "src/kit/analysis.ts": "98e49401ab61e25e0663a6b8aeecf0903eca7e12b81f859654c08332fde597fa",
@@ -70,7 +71,7 @@
       "src/kit/dive.ts": "009c82e0b3bd7009abdef84ff64b4863b1865310450fd2c2f6f566d4575edb0b",
       "src/kit/escape.ts": "f18f0893148c2b62a2a0cf98d3b99bd5311d411348040742e9871bd060da0609",
       "src/kit/evidence.ts": "0abf96c514781c1e1abf5b53012dbe8d9f657252f8e03022f8bf47dbe5f5f7f5",
-      "src/kit/fit.ts": "71f7e1484bf1abc6b73441a230a7fad5d268a2164723c23ff09ea87437b07bba",
+      "src/kit/fit.ts": "7d93ebbf37bb49266ecf8c78c86fc24a5a42822dd87974fcc82ec41d9907c3b6",
       "src/kit/flow.ts": "079592a90ae779b5b8c036c37f26f3551e34530b5e4eef4e94a1656e3f463d6d",
       "src/kit/flowlayout.ts": "18175cd7867230794ee384eeae0719ce29b61cb32004f471d6b9c932013dcc94",
       "src/kit/groundwork.ts": "f280ab39578dc4901b8b3f283c1ef0af50e9fed154757fb1e79e70ecb2b64344",
@@ -125,7 +126,7 @@
       "src/metrics/tsmetrics-cli.ts": "410ec84f60f91b8507b7c2dd7a237f5f85c18e98d0ec635820e3f409b0b3ceb6",
       "src/ocr.ts": "96e799febb19d6c9641b3d7ec7a3be90948c9e78d9bd3e1a323a84539750542f",
       "src/profile.ts": "280d402284a4719a77ea0cc657e776a91a9edafe62b8c72367124d5753e3a936",
-      "src/prompts.ts": "cd454176950c8f8a408a8d9316d706767ed1a9a212881a83e4cd83fb1fa85390",
+      "src/prompts.ts": "869e3d8c624cb8084a42434f20cca8f95135ad273eadbf267655bbd12bfa5bd7",
       "src/qualification.ts": "a1b3f76d8a0cff22d7d3a7dc51fea8b74ad1c2735ab920a7bd4ec44e1a92a6f2",
       "src/rehearsal.ts": "6b6420518fe9a73e9e215758d8a790830321861939c92cb2b9b2805335ce9aad",
       "src/review-aspects.ts": "7690ea56e6557aeb449cecd08aebbb6fe0af9c03c476ec0d9720651e83fdd6cf",
@@ -146,7 +147,8 @@
       "tools/gometrics/testdata/corpus/closures.go": "454bbc3416c0183cddbf9d17cbe27f46e58b3e871518dad8d7ee357a3020c29f",
       "tools/gometrics/testdata/gocyclo-expected.json": "9c6a7cc52edfce37fb13dec96efb4b8a789ff108b0a504b6571272b49049f6b8",
       "test/arbitrate.test.ts": "89c347a35dd40a16f92a4c6011796cd941b30eb6b215018b2f9d848a87b70a6a",
-      "test/issue-fix.test.ts": "5cf341e0163cd3a83eb8abe64df026170ec61ea8c7b3c0cc6bf00e6bbff5f152",
+      "test/fit-assignment.test.ts": "fbf7f6103b4f42e3b3c124aa35c4ff30f4ad7ad68fa011766c92bf565ba9144e",
+      "test/issue-fix.test.ts": "fbbfd361eb5e65503db10b3fe218f030de76c1b8657c1a96445b7bc42e257d38",
       "test/issues.test.ts": "2002cb4156c8ee5902a90667735a5c506c9d1bb73733023e2b33f5b9ac06c82f",
       "test/kit-drift.test.ts": "a5288353181a83d1aed4e6b0adb330c4a8044f7e3ed7ae10d9a149a8210ef0b3",
       "test/loop.test.ts": "d7d40af35afd5c413c3d6597a5abb09bd0a509e83de0d6284d504202e26b8a52",

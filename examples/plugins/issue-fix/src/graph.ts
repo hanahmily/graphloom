@@ -144,6 +144,9 @@ import {
 import { CODE_REVIEW_CONTRACT, CODE_REVIEW_SCHEMA, clip, codeReviewInstruction, describeComment, describeCoverage, isBlocking, reviewBackground, type PassAspect } from "./ocr.js";
 import { ASPECTS, type Aspect, type RuleGroup } from "./kit/aspects.js";
 import { fitJob } from "./kit/bounds.js";
+import { REVIEW_DIR } from "./kit/constants.js";
+import { ASSIGNMENT_BUDGET_CHARS, reviewFile, type FileSpill, type Fitted } from "./kit/fit.js";
+import { feedbackText, fitParts, fitWhole, type FeedbackItem } from "./fit-assignment.js";
 import type { Lead } from "./kit/leads.js";
 import { staticBaseCommand, staticCommand } from "./kit/measurements.js";
 import { changeFilesCommand, givenLeads, leadsState, recordedRuleGroups, rulesFile, ruleWriteCommands, testGaps } from "./review-aspects.js";
@@ -213,7 +216,6 @@ import {
   REPRODUCTION_SCHEMA,
   reproductionInstruction,
   reproductionRuns,
-  testFile,
   type FindingTest,
 } from "./test-first.js";
 import { describeReuse, inputsComputed, inputsJob } from "./final-reuse.js";
@@ -222,7 +224,7 @@ import { loopCandidates } from "./loop.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.28.0";
+export const GRAPH_VERSION = "0.29.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -700,10 +702,12 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
   const planRun = agentRuns(view.evidence, FIX_STAGE, "diagnostic").filter((r) => r.status === "completed").at(-1);
   if (planRun === undefined) {
     const revisit = agentRuns(view.evidence, FIX_STAGE, "diagnostic").some((r) => r.status === "completed");
-    const assignment = revisit
-      ? planRevisionInstruction(profile, { issue, feedback: reentryFeedback(ctx, view), changed: agentRuns(view.evidence, FIX_STAGE, "work").length > 0 })
-      : planInstruction(profile, { issue, request: requestWithoutOverride(view.task.request), snapshot: snapshotBody, context: context.docs });
-    return dispatchAgent(view, planJob(ctx, view, assignment), revisit ? "revisit the plan after returning to Fix (read-only)" : "plan the fix (read-only)", state);
+    const changed = agentRuns(view.evidence, FIX_STAGE, "work").length > 0;
+    const fitted: Fitted = revisit
+      ? fitParts({ feedback: reentryFeedback(ctx, view) }, (parts) => planRevisionInstruction(profile, { issue, feedback: parts.feedback, changed, files: parts.files }))
+      : { text: planInstruction(profile, { issue, request: requestWithoutOverride(view.task.request), snapshot: snapshotBody, context: context.docs }), spills: [] };
+    const sections: AssignmentSections = revisit ? [] : [["the issue snapshot (the issue and its comments)", snapshotBody.length]];
+    return dispatchAgent(view, { job: planJob(ctx, view, fitted.text), spills: fitted.spills, sections }, revisit ? "revisit the plan after returning to Fix (read-only)" : "plan the fix (read-only)", state);
   }
   const plan = parseDecisionRecord(planRun.output);
   if ("problem" in plan) {
@@ -723,7 +727,7 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
   }
   // Every implementer job starts from the file as the graph last accepted it.
   const restore = issuesRestore(view, ledgerOf(view, profile), FIX_STAGE, state);
-  const implementer = (job: JobSpec, summary: string, next: FixPrivateState): GraphDecision => restore ?? dispatchAgent(view, job, summary, next);
+  const implementer = (job: AgentJob, summary: string, next: FixPrivateState): GraphDecision => restore ?? dispatchAgent(view, job, summary, next);
   // Behavioral findings Review sent back are fixed test-first: their failing tests come before the implementer changes code.
   if (stalePreReentry) {
     const first = testFirstStep(ctx, view, state, restore);
@@ -908,7 +912,7 @@ function acceptanceStep(
   record: DecisionRecord | undefined,
   current: EvidenceRecord[],
   digest: string,
-  implementer: (job: JobSpec, summary: string, next: FixPrivateState) => GraphDecision,
+  implementer: (job: AgentJob, summary: string, next: FixPrivateState) => GraphDecision,
 ): GraphDecision | undefined {
   const items = acceptanceItems(plan);
   if (items.length === 0 || record === undefined) return undefined;
@@ -1046,7 +1050,7 @@ function regressionStep(
   state: FixPrivateState,
   record: DecisionRecord,
   digest: string,
-  implementer: (job: JobSpec, summary: string, next: FixPrivateState) => GraphDecision,
+  implementer: (job: AgentJob, summary: string, next: FixPrivateState) => GraphDecision,
 ): GraphDecision | undefined {
   const { profile } = ctx;
   const ledger = ledgerOf(view, profile);
@@ -1904,7 +1908,7 @@ function reviewSummary(profile: Profile, view: RunView): { review: string; dismi
 }
 
 /** Why the run is back in Fix: the confirmed findings of the code review, when there are any. Dismissed and disputed ones never reach the implementer. */
-function reentryFeedback(ctx: Context, view: RunView): string[] {
+function reentryFeedback(ctx: Context, view: RunView): FeedbackItem[] {
   const ledger = ledgerOf(view, ctx.profile);
   // Driven by the issues file: open and reopened issues first, then the ones marked fixed that the reviewer has yet to verify.
   const status = (f: Finding) => issueById(ledger.issues, issueIdOf(f.id))?.status ?? "open";
@@ -1916,22 +1920,26 @@ function reentryFeedback(ctx: Context, view: RunView): string[] {
     .map((f) => `${issueIdOf(f.id)} ${describeComment(f.comment)} You could not reproduce it with a test that fails on the reviewed change (${clip(describeAttempt(f.unreproduced!), 600)}). Change no code for it in this round: an independent arbiter rules on it once Fix is accepted, and you fix it only if the ruling goes against the change.`);
   const final = confirmed.length === 0 ? latestFinalFailure(ctx, view) : undefined;
   if (final !== undefined) {
-    return ["Code review passed, but the final checks, which run once on the reviewed change, failed. Fix what they report and keep everything that already passes:", ...final];
+    return items(["Code review passed, but the final checks, which run once on the reviewed change, failed. Fix what they report and keep everything that already passes:", ...final]);
   }
   if (confirmed.length === 0 && unreproduced.length > 0) {
-    return ["Code review confirmed behavioral findings you could not reproduce with a failing test, and nothing else is open:", ...unreproduced, "Return your decision record (status ready) without changing code for them."];
+    return items(["Code review confirmed behavioral findings you could not reproduce with a failing test, and nothing else is open:", ...unreproduced, "Return your decision record (status ready) without changing code for them."]);
   }
   if (confirmed.length === 0) {
-    return ["The run returned to Fix after a resume or a supervisor decision. Check the plan against the current code and the change in the working tree."];
+    return items(["The run returned to Fix after a resume or a supervisor decision. Check the plan against the current code and the change in the working tree."]);
   }
   const current = view.candidateDigest;
-  const shown = confirmed.slice(0, 10);
+  // Every confirmed finding is listed: when they do not fit the assignment, fit-assignment.ts puts them in a file, never drops one.
+  const shown = confirmed;
   const tracked = ledger.issues.issues.length > 0;
-  const line = (f: Finding) => {
+  const line = (f: Finding): FeedbackItem => {
     const s = status(f);
     const label = s === "fixed" ? "fixed by you, not yet verified by the reviewer" : s;
     const text = tracked ? describeFinding(f, current).replace(/^(I\d+) /, `$1 [${label}] `) : describeFinding(f, current);
-    return f.reproduction !== undefined ? `${text} ${testFirstNote(f.reproduction.test, f.reproduction.by)}` : text;
+    const awaiting = tracked && s === "fixed" ? { awaiting: true } : {};
+    if (f.reproduction === undefined) return { text, ...awaiting };
+    const note = testFirstNote(f.reproduction.test, f.reproduction.by);
+    return { text: `${text} ${note.text}`, ...awaiting, ...(note.attachment !== undefined ? { attachment: { label: `${issueIdOf(f.id)}'s regression test`, ...note.attachment } } : {}) };
   };
   // The implementer's last pass left the candidate byte-identical while the
   // reviewer, reading that very code, still reports findings: repeating the
@@ -1939,24 +1947,27 @@ function reentryFeedback(ctx: Context, view: RunView): string[] {
   // 4c70ff66-dd9, gens 12 and 14), so say plainly that nothing changed.
   const recheckedHere = current !== undefined && lastPassChangedNothing(view) ? shown.filter((f) => stillPresentNote(f)?.digest === current) : [];
   return [
-    `Code review of your previous change found ${confirmed.length} ${severityWords(confirmed)} defect(s), each confirmed by an independent verifier:`,
+    ...items([`Code review of your previous change found ${confirmed.length} ${severityWords(confirmed)} defect(s), each confirmed by an independent verifier:`]),
     ...(recheckedHere.length > 0
       ? [
-          `Your last pass changed nothing: the candidate is byte-identical (digest ${shortDigest(current!)}) to the code the reviewer re-checked. The reviewer re-checked the current code and still reports ${listAnd(recheckedHere.map((f) => issueIdOf(f.id)))} as present, so its latest note below describes the code in your working tree, not an earlier revision. Fix what that note names; if you are sure a finding is wrong, say why in your decision record with file:line evidence from the current tree.`,
+          { text: `Your last pass changed nothing: the candidate is byte-identical (digest ${shortDigest(current!)}) to the code the reviewer re-checked. The reviewer re-checked the current code and still reports ${listAnd(recheckedHere.map((f) => issueIdOf(f.id)))} as present, so its latest note below describes the code in your working tree, not an earlier revision. Fix what that note names; if you are sure a finding is wrong, say why in your decision record with file:line evidence from the current tree.` },
         ]
       : []),
-    ...(tracked ? [`They are the open, reopened and fixed issues in ${ISSUES_FILE}; when you fix one, mark it there as described below.`] : []),
+    ...items(tracked ? [`They are the open, reopened and fixed issues in ${ISSUES_FILE}; when you fix one, mark it there as described below.`] : []),
     ...shown.map(line),
-    ...unreproduced,
+    ...items(unreproduced),
   ];
 }
 
+const items = (texts: readonly string[]): FeedbackItem[] => texts.map((text) => ({ text }));
+
 /** Test-first, for the implementer: the regression test that failed on the reviewed change goes into the change unchanged and must pass. */
-function testFirstNote(t: FindingTest, by: string): string {
+function testFirstNote(t: FindingTest, by: string): { text: string; attachment?: { path: string; content: string } } {
   const whose = by === "implementer" ? "your test" : `the proof test of design ruling ${by}`;
-  // The implementer's own test is in its session; a long one is not repeated, a ruling's always is.
-  const file = by !== "implementer" || t.content.length <= 12_000 ? ` The file:\n${testFile(t)}` : " Use the file exactly as you returned it.";
-  return `Test-first: its regression test is ${whose} ${describeTest(t)}, which failed by assertion on the reviewed change. Add that file to your change byte for byte, do not edit it, and fix the code so it passes; the controller checks its bytes and runs it on your change.${file}`;
+  const text = `Test-first: its regression test is ${whose} ${describeTest(t)}, which failed by assertion on the reviewed change. Add that file to your change byte for byte, do not edit it, and fix the code so it passes; the controller checks its bytes and runs it on your change.`;
+  // The implementer's own test is in its session; a long one is not repeated, a ruling's always is (inline, or as a file when the assignment is fitted).
+  if (by !== "implementer" || t.content.length <= 12_000) return { text, attachment: { path: t.path, content: t.content } };
+  return { text: `${text} Use the file exactly as you returned it.` };
 }
 
 /** The newest completed implementer pass left the candidate as the one before it did. */
@@ -2121,7 +2132,7 @@ function verificationJob(profile: Profile, assignment: string): JobSpec {
   };
 }
 
-function implementJob(ctx: Context, view: RunView, issue: number, given: DecisionRecord, feedback: string[] | undefined): JobSpec {
+function implementJob(ctx: Context, view: RunView, issue: number, given: DecisionRecord, feedback: ReadonlyArray<string | FeedbackItem> | undefined): AgentJob {
   const { profile } = ctx;
   // The implementer's own record may have dropped the planner's acceptance list; the list is the planner's.
   const planned = plannerRecord(view.evidence)?.acceptance;
@@ -2132,8 +2143,27 @@ function implementJob(ctx: Context, view: RunView, issue: number, given: Decisio
   const rulings = ledger.rulings.filter((r) => ledger.findings.some((f) => f.ruling === r.id)).map((r) => ({ text: describeRuling(r, issueIdOf(r.finding)), decision: r.decision }));
   // The fixer's last edits to the issues file the graph refused, so it does not repeat them.
   const rejected = rejectedSinceLastWork(view, table).map((r) => `${ISSUES_FILE}: the graph rejected your edit and restored the file: ${r.note}.`);
-  const all = [...rejected, ...(feedback ?? [])];
-  return {
+  const all: FeedbackItem[] = [...rejected, ...(feedback ?? [])].map((f) => (typeof f === "string" ? { text: f } : f));
+  const context = contextDocuments(view.evidence, profile);
+  const fitted = fitParts({ feedback: all, record, ...(rulings.length > 0 ? { rulings } : {}) }, (parts) =>
+    implementInstruction(profile, {
+      issue,
+      plan: record,
+      context,
+      ...(parts.feedback.length > 0 ? { feedback: parts.feedback } : {}),
+      ...(table.issues.length > 0 ? { issues: true } : {}),
+      ...(parts.rulings !== undefined && (parts.rulings.length > 0 || parts.rulingsMore !== undefined) ? { rulings: parts.rulings } : {}),
+      ...(parts.rulingsMore !== undefined ? { rulingsMore: parts.rulingsMore } : {}),
+      ...(parts.record !== undefined ? { record: parts.record } : {}),
+      files: parts.files,
+    }),
+  );
+  const sections: AssignmentSections = [
+    ["the feedback to act on (review findings, failing checks)", all.reduce((n, f) => n + feedbackText(f).length + 3, 0)],
+    ["the decision record", JSON.stringify(record, null, 2).length],
+    ["the design rulings", rulings.reduce((n, r) => n + r.text.length + 80, 0)],
+  ];
+  const job: JobSpec = {
     jobId: IMPLEMENTER_JOB,
     stageId: FIX_STAGE,
     kind: "agent",
@@ -2142,15 +2172,13 @@ function implementJob(ctx: Context, view: RunView, issue: number, given: Decisio
     resultSchema: "decision-record-v2",
     writeScope: writeScopeFor(record, profile),
     executor: CODING_AGENT,
-    input: {
-      assignment: implementInstruction(profile, { issue, plan: record, context: contextDocuments(view.evidence, profile), ...(all.length > 0 ? { feedback: all } : {}), ...(table.issues.length > 0 ? { issues: true } : {}), ...(rulings.length > 0 ? { rulings } : {}) }),
-      harness: profile.roles.implementer,
-    },
+    input: { assignment: fitted.text, harness: profile.roles.implementer },
     ...agentClock(profile),
     // Out of time after changing the worktree, the implementer's own session is continued before recovery.
     ...(profile.timeoutContinuations > 0 ? { timeoutContinuations: profile.timeoutContinuations } : {}),
     ...(from !== undefined ? { continueFrom: from } : {}),
   };
+  return { job, spills: fitted.spills, sections };
 }
 
 /** Where a record sits in the run's evidence, or -1. */
@@ -2314,20 +2342,40 @@ function readPrivate(view: RunView): FixPrivateState {
   }
 }
 
-/** Only agent work spends an invocation; checks and validation stay open after the last one. */
-function dispatchAgent(view: RunView, job: JobSpec, summary: string, state: FixPrivateState): GraphDecision {
+/** An agent job with the files its fitted assignment names, and the sizes of the parts it was built from (for a stop). */
+interface AgentJob {
+  job: JobSpec;
+  spills: FileSpill[];
+  sections?: AssignmentSections;
+}
+
+/** The parts an assignment is built from, each with its size in characters, as a stop names them. */
+type AssignmentSections = Array<[string, number]>;
+
+/**
+ * Only agent work spends an invocation; checks and validation stay open after the last one. Every agent job's assignment
+ * is fitted to the executor's bound first (fit-assignment.ts): one still over it is fitted whole, and the files a fitted
+ * assignment names are written before the job.
+ */
+function dispatchAgent(view: RunView, given: JobSpec | AgentJob, summary: string, state: FixPrivateState): GraphDecision {
   if (view.budgets.agentInvocations <= 0) {
     return stop({ reason: "budgets exhausted", blocker: "no agent invocations left", retryable: false }, `cannot ${summary}`);
   }
+  const agentJob: AgentJob = "job" in given ? given : { job: given, spills: [] };
+  const input = agentJob.job.input as { assignment?: unknown } | undefined;
+  const original = typeof input?.assignment === "string" ? input.assignment : undefined;
+  const whole = original !== undefined ? fitWhole(original) : { text: "", spills: [] };
+  const job: JobSpec = original !== undefined && whole.text !== original ? { ...agentJob.job, input: { ...(agentJob.job.input as Record<string, unknown>), assignment: whole.text } } : agentJob.job;
+  const spills = [...agentJob.spills, ...whole.spills];
   // The executor declares what its input may be (an input shape: the coding agent's assignment is at
   // most 64,000 characters); the run hands those declarations to the graph. A job that cannot fit stops
-  // here, naming the field and the limit, instead of being refused at admission.
+  // here, naming the field, the limit and the parts it was built from, instead of being refused at admission.
   const executorId = job.executor?.id ?? CODING_AGENT.id;
   const shape = view.executors?.find((e) => e.id === executorId)?.inputShape;
   const problem = shape !== undefined ? jsonSchemaProblem(shape.schema, job.input) : undefined;
   if (problem !== undefined) {
     return stop(
-      { reason: "incompatible task", blocker: `the input to ${summary} does not fit what ${executorId} declares: ${problem}; the issue, its comments and the instructions are too long together`, retryable: false },
+      { reason: "incompatible task", blocker: unfitBlocker(summary, executorId, problem, original, agentJob.sections ?? []), retryable: false },
       `stop: the input to ${summary} does not fit ${executorId}'s declared input shape`,
     );
   }
@@ -2339,7 +2387,76 @@ function dispatchAgent(view: RunView, job: JobSpec, summary: string, state: FixP
       `stop: the input to ${summary} does not fit an executor input`,
     );
   }
+  const written = spillsWrite(view, job.stageId, spills, summary, state);
+  if (written !== undefined) return written;
   return withPrivate(dispatch(job, summary), state);
+}
+
+/**
+ * Why an agent job's input does not fit what its executor declares, with what the operator can do. The graph fits every
+ * assignment to the coding agent's bound, so this is an executor that declares a smaller one, or a field other than
+ * the assignment; the parts the assignment was built from are named with their sizes, largest first.
+ */
+function unfitBlocker(summary: string, executorId: string, problem: string, assignment: string | undefined, sections: AssignmentSections): string {
+  const parts = sections.filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  const size = assignment !== undefined ? ` The assignment as built is ${assignment.length} characters${parts.length > 0 ? `: ${parts.map(([name, n]) => `${name} ${n}`).join(", ")}, and the instructions the rest` : ""}; past ${ASSIGNMENT_BUDGET_CHARS} the graph moves its bulk to files the agent reads.` : "";
+  return `the input to ${summary} does not fit what ${executorId} declares: ${problem}.${size} A resume of this run builds the same input: install an issue-fix version or an executor whose bounds agree (then \`graphloom resume <run> --update-plugin\` or \`--update-executors\`), or start a new run.`;
+}
+
+/** The id of the command that writes a spill file. */
+const spillCommandId = (spill: FileSpill): string => `input-${spill.name.replace(/[^A-Za-z0-9._-]/g, "-")}`.slice(0, 64);
+
+/**
+ * The text of a spill as one command can write it: whole when it fits, else cut with a note (a file past about 200,000
+ * characters is not something an agent reads whole either).
+ */
+function spillCommand(spill: FileSpill): EnvironmentCommand {
+  const id = spillCommandId(spill);
+  const dest = reviewFile(undefined, spill.name);
+  const whole = writeTextFileCommand(id, dest, spill.text);
+  if (whole !== undefined) return whole;
+  let lo = 0;
+  let hi = spill.text.length;
+  const cut = (n: number) => `${spill.text.slice(0, n)}\n\n… (cut at ${n} of ${spill.text.length} characters: the rest does not fit one file the graph writes)\n`;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (writeTextFileCommand(id, dest, cut(mid)) !== undefined) lo = mid;
+    else hi = mid - 1;
+  }
+  return writeTextFileCommand(id, dest, cut(lo))!;
+}
+
+/**
+ * The write of the files a fitted assignment names, before the agent job (like the context documents, `contextRestore`):
+ * each is written once since the last implementer run in this generation, as many per command job as one input holds;
+ * a write that failed goes to the supervisor. Undefined when every file is written.
+ */
+function spillsWrite(view: RunView, stageId: string, spills: readonly FileSpill[], summary: string, state: FixPrivateState): GraphDecision | undefined {
+  if (spills.length === 0) return undefined;
+  const work = lastWork(view);
+  const stale: EnvironmentCommand[] = [];
+  const seen = new Set<string>();
+  for (const spill of spills) {
+    if (seen.has(spill.name)) continue;
+    seen.add(spill.name);
+    const command = spillCommand(spill);
+    const at = lastIndexWhere(view.evidence, (e) => issueCommand(e, command.id) !== undefined);
+    const last = at < 0 ? undefined : { record: view.evidence[at]!, run: issueCommand(view.evidence[at]!, command.id)! };
+    const fresh = last !== undefined && at > work && (last.record.generation ?? 0) === view.generation;
+    if (fresh && last.run.ok && writtenText(last.run.argv, command.id)?.text === writtenText(command.argv, command.id)?.text) continue;
+    if (fresh && !last.run.ok) {
+      return supervise({ reason: `the graph could not write ${reviewFile(undefined, spill.name)}, a file the assignment to ${summary} points to`, evidenceRefs: [last.record.ref] }, "escalate a failed write of an assignment's file", JSON.stringify(state));
+    }
+    stale.push(command);
+  }
+  if (stale.length === 0) return undefined;
+  const batch: EnvironmentCommand[] = [];
+  for (const command of stale) {
+    if (batch.length > 0 && !fitsOneJob([...batch, command])) break;
+    batch.push(command);
+  }
+  const job: JobSpec = { stageId, kind: "command", purpose: "diagnostic", readOnly: true, instruction: "Write the files an agent's assignment points to", input: { commands: batch } };
+  return withPrivate(dispatch(job, `write ${batch.length} file(s) under ${REVIEW_DIR}/ that the assignment to ${summary} points to: it does not fit inline whole`), state);
 }
 
 function withPrivate(decision: GraphDecision, state: FixPrivateState): GraphDecision {

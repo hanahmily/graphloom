@@ -59,8 +59,11 @@ export interface Fitted {
   spills: FileSpill[];
 }
 
-/** A spill file named by its content: `<stem>-<8 hex digits of its SHA-256>.md`, so two different contents never share a file or a command. */
-export const spillOf = (stem: string, text: string): FileSpill => ({ name: `${stem}-${createHash("sha256").update(text, "utf8").digest("hex").slice(0, 8)}.md`, text });
+/**
+ * A spill file named by its content: `<stem>-<8 hex digits of its SHA-256>.<extension>` (`md` unless given), so two different
+ * contents never share a file or a command. A file the agent copies byte for byte (a test file) keeps its own extension.
+ */
+export const spillOf = (stem: string, text: string, extension = "md"): FileSpill => ({ name: `${stem}-${createHash("sha256").update(text, "utf8").digest("hex").slice(0, 8)}.${extension}`, text });
 
 /** Where an assignment names a file of the review directory: `dir` is the absolute directory when the worktree is known. */
 export const reviewFile = (dir: string | undefined, name: string): string => `${dir ?? REVIEW_DIR}/${name}`;

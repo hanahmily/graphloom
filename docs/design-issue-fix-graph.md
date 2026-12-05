@@ -53,6 +53,8 @@ Version 0.26.0, 2026-12-03, makes [Triage](#looping-listing-built-in-0190-triage
 
 Version 0.27.0, 2026-12-03, adds three optional [loop selection rules](#looping-listing-built-in-0190-triage-built-in-0200) to the profile's `loop` section, each off unless set: `skipBlocked` (skip an issue an open issue blocks), `skipUmbrellas` (skip an issue with sub-issues) and `milestones: "in-order"` (only the earliest milestone, by due date, that still has an open issue supplies candidates; issues with no milestone come last). Their reads are `graphloom.github/list-issue-relations` and `graphloom.github/list-milestone-open-issues` (executor-github 0.4.0), and a skipped issue reaches `loop decisions` with its reason through the hook protocol's new `skipped` list ([loop design §14.2](design-loop.md#142-shapes)). The graph is unchanged; the manifest's `loop.reads` grows, so a loop over 0.26 needs `loop add --replace` to accept it.
 
+Version 0.29.0, 2026-12-05, [fits every agent assignment](#every-assignment-fits-the-executors-bound-0290) to the coding agent's 64,000 characters: the implementer's assignment after many review rounds keeps inline what the pass acts on and moves the decision record, the complete feedback, the regression test files and the rulings to files under `.graphloom/review/` that it names, and any other assignment over the bound is a file with its start inline. A run that stopped "incompatible task" on a 0.28.0 assignment resumes with `--update-plugin` and builds the job again.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -433,7 +435,54 @@ the declared shapes to the graph in `RunView.executors`), so an assignment over
 the executor's limit stops naming the field and the limit instead of being
 refused at admission; and the input, serialized, must fit the 256,000 byte bound
 on any executor input. A document that cannot be read is the same kind of stop,
-naming it and why.
+naming it and why. Since 0.29.0 the graph [fits every assignment](#every-assignment-fits-the-executors-bound-0290)
+before that check, so the second bound stops only an executor that declares a
+smaller one.
+
+### Every assignment fits the executor's bound (0.29.0)
+
+The coding agent accepts an assignment of at most 64,000 characters. Before
+0.29.0 the implementer's assignment after a review grew with every round: the
+decision record, every confirmed finding with its verifier's and reviewer's
+notes, the regression test files of test-first findings inline, and the design
+rulings. A live run's fifth Fix visit built 64,488 characters (the decision
+record 28,574, the feedback 23,284 of which 12,768 were four test files inline,
+the rulings 3,092, the instructions about 9,500; the issue itself is not part of
+that assignment), and the run stopped "incompatible task", blaming the issue.
+
+Every agent job is now fitted in the order the review kit's `fit.ts` sets (the
+[PR-review design](design-pr-review-graph.md), "Every assignment fits the
+executor's bound"), by `src/fit-assignment.ts`. An assignment that fits is sent
+as it always was. One that does not:
+
+- The implementer's pass and the planner's revision are fitted part by part,
+  shrinking the parts' budgets until the whole is within 62,000 characters
+  (the bound less a 2,000 character margin). What the pass acts on stays inline:
+  the open and reopened findings and the failing checks, each clipped to 4,000
+  characters, together to 24,000. Findings the implementer marked fixed that the
+  reviewer has yet to verify are an index of one line each. The complete
+  feedback is `.graphloom/review/fix-feedback-<digest>.md`; each test-first
+  regression test is a file of its own, `test-<finding>-<digest>.<ext>`, the
+  exact bytes to copy; past 14,000 characters the decision record is
+  `decision-record-<digest>.json` with an index of its title, test, caller,
+  acceptance items and decisions inline; past 6,000 the rulings are
+  `design-rulings-<digest>.md`, each clipped inline.
+- Any other agent job (the plan with a very long issue, a code review with many
+  known findings, a verification, an arbiter, a reproduction) is fitted whole:
+  the complete assignment is `.graphloom/review/assignment-<digest>.md`, and the
+  assignment sent says so first and carries its start, cut with a note.
+
+The assignment opens with the files it names and what each holds. A read-only
+command job writes them, from the plan's own text, before the agent job, like
+the context documents: once since the last implementer run in the generation, a
+failed write going to the supervisor; `.graphloom/` is ignored by Git, so the
+files never reach the change. The files are named by their content's digest, so
+a later round never reads an older file. A file too long for one command is
+cut with a note. The stop remains only for an executor whose declared bound is
+smaller than the one the graph fits to; it names the parts the assignment was
+built from with their sizes, and since a resume builds the same input, says to
+install an issue-fix version or an executor whose bounds agree, or to start a new
+run.
 
 ## Review convergence
 
