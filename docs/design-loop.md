@@ -177,6 +177,7 @@ task:                           # how a tick builds a submission's task
   request: "Fix {key} ({args})"  # 1 to 2000 characters; one line; {key} and {args} only
   grants: { sourceRepair: true } # optional: sourceRepair, validatorSubstitution
   toolchains: { go: "1.27.4", node: "24.22.3" } # optional: exact versions, as a task file's toolchains block
+  baseSource: local              # optional: remote (the default: fetched at each start) or local (the clone's HEAD)
 ```
 
 `loop add` reads the definition as JSON in this release (the YAML above shows the
@@ -312,8 +313,14 @@ and the operator accepts it with `loop add --replace`.
 
 The task of a repository graph has a `repo: repo` line naming a symbolic link
 `repo` in its task directory (intake takes `repo:` relative to the task, as `task
-new` links it) to the recorded path, and no `base:` (intake pins HEAD, as for any
-submission). `captureHubInput` then reads it like a hand-submitted task, the
+new` links it) to the recorded path, and no `base:`. `captureHubInput` then
+fetches the repository's remote and pins its default branch's current head, as
+for any hub submission ([run hub §3.5](design-run-hub.md#35-where-a-run-starts-the-remotes-default-branch)),
+so a start never works on the clone's stale local branch; a fetch that fails
+blocks that start, naming the remote and git's error. The definition's
+`task.baseSource: "local"` writes `baseSource: local` into each task, which keeps
+the clone's checked-out `HEAD` instead (a loop in rehearsal mode starts there by
+default). `captureHubInput` reads the task like a hand-submitted one, the
 captured `repoPath` must equal the recorded one, and the run gets its worktree and
 branch per run as any hub submission does; two runs of one loop on the same
 repository use separate worktrees, and `maxLiveRuns` still caps them. The preflight
@@ -364,13 +371,22 @@ add; changing either needs `loop add --replace`. The same bytes for an existing
 loop change nothing (`unchanged`); different bytes are refused with 409 unless
 `--replace`, which keeps `state.json` (generations must survive) and replaces the
 definition, profile and bundle record. A new loop starts disabled. A replace keeps
-the control file (enabled, mode) unless it widened the loop: a different `graph`,
-loop directory, profile name or contents, `task` (request, grants or toolchains) or `sink`, a
-limit raised, `every` made shorter, or a different bundle manifest. Then the
-control file is written back to `enabled: false`, mode `live`, before anything else
-is written, and the reply says `disabled: true` with the reason (the CLI prints
-it), so a loop never goes live without passing through disabled. A repair of an
-incomplete loop, a longer interval or lowered limits keep the control file. `loop status` shows a task's declared toolchains on a
+the control file (enabled, mode) when it changed only the schedule (`every`) and
+the limits, raised or lowered: the operator who raises `maxLiveRuns` keeps the
+loop running. Anything else sends it back to disabled: a different `graph`, loop
+directory, profile name or contents, `task` (request, grants, toolchains or
+`baseSource`), `sink`, `version` guard, task repository (path, source or the
+definition's `repo`), a different bundle manifest, or any other difference in the
+definition. Then the control file is written back to `enabled: false`, mode
+`live`, before anything else is written, and the reply says `disabled: true` with
+the reason, so a loop never goes live on a changed task or bundle without passing
+through disabled. A repair of an incomplete loop keeps the control file. The reply
+lists every change (`changes`: `maxLiveRuns 2 -> 3`, `every 1h -> 30m`, `the
+task`, ...), and `loop add` always prints whether the loop is enabled now and why:
+`a new loop starts disabled; ...`, `the loop stays enabled (live): the replace
+changed only its schedule or limits`, `the loop stays disabled, as it was`, the
+same for an unchanged definition, or `DISABLED: the replace changed ..., so the
+loop is disabled again`. `loop status` shows a task's declared toolchains on a
 `toolchains: go 1.27.4, node 24.22.3` line.
 
 **The ledger.** The first add writes `ledger.json` (`graphloom-loop-ledger-v1`: the

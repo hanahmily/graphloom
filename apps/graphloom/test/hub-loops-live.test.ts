@@ -463,7 +463,7 @@ describe("enable and disable", () => {
     expect(JSON.parse(await readFile(path.join(w.dir, "loop.json"), "utf8"))).toEqual({ schema: "graphloom-loop-control-v1", enabled: false, mode: "live" });
     expect((await readdir(w.dir)).filter((n) => n.endsWith(".tmp"))).toEqual([]);
     await w.live();
-    await writeFile(w.file, JSON.stringify({ name: "nightly", every: "1h", graph: "g", profile: "p", sink: "hub", limits: { maxStartsPerTick: 5, maxLiveRuns: 5, maxStartsPerDay: 5 }, task: { request: "Handle {key} with {args}." } }));
+    await writeFile(w.file, JSON.stringify({ name: "nightly", every: "1h", graph: "g", profile: "p", sink: "hub", limits: { maxStartsPerTick: 5, maxLiveRuns: 5, maxStartsPerDay: 5 }, task: { request: "Handle {key} ({args})." } }));
     const replaced = await w.loops.addLoop(w.file, { replace: true });
     expect(replaced).toMatchObject({ disabled: true });
     expect(replaced.loop.enabled).toBe(false);

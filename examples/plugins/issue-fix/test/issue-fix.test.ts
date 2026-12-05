@@ -839,8 +839,20 @@ describe("issue-fix graph under the banyandb profile", () => {
     const { decision, jobs } = simulate({
       plans: [{ status: "blocked", summary: "The API shape is a product decision.", decisions: [], openQuestions: ["Which API?"], draftComment: "Should the new API be X or Y?" }],
     });
-    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "needs maintainer decision", blocker: "Should the new API be X or Y?" } });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "needs maintainer decision", blocker: "Should the new API be X or Y?", retryable: false, question: { id: "maintainer-decision", text: "Should the new API be X or Y?" } } });
     expect(jobs.some((j) => j.purpose === "work" || j.purpose === "review")).toBe(false);
+  });
+
+  it("keeps a long maintainer question whole in the blocker and asks a sentence-bounded part of it", () => {
+    const paragraph = (n: number) => `Point ${n}: should the service take option A, which keeps the current shape, or option B, which moves the check to the caller?`;
+    const long = Array.from({ length: 30 }, (_, i) => paragraph(i + 1)).join("\n\n");
+    expect(long.length).toBeGreaterThan(2_000);
+    const { decision } = simulate({ plans: [{ status: "blocked", summary: "Two decisions.", decisions: [], openQuestions: [], draftComment: long }] });
+    const spec = (decision.action as { stop: { blocker: string; question: { id: string; text: string } } }).stop;
+    expect(spec.blocker).toBe(long);
+    expect(spec.question.text.length).toBeLessThanOrEqual(2_000);
+    expect(spec.question.text).toMatch(/caller\?\n\(clipped; the stop's blocker holds the whole text\)$/);
+    expect(long.startsWith(spec.question.text.replace(/\n\(clipped;.*$/, ""))).toBe(true);
   });
 
   it("verifies a high comment, sweeps once more for new ones, and hands the confirmed finding to the supervisor", () => {

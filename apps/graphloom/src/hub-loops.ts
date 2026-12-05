@@ -196,7 +196,9 @@ export interface LoopAddReply {
   created: boolean;
   replaced: boolean;
   unchanged: boolean;
-  /** A replace that widened the loop went back to disabled (and the default mode); `reason` says what changed. */
+  /** What a replace changed (`maxLiveRuns 2 -> 3`, `the bundle's manifest`); absent for a new loop. */
+  changes?: string[];
+  /** A replace that changed more than the schedule and the limits went back to disabled (and the default mode); `reason` says what changed. */
   disabled?: true;
   reason?: string;
 }
@@ -518,22 +520,42 @@ type Loaded =
   | { kind: "incomplete"; reason: string; previous?: { record: CaptureRecord; definition: LoopDefinition; control?: LoopControl } }
   | { kind: "complete"; record: CaptureRecord; definition: LoopDefinition; control: LoopControl };
 
-/** What a replace widened: each is something a loop must not do live without passing through disabled again. */
-function widenings(old: { record: CaptureRecord; definition: LoopDefinition }, next: { record: CaptureRecord; definition: LoopDefinition }): string[] {
+/** One thing a replace changed, and whether the loop may keep its enabled state and mode across it. */
+interface ReplaceChange { what: string; keepsEnabled: boolean }
+
+/**
+ * What a replace changed (docs/design-loop.md section 6.1). Only the schedule (`every`) and the limits keep an enabled loop
+ * enabled; anything else (graph, loop directory, profile, task, base source, sink, version guard, repository, bundle) is
+ * something the loop must not do live without passing through disabled again. A definition difference not named below
+ * counts as such a change too, so a field added later is never followed silently.
+ */
+function replaceChanges(old: { record: CaptureRecord; definition: LoopDefinition }, next: { record: CaptureRecord; definition: LoopDefinition }): ReplaceChange[] {
   const a = old.definition, b = next.definition;
-  const changed: string[] = [];
-  if (a.graph !== b.graph) changed.push("graph");
-  if (old.record.loopDir !== next.record.loopDir) changed.push("the loop directory");
-  if (a.profile !== b.profile) changed.push("the profile name");
-  if (old.record.profile.digest !== next.record.profile.digest) changed.push("the profile contents");
-  if (JSON.stringify([a.task?.request, a.task?.grants?.sourceRepair, a.task?.grants?.validatorSubstitution]) !== JSON.stringify([b.task?.request, b.task?.grants?.sourceRepair, b.task?.grants?.validatorSubstitution])) changed.push("the task");
-  if (JSON.stringify(Object.entries(a.task?.toolchains ?? {}).sort()) !== JSON.stringify(Object.entries(b.task?.toolchains ?? {}).sort())) changed.push("the task's toolchains");
-  if (a.sink !== b.sink) changed.push("sink");
-  if (b.everyMs < a.everyMs) changed.push("every (shorter)");
-  for (const limit of ["maxStartsPerTick", "maxLiveRuns", "maxStartsPerDay"] as const) if (b.limits[limit] > a.limits[limit]) changed.push(`${limit} (raised)`);
-  if (old.record.bundle.manifestDigest !== next.record.bundle.manifestDigest) changed.push("the bundle's manifest");
-  if (old.record.repository?.path !== next.record.repository?.path) changed.push("the task repository");
-  return changed;
+  const changes: ReplaceChange[] = [];
+  const widened = (what: string) => changes.push({ what, keepsEnabled: false });
+  if (a.graph !== b.graph) widened("graph");
+  if (old.record.loopDir !== next.record.loopDir) widened("the loop directory");
+  if (a.profile !== b.profile) widened("the profile name");
+  if (old.record.profile.digest !== next.record.profile.digest) widened("the profile contents");
+  if (JSON.stringify([a.task?.request, a.task?.grants?.sourceRepair, a.task?.grants?.validatorSubstitution]) !== JSON.stringify([b.task?.request, b.task?.grants?.sourceRepair, b.task?.grants?.validatorSubstitution])) widened("the task");
+  if (JSON.stringify(Object.entries(a.task?.toolchains ?? {}).sort()) !== JSON.stringify(Object.entries(b.task?.toolchains ?? {}).sort())) widened("the task's toolchains");
+  if ((a.task?.baseSource ?? "remote") !== (b.task?.baseSource ?? "remote")) widened(`the task's baseSource (${a.task?.baseSource ?? "remote"} -> ${b.task?.baseSource ?? "remote"})`);
+  if (a.sink !== b.sink) widened("sink");
+  if (a.version !== b.version) widened("the version guard");
+  if (old.record.bundle.manifestDigest !== next.record.bundle.manifestDigest) widened("the bundle's manifest");
+  if (old.record.repository?.path !== next.record.repository?.path || old.record.repository?.source !== next.record.repository?.source || a.repo !== b.repo) widened("the task repository");
+  // Anything else the definition holds, apart from the schedule and the limits, is a change of what the loop does.
+  const rest = (d: LoopDefinition) => {
+    const { every: _e, everyMs: _m, limits: _l, ...others } = d;
+    void _e; void _m; void _l;
+    return JSON.stringify(sorted(others), (_key, value: unknown) => (value !== null && typeof value === "object" && !Array.isArray(value) ? sorted(value) : value));
+  };
+  if (changes.length === 0 && rest(a) !== rest(b)) widened("the definition");
+  if (a.everyMs !== b.everyMs) changes.push({ what: `every ${a.every} -> ${b.every}`, keepsEnabled: true });
+  for (const limit of ["maxStartsPerTick", "maxLiveRuns", "maxStartsPerDay"] as const) {
+    if (b.limits[limit] !== a.limits[limit]) changes.push({ what: `${limit} ${a.limits[limit]} -> ${b.limits[limit]}`, keepsEnabled: true });
+  }
+  return changes;
 }
 
 export function createHubLoops(options: HubLoopsOptions): HubLoops {
@@ -943,7 +965,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     const task = definition.task!;
     try {
       const request = expandTaskRequest(task.request, { key: decision.subject, args: decision.taskArgs });
-      return { ok: true, text: composeLoopTask({ graph: definition.graph, request, config: "profile.json", ...(record.repository !== undefined ? { repo: TASK_REPOSITORY_LINK } : {}), ...(task.grants !== undefined ? { grants: task.grants } : {}), ...(task.toolchains !== undefined ? { toolchains: task.toolchains } : {}) }) };
+      return { ok: true, text: composeLoopTask({ graph: definition.graph, request, config: "profile.json", ...(record.repository !== undefined ? { repo: TASK_REPOSITORY_LINK } : {}), ...(task.grants !== undefined ? { grants: task.grants } : {}), ...(task.toolchains !== undefined ? { toolchains: task.toolchains } : {}), ...(task.baseSource !== undefined ? { baseSource: task.baseSource } : {}) }) };
     } catch (error) {
       if (error instanceof TaskRequestError || error instanceof Refused) return { ok: false, reason: clip(`unsafe candidate: ${error.message}`) };
       throw error;
@@ -1598,6 +1620,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
         if (!plain(profileValue)) bad(`profile ${profileFile} must be a JSON object`);
         // A graph that needs a repository gets one resolved now (the loop's `repo`, the runner config's map, the loop's directory); none, no loop.
         let repository: LoopRepository | undefined;
+        if (bundle.repository !== "required" && definition.task?.baseSource !== undefined) return bad(`graph ${definition.graph} works without a repository, so task.baseSource names nothing; remove it`);
         if (bundle.repository === "required") {
           try { repository = await resolveRepository(definition, loopDir, profileValue); }
           catch (error) { if (error instanceof Refused) return bad(`graph ${definition.graph} needs a repository: ${error.message}`); throw error; }
@@ -1618,10 +1641,11 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           ...(repository !== undefined ? { repository } : {}),
           capturedAt: now().toISOString(),
         };
-        // What a replace widened (graph, task, limits, interval, bundle ...) sends the loop back to disabled.
+        // What a replace changed beyond the schedule and the limits (graph, task, profile, bundle ...) sends the loop back to disabled.
         const old = existing.kind === "complete" ? existing : existing.kind === "incomplete" ? existing.previous : undefined;
         const kept = existing.kind === "complete" ? existing.control : existing.kind === "incomplete" ? existing.previous?.control : undefined;
-        const widened = old !== undefined ? widenings(old, { record, definition }) : [];
+        const changes = old !== undefined ? replaceChanges(old, { record, definition }) : [];
+        const widened = changes.filter((change) => !change.keepsEnabled).map((change) => change.what);
         const control: LoopControl = { schema: LOOP_CONTROL_SCHEMA, enabled: false, mode: "live" };
         // A changed interval starts the schedule afresh, enabled or not, so a shortened interval is not held back by the old next time.
         const everyChanged = kept !== undefined && old !== undefined && old.definition.everyMs !== definition.everyMs
@@ -1654,6 +1678,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
         if (stored.kind !== "complete") return bad(`loop ${name} was written but does not read back: ${stored.kind === "incomplete" ? stored.reason : "absent"}`, 500);
         return {
           loop: await statusOf(name, stored), created: existing.kind === "absent", replaced: existing.kind !== "absent", unchanged: false,
+          ...(old !== undefined ? { changes: changes.map((change) => change.what) } : {}),
           ...(reset ? { disabled: true as const, reason: `the replace changed ${widened.join(", ")}, so the loop is disabled again (mode live); enable it when you have checked the change` } : {}),
         };
       });
@@ -1707,8 +1732,10 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
  * it is quoted or written as a block scalar by `composeTask`; the result is parsed again and must hold the expected
  * fields and nothing else, with the request equal to the input. Never build a task by string concatenation.
  */
-export function composeLoopTask(input: { graph: string; request: string; config?: string; repo?: string; grants?: { sourceRepair?: boolean; validatorSubstitution?: boolean }; toolchains?: Record<string, string> }): string {
-  const { graph, request, config, repo, grants, toolchains } = input;
+export function composeLoopTask(input: { graph: string; request: string; config?: string; repo?: string; grants?: { sourceRepair?: boolean; validatorSubstitution?: boolean }; toolchains?: Record<string, string>; baseSource?: "remote" | "local" }): string {
+  const { graph, request, config, repo, grants, toolchains, baseSource } = input;
+  if (baseSource !== undefined && baseSource !== "remote" && baseSource !== "local") throw new Refused("baseSource must be remote or local");
+  if (baseSource !== undefined && repo === undefined) throw new Refused("baseSource names where a repository's base comes from, and this graph has no repository");
   if (!NAME.test(graph)) throw new Refused(`graph ${JSON.stringify(graph)} is not a plain graph id`);
   if (hasControlCharacter(request)) throw new Refused("the request contains a control character (a newline would let it write task fields)");
   if (config !== undefined && (config === "" || config.trim() !== config || hasControlCharacter(config))) throw new Refused("the config must name one file, as plain text");
@@ -1726,6 +1753,7 @@ export function composeLoopTask(input: { graph: string; request: string; config?
     for (const name of names) if (!TOOLCHAIN_NAME.test(name) || typeof toolchains[name] !== "string" || !TOOLCHAIN_VERSION.test(toolchains[name]!)) throw new Refused(`toolchain ${JSON.stringify(name)} is not a name with an exact version`);
     blocks.push("toolchains:", ...names.map((name) => `  ${name}: ${toolchains[name]}`));
   }
+  if (baseSource !== undefined) blocks.push(`baseSource: ${baseSource}`);
   if (blocks.length > 0) {
     const at = text.indexOf("\nrequest:");
     text = `${text.slice(0, at + 1)}${blocks.join("\n")}\n${text.slice(at + 1)}`;
@@ -1735,10 +1763,11 @@ export function composeLoopTask(input: { graph: string; request: string; config?
     graph, ...(repo !== undefined ? { repo } : {}), ...(config !== undefined ? { config } : {}), request,
     ...(grants !== undefined && (grants.sourceRepair !== undefined || grants.validatorSubstitution !== undefined) ? { grants: { sourceRepair: grants.sourceRepair ?? false, validatorSubstitution: grants.validatorSubstitution ?? false } } : {}),
     ...(toolchains !== undefined ? { toolchains: sorted(toolchains) } : {}),
+    ...(baseSource !== undefined ? { baseSource } : {}),
   };
   const a = parsed as unknown as Record<string, unknown>;
   if (Object.keys(a).sort().join() !== Object.keys(expected).sort().join() || Object.keys(expected).some((key) => JSON.stringify(key === "toolchains" ? sorted(a[key]) : a[key]) !== JSON.stringify(expected[key]))) {
-    throw new Refused("the task cannot be written so that intake reads back exactly the graph, repository link, config, grants, toolchains and request given");
+    throw new Refused("the task cannot be written so that intake reads back exactly the graph, repository link, config, grants, toolchains, base source and request given");
   }
   return text;
 }

@@ -679,7 +679,7 @@ export const QUESTION_ID = /^[a-z][a-z0-9-]{0,31}$/;
 export const MAX_QUESTION_CHARS = 2_000;
 export const MAX_ANSWER_CHARS = 2_000;
 
-/** `stop.question`: an id and a non-empty text; what it asks stays the supervisor's. */
+/** `stop.question`: an id and a non-empty text; what it asks stays the asker's (the supervisor or the graph). */
 function assertStopQuestion(value: unknown): void {
   if (value === undefined) return;
   const question = asObject(value, "stop.question");

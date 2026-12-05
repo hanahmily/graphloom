@@ -43,6 +43,50 @@ describe("hub immutable input capture", () => {
     expect(await env.git("status", "--porcelain")).toBe("");
   });
 
+  it("starts a submission from the remote's default branch as fetched now, never the clone's stale local branch (§3.5)", async () => {
+    const env = await makeCliEnv(cleanups); const runner = path.join(env.dir, "runner.json"); await writeFile(runner, "{}\n");
+    const upstream = path.join(env.dir, "upstream");
+    const commit = (cwd: string, message: string) => spawnSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", message], { cwd });
+    expect(spawnSync("git", ["clone", "-q", env.repo, upstream]).status).toBe(0);
+    await env.git("remote", "add", "origin", upstream);
+    await env.git("fetch", "-q", "origin");
+    commit(upstream, "merged upstream");
+    const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: upstream, encoding: "utf8" }).stdout.trim();
+    const local = await env.git("rev-parse", "HEAD");
+    expect(head).not.toBe(local);
+    const taskPath = path.join(env.dir, "task.yaml");
+
+    const captured = await captureHubInput(taskPath, { runnerConfig: runner }, env.env);
+    expect(captured.baseCommit).toBe(head);
+    expect(captured.base).toMatchObject({ source: "remote", commit: head, remote: "origin" });
+    // A retry with the same key reuses the captured base: the same request even after the remote moved on.
+    commit(upstream, "moved on");
+    expect(inputDigest(await captureHubInput(taskPath, { runnerConfig: runner }, env.env, undefined, { resolvedBase: captured.base! }))).toBe(inputDigest(captured));
+    // The clone's checked-out branch and working tree are untouched.
+    expect(await env.git("rev-parse", "HEAD")).toBe(local);
+    expect(await env.git("status", "--porcelain")).toBe("");
+
+    // The task's opt-out keeps the clone's HEAD; a rehearsal starts there by default.
+    const original = await readFile(taskPath, "utf8");
+    await writeFile(taskPath, original.replace(/^request:/m, "baseSource: local\nrequest:"));
+    expect((await captureHubInput(taskPath, { runnerConfig: runner }, env.env)).base).toEqual({ source: "local", commit: local });
+    await writeFile(taskPath, original);
+    expect((await captureHubInput(taskPath, { runnerConfig: runner }, env.env, { scenario: "happy" })).base).toEqual({ source: "local", commit: local });
+
+    // A fetch that fails refuses the submission, naming the remote: no silent fallback to the local branch.
+    await rm(upstream, { recursive: true, force: true });
+    await expect(captureHubInput(taskPath, { runnerConfig: runner }, env.env)).rejects.toThrow(/cannot .*remote origin of .*baseSource: local/);
+  });
+
+  it("materializes a resolved base as base: and drops the task's baseSource:", async () => {
+    const f = await captured();
+    const text = "graph: hello\nrepo: source\nbaseSource: remote\nrequest: Go.\n";
+    await writeFile(f.input.taskFile, text);
+    const launched = await readFile(await materializeHubTask({ ...f.input, taskDigest: digest(text) }), "utf8");
+    expect(launched).not.toMatch(/^baseSource:/m);
+    expect(parseTaskYaml(launched)).toMatchObject({ graph: "hello", repo: "repo", base: "a".repeat(40), request: "Go." });
+  });
+
   it("captures a task with no repository as its own directory and the private repository's commit, deterministically", async () => {
     const scope = createScope(); cleanups.push(() => scope.dispose());
     const env = await makeCliEnv(cleanups); const runner = path.join(env.dir, "runner.json"); await writeFile(runner, "{}\n");

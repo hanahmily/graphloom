@@ -371,6 +371,82 @@ github:<owner>/<repo>#<n>`, the subject issue-fix's loop uses.
 **Out of scope.** A detached `graphloom run` outside the hub takes no lock and is
 not seen by it: the lock covers hub submissions only.
 
+### 3.5 Where a run starts: the remote's default branch
+
+A clone the hub runs on is rarely kept current by hand: a loop's clone sat 14
+commits behind its remote once, its runs were written against old code, and one
+stopped "blocked on #N" an hour after #N had merged. So a hub submission (`hub
+submit`, and every start of a loop, which submits through the same capture)
+starts from the **remote's default branch at its current head**, fetched when
+the submission is captured, not from the clone's local branch.
+
+**How.** `captureHubInput` (`apps/graphloom/src/hub-input.ts`) intakes the task
+with the remote as its default base source; `resolveRunBase`
+(`packages/controller/src/run-base.ts`) then, in the clone:
+
+1. picks the remote: the one the checked-out branch tracks
+   (`branch.<b>.remote`), else `origin`, else the only remote; several remotes
+   and none of those refuse, naming them;
+2. finds its default branch: `refs/remotes/<remote>/HEAD`, else what the remote
+   itself says (`git ls-remote --symref <remote> HEAD`);
+3. fetches it: `git fetch --quiet --no-tags --no-write-fetch-head <remote>
+   +refs/heads/<branch>:refs/remotes/<remote>/<branch>`, one fetch per clone at
+   a time in the hub, with one retry when another fetch holds the ref lock;
+4. pins `refs/remotes/<remote>/<branch>`'s commit as the submission's
+   `baseCommit`, and records where it came from as `base` (`RunBase`, in
+   `@graphloom/sdk`): `{ source: "remote", commit, remote, branch, fetchedAt }`.
+
+The fetch adds objects and moves that one remote-tracking ref; it never touches
+the clone's working tree, index or local branches, and pushes nothing. Git runs
+with hooks (`core.hooksPath=/dev/null`), fsmonitor, automatic gc and maintenance
+and submodule fetching off, `GIT_TERMINAL_PROMPT=0` and a 120 s limit, and with
+the variables that would point it at another repository (`GIT_DIR`,
+`GIT_WORK_TREE`, ...) removed. Unlike `task new` (core design §16), which runs a
+plan a bundle proposed and so turns off the user's and the system's
+configuration and credential helpers, this is the operator's own clone fetched
+for the operator: the clone's and the user's git configuration (remote URL,
+`insteadOf`, credential helper, SSH) apply as the hub's environment has them.
+The hub holds no GitHub write token, and a read fetch needs none.
+
+**Where it runs.** In the hub's own process, while it captures the submission
+(the submit request, or a loop's tick before it submits), never in a confined
+job: a run's jobs get no network the design does not grant them, and this fetch
+is not a job's. It adds to what `hub submit` already did (read the files its
+caller names, with the operator's authority) one read from the remote the
+operator configured for the clone.
+
+**The launch.** The captured task is materialized with `base: <baseCommit>`
+(and without the task's `baseSource:`), so the run's own intake pins exactly
+the captured commit; the managed launch hands the captured `base` to the
+controller (`RunRequest.base`), which records it on the run (`IntakePin.base`)
+when its commit is the pinned head. Queueing never moves it: a submission that
+waits an hour still starts from what was fetched when it was captured.
+
+**Shown.** `graphloom inspect <run>` reports `base` (`source`, `commit`, and
+`remote`, `branch`, `fetchedAt` or `requested` or `note`); `hub inspect`'s
+overview shows a `Base:` line (`3f1c9e2a7b10 (origin/main, fetched
+2026-12-05T10:00:00.000Z)`); a run's success event names `baseCommit` in its
+`git log` command as before.
+
+**Failure.** A fetch that fails refuses the submission (and blocks a loop's
+start, whose intent recovery settles as for any failed start), naming the
+remote, the branch and git's own error, and saying how to fix the remote or opt
+out; it never falls back to the local branch silently. A clone with no remote
+starts from its checked-out `HEAD`, and the base says so in its `note` ("the
+repository has no remote, so the run starts from its checked-out HEAD").
+
+**Defaults and opt-outs.**
+
+| Started by | Default | Opt-out |
+|---|---|---|
+| `hub submit`, a loop's start (live) | `remote` | `baseSource: local` in the task, or `task.baseSource: "local"` in the loop file |
+| a rehearsal submission (`hub submit --rehearsal`, a loop in rehearsal mode) | `local` (it runs on stand-ins and may be offline) | `baseSource: remote` in the task |
+| `graphloom run`, `check`, `rehearse` | `local` (the operator runs from the clone they are in, local commits included) | `baseSource: remote` in the task |
+
+A task's `base: <commit>` always wins and is pinned as named (`source: "task"`);
+`base:` and `baseSource:` together are refused. A submission captured before
+this release has no `base` record and runs as captured.
+
 ## 4. Submission inputs and durable state
 
 Submission captures task bytes, config bytes, canonical repository and bundle

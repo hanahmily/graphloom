@@ -29,7 +29,7 @@ import { createScriptedRunner, type JobContext } from "@graphloom/runner";
 import { createScriptedSupervisor, type SupervisorInput, type SupervisorProposal } from "@graphloom/supervisor";
 import { createController, loadRunState } from "./index.js";
 import { observeContinuation } from "./managed.js";
-import { answerRefusal, GRAPH_QUESTION, IMPLICIT_QUESTION_ID, openQuestion, OPERATOR_ANSWER_TRIGGER, questionRefusal, routeQuestionDecline, type OperatorAnswerPayload } from "./questions.js";
+import { answerRefusal, IMPLICIT_QUESTION_ID, MAX_STOP_BLOCKER_CHARS, openQuestion, OPERATOR_ANSWER_TRIGGER, questionRefusal, routeQuestionDecline, type OperatorAnswerPayload } from "./questions.js";
 import { classifyStop, FINAL_STOP_HELD_REMEDY } from "./stop-class.js";
 import { returnToGraphOnResume } from "./resume-recovery.js";
 import type { DurableRunState } from "./state.js";
@@ -323,18 +323,93 @@ describe("a supervisor stop that asks the operator a question (§19)", () => {
     expect(managedObservation(state)).toMatchObject({ blocker: bare.reason, continuation: { kind: "operator" } });
   }, 60_000);
 
-  it("refuses a graph's stop that carries a question as a plugin defect", async () => {
+  it("a graph's own stop may ask: it waits for the answer, which opens a supervisor episode that carries it", async () => {
     const env = await makeEnv();
-    const report = await createController().run({
+    const controller = createController();
+    const report = await controller.run({
       taskPath: env.taskPath,
-      plugin: graph([stop({ reason: "needs maintainer decision", blocker: "x", question: QUESTION }, "ask")]).plugin,
+      plugin: graph([
+        dispatch({ stageId: "write", kind: "agent", purpose: "work", instruction: "write", writeScope: ["GREETING.txt"] }, "write"),
+        observe({ paths: ["GREETING.txt"], includeWorkspaceManifest: true }, "observe"),
+        validate({ stageId: "write" }, "validate write"),
+        stop({ reason: "needs maintainer decision", blocker: "the plan needs a decision", retryable: false, question: QUESTION }, "ask"),
+      ]).plugin,
       validators,
       runner: countingRunner().runner,
       stateRoot: env.stateRoot,
       runId: "graph-asks",
     });
-    expect(report).toMatchObject({ status: "stopped", stopReason: GRAPH_QUESTION, stopRetryable: false });
-    expect(report.openQuestion).toBeUndefined();
+    expect(report).toMatchObject({ status: "stopped", stopReason: "needs maintainer decision", stopRetryable: false });
+    expect(report.openQuestion).toMatchObject({ id: "grain", text: QUESTION.text, askedBy: "graph", answerCommand: 'graphloom resume graph-asks --answer grain --text "<answer>"' });
+    expect(report.blocker).toContain("the plan needs a decision\nWaiting for the operator's answer to question grain");
+    const state = await loadRunState(report.stateDir);
+    expect(state.stopClass).toMatchObject({ by: "graph", retryable: false, question: { id: "grain" } });
+    expect(observeContinuation(state)).toMatchObject({ kind: "operator", cause: "question" });
+
+    const seen: SupervisorInput[] = [];
+    const resumed = await controller.resume({
+      runRef: report.stateDir,
+      plugin: graph([
+        dispatch({ stageId: "review", kind: "agent", purpose: "review", instruction: "review", readOnly: true }, "review"),
+        validate({ stageId: "review" }, "validate review"),
+        stop({ reason: "complete", blocker: "none" }, "done"),
+      ]).plugin,
+      validators,
+      runner: countingRunner().runner,
+      supervisor: createScriptedSupervisor({
+        decisions: [(input): SupervisorProposal => { seen.push(input); return returnToNormal({ summary: "act on the answer" }, "the answer settles it"); }],
+      }),
+      answer: { questionId: "grain", decision: "answer", text: "Per row.", operator: "maintainer" },
+    });
+    expect(resumed.status, `${resumed.stopReason}: ${resumed.blocker}`).toBe("succeeded");
+    expect(seen[0]!.trigger.code).toBe(OPERATOR_ANSWER_TRIGGER);
+    expect(seen[0]!.trigger.message).toContain("question grain that the graph stopped on");
+    expect(seen[0]!.trigger.message).toContain("Per row.");
+  }, 60_000);
+
+  it("never cuts a long stop blocker silently: the whole text is evidence, the blocker ends at a sentence and names it", async () => {
+    const env = await makeEnv();
+    const sentence = (n: number) => `Decision ${n} needs the operator: keep the current shape, or move the check to the caller.`;
+    const long = Array.from({ length: 200 }, (_, i) => sentence(i + 1)).join(" ");
+    expect(long.length).toBeGreaterThan(MAX_STOP_BLOCKER_CHARS);
+    const controller = createController();
+    const report = await controller.run({
+      taskPath: env.taskPath,
+      plugin: graph([stop({ reason: "needs maintainer decision", blocker: long, retryable: false }, "long")]).plugin,
+      validators,
+      runner: countingRunner().runner,
+      stateRoot: env.stateRoot,
+      runId: "long-blocker",
+    });
+    expect(report.blocker!.length).toBeLessThanOrEqual(MAX_STOP_BLOCKER_CHARS);
+    const state = await loadRunState(report.stateDir);
+    const kept = state.evidence.find((e) => (e.payload as { type?: string } | undefined)?.type === "stop-text")!;
+    expect(kept.payload).toMatchObject({ type: "stop-text", field: "blocker", stopReason: "needs maintainer decision" });
+    expect(state.stopEvidenceRefs).toContain(kept.ref);
+    // inspect reads the whole text back from the evidence store (a long payload is stored apart from state.json).
+    const inspected = await controller.inspect(report.stateDir);
+    expect(inspected.stopText?.ref).toBe(kept.ref);
+    expect(inspected.stopText?.text === long).toBe(true);
+    expect(report.blocker).toMatch(new RegExp(`caller\\.\\n\\(clipped at ${MAX_STOP_BLOCKER_CHARS} of ${long.length} characters; full text: evidence ${kept.ref}, graphloom inspect long-blocker shows it as stopText\\)$`));
+    expect(long.startsWith(report.blocker!.slice(0, report.blocker!.indexOf("\n(clipped")))).toBe(true);
+  }, 60_000);
+
+  it("keeps a short blocker beside a question whole, and a long one as evidence before the answer commands", async () => {
+    const env = await makeEnv();
+    const long = Array.from({ length: 80 }, (_, i) => `Point ${i + 1} is open.`).join(" ");
+    expect(long.length).toBeGreaterThan(800);
+    const controller = createController();
+    const report = await controller.run({
+      taskPath: env.taskPath,
+      plugin: graph([stop({ reason: "needs maintainer decision", blocker: long, retryable: false, question: QUESTION }, "ask")]).plugin,
+      validators,
+      runner: countingRunner().runner,
+      stateRoot: env.stateRoot,
+      runId: "long-asks",
+    });
+    expect((await controller.inspect(report.stateDir)).stopText?.text === long).toBe(true);
+    expect(report.blocker).toMatch(/is open\.\n\(clipped at 800 of \d+ characters; full text: evidence [^,]+, graphloom inspect long-asks shows it as stopText\)\nWaiting for the operator's answer to question grain: /);
+    expect(report.blocker).toContain('Answer: graphloom resume long-asks --answer grain --text "<answer>"');
   }, 60_000);
 });
 
@@ -380,10 +455,11 @@ describe("questions (unit)", () => {
     expect(routeQuestionDecline(stopped(), approve)).toEqual(approve);
   });
 
-  it("admits a question only from the supervisor, never on complete, and never under a declared approval's id", () => {
+  it("admits a question from the supervisor or the graph, never on complete, and never under a declared approval's id", () => {
     const action = (question: { id: string; text: string }, reason = "ask") => assertGraphAction({ type: "stop", stop: { reason, blocker: "b", question } });
     expect(questionRefusal(stopped(), action({ id: "grain", text: "q" }))).toBeUndefined();
-    expect(questionRefusal(stopped({ mode: "normal" }), action({ id: "grain", text: "q" }))?.precondition).toBe(GRAPH_QUESTION);
+    expect(questionRefusal(stopped({ mode: "normal" }), action({ id: "grain", text: "q" }))).toBeUndefined();
+    expect(questionRefusal(stopped({ mode: "normal" }), action({ id: "design-ruling", text: "q" }))?.detail).toMatch(/is an approval the graph declares/);
     expect(questionRefusal(stopped(), action({ id: "design-ruling", text: "q" }))?.detail).toMatch(/is an approval the graph declares/);
     expect(questionRefusal(stopped(), action({ id: "grain", text: "q" }, "complete"))?.detail).toBe("a complete stop asks no question");
     // The wire shape: an id pattern and a bounded, non-empty text.

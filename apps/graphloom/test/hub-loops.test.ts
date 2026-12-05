@@ -739,7 +739,7 @@ describe("the capture is validated before anything is written", () => {
   });
 });
 
-describe("a replace that widens what a loop may do goes back to disabled", () => {
+describe("a replace that changes more than the schedule and the limits goes back to disabled", () => {
   const live = async (loops: HubLoops) => {
     await writeFile(path.join(loopsDir(), "nightly", "loop.json"), JSON.stringify({ schema: "graphloom-loop-control-v1", enabled: true, mode: "dry-run" }));
     return (await status(loops)).enabled;
@@ -761,11 +761,8 @@ describe("a replace that widens what a loop may do goes back to disabled", () =>
     ["a different task request", { task: { request: "one" } }, async () => { await definition({ task: { request: "two" } }); }],
     ["different grants", { task: { request: "one" } }, async () => { await definition({ task: { request: "one", grants: { sourceRepair: true } } }); }],
     ["a task added", {}, async () => { await definition({ task: { request: "one" } }); }],
-    ["a raised maxStartsPerTick", {}, async () => { await definition({ limits: { maxStartsPerTick: 2, maxLiveRuns: 1, maxStartsPerDay: 1 } }); }],
-    ["a raised maxLiveRuns", {}, async () => { await definition({ limits: { maxLiveRuns: 2, maxStartsPerDay: 1 } }); }],
-    ["a raised maxStartsPerDay", {}, async () => { await definition({ limits: { maxLiveRuns: 1, maxStartsPerDay: 2 } }); }],
-    ["a shorter interval", {}, async () => { await definition({ every: "1h" }); }],
     ["a changed bundle manifest", {}, async () => { await bundle("g", { version: "2.0.0" }); }],
+    ["a changed version guard", {}, async () => { await definition({ version: ">=1 <2" }); }],
   ];
   it.each(triggers)("%s", async (_name, initial, change) => {
     const { file, loops } = await added(initial);
@@ -777,11 +774,26 @@ describe("a replace that widens what a loop may do goes back to disabled", () =>
     expect(JSON.parse(await readFile(path.join(loopsDir(), "nightly", "loop.json"), "utf8"))).toEqual({ schema: "graphloom-loop-control-v1", enabled: false, mode: "live" });
   });
 
-  it("names what changed in the reason", async () => {
+  it("names what changed in the reason, and lists the schedule and limit changes beside it", async () => {
     const { file, loops } = await added();
-    await definition({ every: "1h", limits: { maxLiveRuns: 5, maxStartsPerDay: 1 } });
+    await definition({ every: "1h", limits: { maxLiveRuns: 5, maxStartsPerDay: 1 }, task: { request: "one" } });
     const reply = await loops.addLoop(file, { replace: true });
-    expect(reply.reason).toMatch(/every.*maxLiveRuns/);
+    expect(reply.reason).toMatch(/^the replace changed the task, so the loop is disabled again/);
+    expect(reply.changes).toEqual(["the task", "every 1d -> 1h", "maxLiveRuns 1 -> 5"]);
+  });
+
+  it.each([
+    ["a raised maxStartsPerTick", { limits: { maxStartsPerTick: 2, maxLiveRuns: 1, maxStartsPerDay: 1 } }, "maxStartsPerTick 1 -> 2"],
+    ["a raised maxLiveRuns", { limits: { maxLiveRuns: 2, maxStartsPerDay: 1 } }, "maxLiveRuns 1 -> 2"],
+    ["a raised maxStartsPerDay", { limits: { maxLiveRuns: 1, maxStartsPerDay: 2 } }, "maxStartsPerDay 1 -> 2"],
+    ["a shorter interval", { every: "1h" }, "every 1d -> 1h"],
+  ] as Array<[string, Record<string, unknown>, string]>)("keeps an enabled loop enabled, in its mode, for %s, and says what changed", async (_name, over, change) => {
+    const { file, loops } = await added();
+    await definition(over);
+    const reply = await loops.addLoop(file, { replace: true });
+    expect(reply.disabled).toBeUndefined();
+    expect(reply.changes).toEqual([change]);
+    expect(reply.loop).toMatchObject({ enabled: true, mode: "dry-run" });
   });
 
   it("keeps the control file for a longer interval, lowered limits, a task-neutral rewrite and a repair", async () => {
@@ -802,15 +814,15 @@ describe("a replace that widens what a loop may do goes back to disabled", () =>
   it("a repair that also widens the definition disables the loop", async () => {
     const { file, loops } = await added();
     await rm(path.join(loopsDir(), "nightly", "profile.json"));
-    await definition({ limits: { maxLiveRuns: 9, maxStartsPerDay: 1 } });
+    await definition({ task: { request: "one" } });
     const repaired = await loops.addLoop(file, { replace: true });
-    expect(repaired).toMatchObject({ disabled: true, reason: expect.stringMatching(/maxLiveRuns/) });
+    expect(repaired).toMatchObject({ disabled: true, reason: expect.stringMatching(/the task/) });
     expect(repaired.loop.enabled).toBe(false);
   });
 
   it("disables before it writes anything else, so a crash cannot leave the old enabled loop on the new definition", async () => {
     const { file } = await added();
-    await definition({ every: "1h" });
+    await definition({ task: { request: "one" } });
     const writes: string[] = [];
     const loops = make({ afterWrite: (written) => { writes.push(written); if (written === "loop.json") throw new Error("crash"); } });
     await expect(loops.addLoop(file, { replace: true })).rejects.toThrow("crash");
@@ -929,6 +941,21 @@ describe("a loop for a graph that needs a repository", () => {
     const relative = make();
     await relative.addLoop(await definition({ repo: "../checkout" }), { replace: true });
     expect(await record()).toMatchObject({ repository: { path: await realpath(repo), source: "definition" } });
+  });
+
+  it("records a task's baseSource, refuses it for a graph with no repository, and a replace that changes it disables the loop", async () => {
+    await required("acme/widgets");
+    const repo = gitRepo(outside(), "based");
+    const loops = make();
+    const file = await definition({ repo, task: { request: "one", baseSource: "local" } });
+    await loops.addLoop(file);
+    expect((await status(loops)).definition.task).toMatchObject({ baseSource: "local" });
+    await writeFile(path.join(loopsDir(), "nightly", "loop.json"), JSON.stringify({ schema: "graphloom-loop-control-v1", enabled: true, mode: "live" }));
+    await definition({ repo, task: { request: "one" } });
+    expect(await loops.addLoop(file, { replace: true })).toMatchObject({ disabled: true, reason: expect.stringContaining("the task's baseSource (local -> remote)") });
+    await bundle("g", { repository: "none" });
+    await definition({ task: { request: "one", baseSource: "local" } });
+    expect((await refusal(make().addLoop(file, { replace: true })))!.message).toMatch(/works without a repository, so task.baseSource names nothing/);
   });
 
   it("then the runner config's repositories map keyed by the profile's top-level project", async () => {

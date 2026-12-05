@@ -18,7 +18,7 @@
  * supervisor did not phrase as a question) is answerable as question `stop`,
  * whose text is the stop's blocker.
  */
-import { MAX_ANSWER_CHARS, MAX_CASE_ANSWERS, MAX_CASE_TEXT, QUESTION_ID, emptyCaseFile, type GraphAction } from "@graphloom/sdk";
+import { MAX_ANSWER_CHARS, MAX_CASE_ANSWERS, MAX_CASE_TEXT, QUESTION_ID, clipSentences, emptyCaseFile, type GraphAction } from "@graphloom/sdk";
 import { randomUUID } from "node:crypto";
 import { newEvidenceRef } from "./admit.js";
 import { MAX_APPROVAL_REASON } from "./approvals.js";
@@ -38,8 +38,47 @@ function implicitId(state: { definition?: { approvals?: Array<{ id: string }> } 
 /** The recovery trigger an answered question opens. */
 export const OPERATOR_ANSWER_TRIGGER = "operator_answer";
 
-/** Inadmissible: a graph's stop carried a question (a graph asks through its declared approvals). */
+/** The stop reason of a graph's stop that carried a question before graphs could ask (§19); kept so such runs still classify. */
 export const GRAPH_QUESTION = "a stop's question is the supervisor's";
+
+/**
+ * The most characters of a stop's blocker the run records as its blocker (§8, §19): a longer one is recorded
+ * whole as `stop-text` evidence, and the blocker keeps its first sentences and says where the rest is.
+ */
+export const MAX_STOP_BLOCKER_CHARS = 8_000;
+/** A blocker kept beside a question's answer commands: shorter, so the hub's observation of it (4 KiB) keeps the commands. */
+export const MAX_QUESTION_BLOCKER_CHARS = 800;
+/** The most characters `stop-text` evidence keeps of one stop's text. */
+export const MAX_STOP_TEXT_CHARS = 64 * 1024;
+
+/** The `stop-text` evidence payload: a stop's whole text, when the blocker the run records is a summary of it. */
+export interface StopTextPayload {
+  type: "stop-text";
+  /** What the text was: the stop's blocker. */
+  field: "blocker";
+  stopReason: string;
+  text: string;
+  /** True when even the evidence kept only the first `MAX_STOP_TEXT_CHARS` characters. */
+  truncated?: true;
+}
+
+/**
+ * The blocker a stop records, never cut mid-sentence silently: text within `max` is kept as is; a longer one is
+ * recorded whole as `stop-text` evidence and the blocker keeps its first sentences, ending in a marker that names
+ * the evidence (`graphloom inspect <run> --json` shows it).
+ */
+export function boundStopBlocker(state: DurableRunState, stopReason: string, text: string, max: number): { state: DurableRunState; blocker: string; ref?: string } {
+  if (text.length <= max) return { state, blocker: text };
+  const ref = newEvidenceRef(state);
+  const truncated = text.length > MAX_STOP_TEXT_CHARS;
+  const payload: StopTextPayload = { type: "stop-text", field: "blocker", stopReason, text: truncated ? text.slice(0, MAX_STOP_TEXT_CHARS) : text, ...(truncated ? { truncated: true as const } : {}) };
+  const marker = `(clipped at ${max} of ${text.length} characters; full text: evidence ${ref}, graphloom inspect ${state.runId} shows it as stopText)`;
+  return {
+    ref,
+    blocker: clipSentences(text, max, marker),
+    state: { ...state, evidence: [...state.evidence, { ref, kind: "other", generation: state.generation, payload }] },
+  };
+}
 
 /** `graphloom resume <run> --answer <id> --text <answer>`, or a `--decline <id>` routed to the open question. */
 export interface AnswerRequest {
@@ -84,6 +123,8 @@ export interface OpenQuestion {
   episodeId?: string;
   /** True for a final supervisor stop that named no question: answered as `stop`, its text the blocker. */
   implicit?: true;
+  /** Who asked: the graph's own stop, or the supervisor's (the default). Either way the answer opens a supervisor episode. */
+  askedBy?: "graph" | "supervisor";
   /** The commands that answer and decline it. */
   answerCommand: string;
   declineCommand: string;
@@ -98,9 +139,10 @@ export function questionCommands(resumeCommand: string, id: string): { answerCom
 }
 
 /**
- * The question a stopped run waits on, or undefined. A supervisor stop with a
- * question waits on it; a final supervisor stop without one is answerable as
- * `stop`. The class must belong to the current stop reason (§8).
+ * The question a stopped run waits on, or undefined. A stop with a question
+ * (the supervisor's or the graph's) waits on it; a final supervisor stop
+ * without one is answerable as `stop`. The class must belong to the current
+ * stop reason (§8).
  */
 export function openQuestion(state: Pick<DurableRunState, "runId" | "status" | "stopReason" | "stopClass" | "blocker" | "stopEvidenceRefs" | "recoveryEpisodeId" | "pendingQuestion"> & { definition?: { approvals?: Array<{ id: string }> } }): OpenQuestion | undefined {
   if (state.status !== "stopped") return undefined;
@@ -113,7 +155,9 @@ export function openQuestion(state: Pick<DurableRunState, "runId" | "status" | "
 /** The question the current stop itself asks. */
 function stopQuestion(state: Pick<DurableRunState, "runId" | "stopReason" | "stopClass" | "blocker" | "stopEvidenceRefs" | "recoveryEpisodeId"> & { definition?: { approvals?: Array<{ id: string }> } }): OpenQuestion | undefined {
   const cls = state.stopClass;
-  if (cls === undefined || cls.by !== "supervisor" || cls.retryable) return undefined;
+  if (cls === undefined || cls.retryable) return undefined;
+  // A graph's stop waits for an answer only when it asked a question itself (§19); its other final stops are resumed as §8 says.
+  if (cls.by !== "supervisor" && !(cls.by === "graph" && cls.question !== undefined)) return undefined;
   if (cls.reason !== undefined && cls.reason !== state.stopReason) return undefined;
   const evidenceRefs = [...(state.stopEvidenceRefs ?? [])];
   const stopReason = state.stopReason !== undefined ? { stopReason: state.stopReason } : {};
@@ -123,6 +167,7 @@ function stopQuestion(state: Pick<DurableRunState, "runId" | "stopReason" | "sto
     return {
       id: q.id,
       text: q.text,
+      ...(cls.by === "graph" ? { askedBy: "graph" as const } : {}),
       ...stopReason,
       evidenceRefs,
       askedAt: q.askedAt,
@@ -143,15 +188,13 @@ function stopQuestion(state: Pick<DurableRunState, "runId" | "stopReason" | "sto
 }
 
 /**
- * Why a stop's question is not admitted, or undefined: a graph asks through
- * its declared approvals, and a question's id may not be an approval's (so
- * `--decline <id>` names one of them only).
+ * Why a stop's question is not admitted, or undefined: a complete stop asks
+ * nothing, and a question's id may not be an approval's (so `--decline <id>`
+ * names one of them only). The graph's stop may ask too (§19): a free question
+ * whose answer goes to the supervisor, beside the approvals it declares.
  */
 export function questionRefusal(state: Pick<DurableRunState, "mode" | "definition">, action: GraphAction): Inadmissible | undefined {
   if (action.type !== "stop" || action.stop.question === undefined) return undefined;
-  if (state.mode !== "recovery") {
-    return { precondition: GRAPH_QUESTION, detail: `the graph's stop ${JSON.stringify(action.stop.reason)} carries a question; a graph asks the operator through the approvals it declares` };
-  }
   if (action.stop.reason === "complete") return { precondition: "stop question", detail: "a complete stop asks no question" };
   const id = action.stop.question.id;
   if ((state.definition.approvals ?? []).some((a) => a.id === id)) {
@@ -175,9 +218,11 @@ export function recordQuestion(
     resumeCommand,
   };
   const { answerCommand, declineCommand } = questionCommands(resumeCommand, question.id);
-  // Bounded, so the hub observation that carries the blocker (at most 4 KiB) keeps it; the whole question stays in the class.
-  const ask = ` Waiting for the operator's answer to question ${question.id}: ${clip(question.text, 400)} Answer: ${answerCommand}; or decline: ${declineCommand}`;
-  return { question: recorded, blocker: `${clip(blocker, 800)}${ask}` };
+  // Bounded, so the hub observation that carries the blocker (at most 4 KiB) keeps it; the whole question stays in the class
+  // (inspect's openQuestion), and a long blocker was already recorded whole as evidence (boundStopBlocker).
+  const asked = clipSentences(question.text.trim(), 400, "(clipped; the whole question is inspect's openQuestion)");
+  const ask = `\nWaiting for the operator's answer to question ${question.id}: ${asked}\nAnswer: ${answerCommand}\nor decline: ${declineCommand}`;
+  return { question: recorded, blocker: `${blocker.trim()}${ask}` };
 }
 
 /**
@@ -214,7 +259,7 @@ export function answerRefusal(state: DurableRunState, request: AnswerRequest): s
   if (state.status !== "stopped") return `run ${state.runId} is ${state.status}; ${request.decision} a question when it has stopped on one`;
   const open = openQuestion(state);
   if (open === undefined) {
-    return `run ${state.runId} waits for no answer: its stop (${state.stopReason ?? "stopped"}) asks no question; only a supervisor's final stop does`;
+    return `run ${state.runId} waits for no answer: its stop (${state.stopReason ?? "stopped"}) asks no question; only a stop that asks one, or a supervisor's final stop, does`;
   }
   if (open.id !== request.questionId) {
     return `run ${state.runId} waits for an answer to question ${JSON.stringify(open.id)}, not ${JSON.stringify(request.questionId)}`;
@@ -330,7 +375,7 @@ export function applyAnswer(
     },
   ].slice(-MAX_CASE_ANSWERS);
   const message =
-    `The operator answered question ${open.id} that ${open.episodeId !== undefined ? `episode ${open.episodeId}` : "the supervisor"} stopped on (${recorded.ref}). ` +
+    `The operator answered question ${open.id} that ${open.askedBy === "graph" ? "the graph" : open.episodeId !== undefined ? `episode ${open.episodeId}` : "the supervisor"} stopped on (${recorded.ref}). ` +
     `Question: ${clip(open.text, 800)} Answer: ${clip(payload.text ?? "", 1_000)}`;
   let next: DurableRunState = {
     ...recorded.state,

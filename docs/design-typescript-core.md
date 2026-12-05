@@ -162,8 +162,15 @@ journal; see the [host lifecycle contract](design-agent-host.md#leases-disconnec
 A task may also carry `base: <commit>` (a hash, tag or branch of the task repository). Intake
 checks it with `git rev-parse --verify <base>^{commit}`, refuses anything that is not a commit,
 and pins that commit instead of `HEAD`: the run's worktree starts at it, and the candidate
-digest, `git diff <pinned>` and checkouts all measure the change from it. Absent means `HEAD`.
-`inspect` shows the request and the pinned commit as `base`.
+digest, `git diff <pinned>` and checkouts all measure the change from it. Without `base:`, the
+task's `baseSource: remote | local` (or, when it names none, its caller's default) decides:
+`local` pins the clone's checked-out `HEAD`; `remote` fetches the repository's remote and pins its
+default branch's current head, refusing the intake when the fetch fails
+([run hub §3.5](design-run-hub.md#35-where-a-run-starts-the-remotes-default-branch)). `graphloom
+run` defaults to `local`, a hub submission and a loop's start to `remote`; `base:` and
+`baseSource:` together are refused. `inspect` shows the commit and where it came from as `base`
+(`source` `task` with the `requested` name, `local`, or `remote` with `remote`, `branch` and
+`fetchedAt`).
 
 **A graph that needs no repository.** Whether a task names `repo:` is the
 bundle's say, not the task parser's. The manifest declares
@@ -178,9 +185,9 @@ task with no `repo:`, and intake decides after reading the bundle's manifest
 - `required`: `repo:` must name a directory in a git repository, as above. A
   task without one is refused with `graph <id> needs a repository: name it
   with repo: in the task file`.
-- `none`: `repo:` and `base:` are refused, with `graph <id> works without a
+- `none`: `repo:`, `base:` and `baseSource:` are refused, with `graph <id> works without a
   repository; remove repo: from the task file` and `graph <id> works without a
-  repository, so base: names nothing; remove it`. The controller makes the
+  repository, so base: names nothing; remove it` (likewise for `baseSource:`). The controller makes the
   run's private repository at `<stateDir>/repository`
   (`createPrivateRepository`, `packages/controller/src/private-repository.ts`)
   and pins it. It holds one fixed empty commit, `PRIVATE_REPOSITORY_COMMIT`
@@ -1266,7 +1273,15 @@ carries its own class as data, `StopSpec.retryable` (default `true`), so the
 controller never learns a plugin's reason strings. Every stop that is not a
 success records a stop reason and a blocker: a graph or supervisor stop whose
 `StopSpec` names neither records its decision's stated `reason` for both, so an
-operator (and the hub) always sees why the run stopped. On resume:
+operator (and the hub) always sees why the run stopped. A blocker is never cut
+silently: up to `MAX_STOP_BLOCKER_CHARS` (8,000) characters it is recorded as
+given (800 beside a question's answer commands, §19); a longer one is recorded
+whole (up to 64 KiB) as `stop-text` evidence the stop cites, and the blocker keeps
+its first sentences, cut at a line break or a sentence end, and ends `(clipped at
+<n> of <m> characters; full text: evidence <ref>, graphloom inspect <run> shows it
+as stopText)`; `inspect` reads it back as `stopText`. Every view that bounds the
+blocker again (the hub's observation and stop record) cuts at a line boundary and
+names `hub inspect`. On resume:
 
 - after a **retryable** stop, the run runs again: the graph's `advance()` decides
   from current evidence and retries what failed;
@@ -1290,7 +1305,7 @@ operator (and the hub) always sees why the run stopped. On resume:
 | retryable | rechecked on resume (`worktree mismatch`, `pin mismatch`, `executor pin mismatch` (`--update-executors` re-pins changed executors), `reconcile required`, `repair rehydration required`, `delivery changed after acceptance`) | controller | resume checks it again first |
 | retryable | any other stop, and a graph or supervisor stop that does not say | controller / default | graph retries |
 | final | needs maintainer decision, cannot reproduce, incompatible task | plugin (`retryable: false`) | same blocker until a change |
-| final, waiting for an answer | a supervisor stop that asks the operator a question (`StopSpec.question`; [§19](#19-questions-a-supervisor-stop-asks-the-operator)), or any final supervisor stop, answered as question `stop` | supervisor | same blocker until answered (`--answer <id> --text …`) or another change; `--decline <id>` leaves it final |
+| final, waiting for an answer | a stop that asks the operator a question (`StopSpec.question`, the supervisor's or the graph's; [§19](#19-questions-a-supervisor-stop-asks-the-operator)), or any final supervisor stop, answered as question `stop` | supervisor, or plugin | same blocker until answered (`--answer <id> --text …`) or another change; `--decline <id>` leaves it final |
 | final | budget exhausted (`budgets exhausted`, `<budget> budget exhausted`) | controller, or plugin (`retryable: false`) | same blocker until a budget is raised (or another change) |
 | final | `unsupported action in …` (a plugin defect) | controller | same blocker until the plugin changes |
 | final | operator stop | controller | the resume is the operator's answer: the run runs again |
@@ -2535,20 +2550,25 @@ answer needed a new run that redid every accepted stage. Instead the stop asks
 a question, and the run continues from where it stopped once the operator
 answers. The mechanism sits beside the approvals of §17 and reuses their
 path (a remedy of `resume`, recorded as evidence under the run lock, lifting a
-final stop), but it is the supervisor's, not the graph's: a graph declares its
-decisions as approvals, and the supervisor, which owns exceptional recovery,
-asks questions. The controller checks ids and bounds and never reads what a
-question or an answer means.
+final stop). A graph declares the decisions it can name in advance as approvals
+(an id, typed inputs, a validator); a question is free text, asked by the
+supervisor, which owns exceptional recovery, or by the graph itself when its
+stop needs a decision no approval names (a planner that cannot go on without a
+maintainer's choice between designs). Either way the answer goes to the
+supervisor. The controller checks ids and bounds and never reads what a question
+or an answer means.
 
-**Asking.** A supervisor `stop` in recovery may carry
+**Asking.** A supervisor `stop` in recovery, or a graph's `stop`, may carry
 `question: { id, text }` (`StopSpec.question`): `id` matches
 `[a-z][a-z0-9-]{0,31}` and is not a declared approval's id (so `--decline <id>`
 names one of them only); `text` is a self-contained question of at most
-`MAX_QUESTION_CHARS` (2,000) characters. The stop's cited evidence is the
-evidence the question rests on. Admission refuses, in-turn, a question whose id
-is an approval's and one on a `complete` stop; a graph's stop that carries a
-question stops the run as a plugin defect (`a stop's question is the
-supervisor's`, final). The "required before stop" offers of
+`MAX_QUESTION_CHARS` (2,000) characters (a graph whose question is longer asks a
+part of it, cut at a sentence and saying so, and keeps the whole in its blocker,
+which §8 never cuts silently). The stop's cited evidence is the evidence the
+question rests on. Admission refuses, in-turn, a question whose id is an
+approval's and one on a `complete` stop. (Before graphs could ask, a graph's
+stop with a question stopped the run as a plugin defect, `a stop's question is
+the supervisor's`; such a run still classifies so.) The "required before stop" offers of
 [topology §5.6](design-graph-topology.md#56-offers-when-a-node-may-be-entered-and-an-entry-required-before-a-stop)
 apply to it like any stop: while Arbitrate can be entered, the question goes
 to the arbiter first. The supervisor is told to ask only when no other remedy
@@ -2557,21 +2577,27 @@ that replies in text).
 
 **The stop.** The controller records the question in the stop's class
 (`stopClass.question`: id, text, when, the asking episode and the run's
-resume command, opaque), classifies the stop `supervisor stop (waiting for an
-operator answer to <id>)` with `stopRetryable: false`, and appends to the
-blocker `Waiting for the operator's answer to question <id>: <text> Answer:
-<resume command> --answer <id> --text "<answer>"; or decline: <resume command>
---decline <id> --reason "<why>"`, so every view that shows the blocker (`hub
-inspect`, `hub list`, launch logs) shows how to answer. The run report and
-`inspect` carry `openQuestion` (id, text, stop reason, evidence refs, asking
-episode, `answerCommand`, `declineCommand`); `progressSummary` and `graphloom
-watch` report it with both commands before the blocker; the hub sees the
-operator cause `question`.
+resume command, opaque; `stopClass.by` says whether the graph or the
+supervisor asked), classifies the stop `supervisor stop (waiting for an
+operator answer to <id>)` (or the graph's) with `stopRetryable: false`, and
+appends to the blocker (itself kept within 800 characters, the rest recorded as
+§8 says) the lines `Waiting for the operator's answer to question <id>: <text>`,
+`Answer: <resume command> --answer <id> --text "<answer>"` and `or decline:
+<resume command> --decline <id> --reason "<why>"`, the text cut at a sentence
+within 400 characters and marked when longer, so every view that shows the
+blocker (`hub inspect`, `hub list`, launch logs) shows how to answer. The run
+report and `inspect` carry `openQuestion` (id, text, stop reason, evidence
+refs, asking episode, `askedBy: "graph"` for a graph's question,
+`answerCommand`, `declineCommand`); `progressSummary` and `graphloom watch`
+report it with both commands before the blocker; the hub sees the operator
+cause `question`.
 
 A plain resume holds such a stop like any final stop (§8); a change that lifts
 a final stop (a plugin update, a raised budget, an approval) lifts it too, and
 the graph then runs as after any final stop, the question set aside. Only an
-answer sends the run back to the supervisor that asked.
+answer sends the run to the supervisor: the one that asked, or, for a graph's
+question, a supervisor episode that carries the answer back into the run (a run
+with no supervisor records the answer and stops `no supervisor configured`).
 
 **Answering.** `graphloom resume <run> --answer <id> --text "<answer>"` (and
 `graphloom hub resume <submission> --answer <id> --text …`, carried to the
@@ -2626,7 +2652,10 @@ plugin. The answer is run evidence (`RunView.evidence`), so a graph may read an
 Issue-fix keeps its own operator path for a design point inside Arbitrate (its
 `design-ruling` approval, [issue-fix](design-issue-fix-graph.md#the-operator)):
 a ruling is a graph decision with declared inputs and a validator, which a free
-answer to the supervisor is not.
+answer to the supervisor is not. Its planner or implementer that returns
+`blocked` stops `needs maintainer decision` with its draft question whole as the
+blocker and asks it as question `maintainer-decision`, so the operator answers
+with `--answer maintainer-decision --text "…"` instead of starting a new run.
 
 **Older runs.** A final supervisor stop recorded without a question (by any
 earlier GraphLoom, for example issue-fix 0.20's "Blocked on a user design

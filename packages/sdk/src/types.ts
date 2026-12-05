@@ -919,11 +919,13 @@ export interface StopSpec {
   retryable?: boolean;
   /**
    * A question only the operator can answer (docs/design-typescript-core.md
-   * §19): the supervisor's, in recovery. The stop then waits for an answer:
+   * §19): the supervisor's in recovery, or the graph's own when its stop needs
+   * a free-text decision (a maintainer's choice between designs) rather than
+   * one of the approvals it declares. The stop then waits for an answer:
    * `resume <run> --answer <id> --text <answer>` records it as evidence and
    * opens a recovery episode that starts with the question and the answer;
    * `--decline <id>` leaves the run stopped. The controller never reads what
-   * a question means. A graph asks through its declared approvals instead.
+   * a question means.
    */
   question?: StopQuestionSpec;
   /**
@@ -957,7 +959,7 @@ export function statusWithOutcome(status: string, outcome: RunOutcome | undefine
   return status === "succeeded" && outcome !== undefined ? `${status} (${outcome.label})` : status;
 }
 
-/** `StopSpec.question`: what the supervisor asks the operator. */
+/** `StopSpec.question`: what the supervisor or the graph asks the operator. */
 export interface StopQuestionSpec {
   /** The id `--answer` and `--decline` name: `[a-z][a-z0-9-]{0,31}`, not a declared approval's id. */
   id: string;

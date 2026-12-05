@@ -51,7 +51,7 @@ export const CONTROLLER_STOP_CLASSES: readonly ControllerStopClass[] = [
   // A graph that acts for another node, reenters or completes inside a side visit, or decides `enter` (§5.2).
   { reason: SUPERVISOR_ONLY_NODE, retryable: false, kind: "plugin defect" },
   { reason: ENTER_IS_SUPERVISORS, retryable: false, kind: "plugin defect" },
-  // A graph's stop that asks a question: a graph asks through its declared approvals (§19).
+  // A graph's stop that asked a question before graphs could (§19): runs saved then still classify so.
   { reason: GRAPH_QUESTION, retryable: false, kind: "plugin defect" },
   // Retryable.
   { reason: /^harness quota (?:exhausted until |hit after possible effects)/, retryable: true, kind: "harness quota" },

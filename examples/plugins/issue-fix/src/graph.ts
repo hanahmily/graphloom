@@ -2044,12 +2044,31 @@ function lastPassChangedNothing(view: RunView): boolean {
   return before !== undefined && last !== undefined && last.record.candidateDigest !== undefined && last.record.candidateDigest === before.record.candidateDigest;
 }
 
-/** A plan or implementer that cannot proceed stops the run with its question. */
+/** The id of the question a blocked plan or implementer asks the operator (not an approval's id). */
+export const MAINTAINER_QUESTION = "maintainer-decision";
+/** The most characters of a stop question the controller accepts (the SDK's MAX_QUESTION_CHARS). */
+const QUESTION_CHARS = 2_000;
+
+/**
+ * A plan or implementer that cannot proceed stops the run with its question, whole: the controller keeps a long
+ * blocker as evidence and never cuts it silently. A blocked one asks it as a formal question, so the operator answers
+ * with `resume --answer maintainer-decision --text ...` and a supervisor episode carries the answer back into the run.
+ */
 function notReady(record: DecisionRecord, refs: string[], who: string): GraphDecision | undefined {
   if (record.status === "ready") return undefined;
   const reason = record.status === "blocked" ? "needs maintainer decision" : "cannot reproduce";
-  const question = record.draftComment?.trim() || record.openQuestions[0] || record.summary;
-  return stop({ reason, blocker: question.slice(0, 1_000), evidenceRefs: refs, retryable: false }, `${who} returned ${record.status}: ${record.summary.slice(0, 200)}`);
+  const text = (record.draftComment?.trim() || record.openQuestions[0] || record.summary).trim();
+  const question = record.status === "blocked" ? { question: { id: MAINTAINER_QUESTION, text: questionText(text) } } : {};
+  return stop({ reason, blocker: text, evidenceRefs: refs, retryable: false, ...question }, `${who} returned ${record.status}: ${record.summary.slice(0, 200)}`);
+}
+
+/** The question within the controller's bound, cut at a paragraph or sentence end and saying so; the blocker keeps it whole. */
+function questionText(text: string): string {
+  if (text.length <= QUESTION_CHARS) return text;
+  const marker = "\n(clipped; the stop's blocker holds the whole text)";
+  const head = text.slice(0, QUESTION_CHARS - marker.length);
+  const ends = [...head.matchAll(/\n|[.?!](?=\s)/g)].map((m) => m.index + (m[0] === "\n" ? 0 : 1)).filter((i) => i >= head.length / 2);
+  return `${head.slice(0, ends.at(-1) ?? head.length).trimEnd()}${marker}`;
 }
 
 /**

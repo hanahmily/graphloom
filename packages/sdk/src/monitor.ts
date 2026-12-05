@@ -43,6 +43,8 @@ export interface MonitorHub {
   rehearsal?: string;
   /** An `exiting` submission's line: when its run ended, and that its launch still holds the slot (docs/design-run-hub.md §6.3). */
   exiting?: string;
+  /** The submission's base commit and where it came from (docs/design-run-hub.md §3.5), as `describeRunBase` writes it. */
+  base?: string;
 }
 
 export interface MonitorStage {

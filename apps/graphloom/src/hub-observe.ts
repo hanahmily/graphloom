@@ -4,7 +4,7 @@
 import { submissionExiting, submissionOutcome } from "@graphloom/hub";
 import { livePath, loadRunState, managedObservation, nodeAccepted, openQuestion, pendingApprovals, type DurableRunState } from "@graphloom/controller";
 import type { HubObservation, HubStatus, HubSubmission, MonitorActivity, MonitorJob, MonitorMetric, MonitorSnapshot, MonitorTopology } from "@graphloom/sdk";
-import { hubStopBlocker, normalizeTopology, stableHash } from "@graphloom/sdk";
+import { describeRunBase, hubStopBlocker, normalizeTopology, stableHash } from "@graphloom/sdk";
 import { runStats } from "./stats.js";
 import { withRecordedMemory } from "./hub-memory.js";
 
@@ -255,6 +255,6 @@ export function withHubSnapshot(snapshot: MonitorSnapshot | undefined, submissio
       { id: "hub", status: "available", observedAt: now, revision: submission.updatedAt, ...(submission.launch?.watchdog !== undefined ? { detail: `watchdog: ${submission.launch.watchdog.detail}` } : {}) },
       ...(record !== undefined ? [{ id: "launch-memory-record", status: "available" as const, observedAt: record.recordedAt, detail: `launch ${record.launchId}'s cgroup, recorded at its end` }] : []),
     ],
-    hub: { occupied: status.occupiedSlots, limit: status.maxConcurrentRuns, queued: status.submissions.filter((item) => item.state === "queued").length, state: submission.state, observationId: submission.updatedAt, ...(exiting !== undefined ? { exiting } : {}) },
+    hub: { occupied: status.occupiedSlots, limit: status.maxConcurrentRuns, queued: status.submissions.filter((item) => item.state === "queued").length, state: submission.state, observationId: submission.updatedAt, ...(exiting !== undefined ? { exiting } : {}), ...(submission.input.base !== undefined ? { base: describeRunBase(submission.input.base) } : {}) },
   };
 }

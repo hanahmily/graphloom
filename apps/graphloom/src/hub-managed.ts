@@ -6,7 +6,7 @@ import { Socket } from "node:net";
 import path from "node:path";
 import { assertHubGrant } from "@graphloom/hub";
 import { createController, managedCommandApplied, readManagedBinding, resolveStateDir, type ManagedRunGrant } from "@graphloom/controller";
-import type { HubLaunch, HubLaunchReport, HubResumeRemedy, HubSubmission } from "@graphloom/sdk";
+import type { HubLaunch, HubLaunchReport, HubResumeRemedy, HubSubmission, RunBase } from "@graphloom/sdk";
 import { refusalOf, writeLaunchReport } from "./hub-launch-report.js";
 import { boundedText, materializeHubTask } from "./hub-input.js";
 import { verifyHubExecutionInput } from "./hub-runtime.js";
@@ -17,6 +17,8 @@ import { dropStandInVariables, rehearsalArgs } from "./hub-rehearsal.js";
 
 export interface ManagedExecution {
   grant: ManagedRunGrant;
+  /** Where the submission's base commit came from, as the hub captured it (docs/design-run-hub.md §3.5); recorded on a new run. */
+  base?: RunBase;
   created(run: { runId: string; stateDir: string }): Promise<void>;
 }
 
@@ -139,6 +141,7 @@ export async function managedMain(args: string[], run: (argv: string[], context:
       await grant.verify();
       await run(command, {
         grant,
+        ...(launch.mode === "initial" && submission.input.base !== undefined ? { base: submission.input.base } : {}),
         async created(value) {
           created = true;
           if (!closed) channel.write(`${JSON.stringify({ protocolVersion: 1, type: "created", ...value, launchId: launch.id, generation: launch.generation })}\n`);

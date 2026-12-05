@@ -15,6 +15,12 @@ export interface LoopTask {
    * once parsed (docs/design-toolchains.md). Never a path or a range; the hub resolves them against the operator's toolchains config.
    */
   toolchains?: Record<string, string>;
+  /**
+   * Where each run's base commit comes from (docs/design-run-hub.md §3.5): absent or `remote`, the repository's remote
+   * fetched at the start and its default branch's head; `local`, the clone's checked-out HEAD. Written to the task as
+   * `baseSource: local` only when set.
+   */
+  baseSource?: "remote" | "local";
 }
 
 export interface LoopDefinition {
@@ -46,7 +52,7 @@ const UNIT_MS = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
 const MIN_EVERY_MS = 60_000;
 const MAX_EVERY_MS = 2_147_483_647;
 const TOP = ["name", "every", "graph", "profile", "sink", "limits", "version", "repo", "task"];
-const TASK = ["request", "grants", "toolchains"];
+const TASK = ["request", "grants", "toolchains", "baseSource"];
 /** The same name and version rules as a task file's toolchains block (the controller's TOOLCHAIN_NAME and TOOLCHAIN_VERSION; a test keeps them equal). */
 export const TOOLCHAIN_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 export const TOOLCHAIN_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/;
@@ -108,6 +114,10 @@ function parseTask(value: unknown): LoopTask {
       toolchains[name] = version as string;
     }
     task.toolchains = toolchains;
+  }
+  if (t.baseSource !== undefined) {
+    if (t.baseSource !== "remote" && t.baseSource !== "local") fail("task.baseSource must be \"remote\" or \"local\"");
+    task.baseSource = t.baseSource;
   }
   return task;
 }

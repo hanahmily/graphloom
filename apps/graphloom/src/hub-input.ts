@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { MAX_TASK_CONFIG_BYTES, parseTaskYaml, readTaskIntake, resolveUnderBase } from "@graphloom/controller";
 import { digestExecutorSource } from "@graphloom/runner";
-import type { HubInput, HubRehearsal, HubStoredInput } from "@graphloom/sdk";
+import type { HubInput, HubRehearsal, HubStoredInput, RunBase } from "@graphloom/sdk";
 import { stableHash } from "@graphloom/sdk";
 import type { HubServiceConfig } from "./hub-config.js";
 import { runnerConfigPath } from "./runner-config.js";
@@ -19,11 +19,14 @@ import { MAX_MANIFEST_BYTES } from "./task-new.js";
 const MAX_TASK_BYTES = 256 * 1024;
 
 /** Read-only intake: no graph callback, worktree, rehearsal or provider is run here. */
-export async function captureHubInput(taskPath: string, config: Pick<HubServiceConfig, "runnerConfig" | "supervisorConfig">, env: NodeJS.ProcessEnv = process.env, rehearsal?: HubRehearsal): Promise<HubInput> {
+export async function captureHubInput(taskPath: string, config: Pick<HubServiceConfig, "runnerConfig" | "supervisorConfig">, env: NodeJS.ProcessEnv = process.env, rehearsal?: HubRehearsal, options: { resolvedBase?: RunBase } = {}): Promise<HubInput> {
   const absolute = await realpath(taskPath);
   const task = await boundedText(absolute, MAX_TASK_BYTES);
   await refuseUnreadableInputs(absolute, task);
-  const intake = await readTaskIntake(absolute);
+  // A hub submission (a loop's start included) starts from the remote's default branch as it is now, fetched here in the
+  // hub's process (docs/design-run-hub.md §3.5), unless the task says baseSource: local or names its base:. A rehearsal
+  // runs on stand-ins and may be offline, so it starts from the clone's HEAD unless its task asks for the remote.
+  const intake = await readTaskIntake(absolute, { defaultBaseSource: rehearsal === undefined ? "remote" : "local", base: { env }, ...(options.resolvedBase !== undefined ? { resolvedBase: options.resolvedBase } : {}) });
   if (task !== await boundedText(absolute, MAX_TASK_BYTES) || JSON.stringify(parseTaskYaml(task)) !== JSON.stringify(intake.task)) throw new Error("task changed during submission; submit again");
   const self = selfInstall();
   const runnerPath = config.runnerConfig ?? runnerConfigPath(env).file;
@@ -38,6 +41,7 @@ export async function captureHubInput(taskPath: string, config: Pick<HubServiceC
     // A graph that works without a repository has none to link: the run makes a private one in its own state
     // directory, so the submission records the task's directory and the commit that repository always pins.
     repoPath: await realpath(intake.repository.mode === "git" ? intake.repository.repoPath : path.dirname(absolute)), baseCommit: intake.repository.pinnedHead,
+    ...(intake.repository.mode === "git" ? { base: intake.repository.base } : {}),
     bundlePath: await realpath(intake.bundle.bundlePath), bundleDigest: await digestExecutorSource(intake.bundle.bundlePath),
     // Unresolved, so a later --update-plugin follows the link to the plugin the task names then.
     pluginLink: intake.bundle.bundlePath,
@@ -102,7 +106,11 @@ export async function materializeHubTask(input: HubStoredInput): Promise<string>
     if (field.test(text)) text = text.replace(field, `${key}: ${value}`);
     else text = `${text.replace(/\n?$/, "\n")}${key}: ${value}\n`;
   };
-  if (task.repo !== undefined) pin("base", input.baseCommit);
+  if (task.repo !== undefined) {
+    pin("base", input.baseCommit);
+    // The base is resolved: the launch pins that commit, and baseSource: (which base: refuses beside it) has nothing left to choose.
+    text = text.replace(/^baseSource:.*\n?/gm, "");
+  }
   if (input.configFile !== undefined) pin("config", path.basename(input.configFile));
   const rewritten = parseTaskYaml(text);
   if (rewritten.request !== task.request) throw new Error("captured request changed during materialization");
