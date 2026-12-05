@@ -2872,6 +2872,25 @@ describe("context documents (#195)", () => {
     expect(written.argv.slice(6).join("")).toContain("w".repeat(70_000));
   });
 
+  it("writes a file too long for one command in parts and joins them, so the file is whole", () => {
+    // Quotes, backslashes and newlines cost two bytes each once serialized: 180,000 characters of issue are over one command.
+    const { decision, jobs } = simulate({ issueBody: '"\\\n'.repeat(60_000) });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const plan = agents(jobs, "diagnostic", "fix")[0]!;
+    const file = /The complete assignment is the file (\.graphloom\/review\/assignment-[0-9a-f]{8}\.md)/.exec(assignment(plan))?.[1]!;
+    const commands = jobs.slice(0, jobs.indexOf(plan)).flatMap((j) => (j.input as { commands?: Array<{ id: string; argv: string[] }> } | undefined)?.commands ?? []);
+    const join = commands.find((c) => c.argv[4] === file)!;
+    expect(join.argv[2]).toContain('cat "$@" > "$dest"');
+    const parts = join.argv.slice(5);
+    expect(parts.length).toBeGreaterThan(1);
+    // Every part is written before the join, each by one command within the executor's bounds; together they are the whole assignment.
+    const written = parts.map((p) => commands.find((c) => c.argv[4] === p)!);
+    for (const w of written) expect(commands.indexOf(w)).toBeLessThan(commands.indexOf(join));
+    const whole = written.map((w) => w.argv.slice(6).join("")).join("");
+    expect(whole).toContain('"\\\n'.repeat(60_000));
+    expect(whole.startsWith("Plan a fix for")).toBe(true);
+  });
+
   it("stops naming the field, the limit and the parts when an executor declares a bound the graph does not fit to", () => {
     const { decision, jobs } = simulate({ issueBody: "w".repeat(30_000), assignmentLimit: 20_000 });
     expect(decision.action).toMatchObject({

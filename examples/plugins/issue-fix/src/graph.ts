@@ -2406,30 +2406,45 @@ function unfitBlocker(summary: string, executorId: string, problem: string, assi
 /** The id of the command that writes a spill file. */
 const spillCommandId = (spill: FileSpill): string => `input-${spill.name.replace(/[^A-Za-z0-9._-]/g, "-")}`.slice(0, 64);
 
+/** The script that joins a spill's parts into its file, in order, and makes it read-only. */
+const JOIN_PARTS = 'set -eu; dest="$1"; shift; mkdir -p "$(dirname "$dest")"; rm -f "$dest"; cat "$@" > "$dest"; chmod a-w "$dest"; echo written';
+
 /**
- * The text of a spill as one command can write it: whole when it fits, else cut with a note (a file past about 200,000
- * characters is not something an agent reads whole either).
+ * The commands that write a spill: one when the text fits one command; else each part to its own file under
+ * `.graphloom/review/.parts/`, then one that joins them, so the file is always whole, however long.
  */
-function spillCommand(spill: FileSpill): EnvironmentCommand {
+function spillCommands(spill: FileSpill): EnvironmentCommand[] {
   const id = spillCommandId(spill);
   const dest = reviewFile(undefined, spill.name);
   const whole = writeTextFileCommand(id, dest, spill.text);
-  if (whole !== undefined) return whole;
-  let lo = 0;
-  let hi = spill.text.length;
-  const cut = (n: number) => `${spill.text.slice(0, n)}\n\n… (cut at ${n} of ${spill.text.length} characters: the rest does not fit one file the graph writes)\n`;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (writeTextFileCommand(id, dest, cut(mid)) !== undefined) lo = mid;
-    else hi = mid - 1;
+  if (whole !== undefined) return [whole];
+  const parts: EnvironmentCommand[] = [];
+  let at = 0;
+  while (at < spill.text.length) {
+    const n = parts.length + 1;
+    const partId = `${id.slice(0, 58)}-p${n}`;
+    const partPath = `${REVIEW_DIR}/.parts/${spill.name}.${n}`;
+    // The longest piece that fits one command; never splitting a surrogate pair.
+    let lo = 1;
+    let hi = spill.text.length - at;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (writeTextFileCommand(partId, partPath, spill.text.slice(at, at + mid)) !== undefined) lo = mid;
+      else hi = mid - 1;
+    }
+    const code = spill.text.charCodeAt(at + lo - 1);
+    if (at + lo < spill.text.length && code >= 0xd800 && code <= 0xdbff) lo -= 1;
+    parts.push(writeTextFileCommand(partId, partPath, spill.text.slice(at, at + lo))!);
+    at += lo;
   }
-  return writeTextFileCommand(id, dest, cut(lo))!;
+  return [...parts, { id, argv: ["sh", "-c", JOIN_PARTS, id, dest, ...parts.map((p) => p.argv[4]!)] }];
 }
 
 /**
  * The write of the files a fitted assignment names, before the agent job (like the context documents, `contextRestore`):
- * each is written once since the last implementer run in this generation, as many per command job as one input holds;
- * a write that failed goes to the supervisor. Undefined when every file is written.
+ * each is written once since the last implementer run in this generation, as many commands per job as one job holds;
+ * a write that failed goes to the supervisor. A file written in parts is joined after its parts, and again whenever
+ * one of them was written again. Undefined when every file is written.
  */
 function spillsWrite(view: RunView, stageId: string, spills: readonly FileSpill[], summary: string, state: FixPrivateState): GraphDecision | undefined {
   if (spills.length === 0) return undefined;
@@ -2439,15 +2454,23 @@ function spillsWrite(view: RunView, stageId: string, spills: readonly FileSpill[
   for (const spill of spills) {
     if (seen.has(spill.name)) continue;
     seen.add(spill.name);
-    const command = spillCommand(spill);
-    const at = lastIndexWhere(view.evidence, (e) => issueCommand(e, command.id) !== undefined);
-    const last = at < 0 ? undefined : { record: view.evidence[at]!, run: issueCommand(view.evidence[at]!, command.id)! };
-    const fresh = last !== undefined && at > work && (last.record.generation ?? 0) === view.generation;
-    if (fresh && last.run.ok && writtenText(last.run.argv, command.id)?.text === writtenText(command.argv, command.id)?.text) continue;
-    if (fresh && !last.run.ok) {
-      return supervise({ reason: `the graph could not write ${reviewFile(undefined, spill.name)}, a file the assignment to ${summary} points to`, evidenceRefs: [last.record.ref] }, "escalate a failed write of an assignment's file", JSON.stringify(state));
+    let newest = -1;
+    for (const command of spillCommands(spill)) {
+      const at = lastIndexWhere(view.evidence, (e) => issueCommand(e, command.id) !== undefined);
+      const last = at < 0 ? undefined : { record: view.evidence[at]!, run: issueCommand(view.evidence[at]!, command.id)! };
+      const fresh = last !== undefined && at > work && at > newest && (last.record.generation ?? 0) === view.generation;
+      const same = last !== undefined && JSON.stringify(last.run.argv) === JSON.stringify(command.argv);
+      if (fresh && last.run.ok && same) {
+        newest = Math.max(newest, at);
+        continue;
+      }
+      if (fresh && !last.run.ok && same) {
+        return supervise({ reason: `the graph could not write ${reviewFile(undefined, spill.name)}, a file the assignment to ${summary} points to`, evidenceRefs: [last.record.ref] }, "escalate a failed write of an assignment's file", JSON.stringify(state));
+      }
+      stale.push(command);
+      // A part written again: the join after it runs again too.
+      newest = Number.MAX_SAFE_INTEGER;
     }
-    stale.push(command);
   }
   if (stale.length === 0) return undefined;
   // As many as one command job holds (its command count and input bytes); the rest follow on the next call.

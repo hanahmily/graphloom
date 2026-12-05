@@ -478,7 +478,8 @@ the context documents: once since the last implementer run in the generation, a
 failed write going to the supervisor; `.graphloom/` is ignored by Git, so the
 files never reach the change. The files are named by their content's digest, so
 a later round never reads an older file. A file too long for one command is
-cut with a note. The stop remains only for an executor whose declared bound is
+written in parts under `.graphloom/review/.parts/` and joined, whole, by one
+more command; at most 16 commands go in one job. The stop remains only for an executor whose declared bound is
 smaller than the one the graph fits to; it names the parts the assignment was
 built from with their sizes, and since a resume builds the same input, says to
 install an issue-fix version or an executor whose bounds agree, or to start a new
