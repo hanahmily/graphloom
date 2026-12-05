@@ -34,6 +34,11 @@ export const REQUIREMENT_BENCH = "bench-gates";
 export const REQUIREMENT_RULING = "design-ruling";
 /** The operator approval an undecidable or capped design point waits on; its id is the requirement's. */
 export const DESIGN_RULING_APPROVAL = "design-ruling";
+/**
+ * The operator approval a pinned regression test waits on when the change cannot keep it together with the
+ * repository's checks: approve takes the change's version of the file as the test, decline keeps the pinned bytes.
+ */
+export const REGRESSION_TEST_APPROVAL = "regression-test";
 
 /** Plan, implement and corrections share this key, so each continues the previous session. */
 export const IMPLEMENTER_JOB = "implementer";

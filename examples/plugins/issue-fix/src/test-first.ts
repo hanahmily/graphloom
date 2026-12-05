@@ -16,7 +16,8 @@
 import { checkoutWriteDigest, checkoutWritePathProblem, MAX_CHECKOUT_WRITE_BYTES, type EvidenceRecord, type JobSpec } from "@graphloom/sdk";
 import { COMMAND, FIX_STAGE } from "./constants.js";
 import { agentRuns, commandRuns, latestFile, producer, ranArgv, type AgentRun, type CommandRun } from "./evidence.js";
-import { isTestPath, type Profile } from "./profile.js";
+import { formatOutcome } from "./format.js";
+import { describeFormatters, formattersFor, isTestPath, testingGuidance, type Profile } from "./profile.js";
 import { clip } from "./review-common.js";
 import { asFindingId, proofProblem, proofTestRef } from "./rulings.js";
 
@@ -127,24 +128,78 @@ export function greenRun(evidence: EvidenceRecord[], profile: Profile, t: Findin
 export const redProblem = (profile: Profile, t: FindingTest, run: CommandRun | undefined): string | undefined =>
   proofProblem(profile, { ...t, expect: "fail" }, run, { what: "regression test", on: "the reviewed change with only the test added" });
 
-/** Where the passing half stands on a change: the test file to observe, the test to run, a problem, or it holds. */
-export type RegressionState = { kind: "observe" } | { kind: "run" } | { kind: "problem"; problem: string } | { kind: "holds"; ref: string };
+/**
+ * Where the passing half stands on a change: the test file to observe, contents to format before the pin can be
+ * compared (format.ts), the test to run, a problem (`differs` when the file's bytes are not the pinned ones), or it holds.
+ */
+export type RegressionState =
+  | { kind: "observe" }
+  | { kind: "format"; contents: string[] }
+  | { kind: "run" }
+  | { kind: "problem"; problem: string; differs?: boolean }
+  | { kind: "holds"; ref: string };
 
 /**
  * Whether a regression test holds on the change `digest`: its file is part of
- * the change with exactly the bytes that failed (observed), and the test ran
- * there and passed clean.
+ * the change with the bytes that failed (observed), and the test ran there and
+ * passed clean. With a formatter for the file (the profile's `format`), a
+ * difference the formatter removes from both is not a difference: only tokens
+ * and values are pinned. Without one the bytes must match exactly.
  */
 export function regressionState(evidence: EvidenceRecord[], profile: Profile, t: FindingTest, digest: string): RegressionState {
   const file = latestFile(evidence, t.path, digest);
   if (file === undefined) return { kind: "observe" };
-  if (file.record.fingerprint === "missing" || checkoutWriteDigest(file.bytes) !== checkoutWriteDigest(t.content)) {
-    return { kind: "problem", problem: `the regression test file ${t.path} must be part of the change with exactly the bytes that failed on the reviewed change; it is ${file.record.fingerprint === "missing" || file.bytes === "" ? "missing" : "different"}` };
+  if (file.record.fingerprint === "missing" || file.bytes === "") {
+    return { kind: "problem", differs: true, problem: `the regression test file ${t.path} must be part of the change with exactly the bytes that failed on the reviewed change; it is missing` };
+  }
+  if (checkoutWriteDigest(file.bytes) !== checkoutWriteDigest(t.content)) {
+    const pin = pinComparison(evidence, profile, t, file.bytes);
+    if (pin !== undefined) return pin;
   }
   const run = greenRun(evidence, profile, t, digest);
   if (run === undefined) return { kind: "run" };
   const problem = proofProblem(profile, { ...t, expect: "pass" }, run, { what: "regression test", on: "the change" });
   return problem === undefined ? { kind: "holds", ref: run.record.ref } : { kind: "problem", problem };
+}
+
+/**
+ * A pinned test whose file differs from the pin: undefined when the profile's formatter leaves both the same (the
+ * difference is formatting only), contents still to format, or the problem, which says what the implementer can do.
+ */
+function pinComparison(evidence: EvidenceRecord[], profile: Profile, t: FindingTest, bytes: string): RegressionState | undefined {
+  const formatters = formattersFor(profile, t.path);
+  if (formatters.length === 0) {
+    return {
+      kind: "problem",
+      differs: true,
+      problem: `the regression test file ${t.path} must be part of the change with exactly the bytes that failed on the reviewed change; it is different. The profile declares no formatter for it (\`format\`), so even a whitespace change counts: restore the pinned bytes`,
+    };
+  }
+  const pinned = formatOutcome(evidence, profile, t.path, t.content);
+  const current = formatOutcome(evidence, profile, t.path, bytes);
+  const pending = [...(pinned.kind === "pending" ? [t.content] : []), ...(current.kind === "pending" ? [bytes] : [])];
+  if (pending.length > 0) return { kind: "format", contents: pending };
+  const failed = [pinned, current].find((o): o is { kind: "failed"; why: string } => o.kind === "failed");
+  if (failed !== undefined) {
+    return { kind: "problem", differs: true, problem: `the regression test file ${t.path} differs from the bytes that failed on the reviewed change, and the formatter could not compare them (${failed.why}): restore the pinned bytes, or format them only` };
+  }
+  const a = pinned.kind === "formatted" ? pinned.text : t.content;
+  const b = current.kind === "formatted" ? current.text : bytes;
+  if (a === b) return undefined;
+  return {
+    kind: "problem",
+    differs: true,
+    problem: `the regression test file ${t.path} differs from the bytes that failed on the reviewed change beyond formatting: ${describeFormatters(formatters)} leaves the two different (first at line ${firstDifferentLine(a, b)}). Only formatting may change; restore its tokens and values`,
+  };
+}
+
+/** The first line, from 1, where two texts differ. */
+function firstDifferentLine(a: string, b: string): number {
+  const x = a.split("\n");
+  const y = b.split("\n");
+  const n = Math.max(x.length, y.length);
+  for (let i = 0; i < n; i += 1) if (x[i] !== y[i]) return i + 1;
+  return n;
 }
 
 /** A regression test's job: the runner on the named test in a prepared checkout of the candidate, with the test added (`red`) or as the change has it. */
@@ -176,6 +231,7 @@ export function reproductionInstruction(profile: Profile, args: { findings: Arra
     ...(args.changed.length > 0 ? ["The files the change touches (a regression test goes to a new file, not one of these):", ...args.changed.map((p) => `- ${p}`), ""] : []),
     `Test files in this repository end in ${profile.testPaths.suffixes.join(", ")}${dirs.length > 0 ? ` or live under ${dirs.join(", ")}` : ""}; the regression runner is ${profile.runner.id}. ${profile.runner.testFieldHelp}. The runner selects your test by its file's ${profile.runner.id === "go-test" ? "directory (the package)" : "path"} and its name.`,
     "",
+    ...(testingGuidance(profile).length > 0 ? [...testingGuidance(profile), ""] : []),
     `Your result, \`${REPRODUCTION_CONTRACT}\`: \`reproductions\`, one entry for every finding listed, each with:`,
     "- `finding`: its id as listed (I<n>).",
     "- `outcome`: `reproduced`, or `cannot-reproduce` when you could not write a test that fails on the current code.",

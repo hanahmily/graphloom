@@ -55,6 +55,8 @@ Version 0.27.0, 2026-12-03, adds three optional [loop selection rules](#looping-
 
 Version 0.29.0, 2026-12-05, [fits every agent assignment](#every-assignment-fits-the-executors-bound-0290) to the coding agent's 64,000 characters: the implementer's assignment after many review rounds keeps inline what the pass acts on and moves the decision record, the complete feedback, the regression test files and the rulings to files under `.graphloom/review/` that it names, and any other assignment over the bound is a file with its start inline. A run that stopped "incompatible task" on a 0.28.0 assignment resumes with `--update-plugin` and builds the job again.
 
+Version 0.30.0, 2026-12-05, makes pinned tests, formatters and the repository's testing rules work together ([formatting, testing rules and pinned tests](#formatting-testing-rules-and-pinned-tests-0300)): the optional profile field `format` names the repository's formatters, and the graph formats an arbiter's proof test before it runs and pins it, and compares a pinned regression test with the change's file through the formatter, so a layout-only difference is not a conflict; `testing.rules` are given to the planner, the implementer and the arbiter and an independent check holds every proof test to them; `testing.integration` runs the repository's integration tests through a wrapper the profile declares, so a reproduction or a proof test can run against a real service; a pinned test the implementer cannot keep together with the checks stops for the new `regression-test` approval instead of a prose question; and every Fix and Review handover offers Arbitrate while a design conflict has no ruling, so a supervisor question answered "rule on it first" can be carried out. The topology is unchanged; the approvals and result contracts grow, so a 0.29 run keeps its version.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -107,6 +109,8 @@ The profile supplies, as data:
 | `supervisor` | Optional supervisor preference: `harnesses` (an order of `pi`, `claude-code`, `codex`), optional `models` hints per harness, optional `required`. `describe` declares it as `GraphDefinition.supervisor`; the CLI resolves it against the operator's enabled harnesses and pins one at intake ([supervisor harnesses §7](design-supervisor-harnesses.md#7-selection-and-pinning); since 0.16.0). Independent of `harnesses` | `pi`, `claude-code`, `codex` | same |
 | `agent` | Optional `timeoutMs`: the wall clock every coding-agent job asks for instead of the operator's default (one hour), clamped to the operator's `maxTimeoutMs` (default four hours); optional `timeoutContinuations` (default 1, at most 3, 0 off): how many times per implement attempt (each implement dispatch and the continuations chained from it) the controller continues the implementer's own session after a timeout that changed the worktree, before a supervisor episode (since 0.13.0; see [timeout continuation](design-typescript-core.md#job-wall-clock-and-timeout-continuation)) | operator default (`banyandb-ql`: 3 h), 1 continuation | operator default, 1 continuation |
 | `budgets` | Optional run budgets (`agentInvocations`, `jobs`, `decisions`, `corrections`, `waitMs`, `activeMs`, `recoveryReserve`, `probes`), positive integers. `describe` declares them as `defaultBudgets`; intake applies them over the controller's defaults and under the task's own `budgets` ([budgets](budgets.md)) | 6,000 agent calls, 250 jobs, 500 decisions, 100 corrections, 20 h active | 1,800, 250, 350, 30, 10 h |
+| `format` | Optional formatters (since 0.30.0): a list of `{ paths, argv }`, `paths` repository-relative globs (`**` crosses directories; a glob without a slash also matches the base name) and `argv` a command naming `{file}`, which formats that file in place in a prepared checkout. Every matching entry runs, in order. Used on [pinned tests](#formatting-testing-rules-and-pinned-tests-0300); absent, a pin compares exact bytes | none | none |
+| `testing` | Optional (since 0.30.0): `rules`, the repository's testing rules (at most 32 texts), which the planner, the implementer and the arbiter follow and an independent check holds every proof test to; `integration`, `{ names, wrapper, convention }`: a regular expression an integration test's name matches, the argv the regression runner's argv is appended to for such a test (it starts the services the test needs and cleans up), and how integration tests are written, for the agents ([testing rules](#testing-rules-and-integration-tests)) | none | none |
 | `toolchains` | Optional exact versions of the toolchains the repository's runs need first on `PATH`, name to version (`{ "go": "1.27.4", "kind": "0.31.0" }`; names in lower case, versions exact and written without a leading `v`, at most 8). `describe` declares them as `GraphDefinition.toolchains`; the task's own `toolchains:` block overrides them name by name, and each resolves only through the operator's toolchains config, which `check` refuses naming the mapped versions when it does not ([per-run toolchains](design-toolchains.md#2-declaration-the-task-file-and-the-graph)) | none | none |
 
 `parseProfile` checks every field and names the first problem; `describe`
@@ -2444,7 +2448,9 @@ Arbitrate is current, the graph:
    (`checkout: { from: "candidate", write: [...] }`), running the profile's
    regression runner on the named test, the same runner and checkout
    preparation as RED and GREEN, under the command id `proof-test` (reserved,
-   like `regression`). For `go-test` the test's package is its file's
+   like `regression`). Since 0.30.0 each test is first formatted with the profile's
+   formatter and checked against its testing rules
+   ([formatting, testing rules and pinned tests](#formatting-testing-rules-and-pinned-tests-0300)). For `go-test` the test's package is its file's
    directory; for `vitest`, its file. The checkout is the controller's; the
    test never reaches the worktree or the candidate.
 6. **Revises once.** When a citation does not verify or a proof test does not
@@ -2997,6 +3003,136 @@ test-first") run the controller stand-in through:
 The rehearsal scenarios' verdicts declare `behavioral: false`, so they
 rehearse the paths they did before. No rehearsal scenario covers test-first
 yet.
+
+## Formatting, testing rules and pinned tests (0.30.0)
+
+Status: implemented in issue-fix 0.30.0, 2026-12-05, after two live runs on
+one repository. In the first, an arbiter's `review-stands` proof test became a
+behavioral finding's regression test byte for byte, but its bytes were not as
+the repository's formatter leaves them (padding on struct-field lines); the
+repository's lint ran the formatter, so the change could not keep the pin and
+pass lint, and the run stopped on the implementer's `blocked` record with the
+question in prose and no command to answer it. In the second, the same
+conflict reached the operator as a supervisor's question; the answer asked for
+the remaining design conflicts to be ruled first, and the next episode could
+not enter Arbitrate, because no handover in it offered the node. Both runs'
+proofs also tested a service's behaviour against a substitute, which that
+repository's rules forbid.
+
+The code is `src/format.ts` (formatter jobs and the formatted form of a
+content), `src/proof-rules.ts` (the testing-rules check), `src/pin-conflict.ts`
+(the `regression-test` approval), `regressionState` in `src/test-first.ts` (the
+pin comparison), `judgeArbiterRun` in `src/arbitration.ts`, and the profile
+fields in `src/profile.ts`.
+
+### The formatter
+
+The profile's `format` entries are data: a formatter is whatever command the
+repository uses, never one GraphLoom knows. To format a content as the file
+`path`, the graph runs a read-only command job in a prepared checkout of the
+candidate with the content added beside `path` under a name of its own that
+keeps the file's base name (`<dir>/graphloom-format-<12 hex>-<base>`, so it
+never collides with a file the candidate has and keeps the extension a
+formatter may read). The job runs each matching entry with `{file}` replaced
+by that path (`pin-format-1`, `pin-format-2`, …) and then copies the file to
+its report (`pin-format-read`). The formatted form of a content is a pure
+function of evidence: the newest such run on exactly its bytes (the checkout
+records each added file's digest). A content that some run already returned
+as the formatter's output counts as formatted (formatting it again changes
+nothing). A formatter that fails, or output larger than a report, leaves the
+content as it is.
+
+### Formatted before a proof test is pinned
+
+Inside Arbitrate, after the arbiter's citations verify and before its proof
+tests run (step 5), the graph formats each proof test whose path a formatter
+matches. The proof test then runs with the formatted bytes, and a
+`review-stands` ruling's proof test becomes the finding's regression test with
+those bytes, so the bytes the implementer must keep are the bytes that failed.
+The arbiter is told the formatter and that it runs; the `design-ruling`
+validator is inconclusive until the formatting ran, as for a proof test that
+has not run. With no formatter declared, nothing changes.
+
+### A pin compares formatted forms
+
+A behavioral finding's regression test is pinned (its file is part of the
+change, and the test passes there). Since 0.30.0, when the change's file
+differs from the pinned bytes and a formatter matches the path, the graph
+formats both, the pinned content and the change's, and the pin holds when the
+two formatted forms are equal: only tokens and values are pinned, never
+layout. When they differ, the correction names the first differing line and
+says that only formatting may change. With no formatter declared, the bytes
+must match exactly, and the correction says so and names the profile field
+that would allow a formatter's changes. GraphLoom does not guess at
+whitespace: without a declared formatter it cannot know which differences are
+layout in a given language.
+
+### Testing rules and integration tests
+
+`testing.rules` are the repository's own words, given to the planner, the
+implementer (with `planning.notes`), the reproduction and the arbiter. When
+the profile declares rules or integration tests and a ruling has proof tests,
+an independent read-only agent on the verifier's harness checks each proof
+test against them before it runs (result `proof-rules-v1`: per test, whether
+it complies, the rule it breaks, and why). A breach is a problem of the
+ruling, which goes to the arbiter's one revision like a citation that does not
+match, and a second failure goes to the operator. The check judges what a test
+does, not its style; the rules, not the graph, say what is forbidden.
+
+`testing.integration` describes the repository's integration tests:
+`names`, a regular expression a test's name matches when it is one (such as
+`^TestIT`), `wrapper`, an argv, and `convention`, how such a test is written.
+Every run of a named test whose name matches (RED, GREEN, a finding's
+regression test, a reproduction, a proof test) runs the wrapper with the
+regression runner's own argv appended: the wrapper starts what the test needs
+(a database in a container, say), runs the appended command (`"$@"` in a
+`sh -c` wrapper), keeps its exit status and report file, and cleans up after
+itself. The agents are told the convention, so a reproduction or a proof test
+of a service's behaviour can run against the real service. Containers the
+wrapper starts are the wrapper's to remove (a `trap` on exit); a job that
+reaches the host's Docker needs the operator's runner config to expose it
+(`confinement.exposeHostSockets: ["docker"]`), and such containers run outside
+the run's memory limit, so a wrapper should bound them itself.
+
+### When a pin conflicts with the checks
+
+When the change cannot keep a pinned regression test together with the
+repository's checks (a lint rule against the test's own tokens, say), the
+operator decides through the declared approval:
+
+```ts
+{ id: "regression-test", stageId: "fix",
+  description: "Take the change's version of a pinned regression test the change cannot keep together with the repository's checks (decline: keep the pinned bytes)",
+  inputs: [
+    { name: "finding", pattern: "[FI][0-9]+", required: true, description: "The finding whose regression test the blocker names (F<n> or I<n>)" },
+    { name: "note", description: "Why, in a sentence or two; the implementer and the pull request are told" },
+  ] }
+```
+
+The graph stops for it, final, with reason `regression test pin needs the
+operator` and a blocker that names the two commands first, when the
+implementer returns `blocked` and its record names a pinned test's file (the
+file is observed first), or when the corrections run out on a pinned test whose
+file differs from the pin. The implementer is told to do the first rather than
+change a pinned test's tokens. An approval takes the change's version of the
+file, as the graph observed it before it stopped, as the regression test from
+then on (it must still pass; the pull request says the operator approved it);
+a decline keeps the pinned bytes and gives the operator's reason to the
+implementer, which continues. Before 0.30.0 a `blocked` record always stopped
+with the record's question as prose.
+
+### Arbitrate after a supervisor's question
+
+A supervisor's question keeps the offers of the episode that asked it for the
+episode that starts with the answer (the controller carries them;
+[core §19](design-typescript-core.md#19-questions-a-supervisor-stop-asks-the-operator)).
+Before 0.30.0 only the design-conflict handovers offered Arbitrate, so a
+question asked from another handover (a Fix that still failed) could offer the
+operator "rule on the conflicts first", which the next episode could not do.
+Since 0.30.0 every handover from Fix or Review offers Arbitrate while a design
+conflict has no ruling, required before a stop only on the conflict's own
+handovers, and the supervisor is told to offer only options the next episode
+can carry out.
 
 ## Review aligned with pr-review
 

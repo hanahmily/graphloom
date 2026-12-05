@@ -12,7 +12,8 @@ import type { Finding } from "./findings.js";
 import type { Issue as TrackedIssue } from "./issues.js";
 import { issueIdOf } from "./issues.js";
 import { clip, describeComment } from "./ocr.js";
-import type { Profile } from "./profile.js";
+import { testingGuidance, type Profile } from "./profile.js";
+import { hasTestingRules } from "./proof-rules.js";
 import type { ParsedVerdict } from "./review-common.js";
 import { MAX_PROOF_TESTS, MAX_RULING_CITES } from "./rulings.js";
 import { describeTest } from "./test-first.js";
@@ -101,9 +102,26 @@ export function arbiterInstruction(profile: Profile, args: ArbiterInputs): strin
     ...contextPrompt(args.context),
     "",
     `Test files in this repository end in ${profile.testPaths.suffixes.join(", ")}${(profile.testPaths.directories ?? []).length > 0 ? ` or live under ${profile.testPaths.directories!.join(", ")}` : ""}; the regression runner is ${profile.runner.id}. ${profile.runner.testFieldHelp}.`,
+    ...proofTestRules(profile),
     "",
     ...RESULT,
   ].join("\n");
+}
+
+/**
+ * What a proof test must follow beyond the runner: the profile's testing
+ * rules, its integration tests and its formatter, and what the controller does
+ * with each before the test counts.
+ */
+function proofTestRules(profile: Profile): string[] {
+  const guidance = testingGuidance(profile);
+  if (guidance.length === 0) return [];
+  return [
+    "",
+    ...guidance,
+    ...(profile.format !== undefined ? ["The controller runs the formatter on each proof test before it runs it; a review-stands ruling pins the formatted bytes, which the implementer adds unchanged."] : []),
+    ...(hasTestingRules(profile) ? ["An independent check reads each proof test against these rules before it runs; one that breaks a rule does not count."] : []),
+  ];
 }
 
 /** The revision: the arbiter's own session continues once with what did not verify. */

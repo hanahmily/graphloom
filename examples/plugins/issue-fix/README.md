@@ -99,6 +99,28 @@ overrides them name by name. Each version resolves only through the operator's
 each directory holding `bin/<name>`), and `graphloom check` refuses one it does not
 map, naming the mapped versions ([per-run toolchains](../../../docs/design-toolchains.md)).
 
+The repository's formatters, testing rules and integration tests (since 0.30.0)
+go in the optional `format` and `testing` sections, for example (a Go repository
+whose integration tests carry a build tag and need a database):
+
+```json
+"format": [{ "paths": ["**/*.go"], "argv": ["gofmt", "-w", "{file}"] }],
+"testing": {
+  "rules": ["Tests of database behaviour run against the repository's database, never a substitute."],
+  "integration": {
+    "names": "^TestIT",
+    "wrapper": ["sh", "-c", "start the database; export DB_URL=...; export GOFLAGS=-tags=it; \"$@\"; rc=$?; stop the database; exit $rc", "it"],
+    "convention": "Integration tests are TestIT* functions in files with the it build tag; they read the database address from DB_URL."
+  }
+}
+```
+
+The graph formats an arbiter's proof test before it runs and pins it, compares a
+pinned regression test with the change's file through the formatter, checks every
+proof test against the rules, and runs every test whose name matches `names`
+through the wrapper with the regression runner's argv appended
+([formatting, testing rules and pinned tests](../../../docs/design-issue-fix-graph.md#formatting-testing-rules-and-pinned-tests-0300)).
+
 [`../../issue-fix-banyandb-task.yaml`](../../issue-fix-banyandb-task.yaml) and
 [`../../issue-fix-graphloom-task.yaml`](../../issue-fix-graphloom-task.yaml)
 are ready to use; the GraphLoom one runs on the checkout it lives in

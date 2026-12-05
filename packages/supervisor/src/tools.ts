@@ -191,7 +191,7 @@ const ACTION_TOOLS: Record<GraphLoomSupervisorAction, ActionTool> = {
         question: {
           type: "object",
           description:
-            "A decision only the operator can make, asked as a question: the run waits for the operator's answer (resume --answer <id> --text <answer>), and the next episode starts with the question and the answer, from the run's existing state and receipts. Ask only when no other remedy remains (an offered node such as an arbiter comes first). id: [a-z][a-z0-9-]{0,31}, not an approval's id; text: self-contained, naming the options the evidence leaves (at most 2000 characters).",
+            "A decision only the operator can make, asked as a question: the run waits for the operator's answer (resume --answer <id> --text <answer>), and the next episode starts with the question and the answer, from the run's existing state and receipts. Ask only when no other remedy remains (an offered node such as an arbiter comes first). id: [a-z][a-z0-9-]{0,31}, not an approval's id; text: self-contained, naming the options the evidence leaves (at most 2000 characters). Offer only options the next episode can carry out with its remedies: it keeps this episode's offered nodes and no others, so never offer entering a node this episode was not offered.",
           properties: { id: STRING, text: STRING },
           required: ["id", "text"],
           additionalProperties: false,

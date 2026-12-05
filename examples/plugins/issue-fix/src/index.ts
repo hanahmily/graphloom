@@ -164,7 +164,10 @@ export {
 } from "./test-first.js";
 export { VERIFICATION_CONTRACT, quoteInText, type ParsedVerdict } from "./review-common.js";
 export { conflictNote, MAX_CONFLICT_NOTE } from "./issues.js";
-export { pinnedRefs, principlesRef } from "./profile.js";
+export { describeFormatters, FORMAT_COMMAND_PREFIX, formattersFor, integrationRunner, isIntegrationTest, pinnedRefs, principlesRef, testingGuidance, type FormatterEntry, type IntegrationTests, type TestingRules } from "./profile.js";
+export { FORMAT_READ_COMMAND, formatJob, formatOutcome, formatPath, formattedContent, type FormatOutcome } from "./format.js";
+export { hasTestingRules, parseProofRules, PROOF_RULES_CONTRACT, PROOF_RULES_SCHEMA, proofRulesInstruction, proofRulesJob, proofRulesProblems, proofRulesRuns, type ProofRulesVerdict } from "./proof-rules.js";
+export { pinApproval, pinDecisionAfter, type PinApproval } from "./pin-conflict.js";
 export {
   acceptedRulingSources,
   asFindingId,
@@ -179,6 +182,7 @@ export {
   MAX_RULING_CITES,
   parseArbiterResult,
   pinnedTexts,
+  proofContent,
   proofProblem,
   proofRun,
   proofTestRef,

@@ -38,6 +38,7 @@ import {
   CODING_AGENT,
   COMMAND,
   DESIGN_RULING_APPROVAL,
+  REGRESSION_TEST_APPROVAL,
   FIX_STAGE,
   LIST_ISSUE_TIMELINE,
   LIST_ISSUE_CLOSING_PULLS,
@@ -69,6 +70,9 @@ import {
 } from "./constants.js";
 import { acceptanceItems, coverageEntries, coverageFeedback, coverageFiles, coverageProblems, MAX_COVERAGE_FILES, observableCoverageFiles } from "./acceptance.js";
 import { contextCommandId, contextDocumentPaths, contextDocuments, CONTEXT_CHECK_SCRIPT, contextInline, contextPath, describeContext, MAX_CONTEXT_BYTES, readContext, type ContextDocument } from "./context.js";
+import { formatJob } from "./format.js";
+import { pinDecisionAfter } from "./pin-conflict.js";
+import { PROOF_RULES_CONTRACT, PROOF_RULES_SCHEMA, proofRulesInstruction, proofRulesJob } from "./proof-rules.js";
 import { DECISION_RECORD_SCHEMA, parseDecisionRecord, writeScopeFor, type DecisionRecord } from "./decision-record.js";
 import {
   agentRuns,
@@ -155,6 +159,8 @@ import {
   commandLabel,
   commandsFor,
   commandsInTier,
+  describeFormatters,
+  formattersFor,
   isTiered,
   type ProfileCommand,
   commandSummary,
@@ -195,6 +201,7 @@ import {
   deferredSectionLines,
   describeRuling,
   designPointCommand,
+  proofContent,
   proofResult,
   proofRun,
   proofTestRef,
@@ -224,7 +231,7 @@ import { loopCandidates } from "./loop.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.29.0";
+export const GRAPH_VERSION = "0.30.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -381,6 +388,8 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { name: RULING_CONTRACT, schema: asSchema(RULING_SCHEMA), evidenceKind: "other" },
       // The implementer's failing tests for behavioral findings, before it fixes them (test-first.ts).
       { name: REPRODUCTION_CONTRACT, schema: asSchema(REPRODUCTION_SCHEMA), evidenceKind: "other" },
+      // The independent check of an arbiter's proof tests against the profile's testing rules (proof-rules.ts).
+      { name: PROOF_RULES_CONTRACT, schema: asSchema(PROOF_RULES_SCHEMA), evidenceKind: "other" },
     ],
     // Triage, then Fix ⇄ Review, and Arbitrate, which only the supervisor enters and leaves (docs/design-issue-fix-graph.md, "The graph's topology").
     stages: [
@@ -409,6 +418,15 @@ export function definitionFor(profile: Profile): GraphDefinition {
           { name: "finding", pattern: "[FI][0-9]+", required: true, description: "The design point the blocker names (F<n> or I<n>)" },
           { name: "ruling", pattern: "implementation-stands|review-stands", required: true, description: "Which design stands" },
           { name: "note", description: "The design basis, in a sentence or two" },
+        ],
+      },
+      {
+        id: REGRESSION_TEST_APPROVAL,
+        stageId: FIX_STAGE,
+        description: "Take the change's version of a pinned regression test the change cannot keep together with the repository's checks (decline: keep the pinned bytes)",
+        inputs: [
+          { name: "finding", pattern: "[FI][0-9]+", required: true, description: "The finding whose regression test the blocker names (F<n> or I<n>)" },
+          { name: "note", description: "Why, in a sentence or two; the implementer and the pull request are told" },
         ],
       },
     ],
@@ -521,7 +539,7 @@ export function advanceFix(view: RunView): GraphDecision {
     const stage = ctx.definition.stages.find((s) => s.id === id)!;
     return stage.requirementIds.every((r) => view.receipts.some((x) => x.stageId === id && x.requirementId === r && x.valid)) && view.openAttempt?.[id] !== true;
   };
-  const work = (id: string): GraphDecision => (id === TRIAGE_STAGE ? triage(ctx, view, issue, state) : id === FIX_STAGE ? fix(ctx, view, issue, state) : review(ctx, view, issue, state));
+  const work = (id: string): GraphDecision => (id === TRIAGE_STAGE ? triage(ctx, view, issue, state) : withConflictOffer(ctx, view, id === FIX_STAGE ? fix(ctx, view, issue, state) : review(ctx, view, issue, state)));
   // A skipped issue ends here, on the evidence Triage was accepted on, and Triage is never read again.
   if (accepted(TRIAGE_STAGE)) {
     // From the accepted receipt's own evidence: a later read (a supervisor's) cannot turn a proceed into a skip.
@@ -618,6 +636,24 @@ function arbitrationOffer(conflicts: Finding[]): EntryOffer {
     reason: `${ids.length} design conflict(s) without a ruling (${ids.slice(0, 5).join(", ")}${ids.length > 5 ? ", …" : ""}): the independent arbiter rules on them; the operator is asked only when it cannot decide or the ruling cap is reached`,
     requiredBeforeStop: true,
   };
+}
+
+/**
+ * Every handover from Fix or Review offers Arbitrate while a design conflict
+ * has no ruling, not only the handovers about the conflict: a supervisor
+ * handed a failing check can still send the conflict to the arbiter, and a
+ * question it asks the operator keeps the offer for the episode that starts
+ * with the answer (the controller carries the asking episode's offers), so an
+ * answer that asks for a ruling can be carried out. The offer is required
+ * before a stop only on the conflict's own handovers.
+ */
+function withConflictOffer(ctx: Context, view: RunView, decision: GraphDecision): GraphDecision {
+  if (decision.action.type !== "supervise") return decision;
+  const spec = decision.action.supervise;
+  if ((spec.offers ?? []).some((o) => o.stageId === ARBITRATE_STAGE)) return decision;
+  const conflicts = designConflicts(ledgerOf(view, ctx.profile));
+  if (conflicts.length === 0) return decision;
+  return { ...decision, action: { type: "supervise", supervise: { ...spec, offers: [...(spec.offers ?? []), { ...arbitrationOffer(conflicts), requiredBeforeStop: false }] } } };
 }
 
 /**
@@ -742,6 +778,9 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
   }
   const record = implementerRecord(view.evidence).record;
   if (record !== undefined) {
+    // A pinned regression test the implementer cannot keep with the checks goes to the operator as an approval, not prose.
+    const pin = pinConflictStep(ctx, view, issue, state, record, implemented, implementer);
+    if (pin !== undefined) return pin;
     const stopped = notReady(record, [implemented.record.ref], "the implementer");
     if (stopped !== undefined) return stopped;
   }
@@ -1059,6 +1098,12 @@ function regressionStep(
   const states = pinned.map((f) => ({ f, t: f.reproduction!.test, s: regressionState(view.evidence, profile, f.reproduction!.test, digest) }));
   const unobserved = [...new Set(states.filter((x) => x.s.kind === "observe").map((x) => x.t.path))];
   if (unobserved.length > 0) return withPrivate(observe({ paths: unobserved }, "observe the behavioral findings' regression tests on the current change"), state);
+  // A file that differs from its pin is compared by the formatter's output (format.ts): format both first.
+  const toFormat = states.find((x) => x.s.kind === "format");
+  if (toFormat !== undefined) {
+    const content = (toFormat.s as { contents: string[] }).contents[0]!;
+    return withPrivate(dispatch(formatJob(profile, FIX_STAGE, toFormat.t.path, content), `format ${issueIdOf(toFormat.f.id)}'s regression test ${toFormat.t.path} (${content === toFormat.t.content ? "as pinned" : "as the change has it"}) with the repository's formatter, to compare them`), state);
+  }
   const toRun = states.find((x) => x.s.kind === "run");
   // A check job that failed since the implementer's last run (a checkout that could not be prepared) is not retried here.
   const failures = view.evidence.slice(lastWork(view) + 1).flatMap((e) => {
@@ -1080,10 +1125,16 @@ function regressionStep(
   const feedback = failing.map((x) => {
     const run = greenRun(view.evidence, profile, x.t, digest);
     const output = run !== undefined && !succeeded(run.command) ? `:\n${outputTail(run.command, 2_000, profile.runner.reportOutput)}` : "";
-    return `${issueIdOf(x.f.id)}'s regression test ${describeTest(x.t)}: ${(x.s as { problem: string }).problem}. Keep that file byte for byte as it failed on the reviewed change, and make it pass${output}`;
+    const keep = formattersFor(profile, x.t.path).length > 0 ? "Keep that file's tokens and values as they failed on the reviewed change (the repository's formatter may change its layout)" : "Keep that file byte for byte as it failed on the reviewed change";
+    return `${issueIdOf(x.f.id)}'s regression test ${describeTest(x.t)}: ${(x.s as { problem: string }).problem}. ${keep}, and make it pass. If the repository's checks cannot pass with it as pinned, keep the file as pinned, return status blocked and name the file and the failing check in your decision record: the operator then decides${output}`;
   });
+  // The pin and the checks cannot both hold after every correction: the operator decides, through the declared approval.
+  const differing = failing.filter((x) => (x.s as { differs?: boolean }).differs === true);
   if (state.corrections < MAX_FIX_CORRECTIONS && view.budgets.corrections > 0) {
     return implementer(implementJob(ctx, view, issue, record, feedback), "send the change back: a behavioral finding's regression test does not hold on it", { ...state, corrections: state.corrections + 1 });
+  }
+  if (differing.length > 0) {
+    return pinStop(view, differing.map((x) => x.f), `the change still does not keep the pinned regression test(s) after ${state.corrections} corrections: ${differing.map((x) => clip((x.s as { problem: string }).problem, 400)).join("; ")}`);
   }
   return supervise(
     { reason: `a behavioral finding's regression test still does not hold after ${state.corrections} corrections: ${feedback.slice(0, 3).map((f) => clip(f, 400)).join("; ")}`, evidenceRefs: view.evidence.filter((e) => e.candidateDigest === digest).map((e) => e.ref).slice(-10) },
@@ -1588,10 +1639,23 @@ function arbitrate(ctx: Context, view: RunView, issue: number, state: FixPrivate
     case "observe":
       // 4. The candidate files its code citations name, in one read-only observation.
       return withPrivate(observe({ paths: judged.paths }, `observe the candidate lines the arbiter's ruling on ${issueIdOf(point.id)} cites`), state);
-    case "proofs": {
-      // 5. One read-only checkout job per proof test, the test added to a checkout of the candidate.
+    case "format": {
+      // 5a. The profile's formatter on each proof test, so the bytes that run are the bytes a ruling pins.
       const t = judged.tests[0]!;
-      return withPrivate(dispatch(proofJob(profile, t), `run the arbiter's proof test ${t.name} (${t.path}) in a checkout of the candidate, expecting it to ${t.expect}`), state);
+      return withPrivate(dispatch(formatJob(profile, ARBITRATE_STAGE, t.path, t.content), `format the arbiter's proof test ${t.name} (${t.path}) with the repository's formatter before it runs`), state);
+    }
+    case "rules":
+      // 5b. An independent check of the proof tests against the repository's testing rules.
+      return dispatchAgent(
+        view,
+        proofRulesJob(profile, proofRulesInstruction(profile, judged.tests.map((t) => ({ ...t, content: proofContent(view.evidence, profile, t) })))),
+        `check the arbiter's proof test(s) against the repository's testing rules (${harnessName(profile.roles.verifier)}, read-only)`,
+        state,
+      );
+    case "proofs": {
+      // 5. One read-only checkout job per proof test, the test (formatted) added to a checkout of the candidate.
+      const t = judged.tests[0]!;
+      return withPrivate(dispatch(proofJob(profile, t, proofContent(view.evidence, profile, t)), `run the arbiter's proof test ${t.name} (${t.path}) in a checkout of the candidate, expecting it to ${t.expect}`), state);
     }
     case "problems": {
       // 6. One revision, continuing the arbiter's own session; a second failure goes to the operator.
@@ -1703,15 +1767,15 @@ function arbiterSession(view: RunView, attempt: number): string | undefined {
   return sessions.at(-1)?.operationId;
 }
 
-/** A proof test's run: the profile's regression runner on the named test, in a prepared checkout of the candidate with the test added. */
-function proofJob(profile: Profile, t: ProofTest): JobSpec {
+/** A proof test's run: the profile's regression runner on the named test, in a prepared checkout of the candidate with the test added (`content`, formatted). */
+function proofJob(profile: Profile, t: ProofTest, content: string): JobSpec {
   return {
     stageId: ARBITRATE_STAGE,
     kind: "command",
     purpose: "check",
     readOnly: true,
     instruction: `Proof test ${t.name}`,
-    checkout: { from: "candidate", write: [{ path: t.path, content: t.content }] },
+    checkout: { from: "candidate", write: [{ path: t.path, content }] },
     input: { commands: [{ id: COMMAND.proof, argv: profile.runner.argv(proofTestRef(profile, t)), timeoutMs: profile.regressionTimeoutMs }] },
   };
 }
@@ -1938,7 +2002,7 @@ function reentryFeedback(ctx: Context, view: RunView): FeedbackItem[] {
     const text = tracked ? describeFinding(f, current).replace(/^(I\d+) /, `$1 [${label}] `) : describeFinding(f, current);
     const awaiting = tracked && s === "fixed" ? { awaiting: true } : {};
     if (f.reproduction === undefined) return { text, ...awaiting };
-    const note = testFirstNote(f.reproduction.test, f.reproduction.by);
+    const note = testFirstNote(ctx.profile, f.reproduction.test, f.reproduction.by);
     return { text: `${text} ${note.text}`, ...awaiting, ...(note.attachment !== undefined ? { attachment: { label: `${issueIdOf(f.id)}'s regression test`, ...note.attachment } } : {}) };
   };
   // The implementer's last pass left the candidate byte-identical while the
@@ -1962,9 +2026,12 @@ function reentryFeedback(ctx: Context, view: RunView): FeedbackItem[] {
 const items = (texts: readonly string[]): FeedbackItem[] => texts.map((text) => ({ text }));
 
 /** Test-first, for the implementer: the regression test that failed on the reviewed change goes into the change unchanged and must pass. */
-function testFirstNote(t: FindingTest, by: string): { text: string; attachment?: { path: string; content: string } } {
+function testFirstNote(profile: Profile, t: FindingTest, by: string): { text: string; attachment?: { path: string; content: string } } {
+  const formatted = formattersFor(profile, t.path).length > 0;
   const whose = by === "implementer" ? "your test" : `the proof test of design ruling ${by}`;
-  const text = `Test-first: its regression test is ${whose} ${describeTest(t)}, which failed by assertion on the reviewed change. Add that file to your change byte for byte, do not edit it, and fix the code so it passes; the controller checks its bytes and runs it on your change.`;
+  const text = formatted
+    ? `Test-first: its regression test is ${whose} ${describeTest(t)}, which failed by assertion on the reviewed change. Add that file to your change; only the repository's formatter (${describeFormatters(formattersFor(profile, t.path))}) may change it, never a token or a value, and fix the code so it passes; the controller compares it with the pinned file through that formatter and runs it on your change.`
+    : `Test-first: its regression test is ${whose} ${describeTest(t)}, which failed by assertion on the reviewed change. Add that file to your change byte for byte, do not edit it, and fix the code so it passes; the controller checks its bytes and runs it on your change.`;
   // The implementer's own test is in its session; a long one is not repeated, a ruling's always is (inline, or as a file when the assignment is fitted).
   if (by !== "implementer" || t.content.length <= 12_000) return { text, attachment: { path: t.path, content: t.content } };
   return { text: `${text} Use the file exactly as you returned it.` };
@@ -1983,6 +2050,76 @@ function notReady(record: DecisionRecord, refs: string[], who: string): GraphDec
   const reason = record.status === "blocked" ? "needs maintainer decision" : "cannot reproduce";
   const question = record.draftComment?.trim() || record.openQuestions[0] || record.summary;
   return stop({ reason, blocker: question.slice(0, 1_000), evidenceRefs: refs, retryable: false }, `${who} returned ${record.status}: ${record.summary.slice(0, 200)}`);
+}
+
+/**
+ * A pinned regression test the implementer cannot keep together with the
+ * repository's checks (pin-conflict.ts): after the operator's decision the
+ * implementer continues with it (a decline's reason, or the approval when its
+ * record still says blocked); a blocked record that names a pinned test's file
+ * stops for the operator's `regression-test` decision instead of a prose
+ * question, the file observed first so an approval has the bytes to take.
+ * Undefined when no pinned test is in question.
+ */
+function pinConflictStep(
+  ctx: Context,
+  view: RunView,
+  issue: number,
+  state: FixPrivateState,
+  record: DecisionRecord,
+  implemented: AgentRun,
+  implementer: (job: AgentJob, summary: string, next: FixPrivateState) => GraphDecision,
+): GraphDecision | undefined {
+  const { profile } = ctx;
+  const ledger = ledgerOf(view, profile);
+  const pinned = ledger.findings.filter((f) => f.reproduction !== undefined && (f.state === "confirmed" || f.state === "fixed"));
+  if (pinned.length === 0) return undefined;
+  const decided = pinDecisionAfter(view.evidence, indexOf(view, implemented.record));
+  if (decided !== undefined) {
+    if (decided.decision === "approve") {
+      const f = pinned.find((x) => x.id === decided.finding);
+      if (f === undefined || f.reproduction?.approved?.ref !== decided.record.ref) {
+        const named = decided.finding !== undefined ? issueIdOf(decided.finding) : "no finding";
+        return pinStop(view, pinned, `the operator's ${REGRESSION_TEST_APPROVAL} approval names ${named}, which is not a pinned regression test whose file the graph observed (pinned: ${pinned.map((x) => issueIdOf(x.id)).join(", ")})`, undefined, [decided.record.ref]);
+      }
+      // Approved and already ready: the checks below take the approved bytes.
+      if (record.status === "ready") return undefined;
+      const feedback = [`The operator (${decided.operator}) approved your version of ${f.reproduction!.test.path} as ${issueIdOf(f.id)}'s regression test${decided.note !== undefined ? `: ${decided.note}` : ""}. Keep that file as it is now; it must still pass. Finish the change and return status ready.`];
+      return implementer(implementJob(ctx, view, issue, record, feedback), `continue the implementation with the operator's approval of ${issueIdOf(f.id)}'s regression test`, state);
+    }
+    const feedback = [
+      `The operator (${decided.operator}) keeps the pinned regression test(s) ${pinned.map((f) => `${issueIdOf(f.id)} (${f.reproduction!.test.path})`).join(", ")} as pinned${decided.reason !== undefined ? `: ${decided.reason}` : "."} Keep their tokens and values, satisfy the repository's checks as the operator says, and return status ready.`,
+    ];
+    return implementer(implementJob(ctx, view, issue, record, feedback), "continue the implementation with the operator's decline: the pinned regression test stands", state);
+  }
+  if (record.status !== "blocked") return undefined;
+  const said = [record.summary, record.draftComment ?? "", ...record.openQuestions].join("\n");
+  const named = pinned.filter((f) => said.includes(f.reproduction!.test.path));
+  if (named.length === 0) return undefined;
+  const digest = view.candidateDigest;
+  const unread = named.map((f) => f.reproduction!.test.path).filter((p) => digest === undefined || latestFile(view.evidence, p, digest) === undefined);
+  if (unread.length > 0 && digest !== undefined) return withPrivate(observe({ paths: [...new Set(unread)] }, "observe the pinned regression test(s) the implementer cannot keep, before asking the operator"), state);
+  const question = record.draftComment?.trim() || record.openQuestions[0] || record.summary;
+  return pinStop(view, named, "the implementer cannot keep the pinned regression test(s) together with the repository's checks", question, [implemented.record.ref]);
+}
+
+/**
+ * The run waits for the operator's `regression-test` decision: a final stop
+ * whose blocker names the tests and the two commands that answer it, the
+ * commands first so a bounded view keeps them.
+ */
+function pinStop(view: RunView, findings: Finding[], why: string, question?: string, refs: string[] = []): GraphDecision {
+  const resume = view.resumeCommand ?? `graphloom resume ${view.runId}`;
+  const first = findings[0]!;
+  const tests = findings.map((f) => `${issueIdOf(f.id)}: ${describeTest(f.reproduction!.test)}${f.reproduction!.by !== "implementer" ? `, the proof test of design ruling ${f.reproduction!.by}` : ""}`);
+  const blocker = [
+    `${clip(why, 600)}.`,
+    `Take the change's version of the file as the regression test (it must still pass): ${resume} --approve ${REGRESSION_TEST_APPROVAL} --input finding=${issueIdOf(first.id)} --input note="…"`,
+    `Or keep the pinned bytes, and tell the implementer how to satisfy the checks: ${resume} --decline ${REGRESSION_TEST_APPROVAL} --reason "…"`,
+    `Pinned: ${tests.join("; ")}`,
+    ...(question !== undefined && question.trim() !== "" ? [`The implementer: ${clip(question, 1_000)}`] : []),
+  ].join("\n");
+  return stop({ reason: "regression test pin needs the operator", blocker, evidenceRefs: refs, retryable: false }, `wait for the operator's decision on the pinned regression test of ${issueIdOf(first.id)}`);
 }
 
 /** RED's checkout did not even run the named test: a reason to ask for a revert patch, not a generic correction. */

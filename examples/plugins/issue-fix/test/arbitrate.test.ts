@@ -26,6 +26,8 @@ import {
   designConflicts,
   emptyIssueTable,
   findingLedger,
+  formatPath,
+  formattersFor,
   GRAPH_VERSION,
   issueFileJson,
   needsReproduction,
@@ -37,6 +39,7 @@ import {
   pinnedTexts,
   pullRequestDescription,
   shippedProfile,
+  testingGuidance,
   validatorById,
   writtenJson,
   type ArbiterResult,
@@ -98,7 +101,7 @@ type Reply = { output: unknown; status?: string; files?: Record<string, string>;
 interface IssueFile {
   issues: Array<Record<string, unknown> & { id: string; status: string; history: object[] }>;
 }
-type Supervisor = (input: { trigger: "supervise" | "settled"; reason: string; view: RunView }) => GraphDecision["action"] | "return";
+type Supervisor = (input: { trigger: "supervise" | "settled"; reason: string; view: RunView; offers?: SuperviseSpec["offers"] }) => GraphDecision["action"] | "return";
 
 interface Scenario {
   results: Record<string, Reply[]>;
@@ -116,6 +119,10 @@ interface Scenario {
   maxSteps?: number;
   /** `RunView.resumeCommand`, as the controller gives it for a run its launcher manages. */
   resumeCommand?: string;
+  /** What the profile's formatter makes of a file (pin-format-* commands); `undefined` from it fails the formatter. */
+  format?: (text: string) => string | undefined;
+  /** The operator's answers to a stop for a pinned regression test, in order. */
+  pinApprovals?: Array<{ decision: "approve" | "decline"; inputs?: Record<string, string>; reason?: string }>;
 }
 
 const digestOf = (files: Record<string, string>): string => {
@@ -135,12 +142,13 @@ function simulate(s: Scenario) {
   const sessions: AgentSessionView[] = [];
   const jobs: JobSpec[] = [];
   const decisions: GraphDecision[] = [];
-  const supervised: Array<{ trigger: string; reason: string }> = [];
+  const supervised: Array<{ trigger: string; reason: string; offers?: SuperviseSpec["offers"] }> = [];
   const files: Record<string, string> = { ...BASE_FILES };
   const used: Record<string, number> = {};
   const attempts: Record<string, number> = {};
   const openAttempt: Record<string, boolean> = {};
   const approvals = [...(s.approvals ?? [])];
+  const pinApprovals = [...(s.pinApprovals ?? [])];
   const supervisor = [...(s.supervisor ?? [])];
   let pathVisits: StageAttempt[] = [{ stageId: "fix", attempt: 1 }];
   attempts.fix = 1;
@@ -215,12 +223,12 @@ function simulate(s: Scenario) {
       current = pathVisits.at(-1)!;
     }
   };
-  const ask = (trigger: "supervise" | "settled", reason: string, view: RunView): void => {
-    supervised.push({ trigger, reason });
+  const ask = (trigger: "supervise" | "settled", reason: string, view: RunView, offers?: SuperviseSpec["offers"]): void => {
+    supervised.push({ trigger, reason, ...(offers !== undefined ? { offers } : {}) });
     for (;;) {
       const step = supervisor.shift();
       if (step === undefined) throw new Error(`the supervisor has no decision for ${trigger}: ${reason}`);
-      const action = step({ trigger, reason, view });
+      const action = step({ trigger, reason, view, ...(offers !== undefined ? { offers } : {}) });
       if (action === "return") return;
       if (action.type === "enter") {
         if (side !== undefined) throw new Error("enter while a side visit is open");
@@ -312,10 +320,20 @@ function simulate(s: Scenario) {
       const written = "write" in checkout && checkout.write !== undefined ? checkout.write.map((w) => ({ path: w.path, digest: `sha256:${createHash("sha256").update(w.content, "utf8").digest("hex")}`, bytes: Buffer.byteLength(w.content) })) : undefined;
       const green = checkout.from === "candidate" && input.commands!.some((c) => c.id === "regression");
       if (green) candidates += 1;
+      let formatted = "write" in checkout && checkout.write !== undefined ? checkout.write[0]?.content : undefined;
       for (const c of input.commands!) {
         let exitCode = 0;
         let text: string | undefined;
-        if (c.id === "regression") {
+        if (c.id === "pin-format-read") {
+          text = formatted ?? "";
+        } else if (c.id.startsWith("pin-format-")) {
+          const out = s.format !== undefined && formatted !== undefined ? s.format(formatted) : formatted;
+          if (out === undefined) {
+            push("command", { command: { id: c.id, argv: c.argv, exitCode: 2, stdoutTail: "", stderrTail: "syntax error" }, checkout: { from: checkout.from, base: "base-sha", commit: `c-${op}`, paths: changed, prepared: true, mutations: [], phase: "run", ...(written !== undefined ? { written } : {}) } }, job, op);
+            break;
+          }
+          formatted = out;
+        } else if (c.id === "regression") {
           const fails = checkout.from === "base" || (s.greenFails ?? []).includes(candidates);
           text = report(TEST, fails ? "fail" : "pass");
           exitCode = fails ? 1 : 0;
@@ -405,7 +423,11 @@ function simulate(s: Scenario) {
       if (action.reenter.stageId !== tail && !definition.edges!.some((e) => e.from === tail && e.to === action.reenter.stageId)) throw new Error(`undeclared edge ${tail} → ${action.reenter.stageId}`);
       reenter(action.reenter.stageId);
     } else if (action.type === "supervise") {
-      ask("supervise", action.supervise.reason, v);
+      ask("supervise", action.supervise.reason, v, action.supervise.offers);
+    } else if (action.type === "stop" && action.stop.reason === "regression test pin needs the operator" && pinApprovals.length > 0) {
+      const a = pinApprovals.shift()!;
+      generation += 1;
+      push("other", { type: "operator-approval", approvalId: "regression-test", decision: a.decision, files: [], ...(a.inputs !== undefined ? { inputs: a.inputs } : {}), ...(a.reason !== undefined ? { reason: a.reason } : {}), operator: "maintainer", at: "t", generation }, undefined, "op-pin-approval", false);
     } else if (action.type === "stop" && action.stop.reason === "design ruling needs the operator" && approvals.length > 0) {
       const a = approvals.shift()!;
       generation += 1;
@@ -458,6 +480,16 @@ describe("issue-fix 0.17.0 topology", () => {
           { name: "note", description: "The design basis, in a sentence or two" },
         ],
       },
+      // 0.30.0: a pinned regression test the change cannot keep together with the repository's checks.
+      {
+        id: "regression-test",
+        stageId: "fix",
+        description: "Take the change's version of a pinned regression test the change cannot keep together with the repository's checks (decline: keep the pinned bytes)",
+        inputs: [
+          { name: "finding", pattern: "[FI][0-9]+", required: true, description: "The finding whose regression test the blocker names (F<n> or I<n>)" },
+          { name: "note", description: "Why, in a sentence or two; the implementer and the pull request are told" },
+        ],
+      },
     ]);
     expect(d.resultContracts!.map((c) => [c.name, c.evidenceKind])).toEqual([
       // 0.20.0: only anchors Triage's receipt to its last read.
@@ -468,6 +500,8 @@ describe("issue-fix 0.17.0 topology", () => {
       ["design-ruling-v1", "other"],
       // 0.18.0: the implementer's failing tests for behavioral findings, before it fixes them.
       ["finding-reproduction-v1", "other"],
+      // 0.30.0: the independent check of an arbiter's proof tests against the profile's testing rules.
+      ["proof-rules-v1", "other"],
     ]);
     expect(d.requirements.find((r) => r.id === "code-review")!.prerequisiteRequirementIds).toEqual(["design-ruling"]);
     expect(d.defaultValidators.filter((b) => ["code-review", "design-ruling"].includes(b.requirementId))).toEqual([
@@ -1184,5 +1218,196 @@ describe("behavioral findings are fixed test-first (0.18.0)", () => {
     expect(() => simulate(scenario({ reproductions: [{ output: { reproductions: [] } }], fixes: [] }))).toThrow(
       /no usable test-first reproduction for I1 after 2 reproduction job\(s\) on the reviewed change: no entry for I1/,
     );
+  });
+});
+
+describe("formatting, testing rules and pinned tests (0.30.0)", () => {
+  // A synthetic formatter: two or more spaces inside a line become one, as a layout-only formatter would align or unalign fields.
+  const tidy = (text: string): string => text.replace(/([^\s]) {2,}/g, "$1 ");
+  const FORMATTED_PROFILE = { ...(BANYANDB as object), format: [{ paths: ["**/*.go"], argv: ["gofmt", "-w", "{file}"] }] };
+  const RULES = ["Tests of storage behaviour run against the repository's real storage engine, never a substitute."];
+  const RULED_PROFILE = { ...FORMATTED_PROFILE, testing: { rules: RULES } };
+  const PROOF_TEXT = 'package timestamp\n\nimport "testing"\n\nfunc TestArbiterRunning(t *testing.T) {\n\tgot  :=  Status(generatedLimit,  true)\n\tif got != "running" {\n\t\tt.Fatal(got)\n\t}\n}\n';
+  const PROOF = { path: "pkg/timestamp/arbiter_running_test.go", name: "TestArbiterRunning", content: PROOF_TEXT, expect: "fail" as const, shows: "Status at the limit while running is wrong." };
+  const BEHAVIORAL = verdict("F1", "confirmed", { behavioral: true });
+  const NOT_FAILING = { reproductions: [{ finding: "I1", outcome: "reproduced", test: { path: "pkg/timestamp/try_test.go", name: "TestTry", content: "package timestamp\n" }, attempt: "tried", observed: "it passes" }] };
+  const FIX_AGAIN = `${FIXED}// tells running apart at the limit\n`;
+  /** Round 1 confirms F1, behavioral; the implementer's test does not fail; the arbiter rules review-stands with a proof test. */
+  const scenario = (extra: { fixes: Reply[]; arbiter?: Reply[]; rules?: Reply[] } & Partial<Scenario>): Scenario => {
+    const { fixes, arbiter, rules, ...rest } = extra;
+    return {
+      profile: FORMATTED_PROFILE,
+      format: tidy,
+      results: {
+        "decision-record-v2": [...PLAN_AND_FIX(), { output: RECORD }, ...fixes],
+        "code-review-v3": [{ output: pass([FINDING]) }, { output: pass([], [["F1", "still_present"]]) }, { output: pass([], [["I1", "resolved"]]) }],
+        "finding-verification-v2": [{ output: { verdicts: [BEHAVIORAL] } }],
+        "finding-reproduction-v1": [{ output: NOT_FAILING }],
+        "design-ruling-v1": arbiter ?? [{ output: ruling({ ruling: "review-stands", proofTests: [PROOF] }) }],
+        ...(rules !== undefined ? { "proof-rules-v1": rules } : {}),
+      },
+      findingTests: { TestTry: { red: "pass" } },
+      proofs: { [PROOF.name]: "fail" },
+      supervisor: [enter, back, leaveTo("fix"), back],
+      ...rest,
+    };
+  };
+  const formatJobs = (jobs: JobSpec[]) => jobs.filter((j) => (j.input as { commands?: Array<{ id: string }> }).commands?.[0]?.id.startsWith("pin-format-"));
+  const proofJobs = (jobs: JobSpec[]) => jobs.filter((j) => (j.input as { commands?: Array<{ id: string }> }).commands?.[0]?.id === "proof-test");
+
+  it("checks the format and testing fields and wraps an integration test's runs", () => {
+    const p = parseProfile({ ...(BANYANDB as object), format: [{ paths: ["**/*.go"], argv: ["gofmt", "-w", "{file}"] }], testing: { rules: RULES, integration: { names: "^TestIT", wrapper: ["sh", "-c", 'start-db; "$@"', "it"], convention: "Integration tests carry the it build tag." } } });
+    expect(p.testingRules).toEqual(RULES);
+    expect(formattersFor(p, "pkg/a/b_test.go")).toHaveLength(1);
+    expect(formattersFor(p, "ui/a.ts")).toEqual([]);
+    const plain = PROFILE.runner.argv({ package: "./pkg/a", name: "TestITStore" });
+    expect(p.runner.argv({ package: "./pkg/a", name: "TestITStore" })).toEqual(["sh", "-c", 'start-db; "$@"', "it", ...plain]);
+    expect(p.runner.argv({ package: "./pkg/a", name: "TestStore" })).toEqual(PROFILE.runner.argv({ package: "./pkg/a", name: "TestStore" }));
+    expect(PROFILE.testingRules).toEqual([]);
+    expect(testingGuidance(PROFILE)).toEqual([]);
+    const bad = (over: object) => () => parseProfile({ ...(BANYANDB as object), ...over });
+    expect(bad({ format: [] })).toThrow(/format must list 1 to 16 formatters/);
+    expect(bad({ format: [{ paths: ["**/*.go"], argv: ["gofmt", "-w"] }] })).toThrow(/must name the file to format as \{file\}/);
+    expect(bad({ format: [{ paths: ["../x.go"], argv: ["f", "{file}"] }] })).toThrow(/must be repository-relative/);
+    expect(bad({ format: [{ paths: ["*.go"], argv: ["f", "{file}"], when: "x" }] })).toThrow(/format\[0\]\.when is not a formatter field/);
+    expect(bad({ testing: { rules: [""] } })).toThrow(/testing.rules must be a list/);
+    expect(bad({ testing: { style: [] } })).toThrow(/testing.style is not a testing field/);
+    expect(bad({ testing: { integration: { names: "(", wrapper: ["sh"], convention: "c" } } })).toThrow(/is not a regular expression/);
+    expect(bad({ testing: { integration: { names: "^TestIT", wrapper: [], convention: "c" } } })).toThrow(/testing.integration.wrapper/);
+    expect(bad({ testing: { integration: { names: "^TestIT", wrapper: ["sh"] } } })).toThrow(/testing.integration.convention is required/);
+    expect(bad({ commands: [{ id: "pin-format-x", argv: ["true"], requirement: "builds" }] })).toThrow(/is reserved/);
+  });
+
+  it("formats the arbiter's proof test before it runs, and pins the formatted bytes", () => {
+    const formattedProof = tidy(PROOF_TEXT);
+    const sim = simulate(scenario({ fixes: [{ output: RECORD, files: { [PROOF.path]: formattedProof, [SCHEDULER]: FIX_AGAIN } }] }));
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const [fmt] = formatJobs(sim.jobs);
+    const [proof] = proofJobs(sim.jobs);
+    expect(fmt).toMatchObject({ stageId: "arbitrate", kind: "command", readOnly: true, checkout: { from: "candidate", write: [{ path: formatPath(PROOF.path, PROOF_TEXT), content: PROOF_TEXT }] } });
+    expect((fmt!.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv).toEqual(["gofmt", "-w", formatPath(PROOF.path, PROOF_TEXT)]);
+    expect(sim.jobs.indexOf(fmt!)).toBeLessThan(sim.jobs.indexOf(proof!));
+    expect(proof!.checkout).toEqual({ from: "candidate", write: [{ path: PROOF.path, content: formattedProof }] });
+    expect(sim.ledger.findings[0]).toMatchObject({ state: "fixed", reproduction: { by: "R1", test: { path: PROOF.path, content: formattedProof } } });
+    const arbiter = arbiterJobs(sim.jobs)[0]!;
+    expect(assignmentOf(arbiter)).toContain("- Formatting: write every file as the repository's formatter leaves it (`gofmt -w {file}` for **/*.go)");
+    expect(assignmentOf(arbiter)).toContain("a review-stands ruling pins the formatted bytes");
+    const works = sim.jobs.filter((j) => j.purpose === "work");
+    expect(assignmentOf(works.at(-1)!)).toContain("only the repository's formatter (`gofmt -w {file}`) may change it, never a token or a value");
+  });
+
+  it("holds a pinned test that differs only in formatting, and sends back a token change", () => {
+    // The implementer's version of the proof test re-aligns it; the formatter leaves both the same.
+    const realigned = tidy(PROOF_TEXT).replace("got := Status", "got    := Status");
+    const held = simulate(scenario({ fixes: [{ output: RECORD, files: { [PROOF.path]: realigned, [SCHEDULER]: FIX_AGAIN } }] }));
+    expect(held.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(held.jobs.filter((j) => j.purpose === "work")).toHaveLength(3);
+    expect(formatJobs(held.jobs).filter((j) => j.stageId === "fix").map((j) => (j.checkout as { write: Array<{ content: string }> }).write[0]!.content)).toEqual([realigned]);
+    // A changed value is not formatting: the change goes back, naming the first differing line.
+    const changed = tidy(PROOF_TEXT).replace('!= "running"', '!= "timed out"');
+    const back = simulate(scenario({ fixes: [{ output: RECORD, files: { [PROOF.path]: changed, [SCHEDULER]: FIX_AGAIN } }, { output: RECORD, files: { [PROOF.path]: tidy(PROOF_TEXT) } }] }));
+    expect(back.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const works = back.jobs.filter((j) => j.purpose === "work");
+    expect(assignmentOf(works.at(-1)!)).toContain("differs from the bytes that failed on the reviewed change beyond formatting: `gofmt -w {file}` leaves the two different (first at line 7)");
+    expect(assignmentOf(works.at(-1)!)).toContain("Keep that file's tokens and values as they failed on the reviewed change");
+  });
+
+  it("compares exact bytes when the profile declares no formatter, and says how to allow formatting", () => {
+    const realigned = PROOF_TEXT.replace("got  :=", "got :=");
+    const sim = simulate(scenario({ profile: BANYANDB, fixes: [{ output: RECORD, files: { [PROOF.path]: realigned, [SCHEDULER]: FIX_AGAIN } }, { output: RECORD, files: { [PROOF.path]: PROOF_TEXT } }] }));
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(formatJobs(sim.jobs)).toEqual([]);
+    const works = sim.jobs.filter((j) => j.purpose === "work");
+    expect(assignmentOf(works.at(-1)!)).toContain("The profile declares no formatter for it (`format`), so even a whitespace change counts: restore the pinned bytes");
+  });
+
+  it("raises the regression-test approval when the implementer cannot keep a pinned test with the checks, and takes the operator's approval", () => {
+    const pinned = tidy(PROOF_TEXT);
+    const mine = pinned.replace("t.Fatal(got)", 't.Fatalf("got %s", got)');
+    const blocked: DecisionRecord = { ...RECORD, status: "blocked", summary: `Blocked: ${PROOF.path} as pinned fails the linter.`, draftComment: `May ${PROOF.path} use Fatalf, as the linter requires?` };
+    const sim = simulate(
+      scenario({
+        fixes: [{ output: blocked, files: { [PROOF.path]: mine, [SCHEDULER]: FIX_AGAIN } }, { output: RECORD }],
+        pinApprovals: [{ decision: "approve", inputs: { finding: "I1", note: "the linter's rule wins" } }],
+        resumeCommand: "graphloom hub resume s-1",
+      }),
+    );
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const stop = sim.decisions.find((d) => d.action.type === "stop" && d.action.stop.reason === "regression test pin needs the operator")!;
+    const blocker = (stop.action as { stop: { blocker: string; retryable: boolean } }).stop;
+    expect(blocker.retryable).toBe(false);
+    expect(blocker.blocker).toContain('graphloom hub resume s-1 --approve regression-test --input finding=I1 --input note="…"');
+    expect(blocker.blocker).toContain('graphloom hub resume s-1 --decline regression-test --reason "…"');
+    expect(blocker.blocker).toContain(`The implementer: May ${PROOF.path} use Fatalf`);
+    const works = sim.jobs.filter((j) => j.purpose === "work");
+    expect(assignmentOf(works.at(-1)!)).toContain(`The operator (maintainer) approved your version of ${PROOF.path} as I1's regression test: the linter's rule wins.`);
+    expect(sim.ledger.findings[0]).toMatchObject({ state: "fixed", reproduction: { test: { content: mine }, approved: { operator: "maintainer" } } });
+    expect(sim.body).toContain("The operator (maintainer) approved the change's version of the file in place of the pinned bytes: the linter's rule wins.");
+  });
+
+  it("hands the operator's decline to the implementer: the pinned bytes stand", () => {
+    const pinned = tidy(PROOF_TEXT);
+    const mine = pinned.replace("t.Fatal(got)", 't.Fatalf("got %s", got)');
+    const blocked: DecisionRecord = { ...RECORD, status: "blocked", summary: `Blocked: ${PROOF.path} as pinned fails the linter.` };
+    const sim = simulate(
+      scenario({
+        fixes: [{ output: blocked, files: { [PROOF.path]: mine, [SCHEDULER]: FIX_AGAIN } }, { output: RECORD, files: { [PROOF.path]: pinned } }],
+        pinApprovals: [{ decision: "decline", reason: "keep the test; exclude nothing, fix the linter finding in production code" }],
+      }),
+    );
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const works = sim.jobs.filter((j) => j.purpose === "work");
+    expect(assignmentOf(works.at(-1)!)).toContain(`The operator (maintainer) keeps the pinned regression test(s) I1 (${PROOF.path}) as pinned: keep the test; exclude nothing`);
+    expect(sim.ledger.findings[0]).toMatchObject({ state: "fixed", reproduction: { test: { content: pinned } } });
+  });
+
+  it("checks proof tests against the profile's testing rules before they run; a breach goes back to the arbiter", () => {
+    const breach = { output: { tests: [{ path: PROOF.path, complies: false, rule: RULES[0], why: "It shells out to another engine." }] } };
+    const ok = { output: { tests: [{ path: PROOF.path, complies: true, rule: "", why: "It runs against the real engine." }] } };
+    const formattedProof = tidy(PROOF_TEXT);
+    const sim = simulate(
+      scenario({
+        profile: RULED_PROFILE,
+        arbiter: [{ output: ruling({ ruling: "review-stands", proofTests: [PROOF] }) }, { output: ruling({ ruling: "review-stands", proofTests: [PROOF] }) }],
+        rules: [breach, ok],
+        fixes: [{ output: RECORD, files: { [PROOF.path]: formattedProof, [SCHEDULER]: FIX_AGAIN } }],
+      }),
+    );
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const [first, revision] = arbiterJobs(sim.jobs).filter((j) => j.resultSchema === "design-ruling-v1");
+    expect(assignmentOf(first!)).toContain("The repository's testing rules, which every test you write follows:");
+    expect(assignmentOf(first!)).toContain(`- ${RULES[0]}`);
+    expect(assignmentOf(first!)).toContain("An independent check reads each proof test against these rules before it runs");
+    expect(assignmentOf(revision!)).toContain(`proof test TestArbiterRunning (${PROOF.path}) breaks the repository's testing rule "${RULES[0]}": It shells out to another engine.`);
+    const checks = sim.jobs.filter((j) => j.resultSchema === "proof-rules-v1");
+    expect(checks).toHaveLength(2);
+    expect(checks[0]).toMatchObject({ stageId: "arbitrate", purpose: "verify", readOnly: true, input: { harness: "claude-code" } });
+    expect(assignmentOf(checks[0]!)).toContain(formattedProof.split("\n")[5]!);
+    // The proof test ran only after the check passed.
+    expect(sim.jobs.indexOf(proofJobs(sim.jobs)[0]!)).toBeGreaterThan(sim.jobs.indexOf(checks[1]!));
+    const works = sim.jobs.filter((j) => j.purpose === "work");
+    expect(assignmentOf(works[0]!)).toContain(`- ${RULES[0]}`);
+  });
+
+  it("offers Arbitrate on every Fix handover while a design conflict has no ruling, required only on the conflict's own", () => {
+    const seen: Array<{ reason: string; offers?: SuperviseSpec["offers"] }> = [];
+    const capture: Supervisor = ({ reason, offers }) => {
+      seen.push({ reason, ...(offers !== undefined ? { offers } : {}) });
+      throw new Error("captured");
+    };
+    expect(() =>
+      simulate({
+        results: {
+          "decision-record-v2": [...PLAN_AND_FIX(), { output: RECORD, files: { [SCHEDULER]: FIX_AGAIN } }],
+          "code-review-v3": [{ output: pass([FINDING]) }, { output: pass([], [["F1", "still_present"]]) }],
+          "finding-verification-v2": [{ output: { verdicts: [BEHAVIORAL] } }],
+          "finding-reproduction-v1": [{ output: { reproductions: [{ finding: "I1", outcome: "cannot-reproduce", test: { path: "", name: "", content: "" }, attempt: "needs the real engine", observed: "no engine here" }] } }],
+        },
+        greenFails: Array.from({ length: 30 }, (_, i) => i + 2),
+        supervisor: [capture],
+      }),
+    ).toThrow("captured");
+    expect(seen[0]!.reason).toMatch(/^Fix still fails after \d+ corrections/);
+    expect(seen[0]!.offers).toEqual([{ stageId: "arbitrate", reason: expect.stringContaining("1 design conflict(s) without a ruling (I1)"), requiredBeforeStop: false }]);
   });
 });
