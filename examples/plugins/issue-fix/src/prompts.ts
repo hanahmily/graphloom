@@ -10,6 +10,7 @@ import { writeScopeFor } from "./decision-record.js";
 import type { Issue, IssueComment } from "./evidence.js";
 import { checkCommands, commandLabel, contextRefs, commandsFor, commandSummary, commandTier, enforcedProtectedPaths, finalCommands, issueRef, listAnd, type CommandTier, type Profile, type ProfileCommand } from "./profile.js";
 import { ISSUES_DIR, ISSUES_FILE, ISSUES_MARKDOWN } from "./issues.js";
+import { filesBlock } from "./fit-assignment.js";
 
 export const MAX_SNAPSHOT_CHARS = 200_000;
 
@@ -103,11 +104,12 @@ function notes(profile: Profile): string[] {
 }
 
 /** The plan went back to the planner: the code review's confirmed findings, after the supervisor re-entered Fix. */
-export function planRevisionInstruction(profile: Profile, args: { issue: number; feedback: string[]; changed: boolean }): string {
+export function planRevisionInstruction(profile: Profile, args: { issue: number; feedback: string[]; changed: boolean; files?: string[] }): string {
   return [
     `Revise your plan for ${issueRef(profile, args.issue)}. Do not modify any file.`,
     ...(args.changed ? ["The working tree holds your previous change; plan what to change in it."] : []),
     "",
+    ...filesBlock(args.files ?? []),
     ...args.feedback.map((f) => `- ${f}`),
     "",
     "Read the code again where a finding needs it. A finding you disagree with is answered in the basis of the decision it concerns, with the evidence.",
@@ -166,21 +168,35 @@ export function issuesProtocol(): string {
 }
 
 /** The design rulings the fixer is held to: a review-stands ruling confirms its finding; an implementation-stands one names code it must not change for that point. */
-function rulingsNote(rulings: Array<{ text: string; decision: string }> | undefined): string[] {
-  if (rulings === undefined || rulings.length === 0) return [];
+function rulingsNote(rulings: Array<{ text: string; decision: string }> | undefined, more?: string): string[] {
+  if ((rulings === undefined || rulings.length === 0) && more === undefined) return [];
   return [
     "- Design rulings hold in this run. Follow them:",
-    ...rulings.map((r) =>
+    ...(rulings ?? []).map((r) =>
       r.decision === "review-stands"
         ? `  - ${r.text} The finding stands: fix it; it cannot be contested again.`
         : `  - ${r.text} The finding was dismissed: do not change the lines it cites for that point.`,
     ),
+    ...(more !== undefined ? [more] : []),
   ];
 }
 
 export function implementInstruction(
   profile: Profile,
-  args: { issue: number; plan: DecisionRecord; feedback?: string[]; issues?: boolean; context?: ContextDocument[]; rulings?: Array<{ text: string; decision: string }> },
+  args: {
+    issue: number;
+    plan: DecisionRecord;
+    feedback?: string[];
+    issues?: boolean;
+    context?: ContextDocument[];
+    rulings?: Array<{ text: string; decision: string }>;
+    /** The record as the assignment shows it, when it is fitted (fit-assignment.ts); the record's JSON otherwise. */
+    record?: string;
+    /** The line after the rulings that says where the rest of them is, when they are fitted. */
+    rulingsMore?: string;
+    /** The files a fitted assignment points to, each with what it holds. */
+    files?: string[];
+  },
 ): string {
   const { plan } = args;
   const scope = writeScopeFor(plan, profile);
@@ -188,11 +204,12 @@ export function implementInstruction(
   const exceptions = writeScopeExceptions(scope);
   const regenerated = regeneratedNote(profile);
   return [
+    ...filesBlock(args.files ?? []),
     ...(args.feedback !== undefined && args.feedback.length > 0
       ? ["Your last change did not pass. Fix these and keep everything that already passes:", ...args.feedback.map((f) => `- ${f}`), ""]
       : []),
     `Implement the fix for ${issueRef(profile, args.issue)} following this decision record:`,
-    JSON.stringify(plan, null, 2),
+    args.record ?? JSON.stringify(plan, null, 2),
     ...contextSection(args.context),
     "",
     `- Write the regression test ${plan.test?.name ?? "(name it)"} in ${plan.test?.package ?? "(the affected package)"} first. Its expected value must come from ${plan.test?.expectedValueSource ?? "the issue"}, not from the new code's output.`,
@@ -203,7 +220,7 @@ export function implementInstruction(
     ...selfCheckNote(profile, plan),
     ...coverageNote(plan),
     ...(args.issues === true ? [issuesProtocol()] : []),
-    ...rulingsNote(args.rulings),
+    ...rulingsNote(args.rulings, args.rulingsMore),
     ...notes(profile),
     "",
     UNCLEAR_POLICY,

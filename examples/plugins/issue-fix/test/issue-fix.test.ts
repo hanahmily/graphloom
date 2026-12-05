@@ -16,6 +16,7 @@ import { existsSync as existsSyncNode, readFileSync as readFileSyncNode, writeFi
 /** The review groundwork's command ids (src/review-aspects.ts and the kit's groundwork and measurements). */
 const GROUNDWORK = /^(change-files|change-text-|review-rules-|base-defs-|search-|cand-|static-|base-file-)/;
 import { patchPaths } from "../src/evidence.js";
+import { ASSIGNMENT_BUDGET_CHARS, MAX_ASSIGNMENT_CHARS } from "../src/kit/fit.js";
 import { definitionDigest, inputsCommand } from "../src/final-reuse.js";
 import type { AgentSessionView, EvidenceRecord, GraphDecision, JobSpec, Receipt, RunView, Validator } from "@graphloom/sdk";
 import {
@@ -235,6 +236,10 @@ interface Scenario {
   inputsFail?: string[];
   /** After this final job (1-based) passed, the supervisor sends Fix back instead of letting Review validate (a later round). */
   reenterAfterFinal?: number;
+  /** The decisions the simulation takes at most; default 100. */
+  steps?: number;
+  /** The assignment bound the coding agent declares; default its own 64,000. */
+  assignmentLimit?: number;
 }
 
 const OCR = "/opt/open code review/bin/ocr";
@@ -520,6 +525,9 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         const named = scenario.inputDigests?.(digest, c.id.slice("final-inputs-".length)) ?? digest;
         const hex = createHash("sha256").update(named).digest("hex");
         record("command", commandPayload(c.id, (scenario.inputsFail ?? []).includes(digest) ? { exitCode: 1, stderr: "fatal: not a git repository\n" } : { stdout: `digest=${hex}\nfiles=3\n` }, c.argv), job, op);
+      } else if (c.id.startsWith("input-")) {
+        // A file an agent's fitted assignment points to (src/fit-assignment.ts).
+        record("command", commandPayload(c.id, { stdout: "written\n" }, c.argv), job, op);
       } else if (c.id.startsWith("context-write-")) {
         record("command", commandPayload(c.id, scenario.failContextWrites === true ? { exitCode: 1, stderr: "chmod: denied\n" } : { stdout: "written\n" }, c.argv), job, op);
       } else if (c.id === "issues-read") {
@@ -539,7 +547,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
   }
 
   const definition = createGraph().describe(config);
-  for (let step = 0; step < 100; step += 1) {
+  for (let step = 0; step < (scenario.steps ?? 100); step += 1) {
     const view: RunView = {
       runId: scenario.runId ?? "run",
       task: { request, repo: "../skywalking-banyandb" },
@@ -555,7 +563,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       budgets,
       validatorBindings: definition.defaultValidators,
       // What the runner hands a graph: the input shape the coding agent declares (its assignment is at most 64,000 characters).
-      executors: [{ id: "graphloom.coding-agent/run", inputShape: { schema: { type: "object", required: ["assignment"], properties: { assignment: { type: "string", minLength: 1, maxLength: 64_000 } } }, example: { assignment: "x" } } }],
+      executors: [{ id: "graphloom.coding-agent/run", inputShape: { schema: { type: "object", required: ["assignment"], properties: { assignment: { type: "string", minLength: 1, maxLength: scenario.assignmentLimit ?? 64_000 } } }, example: { assignment: "x" } } }],
       generation,
       stateRevision: step,
       activeVersion: "issue-fix@0.1.0",
@@ -2848,16 +2856,52 @@ describe("context documents (#195)", () => {
     expect(plain.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
   });
 
-  it("checks each agent job's input against the limits its executor declares, and stops naming the field and the limit", () => {
+  it("fits an issue longer than an assignment: the plan's assignment points to the whole of it in a file", () => {
     // 70,000 characters of issue: the coding agent's assignment is at most 64,000.
     const { decision, jobs } = simulate({ issueBody: "w".repeat(70_000) });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const plan = agents(jobs, "diagnostic", "fix")[0]!;
+    expect(assignment(plan).length).toBeLessThanOrEqual(ASSIGNMENT_BUDGET_CHARS);
+    const file = /The complete assignment is the file (\.graphloom\/review\/assignment-[0-9a-f]{8}\.md)/.exec(assignment(plan))?.[1];
+    expect(file).toBeDefined();
+    // Written, whole, before the plan job that names it.
+    const write = jobs.findIndex((j) => (j.input as { commands?: Array<{ argv: string[] }> } | undefined)?.commands?.some((c) => c.argv[4] === file));
+    expect(write).toBeGreaterThanOrEqual(0);
+    expect(write).toBeLessThan(jobs.indexOf(plan));
+    const written = (jobs[write]!.input as { commands: Array<{ argv: string[] }> }).commands.find((c) => c.argv[4] === file)!;
+    expect(written.argv.slice(6).join("")).toContain("w".repeat(70_000));
+  });
+
+  it("writes a file too long for one command in parts and joins them, so the file is whole", () => {
+    // Quotes, backslashes and newlines cost two bytes each once serialized: 180,000 characters of issue are over one command.
+    const { decision, jobs } = simulate({ issueBody: '"\\\n'.repeat(60_000) });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const plan = agents(jobs, "diagnostic", "fix")[0]!;
+    const file = /The complete assignment is the file (\.graphloom\/review\/assignment-[0-9a-f]{8}\.md)/.exec(assignment(plan))?.[1]!;
+    const commands = jobs.slice(0, jobs.indexOf(plan)).flatMap((j) => (j.input as { commands?: Array<{ id: string; argv: string[] }> } | undefined)?.commands ?? []);
+    const join = commands.find((c) => c.argv[4] === file)!;
+    expect(join.argv[2]).toContain('cat "$@" > "$dest"');
+    const parts = join.argv.slice(5);
+    expect(parts.length).toBeGreaterThan(1);
+    // Every part is written before the join, each by one command within the executor's bounds; together they are the whole assignment.
+    const written = parts.map((p) => commands.find((c) => c.argv[4] === p)!);
+    for (const w of written) expect(commands.indexOf(w)).toBeLessThan(commands.indexOf(join));
+    const whole = written.map((w) => w.argv.slice(6).join("")).join("");
+    expect(whole).toContain('"\\\n'.repeat(60_000));
+    expect(whole.startsWith("Plan a fix for")).toBe(true);
+  });
+
+  it("stops naming the field, the limit and the parts when an executor declares a bound the graph does not fit to", () => {
+    const { decision, jobs } = simulate({ issueBody: "w".repeat(30_000), assignmentLimit: 20_000 });
     expect(decision.action).toMatchObject({
       type: "stop",
-      stop: { reason: "incompatible task", blocker: expect.stringMatching(/does not fit what graphloom\.coding-agent\/run declares: assignment: must be at most 64000 characters/), retryable: false },
+      stop: {
+        reason: "incompatible task",
+        blocker: expect.stringMatching(/does not fit what graphloom\.coding-agent\/run declares: assignment: must be at most 20000 characters\. The assignment as built is \d+ characters: the issue snapshot \(the issue and its comments\) 3\d{4}, and the instructions the rest; .*A resume of this run builds the same input/),
+        retryable: false,
+      },
     });
     expect(jobs.filter((j) => j.kind === "agent")).toEqual([]);
-    // Within the limit the same run proceeds.
-    expect(simulate({ issueBody: "w".repeat(40_000) }).decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
   });
 
   it("runs as before for a profile without context: no read, no block", () => {
@@ -4187,5 +4231,54 @@ describe("reusing a passed final check and keeping its resources (0.25.0)", () =
     expect(() => parseProfile(profileWith([E2E], five))).toThrow("environment.teardown declares 5 commands; at most 4");
     expect(() => parseProfile(profileWith([E2E], [{ id: "go", argv: ["true"] }]))).toThrow(/the id "go" is repeated/);
     expect(parseProfile(profileWith([{ ...E2E, keepResources: true }], TEARDOWN)).commands.at(-1)).toMatchObject({ keepResources: true });
+  });
+});
+
+describe("the implementer's assignment after many review rounds", () => {
+  // Synthetic: long findings, a long decision record, and reviewers that keep every finding open with a note that grows each
+  // round. Before 0.29.0 the implementer's fourth visit was over the executor's 64,000 characters and the run stopped
+  // "incompatible task"; now every visit fits, the bulk in files the assignment names.
+  const prose = (n: number, seed: number) => `Step ${seed}: the handler drops the error on this path and the caller retries without a bound. `.repeat(Math.ceil(n / 90)).slice(0, n);
+  const comment = (id: number) => ({ ...HANG, start_line: 100 + id * 3, end_line: 101 + id * 3, content: prose(1_200, id) });
+  const ROUNDS = 6;
+  const PER_ROUND = 8;
+  const planWith = (n: number): DecisionRecord => ({
+    ...PLAN,
+    decisions: Array.from({ length: n }, (_, i) => ({ point: `Point ${i}: ${prose(300, i)}`, tier: "implementation", options: [prose(200, i), prose(200, i + 1)], chosen: prose(200, i), basis: prose(500, i) })),
+  });
+  const BIG_PLAN = planWith(18);
+  const records = Array.from({ length: ROUNDS + 1 }, () => BIG_PLAN);
+  /** Round 1 raises PER_ROUND findings; each later round keeps every earlier one still present and, in a discovery round, raises PER_ROUND more. */
+  const reviews = Array.from({ length: ROUNDS }, (_, round) => {
+    const raised = Array.from({ length: PER_ROUND }, (_, k) => comment(round * PER_ROUND + k + 1));
+    if (round === 0) return reviewed(raised);
+    // The reviewer's note on each finding it keeps open grows round by round, as a reviewer explains more each time.
+    const prior = Array.from({ length: Math.min(round, 3) * PER_ROUND }, (_, i) => ({ finding: `F${i + 1}`, status: "still_present", reason: prose(300 * round, i) }));
+    return { output: { comments: round < 3 ? raised : [], prior, summary: SUMMARY } };
+  });
+
+  it("stays within the budget in every round, inlines what the pass acts on and names the files with the rest", () => {
+    const { jobs } = simulate({ reenter: ROUNDS, plans: records, implement: records, codeReviews: reviews, steps: 600 });
+    const work = jobs.filter((j) => j.kind === "agent" && j.purpose === "work" && j.stageId === "fix");
+    expect(work.length).toBeGreaterThanOrEqual(5);
+    for (const job of jobs.filter((j) => j.kind === "agent")) expect(assignment(job).length).toBeLessThanOrEqual(ASSIGNMENT_BUDGET_CHARS);
+    const last = assignment(work.at(-1));
+    // Every finding is open, so every one is to act on: each is inlined (clipped) while they fit, and all are in the feedback file.
+    const feedbackFile = /(\.graphloom\/review\/fix-feedback-[0-9a-f]{8}\.md): every item below in full/.exec(last)?.[1];
+    const recordFile = /(\.graphloom\/review\/decision-record-[0-9a-f]{8}\.json): the decision record to follow, complete \(\d+ decision\(s\)/.exec(last)?.[1];
+    expect(feedbackFile).toBeDefined();
+    expect(recordFile).toBeDefined();
+    expect(last).toContain("I1 [open]");
+    expect(last).toMatch(/\(The record is \d+ characters, too long to inline: it is the file /);
+    expect(last).toContain(`it is the file ${recordFile}, complete.`);
+    // Both files are written, whole, before the job that names them.
+    const writes = jobs.slice(0, jobs.indexOf(work.at(-1)!)).flatMap((j) => (j.input as { commands?: Array<{ argv: string[] }> } | undefined)?.commands ?? []);
+    const text = (file: string) => writes.find((c) => c.argv[4] === file)?.argv.slice(6).join("");
+    expect(JSON.parse(text(recordFile!)!)).toEqual(BIG_PLAN);
+    const all = text(feedbackFile!)!;
+    for (let id = 1; id <= 3 * PER_ROUND; id += 1) expect(all).toContain(`I${id} [open]`);
+    expect(all).toContain(prose(1_200, 3 * PER_ROUND));
+    // What the unfitted assignment would have been: over what the executor accepts.
+    expect(all.length + JSON.stringify(BIG_PLAN, null, 2).length).toBeGreaterThan(MAX_ASSIGNMENT_CHARS);
   });
 });
