@@ -3,7 +3,8 @@
 
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { COMMAND, MAX_DISCOVERY_ROUNDS, MAX_SWEEP_PASSES, REVIEW_STAGE } from "./constants.js";
-import { agentRuns, forIdentity, latestCheckoutRun, type AgentRun } from "./evidence.js";
+import { agentRuns, forIdentity, latestCheckoutRun, latestFile, type AgentRun } from "./evidence.js";
+import { pinApproval, type PinApproval } from "./pin-conflict.js";
 import { ASPECTS, type Aspect } from "./kit/aspects.js";
 import { fixedP0Lead, parseLeadStatuses, type Lead } from "./kit/leads.js";
 import { givenLeads, recordedLeads } from "./review-aspects.js";
@@ -64,6 +65,7 @@ import {
   describeRuling,
   designPointBefore,
   parseArbiterResult,
+  proofContent,
   proofProblem,
   proofResult,
   proofRun,
@@ -170,6 +172,8 @@ export interface Reproduction {
   red: string;
   /** Who wrote it: the implementer, or the design ruling (`R<n>`) whose proof test it is. */
   by: string;
+  /** The operator's `regression-test` approval that took the change's version of the file as the test (pin-conflict.ts). */
+  approved?: { ref: string; operator: string; note?: string };
 }
 
 /** An attempt that did not reproduce a behavioral finding. */
@@ -295,6 +299,8 @@ export function findingLedger(evidence: EvidenceRecord[], options: LedgerOptions
     const ctx: EventContext = { round, digest, ref: record.ref };
     const receipt = accepted.get(record.ref);
     if (receipt !== undefined) applyRuling(ledger, evidence, i, receipt, ctx, options.profile);
+    const pin = pinApproval(record);
+    if (pin !== undefined) applyPinApproval(ledger, evidence, i, pin);
     if (record.candidateDigest === undefined) continue;
     const pass = agentRuns([record], REVIEW_STAGE, "review")[0];
     if (pass !== undefined) applyPass(ledger, pass, digest, files, round, env);
@@ -329,6 +335,22 @@ export function findingLedger(evidence: EvidenceRecord[], options: LedgerOptions
 }
 
 /**
+ * The operator's approval of a regression test the change could not keep: the
+ * finding's test becomes the file as the graph last observed it before the
+ * approval (the change's version, read before the graph stopped). It must still
+ * pass on the change; its failing run stays the one on the reviewed change.
+ */
+function applyPinApproval(ledger: FindingLedger, evidence: EvidenceRecord[], at: number, pin: PinApproval): void {
+  if (pin.decision !== "approve" || pin.finding === undefined) return;
+  const f = findingById(ledger, pin.finding);
+  const r = f?.reproduction;
+  if (f === undefined || r === undefined) return;
+  const file = latestFile(evidence.slice(0, at), r.test.path, undefined);
+  if (file === undefined || file.record.fingerprint === "missing" || file.bytes === "") return;
+  f.reproduction = { ...r, test: { ...r.test, content: file.bytes }, approved: { ref: pin.record.ref, operator: pin.operator, ...(pin.note !== undefined ? { note: pin.note } : {}) } };
+}
+
+/**
  * A confirmed finding that is fixed test-first and has no regression test on
  * the change it was last confirmed on: the verifier judged it behavioral, and
  * no ruling holds for it (a design ruling's finding keeps today's handling,
@@ -350,7 +372,8 @@ export function regressionSectionLines(ledger: FindingLedger): string[] {
     const r = f.reproduction;
     if (r !== undefined && f.state === "fixed") {
       const by = r.by === "implementer" ? "" : `, the proof test of design ruling ${r.by},`;
-      return [`- ${id}: ${describeTest(r.test)}${by} failed by assertion on the reviewed change (${shortDigest(r.digest)}) with only it added, and passes with the fix.`];
+      const approved = r.approved !== undefined ? ` The operator (${r.approved.operator}) approved the change's version of the file in place of the pinned bytes${r.approved.note !== undefined ? `: ${clip(r.approved.note, 300)}` : ""}.` : "";
+      return [`- ${id}: ${describeTest(r.test)}${by} failed by assertion on the reviewed change (${shortDigest(r.digest)}) with only it added, and passes with the fix.${approved}`];
     }
     if (f.unreproduced === undefined) return [];
     const ruling = holdingRuling(ledger, f);
@@ -522,7 +545,8 @@ function applyRuling(ledger: FindingLedger, evidence: EvidenceRecord[], at: numb
     const proofTests = r.proofTests.map((t) => {
       if (profile === undefined) return { ...t, result: "recorded with the ruling" };
       const run = proofRun(evidence, profile, t, record.candidateDigest, at);
-      return { ...t, result: proofResult(profile, t, run), ...(run !== undefined && proofProblem(profile, t, run) === undefined ? { run: run.record.ref } : {}) };
+      const pinned = proofContent(evidence, profile, t, record.candidateDigest);
+      return { ...t, result: proofResult(profile, t, run), ...(run !== undefined && proofProblem(profile, t, run) === undefined ? { run: run.record.ref } : {}), ...(pinned !== t.content ? { pinned } : {}) };
     });
     ruling = {
       finding: r.finding,
@@ -575,7 +599,8 @@ function rule(ledger: FindingLedger, f: Finding, r: Ruling, ctx: EventContext): 
     f.ruling = r.id;
     // After a failed reproduction, the ruling's proof test that failed on the change as claimed is the finding's regression test.
     const proof = f.unreproduced !== undefined ? r.proofTests.find((t) => t.expect === "fail" && t.run !== undefined) : undefined;
-    if (proof !== undefined) f.reproduction = { test: { path: proof.path, name: proof.name, content: proof.content }, digest: r.digest ?? ctx.digest, source: r.source, red: proof.run!, by: r.id };
+    // Pinned with the bytes that ran: the arbiter's test as the profile's formatter left it (format.ts).
+    if (proof !== undefined) f.reproduction = { test: { path: proof.path, name: proof.name, content: proof.pinned ?? proof.content }, digest: r.digest ?? ctx.digest, source: r.source, red: proof.run!, by: r.id };
     moveOrCreate(ledger, f, "open", actor, note, ctx);
   }
 }

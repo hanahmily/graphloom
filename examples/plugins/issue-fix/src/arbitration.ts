@@ -13,7 +13,9 @@ import type { EvidenceRecord } from "@graphloom/sdk";
 import { ARBITRATE_STAGE, COMMAND } from "./constants.js";
 import { issueSnapshot, latestCheckoutRun, producer, type AgentRun } from "./evidence.js";
 import { designConflicts, findingLedger, type Finding, type FindingLedger, type LedgerOptions } from "./findings.js";
+import { formatOutcome } from "./format.js";
 import type { Profile } from "./profile.js";
+import { hasTestingRules, proofRulesProblems, proofRulesRuns } from "./proof-rules.js";
 import { fileIndex } from "./review-common.js";
 import {
   acceptedRulingSources,
@@ -87,6 +89,8 @@ export function arbitration(evidence: EvidenceRecord[], options: LedgerOptions &
 export type JudgedRun =
   | { kind: "problems"; problems: string[]; result?: ArbiterResult }
   | { kind: "observe"; paths: string[]; result: ArbiterResult }
+  | { kind: "format"; tests: ProofTest[]; result: ArbiterResult }
+  | { kind: "rules"; tests: ProofTest[]; result: ArbiterResult }
   | { kind: "proofs"; tests: ProofTest[]; result: ArbiterResult }
   | { kind: "undecidable"; result: ArbiterResult }
   | { kind: "ruled"; result: ArbiterResult };
@@ -94,8 +98,9 @@ export type JudgedRun =
 /**
  * How an arbiter run of this visit fares: its result read, its session's
  * independence, the ruling's rules (point, quotes, citations, proof test
- * paths), the files still to observe, the proof tests still to run, and
- * whether each run behaved as claimed.
+ * paths), the files still to observe, the proof tests still to format with
+ * the profile's formatter and to check against its testing rules, the proof
+ * tests still to run, and whether each run behaved as claimed.
  */
 export function judgeArbiterRun(arb: Arbitration, at: { run: AgentRun; index: number }, args: { profile: Profile; evidence: EvidenceRecord[]; digest: string | undefined }): JudgedRun {
   const { run } = at;
@@ -111,6 +116,16 @@ export function judgeArbiterRun(arb: Arbitration, at: { run: AgentRun; index: nu
   if (check.problems.length > 0) return { kind: "problems", problems: check.problems, result };
   if (result.ruling === "undecidable") return { kind: "undecidable", result };
   if (check.observe.length > 0) return { kind: "observe", paths: check.observe, result };
+  // Formatted before they run, so the bytes that run are the bytes a review-stands ruling pins (format.ts).
+  const unformatted = result.proofTests.filter((t) => formatOutcome(args.evidence, args.profile, t.path, t.content, args.digest).kind === "pending");
+  if (unformatted.length > 0) return { kind: "format", tests: unformatted, result };
+  // Held to the repository's testing rules by an independent check, after this run of the arbiter.
+  if (result.proofTests.length > 0 && hasTestingRules(args.profile)) {
+    const check = proofRulesRuns(args.evidence.slice(at.index + 1)).at(-1);
+    if (check === undefined) return { kind: "rules", tests: result.proofTests, result };
+    const broken = proofRulesProblems(check, result.proofTests);
+    if (broken !== undefined) return { kind: "problems", problems: broken, result };
+  }
   const missing = result.proofTests.filter((t) => proofRun(args.evidence, args.profile, t, args.digest, at.index) === undefined);
   if (missing.length > 0) return { kind: "proofs", tests: missing, result };
   const proofs = result.proofTests.flatMap((t) => proofProblem(args.profile, t, proofRun(args.evidence, args.profile, t, args.digest, at.index)) ?? []);

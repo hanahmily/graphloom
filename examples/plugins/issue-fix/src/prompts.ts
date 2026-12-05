@@ -8,7 +8,7 @@ import { acceptanceItems } from "./acceptance.js";
 import { contextPrompt, type ContextDocument } from "./context.js";
 import { writeScopeFor } from "./decision-record.js";
 import type { Issue, IssueComment } from "./evidence.js";
-import { checkCommands, commandLabel, contextRefs, commandsFor, commandSummary, commandTier, enforcedProtectedPaths, finalCommands, issueRef, listAnd, type CommandTier, type Profile, type ProfileCommand } from "./profile.js";
+import { checkCommands, commandLabel, contextRefs, commandsFor, commandSummary, commandTier, enforcedProtectedPaths, finalCommands, issueRef, listAnd, testingGuidance, type CommandTier, type Profile, type ProfileCommand } from "./profile.js";
 import { ISSUES_DIR, ISSUES_FILE, ISSUES_MARKDOWN } from "./issues.js";
 import { filesBlock } from "./fit-assignment.js";
 
@@ -97,10 +97,11 @@ function regeneratedNote(profile: Profile): string {
   return lines.length > 0 ? `, except what a check regenerates, which you may write by running it: ${lines.join("; ")}` : "";
 }
 
-/** The profile's planning notes, as a block of the prompt; nothing when it has none. */
+/** The profile's planning notes and testing rules, as a block of the prompt; nothing when it has neither. */
 function notes(profile: Profile): string[] {
   const list = profile.planning.notes ?? [];
-  return list.length > 0 ? ["", `About ${profile.project}:`, ...list.map((n) => `- ${n}`)] : [];
+  const testing = testingGuidance(profile);
+  return [...(list.length > 0 ? ["", `About ${profile.project}:`, ...list.map((n) => `- ${n}`)] : []), ...(testing.length > 0 ? ["", ...testing] : [])];
 }
 
 /** The plan went back to the planner: the code review's confirmed findings, after the supervisor re-entered Fix. */

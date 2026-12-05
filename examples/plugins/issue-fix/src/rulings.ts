@@ -11,6 +11,7 @@
 import { checkoutWriteDigest, checkoutWritePathProblem, MAX_CHECKOUT_WRITE_BYTES, type EnvironmentCommand, type EvidenceRecord, type Receipt, type ValidatorBinding } from "@graphloom/sdk";
 import { ARBITRATE_STAGE, COMMAND, DESIGN_RULING_APPROVAL, REQUIREMENT_RULING } from "./constants.js";
 import { contextDocuments, readContext } from "./context.js";
+import { formattedContent } from "./format.js";
 import { agentRuns, commandRuns, describeCommand, issueComments, producer, succeeded, type AgentRun, type CommandRun, type Issue, type IssueComment } from "./evidence.js";
 import { issueCommand } from "./issues.js";
 import { harnessName, isTestPath, principlesRef, type Profile } from "./profile.js";
@@ -323,9 +324,16 @@ export function proofTestRef(profile: Profile, t: Pick<ProofTest, "path" | "name
   return { package: t.path, name: t.name };
 }
 
-/** The newest run of `t`, after the record at `after`: its regression command in a candidate checkout of `digest` with exactly its bytes added. */
+/**
+ * The bytes a proof test runs and is pinned with: the arbiter's content as the
+ * profile's formatter leaves it, once the graph formatted it (format.ts); the
+ * arbiter's own bytes when no formatter applies or formatting failed.
+ */
+export const proofContent = (evidence: EvidenceRecord[], profile: Profile, t: Pick<ProofTest, "path" | "content">, digest: string | undefined): string => formattedContent(evidence, profile, t.path, t.content, digest);
+
+/** The newest run of `t`, after the record at `after`: its regression command in a candidate checkout of `digest` with exactly its bytes (formatted) added. */
 export function proofRun(evidence: EvidenceRecord[], profile: Profile, t: ProofTest, digest: string | undefined, after: number): CommandRun | undefined {
-  const wanted = checkoutWriteDigest(t.content);
+  const wanted = checkoutWriteDigest(proofContent(evidence, profile, t, digest));
   const argv = profile.runner.argv(proofTestRef(profile, t));
   const index = new Map(evidence.map((e, i) => [e.ref, i]));
   return commandRuns(evidence, COMMAND.proof)
@@ -376,8 +384,8 @@ export interface Ruling {
   design: DesignStatement[];
   /** The candidate lines it cites; empty for the operator's ruling, which holds for the rest of the run. */
   code: CodeCitation[];
-  /** Each with its recorded result, and `run`, the run that behaved as claimed, when one did. */
-  proofTests: Array<ProofTest & { result: string; run?: string }>;
+  /** Each with its recorded result, `run`, the run that behaved as claimed, when one did, and `pinned`, the bytes it ran with when the formatter changed them. */
+  proofTests: Array<ProofTest & { result: string; run?: string; pinned?: string }>;
   /** The decision record and the receipt that accepted it. */
   source: string;
   receipt: string;

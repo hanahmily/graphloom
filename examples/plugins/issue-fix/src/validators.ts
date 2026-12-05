@@ -523,6 +523,8 @@ export const designRuling: Validator = profiled((input, profile) => {
   if (arb.capped) return failed(`the run already holds ${arb.arbiterRulings} arbiter ruling(s), its review.maxRulings; the operator rules on ${id}`);
   const judged = judgeArbiterRun(arb, run, { profile, evidence: all, digest: input.candidateDigest });
   if (judged.kind === "observe") return inconclusive(`the candidate files the ruling cites have not been observed: ${judged.paths.join(", ")}`);
+  if (judged.kind === "format") return inconclusive(`the ruling's proof test(s) have not been formatted with the profile's formatter: ${judged.tests.map((t) => t.path).join(", ")}`);
+  if (judged.kind === "rules") return inconclusive(`the ruling's proof test(s) have not been checked against the repository's testing rules: ${judged.tests.map((t) => t.path).join(", ")}`);
   if (judged.kind === "proofs") return inconclusive(`the ruling's proof test(s) have not run: ${judged.tests.map((t) => t.path).join(", ")}`);
   if (judged.kind === "problems") return failed(judged.problems.slice(0, 5).join("; "));
   if (judged.kind === "undecidable") return failed(`the arbiter could not decide ${id}; the operator rules on it`);

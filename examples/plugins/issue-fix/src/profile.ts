@@ -11,6 +11,7 @@
 import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_JOB_TIMEOUT_MS, MAX_TEARDOWN_COMMANDS, MAX_TEARDOWN_TIMEOUT_MS, MAX_TIMEOUT_CONTINUATIONS, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type EnvironmentCommand, type EnvironmentDeclaration, type GraphBudgetDefaults, type SupervisorPreference } from "@graphloom/sdk";
 import { COMMAND, DEFAULT_ARBITER, DEFAULT_MAX_RULINGS } from "./constants.js";
 import { runnerById, RUNNERS, type RegressionRunner, type RunnerId } from "./runners/index.js";
+import { matchesGeneratedGlob } from "./kit/metrics/generated.js";
 import { mergeDocuments, parseProjectReview, profileFor, ProjectReviewError, type ProjectReview } from "./kit/projectreview.js";
 
 /**
@@ -249,6 +250,51 @@ export interface ProfileData {
    * document globs, the principles file and per-aspect review rules.
    */
   projectReview?: unknown;
+  /**
+   * The repository's formatters (docs/design-issue-fix-graph.md, "Formatting
+   * and pinned tests"): each entry runs `argv`, with `{file}` replaced by a
+   * repository-relative file path, in a prepared checkout, on a file matching
+   * one of its `paths` globs (`**` crosses directories; a glob without a slash
+   * also matches the base name). Every matching entry runs, in order. The
+   * graph formats an arbiter's proof test before it runs and pins it, and a
+   * pinned test that differs from the change's file only in what the
+   * formatter normalizes still holds. Absent: pins compare exact bytes.
+   */
+  format?: FormatterEntry[];
+  /** How this repository's tests must be written and run (docs/design-issue-fix-graph.md, "Testing rules"). */
+  testing?: TestingRules;
+}
+
+/** One `format` entry: the files it formats and the command that formats one in place. */
+export interface FormatterEntry {
+  paths: string[];
+  argv: string[];
+}
+
+/**
+ * `testing`: `rules` the planner, the implementer and the arbiter follow when
+ * they write a test, and which an independent check holds every proof test
+ * to; `integration`, the repository's integration tests, which the graph runs
+ * through `wrapper` (the runner's own argv appended) so a test of an external
+ * service's behaviour can run against the real service.
+ */
+export interface TestingRules {
+  rules?: string[];
+  integration?: IntegrationTests;
+}
+
+export interface IntegrationTests {
+  /** A regular expression a test's name matches when it is an integration test, such as `^TestIT`. */
+  names: string;
+  /**
+   * The argv the regression runner's own argv is appended to for such a test:
+   * it starts what the test needs, runs the appended command (`"$@"` in a
+   * `sh -c` wrapper), keeps its exit status and its report file
+   * (`$GRAPHLOOM_REPORT_FILE`), and cleans up after itself.
+   */
+  wrapper: string[];
+  /** How integration tests are written here, for the agents (a build tag, a name prefix, an environment variable). */
+  convention: string;
 }
 
 /** A checked profile, with its runner resolved and defaults applied. */
@@ -266,6 +312,8 @@ export interface Profile extends ProfileData {
   supervisorPreference: SupervisorPreference;
   /** `projectReview`, checked; empty when the profile has none. */
   projectReview: ProjectReview;
+  /** `testing.rules`, empty when the profile declares none. */
+  testingRules: string[];
 }
 
 const MINUTE = 60_000;
@@ -470,7 +518,7 @@ export function parseProfile(config: unknown): Profile {
       `commands[${i}]: a final tier command counts toward final-checks or bench-gates, and only a final tier command may (tier ${c.tier ?? "full"}, requirement ${String(c.requirement)})`,
     );
     need(c.section === undefined || (c.tier === "final" && isString(c.section)), `commands[${i}].section is a pull request heading, for a final tier command only`);
-    need(!RESERVED_COMMANDS.has(c.id as string), `commands[${i}].id ${JSON.stringify(c.id)} is reserved`);
+    need(!RESERVED_COMMANDS.has(c.id as string) && !(c.id as string).startsWith(FORMAT_COMMAND_PREFIX), `commands[${i}].id ${JSON.stringify(c.id)} is reserved`);
     need(!ids.has(c.id as string), `commands[${i}].id ${JSON.stringify(c.id)} is repeated`);
     ids.add(c.id as string);
     for (const key of ["label", "statement", "summary"]) need(c[key] === undefined || isString(c[key]), `commands[${i}].${key} must be text`);
@@ -570,10 +618,13 @@ export function parseProfile(config: unknown): Profile {
     a.timeoutContinuations === undefined || (Number.isSafeInteger(a.timeoutContinuations) && (a.timeoutContinuations as number) >= 0 && (a.timeoutContinuations as number) <= MAX_TIMEOUT_CONTINUATIONS),
     `agent.timeoutContinuations must be a whole number from 0 to ${MAX_TIMEOUT_CONTINUATIONS}`,
   );
+  checkFormat(p.format);
+  const testing = checkTesting(p.testing);
   const data = structuredClone(p) as unknown as ProfileData;
   return {
     ...data,
-    runner: runner!,
+    runner: testing.integration !== undefined ? integrationRunner(runner!, testing.integration) : runner!,
+    testingRules: testing.rules ?? [],
     regressionTimeoutMs: (regression.timeoutMs as number | undefined) ?? DEFAULT_REGRESSION_TIMEOUT_MS,
     roles: roles as Profile["roles"],
     arbiter,
@@ -582,6 +633,108 @@ export function parseProfile(config: unknown): Profile {
     supervisorPreference,
     projectReview,
   };
+}
+
+/** The command ids the graph's formatter jobs use: a profile command may not start with this prefix. */
+export const FORMAT_COMMAND_PREFIX = "pin-format";
+
+/** `format`, checked: 1 to 16 entries, each with repository-relative globs and an argv naming `{file}`. */
+function checkFormat(raw: unknown): void {
+  if (raw === undefined) return;
+  need(Array.isArray(raw) && raw.length > 0 && raw.length <= 16, 'format must list 1 to 16 formatters, each { "paths": ["**/*.go"], "argv": ["gofmt", "-w", "{file}"] }');
+  (raw as unknown[]).forEach((entry, i) => {
+    const where = `format[${i}]`;
+    need(isObject(entry), `${where} must be an object`);
+    const f = entry as Record<string, unknown>;
+    for (const key of Object.keys(f)) need(key === "paths" || key === "argv", `${where}.${key} is not a formatter field; they are paths and argv`);
+    need(isStrings(f.paths) && (f.paths as string[]).length > 0 && (f.paths as string[]).length <= 32, `${where}.paths must list 1 to 32 globs`);
+    for (const g of f.paths as string[]) {
+      need(
+        g.length > 0 && g.length <= 512 && !g.startsWith("/") && !g.startsWith("!") && !g.endsWith("/") && !g.split("/").some((part) => part === ".." || part === "." || part === ""),
+        `${where}.paths glob "${g}" must be repository-relative, without "..", "." or empty segments`,
+      );
+    }
+    need(Array.isArray(f.argv) && f.argv.length > 0 && f.argv.length <= 64 && f.argv.every((a) => typeof a === "string"), `${where}.argv must be a non-empty list of strings`);
+    need((f.argv as string[])[0]!.trim() !== "", `${where}.argv must name a program`);
+    need((f.argv as string[]).some((a) => a.includes("{file}")), `${where}.argv must name the file to format as {file}, such as ["gofmt", "-w", "{file}"]`);
+  });
+}
+
+/** `testing`, checked. */
+function checkTesting(raw: unknown): TestingRules {
+  if (raw === undefined) return {};
+  need(isObject(raw), 'testing must be { "rules": [...], "integration": {...} }');
+  const t = raw as Record<string, unknown>;
+  for (const key of Object.keys(t)) need(key === "rules" || key === "integration", `testing.${key} is not a testing field; they are rules and integration`);
+  need(
+    t.rules === undefined || (isStrings(t.rules) && (t.rules as string[]).length <= 32 && (t.rules as string[]).every((r) => r.trim() !== "" && r.length <= 2_000)),
+    "testing.rules must be a list of at most 32 rules, each non-empty text of at most 2000 characters",
+  );
+  if (t.integration === undefined) return t.rules !== undefined ? { rules: [...(t.rules as string[])] } : {};
+  need(isObject(t.integration), 'testing.integration must be { "names": "<regex>", "wrapper": [...], "convention": "<text>" }');
+  const it = t.integration as Record<string, unknown>;
+  for (const key of Object.keys(it)) need(key === "names" || key === "wrapper" || key === "convention", `testing.integration.${key} is not an integration field; they are names, wrapper and convention`);
+  need(isString(it.names) && (it.names as string).length <= 200, "testing.integration.names is required: a regular expression matching an integration test's name, such as ^TestIT");
+  let names: RegExp | undefined;
+  try {
+    names = new RegExp(it.names as string);
+  } catch {
+    names = undefined;
+  }
+  need(names !== undefined, `testing.integration.names ${JSON.stringify(it.names)} is not a regular expression`);
+  need(Array.isArray(it.wrapper) && it.wrapper.length > 0 && it.wrapper.length <= 64 && it.wrapper.every((a) => typeof a === "string") && (it.wrapper[0] as string).trim() !== "", "testing.integration.wrapper must be a non-empty list of strings: the argv the regression runner's argv is appended to");
+  need(isString(it.convention), "testing.integration.convention is required: how integration tests are written in this repository, for the agents");
+  return {
+    ...(t.rules !== undefined ? { rules: [...(t.rules as string[])] } : {}),
+    integration: { names: it.names as string, wrapper: [...(it.wrapper as string[])], convention: it.convention as string },
+  };
+}
+
+/** Whether `name` is an integration test under the profile's `testing.integration`. */
+export function isIntegrationTest(integration: IntegrationTests | undefined, name: string): boolean {
+  return integration !== undefined && new RegExp(integration.names).test(name);
+}
+
+/**
+ * The regression runner with the profile's integration wrapper: an
+ * integration test's argv is the wrapper's with the runner's own appended, so
+ * every run of a named test (RED, GREEN, a finding's regression test, a proof
+ * test) starts what it needs; any other test runs as before.
+ */
+export function integrationRunner(inner: RegressionRunner, integration: IntegrationTests): RegressionRunner {
+  return {
+    ...inner,
+    argv: (test) => (isIntegrationTest(integration, test.name) ? [...integration.wrapper, ...inner.argv(test)] : inner.argv(test)),
+  };
+}
+
+/** The formatters for `path`, in declaration order; empty when none matches or the profile declares none. */
+export function formattersFor(profile: Pick<ProfileData, "format">, path: string): FormatterEntry[] {
+  return (profile.format ?? []).filter((f) => matchesGeneratedGlob(f.paths, path));
+}
+
+/** The formatters for `path` as people read them, such as `gofmt -w {file}`. */
+export const describeFormatters = (entries: readonly FormatterEntry[]): string => listAnd(entries.map((f) => `\`${f.argv.join(" ")}\``));
+
+/**
+ * What the agents that write tests are told about this repository's testing
+ * rules, its integration tests and its formatters: lines for an assignment,
+ * empty when the profile declares none of them.
+ */
+export function testingGuidance(profile: Profile): string[] {
+  const integration = profile.testing?.integration;
+  const lines = [
+    ...profile.testingRules.map((r) => `- ${r}`),
+    ...(integration !== undefined
+      ? [
+          `- Integration tests: ${integration.convention} A test whose name matches \`${integration.names}\` is an integration test: the controller runs it through the repository's integration wrapper, which starts the services it needs, so it can be a regression test, a reproduction or a proof test like any other. Where a test needs one of those services, write it as such an integration test, so it runs against the real service.`,
+        ]
+      : []),
+    ...(profile.format !== undefined
+      ? [`- Formatting: write every file as the repository's formatter leaves it (${profile.format.map((f) => `${describeFormatters([f])} for ${f.paths.join(", ")}`).join("; ")}); the controller formats a proof test with it before running and pinning it.`]
+      : []),
+  ];
+  return lines.length > 0 ? ["The repository's testing rules, which every test you write follows:", ...lines] : [];
 }
 
 /** A shared-profile parse (the review kit's), its problem reported as this profile's. */
