@@ -23,7 +23,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "2bc8f3338057cb4f8b078406f4b19997f3d6435656b17ec0c0c2796d7fe3a205",
+    "sourceTree": "c7042367c3ba6bffc6044232e25d811e0215730bea2b4642915573ff0492c2d4",
     "packageLock": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
     "files": {
       "package.json": "28817be7fb69cec1f7d847687161d6ca9032c248033b9b0a7cae02381e8e3d99",
@@ -46,7 +46,7 @@
       "src/final.ts": "45335e4c7037bf13f5ea54cf10014cac20b9d6bcc7538c7a3d7047c5c16b3bff",
       "src/findings.ts": "9ee3d622a5866f36df143615ba8cb57c97103bafff84835448c613f304c6affb",
       "src/fit-assignment.ts": "3dbc253bcc3bda74ad143329e29aabab3e52fa4b7d583bb2cd0792d840c276c7",
-      "src/graph.ts": "ad68bfc5b6c0c7ca74dbe5c9ebc8c77bb1a4a72b51552757d461e80229b01038",
+      "src/graph.ts": "19c9d9bde04ebad2f08ae00626445ae53eaa16d6f2050f63ad3387ffb6c49299",
       "src/index.ts": "4308baf4c4bebc6daf7b523d1d3588a81f5b141fd4d13f0be8fca3d539575dd6",
       "src/issues.ts": "719afea3420dc0e3cc8e24fb37d4b9ec8fcd1fef65a26f8becb6cd205b8ffc00",
       "src/kit/analysis.ts": "98e49401ab61e25e0663a6b8aeecf0903eca7e12b81f859654c08332fde597fa",

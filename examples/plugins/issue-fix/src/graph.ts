@@ -2450,11 +2450,8 @@ function spillsWrite(view: RunView, stageId: string, spills: readonly FileSpill[
     stale.push(command);
   }
   if (stale.length === 0) return undefined;
-  const batch: EnvironmentCommand[] = [];
-  for (const command of stale) {
-    if (batch.length > 0 && !fitsOneJob([...batch, command])) break;
-    batch.push(command);
-  }
+  // As many as one command job holds (its command count and input bytes); the rest follow on the next call.
+  const batch = fitJob(stale);
   const job: JobSpec = { stageId, kind: "command", purpose: "diagnostic", readOnly: true, instruction: "Write the files an agent's assignment points to", input: { commands: batch } };
   return withPrivate(dispatch(job, `write ${batch.length} file(s) under ${REVIEW_DIR}/ that the assignment to ${summary} points to: it does not fit inline whole`), state);
 }
