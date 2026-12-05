@@ -39,7 +39,10 @@ import { resolveBundleEntry } from "./bundle.js";
 import { createHostValidators } from "./host-validators.js";
 import { applyApproval, approvalRefusal, pendingApprovals, type ApprovalRequest } from "./approvals.js";
 import { queueRecheck, recheckRefusal, recheckRequest, recheckTarget } from "./recheck.js";
-import { answerRefusal, applyAnswer, applyQuestionDecline, openQuestion, routeQuestionDecline, type AnswerRequest, type OpenQuestion } from "./questions.js";
+import { answerRefusal, applyAnswer, applyQuestionDecline, openQuestion, routeQuestionDecline, type AnswerRequest, type OpenQuestion, type StopTextPayload } from "./questions.js";
+import type { RunBase } from "@graphloom/sdk";
+import { IntakeError } from "./intake-error.js";
+import type { BaseSource } from "./run-base.js";
 import { applyGraphDefaultBudgets, intakeTask, manifestRepository, protocolLevelChange, repositoryModeChange, sdkProtocolProblem, taskConfigValue, topologyLevelProblem, type IntakePin } from "./intake.js";
 import { assertSafeRunId } from "./ids.js";
 import { withDirectoryLock } from "./lock.js";
@@ -53,7 +56,7 @@ import {
   runNormalLoop,
 } from "./loop.js";
 import { sanitizedPluginEnv } from "./plugin-env.js";
-import { evidenceReaderFor, evidenceStoreDir, validatorInput } from "./evidence.js";
+import { evidenceReaderFor, evidenceStoreDir, hydrateOne, validatorInput } from "./evidence.js";
 import { assertPinnedBundleUnchanged, readInstalledBundlePin } from "./pin.js";
 import { createPrivateRepository, PRIVATE_REPOSITORY_DIRECTORY } from "./private-repository.js";
 import {
@@ -215,6 +218,14 @@ export interface RunRequest {
    * runs un-gated, same as always.
    */
   rehearsalGate?: IntakePin["rehearsalGate"];
+  /**
+   * Where the task's base came from when the caller resolved it before the task
+   * pinned it with `base:` (a hub submission captures it, docs/design-run-hub.md
+   * §3.5); recorded on the run when its commit is the pinned head. Absent: intake's own.
+   */
+  base?: RunBase;
+  /** Where a task that names neither `base:` nor `baseSource:` starts: `local` (the clone's HEAD) unless the caller says `remote`. */
+  defaultBaseSource?: BaseSource;
   /** Called once the run's id and state directory are durable, before the first job. */
   onRunCreated?: (run: { runId: string; stateDir: string }) => void | Promise<void>;
   /**
@@ -461,8 +472,14 @@ export interface InspectReport {
   };
   /** Per stage, dispatches settled since its last receipt (§4.6). */
   dispatchesSinceReceipt: Record<string, { agent: number; total: number; since: string }>;
-  /** The task's `base:` and the commit intake pinned for it, instead of the repository's HEAD; absent when the task names none. */
-  base?: { requested: string; commit: string };
+  /**
+   * The commit the run started from and where it came from (docs/design-run-hub.md §3.5): the remote's default
+   * branch fetched at intake, the clone's HEAD, or the task's `base:` (`requested`). Absent for a graph with no
+   * repository, and for a run saved before it was recorded whose task names no `base:`.
+   */
+  base?: RunBase;
+  /** A stopped run's whole blocker when the recorded one is a summary (it ends `(clipped at ...; full text: evidence <ref> ...)`). */
+  stopText?: { ref: string; text: string; truncated?: true };
   /** The task config intake pinned (path and digest; its content stays with the run). */
   config?: { path: string; sha256: string };
   /** Deterministic remedies applied without a model decision (quota waits, compactions, re-asks, retries), newest last. */
@@ -517,10 +534,15 @@ export function createController(): Controller {
       // run's state directory, so its path needs the run id; with no state root
       // there is none (intake refuses). It is made below, once the run is authorized.
       const proposedRunId = request.runId ?? randomUUID().slice(0, 12);
-      const taskIntake = await intakeTask(
-        request.taskPath,
-        request.stateRoot !== undefined ? { privateRepository: path.join(request.stateRoot, proposedRunId, PRIVATE_REPOSITORY_DIRECTORY) } : {},
-      );
+      const intaken = await intakeTask(request.taskPath, {
+        ...(request.stateRoot !== undefined ? { privateRepository: path.join(request.stateRoot, proposedRunId, PRIVATE_REPOSITORY_DIRECTORY) } : {}),
+        ...(request.defaultBaseSource !== undefined ? { defaultBaseSource: request.defaultBaseSource } : {}),
+      });
+      // The caller's record of where the base came from holds only for the commit intake pinned.
+      if (request.base !== undefined && intaken.base !== undefined && request.base.commit !== intaken.pinnedHead) {
+        throw new IntakeError(`the recorded base ${request.base.commit} is not the commit the task pins (${intaken.pinnedHead})`);
+      }
+      const taskIntake = request.base !== undefined && intaken.base !== undefined ? { ...intaken, base: structuredClone(request.base) } : intaken;
       const intake = request.rehearsalGate !== undefined ? { ...taskIntake, rehearsalGate: request.rehearsalGate } : taskIntake;
       const runId = assertSafeRunId(proposedRunId);
       const stateRoot = request.stateRoot ?? defaultStateRoot(intake.repoPath);
@@ -1724,6 +1746,19 @@ export async function resolveStateDir(runRef: string, stateRoot?: string): Promi
 }
 
 /** §4.8: how many agent results checked against a declared contract landed valid, invalid, or repaired — overall and by contract name. */
+/** The `stop-text` evidence the current stop cites, read back from the evidence store; undefined when there is none or it cannot be read. */
+function currentStopText(state: DurableRunState): InspectReport["stopText"] {
+  const cited = new Set(state.stopEvidenceRefs ?? []);
+  const record = [...state.evidence].reverse().find((e) => cited.has(e.ref) && (e.payload as { type?: unknown } | null | undefined)?.type === "stop-text");
+  if (record === undefined) return undefined;
+  try {
+    const payload = hydrateOne(state.stateDir, record).payload as StopTextPayload;
+    return typeof payload.text === "string" ? { ref: record.ref, text: payload.text, ...(payload.truncated === true ? { truncated: true as const } : {}) } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function contractSummary(evidence: DurableRunState["evidence"]): InspectReport["contracts"] {
   const byName: Record<string, { valid: number; invalid: number; repaired: number }> = {};
   const totals = { valid: 0, invalid: 0, repaired: 0 };
@@ -1863,7 +1898,9 @@ function toInspect(state: DurableRunState): InspectReport {
     generation: state.generation,
     worktreePath: state.worktreePath,
     stateDir: state.stateDir,
-    ...(state.intake.task.base !== undefined ? { base: { requested: state.intake.task.base, commit: state.intake.pinnedHead } } : {}),
+    // Where the run's pinned head came from (docs/design-run-hub.md §3.5); a run saved before it was recorded shows its task's base: alone.
+    ...(state.intake.base !== undefined ? { base: structuredClone(state.intake.base) }
+      : state.intake.task.base !== undefined ? { base: { source: "task" as const, requested: state.intake.task.base, commit: state.intake.pinnedHead } } : {}),
     contracts: contractSummary(state.evidence),
     dispatchesSinceReceipt: structuredClone(state.dispatchesSinceReceipt ?? {}),
     remedies: structuredClone(state.remedies ?? []),
@@ -1889,6 +1926,9 @@ function toInspect(state: DurableRunState): InspectReport {
   if (state.stopEvidenceRefs !== undefined) {
     report.stopEvidenceRefs = [...state.stopEvidenceRefs];
   }
+  // The whole text of a stop whose blocker the run keeps as a summary (§8): the `stop-text` evidence the stop cites.
+  const stopText = state.status === "stopped" ? currentStopText(state) : undefined;
+  if (stopText !== undefined) report.stopText = stopText;
   if (state.status === "succeeded" && state.outcome !== undefined) {
     report.outcome = { ...state.outcome };
   }

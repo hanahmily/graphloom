@@ -187,7 +187,7 @@ describe("graphloom loop add|list|status|rm", () => {
     expect(r).toMatchObject({ code: 0, out: ["no loops"] });
     r = await cli(["add", file], socket);
     expect(r.code).toBe(0);
-    expect(r.out).toEqual([expect.stringMatching(/^added loop hub-housekeeping \(disabled, hub-janitor\/default every 1d, definition [0-9a-f]{12}\)$/)]);
+    expect(r.out).toEqual([expect.stringMatching(/^added loop hub-housekeeping \(disabled, hub-janitor\/default every 1d, definition [0-9a-f]{12}\)\na new loop starts disabled; check it with graphloom loop tick hub-housekeeping --dry-run, then graphloom loop enable hub-housekeeping$/)]);
     r = await cli(["add", file], socket);
     expect(r.out[0]).toMatch(/^unchanged loop hub-housekeeping/);
     r = await cli(["list"], socket);
@@ -217,10 +217,15 @@ describe("graphloom loop add|list|status|rm", () => {
     await writeFile(path.join(directory, "loops", "hub-housekeeping", "loop.json"), JSON.stringify({ schema: "graphloom-loop-control-v1", enabled: true, mode: "dry-run" }));
     await writeFile(file, JSON.stringify({ name: "hub-housekeeping", every: "1h", graph: "hub-janitor", profile: "default", sink: "hub", limits: { maxLiveRuns: 1, maxStartsPerDay: 1 } }));
     const text = await cli(["add", file, "--replace"], socket);
-    expect(text.out.join("\n")).toMatch(/^replaced loop hub-housekeeping \(disabled,.*\nDISABLED: the replace changed the task, every \(shorter\), so the loop is disabled again/);
+    expect(text.out.join("\n")).toMatch(/^replaced loop hub-housekeeping \(disabled,.*\nchanged: the task, every \S+ -> 1h\nDISABLED: the replace changed the task, so the loop is disabled again/);
     await writeFile(path.join(directory, "loops", "hub-housekeeping", "loop.json"), JSON.stringify({ schema: "graphloom-loop-control-v1", enabled: true, mode: "dry-run" }));
+    // Only the schedule changed: the loop stays enabled in its mode, and the output says so.
     await writeFile(file, JSON.stringify({ name: "hub-housekeeping", every: "30m", graph: "hub-janitor", profile: "default", sink: "hub", limits: { maxLiveRuns: 1, maxStartsPerDay: 1 } }));
-    expect(JSON.parse((await cli(["add", file, "--replace", "--json"], socket)).out[0]!)).toMatchObject({ disabled: true, reason: expect.stringMatching(/every/), loop: { enabled: false } });
+    const kept = await cli(["add", file, "--replace"], socket);
+    expect(kept.out.join("\n")).toBe(kept.out.join("\n").split("\n")[0] + "\nchanged: every 1h -> 30m\nthe loop stays enabled (dry-run): the replace changed only its schedule or limits");
+    expect(kept.out[0]).toMatch(/^replaced loop hub-housekeeping \(enabled, dry-run,/);
+    await writeFile(file, JSON.stringify({ name: "hub-housekeeping", every: "30m", graph: "hub-janitor", profile: "default", sink: "hub", limits: { maxLiveRuns: 2, maxStartsPerDay: 1 } }));
+    expect(JSON.parse((await cli(["add", file, "--replace", "--json"], socket)).out[0]!)).toMatchObject({ changes: ["maxLiveRuns 1 -> 2"], loop: { enabled: true, mode: "dry-run" } });
   });
 
   it("--json prints the route's JSON; an error prints { error } with exit 1", async () => {

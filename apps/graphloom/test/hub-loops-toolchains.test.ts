@@ -110,6 +110,23 @@ describe("composeLoopTask with toolchains", () => {
   });
 });
 
+describe("composeLoopTask with a base source (docs/design-run-hub.md §3.5)", () => {
+  const base = { graph: "g", request: "Handle a.", config: "profile.json", repo: "repo" };
+  it("writes baseSource: only when the definition sets it, before the request, and intake reads back exactly it", () => {
+    const text = composeLoopTask({ ...base, baseSource: "local" });
+    expect(text).toBe('graph: g\nrepo: repo\nconfig: profile.json\nbaseSource: local\nrequest: "Handle a."\n');
+    expect(parseTaskYaml(text).baseSource).toBe("local");
+    expect(composeLoopTask(base)).not.toMatch(/baseSource/);
+    expect(() => composeLoopTask({ graph: "g", request: "Handle a.", config: "profile.json", baseSource: "local" })).toThrow(/has no repository/);
+  });
+  it("the loop definition takes remote or local", () => {
+    const definition = (baseSource: unknown) => parseLoopDefinition({ name: "n", every: "1h", graph: "g", profile: "p", sink: "hub", limits: { maxLiveRuns: 1, maxStartsPerDay: 1 }, task: { request: "x", baseSource } });
+    expect(definition("local").task!.baseSource).toBe("local");
+    expect(definition("remote").task!.baseSource).toBe("remote");
+    expect(() => definition("origin")).toThrow(/task.baseSource must be "remote" or "local"/);
+  });
+});
+
 describe("a loop with toolchains", () => {
   it("add records them in the definition capture and status shows them", async () => {
     const w = await world();

@@ -118,6 +118,35 @@ export function clipLines(text: string, maxBytes: number, marker = "…(clipped;
 }
 
 /**
+ * `text` within `maxChars` characters, never cut inside a sentence when it can
+ * help it: kept up to the last line break or sentence end (`.`, `?` or `!` before
+ * white space) that leaves at least half the room, else the last `:` or `;`, else
+ * the last word boundary, then `marker` (which says it was clipped and where the whole text
+ * is) on its own line. Text that fits is returned as it is.
+ */
+export function clipSentences(text: string, maxChars: number, marker: string): string {
+  if (text.length <= maxChars) return text;
+  const room = Math.max(0, maxChars - marker.length - 1);
+  const head = text.slice(0, room);
+  // The last sentence end or line break that keeps at least half the room; else the last `:` or `;`; else a word boundary.
+  const last = (pattern: RegExp) => {
+    let at = -1;
+    for (const match of head.matchAll(pattern)) {
+      const end = match.index + (match[0] === "\n" ? 0 : 1);
+      if (end >= room / 2) at = end;
+    }
+    return at;
+  };
+  let cut = last(/\n|[.?!](?=\s)/g);
+  if (cut < 0) cut = last(/[:;](?=\s)/g);
+  if (cut < 0) {
+    const space = head.search(/\s\S*$/);
+    cut = space >= room / 2 ? space : room;
+  }
+  return `${head.slice(0, cut).trimEnd()}\n${marker}`;
+}
+
+/**
  * The commands that answer a declared approval, built from its declaration
  * (never from a blocker's text): an approve naming every input, required ones
  * as `--input <name>=<pattern>` and optional ones in brackets, and a decline.
@@ -141,6 +170,34 @@ export function describeApproval(approval: ApprovalDeclaration): string[] {
     ...(approval.inputs ?? []).map((i) => `  --input ${i.name}=<value>: ${i.required === true ? "required" : "optional"}${i.pattern !== undefined ? `; matches ${i.pattern}` : ""}${i.description !== undefined ? `; ${i.description}` : ""}`),
   ];
 }
+/**
+ * Where a run's base commit (its pinned head) came from (docs/design-run-hub.md
+ * §3.5): `remote`, the remote's default branch fetched at intake; `local`, the
+ * clone's checked-out `HEAD`; `task`, the commit the task's `base:` names.
+ */
+export interface RunBase {
+  source: "remote" | "local" | "task";
+  /** The commit the run is pinned to. */
+  commit: string;
+  /** `remote`: the remote fetched (`origin`) and its default branch (`main`). */
+  remote?: string;
+  branch?: string;
+  /** `remote`: when the fetch finished (ISO time). */
+  fetchedAt?: string;
+  /** `task`: what `base:` named. */
+  requested?: string;
+  /** Why the source is not the one asked for (a repository with no remote starts from its `HEAD`). */
+  note?: string;
+}
+
+/** One line for an operator surface: `3f1c9e2a7b10 (origin/main, fetched 2026-12-05T10:00:00Z)`. */
+export function describeRunBase(base: RunBase): string {
+  const where = base.source === "remote" ? `${base.remote}/${base.branch}, fetched ${base.fetchedAt}`
+    : base.source === "task" ? `the task's base: ${base.requested ?? base.commit}`
+    : "the clone's checked-out HEAD";
+  return `${base.commit.slice(0, 12)} (${where})${base.note !== undefined ? `; ${base.note}` : ""}`;
+}
+
 /** Files are captured by read-only CLI intake. Relative task paths are resolved before submission. */
 export interface HubInput {
   task: string;
@@ -149,6 +206,8 @@ export interface HubInput {
   taskPath: string;
   repoPath: string;
   baseCommit: string;
+  /** Where `baseCommit` came from; absent on submissions captured before it was recorded. */
+  base?: RunBase;
   /**
    * The bundle the run is pinned to (resolved). After a hub `--update-plugin` the
    * controller accepted, the hub records the new bundle here.

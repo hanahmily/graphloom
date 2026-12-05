@@ -11,6 +11,8 @@ import { assertSafeGraphId } from "./ids.js";
 import { resolveBundleEntryFromManifest } from "./bundle.js";
 import { IntakeError } from "./intake-error.js";
 import { createPrivateRepository, PRIVATE_REPOSITORY_COMMIT } from "./private-repository.js";
+import { resolveRunBase, type BaseSource, type ResolveBaseOptions } from "./run-base.js";
+import type { RunBase } from "@graphloom/sdk";
 
 const execFileAsync = promisify(execFile);
 
@@ -129,9 +131,17 @@ export interface TaskFile {
   /**
    * A commit of the task repository to pin instead of its `HEAD`: the run's
    * worktree starts there and every change is measured against it. Intake
-   * checks it names a commit; absent means `HEAD`.
+   * checks it names a commit; absent means `baseSource` decides.
    */
   base?: string;
+  /**
+   * Where the base comes from when the task names no `base:`
+   * (docs/design-run-hub.md §3.5): `remote` fetches the repository's remote
+   * and pins its default branch's head, `local` pins the clone's `HEAD`.
+   * Absent: the caller's default (`remote` for a hub submission or a loop's
+   * start, `local` for `graphloom run`). Refused together with `base:`.
+   */
+  baseSource?: BaseSource;
   /**
    * Toolchains every process of the run gets first on `PATH`, by name and
    * exact version (`go: 1.27.4`), docs/design-toolchains.md. The controller
@@ -272,6 +282,8 @@ export interface IntakePin {
   repoPath: string;
   pinnedHead: string;
   bundle: BundlePin;
+  /** Where `pinnedHead` came from; absent for a graph with no repository and in runs saved before it was recorded. */
+  base?: RunBase;
   /** The task's config, pinned; absent when the task names none. */
   config?: TaskConfigPin;
   grants: RepairGrants;
@@ -324,6 +336,7 @@ export function parseTaskYaml(text: string): TaskFile {
   let request: string | undefined;
   let config: string | undefined;
   let base: string | undefined;
+  let baseSource: string | undefined;
   let sourceRepair: boolean | undefined;
   let validatorSubstitution: boolean | undefined;
   let executorRepair: boolean | undefined;
@@ -425,6 +438,11 @@ export function parseTaskYaml(text: string): TaskFile {
       base = unquote(baseMatch[1]!);
       continue;
     }
+    const baseSourceMatch = /^baseSource:\s*(.+?)\s*$/.exec(line);
+    if (baseSourceMatch) {
+      baseSource = unquote(baseSourceMatch[1]!);
+      continue;
+    }
     const configMatch = /^config:\s*(.+?)\s*$/.exec(line);
     if (configMatch) {
       config = unquote(configMatch[1]!);
@@ -493,6 +511,11 @@ export function parseTaskYaml(text: string): TaskFile {
     }
     task.base = base;
   }
+  if (baseSource !== undefined) {
+    if (baseSource !== "remote" && baseSource !== "local") throw new IntakeError(`baseSource must be remote or local, got ${JSON.stringify(baseSource)}`);
+    if (base !== undefined) throw new IntakeError("base: names the commit the run starts from, so baseSource: has nothing to choose; remove one of them");
+    task.baseSource = baseSource;
+  }
   return task;
 }
 
@@ -507,11 +530,11 @@ function parseBoolYaml(value: string): boolean {
 
 /** Where a task's run gets its repository: the one `repo:` names, or (mode `none`) a private one the controller makes. */
 export type TaskRepository =
-  | { mode: "git"; repoPath: string; pinnedHead: string }
+  | { mode: "git"; repoPath: string; pinnedHead: string; base: RunBase }
   | { mode: "none"; pinnedHead: typeof PRIVATE_REPOSITORY_COMMIT };
 
 /** What intake reads from a task file, its bundle and its repository; nothing is written. */
-export interface TaskIntakeRead extends Omit<IntakePin, "repoPath" | "pinnedHead"> {
+export interface TaskIntakeRead extends Omit<IntakePin, "repoPath" | "pinnedHead" | "base"> {
   repository: TaskRepository;
 }
 
@@ -543,12 +566,21 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** How intake picks a task's base when the task names neither `base:` nor `baseSource:`. */
+export interface TaskIntakeOptions {
+  /** `local` (the default) for `graphloom run`; the hub passes `remote` (docs/design-run-hub.md §3.5). */
+  defaultBaseSource?: BaseSource;
+  /** Test seam and environment for the fetch. */
+  base?: ResolveBaseOptions;
+}
+
 /**
  * Read a task: parse it, resolve its repository (or note that the run needs a
- * private one), pin its bundle and config, check its budgets. Writes nothing,
- * so the gate, the hub, rehearsal and `check` use it too.
+ * private one), pin its bundle and config, check its budgets. Writes nothing
+ * but what a remote base's fetch adds to the clone's objects and
+ * remote-tracking ref, so the gate, the hub, rehearsal and `check` use it too.
  */
-export async function readTaskIntake(taskPath: string): Promise<TaskIntakeRead> {
+export async function readTaskIntake(taskPath: string, options: TaskIntakeOptions = {}): Promise<TaskIntakeRead> {
   const absoluteTask = path.resolve(taskPath);
   await assertExists(absoluteTask, "file");
   const taskDir = path.dirname(absoluteTask);
@@ -561,6 +593,7 @@ export async function readTaskIntake(taskPath: string): Promise<TaskIntakeRead> 
   if (mode === "none") {
     if (task.repo !== undefined) throw new IntakeError(`graph ${task.graph} works without a repository; remove repo: from the task file`);
     if (task.base !== undefined) throw new IntakeError(`graph ${task.graph} works without a repository, so base: names nothing; remove it`);
+    if (task.baseSource !== undefined) throw new IntakeError(`graph ${task.graph} works without a repository, so baseSource: names nothing; remove it`);
   } else {
     if (task.repo === undefined) throw new IntakeError(`graph ${task.graph} needs a repository: name it with repo: in the task file`);
     const named = resolveUnderBase(taskDir, task.repo, "repo");
@@ -614,7 +647,7 @@ export async function readTaskIntake(taskPath: string): Promise<TaskIntakeRead> 
 
   const repository: TaskRepository = repoPath === undefined
     ? { mode: "none", pinnedHead: PRIVATE_REPOSITORY_COMMIT }
-    : { mode: "git", repoPath, pinnedHead: task.base !== undefined ? await resolveBaseCommit(repoPath, task.base) : await gitRevParse(repoPath, "HEAD") };
+    : await gitRepository(repoPath, task, options);
   const entryPath = resolveBundleEntryFromManifest(bundlePath, manifestRaw);
   let entryBytes: Buffer;
   try {
@@ -655,8 +688,8 @@ export async function readTaskIntake(taskPath: string): Promise<TaskIntakeRead> 
  * repository will have (`<stateDir>/repository`, made by `createPrivateRepository`
  * once the run is authorized); intake itself writes nothing.
  */
-export async function intakeTask(taskPath: string, options: { privateRepository?: string } = {}): Promise<IntakePin> {
-  const read = await readTaskIntake(taskPath);
+export async function intakeTask(taskPath: string, options: { privateRepository?: string } & TaskIntakeOptions = {}): Promise<IntakePin> {
+  const read = await readTaskIntake(taskPath, options);
   const { repository } = read;
   if (repository.mode === "none" && options.privateRepository === undefined) {
     throw new IntakeError(`graph ${read.task.graph} works without a repository, so its runs have no default state root; pass --state-root <dir>`);
@@ -673,7 +706,18 @@ export async function intakeTask(taskPath: string, options: { privateRepository?
     ...(read.config !== undefined ? { config: read.config } : {}),
     grants: read.grants,
     budgets: read.budgets,
+    ...(repository.mode === "git" ? { base: repository.base } : {}),
   };
+}
+
+/** The task's repository and the commit its run starts from: `base:`, else the base source the task or the caller names. */
+async function gitRepository(repoPath: string, task: TaskFile, options: TaskIntakeOptions): Promise<TaskRepository> {
+  if (task.base !== undefined) {
+    const commit = await resolveBaseCommit(repoPath, task.base);
+    return { mode: "git", repoPath, pinnedHead: commit, base: { source: "task", commit, requested: task.base } };
+  }
+  const base = await resolveRunBase(repoPath, task.baseSource ?? options.defaultBaseSource ?? "local", options.base);
+  return { mode: "git", repoPath, pinnedHead: base.commit, base };
 }
 
 /** Reads, bounds and pins the task config; it must be JSON, but intake reads no field of it. */
@@ -852,11 +896,6 @@ async function resolveBaseCommit(repoPath: string, base: string): Promise<string
     /* reported below */
   }
   throw new IntakeError(`base ${JSON.stringify(base)} is not a commit in ${repoPath}; fetch it or name another with base:`);
-}
-
-async function gitRevParse(repoPath: string, rev: string): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["rev-parse", rev], { cwd: repoPath });
-  return stdout.trim();
 }
 
 function sha256(text: string): string {

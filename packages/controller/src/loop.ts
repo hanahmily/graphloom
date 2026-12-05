@@ -97,7 +97,7 @@ import { stopMarkOf } from "./stop-class.js";
 import { carryToTerminal, completionProblem, forwardRefusal, latestAttempt, moveTo, pathIndex, reenterPath, reentryRefusal, sideVisitOf, startPath, topologyView } from "./traversal.js";
 import { closeSideVisit, enterNode, enterRefusal, recordSettlement, requiredEntryRefusal, settledSideVisit, settledTrigger, sideVisitRefusal, supervisorNodes, SUPERVISOR_NODE_SETTLED } from "./supervisor-node.js";
 import { bumpGeneration } from "./generation.js";
-import { questionRefusal, recordQuestion } from "./questions.js";
+import { boundStopBlocker, MAX_QUESTION_BLOCKER_CHARS, MAX_STOP_BLOCKER_CHARS, questionRefusal, recordQuestion } from "./questions.js";
 import { noteGraphDecision, noteSupervisorProposal, progressMark, settleCorrectionTrial, settleSupervisorCorrection } from "./escalation.js";
 import {
   applyActivateRepair,
@@ -2728,25 +2728,31 @@ async function applyDecision(
           ...(cited.length > 0 ? { stopEvidenceRefs: cited } : {}),
         };
       }
-      // §19: a supervisor's question makes the stop wait for the operator's answer (final until answered).
-      const asked = !complete && action.stop.question !== undefined
-        ? recordQuestion(state, action.stop.question, action.stop.blocker, deps.resumeCommand ?? `graphloom resume ${state.runId}`)
-        : undefined;
-      // A plugin-defined outcome of a success (`skipped`, say) is recorded opaquely, with the blocker as its result.
-      const { outcome: _earlier, ...unlabeled } = complete ? carried : state;
-      const outcome = complete && typeof action.stop.outcome === "string" ? { label: action.stop.outcome, summary: String(action.stop.blocker ?? "").slice(0, MAX_OUTCOME_SUMMARY_CHARS) } : undefined;
       // Every stop that is not a success says why and what is in the operator's way: a stop that
       // names no reason or blocker of its own records the decision's stated reason for both.
       const stated = (text: unknown): string | undefined => (typeof text === "string" && text.trim() !== "" ? text : undefined);
       const stopReason = complete ? action.stop.reason : stated(action.stop.reason) ?? stated(decision.reason) ?? "stopped";
-      const blocker = asked?.blocker ?? (complete ? action.stop.blocker : stated(action.stop.blocker) ?? stated(decision.reason) ?? stopReason);
+      const statedBlocker = complete ? action.stop.blocker : stated(action.stop.blocker) ?? stated(decision.reason) ?? stopReason;
+      // A long blocker is never cut silently: it is recorded whole as evidence, and the blocker keeps its first sentences and names it.
+      const bounded = complete
+        ? { state: carried, blocker: statedBlocker }
+        : boundStopBlocker(state, stopReason, statedBlocker, action.stop.question !== undefined ? MAX_QUESTION_BLOCKER_CHARS : MAX_STOP_BLOCKER_CHARS);
+      // §19: a question (the supervisor's, or the graph's own) makes the stop wait for the operator's answer (final until answered).
+      const asked = !complete && action.stop.question !== undefined
+        ? recordQuestion(bounded.state, action.stop.question, bounded.blocker, deps.resumeCommand ?? `graphloom resume ${state.runId}`)
+        : undefined;
+      // A plugin-defined outcome of a success (`skipped`, say) is recorded opaquely, with the blocker as its result.
+      const { outcome: _earlier, ...unlabeled } = bounded.state;
+      const outcome = complete && typeof action.stop.outcome === "string" ? { label: action.stop.outcome, summary: String(action.stop.blocker ?? "").slice(0, MAX_OUTCOME_SUMMARY_CHARS) } : undefined;
+      const blocker = asked?.blocker ?? bounded.blocker;
+      const stopRefs = "ref" in bounded && bounded.ref !== undefined ? [...cited, bounded.ref] : cited;
       return {
         ...unlabeled,
         ...(outcome !== undefined ? { outcome } : {}),
         status: complete ? "succeeded" : "stopped",
         stopReason,
         blocker,
-        ...(cited.length > 0 ? { stopEvidenceRefs: cited } : {}),
+        ...(stopRefs.length > 0 ? { stopEvidenceRefs: stopRefs } : {}),
         // §8: the graph or supervisor classifies its own stop; unmarked, it is retryable.
         ...(complete
           ? {}

@@ -968,8 +968,22 @@ function validateSubmit(request: HubSubmitRequest): void {
   }
   for (const key of ["baseCommit", "bundleDigest", "runtimeDigest"] as const) bounded(request.input[key], key, 256);
   if (request.input.rehearsal !== undefined) validateRehearsal(request.input.rehearsal);
+  if (request.input.base !== undefined) validateBase(request.input.base, request.input.baseCommit);
   const { task: _task, config: _config, ...metadata } = request.input;
   if (Buffer.byteLength(JSON.stringify(metadata)) > 4096) throw new Error("submission metadata exceeds 4 KiB");
+}
+/** A submission's recorded base (docs/design-run-hub.md §3.5): its source, the base commit itself, and short strings. */
+function validateBase(value: unknown, baseCommit: string): void {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("base must be an object");
+  const base = value as Record<string, unknown>;
+  if (base.source !== "remote" && base.source !== "local" && base.source !== "task") throw new Error("base.source must be remote, local or task");
+  if (base.commit !== baseCommit) throw new Error("base.commit must be the submission's baseCommit");
+  for (const [key, item] of Object.entries(base)) {
+    if (key === "source" || key === "commit") continue;
+    if (!["remote", "branch", "fetchedAt", "requested", "note"].includes(key)) throw new Error(`unknown base field ${key}`);
+    if (typeof item !== "string") throw new Error(`base.${key} must be a string`);
+    bounded(item, `base.${key}`, key === "note" ? 512 : 256);
+  }
 }
 function validateRehearsal(value: unknown): asserts value is HubRehearsal {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("rehearsal settings must be an object");

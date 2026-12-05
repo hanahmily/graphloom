@@ -178,6 +178,10 @@ const LOOP_HELP = [
   "A definition's task may carry \"toolchains\": { \"go\": \"1.27.4\", \"node\": \"24.22.3\" } (exact versions): every task the loop composes",
   "declares them, add, enable and every tick resolve them against the operator's toolchains config (docs/design-toolchains.md) and refuse or",
   "block with the mapped versions when one does not resolve, and each run pins them at its intake. A replace that changes them disables the loop again.",
+  "A definition's task may carry \"baseSource\": \"local\": each start then pins the clone's checked-out HEAD instead of fetching the",
+  "repository's remote and pinning its default branch's current head (the default for a live start; docs/design-run-hub.md section 3.5).",
+  "add --replace keeps an enabled loop enabled, in its mode, when only every and limits changed; any other change (task, profile, bundle,",
+  "repository, ...) disables it. add always prints what a replace changed and whether the loop is enabled now, and why.",
   "The toolchains the bundle declares for the loop's profile (GraphDefinition.toolchains) come with each run through its profile, the",
   "definition's winning per name: a live tick's submit preflight checks them, and each run pins them at its intake.",
   "",
@@ -208,6 +212,19 @@ const LOOP_HELP = [
 ];
 
 /** `graphloom loop <subcommand>`: `add`, `list`, `status` and `rm` talk to the hub; `evaluate` runs the hook here. */
+/** `loop add`'s reply: what happened, what a replace changed, and always whether the loop is enabled now and why. */
+export function formatAddReply(reply: LoopAddReply): string {
+  const l = reply.loop;
+  const lines = [`${reply.unchanged ? "unchanged" : reply.replaced ? "replaced" : "added"} loop ${l.name} (${l.enabled ? `enabled, ${l.mode}` : "disabled"}, ${l.graph}/${l.profile} every ${l.every}, definition ${l.definitionDigest.slice(0, 12)})`];
+  if (reply.changes !== undefined && reply.changes.length > 0) lines.push(`changed: ${reply.changes.join(", ")}`);
+  if (reply.disabled === true) lines.push(`DISABLED: ${reply.reason}`);
+  else if (reply.unchanged) lines.push(`the definition is the same, so nothing changed: the loop stays ${l.enabled ? `enabled (${l.mode})` : "disabled"}`);
+  else if (!reply.replaced) lines.push(`a new loop starts disabled; check it with graphloom loop tick ${l.name} --dry-run, then graphloom loop enable ${l.name}`);
+  else if (l.enabled) lines.push(`the loop stays enabled (${l.mode}): ${reply.changes !== undefined && reply.changes.length > 0 ? "the replace changed only its schedule or limits" : "the replace changed nothing that needs a new check"}`);
+  else lines.push(`the loop stays disabled, as it was; enable it with graphloom loop enable ${l.name}`);
+  return lines.join("\n");
+}
+
 export async function loopCommand(argv: string[], out: (line: string) => void = console.log, err: (line: string) => void = console.error, timing: LoopCliTiming = DEFAULT_TIMING): Promise<number> {
   const json = argv.includes("--json");
   const help = (rest: string[]) => rest.some((a) => a === "--help" || a === "-h");
@@ -310,7 +327,7 @@ async function loopHubCommand(argv: string[], out: (line: string) => void, err: 
       out(json ? JSON.stringify(reply) : `unparked ${reply.subject} in loop ${reply.name}: generation ${reply.generation}, the next run key is ${reply.key} (was ${reply.previousKey})${(reply.warnings ?? []).map((w) => `\nwarning: ${w}`).join("")}`);
     } else {
       const reply = await hubRequest<LoopAddReply>("POST", "/v1/loops", { definitionPath: path.resolve(name), ...(parsed.values.replace === true ? { replace: true } : {}) }, socket);
-      out(json ? JSON.stringify(reply) : `${reply.unchanged ? "unchanged" : reply.replaced ? "replaced" : "added"} loop ${reply.loop.name} (${reply.loop.enabled ? "enabled" : "disabled"}, ${reply.loop.graph}/${reply.loop.profile} every ${reply.loop.every}, definition ${reply.loop.definitionDigest.slice(0, 12)})${reply.disabled === true ? `\nDISABLED: ${reply.reason}` : ""}`);
+      out(json ? JSON.stringify(reply) : formatAddReply(reply));
     }
     return LOOP_EXIT.ok;
   } catch (e) {

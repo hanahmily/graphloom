@@ -124,9 +124,10 @@ describe("task base", () => {
     const controller = createController();
     const report = await controller.run({ taskPath: env.taskPath, runner: createScriptedRunner({ jobs: [] }), stateRoot: env.stateRoot });
     const inspected = await controller.inspect(report.stateDir, { stateRoot: env.stateRoot });
-    expect(inspected.base).toEqual({ requested: env.first, commit: env.first });
+    expect(inspected.base).toEqual({ source: "task", requested: env.first, commit: env.first });
+    // A task that names no base: `graphloom run` starts from the clone's HEAD, and inspect says so.
     const plain = await makeEnv(() => "");
     const plainReport = await controller.run({ taskPath: plain.taskPath, runner: createScriptedRunner({ jobs: [] }), stateRoot: plain.stateRoot });
-    expect((await controller.inspect(plainReport.stateDir, { stateRoot: plain.stateRoot })).base).toBeUndefined();
+    expect((await controller.inspect(plainReport.stateDir, { stateRoot: plain.stateRoot })).base).toEqual({ source: "local", commit: plain.second });
   });
 });

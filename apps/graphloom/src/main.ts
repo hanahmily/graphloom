@@ -243,6 +243,7 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
       ...hostBuildField(),
       taskPath,
       ...(managed ? { managed: managed.grant, runId: managed.grant.runId } : {}),
+      ...(managed?.base !== undefined ? { base: managed.base } : {}),
       install: self.record,
       toolchains,
       onRunCreated: async ({ runId, stateDir }) => {
@@ -918,8 +919,8 @@ leaves out an input the approval declares required is refused and records nothin
 (pendingApprovals: each input's name, pattern, description and whether it is required); graphloom hub inspect <submission>
 shows them for a hub run. --decline <id> [--reason <text>] takes no input.
 
-resume --answer <question-id> --text <answer> answers the question a supervisor stop asked (inspect shows it as openQuestion,
-with both commands): the answer is recorded as evidence and the run continues from its state, worktree and accepted receipts
+resume --answer <question-id> --text <answer> answers the question a stop asked, the supervisor's or the graph's
+(inspect shows it as openQuestion, with both commands): the answer is recorded as evidence and the run continues from its state, worktree and accepted receipts
 in a supervisor episode that starts with the question and the answer. --decline <question-id> [--reason <text>] records the
 decline and leaves the run stopped. A final supervisor stop that asks no question of its own is answered as question stop.
 
