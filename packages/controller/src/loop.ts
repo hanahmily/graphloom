@@ -17,7 +17,9 @@ import type {
   GraphDefinition,
   JobSpec,
   ObserveSpec,
+  BaseRefreshRecord,
   QualifyRepairSpec,
+  RefreshBaseSpec,
   RunView,
   ValidateSpec,
 } from "@graphloom/sdk";
@@ -144,6 +146,7 @@ import { citedRefs, needsReview, runReview, type OpenReviewInspection, type Prop
 import { citedInvestigationEvidence, episodeInvestigation } from "./investigation.js";
 import { queueRecheck, recheckRefusal, recheckRequest, recheckTarget, recordCheckJob, recordRecheck, takeRecheck } from "./recheck.js";
 import type { RecheckRecord, RecheckRequest } from "./state.js";
+import { applyBaseMove, planRefresh, runBaseCommit } from "./run-base-move.js";
 
 /**
  * Consecutive controller steps that charge no finite budget before the loop
@@ -1353,7 +1356,8 @@ async function runNormalLoopSteps(
               runId: state.runId,
               repoPath: state.intake.repoPath,
               worktreePath: state.worktreePath,
-              pinnedHead: state.intake.pinnedHead,
+              pinnedHead: runBaseCommit(state),
+              ...(runBaseCommit(state) !== state.intake.pinnedHead ? { identityBase: runBaseCommit(state) } : {}),
               stateDir: state.stateDir,
               artifactDir: state.artifactDir,
               ...(confinedRun ? { scratchDir: scratchDirOf(state) } : {}),
@@ -2530,6 +2534,8 @@ async function applyDecision(
       throw new Error("dispatch must be prepared outside applyDecision");
     case "observe":
       return observeWorkspace(state, action.observe);
+    case "refresh_base":
+      return refreshRunBase(state, action.refreshBase);
     case "validate": {
       // A recovery proposal that names no stage means the one it is recovering;
       // a graph-authored action always names its own, so this never masks a
@@ -3860,6 +3866,89 @@ function attachProducer(payload: unknown, producer: EvidenceProducer): unknown {
     return { ...(payload as Record<string, unknown>), producer };
   }
   return { value: payload, producer };
+}
+
+/**
+ * `refresh_base` (docs/design-typescript-core.md §21): reads where the run's base source stands, here in the trusted
+ * controller process, and with `rebase` moves the run onto it. The move is journaled in the state before the worktree
+ * is touched (`pendingBaseMove`), so a crash between its git steps is finished on resume rather than guessed at. One
+ * `run-base-refresh-v1` record says what happened, stamped with the candidate as it stands after. A graph action only.
+ */
+async function refreshRunBase(state: DurableRunState, spec: RefreshBaseSpec): Promise<DurableRunState> {
+  if (state.mode === "recovery") return inadmissible(state, { precondition: "unsupported action", detail: "refresh_base is a graph action; the supervisor reenters the node whose graph refreshes the base" });
+  const undeclared = stopForUndeclaredStage(state, spec.stageId);
+  if (undeclared) return undeclared;
+  const moved = moveTo(state, spec.stageId, state.current.attempt, "refresh_base");
+  if ("refusal" in moved) return inadmissible(state, moved.refusal);
+  state = moved.state;
+  if (state.pendingBaseMove !== undefined) {
+    return { ...state, status: "stopped", stopReason: "base move unfinished", blocker: `a move of the run's base onto ${state.pendingBaseMove.to} was not finished; resume to finish it` };
+  }
+  let outcome;
+  try {
+    outcome = await planRefresh(state, spec);
+  } catch (err) {
+    return { ...state, status: "stopped", stopReason: "base refresh failed", blocker: boundText(`refreshing the run's base failed: ${err instanceof Error ? err.message : String(err)}`) };
+  }
+  if (outcome.move === undefined) return recordBaseRefresh(state, outcome.record, newEvidenceRef(state));
+  state = { ...state, pendingBaseMove: { ...outcome.move, record: outcome.record }, stateRevision: state.stateRevision + 1 };
+  await saveRunState(state);
+  return completeBaseMove(state);
+}
+
+/**
+ * Applies the journaled base move to the worktree (idempotent), records it as done and keeps its refresh record. The
+ * same step finishes a move a crash interrupted, on resume. A move that cannot be applied (something else moved the
+ * run's branch) stops the run with the journal kept.
+ */
+export async function completeBaseMove(state: DurableRunState): Promise<DurableRunState> {
+  const pending = state.pendingBaseMove;
+  if (pending === undefined) return state;
+  try {
+    await applyBaseMove(state.worktreePath, state.worktreeBranch, pending);
+  } catch (err) {
+    return { ...state, status: "stopped", stopReason: "base move unfinished", blocker: boundText(`moving the run's base onto ${pending.to} failed: ${err instanceof Error ? err.message : String(err)}; reconcile the run's worktree and resume to finish it`) };
+  }
+  const ref = newEvidenceRef(state);
+  return recordBaseRefresh(finishBaseMove(state, ref), pending.record, ref);
+}
+
+/** Keeps a refresh's record, stamped with the candidate as it stands after it, and notes what happened. */
+async function recordBaseRefresh(state: DurableRunState, payload: BaseRefreshRecord, ref: string): Promise<DurableRunState> {
+  const digest = await liveCandidateDigest(state);
+  const next = withCandidateDigest(state, digest);
+  const record = externalizeRecord(next.stateDir, {
+    ref,
+    kind: "other",
+    generation: next.generation,
+    payload,
+    ...(digest !== undefined ? { candidateDigest: digest } : {}),
+  });
+  markExternalized([record]);
+  const where = payload.remote !== undefined ? `${payload.remote}/${payload.branch}` : payload.source === "local" ? "the clone's HEAD" : "the task's base";
+  const what = payload.error !== undefined
+    ? `could not read ${where}: ${payload.error}`
+    : payload.moved
+      ? `moved the run's base from ${payload.previous.slice(0, 12)} to ${payload.base.slice(0, 12)} (${where}, ${payload.incomingTotal} incoming commit(s)${payload.conflictTotal > 0 ? `, ${payload.conflictTotal} conflicted file(s)` : ""})`
+      : payload.behind ? `${where} is at ${payload.head.slice(0, 12)}, ${payload.incomingTotal} commit(s) past the run's base` : `${where} has not moved from the run's base ${payload.base.slice(0, 12)}`;
+  return noteOutcome({ ...next, evidence: [...next.evidence, record], stateRevision: next.stateRevision + 1 }, `refresh_base: ${what}`);
+}
+
+/** Records a journaled base move as done: the run's base is its target, and the move joins the history. */
+export function finishBaseMove(state: DurableRunState, evidenceRef: string): DurableRunState {
+  const pending = state.pendingBaseMove;
+  if (pending === undefined) return state;
+  const { record } = pending;
+  const move = {
+    from: pending.from, to: pending.to, source: record.source,
+    ...(record.remote !== undefined ? { remote: record.remote } : {}),
+    ...(record.branch !== undefined ? { branch: record.branch } : {}),
+    ...(record.fetchedAt !== undefined ? { fetchedAt: record.fetchedAt } : {}),
+    movedAt: new Date().toISOString(), generation: state.generation, conflicts: record.conflictTotal, evidenceRef,
+  };
+  const { pendingBaseMove: _done, ...rest } = state;
+  void _done;
+  return { ...rest, runBase: { commit: pending.to, moves: [...(state.runBase?.moves ?? []), move] }, stateRevision: state.stateRevision + 1 };
 }
 
 async function observeWorkspace(

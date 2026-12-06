@@ -21,7 +21,7 @@ describe.skipIf(GO === undefined)("graphloom rehearse (L1) on issue-fix with the
     const env = await rehearsal.ready();
     const report = await rehearse(env.taskPath, { commands: "run" });
     expect(report.verdict, JSON.stringify({ blocker: report.blocker, convergence: report.convergence })).toBe("ready");
-    expect(report.convergence.actual.receipts.sort()).toEqual(["fix", "review", "triage"]);
+    expect(report.convergence.actual.receipts.sort()).toEqual(["fix", "integrate", "review", "triage"]);
     // The rehearsal run pinned the harness issue-fix's preference picks among stand-ins for all three (S5).
     expect(report.supervisorSelection).toEqual({
       harness: "pi",

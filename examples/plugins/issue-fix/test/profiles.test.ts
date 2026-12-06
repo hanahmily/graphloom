@@ -155,6 +155,7 @@ describe("the graphloom profile", () => {
       { id: "triage", name: "Triage", requirementIds: ["triaged"] },
       { id: "fix", name: "Fix", requirementIds: ["decisions-recorded", "reproduces", "passes", "builds", "in-scope"] },
       { id: "review", name: "Review", requirementIds: ["code-review"] },
+      { id: "integrate", name: "Integrate", requirementIds: ["integrated"] },
       { id: "arbitrate", name: "Arbitrate", requirementIds: ["design-ruling"], entry: "supervisor", maxVisits: 6, enterWhenOffered: true },
     ]);
     expect(definition.requirements.map((r) => r.id)).not.toContain("changelog-entry");
@@ -472,7 +473,7 @@ describe("profiles", () => {
   it("every shipped profile describes the same graph identity and fixed stage ids", () => {
     for (const config of [BANYANDB, GRAPHLOOM]) {
       const d = definitionFor(parseProfile(config));
-      expect(d.stages.map((s) => s.id)).toEqual(["triage", "fix", "review", "arbitrate"]);
+      expect(d.stages.map((s) => s.id)).toEqual(["triage", "fix", "review", "integrate", "arbitrate"]);
       expect(createGraph().describe(config)).toEqual(d);
     }
   });
@@ -520,9 +521,9 @@ describe("profiles", () => {
     // The first candidate's runner fails a hard gate; the corrected one passes.
     expect(judge(stubReport("bench-gate-fails", 1))).toMatchObject({ status: "failed", reason: expect.stringContaining("exact results: 3 of 52224 results differ from the oracle") });
     expect(judge(stubReport("bench-gate-fails", 2))).toMatchObject({ status: "passed" });
-    expect(scenarios["bench-gate-fails"]!.expect).toMatchObject({ status: "succeeded", receipts: ["fix", "review"] });
+    expect(scenarios["bench-gate-fails"]!.expect).toMatchObject({ status: "succeeded", receipts: ["fix", "review", "integrate"] });
     expect(scenarios["bench-gate-fails"]!.supervisor).toBeUndefined();
-    expect(scenarios.happy!.expect).toMatchObject({ status: "succeeded", receipts: ["fix", "review"] });
+    expect(scenarios.happy!.expect).toMatchObject({ status: "succeeded", receipts: ["fix", "review", "integrate"] });
     // The replies the scenarios give satisfy the profile, as for the other go-test profiles.
     const goRecord = scenarios.happy!.results["decision-record-v2"]!.at(-1)!.output as DecisionRecord;
     expect(decisionProblems(goRecord, parseProfile(QL))).toEqual([]);

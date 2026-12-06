@@ -12,7 +12,8 @@ import { commandOutcome, describeFailure, identityMismatch } from "./checkout.js
 import { environmentInput } from "./prepare-cache.js";
 import { resolveExecutorPin } from "./executor-catalog.js";
 import type { DurableRunState } from "./state.js";
-import { candidateChange, changedPaths, worktreeChangeFingerprints } from "./worktree.js";
+import { changedPaths, worktreeChangeFingerprints } from "./worktree.js";
+import { runBaseCommit, runCandidateChange } from "./run-base-move.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -43,7 +44,7 @@ export async function checkEnvironment(args: {
   const operationId = `env-${state.stateRevision}-${randomUUID().slice(0, 8)}`;
   const evidence: JobEvidenceItem[] = [];
 
-  const pinned = await pinnedFileDrift(state.worktreePath, state.intake.pinnedHead, env.pinnedFiles ?? []);
+  const pinned = await pinnedFileDrift(state.worktreePath, runBaseCommit(state), env.pinnedFiles ?? []);
   if (pinned.length > 0) {
     evidence.push({ kind: "other", payload: { environment: { pinnedFiles: pinned } } });
     const changed = pinned.filter((p) => p.actual !== p.expected);
@@ -73,7 +74,7 @@ export async function checkEnvironment(args: {
     instruction: "Check the environment the graph declares",
     readOnly: true,
     executor: resolved.pin,
-    input: environmentInput([...checks, ...prepare], state.intake.bundle.bundlePath, state.intake.pinnedHead),
+    input: environmentInput([...checks, ...prepare], state.intake.bundle.bundlePath, runBaseCommit(state)),
   };
   const before = await worktreeChangeFingerprints(state.worktreePath);
   const expected = { runId: state.runId, operationId, generation: state.generation };
@@ -137,13 +138,13 @@ export interface PinnedFileRepin {
 export async function planEnvironmentRepin(state: DurableRunState): Promise<{ repins: PinnedFileRepin[] } | { refusal: string }> {
   const files = state.definition.environment?.pinnedFiles ?? [];
   if (files.length === 0) return { refusal: "the environment declaration pins no files" };
-  const drift = (await pinnedFileDrift(state.worktreePath, state.intake.pinnedHead, files)).filter((p) => p.actual !== p.expected);
+  const drift = (await pinnedFileDrift(state.worktreePath, runBaseCommit(state), files)).filter((p) => p.actual !== p.expected);
   if (drift.length === 0) return { refusal: "every pinned file matches its declared digest at the pinned base commit; there is nothing to re-pin" };
   const outside = drift.filter((p) => p.repoPath === undefined).map((p) => p.path);
   if (outside.length > 0) return { refusal: `${outside.join(", ")} is not a path inside the repository; only a repository file can be re-pinned` };
   const missing = drift.filter((p) => p.actual === "missing").map((p) => p.path);
   if (missing.length > 0) return { refusal: `${missing.join(", ")} is missing at the pinned base commit; only a file that exists can be re-pinned` };
-  const { fingerprints } = await candidateChange(state.worktreePath, state.intake.pinnedHead);
+  const { fingerprints } = await runCandidateChange(state);
   // Git's keys are normalized repository paths; compare each pin in that form (`./README.md` is `README.md`).
   const touched = drift.filter((p) => fingerprints.has(p.repoPath!)).map((p) => p.path);
   if (touched.length > 0) {

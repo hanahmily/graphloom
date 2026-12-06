@@ -103,6 +103,8 @@ export function replayAdmission(recorded: DurableRunState, action: GraphAction):
       return nodeAdmission(state, action.job.stageId);
     case "validate":
       return nodeAdmission(state, action.validate.stageId);
+    case "refresh_base":
+      return nodeAdmission(state, action.refreshBase.stageId);
     case "reenter": {
       const stageId = action.reenter.stageId;
       if (!state.definition.stages.some((s) => s.id === stageId)) {

@@ -409,6 +409,8 @@ export function pullRequestDescription(
     /** The pinned checks the run's evidence shows passed on the delivered candidate (`commandSummary`); the profile's own list when absent. */
     verified?: string[];
     base: string;
+    /** Where the change sits after Integrate (integrate.ts integrationLine). */
+    integration?: string;
     review: string;
     /** Critical or high review findings an independent verifier refuted. */
     dismissed?: string[];
@@ -460,6 +462,7 @@ export function pullRequestDescription(
     `- ${record.test?.name ?? "The regression test"} in \`${record.test?.package ?? "?"}\` fails by assertion on ${args.base.slice(0, 12) || "the base commit"} with only the test files applied, and passes with the fix.`,
     ...(checks.length > 0 ? [`- ${listAnd(checks)} pass.`] : []),
     `- ${args.review}`,
+    ...(args.integration !== undefined ? [`- ${args.integration}`] : []),
     ...((args.dismissed ?? []).length > 0
       ? ["- Critical or high review findings an independent verifier refuted; overrule any that is wrong:", ...args.dismissed!.map((d) => `  - ${d}`)]
       : []),

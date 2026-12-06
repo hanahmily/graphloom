@@ -6,8 +6,12 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { hydrateOne } from "@graphloom/controller";
+import type { EvidenceRecord } from "@graphloom/sdk";
 import { evaluateKeptRehearsal, rehearse, resumeRehearsal } from "../src/rehearsal.js";
 import { GO, useRehearsal } from "./issue-fix-rehearsal.js";
+
+const hydrated = (stateDir: string, record: EvidenceRecord | undefined): EvidenceRecord | undefined => (record === undefined ? undefined : hydrateOne(stateDir, record));
 
 const rehearsal = useRehearsal();
 
@@ -25,8 +29,8 @@ describe.skipIf(GO === undefined)("graphloom rehearse (L1) of issue-fix's Arbitr
       const env = await rehearsal.ready();
       const report = await rehearse(env.taskPath, { commands: "run", scenario });
       expect(report.verdict, JSON.stringify({ blocker: report.blocker, convergence: report.convergence })).toBe("ready");
-      expect(report.convergence.actual.path).toEqual(["triage", "fix", "review"]);
-      expect(report.convergence.actual.receipts.sort()).toEqual(["arbitrate", "fix", "review", "triage"]);
+      expect(report.convergence.actual.path).toEqual(["triage", "fix", "review", "integrate"]);
+      expect(report.convergence.actual.receipts.sort()).toEqual(["arbitrate", "fix", "integrate", "review", "triage"]);
       // B7: the recovery entries were the scenario's own, the hand-over and the settle, and nothing else.
       expect(report.boundaries.B7.status, JSON.stringify(report.boundaries.B7)).toBe("passed");
     }, 300_000);
@@ -79,7 +83,8 @@ describe.skipIf(GO === undefined)("graphloom rehearse (L1) of issue-fix's Arbitr
     expect(after.map((r) => r.admission.outcome)).not.toContain("inadmissible");
     // The operator's ruling reaches the pull request body the delivery wrote.
     const delivered = resumed.evidence.find((e) => (e.payload as { command?: { id?: string } } | undefined)?.command?.id === "deliver");
-    const body = (delivered?.payload as { command: { report?: { text: string } } } | undefined)?.command.report?.text ?? "";
+    // The body may be long enough that the controller keeps it as an externalized part: read it whole.
+    const body = (hydrated(stateDir!, delivered)?.payload as { command: { report?: { text: string } } } | undefined)?.command.report?.text ?? "";
     expect(body).toContain("## Design rulings");
     expect(body).toContain("**R1** on I1: `implementation-stands`, decided by the operator (maintainer)");
     // The verdict judges the answer's own expectation, and the run met it.
@@ -106,7 +111,7 @@ describe.skipIf(GO === undefined)("graphloom rehearse (L1) of issue-fix's Arbitr
     const resumed = await resumeRehearsal(stateDir!, { approval: { approvalId: "design-ruling", decision: "approve", inputs: { finding: "F1", ruling: "implementation-stands", note: "The thread asks only that a running backup be reported as running." }, operator: "maintainer" } });
     expect(resumed.status, JSON.stringify({ stopReason: resumed.stopReason, blocker: resumed.blocker })).toBe("succeeded");
     const delivered = resumed.evidence.find((e) => (e.payload as { command?: { id?: string } } | undefined)?.command?.id === "deliver");
-    expect((delivered?.payload as { command: { report?: { text: string } } } | undefined)?.command.report?.text ?? "").toContain("**R1** on I1: `implementation-stands`, decided by the operator (maintainer)");
+    expect((hydrated(stateDir!, delivered)?.payload as { command: { report?: { text: string } } } | undefined)?.command.report?.text ?? "").toContain("**R1** on I1: `implementation-stands`, decided by the operator (maintainer)");
   }, 300_000);
 
   // Each answer the blocker names (docs/design-issue-fix-graph.md, "Leaving Arbitrate"): the scenario scripts the leave

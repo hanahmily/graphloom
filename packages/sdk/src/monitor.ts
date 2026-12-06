@@ -31,6 +31,8 @@ export interface MonitorRun {
    * `--approve <id> --input <name>=<value>` takes (each input's name, pattern, description, required flag).
    */
   approvals?: ApprovalDeclaration[];
+  /** Where the run's base stands after a graph moved it (docs/design-typescript-core.md §21), as `describeBaseMoves` writes it. */
+  integratedBase?: string;
 }
 
 export interface MonitorHub {

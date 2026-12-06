@@ -49,6 +49,7 @@ import { withDirectoryLock } from "./lock.js";
 import { deleteRun, type DeleteReport } from "./delete-run.js";
 import {
   bumpGeneration,
+  completeBaseMove,
   ensureArtifactDir,
   boundText,
   initialState,
@@ -105,6 +106,7 @@ import {
   type VersionRecord,
   type VisitRecord,
   type TeardownRecord,
+  type RunBaseState,
 } from "./state.js";
 import { intakeToolchains, resumeToolchains, type ToolchainRequest } from "./toolchains.js";
 import { returnToGraphOnResume } from "./resume-recovery.js";
@@ -478,6 +480,14 @@ export interface InspectReport {
    * repository, and for a run saved before it was recorded whose task names no `base:`.
    */
   base?: RunBase;
+  /**
+   * Where the run's base stands after a graph's `refresh_base` moved it (docs/design-typescript-core.md §21): the
+   * current commit and every move (from, to, remote and branch, when it was fetched and moved, how many files
+   * conflicted, the refresh record). Absent while the base is the one pinned at intake.
+   */
+  runBase?: RunBaseState;
+  /** A base move a crash interrupted, which the next resume finishes (§21). */
+  pendingBaseMove?: { from: string; to: string };
   /** A stopped run's whole blocker when the recorded one is a summary (it ends `(clipped at ...; full text: evidence <ref> ...)`). */
   stopText?: { ref: string; text: string; truncated?: true };
   /** The task config intake pinned (path and digest; its content stays with the run). */
@@ -952,6 +962,15 @@ export function createController(): Controller {
           };
           await saveRunState(state);
           return;
+        }
+
+        // A move of the run's base a crash interrupted is finished before anything reads the worktree (§21).
+        if (state.pendingBaseMove !== undefined) {
+          state = await completeBaseMove(state);
+          if (state.pendingBaseMove !== undefined) {
+            await saveRunState(state);
+            return;
+          }
         }
 
         try {
@@ -1901,6 +1920,8 @@ function toInspect(state: DurableRunState): InspectReport {
     // Where the run's pinned head came from (docs/design-run-hub.md §3.5); a run saved before it was recorded shows its task's base: alone.
     ...(state.intake.base !== undefined ? { base: structuredClone(state.intake.base) }
       : state.intake.task.base !== undefined ? { base: { source: "task" as const, requested: state.intake.task.base, commit: state.intake.pinnedHead } } : {}),
+    ...(state.runBase !== undefined ? { runBase: structuredClone(state.runBase) } : {}),
+    ...(state.pendingBaseMove !== undefined ? { pendingBaseMove: { from: state.pendingBaseMove.from, to: state.pendingBaseMove.to } } : {}),
     contracts: contractSummary(state.evidence),
     dispatchesSinceReceipt: structuredClone(state.dispatchesSinceReceipt ?? {}),
     remedies: structuredClone(state.remedies ?? []),
@@ -2061,7 +2082,7 @@ export { admitValidation, freshEvidence } from "./admit.js";
 export { toRunView, bumpGeneration, classifyAgentResult } from "./loop.js";
 export type { ContractOutcome } from "./loop.js";
 export { loadRunState, saveRunState } from "./state.js";
-export type { DurableRunState, ExecutorTransitionRecord, HostChangeRecord, RecheckRecord, RecheckRequest, RemedyRecord, RunStatus, SupervisorOutcomeRecord, ToolchainPin, ToolchainTransitionRecord, VersionRecord } from "./state.js";
+export type { DurableRunState, RunBaseMove, RunBaseState, ExecutorTransitionRecord, HostChangeRecord, RecheckRecord, RecheckRequest, RemedyRecord, RunStatus, SupervisorOutcomeRecord, ToolchainPin, ToolchainTransitionRecord, VersionRecord } from "./state.js";
 export type { ToolchainRequest } from "./toolchains.js";
 export type { DeleteReport } from "./delete-run.js";
 export type { IntakePin, TaskConfigPin } from "./intake.js";

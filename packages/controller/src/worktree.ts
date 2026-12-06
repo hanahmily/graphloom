@@ -238,6 +238,8 @@ export async function worktreeChangeFingerprints(worktreePath: string): Promise<
 export async function candidateChange(
   worktreePath: string,
   pinnedHead: string,
+  /** A base the identity names too: set once a run's base moved, so the same bytes on another base are another candidate. */
+  identityBase?: string,
 ): Promise<{ digest: string; fingerprints: Map<string, string> }> {
   const options = { cwd: worktreePath, maxBuffer: 64 * 1024 * 1024 };
   const [tracked, untracked] = await Promise.all([
@@ -251,7 +253,8 @@ export async function candidateChange(
   for (const rel of [...paths].sort()) {
     fingerprints.set(rel, await fingerprintPath(path.join(worktreePath, rel)));
   }
-  return { digest: createHash("sha256").update(JSON.stringify([...fingerprints])).digest("hex"), fingerprints };
+  const identity = identityBase === undefined ? [...fingerprints] : [["@base", identityBase], ...fingerprints];
+  return { digest: createHash("sha256").update(JSON.stringify(identity)).digest("hex"), fingerprints };
 }
 
 async function fingerprintPath(file: string): Promise<string> {

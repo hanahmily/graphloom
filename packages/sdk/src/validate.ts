@@ -641,6 +641,7 @@ export function assertGraphAction(value: unknown): GraphAction {
     "observe",
     "validate",
     "reenter",
+    "refresh_base",
     "enter",
     "supervise",
     "qualify_repair",
@@ -669,6 +670,7 @@ export function assertGraphAction(value: unknown): GraphAction {
     throw new WireValidationError("malformed", "stop.outcome must be a label of lower-case letters, digits and -, starting with a letter, at most 32 characters");
   }
   if (type === "enter") assertEnterSpec(spec as Record<string, unknown>);
+  if (type === "refresh_base") assertRefreshBaseSpec(spec as Record<string, unknown>);
   if (type === "validate") assertRecheckSpec((spec as Record<string, unknown>)["rerun"]);
   if (type === "supervise") assertSuperviseOffers((spec as Record<string, unknown>)["offers"]);
   return obj as unknown as GraphAction;
@@ -742,12 +744,31 @@ function assertEnterSpec(spec: Record<string, unknown>): void {
   }
 }
 
+/** `refresh_base` names its node, optionally a branch and whether to move; whether it may run is the controller's to admit. */
+function assertRefreshBaseSpec(spec: Record<string, unknown>): void {
+  for (const key of Object.keys(spec)) {
+    if (key !== "stageId" && key !== "branch" && key !== "rebase") throw new WireValidationError("malformed", `refreshBase has an unknown field ${key}`);
+  }
+  if (typeof spec["stageId"] !== "string" || spec["stageId"].trim() === "") {
+    throw new WireValidationError("malformed", "refreshBase.stageId must be a non-empty string");
+  }
+  const branch = spec["branch"];
+  // A branch name git can fetch: no option, no revision syntax; check-ref-format runs again where it is fetched.
+  if (branch !== undefined && (typeof branch !== "string" || !/^[A-Za-z0-9._/-]{1,200}$/.test(branch) || branch.startsWith("-") || branch.includes(".."))) {
+    throw new WireValidationError("malformed", "refreshBase.branch must be a branch name of letters, digits, '.', '_', '/' and '-', at most 200 characters, not starting with '-'");
+  }
+  if (spec["rebase"] !== undefined && typeof spec["rebase"] !== "boolean") {
+    throw new WireValidationError("malformed", "refreshBase.rebase must be boolean");
+  }
+}
+
 /** The property that holds each action type's spec. */
 export const ACTION_SPEC_KEYS: Record<string, string> = {
   dispatch: "job",
   observe: "observe",
   validate: "validate",
   reenter: "reenter",
+  refresh_base: "refreshBase",
   enter: "enter",
   supervise: "supervise",
   qualify_repair: "qualify",

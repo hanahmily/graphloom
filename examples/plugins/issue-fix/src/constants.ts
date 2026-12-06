@@ -8,6 +8,11 @@ import type { ExecutorPin } from "@graphloom/sdk";
 export const TRIAGE_STAGE = "triage";
 export const FIX_STAGE = "fix";
 export const REVIEW_STAGE = "review";
+/**
+ * The node after Review (since 0.32.0): the run's base is refreshed from where it came from, the change carried onto
+ * it, and the checks earned again there before delivery (docs/design-issue-fix-graph.md, "Integrate").
+ */
+export const INTEGRATE_STAGE = "integrate";
 /** The supervisor-only node that rules on a design conflict (docs/design-issue-fix-graph.md, "Arbitrate"). */
 export const ARBITRATE_STAGE = "arbitrate";
 
@@ -30,6 +35,8 @@ export const REQUIREMENT_REVIEW = "code-review";
 export const REQUIREMENT_FINAL = "final-checks";
 /** Review requirement for the `final` tier commands judged by the hard gates of the benchmark report they write. */
 export const REQUIREMENT_BENCH = "bench-gates";
+/** Integrate's requirement: the change sits on what the latest refresh of the run's base found, with no conflict left. */
+export const REQUIREMENT_INTEGRATED = "integrated";
 /** Arbitrate's requirement: an independent arbiter, or the operator, ruled on the design point. */
 export const REQUIREMENT_RULING = "design-ruling";
 /** The operator approval an undecidable or capped design point waits on; its id is the requirement's. */

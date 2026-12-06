@@ -835,6 +835,80 @@ export interface ReenterSpec {
   evidenceRefs?: EvidenceRef[];
 }
 
+/**
+ * Refresh the run's base (docs/design-typescript-core.md §21): the controller,
+ * in its own trusted process and never in a confined job, reads where the
+ * base's source stands now (for a base fetched from a remote, it fetches the
+ * remote's branch with the operator's own git configuration, read-only: it
+ * adds objects and moves one remote-tracking ref), and with `rebase` moves the
+ * run's base onto that commit, carrying the workspace change over with a
+ * three-way merge. A file the merge cannot carry over keeps both sides between
+ * conflict markers and is listed. Either way the controller records one
+ * `run-base-refresh-v1` evidence record (`BaseRefreshRecord`); a graph action
+ * only, the supervisor's proposals never name it.
+ */
+export interface RefreshBaseSpec {
+  /** The node the refresh is recorded under: a live-path node, or one a forward move reaches. */
+  stageId: StageId;
+  /**
+   * A branch of the base's remote to fetch instead of the branch the base came
+   * from (a remote's default branch). Names a remote branch, so it needs a
+   * remote: the base's own, else the clone's default remote.
+   */
+  branch?: string;
+  /** Move the run's base onto the refreshed head and carry the change over; default false: only report where the head stands. */
+  rebase?: boolean;
+}
+
+/** The schema of the evidence record a `refresh_base` action leaves (`EvidenceRecord.payload.schema`). */
+export const BASE_REFRESH_SCHEMA = "run-base-refresh-v1";
+
+/** A path the three-way merge of `refresh_base` could not carry over: both sides of the conflict, as diffs from the old base. */
+export interface BaseRefreshConflict {
+  path: string;
+  /** The run's change to the file (`git diff <previous> -- <path>`), bounded; empty when the change deleted it. */
+  ours: string;
+  /** What the new base changed in the file (`git diff <previous> <head> -- <path>`), bounded. */
+  theirs: string;
+}
+
+/** The payload of a `run-base-refresh-v1` record. Generic: the controller says where the base stands, never what a graph makes of it. */
+export interface BaseRefreshRecord {
+  schema: typeof BASE_REFRESH_SCHEMA;
+  stageId: StageId;
+  /** Where the base came from, as `RunBase.source`: only a `remote` or `local` base can move. */
+  source: "remote" | "local" | "task";
+  remote?: string;
+  branch?: string;
+  /** The commit the base's source stands at now (the fetched remote-tracking ref, or the clone's `HEAD`). */
+  head: string;
+  /** The run's base before the refresh. */
+  previous: string;
+  /** The run's base after it: `head` when the refresh moved it, else `previous`. */
+  base: string;
+  /** Whether the action asked to move the base. */
+  rebase: boolean;
+  /** Whether the base moved. */
+  moved: boolean;
+  /** `head` differs from `base`: the run is behind its source (a refresh without `rebase`, or one that could not move). */
+  behind: boolean;
+  /** `previous` is an ancestor of `head` (the source only moved forward). */
+  fastForward: boolean;
+  /** Commits from `previous` to `head`, newest first, at most 50; `incomingTotal` counts all of them. */
+  incoming: Array<{ commit: string; subject: string }>;
+  incomingTotal: number;
+  /** The files the move left with conflict markers, at most 32 with their diffs; empty when the change carried over cleanly. */
+  conflicts: BaseRefreshConflict[];
+  /** How many files conflicted, when more than `conflicts` lists. */
+  conflictTotal: number;
+  /** When the fetch finished (a remote source). */
+  fetchedAt?: string;
+  /** Why the base could not move or was not fetched (a task's pinned base, a repository with no remote). */
+  note?: string;
+  /** The source could not be read (a fetch that failed, with git's own words): nothing moved, and `head` is `previous`. */
+  error?: string;
+}
+
 /** Opens a side visit of a supervisor-only node; a supervisor action only (docs/design-graph-topology.md §5.2). */
 export interface EnterSpec {
   stageId: StageId;
@@ -972,6 +1046,7 @@ export type GraphAction =
   | { type: "observe"; observe: ObserveSpec }
   | { type: "validate"; validate: ValidateSpec }
   | { type: "reenter"; reenter: ReenterSpec }
+  | { type: "refresh_base"; refreshBase: RefreshBaseSpec }
   | { type: "enter"; enter: EnterSpec }
   | { type: "supervise"; supervise: SuperviseSpec }
   | { type: "qualify_repair"; qualify: QualifyRepairSpec }

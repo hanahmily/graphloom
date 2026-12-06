@@ -416,6 +416,10 @@ function simulate(s: Scenario) {
     if (action.type === "dispatch") run(action.job, op);
     else if (action.type === "observe") {
       for (const p of action.observe.paths ?? []) push("file", { path: p, bytes: files[p] ?? "" });
+    } else if (action.type === "refresh_base") {
+      // The controller's refresh of the run's base: here the remote has not moved since the run started.
+      forward(action.refreshBase.stageId);
+      push("other", { schema: "run-base-refresh-v1", stageId: action.refreshBase.stageId, source: "remote", remote: "origin", branch: "main", head: "base-sha", previous: "base-sha", base: "base-sha", rebase: action.refreshBase.rebase === true, moved: false, behind: false, fastForward: true, incoming: [], incomingTotal: 0, conflicts: [], conflictTotal: 0, fetchedAt: "t" });
     } else if (action.type === "validate") {
       const id = action.validate.stageId;
       forward(id);
@@ -492,10 +496,13 @@ describe("issue-fix 0.17.0 topology", () => {
       { from: "triage", to: "fix" },
       { from: "fix", to: "review" },
       { from: "review", to: "fix" },
+      // 0.32.0: Integrate after Review, and its way back to Fix.
+      { from: "review", to: "integrate" },
+      { from: "integrate", to: "fix" },
       { from: "arbitrate", to: "fix" },
       { from: "arbitrate", to: "review" },
     ]);
-    expect(d).toMatchObject({ start: "triage", terminal: ["triage", "review"] });
+    expect(d).toMatchObject({ start: "triage", terminal: ["triage", "integrate"] });
     expect(d.approvals).toEqual([
       {
         id: "design-ruling",
@@ -529,6 +536,8 @@ describe("issue-fix 0.17.0 topology", () => {
       ["finding-reproduction-v1", "other"],
       // 0.30.0: the independent check of an arbiter's proof tests against the profile's testing rules.
       ["proof-rules-v1", "other"],
+      // 0.32.0: how a resolver settled the conflicts of carrying the change onto a moved base.
+      ["integration-resolution-v1", "other"],
     ]);
     expect(d.requirements.find((r) => r.id === "code-review")!.prerequisiteRequirementIds).toEqual(["design-ruling"]);
     expect(d.defaultValidators.filter((b) => ["code-review", "design-ruling"].includes(b.requirementId))).toEqual([
@@ -578,7 +587,7 @@ describe("a design conflict the review raises", () => {
   it("hands over from Review, rules implementation-stands, and Review's next pass is given the ruling (arbitrate-review)", () => {
     const sim = simulate(scenario([{ output: ruling() }]));
     expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
-    expect(sim.path).toEqual(["fix", "review"]);
+    expect(sim.path).toEqual(["fix", "review", "integrate"]);
     // A design-level confirmation is disputed, never sent to Fix: no implementer run after the first.
     expect(sim.jobs.filter((j) => j.purpose === "work")).toHaveLength(1);
     const handover = sim.supervised[0]!;
@@ -764,7 +773,7 @@ describe("a design conflict the fixer raises", () => {
       ),
     );
     expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
-    expect(sim.path).toEqual(["fix", "review"]);
+    expect(sim.path).toEqual(["fix", "review", "integrate"]);
     // The hand-over came from Fix, after Fix was accepted on its other work.
     const at = sim.decisions.findIndex((d) => d.action.type === "supervise");
     const fixValidations = sim.decisions.slice(0, at).filter((d) => d.action.type === "validate" && d.action.validate.stageId === "fix");
@@ -797,7 +806,7 @@ describe("a design conflict the fixer raises", () => {
       ),
     );
     expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
-    expect(sim.path).toEqual(["fix", "review"]);
+    expect(sim.path).toEqual(["fix", "review", "integrate"]);
     expect(sim.budgets.corrections).toBe(before);
     expect(sim.ledger.issues.issues.find((i) => i.id === "I2")).toMatchObject({ status: "dismissed", ruling: "R1" });
     expect(sim.ledger.findings.find((f) => f.id === "F2")).toMatchObject({ state: "dismissed", ruling: "R1" });
@@ -1023,7 +1032,7 @@ describe("the rehearsal scenarios", () => {
   it("declare the Arbitrate scenarios with their expected paths", () => {
     const { scenarios } = rehearsal(BANYANDB);
     for (const name of ["arbitrate-review", "arbitrate-fixer", "arbitrate-fixer-stands"]) {
-      expect(scenarios[name]!.expect, name).toMatchObject({ status: "succeeded", path: ["triage", "fix", "review"] });
+      expect(scenarios[name]!.expect, name).toMatchObject({ status: "succeeded", path: ["triage", "fix", "review", "integrate"] });
     }
     expect(scenarios["arbitrate-operator"]!.expect).toMatchObject({ status: "stopped", stopReason: "design ruling needs the operator" });
     // Every verification reply carries finding-verification-v2's design fields.

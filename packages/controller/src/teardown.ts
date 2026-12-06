@@ -28,6 +28,7 @@ import { environmentInput } from "./prepare-cache.js";
 import { classifyStop } from "./stop-class.js";
 import { loadRunState, saveRunState, type DurableRunState, type TeardownRecord } from "./state.js";
 import { withDirectoryLock } from "./lock.js";
+import { runBaseCommit } from "./run-base-move.js";
 
 /** The teardown commands the run's pinned definition declares; empty when it declares none. */
 export function declaredTeardown(state: Pick<DurableRunState, "definition">): EnvironmentCommand[] {
@@ -65,7 +66,7 @@ export async function runTeardown(state: DurableRunState, runner: Runner, trigge
   const record = (status: TeardownRecord["status"], extra: Partial<TeardownRecord> = {}): TeardownRecord => ({ generation: state.generation, trigger, at, status, commands: [], ...extra });
   const resolved = resolveExecutorPin(state, builtinPinForKind("command"));
   if ("error" in resolved) return record("failed", { summary: resolved.error });
-  const base = environmentInput(commands, state.intake.bundle.bundlePath, state.intake.pinnedHead);
+  const base = environmentInput(commands, state.intake.bundle.bundlePath, runBaseCommit(state));
   const job: JobSpec = {
     stageId: state.current.stageId,
     kind: "command",

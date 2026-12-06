@@ -85,7 +85,10 @@ export async function runInCheckout(args: {
   runId: string;
   repoPath: string;
   worktreePath: string;
+  /** The run's current base commit: the checkout starts there. */
   pinnedHead: string;
+  /** Set once the run's base moved: the candidate's identity names it (runCandidateChange). */
+  identityBase?: string;
   stateDir: string;
   artifactDir: string;
   checks: EnvironmentCommand[];
@@ -101,7 +104,7 @@ export async function runInCheckout(args: {
   runScratchDir?: string;
 }): Promise<{ result: JobResult; candidateDigest: string; staleIdentity?: string }> {
   const { job, operationId, generation, runId } = args;
-  const change = await candidateChange(args.worktreePath, args.pinnedHead);
+  const change = await candidateChange(args.worktreePath, args.pinnedHead, args.identityBase);
   const identity = { runId, operationId, generation };
   const failed = (summary: string, evidence?: JobEvidenceItem[]): { result: JobResult; candidateDigest: string } => ({
     result: { status: "failed", summary, ...identity, ...(evidence !== undefined ? { evidence } : {}) },

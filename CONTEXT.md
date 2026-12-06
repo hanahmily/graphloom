@@ -25,6 +25,12 @@ the task) that the CLI validates and executes. It never runs a command.
 One execution of a task, with pinned inputs, an isolated workspace, evidence,
 and finite resources.
 
+**Base refresh**:
+A graph's request that the controller read where the run's base source stands now
+(fetching a remote base in the trusted process, never in a job) and, when asked,
+move the run onto it, carrying the change over three-way; the run's base after a
+move is the commit every candidate and checkout is measured from.
+
 **Toolchain pin**:
 A toolchain (Go, Node) and exact version a task names, resolved through the
 operator's toolchains config to an install directory and recorded on the run;

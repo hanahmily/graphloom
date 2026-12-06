@@ -17,6 +17,7 @@ import type { Runner } from "@graphloom/runner";
 import { isRehearsalRunId } from "@graphloom/sdk";
 import { runStateDirKey, workspaceChangeManifest } from "./worktree.js";
 import { PRIVATE_REPOSITORY_DIRECTORY, isPrivateRepository } from "./private-repository.js";
+import { runBaseCommit } from "./run-base-move.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -116,7 +117,7 @@ export async function deleteRun(stateDir: string, options: DeleteOptions = {}): 
           }
         }
         if (tip !== undefined) {
-          const ahead = Number(await git(repo, "rev-list", "--count", `${state.intake.pinnedHead}..${tip}`));
+          const ahead = Number(await git(repo, "rev-list", "--count", `${runBaseCommit(state)}..${tip}`));
           if (ahead > 0) throw refuse(`branch ${branch} has ${ahead} commit(s) beyond the pinned head; pass force to discard them`);
         }
       }

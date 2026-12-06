@@ -29,6 +29,7 @@ import { describeCoverage, isBlocking, reviewComplete } from "./ocr.js";
 import { recordedLeads } from "./review-aspects.js";
 import { triageOf, triageOverride } from "./triage.js";
 import { commandsFor, finalCommands, isTestPath, issueRef, parseProfile, requestedIssue, ProfileError, type Profile, type ProfileCommand } from "./profile.js";
+import { integratedBase, refreshes } from "./integrate.js";
 
 const passed = (reason: string): ValidationResult => ({ status: "passed", reason });
 const failed = (reason: string): ValidationResult => ({ status: "failed", reason });
@@ -108,8 +109,22 @@ export function plannerRecord(evidence: EvidenceRecord[]): DecisionRecord | unde
   return parsed !== undefined && "record" in parsed ? parsed.record : undefined;
 }
 
+/**
+ * The implementer's decision record for a validation: from the current change's evidence, or, when GraphLoom carried the
+ * change onto a moved base after the implementer last ran (Integrate), the latest one on record. The record is the
+ * implementer's artifact, not workspace bytes; the move made a new candidate no implementer has run on.
+ */
+function decisionsOf(input: ValidationInput): { record?: DecisionRecord; problem?: string } {
+  const own = implementerRecord(input.evidence);
+  if (agentRuns(input.evidence, FIX_STAGE, "work").length > 0) return own;
+  const all = chronological([...(input.history ?? []), ...input.evidence]);
+  const lastWork = all.reduce((at, e, i) => (agentRuns([e], FIX_STAGE, "work").length > 0 ? i : at), -1);
+  const lastMove = refreshes(all).filter((r) => r.payload.moved).at(-1);
+  return lastMove !== undefined && lastMove.index > lastWork ? implementerRecord(all) : own;
+}
+
 export const decisionsRecorded: Validator = profiled((input, profile) => {
-  const { record, problem } = implementerRecord(input.evidence);
+  const { record, problem } = decisionsOf(input);
   if (record === undefined) return inconclusive(problem!);
   const problems = decisionProblems(record, profile);
   return problems.length === 0 ? passed("the decision record is complete") : failed(problems.join("; "));
@@ -144,7 +159,7 @@ export function verifiedChecks(evidence: EvidenceRecord[], profile: Profile, dig
 export const reportText = (run: CommandRun): string => run.command.report?.text ?? run.command.stdoutTail;
 
 export const reproduces: Validator = profiled((input, profile) => {
-  const { record } = implementerRecord(input.evidence);
+  const { record } = decisionsOf(input);
   if (record?.test === undefined) return inconclusive("no regression test is named");
   const testPath = (p: string) => isTestPath(profile, p);
   if (profile.runner.select(record.test) === undefined) return failed(profile.runner.testProblems(record.test, testPath).join("; "));
@@ -196,7 +211,7 @@ export const reproduces: Validator = profiled((input, profile) => {
 });
 
 export const passes: Validator = profiled((input, profile) => {
-  const { record } = implementerRecord(input.evidence);
+  const { record } = decisionsOf(input);
   if (record?.test === undefined) return inconclusive("no regression test is named");
   if (profile.runner.select(record.test) === undefined) return failed(profile.runner.testProblems(record.test, (p) => isTestPath(profile, p)).join("; "));
   const argv = profile.runner.argv(record.test);
@@ -245,7 +260,7 @@ export const builds: Validator = profiled((input, profile) => {
 export const inScope: Validator = profiled((input, profile) => {
   const green = latestCheckoutRun(input.evidence, COMMAND.regression, "candidate", input.candidateDigest);
   if (green === undefined) return inconclusive("the current change has not been checked out");
-  const { record } = implementerRecord(input.evidence);
+  const { record } = decisionsOf(input);
   const outside = outOfScope(green.checkout!.paths, record, profile);
   return outside.length === 0 ? passed(`${green.checkout!.paths.length} changed paths are within the write scope`) : failed(`changed outside the write scope: ${outside.join(", ")}`);
 });
@@ -550,6 +565,7 @@ const VALIDATORS: Record<string, Validator> = {
   "open-code-review": codeReview,
   "final-checks": finalChecks,
   "bench-gates": benchGates,
+  "integrated-base": integratedBase,
 };
 
 /** A shipped validator; it reads the run's profile from `ValidationInput.config`. */

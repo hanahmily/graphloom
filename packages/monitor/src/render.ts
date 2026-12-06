@@ -44,6 +44,7 @@ async function panelLines(panel: MonitorPanel, width: number, fallbackReasons: s
         { text: hub ? `Hub slots: ${hub.occupied}/${hub.limit}; queued: ${hub.queued}; state: ${hub.state ?? 'unknown'}; observation: ${hub.observationId ?? 'unknown'}` : 'Hub: unmanaged or unavailable' },
         ...(hub?.exiting ? [{ text: `Exiting: ${hub.exiting}`, tone: 'warning' as const }] : []),
         ...(hub?.base ? [{ text: `Base: ${hub.base}` }] : []),
+        ...(run.integratedBase ? [{ text: `Integrated onto: ${run.integratedBase}` }] : []),
         ...(hub?.rehearsal ? [{ text: `Rehearsal: ${hub.rehearsal}`, tone: /verdict not-ready/.test(hub.rehearsal) ? 'warning' as const : 'neutral' as const }] : []),
       ];
     }

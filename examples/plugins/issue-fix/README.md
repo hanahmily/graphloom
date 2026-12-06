@@ -197,6 +197,26 @@ about ten minutes; its commands allow 45.
 GRAPHLOOM_GITHUB_LIVE_TOKEN="$(gh auth token)" node ../apps/graphloom/dist/main.js run issue-fix-graphloom-task.yaml
 ```
 
+## Integrate: onto the base's current head (0.32.0)
+
+After Review accepts the change, Integrate refreshes the run's base from where it
+came from (a hub run: the remote's default branch, fetched by GraphLoom itself
+with your git configuration, never inside a job; `graphloom run`: the clone's
+checked-out HEAD) and carries the change onto the new head. A conflict goes to a
+resolver on the implementer's harness that keeps both sides' intent; the checks
+(Fix's, a verify-only code review pass and the final tier) run again on the
+integrated change, and a check that now fails sends Fix back with the failure. A
+conflict the resolver cannot settle stops with the question `integration-conflict`:
+
+```sh
+graphloom hub resume <submission> --answer integration-conflict --text "keep the new base's deadline and report running before it"
+```
+
+A base that has not moved is one cheap refresh. `graphloom inspect <run>` shows
+`runBase` (every move), `hub inspect` an `Integrated onto:` line, and the pull
+request's test plan names the base it was checked on
+([design](../../../docs/design-issue-fix-graph.md#integrate-0320)).
+
 ## Shared review profile and medium findings (0.23.0)
 
 A profile may carry `projectReview`, the project's review rules and documents,
