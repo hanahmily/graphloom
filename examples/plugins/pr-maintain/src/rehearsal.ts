@@ -11,7 +11,7 @@
  * declared contract only where an agent answers one (B5).
  */
 import type { GraphRehearsal, RehearsalCommandResult, RehearsalScenario } from "@graphloom/sdk";
-import { CHECK_STAGE, COMMAND, GET_PULL, INSPECT_STAGE, INTEGRATE_STAGE } from "./constants.js";
+import { CHECK_STAGE, COMMAND, DESCRIBE_STAGE, GET_PULL, INSPECT_STAGE, INTEGRATE_STAGE } from "./constants.js";
 import { RESOLUTION_CONTRACT } from "./kit/integration.js";
 import { commandTier } from "./kit/fixprofile.js";
 import { parseMaintainProfile, ProfileError, type Profile } from "./profile.js";
@@ -68,7 +68,7 @@ function scenario(profile: Profile, commands: Record<string, RehearsalCommandRes
   return { results: {}, reads: { [GET_PULL.id]: [read(profile)] }, commands, ...rest };
 }
 
-const notEnabled = { status: "stopped" as const, stopReason: "pushing not enabled", receipts: [INSPECT_STAGE, INTEGRATE_STAGE, CHECK_STAGE] };
+const notEnabled = { status: "stopped" as const, stopReason: "pushing not enabled", receipts: [INSPECT_STAGE, DESCRIBE_STAGE, INTEGRATE_STAGE, CHECK_STAGE] };
 
 export function rehearsalFor(profile: Profile): GraphRehearsal {
   const conflicted = "widget.go";
@@ -87,7 +87,7 @@ export function rehearsalFor(profile: Profile): GraphRehearsal {
     // Resolved as text, but the checks fail on the result: a clash only the checks find.
     scenarios["clash-after-resolution"] = scenario(profile, { ...conflict, ...checks(profile, firstFailing) }, {
       results: { [RESOLUTION_CONTRACT]: [resolved] },
-      expect: { status: "stopped", stopReason: "checks fail on the rebased pull request", receipts: [INSPECT_STAGE, INTEGRATE_STAGE] },
+      expect: { status: "stopped", stopReason: "checks fail on the rebased pull request", receipts: [INSPECT_STAGE, DESCRIBE_STAGE, INTEGRATE_STAGE] },
     });
   }
   return { scenarios };

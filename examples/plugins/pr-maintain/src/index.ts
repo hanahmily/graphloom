@@ -2,14 +2,15 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 export {
-  CHECK_STAGE, COMMAND, GRAPH_ID, GRAPH_VERSION, INSPECT_STAGE, INTEGRATE_STAGE, OUTCOME, PUSH_STAGE,
-  REQUIREMENT_CHECKED, REQUIREMENT_INSPECTED, REQUIREMENT_INTEGRATED, REQUIREMENT_PUSHED,
+  APPROVE_STAGE, CHECK_STAGE, COMMAND, DESCRIBE_STAGE, GRAPH_ID, GRAPH_VERSION, HOLD_LABEL, HOLD_STAGE, INSPECT_STAGE, INTEGRATE_STAGE, OUTCOME, PUSH_STAGE, REVIEW_PASSED_LABEL, UPDATE_STAGE,
+  REQUIREMENT_APPROVED, REQUIREMENT_CHECKED, REQUIREMENT_DESCRIBED, REQUIREMENT_HELD, REQUIREMENT_INSPECTED, REQUIREMENT_INTEGRATED, REQUIREMENT_PUSHED, REQUIREMENT_UPDATED,
 } from "./constants.js";
+export { approving, branchState, closingIssue, describing, holdComment, holding, holdMarker, updating } from "./contributor.js";
 export { advanceMaintain, createGraph, definitionFor, INSPECT_CONTRACT } from "./graph.js";
 export { loopCandidates } from "./loop.js";
-export { loadProfile, parseMaintainProfile, ProfileError, type MaintainLoop, type MaintainSection, type Profile } from "./profile.js";
+export { kindLabels, loadProfile, parseMaintainProfile, ProfileError, type Holds, type MaintainLoop, type MaintainSection, type Profile } from "./profile.js";
 export { parsePullText, requestedPull, requestText, type PullRef } from "./request.js";
 export { prepareTask } from "./taskplan.js";
 export { APPLY_SCRIPT, COMPOSE_SCRIPT, parseApply, parseCompose, parseStatus, STATUS_SCRIPT } from "./scripts.js";
 export { pullTests } from "./tests.js";
-export { checkedValidator, inspectedValidator, integratedValidator, pushedValidator, validatorById } from "./validators.js";
+export { approvedValidator, checkedValidator, describedValidator, heldValidator, holdReason, inspectedValidator, integratedValidator, pushedValidator, updatedValidator, validatorById } from "./validators.js";

@@ -146,7 +146,7 @@ export function createCliRunner(
         ...(githubModule !== undefined ? { allowUnrestricted: true as const } : {}),
       }]
     : [];
-  // The push package (`graphloom.github/push-branch`) runs git, so it is unrestricted and its own package. It is served
+  // The push package (`graphloom.github/push-branch`, `graphloom.github/update-pull-branch`) runs git, so it is unrestricted and its own package. It is served
   // whenever GitHub is, so a graph sees it in the run view; only `pushTokenEnv`'s token grants its write effect, and that
   // token reaches this package alone (never the read/write token, and the push token never reaches the main package).
   const pushToken = config.github?.pushTokenEnv !== undefined ? env[config.github.pushTokenEnv] : undefined;

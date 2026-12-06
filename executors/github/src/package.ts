@@ -30,6 +30,7 @@ export const GITHUB_EXECUTOR_IDS = [
   "graphloom.github/list-review-threads",
   "graphloom.github/list-pull-states",
   "graphloom.github/list-check-runs",
+  "graphloom.github/list-check-suites",
   "graphloom.github/create-issue-comment",
   "graphloom.github/create-pull",
   "graphloom.github/create-pull-review",
@@ -75,12 +76,13 @@ export function githubBinding(options: GitHubBindingOptions = {}): ExecutorBindi
 export const GITHUB_PUSH_CREDENTIAL = "github-push";
 /** Non-secret configuration: the base URL git pushes to (`<url>/<owner>/<name>.git`); derived from the API URL when unset. */
 export const GITHUB_GIT_URL_ENV = "GRAPHLOOM_GITHUB_GIT_URL";
-/** The push package's one executor. */
-export const GITHUB_PUSH_EXECUTOR_IDS = ["graphloom.github/push-branch"] as const;
+/** The push package's executors: both move a pull request's head branch, so both need the push token. */
+export const GITHUB_PUSH_EXECUTOR_IDS = ["graphloom.github/push-branch", "graphloom.github/update-pull-branch"] as const;
 
 /**
- * The push package (`push.ts`): `git push --force-with-lease` of a pull request's own head branch. It runs `git`, so it
- * is unrestricted and its own package, apart from the sandboxed reads and writes, with its own credential.
+ * The push package (`push.ts`): `git push --force-with-lease` of a pull request's own head branch, and GitHub's own
+ * branch update of a pull request (`update-pull-branch`, `update.ts`). It runs `git`, so it is unrestricted and its own
+ * package, apart from the sandboxed reads and writes, with its own credential.
  */
 export const githubPushExecutorPackage: ExecutorPackageManifest = {
   name: "@graphloom/executor-github/push",

@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { describe, expect, it } from "vitest";
-import { createGraph, parseMaintainProfile, parsePullText, prepareTask, pullTests, requestedPull, ProfileError } from "../src/index.js";
+import { createGraph, kindLabels, parseMaintainProfile, parsePullText, prepareTask, pullTests, requestedPull, ProfileError } from "../src/index.js";
 import { fixProfile, profileSet } from "./fixture.js";
 
 describe("the profile", () => {
@@ -11,7 +11,44 @@ describe("the profile", () => {
     expect(plain).toMatchObject({ owner: "acme", repo: "widget", maintain: { when: "behind" } });
     expect(plain.fix.runner.entries).toHaveLength(2);
     const set = parseMaintainProfile(profileSet({ when: "conflicting", loop: { author: "dev", headPrefix: "fix/", labels: { none: ["hold"] } } }));
-    expect(set.maintain).toEqual({ when: "conflicting", loop: { author: "dev", headPrefix: "fix/", labels: { none: ["hold"] } } });
+    expect(set.maintain).toEqual({ when: "conflicting", holds: "stop", loop: { author: "dev", headPrefix: "fix/", labels: { none: ["hold"] } } });
+  });
+
+  it("reads the contributor loop's settings: holds, routing, areas, documents, milestone.default and update.method", () => {
+    const set = parseMaintainProfile(profileSet({
+      holds: "label",
+      loop: { author: "maintainer" },
+      routing: { feature: ["enhancement"], fix: ["bug", "documentation"] },
+      areas: { "server/**": "area/server", "*.md": "area/docs" },
+      documents: ["docs/design/**"],
+      milestone: { default: "0.9.0" },
+      update: { method: "rebase" },
+    }));
+    expect(set.maintain).toEqual({
+      when: "behind",
+      holds: "label",
+      loop: { author: "maintainer" },
+      routing: { feature: ["enhancement"], fix: ["bug", "documentation"] },
+      areas: [{ glob: "server/**", label: "area/server" }, { glob: "*.md", label: "area/docs" }],
+      documents: ["docs/design/**"],
+      milestone: { default: "0.9.0" },
+      update: { method: "rebase" },
+    });
+    expect(kindLabels(set.maintain)).toEqual(["enhancement", "bug", "documentation"]);
+  });
+
+  it("refuses the contributor loop's settings it cannot use, naming the field", () => {
+    expect(() => parseMaintainProfile(profileSet({ holds: "comment" }))).toThrow(/holds must be "stop".*or "label"/);
+    expect(() => parseMaintainProfile(profileSet({ holds: "label" }))).toThrow(/holds "label" needs loop.author/);
+    expect(() => parseMaintainProfile(profileSet({ routing: { kind: ["bug"] } }))).toThrow(/routing.kind is not a field; the fields are feature, fix/);
+    expect(() => parseMaintainProfile(profileSet({ routing: { fix: [] } }))).toThrow(/routing.fix must list 1 to 20 label names/);
+    expect(() => parseMaintainProfile(profileSet({ areas: { "../x/**": "area/x" } }))).toThrow(/areas glob "..\/x\/\*\*" must be repository-relative/);
+    expect(() => parseMaintainProfile(profileSet({ areas: { "x/**": "" } }))).toThrow(/areas\["x\/\*\*"\] must be a label name/);
+    expect(() => parseMaintainProfile(profileSet({ documents: "docs/**" }))).toThrow(/documents must list 1 to 32 path globs/);
+    expect(() => parseMaintainProfile(profileSet({ documents: ["/docs/**"] }))).toThrow(/documents glob "\/docs\/\*\*" must be repository-relative/);
+    expect(() => parseMaintainProfile(profileSet({ milestone: { next: "x" } }))).toThrow(/milestone.next is not a field/);
+    expect(() => parseMaintainProfile(profileSet({ milestone: { default: " " } }))).toThrow(/milestone.default must be an open milestone's title/);
+    expect(() => parseMaintainProfile(profileSet({ update: { method: "squash" } }))).toThrow(/update.method must be "merge"/);
   });
 
   it("refuses what it cannot use, naming the field: issue-fix's own problems with their prefix, and its own", () => {
@@ -24,10 +61,13 @@ describe("the profile", () => {
     expect(() => parseMaintainProfile({ graphs: { "pr-maintain": {} } })).toThrow(/no issue-fix profile under graphs/);
   });
 
-  it("describes four nodes over the issue-fix profile's environment without its ocr check, Inspect and Push terminal", () => {
+  it("describes the whole cut of 0.2.0 (the same for both loops) over the issue-fix profile's environment without its ocr check", () => {
     const d = createGraph().describe(fixProfile());
-    expect(d.stages.map((s) => s.id)).toEqual(["inspect", "integrate", "check", "push"]);
-    expect(d.terminal).toEqual(["inspect", "push"]);
+    expect(d.stages.map((s) => s.id)).toEqual(["inspect", "describe", "integrate", "check", "push", "update", "approve", "hold"]);
+    expect(d.terminal).toEqual(["inspect", "describe", "push", "update", "approve", "hold"]);
+    expect(d.edges).toHaveLength(13);
+    const contributor = createGraph().describe(profileSet({ holds: "label", loop: { author: "maintainer" } }));
+    expect({ stages: contributor.stages, edges: contributor.edges, terminal: contributor.terminal, start: contributor.start }).toEqual({ stages: d.stages, edges: d.edges, terminal: d.terminal, start: d.start });
     expect(d.environment?.checks?.map((c) => c.id)).toEqual(["git"]);
     expect(d.requirements.find((r) => r.id === "inspected")?.identityArtifactSchema).toBe("pr-inspect-v1");
   });

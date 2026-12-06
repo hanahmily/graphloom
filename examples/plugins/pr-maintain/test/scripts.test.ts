@@ -142,4 +142,34 @@ describe("the git scripts", () => {
     expect(r.git("show", `${commit}:a.txt`)).toBe("one\nTWO (fix, main)\nthree");
     expect(r.git("rev-parse", `${commit}^`)).toBe(base);
   });
+
+  it("a squash of several commits keeps the head commit's author and adds a Co-authored-by trailer for every other distinct author", () => {
+    const r = repo();
+    r.write({ "a.txt": "one\ntwo\nthree\n" });
+    r.commit("init");
+    r.git("checkout", "-q", "-b", "fix");
+    const as = (name: string, email: string, files: Record<string, string>, m: string): void => {
+      r.write(files);
+      r.git("add", "-A");
+      r.git("-c", `user.name=${name}`, "-c", `user.email=${email}`, "commit", "-q", "-m", m);
+    };
+    as("Ann", "ann@example.com", { "a.txt": "one\nTWO (fix)\nthree\n" }, "fix: two");
+    as("Bob", "bob@example.com", { "b.txt": "b\n" }, "fix: b");
+    as("ANN again", "Ann@Example.com", { "c.txt": "c\n" }, "fix: c");
+    as("Dev", "dev@example.com", { "d.txt": "d\n" }, "fix: d");
+    const head = r.git("rev-parse", "HEAD");
+    r.git("checkout", "-q", "main");
+    r.write({ "a.txt": "one\nTWO (main)\nthree\n" });
+    const base = r.commit("main: two");
+    run(r.dir, APPLY_SCRIPT, "pr-apply", [base, head, "16000", "--", "_test.go"]);
+    writeFileSync(path.join(r.dir, "a.txt"), "one\nTWO (fix, main)\nthree\n");
+    const c = parseCompose(run(r.dir, COMPOSE_SCRIPT, "pr-compose", [base, head, "2026-12-01T00:00:00Z", "pr-maintain/7", "Fix two"]).report);
+    expect(c).toMatchObject({ kind: "composed", mode: "squashed", prCommits: 4 });
+    const commit = (c as Extract<typeof c, { kind: "composed" }>).commit;
+    expect(r.git("log", "-1", "--format=%an <%ae>", commit)).toBe("Dev <dev@example.com>");
+    const message = r.git("log", "-1", "--format=%B", commit);
+    expect(message).toContain("- fix: two\n- fix: b\n- fix: c\n- fix: d\n\nCo-authored-by: Ann <ann@example.com>\nCo-authored-by: Bob <bob@example.com>");
+    expect(message.match(/Co-authored-by:/g)).toHaveLength(2);
+    expect(r.git("log", "-1", "--format=%(trailers:key=Co-authored-by,valueonly)", commit).split("\n").filter(Boolean)).toEqual(["Ann <ann@example.com>", "Bob <bob@example.com>"]);
+  });
 });

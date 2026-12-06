@@ -1,5 +1,5 @@
 {
-  "description": "An example profile set: the issue-fix profile the pull requests were made with, and pr-maintain's own settings. Replace the project, the checks and the loop's author with your own.",
+  "description": "An example profile set: the issue-fix profile the pull requests were made with, and pr-maintain's own settings. Replace the project, the checks and the loop's author with your own. holds: \"stop\" is the author loop (loop.author's pull requests); holds: \"label\" is the contributor loop (every other author's pull requests), which reads routing, areas, documents, milestone and update.",
   "graphs": {
     "issue-fix": {
       "name": "example",
@@ -102,9 +102,32 @@
     },
     "pr-maintain": {
       "when": "behind",
+      "holds": "stop",
       "loop": {
         "author": "your-github-login",
         "headPrefix": "fix/"
+      },
+      "routing": {
+        "feature": [
+          "enhancement"
+        ],
+        "fix": [
+          "bug",
+          "documentation"
+        ]
+      },
+      "areas": {
+        "server/**": "area/server",
+        "client/**": "area/client"
+      },
+      "documents": [
+        "docs/design/**"
+      ],
+      "milestone": {
+        "default": "0.1.0"
+      },
+      "update": {
+        "method": "merge"
       }
     }
   }

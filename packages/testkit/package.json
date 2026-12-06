@@ -17,7 +17,7 @@
     "test": "tsc -p tsconfig.json && vitest run"
   },
   "dependencies": {
-    "@graphloom/executor-github": "0.5.0",
+    "@graphloom/executor-github": "0.6.0",
     "@graphloom/runner": "0.2.0",
     "@graphloom/sdk": "0.2.0"
   },

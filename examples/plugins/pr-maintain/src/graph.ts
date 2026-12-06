@@ -3,9 +3,13 @@
 
 /**
  * pr-maintain (docs/design-pr-maintain.md): keeps an open pull request current. Inspect reads it and where its head
- * stands; Integrate carries its change onto the base branch's head and has what conflicts resolved as its implementer
- * would; Check runs the issue-fix profile's checks again there; Push force-pushes the result with a lease. It never
- * merges. It stops for the operator only on a conflict it cannot resolve, a failing check, or a push it may not make.
+ * stands; Describe sets its labels and milestone from deterministic sources (the contributor loop; a pass-through in the
+ * author loop); Integrate carries its change onto the base branch's head and has what conflicts resolved as its
+ * implementer would; Check runs the issue-fix profile's checks again there; Push force-pushes the result with a lease.
+ * In the contributor loop (`holds: "label"`, §13) Update has GitHub bring a behind branch up to date, Approve looks at
+ * runs awaiting approval, and Hold labels what the graph cannot do `gl:needs-maintainer` with a comment, so the loop
+ * goes on. It never merges. The author loop stops for the operator only on a conflict it cannot resolve, a failing
+ * check, or a push it may not make.
  */
 import {
   dispatch,
@@ -30,12 +34,16 @@ import {
 import { agentRuns } from "./kit/evidence.js";
 import { incomingLines, INTEGRATION_QUESTION, parseResolution, RESOLUTION_CONTRACT, RESOLUTION_SCHEMA, resolutionAssignment, sourceName } from "./kit/integration.js";
 import {
+  APPROVE_STAGE,
   CHECK_STAGE,
   CODING_AGENT,
   COMMAND,
+  DESCRIBE_STAGE,
   GET_PULL,
   GRAPH_ID,
   GRAPH_VERSION,
+  HOLD_LABEL,
+  HOLD_STAGE,
   INSPECT_STAGE,
   INTEGRATE_STAGE,
   MAX_CONFLICTS,
@@ -45,11 +53,18 @@ import {
   PRIVATE_STATE_SCHEMA,
   PUSH_BRANCH,
   PUSH_STAGE,
+  REQUIREMENT_APPROVED,
   REQUIREMENT_CHECKED,
+  REQUIREMENT_DESCRIBED,
+  REQUIREMENT_HELD,
   REQUIREMENT_INSPECTED,
   REQUIREMENT_INTEGRATED,
   REQUIREMENT_PUSHED,
+  REQUIREMENT_UPDATED,
+  UPDATE_PULL_BRANCH,
+  UPDATE_STAGE,
 } from "./constants.js";
+import { approving, describing, holding, updating, type HoldReason, type NextJob } from "./contributor.js";
 import { clip, observedFile, short, type PullSnapshot } from "./evidence.js";
 import { checking, inspection, integration, pushing, type Carry, type CheckJob } from "./flow.js";
 import { loopCandidates } from "./loop.js";
@@ -66,12 +81,22 @@ const RUN_ID_ENV = "GRAPHLOOM_RUN_ID";
 
 /** The run's definition: the profile's environment, toolchains and budgets, the four nodes, and the resolver's contract. */
 export function definitionFor(profile: Profile): GraphDefinition {
+  const contributor = profile.maintain.holds === "label";
   const requirements: Requirement[] = [
     {
       id: REQUIREMENT_INSPECTED,
-      statement: `The pull request the request names, in ${profile.owner}/${profile.repo}, was read; when it is open and still at the head the task names, its head and its base branch's head were fetched and compared: whether the head is behind the base's head and which files a rebase would leave conflicted. The run ends here when there is nothing to do (closed, moved on, up to date${profile.maintain.when === "conflicting" ? ", or behind without a conflict" : ""}).`,
+      statement: contributor
+        ? `The pull request the request names, in ${profile.owner}/${profile.repo}, was read with GitHub's merge state; the run ends here when it is closed, moved past the head the task names, a draft, or the maintainer's (${profile.maintain.loop?.author ?? "loop.author"}).`
+        : `The pull request the request names, in ${profile.owner}/${profile.repo}, was read; when it is open and still at the head the task names, its head and its base branch's head were fetched and compared: whether the head is behind the base's head and which files a rebase would leave conflicted. The run ends here when there is nothing to do (closed, moved on, up to date${profile.maintain.when === "conflicting" ? ", or behind without a conflict" : ""}).`,
       evidenceSchema: "pr-inspect-v1",
       identityArtifactSchema: INSPECT_CONTRACT,
+    },
+    {
+      id: REQUIREMENT_DESCRIBED,
+      statement: contributor
+        ? "The pull request's labels and milestone were set from deterministic sources only, adding to what is there and never replacing it: the closing issue's kind labels through the profile's routing, area labels from the profile's areas globs over the changed files, documentation when every changed file is a document, and a milestone (the closing issue's, else milestone.default) when it had none; a read or write that failed is recorded, not a failure of the node."
+        : "The author loop sets no labels or milestone (holds: stop): Describe passes the pull request on to Integrate.",
+      evidenceSchema: "github-write-v1",
     },
     {
       id: REQUIREMENT_INTEGRATED,
@@ -88,6 +113,21 @@ export function definitionFor(profile: Profile): GraphDefinition {
       statement: "The commits composed from the checked change were pushed to the pull request's head branch with a lease on the head Inspect read, and the remote head is the composed commit; or the lease was lost because the head moved on during the run, and nothing was overwritten.",
       evidenceSchema: "github-write-v1",
     },
+    {
+      id: REQUIREMENT_UPDATED,
+      statement: "GitHub brought the pull request's branch up to date with its base (graphloom.github/update-pull-branch on the push grant, with the head Inspect read as the expected head), or found it moved on, or the update may not be made (a fork that does not allow maintainers' edits, no push grant, a conflict, a refusal) and the pull request goes to Hold.",
+      evidenceSchema: "github-write-v1",
+    },
+    {
+      id: REQUIREMENT_APPROVED,
+      statement: "The head's check suites were read: with none awaiting approval there is nothing to approve; runs awaiting approval go to Hold (approving is a later slice).",
+      evidenceSchema: "github-read-v1",
+    },
+    {
+      id: REQUIREMENT_HELD,
+      statement: `The pull request carries ${HOLD_LABEL} and one comment for this head naming why the graph cannot go on.`,
+      evidenceSchema: "github-write-v1",
+    },
   ];
   const fix = profile.fix;
   return {
@@ -98,26 +138,46 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { name: INSPECT_CONTRACT, schema: { type: "object" }, evidenceKind: "other" },
       { name: RESOLUTION_CONTRACT, schema: JSON.parse(RESOLUTION_SCHEMA) as Record<string, unknown>, evidenceKind: "other" },
     ],
+    // The whole cut of docs/design-pr-maintain.md §13.2, the same for both loops and every later slice, so a run is
+    // never stranded by a topology change.
     stages: [
       { id: INSPECT_STAGE, name: "Inspect", requirementIds: [REQUIREMENT_INSPECTED] },
+      { id: DESCRIBE_STAGE, name: "Describe", requirementIds: [REQUIREMENT_DESCRIBED] },
       { id: INTEGRATE_STAGE, name: "Integrate", requirementIds: [REQUIREMENT_INTEGRATED] },
       { id: CHECK_STAGE, name: "Check", requirementIds: [REQUIREMENT_CHECKED] },
       { id: PUSH_STAGE, name: "Push", requirementIds: [REQUIREMENT_PUSHED] },
+      { id: UPDATE_STAGE, name: "Update", requirementIds: [REQUIREMENT_UPDATED] },
+      { id: APPROVE_STAGE, name: "Approve", requirementIds: [REQUIREMENT_APPROVED] },
+      { id: HOLD_STAGE, name: "Hold", requirementIds: [REQUIREMENT_HELD] },
     ],
     edges: [
-      { from: INSPECT_STAGE, to: INTEGRATE_STAGE },
+      { from: INSPECT_STAGE, to: DESCRIBE_STAGE },
+      { from: DESCRIBE_STAGE, to: INTEGRATE_STAGE },
+      { from: DESCRIBE_STAGE, to: UPDATE_STAGE },
+      { from: DESCRIBE_STAGE, to: APPROVE_STAGE },
+      { from: DESCRIBE_STAGE, to: HOLD_STAGE },
       { from: INTEGRATE_STAGE, to: CHECK_STAGE },
+      { from: INTEGRATE_STAGE, to: PUSH_STAGE },
       { from: CHECK_STAGE, to: PUSH_STAGE },
+      { from: INTEGRATE_STAGE, to: HOLD_STAGE },
+      { from: CHECK_STAGE, to: HOLD_STAGE },
+      { from: PUSH_STAGE, to: HOLD_STAGE },
+      { from: UPDATE_STAGE, to: HOLD_STAGE },
+      { from: APPROVE_STAGE, to: HOLD_STAGE },
     ],
     start: INSPECT_STAGE,
-    // Inspect ends a run with nothing to do; Push ends one that pushed (or found the head moved on).
-    terminal: [INSPECT_STAGE, PUSH_STAGE],
+    // Inspect ends a run with nothing to do; Describe a documents-only one; Push, Update and Approve one whose work is done; Hold one held for the maintainer.
+    terminal: [INSPECT_STAGE, DESCRIBE_STAGE, PUSH_STAGE, UPDATE_STAGE, APPROVE_STAGE, HOLD_STAGE],
     requirements,
     defaultValidators: [
       { requirementId: REQUIREMENT_INSPECTED, validatorId: "pr-inspected", version: "1" },
+      { requirementId: REQUIREMENT_DESCRIBED, validatorId: "pr-described", version: "1" },
       { requirementId: REQUIREMENT_INTEGRATED, validatorId: "pr-integrated", version: "1" },
       { requirementId: REQUIREMENT_CHECKED, validatorId: "pr-checked", version: "1" },
       { requirementId: REQUIREMENT_PUSHED, validatorId: "pr-pushed", version: "1" },
+      { requirementId: REQUIREMENT_UPDATED, validatorId: "pr-updated", version: "1" },
+      { requirementId: REQUIREMENT_APPROVED, validatorId: "pr-approved", version: "1" },
+      { requirementId: REQUIREMENT_HELD, validatorId: "pr-held", version: "1" },
     ],
     // The issue-fix profile's environment (its checks and preparation), as every checkout of the rebased change prepares it,
     // without its `ocr` check: that is issue-fix's code reviewer's tool, found beside issue-fix's own plugin, and nothing here runs it.
@@ -163,8 +223,11 @@ export function advanceMaintain(view: RunView): GraphDecision {
   const inspected = inspection(view.evidence, ref, ctx.profile, !ctx.rehearsal, stale);
   if (!accepted(view, INSPECT_STAGE)) return inspect(ctx, inspected);
   if (inspected.kind !== "done") return supervise({ reason: "Inspect is accepted, but its evidence no longer says what the pull request needs" }, "escalate an Inspect that does not read back");
-  if (inspected.verdict !== "needs-rebase") return complete(inspected.verdict, inspected.reason, inspected.refs);
+  if (inspected.verdict !== "needs-rebase" && inspected.verdict !== "describe") return complete(inspected.verdict, inspected.reason, inspected.refs);
   const pull = inspected.pull;
+  if (ctx.profile.maintain.holds === "label") return contributor(ctx, pull);
+  // The author loop sets no labels: Describe passes the pull request on, with no job.
+  if (!accepted(view, DESCRIBE_STAGE)) return validate({ stageId: DESCRIBE_STAGE }, "validate Describe: the author loop sets no labels or milestone (holds: stop)");
   if (!accepted(view, INTEGRATE_STAGE)) return integrate(ctx, pull);
   if (!accepted(view, CHECK_STAGE)) return check(ctx, pull);
   if (!accepted(view, PUSH_STAGE)) return push(ctx, pull);
@@ -380,12 +443,13 @@ function check(ctx: Context, pull: PullSnapshot): GraphDecision {
 // ---------------------------------------------------------------------------
 // Push
 
-/** The push executor's grant as the runner reports it: served and its write effect granted, or not. */
-function pushGranted(view: RunView): boolean | undefined {
+/** An executor's grant as the runner reports it: served and its write effect granted, or not; undefined when the view has no catalog. */
+function executorGranted(view: RunView, id: string): boolean | undefined {
   if (view.executors === undefined) return undefined;
-  const found = view.executors.find((e) => e.id === PUSH_BRANCH.id);
+  const found = view.executors.find((e) => e.id === id);
   return found !== undefined && found.effectGranted !== false;
 }
+const pushGranted = (view: RunView): boolean | undefined => executorGranted(view, PUSH_BRANCH.id);
 
 function push(ctx: Context, pull: PullSnapshot): GraphDecision {
   const { view, profile } = ctx;
@@ -439,6 +503,71 @@ function push(ctx: Context, pull: PullSnapshot): GraphDecision {
       );
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// The contributor loop (docs/design-pr-maintain.md §13): Describe, then Update, Approve or Hold
+
+/** A GitHub job of the contributor loop's nodes. */
+function sendJob(view: RunView, job: NextJob): GraphDecision {
+  return send(
+    view,
+    { stageId: job.stageId, kind: "command", purpose: "diagnostic", readOnly: job.effect === "read", effect: job.effect, instruction: job.summary.charAt(0).toUpperCase() + job.summary.slice(1), executor: { id: job.executorId, version: "1" }, input: job.input },
+    job.summary,
+  );
+}
+
+function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
+  const { view, profile } = ctx;
+  const stale = (record: EvidenceRecord): boolean => isStaleFailure(record, view);
+  const described = describing(view.evidence, pull, profile, stale);
+  if (!accepted(view, DESCRIBE_STAGE)) {
+    if (described.kind === "job") return sendJob(view, described.job);
+    return validate({ stageId: DESCRIBE_STAGE }, `validate Describe: ${described.reason}`);
+  }
+  if (described.kind !== "done") return supervise({ reason: "Describe is accepted, but its evidence no longer reads back" }, "escalate a Describe that does not read back");
+  const told = (summary: string): string => `${summary}. ${described.reason}`;
+  switch (described.route) {
+    case "end":
+      return complete(OUTCOME.documentsOnly, told(`pull request #${pull.number} changes documents only: labelled, nothing else to do`), described.refs);
+    case "hold":
+      return hold(ctx, pull, described.hold!, told);
+    case "update": {
+      const state = updating(view.evidence, pull, profile, stale, executorGranted(view, UPDATE_PULL_BRANCH.id) !== false);
+      if (!accepted(view, UPDATE_STAGE)) {
+        if (state.kind === "job") return sendJob(view, state.job);
+        if (state.kind === "failed") return stop({ reason: "update outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the head first, so an update that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: the branch update's outcome is unknown");
+        return validate({ stageId: UPDATE_STAGE }, `validate Update: ${state.reason}`);
+      }
+      if (state.kind === "done") return complete(state.outcome === "updated" ? OUTCOME.updated : OUTCOME.superseded, told(state.reason), state.refs);
+      if (state.kind === "hold") return hold(ctx, pull, state.hold, told);
+      return supervise({ reason: "Update is accepted, but its evidence no longer reads back" }, "escalate an Update that does not read back");
+    }
+    case "approve": {
+      const state = approving(view.evidence, pull, profile, stale);
+      if (!accepted(view, APPROVE_STAGE)) {
+        if (state.kind === "job") return sendJob(view, state.job);
+        if (state.kind === "failed") return stop({ reason: "pull request cannot be approved", blocker: `${state.reason}. A resume reads them again.`, evidenceRefs: state.refs, retryable: true }, "stop: the check suites cannot be read");
+        return validate({ stageId: APPROVE_STAGE }, `validate Approve: ${state.reason}`);
+      }
+      if (state.kind === "done") return complete(OUTCOME.nothingToApprove, told(state.reason), state.refs);
+      if (state.kind === "hold") return hold(ctx, pull, state.hold, told);
+      return supervise({ reason: "Approve is accepted, but its evidence no longer reads back" }, "escalate an Approve that does not read back");
+    }
+  }
+}
+
+/** Hold: `gl:needs-maintainer` and one comment naming the reason, then success `held`; the loop goes on. */
+function hold(ctx: Context, pull: PullSnapshot, reason: HoldReason, told: (summary: string) => string): GraphDecision {
+  const { view, profile } = ctx;
+  const state = holding(view.evidence, pull, profile, reason, (record) => isStaleFailure(record, view));
+  if (!accepted(view, HOLD_STAGE)) {
+    if (state.kind === "job") return sendJob(view, state.job);
+    if (state.kind === "failed") return stop({ reason: "pull request cannot be held", blocker: `${state.reason}. The pull request should carry ${HOLD_LABEL} because ${reason.reason}. A resume tries again.`, evidenceRefs: state.refs, retryable: true }, "stop: the hold cannot be written");
+    return validate({ stageId: HOLD_STAGE }, `validate Hold: ${state.reason}`);
+  }
+  if (state.kind !== "done") return supervise({ reason: "Hold is accepted, but its evidence no longer reads back" }, "escalate a Hold that does not read back");
+  return complete(OUTCOME.held, told(state.reason), state.refs);
 }
 
 /** When the run's base was last fetched: the committer date of the composed commits. */

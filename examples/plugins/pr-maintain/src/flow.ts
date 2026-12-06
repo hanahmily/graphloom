@@ -19,7 +19,8 @@ import { pullTests, type PullTest } from "./tests.js";
 // ---------------------------------------------------------------------------
 // Inspect
 
-export type Verdict = "closed" | "superseded" | "up-to-date" | "mergeable" | "needs-rebase";
+/** `needs-rebase` (the author loop) and `describe` (the contributor loop) go on to Describe; the rest end the run at Inspect. */
+export type Verdict = "closed" | "superseded" | "up-to-date" | "mergeable" | "needs-rebase" | "not-listed" | "describe";
 
 export type Inspection =
   | { kind: "read" }
@@ -54,6 +55,16 @@ export function inspection(evidence: readonly EvidenceRecord[], ref: PullRef, pr
   }
   if (p.headRef === "" || !/^[0-9a-f]{40,64}$/.test(p.headSha) || p.baseRef === "") {
     return { kind: "failed", pull: p, refs, retryable: false, reason: `the read of pull request #${p.number} names no head branch, head commit or base branch` };
+  }
+  if (profile.maintain.holds === "label") {
+    // The contributor loop (docs/design-pr-maintain.md §13.1) fetches nothing: GitHub's merge state in the read says where the branch stands.
+    const maintainer = profile.maintain.loop?.author;
+    if (p.draft) return { kind: "done", verdict: "not-listed", pull: p, refs, reason: `pull request #${p.number} is a draft, which the contributor loop leaves alone` };
+    if (maintainer !== undefined && p.author !== null && p.author.toLowerCase() === maintainer.toLowerCase()) {
+      return { kind: "done", verdict: "not-listed", pull: p, refs, reason: `pull request #${p.number} is ${p.author}'s, the maintainer's, which the author loop keeps (holds: stop)` };
+    }
+    const state = p.mergeable === false || p.mergeableState === "dirty" ? "conflicts with its base" : p.mergeable === null ? "GitHub has not computed whether it merges" : `GitHub's merge state is ${p.mergeableState}`;
+    return { kind: "done", verdict: "describe", pull: p, refs, reason: `pull request #${p.number} by ${p.author ?? "a deleted account"} at ${p.headSha.slice(0, 12)} into ${p.baseRef}: ${state}` };
   }
   const after = refreshes(evidence, INSPECT_STAGE).filter((r) => r.index > evidence.indexOf(snap.record));
   const isHead = (r: Refresh): boolean => r.payload.branch === p.headRef && p.headRef !== p.baseRef;
