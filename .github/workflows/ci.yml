@@ -2,7 +2,8 @@ name: CI
 
 # Two tiers (docs/design-typescript-core.md §11.1, "CI test tiers"; the lists are apps/graphloom/test/tiers.ts):
 #   - A pull request runs the PR tier: every test except the CLI suite's full-tier groups, plus each group whose paths
-#     the change touches (examples/plugins/pr-review/** pulls in the whole pr-review rehearsal, and so on).
+#     the change touches (apps/graphloom/src/session* pulls in the session group, and so on). The slow rehearsal groups
+#     have no paths and never run on a pull request; each graph's smoke set does.
 #   - Every push to main (after the merge, so a failure names one commit), a daily schedule and a manual dispatch run
 #     the full tier. A failing full run on main opens an issue, or comments on the open one, naming the commit, the
 #     failing jobs and the failing test files.
@@ -70,8 +71,8 @@ jobs:
             groups=
             shards='[1,2,3,4,5,6]'
           fi
-          # pr-review-coverage-docker.test.ts (group pr-review) is the one test that reads the warmed caches.
-          case ",$groups," in *,pr-review,*) coverage=true ;; *) coverage=$([ "$tier" = full ] && echo true || echo false) ;; esac
+          # pr-review-coverage-docker.test.ts (group pr-review-coverage) is the one test that reads the warmed caches.
+          case ",$groups," in *,pr-review-coverage,*) coverage=true ;; *) coverage=$([ "$tier" = full ] && echo true || echo false) ;; esac
           echo "tier=$tier" >>"$GITHUB_OUTPUT"
           echo "groups=$groups" >>"$GITHUB_OUTPUT"
           echo "shards=$shards" >>"$GITHUB_OUTPUT"

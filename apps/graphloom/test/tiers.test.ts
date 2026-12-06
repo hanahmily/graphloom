@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { DOCKER_FILES, excludedFiles, FULL_TIER_GROUPS, groupsFor, onlyFiles, selectionFromEnv } from "./tiers.js";
 
 const app = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const repo = path.resolve(app, "..", "..");
 
 /** Every file the CLI suite's include glob (test/**\/*.test.ts) matches, relative to apps/graphloom. */
 function allTestFiles(): string[] {
@@ -57,6 +59,23 @@ describe("CLI test tiers", () => {
       expect(files, graph).toContain(`test/${graph}-rehearsal.smoke.test.ts`);
       for (const file of files) expect(pr.includes(file), file).toBe(file.endsWith(".smoke.test.ts"));
     }
+    expect(pr).toContain("test/hub-rehearsal-shipped.smoke.test.ts");
+    for (const file of FULL_TIER_GROUPS["hub-rehearsal"]!.files) expect(pr).not.toContain(file);
+  });
+
+  it("never pulls the slow rehearsal groups into a pull request: they have no paths", () => {
+    for (const name of ["hub-rehearsal", "issue-fix", "pr-review", "pr-design-review", "matrix-hello"]) {
+      expect(FULL_TIER_GROUPS[name]!.paths ?? [], name).toEqual([]);
+    }
+    // A change touching every plugin, the review kit and the rehearsal sources picks only the triggered groups.
+    const everything = [
+      ...["hello", "release", "issue-fix", "pr-design-review", "pr-review", "hub-janitor", "pr-maintain"].flatMap((p) => [`examples/plugins/${p}/src/graph.ts`, `examples/plugins/${p}/src/rehearsal.ts`]),
+      "examples/plugins/review-kit/src/ledger.ts",
+      "executors/github/src/rehearsal/stand-in.ts",
+      "apps/graphloom/src/hub-rehearsal.ts",
+      "packages/sdk/src/rehearsal.ts",
+    ];
+    expect(groupsFor(everything)).toEqual(["pr-review-coverage", "pr-maintain", "hub-janitor"]);
   });
 
   it("splits the suite between the Docker job and the other jobs with no file lost, in either tier", () => {
@@ -68,7 +87,7 @@ describe("CLI test tiers", () => {
       expect([...docker, ...rest].sort()).toEqual(selected({ GRAPHLOOM_TEST_TIER: tier }));
     }
     expect(selected({ GRAPHLOOM_TEST_TIER: "pr", GRAPHLOOM_TEST_DOCKER: "only" })).toEqual(["test/sandbox.test.ts"]);
-    expect(selected({ GRAPHLOOM_TEST_TIER: "pr", GRAPHLOOM_TEST_DOCKER: "only", GRAPHLOOM_TEST_GROUPS: "pr-review" })).toEqual(DOCKER_FILES);
+    expect(selected({ GRAPHLOOM_TEST_TIER: "pr", GRAPHLOOM_TEST_DOCKER: "only", GRAPHLOOM_TEST_GROUPS: "pr-review-coverage" })).toEqual(DOCKER_FILES);
   });
 
   it("adds a touched group's files to the PR tier and nothing else", () => {
@@ -83,11 +102,13 @@ describe("CLI test tiers", () => {
   });
 
   it("picks the groups a change touches", () => {
-    expect(groupsFor(["examples/plugins/review-kit/src/ledger.ts"])).toEqual(["pr-design-review", "pr-review", "issue-fix", "pr-maintain"]);
+    expect(groupsFor(["examples/plugins/review-kit/src/ledger.ts"])).toEqual(["pr-review-coverage", "pr-maintain"]);
     expect(groupsFor(["executors/github/src/push.ts"])).toEqual(["pr-maintain"]);
-    expect(groupsFor(["examples/plugins/pr-design-review/src/graph.ts"])).toEqual(["pr-design-review"]);
-    expect(groupsFor(["examples/plugins/pr-review/src/graph.ts"])).toEqual(["pr-review"]);
-    expect(groupsFor(["examples/plugins/issue-fix/profiles/banyandb.json"])).toEqual(["issue-fix"]);
+    expect(groupsFor(["examples/plugins/pr-design-review/src/graph.ts"])).toEqual([]);
+    expect(groupsFor(["examples/plugins/pr-review/src/graph.ts"])).toEqual(["pr-review-coverage"]);
+    expect(groupsFor(["scripts/ci/warm-coverage-caches.sh"])).toEqual(["pr-review-coverage"]);
+    expect(groupsFor(["examples/plugins/issue-fix/profiles/banyandb.json"])).toEqual([]);
+    expect(groupsFor(["examples/plugins/hub-janitor/src/graph.ts"])).toEqual(["hub-janitor"]);
     expect(groupsFor(["apps/graphloom/src/session.ts", "packages/agent-harness/src/claude.ts"])).toEqual(["session"]);
     expect(groupsFor(["packages/controller/src/traversal.ts"])).toEqual(["topology"]);
     expect(groupsFor(["packages/controller/src/supervisor-node.ts"])).toEqual(["topology"]);
@@ -96,6 +117,12 @@ describe("CLI test tiers", () => {
     expect(groupsFor(["apps/graphloom/src/main.ts", "docs/design-typescript-core.md", "examples/plugins/hello/src/graph.ts"])).toEqual([]);
     // A directory pattern covers that directory only, not a sibling whose name starts the same.
     expect(groupsFor(["examples/plugins/pr-review-extra/x.ts"])).toEqual([]);
+  });
+
+  it("prints the touched groups from scripts/ci/test-groups.mjs, leaving out groups with no paths", () => {
+    const run = (paths: string[]) => execFileSync(process.execPath, ["scripts/ci/test-groups.mjs", "--stdin"], { cwd: repo, input: paths.join("\n"), encoding: "utf8" }).trim();
+    expect(run(["examples/plugins/issue-fix/src/graph.ts", "examples/plugins/hub-janitor/src/graph.ts", "apps/graphloom/src/session.ts"])).toBe("hub-janitor,session");
+    expect(run(["examples/plugins/issue-fix/src/rehearsal.ts", "examples/plugins/pr-design-review/src/graph.ts"])).toBe("");
   });
 
   it("refuses an unknown tier, group or Docker setting", () => {

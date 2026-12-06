@@ -5,8 +5,8 @@
  * The CLI suite's test tiers, in one place (docs/design-typescript-core.md §11.1, "CI test tiers").
  *
  * The **full tier** is every test file. The **PR tier** is every test file except the groups below: a pull request runs
- * the PR tier, plus each group whose `paths` its change touches; the full tier runs after every merge to main, daily,
- * and on demand. `vitest.config.ts` reads:
+ * the PR tier, plus each group whose `paths` its change touches; a group with no `paths` (the slow rehearsals) never
+ * runs on a pull request. The full tier runs after every merge to main, daily, and on demand. `vitest.config.ts` reads:
  *
  *   GRAPHLOOM_TEST_TIER    `pr` drops the full-tier groups; unset or `full` runs everything (local `npm test`).
  *   GRAPHLOOM_TEST_GROUPS  comma-separated group names the PR tier runs anyway (CI: the groups a change touches).
@@ -20,13 +20,21 @@
 export interface FullTierGroup {
   /** Test files, relative to apps/graphloom, that run only in the full tier. */
   files: string[];
-  /** Repository paths (a trailing `/` covers a directory, a trailing `*` a name prefix) whose change pulls the group into a pull request's run. */
-  paths: string[];
+  /**
+   * Repository paths (a trailing `/` covers a directory, a trailing `*` a name prefix) whose change pulls the group into
+   * a pull request's run. Absent or empty: no change does, so the group runs only in the full tier (every push to main,
+   * the daily schedule, a manual dispatch).
+   */
+  paths?: string[];
 }
 
 const REVIEW_KIT = "examples/plugins/review-kit/";
 
 export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
+  // The four rehearsal groups below have no `paths`: each takes several minutes of CI time (1000 s for hub-rehearsal and
+  // issue-fix on a main run), and nearly every pull request touches a plugin, so path triggers put them on almost every
+  // pull request. A pull request keeps each graph's smoke set (`<graph>-rehearsal.smoke`, `hub-rehearsal-shipped.smoke`);
+  // the rest runs on main, daily and on demand.
   "pr-design-review": {
     files: [
       "test/pr-design-review-rehearsal.answers.test.ts",
@@ -34,18 +42,9 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
       "test/pr-design-review-rehearsal.publish.test.ts",
       "test/pr-design-review-rehearsal.report.test.ts",
     ],
-    paths: ["examples/plugins/pr-design-review/", REVIEW_KIT],
   },
   "pr-review": {
-    files: [
-      "test/pr-review-coverage-docker.test.ts",
-      "test/pr-review-rehearsal.context.test.ts",
-      "test/pr-review-rehearsal.leads.test.ts",
-      "test/pr-review-rehearsal.robustness.test.ts",
-    ],
-    // The coverage test's offline fixtures: the npm cache check (and the rules it shares with the release build), and
-    // the script that fills the caches.
-    paths: ["examples/plugins/pr-review/", REVIEW_KIT, "apps/graphloom/test/npm-offline-cache.ts", "scripts/release/npm-cache.mjs", "scripts/ci/warm-coverage-caches.sh"],
+    files: ["test/pr-review-rehearsal.context.test.ts", "test/pr-review-rehearsal.leads.test.ts", "test/pr-review-rehearsal.robustness.test.ts"],
   },
   "issue-fix": {
     files: [
@@ -56,22 +55,17 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
       "test/matrix/issue-fix-supervisor.test.ts",
       "test/matrix/issue-fix.test.ts",
     ],
-    // issue-fix vendors the review kit (its shared review profile).
-    paths: ["examples/plugins/issue-fix/", REVIEW_KIT],
   },
   "hub-rehearsal": {
     // One file per shipped graph (the shards split by file); `hub-rehearsal-shipped.ts` checks the list covers them all.
     files: ["hello", "release", "issue-fix", "pr-design-review", "pr-review", "hub-janitor", "pr-maintain"].map((graph) => `test/hub-rehearsal-shipped.full.${graph}.test.ts`),
-    paths: [
-      // Every shipped graph's rehearsal entry and the scenario data beside it.
-      ...["hello", "release", "issue-fix", "pr-design-review", "pr-review", "hub-janitor", "pr-maintain"].map((plugin) => `examples/plugins/${plugin}/src/rehearsal*`),
-      "executors/github/src/rehearsal/",
-      "executors/command/src/rehearsal/",
-      "executors/hub-maintenance/src/rehearsal/",
-      "apps/graphloom/src/rehearsal*",
-      "apps/graphloom/src/hub-rehearsal*",
-      "packages/sdk/src/rehearsal*",
-    ],
+  },
+  "pr-review-coverage": {
+    // pr-review's coverage sandbox, in the Docker job (about 80 s there, off the CLI shards).
+    files: ["test/pr-review-coverage-docker.test.ts"],
+    // The pr-review plugin and the test's offline fixtures: the npm cache check (and the rules it shares with the
+    // release build), and the script that fills the caches.
+    paths: ["examples/plugins/pr-review/", REVIEW_KIT, "apps/graphloom/test/npm-offline-cache.ts", "scripts/release/npm-cache.mjs", "scripts/ci/warm-coverage-caches.sh"],
   },
   "pr-maintain": {
     files: ["test/pr-maintain-e2e.test.ts"],
@@ -96,7 +90,6 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
   },
   "matrix-hello": {
     files: ["test/matrix/hello.test.ts"],
-    paths: [],
   },
 };
 
@@ -112,7 +105,7 @@ export function pathMatches(changed: string, pattern: string): boolean {
 /** The groups a change to these repository paths pulls into a pull request's run, in declaration order. */
 export function groupsFor(changed: readonly string[]): string[] {
   return Object.entries(FULL_TIER_GROUPS)
-    .filter(([, group]) => changed.some((file) => group.paths.some((pattern) => pathMatches(file, pattern))))
+    .filter(([, group]) => changed.some((file) => (group.paths ?? []).some((pattern) => pathMatches(file, pattern))))
     .map(([name]) => name);
 }
 
