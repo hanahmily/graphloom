@@ -57,6 +57,8 @@ Version 0.29.0, 2026-12-05, [fits every agent assignment](#every-assignment-fits
 
 Version 0.30.0, 2026-12-05, makes pinned tests, formatters and the repository's testing rules work together ([formatting, testing rules and pinned tests](#formatting-testing-rules-and-pinned-tests-0300)): the optional profile field `format` names the repository's formatters, and the graph formats an arbiter's proof test before it runs and pins it, and compares a pinned regression test with the change's file through the formatter, so a layout-only difference is not a conflict; `testing.rules` are given to the planner, the implementer and the arbiter and an independent check holds every proof test to them; `testing.integration` runs the repository's integration tests through a wrapper the profile declares, so a reproduction or a proof test can run against a real service; a pinned test the implementer cannot keep together with the checks stops for the new `regression-test` approval instead of a prose question; and every Fix and Review handover offers Arbitrate while a design conflict has no ruling, so a supervisor question answered "rule on it first" can be carried out. The topology is unchanged; the approvals and result contracts grow, so a 0.29 run keeps its version.
 
+Version 0.31.0, 2026-12-06, lets a profile declare [several regression runners](#several-runners-selected-per-test-0310), each selected by what the test is (its file's path, its name, or both): `regression.runners` lists them in order, each a built-in runner kind with optional `paths`, `names`, `wrapper` and `convention`, and a test runs with the first that selects it. A Go repository with a ui/ Vitest package can then prove a UI finding with a Vitest test while its database tests still run through the integration wrapper. Every run of a named test (RED, GREEN, a reproduction, a finding's regression test, a proof test) goes through the selection, and the planner, the implementer, the reproduction, the arbiter and the testing-rules check are told the runners; a test no runner selects is a correction. A profile with `regression.runner` (and `testing.integration`) is read as the equivalent list and runs the same argv; its requirements, statements, contracts and topology are unchanged.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -95,7 +97,7 @@ The profile supplies, as data:
 | `name`, `project` | Names for messages; the repository agents are told they work in | `apache/skywalking-banyandb` | `hanahmily/graphloom` |
 | `issues` | Where issues live; the request names `owner/repo#N`. Optional `context`: [documents](#context-documents) the issue defers to | `apache/skywalking` | `hanahmily/graphloom` |
 | `environment` | The SDK `EnvironmentDeclaration`: checks, preparation, pinned files; at most 15 commands, checks and preparation together, since the graph adds one check of its own ([why](#context-documents)); optional `teardown`, the commands GraphLoom runs when the run ends ([since 0.25.0](#keeping-a-final-checks-resources-across-rounds-0250)), which do not count toward the 15. Must include an `ocr` check that prints open-code-review's path; the shipped profiles run the plugin's `scripts/ocr-path.sh`, which finds the [bundled copy](#bundled-open-code-review) first | BanyanDB's checklist, `make generate`, `CONTRIBUTING.md` pinned | Node.js 22+, npm, flock, git, ocr, codex, claude; `npm ci --include=dev`, `npm run build`; nothing pinned |
-| `regression` | `runner` (a built-in, below) and `timeoutMs` | `go-test`, 30 min | `vitest`, 20 min |
+| `regression` | `runner` (a built-in, below) and `timeoutMs`; or, since 0.31.0, `runners` in place of `runner`: an ordered list of `{ runner, paths?, names?, wrapper?, convention? }` a test selects from ([several runners](#several-runners-selected-per-test-0310)) | `go-test`, 30 min | `vitest`, 20 min |
 | `commands` | GREEN's further checks and the build checks, run in order in the committed candidate checkout. Each has `id`, `argv`, `timeoutMs`, `requirement` (`passes`, `builds`, or `final-checks`/`bench-gates` for a `final` tier command), and optional `tier` (`cheap`, `full` or `final`, default `full`; a `final` command runs once, after review, see [the final tier](#the-final-command-tier), and has optional `section`; once any command is `cheap`, GREEN and the cheap commands run first in one checkout job and the full commands run in a second job only after those passed on the same candidate digest, and Fix needs both) and optional `label`, `statement` and `summary` wording, and optional `writes` (repository-relative files or directories, a trailing `/**` allowed, that the command regenerates and a failure tells the author to commit, such as license artifacts: the implementer's write scope covers them even under a protected path); a `final` command may also declare `inputs` (globs of the files its result depends on, so a pass is [reused](#reusing-a-passed-final-check-0250) while they are unchanged) and `keepResources` (its resources [stay across rounds](#keeping-a-final-checks-resources-across-rounds-0250) until the run-end teardown) | `test-ci` (passes); `build`, `lint`, `check` (builds; `make check` already runs license-check); `test-ci` and `lint` are cheap | `npm run typecheck`, `npm run build`, `npm test` (builds; the full suite takes about ten minutes, so 45 min) |
 | `testPaths` | `suffixes`, and `directories` whose contents count as test files; RED applies only these | `_test.go`, `testdata/` | `.test.ts`, `test/`, `fixtures/` |
 | `protectedPaths` | Excluded from the write scope unless the record justifies one, or a command's `writes` declares it regenerated (since 0.10.0) | `api/proto`, `go.mod`, `go.sum`, `.github` | `package-lock.json`, `.github`, `legacy` |
@@ -110,7 +112,7 @@ The profile supplies, as data:
 | `agent` | Optional `timeoutMs`: the wall clock every coding-agent job asks for instead of the operator's default (one hour), clamped to the operator's `maxTimeoutMs` (default four hours); optional `timeoutContinuations` (default 1, at most 3, 0 off): how many times per implement attempt (each implement dispatch and the continuations chained from it) the controller continues the implementer's own session after a timeout that changed the worktree, before a supervisor episode (since 0.13.0; see [timeout continuation](design-typescript-core.md#job-wall-clock-and-timeout-continuation)) | operator default (`banyandb-ql`: 3 h), 1 continuation | operator default, 1 continuation |
 | `budgets` | Optional run budgets (`agentInvocations`, `jobs`, `decisions`, `corrections`, `waitMs`, `activeMs`, `recoveryReserve`, `probes`), positive integers. `describe` declares them as `defaultBudgets`; intake applies them over the controller's defaults and under the task's own `budgets` ([budgets](budgets.md)) | 6,000 agent calls, 250 jobs, 500 decisions, 100 corrections, 20 h active | 1,800, 250, 350, 30, 10 h |
 | `format` | Optional formatters (since 0.30.0): a list of `{ paths, argv }`, `paths` repository-relative globs (`**` crosses directories; a glob without a slash also matches the base name) and `argv` a command naming `{file}`, which formats that file in place in a prepared checkout. Every matching entry runs, in order. Used on [pinned tests](#formatting-testing-rules-and-pinned-tests-0300); absent, a pin compares exact bytes | none | none |
-| `testing` | Optional (since 0.30.0): `rules`, the repository's testing rules (at most 32 texts), which the planner, the implementer and the arbiter follow and an independent check holds every proof test to; `integration`, `{ names, wrapper, convention }`: a regular expression an integration test's name matches, the argv the regression runner's argv is appended to for such a test (it starts the services the test needs and cleans up), and how integration tests are written, for the agents ([testing rules](#testing-rules-and-integration-tests)) | none | none |
+| `testing` | Optional (since 0.30.0): `rules`, the repository's testing rules (at most 32 texts), which the planner, the implementer and the arbiter follow and an independent check holds every proof test to; `integration`, `{ names, wrapper, convention }`: a regular expression an integration test's name matches, the argv the regression runner's argv is appended to for such a test (it starts the services the test needs and cleans up), and how integration tests are written, for the agents ([testing rules](#testing-rules-and-integration-tests)); with `regression.runners`, an integration runner is an entry of that list instead | none | none |
 | `toolchains` | Optional exact versions of the toolchains the repository's runs need first on `PATH`, name to version (`{ "go": "1.27.4", "kind": "0.31.0" }`; names in lower case, versions exact and written without a leading `v`, at most 8). `describe` declares them as `GraphDefinition.toolchains`; the task's own `toolchains:` block overrides them name by name, and each resolves only through the operator's toolchains config, which `check` refuses naming the mapped versions when it does not ([per-run toolchains](design-toolchains.md#2-declaration-the-task-file-and-the-graph)) | none | none |
 
 `parseProfile` checks every field and names the first problem; `describe`
@@ -145,7 +147,8 @@ change as a whole; and since 0.8.0 no separate `license-check` command, which
 ### Regression runners
 
 The parts that cannot be data are built-in runners the profile selects by
-name. A runner gives the argv that runs exactly one named test and writes its
+name: one for every test, or since 0.31.0 [several, each for the tests it
+selects](#several-runners-selected-per-test-0310). A runner gives the argv that runs exactly one named test and writes its
 report, the report parser, the planner's description of `test.package`,
 `test.name` and `test.focus`, the rule for which tests it can run, and the
 report's own error lines for corrections.
@@ -183,6 +186,144 @@ the checks again. This closes the hole for both runners: a Go run's argv
 names its package, test and focus. The vitest report also records the test
 it was run for, and `vitestOutcome` reads a report for any other test as
 `not-run`.
+
+### Several runners, selected per test (0.31.0)
+
+Status: implemented in issue-fix 0.31.0, 2026-12-06, after a live run on a Go
+repository with a Vue UI. That profile selected the `go-test` runner and wrapped
+its `^TestIT` tests in a database wrapper (`testing.integration`), so the Go
+integration command was the only way to run any test. A behavioral finding about
+the UI (a page that must keep polling until a receipt link shows) could not be
+proven by a test, and the run stopped asking whether the finding could use a
+Vitest proof instead.
+
+**The profile.** `regression.runners` replaces `regression.runner`:
+
+```json
+"testPaths": { "suffixes": ["_test.go", ".test.ts"], "directories": ["testdata"] },
+"regression": {
+  "timeoutMs": 1800000,
+  "runners": [
+    { "runner": "vitest", "paths": ["ui/**/*.test.ts"],
+      "convention": "UI behaviour is tested with Vitest beside the component, in ui/src." },
+    { "runner": "go-test", "paths": ["**/*_test.go"], "names": "^TestIT",
+      "wrapper": ["sh", "-c", "start the database; export DB_URL=...; \"$@\"; rc=$?; stop the database; exit $rc", "it"],
+      "convention": "Integration tests are TestIT* functions; they read the database address from DB_URL." },
+    { "runner": "go-test", "paths": ["**/*_test.go"] }
+  ]
+}
+```
+
+Each entry is a built-in runner kind (`runner`, from the table above) with
+optional fields:
+
+- `paths`: test-file globs, repository-relative, as `format` takes them (`**`
+  crosses directories; a glob without a slash also matches the base name);
+- `names`: a regular expression the test's name matches (a Go `TestXxx`, a
+  vitest full name);
+- `wrapper`: the argv the runner's own argv is appended to, as
+  `testing.integration.wrapper` was: it starts what the test needs, runs the
+  appended command (`"$@"`), keeps its exit status and its report file, and
+  cleans up;
+- `convention`: how such tests are written and what they are for, in the
+  repository's words, for the agents.
+
+At most 16 entries. An entry with neither `paths` nor `names` selects every
+test, so it must be last: `parseProfile` refuses an entry after it ("can never
+be selected"). `regression.runner` and `regression.runners` are exclusive, and
+`testing.integration` cannot be combined with `runners` (the integration runner
+is an entry). Every problem is named as the other profile fields' are
+(`regression.runners[1].names "(" is not a regular expression`).
+
+**Legacy profiles.** `regression.runner` alone is the one-entry list
+`[{ runner }]`; with `testing.integration` it is
+`[{ runner, names, wrapper, convention }, { runner }]`. Both build exactly the
+argv they built before, the `reproduces` statement is the runner's own, and the
+assignments name the single runner as before; with an integration entry, the
+agents get the runner list below where they got the integration line.
+
+**Selection.** A test runs with the *first* entry, in declared order, whose
+`paths` (when set) match the test's path and whose `names` (when set) match its
+name. Declared order settles any overlap, so a narrower entry goes first. The
+test's path is:
+
+- its file, for a test given by its file: a proof test, a reproduction, a
+  vitest test of the decision record (whose `package` is its file);
+- for a Go test the decision record names by its package (`./pkg/store`), the
+  path `pkg/store/_test.go`: a glob for Go test files (`**/*_test.go`) or a
+  directory (`internal/**`) selects it, a glob naming one Go file does not. A
+  proof test or reproduction of a Go file keeps its file in its reference
+  (`TestRunners.ref`), so an entry naming one file selects it there.
+
+The code is `src/runners/select.ts`. `Profile.runner` is the list as one
+runner-like object (`TestRunners`) whose per-test methods (`argv`, `outcome`,
+`label`, `testProblems`, `missingOnGreen`) select first; every place that
+builds a regression argv or reads a regression report goes through it: RED and
+GREEN (`redCommands`, `candidateCommands`, the `reproduces` and `passes`
+validators), a reproduction and a finding's regression test (`findingTestJob`,
+`redRun`, `greenRun`), and a proof test (`proofTestRef`, `proofRun`,
+`proofProblem`, the `design-ruling` validator). Pins and the formatter are
+unchanged: they work on the test's file and its bytes, whatever its runner.
+`reportOutput` asks every kind the profile has; each finds only its own report.
+With several kinds, the `reproduces` statement names each kind's evidence
+("for a vitest test, …; for a go-test test, …").
+
+**A test no runner selects** is a correction, never a crash. In the decision
+record, `decisions-recorded` fails naming the test and every runner with its
+selection, and the implementer gets it back; `reproduces` and `passes` fail
+with the same text. A reproduction's test is not run and counts as an attempt
+that did not reproduce the finding, saying why; an arbiter's proof test is a
+problem of the ruling, for its one revision. The argv built for such a test is
+a command that fails printing the same message, and its outcome is `not-run`,
+so no run can count for it.
+
+**A run counts only for the test it ran, per runner.** The argv names the test
+and, through the wrapper and the kind's own command, the runner. RED and GREEN
+count only runs whose argv is exactly the one the selected runner builds for
+the record's current test; moving a test from a Go file to a ui/ Vitest file
+(or renaming it into or out of `^TestIT`) changes the argv, so the checks run
+again. A report read with the wrong kind is `not-run`.
+
+**What the agents are told.** The planner and the implementer (with the
+planning notes), the reproduction, the arbiter and the testing-rules check get
+the list: for each entry in order, its kind, its selection, whether it runs
+through the wrapper (which starts the services such a test needs, so it runs
+against the real service), its `convention`, and how that kind's tests are
+named (`package`, `name`, `focus`); with the rule that the first matching
+runner runs a test, a test no runner selects cannot run, and each test is
+written as the kind of test that can show the behaviour it asserts. The
+planner's `test` field refers to the list. These are facts about the runners,
+not rules: the repository's testing rules are still `testing.rules` only, and
+the testing-rules check runs when the profile has rules or an entry with a
+`convention`. A profile with one entry and no selection, wrapper or convention
+keeps the single sentence it had.
+
+**Why no command override or working directory.** A runner must run exactly
+one test and write its report in the form its parser reads (go-test's JSON
+events and Ginkgo summary, vitest's reporter marker); a repository command such
+as `make ui-test` or `pnpm vitest run <file>` runs a file or a suite and writes
+neither. The built-in vitest runner already runs one test from the test file's
+package directory (the nearest `package.json`, so `ui/`) with the nearest
+installed vitest (`ui/node_modules/.bin/vitest`, which pnpm and npm both
+create), so the profile's `environment.preparation` only has to install `ui/`'s
+dependencies, and `testPaths.suffixes` must name `.test.ts` so RED applies the
+test; a wrapper can set the environment a test needs. A Go module in a
+subdirectory (its `go.mod` under `backend/`) is not supported yet: go-test runs
+`go test` from the repository root with a `./` package.
+
+**Verification.** `test/runners.test.ts`: parsing the list and its errors, the
+legacy forms as their equivalent list with the same argv and statement, the
+shipped profiles' unchanged single-runner guidance, selection by path and name
+in declared order, Go package paths, references of proof tests, per-runner
+argv and outcome, the no-runner correction, the agents' runner list; and, in a
+fixture repository with a Go module and a ui/ Vitest package, a ui/ test run
+by vitest, a `TestIT` test passing only through the wrapper and a plain Go test
+run plainly. `test/arbitrate.test.ts` ("regression runners selected per test")
+runs the controller stand-in through RED and GREEN of a `TestIT` record test
+through the wrapper together with a UI finding's Vitest reproduction and
+regression test in one run, an arbiter's Vitest proof test pinned as the
+regression test, and a reproduction no runner selects, which goes to the
+arbiter saying so.
 
 ### Enhancement issues
 
@@ -2866,8 +3007,9 @@ the reentry, the graph:
 
    `path` is a new file at a test path the change does not touch, and `name`
    is the test as the profile's regression runner selects it. The runner is
-   picked as for the arbiter's proof tests (`proofTestRef`): for `go-test`
-   the package is the file's directory, for `vitest` the file.
+   picked as for the arbiter's proof tests (`proofTestRef`): the first of the
+   profile's runners that selects the file and the name; for `go-test` the
+   package is the file's directory, for `vitest` the file.
 2. **Runs each test on the reviewed change.** One read-only command job per
    test, `finding-test` (a reserved command id), in a prepared checkout of
    the candidate with exactly that file added
@@ -3083,7 +3225,9 @@ ruling, which goes to the arbiter's one revision like a citation that does not
 match, and a second failure goes to the operator. The check judges what a test
 does, not its style; the rules, not the graph, say what is forbidden.
 
-`testing.integration` describes the repository's integration tests:
+`testing.integration` describes the repository's integration tests (since
+0.31.0 the same can be written as a [`regression.runners`](#several-runners-selected-per-test-0310)
+entry, which also lets other tests use another runner kind):
 `names`, a regular expression a test's name matches when it is one (such as
 `^TestIT`), `wrapper`, an argv, and `convention`, how such a test is written.
 Every run of a named test whose name matches (RED, GREEN, a finding's

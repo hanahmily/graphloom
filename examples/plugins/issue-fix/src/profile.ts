@@ -10,7 +10,7 @@
  */
 import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_JOB_TIMEOUT_MS, MAX_TEARDOWN_COMMANDS, MAX_TEARDOWN_TIMEOUT_MS, MAX_TIMEOUT_CONTINUATIONS, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type EnvironmentCommand, type EnvironmentDeclaration, type GraphBudgetDefaults, type SupervisorPreference } from "@graphloom/sdk";
 import { COMMAND, DEFAULT_ARBITER, DEFAULT_MAX_RULINGS } from "./constants.js";
-import { runnerById, RUNNERS, type RegressionRunner, type RunnerId } from "./runners/index.js";
+import { describeSelection, runnerById, RUNNERS, testRunners, type RunnerEntry, type RunnerEntryData, type RunnerId, type TestRunners } from "./runners/index.js";
 import { matchesGeneratedGlob } from "./kit/metrics/generated.js";
 import { mergeDocuments, parseProjectReview, profileFor, ProjectReviewError, type ProjectReview } from "./kit/projectreview.js";
 
@@ -134,8 +134,12 @@ export interface ProfileData {
   loop?: LoopSelection;
   /** What the run's workspace needs, checked by the controller; must include an `ocr` check printing open-code-review's path. */
   environment: EnvironmentDeclaration;
-  /** The built-in regression runner, and how long one regression run may take. */
-  regression: { runner: RunnerId; timeoutMs?: number };
+  /**
+   * The regression runners and how long one regression run may take: either
+   * one built-in `runner` (with `testing.integration`, the legacy form), or
+   * `runners`, an ordered list a test selects from by its file and its name.
+   */
+  regression: { runner?: RunnerId; runners?: RunnerEntryData[]; timeoutMs?: number };
   /** GREEN's further checks and the build checks, run in order in the committed candidate checkout. */
   commands: ProfileCommand[];
   /** Which changed paths are test files: RED applies only these to the base commit. */
@@ -276,7 +280,9 @@ export interface FormatterEntry {
  * they write a test, and which an independent check holds every proof test
  * to; `integration`, the repository's integration tests, which the graph runs
  * through `wrapper` (the runner's own argv appended) so a test of an external
- * service's behaviour can run against the real service.
+ * service's behaviour can run against the real service. `integration` goes
+ * with the single `regression.runner`; with `regression.runners` it is an
+ * entry with `names`, `wrapper` and `convention` instead.
  */
 export interface TestingRules {
   rules?: string[];
@@ -297,9 +303,10 @@ export interface IntegrationTests {
   convention: string;
 }
 
-/** A checked profile, with its runner resolved and defaults applied. */
+/** A checked profile, with its runners resolved and defaults applied. */
 export interface Profile extends ProfileData {
-  runner: RegressionRunner;
+  /** Every runner the profile declares, selected per test (runners/select.ts); the legacy form as its equivalent list. */
+  runner: TestRunners;
   regressionTimeoutMs: number;
   roles: { implementer: string; reviewer: string; verifier: string; arbiter: string };
   /** `review.arbiter`, defaulted. */
@@ -502,8 +509,6 @@ export function parseProfile(config: unknown): Profile {
   checkEnvironment(p.environment);
   need(isObject(p.regression), "regression is required");
   const regression = p.regression as Record<string, unknown>;
-  const runner = runnerById(String(regression.runner));
-  need(runner !== undefined, `regression.runner must be one of ${Object.keys(RUNNERS).join(", ")}`);
   need(regression.timeoutMs === undefined || (Number.isSafeInteger(regression.timeoutMs) && (regression.timeoutMs as number) > 0), "regression.timeoutMs must be a positive integer");
   need(Array.isArray(p.commands), "commands must be a list");
   const ids = new Set<string>();
@@ -620,10 +625,11 @@ export function parseProfile(config: unknown): Profile {
   );
   checkFormat(p.format);
   const testing = checkTesting(p.testing);
+  const entries = checkRunners(regression, testing);
   const data = structuredClone(p) as unknown as ProfileData;
   return {
     ...data,
-    runner: testing.integration !== undefined ? integrationRunner(runner!, testing.integration) : runner!,
+    runner: testRunners(entries),
     testingRules: testing.rules ?? [],
     regressionTimeoutMs: (regression.timeoutMs as number | undefined) ?? DEFAULT_REGRESSION_TIMEOUT_MS,
     roles: roles as Profile["roles"],
@@ -690,23 +696,107 @@ function checkTesting(raw: unknown): TestingRules {
   };
 }
 
-/** Whether `name` is an integration test under the profile's `testing.integration`. */
-export function isIntegrationTest(integration: IntegrationTests | undefined, name: string): boolean {
-  return integration !== undefined && new RegExp(integration.names).test(name);
-}
+const MAX_RUNNERS = 16;
 
 /**
- * The regression runner with the profile's integration wrapper: an
- * integration test's argv is the wrapper's with the runner's own appended, so
- * every run of a named test (RED, GREEN, a finding's regression test, a proof
- * test) starts what it needs; any other test runs as before.
+ * The runner list: `regression.runners` checked, or the legacy
+ * `regression.runner` (with `testing.integration`) as the equivalent list,
+ * the integration entry first, so every existing profile runs the same argv.
  */
-export function integrationRunner(inner: RegressionRunner, integration: IntegrationTests): RegressionRunner {
-  return {
-    ...inner,
-    argv: (test) => (isIntegrationTest(integration, test.name) ? [...integration.wrapper, ...inner.argv(test)] : inner.argv(test)),
-  };
+function checkRunners(regression: Record<string, unknown>, testing: TestingRules): RunnerEntry[] {
+  const kinds = Object.keys(RUNNERS).join(", ");
+  if (regression.runners === undefined) {
+    const kind = runnerById(String(regression.runner));
+    need(kind !== undefined, `regression.runner must be one of ${kinds}`);
+    const integration = testing.integration;
+    return [
+      ...(integration !== undefined ? [{ index: 1, kind: kind!, runner: kind!.id, names: integration.names, wrapper: [...integration.wrapper], convention: integration.convention }] : []),
+      { index: integration !== undefined ? 2 : 1, kind: kind!, runner: kind!.id },
+    ];
+  }
+  need(regression.runner === undefined, "regression.runner and regression.runners cannot both be set: list every runner in regression.runners");
+  need(
+    testing.integration === undefined,
+    "testing.integration cannot be combined with regression.runners: declare the integration tests as a regression.runners entry with names, wrapper and convention",
+  );
+  need(Array.isArray(regression.runners) && regression.runners.length > 0 && regression.runners.length <= MAX_RUNNERS, `regression.runners must list 1 to ${MAX_RUNNERS} runners, each { "runner": "go-test", "paths": [...], "names": "<regex>" }`);
+  const entries: RunnerEntry[] = [];
+  (regression.runners as unknown[]).forEach((raw, i) => {
+    const where = `regression.runners[${i}]`;
+    need(isObject(raw), `${where} must be an object`);
+    const r = raw as Record<string, unknown>;
+    for (const key of Object.keys(r)) need(RUNNER_FIELDS.includes(key), `${where}.${key} is not a runner field; they are ${listAnd(RUNNER_FIELDS)}`);
+    const kind = runnerById(String(r.runner));
+    need(kind !== undefined, `${where}.runner must be one of ${kinds}`);
+    if (r.paths !== undefined) {
+      need(isStrings(r.paths) && (r.paths as string[]).length > 0 && (r.paths as string[]).length <= 32, `${where}.paths must list 1 to 32 test-file globs`);
+      for (const g of r.paths as string[]) {
+        need(
+          g.length > 0 && g.length <= 512 && !g.startsWith("/") && !g.startsWith("!") && !g.endsWith("/") && !g.split("/").some((part) => part === ".." || part === "." || part === ""),
+          `${where}.paths glob "${g}" must be repository-relative, without "..", "." or empty segments`,
+        );
+      }
+    }
+    if (r.names !== undefined) {
+      need(isString(r.names) && (r.names as string).length <= 200, `${where}.names must be a regular expression of at most 200 characters matching a test's name, such as ^TestIT`);
+      let ok = true;
+      try {
+        new RegExp(r.names as string);
+      } catch {
+        ok = false;
+      }
+      need(ok, `${where}.names ${JSON.stringify(r.names)} is not a regular expression`);
+    }
+    need(
+      r.wrapper === undefined || (Array.isArray(r.wrapper) && r.wrapper.length > 0 && r.wrapper.length <= 64 && r.wrapper.every((a) => typeof a === "string") && (r.wrapper[0] as string).trim() !== ""),
+      `${where}.wrapper must be a non-empty list of strings: the argv the runner's argv is appended to`,
+    );
+    need(r.convention === undefined || (isString(r.convention) && (r.convention as string).length <= 2_000), `${where}.convention must be non-empty text of at most 2000 characters: how such tests are written here, for the agents`);
+    // A runner after one that selects every test would never run anything.
+    const all = entries.find((e) => e.paths === undefined && e.names === undefined);
+    need(all === undefined, `${where} can never be selected: regression.runners[${(all?.index ?? 1) - 1}] has neither paths nor names, so it selects every test; put it last`);
+    entries.push({
+      index: i + 1,
+      kind: kind!,
+      runner: kind!.id,
+      ...(r.paths !== undefined ? { paths: [...(r.paths as string[])] } : {}),
+      ...(r.names !== undefined ? { names: r.names as string } : {}),
+      ...(r.wrapper !== undefined ? { wrapper: [...(r.wrapper as string[])] } : {}),
+      ...(r.convention !== undefined ? { convention: r.convention as string } : {}),
+    });
+  });
+  return entries;
 }
+
+const RUNNER_FIELDS = ["runner", "paths", "names", "wrapper", "convention"];
+
+/**
+ * How the agents that write a test are told which runner runs it: for a
+ * profile with one runner and no selection, the runner and how a test is
+ * named (as before 0.31); otherwise every runner in order, with its
+ * selection, its convention and how its tests are named, and the rule that
+ * the first matching runner runs a test.
+ */
+export function runnerGuidance(profile: Pick<Profile, "runner">): string[] {
+  const entries = profile.runner.entries;
+  const only = entries[0]!;
+  if (entries.length === 1 && only.paths === undefined && only.names === undefined && only.wrapper === undefined && only.convention === undefined) {
+    return [`The regression runner is ${only.kind.id}. ${only.kind.testFieldHelp}.`];
+  }
+  return [
+    "The repository's regression runners. The controller runs each test (a regression test, a reproduction, a proof test) with the first runner in this order whose selection matches the test's file and its name; a test no runner selects cannot be run. Write each test as the kind of test that can show the behaviour it asserts, where and as that kind's runner selects it:",
+    ...entries.map((e) =>
+      [
+        `${e.index}. ${e.kind.id} for ${describeSelection(e)}${e.wrapper !== undefined ? ", run through the repository's wrapper, which starts the services such a test needs, so it runs against the real service" : ""}.`,
+        ...(e.convention !== undefined ? [e.convention.trim()] : []),
+        `For this runner, ${e.kind.testFieldHelp}.`,
+      ].join(" "),
+    ),
+  ];
+}
+
+/** Whether the profile describes its runners beyond one plain runner, so the agents need the list. */
+export const hasRunnerList = (profile: Pick<Profile, "runner">): boolean => runnerGuidance(profile).length > 1;
 
 /** The formatters for `path`, in declaration order; empty when none matches or the profile declares none. */
 export function formattersFor(profile: Pick<ProfileData, "format">, path: string): FormatterEntry[] {
@@ -718,18 +808,13 @@ export const describeFormatters = (entries: readonly FormatterEntry[]): string =
 
 /**
  * What the agents that write tests are told about this repository's testing
- * rules, its integration tests and its formatters: lines for an assignment,
- * empty when the profile declares none of them.
+ * rules and its formatters: lines for an assignment, empty when the profile
+ * declares neither. The runners, with an integration runner's convention, are
+ * `runnerGuidance`.
  */
 export function testingGuidance(profile: Profile): string[] {
-  const integration = profile.testing?.integration;
   const lines = [
     ...profile.testingRules.map((r) => `- ${r}`),
-    ...(integration !== undefined
-      ? [
-          `- Integration tests: ${integration.convention} A test whose name matches \`${integration.names}\` is an integration test: the controller runs it through the repository's integration wrapper, which starts the services it needs, so it can be a regression test, a reproduction or a proof test like any other. Where a test needs one of those services, write it as such an integration test, so it runs against the real service.`,
-        ]
-      : []),
     ...(profile.format !== undefined
       ? [`- Formatting: write every file as the repository's formatter leaves it (${profile.format.map((f) => `${describeFormatters([f])} for ${f.paths.join(", ")}`).join("; ")}); the controller formats a proof test with it before running and pinning it.`]
       : []),

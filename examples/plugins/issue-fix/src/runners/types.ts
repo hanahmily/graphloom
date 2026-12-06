@@ -4,7 +4,8 @@
 /**
  * A regression runner: the code that runs exactly one named regression test
  * and reads its report. Runners are the part of a repository profile that
- * cannot be data; a profile selects one by name (`regression.runner`).
+ * cannot be data; a profile selects them by name (`regression.runner`, or
+ * per test with `regression.runners`, select.ts).
  */
 
 /**
@@ -25,6 +26,8 @@ export interface RegressionTestRef {
   package: string;
   name: string;
   focus?: string;
+  /** The test's file, when known (a proof test, a reproduction): selects the profile's runner; never part of the argv. */
+  file?: string;
 }
 
 export type RunnerId = "go-test" | "vitest";

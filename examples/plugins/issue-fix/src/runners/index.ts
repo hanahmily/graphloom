@@ -6,8 +6,9 @@ import type { RegressionRunner, RunnerId } from "./types.js";
 import { vitestRunner } from "./vitest.js";
 
 export type { RegressionOutcome, RegressionRunner, RegressionTestRef, RunnerId, TestOutcome } from "./types.js";
+export { describeEntry, describeSelection, entrySelects, selectionPath, testRunners, type RunnerEntry, type RunnerEntryData, type SelectableTest, type TestRunners } from "./select.js";
 
-/** The built-in regression runners a profile can select by `regression.runner`. */
+/** The built-in regression runners a profile can select by `regression.runner` or list in `regression.runners`. */
 export const RUNNERS: Readonly<Record<RunnerId, RegressionRunner>> = {
   "go-test": goTestRunner,
   vitest: vitestRunner,

@@ -17,9 +17,9 @@ import { checkoutWriteDigest, checkoutWritePathProblem, MAX_CHECKOUT_WRITE_BYTES
 import { COMMAND, FIX_STAGE } from "./constants.js";
 import { agentRuns, commandRuns, latestFile, producer, ranArgv, type AgentRun, type CommandRun } from "./evidence.js";
 import { formatOutcome } from "./format.js";
-import { describeFormatters, formattersFor, isTestPath, testingGuidance, type Profile } from "./profile.js";
+import { describeFormatters, formattersFor, isTestPath, runnerGuidance, testingGuidance, type Profile } from "./profile.js";
 import { clip } from "./review-common.js";
-import { asFindingId, proofProblem, proofTestRef } from "./rulings.js";
+import { asFindingId, noRunnerProblem, proofProblem, proofTestRef } from "./rulings.js";
 
 export const REPRODUCTION_CONTRACT = "finding-reproduction-v1";
 
@@ -96,6 +96,7 @@ export function testProblem(profile: Profile, t: FindingTest, changed: readonly 
   const pathProblem = checkoutWritePathProblem(t.path);
   if (pathProblem !== undefined) return `its path: ${pathProblem}`;
   if (!isTestPath(profile, t.path)) return `${t.path} is not a test path of this repository (${profile.testPaths.suffixes.join(", ")})`;
+  if (profile.runner.select({ file: t.path, name: t.name }) === undefined) return noRunnerProblem(profile, t);
   if (changed.includes(t.path)) return `the change already touches ${t.path}; a regression test goes to a new file`;
   if (Buffer.byteLength(t.content, "utf8") > MAX_CHECKOUT_WRITE_BYTES) return `its file is larger than ${MAX_CHECKOUT_WRITE_BYTES} bytes`;
   return undefined;
@@ -229,7 +230,8 @@ export function reproductionInstruction(profile: Profile, args: { findings: Arra
     ...args.findings.map((f) => `- ${f.text}`),
     "",
     ...(args.changed.length > 0 ? ["The files the change touches (a regression test goes to a new file, not one of these):", ...args.changed.map((p) => `- ${p}`), ""] : []),
-    `Test files in this repository end in ${profile.testPaths.suffixes.join(", ")}${dirs.length > 0 ? ` or live under ${dirs.join(", ")}` : ""}; the regression runner is ${profile.runner.id}. ${profile.runner.testFieldHelp}. The runner selects your test by its file's ${profile.runner.id === "go-test" ? "directory (the package)" : "path"} and its name.`,
+    `Test files in this repository end in ${profile.testPaths.suffixes.join(", ")}${dirs.length > 0 ? ` or live under ${dirs.join(", ")}` : ""}. The controller runs your test by its file (a Go test by the file's directory, its package) and its name.`,
+    ...runnerGuidance(profile),
     "",
     ...(testingGuidance(profile).length > 0 ? [...testingGuidance(profile), ""] : []),
     `Your result, \`${REPRODUCTION_CONTRACT}\`: \`reproductions\`, one entry for every finding listed, each with:`,

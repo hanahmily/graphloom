@@ -786,7 +786,9 @@ export function rehearsal(config: unknown): GraphRehearsal {
   let name: string;
   try {
     const profile = parseProfile(config);
-    runner = profile.runner.id;
+    // Several kinds: the go-test scenario, whose Go test a Go catch-all runner selects.
+    const kinds = profile.runner.kinds.map((k) => k.id);
+    runner = kinds.length === 1 ? kinds[0]! : kinds.includes("go-test") ? "go-test" : kinds[0]!;
     name = profile.name;
   } catch {
     runner = "go-test";

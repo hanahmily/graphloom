@@ -121,6 +121,37 @@ proof test against the rules, and runs every test whose name matches `names`
 through the wrapper with the regression runner's argv appended
 ([formatting, testing rules and pinned tests](../../../docs/design-issue-fix-graph.md#formatting-testing-rules-and-pinned-tests-0300)).
 
+A repository whose tests need more than one runner (since 0.31.0) lists them in
+`regression.runners` instead of `regression.runner`, each selected by the test's
+file path (`paths`, globs), its name (`names`, a regular expression) or both; a
+test runs with the first entry that selects it, so a narrower entry goes first
+and an entry with neither, which selects every test, goes last. An integration
+runner is an entry with a `wrapper` (and `testing.integration` is then left out).
+For a Go repository with a Vitest package under `ui/`:
+
+```json
+"testPaths": { "suffixes": ["_test.go", ".test.ts"], "directories": ["testdata"] },
+"regression": {
+  "timeoutMs": 1800000,
+  "runners": [
+    { "runner": "vitest", "paths": ["ui/**/*.test.ts"],
+      "convention": "UI behaviour is tested with Vitest beside the component, in ui/src." },
+    { "runner": "go-test", "paths": ["**/*_test.go"], "names": "^TestIT",
+      "wrapper": ["sh", "-c", "start the database; export DB_URL=...; \"$@\"; rc=$?; stop the database; exit $rc", "it"],
+      "convention": "Integration tests are TestIT* functions; they read the database address from DB_URL." },
+    { "runner": "go-test", "paths": ["**/*_test.go"] }
+  ]
+}
+```
+
+The vitest runner runs one test from its file's package directory (`ui/`) with the
+vitest installed there, so the profile's preparation installs `ui/`'s dependencies
+(`pnpm install --frozen-lockfile` in `ui/`, say); a repository command such as
+`make ui-test` cannot stand in for it, because the graph needs exactly one test's
+result in the runner's own report. The agents are told every runner, its selection
+and its convention; a test no runner selects comes back as a correction
+([several runners](../../../docs/design-issue-fix-graph.md#several-runners-selected-per-test-0310)).
+
 [`../../issue-fix-banyandb-task.yaml`](../../issue-fix-banyandb-task.yaml) and
 [`../../issue-fix-graphloom-task.yaml`](../../issue-fix-graphloom-task.yaml)
 are ready to use; the GraphLoom one runs on the checkout it lives in

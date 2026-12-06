@@ -303,6 +303,7 @@ export function checkRuling(result: ArbiterResult, args: { point: string; pinned
     const pathProblem = checkoutWritePathProblem(t.path);
     if (pathProblem !== undefined) problems.push(`${where}: ${pathProblem}`);
     else if (!isTestPath(args.profile, t.path)) problems.push(`${where}: not a test path of this repository (${args.profile.testPaths.suffixes.join(", ")})`);
+    else if (args.profile.runner.select({ file: t.path, name: t.name }) === undefined) problems.push(`${where}: ${noRunnerProblem(args.profile, t)}`);
     else if (args.changed.includes(t.path)) problems.push(`${where}: the candidate changes that path; write the test to a new file`);
     else if (seen.has(t.path)) problems.push(`${where}: the path is used twice`);
     seen.add(t.path);
@@ -315,13 +316,13 @@ export function checkRuling(result: ArbiterResult, args: { point: string; pinned
 
 // ---- Proof tests ---------------------------------------------------------------------
 
-/** The regression runner's reference for a proof test: a Go test's package is its directory; a vitest test's is its file. */
+/** Why no runner of the profile can run a test given by its file and name, as the correction says it. */
+export const noRunnerProblem = (profile: Profile, t: Pick<ProofTest, "path" | "name">): string => profile.runner.testProblems({ file: t.path, name: t.name }, (p) => isTestPath(profile, p)).join("; ");
+
+/** The reference a proof test runs as, under the runner that selects it: a Go test's package is its directory; a vitest test's is its file. */
+
 export function proofTestRef(profile: Profile, t: Pick<ProofTest, "path" | "name">): RegressionTestRef {
-  if (profile.runner.id === "go-test") {
-    const dir = t.path.split("/").slice(0, -1).join("/");
-    return { package: dir === "" ? "." : `./${dir}`, name: t.name };
-  }
-  return { package: t.path, name: t.name };
+  return profile.runner.ref(t.path, t.name);
 }
 
 /**
