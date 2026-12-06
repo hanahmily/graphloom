@@ -14,7 +14,8 @@ import { readCitedArtifact } from "./cited-artifacts.js";
 import { activateRefusal, checkoutSpecRefusal, describeInadmissible } from "./inadmissible.js";
 import type { DurableRunState, ProbeRecord } from "./state.js";
 import { selectPaths, writeConflict } from "./checkout.js";
-import { candidateChange, readWorktreeFile, withGitCancellation } from "./worktree.js";
+import { readWorktreeFile, withGitCancellation } from "./worktree.js";
+import { runBaseCommit, runCandidateChange } from "./run-base-move.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -322,12 +323,13 @@ export function createSupervisorInspection(hooks: InspectionHooks): SupervisorIn
     },
 
     async diffCandidate(callSignal) {
-      const { worktreePath, intake } = hooks.state();
+      const { worktreePath } = hooks.state();
       const signal = scope(callSignal);
       try {
+        const base = runBaseCommit(hooks.state());
         const git = (args: string[]) =>
           execFileAsync("git", args, { cwd: worktreePath, maxBuffer: 64 * 1024 * 1024, signal, timeout: INSPECTION_TIMEOUT_MS });
-        const tracked = (await git(["diff", intake.pinnedHead])).stdout;
+        const tracked = (await git(["diff", base])).stdout;
         const untracked = (await git(["ls-files", "--others", "--exclude-standard"])).stdout.split("\n").filter(Boolean);
         const note = untracked.length > 0 ? `\n# untracked files (read them with read_candidate): ${untracked.join(", ")}\n` : "";
         return { diff: `${tracked}${note}` };
@@ -392,7 +394,7 @@ export function createSupervisorInspection(hooks: InspectionHooks): SupervisorIn
         let changed: Set<string>;
         let selected: Set<string>;
         try {
-          const change = await withGitCancellation(signal, () => candidateChange(state.worktreePath, state.intake.pinnedHead));
+          const change = await withGitCancellation(signal, () => runCandidateChange(state));
           changed = new Set(change.fingerprints.keys());
           selected = new Set(selectPaths(spec, [...changed]));
         } catch (err) {
@@ -402,7 +404,7 @@ export function createSupervisorInspection(hooks: InspectionHooks): SupervisorIn
         const conflict = writeConflict(spec, changed);
         if (conflict !== undefined) return { accepted: false, reason: conflict };
         for (const entry of spec.write ?? []) {
-          if (await existsAtBase(state.worktreePath, state.intake.pinnedHead, entry.path, signal)) {
+          if (await existsAtBase(state.worktreePath, runBaseCommit(state), entry.path, signal)) {
             return { accepted: false, reason: `cannot write ${entry.path}: the pinned base already has it` };
           }
           // Each directory on the way must be one in the checkout: the change's version where the checkout applies it, else the base's.
@@ -411,7 +413,7 @@ export function createSupervisorInspection(hooks: InspectionHooks): SupervisorIn
             const parent = parts.slice(0, i).join("/");
             const kind = selected.has(parent)
               ? await worktreeKind(state.worktreePath, parent)
-              : await baseKind(state.worktreePath, state.intake.pinnedHead, parent, signal);
+              : await baseKind(state.worktreePath, runBaseCommit(state), parent, signal);
             if (kind !== undefined && kind !== "directory") {
               return { accepted: false, reason: `cannot write ${entry.path}: ${parent} is not a directory in the checkout` };
             }
@@ -426,7 +428,7 @@ export function createSupervisorInspection(hooks: InspectionHooks): SupervisorIn
             for (const file of touched) {
               // Applied in reverse, a patch that deletes a file creates it: nothing needs to be there already.
               if (created.has(file)) continue;
-              if (changed.has(file) || (await existsAtBase(state.worktreePath, state.intake.pinnedHead, file, signal))) continue;
+              if (changed.has(file) || (await existsAtBase(state.worktreePath, runBaseCommit(state), file, signal))) continue;
               return {
                 accepted: false,
                 reason: `revertPatch touches ${file}, which a candidate checkout does not contain (it is neither in the pinned base nor a changed, unignored path)`,

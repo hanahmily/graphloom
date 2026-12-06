@@ -22,7 +22,7 @@ describe.skipIf(GO === undefined)("graphloom rehearse (L1) on issue-fix with the
     const report = await rehearse(env.taskPath, { commands: "run", scenario: "review-reenters" });
     expect(report.verdict, JSON.stringify({ blocker: report.blocker, convergence: report.convergence })).toBe("ready");
     expect(report.boundaries.B7.status).toBe("passed");
-    expect(report.convergence.actual.receipts.sort()).toEqual(["fix", "review", "triage"]);
+    expect(report.convergence.actual.receipts.sort()).toEqual(["fix", "integrate", "review", "triage"]);
   }, 180_000);
 
   // issue-fix 0.24.0: the review's groundwork runs for real on the rehearsal's repository (the change listed and read, the base
@@ -32,7 +32,7 @@ describe.skipIf(GO === undefined)("graphloom rehearse (L1) on issue-fix with the
     const env = await rehearsal.ready();
     const report = await rehearse(env.taskPath, { commands: "run", scenario: "review-lead" });
     expect(report.verdict, JSON.stringify({ blocker: report.blocker, convergence: report.convergence })).toBe("ready");
-    expect(report.convergence.actual.receipts.sort()).toEqual(["fix", "review", "triage"]);
+    expect(report.convergence.actual.receipts.sort()).toEqual(["fix", "integrate", "review", "triage"]);
   }, 240_000);
 
   it("never lets a command the graph runs see the variables that configure the stand-ins (#187)", async () => {

@@ -447,6 +447,14 @@ A task's `base: <commit>` always wins and is pinned as named (`source: "task"`);
 `base:` and `baseSource:` together are refused. A submission captured before
 this release has no `base` record and runs as captured.
 
+**Later in the run.** The base captured here is where the run starts, not where it
+must end: a graph may refresh it before it succeeds, with the same fetch, in the
+controller's process (the hub launch's, for a hub run), and move the run onto the
+remote's current head ([core design §21](design-typescript-core.md#21-refreshing-a-runs-base);
+issue-fix's [Integrate](design-issue-fix-graph.md#integrate-0320) does). The
+submission's `base` stays the captured one; `hub inspect` adds an `Integrated
+onto:` line once the run's base has moved.
+
 ## 4. Submission inputs and durable state
 
 Submission captures task bytes, config bytes, canonical repository and bundle

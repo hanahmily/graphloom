@@ -198,6 +198,18 @@ export function describeRunBase(base: RunBase): string {
   return `${base.commit.slice(0, 12)} (${where})${base.note !== undefined ? `; ${base.note}` : ""}`;
 }
 
+/**
+ * One line for where a run's base stands after a graph's `refresh_base` moved it (docs/design-typescript-core.md §21):
+ * `9ab1c2d3e4f5 (origin/main, fetched 2026-12-06T10:00:00Z; moved 1 time from 3f1c9e2a7b10, 2 file(s) conflicted)`.
+ */
+export function describeBaseMoves(moves: ReadonlyArray<{ from: string; to: string; remote?: string; branch?: string; fetchedAt?: string; source: string; conflicts: number }>): string | undefined {
+  const last = moves.at(-1);
+  if (last === undefined) return undefined;
+  const where = last.remote !== undefined && last.branch !== undefined ? `${last.remote}/${last.branch}${last.fetchedAt !== undefined ? `, fetched ${last.fetchedAt}` : ""}` : last.source === "local" ? "the clone's checked-out HEAD" : last.source;
+  const conflicts = moves.reduce((n, m) => n + m.conflicts, 0);
+  return `${last.to.slice(0, 12)} (${where}; moved ${moves.length} time${moves.length === 1 ? "" : "s"} from ${moves[0]!.from.slice(0, 12)}${conflicts > 0 ? `, ${conflicts} file(s) conflicted` : ""})`;
+}
+
 /** Files are captured by read-only CLI intake. Relative task paths are resolved before submission. */
 export interface HubInput {
   task: string;

@@ -15,7 +15,8 @@ import type { DurableRunState } from "./state.js";
 import { describeInadmissible, type Inadmissible } from "./inadmissible.js";
 import { invalidateNodes, livePath, moveTo, nodeAccepted, nodeComplete, nodesFrom, sideVisitOf, tailOf } from "./traversal.js";
 import { hydrateOne, validatorInput } from "./evidence.js";
-import { candidateChange, readWorktreeFile, workspaceChangeManifest } from "./worktree.js";
+import { readWorktreeFile, workspaceChangeManifest } from "./worktree.js";
+import { runCandidateChange } from "./run-base-move.js";
 
 /** Sync SDK validators or async host-backed evaluators. */
 export type AdmissionValidator = {
@@ -114,7 +115,7 @@ export function stageRequirementsMet(
 /** Digest of the live workspace change, or undefined when the worktree is not a Git checkout of the pinned base. */
 export async function liveCandidateDigest(state: DurableRunState): Promise<string | undefined> {
   try {
-    return (await candidateChange(state.worktreePath, state.intake.pinnedHead)).digest;
+    return (await runCandidateChange(state)).digest;
   } catch {
     return undefined;
   }

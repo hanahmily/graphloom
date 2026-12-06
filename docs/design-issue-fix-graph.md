@@ -59,6 +59,8 @@ Version 0.30.0, 2026-12-05, makes pinned tests, formatters and the repository's 
 
 Version 0.31.0, 2026-12-06, lets a profile declare [several regression runners](#several-runners-selected-per-test-0310), each selected by what the test is (its file's path, its name, or both): `regression.runners` lists them in order, each a built-in runner kind with optional `paths`, `names`, `wrapper` and `convention`, and a test runs with the first that selects it. A Go repository with a ui/ Vitest package can then prove a UI finding with a Vitest test while its database tests still run through the integration wrapper. Every run of a named test (RED, GREEN, a reproduction, a finding's regression test, a proof test) goes through the selection, and the planner, the implementer, the reproduction, the arbiter and the testing-rules check are told the runners; a test no runner selects is a correction. A profile with `regression.runner` (and `testing.integration`) is read as the equivalent list and runs the same argv; its requirements, statements, contracts and topology are unchanged.
 
+Version 0.32.0, 2026-12-06, adds [Integrate](#integrate-0320), a node between Review and the end: once Review accepted the change, the run's base is refreshed from where it came from (the remote's default branch, fetched by GraphLoom outside every job, or the clone's HEAD; [core §21](design-typescript-core.md#21-refreshing-a-runs-base)) and the change is carried onto the new head; a conflict goes to a resolver that keeps both sides' intent, Fix's and Review's checks run again on the integrated change (the profile's commands of every tier, the regression test through its runner, and a verify-only code review pass), a check that now fails re-enters Fix with the failure as its task, and a conflict that cannot be resolved with confidence stops as the formal question `integration-conflict`. The topology gains the node `integrate` and the edges `review → integrate` and `integrate → fix`, and ends at `triage` or `integrate`, so a 0.31 run cannot move onto it with `--update-plugin`.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -77,7 +79,7 @@ removed.
 
 The graph keeps, in code:
 
-- the stages Triage, Fix and Review (and the supervisor-only Arbitrate) and the requirement ids;
+- the stages Triage, Fix, Review and Integrate (and the supervisor-only Arbitrate) and the requirement ids;
 - the issue snapshot, the unclear-issue policy and the decision record
   (`decision-record-v1`);
 - RED in a base checkout with only test files, its revert-patch retry, GREEN
@@ -2363,6 +2365,103 @@ e2e run on the real controller and a fake GitHub that skips an issue a pull requ
 closes (beside one that only mentions it) and completes at Triage, `skipped`, with
 no agent job.
 
+## Integrate (0.32.0)
+
+Every pull request the issue-fix loop produced needed a rebase before it could be
+merged: parallel loop runs and maintainers merge to the main branch while a run
+works, often for hours. Twice the rebase was clean as text but not as code (two
+changes each added a function of the same name; one change's test asked for a plan
+version another change had moved), and only running the tests after the rebase
+found it. Integrate does that before the run reports success: the delivered branch
+sits on the base's current head and was checked there.
+
+### A node, not the end of Review
+
+Integrate is its own node after Review (`integrate`, requirement `integrated`),
+not the last steps of Review:
+
+- **Its own outcome.** Review's requirements say the change was reviewed and its
+  final checks passed; Integrate's says the change sits on the base's current head.
+  They hold for different reasons and fail differently (a fetch, a conflict, a
+  clash), so a receipt of each says what was established and `inspect` shows which
+  is missing.
+- **Its own way back.** A failure on the integrated change goes back to Fix along
+  the declared edge `integrate → fix`, a reentry like Review's own, rather than as
+  Review re-entering itself.
+- **Completion follows the change.** The controller's delivery-drift check binds
+  the tail's receipts to the change it delivers; with Integrate as the terminal
+  node, its receipt is on the integrated change, and Fix's and Review's, which a
+  moved base invalidates by identity, must be earned again on it before Integrate
+  can validate (the controller's predecessor rule).
+
+A new node changes the topology, so a run pinned to 0.31 keeps its version; a new
+run is needed.
+
+### The steps
+
+1. **Refresh.** Once Fix and Review are accepted on the change, the graph asks the
+   controller to refresh the run's base with `rebase` (`refresh_base`,
+   [core §21](design-typescript-core.md#21-refreshing-a-runs-base)). The fetch runs
+   in GraphLoom's own process with the operator's git configuration, never in a
+   confined job, and touches nothing of the operator's clone but its
+   remote-tracking ref. A base that has not moved is a cheap no-op: one record, then
+   Integrate validates and delivery follows.
+2. **Carry over.** A moved base moves the run's branch and worktree onto the new
+   head with a three-way merge. The candidate is a new one (its identity names the
+   base), so stage selection reads Fix's and Review's receipts bound to the old
+   candidate as stale and earns them again first: GREEN and every profile command of
+   the cheap and full tiers, RED on the new base (each regression test through the
+   runner the profile's runner selection picks for it, an integration test through
+   its wrapper), the scope and changelog checks, a code review pass, and the final
+   tier. The code review of a candidate Integrate made is **verify-only**: the change
+   was reviewed already, so one pass gives every known finding its status on the
+   integrated change (a resolution that undid a fix shows there) and raises nothing
+   new as a finding.
+3. **Resolve.** When the merge leaves conflicts, Integrate's own work comes first: a
+   resolver (a fresh session on the implementer's harness, result
+   `integration-resolution-v1`, writing only the conflicted files) gets the issue,
+   the decision record, the commits the new base brought and both sides of every
+   conflict as diffs from the old base, and resolves them keeping both sides'
+   intent, or returns `unresolvable` with the question a maintainer must answer.
+   The graph observes the conflicted files and, once no conflict marker is left and
+   someone resolved them (a resolver that answered `resolved`, or Fix after it: a
+   modify/delete or binary conflict leaves no marker, so the absence of one alone
+   settles nothing), refreshes the base again (it may have moved on meanwhile), then step 2's checks
+   run on the resolved change.
+4. **Validate.** `integrated` passes when the latest refresh on the current change
+   read the base's source, the change sits on what it found with no conflict left,
+   and every file the last move left conflicted was observed on the current change
+   without a marker.
+
+### When it does not go cleanly
+
+| What happens | What the graph does |
+|---|---|
+| A check fails on the integrated change (a clash) | Re-enters Fix along `integrate → fix` with the failure as the task: the implementer is told the base the change now sits on, the commits it brought and the failing checks. The same cap (`review.maxReentries`) and corrections budget as a review reentry; past them, the supervisor. |
+| A verify-only pass or the final tier fails on it | Review's own reentry and final-check reentry, unchanged. |
+| The resolver says `unresolvable` | Stops final with reason `integration needs the maintainer` and the formal question `integration-conflict` ([core §19](design-typescript-core.md#19-questions-a-supervisor-stop-asks-the-operator)): the conflicted files, the resolver's question and the incoming commits. The answer goes to a supervisor episode, which can re-enter Fix with it. |
+| Markers remain after 2 resolvers | Re-enters Fix with the conflict as the task, within the cap and the budget; past them, the same question. |
+| More than 32 files conflict | The same question at once. |
+| The fetch fails | Stops retryable `base refresh failed` with git's words; a failure before the operator's resume is tried once more. |
+| The base keeps moving | At most 3 moves per run. After the third, a refresh only reports where the base stands, and Integrate accepts the change on the base it last moved to; the pull request says the base has moved on. |
+
+Nothing raises a budget: every resolver, reentry and re-run check is charged as
+any other.
+
+### What it records
+
+- The refresh records and `runBase` (core §21): `graphloom inspect` shows the
+  base pinned at intake and every move; `hub inspect` and `graphloom watch` show an
+  `Integrated onto:` line.
+- The pull request's test plan names the base: `Integrated: rebased from
+  3f1c9e2a7b10 onto origin/main at 9ab1c2d3e4f5 (fetched …), and the checks above
+  ran again on the integrated change` (and the files whose conflicts were resolved),
+  or that the base had not moved. The delivered commit's parent is the new base.
+
+The checks are the profile's own: Integrate adds no command and reads no new
+profile field, so a profile without `testing.integration` or a final tier still
+integrates and runs what it declares.
+
 ## Migration from banyandb-fix
 
 `examples/plugins/banyandb-fix` has been removed: BanyanDB runs use
@@ -2459,8 +2558,10 @@ not break.
 
 ```text
 Triage ──► Fix                    triage → fix       start: Triage (0.20.0)
-Fix ─────────────────► Review     fix → review       terminal: Triage (a skip), Review
+Fix ─────────────────► Review     fix → review       terminal: Triage (a skip), Integrate (0.32.0; Review before)
 Fix ◄───────────────── Review     review → fix
+Review ──► Integrate              review → integrate (0.32.0)
+Fix ◄───── Integrate              integrate → fix    (0.32.0)
 Fix ◄── Arbitrate ───► Review     arbitrate → fix, arbitrate → review
         (entry: supervisor; maxVisits: review.maxRulings + 3; no edge enters it)
 ```

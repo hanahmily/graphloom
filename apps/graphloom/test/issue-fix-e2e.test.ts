@@ -2,8 +2,9 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { appendFile, readFile, realpath } from "node:fs/promises";
+import { appendFile, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -15,6 +16,7 @@ import { createChildPluginHost } from "@graphloom/plugin-host";
 import { commandBinding, commandExecutorPackage } from "@graphloom/executor-command";
 import { githubBinding, githubExecutorPackage } from "@graphloom/executor-github";
 import {
+  ISSUE_FIX_BUGGY as BUGGY,
   ISSUE_FIX_FIXED as FIXED,
   ISSUE_FIX_ISSUE as ISSUE,
   ISSUE_FIX_PLAN as PLAN,
@@ -144,7 +146,11 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
       "fix/in-scope",
       "fix/changelog-entry",
       "review/code-review",
+      "integrate/integrated",
     ]);
+    // Integrate refreshed the base from the clone's HEAD, which had not moved: a recorded no-op.
+    expect(state.runBase).toBeUndefined();
+    expect(state.evidence.filter((e) => (e.payload as { schema?: string }).schema === "run-base-refresh-v1").map((e) => e.payload)).toMatchObject([{ source: "local", moved: false, behind: false }]);
     // Triage's receipt rests on GitHub reads made before Fix changed anything: it names the base, and stays valid.
     expect(new Set(state.receipts.filter((r) => r.stageId !== "triage").map((r) => r.candidateDigest))).toEqual(new Set([state.candidateDigest]));
     // The preflight checked the agents runner.json names, in the login directories it names.
@@ -212,6 +218,7 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
     expect(git("ls-tree", "-r", "--name-only", `fix/${ISSUE}`)).not.toContain(".graphloom");
     expect(execFileSync("git", ["status", "--porcelain", "-uall"], { cwd: report.worktreePath, encoding: "utf8" })).not.toContain(".graphloom");
     expect(body).not.toMatch(/rcpt|receipt/);
+    expect(body).toContain(`- Integrated: the change sits on the clone's checked-out HEAD at ${state.intake.pinnedHead.slice(0, 12)}, which had not moved since the run started.`);
     expect(execFileSync("git", ["status", "--porcelain"], { cwd: report.worktreePath, encoding: "utf8" })).toContain("M pkg/timestamp/scheduler.go");
     expect(await readFile(path.join(report.worktreePath, "pkg/timestamp/mock_limit.go"), "utf8")).toContain("generatedLimit");
     // Reads only: REST GETs, and Triage's one GraphQL query of the issue's closing references.
@@ -302,6 +309,132 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
     expect(second.agentJobs.filter((j) => j.stageId === "fix" && j.purpose === "diagnostic")).toEqual([]);
     expect(second.agentJobs.filter((j) => j.stageId === "fix" && j.purpose === "review")).toEqual([]);
   }, 60_000);
+
+  describe("Integrate: the base moved while the run worked (0.32.0)", () => {
+    /**
+     * The real graph, with one thing done the moment it first asks to refresh the run's base: `upstream` lands on the
+     * clone's checked-out branch, as a parallel run or a maintainer merging would. `pauseOn` stops the run cleanly the
+     * first time the graph decides an action of that type.
+     */
+    function landingUpstream(env: IssueFixFixture, upstream: Record<string, string>, pauseOn?: string): GraphPlugin {
+      const graph = plugin.createGraph();
+      let landed = false;
+      return {
+        describe: (config?: unknown) => graph.describe(config),
+        advance: (view) => {
+          const decision = graph.advance(view);
+          if (decision.action.type === "refresh_base" && !landed) {
+            landed = true;
+            for (const [file, text] of Object.entries(upstream)) writeFileSync(path.join(env.repo.path, file), text);
+            execFileSync("git", ["add", "--", ...Object.keys(upstream)], { cwd: env.repo.path });
+            execFileSync("git", ["-c", "user.name=Upstream", "-c", "user.email=upstream@example.com", "commit", "-q", "-m", "upstream: another change merged meanwhile"], { cwd: env.repo.path });
+          }
+          if (pauseOn !== undefined && decision.action.type === pauseOn) return stop({ reason: "paused", blocker: decision.reason }, `pause on ${pauseOn}`, decision.privateState);
+          return decision;
+        },
+      };
+    }
+
+    /** The fixture's agents, plus a resolver for Integrate's conflicts that keeps both sides: `resolved` is what it writes. */
+    function withResolver(env: IssueFixFixture, resolved: Record<string, string>) {
+      const agents = env.agents();
+      const resolvers: JobSpec[] = [];
+      const runner: typeof agents = {
+        jobs: agents.jobs,
+        ...(agents.describeExecutors !== undefined ? { describeExecutors: agents.describeExecutors } : {}),
+        async runJob(job, ctx) {
+          if (job.stageId !== "integrate") return agents.runJob(job, ctx);
+          resolvers.push(job);
+          for (const [file, text] of Object.entries(resolved)) await writeFile(path.join(ctx.worktreePath, file), text);
+          const output = { status: "resolved", summary: "kept the change's running check and the new base's strict limit", files: Object.keys(resolved).map((p) => ({ path: p, resolution: "both sides" })) };
+          return { status: "ok", summary: "resolved", runId: ctx.runId, operationId: ctx.operationId, generation: ctx.generation, evidence: [{ kind: "other", payload: { codingAgent: { harness: "claude-code", status: "completed", output } } }] };
+        },
+      };
+      return { runner, resolvers };
+    }
+
+    const refreshRecords = (state: Awaited<ReturnType<typeof loadRunState>>) =>
+      state.evidence.filter((e) => (e.payload as { schema?: string }).schema === "run-base-refresh-v1").map((e) => e.payload as { moved: boolean; conflicts: Array<{ path: string }>; base: string; previous: string });
+
+    it("carries the change onto the moved base with a clean rebase, checks it again there and delivers it on the new head", async () => {
+      const env = await makeEnv();
+      const validators = plugin.validatorsFor(env.profile);
+      const { runner, agentJobs } = fixRunner(env);
+      const other = "// Licensed under the Apache License, Version 2.0.\n\npackage timestamp\n\n// Interval is how often the scheduler checks an action.\nfunc Interval() int { return 1 }\n";
+      const report = await createController().run({ taskPath: env.taskPath, plugin: landingUpstream(env, { "pkg/timestamp/interval.go": other }), validators, runner, stateRoot: env.stateRoot, runId: "bydb-integrate-clean" });
+      expect(report.status, `${report.stopReason}: ${report.blocker}`).toBe("succeeded");
+      const state = await loadRunState(report.stateDir);
+      const head = (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: env.repo.path })).stdout.trim();
+      expect(head).not.toBe(state.intake.pinnedHead);
+      // The base moved once, cleanly; the run's branch is on the new head.
+      expect(state.runBase).toMatchObject({ commit: head, moves: [{ from: state.intake.pinnedHead, to: head, source: "local", conflicts: 0 }] });
+      expect(refreshRecords(state)).toMatchObject([{ moved: true, conflicts: [], base: head }]);
+      // Fix, Review and Integrate were all accepted on the integrated change.
+      const valid = state.receipts.filter((r) => r.valid && r.stageId !== "triage");
+      expect(new Set(valid.map((r) => r.candidateDigest))).toEqual(new Set([state.candidateDigest]));
+      expect(valid.map((r) => `${r.stageId}/${r.requirementId}`)).toEqual(expect.arrayContaining(["fix/passes", "fix/builds", "review/code-review", "integrate/integrated"]));
+      // The checks ran again on the integrated change (GREEN twice), RED on the new base; one implementer pass in all.
+      const regression = state.evidence.filter((e) => e.kind === "command" && (e.payload as { command?: { id?: string }; checkout?: { from?: string; phase?: string } }).command?.id === "regression" && (e.payload as { checkout?: { phase?: string } }).checkout?.phase === "run");
+      expect(regression.filter((e) => (e.payload as { checkout: { from: string } }).checkout.from === "candidate")).toHaveLength(2);
+      expect((regression.filter((e) => (e.payload as { checkout: { from: string } }).checkout.from === "base").at(-1)!.payload as { checkout: { base: string } }).checkout.base).toBe(head);
+      expect(agentJobs.filter((j) => j.purpose === "work")).toHaveLength(1);
+      // Delivered on the new head: the fix and what the base brought, one commit whose parent is the moved base.
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: env.repo.path, encoding: "utf8" });
+      expect(git("rev-parse", `fix/${ISSUE}^`).trim()).toBe(head);
+      expect(git("show", `fix/${ISSUE}:pkg/timestamp/scheduler.go`)).toBe(FIXED);
+      expect(git("show", `fix/${ISSUE}:pkg/timestamp/interval.go`)).toBe(other);
+      const deliver = state.evidence.find((e) => (e.payload as { command?: { id?: string } }).command?.id === "deliver")!;
+      expect((deliver.payload as { command: { report: { text: string } } }).command.report.text).toContain(`- Integrated: rebased from ${state.intake.pinnedHead.slice(0, 12)} onto the clone's checked-out HEAD at ${head.slice(0, 12)}, and the checks above ran again on the integrated change.`);
+      // inspect shows where the base stands now.
+      const inspected = await createController().inspect(report.stateDir, { stateRoot: env.stateRoot });
+      expect(inspected.runBase?.commit).toBe(head);
+    }, 600_000);
+
+    it("resolves a text conflict with the resolver, keeping both sides, then checks and delivers the result", async () => {
+      const env = await makeEnv();
+      const validators = plugin.validatorsFor(env.profile);
+      // The new base makes the limit strict on the line the fix inserts before: a text conflict.
+      const strictBase = BUGGY.replace("\tif minutes >= generatedLimit {", "\tif minutes > generatedLimit {");
+      const both = FIXED.replace("\tif minutes >= generatedLimit {", "\tif minutes > generatedLimit {");
+      const { runner, resolvers } = withResolver(env, { "pkg/timestamp/scheduler.go": both });
+      const command = createBuiltinExecutorRunner({
+        packages: [
+          { manifest: commandExecutorPackage, ...commandBinding(commandOptions(env.agentConfig as RunnerConfig)) },
+          { manifest: githubExecutorPackage, ...githubBinding({ baseUrl: env.github.baseUrl, token: "fake" }) },
+        ],
+        fallback: runner,
+      });
+      const report = await createController().run({ taskPath: env.taskPath, plugin: landingUpstream(env, { "pkg/timestamp/scheduler.go": strictBase }), validators, runner: command, stateRoot: env.stateRoot, runId: "bydb-integrate-conflict" });
+      expect(report.status, `${report.stopReason}: ${report.blocker}`).toBe("succeeded");
+      const state = await loadRunState(report.stateDir);
+      const [moved, again] = refreshRecords(state);
+      expect(moved).toMatchObject({ moved: true, conflicts: [{ path: "pkg/timestamp/scheduler.go" }] });
+      // After the resolution the base was refreshed again, unmoved, and the checks ran on the resolved change.
+      expect(again).toMatchObject({ moved: false, conflicts: [] });
+      expect(resolvers).toHaveLength(1);
+      expect(resolvers[0]).toMatchObject({ stageId: "integrate", purpose: "work", writeScope: ["pkg/timestamp/scheduler.go"], resultSchema: "integration-resolution-v1" });
+      expect((resolvers[0]!.input as { assignment: string }).assignment).toContain("if minutes > generatedLimit");
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: env.repo.path, encoding: "utf8" });
+      expect(git("show", `fix/${ISSUE}:pkg/timestamp/scheduler.go`)).toBe(both);
+      expect(git("rev-parse", `fix/${ISSUE}^`).trim()).toBe(state.runBase!.commit);
+    }, 600_000);
+
+    it("re-enters Fix when a check that passed fails on the integrated change: two changes each added the same test function, with no text conflict", async () => {
+      const env = await makeEnv();
+      const validators = plugin.validatorsFor(env.profile);
+      const { runner } = fixRunner(env);
+      // The other change added a test of the same name in another file of the package: it rebases cleanly, and only compiling finds it.
+      const clash = "// Licensed under the Apache License, Version 2.0.\n\npackage timestamp\n\nimport \"testing\"\n\nfunc TestStatusWhileRunning(t *testing.T) {}\n";
+      const report = await createController().run({ taskPath: env.taskPath, plugin: landingUpstream(env, { "pkg/timestamp/upstream_test.go": clash }, "reenter"), validators, runner, stateRoot: env.stateRoot, runId: "bydb-integrate-clash" });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "stopped", stopReason: "paused" });
+      const state = await loadRunState(report.stateDir);
+      expect(refreshRecords(state)).toMatchObject([{ moved: true, conflicts: [] }]);
+      // The graph decided to send Fix back from Integrate, with the failing check as the task.
+      expect(report.blocker).toContain("send the integrated change back to Fix");
+      const failing = state.evidence.filter((e) => e.kind === "command" && (e.payload as { command?: { id?: string; exitCode?: number } }).command?.exitCode !== 0 && e.candidateDigest === state.candidateDigest);
+      expect(failing.map((e) => JSON.stringify(e.payload))).toEqual(expect.arrayContaining([expect.stringContaining("TestStatusWhileRunning redeclared")]));
+    }, 600_000);
+  });
 
   describe("BanyanDB bumps its Go version in CONTRIBUTING.md after the profile pinned it", () => {
     const BUMPED = "# Contributing\n\nInstall Go 1.26.11, run make check-req, then make generate.\n";

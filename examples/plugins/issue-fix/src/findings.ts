@@ -9,6 +9,7 @@ import { ASPECTS, type Aspect } from "./kit/aspects.js";
 import { fixedP0Lead, parseLeadStatuses, type Lead } from "./kit/leads.js";
 import { givenLeads, recordedLeads } from "./review-aspects.js";
 import { contextPrompt, type ContextDocument } from "./context.js";
+import { integratedCandidates } from "./integrate.js";
 import type { Profile } from "./profile.js";
 import type { AcceptanceItem } from "./decision-record.js";
 import {
@@ -263,6 +264,16 @@ export interface FindingLedger {
    * tracked as findings (design, "Review aligned with pr-review", decision 3). Later rounds only verify.
    */
   lastDiscovery: number;
+  /**
+   * Candidates GraphLoom carried onto a moved base (Integrate's refresh records name them, docs/design-issue-fix-graph.md,
+   * "Integrate"): the change was reviewed already, so its review on them only verifies the known findings.
+   */
+  integrated?: string[];
+}
+
+/** The phase a candidate's review is in: a round after the discovery rounds, or a candidate Integrate made, only verifies. */
+function phaseOf(ledger: FindingLedger, round: number, digest: string): ReviewPhase {
+  return verifyOnly(round, ledger.lastDiscovery) || (ledger.integrated ?? []).includes(digest) ? "verify-only" : "discovery";
 }
 
 /** The order an aspect's sweeps run in, a reentered Review's or a verify-only round's pass of every aspect last. */
@@ -287,7 +298,8 @@ export function findingLedger(evidence: EvidenceRecord[], options: LedgerOptions
   const env: LedgerEnv = { evidence, profile: options.profile };
   const entered = reviewedCandidates(evidence);
   const accepted = acceptedRulingSources(evidence, options);
-  const ledger: FindingLedger = { findings: [], passes: [], verifications: [], followUps: [], reviewed: entered.map((c) => c.digest), issues: emptyIssueTable(), rulings: [], deferred: [], lastDiscovery: MAX_DISCOVERY_ROUNDS };
+  const integrated = integratedCandidates(evidence);
+  const ledger: FindingLedger = { findings: [], passes: [], verifications: [], followUps: [], reviewed: entered.map((c) => c.digest), issues: emptyIssueTable(), rulings: [], deferred: [], lastDiscovery: MAX_DISCOVERY_ROUNDS, ...(integrated.length > 0 ? { integrated } : {}) };
   // The candidate the run was on at each record: an operator's decision carries none of its own.
   let lastDigest: string | undefined;
   for (const [i, record] of evidence.entries()) {
@@ -673,7 +685,7 @@ export type ReviewPhase = "discovery" | "verify-only";
  */
 export function reviewPhase(ledger: FindingLedger, digest: string): { round: number; phase: ReviewPhase } {
   const round = reviewRound(ledger, digest);
-  return { round, phase: verifyOnly(round, ledger.lastDiscovery) ? "verify-only" : "discovery" };
+  return { round, phase: phaseOf(ledger, round, digest) };
 }
 
 /** The pass read every file on its list, skipped none, and gave every status it owed. */
@@ -786,7 +798,7 @@ function reviewerLead(note: ReviewerNote, current: string | undefined): string {
 
 function applyPass(ledger: FindingLedger, run: AgentRun, digest: string, files: FileIndex, round: number, env: LedgerEnv): void {
   const parsed = run.status === "completed" ? parseCodeReview(run.output) : { problem: `the code reviewer did not finish (${run.status})` };
-  const phase: ReviewPhase = verifyOnly(round, ledger.lastDiscovery) ? "verify-only" : "discovery";
+  const phase: ReviewPhase = phaseOf(ledger, round, digest);
   const last = ledger.lastDiscovery;
   const earlier = ledger.passes.filter((p) => p.digest === digest);
   // The aspect is the one the graph dispatched, by its order (`nextAspect`), not the one the result names: a crashed pass names

@@ -10,6 +10,7 @@ import type {
   ObserveSpec,
   QualifyRepairSpec,
   ReenterSpec,
+  RefreshBaseSpec,
   ReturnSpec,
   StopSpec,
   SuperviseSpec,
@@ -45,6 +46,14 @@ export function reenter(
   privateState?: string,
 ): GraphDecision {
   return decide({ type: "reenter", reenter: reenterSpec }, reason, privateState);
+}
+
+/**
+ * Refresh the run's base, and with `rebase` move the run onto it
+ * (`RefreshBaseSpec`); the controller records a `run-base-refresh-v1` record.
+ */
+export function refreshBase(refreshBaseSpec: RefreshBaseSpec, reason: string, privateState?: string): GraphDecision {
+  return decide({ type: "refresh_base", refreshBase: refreshBaseSpec }, reason, privateState);
 }
 
 /** Enter a supervisor-only node: a supervisor action only; the controller refuses it from a graph. */

@@ -30,7 +30,7 @@ import type { GraphDecision, GraphRehearsal, RehearsalAnswer, RehearsalExpectati
 import { exampleBenchReport } from "./bench.js";
 import { createHash } from "node:crypto";
 import { parseProfile, type Profile } from "./profile.js";
-import { ARBITRATE_STAGE, DESIGN_RULING_APPROVAL, FIX_STAGE, REVIEW_STAGE, TRIAGE_STAGE } from "./constants.js";
+import { ARBITRATE_STAGE, DESIGN_RULING_APPROVAL, FIX_STAGE, INTEGRATE_STAGE, REVIEW_STAGE, TRIAGE_STAGE } from "./constants.js";
 import { pullsRepository } from "./triage.js";
 import { descriptionOf, ISSUES_FILE, ISSUES_SCHEMA, severityOf, titleOf } from "./issues.js";
 
@@ -211,7 +211,7 @@ const GO_TEST_REHEARSAL: GraphRehearsal = {
           },
         ],
       },
-      expect: { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE] },
+      expect: { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE, INTEGRATE_STAGE] },
     },
   },
 };
@@ -404,7 +404,7 @@ function arbitrationScenarios(): GraphRehearsal["scenarios"] {
   // (docs/design-issue-fix-graph.md, "Leaving Arbitrate"): review-stands sends Fix back, where the
   // fixer fixes the confirmed finding and the next pass resolves it; implementation-stands and a
   // decline leave to Review, whose next pass is clean.
-  const settled = { status: "succeeded" as const, receipts: [FIX_STAGE, REVIEW_STAGE, ARBITRATE_STAGE], path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE], recovery: ["supervise", "supervisor_node_settled"] };
+  const settled = { status: "succeeded" as const, receipts: [FIX_STAGE, REVIEW_STAGE, INTEGRATE_STAGE, ARBITRATE_STAGE], path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE, INTEGRATE_STAGE], recovery: ["supervise", "supervisor_node_settled"] };
   const operatorAnswers: RehearsalAnswer[] = [
     {
       approval: DESIGN_RULING_APPROVAL,
@@ -424,8 +424,8 @@ function arbitrationScenarios(): GraphRehearsal["scenarios"] {
   return {
     "arbitrate-review": reviewRaised(IMPLEMENTATION_STANDS, [STOP_FOR_USER, SUPERVISE_ENTER, BACK, leave(REVIEW_STAGE), BACK], {
       status: "succeeded",
-      receipts: [FIX_STAGE, REVIEW_STAGE, ARBITRATE_STAGE],
-      path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE],
+      receipts: [FIX_STAGE, REVIEW_STAGE, INTEGRATE_STAGE, ARBITRATE_STAGE],
+      path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE, INTEGRATE_STAGE],
       recovery: ["supervise", "supervisor_node_settled"],
     }),
     "arbitrate-operator": reviewRaised(
@@ -459,14 +459,14 @@ function arbitrationScenarios(): GraphRehearsal["scenarios"] {
       ],
       [clean([resolved("I1"), resolved("I2")])],
       [SUPERVISE_ENTER, BACK, leave(FIX_STAGE), BACK],
-      { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE, ARBITRATE_STAGE], path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE], recovery: ["supervise", "supervisor_node_settled"] },
+      { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE, INTEGRATE_STAGE, ARBITRATE_STAGE], path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE, INTEGRATE_STAGE], recovery: ["supervise", "supervisor_node_settled"] },
     ),
     "arbitrate-fixer-stands": fixerRaised(
       FIXER_STANDS,
       [],
       [clean([resolved("I1")])],
       [SUPERVISE_ENTER, BACK, leave(REVIEW_STAGE), BACK],
-      { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE, ARBITRATE_STAGE], path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE], recovery: ["supervise", "supervisor_node_settled"] },
+      { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE, INTEGRATE_STAGE, ARBITRATE_STAGE], path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE, INTEGRATE_STAGE], recovery: ["supervise", "supervisor_node_settled"] },
     ),
   };
 }
@@ -527,7 +527,7 @@ const GO_TEST_WITH_REENTRY: GraphRehearsal = {
           { output: { verdicts: [{ ...CODE_LEVEL, finding: "F1", verdict: "confirmed", reason: "The reported behavior is present in the change.", quotes: [{ path: "pkg/timestamp/scheduler.go", line: 8, text: "if running {" }] }] } },
         ],
       },
-      expect: { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE] },
+      expect: { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE, INTEGRATE_STAGE] },
     },
     // issue-fix 0.24.0 (docs/design-issue-fix-graph.md, "A as built"): the implementation also adds two near-identical label
     // helpers, so the review's groundwork computes a reuse lead for each (they are each other's twins); the maintainability
@@ -576,7 +576,7 @@ const GO_TEST_WITH_REENTRY: GraphRehearsal = {
           { output: { verdicts: [{ ...CODE_LEVEL, finding: "F1", verdict: "confirmed", reason: "The two helpers differ in one literal.", quotes: [{ path: LABELS_PATH, line: 14, text: "func timedOutLabel(running bool) string {" }] }] } },
         ],
       },
-      expect: { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE] },
+      expect: { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE, INTEGRATE_STAGE] },
     },
     ...arbitrationScenarios(),
   },
@@ -622,7 +622,7 @@ const VITEST_REHEARSAL: GraphRehearsal = {
         ],
         "code-review-v3": [{ output: { contract: "dedupe-1", aspect: "correctness", leads: [], comments: [], prior: [], summary: { total_files: 2, reviewed_files: 2, skipped: [] } } }],
       },
-      expect: { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE] },
+      expect: { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE, INTEGRATE_STAGE] },
     },
   },
 };
@@ -676,7 +676,7 @@ const CANOPY_REHEARSAL: GraphRehearsal = {
         ],
         "code-review-v3": [{ output: { contract: "dedupe-1", aspect: "correctness", leads: [], comments: [], prior: [], summary: { total_files: 3, reviewed_files: 3, skipped: [] } } }],
       },
-      expect: { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE] },
+      expect: { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE, INTEGRATE_STAGE] },
     },
   },
 };
@@ -761,7 +761,7 @@ const qlScenario = (...reports: string[]): GraphRehearsal["scenarios"][string] =
     ],
     "code-review-v3": [{ output: { contract: "dedupe-1", aspect: "correctness", leads: [], comments: [], prior: [], summary: { total_files: 4, reviewed_files: 4, skipped: [] } } }],
   },
-  expect: { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE] },
+  expect: { status: "succeeded", receipts: [FIX_STAGE, REVIEW_STAGE, INTEGRATE_STAGE] },
 });
 /** The report a stub runner writes, as JSON on one line. */
 export const qlStubReport = (patch?: (report: Record<string, unknown>) => void): string => JSON.stringify(exampleBenchReport(patch));
@@ -927,7 +927,7 @@ function triageScenarios(config: unknown, happy: RehearsalScenario): Record<stri
           ],
         }),
       },
-      expect: { ...happy.expect, receipts: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE], path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE], executorCalls: { "graphloom.github/list-issue-timeline": 1, "graphloom.github/list-issue-closing-pulls": 1, "graphloom.github/list-pulls": 1 } },
+      expect: { ...happy.expect, receipts: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE, INTEGRATE_STAGE], path: [TRIAGE_STAGE, FIX_STAGE, REVIEW_STAGE, INTEGRATE_STAGE], executorCalls: { "graphloom.github/list-issue-timeline": 1, "graphloom.github/list-issue-closing-pulls": 1, "graphloom.github/list-pulls": 1 } },
     },
   };
 }

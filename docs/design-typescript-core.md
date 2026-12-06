@@ -655,6 +655,7 @@ facts after recovery. It cannot be a second authoritative stage cursor.
 | Validate | Graph, supervisor, or controller when a candidate is ready | Run currently admitted checks for a named stage and candidate |
 | Reenter | Graph for known correction; supervisor during recovery | Revisit a node on the live path: the graph along a declared (or implicit) edge from the tail, the supervisor any node on the path or out of a supervisor-only node along its out-edge; truncates the path and invalidates affected receipts by identity |
 | Enter | Supervisor during recovery | Open a side visit of a supervisor-only node |
+| RefreshBase | Graph | Read where the run's base source stands (a fetch in the controller's process for a remote base) and, with `rebase`, move the run onto it, carrying the change over three-way; records `run-base-refresh-v1` ([§21](#21-refreshing-a-runs-base)) |
 | Supervise | Graph; controller may also trigger recovery | Transfer decision ownership to the run supervisor |
 | QualifyRepair | Supervisor | Build/test/review a candidate plugin or validator version |
 | ActivateRepair | Supervisor requests; controller admits | Recorded, compatible version transition after qualification |
@@ -2745,3 +2746,100 @@ owed again. A delete or purge refuses while the teardown it ran fails, naming th
 command and its error, unless it is forced: it does not drop the record of a
 resource it could not remove. A delete with no runner to run it (no runner
 config) refuses likewise unless forced.
+
+## 21. Refreshing a run's base
+
+A run starts from a base commit (`IntakePin.pinnedHead`, and `base` for where it
+came from: the remote's default branch fetched at intake, the clone's `HEAD`, or a
+task's `base:`; [run hub §3.5](design-run-hub.md#35-where-a-run-starts-the-remotes-default-branch)).
+A run takes hours, and parallel runs and maintainers merge to the same branch
+meanwhile, so the change a run delivers often needs to sit on a newer head, and only
+running the checks there finds a clash with no text conflict (two changes that each
+add a function of the same name). A graph may therefore ask the controller to
+refresh the run's base. The primitive is generic: it says where the base's source
+stands and moves the run onto it; what a graph does with that (issue-fix's
+Integrate node, a later graph that keeps open pull requests current) stays in the
+plugin.
+
+**The action.** `refresh_base` is a graph action (`GraphAction`,
+`{ type: "refresh_base", refreshBase: RefreshBaseSpec }`, `refreshBase(...)` in
+`@graphloom/sdk`), not a job: `{ stageId, branch?, rebase? }`. `stageId` names a
+live-path node, or one a forward move reaches, as a dispatch does (§4); the
+supervisor's proposals never name it (its admission refuses the type, and in
+recovery the controller refuses it), since moving the base belongs to the graph's
+normal routing. The wire check refuses unknown fields, a `branch` that is not a
+plain branch name (no leading `-`, no `..`) and a non-boolean `rebase`.
+
+**Where the source stands** (`readBaseHead`, `packages/controller/src/run-base.ts`).
+In the controller's own process, never in a confined job, with the same git setup
+as the intake fetch (hooks, fsmonitor, gc, maintenance and submodule fetching off,
+no prompt, 120 s, the location variables removed, the operator's own git
+configuration and credentials):
+
+| The run's base | What a refresh reads |
+|---|---|
+| `remote` (a hub submission, a loop start) | fetches `refs/heads/<branch>` of the recorded remote into `refs/remotes/<remote>/<branch>` again and takes its commit |
+| `local` (`graphloom run`), or a run saved before bases were recorded | the clone's checked-out `HEAD`; no network |
+| `task` (a task's `base:`) | the pinned commit: it does not move, and the record says so in `note` |
+| any, with `branch` named | that branch of the base's remote (else the clone's default remote) |
+
+The fetch adds objects and moves that one remote-tracking ref; it never touches the
+operator clone's working tree, index or branches, and pushes nothing. A fetch that
+fails is not a stop: the record carries git's words in `error`, `moved: false`,
+and the graph decides (issue-fix stops retryable).
+
+**The move** (`rebase: true` and the head differs from the run's base;
+`packages/controller/src/run-base-move.ts`). The run's own branch and worktree
+move, nothing of the operator's:
+
+1. the worktree's whole state (tracked and untracked files git does not ignore)
+   is written as a tree in a private index and committed as an object on the old
+   base (never on a branch);
+2. `git merge-tree --write-tree --merge-base=<old base> <head> <that commit>`
+   merges it three-way; a file it cannot carry over keeps both sides between
+   conflict markers in the merged tree and is listed;
+3. the move is journaled in the run's state (`pendingBaseMove`: from, to, the
+   branch's old tip, the old and merged trees, the record), and saved;
+4. the run's branch `graphloom/<run>` is moved from its old tip to the head
+   (`update-ref` with the old value, so a branch something else moved is refused),
+   the worktree's index is reset to the old tree and then to the merged one with
+   `read-tree --reset -u` (under umask 022, §9), which writes what changed and
+   removes what the merge dropped, and the index is reset to the new base, so the
+   change stays uncommitted exactly as before; ignored files (dependencies, build
+   output) are left alone;
+5. `runBase` records the new base commit and the move (from, to, source, remote
+   and branch, when fetched and moved, the generation, how many files conflicted,
+   the refresh record), and the journal is cleared.
+
+A crash between 3 and 5 is finished on resume before anything reads the worktree:
+the steps are idempotent from the journal, and a branch at neither the old tip nor
+the head stops the run `base move unfinished` for the operator to reconcile.
+
+**The record.** Every refresh, moved or not, leaves one `run-base-refresh-v1`
+evidence record (`BaseRefreshRecord`): `source`, `remote`, `branch`, `head`
+(where the source stands), `previous` and `base` (the run's base before and
+after), `rebase`, `moved`, `behind` (`head` is not the base), `fastForward`, the
+incoming commits (newest first, at most 50, with `incomingTotal`), the conflicts
+(at most 32, each with both sides as diffs from the old base: `ours`, the run's
+change, and `theirs`, what the new base changed; `conflictTotal`), `fetchedAt`,
+`note`, `error`. It is stamped with the candidate as it stands after the refresh.
+
+**What moves with the base.** Once `runBase` is set, everything measured from "the
+base" uses it: the candidate change (`git diff <base>` plus untracked files), every
+checkout (a `candidate` checkout is the new base plus the change, a `base` checkout
+the new base plus the listed paths, and the checkout record's `base` names it), the
+pinned-file checks, `$GRAPHLOOM_BASE_COMMIT` for environment and teardown commands,
+the supervisor's `diff_candidate`, and a delete's "commits beyond the base" check.
+`intake.pinnedHead` keeps the commit pinned at intake. The candidate's identity
+names the base once it has moved (`candidateChange`'s digest includes the base
+commit), so the same bytes on another base are another candidate: every receipt
+bound to the candidate before the move is invalidated by identity (§5) and earned
+again on the integrated change, which is how a clash that only the checks find is
+found. A run whose base never moved keeps the digest it always had.
+
+**Shown.** `graphloom inspect` reports `runBase` (the current commit and every
+move) beside `base` (as pinned at intake), and `pendingBaseMove` while a move is
+unfinished; a run's monitor frame carries `integratedBase`, which `graphloom watch`
+and `hub inspect` print as `Integrated onto: 9ab1c2d3e4f5 (origin/main, fetched …;
+moved 1 time from 3f1c9e2a7b10)` under the hub's `Base:` line (the base the
+submission was captured with).

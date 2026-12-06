@@ -433,6 +433,41 @@ export interface TeardownRecord {
   commands: Array<{ id: string; exitCode: number | null; timedOut?: boolean; spawnError?: string; stderrTail?: string }>;
 }
 
+/** One move of a run's base (`DurableRunState.runBase`). */
+export interface RunBaseMove {
+  from: string;
+  to: string;
+  source: "remote" | "local" | "task";
+  remote?: string;
+  branch?: string;
+  fetchedAt?: string;
+  movedAt: string;
+  generation: number;
+  /** Files the move left with conflict markers. */
+  conflicts: number;
+  /** The evidence record of the refresh that moved it. */
+  evidenceRef: string;
+}
+
+export interface RunBaseState {
+  /** The current base commit. */
+  commit: string;
+  moves: RunBaseMove[];
+}
+
+/** A base move journaled before the worktree is touched, so a crash between its git steps is finished, not guessed. */
+export interface PendingBaseMove {
+  from: string;
+  to: string;
+  /** The commit the worktree's branch pointed at before the move (the base, or a commit an agent made on it). */
+  branchTip: string;
+  /** The tree the worktree's index held before (`branchTip`'s), and the merged tree it is updated to. */
+  fromTree: string;
+  mergedTree: string;
+  /** The `run-base-refresh-v1` payload recorded once the move is done. */
+  record: import("@graphloom/sdk").BaseRefreshRecord;
+}
+
 export interface DurableRunState {
   /** A controller-owned safe scheduling yield, never a graph reason string. */
   managedContinuation?: {
@@ -611,6 +646,14 @@ export interface DurableRunState {
    */
   budgetUsage?: BudgetUsage;
   intake: IntakePin;
+  /**
+   * The run's base after a graph's `refresh_base` moved it (docs/design-typescript-core.md §21): the commit the
+   * worktree's branch, the candidate change and every checkout are measured from instead of `intake.pinnedHead`, and
+   * every move so far, oldest first. Absent while the base is the one pinned at intake.
+   */
+  runBase?: RunBaseState;
+  /** A base move whose worktree update had begun when the controller last saved: finished, or refused, on resume. */
+  pendingBaseMove?: PendingBaseMove;
   worktreePath: string;
   worktreeBranch: string;
   artifactDir: string;

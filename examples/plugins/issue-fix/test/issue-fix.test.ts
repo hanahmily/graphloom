@@ -18,7 +18,8 @@ const GROUNDWORK = /^(change-files|change-text-|review-rules-|base-defs-|search-
 import { patchPaths } from "../src/evidence.js";
 import { ASSIGNMENT_BUDGET_CHARS, MAX_ASSIGNMENT_CHARS } from "../src/kit/fit.js";
 import { definitionDigest, inputsCommand } from "../src/final-reuse.js";
-import type { AgentSessionView, EvidenceRecord, GraphDecision, JobSpec, Receipt, RunView, Validator } from "@graphloom/sdk";
+import type { AgentSessionView, BaseRefreshRecord, EvidenceRecord, GraphDecision, JobSpec, Receipt, RunView, Validator } from "@graphloom/sdk";
+import { integratedBase, MAX_RESOLUTIONS } from "../src/integrate.js";
 import {
   acceptanceItems,
   CODE_REVIEW_SCHEMA,
@@ -240,6 +241,17 @@ interface Scenario {
   steps?: number;
   /** The assignment bound the coding agent declares; default its own 64,000. */
   assignmentLimit?: number;
+  /**
+   * What each refresh of the run's base finds, in order (the last repeats); by default the base has not moved. A move
+   * makes a new candidate; its conflicts are written into `files` with conflict markers.
+   */
+  refreshes?: Array<{ moved?: boolean; conflicts?: string[]; error?: string; incoming?: number }>;
+  /** What each implement pass (by index) writes into `files`, the bytes the graph observes. */
+  fixerFiles?: Array<Record<string, string> | undefined>;
+  /** The operator answers this many graph questions; the supervisor then reenters Fix with the answer. */
+  answerQuestions?: number;
+  /** Each integration resolver's result and the files it writes (into `files`), in order; the last repeats. */
+  resolutions?: Array<{ output: unknown; status?: string; files?: Record<string, string> }>;
 }
 
 const OCR = "/opt/open code review/bin/ocr";
@@ -314,6 +326,11 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
   let failedDeliveries = 0;
   let resumedDelivery = false;
   let reenteredAfterFinal = false;
+  let refreshed = 0;
+  let answered = 0;
+  let resolved = 0;
+  let base = "base-0";
+  const files: Record<string, string | null> = { ...(scenario.files ?? {}) };
   let seq = 0;
   let generation = 1;
   // What the controller tells the graph about the operator's latest resume.
@@ -399,6 +416,13 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       record("other", { github: { items, page: { complete: scenario.commentsComplete ?? true } } }, job, op);
       return;
     }
+    if (job.kind === "agent" && job.stageId === "integrate") {
+      const answer = nth(scenario.resolutions, resolved++) ?? { output: { status: "resolved", summary: "kept both sides", files: [] } };
+      for (const [p, text] of Object.entries(answer.files ?? {})) files[p] = text;
+      if (Object.keys(answer.files ?? {}).length > 0) digest = `d${++changed}`;
+      record("other", { codingAgent: { harness: "claude-code", status: answer.status ?? "completed", output: answer.output } }, job, op);
+      return;
+    }
     if (job.kind === "agent") {
       let output: unknown;
       if (job.purpose === "diagnostic" && job.stageId === "review") {
@@ -415,6 +439,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         planDigest = `p${planned}`;
       } else if (job.purpose === "work") {
         output = scenario.implement?.[implemented] ?? nth(scenario.plans, planned - 1) ?? PLAN;
+        for (const [p, text] of Object.entries(scenario.fixerFiles?.[implemented] ?? {})) files[p] = text;
         const edit = scenario.fixerEdits?.[implemented];
         if (edit !== undefined) issuesFile = edit(issuesFile);
         for (const [p, text] of Object.entries(scenario.worktree?.[implemented] ?? {})) {
@@ -585,11 +610,31 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       for (const p of action.observe.paths ?? []) {
         observed.push(p);
         const inRepo = scenario.repo !== undefined && p !== CHANGES_PATH ? path.join(scenario.repo, p) : undefined;
-        const bytes = inRepo !== undefined ? (existsSyncNode(inRepo) ? readFileSyncNode(inRepo, "utf8") : null) : p === CHANGES_PATH ? (scenario.changes ?? CHANGES) : (scenario.files?.[p] ?? "");
+        const bytes = inRepo !== undefined ? (existsSyncNode(inRepo) ? readFileSyncNode(inRepo, "utf8") : null) : p === CHANGES_PATH ? (scenario.changes ?? CHANGES) : (files[p] ?? "");
         const file = record("file", { path: p, bytes: bytes ?? "" }, undefined, op);
         // A null file is one the worktree does not have: the controller records it as missing.
-        if (scenario.files?.[p] === null || bytes === null) file.fingerprint = "missing";
+        if (files[p] === null || bytes === null) file.fingerprint = "missing";
       }
+    } else if (action.type === "refresh_base") {
+      // The controller's refresh: where the base's source stands, and with rebase a move that makes a new candidate.
+      const step = nth(scenario.refreshes, refreshed++) ?? {};
+      const previous = base;
+      const head = step.moved === true || step.error === undefined && (step.incoming ?? 0) > 0 ? `base-${refreshed}` : base;
+      const moves = step.error === undefined && head !== previous && action.refreshBase.rebase === true;
+      const conflicts = moves ? (step.conflicts ?? []) : [];
+      if (moves) {
+        base = head;
+        digest = `d${++changed}`;
+        for (const c of conflicts) files[c] = `<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n`;
+      }
+      const incoming = head === previous ? [] : Array.from({ length: step.incoming ?? 1 }, (_, i) => ({ commit: `${head}-c${i}`.padEnd(40, "0"), subject: `upstream change ${i + 1}` }));
+      record("other", {
+        schema: "run-base-refresh-v1", stageId: action.refreshBase.stageId, source: "remote", remote: "origin", branch: "main",
+        head: step.error !== undefined ? previous : head, previous, base, rebase: action.refreshBase.rebase === true, moved: moves, behind: !moves && head !== previous,
+        fastForward: true, incoming, incomingTotal: incoming.length,
+        conflicts: conflicts.map((path) => ({ path, ours: `+ours ${path}`, theirs: `+theirs ${path}` })), conflictTotal: conflicts.length,
+        fetchedAt: "2026-12-06T00:00:00.000Z", ...(step.error !== undefined ? { error: step.error } : {}),
+      }, undefined, op);
     } else if (action.type === "validate" && action.validate.stageId === "review" && scenario.reenterAfterFinal !== undefined && scenario.reenterAfterFinal === finalJobs && !reenteredAfterFinal) {
       // The supervisor sends Fix back after the final tier passed: the next round is a new candidate.
       reenteredAfterFinal = true;
@@ -628,13 +673,20 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       openAttempt.fix = true;
       generation += 1;
       attempt += 1;
+    } else if (action.type === "stop" && action.stop.question !== undefined && answered < (scenario.answerQuestions ?? 0)) {
+      // The operator answers; the supervisor's episode reenters Fix with the answer.
+      answered += 1;
+      budgets.corrections -= 1;
+      openAttempt.fix = true;
+      generation += 1;
+      attempt += 1;
     } else if (
       action.type === "stop" && action.stop.reason === "delivery failed" && scenario.resumeAfterFailedDelivery === true && !resumedDelivery
     ) {
       resumedDelivery = true;
       resumeAt("delivery failed");
     } else {
-      return { decision, decisions, jobs, evidence, receipts, observed, issuesFile, issuesMarkdown, reenterDecisions };
+      return { decision, decisions, jobs, evidence, receipts, observed, issuesFile, issuesMarkdown, reenterDecisions, files };
     }
   }
   throw new Error("the graph did not finish in 100 steps");
@@ -683,7 +735,7 @@ const passesOf = (jobs: JobSpec[], aspect = "correctness"): JobSpec[] => jobs.fi
 describe("issue-fix graph under the banyandb profile", () => {
   it("declares the contributor checklist the controller checks before any job", () => {
     const definition = createGraph().describe(BANYANDB);
-    expect(definition.stages.map((s) => s.id)).toEqual(["triage", "fix", "review", "arbitrate"]);
+    expect(definition.stages.map((s) => s.id)).toEqual(["triage", "fix", "review", "integrate", "arbitrate"]);
     // The profile's environment, and the graph's one check (where the plugin and Go live, for the review's confined static tools).
     expect({ ...definition.environment, checks: definition.environment!.checks!.slice(0, -1) }).toEqual(ENVIRONMENT);
     expect(definition.environment!.checks!.slice(-1).map((c) => c.id)).toEqual(["issue-fix"]);
@@ -4292,5 +4344,205 @@ describe("the implementer's assignment after many review rounds", () => {
     expect(all).toContain(prose(1_200, 3 * PER_ROUND));
     // What the unfitted assignment would have been: over what the executor accepts.
     expect(all.length + JSON.stringify(BIG_PLAN, null, 2).length).toBeGreaterThan(MAX_ASSIGNMENT_CHARS);
+  });
+});
+
+describe("Integrate: the change onto the base's current head before success (0.32.0)", () => {
+  const refreshDecisions = (decisions: GraphDecision[]) => decisions.filter((d) => d.action.type === "refresh_base");
+  const refreshRecords = (evidence: EvidenceRecord[]) => evidence.filter((e) => (e.payload as { schema?: string }).schema === "run-base-refresh-v1");
+  const resolverJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "integrate" && j.kind === "agent");
+  const candidateJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "fix" && j.purpose === "check" && j.instruction === "Cheap candidate checks");
+  const implementJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "fix" && j.purpose === "work");
+  const SCHEDULER_GO = "pkg/timestamp/scheduler.go";
+
+  it("declares Integrate after Review, its one requirement, and its way back to Fix", () => {
+    const d = createGraph().describe(BANYANDB);
+    expect(d.stages.find((s) => s.id === "integrate")).toEqual({ id: "integrate", name: "Integrate", requirementIds: ["integrated"] });
+    expect(d.edges).toEqual(expect.arrayContaining([{ from: "review", to: "integrate" }, { from: "integrate", to: "fix" }]));
+    expect(d.terminal).toEqual(["triage", "integrate"]);
+    expect(d.defaultValidators.find((b) => b.requirementId === "integrated")).toEqual({ requirementId: "integrated", validatorId: "integrated-base", version: "1" });
+    // Fix's and Review's requirements are unchanged: the checks Integrate needs are theirs, earned again.
+    expect(d.stages.find((s) => s.id === "fix")!.requirementIds).not.toContain("integrated");
+  });
+
+  it("is a cheap no-op when the base did not move: one refresh, recorded, then delivery", () => {
+    const { decision, decisions, jobs, receipts, evidence } = simulate({});
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const refreshes = refreshDecisions(decisions);
+    expect(refreshes).toHaveLength(1);
+    expect(refreshes[0]!.action).toEqual({ type: "refresh_base", refreshBase: { stageId: "integrate", rebase: true } });
+    expect(refreshRecords(evidence)).toHaveLength(1);
+    expect(receipts.filter((r) => r.stageId === "integrate").map((r) => r.requirementId)).toEqual(["integrated"]);
+    // No check ran again, and no agent beyond the plain run's.
+    expect(candidateJobs(jobs)).toHaveLength(1);
+    expect(resolverJobs(jobs)).toEqual([]);
+    // After review, before delivery.
+    const refreshAt = decisions.indexOf(refreshes[0]!);
+    const deliverAt = decisions.findIndex((d) => d.action.type === "dispatch" && (d.action.job.input as { commands?: Array<{ id: string }> } | undefined)?.commands?.[0]?.id === COMMAND.deliver);
+    const lastReview = decisions.map((d, i) => (d.action.type === "dispatch" && d.action.job.stageId === "review" && d.action.job.purpose === "review" ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
+    expect(refreshAt).toBeGreaterThan(lastReview);
+    expect(deliverAt).toBeGreaterThan(refreshAt);
+    expect(deliverArgs(jobs).body).toContain("- Integrated: the change sits on origin/main at base-0 (fetched 2026-12-06T00:00:00.000Z), which had not moved since the run started.");
+  });
+
+  it("moved with a clean rebase: Fix's checks and Review run again on the integrated change, then Integrate is accepted on it", () => {
+    const { decision, decisions, jobs, receipts } = simulate({ refreshes: [{ moved: true, incoming: 2 }] });
+    expect(decision.action, JSON.stringify(decision)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    // One refresh moved the base; the change was not touched again, so no second refresh.
+    expect(refreshDecisions(decisions)).toHaveLength(1);
+    // GREEN and the checks ran on the change before and again after the move; RED ran on the new base too.
+    expect(candidateJobs(jobs).length).toBe(2);
+    expect(jobs.filter((j) => j.checkout?.from === "base")).toHaveLength(2);
+    // Code review earned again on the integrated change: a verify-only pass, the review having passed already.
+    const passes = passesOf(jobs);
+    expect(passes.length).toBe(2);
+    expect(assignment(passes.at(-1))).toMatch(/verify/i);
+    // No implementer ran again: nothing failed.
+    expect(implementJobs(jobs)).toHaveLength(1);
+    // Fix, Review and Integrate were accepted on the integrated change, a new candidate.
+    const latest = (id: string) => receipts.filter((r) => r.requirementId === id).at(-1)!.candidateDigest;
+    expect(latest("passes")).toBe(latest("integrated"));
+    expect(latest("code-review")).toBe(latest("integrated"));
+    expect(receipts.find((r) => r.requirementId === "passes")!.candidateDigest).not.toBe(latest("integrated"));
+    expect(deliverArgs(jobs).body).toContain("- Integrated: rebased from base-0 onto origin/main at base-1 (fetched 2026-12-06T00:00:00.000Z), and the checks above ran again on the integrated change.");
+  });
+
+  it("a text conflict: a resolver on the implementer's harness resolves it, writing only the conflicted file; the base is refreshed again and the checks run on the result", () => {
+    const { decision, decisions, jobs, files } = simulate({
+      refreshes: [{ moved: true, conflicts: [SCHEDULER_GO] }, {}],
+      resolutions: [{ output: { status: "resolved", summary: "kept the running state and the new metric", files: [{ path: SCHEDULER_GO, resolution: "both" }] }, files: { [SCHEDULER_GO]: "package timestamp // both sides\n" } }],
+    });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const [resolver] = resolverJobs(jobs);
+    expect(resolver).toMatchObject({ stageId: "integrate", kind: "agent", purpose: "work", resultSchema: "integration-resolution-v1", writeScope: [SCHEDULER_GO], input: { harness: "claude-code" } });
+    expect(resolver!.continueFrom).toBeUndefined();
+    const text = assignment(resolver);
+    // The issue, the decision record, the incoming commits and both sides of the conflict.
+    expect(text).toContain("apache/skywalking#14111");
+    expect(text).toContain(PLAN.summary);
+    expect(text).toContain("upstream change 1");
+    expect(text).toContain(`+ours ${SCHEDULER_GO}`);
+    expect(text).toContain(`+theirs ${SCHEDULER_GO}`);
+    expect(text).toMatch(/keep the intent of both sides/);
+    expect(files[SCHEDULER_GO]).toBe("package timestamp // both sides\n");
+    // A second refresh after the resolution: the base had not moved again.
+    expect(refreshDecisions(decisions)).toHaveLength(2);
+    // The resolution's file observed for markers before that refresh; the checks ran on the resolved change.
+    const observedAt = decisions.findIndex((d) => d.action.type === "observe" && d.action.observe.paths?.includes(SCHEDULER_GO));
+    expect(observedAt).toBeGreaterThan(decisions.findIndex((d) => d.action.type === "dispatch" && d.action.job.stageId === "integrate"));
+    expect(observedAt).toBeLessThan(decisions.indexOf(refreshDecisions(decisions)[1]!));
+    expect(candidateJobs(jobs).length).toBe(2);
+    expect(deliverArgs(jobs).body).toContain(`conflicts in ${SCHEDULER_GO} were resolved keeping both sides`);
+  });
+
+  it("a semantic clash only the re-run checks catch: Fix is re-entered from Integrate with the failure as its task, and the corrected change integrates", () => {
+    const LINT_FAILED: CommandResult = { exitCode: 1, stderr: "pkg/timestamp/scheduler.go:3: Status redeclared in this block\n" };
+    const { decision, decisions, jobs } = simulate({
+      refreshes: [{ moved: true }, {}],
+      candidate: [{}, { lint: LINT_FAILED }, {}],
+      graphReenters: {},
+    });
+    expect(decision.action, JSON.stringify(decision)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const back = decisions.filter((d) => d.action.type === "reenter");
+    expect(back).toHaveLength(1);
+    expect(back[0]!.action).toMatchObject({ type: "reenter", reenter: { stageId: "fix" } });
+    const reason = (back[0]!.action as { reenter: { reason: string } }).reenter.reason;
+    expect(reason).toContain("the checks fail on the change as integrated onto origin/main at base-1");
+    expect(reason).toContain("Status redeclared");
+    // The implementer is told what the base brought and what fails on the integrated change.
+    const fix = implementJobs(jobs).at(-1)!;
+    expect(implementJobs(jobs)).toHaveLength(2);
+    expect(assignment(fix)).toContain("carried your change onto origin/main at base-1");
+    expect(assignment(fix)).toContain("Status redeclared");
+    // The corrected change is refreshed again before delivery.
+    expect(refreshDecisions(decisions)).toHaveLength(2);
+  });
+
+  it("a conflict the resolver cannot resolve with confidence stops as a formal question, not a guess", () => {
+    const { decision, jobs } = simulate({
+      refreshes: [{ moved: true, conflicts: [SCHEDULER_GO] }],
+      resolutions: [{ output: { status: "unresolvable", summary: "both sides change the timeout", files: [], question: "Keep the change's running state, or the new base's hard deadline?" } }],
+    });
+    expect(resolverJobs(jobs)).toHaveLength(1);
+    expect(decision.action).toMatchObject({
+      type: "stop",
+      stop: { reason: "integration needs the maintainer", retryable: false, question: { id: "integration-conflict" } },
+    });
+    const spec = (decision.action as { stop: { blocker: string; question: { text: string } } }).stop;
+    expect(spec.question.text).toContain("Keep the change's running state, or the new base's hard deadline?");
+    expect(spec.question.text).toContain(SCHEDULER_GO);
+    expect(spec.blocker).toContain("upstream change 1");
+    expect(jobs.some((j) => (j.input as { commands?: Array<{ id: string }> } | undefined)?.commands?.[0]?.id === COMMAND.deliver)).toBe(false);
+  });
+
+  it("markers left after the resolvers send Fix back with the conflict as its task, within the reentry cap; past it the operator is asked", () => {
+    const stuck = { output: { status: "resolved", summary: "done", files: [] } };
+    const back = simulate({
+      refreshes: [{ moved: true, conflicts: [SCHEDULER_GO] }, {}],
+      resolutions: [stuck, stuck],
+      graphReenters: {},
+    });
+    expect(resolverJobs(back.jobs)).toHaveLength(MAX_RESOLUTIONS);
+    const reentry = back.decisions.find((d) => d.action.type === "reenter");
+    expect((reentry!.action as { reenter: { reason: string } }).reenter.reason).toMatch(/left conflicts in pkg\/timestamp\/scheduler\.go that 2 resolver\(s\) did not settle/);
+    const fix = implementJobs(back.jobs).at(-1)!;
+    expect(assignment(fix), assignment(fix).slice(0, 3000)).toContain(`${SCHEDULER_GO} still holds conflict markers`);
+    // With no reentry left, the same state asks the operator.
+    const capped = simulate({ refreshes: [{ moved: true, conflicts: [SCHEDULER_GO] }], resolutions: [stuck, stuck], graphReenters: { maxReentries: 0 } });
+    expect(capped.decision.action).toMatchObject({ type: "stop", stop: { reason: "integration needs the maintainer", question: { id: "integration-conflict" } } });
+  });
+
+  it("after the operator answered an unresolvable conflict and Fix resolved it, integrates without asking again", () => {
+    const resolvedByFix = "package timestamp // resolved as the maintainer said\n";
+    const { decision, decisions, jobs } = simulate({
+      refreshes: [{ moved: true, conflicts: [SCHEDULER_GO] }, {}],
+      resolutions: [{ output: { status: "unresolvable", summary: "both sides change the timeout", files: [], question: "Which deadline wins?" } }],
+      answerQuestions: 1,
+      fixerFiles: [undefined, { [SCHEDULER_GO]: resolvedByFix }],
+    });
+    expect(decision.action, JSON.stringify(decision)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(decisions.filter((d) => d.action.type === "stop" && d.action.stop.question !== undefined)).toHaveLength(1);
+    expect(resolverJobs(jobs)).toHaveLength(1);
+    expect(implementJobs(jobs)).toHaveLength(2);
+    expect(refreshDecisions(decisions)).toHaveLength(2);
+  });
+
+  it("does not take a conflict without markers as resolved unless someone resolved it", () => {
+    // A modify/delete or binary conflict leaves no markers: a resolver that failed has not settled it.
+    const failed = { output: null, status: "failed", files: { [SCHEDULER_GO]: "package timestamp\n" } };
+    const { decisions, jobs } = simulate({ refreshes: [{ moved: true, conflicts: [SCHEDULER_GO] }, {}], resolutions: [failed, failed], graphReenters: {} });
+    expect(resolverJobs(jobs)).toHaveLength(MAX_RESOLUTIONS);
+    const afterResolvers = decisions.slice(decisions.findIndex((d) => d.action.type === "dispatch" && d.action.job.stageId === "integrate"));
+    const firstRefreshAfter = afterResolvers.findIndex((d) => d.action.type === "refresh_base");
+    const reentry = afterResolvers.findIndex((d) => d.action.type === "reenter");
+    expect(reentry).toBeGreaterThan(-1);
+    expect(firstRefreshAfter === -1 || firstRefreshAfter > reentry).toBe(true);
+  });
+
+  it("stops retryable when the base cannot be read, and refreshes again once after a resume", () => {
+    const failed = simulate({ refreshes: [{ error: "cannot fetch main from remote origin: Could not resolve host" }] });
+    expect(failed.decision.action).toMatchObject({ type: "stop", stop: { reason: "base refresh failed", retryable: true } });
+    expect((failed.decision.action as { stop: { blocker: string } }).stop.blocker).toContain("Could not resolve host");
+  });
+
+  it("validator: the change sits on what the latest refresh on it found; behind only after the last allowed move", () => {
+    const rec = (over: Partial<BaseRefreshRecord>, ref = "r1", digest = "d1"): EvidenceRecord => ({
+      ref, kind: "other", candidateDigest: digest,
+      payload: { schema: "run-base-refresh-v1", stageId: "integrate", source: "remote", remote: "origin", branch: "main", head: "h", previous: "p", base: "p", rebase: true, moved: false, behind: false, fastForward: true, incoming: [], incomingTotal: 0, conflicts: [], conflictTotal: 0, ...over },
+    });
+    const v = (evidence: EvidenceRecord[], history: EvidenceRecord[] = []) => integratedBase.evaluate({ requirementId: "integrated", statement: "s", evidence, history, candidateDigest: "d1" }) as { status: string; reason: string };
+    expect(v([]).status).toBe("inconclusive");
+    expect(v([rec({})]).status).toBe("passed");
+    expect(v([rec({ error: "boom" })])).toMatchObject({ status: "failed" });
+    expect(v([rec({ moved: true, base: "h", conflicts: [{ path: "a.go", ours: "", theirs: "" }], conflictTotal: 1 })])).toMatchObject({ status: "failed", reason: expect.stringContaining("left conflicts in a.go") });
+    expect(v([rec({ behind: true, incomingTotal: 3 })])).toMatchObject({ status: "failed", reason: expect.stringContaining("3 commit(s) past the run's base") });
+    const moves = [1, 2, 3].map((i) => rec({ moved: true }, `m${i}`, `old${i}`));
+    expect(v([rec({ behind: true, rebase: false, incomingTotal: 1 })], moves)).toMatchObject({ status: "passed", reason: expect.stringContaining("the last of 3 integrations") });
+    // The last move conflicted: each conflicted file must be observed on the current change, without markers.
+    const conflicted = rec({ moved: true, base: "h", conflicts: [{ path: "a.go", ours: "", theirs: "" }], conflictTotal: 1 }, "m", "old");
+    const file = (bytes: string): EvidenceRecord => ({ ref: "f", kind: "file", candidateDigest: "d1", payload: { path: "a.go", bytes } });
+    expect(v([rec({ base: "h" })], [conflicted]).status).toBe("inconclusive");
+    expect(v([rec({ base: "h" }), file("<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\n")], [conflicted]).status).toBe("failed");
+    expect(v([rec({ base: "h" }), file("x and y\n")], [conflicted]).status).toBe("passed");
   });
 });

@@ -13,6 +13,7 @@ import {
   jsonSchemaProblem,
   observe,
   reenter,
+  refreshBase,
   stop,
   supervise,
   validate,
@@ -40,6 +41,8 @@ import {
   DESIGN_RULING_APPROVAL,
   REGRESSION_TEST_APPROVAL,
   FIX_STAGE,
+  INTEGRATE_STAGE,
+  REQUIREMENT_INTEGRATED,
   LIST_ISSUE_TIMELINE,
   LIST_ISSUE_CLOSING_PULLS,
   LIST_PULLS,
@@ -228,10 +231,26 @@ import {
 import { describeReuse, inputsComputed, inputsJob } from "./final-reuse.js";
 import { cleanRun, codeReview, finalRun, implementerRecord, latestImplementerRecord, plannerRecord, reportText, resolvedFinalRun, revertPatchSince, validatorById, verifiedChecks } from "./validators.js";
 import { loopCandidates } from "./loop.js";
+import {
+  baseMoves,
+  hasConflictMarkers,
+  incomingLines,
+  integrationLine,
+  INTEGRATION_QUESTION,
+  MAX_BASE_MOVES,
+  MAX_RESOLUTIONS,
+  parseResolution,
+  refreshes,
+  RESOLUTION_CONTRACT,
+  RESOLUTION_SCHEMA,
+  resolutionInstruction,
+  sourceName,
+  type Refresh,
+} from "./integrate.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.31.0";
+export const GRAPH_VERSION = "0.32.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -345,6 +364,12 @@ export function definitionFor(profile: Profile): GraphDefinition {
           },
         ]
       : []),
+    // Integrate's one requirement (docs/design-issue-fix-graph.md, "Integrate").
+    {
+      id: REQUIREMENT_INTEGRATED,
+      statement: `After Review accepted the change, the run's base was refreshed from where it came from (the remote's branch fetched by GraphLoom outside every job, or the clone's checked-out HEAD) and the change sits on what the latest refresh on the current change found: the base had not moved, or the change was carried onto the new head with every conflict resolved and no conflict marker left in the files that conflicted, after which Fix's and Review's checks were accepted again on the change as integrated; after ${MAX_BASE_MOVES} moves of the base in a run, the base it last moved to stands.`,
+      evidenceSchema: "run-base-refresh-v1",
+    },
     // Arbitrate's one requirement (docs/design-issue-fix-graph.md, "Requirements and validators").
     {
       id: REQUIREMENT_RULING,
@@ -358,6 +383,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
   ];
   const bindings: Record<string, ValidatorBinding> = {
     [REQUIREMENT_TRIAGE]: { requirementId: REQUIREMENT_TRIAGE, validatorId: "triage-decision", version: "1" },
+    [REQUIREMENT_INTEGRATED]: { requirementId: REQUIREMENT_INTEGRATED, validatorId: "integrated-base", version: "1" },
     [REQUIREMENT_RULING]: { requirementId: REQUIREMENT_RULING, validatorId: "design-ruling", version: "1" },
     [REQUIREMENT_BENCH]: { requirementId: REQUIREMENT_BENCH, validatorId: "bench-gates", version: "1" },
     [REQUIREMENT_FINAL]: { requirementId: REQUIREMENT_FINAL, validatorId: "final-checks", version: "1" },
@@ -371,7 +397,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     [REQUIREMENT_REVIEW]: { requirementId: REQUIREMENT_REVIEW, validatorId: "open-code-review", version: "4" },
   };
   const reviewRequirements: string[] = requirements.map((r) => r.id).filter((id) => id === REQUIREMENT_REVIEW || id === REQUIREMENT_FINAL || id === REQUIREMENT_BENCH);
-  const fixRequirements = requirements.map((r) => r.id).filter((id) => !reviewRequirements.includes(id) && id !== REQUIREMENT_RULING && id !== REQUIREMENT_TRIAGE);
+  const fixRequirements = requirements.map((r) => r.id).filter((id) => !reviewRequirements.includes(id) && id !== REQUIREMENT_RULING && id !== REQUIREMENT_TRIAGE && id !== REQUIREMENT_INTEGRATED);
   return {
     graphId: GRAPH_ID,
     version: GRAPH_VERSION,
@@ -390,12 +416,15 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { name: REPRODUCTION_CONTRACT, schema: asSchema(REPRODUCTION_SCHEMA), evidenceKind: "other" },
       // The independent check of an arbiter's proof tests against the profile's testing rules (proof-rules.ts).
       { name: PROOF_RULES_CONTRACT, schema: asSchema(PROOF_RULES_SCHEMA), evidenceKind: "other" },
+      // How the resolver settled the conflicts of carrying the change onto a moved base (integrate.ts).
+      { name: RESOLUTION_CONTRACT, schema: asSchema(RESOLUTION_SCHEMA), evidenceKind: "other" },
     ],
-    // Triage, then Fix ⇄ Review, and Arbitrate, which only the supervisor enters and leaves (docs/design-issue-fix-graph.md, "The graph's topology").
+    // Triage, then Fix ⇄ Review, then Integrate, and Arbitrate, which only the supervisor enters and leaves (docs/design-issue-fix-graph.md, "The graph's topology").
     stages: [
       { id: TRIAGE_STAGE, name: "Triage", requirementIds: [REQUIREMENT_TRIAGE] },
       { id: FIX_STAGE, name: "Fix", requirementIds: fixRequirements },
       { id: REVIEW_STAGE, name: "Review", requirementIds: reviewRequirements },
+      { id: INTEGRATE_STAGE, name: "Integrate", requirementIds: [REQUIREMENT_INTEGRATED] },
       // Entered only on the graph's offer: a handover naming a design conflict without a ruling (arbitrationOffer).
       { id: ARBITRATE_STAGE, name: "Arbitrate", requirementIds: [REQUIREMENT_RULING], entry: "supervisor", maxVisits: profile.maxRulings + OPERATOR_VISITS, enterWhenOffered: true },
     ],
@@ -403,12 +432,14 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { from: TRIAGE_STAGE, to: FIX_STAGE },
       { from: FIX_STAGE, to: REVIEW_STAGE },
       { from: REVIEW_STAGE, to: FIX_STAGE },
+      { from: REVIEW_STAGE, to: INTEGRATE_STAGE },
+      { from: INTEGRATE_STAGE, to: FIX_STAGE },
       { from: ARBITRATE_STAGE, to: FIX_STAGE },
       { from: ARBITRATE_STAGE, to: REVIEW_STAGE },
     ],
     start: TRIAGE_STAGE,
-    // Triage ends a run that skips an issue with a pull request; Review ends one that delivers.
-    terminal: [TRIAGE_STAGE, REVIEW_STAGE],
+    // Triage ends a run that skips an issue with a pull request; Integrate ends one that delivers.
+    terminal: [TRIAGE_STAGE, INTEGRATE_STAGE],
     approvals: [
       {
         id: DESIGN_RULING_APPROVAL,
@@ -535,11 +566,18 @@ export function advanceFix(view: RunView): GraphDecision {
   if ("problem" in overridden) return stop({ reason: "incompatible task", blocker: overridden.problem, retryable: false }, "reject a request with a malformed Triage override");
   const ctx: Context = { profile, definition: definitionFor(profile), override: overridden.override };
   const state = readPrivate(view);
+  // Once Integrate moved the run's base, a receipt bound to the candidate before the move no longer holds: the
+  // controller invalidates it when it next validates, and the graph earns it again on the integrated change first.
+  const moved = baseMoves(view.evidence) > 0;
+  const stale = (x: RunView["receipts"][number]): boolean => moved && x.acceptedIdentity?.candidate !== undefined && x.acceptedIdentity.candidate !== view.candidateDigest;
   const accepted = (id: string): boolean => {
     const stage = ctx.definition.stages.find((s) => s.id === id)!;
-    return stage.requirementIds.every((r) => view.receipts.some((x) => x.stageId === id && x.requirementId === r && x.valid)) && view.openAttempt?.[id] !== true;
+    return stage.requirementIds.every((r) => view.receipts.some((x) => x.stageId === id && x.requirementId === r && x.valid && !stale(x))) && view.openAttempt?.[id] !== true;
   };
-  const work = (id: string): GraphDecision => (id === TRIAGE_STAGE ? triage(ctx, view, issue, state) : withConflictOffer(ctx, view, id === FIX_STAGE ? fix(ctx, view, issue, state) : review(ctx, view, issue, state)));
+  const work = (id: string): GraphDecision =>
+    id === TRIAGE_STAGE ? triage(ctx, view, issue, state)
+    : id === INTEGRATE_STAGE ? integrate(ctx, view, issue, state)
+    : withConflictOffer(ctx, view, id === FIX_STAGE ? fix(ctx, view, issue, state) : review(ctx, view, issue, state));
   // A skipped issue ends here, on the evidence Triage was accepted on, and Triage is never read again.
   if (accepted(TRIAGE_STAGE)) {
     // From the accepted receipt's own evidence: a later read (a supervisor's) cannot turn a proceed into a skip.
@@ -555,6 +593,8 @@ export function advanceFix(view: RunView): GraphDecision {
   // Arbitrate's work while the supervisor's side visit of it is open.
   if (topology?.sideVisit?.stageId === ARBITRATE_STAGE) return arbitrate(ctx, view, issue, state, topology.sideVisit.attempt);
   if (topology !== undefined && topology.path.length > 0) {
+    // An integration whose conflicts are not yet settled is Integrate's own work, before the checks run again.
+    if (integrating(view) && (refreshes(view.evidence).at(-1)?.payload.conflictTotal ?? 0) > 0) return work(INTEGRATE_STAGE);
     // The first live-path node that is open or lacks a receipt.
     const open = topology.path.find((v) => !accepted(v.stageId));
     if (open !== undefined) return work(open.stageId);
@@ -564,11 +604,14 @@ export function advanceFix(view: RunView): GraphDecision {
       // Fix is the path's last node and accepted: the fixer's design conflicts go to the supervisor first, then on to Review.
       const contested = fixerHandover(ctx, view, state);
       if (contested !== undefined) return contested;
-      return accepted(REVIEW_STAGE) ? deliver(ctx, view, issue, state) : work(REVIEW_STAGE);
+      return !accepted(REVIEW_STAGE) ? work(REVIEW_STAGE) : accepted(INTEGRATE_STAGE) ? deliver(ctx, view, issue, state) : work(INTEGRATE_STAGE);
     }
+    // Review accepted at the tail: on to Integrate along review → integrate, and delivery once Integrate is accepted.
+    if (topology.path.at(-1)!.stageId === REVIEW_STAGE && !accepted(INTEGRATE_STAGE)) return work(INTEGRATE_STAGE);
     return deliver(ctx, view, issue, state);
   }
   // A caller that shows no topology: the first graph-entered stage that is incomplete or open.
+  if (integrating(view) && (refreshes(view.evidence).at(-1)?.payload.conflictTotal ?? 0) > 0) return work(INTEGRATE_STAGE);
   const stage = ctx.definition.stages.find((s) => s.entry !== "supervisor" && !accepted(s.id));
   if (stage === undefined) return deliver(ctx, view, issue, state);
   if (stage.id === REVIEW_STAGE) {
@@ -921,6 +964,15 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
   }
   const feedback = correctionFeedback(profile, current, digest, skipped.length > 0 ? results.filter((r) => r.result.status === "failed") : results);
   if (skipped.length > 0) feedback.push(`the full checks (${skipped.join(", ")}) did not run, because the cheap checks or another requirement failed on this change; they run once those pass`);
+  // On a change Integrate carried onto a moved base, a failing check is a clash with what the base brought: Fix's
+  // normal reentry from Integrate, with the failure as its task, within the reentry cap and the corrections budget.
+  if (integrating(view)) {
+    const lastMove = refreshes(view.evidence).filter((r) => r.payload.moved).at(-1);
+    const onto = lastMove !== undefined ? `${sourceName(lastMove.payload)} at ${lastMove.payload.base.slice(0, 12)}` : "the refreshed base";
+    const reason = `the checks fail on the change as integrated onto ${onto}: ${feedback.slice(0, 3).map((f) => clip(f, 300)).join("; ")}`;
+    const refs = current.map((e) => e.ref).slice(-10);
+    return integrationReentry(ctx, view, state, reason, refs) ?? supervise({ reason: `${reason}; the reentry cap or the corrections budget leaves Fix no further pass`, evidenceRefs: refs }, "hand the integrated change's failing checks to the supervisor", JSON.stringify(state));
+  }
   if (state.corrections < MAX_FIX_CORRECTIONS && view.budgets.corrections > 0) {
     return implementer(
       implementJob(ctx, view, issue, record ?? plan.record, feedback),
@@ -1780,6 +1832,175 @@ function proofJob(profile: Profile, t: ProofTest, content: string): JobSpec {
   };
 }
 
+/**
+ * Integrate (docs/design-issue-fix-graph.md, "Integrate"): refresh the run's base once Review accepted the change,
+ * resolve what the move left conflicted, and validate once the change sits on what the latest refresh on it found.
+ * A move that changed the candidate sends the run back through Fix's and Review's checks first: stage selection reads
+ * their receipts bound to the old candidate as stale. The base moves at most `MAX_BASE_MOVES` times in a run.
+ */
+function integrate(ctx: Context, view: RunView, issue: number, state: FixPrivateState): GraphDecision {
+  const all = refreshes(view.evidence);
+  const latest = all.at(-1);
+  const moves = all.filter((r) => r.payload.moved).length;
+  const refresh = (why: string): GraphDecision =>
+    withPrivate(refreshBase({ stageId: INTEGRATE_STAGE, rebase: moves < MAX_BASE_MOVES }, moves < MAX_BASE_MOVES ? why : `${why}; the base moved ${moves} times this run, so only report where it stands`), state);
+  if (latest !== undefined && latest.payload.conflictTotal > 0) return resolveStep(ctx, view, issue, state, latest, refresh);
+  const current = all.filter((r) => r.record.candidateDigest === view.candidateDigest).at(-1);
+  if (current === undefined) {
+    return refresh(latest === undefined
+      ? "Review accepted the change: refresh the run's base and carry the change onto its current head"
+      : "the change moved since the base was last refreshed: refresh it again so the change sits on its current head");
+  }
+  const r = current.payload;
+  if (r.error !== undefined) {
+    // A failure recorded before the operator's latest resume is tried once more; one since then stops the run.
+    if (isStaleFailure(current.record, view)) return refresh("refresh the run's base again: it could not be read before the operator's resume");
+    return stop(
+      { reason: "base refresh failed", blocker: `the run's base could not be refreshed from ${sourceName(r)}, so the change cannot be integrated onto its current head: ${clip(r.error, 1_500)}`, evidenceRefs: [current.record.ref], retryable: true },
+      `could not refresh the run's base from ${sourceName(r)}`,
+    );
+  }
+  const what = r.moved ? `the change sits on ${sourceName(r)} at ${r.base.slice(0, 12)} and its checks passed there` : r.behind ? `the base moved ${moves} times this run; the change stays on ${r.base.slice(0, 12)}` : `${sourceName(r)} has not moved: nothing to integrate`;
+  return withPrivate(validate({ stageId: INTEGRATE_STAGE }, `validate Integrate: ${what}`), state);
+}
+
+/**
+ * The conflicts a move left: a resolver (a fresh session on the implementer's harness, writing only the conflicted
+ * files) resolves them; the files are observed for conflict markers; once none is left the base is refreshed again,
+ * so the change sits on its head with no conflict. A resolver that says it cannot resolve them with confidence asks the
+ * operator; markers left after `MAX_RESOLUTIONS` resolvers send Fix back with the conflict as its task, within the
+ * reentry cap and the corrections budget, and past them the operator decides.
+ */
+function resolveStep(ctx: Context, view: RunView, issue: number, state: FixPrivateState, move: Refresh, refresh: (why: string) => GraphDecision): GraphDecision {
+  const { profile } = ctx;
+  const r = move.payload;
+  const conflicted = r.conflicts.map((c) => c.path);
+  const where = `${sourceName(r)} at ${r.base.slice(0, 12)}`;
+  if (r.conflictTotal > r.conflicts.length) {
+    return integrationQuestion(view, move, `Carrying the change onto ${where} conflicts in ${r.conflictTotal} files, more than the ${r.conflicts.length} the graph hands a resolver. How should the change be integrated?`);
+  }
+  const resolvers = agentRuns(view.evidence.slice(move.index + 1), INTEGRATE_STAGE, "work");
+  const last = resolvers.at(-1);
+  // Fix took the conflict over (a reentry with it as the task, or the supervisor's after the operator answered): an
+  // implementer pass after the last resolver supersedes that resolver's answer.
+  const lastFix = lastIndexWhere(view.evidence, (e) => agentRuns([e], FIX_STAGE, "work").length > 0);
+  const byFix = lastFix > move.index && (last === undefined || lastFix > indexOf(view, last.record));
+  const answer = last === undefined || byFix ? undefined : last.status === "completed" ? parseResolution(last.output) : { problem: `the resolver did not finish (${last.status})` };
+  if (answer !== undefined && !("problem" in answer) && answer.status === "unresolvable") {
+    return integrationQuestion(view, move, `Carrying the change onto ${where} conflicts in ${conflicted.join(", ")}, and the resolver could not resolve it with confidence: ${answer.question ?? answer.summary}`, [last!.record.ref]);
+  }
+  const resolver = (retry?: string[]): GraphDecision => {
+    const record = latestImplementerRecord(view.evidence);
+    if (record === undefined) return supervise({ reason: "no work run recorded a valid decision record to resolve the integration's conflicts with" }, "ask for the implementer's decision record", JSON.stringify(state));
+    const assignment = resolutionInstruction({
+      project: profile.project,
+      issue: issueRef(profile, issue),
+      issueTitle: issueSnapshot(view.evidence, issue)?.issue.title ?? issueRef(profile, issue),
+      record,
+      refresh: r,
+      context: contextDocuments(view.evidence, profile),
+      ...(retry !== undefined ? { retry } : {}),
+    });
+    const job: JobSpec = {
+      stageId: INTEGRATE_STAGE,
+      kind: "agent",
+      purpose: "work",
+      instruction: "Resolve the conflicts of integrating the change",
+      resultSchema: RESOLUTION_CONTRACT,
+      writeScope: conflicted,
+      executor: CODING_AGENT,
+      input: { assignment, harness: profile.roles.implementer },
+      ...agentClock(profile),
+    };
+    return dispatchAgent(view, job, `resolve the conflicts of carrying the change onto ${where} (${conflicted.join(", ")})${retry !== undefined ? `, attempt ${resolvers.length + 1} of ${MAX_RESOLUTIONS}` : ""}`, state);
+  };
+  if (last === undefined && !byFix) return resolver();
+  // The conflicted files as they stand now: observed once per candidate, then read for markers.
+  const digest = view.candidateDigest;
+  const seen = conflicted.map((p) => latestFile(view.evidence, p, digest));
+  if (seen.some((f) => f === undefined)) return withPrivate(observe({ paths: conflicted }, "observe the files the integration left conflicted, on the current change"), state);
+  const remaining = conflicted.filter((_, i) => hasConflictMarkers(seen[i]!.bytes));
+  // Settled only by someone who resolved it: a resolver that answered resolved, or Fix after it. A conflict without
+  // markers (a modify/delete, a binary file) is never taken as resolved because nothing marks it.
+  const settled = byFix || (answer !== undefined && !("problem" in answer) && answer.status === "resolved");
+  if (remaining.length === 0 && settled) return refresh("the integration's conflicts are resolved: refresh the base again so the change sits on its current head");
+  const why = [
+    ...(remaining.length > 0 ? [`${remaining.join(", ")} still hold${remaining.length === 1 ? "s" : ""} conflict markers`] : []),
+    ...(answer !== undefined && "problem" in answer ? [answer.problem] : []),
+  ];
+  if (!byFix && resolvers.length < MAX_RESOLUTIONS) return resolver(why);
+  const refs = [move.record.ref, ...(last !== undefined ? [last.record.ref] : [])];
+  const reason = `carrying the change onto ${where} left conflicts in ${conflicted.join(", ")} that ${byFix ? "Fix" : `${MAX_RESOLUTIONS} resolver(s)`} did not settle (${why.join("; ")})`;
+  return integrationReentry(ctx, view, state, reason, refs) ?? integrationQuestion(view, move, `${reason[0]!.toUpperCase()}${reason.slice(1)}, and Fix cannot be sent back again within the reentry cap and the corrections budget. How should the change be integrated?`, refs);
+}
+
+/** The operator decides an integration the graph cannot settle: a formal question the answer to which goes to the supervisor. */
+function integrationQuestion(view: RunView, move: Refresh, text: string, refs: string[] = []): GraphDecision {
+  const r = move.payload;
+  const blocker = [
+    text,
+    "",
+    `The run's base moved from ${r.previous.slice(0, 12)} to ${r.base.slice(0, 12)} (${sourceName(r)}); the commits it brought:`,
+    ...incomingLines(r).map((l) => `- ${l}`),
+    "",
+    "The worktree holds the change carried onto the new base, with conflict markers in the files named. Answer with how to resolve them; the supervisor then sends Fix back with the answer.",
+  ].join("\n");
+  return stop(
+    { reason: "integration needs the maintainer", blocker, evidenceRefs: [move.record.ref, ...refs], retryable: false, question: { id: INTEGRATION_QUESTION, text: questionText(text) } },
+    `stop: integrating onto ${sourceName(r)} needs the maintainer`,
+  );
+}
+
+/**
+ * The checks or the conflicts of an integrated change send Fix back along integrate → fix, a known correction like a
+ * failed final check: the same reentry cap and corrections budget apply. Undefined past them.
+ */
+function integrationReentry(ctx: Context, view: RunView, state: FixPrivateState, reason: string, refs: string[]): GraphDecision | undefined {
+  const { reentries } = reentryCount(view);
+  const cap = ctx.profile.review.maxReentries ?? DEFAULT_MAX_REVIEW_REENTRIES;
+  if (reentries >= cap) return undefined;
+  if (view.budgets.corrections < 2) return undefined;
+  return reenter({ stageId: FIX_STAGE, reason: `${clip(reason, 1_200)}; send Fix back with it (reentry ${reentries + 1} of ${cap})`, evidenceRefs: refs.slice(-10) }, `send the integrated change back to Fix (reentry ${reentries + 1} of ${cap})`, JSON.stringify(state));
+}
+
+/**
+ * Whether the run's tail is Integrate: Fix's and Review's checks then run on an integrated change. A caller that shows
+ * no topology (a unit simulation) is read from the evidence: Integrate refreshed the base after the last implementer pass,
+ * and Fix is not reopened.
+ */
+function integrating(view: RunView): boolean {
+  if (view.topology !== undefined && view.topology.path.length > 0) return view.topology.path.at(-1)!.stageId === INTEGRATE_STAGE;
+  if (view.openAttempt?.[FIX_STAGE] === true) return false;
+  const last = refreshes(view.evidence).at(-1);
+  return last !== undefined && last.index > lastIndexWhere(view.evidence, (e) => agentRuns([e], FIX_STAGE, "work").length > 0);
+}
+
+/**
+ * What the implementer is told when Integrate sent Fix back: the base the change now sits on, what is left of the
+ * conflicts, and the checks that fail on the integrated change. Undefined unless the base moved and no implementer
+ * has run since.
+ */
+function integrationFeedback(ctx: Context, view: RunView): string[] | undefined {
+  const lastMove = refreshes(view.evidence).filter((r) => r.payload.moved).at(-1);
+  if (lastMove === undefined) return undefined;
+  const r = lastMove.payload;
+  const digest = view.candidateDigest;
+  // Conflict markers still in the change are the task whenever they are there; the rest only until an implementer ran.
+  const markers = r.conflicts.map((c) => c.path).filter((p) => {
+    const f = latestFile(view.evidence, p, digest);
+    return f === undefined || hasConflictMarkers(f.bytes);
+  });
+  if (markers.length === 0 && agentRuns(view.evidence.slice(lastMove.index + 1), FIX_STAGE, "work").length > 0) return undefined;
+  const lines = [`Code review passed, and the run then carried your change onto ${sourceName(r)} at ${r.base.slice(0, 12)}, which other changes had moved on since your change was written (${r.incomingTotal} commit(s), newest first: ${incomingLines(r, 10).join("; ")}). Work on the change as it sits on the new base, keeping both your fix and what the new base changed:`];
+  if (markers.length > 0) lines.push(`${markers.join(", ")} still hold${markers.length === 1 ? "s" : ""} conflict markers from carrying the change over; resolve them keeping both sides' intent (what the new base changed in each: ${r.conflicts.filter((c) => markers.includes(c.path)).map((c) => `${c.path}:\n${clip(c.theirs, 1_500)}`).join("\n")})`);
+  if (digest !== undefined) {
+    const current = forIdentity(view.evidence, digest);
+    const failing = evaluateFix(ctx, view, current, digest).filter((x) => x.result.status !== "passed");
+    if (failing.length > 0) lines.push(...correctionFeedback(ctx.profile, current, digest, failing));
+  }
+  return lines;
+}
+
 function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateState): GraphDecision {
   const { profile } = ctx;
   const current = forIdentity(view.evidence, view.candidateDigest);
@@ -1813,6 +2034,7 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
         resolvedFinalRun(profile, forIdentity(view.evidence, view.candidateDigest), view.evidence, c.id, view.candidateDigest).reused !== undefined ? `${commandSummary(c)} (reused from an earlier review round: its inputs are unchanged)` : commandSummary(c),
       ),
       base: green?.checkout?.base ?? "",
+      ...(integrationLine(view.evidence, view.candidateDigest) !== undefined ? { integration: integrationLine(view.evidence, view.candidateDigest)! } : {}),
       ...reviewSummary(profile, view),
       sections: finalSections(profile, view.evidence, view.candidateDigest),
       ...(ledger.issues.issues.length > 0 ? { issues: issueTableRows(ledger.issues.issues) } : {}),
@@ -1983,6 +2205,8 @@ function reentryFeedback(ctx: Context, view: RunView): FeedbackItem[] {
     .filter((f) => unreproducedInFix(f) && f.ruling === undefined)
     .map((f) => `${issueIdOf(f.id)} ${describeComment(f.comment)} You could not reproduce it with a test that fails on the reviewed change (${clip(describeAttempt(f.unreproduced!), 600)}). Change no code for it in this round: an independent arbiter rules on it once Fix is accepted, and you fix it only if the ruling goes against the change.`);
   const final = confirmed.length === 0 ? latestFinalFailure(ctx, view) : undefined;
+  const integration = confirmed.length === 0 ? integrationFeedback(ctx, view) : undefined;
+  if (integration !== undefined) return items([...integration, ...(final !== undefined ? ["The final checks, which run once on the reviewed change, fail on it too:", ...final] : [])]);
   if (final !== undefined) {
     return items(["Code review passed, but the final checks, which run once on the reviewed change, failed. Fix what they report and keep everything that already passes:", ...final]);
   }

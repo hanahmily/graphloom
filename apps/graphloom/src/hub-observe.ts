@@ -4,7 +4,7 @@
 import { submissionExiting, submissionOutcome } from "@graphloom/hub";
 import { livePath, loadRunState, managedObservation, nodeAccepted, openQuestion, pendingApprovals, type DurableRunState } from "@graphloom/controller";
 import type { HubObservation, HubStatus, HubSubmission, MonitorActivity, MonitorJob, MonitorMetric, MonitorSnapshot, MonitorTopology } from "@graphloom/sdk";
-import { describeRunBase, hubStopBlocker, normalizeTopology, stableHash } from "@graphloom/sdk";
+import { describeBaseMoves, describeRunBase, hubStopBlocker, normalizeTopology, stableHash } from "@graphloom/sdk";
 import { runStats } from "./stats.js";
 import { withRecordedMemory } from "./hub-memory.js";
 
@@ -104,6 +104,7 @@ export function snapshotOf(state: DurableRunState, observedAt: string): MonitorS
       currentStage: state.current.stageId, currentAttempt: state.current.attempt, blocker: state.status === "succeeded" ? null : questionBlocker(state),
       ...(pendingApprovals(state).length > 0 ? { approvals: pendingApprovals(state) } : {}),
       ...(state.status === "succeeded" && state.outcome !== undefined ? { outcome: { ...state.outcome } } : {}),
+      ...(state.runBase !== undefined && state.runBase.moves.length > 0 ? { integratedBase: describeBaseMoves(state.runBase.moves)! } : {}),
     },
     sources: [
       { id: "controller", status: "available", observedAt, revision: String(state.stateRevision) },

@@ -15,7 +15,7 @@ describe.skipIf(GO === undefined)("graphloom rehearse (L1) of issue-fix's Triage
     const env = await rehearsal.ready();
     const report = await rehearse(env.taskPath, { offline: true, commands: "run", scenario: "triage-no-pull-request-proceeds" });
     expect(report.verdict, JSON.stringify({ blocker: report.blocker, convergence: report.convergence })).toBe("ready");
-    expect(report.convergence.actual).toMatchObject({ status: "succeeded", path: ["triage", "fix", "review"] });
-    expect(report.convergence.actual.receipts.sort()).toEqual(["fix", "review", "triage"]);
+    expect(report.convergence.actual).toMatchObject({ status: "succeeded", path: ["triage", "fix", "review", "integrate"] });
+    expect(report.convergence.actual.receipts.sort()).toEqual(["fix", "integrate", "review", "triage"]);
   }, 180_000);
 });
