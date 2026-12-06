@@ -78,7 +78,7 @@ export function rehearsalFor(profile: Profile): GraphRehearsal {
   // paths without one (up to date, a clean rebase) and the operator's question are the end-to-end tests' (pr-maintain-e2e).
   const conflict = { [COMMAND.status]: status(true, [conflicted]), [COMMAND.apply]: apply([conflicted]) };
   const scenarios: Record<string, RehearsalScenario> = {
-    "conflict-resolved": scenario(profile, { ...conflict, [COMMAND.compose]: compose, ...checks(profile) }, {
+    happy: scenario(profile, { ...conflict, [COMMAND.compose]: compose, ...checks(profile) }, {
       results: { [RESOLUTION_CONTRACT]: [resolved] },
       expect: notEnabled,
     }),

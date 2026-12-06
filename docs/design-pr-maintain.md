@@ -347,7 +347,7 @@ Integrate refresh from where the run's base came from. It never pushes either,
 because `--offline` withholds writes. A rehearsal judges a declared contract only
 where an agent answers one (B5), so the two scenarios are the resolver's:
 
-- `conflict-resolved` ends `pushing not enabled`;
+- `happy` (a conflict resolved, checked, then `pushing not enabled`; the smoke tier runs this one);
 - `clash-after-resolution` ends with failing checks.
 
 The paths without an agent are the end-to-end tests'.
