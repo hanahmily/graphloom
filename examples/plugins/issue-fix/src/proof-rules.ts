@@ -13,7 +13,7 @@
 import type { EvidenceRecord, JobSpec } from "@graphloom/sdk";
 import { ARBITRATE_STAGE, CODING_AGENT } from "./constants.js";
 import { agentRuns, type AgentRun } from "./evidence.js";
-import { testingGuidance, type Profile } from "./profile.js";
+import { hasRunnerList, runnerGuidance, testingGuidance, type Profile } from "./profile.js";
 import { clip } from "./review-common.js";
 import type { ProofTest } from "./rulings.js";
 
@@ -34,7 +34,7 @@ export interface ProofRulesVerdict {
 }
 
 /** Whether the profile gives proof tests rules to check. */
-export const hasTestingRules = (profile: Profile): boolean => profile.testingRules.length > 0 || profile.testing?.integration !== undefined;
+export const hasTestingRules = (profile: Profile): boolean => profile.testingRules.length > 0 || profile.runner.entries.some((e) => e.convention !== undefined);
 
 /** The checks' runs: Arbitrate's read-only `verify` agent jobs, oldest first. */
 export const proofRulesRuns = (evidence: EvidenceRecord[]): AgentRun[] => agentRuns(evidence, ARBITRATE_STAGE, "verify");
@@ -74,6 +74,7 @@ export function proofRulesInstruction(profile: Profile, tests: readonly ProofTes
     `You check tests an independent arbiter wrote for ${profile.project} against the repository's testing rules. You did not write them. Do not modify any file in the worktree; read the code with your file tools when a test's meaning depends on it.`,
     "",
     ...testingGuidance(profile),
+    ...(hasRunnerList(profile) ? ["", ...runnerGuidance(profile)] : []),
     "",
     "For each test below, decide whether it follows every rule above. A test breaks a rule when what it does contradicts the rule's words: judge what the test does (what it runs, what it connects to, what it substitutes for the real thing), not its style. When the rules do not speak to what a test does, it complies.",
     "",

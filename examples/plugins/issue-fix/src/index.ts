@@ -36,7 +36,7 @@ export {
   type ProfileCommand,
   type ProfileData,
 } from "./profile.js";
-export { RUNNERS, runnerById, type RegressionOutcome, type RegressionRunner, type RegressionTestRef, type RunnerId, type TestOutcome } from "./runners/index.js";
+export { RUNNERS, runnerById, selectionPath, testRunners, type RunnerEntry, type RunnerEntryData, type TestRunners, type RegressionOutcome, type RegressionRunner, type RegressionTestRef, type RunnerId, type TestOutcome } from "./runners/index.js";
 export { ginkgoSpecs, goTestRunner, packageOutput, quoteRegexp, regressionArgv, regressionOutcome, testOutcome, type GinkgoSpec } from "./runners/go-test.js";
 export { escapeRegExp, namePattern, vitestArgv, vitestOutcome, vitestOutput, vitestRunner, vitestSummary } from "./runners/vitest.js";
 export {
@@ -164,7 +164,7 @@ export {
 } from "./test-first.js";
 export { VERIFICATION_CONTRACT, quoteInText, type ParsedVerdict } from "./review-common.js";
 export { conflictNote, MAX_CONFLICT_NOTE } from "./issues.js";
-export { describeFormatters, FORMAT_COMMAND_PREFIX, formattersFor, integrationRunner, isIntegrationTest, pinnedRefs, principlesRef, testingGuidance, type FormatterEntry, type IntegrationTests, type TestingRules } from "./profile.js";
+export { describeFormatters, FORMAT_COMMAND_PREFIX, formattersFor, hasRunnerList, pinnedRefs, principlesRef, runnerGuidance, testingGuidance, type FormatterEntry, type IntegrationTests, type TestingRules } from "./profile.js";
 export { FORMAT_READ_COMMAND, formatJob, formatOutcome, formatPath, formattedContent, type FormatOutcome } from "./format.js";
 export { hasTestingRules, parseProofRules, PROOF_RULES_CONTRACT, PROOF_RULES_SCHEMA, proofRulesInstruction, proofRulesJob, proofRulesProblems, proofRulesRuns, type ProofRulesVerdict } from "./proof-rules.js";
 export { pinApproval, pinDecisionAfter, type PinApproval } from "./pin-conflict.js";

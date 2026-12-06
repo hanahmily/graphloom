@@ -43,6 +43,8 @@ import {
   shippedProfile,
   testingGuidance,
   validatorById,
+  regressionArgv,
+  vitestArgv,
   writtenJson,
   type ArbiterResult,
   type DecisionRecord,
@@ -80,6 +82,27 @@ const RECORD: DecisionRecord = {
 const events = (...lines: object[]) => lines.map((l) => JSON.stringify(l)).join("\n");
 const report = (name: string, outcome: "pass" | "fail") =>
   events({ Action: "run", Test: name }, ...(outcome === "fail" ? [{ Action: "output", Test: name, Output: "x_test.go:6: assertion failed\n" }] : []), { Action: outcome, Test: name }, { Action: outcome, Package: "p" });
+
+/** The test a regression argv runs, as the stand-in reads it back: a vitest test's file and full name, or a Go test's name. */
+const ranTest = (argv: string[]): { vitest: boolean; file: string; name: string } => {
+  const i = argv.lastIndexOf("regression");
+  if (argv.at(-1)?.includes("GraphLoomRegressionReporter") === true) return { vitest: true, file: argv[i + 1] ?? "", name: argv[i + 2] ?? "" };
+  return { vitest: false, file: argv[i + 3] ?? "", name: (argv[i + 2] ?? "").replace(/^\^|\$$/g, "") };
+};
+/** The vitest runner's reduced report for one test. */
+const vitestReport = (file: string, name: string, outcome: "pass" | "fail") =>
+  JSON.stringify({
+    GraphLoomVitest: {
+      target: { file, name },
+      files: [{ name: file, status: outcome, message: "" }],
+      tests: [{ fullName: name, status: outcome === "pass" ? "passed" : "failed", failure: outcome === "pass" ? "" : "AssertionError: expected false to be true", hook: false, scope: [] }],
+    },
+  });
+/** A report for whatever test `argv` runs, in its runner's format. */
+const reportFor = (argv: string[], outcome: "pass" | "fail", goName?: string) => {
+  const t = ranTest(argv);
+  return t.vitest ? vitestReport(t.file, t.name, outcome) : report(goName ?? t.name, outcome);
+};
 
 const FINDING = { path: SCHEDULER, start_line: 4, end_line: 9, category: "bug", severity: "high", content: "Status reports an action still running at the limit as running, which callers cannot tell from in-time.", evidence: "A caller polling during a long backup sees running past the limit." };
 const SECOND = { path: SCHEDULER_TEST, start_line: 5, end_line: 8, category: "test", severity: "high", content: "No test case covers a negative elapsed time.", evidence: "Status(-1, false) reports ok.", distinct: true };
@@ -339,18 +362,18 @@ function simulate(s: Scenario) {
           formatted = out;
         } else if (c.id === "regression") {
           const fails = checkout.from === "base" || (s.greenFails ?? []).includes(candidates);
-          text = report(TEST, fails ? "fail" : "pass");
+          text = reportFor(c.argv, fails ? "fail" : "pass");
           exitCode = fails ? 1 : 0;
         } else if (c.id === "finding-test") {
           const entry = Object.entries(s.findingTests ?? {}).find(([n]) => c.argv.join(" ").includes(n));
           const outcome = written !== undefined ? (entry?.[1].red ?? "fail") : (entry?.[1].green ?? "pass");
-          text = report(entry?.[0] ?? /Test[A-Za-z0-9_]+/.exec(c.argv.join(" "))?.[0] ?? "TestUnknown", outcome);
+          text = ranTest(c.argv).vitest ? reportFor(c.argv, outcome) : report(entry?.[0] ?? /Test[A-Za-z0-9_]+/.exec(c.argv.join(" "))?.[0] ?? "TestUnknown", outcome);
           exitCode = outcome === "fail" ? 1 : 0;
         } else if (c.id === "proof-test") {
           const name = c.argv.at(-2) === undefined ? "" : (job.checkout as { write: Array<{ path: string }> }).write[0]!.path;
           const t = Object.entries(s.proofs ?? {}).find(([n]) => c.argv.join(" ").includes(n));
           const outcome = t?.[1] ?? "pass";
-          text = report(t?.[0] ?? name, outcome);
+          text = ranTest(c.argv).vitest ? reportFor(c.argv, outcome) : report(t?.[0] ?? name, outcome);
           exitCode = outcome === "fail" ? 1 : 0;
         }
         const stdout = c.id === "changes-diff" ? "+- Report a long-running action as running.\n" : "";
@@ -1442,5 +1465,119 @@ describe("formatting, testing rules and pinned tests (0.30.0)", () => {
     ).toThrow("captured");
     expect(seen[0]!.reason).toMatch(/^Fix still fails after \d+ corrections/);
     expect(seen[0]!.offers).toEqual([{ stageId: "arbitrate", reason: expect.stringContaining("1 design conflict(s) without a ruling (I1)"), requiredBeforeStop: false }]);
+  });
+});
+
+describe("regression runners selected per test", () => {
+  const WRAPPER = ["sh", "-c", 'start-db; "$@"; rc=$?; stop-db; exit $rc', "it"];
+  /** A Go repository with a ui/ Vitest package: UI tests under ui/ run with vitest, TestIT* Go tests through the database wrapper, other Go tests plainly. */
+  const MULTI = {
+    ...(BANYANDB as Record<string, unknown>),
+    testPaths: { ...((BANYANDB as { testPaths: object }).testPaths), suffixes: ["_test.go", ".test.ts"] },
+    regression: {
+      timeoutMs: 1_800_000,
+      runners: [
+        { runner: "vitest", paths: ["ui/**/*.test.ts"], convention: "UI behaviour is tested with Vitest beside the component, in ui/src." },
+        { runner: "go-test", paths: ["**/*_test.go"], names: "^TestIT", wrapper: WRAPPER, convention: "Integration tests are TestIT* functions; they read the database address from DB_URL." },
+        { runner: "go-test", paths: ["**/*_test.go"] },
+      ],
+    },
+  };
+  const MULTI_PROFILE = parseProfile(MULTI);
+  const IT_RECORD: DecisionRecord = { ...RECORD, test: { ...RECORD.test!, name: "TestITStatus" } };
+  const UI_TEST = {
+    path: "ui/src/receipt.test.ts",
+    name: "receipt page keeps polling until the receipt link shows",
+    content: 'import { expect, it } from "vitest";\nit("receipt page keeps polling until the receipt link shows", () => { expect(false).toBe(true); });\n',
+  };
+  const BEHAVIORAL = verdict("F1", "confirmed", { behavioral: true });
+  const FIX_AGAIN = `${FIXED}// tells running apart at the limit\n`;
+  const commandsOf = (job: JobSpec) => (job.input as { commands?: Array<{ id: string; argv: string[] }> }).commands ?? [];
+  const runsOf = (jobs: JobSpec[], id: string) => jobs.filter((j) => commandsOf(j).some((c) => c.id === id));
+  const argvOf = (job: JobSpec, id: string) => commandsOf(job).find((c) => c.id === id)!.argv;
+  const scenario = (extra: { reproduction: object; fixes: Reply[]; arbiter?: ArbiterResult } & Partial<Scenario>): Scenario => {
+    const { reproduction, fixes, arbiter, ...rest } = extra;
+    return {
+      profile: MULTI,
+      results: {
+        "decision-record-v2": [{ output: IT_RECORD }, { output: IT_RECORD, files: { [SCHEDULER]: FIXED, [SCHEDULER_TEST]: TEST_FILE, "CHANGES.md": CHANGES } }, ...fixes],
+        "code-review-v3": [{ output: pass([FINDING]) }, { output: pass([], [["F1", "still_present"]]) }, { output: pass([], [["I1", "resolved"]]) }],
+        "finding-verification-v2": [{ output: { verdicts: [BEHAVIORAL] } }],
+        "finding-reproduction-v1": [{ output: reproduction }],
+        "design-ruling-v1": [{ output: arbiter ?? ruling() }],
+        // The runners declare conventions, so an independent check reads each proof test first.
+        "proof-rules-v1": [{ output: { tests: (arbiter?.proofTests ?? []).map((t) => ({ path: t.path, complies: true, rule: "", why: "it follows the rules" })) } }],
+      },
+      ...rest,
+    };
+  };
+
+  it("runs RED and GREEN of a TestIT test through the wrapper and a UI finding's regression test with vitest, in one run", () => {
+    const sim = simulate(
+      scenario({
+        reproduction: { reproductions: [{ finding: "I1", outcome: "reproduced", test: UI_TEST, attempt: "The receipt page stops polling.", observed: "AssertionError" }] },
+        fixes: [{ output: IT_RECORD, files: { [UI_TEST.path]: UI_TEST.content, [SCHEDULER]: FIX_AGAIN } }],
+      }),
+    );
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const goArgv = [...WRAPPER, ...regressionArgv({ package: "./pkg/timestamp", name: "TestITStatus" })];
+    expect(MULTI_PROFILE.runner.argv(IT_RECORD.test!)).toEqual(goArgv);
+    // RED in the base checkout and GREEN in the candidate checkout, both through the wrapper.
+    const regressions = runsOf(sim.jobs, "regression");
+    expect(regressions.map((j) => (j.checkout as { from: string }).from)).toContain("base");
+    expect(regressions.map((j) => (j.checkout as { from: string }).from)).toContain("candidate");
+    for (const j of regressions) expect(argvOf(j, "regression")).toEqual(goArgv);
+    // The UI finding's regression test: vitest on its file, no wrapper, on the reviewed change and then on the fix.
+    const findingTests = runsOf(sim.jobs, "finding-test");
+    expect(findingTests).toHaveLength(2);
+    for (const j of findingTests) expect(argvOf(j, "finding-test")).toEqual(vitestArgv({ package: UI_TEST.path, name: UI_TEST.name }));
+    expect(sim.ledger.findings[0]).toMatchObject({ state: "fixed", behavioral: true, reproduction: { by: "implementer", test: UI_TEST } });
+    // The agents that write tests are told every runner and how a test selects it.
+    const planner = sim.jobs.find((j) => j.resultSchema === "decision-record-v2")!;
+    const repro = sim.jobs.find((j) => j.resultSchema === "finding-reproduction-v1")!;
+    for (const job of [planner, repro]) {
+      expect(assignmentOf(job)).toContain("with the first runner in this order whose selection matches the test's file and its name");
+      expect(assignmentOf(job)).toContain("1. vitest for tests in files matching `ui/**/*.test.ts`. UI behaviour is tested with Vitest beside the component, in ui/src.");
+      expect(assignmentOf(job)).toContain("2. go-test for tests in files matching `**/*_test.go` and named to match `^TestIT`, run through the repository's wrapper");
+      expect(assignmentOf(job)).toContain("3. go-test for tests in files matching `**/*_test.go`. For this runner, package is the Go package");
+    }
+    expect(assignmentOf(planner)).toContain("- test: the regression test to add. Write it as the kind of test that shows the behaviour, under the runner that selects it");
+  });
+
+  it("runs the arbiter's UI proof test with vitest and pins it as the finding's regression test", () => {
+    const PROOF = { ...UI_TEST, path: "ui/src/receipt-proof.test.ts", expect: "fail" as const, shows: "The page stops polling before the receipt link shows." };
+    const sim = simulate(
+      scenario({
+        reproduction: { reproductions: [{ finding: "I1", outcome: "reproduced", test: { path: "pkg/timestamp/try_test.go", name: "TestTry", content: "package timestamp\n" }, attempt: "tried", observed: "it passes" }] },
+        fixes: [{ output: IT_RECORD }, { output: IT_RECORD, files: { [PROOF.path]: PROOF.content, [SCHEDULER]: FIX_AGAIN } }],
+        arbiter: ruling({ ruling: "review-stands", proofTests: [PROOF] }),
+        findingTests: { TestTry: { red: "pass" } },
+        proofs: { [PROOF.name]: "fail" },
+        supervisor: [enter, back, leaveTo("fix"), back],
+      }),
+    );
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    // The Go reproduction ran plainly (not TestIT), the proof test with vitest.
+    expect(argvOf(runsOf(sim.jobs, "finding-test")[0]!, "finding-test")).toEqual(regressionArgv({ package: "./pkg/timestamp", name: "TestTry" }));
+    expect(argvOf(runsOf(sim.jobs, "proof-test")[0]!, "proof-test")).toEqual(vitestArgv({ package: PROOF.path, name: PROOF.name }));
+    expect(assignmentOf(arbiterJobs(sim.jobs)[0]!)).toContain("1. vitest for tests in files matching `ui/**/*.test.ts`");
+    expect(sim.ledger.findings[0]).toMatchObject({ state: "fixed", ruling: "R1", reproduction: { by: "R1", test: { path: PROOF.path, name: PROOF.name } } });
+    // Its green run on the fix is vitest's too.
+    expect(argvOf(runsOf(sim.jobs, "finding-test").at(-1)!, "finding-test")).toEqual(vitestArgv({ package: PROOF.path, name: PROOF.name }));
+  });
+
+  it("does not run a reproduction no runner selects: it counts as not reproduced, saying so, and goes to the arbiter", () => {
+    const stray = { path: "web/src/receipt.test.ts", name: "receipt polls", content: "it('receipt polls', () => {});\n" };
+    const sim = simulate(
+      scenario({
+        reproduction: { reproductions: [{ finding: "I1", outcome: "reproduced", test: stray, attempt: "tried", observed: "fails" }] },
+        fixes: [{ output: IT_RECORD }],
+        supervisor: [enter, back, leaveTo("review"), back],
+      }),
+    );
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(runsOf(sim.jobs, "finding-test")).toEqual([]);
+    const said = [sim.supervised[0]!.reason, assignmentOf(arbiterJobs(sim.jobs)[0]!)].join("\n");
+    expect(said).toContain('test "receipt polls" (web/src/receipt.test.ts) matches no regression runner of the profile, so it cannot be run: runner 1 (vitest, tests in files matching `ui/**/*.test.ts`)');
   });
 });

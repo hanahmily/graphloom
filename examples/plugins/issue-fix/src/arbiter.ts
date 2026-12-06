@@ -12,7 +12,7 @@ import type { Finding } from "./findings.js";
 import type { Issue as TrackedIssue } from "./issues.js";
 import { issueIdOf } from "./issues.js";
 import { clip, describeComment } from "./ocr.js";
-import { testingGuidance, type Profile } from "./profile.js";
+import { runnerGuidance, testingGuidance, type Profile } from "./profile.js";
 import { hasTestingRules } from "./proof-rules.js";
 import type { ParsedVerdict } from "./review-common.js";
 import { MAX_PROOF_TESTS, MAX_RULING_CITES } from "./rulings.js";
@@ -101,7 +101,8 @@ export function arbiterInstruction(profile: Profile, args: ArbiterInputs): strin
     args.snapshot,
     ...contextPrompt(args.context),
     "",
-    `Test files in this repository end in ${profile.testPaths.suffixes.join(", ")}${(profile.testPaths.directories ?? []).length > 0 ? ` or live under ${profile.testPaths.directories!.join(", ")}` : ""}; the regression runner is ${profile.runner.id}. ${profile.runner.testFieldHelp}.`,
+    `Test files in this repository end in ${profile.testPaths.suffixes.join(", ")}${(profile.testPaths.directories ?? []).length > 0 ? ` or live under ${profile.testPaths.directories!.join(", ")}` : ""}. A proof test's \`path\` is its file and its \`name\` the test as its runner selects it.`,
+    ...runnerGuidance(profile),
     ...proofTestRules(profile),
     "",
     ...RESULT,

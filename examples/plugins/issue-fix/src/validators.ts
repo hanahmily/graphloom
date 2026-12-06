@@ -147,6 +147,7 @@ export const reproduces: Validator = profiled((input, profile) => {
   const { record } = implementerRecord(input.evidence);
   if (record?.test === undefined) return inconclusive("no regression test is named");
   const testPath = (p: string) => isTestPath(profile, p);
+  if (profile.runner.select(record.test) === undefined) return failed(profile.runner.testProblems(record.test, testPath).join("; "));
   // A reverted-candidate retry, when present, is the authoritative RED
   // evidence: it exists only because the plain base checkout could not
   // even build the test alone (see graph.ts), so the base run's own
@@ -197,6 +198,7 @@ export const reproduces: Validator = profiled((input, profile) => {
 export const passes: Validator = profiled((input, profile) => {
   const { record } = implementerRecord(input.evidence);
   if (record?.test === undefined) return inconclusive("no regression test is named");
+  if (profile.runner.select(record.test) === undefined) return failed(profile.runner.testProblems(record.test, (p) => isTestPath(profile, p)).join("; "));
   const argv = profile.runner.argv(record.test);
   const green = latestCheckoutRun(input.evidence, COMMAND.regression, "candidate", input.candidateDigest, argv);
   if (green === undefined) return inconclusive(`no GREEN check of ${profile.runner.label(record.test)} ran on the current change`);
@@ -209,7 +211,7 @@ export const passes: Validator = profiled((input, profile) => {
   // cross-check; a reverted-candidate RED has none here, so this secondary
   // check is simply skipped then, same as when no RED has run at all.
   const red = latestCheckoutRun(input.evidence, COMMAND.regression, "base", input.candidateDigest, argv);
-  const missing = profile.runner.missingOnGreen(red !== undefined ? reportText(red) : undefined, reportText(green));
+  const missing = profile.runner.missingOnGreen(red !== undefined ? reportText(red) : undefined, reportText(green), record.test);
   if (missing.length > 0) return failed(`GREEN did not pass the spec that failed on the base: ${missing.join("; ")}`);
   const further = commandsFor(profile, "passes");
   for (const c of further) {

@@ -8,7 +8,7 @@ import { acceptanceItems } from "./acceptance.js";
 import { contextPrompt, type ContextDocument } from "./context.js";
 import { writeScopeFor } from "./decision-record.js";
 import type { Issue, IssueComment } from "./evidence.js";
-import { checkCommands, commandLabel, contextRefs, commandsFor, commandSummary, commandTier, enforcedProtectedPaths, finalCommands, issueRef, listAnd, testingGuidance, type CommandTier, type Profile, type ProfileCommand } from "./profile.js";
+import { checkCommands, commandLabel, contextRefs, commandsFor, commandSummary, commandTier, enforcedProtectedPaths, finalCommands, hasRunnerList, issueRef, listAnd, runnerGuidance, testingGuidance, type CommandTier, type Profile, type ProfileCommand } from "./profile.js";
 import { ISSUES_DIR, ISSUES_FILE, ISSUES_MARKDOWN } from "./issues.js";
 import { filesBlock } from "./fit-assignment.js";
 
@@ -78,7 +78,7 @@ export function planInstruction(profile: Profile, args: { issue: number; request
     "- summary: the root cause and the fix in at most five sentences; details go in the fields below.",
     CHANGE_FIELD,
     "- status: ready; blocked when a product decision or missing information stops the fix; cannot_reproduce when no failing test can be written from the sources. When not ready, include draftComment: a short issue comment asking the maintainers the question.",
-    `- test: the regression test to add. ${profile.runner.testFieldHelp}; expectedValueSource says where the expected value comes from, independent of the fix.`,
+    `- test: the regression test to add. ${testFieldHelp(profile)}; expectedValueSource says where the expected value comes from, independent of the fix.`,
     "- productionCaller: the production code path the fix changes.",
     "- decisions: each unclear point with tier, options, chosen (empty for product points) and basis.",
     `- ${profile.planning.reach}`,
@@ -97,11 +97,21 @@ function regeneratedNote(profile: Profile): string {
   return lines.length > 0 ? `, except what a check regenerates, which you may write by running it: ${lines.join("; ")}` : "";
 }
 
-/** The profile's planning notes and testing rules, as a block of the prompt; nothing when it has neither. */
+/** The profile's planning notes, testing rules and (when there are several) regression runners, as a block of the prompt; nothing when it has none. */
 function notes(profile: Profile): string[] {
   const list = profile.planning.notes ?? [];
   const testing = testingGuidance(profile);
-  return [...(list.length > 0 ? ["", `About ${profile.project}:`, ...list.map((n) => `- ${n}`)] : []), ...(testing.length > 0 ? ["", ...testing] : [])];
+  return [
+    ...(list.length > 0 ? ["", `About ${profile.project}:`, ...list.map((n) => `- ${n}`)] : []),
+    ...(testing.length > 0 ? ["", ...testing] : []),
+    ...(hasRunnerList(profile) ? ["", ...runnerGuidance(profile)] : []),
+  ];
+}
+
+/** How the planner fills `test`: the one runner's own help, or the runner list's. */
+function testFieldHelp(profile: Profile): string {
+  if (!hasRunnerList(profile)) return profile.runner.entries[0]!.kind.testFieldHelp;
+  return "Write it as the kind of test that shows the behaviour, under the runner that selects it (the regression runners above), and fill package, name and focus as that runner's entry says";
 }
 
 /** The plan went back to the planner: the code review's confirmed findings, after the supervisor re-entered Fix. */
