@@ -60,10 +60,11 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
     paths: ["examples/plugins/issue-fix/", REVIEW_KIT],
   },
   "hub-rehearsal": {
-    files: ["test/hub-rehearsal-shipped.full.test.ts"],
+    // One file per shipped graph (the shards split by file); `hub-rehearsal-shipped.ts` checks the list covers them all.
+    files: ["hello", "release", "issue-fix", "pr-design-review", "pr-review", "hub-janitor", "pr-maintain"].map((graph) => `test/hub-rehearsal-shipped.full.${graph}.test.ts`),
     paths: [
       // Every shipped graph's rehearsal entry and the scenario data beside it.
-      ...["hello", "release", "issue-fix", "pr-design-review", "pr-review", "hub-janitor"].map((plugin) => `examples/plugins/${plugin}/src/rehearsal*`),
+      ...["hello", "release", "issue-fix", "pr-design-review", "pr-review", "hub-janitor", "pr-maintain"].map((plugin) => `examples/plugins/${plugin}/src/rehearsal*`),
       "executors/github/src/rehearsal/",
       "executors/command/src/rehearsal/",
       "executors/hub-maintenance/src/rehearsal/",
@@ -71,6 +72,11 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
       "apps/graphloom/src/hub-rehearsal*",
       "packages/sdk/src/rehearsal*",
     ],
+  },
+  "pr-maintain": {
+    files: ["test/pr-maintain-e2e.test.ts"],
+    // pr-maintain vendors the review kit (the issue-fix profile's parser, its runners, the resolver), and pushes with the push executor.
+    paths: ["examples/plugins/pr-maintain/", REVIEW_KIT, "executors/github/src/push*"],
   },
   "hub-janitor": {
     files: ["test/hub-janitor-rehearsal.test.ts", "test/hub-janitor-loop.test.ts"],

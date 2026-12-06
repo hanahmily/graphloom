@@ -7,7 +7,13 @@ export {
   githubBinding,
   githubExecutorPackage,
   githubRehearsalModule,
+  GITHUB_GIT_URL_ENV,
+  GITHUB_PUSH_CREDENTIAL,
+  GITHUB_PUSH_EXECUTOR_IDS,
+  githubPushBinding,
+  githubPushExecutorPackage,
   type GitHubBindingOptions,
+  type GitHubPushBindingOptions,
 } from "./package.js";
 export {
   DEFAULT_GITHUB_API_URL,

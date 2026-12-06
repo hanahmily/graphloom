@@ -177,7 +177,7 @@ graphloom-<version>-linux-x64/
   packages/<each but testkit>/      # package.json + dist/ only (derived from the root workspaces)
   apps/graphloom/                  # package.json + dist/ only
   executors/{coding-agent,command,github,hub-maintenance}/   # complete source-repairable packages
-  examples/plugins/{hello,release,issue-fix,pr-design-review,pr-review,hub-janitor}/   # complete source-repairable bundles
+  examples/plugins/{hello,release,issue-fix,pr-design-review,pr-review,hub-janitor,pr-maintain}/   # complete source-repairable bundles
   examples/*.yaml  examples/README.md
   skills/<name>/SKILL.md           # agent skills `graphloom skills` installs (design-agent-skills.md §3)
 ```

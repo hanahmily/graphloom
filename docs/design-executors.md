@@ -168,7 +168,16 @@ described below, but not effects elsewhere on the machine.
   GitHub dropped a patch for size), `list-pull-commits`, `list-pull-reviews`,
   `list-pull-review-comments`, `list-check-runs` (for a commit sha), and
   `list-review-threads`, which uses GraphQL for resolution and outdated state and
-  pages with GraphQL's opaque cursors. GitHub caps a pull request at 3000 files
+  pages with GraphQL's opaque cursors. `list-pull-states` (0.5.0) lists a repository's open
+  pull requests oldest first in one GraphQL query per page of up to 100 (an optional
+  `base` branch filter, GraphQL cursors), each with its head branch, commit and
+  repository, whether it comes from a fork (`crossRepository`), its base branch and that branch's
+  commit (`baseSha`, GraphQL `baseRefOid`), author,
+  labels and draft flag, and GitHub's merge state: `mergeable` (`mergeable`,
+  `conflicting`, or `unknown` while GitHub computes it) and `mergeState`
+  (`mergeStateStatus` lower-cased: `behind` when branch protection requires an
+  up-to-date head it does not have, `dirty` on a conflict, `clean`, `blocked`, ...);
+  a loop that keeps pull requests current reads it. GitHub caps a pull request at 3000 files
   and 250 commits; a list that reaches its cap reports `limitReached` and is
   never `complete`, and a thread whose comments could not all be read is named in
   `incompleteThreads`. All are served by the rehearsal stand-in and
@@ -219,6 +228,57 @@ How the package behaves:
   a graph that asks for fixes on its own pull request should post a `COMMENT`
   review. The refusal is a definite failure: nothing is posted, and a retry
   fails the same way.
+
+**The push package.** `executors/github` also declares a second package,
+`githubPushExecutorPackage` (`@graphloom/executor-github/push`, entry `push.js`), with
+one executor, `graphloom.github/push-branch` (effect `write`). It runs `git`, which the
+sandboxed package may not (no child processes), so it declares `isolation:
+"unrestricted"`; its binding (`githubPushBinding`) always consents, and it has its own
+credential, `github-push`, which only the runner config's `github.pushTokenEnv` fills.
+The CLI runner serves it whenever `github` is configured, with the write effect granted
+only when that variable is set and non-empty, so a graph reads `effectGranted` and stops
+before a push it cannot make. The read token, the write token (`writeTokenEnv`) and the
+push token never cross: the main package never gets the push token and the push package
+never gets the others. A pull request's branch is often pushed with a token that may
+write repository contents ("Contents: read and write"), which posting a review does not
+need, so the grant is separate.
+
+`push-branch` takes `{ owner, repo, number, headRef, expectedHead, commit,
+idempotencyKey }` (both shas 40 hex; `headRef` a plain branch name, never starting with
+`-` or holding `..`) and moves the pull request's own head branch to `commit`, which
+must already be in the run's repository (`git cat-file -e` in the worktree):
+
+1. It reads the pull request with the push token and refuses (`failed`, outcome
+   `refused`, nothing pushed) a pull request that is not open or is merged, whose head
+   repository is gone, whose head branch is not `headRef`, and a `headRef` that is the
+   head repository's default branch, the pull request's base branch in the same
+   repository, or a protected branch. It pushes to the pull request's **head
+   repository** (`head.repo.full_name`), a fork included, never anywhere else.
+2. It reads the remote head (`git ls-remote`): already at `commit` is `ok`, outcome
+   `reconciled`; off `expectedHead` is `ok`, outcome `lease-lost`, with the
+   `remoteHead`, and nothing is pushed (a lost lease is a settled outcome, not a
+   failure: nothing changed on the remote, so the graph decides instead of a recovery
+   episode); a missing branch is refused.
+3. It pushes `git push --no-verify --porcelain --no-follow-tags --recurse-submodules=no
+   --force-with-lease=refs/heads/<headRef>:<expectedHead> <url> <commit>:refs/heads/<headRef>`
+   to `<git url>/<owner>/<name>.git`, where the git URL is `GRAPHLOOM_GITHUB_GIT_URL`
+   (non-secret configuration) or derived from the API URL (`api.github.com` →
+   `github.com`, a GitHub Enterprise `<host>/api/v3` → `<host>`). Git runs without a
+   shell, in the worktree, with hooks off (`core.hooksPath=/dev/null`, `--no-verify`), no
+   prompt, the variables that would point it elsewhere removed, at most 120 s (three
+   quarters of the job's clock when shorter), and the operator's credential helpers
+   replaced by one that prints the token from the child's environment
+   (`GRAPHLOOM_PUSH_TOKEN`): the token is never in argv or a URL, and the runner redacts
+   it from results.
+4. A failed push is reconciled by reading the remote head again: at `commit` is
+   `reconciled`; moved off the lease is `lease-lost`; still at `expectedHead` is a
+   definite `failed`, outcome `rejected`, with git's words; a read that fails too is
+   `failed`, outcome `ambiguous` ("a retry reads the remote head first"). A retry never
+   pushes blindly: step 2 settles what the earlier attempt did.
+
+Evidence: `{ github: { operation: "push-branch", outcome, pull, headRepository, headRef,
+expectedHead, commit, remoteHead?, gitError? } }`. The `--offline` stand-in declares
+`push-branch` like the other writes and fails it: a rehearsal never pushes.
 
 `@graphloom/executor-hub-maintenance` (`executors/hub-maintenance`) serves the
 [hub-janitor graph](design-hub-janitor.md) with eleven typed operations on the host

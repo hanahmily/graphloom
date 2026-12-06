@@ -214,8 +214,10 @@ export function managedObservation(state: DurableRunState): HubObservation {
   const base: HubObservation = { protocolVersion: 1, observedAt: new Date().toISOString(), stateRevision: state.stateRevision,
     progressRevision: state.receipts.length, status: state.status, continuation: observeContinuation(state),
     // A plugin-defined outcome of a success (`skipped`, say) and its result, bounded to fit the observation.
-    ...(state.status === "succeeded" && state.outcome !== undefined ? { outcome: { label: state.outcome.label, summary: boundedSummary(state.outcome.summary) } } : {}),
-    ...(approvals.length > 0 ? { approvals } : {}) };
+    ...(state.status === "succeeded" && state.outcome !== undefined ? { outcome: { label: state.outcome.label, summary: boundedSummary(state.outcome.summary), ...(state.outcome.nothingToDeliver === true ? { nothingToDeliver: true as const } : {}) } } : {}),
+    ...(approvals.length > 0 ? { approvals } : {}),
+    // The run's current base once a refresh moved it (docs/design-typescript-core.md §21): what its own commits sit on.
+    ...(state.runBase !== undefined && state.runBase.moves.length > 0 ? { runBase: state.runBase.commit } : {}) };
   // A succeeded run has no blocker, whatever its completion stop recorded (often "none").
   if (state.blocker === undefined || state.status === "succeeded") return base;
   // Bounded at a line boundary, never inside a command, within what the hub accepts of the whole observation.

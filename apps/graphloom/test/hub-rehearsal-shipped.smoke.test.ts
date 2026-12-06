@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 // One scenario per shipped graph, direct and through a temporary hub, and a rehearsal submission's --stop-at
-// (PR tier; the full tier runs every scenario: hub-rehearsal-shipped.full.test.ts).
+// (PR tier; the full tier runs every scenario: hub-rehearsal-shipped.full.<graph>.test.ts).
 
 import { readFile } from "node:fs/promises";
 import path from "node:path";

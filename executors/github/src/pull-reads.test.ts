@@ -397,3 +397,50 @@ describe("snapshot read input shapes", () => {
     expect(JSON.stringify(ok)).not.toContain(TOKEN);
   });
 });
+
+describe("list-pull-states", () => {
+  async function many(): Promise<FakeGitHub> {
+    const server = await startFakeGitHub({
+      pulls: [
+        { number: 9, title: "newer", state: "open", head: "fix/9", base: "main", body: "", author: "alice", headSha: "9".repeat(40), createdAt: "2026-09-03T00:00:00Z", mergeable: "CONFLICTING", mergeState: "DIRTY", labels: ["graphloom"] },
+        { number: 8, title: "older", state: "open", head: "fix/8", base: "main", body: "", author: "alice", headSha: "8".repeat(40), createdAt: "2026-09-01T00:00:00Z", mergeable: "MERGEABLE", mergeState: "BEHIND", maintainerCanModify: true },
+        { number: 10, title: "fork", state: "open", head: "bob:fix/10", base: "release", body: "", author: "bob", headRepository: "bob/demo", createdAt: "2026-09-02T00:00:00Z" },
+        { number: 11, title: "closed", state: "closed", head: "fix/11", base: "main", body: "" },
+      ],
+    });
+    cleanups.push(() => server.close());
+    return server;
+  }
+
+  it("lists the open pull requests oldest first with their merge state", async () => {
+    const server = await many();
+    const r = await run(server, "list-pull-states", { owner: "acme", repo: "demo" });
+    expect(r.status).toBe("ok");
+    const g = github(r);
+    expect(g.items.map((i: { number: number }) => i.number)).toEqual([8, 10, 9]);
+    expect(g.items[0]).toEqual({
+      number: 8, title: "older", author: "alice", draft: false, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-02T00:00:00Z", labels: [],
+      headRef: "fix/8", headSha: "8".repeat(40), headRepository: "acme/demo", crossRepository: false, baseRef: "main", baseSha: null,
+      mergeable: "mergeable", mergeState: "behind", maintainerCanModify: true,
+    });
+    expect(g.items[1]).toMatchObject({ headRef: "fix/10", headRepository: "bob/demo", crossRepository: true, mergeable: "unknown", mergeState: "unknown" });
+    expect(g.items[2]).toMatchObject({ mergeable: "conflicting", mergeState: "dirty", labels: ["graphloom"] });
+    expect(g.page).toMatchObject({ complete: true, nextCursor: null, pagesFetched: 1 });
+  });
+
+  it("filters by base branch and pages with GraphQL cursors", async () => {
+    const server = await many();
+    const first = await run(server, "list-pull-states", { owner: "acme", repo: "demo", base: "main", perPage: 1 });
+    expect(github(first).items.map((i: { number: number }) => i.number)).toEqual([8]);
+    expect(github(first).page.complete).toBe(false);
+    const rest = await run(server, "list-pull-states", { owner: "acme", repo: "demo", base: "main", perPage: 1, maxPages: 5, cursor: github(first).page.nextCursor });
+    expect(github(rest).items.map((i: { number: number }) => i.number)).toEqual([9]);
+    expect(github(rest).page.complete).toBe(true);
+  });
+
+  it("refuses a base that is not a branch name", async () => {
+    const server = await many();
+    expect((await run(server, "list-pull-states", { owner: "acme", repo: "demo", base: "a..b" })).status).toBe("failed");
+    expect((await run(server, "list-pull-states", { owner: "acme", repo: "demo", cursor: "has space" })).status).toBe("failed");
+  });
+});

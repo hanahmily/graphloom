@@ -215,7 +215,7 @@ Status also reports the hub process's **environment**, which its runs inherit
 runner config's `claude.command`/`codex.command` or `GRAPHLOOM_CLAUDE_BIN`/
 `GRAPHLOOM_CODEX_BIN` when set; an enabled supervisor harness's own
 `claude.command`/`codex.command` is looked up separately), and whether the
-runner config's `github.tokenEnv` and `github.writeTokenEnv` variables and `CLAUDE_CONFIG_DIR`
+runner config's `github.tokenEnv`, `github.writeTokenEnv` and `github.pushTokenEnv` variables and `CLAUDE_CONFIG_DIR`
 and `CODEX_HOME` are set: names and `set`/`unset` only, never a value but
 `PATH`. A `Warning:` line names each CLI a configured harness needs (the runner
 config's or the supervisor config's enabled harnesses; `git` for every run)
@@ -426,7 +426,8 @@ waits an hour still starts from what was fetched when it was captured.
 `remote`, `branch`, `fetchedAt` or `requested` or `note`); `hub inspect`'s
 overview shows a `Base:` line (`3f1c9e2a7b10 (origin/main, fetched
 2026-12-05T10:00:00.000Z)`); a run's success event names `baseCommit` in its
-`git log` command as before.
+`git log` command as before, or the run's current base once a refresh moved it
+(§8.1).
 
 **Failure.** A fetch that fails refuses the submission (and blocks a loop's
 start, whose intent recovery settles as for any failed start), naming the
@@ -1414,8 +1415,8 @@ controller revision when present. The hub records:
 | Type | Severity | When | `next` |
 | --- | --- | --- | --- |
 | `submission.blocked` | attention | A submission becomes blocked, or its blocker changes while blocked: a question, an approval, a recheck, a refused launch, spent retries | `hub inspect`, then, for each approval the run's observation lists as pending (`approvals`, which the event carries too: id, description, each input's name, pattern, description and required flag), the approve and decline commands built from its declaration (`--input <name>=<pattern>`, an optional input in brackets); then the other resume commands the blocker names (`graphloom hub resume <s> --answer <q> --text "<answer>"`, `--recheck`, `--reconciled`; a plain `graphloom resume <run>` is shown as the hub's resume), else `hub logs` and `hub resume` |
-| `submission.succeeded` | attention | A plain success of a task with a repository, not a rehearsal: a branch to deliver | `graphloom inspect <run>`, `git -C <repo> log --oneline <base>..graphloom/<run>`, `graphloom hub archive <s>` |
-| `submission.succeeded` | info | A success that leaves nothing to deliver: its outcome is `skipped` (`outcome: "skipped"`), its graph has no repository (such as the hub-janitor loop's), or it is a rehearsal. Failed, canceled and blocked stay attention for every graph | `hub inspect`, `hub archive` |
+| `submission.succeeded` | attention | A plain success of a task with a repository, not a rehearsal: a branch to deliver. `<base>` is the run's current base when a refresh moved it (the observation's `runBase`, core §21), else the captured `baseCommit`, so the log lists only the run's own commits | `graphloom inspect <run>`, `git -C <repo> log --oneline <base>..graphloom/<run>`, `graphloom hub archive <s>` |
+| `submission.succeeded` | info | A success that leaves nothing to deliver: its outcome is `skipped` (`outcome: "skipped"`), its completing stop said so (`StopSpec.nothingToDeliver`, carried as the outcome's `nothingToDeliver`, such as pr-maintain's `pushed`; the message ends "nothing to deliver"), its graph has no repository (such as the hub-janitor loop's), or it is a rehearsal. Failed, canceled and blocked stay attention for every graph | `hub inspect`, `hub archive` |
 | `submission.failed`, `submission.canceled` | attention | The submission ended so | `hub inspect`, `hub logs`, `hub archive` |
 | `submission.memory-killed` | attention | Its latest launch was OOM-killed (§6.2), whatever the hub does next (an automatic retry is `waiting`) | `hub inspect`, `hub status`, and `hub resume` when blocked |
 | `submission.moved` | info | Any other observed change: queued, starting, running, a new progress or controller revision, waiting, paused | none |
@@ -1565,7 +1566,7 @@ a run. Any process of the run sees them, command jobs included.
 
 The loop evaluator child (§6.2) gets the same environment, so the read token a loop's
 reads use comes from the service environment too, but without the variable the runner
-config's `github.writeTokenEnv` names (the evaluator never writes) and without the hub's
+config's `github.writeTokenEnv` and `github.pushTokenEnv` name (the evaluator never writes) and without the hub's
 socket and state variables above.
 
 A systemd user service reads no shell profile. Its runs inherit the unit's
@@ -1602,7 +1603,8 @@ its memory limits; below), under
   file) with the runner config's `github.tokenEnv` (the hub config's
   `runnerConfig`, else the default runner config): from that variable in the
   caller's environment, else `gh auth token`. The write token is opt-in:
-  `--write-token` adds `github.writeTokenEnv` the same way. A secret is never
+  `--write-token` adds `github.writeTokenEnv` the same way, and `--push-token`
+  adds `github.pushTokenEnv` (the push executor's own token). A secret is never
   captured anywhere but this file, and never printed.
 - Without `--write` the drop-ins are printed and nothing is written; with it,
   the token file and the drop-ins are written (mode 0600). Either way only

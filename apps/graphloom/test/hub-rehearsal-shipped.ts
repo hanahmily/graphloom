@@ -5,7 +5,9 @@
  * The shared suite of hub-rehearsal-shipped.<tier>.test.ts: each shipped graph's scenarios rehearsed directly
  * (`graphloom rehearse --offline`) and as hub rehearsal submissions with the same settings on a temporary hub, whose
  * recorded verdicts must equal the direct ones, every one of them ready (docs/design-run-hub.md §12.3,
- * docs/design-graph-rehearsal.md §4.6). The PR tier runs one scenario per graph, the full tier every scenario.
+ * docs/design-graph-rehearsal.md §4.6). The PR tier runs one scenario per graph, the full tier every scenario, in one
+ * file per graph (hub-rehearsal-shipped.full.<graph>.test.ts), so the vitest shards share them: every scenario of every
+ * graph in one file took about 20 minutes, more than a shard's whole job allows beside the other groups.
  */
 import { readdir, rm } from "node:fs/promises";
 import path from "node:path";
@@ -69,7 +71,7 @@ async function answerDirect(task: ShippedTask, scenario: string, flags: string[]
 }
 
 /** Registers one test per shipped graph that compares the direct and hub verdicts of the scenarios `select` picks. */
-export function shippedHubSuite(select: (graph: ShippedGraph, scenarios: string[]) => string[], timeoutMs: number): void {
+export function shippedHubSuite(select: (graph: ShippedGraph, scenarios: string[]) => string[], timeoutMs: number, graphs: readonly ShippedGraph[] = SHIPPED_GRAPHS): void {
   const { startHub, waitForState } = useTestHubs();
   let scope: TestScope | undefined;
   afterEach(async () => {
@@ -78,7 +80,7 @@ export function shippedHubSuite(select: (graph: ShippedGraph, scenarios: string[
   });
 
   describe("shipped graphs' rehearsal scenarios through the hub, offline", () => {
-    for (const graph of SHIPPED_GRAPHS) {
+    for (const graph of graphs) {
       // The Go graphs' tasks are Go modules; their environment checks need the toolchain.
       const needsGo = graph !== "hello" && graph !== "release" && graph !== "hub-janitor";
       it.skipIf(needsGo && GO === undefined)(`${graph}: every scenario is ready, and a hub rehearsal submission records the direct verdict`, { timeout: timeoutMs }, async () => {

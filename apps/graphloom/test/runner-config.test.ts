@@ -37,6 +37,10 @@ describe("operator runner configuration", () => {
     expect(parseRunnerConfig({ harness: "claude-code", allowUnrestricted: true, github: { tokenEnv: "GITHUB_TOKEN", writeTokenEnv: "GRAPHLOOM_GITHUB_WRITE_TOKEN" } }).github).toEqual({ tokenEnv: "GITHUB_TOKEN", writeTokenEnv: "GRAPHLOOM_GITHUB_WRITE_TOKEN" });
   });
 
+  it("accepts github.pushTokenEnv: the variable whose token only the push executor gets", () => {
+    expect(parseRunnerConfig({ harness: "claude-code", allowUnrestricted: true, github: { tokenEnv: "GITHUB_TOKEN", pushTokenEnv: "GRAPHLOOM_GITHUB_PUSH_TOKEN" } }).github).toEqual({ tokenEnv: "GITHUB_TOKEN", pushTokenEnv: "GRAPHLOOM_GITHUB_PUSH_TOKEN" });
+  });
+
   it("accepts confinement.exposeHostSockets from docker, hub and bus only, and exposes nothing by default", () => {
     const base = { harness: "claude-code", allowUnrestricted: true };
     expect(parseRunnerConfig(base).confinement).toBeUndefined();
@@ -129,6 +133,7 @@ describe("operator runner configuration", () => {
     { harness: "claude-code", allowUnrestricted: true, github: { token: "secret" } },
     { harness: "claude-code", allowUnrestricted: true, github: { tokenEnv: "not a name" } },
     { harness: "claude-code", allowUnrestricted: true, github: { writeTokenEnv: "not a name" } },
+    { harness: "claude-code", allowUnrestricted: true, github: { pushTokenEnv: "not a name" } },
     { harness: "claude-code", allowUnrestricted: true, command: { timeoutMs: 0 } },
     { harness: "pi", allowUnrestricted: true, apiKey: "secret" },
     { harness: "pi", allowUnrestricted: true, pi: { apiKey: "secret" } },

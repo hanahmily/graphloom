@@ -52,7 +52,7 @@ export const HUB_USAGE = [
 /** One paragraph per command for `graphloom hub <command> --help`. */
 const HUB_HELP: Record<string, string> = {
   serve: "Runs the hub in the foreground (normally under the systemd user service).",
-  service: "Prints a systemd user unit for the hub; installs nothing. Its ExecStart is the install's launcher\n(<home>/current/bin/graphloom hub serve), so a hub start runs the installed current version.\n--refresh (graphloom upgrade runs it when a hub unit is installed) migrates a unit pinned to versions/<v>/\nto the launcher, reloads systemd and restarts the hub on this version: now when no launch runs, else once\nthe running ones finish (it starts no new launch meanwhile); it prints the command when systemd is not\nreachable, then the new version's hub doctor. It never captures the environment again.\n--capture-env prints the drop-in graphloom-hub.service.d/environment.conf instead: PATH, Go's variables,\nCLAUDE_CONFIG_DIR, CODEX_HOME, LANG, LC_ALL, the proxies and GraphLoom's own non-secret settings\n(GRAPHLOOM_DISABLE_AUTOUPDATE, the harness CLIs and models, ...) from a clean login shell of $SHELL.\n--token-env-file <file> prints the drop-in tokens.conf (EnvironmentFile=-<file>); the file holds the runner\nconfig's github.tokenEnv, from that variable or gh auth token, owner-only (0600); --write-token adds\ngithub.writeTokenEnv. --limits prints the drop-in 10-limits.conf: the service's MemoryHigh/MemoryMax, from\nhub.json serviceMemoryHigh/serviceMemoryMax, else launchMemoryHigh/launchMemoryMax x maxConcurrentRuns + 1 GiB;\na systemctl --user set-property value (user.control) takes precedence over it.\n--write writes the drop-ins (and the token file) instead; nothing is written without it.\nOnly names are printed, never a token. Re-run after a shell profile, toolchain or gh auth change.",
+  service: "Prints a systemd user unit for the hub; installs nothing. Its ExecStart is the install's launcher\n(<home>/current/bin/graphloom hub serve), so a hub start runs the installed current version.\n--refresh (graphloom upgrade runs it when a hub unit is installed) migrates a unit pinned to versions/<v>/\nto the launcher, reloads systemd and restarts the hub on this version: now when no launch runs, else once\nthe running ones finish (it starts no new launch meanwhile); it prints the command when systemd is not\nreachable, then the new version's hub doctor. It never captures the environment again.\n--capture-env prints the drop-in graphloom-hub.service.d/environment.conf instead: PATH, Go's variables,\nCLAUDE_CONFIG_DIR, CODEX_HOME, LANG, LC_ALL, the proxies and GraphLoom's own non-secret settings\n(GRAPHLOOM_DISABLE_AUTOUPDATE, the harness CLIs and models, ...) from a clean login shell of $SHELL.\n--token-env-file <file> prints the drop-in tokens.conf (EnvironmentFile=-<file>); the file holds the runner\nconfig's github.tokenEnv, from that variable or gh auth token, owner-only (0600); --write-token adds\ngithub.writeTokenEnv, --push-token github.pushTokenEnv.\n--limits prints the drop-in 10-limits.conf: the service's MemoryHigh/MemoryMax, from\nhub.json serviceMemoryHigh/serviceMemoryMax, else launchMemoryHigh/launchMemoryMax x maxConcurrentRuns + 1 GiB;\na systemctl --user set-property value (user.control) takes precedence over it.\n--write writes the drop-ins (and the token file) instead; nothing is written without it.\nOnly names are printed, never a token. Re-run after a shell profile, toolchain or gh auth change.",
   doctor: "Runs graphloom doctor's checks (with --task, the task's too) inside the running hub's environment:\nwhat its runs find, not what your shell has. Exit 0 no check failed, 1 one did or the hub is unreachable.",
   status: "Reports whether the hub is reachable and healthy: id, socket, version, limit, slot and state counts, faults,\nand its environment (PATH head, where the agent CLIs resolve, which token variables are set; names only).\nExit 0 healthy, 1 unreachable, 3 faulted or shutting down.",
   submit: "Submits a task to the queue; the same --key and task return the same submission.\nFirst the hub runs the doctor for the task in its own environment (preflight): a failing check refuses\nthe submission with its fix, warnings do not; a rehearsal needs only the host checks, the plugin and,\nwith --commands run, the task's environment checks. A pass is reused for 5 minutes. --no-preflight skips it.\n--rehearsal makes a rehearsal submission: queued, launched, contained, continued and stopped like any other,\nbut its run runs on graphloom rehearse's stand-ins (scripted agents and supervisor, stubbed commands,\nno provider calls). --scenario names the bundle's scenario (default happy), --commands stub|run,\n--offline and --stop-at <stage> are rehearse's (under --stop-at the verdict is the stop's); all need\n--rehearsal. Its key is scoped apart from real submissions';\nhub resume continues it as a rehearsal, and hub list/inspect show its verdict once recorded.\n--subject names what the run works on, as an opaque string (a loop uses its candidate's key, such as\ngithub:owner/repo#12; at most 256 bytes, no control character): the hub refuses a second submission of a\nsubject while one is live (queued, starting, running, exiting, stopping, waiting, paused or blocked) or\nsucceeded and not archived, naming it; a failed, canceled or archived one releases it. --force-subject\nsubmits anyway. Without --subject nothing is inferred and no lock applies.\nThe run starts from the repository remote's default branch, fetched now (a failed fetch refuses the\nsubmission, naming the remote); baseSource: local in the task keeps the clone's checked-out HEAD, base: <commit>\npins that commit, and a rehearsal starts from HEAD unless its task says baseSource: remote.",
@@ -74,7 +74,7 @@ const PANELS: MonitorPanelKind[] = ["overview", "topology", "stages", "jobs", "a
 const FORMATS: MonitorFormat[] = ["text", "ansi", "markdown", "json"];
 const RENDERERS: ChatRenderer[] = ["auto", "plain", "katex"];
 const valueFlags = ["until", "timeout", "subject", "before", "task", "token-env-file", "config", "socket", "key", "format", "chat-renderer", "job", "attempt", "stage", "cursor", "page-size", "width", "since", "until", "graph", "repo", "grep", "limit", "stream", "launch", "command-id", "approve", "decline", "answer", "text", "recheck", "reason", "supervisor", "automatic", "max-automatic-resumes", "max-elapsed-ms", "base-delay-ms", "max-delay-ms", "scenario", "commands", "stop-at"];
-const booleanFlags = ["all", "done", "ack-all", "force-subject", "refresh", "no-preflight", "limits", "capture-env", "write-token", "write", "json", "plain", "once", "follow", "reconciled", "upgrade", "update-plugin", "update-executors", "follow-current", "renew", "archived", "rehearsal", "offline", "force", "dry-run", "help"];
+const booleanFlags = ["all", "done", "ack-all", "force-subject", "refresh", "no-preflight", "limits", "capture-env", "write-token", "push-token", "write", "json", "plain", "once", "follow", "reconciled", "upgrade", "update-plugin", "update-executors", "follow-current", "renew", "archived", "rehearsal", "offline", "force", "dry-run", "help"];
 const repeatable = ["panel", "input", "state", "toolchain", "loop", "submission", "ack"];
 
 export async function hubCommand(args: string[]): Promise<number> {
@@ -96,7 +96,7 @@ export async function hubCommand(args: string[]): Promise<number> {
     return command || yes("help") ? 0 : 2;
   }
   const allowed: Record<string, string[]> = {
-    serve: ["config", "socket"], service: ["config", "capture-env", "token-env-file", "write-token", "limits", "write", "refresh"], doctor: ["task", "json", "socket"], submit: ["key", "subject", "force-subject", "socket", "no-preflight", "rehearsal", "scenario", "commands", "offline", "stop-at"], status: ["json", "socket"], limit: ["socket"],
+    serve: ["config", "socket"], service: ["config", "capture-env", "token-env-file", "write-token", "push-token", "limits", "write", "refresh"], doctor: ["task", "json", "socket"], submit: ["key", "subject", "force-subject", "socket", "no-preflight", "rehearsal", "scenario", "commands", "offline", "stop-at"], status: ["json", "socket"], limit: ["socket"],
     list: ["json", "socket", "state", "graph", "repo", "key", "since", "until", "grep", "limit", "archived"],
     pause: ["command-id", "socket"], cancel: ["command-id", "socket"], archive: ["command-id", "socket"],
     purge: ["socket", "json", "archived", "before", "state", "graph", "repo", "key", "since", "until", "grep", "rehearsal", "force", "dry-run"],
@@ -148,16 +148,17 @@ export async function hubCommand(args: string[]): Promise<number> {
   }
   if (command === "service") {
     if (yes("refresh")) {
-      if (["capture-env", "token-env-file", "write-token", "limits", "write", "config"].some((name) => values[name] !== undefined)) throw new Error("--refresh takes no other flag: it reads the hub config from the installed unit");
+      if (["capture-env", "token-env-file", "write-token", "push-token", "limits", "write", "config"].some((name) => values[name] !== undefined)) throw new Error("--refresh takes no other flag: it reads the hub config from the installed unit");
       await refreshHubService();
       return 0;
     }
     if (!yes("capture-env") && flag("token-env-file") === undefined && !yes("limits")) {
+      if (yes("push-token")) throw new Error("--push-token needs --token-env-file");
       if (yes("write") || yes("write-token")) throw new Error("--write and --write-token need --capture-env, --token-env-file or --limits");
       console.log(hubServiceUnit(path.resolve(flag("config") ?? hubPaths().config)));
       return 0;
     }
-    return hubServiceEnvironment({ config: flag("config"), capture: yes("capture-env"), tokenEnvFile: flag("token-env-file"), writeToken: yes("write-token"), limits: yes("limits"), write: yes("write") });
+    return hubServiceEnvironment({ config: flag("config"), capture: yes("capture-env"), tokenEnvFile: flag("token-env-file"), writeToken: yes("write-token"), pushToken: yes("push-token"), limits: yes("limits"), write: yes("write") });
   }
   if (command === "doctor") {
     const task = flag("task");
@@ -553,7 +554,7 @@ function environmentLines(env: HubEnvironmentSummary): string[] {
   ];
 }
 
-interface ServiceEnvironmentOptions { config: string | undefined; capture: boolean; tokenEnvFile: string | undefined; writeToken: boolean; limits?: boolean; write: boolean; }
+interface ServiceEnvironmentOptions { config: string | undefined; capture: boolean; tokenEnvFile: string | undefined; writeToken: boolean; pushToken?: boolean; limits?: boolean; write: boolean; }
 
 /**
  * The token variables any runner config the hub's runs may read names: the hub
@@ -571,7 +572,7 @@ async function tokenNames(configFile: string | undefined, captured: CapturedEnvi
     const service: NodeJS.ProcessEnv = forRuns !== undefined ? { ...withoutOverride, GRAPHLOOM_RUNNER_CONFIG: forRuns } : withoutOverride;
     for (const env of [service, process.env]) {
       const runner = await loadRunnerConfig(env);
-      for (const name of [runner?.github?.tokenEnv, runner?.github?.writeTokenEnv]) if (name) names.add(name);
+      for (const name of [runner?.github?.tokenEnv, runner?.github?.writeTokenEnv, runner?.github?.pushTokenEnv]) if (name) names.add(name);
     }
   } catch {
     return undefined;
@@ -596,6 +597,7 @@ function withoutTokens(captured: CapturedEnvironment, tokens: Set<string> | unde
  */
 async function hubServiceEnvironment(options: ServiceEnvironmentOptions): Promise<number> {
   if (options.writeToken && options.tokenEnvFile === undefined) throw new Error("--write-token needs --token-env-file");
+  if (options.pushToken && options.tokenEnvFile === undefined) throw new Error("--push-token needs --token-env-file");
   const note = (line: string) => console.error(line);
   let captured: CapturedEnvironment | undefined;
   const shell = process.env.SHELL || "/bin/sh";
@@ -612,8 +614,9 @@ async function hubServiceEnvironment(options: ServiceEnvironmentOptions): Promis
     tokenFile = path.resolve(options.tokenEnvFile);
     const hubConfig = await loadHubConfig(options.config);
     const runner = await loadRunnerConfig(hubConfig.runnerConfig !== undefined ? { ...process.env, GRAPHLOOM_RUNNER_CONFIG: hubConfig.runnerConfig } : process.env);
-    const names = [runner?.github?.tokenEnv, ...(options.writeToken ? [runner?.github?.writeTokenEnv] : [])].filter((name): name is string => Boolean(name));
+    const names = [runner?.github?.tokenEnv, ...(options.writeToken ? [runner?.github?.writeTokenEnv] : []), ...(options.pushToken ? [runner?.github?.pushTokenEnv] : [])].filter((name): name is string => Boolean(name));
     if (options.writeToken && !runner?.github?.writeTokenEnv) throw new Error("--write-token, but the runner config names no github.writeTokenEnv");
+    if (options.pushToken && !runner?.github?.pushTokenEnv) throw new Error("--push-token, but the runner config names no github.pushTokenEnv");
     if (names.length === 0) throw new Error("the runner config names no github.tokenEnv: no token to put in --token-env-file");
     let ghToken: string | undefined;
     for (const name of [...new Set(names)]) {
@@ -624,6 +627,7 @@ async function hubServiceEnvironment(options: ServiceEnvironmentOptions): Promis
       tokens.push([name, ghToken]); note(`token env file: ${name} from gh auth token`);
     }
     if (!options.writeToken && runner?.github?.writeTokenEnv) note(`token env file: ${runner.github.writeTokenEnv} (github.writeTokenEnv) left out; --write-token adds it`);
+    if (!options.pushToken && runner?.github?.pushTokenEnv) note(`token env file: ${runner.github.pushTokenEnv} (github.pushTokenEnv) left out; --push-token adds it`);
   }
   // Separate drop-ins, so capturing again never drops the token file or the limits, and the reverse.
   const dropIns: Array<[string, string]> = [

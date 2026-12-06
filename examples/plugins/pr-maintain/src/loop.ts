@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+/**
+ * Which open pull requests a loop keeps current (docs/design-pr-maintain.md §8), as the hook protocol's pure, multi-round
+ * `loopCandidates` (design-loop.md §14). The profile's `graphs["pr-maintain"].loop` names the author the issue-fix runs'
+ * pull requests are opened as (and optionally a base branch, labels and a head-branch prefix); one read lists the open
+ * pull requests of the issue-fix profile's `project` with GitHub's merge state, and a pull request is a candidate when
+ * that state says it needs its head brought up: `behind` (or `blocked`, which GitHub reports for one waiting on a review
+ * or a check whether or not it is also behind; Inspect ends such a run cheaply when it is not) or conflicting. With
+ * `when: "conflicting"` (a merge queue) only a conflicting one is.
+ *
+ * The subject is the pull request at its head commit, `github:<owner>/<repo>#<N>@<12-hex>`: the loop starts at most one
+ * run per key, so a pull request is maintained once per head. A push gives it a new head, and the next time the base
+ * moves it is a new subject; a run that stopped for the operator holds only its own head's subject. A `blocked` one's
+ * subject also names its base's head (`@<head>-<base>`), since its run may end up to date without a new head.
+ */
+import type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopReadResult, LoopSkipped } from "@graphloom/sdk";
+import { LIST_PULL_STATES } from "./constants.js";
+import { parseMaintainProfile, ProfileError, type Profile } from "./profile.js";
+
+const PER_PAGE = 100;
+/** Pages one read lists; more open pull requests than this are refused, never cut (the oldest would be dropped). */
+const MAX_PAGES = 3;
+const MAX_CANDIDATES = 500;
+const REASON_CHARS = 512;
+
+interface PullState {
+  number: number;
+  author: string | null;
+  draft: boolean;
+  labels: string[];
+  headRef: string;
+  headSha: string;
+  headRepository: string | null;
+  crossRepository: boolean;
+  baseRef: string;
+  baseSha: string | null;
+  mergeable: string;
+  mergeState: string;
+}
+
+const clean = (text: string): string => text.replace(/[\r\n\0]+/g, " ").slice(0, 300);
+
+export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply {
+  let profile: Profile;
+  try {
+    profile = parseMaintainProfile(input.profile);
+  } catch (err) {
+    if (err instanceof ProfileError) return { refused: clean(err.message) };
+    throw err;
+  }
+  const loop = profile.maintain.loop;
+  if (loop === undefined) return { refused: `profile ${clean(profile.fix.name)} has no graphs["pr-maintain"].loop: name the author the pull requests are opened as, { "author": "<login>" }` };
+  if (input.round === 0) {
+    return { reads: [{ id: "pulls", executor: LIST_PULL_STATES, input: { owner: profile.owner, repo: profile.repo, perPage: PER_PAGE, maxPages: MAX_PAGES, ...(loop.base !== undefined ? { base: loop.base } : {}) } }] };
+  }
+  const listed = listing(input.results);
+  if (!listed.complete) return { refused: `more than ${PER_PAGE * MAX_PAGES} open pull requests in ${profile.owner}/${profile.repo}; graphs["pr-maintain"].loop.base narrows the listing` };
+  return select(profile, listed.items);
+}
+
+function listing(results: LoopReadResult[]): { items: PullState[]; complete: boolean } {
+  const result = results.find((r) => r.id === "pulls");
+  if (result === undefined || results.length !== 1) throw new Error(`expected the one pull request listing, got ${results.length} result(s)`);
+  if (!result.ok) throw new Error(`listing pull requests failed: ${(result.error ?? "no reason given").slice(0, 300)}`);
+  const payload = result.output as { github?: unknown } | undefined;
+  const output = (payload !== undefined && payload !== null && typeof payload === "object" && "github" in payload ? payload.github : payload) as { items?: unknown; page?: { complete?: unknown } } | undefined;
+  if (output === undefined || output === null || typeof output !== "object" || !Array.isArray(output.items) || typeof output.page?.complete !== "boolean") throw new Error("listing pull requests returned no items and page");
+  const items: PullState[] = [];
+  for (const raw of output.items as Record<string, unknown>[]) {
+    if (raw === null || typeof raw !== "object" || !Number.isSafeInteger(raw.number) || typeof raw.headSha !== "string" || !/^[0-9a-f]{40,64}$/.test(raw.headSha)) continue;
+    items.push({
+      number: raw.number as number,
+      author: typeof raw.author === "string" ? raw.author : null,
+      draft: raw.draft === true,
+      labels: Array.isArray(raw.labels) ? raw.labels.filter((l): l is string => typeof l === "string") : [],
+      headRef: typeof raw.headRef === "string" ? raw.headRef : "",
+      headSha: raw.headSha,
+      headRepository: typeof raw.headRepository === "string" ? raw.headRepository : null,
+      crossRepository: raw.crossRepository === true,
+      baseRef: typeof raw.baseRef === "string" ? raw.baseRef : "",
+      baseSha: typeof raw.baseSha === "string" && /^[0-9a-f]{40,64}$/.test(raw.baseSha) ? raw.baseSha : null,
+      mergeable: typeof raw.mergeable === "string" ? raw.mergeable : "unknown",
+      mergeState: typeof raw.mergeState === "string" ? raw.mergeState : "unknown",
+    });
+  }
+  return { items, complete: output.page.complete };
+}
+
+/** The candidates in the listing's order (oldest first), and the pull requests of the author the loop looked at and does not start, with why. */
+function select(profile: Profile, items: PullState[]): LoopCandidatesReply {
+  const loop = profile.maintain.loop!;
+  const any = (loop.labels?.any ?? []).map((l) => l.toLowerCase());
+  const none = new Set((loop.labels?.none ?? []).map((l) => l.toLowerCase()));
+  const candidates: LoopCandidate[] = [];
+  const skipped: LoopSkipped[] = [];
+  const seen = new Set<number>();
+  for (const p of items) {
+    if (seen.has(p.number)) continue;
+    seen.add(p.number);
+    // Only the author's pull requests are the loop's to look at; the others are not mentioned.
+    if (p.author === null || p.author.toLowerCase() !== loop.author.toLowerCase()) continue;
+    const labels = p.labels.map((l) => l.toLowerCase());
+    if (any.length > 0 && !labels.some((l) => any.includes(l))) continue;
+    if (labels.some((l) => none.has(l))) continue;
+    if (loop.headPrefix !== undefined && !p.headRef.startsWith(loop.headPrefix)) continue;
+    const ref = `${profile.owner}/${profile.repo}#${p.number}`;
+    // A `blocked` one may well be up to date, and its run then ends without a push, keeping its head: its subject also
+    // names the base's head, so the same head is looked at again once the base moves.
+    const blockedOnly = p.mergeState === "blocked" && p.mergeable !== "conflicting";
+    const key = `github:${ref}@${p.headSha.slice(0, 12)}${blockedOnly && p.baseSha !== null ? `-${p.baseSha.slice(0, 12)}` : ""}`;
+    const skip = (reason: string): void => {
+      if (skipped.length < MAX_CANDIDATES) skipped.push({ key, reason: reason.length <= REASON_CHARS ? reason : `${reason.slice(0, REASON_CHARS - 3)}...` });
+    };
+    if (p.draft && loop.drafts !== true) { skip("draft: the loop keeps drafts only with graphs[\"pr-maintain\"].loop.drafts"); continue; }
+    if (p.crossRepository) { skip(`its head is in ${p.headRepository ?? "a deleted fork"}, which the loop does not fetch: write the task with graphloom task new pr-maintain ${ref}`); continue; }
+    const conflicting = p.mergeable === "conflicting" || p.mergeState === "dirty";
+    const behind = p.mergeState === "behind" || p.mergeState === "blocked";
+    if (!conflicting && (p.mergeable === "unknown" || p.mergeState === "unknown")) { skip("GitHub is still computing whether it merges: read again next tick"); continue; }
+    if (!conflicting && !behind) { skip(`up to date (GitHub: ${p.mergeState})`); continue; }
+    if (!conflicting && profile.maintain.when === "conflicting") { skip(`${p.mergeState} without a conflict, and the profile keeps pull requests current only when they conflict (when: conflicting)`); continue; }
+    if (candidates.length < MAX_CANDIDATES) candidates.push({ key, taskArgs: [`${ref} at ${p.headSha}`] });
+  }
+  return skipped.length > 0 ? { candidates, skipped } : { candidates };
+}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -77,8 +77,14 @@ describe("CLI test tiers", () => {
     expect(withGroups.filter((f) => !pr.includes(f))).toEqual([...FULL_TIER_GROUPS.session!.files, ...FULL_TIER_GROUPS["issue-fix"]!.files].sort());
   });
 
+  it("rehearses every shipped graph's scenarios in a full-tier file of its own", () => {
+    const shipped = /SHIPPED_GRAPHS = \[([^\]]*)\]/.exec(readFileSync(path.join(app, "test", "shipped-rehearsals.ts"), "utf8"))![1]!.match(/"[^"]+"/g)!.map((g) => g.slice(1, -1));
+    expect(FULL_TIER_GROUPS["hub-rehearsal"]!.files.sort()).toEqual(shipped.map((g) => `test/hub-rehearsal-shipped.full.${g}.test.ts`).sort());
+  });
+
   it("picks the groups a change touches", () => {
-    expect(groupsFor(["examples/plugins/review-kit/src/ledger.ts"])).toEqual(["pr-design-review", "pr-review", "issue-fix"]);
+    expect(groupsFor(["examples/plugins/review-kit/src/ledger.ts"])).toEqual(["pr-design-review", "pr-review", "issue-fix", "pr-maintain"]);
+    expect(groupsFor(["executors/github/src/push.ts"])).toEqual(["pr-maintain"]);
     expect(groupsFor(["examples/plugins/pr-design-review/src/graph.ts"])).toEqual(["pr-design-review"]);
     expect(groupsFor(["examples/plugins/pr-review/src/graph.ts"])).toEqual(["pr-review"]);
     expect(groupsFor(["examples/plugins/issue-fix/profiles/banyandb.json"])).toEqual(["issue-fix"]);

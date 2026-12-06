@@ -321,6 +321,17 @@ describe("configured CLI runner", () => {
     // An unset write variable grants nothing.
     const unset = createCliRunner(parseRunnerConfig({ ...base, github: { tokenEnv: "GL_TEST_GITHUB_TOKEN", writeTokenEnv: "GL_TEST_GITHUB_WRITE" } }), { GL_TEST_GITHUB_TOKEN: "t0ken" });
     expect(grant(await unset.describeExecutors!())).toMatchObject({ effectGranted: false });
+
+    // The push executor is served beside them, its write granted by pushTokenEnv alone: never by the write token.
+    const push = (list: typeof described) => list.find((e) => e.id === "graphloom.github/push-branch");
+    expect(push(described)).toMatchObject({ effect: "write", effectGranted: false });
+    expect(push(await writable.describeExecutors!())).toMatchObject({ effect: "write", effectGranted: false });
+    const pushing = createCliRunner(parseRunnerConfig({ ...base, github: { tokenEnv: "GL_TEST_GITHUB_TOKEN", pushTokenEnv: "GL_TEST_GITHUB_PUSH" } }), { GL_TEST_GITHUB_TOKEN: "t0ken", GL_TEST_GITHUB_PUSH: "pu5h" });
+    const pushDescribed = await pushing.describeExecutors!();
+    expect(push(pushDescribed)).toMatchObject({ effect: "write", effectGranted: true });
+    // The push token grants no other write.
+    expect(grant(pushDescribed)).toMatchObject({ effectGranted: false });
+    expect(JSON.stringify(pushDescribed)).not.toContain("pu5h");
   });
 
   it("tells command jobs where the enabled harnesses' agents and logins are", async () => {

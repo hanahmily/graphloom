@@ -76,7 +76,7 @@ with the user.
 
 **The hub does not take your shell's environment.** Command jobs, agent CLIs
 and logins, and the runner config's token variables (`github.tokenEnv`,
-`writeTokenEnv`) come from the **hub service's environment** (its `PATH` is
+`writeTokenEnv`, `pushTokenEnv`) come from the **hub service's environment** (its `PATH` is
 the default toolchain; a task's `toolchains:` overrides it per run). `graphloom hub doctor --task task.yaml` runs the doctor's
 checks inside the hub: exit 1 means one fails there even if `graphloom
 doctor` passes in your shell. `graphloom hub status` names the hub's `PATH`

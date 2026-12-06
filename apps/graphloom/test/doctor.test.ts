@@ -284,7 +284,7 @@ describe("graphloom doctor: configuration", () => {
   it("a runner config that enables an unavailable harness fails; a supervisor whose Pi credential is missing warns", async () => {
     const env = await makeDoctorEnv({ codex: "loggedout" });
     await mkdir(path.dirname(env.runnerFile), { recursive: true });
-    await writeFile(env.runnerFile, JSON.stringify({ harness: "claude-code", harnesses: ["claude-code", "codex"], allowUnrestricted: true, github: { tokenEnv: "STUB_GH_TOKEN" } }));
+    await writeFile(env.runnerFile, JSON.stringify({ harness: "claude-code", harnesses: ["claude-code", "codex"], allowUnrestricted: true, github: { tokenEnv: "STUB_GH_TOKEN", pushTokenEnv: "STUB_GH_PUSH_TOKEN" } }));
     await writeFile(env.supervisorFile, JSON.stringify({ provider: "minimax-cn", modelId: "MiniMax-M3" }));
     const { report, code } = await doctor(env);
     expect(code).toBe(1);
@@ -293,6 +293,8 @@ describe("graphloom doctor: configuration", () => {
     expect(row(report, "github token")).toMatchObject({ status: "warn", fix: expect.stringContaining("export STUB_GH_TOKEN=<token>") });
     const set = await doctor(env, [], { STUB_GH_TOKEN: STUB_SECRETS.github, MINIMAX_CN_API_KEY: STUB_SECRETS.minimax });
     expect(row(set.report, "github token")).toMatchObject({ status: "pass", detail: "STUB_GH_TOKEN is set" });
+    expect(row(report, "github push token")).toMatchObject({ status: "warn", fix: expect.stringContaining("Contents: read and write") });
+    expect(row((await doctor(env, [], { STUB_GH_PUSH_TOKEN: "x" })).report, "github push token")).toMatchObject({ status: "pass" });
     expect(row(set.report, "supervisor config").status).toBe("pass");
   });
 

@@ -48,6 +48,10 @@ describe("the event log", () => {
       submission({ id: "s-b", runId: "r-b", state: "blocked", blocker: question, key: "loop:nightly:github:o/r#1:0", subject: "github:o/r#1" }),
       submission({ id: "s-ok", runId: "r-ok", state: "succeeded", observation: observation("succeeded") }),
       submission({ id: "s-skip", runId: "r-skip", state: "succeeded", observation: observation("succeeded", { outcome: { label: "skipped", summary: "a pull request already closes it" } }) }),
+      // A run whose base a refresh moved: its own commits are logged from where they sit now, not from the captured base.
+      submission({ id: "s-moved", runId: "r-moved", state: "succeeded", observation: observation("succeeded", { runBase: "b".repeat(40) }) }),
+      // A success its graph says leaves nothing to deliver (it pushed itself): news, with no branch to deliver.
+      submission({ id: "s-pushed", runId: "r-pushed", state: "succeeded", observation: observation("succeeded", { outcome: { label: "pushed", summary: "pushed 1234 to fix/7", nothingToDeliver: true } }) }),
       submission({ id: "s-f", runId: "r-f", state: "failed", blocker: "terminal: budget exhausted" }),
       submission({ id: "s-c", runId: "r-c", state: "canceled" }),
       submission({ id: "s-m", runId: "r-m", state: "waiting", lastLaunchMemory: { launchId: "l-1", recordedAt: "2026-12-01T00:00:00Z", oom: 1, oomKills: 1 } as NonNullable<HubSubmission["lastLaunchMemory"]> }),
@@ -60,6 +64,8 @@ describe("the event log", () => {
     expect(byId("s-ok", "submission.succeeded")).toMatchObject({ severity: "attention", message: expect.stringContaining("deliver branch graphloom/r-ok of /repo"),
       next: ["graphloom inspect r-ok", `git -C /repo log --oneline ${"a".repeat(40)}..graphloom/r-ok`, "graphloom hub archive s-ok"] });
     expect(byId("s-skip", "submission.succeeded")).toMatchObject({ severity: "info", outcome: "skipped", message: expect.stringContaining("a pull request already closes it") });
+    expect(byId("s-moved", "submission.succeeded").next).toEqual(["graphloom inspect r-moved", `git -C /repo log --oneline ${"b".repeat(40)}..graphloom/r-moved`, "graphloom hub archive s-moved"]);
+    expect(byId("s-pushed", "submission.succeeded")).toMatchObject({ severity: "info", outcome: "pushed", message: "s-pushed · r-pushed · succeeded (pushed): pushed 1234 to fix/7; nothing to deliver", next: ["graphloom hub inspect s-pushed", "graphloom hub archive s-pushed"] });
     expect(byId("s-f", "submission.failed")).toMatchObject({ severity: "attention", next: expect.arrayContaining(["graphloom hub logs s-f"]) });
     expect(byId("s-c", "submission.canceled")).toMatchObject({ severity: "attention" });
     expect(byId("s-m", "submission.memory-killed")).toMatchObject({ severity: "attention", message: expect.stringContaining("killed for memory") });

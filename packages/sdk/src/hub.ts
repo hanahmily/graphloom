@@ -74,6 +74,13 @@ export interface HubObservation {
    * that predates it.
    */
   approvals?: ApprovalDeclaration[];
+  /**
+   * The run's current base commit when a refresh moved it since intake
+   * (`runBase.commit`, docs/design-typescript-core.md §21): what the run's own
+   * commits sit on, so the hub's `git log` of a success starts there instead
+   * of at the captured base. Absent when the base never moved.
+   */
+  runBase?: string;
 }
 /** The most characters of an outcome's summary an observation carries. */
 export const HUB_OUTCOME_SUMMARY_CHARS = 500;

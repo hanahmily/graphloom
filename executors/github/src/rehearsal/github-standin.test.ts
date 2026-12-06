@@ -14,6 +14,7 @@ import {
 } from "@graphloom/sdk";
 import type { ExecutorContext } from "@graphloom/sdk";
 import { executors as realExecutors } from "../executors.js";
+import { executors as pushExecutors } from "../push.js";
 import { executors } from "./github-standin.js";
 
 const GET_ISSUE = "graphloom.github/get-issue";
@@ -93,8 +94,9 @@ describe("github rehearsal stand-in (--offline, §4.6)", () => {
       const standIn = executor(real.id);
       expect({ effect: standIn.effect, version: standIn.version, capabilities: standIn.capabilities }).toEqual({ effect: "write", version: real.version, capabilities: undefined });
     }
-    // Every id the stand-in declares is one the real module declares.
-    expect(executors.map((e) => e.id).sort()).toEqual(realExecutors.map((e) => e.id).sort());
+    // Every id the stand-in declares is one the real modules declare (the push package loads the stand-in too).
+    expect(executors.map((e) => e.id).sort()).toEqual([...realExecutors, ...pushExecutors].map((e) => e.id).sort());
+    expect(executor("graphloom.github/push-branch").effect).toBe("write");
     await withScenario({ results: {}, expect: { status: "succeeded" } });
     const result = (await executor("graphloom.github/create-pull-review").execute({}, ctx)) as { status: string; summary: string };
     expect(result).toEqual({ status: "failed", summary: expect.stringContaining("a rehearsal never writes to GitHub") });

@@ -1195,7 +1195,9 @@ input.harness. Command jobs run as you in the job's workspace ("command":
 { "timeoutMs": ... } bounds one job). "github": { "tokenEnv": "GITHUB_TOKEN" }
 serves read-only GitHub executors with the token from that variable;
 "writeTokenEnv" names a variable whose token also allows the write executors
-(pr-review posts its review with it); the graph never sees the token.
+(pr-review posts its review with it); "pushTokenEnv" names a variable whose
+token only the push executor gets (pr-maintain force-pushes a pull request's
+own head branch with a lease); the graph never sees a token.
 
 Supervisor: run and resume use a supervisor on Pi, Claude Code, or Codex when an
 operator config exists at $GRAPHLOOM_SUPERVISOR_CONFIG or

@@ -2749,7 +2749,7 @@ async function applyDecision(
         : undefined;
       // A plugin-defined outcome of a success (`skipped`, say) is recorded opaquely, with the blocker as its result.
       const { outcome: _earlier, ...unlabeled } = bounded.state;
-      const outcome = complete && typeof action.stop.outcome === "string" ? { label: action.stop.outcome, summary: String(action.stop.blocker ?? "").slice(0, MAX_OUTCOME_SUMMARY_CHARS) } : undefined;
+      const outcome = complete && typeof action.stop.outcome === "string" ? { label: action.stop.outcome, summary: String(action.stop.blocker ?? "").slice(0, MAX_OUTCOME_SUMMARY_CHARS), ...(action.stop.nothingToDeliver === true ? { nothingToDeliver: true as const } : {}) } : undefined;
       const blocker = asked?.blocker ?? bounded.blocker;
       const stopRefs = "ref" in bounded && bounded.ref !== undefined ? [...cited, bounded.ref] : cited;
       return {

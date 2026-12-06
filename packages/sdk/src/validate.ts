@@ -669,6 +669,10 @@ export function assertGraphAction(value: unknown): GraphAction {
   if (type === "stop" && outcome !== undefined && (typeof outcome !== "string" || !STOP_OUTCOME.test(outcome))) {
     throw new WireValidationError("malformed", "stop.outcome must be a label of lower-case letters, digits and -, starting with a letter, at most 32 characters");
   }
+  const nothing = (spec as Record<string, unknown>)["nothingToDeliver"];
+  if (type === "stop" && nothing !== undefined && typeof nothing !== "boolean") {
+    throw new WireValidationError("malformed", "stop.nothingToDeliver must be boolean");
+  }
   if (type === "enter") assertEnterSpec(spec as Record<string, unknown>);
   if (type === "refresh_base") assertRefreshBaseSpec(spec as Record<string, unknown>);
   if (type === "validate") assertRecheckSpec((spec as Record<string, unknown>)["rerun"]);

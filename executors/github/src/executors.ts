@@ -182,8 +182,8 @@ interface RawIssue {
 interface RawPull extends RawIssue {
   draft?: boolean;
   merged_at?: string | null;
-  head?: { ref?: string; sha?: string; label?: string };
-  base?: { ref?: string; sha?: string; label?: string };
+  head?: { ref?: string; sha?: string; label?: string; repo?: { full_name?: string } | null };
+  base?: { ref?: string; sha?: string; label?: string; repo?: { full_name?: string } | null };
 }
 
 interface RawContent {
@@ -1735,6 +1735,136 @@ export const listReviewThreads = defineExecutor<ThreadsInput, JobOutput>({
   },
 });
 
+interface PullStatesInput extends RepoInput {
+  base?: string;
+  perPage?: number;
+  maxPages?: number;
+  cursor?: string;
+}
+
+interface RawPullState {
+  number?: number;
+  title?: string;
+  isDraft?: boolean;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  author?: { login?: string } | null;
+  labels?: { nodes?: ({ name?: string } | null)[] } | null;
+  headRefName?: string;
+  headRefOid?: string;
+  headRepository?: { nameWithOwner?: string } | null;
+  isCrossRepository?: boolean;
+  baseRefName?: string;
+  baseRefOid?: string;
+  mergeable?: string | null;
+  mergeStateStatus?: string | null;
+  maintainerCanModify?: boolean;
+}
+
+interface RawPullStatesPage {
+  repository: {
+    pullRequests: { nodes: (RawPullState | null)[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+  } | null;
+}
+
+const PULL_STATES_QUERY = `query($owner: String!, $name: String!, $first: Int!, $after: String, $base: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: OPEN, first: $first, after: $after, baseRefName: $base, orderBy: { field: CREATED_AT, direction: ASC }) {
+      nodes {
+        number title isDraft createdAt updatedAt
+        author { login }
+        labels(first: 20) { nodes { name } }
+        headRefName headRefOid headRepository { nameWithOwner } isCrossRepository baseRefName baseRefOid
+        mergeable mergeStateStatus maintainerCanModify
+      }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}`;
+
+function pullStateItem(p: RawPullState) {
+  const mergeable = p.mergeable === "MERGEABLE" ? "mergeable" : p.mergeable === "CONFLICTING" ? "conflicting" : "unknown";
+  return {
+    number: p.number ?? 0,
+    title: p.title ?? "",
+    author: p.author?.login ?? null,
+    draft: p.isDraft === true,
+    createdAt: p.createdAt ?? null,
+    updatedAt: p.updatedAt ?? null,
+    labels: (p.labels?.nodes ?? []).flatMap((l) => (l !== null && typeof l.name === "string" ? [l.name] : [])),
+    headRef: p.headRefName ?? null,
+    headSha: p.headRefOid ?? null,
+    headRepository: p.headRepository?.nameWithOwner ?? null,
+    crossRepository: p.isCrossRepository === true,
+    baseRef: p.baseRefName ?? null,
+    baseSha: p.baseRefOid ?? null,
+    mergeable,
+    mergeState: typeof p.mergeStateStatus === "string" && p.mergeStateStatus !== "" ? p.mergeStateStatus.toLowerCase() : "unknown",
+    maintainerCanModify: p.maintainerCanModify === true,
+  };
+}
+
+/**
+ * The open pull requests of a repository, oldest first, with what decides whether a pull request needs its head brought
+ * up to date: its head (branch, commit, repository, whether it comes from a fork), its base branch, and GitHub's own
+ * merge state (`mergeable`: mergeable, conflicting or unknown while GitHub computes it; `mergeState`: GitHub's
+ * `mergeStateStatus` lower-cased, `behind` when branch protection requires an up-to-date head it does not have, `dirty`
+ * on a conflict). One GraphQL query per page of up to 100; cursors are GraphQL's opaque ones.
+ */
+export const listPullStates = defineExecutor<PullStatesInput, JobOutput>({
+  id: "graphloom.github/list-pull-states",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...readShape(
+    [],
+    {
+      base: { type: "string", pattern: "^[A-Za-z0-9_.\\/-]{1,255}$" },
+      perPage: PAGE_PROPERTIES.perPage,
+      maxPages: PAGE_PROPERTIES.maxPages,
+      cursor: { type: "string", pattern: THREAD_CURSOR_PATTERN, description: "The nextCursor of an earlier incomplete page." },
+    },
+    { perPage: 100 },
+  ),
+  inputSchema: (v): v is PullStatesInput =>
+    isRepoInput(v) &&
+    (field(v, "base") === undefined || (typeof field(v, "base") === "string" && /^[A-Za-z0-9_.\/-]{1,255}$/.test(field(v, "base") as string) && !(field(v, "base") as string).includes(".."))) &&
+    isPageInput({ perPage: field(v, "perPage"), maxPages: field(v, "maxPages") }) &&
+    (field(v, "cursor") === undefined || (typeof field(v, "cursor") === "string" && new RegExp(THREAD_CURSOR_PATTERN).test(field(v, "cursor") as string))),
+  async execute(input, ctx) {
+    const query = { owner: input.owner, repo: input.repo, perPage: input.perPage ?? 100, ...(input.base !== undefined ? { base: input.base } : {}) };
+    return runRead(ctx, "list-pull-states", query, async (client) => {
+      const maxPages = input.maxPages ?? 1;
+      const items: ReturnType<typeof pullStateItem>[] = [];
+      let cursor: string | null = input.cursor ?? null;
+      let pagesFetched = 0;
+      let rateLimit: RateLimitSnapshot = {};
+      let more = true;
+      while (more && pagesFetched < maxPages) {
+        const res = await githubGraphql<RawPullStatesPage>(client, PULL_STATES_QUERY, {
+          owner: input.owner,
+          name: input.repo,
+          first: query.perPage,
+          after: cursor,
+          base: input.base ?? null,
+        });
+        rateLimit = res.rateLimit;
+        const pulls = res.data.repository?.pullRequests;
+        if (pulls === undefined) throw new GitHubHttpError(`GitHub GraphQL returned 404: no repository ${input.owner}/${input.repo}`, 404);
+        for (const p of pulls.nodes) if (p !== null && typeof p.number === "number") items.push(pullStateItem(p));
+        pagesFetched += 1;
+        more = pulls.pageInfo.hasNextPage;
+        cursor = pulls.pageInfo.endCursor;
+      }
+      const page = { startCursor: input.cursor ?? "start", nextCursor: more ? cursor : null, pagesFetched, perPage: query.perPage, complete: !more };
+      return {
+        summary: `listed ${items.length} open pull requests with their merge state; ${page.complete ? "complete" : `more after cursor ${page.nextCursor}`}`,
+        github: { items, page, rateLimit },
+      };
+    });
+  },
+});
+
 export const executors = [
   listIssues,
   listPulls,
@@ -1754,6 +1884,7 @@ export const executors = [
   listPullReviews,
   listPullReviewComments,
   listReviewThreads,
+  listPullStates,
   listCheckRuns,
   createIssueComment,
   createPull,
@@ -1973,8 +2104,9 @@ function summarizePull(pull: RawPull) {
     ...summarizeIssue(pull),
     draft: pull.draft ?? false,
     merged: pull.merged_at !== undefined && pull.merged_at !== null,
-    head: { ref: pull.head?.ref ?? null, sha: pull.head?.sha ?? null, label: pull.head?.label ?? null },
-    base: { ref: pull.base?.ref ?? null, sha: pull.base?.sha ?? null, label: pull.base?.label ?? null },
+    // `repository`: the head's or the base's `owner/name`; a head whose fork was deleted has none.
+    head: { ref: pull.head?.ref ?? null, sha: pull.head?.sha ?? null, label: pull.head?.label ?? null, repository: pull.head?.repo?.full_name ?? null },
+    base: { ref: pull.base?.ref ?? null, sha: pull.base?.sha ?? null, label: pull.base?.label ?? null, repository: pull.base?.repo?.full_name ?? null },
   };
 }
 

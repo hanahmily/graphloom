@@ -2462,6 +2462,14 @@ The checks are the profile's own: Integrate adds no command and reads no new
 profile field, so a profile without `testing.integration` or a final tier still
 integrates and runs what it declares.
 
+**Shared with pr-maintain.** The resolver's contract, how its answer is read,
+conflict markers, how a base's source is named and the assignment around the
+graph's own description of the change (`resolutionAssignment`) are the review kit's
+`integration.ts`; the profile parser (`fixprofile.ts`, `fixconstants.ts`) and the
+regression runners (`runners/`) moved there too. issue-fix re-exports them from its
+own modules, unchanged, and [pr-maintain](design-pr-maintain.md) uses the same code to
+rebase an open pull request after delivery.
+
 ## Migration from banyandb-fix
 
 `examples/plugins/banyandb-fix` has been removed: BanyanDB runs use

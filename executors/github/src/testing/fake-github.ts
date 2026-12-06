@@ -57,6 +57,27 @@ export interface FakePull {
   headSha?: string;
   baseSha?: string;
   draft?: boolean;
+  /** Merged; `merged_at` is set. */
+  merged?: boolean;
+  /** `owner/name` of the head repository; the pull request's own repository when absent, null for a deleted fork. */
+  headRepository?: string | null;
+  /** GraphQL `mergeable`: MERGEABLE, CONFLICTING or UNKNOWN (the default). */
+  mergeable?: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  /** GraphQL `mergeStateStatus`, such as BEHIND, DIRTY or CLEAN; UNKNOWN when absent. */
+  mergeState?: string;
+  /** Creation time; "2026-09-01T00:00:00Z" when absent. */
+  createdAt?: string;
+  maintainerCanModify?: boolean;
+}
+
+/** A repository as `GET /repos/:owner/:repo` and its branches answer. */
+export interface FakeRepository {
+  /** `owner/name`. */
+  fullName: string;
+  /** "main" when absent. */
+  defaultBranch?: string;
+  /** Branch names `GET /repos/:o/:r/branches/:b` reports as protected. */
+  protectedBranches?: string[];
 }
 
 export interface FakePullFile {
@@ -164,6 +185,8 @@ export interface FakeGitHub {
   labels: string[];
   milestones: FakeMilestone[];
   files: FakeFile[];
+  /** Repositories `GET /repos/:o/:r` describes; any other answers with default branch main and no protected branch. */
+  repositories: FakeRepository[];
   /** Answer the next N requests with a primary rate-limit 403. */
   rateLimitNext(count: number, resetInSeconds: number): void;
   /** Answer the next N GraphQL requests with a GraphQL error (no data), as GitHub does when a query fails. */
@@ -186,8 +209,10 @@ export async function startFakeGitHub(
     labels?: string[];
     milestones?: FakeMilestone[];
     files?: FakeFile[];
+    repositories?: FakeRepository[];
   } = {},
 ): Promise<FakeGitHub> {
+  const repositories = [...(seed.repositories ?? [])];
   const issues = [...(seed.issues ?? [])];
   const pulls = [...(seed.pulls ?? [])];
   const labels = [...(seed.labels ?? [])];
@@ -281,12 +306,24 @@ export async function startFakeGitHub(
     }
 
     const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    if (parts[0] === "repos" && parts.length === 3 && method === "GET") {
+      const full = `${parts[1]}/${parts[2]}`;
+      const known = repositories.find((r) => r.fullName.toLowerCase() === full.toLowerCase());
+      send(res, 200, { full_name: full, default_branch: known?.defaultBranch ?? "main" });
+      return;
+    }
     // /repos/:owner/:repo/...
     if (parts[0] !== "repos" || parts.length < 4) {
       send(res, 404, { message: "Not Found" });
       return;
     }
     const [, owner, repo, resource, id, sub] = parts as [string, string, string, string, string?, string?];
+    if (resource === "branches" && id !== undefined && method === "GET") {
+      const branch = parts.slice(4).join("/");
+      const known = repositories.find((r) => r.fullName.toLowerCase() === `${owner}/${repo}`.toLowerCase());
+      send(res, 200, { name: branch, protected: (known?.protectedBranches ?? []).includes(branch) });
+      return;
+    }
     const milestoneOf = (n: number | null | undefined) => rawMilestone(milestones, n);
 
     if (resource === "labels") {
@@ -528,6 +565,7 @@ export async function startFakeGitHub(
     labels,
     milestones,
     files,
+    repositories,
     rateLimitNext(count, resetInSeconds) {
       rateLimited = count;
       resetIn = resetInSeconds;
@@ -620,9 +658,14 @@ function rawPull(owner: string, repo: string, pull: FakePull, milestoneOf: Miles
     milestone: milestoneOf(pull.milestone),
     updated_at: pull.updatedAt ?? "2026-09-02T00:00:00Z",
     draft: pull.draft ?? false,
-    merged_at: null,
-    head: { ref: pull.head.split(":").pop(), label: pull.head, sha: pull.headSha ?? "abc123" },
-    base: { ref: pull.base, label: `${owner}:${pull.base}`, sha: pull.baseSha ?? "def456" },
+    merged_at: pull.merged === true ? "2026-09-02T00:00:00Z" : null,
+    head: {
+      ref: pull.head.split(":").pop(),
+      label: pull.head,
+      sha: pull.headSha ?? "abc123",
+      repo: pull.headRepository === null ? null : { full_name: pull.headRepository ?? `${owner}/${repo}` },
+    },
+    base: { ref: pull.base, label: `${owner}:${pull.base}`, sha: pull.baseSha ?? "def456", repo: { full_name: `${owner}/${repo}` } },
   };
 }
 
@@ -762,6 +805,48 @@ function graphql(
 ): void {
   const query = body.query ?? "";
   const vars = body.variables ?? {};
+  if (query.includes("mergeStateStatus")) {
+    // list-pull-states: open pull requests, oldest first, optionally of one base branch.
+    const created = (p: FakePull) => p.createdAt ?? "2026-09-01T00:00:00Z";
+    const all = pulls
+      .filter((p) => p.state === "open" && (vars.base === undefined || vars.base === null || p.base === vars.base))
+      .sort((a, b) => (created(a) === created(b) ? a.number - b.number : created(a) < created(b) ? -1 : 1));
+    const start = indexOf(vars.after);
+    const slice = all.slice(start, start + Number(vars.first ?? 30));
+    const end = start + slice.length;
+    const own = `${String(vars.owner)}/${String(vars.name)}`;
+    send(res, 200, {
+      data: {
+        repository: {
+          pullRequests: {
+            nodes: slice.map((p) => {
+              const head = p.headRepository === undefined ? own : p.headRepository;
+              return {
+                number: p.number,
+                title: p.title,
+                isDraft: p.draft ?? false,
+                createdAt: created(p),
+                updatedAt: p.updatedAt ?? "2026-09-02T00:00:00Z",
+                author: { login: p.author ?? "octo" },
+                labels: { nodes: (p.labels ?? []).map((name) => ({ name })) },
+                headRefName: p.head.split(":").pop(),
+                headRefOid: p.headSha ?? "abc123",
+                headRepository: head === null ? null : { nameWithOwner: head },
+                isCrossRepository: head !== null && head.toLowerCase() !== own.toLowerCase(),
+                baseRefName: p.base,
+                baseRefOid: p.baseSha ?? null,
+                mergeable: p.mergeable ?? "UNKNOWN",
+                mergeStateStatus: p.mergeState ?? "UNKNOWN",
+                maintainerCanModify: p.maintainerCanModify ?? false,
+              };
+            }),
+            pageInfo: { hasNextPage: end < all.length, endCursor: end < all.length ? cursorOf(end) : null },
+          },
+        },
+      },
+    });
+    return;
+  }
   if (query.includes("blockedBy")) {
     // list-issue-relations: one aliased issue field i<k> per variable n<k>.
     const repository: Record<string, unknown> = {};

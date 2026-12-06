@@ -168,7 +168,7 @@ exec /bin/sh -c "$4"
     const stub = path.join(root, "stub-bin");
     await executable(path.join(stub, "gh"), `#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo gho_fromGhAuthToken123; exit 0; }\nexit 1\n`);
     await mkdir(path.join(home, ".config", "graphloom"), { recursive: true });
-    await writeFile(path.join(home, ".config", "graphloom", "runner.json"), JSON.stringify({ harness: "claude-code", allowUnrestricted: true, github: { tokenEnv: "GL_TEST_READ_TOKEN", writeTokenEnv: "GL_TEST_WRITE_TOKEN" } }));
+    await writeFile(path.join(home, ".config", "graphloom", "runner.json"), JSON.stringify({ harness: "claude-code", allowUnrestricted: true, github: { tokenEnv: "GL_TEST_READ_TOKEN", writeTokenEnv: "GL_TEST_WRITE_TOKEN", pushTokenEnv: "GL_TEST_PUSH_TOKEN" } }));
     const env: NodeJS.ProcessEnv = { HOME: home, SHELL: shell, PATH: `${stub}:${process.env.PATH}`, LEAK_ME: "from-the-caller", XDG_CONFIG_HOME: path.join(home, ".config"), GRAPHLOOM_DISABLE_AUTOUPDATE: "1" };
     const dir = path.join(home, ".config", "systemd", "user", "graphloom-hub.service.d");
     return { root, home, shell, seen, env, dropIn: path.join(dir, "environment.conf"), tokensDropIn: path.join(dir, "tokens.conf") };
@@ -249,6 +249,7 @@ exec /bin/sh -c "$4"
     expect(r.stdout + r.stderr).not.toContain(read);
     expect(r.stderr).toContain("token env file: GL_TEST_READ_TOKEN from your environment");
     expect(r.stderr).toContain("token env file: GL_TEST_WRITE_TOKEN (github.writeTokenEnv) left out; --write-token adds it");
+    expect(r.stderr).toContain("token env file: GL_TEST_PUSH_TOKEN (github.pushTokenEnv) left out; --push-token adds it");
     expect(r.stderr).toContain(`wrote ${tokens} (mode 0600): GL_TEST_READ_TOKEN`);
     expect(statSync(tokens).mode & 0o777).toBe(0o600);
     expect(readFileSync(tokens, "utf8")).toBe(`GL_TEST_READ_TOKEN=${read}\n`);
@@ -264,6 +265,11 @@ exec /bin/sh -c "$4"
     expect(r.stdout + r.stderr).not.toContain("gho_fromGhAuthToken123");
     expect(r.stderr).toContain("token env file: GL_TEST_WRITE_TOKEN from gh auth token");
     expect(readFileSync(tokens, "utf8")).toBe("GL_TEST_READ_TOKEN=gho_fromGhAuthToken123\nGL_TEST_WRITE_TOKEN=gho_fromGhAuthToken123\n");
+    // The push token is its own opt-in.
+    r = await run(["hub", "service", "--token-env-file", tokens, "--push-token", "--write"], s.env);
+    expect(r.code, r.stderr).toBe(0);
+    expect(readFileSync(tokens, "utf8")).toBe("GL_TEST_READ_TOKEN=gho_fromGhAuthToken123\nGL_TEST_PUSH_TOKEN=gho_fromGhAuthToken123\n");
+    expect((await run(["hub", "service", "--push-token"], s.env)).stderr).toContain("--push-token needs --token-env-file");
     // Refreshing the tokens leaves the captured environment's drop-in alone.
     expect(readFileSync(s.dropIn, "utf8")).toBe(dropIn);
 

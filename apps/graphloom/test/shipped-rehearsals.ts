@@ -34,7 +34,7 @@ export interface ShippedTask {
   scenarios: string[];
 }
 
-export const SHIPPED_GRAPHS = ["hello", "release", "issue-fix", "pr-design-review", "pr-review", "hub-janitor"] as const;
+export const SHIPPED_GRAPHS = ["hello", "release", "issue-fix", "pr-design-review", "pr-review", "hub-janitor", "pr-maintain"] as const;
 export type ShippedGraph = (typeof SHIPPED_GRAPHS)[number];
 
 /** The environment without GraphLoom or Claude settings, on `home`, with `bins` first on PATH. */
@@ -126,6 +126,20 @@ export async function shippedTask(scope: TestScope, graph: ShippedGraph): Promis
     await writeFile(path.join(dir, "profile.json"), JSON.stringify(config));
     taskPath = path.join(dir, "task.yaml");
     await writeFile(taskPath, 'graph: hub-janitor\nconfig: profile.json\nrequest: "Hub housekeeping: report what is stale."\n');
+  } else if (graph === "pr-maintain") {
+    // A Go module as the pull request's repository, the shipped example profile set, and the pull request the scenarios
+    // read, as the plugin names it. Its git jobs and checks are stubbed; Inspect and Integrate refresh from the clone.
+    config = JSON.parse(await readFile(path.join(exampleBundle(graph), "profiles", "example.json"), "utf8"));
+    const plugin = (await import(pathToFileURL(path.join(exampleBundle(graph), "dist", "rehearsal.js")).href)) as { rehearsalRequest(profile: { owner: string; repo: string }): string };
+    const env = await createTaskWorkspace(scope, {
+      graph,
+      repoName: "widget",
+      files: { "go.mod": `module example.com/widget\n\ngo ${GO}\n`, "widget.go": "package widget\n\nfunc Hello() string { return \"hello\" }\n" },
+      config: { name: "profile.json", value: config },
+      request: plugin.rehearsalRequest({ owner: "acme", repo: "widget" }),
+    });
+    dir = env.dir;
+    taskPath = env.taskPath;
   } else if (graph === "issue-fix") {
     // The testkit's module shaped like BanyanDB with the real CONTRIBUTING.md (the shipped profile pins its digest), the
     // shipped profile unmodified, and the issue the scenarios replay, as the plugin names it.
