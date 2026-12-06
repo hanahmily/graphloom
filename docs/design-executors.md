@@ -171,7 +171,8 @@ described below, but not effects elsewhere on the machine.
   pages with GraphQL's opaque cursors. `list-pull-states` (0.5.0) lists a repository's open
   pull requests oldest first in one GraphQL query per page of up to 100 (an optional
   `base` branch filter, GraphQL cursors), each with its head branch, commit and
-  repository, whether it comes from a fork (`crossRepository`), its base branch, author,
+  repository, whether it comes from a fork (`crossRepository`), its base branch and that branch's
+  commit (`baseSha`, GraphQL `baseRefOid`), author,
   labels and draft flag, and GitHub's merge state: `mergeable` (`mergeable`,
   `conflicting`, or `unknown` while GitHub computes it) and `mergeState`
   (`mergeStateStatus` lower-cased: `behind` when branch protection requires an
@@ -258,7 +259,7 @@ must already be in the run's repository (`git cat-file -e` in the worktree):
    `remoteHead`, and nothing is pushed (a lost lease is a settled outcome, not a
    failure: nothing changed on the remote, so the graph decides instead of a recovery
    episode); a missing branch is refused.
-3. It pushes `git push --no-verify --porcelain
+3. It pushes `git push --no-verify --porcelain --no-follow-tags --recurse-submodules=no
    --force-with-lease=refs/heads/<headRef>:<expectedHead> <url> <commit>:refs/heads/<headRef>`
    to `<git url>/<owner>/<name>.git`, where the git URL is `GRAPHLOOM_GITHUB_GIT_URL`
    (non-secret configuration) or derived from the API URL (`api.github.com` →

@@ -168,10 +168,13 @@ summary lines last, because the command executor keeps the report's tail:
   the base. The pull request's change is then the run's uncommitted change, exactly
   as a base move leaves one. It reports both sides of each conflict as diffs from
   the merge base (at most 32 files, 16,000 bytes of diff in all), the commits the
-  base brought, the pull request's commits, and the lines its test files add.
+  base brought, the pull request's commits, and the lines its test files add. A file
+  the change adds that the repository ignores (a force-added fixture) would drop out
+  of an uncommitted change, so it is reported and the run stops for the operator
+  rather than push the pull request without it.
 - **`pr-compose <base> <head> <committer date> <branch prefix> <title>`** (writes
   git objects and one local branch): builds a tree of the worktree's whole state,
-  leaving out `.graphloom/` as issue-fix's delivery does. It replays the pull
+  which is what the run's candidate is (nothing of the graph's own lives there). It replays the pull
   request's commits onto the base (`merge-tree` per commit, author and message
   kept). If every commit applies cleanly and the result is exactly the checked
   tree, it keeps the replayed commits. Otherwise it writes one commit with the
@@ -230,7 +233,10 @@ failure was recorded before the operator's latest resume, the tier runs once mor
    GitHub still computing whether it merges, a draft, or a fork's head (which the
    loop cannot fetch; the reason names the `task new` command).
 3. Each candidate's key is `github:<owner>/<repo>#<N>@<12-hex head>`, and its task
-   argument is `<owner>/<repo>#<N> at <head>`.
+   argument is `<owner>/<repo>#<N> at <head>`. A `blocked` one's key also names its
+   base's head (`…@<head>-<12-hex base>`, `baseSha` from the listing): its run may end
+   `up-to-date` without a new head, and must not keep the same head from being looked
+   at again once the base moves.
 
 **At most one live run per pull request.** The loop starts one run per key and the
 hub admits one submission per subject, so a pull request is maintained once per
@@ -280,6 +286,8 @@ whole contract. In short:
 - **Lease.** It pushes `--force-with-lease=refs/heads/<headRef>:<expectedHead>`,
   where `expectedHead` is the head Inspect read. That is the pull request's head
   the run started from.
+- **Only that branch.** `--no-follow-tags` and `--recurse-submodules=no`, whatever
+  the operator's git configuration says, so no tag or submodule ref rides along.
 - **Credential.** The token never appears in argv or a URL. Git gets it through a
   credential helper that reads it from the child process's environment. Hooks are
   off (`core.hooksPath=/dev/null`, `--no-verify`), there is no prompt, and the git
@@ -302,7 +310,11 @@ a branch needs a token that may write repository contents ("Contents: read and
 write"). Posting a review needs only "Pull requests: read and write", and
 `writeTokenEnv` also replaces the read token for every GitHub executor. A separate
 grant keeps the stronger token out of every other executor, and the push package
-never gets the read or write token. An operator whose one token has both
+never gets the read or write token: the runner also keeps the push token's variable
+out of every other unrestricted package's inherited environment (the command
+executor running the repository's checks, the coding agents) and the read and write
+tokens' variables out of the push package's (`BuiltinExecutorPackage.withoutEnv`). An
+operator whose one token has both
 permissions names the same variable twice. The push package is served whenever
 `github` is configured, but it is granted `write` only when the variable is set
 and non-empty. Push reads the run view's grant (`executors[].effectGranted`)

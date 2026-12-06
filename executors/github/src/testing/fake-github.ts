@@ -834,6 +834,7 @@ function graphql(
                 headRepository: head === null ? null : { nameWithOwner: head },
                 isCrossRepository: head !== null && head.toLowerCase() !== own.toLowerCase(),
                 baseRefName: p.base,
+                baseRefOid: p.baseSha ?? null,
                 mergeable: p.mergeable ?? "UNKNOWN",
                 mergeStateStatus: p.mergeState ?? "UNKNOWN",
                 maintainerCanModify: p.maintainerCanModify ?? false,

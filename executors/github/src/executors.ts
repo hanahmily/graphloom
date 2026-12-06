@@ -1755,6 +1755,7 @@ interface RawPullState {
   headRepository?: { nameWithOwner?: string } | null;
   isCrossRepository?: boolean;
   baseRefName?: string;
+  baseRefOid?: string;
   mergeable?: string | null;
   mergeStateStatus?: string | null;
   maintainerCanModify?: boolean;
@@ -1773,7 +1774,7 @@ const PULL_STATES_QUERY = `query($owner: String!, $name: String!, $first: Int!, 
         number title isDraft createdAt updatedAt
         author { login }
         labels(first: 20) { nodes { name } }
-        headRefName headRefOid headRepository { nameWithOwner } isCrossRepository baseRefName
+        headRefName headRefOid headRepository { nameWithOwner } isCrossRepository baseRefName baseRefOid
         mergeable mergeStateStatus maintainerCanModify
       }
       pageInfo { hasNextPage endCursor }
@@ -1796,6 +1797,7 @@ function pullStateItem(p: RawPullState) {
     headRepository: p.headRepository?.nameWithOwner ?? null,
     crossRepository: p.isCrossRepository === true,
     baseRef: p.baseRefName ?? null,
+    baseSha: p.baseRefOid ?? null,
     mergeable,
     mergeState: typeof p.mergeStateStatus === "string" && p.mergeStateStatus !== "" ? p.mergeStateStatus.toLowerCase() : "unknown",
     maintainerCanModify: p.maintainerCanModify === true,

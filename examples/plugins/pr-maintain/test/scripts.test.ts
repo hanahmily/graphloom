@@ -85,7 +85,7 @@ describe("the git scripts", () => {
     const applied = run(r.dir, APPLY_SCRIPT, "pr-apply", [base, head, "16000", "--", "_test.go"]);
     expect(applied.code, applied.stderr).toBe(0);
     const a = parseApply(applied.report);
-    expect(a).toMatchObject({ kind: "applied", incomingTotal: 1, prCommitTotal: 2, changedTotal: 2, conflictTotal: 0, conflicts: [] });
+    expect(a).toMatchObject({ kind: "applied", incomingTotal: 1, prCommitTotal: 2, changedTotal: 2, conflictTotal: 0, conflicts: [], ignoredAdded: [] });
     expect(a!.kind === "applied" && a!.added).toEqual([{ path: "c_test.go", lines: "+package c\n+\n+func TestNew(t *testing.T) {}" }]);
     expect(readFileSync(path.join(r.dir, "b.txt"), "utf8")).toBe("b fixed\n");
     expect(readFileSync(path.join(r.dir, "a.txt"), "utf8")).toBe("one\ntwo\nthree\nfour\n");
@@ -99,6 +99,22 @@ describe("the git scripts", () => {
     expect(r.git("rev-parse", `pr-maintain/7-${c.commit.slice(0, 12)}`)).toBe(c.commit);
     // Deterministic: the same inputs compose the same commit.
     expect(parseCompose(run(r.dir, COMPOSE_SCRIPT, "pr-compose", [base, head, "2026-12-01T00:00:00Z", "pr-maintain/7", "Fix b"]).report)).toMatchObject({ commit: c.commit });
+  });
+
+  it("pr-apply reports a file the change adds that the repository ignores (a force-added fixture), so it is never dropped silently", () => {
+    const r = repo();
+    r.write({ ".gitignore": "*.bin\n", "a.txt": "a\n" });
+    r.commit("init");
+    r.git("checkout", "-q", "-b", "fix");
+    r.write({ "fixture.bin": "data\n", "b.txt": "b\n" });
+    r.git("add", "-f", "fixture.bin", "b.txt");
+    r.git("commit", "-q", "-m", "fix: fixture");
+    const head = r.git("rev-parse", "HEAD");
+    r.git("checkout", "-q", "main");
+    r.write({ "a.txt": "a2\n" });
+    const base = r.commit("main: a");
+    const a = parseApply(run(r.dir, APPLY_SCRIPT, "pr-apply", [base, head, "16000", "--", "_test.go"]).report);
+    expect(a).toMatchObject({ kind: "applied", ignoredAdded: ["fixture.bin"] });
   });
 
   it("a conflict: pr-apply leaves markers and reports both sides; after a resolution pr-compose writes one commit with the head's message", () => {

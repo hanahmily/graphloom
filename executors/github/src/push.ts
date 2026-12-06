@@ -132,7 +132,7 @@ export const pushBranch = defineExecutor<PushInput, JobOutput>({
     }
 
     // e. The push, with the lease on the head the run started from.
-    const pushed = await git(["push", "--no-verify", "--porcelain", `--force-with-lease=refs/heads/${input.headRef}:${input.expectedHead}`, url, `${input.commit}:refs/heads/${input.headRef}`]);
+    const pushed = await git(["push", "--no-verify", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", `--force-with-lease=refs/heads/${input.headRef}:${input.expectedHead}`, url, `${input.commit}:refs/heads/${input.headRef}`]);
     if (pushed.code === 0) return out("ok", `pushed ${short(input.commit)} to ${headRepository}:${input.headRef} (was ${short(input.expectedHead)})`, "pushed", { ...full, remoteHead: input.commit });
     const gitError = clip(pushed.stderr || pushed.stdout || `git push exited ${pushed.code}`);
     const after = await remoteHead(git, url, input.headRef);
@@ -174,7 +174,7 @@ export function gitUrl(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 /** The variables that would point git at another repository, configuration or prompt. */
-const STRIPPED = /^(GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_OBJECT_DIRECTORY|GIT_ALTERNATE_OBJECT_DIRECTORIES|GIT_COMMON_DIR|GIT_CONFIG.*|GIT_ASKPASS|SSH_ASKPASS|GIT_NAMESPACE|GIT_PREFIX)$/;
+const STRIPPED = /^(GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_OBJECT_DIRECTORY|GIT_ALTERNATE_OBJECT_DIRECTORIES|GIT_COMMON_DIR|GIT_CONFIG.*|GIT_ASKPASS|SSH_ASKPASS|GIT_NAMESPACE|GIT_PREFIX|GITHUB_TOKEN|GH_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN)$/;
 
 /** Reads the token from the child's environment only; git asks it with `get`. */
 const CREDENTIAL_HELPER = '!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=$GRAPHLOOM_PUSH_TOKEN"; }; f';

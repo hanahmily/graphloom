@@ -138,6 +138,9 @@ export function integration(evidence: readonly EvidenceRecord[], pull: PullSnaps
     return { kind: "failed", refs: [apply.run.record.ref], retryable: false, record: apply.run.record, reason: apply.report.kind === "head-missing" ? `the pull request's head ${pull.headSha.slice(0, 12)} is not in the repository` : `the pull request's head and ${pull.baseRef} share no history` };
   }
   const applied = apply as ApplyRun & { report: ApplyReport };
+  if (applied.report.ignoredAdded.length > 0) {
+    return { kind: "failed", refs: [applied.run.record.ref], retryable: false, record: applied.run.record, reason: `the pull request adds ${applied.report.ignoredAdded.length === 1 ? "a file" : "files"} the repository ignores (${applied.report.ignoredAdded.slice(0, 5).join(", ")}), which the run cannot carry as its change without dropping ${applied.report.ignoredAdded.length === 1 ? "it" : "them"}: rebase this pull request yourself` };
+  }
   // The latest carry-over: a refresh that moved the base after the apply, else the apply itself.
   const lastMove = all.filter((r) => r.payload.moved && r.index > applied.run.index).at(-1);
   const carry: Carry = lastMove !== undefined

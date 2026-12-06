@@ -14,7 +14,7 @@
  *   run's uncommitted change, conflicted files with both sides between markers; it reports both sides of each conflict,
  *   the commits the base brought, the pull request's commits and changed files, and the lines its test files add.
  * - `pr-compose` (Push, writes git objects and one local branch): the commits to push, on the run's base with exactly
- *   the checked tree: the pull request's commits replayed when each applies cleanly and the result is that tree, else
+ *   the checked tree (the worktree's whole state, as the run's candidate is): the pull request's commits replayed when each applies cleanly and the result is that tree, else
  *   one commit. Deterministic in its inputs (the committer date is the graph's), so a retry composes the same commit.
  */
 import { MAX_CONFLICTS } from "./constants.js";
@@ -68,6 +68,8 @@ export const APPLY_SCRIPT = [
   'git read-tree --reset -u "$tree" || exit 2',
   'git read-tree --reset "$B" || exit 2',
   ': > "$out"',
+  // A file the change adds that the repository ignores (a force-added fixture) would drop out of the uncommitted change: reported, never lost silently.
+  'git diff --name-only -z --diff-filter=A "$B" "$tree" | git check-ignore -z --stdin --no-index 2>/dev/null | xargs -0 -n1 sh -c \'printf "ignored-added %s\\n" "$(printf "%s" "$1" | base64 | tr -d "\\n")"\' _ | grep -v " $" >> "$out"',
   'n=$(fields "$tmp" conflict | wc -l | tr -d " ")',
   'per=6000; [ "$n" -gt 0 ] && per=$((budget / n / 2)); [ "$per" -gt 6000 ] && per=6000',
   'fields "$tmp" path | head -n ' + String(MAX_CONFLICTS) + ' | while read -r _ p64; do',
@@ -99,10 +101,8 @@ export const COMPOSE_SCRIPT = [
   'cur=$(git rev-parse --verify -q HEAD) || cur=""',
   '[ "$cur" = "$B" ] || { echo "the worktree is at ${cur:-no commit}, not at the base $B" >&2; exit 2; }',
   'index=$(mktemp -u); trap \'rm -f "$index"\' EXIT',
-  // The worktree's whole state as a tree, the graph's private directory left out, as issue-fix delivers a change.
+  // The worktree's whole state as a tree: what the run's candidate is, so what the checks ran on (nothing of the graph's own is in it).
   'GIT_INDEX_FILE="$index" git read-tree "$B" && GIT_INDEX_FILE="$index" git add -A -- . || exit 2',
-  'GIT_INDEX_FILE="$index" git rm -r -q --cached --ignore-unmatch -- .graphloom',
-  'if git ls-tree -r --name-only "$B" -- .graphloom | grep -q .; then GIT_INDEX_FILE="$index" git reset -q "$B" -- .graphloom; fi',
   'tree=$(GIT_INDEX_FILE="$index" git write-tree) || exit 2',
   'if [ "$tree" = "$(git rev-parse "$B^{tree}")" ]; then printf "empty true\\ntree %s\\n" "$tree" > "$out"; exit 0; fi',
   'M=$(git merge-base "$B" "$H") || { echo "the head $H shares no history with the base $B" >&2; exit 2; }',
@@ -178,6 +178,8 @@ export interface ApplyReport {
   conflictTotal: number;
   /** The lines the pull request adds to each changed test file, by path. */
   added: Array<{ path: string; lines: string }>;
+  /** Files the change adds that the repository ignores: they cannot be carried as an uncommitted change. */
+  ignoredAdded: string[];
 }
 
 function commitRows(rows: string[][], key: string): Commit[] {
@@ -205,6 +207,7 @@ export function parseApply(text: string): ApplyReport | { kind: "head-missing" |
     conflicts: rows.filter((r) => r[0] === "conflict").map((r) => ({ path: decode(r[1] ?? ""), ours: decode(r[2] ?? ""), theirs: decode(r[3] ?? "") })),
     conflictTotal: nums[3]!,
     added: rows.filter((r) => r[0] === "added").map((r) => ({ path: decode(r[1] ?? ""), lines: decode(r[2] ?? "") })),
+    ignoredAdded: rows.filter((r) => r[0] === "ignored-added" && r[1] !== undefined && r[1] !== "").map((r) => decode(r[1]!)),
   };
 }
 

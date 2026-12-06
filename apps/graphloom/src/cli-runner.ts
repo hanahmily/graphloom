@@ -83,6 +83,12 @@ export function createCliRunner(
   };
   if (config === undefined) return fallback;
   if (config.allowUnrestricted !== true) throw new Error("CLI runner requires allowUnrestricted: true");
+  // The push token reaches the push package through its binding alone: no other unrestricted package (the command
+  // executor, which runs the repository's own checks, and the coding agents) inherits it from the environment, and the
+  // push package inherits neither the read nor the write token.
+  const pushTokenName = config.github?.pushTokenEnv;
+  const notPush = pushTokenName !== undefined ? [pushTokenName] : [];
+  const notOthers = [config.github?.tokenEnv, config.github?.writeTokenEnv, "GITHUB_TOKEN", "GH_TOKEN"].filter((n): n is string => n !== undefined && n !== pushTokenName);
   // The host sockets bwrap-confined jobs and agents may still reach; none unless the operator listed them.
   const hostSocketOptions = {
     ...(config.confinement?.exposeHostSockets !== undefined ? { exposeHostSockets: config.confinement.exposeHostSockets } : {}),
@@ -95,6 +101,7 @@ export function createCliRunner(
         managedProcessOnly: true,
         ...hostSocketOptions,
         packages: [{
+          withoutEnv: notPush,
           manifest: {
             ...codingAgentExecutorPackage,
             entryModule: path.join(path.dirname(codingAgentExecutorPackage.entryModule), "legacy-executors.js"),
@@ -146,6 +153,7 @@ export function createCliRunner(
   const githubPushPackages = config.github !== undefined
     ? [{
         manifest: githubModule !== undefined ? { ...githubPushExecutorPackage, entryModule: githubModule } : githubPushExecutorPackage,
+        withoutEnv: [...notOthers, ...notPush],
         ...githubPushBinding({
           // A rehearsal's stand-in is bound as the real package would be; its push-branch fails without writing.
           ...(pushToken !== undefined && pushToken !== "" ? { token: pushToken } : {}),
@@ -183,6 +191,7 @@ export function createCliRunner(
     ...hostSocketOptions,
   };
   const commandPackage = (module: string) => ({
+    withoutEnv: notPush,
     manifest: { ...commandExecutorPackage, entryModule: module },
     ...commandBinding(commandOptions(config)),
   });

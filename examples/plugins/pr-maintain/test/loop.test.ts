@@ -30,7 +30,7 @@ describe("the loop's selection", () => {
     const reply = loopCandidates(round1(profile, [
       pull(1, { mergeState: "behind" }),
       pull(2, { mergeable: "conflicting", mergeState: "dirty" }),
-      pull(3, { mergeState: "blocked" }),
+      pull(3, { mergeState: "blocked", baseSha: sha("b") }),
       pull(4, { mergeState: "clean" }),
       pull(5, { mergeable: "unknown", mergeState: "unknown" }),
       pull(6, { crossRepository: true, headRepository: "fork/widget", mergeState: "behind" }),
@@ -44,7 +44,7 @@ describe("the loop's selection", () => {
       candidates: [
         { key: `github:acme/widget#1@${sha("1").slice(0, 12)}`, taskArgs: [`acme/widget#1 at ${sha("1")}`] },
         { key: `github:acme/widget#2@${sha("2").slice(0, 12)}`, taskArgs: [`acme/widget#2 at ${sha("2")}`] },
-        { key: `github:acme/widget#3@${sha("3").slice(0, 12)}`, taskArgs: [`acme/widget#3 at ${sha("3")}`] },
+        { key: `github:acme/widget#3@${sha("3").slice(0, 12)}-${sha("b").slice(0, 12)}`, taskArgs: [`acme/widget#3 at ${sha("3")}`] },
       ],
       skipped: [
         { key: `github:acme/widget#4@${sha("4").slice(0, 12)}`, reason: "up to date (GitHub: clean)" },

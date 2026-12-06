@@ -12,7 +12,8 @@
  *
  * The subject is the pull request at its head commit, `github:<owner>/<repo>#<N>@<12-hex>`: the loop starts at most one
  * run per key, so a pull request is maintained once per head. A push gives it a new head, and the next time the base
- * moves it is a new subject; a run that stopped for the operator holds only its own head's subject.
+ * moves it is a new subject; a run that stopped for the operator holds only its own head's subject. A `blocked` one's
+ * subject also names its base's head (`@<head>-<base>`), since its run may end up to date without a new head.
  */
 import type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopReadResult, LoopSkipped } from "@graphloom/sdk";
 import { LIST_PULL_STATES } from "./constants.js";
@@ -34,6 +35,7 @@ interface PullState {
   headRepository: string | null;
   crossRepository: boolean;
   baseRef: string;
+  baseSha: string | null;
   mergeable: string;
   mergeState: string;
 }
@@ -78,6 +80,7 @@ function listing(results: LoopReadResult[]): { items: PullState[]; complete: boo
       headRepository: typeof raw.headRepository === "string" ? raw.headRepository : null,
       crossRepository: raw.crossRepository === true,
       baseRef: typeof raw.baseRef === "string" ? raw.baseRef : "",
+      baseSha: typeof raw.baseSha === "string" && /^[0-9a-f]{40,64}$/.test(raw.baseSha) ? raw.baseSha : null,
       mergeable: typeof raw.mergeable === "string" ? raw.mergeable : "unknown",
       mergeState: typeof raw.mergeState === "string" ? raw.mergeState : "unknown",
     });
@@ -103,7 +106,10 @@ function select(profile: Profile, items: PullState[]): LoopCandidatesReply {
     if (labels.some((l) => none.has(l))) continue;
     if (loop.headPrefix !== undefined && !p.headRef.startsWith(loop.headPrefix)) continue;
     const ref = `${profile.owner}/${profile.repo}#${p.number}`;
-    const key = `github:${ref}@${p.headSha.slice(0, 12)}`;
+    // A `blocked` one may well be up to date, and its run then ends without a push, keeping its head: its subject also
+    // names the base's head, so the same head is looked at again once the base moves.
+    const blockedOnly = p.mergeState === "blocked" && p.mergeable !== "conflicting";
+    const key = `github:${ref}@${p.headSha.slice(0, 12)}${blockedOnly && p.baseSha !== null ? `-${p.baseSha.slice(0, 12)}` : ""}`;
     const skip = (reason: string): void => {
       if (skipped.length < MAX_CANDIDATES) skipped.push({ key, reason: reason.length <= REASON_CHARS ? reason : `${reason.slice(0, REASON_CHARS - 3)}...` });
     };

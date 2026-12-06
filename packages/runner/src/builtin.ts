@@ -10,6 +10,11 @@ import type { Runner } from "./types.js";
 
 export interface BuiltinExecutorPackage extends ExecutorBinding {
   manifest: ExecutorPackageManifest;
+  /**
+   * Variables an unrestricted package's process must not inherit from the runner's environment (a credential another
+   * package is bound to, which the operator exported): removed after the copy, before the package's own `env`.
+   */
+  withoutEnv?: readonly string[];
 }
 
 export interface BuiltinExecutorRunnerOptions {
@@ -74,7 +79,9 @@ export function createBuiltinExecutorRunner(options: BuiltinExecutorRunnerOption
   return options.packages.reduceRight<Runner>((fallback, pkg) => {
     const unrestricted = pkg.manifest.isolation === "unrestricted";
     // An unrestricted package runs commands, so it needs the user's PATH and HOME.
-    const env: NodeJS.ProcessEnv = unrestricted ? { ...process.env, ...pkg.env } : { ...pkg.env };
+    const inherited: NodeJS.ProcessEnv = unrestricted ? { ...process.env } : {};
+    for (const name of pkg.withoutEnv ?? []) delete inherited[name];
+    const env: NodeJS.ProcessEnv = { ...inherited, ...pkg.env };
     if (process.env.NODE_EXTRA_CA_CERTS !== undefined) {
       env.NODE_EXTRA_CA_CERTS = process.env.NODE_EXTRA_CA_CERTS;
     }

@@ -420,7 +420,7 @@ describe("list-pull-states", () => {
     expect(g.items.map((i: { number: number }) => i.number)).toEqual([8, 10, 9]);
     expect(g.items[0]).toEqual({
       number: 8, title: "older", author: "alice", draft: false, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-02T00:00:00Z", labels: [],
-      headRef: "fix/8", headSha: "8".repeat(40), headRepository: "acme/demo", crossRepository: false, baseRef: "main",
+      headRef: "fix/8", headSha: "8".repeat(40), headRepository: "acme/demo", crossRepository: false, baseRef: "main", baseSha: null,
       mergeable: "mergeable", mergeState: "behind", maintainerCanModify: true,
     });
     expect(g.items[1]).toMatchObject({ headRef: "fix/10", headRepository: "bob/demo", crossRepository: true, mergeable: "unknown", mergeState: "unknown" });
