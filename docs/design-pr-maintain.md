@@ -678,7 +678,8 @@ Where §13.1–§13.8 leave a choice, pr-maintain 0.2.0 does this:
   of 100), the closing issue (`get-issue`, the first closing reference in the
   repository, only while a kind or milestone is still missing) and, for
   `milestone.default`, `list-milestones`; then `add-labels` (never `createMissing`) and
-  `update-issue` with `milestone`. A choice and its rule are in the node's receipt reason
+  `update-issue` with `milestone` and `expectedMilestone: null`, so a milestone somebody
+  set after Inspect read the pull request is left alone (`skipped`). A choice and its rule are in the node's receipt reason
   and the run's outcome. A read or write that fails is recorded and Describe goes on,
   but a job whose executor reports `failed` still takes the controller's executor-failure
   path first (a recovery episode, or a stop without a supervisor); once the run goes on,
@@ -687,18 +688,22 @@ Where §13.1–§13.8 leave a choice, pr-maintain 0.2.0 does this:
   Approve or Hold.
 - **Update** checks the push grant in the run view before it dispatches anything, as
   Push does; without it the node holds ("updating branches is not enabled"). A validator
-  does not see the grant, so it reads "no update dispatched" as that hold. An outcome
+  does not see the grant, so it reads "no update dispatched" as that hold. The executor
+  judges a head that moved before it writes instead of calling it `superseded` outright:
+  a head that holds this update (an earlier attempt's) is `updated`. An outcome
   that stayed unknown is tried once more (the executor re-reads the head first), then the
   run stops `update outcome unknown`, retryable.
 - **Approve** reads the head's check suites (`list-check-suites`); one whose conclusion
   is `action_required` holds, else the run ends `nothing-to-approve`.
-- **Hold** adds `gl:needs-maintainer` (`createMissing`), reads the comments, and posts one
+- **Hold** adds `gl:needs-maintainer` (`createMissing`), reads the comments (page by page,
+  up to 5,000), and posts one
   comment unless one carries the marker `<!-- graphloom-pr-maintain-hold: <head12>
   <reason> -->` for this head and reason. A hold write that fails stops the run
   (`pull request cannot be held`, retryable).
-- **The loop**: a documents-only pull request (every listed file matches `documents`, and
-  the listing holds all of them) is listed only for Describe's work, never for branch
-  work; one with nothing to prepare is reported skipped.
+- **The loop**: a documents-only pull request (every listed file matches `documents`, the
+  listing holds all of them, and none is a rename, whose old path the listing does not
+  name) is listed only for Describe's work, never for branch work; one with nothing to
+  prepare is reported skipped.
 - **Squash authorship**: when `pr-compose` squashes several commits, the commit keeps the
   head commit's author and adds a `Co-authored-by:` trailer for every other distinct
   author (by e-mail) of the squashed commits.

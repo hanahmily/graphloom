@@ -926,7 +926,7 @@ function graphql(
                   const m = p.milestone === undefined || p.milestone === null ? undefined : milestones.find((x) => x.number === p.milestone);
                   return m === undefined ? null : { number: m.number, title: m.title };
                 })(),
-                files: { totalCount: (pullFiles.get(p.number) ?? []).length, nodes: (pullFiles.get(p.number) ?? []).slice(0, 100).map((f) => ({ path: f.filename })) },
+                files: { totalCount: (pullFiles.get(p.number) ?? []).length, nodes: (pullFiles.get(p.number) ?? []).slice(0, 100).map((f) => ({ path: f.filename, changeType: (f.status ?? "modified").toUpperCase() })) },
                 commits: { nodes: [{ commit: { checkSuites: { nodes: (p.checkSuites ?? []).map((c) => ({ status: c.status.toUpperCase(), conclusion: c.conclusion === null ? null : c.conclusion.toUpperCase() })) } } }] },
               };
             }),

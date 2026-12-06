@@ -84,7 +84,9 @@ describe("the contributor loop's selection (holds: label)", () => {
       pull(7, { ...ok, author: "maintainer", mergeable: "conflicting", mergeState: "dirty" }),
       pull(8, { ...ok, draft: true, labels: [] }),
       pull(9, { ...ok, labels: ["gl:needs-maintainer"], mergeable: "conflicting", mergeState: "dirty" }),
-      pull(10, { ...ok, labels: [], mergeable: "conflicting", mergeState: "dirty", files: ["docs/design/x.md"], fileTotal: 1 }),
+      pull(10, { ...ok, labels: [], mergeable: "conflicting", mergeState: "dirty", files: ["docs/design/x.md"], fileTotal: 1, fileRenames: 0 }),
+      // A rename into the documents: its old path is unknown here, so it is not documents-only and its conflict is branch work.
+      pull(12, { ...ok, mergeable: "conflicting", mergeState: "dirty", files: ["docs/design/y.md"], fileTotal: 1, fileRenames: 1 }),
       pull(11, { ...ok, mergeState: "blocked", labels: ["gl:review-passed", "enhancement"] }),
     ]));
     expect(validateLoopReply(reply, { maxReadsPerRound: 8, maxCandidates: 500 })).toBeTruthy();
@@ -97,6 +99,7 @@ describe("the contributor loop's selection (holds: label)", () => {
         { key: key(6), taskArgs: [`acme/widget#6 at ${sha("6")}`] },
         // Documents-only: listed for Describe (no kind label), never for branch work.
         { key: key(10), taskArgs: [`acme/widget#10 at ${sha("0")}`] },
+        { key: key(12, "b"), taskArgs: [`acme/widget#12 at ${sha("2")}`] },
         { key: key(11, "b"), taskArgs: [`acme/widget#11 at ${sha("1")}`] },
       ],
       skipped: [

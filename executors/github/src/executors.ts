@@ -135,6 +135,11 @@ interface UpdateIssueInput extends NumberInput {
    * can still be overwritten; `previous` in the evidence allows recovery.
    */
   expectedUpdatedAt?: string;
+  /**
+   * Set `milestone` only while the issue's milestone is this one (`null`: none): a milestone somebody set meanwhile is
+   * left alone, reported as `skipped`, so a graph that fills in a missing milestone never replaces a person's.
+   */
+  expectedMilestone?: number | null;
   idempotencyKey: string;
 }
 
@@ -867,6 +872,7 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
     (field(v, "milestone") === undefined || field(v, "milestone") === null || isPositiveInt(field(v, "milestone"))) &&
     (field(v, "title") !== undefined || field(v, "body") !== undefined || field(v, "milestone") !== undefined) &&
     (field(v, "expectedUpdatedAt") === undefined || isTimestamp(field(v, "expectedUpdatedAt"))) &&
+    (field(v, "expectedMilestone") === undefined || field(v, "expectedMilestone") === null || isPositiveInt(field(v, "expectedMilestone"))) &&
     isIdempotencyKey(field(v, "idempotencyKey")),
   async execute(input, ctx) {
     const client = await writeClient(ctx);
@@ -882,10 +888,24 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
       }
       return fields;
     };
+    /** A milestone edit the guard holds back: the issue's milestone is no longer the expected one. */
+    const guarded = (current: RawIssue): boolean =>
+      input.expectedMilestone !== undefined && (current.milestone?.number ?? null) !== input.expectedMilestone;
 
     return runWrite("update-issue", target, input.idempotencyKey, async () => {
       const before = await githubRequest<RawIssue>(client, "GET", issuePath);
-      const changed = pending(before.data);
+      let changed = pending(before.data);
+      const skipped = changed.includes("milestone") && guarded(before.data) ? ["milestone"] : [];
+      if (skipped.length > 0) {
+        changed = changed.filter((f) => f !== "milestone");
+        if (changed.length === 0) {
+          return {
+            status: "ok",
+            summary: `#${input.number}'s milestone is ${before.data.milestone?.title ?? "none"}, not the expected one: left alone`,
+            evidence: [evidence("write", { outcome: "skipped", changed: [], skipped, item: summarizeIssue(before.data) })],
+          };
+        }
+      }
       if (changed.length === 0) {
         return reconciled(`#${input.number} already matches the requested edit`, {
           changed: [],
@@ -914,6 +934,7 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
         const res = await githubRequest<RawIssue>(client, "PATCH", issuePath, patch);
         return updated(`updated ${changed.join(", ")} of #${input.number}`, {
           changed,
+          ...(skipped.length > 0 ? { skipped } : {}),
           previous,
           item: summarizeIssue(res.data),
           rateLimit: res.rateLimit,
@@ -921,7 +942,7 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
       } catch (err) {
         if (!isAmbiguous(err)) throw err;
         const after = await githubRequest<RawIssue>(client, "GET", issuePath).catch(() => undefined);
-        if (after && pending(after.data).length === 0) {
+        if (after && pending(after.data).filter((f) => !skipped.includes(f)).length === 0) {
           return updated(`edit outcome confirmed by re-read of #${input.number}`, {
             changed,
             previous,
@@ -1832,7 +1853,7 @@ interface RawPullState {
   mergeStateStatus?: string | null;
   maintainerCanModify?: boolean;
   milestone?: { number?: number; title?: string } | null;
-  files?: { totalCount?: number; nodes?: ({ path?: string } | null)[] } | null;
+  files?: { totalCount?: number; nodes?: ({ path?: string; changeType?: string } | null)[] } | null;
   commits?: { nodes?: ({ commit?: { checkSuites?: { nodes?: ({ status?: string | null; conclusion?: string | null } | null)[] } | null } | null } | null)[] } | null;
 }
 
@@ -1852,7 +1873,7 @@ const PULL_STATES_QUERY = `query($owner: String!, $name: String!, $first: Int!, 
         milestone { number title }
         headRefName headRefOid headRepository { nameWithOwner } isCrossRepository baseRefName baseRefOid
         mergeable mergeStateStatus maintainerCanModify
-        files(first: 100) { totalCount nodes { path } }
+        files(first: 100) { totalCount nodes { path changeType } }
         commits(last: 1) { nodes { commit { checkSuites(first: 50) { nodes { status conclusion } } } } }
       }
       pageInfo { hasNextPage endCursor }
@@ -1883,6 +1904,8 @@ function pullStateItem(p: RawPullState) {
     // The first 100 changed files' paths and how many there are in all: more than the paths listed is never "every file".
     files: (p.files?.nodes ?? []).flatMap((f) => (f !== null && typeof f.path === "string" ? [f.path] : [])),
     fileTotal: typeof p.files?.totalCount === "number" ? p.files.totalCount : null,
+    // Renames among them: GraphQL names only a rename's new path, so a caller cannot judge its old one from the listing.
+    fileRenames: (p.files?.nodes ?? []).filter((f) => f !== null && f.changeType === "RENAMED").length,
     // The head commit's check suites; `action_required` is a workflow run waiting for a maintainer's approval.
     checkSuites: (p.commits?.nodes?.at(-1)?.commit?.checkSuites?.nodes ?? []).flatMap((c) =>
       c === null ? [] : [{ status: typeof c.status === "string" ? c.status.toLowerCase() : null, conclusion: typeof c.conclusion === "string" ? c.conclusion.toLowerCase() : null }],

@@ -131,4 +131,36 @@ describe("update-pull-branch", () => {
     expect(server.requests).toHaveLength(0);
     expect(await run(server, { method: "squash" })).toMatchObject({ status: "failed", summary: expect.stringContaining("schema") });
   });
+
+  it("a retry that finds this update already made says updated; somebody else's push on the old head stays superseded", async () => {
+    const server = await fake();
+    expect(github(await run(server))).toMatchObject({ outcome: "updated" });
+    const again = await run(server);
+    expect(github(again)).toMatchObject({ outcome: "updated" });
+    expect(server.requests.filter((q) => q.method === "PUT")).toHaveLength(1);
+  });
+
+  it("a GraphQL error that is not a conflict, a head mismatch or a permission is not a settled refusal: the head decides, then one more try", async () => {
+    const server = await fake();
+    server.graphqlErrorNext(1);
+    const r = await run(server, { method: "rebase" });
+    expect(github(r)).toMatchObject({ outcome: "updated" });
+    expect(server.requests.filter((q) => q.path === "/graphql")).toHaveLength(2);
+  });
+
+  it("a moved head it cannot compare is unknown, not superseded", async () => {
+    const server = await fake({ headSha: "b".repeat(40) });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).includes("/compare/")) throw new TypeError("socket hang up");
+      return realFetch(url, init);
+    }) as typeof fetch;
+    try {
+      const r = await run(server);
+      expect(r.status).toBe("failed");
+      expect(github(r)).toMatchObject({ outcome: "ambiguous", newHead: "b".repeat(40) });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
 });

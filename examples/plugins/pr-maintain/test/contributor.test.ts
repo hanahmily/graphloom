@@ -157,6 +157,10 @@ describe("Update, Approve and Hold", () => {
     const post = holding(none, p, profile, reason);
     expect(post).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/create-issue-comment", input: { issueNumber: 7, idempotencyKey: `hold-conflict-${HEAD.slice(0, 12)}` } } });
     if (post.kind === "job") expect(post.job.input.body).toContain(holdMarker(HEAD, "conflict"));
+    // A long thread: the next page is read before deciding, and the marker found there.
+    const firstPage = [...labelled, ...job("graphloom.github/list-issue-comments", "hold", { items: [{ body: "chatter" }], page: { complete: false, nextCursor: "11" } })];
+    expect(holding(firstPage, p, profile, reason)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-issue-comments", input: { cursor: "11" } } });
+    expect(holding([...firstPage, ...job("graphloom.github/list-issue-comments", "hold", { items: [{ body: holdMarker(HEAD, "conflict") }], page: { complete: true } })], p, profile, reason)).toMatchObject({ kind: "done" });
     const already = [...labelled, ...job("graphloom.github/list-issue-comments", "hold", { items: [{ body: `${holdMarker(HEAD, "conflict")}\nheld` }] })];
     expect(holding(already, p, profile, reason)).toMatchObject({ kind: "done", reason: expect.stringContaining("already there") });
     expect(holding(job("graphloom.github/add-labels", "hold", undefined, "403"), p, profile, reason)).toMatchObject({ kind: "failed" });

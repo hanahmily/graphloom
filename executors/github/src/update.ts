@@ -10,14 +10,16 @@
  * branch of the head repository, which may be the author's fork, so it is the push package's, on the push token
  * (`github-push`), never the read or write token.
  *
- * Before writing it reads the pull request: not open is `refused`; a head other than `expectedHead` is `superseded`
- * (nothing written); a head that already contains the base's head is `reconciled` (a retry after a write that went
- * through). GitHub applies the write asynchronously (202), so it reads the head again, bounded at 60 s: the update's new
- * head is `updated`; any other new head is `superseded`; no change within the bound is `requested`. A conflict (422),
- * a head that no longer matches (422) and a refusal (403, 404, any other 422) are settled outcomes (status `ok`), never
- * retried. An ambiguous failure (a timeout, a 5xx, a dropped connection) re-reads the head first: a moved head is judged
- * as above, an unchanged one is retried once with the same expected head, which cannot apply twice; still unknown
- * after that fails with the outcome `ambiguous`.
+ * Before writing it reads the pull request: not open is `refused`; a head other than `expectedHead` is judged, and
+ * nothing is written: an earlier attempt's update (it holds the base's head, and for a merge `expectedHead` too) is
+ * `updated`, any other head `superseded`; a head that already contains the base's head is `reconciled`. GitHub applies
+ * the write asynchronously (202), so it reads the head again, bounded at 60 s: the update's new head is `updated`; any
+ * other new head is `superseded`; no change within the bound is `requested`. A conflict (422), a head that no longer
+ * matches (422) and a refusal (403, 404, any other 422; for GraphQL, a permission error) are settled outcomes (status
+ * `ok`), never retried. An ambiguous failure (a timeout, a 5xx, a dropped connection, any other GraphQL error) re-reads
+ * the head first: a moved head is judged as above, an unchanged one is retried once with the same expected head, which
+ * cannot apply twice; still unknown after that, or a moved head that cannot be compared, fails with the outcome
+ * `ambiguous`.
  */
 import { readFileSync } from "node:fs";
 import { defineExecutor, jsonSchemaProblem } from "@graphloom/sdk";
@@ -126,8 +128,26 @@ export const updatePullBranch = defineExecutor<UpdateInput, UpdateJobOutput>({
       return out("ok", `update refused: pull request #${input.number} is ${pull.merged_at ? "merged" : (pull.state ?? "not open")}; nothing was written`, "refused");
     }
     const baseRef = pull.base?.ref ?? "";
+    /**
+     * A head other than `expectedHead`: this update's, or somebody else's. The update's holds the base's head, and for a
+     * merge also `expectedHead` (a rebase rewrites the commits); a head that cannot be compared stays unknown.
+     */
+    const judge = async (newHead: string, how: string): Promise<UpdateJobOutput> => {
+      let ours: boolean;
+      try {
+        ours = baseRef !== "" && (await contains(baseRef, newHead)) && (input.method !== "merge" || (await contains(input.expectedHead, newHead)));
+      } catch (err) {
+        return out("failed", `pull request #${input.number} moved to ${short(newHead)}, and comparing it failed (${clip(message(err))}), so whether it is this update is unknown${how}; a retry reads the head first`, "ambiguous", { newHead });
+      }
+      return ours
+        ? out("ok", `updated pull request #${input.number} with ${baseRef} by ${input.method}: ${short(input.expectedHead)} → ${short(newHead)}${how}`, "updated", { newHead })
+        : out("ok", `pull request #${input.number} moved to ${short(newHead)}, which is not this update of ${short(input.expectedHead)}${how}; nothing was written`, "superseded", { newHead });
+    };
+
+    // A moved head: an earlier attempt's update that went through (a retry), or somebody else's push; nothing is written.
     if (pull.head?.sha !== input.expectedHead) {
-      return out("ok", `pull request #${input.number} moved to ${short(pull.head?.sha ?? "nothing")} since ${short(input.expectedHead)} was read; nothing was written`, "superseded", { ...(pull.head?.sha !== undefined ? { newHead: pull.head.sha } : {}) });
+      if (typeof pull.head?.sha !== "string") return out("ok", `pull request #${input.number} has no head commit any more; nothing was written`, "superseded");
+      return judge(pull.head.sha, ` (found before writing)`);
     }
     try {
       if (baseRef !== "" && (await contains(baseRef, input.expectedHead))) {
@@ -137,20 +157,6 @@ export const updatePullBranch = defineExecutor<UpdateInput, UpdateJobOutput>({
       if (err instanceof GitHubRateLimitError) return { ...out("failed", `${err.message}; nothing was written`, "rate-limited"), ...(err.rateLimit.retryAfterMs !== undefined ? { retryAfterMs: err.rateLimit.retryAfterMs } : {}) };
       return { status: "failed", summary: `comparing pull request #${input.number} with ${baseRef} failed: ${message(err)}; nothing was written` };
     }
-
-    /** A head other than `expectedHead`: the update's (it holds what the update brings) or somebody else's. */
-    const judge = async (newHead: string, how: string): Promise<UpdateJobOutput> => {
-      let ours = false;
-      try {
-        // A merge keeps the head in the new head's history; a rebase rewrites the commits, so its new head is judged by holding the base's head.
-        ours = input.method === "merge" ? await contains(input.expectedHead, newHead) : baseRef !== "" && (await contains(baseRef, newHead));
-      } catch {
-        ours = false;
-      }
-      return ours
-        ? out("ok", `updated pull request #${input.number} with ${baseRef} by ${input.method}: ${short(input.expectedHead)} → ${short(newHead)}${how}`, "updated", { newHead })
-        : out("ok", `pull request #${input.number} moved to ${short(newHead)}, which is not this update of ${short(input.expectedHead)}${how}`, "superseded", { newHead });
-    };
 
     const deadline = Date.now() + Math.min(UPDATE_WAIT_MS, ctx.timeoutMs !== undefined ? Math.floor((ctx.timeoutMs * 3) / 4) : UPDATE_WAIT_MS);
     const settle = async (immediate?: string): Promise<UpdateJobOutput> => {
@@ -180,12 +186,15 @@ export const updatePullBranch = defineExecutor<UpdateInput, UpdateJobOutput>({
       } catch (err) {
         if (err instanceof GitHubRateLimitError) return { ...out("failed", `${err.message}; nothing was written`, "rate-limited"), ...(err.rateLimit.retryAfterMs !== undefined ? { retryAfterMs: err.rateLimit.retryAfterMs } : {}) };
         const text = message(err);
-        if (err instanceof GitHubHttpError && !isAmbiguous(err)) {
+        // GraphQL reports every failure as a 400 (a 404 for a missing object): only a conflict, a head mismatch or a
+        // permission is definite there; any other GraphQL error may be transient, so it is judged by the head like a 5xx.
+        const graphqlUnsettled = input.method === "rebase" && err instanceof GitHubHttpError && err.status === 400 && !/conflict|expected head|head oid|headoid|forbidden|not accessible|permission|must have|not authorized|does not have/i.test(text);
+        if (err instanceof GitHubHttpError && !isAmbiguous(err) && !graphqlUnsettled) {
           if (/merge conflict|conflicts?\b/i.test(text)) return out("ok", `update refused by a conflict: ${clip(text)}; nothing was written`, "conflict", { error: clip(text) });
           if (/expected head|head sha|head oid|headoid/i.test(text)) return out("ok", `pull request #${input.number} is no longer at ${short(input.expectedHead)}: ${clip(text)}; nothing was written`, "superseded", { error: clip(text) });
           return out("ok", `update refused: ${clip(text)}; nothing was written`, "refused", { error: clip(text) });
         }
-        if (!isAmbiguous(err)) return { status: "failed", summary: `updating pull request #${input.number} failed: ${clip(text)}` };
+        if (!isAmbiguous(err) && !graphqlUnsettled) return { status: "failed", summary: `updating pull request #${input.number} failed: ${clip(text)}` };
         // Unknown whether GitHub took it: the head decides before anything is sent again.
         let head: string | undefined;
         try {

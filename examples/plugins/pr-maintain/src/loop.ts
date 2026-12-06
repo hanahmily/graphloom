@@ -44,6 +44,8 @@ interface PullState {
   /** The first 100 changed files' paths, and how many there are (null when the listing did not say). */
   files: string[];
   fileTotal: number | null;
+  /** Renames among the listed files, whose old paths the listing does not name. */
+  fileRenames: number;
   /** Whether a check suite of the head awaits a maintainer's approval (`action_required`). */
   awaitingApproval: boolean;
 }
@@ -94,6 +96,8 @@ function listing(results: LoopReadResult[]): { items: PullState[]; complete: boo
       milestone: raw.milestone !== null && typeof raw.milestone === "object" && typeof (raw.milestone as { title?: unknown }).title === "string" ? (raw.milestone as { title: string }).title : null,
       files: Array.isArray(raw.files) ? raw.files.filter((f): f is string => typeof f === "string") : [],
       fileTotal: typeof raw.fileTotal === "number" ? raw.fileTotal : null,
+      // Unknown counts as a rename: the listing cannot then call the pull request documents-only.
+      fileRenames: typeof raw.fileRenames === "number" ? raw.fileRenames : 1,
       awaitingApproval: Array.isArray(raw.checkSuites) && raw.checkSuites.some((c) => c !== null && typeof c === "object" && typeof (c as { conclusion?: unknown }).conclusion === "string" && (c as { conclusion: string }).conclusion.toLowerCase() === "action_required"),
     });
   }
@@ -173,7 +177,8 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
       if (skipped.length < MAX_CANDIDATES) skipped.push({ key, reason: reason.length <= REASON_CHARS ? reason : `${reason.slice(0, REASON_CHARS - 3)}...` });
     };
     if (labels.includes(HOLD_LABEL)) { skip(head, `held for the maintainer (${HOLD_LABEL}): listed again once the label is removed`); continue; }
-    const documentsOnly = documents.length > 0 && p.fileTotal !== null && p.fileTotal > 0 && p.fileTotal <= p.files.length && p.files.every((f) => documents.some((re) => re.test(f)));
+    // A rename's old path is not in the listing, so a listing with one never calls it documents-only (Describe judges both paths).
+    const documentsOnly = documents.length > 0 && p.fileRenames === 0 && p.fileTotal !== null && p.fileTotal > 0 && p.fileTotal <= p.files.length && p.files.every((f) => documents.some((re) => re.test(f)));
     const conflicting = p.mergeable === "conflicting" || p.mergeState === "dirty";
     const behindDue = !conflicting && (p.mergeState === "behind" || p.mergeState === "blocked") && labels.includes(REVIEW_PASSED_LABEL);
     const branchWork = !documentsOnly && (conflicting || behindDue);

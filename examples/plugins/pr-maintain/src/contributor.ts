@@ -204,9 +204,10 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   }
   if (milestone !== undefined) {
     const w = latest(evidence, UPDATE_ISSUE.id, DESCRIBE_STAGE, stale);
-    if (w === undefined) return { kind: "job", job: { stageId: DESCRIBE_STAGE, executorId: UPDATE_ISSUE.id, effect: "write", input: { owner, repo, number: p.number, milestone: milestone.number, idempotencyKey: `describe-milestone-${head12}` }, summary: `set pull request #${p.number}'s milestone to ${milestone.title}` } };
+    if (w === undefined) return { kind: "job", job: { stageId: DESCRIBE_STAGE, executorId: UPDATE_ISSUE.id, effect: "write", input: { owner, repo, number: p.number, milestone: milestone.number, expectedMilestone: null, idempotencyKey: `describe-milestone-${head12}` }, summary: `set pull request #${p.number}'s milestone to ${milestone.title}` } };
     refs.push(w.record.ref);
     if (w.failure !== undefined) choices.push(`the milestone ${milestone.title} could not be set: ${w.failure}`);
+    else if (w.github?.outcome === "skipped") choices.push(`milestone ${milestone.title} not set: somebody set one meanwhile, left alone`);
   }
 
   const state = branchState(p);
@@ -330,6 +331,9 @@ export function holdComment(p: PullSnapshot, hold: HoldReason): string {
   ].join("\n");
 }
 
+/** Reads of a pull request's comments (10 pages of 100 each) Hold makes looking for its marker before it comments anyway. */
+export const MAX_COMMENT_READS = 5;
+
 export type Holding =
   | { kind: "job"; job: NextJob }
   | { kind: "done"; reason: string; refs: string[] }
@@ -343,11 +347,16 @@ export function holding(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
   if (label.failure !== undefined) return { kind: "failed", refs: [label.record.ref], reason: `${HOLD_LABEL} could not be added to pull request #${p.number}: ${label.failure}` };
   const refs = [label.record.ref];
   const marker = holdMarker(p.headSha, hold.id);
-  const comments = latest(evidence, LIST_ISSUE_COMMENTS.id, HOLD_STAGE, stale);
-  if (comments === undefined) return { kind: "job", job: { stageId: HOLD_STAGE, executorId: LIST_ISSUE_COMMENTS.id, effect: "read", input: { owner, repo, number: p.number, perPage: 100, maxPages: 3 }, summary: `read pull request #${p.number}'s comments: is this hold's comment already there?` } };
-  refs.push(comments.record.ref);
-  const items = comments.failure === undefined && Array.isArray(comments.github?.items) ? (comments.github.items as Array<{ body?: unknown }>) : [];
-  if (items.some((c) => typeof c.body === "string" && c.body.includes(marker))) return { kind: "done", refs, reason: `held pull request #${p.number} (${HOLD_LABEL}; its comment for this head and reason was already there): ${hold.reason}` };
+  // Every comment, page by page (a later run's marker may be far down), up to MAX_COMMENT_READS reads.
+  const reads = jobResults(evidence, LIST_ISSUE_COMMENTS.id, HOLD_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record)));
+  const lastRead = reads.at(-1);
+  const readComments = (cursor?: string): Holding => ({ kind: "job", job: { stageId: HOLD_STAGE, executorId: LIST_ISSUE_COMMENTS.id, effect: "read", input: { owner, repo, number: p.number, perPage: 100, maxPages: 10, ...(cursor !== undefined ? { cursor } : {}) }, summary: `read pull request #${p.number}'s comments${cursor !== undefined ? ` from page ${cursor}` : ""}: is this hold's comment already there?` } });
+  if (lastRead === undefined) return readComments();
+  refs.push(...reads.map((r) => r.record.ref));
+  const bodies = reads.flatMap((r) => (r.failure === undefined && Array.isArray(r.github?.items) ? (r.github.items as Array<{ body?: unknown }>) : []));
+  if (bodies.some((c) => typeof c.body === "string" && c.body.includes(marker))) return { kind: "done", refs, reason: `held pull request #${p.number} (${HOLD_LABEL}; its comment for this head and reason was already there): ${hold.reason}` };
+  const page = lastRead.failure === undefined ? (lastRead.github?.page as { complete?: unknown; nextCursor?: unknown } | undefined) : undefined;
+  if (page?.complete === false && typeof page.nextCursor === "string" && reads.length < MAX_COMMENT_READS) return readComments(page.nextCursor);
   const comment = latest(evidence, CREATE_ISSUE_COMMENT.id, HOLD_STAGE, stale);
   if (comment === undefined) return { kind: "job", job: { stageId: HOLD_STAGE, executorId: CREATE_ISSUE_COMMENT.id, effect: "write", input: { owner, repo, issueNumber: p.number, body: holdComment(p, hold), idempotencyKey: `hold-${hold.id}-${short(p.headSha)}` }, summary: `comment on pull request #${p.number} why it is held` } };
   refs.push(comment.record.ref);

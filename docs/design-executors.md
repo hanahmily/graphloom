@@ -181,7 +181,8 @@ described below, but not effects elsewhere on the machine.
   up-to-date head it does not have, `dirty` on a conflict, `clean`, `blocked`, ...);
   a loop that keeps pull requests current reads it. Since 0.6.0 each item also carries
   `maintainerCanModify`, its `milestone` (number and title, or null), the first 100
-  changed `files`' paths with `fileTotal`, and the head commit's `checkSuites` (status and
+  changed `files`' paths with `fileTotal` and `fileRenames` (GraphQL names only a
+  rename's new path), and the head commit's `checkSuites` (status and
   conclusion, lower-cased), all in the same one query per page; labels are read up to 50.
   `get-pull` (0.6.0) adds `maintainerCanModify`, GitHub's `mergeable` (true, false on a
   conflict, null while GitHub computes it) and `mergeableState`, and `closes`: the issues
@@ -222,7 +223,11 @@ How the package behaves:
   request. `add-labels` refuses a label the repository does not define unless
   `createMissing` is set, in which case it creates the label explicitly before
   adding it.
-  `update-issue` records the prior values it replaced. With
+  `update-issue` records the prior values it replaced. With `expectedMilestone` (a
+  number, or `null` for none) it sets `milestone` only while the issue's milestone is
+  that one; otherwise the milestone is left alone and reported `skipped` (status `ok`),
+  so a graph that fills in a missing milestone does not replace one a person set after
+  it read the issue. With
   `expectedUpdatedAt`, it reports a conflict rather than overwriting an edit
   made after the supervisor read the issue. This check is best-effort: GitHub's
   REST API has no conditional update, so an edit that lands between the
@@ -302,24 +307,27 @@ pr-maintain's contributor loop uses it ([pr-maintain §13.4](design-pr-maintain.
 (`expectedHead` 40 hex, `method` `merge` or `rebase`), checked strictly:
 
 1. It reads the pull request with the push token. Not open (or merged) is `refused`; a head
-   other than `expectedHead` is `superseded`, with the `newHead` it found; a head that
+   other than `expectedHead` is judged as in step 3 (an earlier attempt's update is
+   `updated`, any other head `superseded`, with the `newHead` it found); a head that
    already contains its base branch's head (GitHub's compare, `behind_by` 0) is
-   `reconciled`, a retry after an update that went through. Nothing is written in any of
-   these.
+   `reconciled`. Nothing is written in any of these.
 2. A merge is `PUT /repos/{o}/{r}/pulls/{n}/update-branch` with `expected_head_sha`; a
    rebase is the GraphQL mutation `updatePullRequestBranch` with `expectedHeadOid` and
    `updateMethod: REBASE` (the REST call has no method).
 3. GitHub applies the update asynchronously (202), so it reads the head again, every 2 s
    for at most 60 s (three quarters of the job's clock when shorter): a new head that holds
-   the update (for a merge, one whose history contains `expectedHead`; for a rebase, which
-   rewrites the commits, one that contains the base's head) is `updated` with the
-   `newHead`; any other new head is `superseded`; no change within the bound is
-   `requested`.
+   the update (it contains the base's head and, for a merge, `expectedHead`; a rebase
+   rewrites the commits) is `updated` with the `newHead`; any other new head is
+   `superseded`; a new head that cannot be compared is `ambiguous`; no change within the
+   bound is `requested`.
 4. A 422 merge conflict is `conflict`; a 422 "expected head sha didn't match" is
-   `superseded`; a 403, a 404 or any other 422 is `refused`. These, and every outcome
+   `superseded`; a 403, a 404 or any other 422 is `refused`. GraphQL reports every failure
+   as one error type, so for a rebase only a conflict, a head mismatch, a missing object
+   or a permission error is definite; any other GraphQL error is handled as ambiguous. These, and every outcome
    above, are settled (status `ok`): nothing more can be learned by retrying, so the graph
    decides. A rate limit fails (`rate-limited`) with its retry timing.
-5. An ambiguous failure (a timeout, a 5xx, a dropped connection) re-reads the head first: a
+5. An ambiguous failure (a timeout, a 5xx, a dropped connection, an unclassified GraphQL
+   error) re-reads the head first: a
    moved head is judged as in step 3; an unchanged one is sent once more with the same
    expected head, which cannot apply twice. Still unknown after that, or a head that
    cannot be read, fails with the outcome `ambiguous`.

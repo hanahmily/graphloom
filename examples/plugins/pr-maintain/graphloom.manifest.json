@@ -22,7 +22,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "96c626a23b34dca7ff0b8a71305e3229934fbce3243430349d67afb115fb64ad",
+    "sourceTree": "ef738f8c431e61990b193e0b25578119559d271b20444f833f708efdb0f9bb69",
     "packageLock": "a0530623520f49397ea12162d9c708c7652ae84452122a17028a69a0649d1768",
     "files": {
       "package.json": "f37e8a722decf78b9f3901bd8a2ddee42e1993c16ab4fffca2d4fda4baa6a61b",
@@ -31,7 +31,7 @@
       "profiles/example.json": "fc1c72891ea2c091f635bc95584a01756361b656860bc2f5d189e51645c2acb6",
       "scripts/generate-manifest.mjs": "3b79b5ae8cb332e4f50725d171cfad15ff21ab9ed76897a5b4258d63eaa33f4f",
       "src/constants.ts": "e4c5dcaa43269ae37a39a65e028070e369b4fb8be568551dac520dec24ec04e4",
-      "src/contributor.ts": "8f6b4db56dabb5b9b485ef6ced8a51cc233e7998b8a06e750aeba47d9fd8ac4b",
+      "src/contributor.ts": "7deeeae333acc1457abbada0bad59c7f89a1bcebe9991f1eaf7b01611bc0ba6c",
       "src/evidence.ts": "5957b93de969604f539fc0a5e0ed2ee7d79f6519d123652d4b37fd1f781e9a39",
       "src/flow.ts": "bbbef034e6a4644ee422e3ebcdb6b351887e0873040403c14f66a56ab162b31f",
       "src/graph.ts": "dd13e51776a96b5153fc9e8a0f470957055a7bed728441ecefc7f614f32dfa2c",
@@ -117,7 +117,7 @@
       "src/kit/treemap.ts": "bf92e7a65ccede1f6dc2a2ba719ec580d57b9ca6586a64b57ac68776e577d97e",
       "src/kit/treequotes.ts": "6bd09220894b486e1d11ed9e4520885c793f94a95b22f6d5eb3ccf4e7bbe8be7",
       "src/kit/write.ts": "e579d61e6e9654015e0114b9779d936cf3f1d398e97fbbb700e93f24f69d62d1",
-      "src/loop.ts": "a526951b6e665fc71fcdf41bdefef1f1da82f3af50c18642c821b0922dcedbd8",
+      "src/loop.ts": "5a3a6f0091c58b696701cd9202198c62ca10f0470657eee378d12f3b0c9de3fd",
       "src/profile.ts": "22bfc6f8f3d1c39039f2dd537603dbd92076a3cb114f05d710d4a6dd7a477f72",
       "src/rehearsal.ts": "e434b836139c59682d90c3ed625fda2935c667078b70e2a58721f5dce0336444",
       "src/request.ts": "cc4ad39121a65ef6cd31059ebb8bb2e6059fc03cca59db670a6555e4caf21380",
@@ -132,10 +132,10 @@
       "tools/gometrics/testdata/corpus/basic.go": "85ef0acab8043f7693d7b013d1c79ae1cf4266552407cc0af448451740eaec08",
       "tools/gometrics/testdata/corpus/closures.go": "454bbc3416c0183cddbf9d17cbe27f46e58b3e871518dad8d7ee357a3020c29f",
       "tools/gometrics/testdata/gocyclo-expected.json": "9c6a7cc52edfce37fb13dec96efb4b8a789ff108b0a504b6571272b49049f6b8",
-      "test/contributor.test.ts": "5f45762944ad1a322d0249d23f3c3db71a4b30e3e44d0cbe3fabffc693f19974",
+      "test/contributor.test.ts": "f61561bdb84baf01d938aaacb95741fb93f6dfd89d3a12fec0aca7dc9b4c304e",
       "test/fixture.ts": "88f3c9a8c5d11f5e49f72babb2d61f2fa0c83511b0ca1db059927c0329015608",
       "test/kit-drift.test.ts": "5d40a8c0fa3783def0b0dfa03d373b59270c381f16bfdfa6ae9d6f34f3523844",
-      "test/loop.test.ts": "22c06a04f6c65fbebb8345121aeaa59d1aa4647c9eccd1e32dc7f8a0aa7d4be8",
+      "test/loop.test.ts": "813015379c78256c4d1bd5fef2a8f7ec76e2c7a0a3c5d5f7a37345b3948b6650",
       "test/profile.test.ts": "63ea1dc5b24380940cd34b90a74e27e7c2503eeff97f6e44a11a3a3f57d9c634",
       "test/scripts.test.ts": "cf2617a2321ce73a94524e698a74f74aa6a1ea4a42c684ba183e230c2c7bc693"
     }

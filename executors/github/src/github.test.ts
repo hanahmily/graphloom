@@ -799,6 +799,14 @@ describe("graphloom.github labels and edits", () => {
     const cleared = await run(r, "update-issue", { owner: "acme", repo: "app", number: 30, milestone: null, idempotencyKey: "clear-30" });
     expect(github(cleared)).toMatchObject({ outcome: "updated", changed: ["milestone"], previous: { milestone: 1 } });
     expect(server.pulls[0]!.milestone).toBeNull();
+
+    // expectedMilestone: fill in a missing milestone, never replace one somebody set meanwhile.
+    const filled = await run(r, "update-issue", { owner: "acme", repo: "app", number: 30, milestone: 1, expectedMilestone: null, idempotencyKey: "fill-30" });
+    expect(github(filled)).toMatchObject({ outcome: "updated", changed: ["milestone"] });
+    const kept = await run(r, "update-issue", { owner: "acme", repo: "app", number: 30, milestone: 2, expectedMilestone: null, idempotencyKey: "fill-30b" });
+    expect(kept.status, kept.summary).toBe("ok");
+    expect(github(kept)).toMatchObject({ outcome: "skipped", changed: [], skipped: ["milestone"] });
+    expect(server.pulls[0]!.milestone).toBe(1);
   });
 
   it("treats an already-applied edit as done, even after the executor died mid-PATCH", async () => {
