@@ -104,7 +104,7 @@ export type Integration =
   | { kind: "refresh"; reason: string; rebase: boolean }
   | { kind: "apply"; base: string }
   | { kind: "failed"; reason: string; refs: string[]; retryable: boolean; record?: EvidenceRecord }
-  | { kind: "conflicts"; carry: Carry; conflicted: string[] }
+  | { kind: "conflicts"; carry: Carry; conflicted: string[]; rebase: boolean }
   | { kind: "done"; refresh: Refresh; apply: ApplyRun & { report: ApplyReport }; moves: number; reason: string };
 
 /** The latest successful apply of the pull request's head, with its report. */
@@ -158,7 +158,7 @@ export function integration(evidence: readonly EvidenceRecord[], pull: PullSnaps
       const f = observedFile(evidence, p, digest);
       return f !== undefined && !hasConflictMarkers(f.bytes);
     });
-    if (!(settledByRefresh && clean)) return { kind: "conflicts", carry, conflicted };
+    if (!(settledByRefresh && clean)) return { kind: "conflicts", carry, conflicted, rebase };
   }
   const current = all.filter((r) => r.record.candidateDigest === digest && r.index > applied.run.index).at(-1);
   if (current === undefined) return { kind: "refresh", rebase, reason: `the change moved since the base was last refreshed: refresh it so the change sits on ${pull.baseRef}'s current head` };
@@ -167,7 +167,7 @@ export function integration(evidence: readonly EvidenceRecord[], pull: PullSnaps
     if (stale(current.record)) return { kind: "refresh", rebase, reason: `refresh the base again: it could not be fetched before the operator's resume` };
     return { kind: "failed", refs: [current.record.ref], retryable: true, record: current.record, reason: `the base branch ${pull.baseRef} could not be fetched: ${r.error}` };
   }
-  if (r.conflictTotal > 0) return { kind: "conflicts", carry: { index: current.index, record: current.record, source: r, previous: r.previous, base: r.base }, conflicted: r.conflicts.map((c) => c.path) };
+  if (r.conflictTotal > 0) return { kind: "conflicts", carry: { index: current.index, record: current.record, source: r, previous: r.previous, base: r.base }, conflicted: r.conflicts.map((c) => c.path), rebase };
   if (r.behind && rebase) return { kind: "refresh", rebase, reason: `${pull.baseRef} moved to ${r.head.slice(0, 12)}: carry the change onto it` };
   const where = `${pull.baseRef} at ${r.base.slice(0, 12)}`;
   return {

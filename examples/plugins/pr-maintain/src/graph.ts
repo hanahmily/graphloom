@@ -258,7 +258,7 @@ function integrate(ctx: Context, pull: PullSnapshot): GraphDecision {
     case "failed":
       return failedStop(state, "pull request cannot be integrated");
     case "conflicts":
-      return resolve(ctx, pull, state.carry, state.conflicted, (reason) => refresh(reason, true));
+      return resolve(ctx, pull, state.carry, state.conflicted, (reason) => refresh(reason, state.rebase));
     case "done":
       return validate({ stageId: INTEGRATE_STAGE }, `validate Integrate: ${state.reason}`);
   }
