@@ -28,6 +28,7 @@ export const GITHUB_EXECUTOR_IDS = [
   "graphloom.github/list-pull-reviews",
   "graphloom.github/list-pull-review-comments",
   "graphloom.github/list-review-threads",
+  "graphloom.github/list-pull-states",
   "graphloom.github/list-check-runs",
   "graphloom.github/create-issue-comment",
   "graphloom.github/create-pull",
@@ -67,5 +68,48 @@ export function githubBinding(options: GitHubBindingOptions = {}): ExecutorBindi
     allowedEffects: options.allowWrites === true ? ["read", "write"] : ["read"],
     ...(options.token !== undefined ? { credentials: { [GITHUB_CREDENTIAL]: options.token } } : {}),
     ...(options.baseUrl !== undefined ? { env: { [GITHUB_API_URL_ENV]: options.baseUrl } } : {}),
+  };
+}
+
+/** The credential binding the push executor reads (the runner config's `github.pushTokenEnv`). */
+export const GITHUB_PUSH_CREDENTIAL = "github-push";
+/** Non-secret configuration: the base URL git pushes to (`<url>/<owner>/<name>.git`); derived from the API URL when unset. */
+export const GITHUB_GIT_URL_ENV = "GRAPHLOOM_GITHUB_GIT_URL";
+/** The push package's one executor. */
+export const GITHUB_PUSH_EXECUTOR_IDS = ["graphloom.github/push-branch"] as const;
+
+/**
+ * The push package (`push.ts`): `git push --force-with-lease` of a pull request's own head branch. It runs `git`, so it
+ * is unrestricted and its own package, apart from the sandboxed reads and writes, with its own credential.
+ */
+export const githubPushExecutorPackage: ExecutorPackageManifest = {
+  name: "@graphloom/executor-github/push",
+  entryModule: fileURLToPath(new URL("./push.js", import.meta.url)),
+  executorIds: GITHUB_PUSH_EXECUTOR_IDS,
+  credentials: [GITHUB_PUSH_CREDENTIAL],
+  configEnv: [GITHUB_API_URL_ENV, GITHUB_GIT_URL_ENV],
+  isolation: "unrestricted",
+};
+
+export interface GitHubPushBindingOptions {
+  /** Token for the `github-push` credential; without one the binding grants only the read effect, so a push is refused. */
+  token?: string;
+  /** GitHub API base URL (GitHub Enterprise or a test server). */
+  baseUrl?: string;
+  /** Where git pushes, when not derived from the API URL. */
+  gitUrl?: string;
+}
+
+/** The push package's binding: writes only with a token; always `allowUnrestricted`, the package runs git. */
+export function githubPushBinding(options: GitHubPushBindingOptions = {}): ExecutorBinding & { allowUnrestricted: true } {
+  const env = {
+    ...(options.baseUrl !== undefined ? { [GITHUB_API_URL_ENV]: options.baseUrl } : {}),
+    ...(options.gitUrl !== undefined ? { [GITHUB_GIT_URL_ENV]: options.gitUrl } : {}),
+  };
+  return {
+    allowedEffects: options.token !== undefined && options.token !== "" ? ["read", "write"] : ["read"],
+    ...(options.token !== undefined && options.token !== "" ? { credentials: { [GITHUB_PUSH_CREDENTIAL]: options.token } } : {}),
+    ...(Object.keys(env).length > 0 ? { env } : {}),
+    allowUnrestricted: true,
   };
 }

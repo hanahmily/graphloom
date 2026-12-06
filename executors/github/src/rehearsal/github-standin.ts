@@ -24,6 +24,7 @@
  */
 import { defineExecutor, nextRead, recordUnverifiedRead, requireScenario, type ExecutorDefinition } from "@graphloom/sdk";
 import { executors as realExecutors } from "../executors.js";
+import { executors as pushExecutors } from "../push.js";
 
 const STAND_IN_NAME = "github";
 
@@ -47,6 +48,7 @@ const READ_EXECUTOR_IDS = [
   "graphloom.github/list-pull-reviews",
   "graphloom.github/list-pull-review-comments",
   "graphloom.github/list-review-threads",
+  "graphloom.github/list-pull-states",
   "graphloom.github/list-check-runs",
 ] as const;
 
@@ -88,4 +90,6 @@ function writeExecutor(real: ExecutorDefinition<unknown, unknown>): ExecutorDefi
 export const executors = [
   ...READ_EXECUTOR_IDS.map(readExecutor),
   ...(realExecutors as ExecutorDefinition<unknown, unknown>[]).filter((e) => e.effect === "write").map(writeExecutor),
+  // The push package's write, declared the same way: the CLI runner loads this module as the push package's entry too.
+  ...(pushExecutors as ExecutorDefinition<unknown, unknown>[]).map(writeExecutor),
 ];

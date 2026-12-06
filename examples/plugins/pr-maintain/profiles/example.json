@@ -1,0 +1,111 @@
+{
+  "description": "An example profile set: the issue-fix profile the pull requests were made with, and pr-maintain's own settings. Replace the project, the checks and the loop's author with your own.",
+  "graphs": {
+    "issue-fix": {
+      "name": "example",
+      "project": "acme/widget",
+      "issues": {
+        "owner": "acme",
+        "repo": "widget"
+      },
+      "environment": {
+        "checks": [
+          {
+            "id": "go",
+            "argv": [
+              "go",
+              "version"
+            ]
+          },
+          {
+            "id": "ocr",
+            "argv": [
+              "sh",
+              "-c",
+              "command -v ocr"
+            ]
+          }
+        ]
+      },
+      "regression": {
+        "runners": [
+          {
+            "runner": "go-test",
+            "names": "^TestIT",
+            "wrapper": [
+              "sh",
+              "-c",
+              "exec ./scripts/with-services.sh \"$@\"",
+              "integration"
+            ],
+            "convention": "Integration tests are named TestIT... and run against the real services the wrapper starts."
+          },
+          {
+            "runner": "go-test"
+          }
+        ],
+        "timeoutMs": 1200000
+      },
+      "commands": [
+        {
+          "id": "vet",
+          "argv": [
+            "go",
+            "vet",
+            "./..."
+          ],
+          "requirement": "builds",
+          "tier": "cheap"
+        },
+        {
+          "id": "test",
+          "argv": [
+            "go",
+            "test",
+            "./..."
+          ],
+          "requirement": "builds",
+          "timeoutMs": 1800000
+        },
+        {
+          "id": "e2e",
+          "argv": [
+            "make",
+            "e2e"
+          ],
+          "requirement": "final-checks",
+          "tier": "final",
+          "timeoutMs": 3600000
+        }
+      ],
+      "testPaths": {
+        "suffixes": [
+          "_test.go"
+        ]
+      },
+      "protectedPaths": [],
+      "planning": {
+        "reach": "Every caller and lifecycle path the fix changes."
+      },
+      "implementation": {
+        "conventions": "Go, gofmt."
+      },
+      "review": {
+        "language": "Go",
+        "testFiles": "Go test files (`_test.go`)",
+        "rules": []
+      },
+      "pullRequest": {
+        "checklist": [],
+        "footer": []
+      }
+    },
+    "pr-maintain": {
+      "when": "behind",
+      "loop": {
+        "author": "your-github-login",
+        "headPrefix": "fix/"
+      }
+    }
+  }
+}

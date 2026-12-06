@@ -18,7 +18,7 @@ import {
   piHarnessModule,
 } from "@graphloom/executor-coding-agent";
 import { commandBinding, commandExecutorPackage, type CommandBindingOptions } from "@graphloom/executor-command";
-import { githubBinding, githubExecutorPackage } from "@graphloom/executor-github";
+import { githubBinding, githubExecutorPackage, githubPushBinding, githubPushExecutorPackage } from "@graphloom/executor-github";
 import { HUB_MAINTENANCE_READ_EXECUTOR_IDS, HUB_MAINTENANCE_WRITE_EXECUTOR_IDS, hubMaintenanceBinding, hubMaintenanceExecutorPackage } from "@graphloom/executor-hub-maintenance";
 import { enabledHarnesses, withoutLauncher, WRITING_HARNESSES, type HarnessName, type RunnerConfig } from "./runner-config.js";
 import { appliedToolchainDirs } from "./toolchains.js";
@@ -139,6 +139,20 @@ export function createCliRunner(
         ...(githubModule !== undefined ? { allowUnrestricted: true as const } : {}),
       }]
     : [];
+  // The push package (`graphloom.github/push-branch`) runs git, so it is unrestricted and its own package. It is served
+  // whenever GitHub is, so a graph sees it in the run view; only `pushTokenEnv`'s token grants its write effect, and that
+  // token reaches this package alone (never the read/write token, and the push token never reaches the main package).
+  const pushToken = config.github?.pushTokenEnv !== undefined ? env[config.github.pushTokenEnv] : undefined;
+  const githubPushPackages = config.github !== undefined
+    ? [{
+        manifest: githubModule !== undefined ? { ...githubPushExecutorPackage, entryModule: githubModule } : githubPushExecutorPackage,
+        ...githubPushBinding({
+          // A rehearsal's stand-in is bound as the real package would be; its push-branch fails without writing.
+          ...(pushToken !== undefined && pushToken !== "" ? { token: pushToken } : {}),
+          ...(config.github.baseUrl !== undefined ? { baseUrl: config.github.baseUrl } : {}),
+        }),
+      }]
+    : [];
   // The hub maintenance package reaches the host's Docker and the hub's socket, so it runs unrestricted
   // and is built into the runner ONLY on the operator's grant (`hubMaintenance.allowUnrestricted`): the
   // builtin runner refuses an unrestricted package without consent at build time, and without the grant
@@ -174,10 +188,10 @@ export function createCliRunner(
   });
   const others =
     commandModule === undefined
-      ? createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandExecutorPackage.entryModule), ...githubPackages, ...hubMaintenancePackages], fallback })
+      ? createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandExecutorPackage.entryModule), ...githubPackages, ...githubPushPackages, ...hubMaintenancePackages], fallback })
       : routeEnvironmentChecks(
-          createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandExecutorPackage.entryModule), ...githubPackages, ...hubMaintenancePackages], fallback }),
-          createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandModule), ...githubPackages, ...hubMaintenancePackages], fallback }),
+          createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandExecutorPackage.entryModule), ...githubPackages, ...githubPushPackages, ...hubMaintenancePackages], fallback }),
+          createBuiltinExecutorRunner({ managedProcessOnly: true, ...dockerOptions, packages: [commandPackage(commandModule), ...githubPackages, ...githubPushPackages, ...hubMaintenancePackages], fallback }),
           environmentCommands ?? new Map(),
         );
   // The read-only diagnostic executor is GraphLoom's own fixed allowlist, run in this process where Docker is

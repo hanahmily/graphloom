@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { APPLY_SCRIPT, COMPOSE_SCRIPT, parseApply, parseCompose, parseStatus, STATUS_SCRIPT } from "../src/scripts.js";
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+/** A repository with `main` and a pull request branch `fix` off it, each with its own commits. */
+function repo(): { dir: string; git: (...args: string[]) => string; write: (files: Record<string, string>) => void; commit: (m: string) => string } {
+  const dir = mkdtempSync(path.join(tmpdir(), "pr-maintain-scripts-"));
+  dirs.push(dir);
+  const git = (...args: string[]): string => execFileSync("git", args, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: dir } }).trim();
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "Dev");
+  git("config", "user.email", "dev@example.com");
+  const write = (files: Record<string, string>): void => {
+    for (const [f, t] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+      writeFileSync(path.join(dir, f), t);
+    }
+  };
+  const commit = (m: string): string => {
+    git("add", "-A");
+    git("commit", "-q", "-m", m);
+    return git("rev-parse", "HEAD");
+  };
+  return { dir, git, write, commit };
+}
+
+function run(dir: string, script: string, name: string, args: string[]): { report: string; code: number; stderr: string } {
+  const report = path.join(dir, `.report-${name}`);
+  try {
+    execFileSync("sh", ["-c", script, name, ...args], { cwd: dir, env: { ...process.env, GRAPHLOOM_REPORT_FILE: report, HOME: dir }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    return { report: readFileSync(report, "utf8"), code: 0, stderr: "" };
+  } catch (err) {
+    const e = err as { status: number; stderr: string };
+    let text = "";
+    try { text = readFileSync(report, "utf8"); } catch { /* none */ }
+    return { report: text, code: e.status, stderr: e.stderr };
+  } finally {
+    rmSync(report, { force: true });
+  }
+}
+
+describe("the git scripts", () => {
+  it("pr-status: a head that contains its base is not behind; one that does not is, with the files a rebase conflicts in", () => {
+    const r = repo();
+    r.write({ "a.txt": "one\ntwo\nthree\n", "b.txt": "b\n" });
+    const root = r.commit("init");
+    r.git("checkout", "-q", "-b", "fix");
+    r.write({ "a.txt": "one\nTWO (fix)\nthree\n", "weird name\twith tab.txt": "x\n" });
+    const head = r.commit("fix two");
+    expect(parseStatus(run(r.dir, STATUS_SCRIPT, "pr-status", [root, head]).report)).toEqual({ kind: "status", mergeBase: root, behind: false, incoming: 0, conflicts: [], conflictTotal: 0 });
+    r.git("checkout", "-q", "main");
+    r.write({ "b.txt": "b changed\n" });
+    const clean = r.commit("main: b");
+    expect(parseStatus(run(r.dir, STATUS_SCRIPT, "pr-status", [clean, head]).report)).toMatchObject({ behind: true, incoming: 1, conflictTotal: 0, conflicts: [] });
+    r.write({ "a.txt": "one\nTWO (main)\nthree\n" });
+    const conflicting = r.commit("main: two");
+    expect(parseStatus(run(r.dir, STATUS_SCRIPT, "pr-status", [conflicting, head]).report)).toMatchObject({ behind: true, incoming: 2, conflictTotal: 1, conflicts: ["a.txt"] });
+    expect(parseStatus(run(r.dir, STATUS_SCRIPT, "pr-status", [conflicting, "0".repeat(40)]).report)).toEqual({ kind: "head-missing" });
+  });
+
+  it("pr-apply carries the change onto the base as an uncommitted change, markers in a conflicted file, both sides reported; pr-compose replays clean commits and squashes otherwise", () => {
+    const r = repo();
+    r.write({ "a.txt": "one\ntwo\nthree\n", "b.txt": "b\n" });
+    r.commit("init");
+    r.git("checkout", "-q", "-b", "fix");
+    r.write({ "c_test.go": "package c\n\nfunc TestNew(t *testing.T) {}\n" });
+    r.commit("fix: add a test");
+    r.write({ "b.txt": "b fixed\n" });
+    const head = r.commit("fix: b");
+    r.git("checkout", "-q", "main");
+    r.write({ "a.txt": "one\ntwo\nthree\nfour\n" });
+    const base = r.commit("main: four");
+    // Clean: both commits replay; the tree is the merge.
+    const applied = run(r.dir, APPLY_SCRIPT, "pr-apply", [base, head, "16000", "--", "_test.go"]);
+    expect(applied.code, applied.stderr).toBe(0);
+    const a = parseApply(applied.report);
+    expect(a).toMatchObject({ kind: "applied", incomingTotal: 1, prCommitTotal: 2, changedTotal: 2, conflictTotal: 0, conflicts: [] });
+    expect(a!.kind === "applied" && a!.added).toEqual([{ path: "c_test.go", lines: "+package c\n+\n+func TestNew(t *testing.T) {}" }]);
+    expect(readFileSync(path.join(r.dir, "b.txt"), "utf8")).toBe("b fixed\n");
+    expect(readFileSync(path.join(r.dir, "a.txt"), "utf8")).toBe("one\ntwo\nthree\nfour\n");
+    expect(r.git("rev-parse", "HEAD")).toBe(base);
+    expect(r.git("status", "--porcelain")).toContain("b.txt");
+    const composed = parseCompose(run(r.dir, COMPOSE_SCRIPT, "pr-compose", [base, head, "2026-12-01T00:00:00Z", "pr-maintain/7", "Fix b"]).report);
+    expect(composed).toMatchObject({ kind: "composed", mode: "replayed", prCommits: 2 });
+    const c = composed as Extract<typeof composed, { kind: "composed" }>;
+    expect(c.commits.map((x) => x.subject)).toEqual(["fix: b", "fix: add a test"]);
+    expect(r.git("rev-parse", `${c.commit}~2`)).toBe(base);
+    expect(r.git("rev-parse", `pr-maintain/7-${c.commit.slice(0, 12)}`)).toBe(c.commit);
+    // Deterministic: the same inputs compose the same commit.
+    expect(parseCompose(run(r.dir, COMPOSE_SCRIPT, "pr-compose", [base, head, "2026-12-01T00:00:00Z", "pr-maintain/7", "Fix b"]).report)).toMatchObject({ commit: c.commit });
+  });
+
+  it("a conflict: pr-apply leaves markers and reports both sides; after a resolution pr-compose writes one commit with the head's message", () => {
+    const r = repo();
+    r.write({ "a.txt": "one\ntwo\nthree\n" });
+    r.commit("init");
+    r.git("checkout", "-q", "-b", "fix");
+    r.write({ "a.txt": "one\nTWO (fix)\nthree\n" });
+    const head = r.commit("fix: two\n\nThe body.");
+    r.git("checkout", "-q", "main");
+    r.write({ "a.txt": "one\nTWO (main)\nthree\n" });
+    const base = r.commit("main: two");
+    const a = parseApply(run(r.dir, APPLY_SCRIPT, "pr-apply", [base, head, "16000", "--", "_test.go"]).report);
+    expect(a).toMatchObject({ kind: "applied", conflictTotal: 1, incoming: [{ commit: base, subject: "main: two" }], prCommits: [{ commit: head, subject: "fix: two" }] });
+    const conflict = (a as Extract<typeof a, { kind: "applied" }>).conflicts[0]!;
+    expect(conflict.path).toBe("a.txt");
+    expect(conflict.ours).toContain("+TWO (fix)");
+    expect(conflict.theirs).toContain("+TWO (main)");
+    expect(readFileSync(path.join(r.dir, "a.txt"), "utf8")).toMatch(/^<{7} /m);
+    writeFileSync(path.join(r.dir, "a.txt"), "one\nTWO (fix, main)\nthree\n");
+    const c = parseCompose(run(r.dir, COMPOSE_SCRIPT, "pr-compose", [base, head, "2026-12-01T00:00:00Z", "pr-maintain/7", "Fix two"]).report);
+    expect(c).toMatchObject({ kind: "composed", mode: "squashed", prCommits: 1 });
+    const commit = (c as Extract<typeof c, { kind: "composed" }>).commit;
+    expect(r.git("log", "-1", "--format=%B", commit)).toBe("fix: two\n\nThe body.");
+    expect(r.git("show", `${commit}:a.txt`)).toBe("one\nTWO (fix, main)\nthree");
+    expect(r.git("rev-parse", `${commit}^`)).toBe(base);
+  });
+});

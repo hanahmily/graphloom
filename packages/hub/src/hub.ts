@@ -1028,7 +1028,8 @@ function validObservation(observation: HubObservation): boolean {
   if (observation.blocker !== undefined && typeof observation.blocker !== "string") return false;
   if (observation.approvals !== undefined && !validApprovals(observation.approvals)) return false;
   const o = observation.outcome;
-  if (o !== undefined && (observation.status !== "succeeded" || typeof o !== "object" || o === null || typeof o.label !== "string" || !STOP_OUTCOME.test(o.label) || typeof o.summary !== "string")) return false;
+  if (o !== undefined && (observation.status !== "succeeded" || typeof o !== "object" || o === null || typeof o.label !== "string" || !STOP_OUTCOME.test(o.label) || typeof o.summary !== "string" || (o.nothingToDeliver !== undefined && o.nothingToDeliver !== true))) return false;
+  if (observation.runBase !== undefined && (typeof observation.runBase !== "string" || !/^[0-9a-f]{40,64}$/.test(observation.runBase))) return false;
   const c = observation.continuation;
   if (!c) return true;
   if (c.kind === "complete") return observation.status === "succeeded";

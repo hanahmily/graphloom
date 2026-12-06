@@ -1325,7 +1325,11 @@ it as `outcome`; the hub's observation carries it (summary at most 500
 characters), and so do its submission and archive entry; `hub list` and its
 search, `hub inspect`'s overview, `graphloom watch`, the progress stop event and
 a managed launch's last log line show the status as `succeeded (<label>)` with the
-summary as its result. The hub's scheduling state stays `succeeded`
+summary as its result. A complete stop with an outcome may also say that its
+success leaves nothing on the run's branch to deliver (`StopSpec.nothingToDeliver`,
+recorded as the outcome's `nothingToDeliver`): pr-maintain's runs, whose effect is a
+push, or nothing. The hub's success event then reads "nothing to deliver" instead
+of naming the branch (run hub §8.1). The hub's scheduling state stays `succeeded`
 (`--state succeeded` finds it; `--grep` matches the label and result). A
 success without a label is shown as before. The controller, SDK and CLI know no
 label: what one means is the plugin's.
@@ -2758,8 +2762,9 @@ running the checks there finds a clash with no text conflict (two changes that e
 add a function of the same name). A graph may therefore ask the controller to
 refresh the run's base. The primitive is generic: it says where the base's source
 stands and moves the run onto it; what a graph does with that (issue-fix's
-Integrate node, a later graph that keeps open pull requests current) stays in the
-plugin.
+Integrate node; pr-maintain, which fetches a pull request's head branch and its base
+branch by name and moves the run onto the base's head, [design](design-pr-maintain.md#4-how-a-task-names-a-pull-request))
+stays in the plugin.
 
 **The action.** `refresh_base` is a graph action (`GraphAction`,
 `{ type: "refresh_base", refreshBase: RefreshBaseSpec }`, `refreshBase(...)` in
@@ -2842,4 +2847,7 @@ move) beside `base` (as pinned at intake), and `pendingBaseMove` while a move is
 unfinished; a run's monitor frame carries `integratedBase`, which `graphloom watch`
 and `hub inspect` print as `Integrated onto: 9ab1c2d3e4f5 (origin/main, fetched …;
 moved 1 time from 3f1c9e2a7b10)` under the hub's `Base:` line (the base the
-submission was captured with).
+submission was captured with). The run's managed observation carries the current
+base commit as `runBase` once it moved, so the hub's success event logs the run's
+branch from there (`git log <runBase>..graphloom/<run>`): only the run's own commits,
+not the commits the move brought.

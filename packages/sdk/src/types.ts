@@ -1012,6 +1012,14 @@ export interface StopSpec {
    * a plain success. Ignored on any other stop.
    */
   outcome?: string;
+  /**
+   * With a `complete` stop's `outcome`: the success leaves nothing on the
+   * run's branch for the operator to deliver (what the run did has already
+   * left the machine, or it did nothing), so operator surfaces say "nothing to
+   * deliver" instead of naming the branch. Data the controller records with
+   * the outcome and never reads. Ignored on any other stop.
+   */
+  nothingToDeliver?: boolean;
 }
 
 /** `StopSpec.outcome`: a plugin-defined label, never interpreted by the controller. */
@@ -1025,6 +1033,8 @@ export const STOP_OUTCOME = /^[a-z][a-z0-9-]{0,31}$/;
 export interface RunOutcome {
   label: string;
   summary: string;
+  /** The completing stop said its success leaves nothing to deliver (`StopSpec.nothingToDeliver`). */
+  nothingToDeliver?: true;
 }
 export const MAX_OUTCOME_SUMMARY_CHARS = 1_000;
 

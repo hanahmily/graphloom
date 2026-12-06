@@ -19,7 +19,7 @@ export interface LoopReadHost {
 }
 
 export interface LoopReadHostOptions {
-  /** Only its `github.tokenEnv` and `github.baseUrl` are read; `github.writeTokenEnv` is ignored on purpose. */
+  /** Only its `github.tokenEnv` and `github.baseUrl` are read; `github.writeTokenEnv` and `github.pushTokenEnv` are ignored on purpose. */
   config: Pick<RunnerConfig, "github">;
   env: NodeJS.ProcessEnv;
   loopName: string;

@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+/**
+ * pr-maintain (docs/design-pr-maintain.md): keeps an open pull request current. Inspect reads it and where its head
+ * stands; Integrate carries its change onto the base branch's head and has what conflicts resolved as its implementer
+ * would; Check runs the issue-fix profile's checks again there; Push force-pushes the result with a lease. It never
+ * merges. It stops for the operator only on a conflict it cannot resolve, a failing check, or a push it may not make.
+ */
+import {
+  dispatch,
+  executorFailureOf,
+  isRehearsalRunId,
+  isStaleFailure,
+  jsonSchemaProblem,
+  observe,
+  refreshBase,
+  rehearsalBranchScope,
+  stop,
+  supervise,
+  validate,
+  type EvidenceRecord,
+  type GraphDecision,
+  type GraphDefinition,
+  type GraphPlugin,
+  type JobSpec,
+  type Requirement,
+  type RunView,
+} from "@graphloom/sdk";
+import { agentRuns } from "./kit/evidence.js";
+import { incomingLines, INTEGRATION_QUESTION, parseResolution, RESOLUTION_CONTRACT, RESOLUTION_SCHEMA, resolutionAssignment, sourceName } from "./kit/integration.js";
+import {
+  CHECK_STAGE,
+  CODING_AGENT,
+  COMMAND,
+  GET_PULL,
+  GRAPH_ID,
+  GRAPH_VERSION,
+  INSPECT_STAGE,
+  INTEGRATE_STAGE,
+  MAX_CONFLICTS,
+  MAX_PUSH_ATTEMPTS,
+  MAX_RESOLUTIONS,
+  OUTCOME,
+  PRIVATE_STATE_SCHEMA,
+  PUSH_BRANCH,
+  PUSH_STAGE,
+  REQUIREMENT_CHECKED,
+  REQUIREMENT_INSPECTED,
+  REQUIREMENT_INTEGRATED,
+  REQUIREMENT_PUSHED,
+} from "./constants.js";
+import { clip, observedFile, short, type PullSnapshot } from "./evidence.js";
+import { checking, inspection, integration, pushing, type Carry, type CheckJob } from "./flow.js";
+import { loopCandidates } from "./loop.js";
+import { loadProfile, parseMaintainProfile, type Profile } from "./profile.js";
+import { requestedPull, type PullRef } from "./request.js";
+import { APPLY_SCRIPT, COMPOSE_SCRIPT, STATUS_SCRIPT } from "./scripts.js";
+import { prepareTask } from "./taskplan.js";
+
+/** The contract the Inspect status job's result carries: Inspect's receipt rests on what it read, not on the workspace. */
+export const INSPECT_CONTRACT = "pr-inspect-v1";
+/** Bytes of the conflicted sides' diffs `pr-apply` hands the resolver, in all. */
+const DIFF_BUDGET = 16_000;
+const RUN_ID_ENV = "GRAPHLOOM_RUN_ID";
+
+/** The run's definition: the profile's environment, toolchains and budgets, the four nodes, and the resolver's contract. */
+export function definitionFor(profile: Profile): GraphDefinition {
+  const requirements: Requirement[] = [
+    {
+      id: REQUIREMENT_INSPECTED,
+      statement: `The pull request the request names, in ${profile.owner}/${profile.repo}, was read; when it is open and still at the head the task names, its head and its base branch's head were fetched and compared: whether the head is behind the base's head and which files a rebase would leave conflicted. The run ends here when there is nothing to do (closed, moved on, up to date${profile.maintain.when === "conflicting" ? ", or behind without a conflict" : ""}).`,
+      evidenceSchema: "pr-inspect-v1",
+      identityArtifactSchema: INSPECT_CONTRACT,
+    },
+    {
+      id: REQUIREMENT_INTEGRATED,
+      statement: "The pull request's change sits on its base branch's head as the latest refresh of the run's base found it, carried over with a three-way merge; every file that conflicted was resolved by the resolver keeping both sides' intent and holds no conflict marker.",
+      evidenceSchema: "run-base-refresh-v1",
+    },
+    {
+      id: REQUIREMENT_CHECKED,
+      statement: "In prepared checkouts of the rebased change, the pull request's regression tests (each through the runner the issue-fix profile selects for it) and the profile's cheap, full and final commands all pass, and no check changed a file.",
+      evidenceSchema: "checkout-command-v1",
+    },
+    {
+      id: REQUIREMENT_PUSHED,
+      statement: "The commits composed from the checked change were pushed to the pull request's head branch with a lease on the head Inspect read, and the remote head is the composed commit; or the lease was lost because the head moved on during the run, and nothing was overwritten.",
+      evidenceSchema: "github-write-v1",
+    },
+  ];
+  const fix = profile.fix;
+  return {
+    graphId: GRAPH_ID,
+    version: GRAPH_VERSION,
+    privateStateSchema: PRIVATE_STATE_SCHEMA,
+    resultContracts: [
+      { name: INSPECT_CONTRACT, schema: { type: "object" }, evidenceKind: "other" },
+      { name: RESOLUTION_CONTRACT, schema: JSON.parse(RESOLUTION_SCHEMA) as Record<string, unknown>, evidenceKind: "other" },
+    ],
+    stages: [
+      { id: INSPECT_STAGE, name: "Inspect", requirementIds: [REQUIREMENT_INSPECTED] },
+      { id: INTEGRATE_STAGE, name: "Integrate", requirementIds: [REQUIREMENT_INTEGRATED] },
+      { id: CHECK_STAGE, name: "Check", requirementIds: [REQUIREMENT_CHECKED] },
+      { id: PUSH_STAGE, name: "Push", requirementIds: [REQUIREMENT_PUSHED] },
+    ],
+    edges: [
+      { from: INSPECT_STAGE, to: INTEGRATE_STAGE },
+      { from: INTEGRATE_STAGE, to: CHECK_STAGE },
+      { from: CHECK_STAGE, to: PUSH_STAGE },
+    ],
+    start: INSPECT_STAGE,
+    // Inspect ends a run with nothing to do; Push ends one that pushed (or found the head moved on).
+    terminal: [INSPECT_STAGE, PUSH_STAGE],
+    requirements,
+    defaultValidators: [
+      { requirementId: REQUIREMENT_INSPECTED, validatorId: "pr-inspected", version: "1" },
+      { requirementId: REQUIREMENT_INTEGRATED, validatorId: "pr-integrated", version: "1" },
+      { requirementId: REQUIREMENT_CHECKED, validatorId: "pr-checked", version: "1" },
+      { requirementId: REQUIREMENT_PUSHED, validatorId: "pr-pushed", version: "1" },
+    ],
+    // The issue-fix profile's environment (its checks and preparation), as every checkout of the rebased change prepares it,
+    // without its `ocr` check: that is issue-fix's code reviewer's tool, found beside issue-fix's own plugin, and nothing here runs it.
+    environment: withoutOcr(fix.environment),
+    defaultBudgets: { agentInvocations: 8, recoveryReserve: 2, jobs: 64, ...(fix.budgets ?? {}) },
+    ...(fix.toolchains !== undefined ? { toolchains: { ...fix.toolchains } } : {}),
+    agentRoles: [{ role: "implementer", harness: fix.roles.implementer, access: "write", setting: "harnesses.implementer" }],
+    supervisor: structuredClone(fix.supervisorPreference),
+  };
+}
+
+function withoutOcr(environment: Profile["fix"]["environment"]): Profile["fix"]["environment"] {
+  const copy = structuredClone(environment);
+  return { ...copy, ...(copy.checks !== undefined ? { checks: copy.checks.filter((c) => c.id !== "ocr") } : {}) };
+}
+
+export function createGraph(): GraphPlugin {
+  return {
+    describe: (config?: unknown) => definitionFor(parseMaintainProfile(config)),
+    advance: advanceMaintain,
+    prepareTask,
+    loopCandidates,
+  };
+}
+
+interface Context {
+  view: RunView;
+  profile: Profile;
+  ref: PullRef;
+  rehearsal: boolean;
+}
+
+const accepted = (view: RunView, stageId: string): boolean =>
+  view.openAttempt?.[stageId] !== true && view.receipts.some((r) => r.stageId === stageId && r.valid);
+
+export function advanceMaintain(view: RunView): GraphDecision {
+  const loaded = loadProfile(view.config);
+  if (!loaded.ok) return stop({ reason: "incompatible task", blocker: loaded.reason, retryable: false }, "reject a task without a usable profile");
+  const ref = requestedPull(view.task.request, loaded.value);
+  if ("problem" in ref) return stop({ reason: "incompatible task", blocker: ref.problem, retryable: false }, "reject a request that names no pull request");
+  const ctx: Context = { view, profile: loaded.value, ref, rehearsal: isRehearsalRunId(view.runId) };
+  const stale = (record: EvidenceRecord): boolean => isStaleFailure(record, view);
+  const inspected = inspection(view.evidence, ref, ctx.profile, !ctx.rehearsal, stale);
+  if (!accepted(view, INSPECT_STAGE)) return inspect(ctx, inspected);
+  if (inspected.kind !== "done") return supervise({ reason: "Inspect is accepted, but its evidence no longer says what the pull request needs" }, "escalate an Inspect that does not read back");
+  if (inspected.verdict !== "needs-rebase") return complete(inspected.verdict, inspected.reason, inspected.refs);
+  const pull = inspected.pull;
+  if (!accepted(view, INTEGRATE_STAGE)) return integrate(ctx, pull);
+  if (!accepted(view, CHECK_STAGE)) return check(ctx, pull);
+  if (!accepted(view, PUSH_STAGE)) return push(ctx, pull);
+  const pushed = pushing(view.evidence, pull, view.candidateDigest);
+  if (pushed.kind !== "done") return supervise({ reason: "Push is accepted, but its evidence no longer shows the push" }, "escalate a Push that does not read back");
+  return complete(pushed.outcome === "pushed" ? OUTCOME.pushed : OUTCOME.superseded, `${pushed.reason}; rebased onto ${pull.baseRef}${pushed.compose.mode === "squashed" ? ` as one commit (the ${pushed.compose.prCommits} commits did not replay as they were)` : ""}`, [pushed.result.record.ref]);
+}
+
+/** The run's success: a label, its result, and never anything left on the run's branch to deliver. */
+function complete(outcome: string, summary: string, refs: string[]): GraphDecision {
+  return stop({ reason: "complete", blocker: clip(summary, 900), evidenceRefs: refs.slice(-10), outcome, nothingToDeliver: true }, summary);
+}
+
+/** Dispatches a job, or says why it cannot be: no jobs left, or an input its executor's declared shape refuses. */
+function send(view: RunView, job: JobSpec, summary: string): GraphDecision {
+  if (view.budgets.jobs <= 0) return stop({ reason: "budgets exhausted", blocker: "no jobs left", retryable: false }, `cannot ${summary}`);
+  const known = job.executor !== undefined ? view.executors?.find((e) => e.id === job.executor!.id) : undefined;
+  const problem = known?.inputShape !== undefined ? jsonSchemaProblem(known.inputShape.schema, job.input) : undefined;
+  if (problem !== undefined) return stop({ reason: "incompatible task", blocker: `the input to ${summary} does not fit what ${job.executor!.id} declares: ${problem}`, retryable: false }, `stop: the input to ${summary} does not fit`);
+  return dispatch(job, summary);
+}
+
+/** A failure since the operator's latest resume stops the run (one it predates was already tried again by the flow). */
+function failedStop(failure: { reason: string; refs: string[]; retryable: boolean }, title: string): GraphDecision {
+  return stop({ reason: title, blocker: clip(failure.reason, 2_000), evidenceRefs: failure.refs.slice(-10), retryable: failure.retryable }, `stop: ${title}`);
+}
+
+const gitJob = (stageId: string, instruction: string, id: string, script: string, args: string[], extra: Partial<JobSpec> = {}): JobSpec => ({
+  stageId,
+  kind: "command",
+  purpose: "diagnostic",
+  readOnly: true,
+  instruction,
+  input: { commands: [{ id, argv: ["sh", "-c", script, id, ...args], timeoutMs: 120_000 }] },
+  ...extra,
+});
+
+// ---------------------------------------------------------------------------
+// Inspect
+
+function inspect(ctx: Context, state: ReturnType<typeof inspection>): GraphDecision {
+  const { view, profile, ref } = ctx;
+  const failed = lastJobFailure(view, INSPECT_STAGE);
+  if (failed !== undefined) return failed;
+  switch (state.kind) {
+    case "read":
+      return send(view, { stageId: INSPECT_STAGE, kind: "command", purpose: "diagnostic", readOnly: true, effect: "read", instruction: `Read pull request #${ref.number}`, executor: GET_PULL, input: { owner: profile.owner, repo: profile.repo, number: ref.number } }, `read ${profile.owner}/${profile.repo}#${ref.number}`);
+    case "head-refresh":
+      return refreshBase({ stageId: INSPECT_STAGE, branch: state.pull.headRef, rebase: false }, `fetch the pull request's head branch ${state.pull.headRef}`);
+    case "base-refresh":
+      return refreshBase({ stageId: INSPECT_STAGE, ...(ctx.rehearsal ? {} : { branch: state.pull.baseRef }), rebase: false }, `fetch the base branch ${state.pull.baseRef} to see where the head stands against it`);
+    case "status":
+      return send(view, gitJob(INSPECT_STAGE, "Where the pull request's head stands against its base", COMMAND.status, STATUS_SCRIPT, [state.base.payload.head, state.pull.headSha], { resultSchema: INSPECT_CONTRACT }), `compare ${short(state.pull.headSha)} with ${state.pull.baseRef} at ${short(state.base.payload.head)}`);
+    case "failed":
+      return failedStop(state, "pull request cannot be inspected");
+    case "done":
+      return validate({ stageId: INSPECT_STAGE }, `validate Inspect: ${state.reason}`);
+  }
+}
+
+/** A job of the node that failed outright (an unserved executor, a crash) since the operator's latest resume, before anything after it. */
+function lastJobFailure(view: RunView, stageId: string): GraphDecision | undefined {
+  const last = view.evidence.at(-1);
+  if (last === undefined) return undefined;
+  const failure = executorFailureOf(last);
+  if (failure === undefined || failure.stageId !== stageId || isStaleFailure(last, view)) return undefined;
+  // Command jobs report their commands' exits as evidence of their own; the graph reads those. A job with nothing else to read is a failure here.
+  const sameOp = view.evidence.filter((e) => e !== last && (e.payload as { producer?: { operationId?: string } } | undefined)?.producer?.operationId === failure.operationId);
+  if (sameOp.length > 0) return undefined;
+  return supervise({ reason: `a ${stageId} job failed: ${clip(failure.summary, 600)}`, evidenceRefs: [last.ref] }, `escalate a failed ${stageId} job`);
+}
+
+// ---------------------------------------------------------------------------
+// Integrate
+
+function integrate(ctx: Context, pull: PullSnapshot): GraphDecision {
+  const { view } = ctx;
+  const failed = lastJobFailure(view, INTEGRATE_STAGE);
+  if (failed !== undefined) return failed;
+  const state = integration(view.evidence, pull, view.candidateDigest, (record) => isStaleFailure(record, view));
+  const refresh = (reason: string, rebase: boolean): GraphDecision => refreshBase({ stageId: INTEGRATE_STAGE, ...(ctx.rehearsal ? {} : { branch: pull.baseRef }), rebase }, rebase ? reason : `${reason}; the base moved its bound of times this run, so only report where it stands`);
+  switch (state.kind) {
+    case "refresh":
+      return refresh(state.reason, state.rebase);
+    case "apply":
+      return send(
+        view,
+        gitJob(INTEGRATE_STAGE, `Carry pull request #${pull.number} onto ${pull.baseRef}`, COMMAND.apply, APPLY_SCRIPT, [state.base, pull.headSha, String(DIFF_BUDGET), "--", ...ctx.profile.fix.testPaths.suffixes], { readOnly: false, writeScope: ["."] }),
+        `carry ${short(pull.headSha)} onto ${pull.baseRef} at ${short(state.base)}`,
+      );
+    case "failed":
+      return failedStop(state, "pull request cannot be integrated");
+    case "conflicts":
+      return resolve(ctx, pull, state.carry, state.conflicted, (reason) => refresh(reason, true));
+    case "done":
+      return validate({ stageId: INTEGRATE_STAGE }, `validate Integrate: ${state.reason}`);
+  }
+}
+
+/**
+ * What a carry-over left conflicted: a resolver (a fresh session on the issue-fix profile's implementer harness, writing
+ * only the conflicted files) resolves it as the implementer would; the files are observed for markers; once none is
+ * left and the resolver said resolved, the base is refreshed again. A resolver that cannot resolve it with confidence,
+ * markers left after `MAX_RESOLUTIONS` resolvers, or more conflicted files than a resolver is handed, ask the operator.
+ */
+function resolve(ctx: Context, pull: PullSnapshot, carry: Carry, conflicted: string[], refresh: (reason: string) => GraphDecision): GraphDecision {
+  const { view, profile } = ctx;
+  const where = `${pull.baseRef} at ${short(carry.base)}`;
+  if (carry.source.conflictTotal > carry.source.conflicts.length || carry.source.conflictTotal > MAX_CONFLICTS) {
+    return question(ctx, pull, carry, `Rebasing pull request #${pull.number} onto ${where} conflicts in ${carry.source.conflictTotal} files, more than the ${carry.source.conflicts.length} the graph hands a resolver. How should it be rebased?`);
+  }
+  const resolvers = agentRuns(view.evidence.slice(carry.index + 1), RESOLUTION_CONTRACT);
+  const last = resolvers.at(-1);
+  const answer = last === undefined ? undefined : last.status === "completed" ? parseResolution(last.output) : { problem: `the resolver did not finish (${last.status})` };
+  if (answer !== undefined && !("problem" in answer) && answer.status === "unresolvable") {
+    return question(ctx, pull, carry, `Rebasing pull request #${pull.number} onto ${where} conflicts in ${conflicted.join(", ")}, and the resolver could not resolve it with confidence: ${answer.question ?? answer.summary}`, [last!.record.ref]);
+  }
+  const resolver = (retry?: string[]): GraphDecision => {
+    if (view.budgets.agentInvocations <= 0) return stop({ reason: "budgets exhausted", blocker: "no agent invocations left for the conflict resolver", retryable: false }, "cannot resolve the conflicts");
+    const assignment = resolutionAssignment({
+      intro: `You work in ${profile.fix.project}. The change below is pull request #${pull.number} (${pull.title}), which was written on ${short(carry.previous)}; since then ${sourceName(carry.source)} moved to ${short(carry.base)}, and the run carried the pull request's change onto it.`,
+      refresh: carry.source,
+      about: [
+        "The pull request's description:",
+        clip(`${pull.title}\n\n${pull.body}`, 4_000),
+      ],
+      ...(retry !== undefined ? { retry } : {}),
+    });
+    const job: JobSpec = {
+      stageId: INTEGRATE_STAGE,
+      kind: "agent",
+      purpose: "work",
+      instruction: "Resolve the conflicts of rebasing the pull request",
+      resultSchema: RESOLUTION_CONTRACT,
+      writeScope: conflicted,
+      executor: CODING_AGENT,
+      input: { assignment, harness: profile.fix.roles.implementer },
+      ...(profile.fix.agent?.timeoutMs !== undefined ? { timeoutMs: profile.fix.agent.timeoutMs } : {}),
+    };
+    return send(view, job, `resolve the conflicts of rebasing onto ${where} (${conflicted.join(", ")})${retry !== undefined ? `, attempt ${resolvers.length + 1} of ${MAX_RESOLUTIONS}` : ""}`);
+  };
+  if (last === undefined) return resolver();
+  const seen = conflicted.map((p) => observedFile(view.evidence, p, view.candidateDigest));
+  if (seen.some((f) => f === undefined)) return observe({ paths: conflicted }, "observe the files the rebase left conflicted, on the current change");
+  const remaining = conflicted.filter((_, i) => /^(?:<{7}|>{7})(?: |$)/m.test(seen[i]!.bytes));
+  const settled = answer !== undefined && !("problem" in answer) && answer.status === "resolved";
+  if (remaining.length === 0 && settled) return refresh("the rebase's conflicts are resolved: refresh the base again so the change sits on its current head");
+  const why = [
+    ...(remaining.length > 0 ? [`${remaining.join(", ")} still hold${remaining.length === 1 ? "s" : ""} conflict markers`] : []),
+    ...(answer !== undefined && "problem" in answer ? [answer.problem] : []),
+  ];
+  if (resolvers.length < MAX_RESOLUTIONS) return resolver(why);
+  return question(ctx, pull, carry, `Rebasing pull request #${pull.number} onto ${where} left conflicts in ${conflicted.join(", ")} that ${MAX_RESOLUTIONS} resolvers did not settle (${why.join("; ")}). How should it be rebased?`, [last.record.ref]);
+}
+
+/** The operator decides a rebase the graph cannot settle: the formal question `integration-conflict`, as issue-fix's Integrate asks it. */
+function question(ctx: Context, pull: PullSnapshot, carry: Carry, text: string, refs: string[] = []): GraphDecision {
+  const blocker = [
+    text,
+    "",
+    `The pull request's change moved from ${short(carry.previous)} onto ${short(carry.base)} (${sourceName(carry.source)}); the commits it brought:`,
+    ...incomingLines(carry.source).map((l) => `- ${l}`),
+    "",
+    `The run's worktree holds the change carried onto the new base, with conflict markers in the files named. Nothing was pushed: ${pull.headRef} still points at ${short(pull.headSha)}. Answer with how to resolve them, or decline and rebase the pull request yourself.`,
+  ].join("\n");
+  return stop(
+    { reason: "rebase needs the maintainer", blocker, evidenceRefs: [carry.record.ref, ...refs].slice(-10), retryable: false, question: { id: INTEGRATION_QUESTION, text: clip(text, 1_900) } },
+    `stop: rebasing #${pull.number} onto ${pull.baseRef} needs the maintainer`,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Check
+
+function checkJob(ctx: Context, job: CheckJob): JobSpec {
+  return {
+    stageId: CHECK_STAGE,
+    kind: "command",
+    purpose: "check",
+    readOnly: true,
+    instruction: job.instruction,
+    checkout: { from: "candidate" },
+    input: { commands: job.commands, continueOnFailure: true, ...(job.tier === "final" ? { env: { [RUN_ID_ENV]: ctx.view.runId } } : {}) },
+  };
+}
+
+function check(ctx: Context, pull: PullSnapshot): GraphDecision {
+  const { view, profile } = ctx;
+  const failed = lastJobFailure(view, CHECK_STAGE);
+  if (failed !== undefined) return failed;
+  const state = checking(view.evidence, [], profile, pull, view.candidateDigest);
+  switch (state.kind) {
+    case "run": {
+      const tests = state.job.tier === "first" && state.tests.length > 0 ? `; the pull request's tests ${state.tests.map((t) => t.name).join(", ")}` : "";
+      return send(view, checkJob(ctx, state.job), `${state.job.instruction.toLowerCase()}${tests}`);
+    }
+    case "failed": {
+      // A failure the operator's latest resume predates runs its tier once more (an environment the operator fixed).
+      if (state.failures.every((f) => isStaleFailure(f.run.record, view))) return send(view, checkJob(ctx, state.job), `${state.job.instruction.toLowerCase()} again: they failed before the operator's resume`);
+      const lines = state.failures.map((f) => `- ${f.problem}${f.run.command.stderrTail.trim() !== "" || f.run.command.stdoutTail.trim() !== "" ? `:\n${clip([f.run.command.stderrTail, f.run.command.stdoutTail].filter((t) => t.trim() !== "").join("\n").slice(-1_200), 1_200)}` : ""}`);
+      const blocker = [
+        `The checks fail on pull request #${pull.number} rebased onto ${pull.baseRef}: the rebase is clean as text but not as code, or a check is broken. Nothing was pushed: ${pull.headRef} still points at ${short(pull.headSha)}.`,
+        ...lines,
+        `The rebased change is in the run's worktree. Fix the pull request (or the check) and push it yourself, or resume once the cause is fixed.`,
+      ].join("\n");
+      return stop({ reason: "checks fail on the rebased pull request", blocker: clip(blocker, 3_500), evidenceRefs: state.failures.map((f) => f.run.record.ref).slice(-10), retryable: false }, `stop: ${state.failures.length} check(s) fail on the rebased pull request`);
+    }
+    case "done":
+      return validate({ stageId: CHECK_STAGE }, `validate Check: ${state.ran.length} check(s) passed on the rebased change${state.tests.length > 0 ? `, the pull request's tests ${state.tests.map((t) => t.name).join(", ")} among them` : ""}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Push
+
+/** The push executor's grant as the runner reports it: served and its write effect granted, or not. */
+function pushGranted(view: RunView): boolean | undefined {
+  if (view.executors === undefined) return undefined;
+  const found = view.executors.find((e) => e.id === PUSH_BRANCH.id);
+  return found !== undefined && found.effectGranted !== false;
+}
+
+function push(ctx: Context, pull: PullSnapshot): GraphDecision {
+  const { view, profile } = ctx;
+  const state = pushing(view.evidence, pull, view.candidateDigest, (record) => isStaleFailure(record, view));
+  const branchPrefix = `${ctx.rehearsal ? `${rehearsalBranchScope(view.runId)}/` : ""}pr-maintain/${pull.number}`;
+  switch (state.kind) {
+    case "compose": {
+      // The committer date is the run's latest base refresh's, so a retry composes the very same commits.
+      const when = refreshInstant(view) ?? "2000-01-01T00:00:00Z";
+      return send(view, gitJob(PUSH_STAGE, "Compose the commits to push", COMMAND.compose, COMPOSE_SCRIPT, [state.base, pull.headSha, when, branchPrefix, clip(pull.title, 200) || `Pull request #${pull.number}`]), `compose the rebased commits on ${pull.baseRef} at ${short(state.base)}`);
+    }
+    case "failed":
+      return failedStop(state, "rebased commits cannot be composed");
+    case "done":
+      return validate({ stageId: PUSH_STAGE }, `validate Push: ${state.reason}`);
+    case "push": {
+      const { compose, last } = state;
+      const manual = `git push --force-with-lease=refs/heads/${pull.headRef}:${pull.headSha} <remote of ${pull.headRepository ?? `${profile.owner}/${profile.repo}`}> ${compose.commit}:refs/heads/${pull.headRef}`;
+      const notEnabled = (detail: string): GraphDecision =>
+        stop(
+          {
+            reason: "pushing not enabled",
+            blocker: `Rebased and checked; pushing is not enabled (${detail}). The rebased pull request is the local branch ${compose.branch} (${compose.commit.slice(0, 12)}, ${compose.mode === "replayed" ? `the ${compose.prCommits} commit(s) replayed` : "one commit"}) in the repository the run worked on. Set the runner config's github.pushTokenEnv and resume to push, or push it yourself: ${manual}`,
+            retryable: false,
+          },
+          "stop before pushing: pushing is not enabled",
+        );
+      if (pushGranted(view) === false) return notEnabled("the runner config sets no github.pushTokenEnv, so graphloom.github/push-branch may not write");
+      if (last !== undefined && !isStaleFailure(last.record, view)) {
+        if (/github\.pushTokenEnv|does not serve executor|github-push credential/.test(last.summary)) return notEnabled(clip(last.summary, 300));
+        if (last.outcome === "ambiguous" || last.outcome === "failed") {
+          if (state.attempts >= MAX_PUSH_ATTEMPTS) {
+            return stop({ reason: "push outcome unknown", blocker: `pushing ${compose.commit.slice(0, 12)} to ${pull.headRef} failed or its outcome stayed unknown ${state.attempts} times: ${clip(last.summary, 600)}. A resume reads the remote head first, then pushes only with the lease ${short(pull.headSha)}.`, evidenceRefs: [last.record.ref], retryable: true }, "stop: push outcome unknown");
+          }
+        } else if (last.outcome !== "pushed" && last.outcome !== "reconciled" && last.outcome !== "lease-lost") {
+          return stop({ reason: "push refused", blocker: `pushing ${compose.commit.slice(0, 12)} to ${pull.headRef} was refused (${last.outcome}): ${clip(last.summary, 1_200)}. Nothing was pushed. Push it yourself if it should be: ${manual}`, evidenceRefs: [last.record.ref], retryable: false }, "stop: the push was refused");
+        }
+      }
+      return send(
+        view,
+        {
+          stageId: PUSH_STAGE,
+          kind: "command",
+          purpose: "diagnostic",
+          effect: "write",
+          instruction: `Push the rebased pull request #${pull.number} to ${pull.headRef}`,
+          executor: PUSH_BRANCH,
+          input: { owner: profile.owner, repo: profile.repo, number: pull.number, headRef: pull.headRef, expectedHead: pull.headSha, commit: compose.commit, idempotencyKey: `push-${compose.commit.slice(0, 12)}` },
+        },
+        `push ${short(compose.commit)} to ${pull.headRef} with the lease ${short(pull.headSha)}`,
+      );
+    }
+  }
+}
+
+/** When the run's base was last fetched: the committer date of the composed commits. */
+function refreshInstant(view: RunView): string | undefined {
+  for (const record of [...view.evidence].reverse()) {
+    const p = record.payload as { schema?: unknown; stageId?: unknown; fetchedAt?: unknown } | undefined;
+    if (p?.schema === "run-base-refresh-v1" && p.stageId === INTEGRATE_STAGE && typeof p.fetchedAt === "string") return p.fetchedAt;
+  }
+  return undefined;
+}

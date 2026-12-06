@@ -1043,8 +1043,8 @@ interface LoopSkipped { key: string; reason: string }
 - **The evaluator must not reuse `cli-runner.ts` unchanged.** There,
   `github.writeTokenEnv`, when set and present in the environment, *replaces*
   the read token and allows write executors for the whole runner. The evaluator
-  builds its own GitHub-only runner from the config with `writeTokenEnv`
-  ignored, so no write token is ever read and `allowWrites` is never set,
+  builds its own GitHub-only runner from the config with `writeTokenEnv` (and
+  `pushTokenEnv`, the push executor's token) ignored, so no write token is ever read and `allowWrites` is never set,
   whatever the runner config holds. The job it submits also carries
   `effect: "read"`, which the runner enforces against the executor's declared
   effect (`packages/sdk/src/executor.ts`), a second guard.
@@ -1213,7 +1213,7 @@ exit codes (0 candidates, 1 could not run, 2 refused, 3 blocked, 4 deferred); th
 host checks the outcome against the exit code and bounds the candidates. `--loop-name`
 names the loop for the read host (it was the graph id). Its environment is the hub's
 run environment (the runner config's path, the read token its `github.tokenEnv` names)
-**without the variable `github.writeTokenEnv` names**, without the hub's socket and
+**without the variables `github.writeTokenEnv` and `github.pushTokenEnv` name**, without the hub's socket and
 state variables; an unreadable runner config blocks the tick, since the write
 token's name would then be unknown. The hook child inside it stays bubblewrap-confined
 as below.

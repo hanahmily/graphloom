@@ -239,6 +239,15 @@ function configurationChecks(d: Discovery): DoctorCheck[] {
     );
   }
 
+  const pushTokenEnv = r.config?.github?.pushTokenEnv;
+  if (pushTokenEnv !== undefined) {
+    checks.push(
+      d.env[pushTokenEnv]
+        ? check("configuration", "github push token", "pass", `${pushTokenEnv} is set: graphs may push a pull request's own head branch (pr-maintain force-pushes with a lease)`)
+        : check("configuration", "github push token", "warn", `github.pushTokenEnv names ${pushTokenEnv}, which is not set: a graph that pushes stops before its push`, `export ${pushTokenEnv}=<token>   (a token with "Contents: read and write" on the repositories whose pull request branches it pushes)`),
+    );
+  }
+
   for (const l of d.sessionLaunchers ?? []) {
     const name = `session launcher ${l.harness}`;
     const where = l.setup.source === "environment" ? SESSION_LAUNCHER_ENV[l.harness] : `${l.harness === "claude-code" ? "claude" : "codex"}.sessionLauncher`;

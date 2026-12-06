@@ -33,10 +33,11 @@ describe("the child's environment", () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "gl-loop-env-"));
     dirs.push(dir);
     const runner = path.join(dir, "runner.json");
-    await writeFile(runner, JSON.stringify({ harness: "pi", allowUnrestricted: true, github: { tokenEnv: "READ_TOKEN", writeTokenEnv: "WRITE_TOKEN" } }));
-    const out = await evaluatorEnvironment({ ...env, READ_TOKEN: "r", WRITE_TOKEN: "w", GRAPHLOOM_HUB_SOCKET: "/s", GRAPHLOOM_HUB_STATE: "/d", OTHER: "o" }, { runnerConfig: runner });
+    await writeFile(runner, JSON.stringify({ harness: "pi", allowUnrestricted: true, github: { tokenEnv: "READ_TOKEN", writeTokenEnv: "WRITE_TOKEN", pushTokenEnv: "PUSH_TOKEN" } }));
+    const out = await evaluatorEnvironment({ ...env, READ_TOKEN: "r", WRITE_TOKEN: "w", PUSH_TOKEN: "p", GRAPHLOOM_HUB_SOCKET: "/s", GRAPHLOOM_HUB_STATE: "/d", OTHER: "o" }, { runnerConfig: runner });
     expect(out).toMatchObject({ READ_TOKEN: "r", OTHER: "o", PATH: "/usr/bin", GRAPHLOOM_RUNNER_CONFIG: runner });
     expect("WRITE_TOKEN" in out).toBe(false);
+    expect("PUSH_TOKEN" in out).toBe(false);
     expect("GRAPHLOOM_HUB_SOCKET" in out).toBe(false);
     expect("GRAPHLOOM_HUB_STATE" in out).toBe(false);
   });

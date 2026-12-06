@@ -11,7 +11,11 @@ Consumers: `pr-review` (`examples/plugins/pr-review/src/kit/`), `pr-design-revie
 (`examples/plugins/pr-design-review/src/kit/`) and, since issue-fix 0.23.0, `issue-fix`
 (`examples/plugins/issue-fix/src/kit/`), which reads the shared review profile
 (`projectreview.ts`) and, since 0.24.0, runs the aspects' rule files, the groundwork,
-the static measurements and the leads (`leads.ts`) with it.
+the static measurements and the leads (`leads.ts`) with it; and, since pr-maintain
+0.1.0, `pr-maintain` (`examples/plugins/pr-maintain/src/kit/`), which reads the
+issue-fix profile with issue-fix's own parser (`fixprofile.ts`, `fixconstants.ts`),
+selects and runs regression tests with its runners (`runners/`) and resolves a
+rebase's conflicts with the resolver issue-fix's Integrate uses (`integration.ts`).
 
 The kit's tools live in `tools/`: `tools/gometrics`, the static Go metrics tool
 (Go standard library only), which every consumer runs from its own
@@ -21,8 +25,9 @@ The kit's tools live in `tools/`: `tools/gometrics`, the static Go metrics tool
 
 1. Edit `src/` here, never a plugin's `src/kit/` copy.
 2. Copy it into each consumer: `npm run vendor -w @graphloom/plugin-pr-review`,
-   `npm run vendor -w @graphloom/plugin-pr-design-review` and
-   `npm run vendor -w @graphloom/plugin-issue-fix`
+   `npm run vendor -w @graphloom/plugin-pr-design-review`,
+   `npm run vendor -w @graphloom/plugin-issue-fix` and
+   `npm run vendor -w @graphloom/plugin-pr-maintain`
    (runs `vendor.mjs`, which replaces the plugin's `src/kit/` and each
    `tools/<name>` the kit has).
 3. Rebuild and regenerate each consumer's manifest:

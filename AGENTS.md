@@ -84,8 +84,9 @@ report, measurements, groundwork, the profile parser, posting a review, the
 source tree copied byte for byte into each plugin's `src/kit/` (design
 [§14](docs/design-pr-review-graph.md#14-the-review-kit)): edit the kit, never
 a copy, then `npm run vendor -w @graphloom/plugin-pr-review`,
-`npm run vendor -w @graphloom/plugin-pr-design-review` and
-`npm run vendor -w @graphloom/plugin-issue-fix` and regenerate the three
+`npm run vendor -w @graphloom/plugin-pr-design-review`,
+`npm run vendor -w @graphloom/plugin-issue-fix` and
+`npm run vendor -w @graphloom/plugin-pr-maintain` and regenerate the four
 manifests; each plugin's `kit-drift.test.ts` fails, naming the file, when they differ.
 issue-fix vendors the kit too for the shared review profile (`projectReview`,
 and profile sets holding every graph's profile in one file) that it reads with
@@ -94,6 +95,25 @@ and leads (`leads.ts`), which its Review stage runs
 ([design](docs/design-issue-fix-graph.md#review-aligned-with-pr-review)). The kit's
 static Go tool is `examples/plugins/review-kit/tools/gometrics`; the vendor step
 copies it into each consumer's `tools/gometrics`, and the drift tests check it.
+
+The `pr-maintain` graph (`examples/plugins/pr-maintain`,
+[design](docs/design-pr-maintain.md)) keeps an open pull request current: Inspect
+reads it and where its head stands, Integrate moves the run onto the base branch's
+head (`refresh_base` with a `branch`) and carries the pull request's change onto it,
+issue-fix's resolver settling conflicts, Check runs the issue-fix profile's checks
+again (its regression tests per runner, the cheap, full and final tiers), and Push
+force-pushes with a lease on the head the run started from. It never merges, and stops
+for the operator only on an unresolvable conflict (`integration-conflict`), a failing
+check, or a push it may not make. Its config is the issue-fix profile (a set may add
+`graphs["pr-maintain"]`: `when`, `loop`); `graphloom task new pr-maintain <owner/repo>
+<N>` starts the run at the pull request's head, and its loop picks the author's behind
+or conflicting pull requests, one subject per head (`github:<owner>/<repo>#<N>@<12-hex>`).
+The push is `graphloom.github/push-branch`, an unrestricted package of
+`executors/github` granted only by the runner config's `github.pushTokenEnv` (separate
+from `writeTokenEnv`; without it the run stops `pushing not enabled`, leaving the
+rebased branch); the plugin never sees a token. issue-fix's profile parser, its
+regression runners and the resolver live in the review kit for it
+(`fixprofile.ts`, `runners/`, `integration.ts`).
 
 The `hub-janitor` graph (`examples/plugins/hub-janitor`) is the hub's housekeeping,
 a single-node graph (`housekeeping`: inspect, plan, apply, report as jobs) with no model and no repository (its manifest declares

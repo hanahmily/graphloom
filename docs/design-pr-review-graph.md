@@ -3186,6 +3186,14 @@ built](design-issue-fix-graph.md#a-as-built-0240)). Two kit functions gained an 
 only issue-fix passes: `groundworkState({ inventory: false, baseExport: false })` and
 `measurementState(…, { hunks, base })`, for a change that is the uncommitted worktree.
 
+**pr-maintain is the fourth consumer (since pr-maintain 0.1.0).** It vendors the kit
+the same way (`npm run vendor -w @graphloom/plugin-pr-maintain`, its own
+`kit-drift.test.ts`). For it the kit gained issue-fix's profile parser
+(`fixprofile.ts`, `fixconstants.ts`), the regression runners and their per-test
+selection (`runners/`), and the Integrate resolver's shared parts (`integration.ts`);
+issue-fix re-exports each from its own module paths
+([pr-maintain §12](design-pr-maintain.md#12-shared-code)).
+
 ## 15. Generic platform changes
 
 Each change is generic. Following the controller-plugin boundary, no plugin

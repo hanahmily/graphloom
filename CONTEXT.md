@@ -31,6 +31,11 @@ A graph's request that the controller read where the run's base source stands no
 move the run onto it, carrying the change over three-way; the run's base after a
 move is the commit every candidate and checkout is measured from.
 
+**Push lease**:
+The head commit a pr-maintain run read when it started; its push to the pull
+request's branch (`--force-with-lease`) goes through only while the branch is still
+there, so a head that moved meanwhile is never overwritten.
+
 **Toolchain pin**:
 A toolchain (Go, Node) and exact version a task names, resolved through the
 operator's toolchains config to an install directory and recorded on the run;

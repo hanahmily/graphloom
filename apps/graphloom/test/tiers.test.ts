@@ -78,7 +78,8 @@ describe("CLI test tiers", () => {
   });
 
   it("picks the groups a change touches", () => {
-    expect(groupsFor(["examples/plugins/review-kit/src/ledger.ts"])).toEqual(["pr-design-review", "pr-review", "issue-fix"]);
+    expect(groupsFor(["examples/plugins/review-kit/src/ledger.ts"])).toEqual(["pr-design-review", "pr-review", "issue-fix", "pr-maintain"]);
+    expect(groupsFor(["executors/github/src/push.ts"])).toEqual(["pr-maintain"]);
     expect(groupsFor(["examples/plugins/pr-design-review/src/graph.ts"])).toEqual(["pr-design-review"]);
     expect(groupsFor(["examples/plugins/pr-review/src/graph.ts"])).toEqual(["pr-review"]);
     expect(groupsFor(["examples/plugins/issue-fix/profiles/banyandb.json"])).toEqual(["issue-fix"]);

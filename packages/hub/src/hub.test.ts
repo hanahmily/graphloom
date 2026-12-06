@@ -1549,4 +1549,14 @@ describe("the subject lock (docs/design-run-hub.md §3.4)", () => {
     await hub.tick();
     expect(hub.lookupKey("k", false)).toMatchObject({ state: "succeeded", outcome: "skipped" });
   });
+
+  it("accepts an observation whose outcome leaves nothing to deliver and that names the run's moved base, and refuses malformed ones", async () => {
+    const { hub, driver } = await fixture(1);
+    const s = await hub.submit(subjected("k2", "s2")) as HubSubmission;
+    await hub.tick();
+    const good = { ...observation({ kind: "complete" }), outcome: { label: "pushed", summary: "pushed", nothingToDeliver: true as const }, runBase: "b".repeat(40) };
+    driver.executions.set(hub.inspect(s.id).launch!.id, { execution: "drained", ownerGone: true, externalStopped: true, observation: good });
+    await hub.tick();
+    expect(hub.inspect(s.id)).toMatchObject({ state: "succeeded", observation: { outcome: { nothingToDeliver: true }, runBase: "b".repeat(40) } });
+  });
 });

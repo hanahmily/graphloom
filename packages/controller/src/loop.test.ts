@@ -24,7 +24,7 @@ import {
 } from "@graphloom/sdk";
 import { createScriptedRunner } from "@graphloom/runner";
 import { createScriptedSupervisor, type Supervisor, type SupervisorInput } from "@graphloom/supervisor";
-import { createController, loadRunState, saveRunState, type ProposalReviewer } from "./index.js";
+import { createController, loadRunState, managedObservation, saveRunState, type ProposalReviewer } from "./index.js";
 import { HELLO_VERSION } from "./testing/hello-version.js";
 
 /**
@@ -287,6 +287,24 @@ describe("a complete stop's plugin-defined outcome", () => {
       expect(() => assertGraphDecision({ action: { type: "stop", stop: { reason: "complete", blocker: "b", outcome } }, reason: "r" })).toThrow(/stop.outcome/);
     }
     expect(assertGraphDecision({ action: { type: "stop", stop: { reason: "complete", blocker: "b", outcome: "skipped" } }, reason: "r" }).action).toMatchObject({ stop: { outcome: "skipped" } });
+    expect(() => assertGraphDecision({ action: { type: "stop", stop: { reason: "complete", blocker: "b", outcome: "pushed", nothingToDeliver: "yes" } }, reason: "r" })).toThrow(/stop.nothingToDeliver must be boolean/);
+  });
+
+  it("records that a success leaves nothing to deliver with its outcome, and the managed observation carries it", async () => {
+    const env = await makeEnv();
+    const report = await createController().run({
+      taskPath: env.taskPath,
+      plugin: createScriptedGraph({ definition, advances: [...finish.slice(0, -1), stop({ reason: "complete", blocker: "pushed abc to fix/7", outcome: "pushed", nothingToDeliver: true }, "pushed")] }),
+      validators,
+      runner: runner(),
+      stateRoot: env.stateRoot,
+      runId: "complete-nothing-to-deliver",
+    });
+    expect(report.outcome).toEqual({ label: "pushed", summary: "pushed abc to fix/7", nothingToDeliver: true });
+    const state = await loadRunState(report.stateDir);
+    expect(managedObservation(state).outcome).toEqual({ label: "pushed", summary: "pushed abc to fix/7", nothingToDeliver: true });
+    // The base never moved, so the observation names no current base of its own.
+    expect(managedObservation(state).runBase).toBeUndefined();
   });
 });
 

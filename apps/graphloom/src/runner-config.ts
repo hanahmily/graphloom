@@ -71,9 +71,11 @@ export interface RunnerConfig {
   /**
    * Serve the GitHub executors; the token comes from the named environment variable. Reads only, unless `writeTokenEnv` names a
    * variable that is set: then that token is the one the executors get and the write executors (comments, reviews, pull
-   * requests, labels) are allowed too. A graph asks for a write by name; it never sees either token.
+   * requests, labels) are allowed too. `pushTokenEnv` names a separate variable whose token only the push executor
+   * (`graphloom.github/push-branch`, a `git push --force-with-lease` of a pull request's own head branch) gets; without it
+   * that executor is served with the write effect withheld. A graph asks for a write by name; it never sees any token.
    */
-  github?: { tokenEnv?: string; writeTokenEnv?: string; baseUrl?: string };
+  github?: { tokenEnv?: string; writeTokenEnv?: string; pushTokenEnv?: string; baseUrl?: string };
   /**
    * The hub-maintenance executor (a janitor graph that inspects the machine; not yet wired): `allowUnrestricted` lets it run with
    * the user's permissions, `allowWrites` additionally lets it change things (needs `allowUnrestricted`), `timeoutMs` bounds one run.
@@ -249,16 +251,20 @@ export function parseRunnerConfig(value: unknown, source = "runner config"): Run
   }
   if (obj.github !== undefined) {
     const nested = `${source}: github`;
-    const g = settings(obj.github, nested, ["tokenEnv", "writeTokenEnv", "baseUrl"]);
+    const g = settings(obj.github, nested, ["tokenEnv", "writeTokenEnv", "pushTokenEnv", "baseUrl"]);
     if (g.tokenEnv !== undefined && (typeof g.tokenEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(g.tokenEnv))) {
       throw new Error(`${source}: github.tokenEnv must name an environment variable`);
     }
     if (g.writeTokenEnv !== undefined && (typeof g.writeTokenEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(g.writeTokenEnv))) {
       throw new Error(`${source}: github.writeTokenEnv must name an environment variable`);
     }
+    if (g.pushTokenEnv !== undefined && (typeof g.pushTokenEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(g.pushTokenEnv))) {
+      throw new Error(`${source}: github.pushTokenEnv must name an environment variable`);
+    }
     config.github = {
       ...(g.tokenEnv !== undefined ? { tokenEnv: g.tokenEnv } : {}),
       ...(g.writeTokenEnv !== undefined ? { writeTokenEnv: g.writeTokenEnv } : {}),
+      ...(g.pushTokenEnv !== undefined ? { pushTokenEnv: g.pushTokenEnv } : {}),
       ...(g.baseUrl !== undefined ? { baseUrl: nonempty(g.baseUrl, `${nested}.baseUrl`) } : {}),
     };
   }

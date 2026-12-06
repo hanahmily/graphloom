@@ -68,6 +68,7 @@ export async function summarizeHubEnvironment(env: NodeJS.ProcessEnv, config: Pi
   const named = (name: string | undefined, source: string) => { if (name) variables.push({ name, set: Boolean(runEnv[name]), source }); };
   named(runner?.github?.tokenEnv, "github.tokenEnv");
   named(runner?.github?.writeTokenEnv, "github.writeTokenEnv");
+  named(runner?.github?.pushTokenEnv, "github.pushTokenEnv");
   named("CLAUDE_CONFIG_DIR", "Claude Code login (default ~/.claude)");
   named("CODEX_HOME", "Codex login (default ~/.codex)");
   const warnings = tools.filter((tool) => tool.path === null && tool.neededBy !== undefined)

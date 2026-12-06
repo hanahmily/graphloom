@@ -16,7 +16,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "53f424c842fb4b748c8059f31d9e339f8f752dd8058bc95d9695c05e55674f1d",
+    "sourceTree": "647fb02204c10ebefade405c010337df4abfdae0121b1c90ba095f38de2b39ad",
     "packageLock": "6abe1ee61ea10688f7d8ae11564051daae1d0265442a48530dd14bbc87667461",
     "files": {
       "package.json": "45b044a4d43036491fb228465579c0699193ddd6c1d13a1cfa51e63ecc968388",
@@ -81,6 +81,8 @@
       "src/kit/escape.ts": "f18f0893148c2b62a2a0cf98d3b99bd5311d411348040742e9871bd060da0609",
       "src/kit/evidence.ts": "0abf96c514781c1e1abf5b53012dbe8d9f657252f8e03022f8bf47dbe5f5f7f5",
       "src/kit/fit.ts": "7d93ebbf37bb49266ecf8c78c86fc24a5a42822dd87974fcc82ec41d9907c3b6",
+      "src/kit/fixconstants.ts": "0fad4caffe75731ea1a70b3e42ca550c3eb1b1211553090100728c166ab0154e",
+      "src/kit/fixprofile.ts": "43ee8bccb7d42ad5158f76690fa0406dd21015bbb0a8cc22cbb74685c58b23ca",
       "src/kit/flow.ts": "079592a90ae779b5b8c036c37f26f3551e34530b5e4eef4e94a1656e3f463d6d",
       "src/kit/flowlayout.ts": "18175cd7867230794ee384eeae0719ce29b61cb32004f471d6b9c932013dcc94",
       "src/kit/groundwork.ts": "f280ab39578dc4901b8b3f283c1ef0af50e9fed154757fb1e79e70ecb2b64344",
@@ -117,6 +119,11 @@
       "src/kit/report.ts": "515f4f04d7ee1c2da62d84538b2728ba8a8cba3eca91f0a337021a223f39b1d6",
       "src/kit/reportview.ts": "1c08c378eca5ec93798b914bc80bcec134f409554dbce9e0d52a1ebeade9047c",
       "src/kit/request.ts": "1614d0bf1cb5e986d80227c6f62436118f372c96e6319151f66fe940a819e0d4",
+      "src/kit/runners/go-test.ts": "5bfa8f9234f6c39633b97f0d091f20bde2ba36bcebdac6189ce385d8b2ccc1c1",
+      "src/kit/runners/index.ts": "05ae47379203096abc6047481d67ab0d4a1ed9efcbadd7bfde7d82afd8c2cadb",
+      "src/kit/runners/select.ts": "6fe7ac16f4ffa47bd65b322d782ddbe0297be5ed722aad6ee63021a9e55c4648",
+      "src/kit/runners/types.ts": "cfca4559b1b9db0caa7ba62901e800fb56f390ba5d18ecd814a800edfa92cd35",
+      "src/kit/runners/vitest.ts": "693c5722d62719505d21dee949d39a75f14e9368a11f5084f4bc36c95381171b",
       "src/kit/scope.ts": "d420e069f96ade946b0db3c31f462769c9f8d35ba09e5a5db1de6cca59464be9",
       "src/kit/searches.ts": "0b32232015a72657157ea56bc2e00ace1955392b0b8c9b42a69bba428e1d3d14",
       "src/kit/secrets.ts": "35de234cdaf23788bdae1c1ed33e947276246bdedea60929b37e2881eb46edb0",

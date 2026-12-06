@@ -3,6 +3,9 @@
 
 import type { ExecutorPin } from "@graphloom/sdk";
 
+// The constants the issue-fix profile parser reads live with it in the review kit (kit/fixconstants.ts), which pr-maintain shares.
+export { DEFAULT_ARBITER, DEFAULT_MAX_RULINGS, FIX_COMMAND as COMMAND } from "./kit/fixconstants.js";
+
 
 /** The first node: reads GitHub and skips an issue that already has a pull request (docs/design-issue-fix-graph.md, "The delivery step"). */
 export const TRIAGE_STAGE = "triage";
@@ -74,29 +77,8 @@ export const MAX_SWEEP_PASSES = 4;
  * becomes a non-blocking follow-up for the pull request.
  */
 export const MAX_DISCOVERY_ROUNDS = 3;
-/** Arbiter rulings per run before every further design conflict goes to the operator (`review.maxRulings`). */
-export const DEFAULT_MAX_RULINGS = 3;
-/** The arbiter's model and reasoning effort when the profile does not say (`review.arbiter`). */
-export const DEFAULT_ARBITER = { model: "gpt-6-astra", effort: "high" } as const;
 /** Visits of Arbitrate beyond `review.maxRulings`: points the operator rules on after the cap. */
 export const OPERATOR_VISITS = 3;
-
-/**
- * Command ids the graph itself owns. A profile's own commands (GREEN's
- * further checks and the build checks) take any other id.
- */
-export const COMMAND = {
-  regression: "regression",
-  changesDiff: "changes-diff",
-  deliver: "deliver",
-  /** An arbiter's proof test, run by the profile's regression runner in a checkout with the test added. */
-  proof: "proof-test",
-  /**
-   * A behavioral finding's regression test, run by the profile's regression runner: on the reviewed change with
-   * only the test added (it must fail by assertion), then on the fix (it must pass) (test-first.ts).
-   */
-  findingTest: "finding-test",
-} as const;
 
 /** Reproduction jobs per reviewed change before the graph hands an unreproduced finding's missing answer to the supervisor. */
 export const MAX_REPRODUCTION_RUNS = 2;

@@ -18,6 +18,8 @@ GraphLoom runs coding agents (Claude Code, Codex or Pi, with your own logins, on
 
 **Issue fixes you can merge on evidence.** `issue-fix` takes an issue and plans the fix. It writes a regression test and proves the test fails on the current code, makes the fix, proves the same test now passes, and has an independent reviewer check the change. You get a local branch with a pull-request description, not a claim that it is done. If the issue leaves a product decision open, the run stops and asks you instead of guessing.
 
+**Pull requests kept current.** `pr-maintain` rebases an open pull request that went behind its base branch or conflicts with it, resolves conflicts as the change's implementer would, runs the repository's checks again on the result, and force-pushes it with a lease, so a reviewer's push is never overwritten. It never merges, and pushing needs a token you grant separately.
+
 **Runs you can leave alone.** Each run works in its own Git worktree with fixed budgets for agent calls, jobs and time. When something fails, a recovery agent investigates and retries within those limits. `graphloom watch` tells you about progress, a status every 15 minutes, and anything that needs you.
 
 What it does not do: it does not push branches or post reviews unless you enable it, it does not approve or merge pull requests, and it does not run as a hosted service.
