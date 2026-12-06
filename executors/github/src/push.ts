@@ -22,6 +22,7 @@ import { readFileSync } from "node:fs";
 import { defineExecutor, jsonSchemaProblem, type ExecutorContext } from "@graphloom/sdk";
 import { GITHUB_GIT_URL_ENV, GITHUB_PUSH_CREDENTIAL } from "./package.js";
 import { DEFAULT_GITHUB_API_URL, GITHUB_API_URL_ENV, GitHubHttpError, GitHubRateLimitError, githubRequest, type GitHubClientOptions } from "./client.js";
+import { updatePullBranch } from "./update.js";
 
 export const GITHUB_PUSH_EXECUTOR_VERSION = "1";
 /** Longest a single git command may take. */
@@ -145,7 +146,7 @@ export const pushBranch = defineExecutor<PushInput, JobOutput>({
   },
 });
 
-export const executors = [pushBranch];
+export const executors = [pushBranch, updatePullBranch];
 
 // ---------------------------------------------------------------------------
 

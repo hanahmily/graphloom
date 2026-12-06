@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 /** Reading the run's evidence: the pull request read, the base refreshes, the git jobs' reports, checkouts and pushes. */
-import { BASE_REFRESH_SCHEMA, type BaseRefreshRecord, type EvidenceRecord } from "@graphloom/sdk";
+import { BASE_REFRESH_SCHEMA, executorFailureOf, type BaseRefreshRecord, type EvidenceRecord } from "@graphloom/sdk";
 import { commandRuns, isObject, producer, succeeded, type CommandOutcome } from "./kit/evidence.js";
 import { COMMAND, GET_PULL, PUSH_BRANCH } from "./constants.js";
 import { parseApply, parseCompose, parseStatus, type ApplyReport, type ComposeReport, type StatusReport } from "./scripts.js";
@@ -21,6 +21,17 @@ export interface PullSnapshot {
   headRepository: string | null;
   baseRef: string;
   baseRepository: string | null;
+  /** The pull request's author's login. */
+  author: string | null;
+  labels: string[];
+  milestone: { number: number; title: string } | null;
+  /** Whether the author lets maintainers edit the head branch (a fork's). */
+  maintainerCanModify: boolean;
+  /** GitHub's merge state: `mergeable` false on a conflict, null while GitHub computes it; `mergeableState` lower-cased. */
+  mergeable: boolean | null;
+  mergeableState: string;
+  /** The issues the pull request's text closes, lower-case `owner/repo#N`. */
+  closes: string[];
 }
 
 /** The latest read of pull request `number` (`graphloom.github/get-pull`). */
@@ -47,6 +58,13 @@ export function pullSnapshot(evidence: readonly EvidenceRecord[], number: number
         headRepository: typeof head.repository === "string" ? head.repository : null,
         baseRef: str(base.ref),
         baseRepository: typeof base.repository === "string" ? base.repository : null,
+        author: typeof item.author === "string" ? item.author : null,
+        labels: Array.isArray(item.labels) ? item.labels.filter((l): l is string => typeof l === "string") : [],
+        milestone: isObject(item.milestone) && typeof item.milestone.number === "number" ? { number: item.milestone.number, title: str(item.milestone.title) } : null,
+        maintainerCanModify: item.maintainerCanModify === true,
+        mergeable: typeof item.mergeable === "boolean" ? item.mergeable : null,
+        mergeableState: typeof item.mergeableState === "string" ? item.mergeableState : "unknown",
+        closes: Array.isArray(item.closes) ? item.closes.filter((c): c is string => typeof c === "string") : [],
       },
     };
   }
@@ -167,6 +185,35 @@ export function observedFile(evidence: readonly EvidenceRecord[], path: string, 
     return { record, bytes: String(record.payload.bytes ?? "") };
   }
   return undefined;
+}
+
+/** One job's result: what its executor reported (`github`), and the controller's failure record when the job failed. */
+export interface JobResult {
+  record: EvidenceRecord;
+  index: number;
+  operationId: string;
+  github?: Record<string, unknown>;
+  /** The failure's summary, when the job failed (with or without evidence of its own). */
+  failure?: string;
+}
+
+/** The results of `executorId`'s jobs in node `stageId`, one per job, oldest first. */
+export function jobResults(evidence: readonly EvidenceRecord[], executorId: string, stageId: string): JobResult[] {
+  const byOp = new Map<string, JobResult>();
+  evidence.forEach((record, index) => {
+    const by = producer(record);
+    if (by === undefined || by.executorId !== executorId || by.stageId !== stageId) return;
+    const payload = isObject(record.payload) ? record.payload : {};
+    const failure = executorFailureOf(record);
+    const result = byOp.get(by.operationId) ?? { record, index, operationId: by.operationId };
+    if (isObject(payload.github)) {
+      result.github = payload.github;
+      result.record = record;
+    }
+    if (failure !== undefined) result.failure = failure.summary || "the job failed";
+    byOp.set(by.operationId, result);
+  });
+  return [...byOp.values()].sort((a, b) => a.index - b.index);
 }
 
 export const short = (commit: string): string => commit.slice(0, 12);

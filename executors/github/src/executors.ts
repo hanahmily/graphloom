@@ -135,6 +135,11 @@ interface UpdateIssueInput extends NumberInput {
    * can still be overwritten; `previous` in the evidence allows recovery.
    */
   expectedUpdatedAt?: string;
+  /**
+   * Set `milestone` only while the issue's milestone is this one (`null`: none): a milestone somebody set meanwhile is
+   * left alone, reported as `skipped`, so a graph that fills in a missing milestone never replaces a person's.
+   */
+  expectedMilestone?: number | null;
   idempotencyKey: string;
 }
 
@@ -182,6 +187,9 @@ interface RawIssue {
 interface RawPull extends RawIssue {
   draft?: boolean;
   merged_at?: string | null;
+  maintainer_can_modify?: boolean;
+  mergeable?: boolean | null;
+  mergeable_state?: string;
   head?: { ref?: string; sha?: string; label?: string; repo?: { full_name?: string } | null };
   base?: { ref?: string; sha?: string; label?: string; repo?: { full_name?: string } | null };
 }
@@ -375,9 +383,24 @@ export const getPull = defineExecutor<NumberInput, JobOutput>({
         "GET",
         `/repos/${repoPath(input)}/pulls/${input.number}`,
       );
+      const pull = res.data;
+      const repository = pull.base?.repo?.full_name ?? `${input.owner}/${input.repo}`;
       return {
-        summary: `fetched pull request #${res.data.number}`,
-        github: { item: { ...summarizePull(res.data), body: boundBody(res.data.body) }, rateLimit: res.rateLimit },
+        summary: `fetched pull request #${pull.number}`,
+        github: {
+          item: {
+            ...summarizePull(pull),
+            body: boundBody(pull.body),
+            // Whether the author lets maintainers edit the head branch (a fork's), GitHub's merge state (`mergeable`: true,
+            // false on a conflict, null while GitHub computes it; `mergeableState`: `behind`, `dirty`, `clean`, `blocked`, ...),
+            // and the issues its title and body close with GitHub's closing keywords, read from the whole text.
+            maintainerCanModify: pull.maintainer_can_modify === true,
+            mergeable: typeof pull.mergeable === "boolean" ? pull.mergeable : null,
+            mergeableState: typeof pull.mergeable_state === "string" && pull.mergeable_state !== "" ? pull.mergeable_state.toLowerCase() : "unknown",
+            closes: closingReferences(`${pull.title ?? ""}\n${pull.body ?? ""}`, repository, webHost(pull.html_url)),
+          },
+          rateLimit: res.rateLimit,
+        },
       };
     });
   },
@@ -849,6 +872,7 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
     (field(v, "milestone") === undefined || field(v, "milestone") === null || isPositiveInt(field(v, "milestone"))) &&
     (field(v, "title") !== undefined || field(v, "body") !== undefined || field(v, "milestone") !== undefined) &&
     (field(v, "expectedUpdatedAt") === undefined || isTimestamp(field(v, "expectedUpdatedAt"))) &&
+    (field(v, "expectedMilestone") === undefined || field(v, "expectedMilestone") === null || isPositiveInt(field(v, "expectedMilestone"))) &&
     isIdempotencyKey(field(v, "idempotencyKey")),
   async execute(input, ctx) {
     const client = await writeClient(ctx);
@@ -864,10 +888,24 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
       }
       return fields;
     };
+    /** A milestone edit the guard holds back: the issue's milestone is no longer the expected one. */
+    const guarded = (current: RawIssue): boolean =>
+      input.expectedMilestone !== undefined && (current.milestone?.number ?? null) !== input.expectedMilestone;
 
     return runWrite("update-issue", target, input.idempotencyKey, async () => {
       const before = await githubRequest<RawIssue>(client, "GET", issuePath);
-      const changed = pending(before.data);
+      let changed = pending(before.data);
+      const skipped = changed.includes("milestone") && guarded(before.data) ? ["milestone"] : [];
+      if (skipped.length > 0) {
+        changed = changed.filter((f) => f !== "milestone");
+        if (changed.length === 0) {
+          return {
+            status: "ok",
+            summary: `#${input.number}'s milestone is ${before.data.milestone?.title ?? "none"}, not the expected one: left alone`,
+            evidence: [evidence("write", { outcome: "skipped", changed: [], skipped, item: summarizeIssue(before.data) })],
+          };
+        }
+      }
       if (changed.length === 0) {
         return reconciled(`#${input.number} already matches the requested edit`, {
           changed: [],
@@ -896,6 +934,7 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
         const res = await githubRequest<RawIssue>(client, "PATCH", issuePath, patch);
         return updated(`updated ${changed.join(", ")} of #${input.number}`, {
           changed,
+          ...(skipped.length > 0 ? { skipped } : {}),
           previous,
           item: summarizeIssue(res.data),
           rateLimit: res.rateLimit,
@@ -903,7 +942,7 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
       } catch (err) {
         if (!isAmbiguous(err)) throw err;
         const after = await githubRequest<RawIssue>(client, "GET", issuePath).catch(() => undefined);
-        if (after && pending(after.data).length === 0) {
+        if (after && pending(after.data).filter((f) => !skipped.includes(f)).length === 0) {
           return updated(`edit outcome confirmed by re-read of #${input.number}`, {
             changed,
             previous,
@@ -1555,6 +1594,60 @@ export const listCheckRuns = defineExecutor<CheckRunsInput, JobOutput>({
   },
 });
 
+interface RawCheckSuite {
+  id: number;
+  status?: string | null;
+  conclusion?: string | null;
+  head_sha?: string;
+  app?: { slug?: string } | null;
+}
+
+/**
+ * The check suites of a commit (`GET /repos/{o}/{r}/commits/{sha}/check-suites`): one per app that checks it, with its
+ * status and conclusion. A suite whose conclusion is `action_required` holds workflow runs waiting for a maintainer to
+ * approve them (a first-time contributor's), which have no check runs yet, so `list-check-runs` cannot show them.
+ */
+export const listCheckSuites = defineExecutor<CheckRunsInput, JobOutput>({
+  id: "graphloom.github/list-check-suites",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...readShape(
+    ["sha"],
+    { sha: { type: "string", pattern: "^[0-9a-f]{7,64}$", description: "The commit whose check suites are listed." }, ...PAGE_PROPERTIES },
+    { sha: "0123456789abcdef0123456789abcdef01234567", perPage: SNAPSHOT_PER_PAGE },
+  ),
+  inputSchema: (v): v is CheckRunsInput => isRepoInput(v) && isSha(field(v, "sha")) && isPageInput(v),
+  async execute(input, ctx) {
+    const query = { owner: input.owner, repo: input.repo, sha: input.sha, perPage: input.perPage ?? SNAPSHOT_PER_PAGE };
+    return runRead(ctx, "list-check-suites", query, async (client) => {
+      const params = new URLSearchParams({ per_page: String(query.perPage) });
+      let totalCount: number | null = null;
+      const pages = await fetchPages<RawCheckSuite, { total_count?: number; check_suites?: RawCheckSuite[] }>(
+        client,
+        `/repos/${repoPath(input)}/commits/${input.sha}/check-suites`,
+        params,
+        { ...input, perPage: query.perPage },
+        (data) => {
+          totalCount = data.total_count ?? totalCount;
+          return data.check_suites ?? [];
+        },
+      );
+      const items = pages.items.map((c) => ({
+        id: c.id,
+        status: c.status ?? null,
+        conclusion: c.conclusion ?? null,
+        headSha: c.head_sha ?? null,
+        app: c.app?.slug ?? null,
+      }));
+      return {
+        summary: `listed ${items.length} check suites of ${input.sha.slice(0, 12)}; ${describeComplete(pages.page)}`,
+        github: { items, totalCount, page: pages.page, rateLimit: pages.rateLimit },
+      };
+    });
+  },
+});
+
 // Review threads exist only in GraphQL (resolution and outdated state are not in REST).
 // Their cursors are GraphQL's opaque ones, unlike the page numbers of the REST lists.
 
@@ -1759,6 +1852,9 @@ interface RawPullState {
   mergeable?: string | null;
   mergeStateStatus?: string | null;
   maintainerCanModify?: boolean;
+  milestone?: { number?: number; title?: string } | null;
+  files?: { totalCount?: number; nodes?: ({ path?: string; changeType?: string } | null)[] } | null;
+  commits?: { nodes?: ({ commit?: { checkSuites?: { nodes?: ({ status?: string | null; conclusion?: string | null } | null)[] } | null } | null } | null)[] } | null;
 }
 
 interface RawPullStatesPage {
@@ -1773,9 +1869,12 @@ const PULL_STATES_QUERY = `query($owner: String!, $name: String!, $first: Int!, 
       nodes {
         number title isDraft createdAt updatedAt
         author { login }
-        labels(first: 20) { nodes { name } }
+        labels(first: 50) { nodes { name } }
+        milestone { number title }
         headRefName headRefOid headRepository { nameWithOwner } isCrossRepository baseRefName baseRefOid
         mergeable mergeStateStatus maintainerCanModify
+        files(first: 100) { totalCount nodes { path changeType } }
+        commits(last: 1) { nodes { commit { checkSuites(first: 50) { nodes { status conclusion } } } } }
       }
       pageInfo { hasNextPage endCursor }
     }
@@ -1801,6 +1900,16 @@ function pullStateItem(p: RawPullState) {
     mergeable,
     mergeState: typeof p.mergeStateStatus === "string" && p.mergeStateStatus !== "" ? p.mergeStateStatus.toLowerCase() : "unknown",
     maintainerCanModify: p.maintainerCanModify === true,
+    milestone: p.milestone !== null && p.milestone !== undefined && typeof p.milestone.number === "number" ? { number: p.milestone.number, title: p.milestone.title ?? "" } : null,
+    // The first 100 changed files' paths and how many there are in all: more than the paths listed is never "every file".
+    files: (p.files?.nodes ?? []).flatMap((f) => (f !== null && typeof f.path === "string" ? [f.path] : [])),
+    fileTotal: typeof p.files?.totalCount === "number" ? p.files.totalCount : null,
+    // Renames among them: GraphQL names only a rename's new path, so a caller cannot judge its old one from the listing.
+    fileRenames: (p.files?.nodes ?? []).filter((f) => f !== null && f.changeType === "RENAMED").length,
+    // The head commit's check suites; `action_required` is a workflow run waiting for a maintainer's approval.
+    checkSuites: (p.commits?.nodes?.at(-1)?.commit?.checkSuites?.nodes ?? []).flatMap((c) =>
+      c === null ? [] : [{ status: typeof c.status === "string" ? c.status.toLowerCase() : null, conclusion: typeof c.conclusion === "string" ? c.conclusion.toLowerCase() : null }],
+    ),
   };
 }
 
@@ -1886,6 +1995,7 @@ export const executors = [
   listReviewThreads,
   listPullStates,
   listCheckRuns,
+  listCheckSuites,
   createIssueComment,
   createPull,
   createPullReview,

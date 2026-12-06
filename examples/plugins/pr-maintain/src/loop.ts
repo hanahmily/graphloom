@@ -17,7 +17,9 @@
  */
 import type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopReadResult, LoopSkipped } from "@graphloom/sdk";
 import { LIST_PULL_STATES } from "./constants.js";
-import { parseMaintainProfile, ProfileError, type Profile } from "./profile.js";
+import { globToRegExp } from "./kit/metrics/generated.js";
+import { HOLD_LABEL, REVIEW_PASSED_LABEL } from "./constants.js";
+import { kindLabels, parseMaintainProfile, ProfileError, type Profile } from "./profile.js";
 
 const PER_PAGE = 100;
 /** Pages one read lists; more open pull requests than this are refused, never cut (the oldest would be dropped). */
@@ -38,6 +40,14 @@ interface PullState {
   baseSha: string | null;
   mergeable: string;
   mergeState: string;
+  milestone: string | null;
+  /** The first 100 changed files' paths, and how many there are (null when the listing did not say). */
+  files: string[];
+  fileTotal: number | null;
+  /** Renames among the listed files, whose old paths the listing does not name. */
+  fileRenames: number;
+  /** Whether a check suite of the head awaits a maintainer's approval (`action_required`). */
+  awaitingApproval: boolean;
 }
 
 const clean = (text: string): string => text.replace(/[\r\n\0]+/g, " ").slice(0, 300);
@@ -83,6 +93,12 @@ function listing(results: LoopReadResult[]): { items: PullState[]; complete: boo
       baseSha: typeof raw.baseSha === "string" && /^[0-9a-f]{40,64}$/.test(raw.baseSha) ? raw.baseSha : null,
       mergeable: typeof raw.mergeable === "string" ? raw.mergeable : "unknown",
       mergeState: typeof raw.mergeState === "string" ? raw.mergeState : "unknown",
+      milestone: raw.milestone !== null && typeof raw.milestone === "object" && typeof (raw.milestone as { title?: unknown }).title === "string" ? (raw.milestone as { title: string }).title : null,
+      files: Array.isArray(raw.files) ? raw.files.filter((f): f is string => typeof f === "string") : [],
+      fileTotal: typeof raw.fileTotal === "number" ? raw.fileTotal : null,
+      // Unknown counts as a rename: the listing cannot then call the pull request documents-only.
+      fileRenames: typeof raw.fileRenames === "number" ? raw.fileRenames : 1,
+      awaitingApproval: Array.isArray(raw.checkSuites) && raw.checkSuites.some((c) => c !== null && typeof c === "object" && typeof (c as { conclusion?: unknown }).conclusion === "string" && (c as { conclusion: string }).conclusion.toLowerCase() === "action_required"),
     });
   }
   return { items, complete: output.page.complete };
@@ -90,6 +106,7 @@ function listing(results: LoopReadResult[]): { items: PullState[]; complete: boo
 
 /** The candidates in the listing's order (oldest first), and the pull requests of the author the loop looked at and does not start, with why. */
 function select(profile: Profile, items: PullState[]): LoopCandidatesReply {
+  if (profile.maintain.holds === "label") return selectContributors(profile, items);
   const loop = profile.maintain.loop!;
   const any = (loop.labels?.any ?? []).map((l) => l.toLowerCase());
   const none = new Set((loop.labels?.none ?? []).map((l) => l.toLowerCase()));
@@ -120,6 +137,61 @@ function select(profile: Profile, items: PullState[]): LoopCandidatesReply {
     if (!conflicting && (p.mergeable === "unknown" || p.mergeState === "unknown")) { skip("GitHub is still computing whether it merges: read again next tick"); continue; }
     if (!conflicting && !behind) { skip(`up to date (GitHub: ${p.mergeState})`); continue; }
     if (!conflicting && profile.maintain.when === "conflicting") { skip(`${p.mergeState} without a conflict, and the profile keeps pull requests current only when they conflict (when: conflicting)`); continue; }
+    if (candidates.length < MAX_CANDIDATES) candidates.push({ key, taskArgs: [`${ref} at ${p.headSha}`] });
+  }
+  return skipped.length > 0 ? { candidates, skipped } : { candidates };
+}
+
+/**
+ * The contributor loop's selection (docs/design-pr-maintain.md §13.6): every other author's open pull request, forks
+ * included, never the maintainer's (`loop.author`), a draft or one labelled `gl:needs-maintainer`, when any of these
+ * holds: it conflicts with its base; it is behind and about to merge (`gl:review-passed`; behind alone is not enough,
+ * since every merge puts every open pull request behind); its runs await approval; it lacks a kind label of the
+ * profile's `routing` or a milestone. A documents-only one (every listed file matches `documents`) is listed only for
+ * Describe's work, since it never gets branch work.
+ *
+ * Subject keys: Describe or Approve work only is `…@<head12>`, looked at once per head; branch work due is
+ * `…@<head12>-<base12>`, so a moved base lists it again.
+ */
+function selectContributors(profile: Profile, items: PullState[]): LoopCandidatesReply {
+  const m = profile.maintain;
+  const loop = m.loop!;
+  const any = (loop.labels?.any ?? []).map((l) => l.toLowerCase());
+  const none = new Set((loop.labels?.none ?? []).map((l) => l.toLowerCase()));
+  const kinds = kindLabels(m);
+  const documents = (m.documents ?? []).map(globToRegExp);
+  const candidates: LoopCandidate[] = [];
+  const skipped: LoopSkipped[] = [];
+  const seen = new Set<number>();
+  for (const p of items) {
+    if (seen.has(p.number)) continue;
+    seen.add(p.number);
+    // The maintainer's pull requests are the author loop's; drafts are not ready. Neither is mentioned.
+    if (p.draft || (p.author !== null && p.author.toLowerCase() === loop.author.toLowerCase())) continue;
+    const labels = p.labels.map((l) => l.toLowerCase());
+    if (any.length > 0 && !labels.some((l) => any.includes(l))) continue;
+    if (labels.some((l) => none.has(l))) continue;
+    const ref = `${profile.owner}/${profile.repo}#${p.number}`;
+    const head = `github:${ref}@${p.headSha.slice(0, 12)}`;
+    const skip = (key: string, reason: string): void => {
+      if (skipped.length < MAX_CANDIDATES) skipped.push({ key, reason: reason.length <= REASON_CHARS ? reason : `${reason.slice(0, REASON_CHARS - 3)}...` });
+    };
+    if (labels.includes(HOLD_LABEL)) { skip(head, `held for the maintainer (${HOLD_LABEL}): listed again once the label is removed`); continue; }
+    // A rename's old path is not in the listing, so a listing with one never calls it documents-only (Describe judges both paths).
+    const documentsOnly = documents.length > 0 && p.fileRenames === 0 && p.fileTotal !== null && p.fileTotal > 0 && p.fileTotal <= p.files.length && p.files.every((f) => documents.some((re) => re.test(f)));
+    const conflicting = p.mergeable === "conflicting" || p.mergeState === "dirty";
+    const behindDue = !conflicting && (p.mergeState === "behind" || p.mergeState === "blocked") && labels.includes(REVIEW_PASSED_LABEL);
+    const branchWork = !documentsOnly && (conflicting || behindDue);
+    const lacksKind = kinds.length > 0 && !labels.some((l) => kinds.includes(l));
+    const lacksMilestone = p.milestone === null;
+    const reasons = [
+      ...(branchWork ? [conflicting ? "conflicts with its base" : `behind its base and about to merge (${REVIEW_PASSED_LABEL})`] : []),
+      ...(p.awaitingApproval && !documentsOnly ? ["runs await approval"] : []),
+      ...(lacksKind ? ["no kind label"] : []),
+      ...(lacksMilestone ? ["no milestone"] : []),
+    ];
+    if (reasons.length === 0) { skip(head, documentsOnly ? "documents-only and described" : "nothing to prepare: labelled, with a milestone, no branch work due and no run awaiting approval"); continue; }
+    const key = branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}` : head;
     if (candidates.length < MAX_CANDIDATES) candidates.push({ key, taskArgs: [`${ref} at ${p.headSha}`] });
   }
   return skipped.length > 0 ? { candidates, skipped } : { candidates };

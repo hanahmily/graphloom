@@ -26,9 +26,28 @@ export interface MaintainLoop {
   drafts?: boolean;
 }
 
+/**
+ * Who the graph keeps current and how it handles what it cannot do (docs/design-pr-maintain.md §13.1): `stop` (the
+ * default) is the author loop, `loop.author`'s pull requests, a stop for the operator on anything the graph cannot do;
+ * `label` is the contributor loop, every other author's pull requests, which ends what it cannot do with the `hold`
+ * node (`gl:needs-maintainer` and a comment) and never runs a resolver or a local check.
+ */
+export type Holds = "stop" | "label";
+
 export interface MaintainSection {
   when: MaintainWhen;
+  holds: Holds;
   loop?: MaintainLoop;
+  /** Kind labels by kind (`feature`, `fix`): a closing issue's labels in these lists are the pull request's kind labels. */
+  routing?: { feature?: string[]; fix?: string[] };
+  /** Area labels: a path glob (`**` crosses directories) over the changed files, and the label it gives. */
+  areas?: Array<{ glob: string; label: string }>;
+  /** Path globs of document files: a pull request every changed file of which matches is documents-only. */
+  documents?: string[];
+  /** The open milestone's title a pull request gets when it has none and its closing issue none either. */
+  milestone?: { default?: string };
+  /** How GitHub updates a contributor's behind branch: a merge commit (the default) or a rebase. */
+  update?: { method: "merge" | "rebase" };
 }
 
 export interface Profile {
@@ -65,13 +84,18 @@ function onlyKeys(o: Record<string, unknown>, where: string, allowed: readonly s
 function section(config: Record<string, unknown>): MaintainSection {
   const graphs = config.graphs;
   const raw = isObject(graphs) ? graphs["pr-maintain"] : undefined;
-  if (raw === undefined) return { when: "behind" };
+  if (raw === undefined) return { when: "behind", holds: "stop" };
   need(isObject(raw), 'graphs["pr-maintain"] must be an object such as { "when": "behind", "loop": { "author": "<login>" } }');
   const s = raw as Record<string, unknown>;
-  onlyKeys(s, 'graphs["pr-maintain"]', ["when", "loop"]);
+  onlyKeys(s, 'graphs["pr-maintain"]', ["when", "holds", "loop", "routing", "areas", "documents", "milestone", "update"]);
   need(s.when === undefined || s.when === "behind" || s.when === "conflicting", 'graphs["pr-maintain"].when must be "behind" (strict status checks) or "conflicting" (a merge queue)');
-  const out: MaintainSection = { when: (s.when as MaintainWhen | undefined) ?? "behind" };
-  if (s.loop === undefined) return out;
+  need(s.holds === undefined || s.holds === "stop" || s.holds === "label", 'graphs["pr-maintain"].holds must be "stop" (the author loop: loop.author\'s pull requests, a stop for the operator) or "label" (the contributor loop: every other author\'s pull requests, held with gl:needs-maintainer)');
+  const out: MaintainSection = { when: (s.when as MaintainWhen | undefined) ?? "behind", holds: (s.holds as Holds | undefined) ?? "stop" };
+  describing(s, out);
+  if (s.loop === undefined) {
+    need(out.holds !== "label", 'graphs["pr-maintain"].holds "label" needs loop.author: the maintainer\'s login, whose pull requests the contributor loop leaves to the author loop');
+    return out;
+  }
   const where = 'graphs["pr-maintain"].loop';
   need(isObject(s.loop), `${where} must be an object such as { "author": "<login>" }`);
   const l = s.loop as Record<string, unknown>;
@@ -99,6 +123,63 @@ function section(config: Record<string, unknown>): MaintainSection {
   }
   out.loop = loop;
   return out;
+}
+
+const where = (field: string): string => `graphs["pr-maintain"].${field}`;
+const isLabel = (x: unknown): x is string => typeof x === "string" && x.trim() !== "" && x.length <= 100 && !/[,\r\n]/.test(x);
+/** A repository-relative path glob: no leading or trailing `/`, no `.`, `..` or empty segment. */
+const isGlob = (g: unknown): g is string =>
+  typeof g === "string" && g.length > 0 && g.length <= 200 && !g.startsWith("/") && !g.endsWith("/") && !g.split("/").some((part) => part === ".." || part === "." || part === "");
+
+/** Describe's deterministic sources (§13.3) and the update method (§13.4), checked, into `out`. */
+function describing(s: Record<string, unknown>, out: MaintainSection): void {
+  if (s.routing !== undefined) {
+    need(isObject(s.routing), `${where("routing")} must be { "feature": [<label>...], "fix": [<label>...] }`);
+    const r = s.routing as Record<string, unknown>;
+    onlyKeys(r, where("routing"), ["feature", "fix"]);
+    const routing: NonNullable<MaintainSection["routing"]> = {};
+    for (const key of ["feature", "fix"] as const) {
+      const list = r[key];
+      if (list === undefined) continue;
+      need(Array.isArray(list) && list.length > 0 && list.length <= 20 && list.every(isLabel), `${where(`routing.${key}`)} must list 1 to 20 label names (no comma or line break)`);
+      routing[key] = [...(list as string[])];
+    }
+    out.routing = routing;
+  }
+  if (s.areas !== undefined) {
+    need(isObject(s.areas) && Object.keys(s.areas).length > 0 && Object.keys(s.areas).length <= 64, `${where("areas")} must map 1 to 64 path globs to an area label, such as { "server/**": "area/server" }`);
+    const areas: Array<{ glob: string; label: string }> = [];
+    for (const [glob, label] of Object.entries(s.areas as Record<string, unknown>)) {
+      need(isGlob(glob), `${where("areas")} glob ${JSON.stringify(glob)} must be repository-relative, without "..", "." or empty segments`);
+      need(isLabel(label), `${where("areas")}[${JSON.stringify(glob)}] must be a label name`);
+      areas.push({ glob, label: label as string });
+    }
+    out.areas = areas;
+  }
+  if (s.documents !== undefined) {
+    need(Array.isArray(s.documents) && s.documents.length > 0 && s.documents.length <= 32, `${where("documents")} must list 1 to 32 path globs of document files, such as ["docs/design/**"]`);
+    for (const g of s.documents as unknown[]) need(isGlob(g), `${where("documents")} glob ${JSON.stringify(g)} must be repository-relative, without "..", "." or empty segments`);
+    out.documents = [...(s.documents as string[])];
+  }
+  if (s.milestone !== undefined) {
+    need(isObject(s.milestone), `${where("milestone")} must be { "default": "<open milestone's title>" }`);
+    const m = s.milestone as Record<string, unknown>;
+    onlyKeys(m, where("milestone"), ["default"]);
+    need(m.default === undefined || (typeof m.default === "string" && m.default.trim() !== "" && m.default.length <= 200), `${where("milestone.default")} must be an open milestone's title`);
+    out.milestone = m.default !== undefined ? { default: m.default as string } : {};
+  }
+  if (s.update !== undefined) {
+    need(isObject(s.update), `${where("update")} must be { "method": "merge" } or { "method": "rebase" }`);
+    const u = s.update as Record<string, unknown>;
+    onlyKeys(u, where("update"), ["method"]);
+    need(u.method === "merge" || u.method === "rebase", `${where("update.method")} must be "merge" (GitHub merges the base into the head, the default) or "rebase" (GitHub rebases the head onto the base)`);
+    out.update = { method: u.method as "merge" | "rebase" };
+  }
+}
+
+/** The kind labels the profile's `routing` names, lower-cased: a pull request carrying one has its kind. */
+export function kindLabels(maintain: MaintainSection): string[] {
+  return [...new Set([...(maintain.routing?.feature ?? []), ...(maintain.routing?.fix ?? [])].map((l) => l.toLowerCase()))];
 }
 
 /** The profile the task's config holds, checked, or a ProfileError naming the first problem (the issue-fix profile's own with its prefix). */

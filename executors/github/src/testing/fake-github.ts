@@ -68,6 +68,19 @@ export interface FakePull {
   /** Creation time; "2026-09-01T00:00:00Z" when absent. */
   createdAt?: string;
   maintainerCanModify?: boolean;
+  /** The head commit's check suites (`action_required`: workflow runs waiting for a maintainer's approval). */
+  checkSuites?: { status: string; conclusion: string | null }[];
+  /** Commits of the base branch the head lacks (GitHub's compare `behind_by`); 0 when absent. */
+  behindBy?: number;
+  /**
+   * How "Update branch" (REST `update-branch`, GraphQL `updatePullRequestBranch`) answers: `move` (the default) accepts
+   * it (202) and moves the head to a new commit holding the old one and the base, after `updateDelayReads` reads of the
+   * pull request; `conflict` is a 422 merge conflict; `forbidden` a 403; `stay` accepts it and never moves the head;
+   * `mismatch` is the 422 of a head that moved just before the write (somebody pushed: the head moves too).
+   */
+  updateBranch?: "move" | "conflict" | "forbidden" | "stay" | "mismatch";
+  /** Reads of the pull request that still show the old head after an accepted update; 0 when absent. */
+  updateDelayReads?: number;
 }
 
 /** A repository as `GET /repos/:owner/:repo` and its branches answer. */
@@ -227,6 +240,10 @@ export async function startFakeGitHub(
   const reviewComments = new Map<number, FakeReviewComment[]>();
   const reviewThreads = new Map<number, FakeThread[]>();
   const checkRuns = new Map<string, FakeCheckRun[]>();
+  /** Per commit, the commits its history holds that the fake made (an update's new head holds the old one). */
+  const ancestors = new Map<string, Set<string>>();
+  /** Per pull request number, an accepted update not yet visible: the new head and the reads left before it shows. */
+  const pendingUpdates = new Map<number, { head: string; reads: number }>();
   const requests: FakeRequest[] = [];
   let rateLimited = 0;
   let graphqlErrors = 0;
@@ -260,6 +277,37 @@ export async function startFakeGitHub(
     return issues.find((i) => i.number === n) ?? pulls.find((p) => p.number === n);
   }
 
+  /** GitHub's "Update branch": refused, or accepted with the new head shown after the pull request's `updateDelayReads` reads. */
+  function updateBranch(pull: FakePull, expected: string): { status: number; message: string } {
+    if (pull.state !== "open") return { status: 422, message: "Pull request is not open" };
+    if ((pull.headSha ?? "abc123") !== expected) return { status: 422, message: "expected head sha didn't match current head ref." };
+    if (pull.updateBranch === "conflict") return { status: 422, message: "merge conflict between base and head" };
+    if (pull.updateBranch === "mismatch") {
+      pull.headSha = createHash("sha1").update(`pushed ${expected}`).digest("hex");
+      return { status: 422, message: "expected head sha didn't match current head ref." };
+    }
+    if (pull.updateBranch === "forbidden") return { status: 403, message: "Resource not accessible by integration" };
+    if (pull.updateBranch === "stay") return { status: 202, message: "Updating pull request branch." };
+    const old = pull.headSha ?? "abc123";
+    const head = createHash("sha1").update(`update ${old} ${pull.base}`).digest("hex");
+    ancestors.set(head, new Set([old, ...(ancestors.get(old) ?? [])]));
+    const delay = pull.updateDelayReads ?? 0;
+    if (delay > 0) pendingUpdates.set(pull.number, { head, reads: delay });
+    else { pull.headSha = head; pull.behindBy = 0; }
+    pull.updatedAt = touch();
+    return { status: 202, message: "Updating pull request branch." };
+  }
+
+  /** A read of the pull request: an accepted update shows once its reads are spent. */
+  function readPull(pull: FakePull): void {
+    const pending = pendingUpdates.get(pull.number);
+    if (pending === undefined) return;
+    if (pending.reads > 0) { pending.reads -= 1; return; }
+    pendingUpdates.delete(pull.number);
+    pull.headSha = pending.head;
+    pull.behindBy = 0;
+  }
+
   const server = createServer((req, res) => {
     void handle(req, res).catch((err: unknown) => {
       send(res, 500, { message: err instanceof Error ? err.message : String(err) });
@@ -276,7 +324,7 @@ export async function startFakeGitHub(
       path: `${url.pathname}${url.search}`,
       authorization: req.headers.authorization,
     });
-    const body = method === "POST" || method === "PATCH" ? await readJson(req) : undefined;
+    const body = method === "POST" || method === "PATCH" || method === "PUT" ? await readJson(req) : undefined;
 
     if (rateLimited > 0) {
       rateLimited -= 1;
@@ -296,7 +344,16 @@ export async function startFakeGitHub(
         send(res, 200, { data: null, errors: [{ message: "Something went wrong while executing your query." }] });
         return;
       }
-      graphql(res, body as { query?: string; variables?: Record<string, unknown> }, pulls, reviewThreads, issues, closingPulls, milestones);
+      const gq = body as { query?: string; variables?: Record<string, unknown> };
+      if ((gq.query ?? "").includes("updatePullRequestBranch")) {
+        const pull = pulls.find((p) => `PR_${p.number}` === gq.variables?.id);
+        if (pull === undefined) return send(res, 200, { data: null, errors: [{ type: "NOT_FOUND", message: "Could not resolve to a node" }] });
+        const answer = updateBranch(pull, String(gq.variables?.oid ?? ""));
+        if (answer.status !== 202) return send(res, 200, { data: null, errors: [{ type: answer.status === 403 ? "FORBIDDEN" : "UNPROCESSABLE", message: answer.message }] });
+        if (interruptWrite(req)) return;
+        return send(res, 200, { data: { updatePullRequestBranch: { pullRequest: { headRefOid: pull.headSha ?? "abc123" } } } });
+      }
+      graphql(res, gq, pulls, reviewThreads, issues, closingPulls, milestones, pullFiles);
       return;
     }
 
@@ -533,6 +590,27 @@ export async function startFakeGitHub(
       if (sub === "commits") return paginate(res, url, (pullCommits.get(pull.number) ?? []).map((c) => rawCommit(owner, repo, c)));
       return paginate(res, url, (reviewComments.get(pull.number) ?? []).map((c) => rawReviewComment(owner, repo, pull.number, c)));
     }
+    if (resource === "pulls" && id !== undefined && sub === "update-branch" && method === "PUT") {
+      const pull = pulls.find((p) => p.number === Number(id));
+      if (!pull) return send(res, 404, { message: "Not Found" });
+      const answer = updateBranch(pull, String((body as { expected_head_sha?: unknown }).expected_head_sha ?? pull.headSha ?? "abc123"));
+      if (answer.status !== 202) return send(res, answer.status, { message: answer.message });
+      if (interruptWrite(req)) return;
+      return send(res, 202, { message: answer.message, url: `https://api.github.com/repos/${owner}/${repo}/pulls/${pull.number}` });
+    }
+    if (resource === "compare" && id !== undefined && method === "GET") {
+      // `<base>...<head>`: a branch name or a commit on each side.
+      const spec = parts.slice(4).join("/");
+      const [base = "", head = ""] = spec.split("...");
+      const pull = pulls.find((p) => (p.headSha ?? "abc123") === head);
+      const behind = base === head || (ancestors.get(head)?.has(base) ?? false) ? 0 : pull !== undefined && pull.base === base ? (pull.behindBy ?? 0) : 1;
+      return send(res, 200, { status: behind === 0 ? "ahead" : "diverged", behind_by: behind, ahead_by: 1 });
+    }
+    if (resource === "commits" && sub === "check-suites" && method === "GET") {
+      const suites = pulls.filter((p) => (p.headSha ?? "abc123") === id).flatMap((p) => p.checkSuites ?? []);
+      paginate(res, url, suites.map((c, i) => ({ id: 7000 + i, status: c.status, conclusion: c.conclusion, head_sha: id, app: { slug: "github-actions" } })), (slice) => ({ total_count: suites.length, check_suites: slice }));
+      return;
+    }
     if (resource === "commits" && sub === "check-runs" && method === "GET") {
       const runs = checkRuns.get(id ?? "");
       if (runs === undefined) return send(res, 422, { message: `No commit found for SHA: ${id}` });
@@ -542,6 +620,7 @@ export async function startFakeGitHub(
     if (resource === "pulls" && id !== undefined && method === "GET") {
       const pull = pulls.find((p) => p.number === Number(id));
       if (!pull) return send(res, 404, { message: "Not Found" });
+      readPull(pull);
       send(res, 200, rawPull(owner, repo, pull, milestoneOf));
       return;
     }
@@ -666,6 +745,10 @@ function rawPull(owner: string, repo: string, pull: FakePull, milestoneOf: Miles
       repo: pull.headRepository === null ? null : { full_name: pull.headRepository ?? `${owner}/${repo}` },
     },
     base: { ref: pull.base, label: `${owner}:${pull.base}`, sha: pull.baseSha ?? "def456", repo: { full_name: `${owner}/${repo}` } },
+    node_id: `PR_${pull.number}`,
+    mergeable: pull.mergeable === "MERGEABLE" ? true : pull.mergeable === "CONFLICTING" ? false : null,
+    mergeable_state: (pull.mergeState ?? "unknown").toLowerCase(),
+    maintainer_can_modify: pull.maintainerCanModify ?? false,
   };
 }
 
@@ -802,6 +885,7 @@ function graphql(
   issues: FakeIssue[] = [],
   closing: Map<number, FakeClosingPull[]> = new Map(),
   milestones: FakeMilestone[] = [],
+  pullFiles: Map<number, FakePullFile[]> = new Map(),
 ): void {
   const query = body.query ?? "";
   const vars = body.variables ?? {};
@@ -838,6 +922,12 @@ function graphql(
                 mergeable: p.mergeable ?? "UNKNOWN",
                 mergeStateStatus: p.mergeState ?? "UNKNOWN",
                 maintainerCanModify: p.maintainerCanModify ?? false,
+                milestone: (() => {
+                  const m = p.milestone === undefined || p.milestone === null ? undefined : milestones.find((x) => x.number === p.milestone);
+                  return m === undefined ? null : { number: m.number, title: m.title };
+                })(),
+                files: { totalCount: (pullFiles.get(p.number) ?? []).length, nodes: (pullFiles.get(p.number) ?? []).slice(0, 100).map((f) => ({ path: f.filename, changeType: (f.status ?? "modified").toUpperCase() })) },
+                commits: { nodes: [{ commit: { checkSuites: { nodes: (p.checkSuites ?? []).map((c) => ({ status: c.status.toUpperCase(), conclusion: c.conclusion === null ? null : c.conclusion.toUpperCase() })) } } }] },
               };
             }),
             pageInfo: { hasNextPage: end < all.length, endCursor: end < all.length ? cursorOf(end) : null },

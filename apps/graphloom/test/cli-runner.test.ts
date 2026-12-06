@@ -329,6 +329,11 @@ describe("configured CLI runner", () => {
     const pushing = createCliRunner(parseRunnerConfig({ ...base, github: { tokenEnv: "GL_TEST_GITHUB_TOKEN", pushTokenEnv: "GL_TEST_GITHUB_PUSH" } }), { GL_TEST_GITHUB_TOKEN: "t0ken", GL_TEST_GITHUB_PUSH: "pu5h" });
     const pushDescribed = await pushing.describeExecutors!();
     expect(push(pushDescribed)).toMatchObject({ effect: "write", effectGranted: true });
+    // GitHub's branch update moves a branch too: the same grant, never the write token.
+    const update = (list: typeof described) => list.find((e) => e.id === "graphloom.github/update-pull-branch");
+    expect(update(described)).toMatchObject({ effect: "write", effectGranted: false });
+    expect(update(await writable.describeExecutors!())).toMatchObject({ effectGranted: false });
+    expect(update(pushDescribed)).toMatchObject({ effect: "write", effectGranted: true });
     // The push token grants no other write.
     expect(grant(pushDescribed)).toMatchObject({ effectGranted: false });
     expect(JSON.stringify(pushDescribed)).not.toContain("pu5h");

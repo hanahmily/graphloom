@@ -68,9 +68,10 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
     paths: ["examples/plugins/pr-review/", REVIEW_KIT, "apps/graphloom/test/npm-offline-cache.ts", "scripts/release/npm-cache.mjs", "scripts/ci/warm-coverage-caches.sh"],
   },
   "pr-maintain": {
-    files: ["test/pr-maintain-e2e.test.ts"],
-    // pr-maintain vendors the review kit (the issue-fix profile's parser, its runners, the resolver), and pushes with the push executor.
-    paths: ["examples/plugins/pr-maintain/", REVIEW_KIT, "executors/github/src/push*"],
+    files: ["test/pr-maintain-e2e.test.ts", "test/pr-maintain-contributor.test.ts"],
+    // pr-maintain vendors the review kit (the issue-fix profile's parser, its runners, the resolver), pushes with the push
+    // executor, and in the contributor loop has GitHub update a branch (the push package's update-pull-branch).
+    paths: ["examples/plugins/pr-maintain/", REVIEW_KIT, "executors/github/src/push*", "executors/github/src/update*"],
   },
   "hub-janitor": {
     files: ["test/hub-janitor-rehearsal.test.ts", "test/hub-janitor-loop.test.ts"],

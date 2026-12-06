@@ -123,7 +123,10 @@ export const COMPOSE_SCRIPT = [
   'count=$(git rev-list --count "$M..$H")',
   'if [ "$mode" = squashed ]; then',
   '  if [ "$count" = 1 ]; then tip=$(git log -1 --format=%B "$H" | commit "$tree" "$B" "$H") || exit 2',
-  '  else tip=$({ printf "%s\\n\\nRebased onto %s; the %s commits of the pull request, squashed because they did not replay onto it as they were:\\n\\n" "$title" "$(echo "$B" | cut -c1-12)" "$count"; git log --reverse --format="- %s" "$M..$H"; } | commit "$tree" "$B" "$H") || exit 2',
+  // Every other distinct author (by email) of the squashed commits keeps the credit: a Co-authored-by trailer each.
+  '  else he=$(git log -1 --format=%ae "$H" | tr "[:upper:]" "[:lower:]")',
+  '    co=$(git log --reverse --format="%ae %an <%ae>" "$M..$H" | awk -v h="$he" \'{ e = tolower($1); if (e == h || seen[e]++) next; sub(/^[^ ]* /, ""); print "Co-authored-by: " $0 }\')',
+  '    tip=$({ printf "%s\\n\\nRebased onto %s; the %s commits of the pull request, squashed because they did not replay onto it as they were:\\n\\n" "$title" "$(echo "$B" | cut -c1-12)" "$count"; git log --reverse --format="- %s" "$M..$H"; [ -z "$co" ] || printf "\\n%s\\n" "$co"; } | commit "$tree" "$B" "$H") || exit 2',
   "  fi",
   "fi",
   'branch="$prefix-$(echo "$tip" | cut -c1-12)"',

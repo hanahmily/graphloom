@@ -1,6 +1,8 @@
 # pr-maintain: keeping an open pull request current
 
-Status: built in pr-maintain 0.1.0 (`examples/plugins/pr-maintain`).
+Status: built in pr-maintain 0.1.0 (`examples/plugins/pr-maintain`), §1–§12.
+pr-maintain 0.2.0, which also prepares other authors' pull requests, is designed
+in §13; its first slice (§13.8, row 0.2.0) is built, the later slices are designed.
 
 ## 1. Problem and scope
 
@@ -41,6 +43,8 @@ Out of scope for 0.1.0:
 - pr-maintain does not fix a pull request whose checks fail on the rebased change.
   It stops with the evidence, and the operator decides. A later version could send
   the failure to an implementer, as issue-fix's Integrate re-enters Fix.
+- Other authors' pull requests, labels, milestones, CI approval and the
+  changelog: §13 (0.2.0 and later slices).
 
 ## 2. What the controller, SDK and CLI learn
 
@@ -52,7 +56,9 @@ Nothing about pull requests. pr-maintain uses only generic pieces:
 | `StopSpec.nothingToDeliver` | SDK, controller, hub | A success that leaves nothing on the run's branch to deliver; the hub's event shows "nothing to deliver" instead of `git log … graphloom/<run>` |
 | `HubObservation.runBase` | SDK, controller, hub | The run's current base commit once a refresh moved it; the success event's `git log` starts there, so it lists only the run's own commits (also fixes issue-fix's events after Integrate moved the base) |
 | `graphloom.github/push-branch` | `executors/github`, its own unrestricted package | A narrow write: move a pull request's own head branch to a commit, with a lease (§9) |
-| `graphloom.github/list-pull-states` | `executors/github` | Read the open pull requests with GitHub's merge state, one GraphQL query per page |
+| `graphloom.github/list-pull-states` | `executors/github` | Read the open pull requests with GitHub's merge state, one GraphQL query per page (since 0.2.0 also labels, milestone, files and check suites, §13.6) |
+| `graphloom.github/update-pull-branch` | `executors/github`, the push package | GitHub's own branch update of a pull request, on the push grant (§13.4) |
+| `graphloom.github/list-check-suites` | `executors/github` | Read a commit's check suites (runs awaiting approval, §13.7) |
 | `github.pushTokenEnv` | runner config | The operator's grant of pushes (§9) |
 
 What a pull request is, when one needs maintenance, and how the graph picks its
@@ -62,7 +68,9 @@ subjects all belong to the plugin. The plugin declares them as data, in its
 ## 3. The graph
 
 Four nodes in a chain: `inspect` (start, terminal) → `integrate` → `check` → `push`
-(terminal). Inspect is terminal so a run with nothing to do ends there.
+(terminal). Inspect is terminal so a run with nothing to do ends there. Since 0.2.0 the
+definition is the whole cut of §13.2 for both loops; the author loop passes `describe`
+(no job, no write) between Inspect and Integrate and never reaches the other new nodes.
 
 | Node | Requirement | What it does |
 |---|---|---|
@@ -329,14 +337,17 @@ sees any token.
 ## 10. Outcomes and the hub
 
 Every success is `complete` with an outcome label and `nothingToDeliver: true`:
-`pushed`, `superseded`, `up-to-date`, `mergeable` or `closed`. The hub shows
+`pushed`, `superseded`, `up-to-date`, `mergeable` or `closed`; in the contributor loop
+(§13) also `not-listed`, `documents-only`, `updated`, `nothing-to-approve` and `held`. The hub shows
 `succeeded (<label>)` with the result as an info event, "nothing to deliver",
 without a `git log` of the run's branch. The stops are `rebase needs the
 maintainer` (with the question `integration-conflict`), `checks fail on the rebased
 pull request`, `pushing not enabled`, `push refused`, `push outcome unknown`, `pull
 request cannot be inspected` and `pull request cannot be integrated` (a fetch or a
 git job failed since the operator's latest resume; one that failed before it is
-tried once more), `rebased commits cannot be composed`, and `incompatible task`.
+tried once more), `rebased commits cannot be composed`, and `incompatible task`; the contributor loop's are `update outcome unknown`, `pull request
+cannot be approved` (its check suites could not be read) and `pull request cannot be
+held` (a hold write failed), all retryable.
 
 ## 11. Rehearsal and verification
 
@@ -392,3 +403,313 @@ vendor them too:
   are named, and `resolutionAssignment`, which issue-fix's Integrate and pr-maintain
   both wrap with their own description of the change (a decision record, a pull
   request). issue-fix's assignment text is unchanged.
+
+## 13. pr-maintain 0.2.0: other authors' pull requests (first slice built)
+
+0.2.0 extends the graph from "keep the issue-fix loop's own pull requests current"
+to the whole preparation of any open pull request: its branch, its kind labels and
+milestone, and its CI approval. It is the first stage of the PR triage design
+(proposal) (its §4 states the work; this section fixes the graph). The first slice
+(§13.8, row 0.2.0) is built in pr-maintain 0.2.0: the whole cut, the `holds` switch,
+Describe from deterministic sources, documents-only, Hold, Update with
+`update-pull-branch`, Approve as a no-op or hold, and the `list-pull-states` extension.
+The later slices (the changelog, fork heads in a loop start, the classifier, approving)
+are designed and not built; §13.9 records how the first slice was built where this
+section leaves a choice.
+
+### 13.1 Two loops, one switch
+
+The profile's `holds` switch picks the rules:
+
+| | Author loop, `holds: "stop"` (the default) | Contributor loop, `holds: "label"` |
+|---|---|---|
+| Whose pull requests | `loop.author`'s, as in 0.1.0 | every other author's, forks included; never the maintainer's or a draft |
+| A conflict | the resolver agent; one it cannot resolve is the hub stop `integration-conflict` (0.1.0) | **the resolver agent never runs.** Only the deterministic changelog merge (§13.5), when the changelog is the only conflicting file; any other conflict ends the run `held` |
+| Local checks (`check`) | run, as in 0.1.0 | **never run**: the contributor's own CI is the check |
+| Behind and clean | rebase, check, push (0.1.0) | `update` through GitHub (§13.4), only when the pull request is about to merge |
+| Something it cannot do | a hub stop, which holds the loop until the operator releases it | the `hold` node: `gl:needs-maintainer` and one comment naming the reason, then success `held`; the loop goes on |
+
+The author loop behaves exactly as 0.1.0 does; `hold` and `update` are never
+reached there. A contributor-loop run never executes the contributor's code in a
+local command job and never gives a model a contributor's conflict to resolve: its
+only local git work is fetching, comparing and the changelog merge, all with hooks
+off. That removes the untrusted-code question for that loop except for Describe's
+later classifier, which reads a bounded diff summary and only picks labels
+(§13.3). The author loop keeps both the resolver and Check; before any document
+claims a boundary for running untrusted code there, it is verified that the read
+and write token variables, `~/.config/gh` and the agents' logins are masked from
+command jobs (the push token already is, §9).
+
+### 13.2 The graph's cut
+
+The whole topology is cut in 0.2.0, including nodes that do nothing until a later
+slice (§13.8), so later slices never change it and a run is never stranded by
+"topology changed, `--update-plugin` refused". The run's outcome is its terminal
+node's; the evidence lists every step's result.
+
+| Node | Terminal | Outcome when it ends the run |
+|---|---|---|
+| `inspect` (start) | yes | `closed`, `superseded`, `not-listed` (a draft or the maintainer's, re-checked) |
+| `describe` | yes | `described`, `documents-only` |
+| `integrate` | no | |
+| `check` | no | |
+| `push` | yes | `pushed`, `superseded` (lease lost) |
+| `update` | yes | `updated`, `superseded` |
+| `approve` | yes | `approved`, `nothing-to-approve` |
+| `hold` | yes | `held` |
+
+Edges:
+
+- `inspect → describe`.
+- `describe → integrate`: the pull request conflicts (author loop: or is behind and
+  due, §8), and it is not documents-only. In the contributor loop only a
+  changelog-only conflict goes here; any other conflict goes `describe → hold`
+  without touching the worktree.
+- `describe → update`: contributor loop, behind, no conflict, and due (it carries
+  `gl:review-passed`, §13.6).
+- `describe → approve`: no branch work is due or possible, and the pull request is
+  not documents-only.
+- `describe → hold`: contributor loop, a conflict that is not changelog-only.
+- `integrate → check → push` (author loop) and `integrate → push` (contributor
+  loop: the changelog merge, then the push, with no local check).
+- `integrate`, `check`, `push`, `update`, `approve` `→ hold`.
+
+Rules the cut encodes:
+
+- **Describe comes first**, so labels and milestone land even when the branch work
+  holds. It needs only the pull request's file list, which the GitHub files read
+  gives for a fork without a fetch.
+- **Approve only on a path with no branch write.** Approval is per workflow run, and
+  a run is per head. Approving and then pushing or updating wastes it, since the
+  write replaces the head. Writing and then approving finds nothing, since the new
+  head's runs are created after the push event. A run therefore moves the branch or
+  approves, never both. After a write the run ends `pushed` or `updated`, the next
+  tick sees a new head (a new key, §13.6), and if its runs await approval that run
+  goes `describe → approve`. Being behind does not make approving pointless: a
+  `pull_request` run tests the merge ref with the current base.
+- **`hold` is a node, not a stop**, so it can write the label and the loop is not
+  held. In the author loop it is never reached.
+- **Every node's requirement holds on its no-op path**: Describe with "classifier
+  failed, nothing set", Approve with "nothing to approve", so a node that does
+  nothing in a slice, or fails a best-effort write, still succeeds.
+- **Documents-only** (§13.3) ends at `describe`: no `integrate`, `check`, `update`
+  or `approve`, even when the pull request conflicts.
+
+### 13.3 Describe
+
+Describe sets what a maintainer would set by hand, from the repository's existing
+labels only (`list-labels`), never overwriting a person: it only adds labels and sets
+a milestone on a pull request that has none, and on a later head it reads the
+current state first, so a correction is not undone. Each choice is recorded in the
+evidence with its rule.
+
+- **Kind**, first match: a kind label already present; the labels of the issue the
+  pull request closes, mapped through the profile's `routing` lists; the classifier
+  (a later slice). **Area** labels from the profile's `areas` path globs over the
+  changed files.
+- **Milestone**, first match: one already set; the closing issue's;
+  `milestone.default`; the classifier's pick among open milestones (later slice).
+  Otherwise none, recorded as "no milestone: none fits".
+- **Documents-only**: every changed file (a rename by both paths) matches the
+  profile's `documents` globs. For BanyanDB that is `docs/design/**` only. A
+  `CHANGES.md` change alone is **not** documents-only, nor are other `docs/` pages or
+  `README.md`. Describe labels such a pull request `documentation` and the run ends
+  `documents-only`; `pr-triage` gives it to the maintainer. A pull request with more
+  files than the read returns (100) is never called documents-only.
+- **Never fails the run**: a failed classifier or label write is recorded and the node
+  succeeds; `pr-triage` keeps skipping the pull request ("waiting for pr-maintain").
+- Writes: the existing `add-labels` and `update-issue` (`milestone`), both idempotent,
+  on the write token.
+
+### 13.4 Update: GitHub's branch update for a contributor
+
+A contributor's clean, behind pull request is brought up to date by GitHub itself
+rather than by a local rebase and force-push: no contributor code runs here, the
+contributor's history is kept (a merge commit, which a squash merge discards), and
+GitHub's CI checks the result.
+
+The node, in order, ends:
+
+1. `hold` ("the author does not allow edits from maintainers") when the listing's
+   `maintainerCanModify` is false and the head is in a fork. Nothing is written.
+2. Otherwise it calls `graphloom.github/update-pull-branch` and ends by the
+   executor's outcome: `updated`, `superseded`, or `hold` for `conflict` and
+   `refused`.
+
+**`graphloom.github/update-pull-branch`** (write, new):
+
+- **Input**: `{ owner, repo, number, expectedHead, method: "merge" | "rebase",
+  idempotencyKey }`. `method` is `merge` unless the profile says
+  `update: { method: "rebase" }`. A merge uses
+  `PUT /repos/{o}/{r}/pulls/{n}/update-branch` with `expected_head_sha`. A rebase uses
+  the GraphQL mutation `updatePullRequestBranch` with `expectedHeadOid` and
+  `updateMethod: REBASE`, since the REST call has no method.
+- **Before**: it reads the pull request. If it is not open, `refused`. If its head
+  is not `expectedHead`, `superseded` and nothing is written. If its head already
+  contains the base's head, `reconciled` (a retry after a write that went through).
+- **The write is asynchronous**: GitHub answers 202 and moves the head a little
+  later. The executor reads the head again, bounded at 60 s: a new head whose
+  history contains `expectedHead` is `updated` (with the new head); any other new
+  head is `superseded`; no change within the bound is `requested`, which the graph
+  ends as `updated` with the note "accepted by GitHub, new head not seen yet". The
+  next tick sees whichever head results.
+- **Typed failures, never retried**: 422 with a merge conflict is `conflict`; 422
+  "expected head sha didn't match" is `superseded`; 403 and 404 (the token may not
+  write the head repository, or the author does not allow maintainer edits) are
+  `refused`. `conflict` and `refused` are settled outcomes (status `ok`), so the graph
+  holds rather than a recovery episode retrying.
+- **Ambiguous failures** (a timeout, a 5xx, a dropped connection): it reads the head
+  again before deciding. A moved head is judged as above; an unchanged head is
+  retried once with the same `expected_head_sha`, which cannot apply twice. Still
+  unknown after that is a retryable failure.
+- **Token**: the same grant as `push-branch`, `github.pushTokenEnv`, served by the
+  push package (`githubPushExecutorPackage`, §9), never the read or write token. It
+  moves a branch of a repository that may be the contributor's fork, the same
+  authority as a push. Without the grant the node holds ("updating branches is not
+  enabled"). Which token permissions GitHub requires for a fork with maintainer
+  edits allowed (expected: contents and pull requests write on the base repository,
+  through the maintainer's access) is checked with the real token on the scratch
+  fork before the contributor loop is enabled.
+
+### 13.5 The changelog (a later slice)
+
+Two pull requests that each add a changelog line conflict on every merge, and a
+release on the base can leave a pull request's entry, after a clean text rebase,
+under a released version. Today the resolver has no changelog rule (its "keep both
+sides' intent" is prompt text) and pr-maintain does not read the profile's
+`changelog`. The slice adds, for the profile's `changelog` with
+`rule: "first-release-section-entry"`:
+
+- **A deterministic merge**, run before any agent. When the changelog conflicts and
+  both sides only add list lines in its first `## ` section, it writes the base's
+  section plus the pull request's added entries not already present (compared after
+  trimming and collapsing whitespace), in the matching subsection. In the contributor
+  loop this is the only conflict resolution there is, and only when the changelog is
+  the only conflicting file. When the merge cannot apply (both sides edited one entry
+  differently, or the file is not sectioned bullets), the author loop hands the file to
+  the resolver and the contributor loop holds.
+- **A check after every integration**, conflicted or not, as plugin code (no command
+  job): every entry the pull request added and every entry the base added appear
+  exactly once, inside the current first section. A failure is a correction in the
+  author loop and a hold in the contributor loop.
+
+### 13.6 The loop
+
+`list-pull-states` is extended so one paged GraphQL query returns, per pull request,
+labels, milestone, `isCrossRepository`, `maintainerCanModify`, author, draft state,
+the head commit's check suites (`conclusion: ACTION_REQUIRED` marks runs awaiting
+approval), and `files(first: 100)`.
+
+The contributor loop lists a pull request, never one labelled `gl:needs-maintainer`,
+when any of these holds:
+
+- it conflicts with its base;
+- it is behind and about to merge (it carries `gl:review-passed`). It is not listed
+  for being behind alone: under strict status checks every merge puts every open
+  pull request behind, and updating all of them would rewrite contributors' branches
+  and rerun their CI after every merge;
+- its runs await approval;
+- it lacks a kind label or a milestone.
+
+**Subject keys.** The loop runs one key once and never resubmits a key whose
+submission ended, archived included (loop design §7), so a key per head is a
+"once per head" rule with no marker on GitHub:
+
+- **Describe or Approve work only**: `github:<o>/<r>#<N>@<head12>`. A pull request
+  that only lacks a milestone that none fits, or only awaits an approval the trust
+  policy refuses (it then holds, and the label stops further listing), is looked at
+  once per head.
+- **Branch work due** (conflicting, or behind and due): `…@<head12>-<base12>`, so a
+  moved base lists it again. Such a run repeats Describe; its deterministic sources
+  keep what is set.
+
+The author loop's listing and keys are 0.1.0's (§8).
+
+### 13.7 Approve (the last slice)
+
+Approve is in the topology from the first slice, where it ends `nothing-to-approve`
+or, with runs awaiting approval, `hold` (the maintainer approves in the GitHub UI).
+The last slice approves under the trust policy of the
+PR triage design (proposal), its §4.3: all of
+`ci.autoApprove` (off by default; on for BanyanDB), only `pull_request` runs, workflow
+files on the base branch that are provably on GitHub-hosted runners (literal `runs-on`,
+no self-hosted label or runner group, no reusable workflow from another repository,
+listed in `ci.trustedWorkflows`), no protected path and no `.github/**` in the diff,
+and the run id and `head_sha` read at Approve time equal to the inspected head. Any
+failed condition holds, naming it. Its executors are `list-workflow-runs` (read) and
+`approve-workflow-run` (write, on the write token with `actions: write`).
+
+### 13.8 Slices
+
+| Slice | Builds |
+|---|---|
+| 0.2.0 (built) | The whole cut (§13.2) with the `holds` switch (default `stop`, 0.1.0 unchanged); the contributor loop with Describe from deterministic sources only, documents-only, `hold`, `update` with `update-pull-branch`, and `approve` as a no-op or hold; the `list-pull-states` extension. Contributor branch work is `update` only: conflicts hold |
+| next | The changelog merge and check (§13.5), also for the author loop |
+| next | `refresh_base { ref }` (any `refs/…` of the base's remote into a controller-owned tracking ref, no pull-request notion) and fork heads in a loop start: the changelog-only conflict of a fork, and the author loop's `task new`-free forks |
+| next | Describe's classifier (kind, area fallback, milestone pick) |
+| last | Approve with the trust policy (§13.7) |
+
+Before the first contributor-loop run: the push-package token check on a scratch
+fork (§13.4), and squash authorship. When replay does not reproduce the checked
+tree, the author loop's squash commit takes the head commit's author; 0.2.0 adds a
+`Co-authored-by:` trailer for every other author it squashes.
+
+### 13.9 How the first slice is built
+
+Where §13.1–§13.8 leave a choice, pr-maintain 0.2.0 does this:
+
+- **Profile.** `graphs["pr-maintain"]` takes, beside `when` and `loop`: `holds` (`stop`,
+  the default, or `label`; `label` needs `loop.author`, the maintainer's login, whose pull
+  requests the contributor loop leaves to the author loop); `routing`
+  (`{ "feature": [...], "fix": [...] }`, the kind labels); `areas` (path glob → area
+  label); `documents` (path globs); `milestone.default` (an open milestone's title); and
+  `update.method` (`merge`, the default, or `rebase`). Globs are repository-relative, and
+  `**` crosses directories. Each field's problem is refused with its name.
+- **Inspect in the contributor loop fetches nothing.** It reads the pull request
+  (`get-pull`, which now carries `mergeable`, `mergeableState`, `maintainerCanModify` and
+  the closing references) and ends `closed`, `superseded` or `not-listed` (a draft, or
+  `loop.author`'s); otherwise GitHub's merge state is where the branch stands: a conflict
+  is `mergeable: false` or `dirty`, behind is `behind` or `blocked` (Update's executor
+  then finds an up-to-date head `reconciled`). The author loop's Inspect is 0.1.0's and
+  still ends `up-to-date` and `mergeable` there.
+- **Describe in the author loop** is a pass-through with no job and no write, so the
+  author loop's runs, outcomes and writes are 0.1.0's.
+- **Describe in the contributor loop** reads `list-labels`, `list-pull-files` (one page
+  of 100), the closing issue (`get-issue`, the first closing reference in the
+  repository, only while a kind or milestone is still missing) and, for
+  `milestone.default`, `list-milestones`; then `add-labels` (never `createMissing`) and
+  `update-issue` with `milestone` and `expectedMilestone: null`, so a milestone somebody
+  set after Inspect read the pull request is left alone (`skipped`). A choice and its rule are in the node's receipt reason
+  and the run's outcome. A read or write that fails is recorded and Describe goes on,
+  but a job whose executor reports `failed` still takes the controller's executor-failure
+  path first (a recovery episode, or a stop without a supervisor); once the run goes on,
+  Describe records it and does not try it again. The `described` outcome is part of the
+  cut but not reached in this slice: a run that is not documents-only goes on to Update,
+  Approve or Hold.
+- **Update** checks the push grant in the run view before it dispatches anything, as
+  Push does; without it the node holds ("updating branches is not enabled"). A validator
+  does not see the grant, so it reads "no update dispatched" as that hold. The executor
+  judges a head that moved before it writes instead of calling it `superseded` outright:
+  a head that holds this update (an earlier attempt's) is `updated`. An outcome
+  that stayed unknown is tried once more (the executor re-reads the head first), then the
+  run stops `update outcome unknown`, retryable.
+- **Approve** reads the head's check suites (`list-check-suites`); one whose conclusion
+  is `action_required` holds, else the run ends `nothing-to-approve`.
+- **Hold** adds `gl:needs-maintainer` (`createMissing`), reads the comments (page by page,
+  up to 5,000), and posts one
+  comment unless one carries the marker `<!-- graphloom-pr-maintain-hold: <head12>
+  <reason> -->` for this head and reason. A hold write that fails stops the run
+  (`pull request cannot be held`, retryable).
+- **The loop**: a documents-only pull request (every listed file matches `documents`, the
+  listing holds all of them, and none is a rename, whose old path the listing does not
+  name) is listed only for Describe's work, never for branch work; one with nothing to
+  prepare is reported skipped.
+- **Squash authorship**: when `pr-compose` squashes several commits, the commit keeps the
+  head commit's author and adds a `Co-authored-by:` trailer for every other distinct
+  author (by e-mail) of the squashed commits.
+- **Tests**: `apps/graphloom/test/pr-maintain-contributor.test.ts` (group `pr-maintain`)
+  runs the contributor loop through the real controller, the GitHub executors and the push
+  package against the fake GitHub; `test/contributor.test.ts` and `test/loop.test.ts` in
+  the plugin cover Describe's sources, the routes and the listing;
+  `executors/github/src/update.test.ts` covers `update-pull-branch`.
+

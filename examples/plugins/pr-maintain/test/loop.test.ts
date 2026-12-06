@@ -67,3 +67,51 @@ describe("the loop's selection", () => {
     expect(() => loopCandidates({ protocol: 1, profile, now: NOW, round: 1, results: [{ id: "pulls", ok: false, error: "boom" }] })).toThrow(/listing pull requests failed: boom/);
   });
 });
+
+describe("the contributor loop's selection (holds: label)", () => {
+  const profile = profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug", "documentation"] }, documents: ["docs/design/**"] });
+  const ok = { labels: ["bug"], milestone: { number: 1, title: "0.9.0" }, author: "contributor", baseSha: sha("b") };
+  const key = (n: number, base?: string): string => `github:acme/widget#${n}@${sha(String(n % 10)).slice(0, 12)}${base !== undefined ? `-${sha(base).slice(0, 12)}` : ""}`;
+
+  it("lists other authors' pull requests, forks included, that conflict, are behind and about to merge, await approval or lack a kind label or milestone; branch work is keyed by head and base", () => {
+    const reply = loopCandidates(round1(profile, [
+      pull(1, { ...ok, mergeable: "conflicting", mergeState: "dirty", crossRepository: true, headRepository: "fork/widget" }),
+      pull(2, { ...ok, mergeState: "behind", labels: ["bug", "gl:review-passed"] }),
+      pull(3, { ...ok, mergeState: "behind" }),
+      pull(4, { ...ok, checkSuites: [{ status: "completed", conclusion: "action_required" }] }),
+      pull(5, { ...ok, labels: [] }),
+      pull(6, { ...ok, milestone: null }),
+      pull(7, { ...ok, author: "maintainer", mergeable: "conflicting", mergeState: "dirty" }),
+      pull(8, { ...ok, draft: true, labels: [] }),
+      pull(9, { ...ok, labels: ["gl:needs-maintainer"], mergeable: "conflicting", mergeState: "dirty" }),
+      pull(10, { ...ok, labels: [], mergeable: "conflicting", mergeState: "dirty", files: ["docs/design/x.md"], fileTotal: 1, fileRenames: 0 }),
+      // A rename into the documents: its old path is unknown here, so it is not documents-only and its conflict is branch work.
+      pull(12, { ...ok, mergeable: "conflicting", mergeState: "dirty", files: ["docs/design/y.md"], fileTotal: 1, fileRenames: 1 }),
+      pull(11, { ...ok, mergeState: "blocked", labels: ["gl:review-passed", "enhancement"] }),
+    ]));
+    expect(validateLoopReply(reply, { maxReadsPerRound: 8, maxCandidates: 500 })).toBeTruthy();
+    expect(reply).toEqual({
+      candidates: [
+        { key: key(1, "b"), taskArgs: [`acme/widget#1 at ${sha("1")}`] },
+        { key: key(2, "b"), taskArgs: [`acme/widget#2 at ${sha("2")}`] },
+        { key: key(4), taskArgs: [`acme/widget#4 at ${sha("4")}`] },
+        { key: key(5), taskArgs: [`acme/widget#5 at ${sha("5")}`] },
+        { key: key(6), taskArgs: [`acme/widget#6 at ${sha("6")}`] },
+        // Documents-only: listed for Describe (no kind label), never for branch work.
+        { key: key(10), taskArgs: [`acme/widget#10 at ${sha("0")}`] },
+        { key: key(12, "b"), taskArgs: [`acme/widget#12 at ${sha("2")}`] },
+        { key: key(11, "b"), taskArgs: [`acme/widget#11 at ${sha("1")}`] },
+      ],
+      skipped: [
+        { key: key(3), reason: "nothing to prepare: labelled, with a milestone, no branch work due and no run awaiting approval" },
+        { key: key(9), reason: "held for the maintainer (gl:needs-maintainer): listed again once the label is removed" },
+      ],
+    });
+  });
+
+  it("the author loop's listing is unchanged by the contributor fields", () => {
+    const author = profileSet({ loop: { author: "dev" } });
+    const reply = loopCandidates(round1(author, [pull(1, { mergeState: "behind", milestone: null, checkSuites: [{ status: "completed", conclusion: "action_required" }] }), pull(2, { author: "other", mergeable: "conflicting" })]));
+    expect(reply).toEqual({ candidates: [{ key: `github:acme/widget#1@${sha("1").slice(0, 12)}`, taskArgs: [`acme/widget#1 at ${sha("1")}`] }] });
+  });
+});

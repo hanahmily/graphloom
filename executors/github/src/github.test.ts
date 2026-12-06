@@ -799,6 +799,14 @@ describe("graphloom.github labels and edits", () => {
     const cleared = await run(r, "update-issue", { owner: "acme", repo: "app", number: 30, milestone: null, idempotencyKey: "clear-30" });
     expect(github(cleared)).toMatchObject({ outcome: "updated", changed: ["milestone"], previous: { milestone: 1 } });
     expect(server.pulls[0]!.milestone).toBeNull();
+
+    // expectedMilestone: fill in a missing milestone, never replace one somebody set meanwhile.
+    const filled = await run(r, "update-issue", { owner: "acme", repo: "app", number: 30, milestone: 1, expectedMilestone: null, idempotencyKey: "fill-30" });
+    expect(github(filled)).toMatchObject({ outcome: "updated", changed: ["milestone"] });
+    const kept = await run(r, "update-issue", { owner: "acme", repo: "app", number: 30, milestone: 2, expectedMilestone: null, idempotencyKey: "fill-30b" });
+    expect(kept.status, kept.summary).toBe("ok");
+    expect(github(kept)).toMatchObject({ outcome: "skipped", changed: [], skipped: ["milestone"] });
+    expect(server.pulls[0]!.milestone).toBe(1);
   });
 
   it("treats an already-applied edit as done, even after the executor died mid-PATCH", async () => {
@@ -867,7 +875,7 @@ describe("read executors declare their input shape", () => {
   const reads = executors.filter((e) => e.effect === "read") as ExecutorDefinition[];
 
   it("declares a shape, with an example its predicate accepts, for every read", () => {
-    expect(reads).toHaveLength(20);
+    expect(reads).toHaveLength(21);
     for (const def of reads) {
       expect(def.inputShape?.schema, def.id).toBeDefined();
       expect(def.inputSchema!(def.inputShape!.example), def.id).toBe(true);

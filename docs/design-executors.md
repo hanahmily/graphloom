@@ -166,7 +166,9 @@ described below, but not effects elsewhere on the machine.
   `*`, GitHub's own filter). The pull request snapshot reads are `list-pull-files`
   (status, previous path of a rename, counts, patch, and `patchOmitted` when
   GitHub dropped a patch for size), `list-pull-commits`, `list-pull-reviews`,
-  `list-pull-review-comments`, `list-check-runs` (for a commit sha), and
+  `list-pull-review-comments`, `list-check-runs` (for a commit sha), `list-check-suites`
+  (0.6.0: a commit's check suites with status and conclusion; `action_required` marks
+  workflow runs waiting for a maintainer's approval, which have no check runs yet), and
   `list-review-threads`, which uses GraphQL for resolution and outdated state and
   pages with GraphQL's opaque cursors. `list-pull-states` (0.5.0) lists a repository's open
   pull requests oldest first in one GraphQL query per page of up to 100 (an optional
@@ -177,7 +179,14 @@ described below, but not effects elsewhere on the machine.
   `conflicting`, or `unknown` while GitHub computes it) and `mergeState`
   (`mergeStateStatus` lower-cased: `behind` when branch protection requires an
   up-to-date head it does not have, `dirty` on a conflict, `clean`, `blocked`, ...);
-  a loop that keeps pull requests current reads it. GitHub caps a pull request at 3000 files
+  a loop that keeps pull requests current reads it. Since 0.6.0 each item also carries
+  `maintainerCanModify`, its `milestone` (number and title, or null), the first 100
+  changed `files`' paths with `fileTotal` and `fileRenames` (GraphQL names only a
+  rename's new path), and the head commit's `checkSuites` (status and
+  conclusion, lower-cased), all in the same one query per page; labels are read up to 50.
+  `get-pull` (0.6.0) adds `maintainerCanModify`, GitHub's `mergeable` (true, false on a
+  conflict, null while GitHub computes it) and `mergeableState`, and `closes`: the issues
+  its title and body close with GitHub's closing keywords, as lower-case `owner/repo#N`. GitHub caps a pull request at 3000 files
   and 250 commits; a list that reaches its cap reports `limitReached` and is
   never `complete`, and a thread whose comments could not all be read is named in
   `incompleteThreads`. All are served by the rehearsal stand-in and
@@ -214,7 +223,11 @@ How the package behaves:
   request. `add-labels` refuses a label the repository does not define unless
   `createMissing` is set, in which case it creates the label explicitly before
   adding it.
-  `update-issue` records the prior values it replaced. With
+  `update-issue` records the prior values it replaced. With `expectedMilestone` (a
+  number, or `null` for none) it sets `milestone` only while the issue's milestone is
+  that one; otherwise the milestone is left alone and reported `skipped` (status `ok`),
+  so a graph that fills in a missing milestone does not replace one a person set after
+  it read the issue. With
   `expectedUpdatedAt`, it reports a conflict rather than overwriting an edit
   made after the supervisor read the issue. This check is best-effort: GitHub's
   REST API has no conditional update, so an edit that lands between the
@@ -231,7 +244,8 @@ How the package behaves:
 
 **The push package.** `executors/github` also declares a second package,
 `githubPushExecutorPackage` (`@graphloom/executor-github/push`, entry `push.js`), with
-one executor, `graphloom.github/push-branch` (effect `write`). It runs `git`, which the
+two executors, `graphloom.github/push-branch` and `graphloom.github/update-pull-branch`
+(both effect `write`, below). It runs `git`, which the
 sandboxed package may not (no child processes), so it declares `isolation:
 "unrestricted"`; its binding (`githubPushBinding`) always consents, and it has its own
 credential, `github-push`, which only the runner config's `github.pushTokenEnv` fills.
@@ -279,6 +293,48 @@ must already be in the run's repository (`git cat-file -e` in the worktree):
 Evidence: `{ github: { operation: "push-branch", outcome, pull, headRepository, headRef,
 expectedHead, commit, remoteHead?, gitError? } }`. The `--offline` stand-in declares
 `push-branch` like the other writes and fails it: a rehearsal never pushes.
+
+The push package's second executor (0.6.0) is `graphloom.github/update-pull-branch`
+(effect `write`): GitHub's own "Update branch", which brings a pull request's head up to
+date with its base on GitHub's side, so no code of the pull request runs on the host and
+its author's history is kept. It moves a branch of the head repository, which may be the
+author's fork, the same authority as a push, so it is served by the push package on the
+`github-push` credential (`github.pushTokenEnv`) and never gets the read or write token;
+without that grant it is served with the write effect withheld, as `push-branch` is.
+pr-maintain's contributor loop uses it ([pr-maintain §13.4](design-pr-maintain.md#134-update-githubs-branch-update-for-a-contributor)).
+
+`update-pull-branch` takes `{ owner, repo, number, expectedHead, method, idempotencyKey }`
+(`expectedHead` 40 hex, `method` `merge` or `rebase`), checked strictly:
+
+1. It reads the pull request with the push token. Not open (or merged) is `refused`; a head
+   other than `expectedHead` is judged as in step 3 (an earlier attempt's update is
+   `updated`, any other head `superseded`, with the `newHead` it found); a head that
+   already contains its base branch's head (GitHub's compare, `behind_by` 0) is
+   `reconciled`. Nothing is written in any of these.
+2. A merge is `PUT /repos/{o}/{r}/pulls/{n}/update-branch` with `expected_head_sha`; a
+   rebase is the GraphQL mutation `updatePullRequestBranch` with `expectedHeadOid` and
+   `updateMethod: REBASE` (the REST call has no method).
+3. GitHub applies the update asynchronously (202), so it reads the head again, every 2 s
+   for at most 60 s (three quarters of the job's clock when shorter): a new head that holds
+   the update (it contains the base's head and, for a merge, `expectedHead`; a rebase
+   rewrites the commits) is `updated` with the `newHead`; any other new head is
+   `superseded`; a new head that cannot be compared is `ambiguous`; no change within the
+   bound is `requested`.
+4. A 422 merge conflict is `conflict`; a 422 "expected head sha didn't match" is
+   `superseded`; a 403, a 404 or any other 422 is `refused`. GraphQL reports every failure
+   as one error type, so for a rebase only a conflict, a head mismatch, a missing object
+   or a permission error is definite; any other GraphQL error is handled as ambiguous. These, and every outcome
+   above, are settled (status `ok`): nothing more can be learned by retrying, so the graph
+   decides. A rate limit fails (`rate-limited`) with its retry timing.
+5. An ambiguous failure (a timeout, a 5xx, a dropped connection, an unclassified GraphQL
+   error) re-reads the head first: a
+   moved head is judged as in step 3; an unchanged one is sent once more with the same
+   expected head, which cannot apply twice. Still unknown after that, or a head that
+   cannot be read, fails with the outcome `ambiguous`.
+
+Evidence: `{ github: { operation: "update-pull-branch", outcome, pull, method,
+expectedHead, idempotencyKey, newHead?, error? } }`. The `--offline` stand-in declares it
+like the other writes and fails it.
 
 `@graphloom/executor-hub-maintenance` (`executors/hub-maintenance`) serves the
 [hub-janitor graph](design-hub-janitor.md) with eleven typed operations on the host

@@ -71,9 +71,10 @@ export interface RunnerConfig {
   /**
    * Serve the GitHub executors; the token comes from the named environment variable. Reads only, unless `writeTokenEnv` names a
    * variable that is set: then that token is the one the executors get and the write executors (comments, reviews, pull
-   * requests, labels) are allowed too. `pushTokenEnv` names a separate variable whose token only the push executor
-   * (`graphloom.github/push-branch`, a `git push --force-with-lease` of a pull request's own head branch) gets; without it
-   * that executor is served with the write effect withheld. A graph asks for a write by name; it never sees any token.
+   * requests, labels) are allowed too. `pushTokenEnv` names a separate variable whose token only the push package gets
+   * (`graphloom.github/push-branch`, a `git push --force-with-lease` of a pull request's own head branch, and
+   * `graphloom.github/update-pull-branch`, GitHub's own branch update); without it those executors are served with the
+   * write effect withheld. A graph asks for a write by name; it never sees any token.
    */
   github?: { tokenEnv?: string; writeTokenEnv?: string; pushTokenEnv?: string; baseUrl?: string };
   /**

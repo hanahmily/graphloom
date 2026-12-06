@@ -4,23 +4,53 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "pr-maintain";
-export const GRAPH_VERSION = "0.1.0";
+export const GRAPH_VERSION = "0.2.0";
 export const PRIVATE_STATE_SCHEMA = "pr-maintain-private-v1";
 
-/** The nodes, in order (docs/design-pr-maintain.md §3): read the pull request, carry it onto its base, check it there, push it. */
+/**
+ * The nodes (docs/design-pr-maintain.md §3, §13.2): read the pull request; describe it (labels, milestone); carry it onto
+ * its base, check it there, push it; or have GitHub update its branch; or approve its CI; or hold it for the maintainer.
+ */
 export const INSPECT_STAGE = "inspect";
+export const DESCRIBE_STAGE = "describe";
 export const INTEGRATE_STAGE = "integrate";
 export const CHECK_STAGE = "check";
 export const PUSH_STAGE = "push";
+export const UPDATE_STAGE = "update";
+export const APPROVE_STAGE = "approve";
+export const HOLD_STAGE = "hold";
 
 export const REQUIREMENT_INSPECTED = "inspected";
+export const REQUIREMENT_DESCRIBED = "described";
 export const REQUIREMENT_INTEGRATED = "integrated";
 export const REQUIREMENT_CHECKED = "checked";
 export const REQUIREMENT_PUSHED = "pushed";
+export const REQUIREMENT_UPDATED = "updated";
+export const REQUIREMENT_APPROVED = "approved";
+export const REQUIREMENT_HELD = "held";
 
 export const CODING_AGENT: ExecutorPin = { id: "graphloom.coding-agent/run", version: "1" };
 export const GET_PULL: ExecutorPin = { id: "graphloom.github/get-pull", version: "1" };
 export const PUSH_BRANCH: ExecutorPin = { id: "graphloom.github/push-branch", version: "1" };
+export const UPDATE_PULL_BRANCH: ExecutorPin = { id: "graphloom.github/update-pull-branch", version: "1" };
+export const LIST_LABELS: ExecutorPin = { id: "graphloom.github/list-labels", version: "1" };
+export const LIST_PULL_FILES: ExecutorPin = { id: "graphloom.github/list-pull-files", version: "1" };
+export const GET_ISSUE: ExecutorPin = { id: "graphloom.github/get-issue", version: "1" };
+export const LIST_MILESTONES: ExecutorPin = { id: "graphloom.github/list-milestones", version: "1" };
+export const LIST_CHECK_SUITES: ExecutorPin = { id: "graphloom.github/list-check-suites", version: "1" };
+export const LIST_ISSUE_COMMENTS: ExecutorPin = { id: "graphloom.github/list-issue-comments", version: "1" };
+export const ADD_LABELS: ExecutorPin = { id: "graphloom.github/add-labels", version: "1" };
+export const UPDATE_ISSUE: ExecutorPin = { id: "graphloom.github/update-issue", version: "1" };
+export const CREATE_ISSUE_COMMENT: ExecutorPin = { id: "graphloom.github/create-issue-comment", version: "1" };
+
+/** The label a hold writes: the maintainer's decision; no contributor-loop listing takes a pull request carrying it. */
+export const HOLD_LABEL = "gl:needs-maintainer";
+/** The label pr-review sets when nothing is open: the pull request is about to merge, so a behind branch is due. */
+export const REVIEW_PASSED_LABEL = "gl:review-passed";
+/** The repository's label for a documents-only pull request. */
+export const DOCUMENTATION_LABEL = "documentation";
+/** Changed files GitHub's file read returns in one page; a pull request with more is never documents-only. */
+export const MAX_DESCRIBE_FILES = 100;
 /** The loop's one read: the open pull requests with GitHub's merge state. */
 export const LIST_PULL_STATES = "graphloom.github/list-pull-states";
 
@@ -43,6 +73,13 @@ export const OUTCOME = {
   mergeable: "mergeable",
   closed: "closed",
   superseded: "superseded",
+  notListed: "not-listed",
+  described: "described",
+  documentsOnly: "documents-only",
+  updated: "updated",
+  approved: "approved",
+  nothingToApprove: "nothing-to-approve",
+  held: "held",
 } as const;
 
 /** Moves of the base in one run (issue-fix's Integrate has the same bound). */

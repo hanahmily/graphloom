@@ -74,7 +74,7 @@ export function isAmbiguous(err: unknown): boolean {
 
 export async function githubRequest<T>(
   options: GitHubClientOptions,
-  method: "GET" | "POST" | "PATCH" | "DELETE",
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   pathAndQuery: string,
   body?: unknown,
 ): Promise<GitHubResponse<T>> {

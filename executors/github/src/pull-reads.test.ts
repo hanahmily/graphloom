@@ -421,7 +421,7 @@ describe("list-pull-states", () => {
     expect(g.items[0]).toEqual({
       number: 8, title: "older", author: "alice", draft: false, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-02T00:00:00Z", labels: [],
       headRef: "fix/8", headSha: "8".repeat(40), headRepository: "acme/demo", crossRepository: false, baseRef: "main", baseSha: null,
-      mergeable: "mergeable", mergeState: "behind", maintainerCanModify: true,
+      mergeable: "mergeable", mergeState: "behind", maintainerCanModify: true, milestone: null, files: [], fileTotal: 0, fileRenames: 0, checkSuites: [],
     });
     expect(g.items[1]).toMatchObject({ headRef: "fix/10", headRepository: "bob/demo", crossRepository: true, mergeable: "unknown", mergeState: "unknown" });
     expect(g.items[2]).toMatchObject({ mergeable: "conflicting", mergeState: "dirty", labels: ["graphloom"] });
@@ -442,5 +442,37 @@ describe("list-pull-states", () => {
     const server = await many();
     expect((await run(server, "list-pull-states", { owner: "acme", repo: "demo", base: "a..b" })).status).toBe("failed");
     expect((await run(server, "list-pull-states", { owner: "acme", repo: "demo", cursor: "has space" })).status).toBe("failed");
+  });
+});
+
+describe("the contributor loop's reads", () => {
+  it("list-pull-states also returns each pull request's milestone, its first 100 files with their total, and the head's check suites", async () => {
+    const server = await startFakeGitHub({
+      milestones: [{ number: 3, title: "0.9.0", state: "open" }],
+      pulls: [{ number: 5, title: "x", state: "open", head: "bob:fix", base: "main", body: "", author: "bob", headRepository: "bob/demo", headSha: "5".repeat(40), milestone: 3, maintainerCanModify: true, checkSuites: [{ status: "completed", conclusion: "action_required" }, { status: "queued", conclusion: null }] }],
+    });
+    cleanups.push(() => server.close());
+    server.pullFiles.set(5, Array.from({ length: 120 }, (_, i) => ({ filename: `docs/design/${i}.md`, additions: 1, deletions: 0 })));
+    const g = github(await run(server, "list-pull-states", { owner: "acme", repo: "demo" }));
+    expect(g.items[0]).toMatchObject({ milestone: { number: 3, title: "0.9.0" }, fileTotal: 120, crossRepository: true, maintainerCanModify: true, checkSuites: [{ status: "completed", conclusion: "action_required" }, { status: "queued", conclusion: null }] });
+    expect(g.items[0].files).toHaveLength(100);
+    // One query per page: the files and suites ride along, no per-pull request read.
+    expect(server.requests.filter((r) => r.path === "/graphql")).toHaveLength(1);
+  });
+
+  it("get-pull says whether maintainers may edit, GitHub's merge state, and the issues its text closes", async () => {
+    const server = await startFakeGitHub({ pulls: [{ number: 6, title: "Fix it", state: "open", head: "bob:fix", base: "main", body: "This fixes #12 and closes other/repo#3; see #4.", headRepository: "bob/demo", mergeable: "CONFLICTING", mergeState: "DIRTY", maintainerCanModify: true }] });
+    cleanups.push(() => server.close());
+    const item = github(await run(server, "get-pull", { owner: "acme", repo: "demo", number: 6 })).item;
+    expect(item).toMatchObject({ maintainerCanModify: true, mergeable: false, mergeableState: "dirty", closes: ["acme/demo#12", "other/repo#3"] });
+  });
+
+  it("list-check-suites lists a commit's check suites with their conclusions", async () => {
+    const server = await startFakeGitHub({ pulls: [{ number: 6, title: "x", state: "open", head: "fix", base: "main", body: "", headSha: "6".repeat(40), checkSuites: [{ status: "completed", conclusion: "action_required" }] }] });
+    cleanups.push(() => server.close());
+    const r = await run(server, "list-check-suites", { owner: "acme", repo: "demo", sha: "6".repeat(40) });
+    expect(r.status).toBe("ok");
+    expect(github(r)).toMatchObject({ items: [{ status: "completed", conclusion: "action_required", headSha: "6".repeat(40), app: "github-actions" }], totalCount: 1, page: { complete: true } });
+    expect(github(await run(server, "list-check-suites", { owner: "acme", repo: "demo", sha: "7".repeat(40) })).items).toEqual([]);
   });
 });

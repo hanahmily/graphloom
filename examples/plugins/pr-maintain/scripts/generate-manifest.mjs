@@ -60,7 +60,7 @@ if (schemas.size !== 1) throw new Error(`profiles disagree on the private-state 
 const manifest = {
   graphId: GRAPH_ID,
   version: GRAPH_VERSION,
-  // The graph declares a topology (inspect, integrate, check, push): docs/design-graph-topology.md §11.1.
+  // The graph declares a topology (inspect, describe, integrate, check, push, update, approve, hold): docs/design-graph-topology.md §11.1.
   sdkProtocol: 2,
   taskConfig: pkg.graphloom.taskConfig,
   loop: pkg.graphloom.loop,

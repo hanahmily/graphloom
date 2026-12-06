@@ -2,11 +2,12 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 /**
- * The four requirements' validators: each recomputes, from the evidence alone, what the graph routes on (flow.ts), so a
+ * The eight requirements' validators: each recomputes, from the evidence alone, what the graph routes on (flow.ts), so a
  * requirement holds exactly when the graph would move on. Pure; the profile and the pull request come from the task.
  */
 import type { EvidenceRecord, ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
 import { pullSnapshot } from "./evidence.js";
+import { approving, describing, holding, updating, type HoldReason } from "./contributor.js";
 import { checking, inspection, integration, pushing } from "./flow.js";
 import { loadProfile, type Profile } from "./profile.js";
 import { requestedPull, type PullRef } from "./request.js";
@@ -77,6 +78,84 @@ export const pushedValidator: Validator = {
   },
 };
 
+/** The pull request as read, in the contributor loop; or why the validator cannot judge it. */
+function contributorPull(t: Task): { pull: NonNullable<ReturnType<typeof pullSnapshot>>["pull"] } | ValidationResult {
+  const snap = pullSnapshot(t.all, t.ref.number);
+  if (snap === undefined) return inconclusive("the pull request was not read");
+  if (t.profile.maintain.holds !== "label") return failed("the author loop (holds: stop) does not reach this node");
+  return { pull: snap.pull };
+}
+
+export const describedValidator: Validator = {
+  evaluate(input) {
+    const t = task(input);
+    if (!("all" in t)) return t;
+    if (t.profile.maintain.holds !== "label") return passed("the author loop sets no labels or milestone (holds: stop)");
+    const c = contributorPull(t);
+    if (!("pull" in c)) return c;
+    const s = describing(t.all, c.pull, t.profile);
+    if (s.kind === "done") return passed(s.reason, s.refs);
+    return inconclusive(`Describe has not finished: it still needs to ${s.job.summary}`);
+  },
+};
+
+export const updatedValidator: Validator = {
+  evaluate(input) {
+    const t = task(input);
+    if (!("all" in t)) return t;
+    const c = contributorPull(t);
+    if (!("pull" in c)) return c;
+    const s = updating(t.all, c.pull, t.profile);
+    if (s.kind === "done" || s.kind === "hold") return passed(s.reason, s.refs);
+    if (s.kind === "failed") return failed(s.reason, s.refs);
+    return inconclusive(`Update has not settled: it still needs to ${s.job.summary}`);
+  },
+};
+
+export const approvedValidator: Validator = {
+  evaluate(input) {
+    const t = task(input);
+    if (!("all" in t)) return t;
+    const c = contributorPull(t);
+    if (!("pull" in c)) return c;
+    const s = approving(t.all, c.pull, t.profile);
+    if (s.kind === "done" || s.kind === "hold") return passed(s.reason, s.refs);
+    if (s.kind === "failed") return failed(s.reason, s.refs);
+    return inconclusive(`Approve has not read the check suites yet`);
+  },
+};
+
+/** Why the run holds, as the node before Hold decided it: Describe's conflict, Update's or Approve's hold. */
+export function holdReason(all: EvidenceRecord[], pull: NonNullable<ReturnType<typeof pullSnapshot>>["pull"], profile: Profile): HoldReason | undefined {
+  const d = describing(all, pull, profile);
+  if (d.kind !== "done") return undefined;
+  if (d.route === "hold") return d.hold;
+  if (d.route === "update") {
+    const u = updating(all, pull, profile);
+    return u.kind === "hold" ? u.hold : undefined;
+  }
+  if (d.route === "approve") {
+    const a = approving(all, pull, profile);
+    return a.kind === "hold" ? a.hold : undefined;
+  }
+  return undefined;
+}
+
+export const heldValidator: Validator = {
+  evaluate(input) {
+    const t = task(input);
+    if (!("all" in t)) return t;
+    const c = contributorPull(t);
+    if (!("pull" in c)) return c;
+    const reason = holdReason(t.all, c.pull, t.profile);
+    if (reason === undefined) return failed("nothing before Hold decided to hold this pull request");
+    const s = holding(t.all, c.pull, t.profile, reason);
+    if (s.kind === "done") return passed(s.reason, s.refs);
+    if (s.kind === "failed") return failed(s.reason, s.refs);
+    return inconclusive(`Hold has not finished: it still needs to ${s.job.summary}`);
+  },
+};
+
 export function validatorById(id: string): Validator | undefined {
   switch (id) {
     case "pr-inspected":
@@ -87,6 +166,14 @@ export function validatorById(id: string): Validator | undefined {
       return checkedValidator;
     case "pr-pushed":
       return pushedValidator;
+    case "pr-described":
+      return describedValidator;
+    case "pr-updated":
+      return updatedValidator;
+    case "pr-approved":
+      return approvedValidator;
+    case "pr-held":
+      return heldValidator;
     default:
       return undefined;
   }
