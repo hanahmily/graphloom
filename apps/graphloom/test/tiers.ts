@@ -60,7 +60,8 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
     paths: ["examples/plugins/issue-fix/", REVIEW_KIT],
   },
   "hub-rehearsal": {
-    files: ["test/hub-rehearsal-shipped.full.test.ts"],
+    // One file per shipped graph (the shards split by file); `hub-rehearsal-shipped.ts` checks the list covers them all.
+    files: ["hello", "release", "issue-fix", "pr-design-review", "pr-review", "hub-janitor", "pr-maintain"].map((graph) => `test/hub-rehearsal-shipped.full.${graph}.test.ts`),
     paths: [
       // Every shipped graph's rehearsal entry and the scenario data beside it.
       ...["hello", "release", "issue-fix", "pr-design-review", "pr-review", "hub-janitor", "pr-maintain"].map((plugin) => `examples/plugins/${plugin}/src/rehearsal*`),

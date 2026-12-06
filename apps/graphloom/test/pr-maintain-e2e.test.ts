@@ -10,7 +10,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { JobSpec } from "@graphloom/sdk";
 import { createBuiltinExecutorRunner, type Runner } from "@graphloom/runner";
 import { createController, loadRunState } from "@graphloom/controller";
@@ -23,9 +23,14 @@ const GO = goVersion();
 const scope = createScope();
 afterEach(() => scope.dispose());
 
+/** One Go build cache for every case of the file (each case still has its own HOME): the cases build the same module. */
+let goCache = "";
+const fileScope = createScope();
 beforeAll(async () => {
+  goCache = await fileScope.tempDir("pr-maintain-gocache-");
   await execFileAsync("npm", ["run", "build", "-w", "@graphloom/plugin-pr-maintain"], { cwd: repoRoot });
 }, 180_000);
+afterAll(() => fileScope.dispose());
 
 const GO_MOD = "module example.com/widget\n\ngo 1.21\n";
 const WIDGET = "package widget\n\n// Hello greets.\nfunc Hello() string { return \"hello\" }\n";
@@ -117,7 +122,7 @@ async function makeEnv(pr: Array<Record<string, string>>, upstream: Record<strin
   scope.defer(() => {
     for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   });
-  Object.assign(process.env, { HOME: home, GOCACHE: path.join(home, "go-cache"), GOPATH: path.join(home, "go"), GOTOOLCHAIN: "local", GOFLAGS: "-mod=mod" });
+  Object.assign(process.env, { HOME: home, GOCACHE: goCache, GOPATH: path.join(goCache, "gopath"), GOTOOLCHAIN: "local", GOFLAGS: "-mod=mod" });
   return { ws, git, remote, github, gitRoot, head, base, home };
 }
 

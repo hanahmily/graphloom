@@ -1694,6 +1694,8 @@ and the groups together are every test file, each exactly once.
 | `pr-design-review` | `pr-design-review-rehearsal.{answers,necessity,publish,report}` | `examples/plugins/pr-design-review/**`, `examples/plugins/review-kit/**` |
 | `pr-review` | `pr-review-rehearsal.{context,leads,robustness}`, `pr-review-coverage-docker` | `examples/plugins/pr-review/**`, `examples/plugins/review-kit/**` |
 | `issue-fix` | `issue-fix-rehearsal.{arbitrate,boundaries,probe}`, `matrix/issue-fix`, `matrix/issue-fix-supervisor` | `examples/plugins/issue-fix/**` |
+| `hub-rehearsal` | `hub-rehearsal-shipped.full.<graph>`, one file per shipped graph, so the shards share them (all in one file took about 20 minutes on a shard) | every shipped graph's `src/rehearsal*`, the stand-ins, the rehearsal sources |
+| `pr-maintain` | `pr-maintain-e2e` | `examples/plugins/pr-maintain/**`, `examples/plugins/review-kit/**`, `executors/github/src/push*` |
 | `session` | `session` | `apps/graphloom/src/session*`, `packages/agent-harness/**` |
 | `topology` | `topology-e2e` | `packages/controller/src/{traversal,supervisor-node}*`, `packages/sdk/src/topology*` |
 | `doctor-task` | `doctor-task` | `apps/graphloom/src/doctor*` |

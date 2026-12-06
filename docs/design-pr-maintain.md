@@ -353,7 +353,7 @@ where an agent answers one (B5), so the two scenarios are the resolver's:
 The paths without an agent are the end-to-end tests'.
 
 **Tests:**
-- `apps/graphloom/test/pr-maintain-e2e.test.ts`, full tier, group `pr-maintain`.
+- `apps/graphloom/test/pr-maintain-e2e.test.ts`, full tier, group `pr-maintain`. Its cases share one Go build cache (about 40 s for all eight).
   The real controller loads the plugin in its child host against a Go repository
   whose remote is a local bare repository. It uses the real command and GitHub
   executors against the fake GitHub, the real push executor pushing to that bare
