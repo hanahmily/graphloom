@@ -33,7 +33,8 @@ and `.sh` files start with the two-line SPDX header (after any shebang); run
 `node scripts/check-headers.mjs --fix` to add it to new files. CI runs the tests
 in two tiers ([core design §11.1](docs/design-typescript-core.md#111-ci-test-tiers)):
 a pull request runs the PR tier (all but the CLI suite's full-tier groups, plus
-the groups whose paths it touches), split over parallel jobs and vitest shards
+the groups with path triggers it touches; the slow rehearsal groups have none and
+never run on a pull request), split over parallel jobs and vitest shards
 whose aggregate check is named `test`; every push to `main`, a daily schedule and
 a manual dispatch run the full tier, and a failing full run on `main` opens an
 issue. The groups and their path triggers are listed only in
