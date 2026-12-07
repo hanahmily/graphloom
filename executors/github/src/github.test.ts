@@ -717,6 +717,17 @@ describe("graphloom.github labels and edits", () => {
     expect(partial.status).toBe("failed");
     expect(server.labels).toContain("triaged");
     expect(effects(partial)).toBeUndefined();
+    // Nor a write GitHub applied whose answer could not be read (a 200 with a body that is not JSON).
+    server.garbleNext("POST", "/repos/acme/app/issues/5/labels");
+    const garbledLabels = await run(r, "add-labels", { owner: "acme", repo: "app", number: 5, labels: ["p1"], idempotencyKey: "l-7" });
+    expect(garbledLabels.status).toBe("failed");
+    expect(server.issues[0]!.labels).toContain("p1");
+    expect(effects(garbledLabels)).toBeUndefined();
+    server.garbleNext("PATCH", "/repos/acme/app/issues/5");
+    const garbledEdit = await run(r, "update-issue", { owner: "acme", repo: "app", number: 5, title: "Renamed", idempotencyKey: "m-3" });
+    expect(garbledEdit.status).toBe("failed");
+    expect(server.issues[0]!.title).toBe("Renamed");
+    expect(effects(garbledEdit)).toBeUndefined();
     // Nor a missing write credential: not the job's own result.
     const noToken = await run(runner(server), "add-labels", { owner: "acme", repo: "app", number: 5, labels: ["p1"], idempotencyKey: "l-6" });
     expect(noToken.status).toBe("failed");

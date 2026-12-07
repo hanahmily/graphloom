@@ -697,6 +697,9 @@ Where §13.1–§13.8 leave a choice, pr-maintain 0.2.0 does this (0.2.1 makes D
   executor's re-read does not settle), and a failure that is not the job's own (the
   write credential missing, the executor not served), still take the controller's
   failure path: a recovery episode that reconciles it, or a stop without a supervisor.
+  A recorded failure stays an accepted node's result across a resume: only a node not
+  yet accepted runs a step whose failure the resume postdates again, so a run that
+  stopped in Hold resumes into Hold, not into Describe.
   The `described` outcome is part of the
   cut but not reached in this slice: a run that is not documents-only goes on to Update,
   Approve or Hold.

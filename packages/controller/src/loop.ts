@@ -3647,9 +3647,11 @@ function returnFailure(
   canRecover: boolean,
 ): DurableRunState {
   const executorId = job.executor?.id ?? job.kind;
+  // Settled like a success: the next job of this stage, purpose and executor starts with its own retry allowance.
+  const settled = clearRetryCount(state, job);
   let next: DurableRunState = {
-    ...state,
-    evidence: state.evidence.map((record) => {
+    ...settled,
+    evidence: settled.evidence.map((record) => {
       if (record.ref !== failureRef) return record;
       const payload = record.payload as { executorFailure: Record<string, unknown> };
       return { ...record, payload: { ...payload, executorFailure: { ...payload.executorFailure, returned: true } } };

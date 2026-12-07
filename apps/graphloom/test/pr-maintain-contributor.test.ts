@@ -64,7 +64,7 @@ interface Case {
   refuse?: Array<[string, string, number]>;
 }
 
-async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ report: Awaited<ReturnType<ReturnType<typeof createController>["run"]>>; github: FakeGitHub }> {
+async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ report: Awaited<ReturnType<ReturnType<typeof createController>["run"]>>; github: FakeGitHub; runner: Runner }> {
   const ws = await createTaskWorkspace(scope, {
     graph: "pr-maintain",
     request: `Keep acme/widget#7 at ${HEAD} current.`,
@@ -96,7 +96,7 @@ async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ r
     fallback: noAgents,
   });
   const report = await createController().run({ taskPath: ws.taskPath, runner, stateRoot: ws.stateRoot, runId: id });
-  return { report, github };
+  return { report, github, runner };
 }
 
 /** The contributor loop runs no agent: any job that reaches here fails the test's run. */
@@ -145,6 +145,20 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(returned).toEqual([expect.objectContaining({ returned: true, effects: "none" }), expect.objectContaining({ returned: true, effects: "none" })]);
     expect(writes(github).map((r) => r.method)).toEqual(["POST", "PATCH"]);
   }, 120_000);
+
+  it("keeps an accepted Describe's recorded failure across a resume: a later stop in Hold resumes into Hold, not into Describe again", async () => {
+    // Describe's labels are refused (returned, recorded); Hold's label write is refused too, which stops the run (no supervisor).
+    const { report, github, runner } = await run("prc-resume", { pull: { mergeable: "CONFLICTING", mergeState: "DIRTY" }, refuse: [["POST", "/repos/acme/widget/issues/7/labels", 403], ["POST", "/repos/acme/widget/issues/7/labels", 403]] });
+    expect(report.status).toBe("stopped");
+    expect((await loadRunState(report.stateDir)).receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe"]);
+    const resumed = await createController().resume({ runRef: report.stateDir, runner });
+    expect(resumed, `${resumed.stopReason}: ${resumed.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(resumed.outcome?.label).toBe("held");
+    expect(resumed.blocker).toContain("could not be added");
+    // Describe's refused write was not tried again; Hold's was.
+    expect(pr(github).labels).toEqual(["gl:needs-maintainer"]);
+    expect(comments(github)).toHaveLength(1);
+  }, 180_000);
 
   it("never returns a label write whose outcome is unknown (a 5xx the re-read does not settle): it takes the failure path, a stop without a supervisor", async () => {
     const { report, github } = await run("prc-unknown", { refuse: [["POST", "/repos/acme/widget/issues/7/labels", 502]] });

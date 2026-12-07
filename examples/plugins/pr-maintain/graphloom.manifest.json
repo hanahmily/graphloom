@@ -22,7 +22,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "63b53a7f3bd19d99a416b54d45834602efb74c58070fa4ea685ddbb0a028873a",
+    "sourceTree": "0a1d1b383b7a3e72b7ac0291a59fe3dc02782d30ae1243ca82b1be3fec095799",
     "packageLock": "1291814a199408764bd000bf02c1143cc079bcbcca2718557f4ec356f0332d81",
     "files": {
       "package.json": "0b39bd61b4bd5c8c72c5344b3a24b2a63a28c0a1aeaff3b0bbc72a3a4f936722",
@@ -34,7 +34,7 @@
       "src/contributor.ts": "3413649874b2f3613891633b1d2f1275f74b9e40fbca72bb6335291cd8ea2b38",
       "src/evidence.ts": "5957b93de969604f539fc0a5e0ed2ee7d79f6519d123652d4b37fd1f781e9a39",
       "src/flow.ts": "bbbef034e6a4644ee422e3ebcdb6b351887e0873040403c14f66a56ab162b31f",
-      "src/graph.ts": "11a21139c9ed6cb41eb02831878a25011578074740cea180f48d95d60e8886ad",
+      "src/graph.ts": "cbf6272d3e4554680f06d11cb2ade51c77e2598ad04ccd83a6926d2a60b75701",
       "src/index.ts": "781f03e53120a86314f2f23787d94360ce3f80699c8ecd0e092e4427e29d3768",
       "src/kit/analysis.ts": "98e49401ab61e25e0663a6b8aeecf0903eca7e12b81f859654c08332fde597fa",
       "src/kit/answertext.ts": "6bea1ec706ae22d177b3d76f4a747c33fe406d22b5a73a5ea3277fd1726db2a3",

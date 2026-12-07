@@ -227,11 +227,13 @@ describe("a failure the graph handles (onFailure: return)", () => {
   });
 
   it("retries a failure the executor declared retryable first, then returns the last try's definite failure", async () => {
-    const { report, calls, seen, inputs } = await runWith(["retryable", "refused"], labelJob(), "retry1");
+    const { report, calls, seen, inputs, state } = await runWith(["retryable", "refused"], labelJob(), "retry1");
     expect(calls).toHaveLength(2);
     expect(executorFailed(inputs)).toEqual([]);
     expect(report.stopReason).toBe(HANDLED);
     expect(seen.map((f) => [f.summary.slice(0, 8), f.returned ?? false])).toEqual([["GitHub 5", false], ["GitHub 4", true]]);
+    // Settled like a success: the next job of this executor starts with its own retry allowance.
+    expect(state.executorRetryCounts ?? {}).toEqual({});
   });
 
   it("refuses an onFailure that is neither recover nor return", () => {

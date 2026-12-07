@@ -209,6 +209,8 @@ export interface FakeGitHub {
    * (403, 422) or a server error (5xx). Each call refuses one request; `times` repeats it.
    */
   refuseNext(method: string, path: string, status: number, message?: string, times?: number): void;
+  /** Apply the next request with this method and path, then answer it with a body that is not JSON. */
+  garbleNext(method: string, path: string): void;
   /** Apply the next write, then drop the connection before responding. */
   dropAfterNextWrite(): void;
   /** Apply the next write and never respond (the caller dies mid-request). */
@@ -253,6 +255,7 @@ export async function startFakeGitHub(
   let rateLimited = 0;
   let graphqlErrors = 0;
   const refusals: Array<{ method: string; path: string; status: number; message: string }> = [];
+  const garbles: Array<{ method: string; path: string }> = [];
   let resetIn = 60;
   let dropNextWrite = false;
   let hangNextWrite = false;
@@ -348,6 +351,12 @@ export async function startFakeGitHub(
       const [r] = refusals.splice(refused, 1);
       send(res, r!.status, { message: r!.message });
       return;
+    }
+    const garbled = garbles.findIndex((g) => g.method === method && g.path === url.pathname);
+    if (garbled >= 0) {
+      garbles.splice(garbled, 1);
+      const end = res.end.bind(res);
+      res.end = (() => end('{"truncated')) as unknown as typeof res.end;
     }
 
     if (url.pathname === "/graphql" && method === "POST") {
@@ -663,6 +672,9 @@ export async function startFakeGitHub(
     },
     refuseNext(method, path, status, message, times = 1) {
       for (let i = 0; i < times; i++) refusals.push({ method, path, status, message: message ?? `refused with ${status}` });
+    },
+    garbleNext(method, path) {
+      garbles.push({ method, path });
     },
     graphqlErrorNext(count) {
       graphqlErrors = count;

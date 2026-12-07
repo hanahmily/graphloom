@@ -755,7 +755,7 @@ export const addLabels = defineExecutor<AddLabelsInput, JobOutput>({
       return input.labels.filter((l) => !have.has(l.toLowerCase()));
     };
 
-    // A failure before any write, or one GitHub refused outright, changed nothing: definite.
+    // Whether something may have been written: a failure before any write, or a write GitHub refused outright, changed nothing (definite).
     let wrote = false;
     const addMissing = async (): Promise<JobOutput> => {
       const before = await githubRequest<RawIssue>(client, "GET", issuePath);
@@ -779,6 +779,7 @@ export const addLabels = defineExecutor<AddLabelsInput, JobOutput>({
       }
       try {
         const res = await githubRequest<RawLabel[]>(client, "POST", `${issuePath}/labels`, { labels: missing });
+        wrote = true;
         return updated(`added ${missing.join(", ")} to #${input.number}`, {
           added: missing,
           ...(createdLabels.length > 0 ? { createdLabels } : {}),
@@ -786,9 +787,9 @@ export const addLabels = defineExecutor<AddLabelsInput, JobOutput>({
           rateLimit: res.rateLimit,
         });
       } catch (err) {
-        // GitHub refused the POST (a 4xx, a rate limit): the labels were not added.
+        // Only GitHub's own refusal (a 4xx, a rate limit) says the labels were not added; anything else may have applied.
+        if (!refusedByGitHub(err)) wrote = true;
         if (!isAmbiguous(err)) throw err;
-        wrote = true;
         const after = await githubRequest<RawIssue>(client, "GET", issuePath).catch(() => undefined);
         if (after && missingFrom(labelNames(after.data)).length === 0) {
           return updated(`label POST outcome confirmed by re-read of #${input.number}`, {
@@ -914,7 +915,7 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
     const guarded = (current: RawIssue): boolean =>
       input.expectedMilestone !== undefined && (current.milestone?.number ?? null) !== input.expectedMilestone;
 
-    // One PATCH: a failure before it, or one GitHub refused outright, changed nothing: definite.
+    // One PATCH: a failure before it, or a PATCH GitHub refused outright, changed nothing (definite).
     let wrote = false;
     const edit = async (): Promise<JobOutput> => {
       const before = await githubRequest<RawIssue>(client, "GET", issuePath);
@@ -956,6 +957,7 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
       }
       try {
         const res = await githubRequest<RawIssue>(client, "PATCH", issuePath, patch);
+        wrote = true;
         return updated(`updated ${changed.join(", ")} of #${input.number}`, {
           changed,
           ...(skipped.length > 0 ? { skipped } : {}),
@@ -964,8 +966,9 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
           rateLimit: res.rateLimit,
         });
       } catch (err) {
+        // Only GitHub's own refusal (a 4xx, a rate limit) says nothing was edited; anything else may have applied.
+        if (!refusedByGitHub(err)) wrote = true;
         if (!isAmbiguous(err)) throw err;
-        wrote = true;
         const after = await githubRequest<RawIssue>(client, "GET", issuePath).catch(() => undefined);
         if (after && pending(after.data).filter((f) => !skipped.includes(f)).length === 0) {
           return updated(`edit outcome confirmed by re-read of #${input.number}`, {
@@ -2130,6 +2133,11 @@ function ambiguous(summary: string): JobOutput {
 
 function failed(summary: string): JobOutput {
   return { status: "failed", summary };
+}
+
+/** GitHub answered the request and refused it (a 4xx or a rate limit): nothing it asked for was applied. */
+function refusedByGitHub(err: unknown): boolean {
+  return err instanceof GitHubRateLimitError || (err instanceof GitHubHttpError && err.status < 500);
 }
 
 /** A failure the executor knows changed nothing on GitHub (see JobOutput `effects`). */
