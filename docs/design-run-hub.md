@@ -1470,7 +1470,10 @@ lists the unacknowledged attention events, oldest first; `graphloom hub inbox`
 prints them with their next commands. `POST /v1/inbox/ack` with `{"ids": [...]}`,
 or `{"all": true, "loops"?, "submissions"?, "done"?}` for every one in a scope,
 acknowledges them (`graphloom hub inbox --ack <id>...`, `--ack-all`), answering
-what it acknowledged, what already was and what it does not know. Acknowledgement
+what it acknowledged, what already was and what it does not know. An event's id is
+`e<sequence>`; the CLI also reads a bare sequence number as its id, and splits one
+`--ack` argument holding several ids (separated by whitespace or commas, as an
+unquoted `$ids` reaches it from zsh) before it asks the hub. Acknowledgement
 is the hub's, durable and the same for every session; it changes no submission or
 loop, and an event is never acknowledged by the hub itself.
 
