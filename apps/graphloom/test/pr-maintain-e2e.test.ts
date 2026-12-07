@@ -35,10 +35,11 @@ afterAll(() => fileScope.dispose());
 const GO_MOD = "module example.com/widget\n\ngo 1.21\n";
 const WIDGET = "package widget\n\n// Hello greets.\nfunc Hello() string { return \"hello\" }\n";
 
-function profile(maintain?: Record<string, unknown>): Record<string, unknown> {
+function profile(maintain?: Record<string, unknown>, changelog = false): Record<string, unknown> {
   return {
     graphs: {
       "issue-fix": {
+        ...(changelog ? { changelog: { path: "CHANGES.md", rule: "first-release-section-entry" } } : {}),
         name: "widget",
         project: "acme/widget",
         issues: { owner: "acme", repo: "widget" },
@@ -77,12 +78,12 @@ interface Env {
  * A clone of `acme/widget` whose `origin` is a local bare repository, the pull request #7 `fix/7` on it (`pr` commits
  * off the root), `main` moved on by `upstream` since, and the fake GitHub naming #7 at its head.
  */
-async function makeEnv(pr: Array<Record<string, string>>, upstream: Record<string, string>, options: { request?: string; maintain?: Record<string, unknown> } = {}): Promise<Env> {
+async function makeEnv(pr: Array<Record<string, string>>, upstream: Record<string, string>, options: { request?: string; maintain?: Record<string, unknown>; changes?: string } = {}): Promise<Env> {
   const ws = await createTaskWorkspace(scope, {
     graph: "pr-maintain",
     request: options.request ?? "Keep acme/widget#7 current.",
-    config: { name: "profile.json", value: profile(options.maintain) },
-    files: { "go.mod": GO_MOD, "widget.go": WIDGET },
+    config: { name: "profile.json", value: profile(options.maintain, options.changes !== undefined) },
+    files: { "go.mod": GO_MOD, "widget.go": WIDGET, ...(options.changes !== undefined ? { "CHANGES.md": options.changes } : {}) },
     budgets: { jobs: 64, agentInvocations: 6 },
   });
   const home = await scope.tempDir("pr-maintain-home-");
@@ -274,6 +275,49 @@ describe.skipIf(GO === undefined)("pr-maintain on a Go repository", () => {
     expect(env.remote("rev-parse", "fix/7")).toBe(env.head);
     expect(env.github.requests.some((r) => r.method !== "GET" && r.path !== "/graphql")).toBe(false);
   }, 600_000);
+
+  describe("the changelog (docs/design-pr-maintain.md §13.5)", () => {
+    const CHANGES = "# Changes by Version\n\nRelease Notes.\n\n## 0.9.0\n\n### Features\n\n- Existing feature.\n\n## 0.8.0\n\n- Old.\n";
+    const mine = "- Greet the widget by name.";
+    const theirs = "- Bye parts.";
+
+    it("merges a changelog-only conflict deterministically, with no resolver: both entries once, then checks and pushes", async () => {
+      const env = await makeEnv(
+        [{ "greet.go": GREET, "CHANGES.md": CHANGES.replace("- Existing feature.\n", `- Existing feature.\n${mine}\n`) }],
+        { "farewell.go": "package widget\n\n// Bye parts.\nfunc Bye() string { return \"bye\" }\n", "CHANGES.md": CHANGES.replace("- Existing feature.\n", `- Existing feature.\n${theirs}\n`) },
+        { changes: CHANGES },
+      );
+      const agents = resolver({});
+      const report = await createController().run({ taskPath: env.ws.taskPath, runner: runner(env, agents), stateRoot: env.ws.stateRoot, runId: "prm-changelog" });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome?.label).toBe("pushed");
+      // No resolver: the merge is the plugin's own, written by one small command job.
+      expect(agents.jobs).toEqual([]);
+      const pushed = env.remote("rev-parse", "fix/7");
+      expect(env.remote("show", `${pushed}:CHANGES.md`)).toBe(CHANGES.replace("- Existing feature.\n", `- Existing feature.\n${theirs}\n${mine}\n`).trimEnd());
+      expect(env.remote("show", `${pushed}:farewell.go`)).toContain("func Bye");
+      const state = await loadRunState(report.stateDir);
+      const ids = state.evidence.filter((e) => e.kind === "command").map((e) => (e.payload as { command: { id: string } }).command.id);
+      expect(ids).toContain("changelog-write");
+      expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(expect.arrayContaining(["integrate", "check", "push"]));
+    }, 600_000);
+
+    it("moves the entry a clean rebase left under a version the base released meanwhile into the new first section", async () => {
+      const released = CHANGES.replace("## 0.9.0\n", "## 0.10.0\n\n### Features\n\n- Newer feature.\n\n## 0.9.0\n");
+      const env = await makeEnv(
+        [{ "greet.go": GREET, "CHANGES.md": CHANGES.replace("- Existing feature.\n", `- Existing feature.\n${mine}\n`) }],
+        { "CHANGES.md": released },
+        { changes: CHANGES },
+      );
+      const agents = resolver({});
+      const report = await createController().run({ taskPath: env.ws.taskPath, runner: runner(env, agents), stateRoot: env.ws.stateRoot, runId: "prm-changelog-release" });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome?.label).toBe("pushed");
+      expect(agents.jobs).toEqual([]);
+      const pushed = env.remote("rev-parse", "fix/7");
+      expect(env.remote("show", `${pushed}:CHANGES.md`)).toBe(released.replace("- Newer feature.\n", `- Newer feature.\n${mine}\n`).trimEnd());
+    }, 600_000);
+  });
 
   it("ends superseded without work when the pull request moved since the task was written for another head", async () => {
     const env = await makeEnv([{ "greet.go": GREET }], { "farewell.go": "package widget\n" }, { request: `Keep acme/widget#7 at ${"0".repeat(40)} current.` });

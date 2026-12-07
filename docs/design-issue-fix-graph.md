@@ -61,6 +61,8 @@ Version 0.31.0, 2026-12-06, lets a profile declare [several regression runners](
 
 Version 0.32.0, 2026-12-06, adds [Integrate](#integrate-0320), a node between Review and the end: once Review accepted the change, the run's base is refreshed from where it came from (the remote's default branch, fetched by GraphLoom outside every job, or the clone's HEAD; [core §21](design-typescript-core.md#21-refreshing-a-runs-base)) and the change is carried onto the new head; a conflict goes to a resolver that keeps both sides' intent, Fix's and Review's checks run again on the integrated change (the profile's commands of every tier, the regression test through its runner, and a verify-only code review pass), a check that now fails re-enters Fix with the failure as its task, and a conflict that cannot be resolved with confidence stops as the formal question `integration-conflict`. The topology gains the node `integrate` and the edges `review → integrate` and `integrate → fix`, and ends at `triage` or `integrate`, so a 0.31 run cannot move onto it with `--update-plugin`.
 
+Version 0.33.0, 2026-12-07, settles [the changelog after an integration](#the-changelog-after-an-integration-0330) without an agent where it can: a conflict in the profile's `changelog` that only adds entries on both sides is merged by the graph itself before any resolver (the base's side, plus the change's entries not already present, in their subsections), so a changelog-only conflict runs no resolver and with other conflicts the resolver gets only the rest; after every move, conflicted or not, an entry a clean rebase left under a version the base released meanwhile is moved into the current first section, and the changelog is checked (each of the change's entries and the base's once in the current first section); a failed check re-enters Fix with it as the task. The topology is unchanged.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -2433,6 +2435,40 @@ run is needed.
    and every file the last move left conflicted was observed on the current change
    without a marker.
 
+### The changelog after an integration (0.33.0)
+
+Parallel runs each add a changelog entry, so their changes conflict in the
+changelog on nearly every integration, and the right resolution is always the same:
+keep both entries, once. A release on the base meanwhile (a new first `## ` section)
+can also leave the change's entry, after a clean text rebase, under the released
+version, which Fix's `changelog-entry` check then refuses. For a profile `changelog`
+(rule `first-release-section-entry`) Integrate settles both itself, with the review
+kit's `changelog.ts`, which [pr-maintain](design-pr-maintain.md#135-the-changelog-built-in-030)
+shares (its §13.5 states the merge's rules):
+
+- **Before any resolver.** When the move left the changelog conflicted, the graph
+  observes it, merges it when the change's diff of it only adds entries (the move's
+  record gives both sides' diffs; the base's side of every conflict is kept, the
+  change's entries not already present are added in their subsections), writes it
+  with one command job (`changelog-write`, writing only the changelog, no repository
+  code), observes it again and checks it. A changelog-only conflict runs no resolver;
+  with other conflicts the resolver gets only the rest. When the merge does not apply
+  (the change edits an entry, the file is not sectioned bullets), the resolver gets the
+  changelog too, told why, and its resolution is checked the same way.
+- **After every move.** With no conflict in it, the changelog is observed as the move
+  left it: an entry of the change that sits under a released section moves into the
+  current first section (same subsection), written the same way. The change's entries
+  come from Fix's last changelog diff before the move.
+- **The check**: each entry the change added is in the current first section once;
+  each the base added to its own first section is there as often as the base has it.
+  Integrate's validator includes it. A failure re-enters Fix with the problems as its
+  task (the implementer is told to put each entry in the current section once and keep
+  the base's), within the reentry cap and the corrections budget; past them, the
+  operator is asked.
+- Once Fix worked on the change after the move, Fix's own `changelog-entry` check
+  covers the changelog, and Integrate does not merge or move anything again until the
+  next move.
+
 ### When it does not go cleanly
 
 | What happens | What the graph does |
@@ -2441,6 +2477,7 @@ run is needed.
 | A verify-only pass or the final tier fails on it | Review's own reentry and final-check reentry, unchanged. |
 | The resolver says `unresolvable` | Stops final with reason `integration needs the maintainer` and the formal question `integration-conflict` ([core §19](design-typescript-core.md#19-questions-a-supervisor-stop-asks-the-operator)): the conflicted files, the resolver's question and the incoming commits. The answer goes to a supervisor episode, which can re-enter Fix with it. |
 | Markers remain after 2 resolvers | Re-enters Fix with the conflict as the task, within the cap and the budget; past them, the same question. |
+| The changelog fails its check after the move (0.33.0) | Re-enters Fix with the check's problems as the task, within the same cap and budget; past them, the same question. |
 | More than 32 files conflict | The same question at once. |
 | The fetch fails | Stops retryable `base refresh failed` with git's words; a failure before the operator's resume is tried once more. |
 | The base keeps moving | At most 3 moves per run. After the third, a refresh only reports where the base stands, and Integrate accepts the change on the base it last moved to; the pull request says the base has moved on. |

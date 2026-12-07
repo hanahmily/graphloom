@@ -8,7 +8,7 @@
 import type { EvidenceRecord, ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
 import { pullSnapshot } from "./evidence.js";
 import { approving, describing, holding, updating, type HoldReason } from "./contributor.js";
-import { checking, inspection, integration, pushing } from "./flow.js";
+import { checking, inspection, integration, pushHold, pushing } from "./flow.js";
 import { loadProfile, type Profile } from "./profile.js";
 import { requestedPull, type PullRef } from "./request.js";
 
@@ -44,10 +44,15 @@ export const integratedValidator: Validator = {
     if (!("all" in t)) return t;
     const snap = pullSnapshot(t.all, t.ref.number);
     if (snap === undefined) return inconclusive("the pull request was not read");
-    const s = integration(t.all, snap.pull, input.candidateDigest);
+    const s = integration(t.all, snap.pull, t.profile, input.candidateDigest);
     if (s.kind === "done") return passed(s.reason, [s.refresh.record.ref, s.apply.run.record.ref]);
+    // The contributor loop's Integrate ends in a hold for what it may not do (Hold then labels the pull request).
+    if (s.kind === "held") return passed(`${s.reason}: the pull request is held (${s.hold.reason})`, s.refs);
     if (s.kind === "failed") return failed(s.reason, s.refs);
+    if (s.kind === "changelog-failed") return failed(s.reason, s.refs);
     if (s.kind === "conflicts") return failed(`the rebase left conflicts in ${s.conflicted.join(", ")} not yet resolved and refreshed on the current change`, [s.carry.record.ref]);
+    if (s.kind === "changelog") return inconclusive(`the changelog is not settled yet: ${s.step.reason}`);
+    if (s.kind === "head-refresh") return inconclusive("the pull request's head branch was not fetched yet");
     return inconclusive(s.kind === "apply" ? "the pull request's change was not carried onto the base yet" : s.reason);
   },
 };
@@ -73,6 +78,9 @@ export const pushedValidator: Validator = {
     if (snap === undefined) return inconclusive("the pull request was not read");
     const s = pushing(t.all, snap.pull, input.candidateDigest);
     if (s.kind === "done") return passed(s.reason, [s.result.record.ref]);
+    // The contributor loop holds a push it may not make (docs/design-pr-maintain.md §13.5).
+    const held = t.profile.maintain.holds === "label" ? pushHold(s, snap.pull) : undefined;
+    if (held !== undefined) return passed(`the push is held: ${held.reason}`);
     if (s.kind === "failed") return failed(s.reason, s.refs);
     return inconclusive(s.kind === "compose" ? "the commits to push were not composed on the current change" : `the push of ${s.compose.commit.slice(0, 12)} has not settled${s.last !== undefined ? ` (last: ${s.last.outcome})` : ""}`);
   },
@@ -126,10 +134,15 @@ export const approvedValidator: Validator = {
 };
 
 /** Why the run holds, as the node before Hold decided it: Describe's conflict, Update's or Approve's hold. */
-export function holdReason(all: EvidenceRecord[], pull: NonNullable<ReturnType<typeof pullSnapshot>>["pull"], profile: Profile): HoldReason | undefined {
+export function holdReason(all: EvidenceRecord[], pull: NonNullable<ReturnType<typeof pullSnapshot>>["pull"], profile: Profile, digest?: string): HoldReason | undefined {
   const d = describing(all, pull, profile);
   if (d.kind !== "done") return undefined;
   if (d.route === "hold") return d.hold;
+  if (d.route === "integrate") {
+    const i = integration(all, pull, profile, digest);
+    if (i.kind === "held") return i.hold;
+    return i.kind === "done" ? pushHold(pushing(all, pull, digest), pull) : undefined;
+  }
   if (d.route === "update") {
     const u = updating(all, pull, profile);
     return u.kind === "hold" ? u.hold : undefined;
@@ -147,7 +160,7 @@ export const heldValidator: Validator = {
     if (!("all" in t)) return t;
     const c = contributorPull(t);
     if (!("pull" in c)) return c;
-    const reason = holdReason(t.all, c.pull, t.profile);
+    const reason = holdReason(t.all, c.pull, t.profile, input.candidateDigest);
     if (reason === undefined) return failed("nothing before Hold decided to hold this pull request");
     const s = holding(t.all, c.pull, t.profile, reason);
     if (s.kind === "done") return passed(s.reason, s.refs);

@@ -36,6 +36,15 @@ The head commit a pr-maintain run read when it started; its push to the pull
 request's branch (`--force-with-lease`) goes through only while the branch is still
 there, so a head that moved meanwhile is never overwritten.
 
+**Changelog merge**:
+The review kit's deterministic resolution of a profile changelog after an
+integration (issue-fix's and pr-maintain's Integrate): when both sides only added
+entries, the base's file plus the change's entries not already present, in their
+subsections of the current first release section, with no agent; the same step moves
+an entry a release left under a released section. Its check (each side's entries once
+in the current first section) runs after every integration.
+_Avoid_: Union merge (git's `--union` keeps duplicates and order blindly)
+
 **Toolchain pin**:
 A toolchain (Go, Node) and exact version a task names, resolved through the
 operator's toolchains config to an install directory and recorded on the run;

@@ -16,6 +16,9 @@ import type { ContextDocument } from "./context.js";
 import type { DecisionRecord } from "./decision-record.js";
 import { clip } from "./review-common.js";
 import { hasConflictMarkers, incomingLines, resolutionAssignment, sourceName } from "./kit/integration.js";
+import { changelogStep, type ChangelogStep } from "./kit/changelog.js";
+import { commandRuns } from "./kit/evidence.js";
+import { FIX_COMMAND } from "./kit/fixconstants.js";
 
 // The resolver's contract, conflict markers and how a base's source is named are the review kit's
 // (kit/integration.ts), which pr-maintain shares.
@@ -67,6 +70,38 @@ export function integratedCandidates(evidence: readonly EvidenceRecord[]): strin
   return [...out];
 }
 
+/**
+ * The changelog after the latest move of the base (docs/design-issue-fix-graph.md, "The changelog after an integration"):
+ * the review kit's step (kit/changelog.ts) on what the move left. The change's entries are the move's own diff of the
+ * changelog when it conflicted (and that diff is whole), else Fix's last changelog diff before the move; the base's are
+ * the move's diff when it conflicted. Undefined without a changelog or a move, or once Fix worked on the change after the
+ * move: Fix's own changelog check then covers it. `resolved`: someone else settled the changelog's conflict, so a merge
+ * that does not apply only checks the result.
+ */
+export function changelogAfterMove(evidence: readonly EvidenceRecord[], path: string | undefined, digest: string | undefined, resolved = false): { move: Refresh; conflicted: boolean; step: ChangelogStep } | undefined {
+  if (path === undefined) return undefined;
+  const move = refreshes(evidence).filter((r) => r.payload.moved).at(-1);
+  if (move === undefined) return undefined;
+  const since = evidence.slice(move.index + 1);
+  const fixed = since.some((e) => {
+    const p = object(object(e.payload)?.producer);
+    return p?.stageId === FIX_STAGE && p.purpose === "work";
+  });
+  if (fixed) return undefined;
+  const conflict = move.payload.conflicts.find((c) => c.path === path);
+  const whole = conflict !== undefined && !/\n\.\.\. \(\d+ more characters\)\s*$/.test(conflict.ours);
+  const before = commandRuns(evidence.slice(0, move.index), FIX_COMMAND.changesDiff).at(-1);
+  const change = whole ? conflict.ours : before?.command.stdoutTail;
+  const step = changelogStep({ path, since, digest, change, conflicted: conflict !== undefined, resolved, ...(conflict !== undefined ? { base: conflict.theirs } : {}) });
+  return { move, conflicted: conflict !== undefined, step };
+}
+
+/** The changelog's step after the latest move, a merge that does not apply taken as settled by whoever resolved it (only checked). */
+export function changelogSettledStep(evidence: readonly EvidenceRecord[], path: string | undefined, digest: string | undefined): ChangelogStep | undefined {
+  const first = changelogAfterMove(evidence, path, digest);
+  return first?.step.kind === "not-applicable" ? changelogAfterMove(evidence, path, digest, true)?.step : first?.step;
+}
+
 /** How many times the run's base moved. */
 export const baseMoves = (evidence: readonly EvidenceRecord[]): number => refreshes(evidence).filter((r) => r.payload.moved).length;
 
@@ -86,6 +121,8 @@ export function resolutionInstruction(args: {
   context?: ContextDocument[];
   /** Why the resolver runs again: files that still hold markers, or its last result that could not be read. */
   retry?: string[];
+  /** Why the changelog's deterministic merge does not apply, when the resolver gets the changelog too. */
+  changelog?: string;
 }): string {
   const { refresh } = args;
   return resolutionAssignment({
@@ -95,6 +132,7 @@ export function resolutionInstruction(args: {
       "The change's decision record:",
       JSON.stringify({ title: args.record.title, change: args.record.change, summary: args.record.summary, decisions: args.record.decisions, test: args.record.test }, null, 2),
       ...(args.context !== undefined && args.context.length > 0 ? ["", `The documents the issue defers to: ${args.context.map((d) => d.name).join(", ")} (read them when a conflict touches what they decide).`] : []),
+      ...(args.changelog !== undefined ? ["", `The changelog's conflict is yours too: ${args.changelog}. Keep every entry both sides added, once each, in the current (first) release section.`] : []),
     ],
     ...(args.retry !== undefined ? { retry: args.retry } : {}),
   });

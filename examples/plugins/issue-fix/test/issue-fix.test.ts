@@ -245,7 +245,7 @@ interface Scenario {
    * What each refresh of the run's base finds, in order (the last repeats); by default the base has not moved. A move
    * makes a new candidate; its conflicts are written into `files` with conflict markers.
    */
-  refreshes?: Array<{ moved?: boolean; conflicts?: string[]; error?: string; incoming?: number }>;
+  refreshes?: Array<{ moved?: boolean; conflicts?: string[]; error?: string; incoming?: number; files?: Record<string, string>; diffs?: Record<string, { ours: string; theirs: string }> }>;
   /** What each implement pass (by index) writes into `files`, the bytes the graph observes. */
   fixerFiles?: Array<Record<string, string> | undefined>;
   /** The operator answers this many graph questions; the supervisor then reenters Fix with the answer. */
@@ -550,6 +550,11 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         const named = scenario.inputDigests?.(digest, c.id.slice("final-inputs-".length)) ?? digest;
         const hex = createHash("sha256").update(named).digest("hex");
         record("command", commandPayload(c.id, (scenario.inputsFail ?? []).includes(digest) ? { exitCode: 1, stderr: "fatal: not a git repository\n" } : { stdout: `digest=${hex}\nfiles=3\n` }, c.argv), job, op);
+      } else if (c.id === "changelog-write") {
+        // The changelog's deterministic merge, written into the worktree: a new candidate.
+        files[c.argv[4]!] = Buffer.from(c.argv.slice(5).join(""), "base64").toString("utf8");
+        digest = `d${++changed}`;
+        record("command", commandPayload(c.id, {}, c.argv), job, op);
       } else if (c.id.startsWith("input-")) {
         // A file an agent's fitted assignment points to (src/fit-assignment.ts).
         record("command", commandPayload(c.id, { stdout: "written\n" }, c.argv), job, op);
@@ -610,7 +615,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       for (const p of action.observe.paths ?? []) {
         observed.push(p);
         const inRepo = scenario.repo !== undefined && p !== CHANGES_PATH ? path.join(scenario.repo, p) : undefined;
-        const bytes = inRepo !== undefined ? (existsSyncNode(inRepo) ? readFileSyncNode(inRepo, "utf8") : null) : p === CHANGES_PATH ? (scenario.changes ?? CHANGES) : (files[p] ?? "");
+        const bytes = inRepo !== undefined ? (existsSyncNode(inRepo) ? readFileSyncNode(inRepo, "utf8") : null) : p === CHANGES_PATH ? (files[p] ?? scenario.changes ?? CHANGES) : (files[p] ?? "");
         const file = record("file", { path: p, bytes: bytes ?? "" }, undefined, op);
         // A null file is one the worktree does not have: the controller records it as missing.
         if (files[p] === null || bytes === null) file.fingerprint = "missing";
@@ -626,13 +631,14 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         base = head;
         digest = `d${++changed}`;
         for (const c of conflicts) files[c] = `<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n`;
+        for (const [p, text] of Object.entries(step.files ?? {})) files[p] = text;
       }
       const incoming = head === previous ? [] : Array.from({ length: step.incoming ?? 1 }, (_, i) => ({ commit: `${head}-c${i}`.padEnd(40, "0"), subject: `upstream change ${i + 1}` }));
       record("other", {
         schema: "run-base-refresh-v1", stageId: action.refreshBase.stageId, source: "remote", remote: "origin", branch: "main",
         head: step.error !== undefined ? previous : head, previous, base, rebase: action.refreshBase.rebase === true, moved: moves, behind: !moves && head !== previous,
         fastForward: true, incoming, incomingTotal: incoming.length,
-        conflicts: conflicts.map((path) => ({ path, ours: `+ours ${path}`, theirs: `+theirs ${path}` })), conflictTotal: conflicts.length,
+        conflicts: conflicts.map((path) => ({ path, ours: step.diffs?.[path]?.ours ?? `+ours ${path}`, theirs: step.diffs?.[path]?.theirs ?? `+theirs ${path}` })), conflictTotal: conflicts.length,
         fetchedAt: "2026-12-06T00:00:00.000Z", ...(step.error !== undefined ? { error: step.error } : {}),
       }, undefined, op);
     } else if (action.type === "validate" && action.validate.stageId === "review" && scenario.reenterAfterFinal !== undefined && scenario.reenterAfterFinal === finalJobs && !reenteredAfterFinal) {
@@ -4523,6 +4529,74 @@ describe("Integrate: the change onto the base's current head before success (0.3
     const failed = simulate({ refreshes: [{ error: "cannot fetch main from remote origin: Could not resolve host" }] });
     expect(failed.decision.action).toMatchObject({ type: "stop", stop: { reason: "base refresh failed", retryable: true } });
     expect((failed.decision.action as { stop: { blocker: string } }).stop.blocker).toContain("Could not resolve host");
+  });
+
+  describe("the changelog after an integration (0.33.0)", () => {
+    const ENTRY = "- Warn while a scheduled action is still running.";
+    const conflictText = (base: string) => CHANGES.replace(`${ENTRY}\n`, `<<<<<<< ours\n${base}\n=======\n${ENTRY}\n>>>>>>> theirs\n`);
+    const diffs = (base: string) => ({ [CHANGES_PATH]: { ours: `diff --git a/CHANGES.md b/CHANGES.md\n@@ -8,0 +9 @@\n+${ENTRY}\n`, theirs: `diff --git a/CHANGES.md b/CHANGES.md\n@@ -8,0 +9 @@\n+${base}\n` } });
+    const writes = (jobs: JobSpec[]) => jobs.filter((j) => (j.input as { commands?: Array<{ id: string }> } | undefined)?.commands?.[0]?.id === "changelog-write");
+
+    it("a conflict only in the changelog is merged by the graph, with no resolver: both entries once, then the checks run on it", () => {
+      const { decision, decisions, jobs, files } = simulate({ refreshes: [{ moved: true, conflicts: [CHANGES_PATH], files: { [CHANGES_PATH]: conflictText("- Report the base's own fix.") }, diffs: diffs("- Report the base's own fix.") }, {}] });
+      expect(decision.action, JSON.stringify(decision)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(resolverJobs(jobs)).toEqual([]);
+      expect(writes(jobs)).toHaveLength(1);
+      expect(writes(jobs)[0]).toMatchObject({ stageId: "integrate", kind: "command", readOnly: false, writeScope: [CHANGES_PATH] });
+      expect(files[CHANGES_PATH]).toBe(CHANGES.replace(`${ENTRY}\n`, `- Report the base's own fix.\n${ENTRY}\n`));
+      // Refreshed again after the merge, and Fix's checks ran on the merged change.
+      expect(refreshDecisions(decisions)).toHaveLength(2);
+      expect(candidateJobs(jobs).length).toBe(2);
+    });
+
+    it("a conflict in the changelog and in code: the graph merges the changelog, and the resolver gets only the code", () => {
+      const { decision, jobs, files } = simulate({
+        refreshes: [{ moved: true, conflicts: [CHANGES_PATH, SCHEDULER_GO], files: { [CHANGES_PATH]: conflictText("- Report the base's own fix.") }, diffs: diffs("- Report the base's own fix.") }, {}],
+        resolutions: [{ output: { status: "resolved", summary: "kept both", files: [{ path: SCHEDULER_GO, resolution: "both" }] }, files: { [SCHEDULER_GO]: "package timestamp // both sides\n" } }],
+      });
+      expect(decision.action, JSON.stringify(decision)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      const [resolver] = resolverJobs(jobs);
+      expect(resolverJobs(jobs)).toHaveLength(1);
+      expect(resolver!.writeScope).toEqual([SCHEDULER_GO]);
+      const text = assignment(resolver);
+      expect(text).toContain(`### ${SCHEDULER_GO}`);
+      expect(text).not.toContain(`### ${CHANGES_PATH}`);
+      expect(text).toContain(`Git could not carry one file over: ${SCHEDULER_GO}.`);
+      // The changelog was written before the resolver ran.
+      expect(jobs.indexOf(writes(jobs)[0]!)).toBeLessThan(jobs.indexOf(resolver!));
+      expect(files[CHANGES_PATH]).toBe(CHANGES.replace(`${ENTRY}\n`, `- Report the base's own fix.\n${ENTRY}\n`));
+    });
+
+    it("a clean rebase that left the entry under a version the base released meanwhile: the graph moves it into the new first section", () => {
+      const released = CHANGES.replace("## 0.12.0\n", "## 0.13.0\n\n### Bug Fixes\n\n- A newer fix.\n\n## 0.12.0\n");
+      const { decision, jobs, files } = simulate({
+        refreshes: [{ moved: true, files: { [CHANGES_PATH]: released } }, {}],
+        candidate: [{ [COMMAND.changesDiff]: { stdout: `diff --git a/CHANGES.md b/CHANGES.md\n@@ -8,0 +9 @@\n+${ENTRY}\n` } }],
+      });
+      expect(decision.action, JSON.stringify(decision)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(writes(jobs)).toHaveLength(1);
+      expect(files[CHANGES_PATH]).toBe(released.replace(`${ENTRY}\n\n`, "").replace("- A newer fix.\n", `- A newer fix.\n${ENTRY}\n`));
+      expect(resolverJobs(jobs)).toEqual([]);
+    });
+
+    it("a changelog the graph cannot place fails its check: Fix is re-entered with it as the task", () => {
+      // The new first section opens with prose, so the graph does not write into it; the entry stays under 0.12.0.
+      const released = CHANGES.replace("## 0.12.0\n", "## 0.13.0\n\nNothing yet.\n\n## 0.12.0\n");
+      const fixed = released.replace(`${ENTRY}\n`, "").replace("Nothing yet.\n", `${ENTRY}\n`);
+      const { decision, decisions, jobs } = simulate({
+        refreshes: [{ moved: true, files: { [CHANGES_PATH]: released } }, {}],
+        candidate: [{ [COMMAND.changesDiff]: { stdout: `diff --git a/CHANGES.md b/CHANGES.md\n@@ -8,0 +9 @@\n+${ENTRY}\n` } }],
+        fixerFiles: [undefined, { [CHANGES_PATH]: fixed }],
+        graphReenters: {},
+      });
+      expect(decision.action, JSON.stringify(decision)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      const back = decisions.filter((d) => d.action.type === "reenter");
+      expect(back).toHaveLength(1);
+      expect((back[0]!.action as { reenter: { reason: string } }).reenter.reason).toContain("the changelog check fails on the change as integrated onto origin/main at base-1");
+      expect((back[0]!.action as { reenter: { reason: string } }).reenter.reason).toContain("a released section");
+      expect(assignment(implementJobs(jobs).at(-1))).toContain("Put each entry your change adds into the current (first) release section");
+      expect(writes(jobs)).toEqual([]);
+    });
   });
 
   it("validator: the change sits on what the latest refresh on it found; behind only after the last allowed move", () => {
