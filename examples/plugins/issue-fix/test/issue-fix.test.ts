@@ -4567,6 +4567,22 @@ describe("Integrate: the change onto the base's current head before success (0.3
       expect(files[CHANGES_PATH]).toBe(CHANGES.replace(`${ENTRY}\n`, `- Report the base's own fix.\n${ENTRY}\n`));
     });
 
+    it("a changelog conflict whose change diff is cut short goes to the resolver, told why, never merged blind", () => {
+      const clipped = { [CHANGES_PATH]: { ours: `${diffs("x")[CHANGES_PATH]!.ours}\n... (9000 more characters)`, theirs: diffs("- Report the base's own fix.")[CHANGES_PATH]!.theirs } };
+      const merged = CHANGES.replace(`${ENTRY}\n`, `- Report the base's own fix.\n${ENTRY}\n`);
+      const { decision, jobs } = simulate({
+        refreshes: [{ moved: true, conflicts: [CHANGES_PATH], files: { [CHANGES_PATH]: conflictText("- Report the base's own fix.") }, diffs: clipped }, {}],
+        // Fix's own diff is only an output tail here: not whole either.
+        candidate: [{ [COMMAND.changesDiff]: { stdout: `+${ENTRY}\n` } }],
+        resolutions: [{ output: { status: "resolved", summary: "kept both entries", files: [{ path: CHANGES_PATH, resolution: "both" }] }, files: { [CHANGES_PATH]: merged } }],
+      });
+      expect(decision.action, JSON.stringify(decision)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(writes(jobs)).toEqual([]);
+      const [resolver] = resolverJobs(jobs);
+      expect(resolver!.writeScope).toEqual([CHANGES_PATH]);
+      expect(assignment(resolver)).toContain("The changelog's conflict is yours too: the deterministic merge of CHANGES.md does not apply: the change's diff of it was cut short");
+    });
+
     it("a clean rebase that left the entry under a version the base released meanwhile: the graph moves it into the new first section", () => {
       const released = CHANGES.replace("## 0.12.0\n", "## 0.13.0\n\n### Bug Fixes\n\n- A newer fix.\n\n## 0.12.0\n");
       const { decision, jobs, files } = simulate({

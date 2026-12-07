@@ -243,6 +243,9 @@ export function settleChangelog(args: { text: string; change: AddedEntries; base
   if (conflicted) {
     if (change.edits.length > 0) return { kind: "not-applicable", reason: `the change does more than add entries to it: it ${change.edits.slice(0, 3).join(", ")}` };
     if (!change.complete) return { kind: "not-applicable", reason: "the change's diff of it was cut short, so its entries are not all known" };
+    // Every line of the change's side the merge drops must be accounted for: a diff that reads as adding nothing (a
+    // format the parser does not know) would otherwise lose the change's entries.
+    if (change.entries.length === 0) return { kind: "not-applicable", reason: "the change's diff of it adds no entry the merge can read" };
   }
   if (sections(v.base).length === 0) return { kind: "not-applicable", reason: 'it has no "## " section' };
   const baseOwn = new Set((args.base?.entries ?? []).map((e) => e.key));
@@ -372,6 +375,7 @@ export function checkChangelog(args: { text: string; change: AddedEntries; base?
   for (const e of body(lines, first.start, first.end).entries) counts.set(e.key, (counts.get(e.key) ?? 0) + 1);
   const everywhere = allEntries(lines);
   const baseOwn = new Set((args.base?.entries ?? []).map((e) => e.key));
+  const mineKeys = new Set(args.change.entries.map((e) => e.key));
   const problems: string[] = [];
   const checked = new Set<string>();
   for (const e of args.change.entries) {
@@ -399,7 +403,10 @@ export function checkChangelog(args: { text: string; change: AddedEntries; base?
       for (const e of args.base.entries) {
         if (checked.has(`base:${e.key}`)) continue;
         checked.add(`base:${e.key}`);
-        const expected = had.get(e.key) ?? 0;
+        // An entry both sides added is once, however a clean text merge doubled it; one only the base added counts as the
+        // base has it (the change added none of it, so the file as the integration left it has the base's count).
+        const had_ = had.get(e.key) ?? 0;
+        const expected = mineKeys.has(e.key) ? Math.min(had_, 1) : had_;
         if (expected === 0) continue;
         const n = counts.get(e.key) ?? 0;
         if (n !== expected) problems.push(n === 0 ? `the base's entry "${clip(e.key)}" was dropped from ${heading}` : `the base's entry "${clip(e.key)}" appears ${n} times in ${heading}, the base has it ${expected === 1 ? "once" : `${expected} times`}`);

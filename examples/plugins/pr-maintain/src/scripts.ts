@@ -77,8 +77,8 @@ export const APPLY_SCRIPT = [
   'per=6000; [ "$n" -gt 0 ] && per=$((budget / n / 2)); [ "$per" -gt 6000 ] && per=6000',
   'fields "$tmp" path | head -n ' + String(MAX_CONFLICTS) + ' | while read -r _ p64; do',
   '  p=$(printf "%s" "$p64" | base64 -d)',
-  '  ours=$(git diff "$M" "$H" -- "$p" | head -c "$per")',
-  '  theirs=$(git diff "$M" "$B" -- "$p" | head -c "$per")',
+  '  ours=$(git diff --no-ext-diff --no-textconv "$M" "$H" -- "$p" | head -c "$per")',
+  '  theirs=$(git diff --no-ext-diff --no-textconv "$M" "$B" -- "$p" | head -c "$per")',
   '  printf "conflict %s %s %s\\n" "$p64" "$(b64 "$ours")" "$(b64 "$theirs")" >> "$out"',
   "done",
   // The lines the pull request adds to its test files, for the regression tests it names (bounded).
@@ -87,7 +87,7 @@ export const APPLY_SCRIPT = [
   'for suffix in "$@"; do',
   '  xargs -0 -n1 printf "%s\\n" < "$tmp.changed" | while IFS= read -r p; do',
   '    case "$p" in *"$suffix") ;; *) continue ;; esac',
-  '    added=$(git diff -U0 "$M" "$H" -- "$p" | grep "^+" | grep -v "^+++" | head -c 3000)',
+  '    added=$(git diff --no-ext-diff --no-textconv -U0 "$M" "$H" -- "$p" | grep "^+" | grep -v "^+++" | head -c 3000)',
   '    [ -n "$added" ] && printf "added %s %s\\n" "$(b64 "$p")" "$(b64 "$added")" >> "$out"',
   "  done",
   "done",
@@ -95,7 +95,7 @@ export const APPLY_SCRIPT = [
   // The changelog's diffs since the merge base, each side's (`-U0`), bounded, with their whole sizes: the changelog merge
   // and its check read the entries each side added.
   'if [ -n "$cl" ]; then',
-  '  git diff -U0 "$M" "$H" -- "$cl" > "$tmp.co"; git diff -U0 "$M" "$B" -- "$cl" > "$tmp.ct"',
+  '  git diff --no-ext-diff --no-textconv -U0 "$M" "$H" -- "$cl" > "$tmp.co"; git diff --no-ext-diff --no-textconv -U0 "$M" "$B" -- "$cl" > "$tmp.ct"',
   '  printf "changelog %s %s %s %s\\n" "$(head -c ' + String(CHANGELOG_DIFF_BYTES) + ' "$tmp.co" | base64 | tr -d "\\n")" "$(head -c ' + String(CHANGELOG_DIFF_BYTES) + ' "$tmp.ct" | base64 | tr -d "\\n")" "$(wc -c < "$tmp.co" | tr -d " ")" "$(wc -c < "$tmp.ct" | tr -d " ")" >> "$out"',
   '  rm -f "$tmp.co" "$tmp.ct"',
   "fi",

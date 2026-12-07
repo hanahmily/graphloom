@@ -92,7 +92,9 @@ export function changelogAfterMove(evidence: readonly EvidenceRecord[], path: st
   const whole = conflict !== undefined && !/\n\.\.\. \(\d+ more characters\)\s*$/.test(conflict.ours);
   const before = commandRuns(evidence.slice(0, move.index), FIX_COMMAND.changesDiff).at(-1);
   const change = whole ? conflict.ours : before?.command.stdoutTail;
-  const step = changelogStep({ path, since, digest, change, conflicted: conflict !== undefined, resolved, ...(conflict !== undefined ? { base: conflict.theirs } : {}) });
+  // Fix's diff is the output's tail: whole only when it still starts where git's diff starts (or is empty).
+  const changeComplete = whole || change === undefined || change === "" || change.startsWith("diff --git ");
+  const step = changelogStep({ path, since, digest, change, changeComplete, conflicted: conflict !== undefined, resolved, ...(conflict !== undefined ? { base: conflict.theirs } : {}) });
   return { move, conflicted: conflict !== undefined, step };
 }
 

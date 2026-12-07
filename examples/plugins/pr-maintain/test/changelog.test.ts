@@ -105,6 +105,21 @@ describe("settleChangelog: the deterministic merge", () => {
   });
 });
 
+describe("settleChangelog and checkChangelog agree", () => {
+  it("an entry both sides added at different places, which a clean text merge doubled, is kept once and passes", () => {
+    const text = doc("## 0.9.0", "", "- Shared.", "- Existing.", "- Shared.");
+    const change = addedEntries(adds("- Shared."));
+    const r = settleChangelog({ text, change, base: change });
+    expect(r).toMatchObject({ kind: "merged", text: doc("## 0.9.0", "", "- Shared.", "- Existing.") });
+    expect(checkChangelog({ text: (r as { text: string }).text, change, base: change, baseline: text })).toMatchObject({ ok: true });
+  });
+
+  it("a conflicted changelog whose change diff reads as adding nothing is not merged (its entries would be lost)", () => {
+    const text = doc("## 0.9.0", "", conflict(["- B."], ["- C."]));
+    expect(settleChangelog({ text, change: addedEntries("+- C.\n") })).toMatchObject({ kind: "not-applicable", reason: expect.stringContaining("adds no entry") });
+  });
+});
+
 describe("checkChangelog", () => {
   it("fails on a duplicated or dropped entry, and on conflict markers", () => {
     const change = addedEntries(adds("- C."));
