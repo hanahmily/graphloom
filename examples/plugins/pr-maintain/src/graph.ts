@@ -512,15 +512,17 @@ function push(ctx: Context, pull: PullSnapshot): GraphDecision {
 function sendJob(view: RunView, job: NextJob): GraphDecision {
   return send(
     view,
-    { stageId: job.stageId, kind: "command", purpose: "diagnostic", readOnly: job.effect === "read", effect: job.effect, instruction: job.summary.charAt(0).toUpperCase() + job.summary.slice(1), executor: { id: job.executorId, version: "1" }, input: job.input },
+    { stageId: job.stageId, kind: "command", purpose: "diagnostic", readOnly: job.effect === "read", effect: job.effect, instruction: job.summary.charAt(0).toUpperCase() + job.summary.slice(1), executor: { id: job.executorId, version: "1" }, input: job.input, ...(job.onFailure !== undefined ? { onFailure: job.onFailure } : {}) },
     job.summary,
   );
 }
 
 function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
   const { view, profile } = ctx;
-  const stale = (record: EvidenceRecord): boolean => isStaleFailure(record, view);
-  const described = describing(view.evidence, pull, profile, stale);
+  // A failure the operator's latest resume predates runs again, but only in a node not yet accepted: an accepted node's
+  // result (a failure it recorded and went on from included) stands, as its validator judged it.
+  const staleUnless = (stageId: string) => (record: EvidenceRecord): boolean => !accepted(view, stageId) && isStaleFailure(record, view);
+  const described = describing(view.evidence, pull, profile, staleUnless(DESCRIBE_STAGE));
   if (!accepted(view, DESCRIBE_STAGE)) {
     if (described.kind === "job") return sendJob(view, described.job);
     return validate({ stageId: DESCRIBE_STAGE }, `validate Describe: ${described.reason}`);
@@ -533,7 +535,7 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
     case "hold":
       return hold(ctx, pull, described.hold!, told);
     case "update": {
-      const state = updating(view.evidence, pull, profile, stale, executorGranted(view, UPDATE_PULL_BRANCH.id) !== false);
+      const state = updating(view.evidence, pull, profile, staleUnless(UPDATE_STAGE), executorGranted(view, UPDATE_PULL_BRANCH.id) !== false);
       if (!accepted(view, UPDATE_STAGE)) {
         if (state.kind === "job") return sendJob(view, state.job);
         if (state.kind === "failed") return stop({ reason: "update outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the head first, so an update that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: the branch update's outcome is unknown");
@@ -544,7 +546,7 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
       return supervise({ reason: "Update is accepted, but its evidence no longer reads back" }, "escalate an Update that does not read back");
     }
     case "approve": {
-      const state = approving(view.evidence, pull, profile, stale);
+      const state = approving(view.evidence, pull, profile, staleUnless(APPROVE_STAGE));
       if (!accepted(view, APPROVE_STAGE)) {
         if (state.kind === "job") return sendJob(view, state.job);
         if (state.kind === "failed") return stop({ reason: "pull request cannot be approved", blocker: `${state.reason}. A resume reads them again.`, evidenceRefs: state.refs, retryable: true }, "stop: the check suites cannot be read");
@@ -560,7 +562,7 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
 /** Hold: `gl:needs-maintainer` and one comment naming the reason, then success `held`; the loop goes on. */
 function hold(ctx: Context, pull: PullSnapshot, reason: HoldReason, told: (summary: string) => string): GraphDecision {
   const { view, profile } = ctx;
-  const state = holding(view.evidence, pull, profile, reason, (record) => isStaleFailure(record, view));
+  const state = holding(view.evidence, pull, profile, reason, (record) => !accepted(view, HOLD_STAGE) && isStaleFailure(record, view));
   if (!accepted(view, HOLD_STAGE)) {
     if (state.kind === "job") return sendJob(view, state.job);
     if (state.kind === "failed") return stop({ reason: "pull request cannot be held", blocker: `${state.reason}. The pull request should carry ${HOLD_LABEL} because ${reason.reason}. A resume tries again.`, evidenceRefs: state.refs, retryable: true }, "stop: the hold cannot be written");

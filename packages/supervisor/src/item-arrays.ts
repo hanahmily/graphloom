@@ -46,7 +46,7 @@ function scalarOf(text: string, types: readonly string[]): number | boolean | un
 /** The fields a job itself carries (JobSpec); any other key on a dispatch's job belongs to its input. */
 const JOB_FIELDS: ReadonlySet<string> = new Set([
   "jobId", "stageId", "kind", "purpose", "instruction", "resultSchema", "writeScope", "readOnly", "executor", "input",
-  "effect", "tools", "continueFrom", "timeoutMs", "timeoutContinuations", "checkout", "confinement",
+  "effect", "tools", "continueFrom", "timeoutMs", "timeoutContinuations", "onFailure", "checkout", "confinement",
 ]);
 
 /**

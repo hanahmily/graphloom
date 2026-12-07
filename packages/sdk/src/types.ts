@@ -640,6 +640,8 @@ export interface AgentSessionView {
 }
 
 export type JobKind = "agent" | "command";
+/** `JobSpec.onFailure`: recover from every failure (the default), or return a definite one to the graph. */
+export type JobFailureHandling = "recover" | "return";
 export type JobPurpose = "work" | "check" | "review" | "repair" | "diagnostic" | "verify";
 
 export interface JobSpec {
@@ -690,6 +692,23 @@ export interface JobSpec {
    * `MAX_TIMEOUT_CONTINUATIONS`.
    */
   timeoutContinuations?: number;
+  /**
+   * What a failure of this job means for the run (docs/design-typescript-core.md
+   * §4, "A failure the graph handles"). `recover` (the default): every failure
+   * takes the controller's failure path (a declared retry, then a recovery
+   * episode, or a stop without a supervisor). `return`: a *definite* failure
+   * is recorded as the job's evidence and handed back to the graph, which
+   * decides what follows, instead of starting recovery. Definite means the
+   * executor itself reported `failed` or `conflict` and declared that the try
+   * changed nothing (`effects: "none"`), with no failure category (not a
+   * timeout, usage limit or contract violation). Everything else still
+   * recovers as before: an outcome the executor left unknown, a failure the
+   * runner or controller produced (the executor crashed, could not launch, is
+   * not served or not granted, the job broke its write scope), and any failure
+   * of a job the supervisor dispatched. A failure the executor declared
+   * retryable is retried first, as before; its last try is judged the same way.
+   */
+  onFailure?: JobFailureHandling;
   /**
    * Run a read-only command job in a disposable checkout instead of the
    * worktree. The controller commits the checkout's contents, runs the graph's

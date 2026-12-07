@@ -34,6 +34,13 @@ type JobOutput = {
   evidence?: { kind: "other"; payload: { github: Record<string, unknown> } }[];
   /** Wait the host should honor before running this executor again. */
   retryAfterMs?: number;
+  /**
+   * On a failure: `none` when the executor knows the try changed nothing on
+   * GitHub (a read's failure, or a write GitHub refused before anything was
+   * written), which makes the failure definite (JobSpec `onFailure`). Absent
+   * when a write's outcome is unknown or something was written.
+   */
+  effects?: "none";
 };
 
 interface RepoInput {
@@ -748,7 +755,9 @@ export const addLabels = defineExecutor<AddLabelsInput, JobOutput>({
       return input.labels.filter((l) => !have.has(l.toLowerCase()));
     };
 
-    return runWrite("add-labels", target, input.idempotencyKey, async () => {
+    // Whether something may have been written: a failure before any write, or a write GitHub refused outright, changed nothing (definite).
+    let wrote = false;
+    const addMissing = async (): Promise<JobOutput> => {
       const before = await githubRequest<RawIssue>(client, "GET", issuePath);
       const missing = missingFrom(labelNames(before.data));
       if (missing.length === 0) {
@@ -765,10 +774,12 @@ export const addLabels = defineExecutor<AddLabelsInput, JobOutput>({
             `label "${name}" does not exist in ${input.owner}/${input.repo}; set createMissing to create it`,
           );
         }
+        wrote = true;
         if (await createLabel(client, input, name)) createdLabels.push(name);
       }
       try {
         const res = await githubRequest<RawLabel[]>(client, "POST", `${issuePath}/labels`, { labels: missing });
+        wrote = true;
         return updated(`added ${missing.join(", ")} to #${input.number}`, {
           added: missing,
           ...(createdLabels.length > 0 ? { createdLabels } : {}),
@@ -776,6 +787,8 @@ export const addLabels = defineExecutor<AddLabelsInput, JobOutput>({
           rateLimit: res.rateLimit,
         });
       } catch (err) {
+        // Only GitHub's own refusal (a 4xx, a rate limit) says the labels were not added; anything else may have applied.
+        if (!refusedByGitHub(err)) wrote = true;
         if (!isAmbiguous(err)) throw err;
         const after = await githubRequest<RawIssue>(client, "GET", issuePath).catch(() => undefined);
         if (after && missingFrom(labelNames(after.data)).length === 0) {
@@ -786,6 +799,16 @@ export const addLabels = defineExecutor<AddLabelsInput, JobOutput>({
         }
         return ambiguous(`label outcome unknown: ${errorText(err)}; retry re-reads #${input.number} before adding`);
       }
+    };
+
+    return runWrite("add-labels", target, input.idempotencyKey, async () => {
+      let out: JobOutput;
+      try {
+        out = await addMissing();
+      } catch (err) {
+        out = failure("add-labels", err);
+      }
+      return wrote ? out : definite(out);
     });
   },
 });
@@ -892,7 +915,9 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
     const guarded = (current: RawIssue): boolean =>
       input.expectedMilestone !== undefined && (current.milestone?.number ?? null) !== input.expectedMilestone;
 
-    return runWrite("update-issue", target, input.idempotencyKey, async () => {
+    // One PATCH: a failure before it, or a PATCH GitHub refused outright, changed nothing (definite).
+    let wrote = false;
+    const edit = async (): Promise<JobOutput> => {
       const before = await githubRequest<RawIssue>(client, "GET", issuePath);
       let changed = pending(before.data);
       const skipped = changed.includes("milestone") && guarded(before.data) ? ["milestone"] : [];
@@ -932,6 +957,7 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
       }
       try {
         const res = await githubRequest<RawIssue>(client, "PATCH", issuePath, patch);
+        wrote = true;
         return updated(`updated ${changed.join(", ")} of #${input.number}`, {
           changed,
           ...(skipped.length > 0 ? { skipped } : {}),
@@ -940,6 +966,8 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
           rateLimit: res.rateLimit,
         });
       } catch (err) {
+        // Only GitHub's own refusal (a 4xx, a rate limit) says nothing was edited; anything else may have applied.
+        if (!refusedByGitHub(err)) wrote = true;
         if (!isAmbiguous(err)) throw err;
         const after = await githubRequest<RawIssue>(client, "GET", issuePath).catch(() => undefined);
         if (after && pending(after.data).filter((f) => !skipped.includes(f)).length === 0) {
@@ -951,6 +979,16 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
         }
         return ambiguous(`edit outcome unknown: ${errorText(err)}; retry re-reads #${input.number} before editing`);
       }
+    };
+
+    return runWrite("update-issue", target, input.idempotencyKey, async () => {
+      let out: JobOutput;
+      try {
+        out = await edit();
+      } catch (err) {
+        out = failure("update-issue", err);
+      }
+      return wrote ? out : definite(out);
     });
   },
 });
@@ -2037,7 +2075,8 @@ async function runRead(
       evidence: [evidence(operation, { query, retrievedAt, ...github })],
     };
   } catch (err) {
-    return failure(operation, err);
+    // A read changes nothing on GitHub, whatever went wrong.
+    return definite(failure(operation, err));
   }
 }
 
@@ -2094,6 +2133,16 @@ function ambiguous(summary: string): JobOutput {
 
 function failed(summary: string): JobOutput {
   return { status: "failed", summary };
+}
+
+/** GitHub answered the request and refused it (a 4xx or a rate limit): nothing it asked for was applied. */
+function refusedByGitHub(err: unknown): boolean {
+  return err instanceof GitHubRateLimitError || (err instanceof GitHubHttpError && err.status < 500);
+}
+
+/** A failure the executor knows changed nothing on GitHub (see JobOutput `effects`). */
+function definite(out: JobOutput): JobOutput {
+  return out.status === "ok" ? out : { ...out, effects: "none" };
 }
 
 function evidence(

@@ -96,6 +96,7 @@ export type {
   GraphDefinition,
   GraphPlugin,
   GraphTopology,
+  JobFailureHandling,
   JobId,
   JobKind,
   JobPurpose,

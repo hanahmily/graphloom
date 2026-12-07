@@ -8,8 +8,9 @@
  * - **Describe** (§13.3) sets what a maintainer would set by hand, from deterministic sources only: the closing issue's
  *   kind labels through the profile's `routing`, area labels from `areas` globs over the changed files, `documentation`
  *   on a documents-only pull request, and a milestone (the closing issue's, else `milestone.default`) on one that has
- *   none. It only adds, from the repository's existing labels, and never fails the run: a read or write that fails is
- *   recorded and the node goes on.
+ *   none. It only adds, from the repository's existing labels, and never fails the run: its jobs carry
+ *   `onFailure: "return"`, so a read or write that fails definitely comes back as the job's result, is recorded, and the
+ *   node goes on. A write whose outcome is unknown still goes to recovery: it is reconciled, never guessed.
  * - **Update** (§13.4) has GitHub bring a behind branch up to date (`update-pull-branch`).
  * - **Approve** (§13.7, first slice) approves nothing yet: runs awaiting approval hold the pull request.
  * - **Hold** writes `gl:needs-maintainer` and one comment naming the reason (one per head and reason, by a marker).
@@ -50,6 +51,11 @@ export interface NextJob {
   effect: "read" | "write";
   input: Record<string, unknown>;
   summary: string;
+  /**
+   * `return` for Describe's jobs: a definite failure (the executor declared it changed nothing) comes back to the graph
+   * as the job's result, which Describe records and goes on from, instead of starting recovery (JobSpec `onFailure`).
+   */
+  onFailure?: "return";
 }
 
 /** Why the graph holds a pull request: a short id (the comment marker's) and the reason, in words a contributor reads. */
@@ -122,7 +128,7 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   const { owner, repo } = profile;
   const m = profile.maintain;
   const head12 = short(p.headSha);
-  const read = (executorId: string, input: Record<string, unknown>, summary: string): Describing => ({ kind: "job", job: { stageId: DESCRIBE_STAGE, executorId, effect: "read", input: { owner, repo, ...input }, summary } });
+  const read = (executorId: string, input: Record<string, unknown>, summary: string): Describing => ({ kind: "job", job: { stageId: DESCRIBE_STAGE, executorId, effect: "read", input: { owner, repo, ...input }, summary, onFailure: "return" } });
 
   const labelsRead = latest(evidence, LIST_LABELS.id, DESCRIBE_STAGE, stale);
   if (labelsRead === undefined) return read(LIST_LABELS.id, { perPage: 100, maxPages: 3 }, "read the repository's labels: Describe adds only existing ones");
@@ -198,13 +204,13 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   // The writes, each once; a failure is recorded and Describe goes on.
   if (toAdd.length > 0) {
     const w = latest(evidence, ADD_LABELS.id, DESCRIBE_STAGE, stale);
-    if (w === undefined) return { kind: "job", job: { stageId: DESCRIBE_STAGE, executorId: ADD_LABELS.id, effect: "write", input: { owner, repo, number: p.number, labels: toAdd, idempotencyKey: `describe-labels-${head12}` }, summary: `label pull request #${p.number} ${toAdd.join(", ")}` } };
+    if (w === undefined) return { kind: "job", job: { stageId: DESCRIBE_STAGE, executorId: ADD_LABELS.id, effect: "write", input: { owner, repo, number: p.number, labels: toAdd, idempotencyKey: `describe-labels-${head12}` }, summary: `label pull request #${p.number} ${toAdd.join(", ")}`, onFailure: "return" } };
     refs.push(w.record.ref);
     if (w.failure !== undefined) choices.push(`the labels ${toAdd.join(", ")} could not be added: ${w.failure}`);
   }
   if (milestone !== undefined) {
     const w = latest(evidence, UPDATE_ISSUE.id, DESCRIBE_STAGE, stale);
-    if (w === undefined) return { kind: "job", job: { stageId: DESCRIBE_STAGE, executorId: UPDATE_ISSUE.id, effect: "write", input: { owner, repo, number: p.number, milestone: milestone.number, expectedMilestone: null, idempotencyKey: `describe-milestone-${head12}` }, summary: `set pull request #${p.number}'s milestone to ${milestone.title}` } };
+    if (w === undefined) return { kind: "job", job: { stageId: DESCRIBE_STAGE, executorId: UPDATE_ISSUE.id, effect: "write", input: { owner, repo, number: p.number, milestone: milestone.number, expectedMilestone: null, idempotencyKey: `describe-milestone-${head12}` }, summary: `set pull request #${p.number}'s milestone to ${milestone.title}`, onFailure: "return" } };
     refs.push(w.record.ref);
     if (w.failure !== undefined) choices.push(`the milestone ${milestone.title} could not be set: ${w.failure}`);
     else if (w.github?.outcome === "skipped") choices.push(`milestone ${milestone.title} not set: somebody set one meanwhile, left alone`);

@@ -679,6 +679,61 @@ describe("graphloom.github labels and edits", () => {
     expect(server.requests.filter((q) => q.method === "POST")).toHaveLength(posts);
   });
 
+  it("declares a failure definite (effects none) only when nothing was written: a read's, a refused write's, a write before writing", async () => {
+    const server = await fake(seed());
+    const r = runner(server, { token: TOKEN });
+    const effects = (o: Output) => (o as Output & { effects?: string }).effects;
+
+    // A refused POST (422, 403): GitHub applied nothing.
+    server.refuseNext("POST", "/repos/acme/app/issues/5/labels", 422, "Validation Failed");
+    const refused = await run(r, "add-labels", { owner: "acme", repo: "app", number: 5, labels: ["p1"], idempotencyKey: "l-1" });
+    expect(refused).toMatchObject({ status: "failed", effects: "none" });
+    expect(refused.summary).toContain("Validation Failed");
+    expect(server.issues[0]!.labels).toEqual(["bug"]);
+    server.refuseNext("PATCH", "/repos/acme/app/issues/5", 403, "Resource not accessible by integration");
+    const forbidden = await run(r, "update-issue", { owner: "acme", repo: "app", number: 5, milestone: 1, idempotencyKey: "m-1" });
+    expect(forbidden).toMatchObject({ status: "failed", effects: "none" });
+    // Failing before the write (the read of the issue), or refusing an unknown label: nothing written.
+    server.refuseNext("GET", "/repos/acme/app/issues/5", 404, "Not Found");
+    expect(await run(r, "add-labels", { owner: "acme", repo: "app", number: 5, labels: ["p1"], idempotencyKey: "l-2" })).toMatchObject({ status: "failed", effects: "none" });
+    expect(await run(r, "add-labels", { owner: "acme", repo: "app", number: 5, labels: ["bgu"], idempotencyKey: "l-3" })).toMatchObject({ status: "failed", effects: "none" });
+    // A read's failure, even a 5xx: a read changes nothing.
+    server.refuseNext("GET", "/repos/acme/app/labels", 502, "Bad Gateway");
+    expect(await run(r, "list-labels", { owner: "acme", repo: "app" })).toMatchObject({ status: "failed", effects: "none" });
+
+    // An unknown outcome is never definite: a 5xx on the write, which the re-read does not settle.
+    server.refuseNext("POST", "/repos/acme/app/issues/5/labels", 502, "Bad Gateway");
+    const unknown = await run(r, "add-labels", { owner: "acme", repo: "app", number: 5, labels: ["p1"], idempotencyKey: "l-4" });
+    expect(unknown.status).toBe("failed");
+    expect(unknown.summary).toMatch(/label outcome unknown/);
+    expect(effects(unknown)).toBeUndefined();
+    server.refuseNext("PATCH", "/repos/acme/app/issues/5", 500, "Server Error");
+    const edit = await run(r, "update-issue", { owner: "acme", repo: "app", number: 5, milestone: 1, idempotencyKey: "m-2" });
+    expect(edit.summary).toMatch(/edit outcome unknown/);
+    expect(effects(edit)).toBeUndefined();
+    // Nor is a failure after a write: a label createMissing created before the POST was refused.
+    server.refuseNext("POST", "/repos/acme/app/issues/5/labels", 422, "Validation Failed");
+    const partial = await run(r, "add-labels", { owner: "acme", repo: "app", number: 5, labels: ["triaged"], createMissing: true, idempotencyKey: "l-5" });
+    expect(partial.status).toBe("failed");
+    expect(server.labels).toContain("triaged");
+    expect(effects(partial)).toBeUndefined();
+    // Nor a write GitHub applied whose answer could not be read (a 200 with a body that is not JSON).
+    server.garbleNext("POST", "/repos/acme/app/issues/5/labels");
+    const garbledLabels = await run(r, "add-labels", { owner: "acme", repo: "app", number: 5, labels: ["p1"], idempotencyKey: "l-7" });
+    expect(garbledLabels.status).toBe("failed");
+    expect(server.issues[0]!.labels).toContain("p1");
+    expect(effects(garbledLabels)).toBeUndefined();
+    server.garbleNext("PATCH", "/repos/acme/app/issues/5");
+    const garbledEdit = await run(r, "update-issue", { owner: "acme", repo: "app", number: 5, title: "Renamed", idempotencyKey: "m-3" });
+    expect(garbledEdit.status).toBe("failed");
+    expect(server.issues[0]!.title).toBe("Renamed");
+    expect(effects(garbledEdit)).toBeUndefined();
+    // Nor a missing write credential: not the job's own result.
+    const noToken = await run(runner(server), "add-labels", { owner: "acme", repo: "app", number: 5, labels: ["p1"], idempotencyKey: "l-6" });
+    expect(noToken.status).toBe("failed");
+    expect(effects(noToken)).toBeUndefined();
+  });
+
   it("removes only labels that are present, from issues and pull requests", async () => {
     const server = await fake(seed());
     server.issues[0]!.labels = ["bug", "needs-fix", "p1"];
