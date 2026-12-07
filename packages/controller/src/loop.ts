@@ -3383,9 +3383,11 @@ function scopeViolation(
   // executor declared retryable, rerunning the job unchanged would repeat it.
   // A usage limit the agent hit after the violation is not what stopped the job either: scope recovery comes first.
   // Nor is a timeout: a session that wrote out of scope is not continued.
-  const { retryLimit: _declared, resetAt: _reset, ...kept } = result;
+  // Nor is the executor's word that its try changed nothing: it changed paths it may not.
+  const { retryLimit: _declared, resetAt: _reset, effects: _effects, ...kept } = result;
   void _declared;
   void _reset;
+  void _effects;
   const { failureKind, ...rest } = kept;
   const failure = failureKind === "quota" || failureKind === "timeout" ? {} : failureKind !== undefined ? { failureKind } : {};
   return { ...rest, ...failure, status: "failed", summary: boundText(`${violation}${reported}`) };
@@ -3510,7 +3512,9 @@ function applyDispatchResult(
       retryAfterMs: result.retryAfterMs,
       failureKind: result.failureKind,
       resetAt: result.resetAt,
+      effects: result.effects,
     });
+    const failureRef = next.evidence.at(-1)!.ref;
     next = keepCheckJob(next, evidenceBefore);
     // A run that failed outright (a quota stop, a crash) produced no result to
     // judge: its null output is the executor's failure, handled below, not a
@@ -3543,6 +3547,9 @@ function applyDispatchResult(
     const retried = scheduleExecutorRetry(unsettled, job, result, operationId, retryFlags);
     if (retried.state !== undefined) return retried.state;
     const rest = retried.cleared;
+    if (returnsFailure(state, job, result, args.supervisorWorkDispatch)) {
+      return returnFailure(rest, job, result, failureRef, retried.exhausted, args.canRecover);
+    }
     if (args.canRecover) {
       const executorId = job.executor?.id ?? job.kind;
       if (timedOut.declined !== undefined) {
@@ -3603,6 +3610,61 @@ function applyDispatchResult(
   const { pendingDispatch: _done, ...cleared } = next;
   void _done;
   return cleared;
+}
+
+/**
+ * §4, "A failure the graph handles": a job the graph dispatched with
+ * `onFailure: "return"` whose executor reported a definite failure (failed or
+ * conflict, no failure category, and its own declaration that the try changed
+ * nothing). The runner never declares `effects` for a failure it produced
+ * (a crash, a launch or confinement failure, an executor not served), and a
+ * scope violation drops it, so those still recover; so does any failure of
+ * a job dispatched in a recovery episode.
+ */
+function returnsFailure(state: DurableRunState, job: JobSpec, result: Awaited<ReturnType<Runner["runJob"]>>, supervisorWorkDispatch: boolean): boolean {
+  return (
+    job.onFailure === "return" &&
+    state.mode === "normal" &&
+    !supervisorWorkDispatch &&
+    (result.status === "failed" || result.status === "conflict") &&
+    result.failureKind === undefined &&
+    result.effects === "none"
+  );
+}
+
+/**
+ * Hand a definite failure back to the graph: its failure record (already the
+ * job's evidence) is marked `returned`, the operator sees the remedy, and the
+ * graph's next decision reads it like any result. Budgets were charged as for
+ * any settled job; the stage's own pacing still applies.
+ */
+function returnFailure(
+  state: DurableRunState,
+  job: JobSpec,
+  result: Awaited<ReturnType<Runner["runJob"]>>,
+  failureRef: string,
+  exhausted: string | undefined,
+  canRecover: boolean,
+): DurableRunState {
+  const executorId = job.executor?.id ?? job.kind;
+  let next: DurableRunState = {
+    ...state,
+    evidence: state.evidence.map((record) => {
+      if (record.ref !== failureRef) return record;
+      const payload = record.payload as { executorFailure: Record<string, unknown> };
+      return { ...record, payload: { ...payload, executorFailure: { ...payload.executorFailure, returned: true } } };
+    }),
+  };
+  next = recordRemedy(next, {
+    condition: `executor ${executorId} ${result.status}${exhausted !== undefined ? ` (${exhausted})` : ""}, a definite failure: the executor declared it changed nothing`,
+    remedy: "returned to the graph as the job's result (onFailure: return), no recovery episode",
+    detail: boundText(result.summary),
+  });
+  if (canRecover) {
+    const pacingMessage = stagePacingMessage(next, job);
+    if (pacingMessage !== undefined) return enterRecovery(next, "stalled", pacingMessage);
+  }
+  return next;
 }
 
 /** §4.6: per-stage dispatch count since its last receipt, kept whether the dispatch succeeded or failed. */

@@ -98,6 +98,13 @@ _Avoid_: Optional stage
 One bounded agent or command execution requested during normal operation or recovery.
 _Avoid_: Stage
 
+**Returned failure**:
+A definite failure (the executor declared its try changed nothing) of a job the graph
+dispatched with `onFailure: "return"`: recorded as the job's result and handed back
+to the graph instead of starting a recovery episode. An unknown outcome or an
+infrastructure failure is never returned.
+_Avoid_: Ignored failure
+
 **Job containment**:
 What makes everything a job started end when the job settles: a child cgroup of
 the hub launch's cgroup, or, without one, an environment marker the runner sweeps for.

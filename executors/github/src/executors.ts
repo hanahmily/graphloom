@@ -34,6 +34,13 @@ type JobOutput = {
   evidence?: { kind: "other"; payload: { github: Record<string, unknown> } }[];
   /** Wait the host should honor before running this executor again. */
   retryAfterMs?: number;
+  /**
+   * On a failure: `none` when the executor knows the try changed nothing on
+   * GitHub (a read's failure, or a write GitHub refused before anything was
+   * written), which makes the failure definite (JobSpec `onFailure`). Absent
+   * when a write's outcome is unknown or something was written.
+   */
+  effects?: "none";
 };
 
 interface RepoInput {
@@ -748,7 +755,9 @@ export const addLabels = defineExecutor<AddLabelsInput, JobOutput>({
       return input.labels.filter((l) => !have.has(l.toLowerCase()));
     };
 
-    return runWrite("add-labels", target, input.idempotencyKey, async () => {
+    // A failure before any write, or one GitHub refused outright, changed nothing: definite.
+    let wrote = false;
+    const addMissing = async (): Promise<JobOutput> => {
       const before = await githubRequest<RawIssue>(client, "GET", issuePath);
       const missing = missingFrom(labelNames(before.data));
       if (missing.length === 0) {
@@ -765,6 +774,7 @@ export const addLabels = defineExecutor<AddLabelsInput, JobOutput>({
             `label "${name}" does not exist in ${input.owner}/${input.repo}; set createMissing to create it`,
           );
         }
+        wrote = true;
         if (await createLabel(client, input, name)) createdLabels.push(name);
       }
       try {
@@ -776,7 +786,9 @@ export const addLabels = defineExecutor<AddLabelsInput, JobOutput>({
           rateLimit: res.rateLimit,
         });
       } catch (err) {
+        // GitHub refused the POST (a 4xx, a rate limit): the labels were not added.
         if (!isAmbiguous(err)) throw err;
+        wrote = true;
         const after = await githubRequest<RawIssue>(client, "GET", issuePath).catch(() => undefined);
         if (after && missingFrom(labelNames(after.data)).length === 0) {
           return updated(`label POST outcome confirmed by re-read of #${input.number}`, {
@@ -786,6 +798,16 @@ export const addLabels = defineExecutor<AddLabelsInput, JobOutput>({
         }
         return ambiguous(`label outcome unknown: ${errorText(err)}; retry re-reads #${input.number} before adding`);
       }
+    };
+
+    return runWrite("add-labels", target, input.idempotencyKey, async () => {
+      let out: JobOutput;
+      try {
+        out = await addMissing();
+      } catch (err) {
+        out = failure("add-labels", err);
+      }
+      return wrote ? out : definite(out);
     });
   },
 });
@@ -892,7 +914,9 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
     const guarded = (current: RawIssue): boolean =>
       input.expectedMilestone !== undefined && (current.milestone?.number ?? null) !== input.expectedMilestone;
 
-    return runWrite("update-issue", target, input.idempotencyKey, async () => {
+    // One PATCH: a failure before it, or one GitHub refused outright, changed nothing: definite.
+    let wrote = false;
+    const edit = async (): Promise<JobOutput> => {
       const before = await githubRequest<RawIssue>(client, "GET", issuePath);
       let changed = pending(before.data);
       const skipped = changed.includes("milestone") && guarded(before.data) ? ["milestone"] : [];
@@ -941,6 +965,7 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
         });
       } catch (err) {
         if (!isAmbiguous(err)) throw err;
+        wrote = true;
         const after = await githubRequest<RawIssue>(client, "GET", issuePath).catch(() => undefined);
         if (after && pending(after.data).filter((f) => !skipped.includes(f)).length === 0) {
           return updated(`edit outcome confirmed by re-read of #${input.number}`, {
@@ -951,6 +976,16 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
         }
         return ambiguous(`edit outcome unknown: ${errorText(err)}; retry re-reads #${input.number} before editing`);
       }
+    };
+
+    return runWrite("update-issue", target, input.idempotencyKey, async () => {
+      let out: JobOutput;
+      try {
+        out = await edit();
+      } catch (err) {
+        out = failure("update-issue", err);
+      }
+      return wrote ? out : definite(out);
     });
   },
 });
@@ -2037,7 +2072,8 @@ async function runRead(
       evidence: [evidence(operation, { query, retrievedAt, ...github })],
     };
   } catch (err) {
-    return failure(operation, err);
+    // A read changes nothing on GitHub, whatever went wrong.
+    return definite(failure(operation, err));
   }
 }
 
@@ -2094,6 +2130,11 @@ function ambiguous(summary: string): JobOutput {
 
 function failed(summary: string): JobOutput {
   return { status: "failed", summary };
+}
+
+/** A failure the executor knows changed nothing on GitHub (see JobOutput `effects`). */
+function definite(out: JobOutput): JobOutput {
+  return out.status === "ok" ? out : { ...out, effects: "none" };
 }
 
 function evidence(

@@ -672,6 +672,58 @@ path, supervisor-only nodes included, are never required
 ([topology §4.6](design-graph-topology.md#46-completion),
 [§6](design-graph-topology.md#6-operations)).
 
+### A failure the graph handles
+
+A job whose executor reports `failed` (or `conflict`) normally takes the
+controller's failure path: a retry the executor declared (`retryLimit`), then a
+recovery episode (`executor_failed`), or a stop when the run has no supervisor.
+Some jobs are best-effort: the graph has a settled answer to their failure, and
+recovering from it would only hold the run. A job says so with
+`JobSpec.onFailure: "return"` (the default is `"recover"`). The flag is a job-level
+contract; the controller reads no executor or plugin notion to apply it.
+
+Under `return`, a **definite** failure is handed back to the graph as the job's
+result instead of starting recovery. Definite means all of:
+
+- the executor itself reported `failed` or `conflict` and declared, in its result,
+  that the try changed nothing (`effects: "none"`, the field a usage-limit stop
+  already uses);
+- the failure has no category: not a timeout, a usage limit or a contract
+  violation;
+- the graph dispatched the job in normal mode (a job the supervisor dispatches in
+  a recovery episode recovers as before, flag or not).
+
+The controller records the failure exactly as it does today, the job's own
+evidence plus its `executorFailure` record (now with `effects` and `returned:
+true`), charges the job to the budgets as any settled job, records a remedy that
+names it ("returned to the graph"), and asks the graph for its next decision. The
+graph reads the failure from the evidence (`executorFailureOf`), as it reads any
+result; its validators recompute the node's requirement from the same records, so
+a requirement a node earns on a failed best-effort step (for example "described:
+the labels could not be added") is checkable from the failure record. A retry the
+executor declared still runs first, unchanged; its last try is judged by the same
+rule. The stage's pacing checks still apply.
+
+Everything else recovers, flag or not:
+
+- **An unknown outcome.** A write the executor could not settle (a 5xx, a dropped
+  connection, a re-read that does not confirm it) declares no `effects`, so it goes
+  to recovery, which reconciles it before anything retries. A flag never skips
+  reconciling an ambiguous effect. Neither does a try that wrote something before
+  it failed (`effects: "some"`).
+- **Infrastructure failures.** A failure the runner or controller produced rather
+  than the executor's domain result: the executor crashed, could not launch, timed
+  out, is not served, its effect is not granted, its confinement could not be set
+  up, or the job changed paths outside its write scope (the scope violation drops
+  any declaration). The runner never declares `effects` for a failure it
+  synthesizes. These are not the job's answer: recovery, or the operator, fixes
+  the environment.
+
+An executor that wants its failures returnable declares `effects: "none"` only
+where it knows nothing changed: every failure of a read, and a write that failed
+before writing or that the remote refused outright (the GitHub executors since
+executor-github 0.6.1, [executors](design-executors.md)).
+
 ## 5. Requirements, validators, and acceptance gates
 
 A gate is the admission rule for an outcome. Separate three records:
@@ -842,7 +894,10 @@ a separate integration rather than a Pi model setting. See the
 
 The controller starts recovery on an explicit yield, launch failure, timeout,
 malformed result, plugin-process failure, invalid decision, or unexplained failure
-stop. Negative domain results may first use a known correction in graph code.
+stop. A definite failure of a job the graph dispatched with `onFailure: "return"` is
+not a trigger: it goes back to the graph as the job's result
+([§4](#a-failure-the-graph-handles)).
+Negative domain results may first use a known correction in graph code.
 After two failed correction trials at the same unresolved stage, transfer to the
 supervisor before a further trial. Corrections identify their source attempt and
 unmet contract, so counting does not require parsing domain error strings.

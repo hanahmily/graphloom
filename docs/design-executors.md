@@ -233,6 +233,14 @@ How the package behaves:
   REST API has no conditional update, so an edit that lands between the
   executor's re-read and its PATCH can still be overwritten. The recorded prior
   values are the recovery path.
+- A failure that changed nothing on GitHub is declared definite (`effects: "none"`
+  in the result, 0.6.1), which a job with `onFailure: "return"` hands back to its
+  graph ([core design §4](design-typescript-core.md#a-failure-the-graph-handles)):
+  every read's failure, and an `add-labels` or `update-issue` that failed before
+  writing or whose write GitHub refused outright (a 4xx or a rate limit). A write
+  whose outcome is unknown (a 5xx or a dropped connection the re-read cannot settle),
+  one that wrote something before failing (a label `createMissing` created), and a
+  missing write credential carry no declaration, so they still go to recovery.
 - GitHub's validation details are passed through in failure summaries. Examples
   are reviewing your own pull request, an unknown milestone, or an inline comment
   on a line outside the diff.

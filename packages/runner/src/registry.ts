@@ -215,8 +215,9 @@ function resultFromOutput(
       failureKind === "quota" && typeof o.resetAt === "string" && Number.isFinite(Date.parse(o.resetAt))
         ? new Date(o.resetAt).toISOString()
         : undefined;
+    // The executor's own word on a failed try's effects: a quota stop's, or a definite failure's (`none`).
     const effects =
-      failureKind === "quota" && (o.effects === "none" || o.effects === "some" || o.effects === "unknown") ? o.effects : undefined;
+      resultStatus !== "ok" && (o.effects === "none" || o.effects === "some" || o.effects === "unknown") ? o.effects : undefined;
     return {
       status: resultStatus,
       summary: typeof o.summary === "string" ? o.summary : "executor completed",

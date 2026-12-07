@@ -60,6 +60,7 @@ Nothing about pull requests. pr-maintain uses only generic pieces:
 | `graphloom.github/update-pull-branch` | `executors/github`, the push package | GitHub's own branch update of a pull request, on the push grant (§13.4) |
 | `graphloom.github/list-check-suites` | `executors/github` | Read a commit's check suites (runs awaiting approval, §13.7) |
 | `github.pushTokenEnv` | runner config | The operator's grant of pushes (§9) |
+| `JobSpec.onFailure: "return"` | SDK, controller ([core §4](design-typescript-core.md#a-failure-the-graph-handles)) | A job's definite failure (the executor declared it changed nothing) comes back to the graph as its result instead of starting recovery; Describe's jobs use it (§13.3, since 0.2.1) |
 
 What a pull request is, when one needs maintenance, and how the graph picks its
 subjects all belong to the plugin. The plugin declares them as data, in its
@@ -518,6 +519,12 @@ evidence with its rule.
   files than the read returns (100) is never called documents-only.
 - **Never fails the run**: a failed classifier or label write is recorded and the node
   succeeds; `pr-triage` keeps skipping the pull request ("waiting for pr-maintain").
+  Describe's jobs carry `onFailure: "return"`
+  ([core design §4](design-typescript-core.md#a-failure-the-graph-handles)), so a
+  definite failure (a read that failed, a write GitHub refused) comes back to the
+  graph as the job's result instead of starting recovery, and a contributor-loop run
+  is not held by it. A write whose outcome is unknown still goes to recovery, which
+  reconciles it first.
 - Writes: the existing `add-labels` and `update-issue` (`milestone`), both idempotent,
   on the write token.
 
@@ -656,7 +663,7 @@ tree, the author loop's squash commit takes the head commit's author; 0.2.0 adds
 
 ### 13.9 How the first slice is built
 
-Where §13.1–§13.8 leave a choice, pr-maintain 0.2.0 does this:
+Where §13.1–§13.8 leave a choice, pr-maintain 0.2.0 does this (0.2.1 makes Describe's failures the graph's own, below):
 
 - **Profile.** `graphs["pr-maintain"]` takes, beside `when` and `loop`: `holds` (`stop`,
   the default, or `label`; `label` needs `loop.author`, the maintainer's login, whose pull
@@ -680,10 +687,17 @@ Where §13.1–§13.8 leave a choice, pr-maintain 0.2.0 does this:
   `milestone.default`, `list-milestones`; then `add-labels` (never `createMissing`) and
   `update-issue` with `milestone` and `expectedMilestone: null`, so a milestone somebody
   set after Inspect read the pull request is left alone (`skipped`). A choice and its rule are in the node's receipt reason
-  and the run's outcome. A read or write that fails is recorded and Describe goes on,
-  but a job whose executor reports `failed` still takes the controller's executor-failure
-  path first (a recovery episode, or a stop without a supervisor); once the run goes on,
-  Describe records it and does not try it again. The `described` outcome is part of the
+  and the run's outcome. Since 0.2.1 every Describe job (its four reads, `add-labels` and
+  `update-issue`) carries `onFailure: "return"`: a definite failure (every read's failure;
+  a write that failed before writing or that GitHub refused, such as a 403 or 422) is
+  handed back as the job's result, recorded in the reason ("the labels … could not be
+  added: …", "no milestone: the open milestones could not be read"), not tried again,
+  and Describe goes on to its route; the run ends with its normal outcome and the loop is
+  not held. A write whose outcome stayed unknown (a 5xx or a dropped connection the
+  executor's re-read does not settle), and a failure that is not the job's own (the
+  write credential missing, the executor not served), still take the controller's
+  failure path: a recovery episode that reconciles it, or a stop without a supervisor.
+  The `described` outcome is part of the
   cut but not reached in this slice: a run that is not documents-only goes on to Update,
   Approve or Hold.
 - **Update** checks the push grant in the run view before it dispatches anything, as
@@ -699,7 +713,12 @@ Where §13.1–§13.8 leave a choice, pr-maintain 0.2.0 does this:
   up to 5,000), and posts one
   comment unless one carries the marker `<!-- graphloom-pr-maintain-hold: <head12>
   <reason> -->` for this head and reason. A hold write that fails stops the run
-  (`pull request cannot be held`, retryable).
+  (`pull request cannot be held`, retryable). Hold's jobs are deliberately not
+  best-effort (no `onFailure: "return"`): the label and the comment are the hold. A run
+  that ended `held` without them would tell the loop the maintainer has the pull request
+  when nobody was told, and without the label the contributor listing would not stop
+  taking it; stopping keeps the failure in front of the operator, and a resume tries
+  again. Update and Approve keep the default too: their failures are not settled answers.
 - **The loop**: a documents-only pull request (every listed file matches `documents`, the
   listing holds all of them, and none is a rename, whose old path the listing does not
   name) is listed only for Describe's work, never for branch work; one with nothing to

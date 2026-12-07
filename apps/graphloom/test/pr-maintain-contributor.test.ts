@@ -60,6 +60,8 @@ interface Case {
   issues?: FakeIssue[];
   push?: boolean;
   labels?: string[];
+  /** Requests the fake GitHub refuses once each: method, path, status. */
+  refuse?: Array<[string, string, number]>;
 }
 
 async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ report: Awaited<ReturnType<ReturnType<typeof createController>["run"]>>; github: FakeGitHub }> {
@@ -83,6 +85,7 @@ async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ r
   if (existing === undefined) {
     scope.defer(() => github.close());
     github.pullFiles.set(7, (c.files ?? ["server/widget.go"]).map((filename) => ({ filename, additions: 1, deletions: 0 })));
+    for (const [method, path, status] of c.refuse ?? []) github.refuseNext(method, path, status);
   }
   const runner: Runner = createBuiltinExecutorRunner({
     packages: [
@@ -124,6 +127,30 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(state.evidence.some((e) => e.kind === "command" && (e.payload as { environment?: unknown }).environment === undefined)).toBe(false);
     // Writes went out on the write token, never the push token.
     expect(writes(github).every((r) => r.authorization === "Bearer write-token")).toBe(true);
+  }, 120_000);
+
+  it("records Describe's write GitHub refused (403, 422) and goes on: the run ends with its normal outcome, so the loop is not held", async () => {
+    const { report, github } = await run("prc-refused", { refuse: [["POST", "/repos/acme/widget/issues/7/labels", 403], ["PATCH", "/repos/acme/widget/issues/7", 422]] });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(report.outcome?.label).toBe("nothing-to-approve");
+    expect(report.blocker).toContain("the labels bug, area/server could not be added");
+    expect(report.blocker).toContain("the milestone 0.8.0 could not be set");
+    expect(pr(github).labels ?? []).toEqual([]);
+    expect(pr(github).milestone ?? null).toBeNull();
+    const state = await loadRunState(report.stateDir);
+    // No recovery episode: each failure came back to the graph as its job's result, once, and was not tried again.
+    expect(state.recoveryEpisodeId).toBeUndefined();
+    expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "approve"]);
+    const returned = state.evidence.flatMap((e) => (e.payload as { executorFailure?: { returned?: boolean } } | undefined)?.executorFailure ?? []);
+    expect(returned).toEqual([expect.objectContaining({ returned: true, effects: "none" }), expect.objectContaining({ returned: true, effects: "none" })]);
+    expect(writes(github).map((r) => r.method)).toEqual(["POST", "PATCH"]);
+  }, 120_000);
+
+  it("never returns a label write whose outcome is unknown (a 5xx the re-read does not settle): it takes the failure path, a stop without a supervisor", async () => {
+    const { report, github } = await run("prc-unknown", { refuse: [["POST", "/repos/acme/widget/issues/7/labels", 502]] });
+    expect(report.status).toBe("stopped");
+    expect(report.stopReason).toMatch(/^job failed: label outcome unknown/);
+    expect(pr(github).labels ?? []).toEqual([]);
   }, 120_000);
 
   it("never overwrites a person: a kind label and a milestone already set are kept, and nothing is written", async () => {

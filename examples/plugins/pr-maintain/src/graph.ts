@@ -512,7 +512,7 @@ function push(ctx: Context, pull: PullSnapshot): GraphDecision {
 function sendJob(view: RunView, job: NextJob): GraphDecision {
   return send(
     view,
-    { stageId: job.stageId, kind: "command", purpose: "diagnostic", readOnly: job.effect === "read", effect: job.effect, instruction: job.summary.charAt(0).toUpperCase() + job.summary.slice(1), executor: { id: job.executorId, version: "1" }, input: job.input },
+    { stageId: job.stageId, kind: "command", purpose: "diagnostic", readOnly: job.effect === "read", effect: job.effect, instruction: job.summary.charAt(0).toUpperCase() + job.summary.slice(1), executor: { id: job.executorId, version: "1" }, input: job.input, ...(job.onFailure !== undefined ? { onFailure: job.onFailure } : {}) },
     job.summary,
   );
 }
