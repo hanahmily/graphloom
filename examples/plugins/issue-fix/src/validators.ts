@@ -29,7 +29,7 @@ import { describeCoverage, isBlocking, reviewComplete } from "./ocr.js";
 import { recordedLeads } from "./review-aspects.js";
 import { triageOf, triageOverride } from "./triage.js";
 import { commandsFor, finalCommands, isTestPath, issueRef, parseProfile, requestedIssue, ProfileError, type Profile, type ProfileCommand } from "./profile.js";
-import { integratedBase, refreshes } from "./integrate.js";
+import { changelogSettledStep, integratedBase, refreshes } from "./integrate.js";
 
 const passed = (reason: string): ValidationResult => ({ status: "passed", reason });
 const failed = (reason: string): ValidationResult => ({ status: "failed", reason });
@@ -553,6 +553,30 @@ export const designRuling: Validator = profiled((input, profile) => {
 /** The out-edge of Arbitrate that fits a ruling: back to Fix to correct the change, or on to Review. */
 export const exitFor = (ruling: string): string => (ruling === "review-stands" ? `${ARBITRATE_STAGE} → ${FIX_STAGE}` : `${ARBITRATE_STAGE} → ${REVIEW_STAGE}`);
 
+/**
+ * Integrate's requirement with the profile's changelog (docs/design-issue-fix-graph.md, "The changelog after an
+ * integration"): the change sits on the base (`integratedBase`) and, when the profile names a changelog and Fix has not
+ * worked on the change since the latest move, the changelog's entries were checked after it. Without a config, as
+ * `integratedBase` alone.
+ */
+export const integratedWithChangelog: Validator = {
+  evaluate(input) {
+    const base = integratedBase.evaluate(input) as ValidationResult;
+    if (base.status !== "passed" || input.config === undefined) return base;
+    let profile: Profile;
+    try {
+      profile = parseProfile(input.config);
+    } catch (err) {
+      if (err instanceof ProfileError) return inconclusive(err.message);
+      throw err;
+    }
+    const s = changelogSettledStep([...(input.history ?? []), ...input.evidence], profile.changelog?.path, input.candidateDigest);
+    if (s === undefined || s.kind === "settled") return s?.kind === "settled" && s.wrote ? { ...base, reason: `${base.reason}; ${s.reason}` } : base;
+    if (s.kind === "failed") return failed(s.reason);
+    return inconclusive(`${profile.changelog!.path} was not checked after the integration: ${s.reason}`);
+  },
+};
+
 const VALIDATORS: Record<string, Validator> = {
   "triage-decision": triageDecisionValidator,
   "design-ruling": designRuling,
@@ -565,7 +589,7 @@ const VALIDATORS: Record<string, Validator> = {
   "open-code-review": codeReview,
   "final-checks": finalChecks,
   "bench-gates": benchGates,
-  "integrated-base": integratedBase,
+  "integrated-base": integratedWithChangelog,
 };
 
 /** A shipped validator; it reads the run's profile from `ValidationInput.config`. */

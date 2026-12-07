@@ -16,6 +16,7 @@ import { createChildPluginHost } from "@graphloom/plugin-host";
 import { commandBinding, commandExecutorPackage } from "@graphloom/executor-command";
 import { githubBinding, githubExecutorPackage } from "@graphloom/executor-github";
 import {
+  ISSUE_FIX_CHANGES,
   ISSUE_FIX_BUGGY as BUGGY,
   ISSUE_FIX_FIXED as FIXED,
   ISSUE_FIX_ISSUE as ISSUE,
@@ -388,6 +389,30 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
       // inspect shows where the base stands now.
       const inspected = await createController().inspect(report.stateDir, { stateRoot: env.stateRoot });
       expect(inspected.runBase?.commit).toBe(head);
+    }, 600_000);
+
+    it("merges a conflict only in the changelog itself, with no resolver, then checks and delivers both entries once (0.33.0)", async () => {
+      const env = await makeEnv();
+      const validators = plugin.validatorsFor(env.profile);
+      // The new base adds its own entry right where the fix adds one: git conflicts on CHANGES.md alone.
+      const theirs = ISSUE_FIX_CHANGES.replace("- Older fix.\n", "- Older fix.\n- Keep the scheduler's interval configurable.\n");
+      const { runner, resolvers } = withResolver(env, {});
+      const command = createBuiltinExecutorRunner({
+        packages: [
+          { manifest: commandExecutorPackage, ...commandBinding(commandOptions(env.agentConfig as RunnerConfig)) },
+          { manifest: githubExecutorPackage, ...githubBinding({ baseUrl: env.github.baseUrl, token: "fake" }) },
+        ],
+        fallback: runner,
+      });
+      const report = await createController().run({ taskPath: env.taskPath, plugin: landingUpstream(env, { "CHANGES.md": theirs }), validators, runner: command, stateRoot: env.stateRoot, runId: "bydb-integrate-changelog" });
+      expect(report.status, `${report.stopReason}: ${report.blocker}`).toBe("succeeded");
+      const state = await loadRunState(report.stateDir);
+      expect(refreshRecords(state)[0]).toMatchObject({ moved: true, conflicts: [{ path: "CHANGES.md" }] });
+      expect(resolvers).toEqual([]);
+      expect(state.evidence.some((e) => (e.payload as { command?: { id?: string } }).command?.id === "changelog-write")).toBe(true);
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: env.repo.path, encoding: "utf8" });
+      expect(git("show", `fix/${ISSUE}:CHANGES.md`)).toBe(theirs.replace("- Keep the scheduler's interval configurable.\n", "- Keep the scheduler's interval configurable.\n- Report scheduled actions that are still running as running, not timed out.\n"));
+      expect(git("rev-parse", `fix/${ISSUE}^`).trim()).toBe(state.runBase!.commit);
     }, 600_000);
 
     it("resolves a text conflict with the resolver, keeping both sides, then checks and delivers the result", async () => {

@@ -12,6 +12,8 @@
  *   `onFailure: "return"`, so a read or write that fails definitely comes back as the job's result, is recorded, and the
  *   node goes on. A write whose outcome is unknown still goes to recovery: it is reconciled, never guessed.
  * - **Update** (§13.4) has GitHub bring a behind branch up to date (`update-pull-branch`).
+ * - A conflicting pull request that changes the profile's changelog, with its head in this repository, goes to Integrate
+ *   (flow.ts), which merges a changelog-only conflict deterministically and pushes it; any other conflict holds.
  * - **Approve** (§13.7, first slice) approves nothing yet: runs awaiting approval hold the pull request.
  * - **Hold** writes `gl:needs-maintainer` and one comment naming the reason (one per head and reason, by a marker).
  */
@@ -84,7 +86,7 @@ export function branchState(p: PullSnapshot): { conflict: boolean; behind: boole
 // ---------------------------------------------------------------------------
 // Describe
 
-export type Route = "end" | "hold" | "update" | "approve";
+export type Route = "end" | "hold" | "update" | "approve" | "integrate";
 
 export interface DescribeChoice {
   /** What was chosen (a label, a milestone) or left alone, and by which rule. */
@@ -221,11 +223,21 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   let hold: HoldReason | undefined;
   if (documentsOnly) route = "end";
   else if (state.conflict) {
-    route = "hold";
-    hold = { id: "conflict", reason: `it conflicts with its base branch ${p.baseRef}, and GraphLoom's maintenance does not resolve conflicts in contributors' pull requests` };
+    // A conflict that may be the changelog's alone goes to Integrate (docs/design-pr-maintain.md §13.5): the profile names
+    // a changelog, the pull request changes it (its whole file list read), and its head is a branch of this repository,
+    // which the run can fetch (a fork's head cannot be fetched yet). Integrate holds any other conflict it finds.
+    const changelog = profile.fix.changelog?.path;
+    const touches = changelog !== undefined && files !== undefined && files.complete && files.paths.includes(changelog);
+    if (touches && !isFork(p)) route = "integrate";
+    else {
+      route = "hold";
+      hold = touches
+        ? { id: "conflict", reason: `it conflicts with its base branch ${p.baseRef}, and its head is in a fork, whose branch GraphLoom cannot fetch to merge its changelog yet` }
+        : { id: "conflict", reason: `it conflicts with its base branch ${p.baseRef}, and GraphLoom's maintenance does not resolve conflicts in contributors' pull requests` };
+    }
   } else if (state.behind && has(p.labels, REVIEW_PASSED_LABEL)) route = "update";
   else route = "approve";
-  const where = route === "end" ? "documents-only: nothing else to do" : route === "hold" ? "it conflicts with its base: hold" : route === "update" ? `behind ${p.baseRef} and about to merge (${REVIEW_PASSED_LABEL}): update its branch` : "no branch work due: on to Approve";
+  const where = route === "end" ? "documents-only: nothing else to do" : route === "hold" ? "it conflicts with its base: hold" : route === "integrate" ? `it conflicts with its base and changes the changelog ${profile.fix.changelog!.path}: on to Integrate, which merges a changelog-only conflict` : route === "update" ? `behind ${p.baseRef} and about to merge (${REVIEW_PASSED_LABEL}): update its branch` : "no branch work due: on to Approve";
   return {
     kind: "done",
     documentsOnly,

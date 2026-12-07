@@ -2,7 +2,8 @@
 
 Status: built in pr-maintain 0.1.0 (`examples/plugins/pr-maintain`), §1–§12.
 pr-maintain 0.2.0, which also prepares other authors' pull requests, is designed
-in §13; its first slice (§13.8, row 0.2.0) is built, the later slices are designed.
+in §13; its first slice (§13.8, row 0.2.0) is built in 0.2.0, the changelog slice
+(§13.5) in 0.3.0, and the later slices are designed.
 
 ## 1. Problem and scope
 
@@ -404,6 +405,9 @@ vendor them too:
   are named, and `resolutionAssignment`, which issue-fix's Integrate and pr-maintain
   both wrap with their own description of the change (a decision record, a pull
   request). issue-fix's assignment text is unchanged.
+- `changelog.ts` (since pr-maintain 0.3.0, issue-fix 0.33.0): the changelog merge,
+  its relocation of an entry a release stranded, its check, and the step both
+  Integrate nodes take (§13.5).
 
 ## 13. pr-maintain 0.2.0: other authors' pull requests (first slice built)
 
@@ -414,9 +418,10 @@ milestone, and its CI approval. It is the first stage of the PR triage design
 (§13.8, row 0.2.0) is built in pr-maintain 0.2.0: the whole cut, the `holds` switch,
 Describe from deterministic sources, documents-only, Hold, Update with
 `update-pull-branch`, Approve as a no-op or hold, and the `list-pull-states` extension.
-The later slices (the changelog, fork heads in a loop start, the classifier, approving)
-are designed and not built; §13.9 records how the first slice was built where this
-section leaves a choice.
+The changelog slice (§13.5) is built in pr-maintain 0.3.0. The later slices (fork
+heads in a loop start, the classifier, approving) are designed and not built; §13.9
+records how the first slice was built where this section leaves a choice, and §13.5
+how the changelog slice was.
 
 ### 13.1 Two loops, one switch
 
@@ -463,9 +468,12 @@ Edges:
 
 - `inspect → describe`.
 - `describe → integrate`: the pull request conflicts (author loop: or is behind and
-  due, §8), and it is not documents-only. In the contributor loop only a
-  changelog-only conflict goes here; any other conflict goes `describe → hold`
-  without touching the worktree.
+  due, §8), and it is not documents-only. In the contributor loop only a conflict
+  that may be the changelog's alone goes here: the profile names a changelog, the
+  pull request's file list (read whole) changes it, and its head is a branch of the
+  base repository, which the run can fetch (§13.5). Any other conflict goes
+  `describe → hold` without touching the worktree; Integrate holds a conflict it
+  finds is not the changelog's alone.
 - `describe → update`: contributor loop, behind, no conflict, and due (it carries
   `gl:review-passed`, §13.6).
 - `describe → approve`: no branch work is due or possible, and the pull request is
@@ -578,12 +586,12 @@ The node, in order, ends:
   through the maintainer's access) is checked with the real token on the scratch
   fork before the contributor loop is enabled.
 
-### 13.5 The changelog (a later slice)
+### 13.5 The changelog (built in 0.3.0)
 
 Two pull requests that each add a changelog line conflict on every merge, and a
 release on the base can leave a pull request's entry, after a clean text rebase,
-under a released version. Today the resolver has no changelog rule (its "keep both
-sides' intent" is prompt text) and pr-maintain does not read the profile's
+under a released version. Before this slice the resolver had no changelog rule (its
+"keep both sides' intent" is prompt text) and pr-maintain did not read the profile's
 `changelog`. The slice adds, for the profile's `changelog` with
 `rule: "first-release-section-entry"`:
 
@@ -599,6 +607,62 @@ sides' intent" is prompt text) and pr-maintain does not read the profile's
   job): every entry the pull request added and every entry the base added appear
   exactly once, inside the current first section. A failure is a correction in the
   author loop and a hold in the contributor loop.
+
+The merge and the check are the review kit's `changelog.ts`, shared with issue-fix's
+Integrate ([issue-fix design](design-issue-fix-graph.md#the-changelog-after-an-integration-0330)).
+How 0.3.0 builds them, where the paragraphs above leave a choice:
+
+- **What an entry is.** A top-level list item (`- `, `* `, `+ `, `1. `) with its
+  indented continuation lines, so a multi-line entry moves whole. The sides' entries
+  are what each side's diff of the changelog since the merge base adds: `pr-apply`
+  reports both diffs (`-U0`, at most 8,000 bytes each, with their whole sizes, so a
+  diff cut short is known).
+- **When the merge applies.** The pull request's diff only adds entries, `### `
+  headings and blank lines (a removed or rewritten line is an edit: both sides edited
+  one entry, and the merge does not apply), the diff is whole, the conflict markers
+  read (git's `merge-tree` writes the base's side first; a diff3 section is skipped),
+  the file has a `## ` section, and the first section holds only headings, entries and
+  blank lines. Otherwise it reports why and does not apply.
+- **What it writes.** The base's side of every conflict, then each of the pull
+  request's entries not already in the first section, after the last entry of the
+  subsection the pull request put it in (the `### ` heading above it in the pull
+  request's side). An entry both sides added is kept once; a duplicate of the pull
+  request's entry within the first section is dropped.
+- **A missing subsection** is created only when the file already uses that heading in
+  some section, or the pull request's diff adds it: the merge never invents a heading.
+  It goes before the first subsection that follows it in the order the pull request's
+  section has them, else at the end of the first section.
+- **The relocation is the same step.** With no conflict, the same placement runs on the
+  clean rebase: an entry the pull request added that is not in the current first
+  section but sits under a released one (the base released and opened a new first
+  section meanwhile) moves into the current first section, same subsection. Only the
+  pull request's own copy moves; an identical line in an older release is history and
+  stays.
+- **The write.** Plugin code computes the file; one command job of Integrate
+  (`changelog-write`, writing only the changelog) writes it, its bytes as base64 in the
+  job's arguments decoded by `base64 -d`. It runs no repository code and no git. A
+  changelog over 150,000 bytes is not merged (the job's input bound). The file is then
+  observed and must be exactly what was written.
+- **The check** reads the file as observed on the current change: every entry the pull
+  request added is in the current first section exactly once (one the base also added
+  is the base's); every entry the base added to its own first section appears there as
+  often as the base has it, nothing dropped or doubled. After a resolver resolved the
+  changelog (the merge did not apply, author loop), its resolution is checked the same
+  way.
+- **The author loop.** The merge runs before the resolver; a changelog-only conflict
+  runs no agent, and with other conflicts the resolver gets only the rest (its
+  assignment names only those files). A failed check stops the run `changelog check
+  fails on the rebased pull request`, final, with the evidence, as a failing check
+  does.
+- **The contributor loop.** Describe routes a conflict to Integrate only as §13.2 says;
+  forks hold until `refresh_base { ref }` (§13.8). Integrate fetches the head branch
+  (`refresh_base` with the head's `branch`, `rebase` false), moves the run onto the base
+  branch's head, carries the change over (`pr-apply`, git only, hooks off), and holds
+  when any other file conflicts, the merge does not apply, the check fails, or the head
+  cannot be rebased. Then Push, with no Check: `pr-compose` and `push-branch` with the
+  lease on the head the run read; without the push grant Push holds ("pushing not
+  enabled"), and a push GitHub refuses holds too. An outcome that stays unknown still
+  stops the run, retryable, as in the author loop.
 
 ### 13.6 The loop
 
@@ -651,7 +715,7 @@ failed condition holds, naming it. Its executors are `list-workflow-runs` (read)
 | Slice | Builds |
 |---|---|
 | 0.2.0 (built) | The whole cut (§13.2) with the `holds` switch (default `stop`, 0.1.0 unchanged); the contributor loop with Describe from deterministic sources only, documents-only, `hold`, `update` with `update-pull-branch`, and `approve` as a no-op or hold; the `list-pull-states` extension. Contributor branch work is `update` only: conflicts hold |
-| next | The changelog merge and check (§13.5), also for the author loop |
+| 0.3.0 (built) | The changelog merge and check (§13.5), also for the author loop: the review kit's `changelog.ts`, shared with issue-fix 0.33.0's Integrate |
 | next | `refresh_base { ref }` (any `refs/…` of the base's remote into a controller-owned tracking ref, no pull-request notion) and fork heads in a loop start: the changelog-only conflict of a fork, and the author loop's `task new`-free forks |
 | next | Describe's classifier (kind, area fallback, milestone pick) |
 | last | Approve with the trust policy (§13.7) |
@@ -729,6 +793,12 @@ Where §13.1–§13.8 leave a choice, pr-maintain 0.2.0 does this (0.2.1 makes D
 - **Squash authorship**: when `pr-compose` squashes several commits, the commit keeps the
   head commit's author and adds a `Co-authored-by:` trailer for every other distinct
   author (by e-mail) of the squashed commits.
+- **Tests** (the changelog slice): `test/changelog.test.ts` in the plugin covers the
+  merge, the relocation and the check, `test/scripts.test.ts` a real git conflict in a
+  changelog through `pr-apply`, the merge and the write; `pr-maintain-e2e.test.ts` runs
+  the author loop's changelog-only conflict and a release on the base, and
+  `pr-maintain-contributor.test.ts` the contributor loop's changelog-only conflict
+  (pushed), a code conflict and a fork (held), and a missing push grant (held).
 - **Tests**: `apps/graphloom/test/pr-maintain-contributor.test.ts` (group `pr-maintain`)
   runs the contributor loop through the real controller, the GitHub executors and the push
   package against the fake GitHub; `test/contributor.test.ts` and `test/loop.test.ts` in

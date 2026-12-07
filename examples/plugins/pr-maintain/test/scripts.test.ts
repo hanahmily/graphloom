@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { addedEntries, changelogWriteCommand, checkChangelog, settleChangelog } from "../src/kit/changelog.js";
 import { APPLY_SCRIPT, COMPOSE_SCRIPT, parseApply, parseCompose, parseStatus, STATUS_SCRIPT } from "../src/scripts.js";
 
 const dirs: string[] = [];
@@ -82,7 +83,7 @@ describe("the git scripts", () => {
     r.write({ "a.txt": "one\ntwo\nthree\nfour\n" });
     const base = r.commit("main: four");
     // Clean: both commits replay; the tree is the merge.
-    const applied = run(r.dir, APPLY_SCRIPT, "pr-apply", [base, head, "16000", "--", "_test.go"]);
+    const applied = run(r.dir, APPLY_SCRIPT, "pr-apply", [base, head, "16000", "", "--", "_test.go"]);
     expect(applied.code, applied.stderr).toBe(0);
     const a = parseApply(applied.report);
     expect(a).toMatchObject({ kind: "applied", incomingTotal: 1, prCommitTotal: 2, changedTotal: 2, conflictTotal: 0, conflicts: [], ignoredAdded: [] });
@@ -101,6 +102,37 @@ describe("the git scripts", () => {
     expect(parseCompose(run(r.dir, COMPOSE_SCRIPT, "pr-compose", [base, head, "2026-12-01T00:00:00Z", "pr-maintain/7", "Fix b"]).report)).toMatchObject({ commit: c.commit });
   });
 
+  it("pr-apply reports each side's diff of the changelog; the kit merges git's real conflict in it, and the write command writes it", () => {
+    const r = repo();
+    const changes = "# Changes\n\n## 0.9.0\n\n### Bugs\n\n- Old fix.\n\n## 0.8.0\n\n- Older.\n";
+    r.write({ "CHANGES.md": changes });
+    r.commit("init");
+    r.git("checkout", "-q", "-b", "fix");
+    r.write({ "CHANGES.md": changes.replace("- Old fix.\n", "- Old fix.\n- The change's fix,\n  over two lines.\n") });
+    const head = r.commit("fix: entry");
+    r.git("checkout", "-q", "main");
+    r.write({ "CHANGES.md": changes.replace("- Old fix.\n", "- Old fix.\n- The base's fix.\n") });
+    const base = r.commit("main: entry");
+    const a = parseApply(run(r.dir, APPLY_SCRIPT, "pr-apply", [base, head, "16000", "CHANGES.md", "--", "_test.go"]).report);
+    expect(a).toMatchObject({ kind: "applied", conflictTotal: 1, changelog: { oursComplete: true, theirsComplete: true } });
+    const report = a as Extract<typeof a, { kind: "applied" }>;
+    expect(addedEntries(report.changelog!.ours).entries.map((e) => e.key)).toEqual(["- The change's fix, over two lines."]);
+    expect(addedEntries(report.changelog!.theirs).entries.map((e) => e.key)).toEqual(["- The base's fix."]);
+    const left = readFileSync(path.join(r.dir, "CHANGES.md"), "utf8");
+    const merged = settleChangelog({ text: left, change: addedEntries(report.changelog!.ours), base: addedEntries(report.changelog!.theirs) });
+    expect(merged.kind).toBe("merged");
+    const want = changes.replace("- Old fix.\n", "- Old fix.\n- The base's fix.\n- The change's fix,\n  over two lines.\n");
+    expect((merged as { text: string }).text).toBe(want);
+    const write = changelogWriteCommand("CHANGES.md", want);
+    execFileSync(write.argv[0]!, write.argv.slice(1), { cwd: r.dir });
+    expect(readFileSync(path.join(r.dir, "CHANGES.md"), "utf8")).toBe(want);
+    expect(checkChangelog({ text: want, change: addedEntries(report.changelog!.ours), base: addedEntries(report.changelog!.theirs), baseline: left })).toMatchObject({ ok: true });
+    // Without a changelog path, no changelog line.
+    r.git("checkout", "-q", "--", ".");
+    r.git("reset", "-q", "--hard", base);
+    expect(parseApply(run(r.dir, APPLY_SCRIPT, "pr-apply", [base, head, "16000", "", "--", "_test.go"]).report)).not.toHaveProperty("changelog");
+  });
+
   it("pr-apply reports a file the change adds that the repository ignores (a force-added fixture), so it is never dropped silently", () => {
     const r = repo();
     r.write({ ".gitignore": "*.bin\n", "a.txt": "a\n" });
@@ -113,7 +145,7 @@ describe("the git scripts", () => {
     r.git("checkout", "-q", "main");
     r.write({ "a.txt": "a2\n" });
     const base = r.commit("main: a");
-    const a = parseApply(run(r.dir, APPLY_SCRIPT, "pr-apply", [base, head, "16000", "--", "_test.go"]).report);
+    const a = parseApply(run(r.dir, APPLY_SCRIPT, "pr-apply", [base, head, "16000", "", "--", "_test.go"]).report);
     expect(a).toMatchObject({ kind: "applied", ignoredAdded: ["fixture.bin"] });
   });
 
@@ -127,7 +159,7 @@ describe("the git scripts", () => {
     r.git("checkout", "-q", "main");
     r.write({ "a.txt": "one\nTWO (main)\nthree\n" });
     const base = r.commit("main: two");
-    const a = parseApply(run(r.dir, APPLY_SCRIPT, "pr-apply", [base, head, "16000", "--", "_test.go"]).report);
+    const a = parseApply(run(r.dir, APPLY_SCRIPT, "pr-apply", [base, head, "16000", "", "--", "_test.go"]).report);
     expect(a).toMatchObject({ kind: "applied", conflictTotal: 1, incoming: [{ commit: base, subject: "main: two" }], prCommits: [{ commit: head, subject: "fix: two" }] });
     const conflict = (a as Extract<typeof a, { kind: "applied" }>).conflicts[0]!;
     expect(conflict.path).toBe("a.txt");
@@ -161,7 +193,7 @@ describe("the git scripts", () => {
     r.git("checkout", "-q", "main");
     r.write({ "a.txt": "one\nTWO (main)\nthree\n" });
     const base = r.commit("main: two");
-    run(r.dir, APPLY_SCRIPT, "pr-apply", [base, head, "16000", "--", "_test.go"]);
+    run(r.dir, APPLY_SCRIPT, "pr-apply", [base, head, "16000", "", "--", "_test.go"]);
     writeFileSync(path.join(r.dir, "a.txt"), "one\nTWO (fix, main)\nthree\n");
     const c = parseCompose(run(r.dir, COMPOSE_SCRIPT, "pr-compose", [base, head, "2026-12-01T00:00:00Z", "pr-maintain/7", "Fix two"]).report);
     expect(c).toMatchObject({ kind: "composed", mode: "squashed", prCommits: 4 });

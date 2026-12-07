@@ -5,7 +5,7 @@ import type { EvidenceRecord } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
 import { approving, describing, holding, holdMarker, parseMaintainProfile, updating } from "../src/index.js";
 import type { PullSnapshot } from "../src/evidence.js";
-import { profileSet } from "./fixture.js";
+import { fixProfile, profileSet } from "./fixture.js";
 
 const HEAD = "a".repeat(40);
 const profile = parseMaintainProfile(profileSet({
@@ -108,6 +108,20 @@ describe("Describe from deterministic sources", () => {
     const set = { labels: ["bug"], milestone: { number: 9, title: "1.0.0" }, mergeableState: "behind" };
     expect(describing(ev, pull(set), profile)).toMatchObject({ kind: "done", route: "approve" });
     expect(describing(ev, pull({ ...set, labels: ["bug", "gl:review-passed"] }), profile)).toMatchObject({ kind: "done", route: "update" });
+  });
+
+  it("routes a conflict to Integrate only when it changes the profile's changelog and its head is in this repository; a fork or another conflict holds", () => {
+    const withChangelog = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" } }, fixProfile({ changelog: { path: "CHANGES.md", rule: "first-release-section-entry" } })));
+    const set = { labels: ["bug"], milestone: { number: 9, title: "1.0.0" }, mergeable: false, mergeableState: "dirty" };
+    const sameRepo = pull({ ...set, headRepository: "acme/widget" });
+    const touching = [...labels(...REPO_LABELS), ...files(["server/widget.go", "CHANGES.md"])];
+    expect(describing(touching, sameRepo, withChangelog)).toMatchObject({ kind: "done", route: "integrate", reason: expect.stringContaining("on to Integrate") });
+    // A fork's head cannot be fetched yet: it holds, saying so.
+    expect(describing(touching, pull(set), withChangelog)).toMatchObject({ kind: "done", route: "hold", hold: { id: "conflict", reason: expect.stringContaining("in a fork") } });
+    // A pull request that does not change the changelog cannot have a changelog-only conflict.
+    expect(describing([...labels(...REPO_LABELS), ...files(["server/widget.go"])], sameRepo, withChangelog)).toMatchObject({ kind: "done", route: "hold" });
+    // A profile without a changelog holds every conflict, as 0.2.x did.
+    expect(describing(touching, sameRepo, parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" } })))).toMatchObject({ kind: "done", route: "hold" });
   });
 });
 

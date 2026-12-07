@@ -233,6 +233,8 @@ import { cleanRun, codeReview, finalRun, implementerRecord, latestImplementerRec
 import { loopCandidates } from "./loop.js";
 import {
   baseMoves,
+  changelogAfterMove,
+  changelogSettledStep,
   hasConflictMarkers,
   incomingLines,
   integrationLine,
@@ -247,10 +249,11 @@ import {
   sourceName,
   type Refresh,
 } from "./integrate.js";
+import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.32.0";
+export const GRAPH_VERSION = "0.33.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -593,8 +596,8 @@ export function advanceFix(view: RunView): GraphDecision {
   // Arbitrate's work while the supervisor's side visit of it is open.
   if (topology?.sideVisit?.stageId === ARBITRATE_STAGE) return arbitrate(ctx, view, issue, state, topology.sideVisit.attempt);
   if (topology !== undefined && topology.path.length > 0) {
-    // An integration whose conflicts are not yet settled is Integrate's own work, before the checks run again.
-    if (integrating(view) && (refreshes(view.evidence).at(-1)?.payload.conflictTotal ?? 0) > 0) return work(INTEGRATE_STAGE);
+    // An integration whose conflicts or changelog are not yet settled is Integrate's own work, before the checks run again.
+    if (integrating(view) && ((refreshes(view.evidence).at(-1)?.payload.conflictTotal ?? 0) > 0 || changelogWork(ctx, view, state) !== undefined)) return work(INTEGRATE_STAGE);
     // The first live-path node that is open or lacks a receipt.
     const open = topology.path.find((v) => !accepted(v.stageId));
     if (open !== undefined) return work(open.stageId);
@@ -611,7 +614,7 @@ export function advanceFix(view: RunView): GraphDecision {
     return deliver(ctx, view, issue, state);
   }
   // A caller that shows no topology: the first graph-entered stage that is incomplete or open.
-  if (integrating(view) && (refreshes(view.evidence).at(-1)?.payload.conflictTotal ?? 0) > 0) return work(INTEGRATE_STAGE);
+  if (integrating(view) && ((refreshes(view.evidence).at(-1)?.payload.conflictTotal ?? 0) > 0 || changelogWork(ctx, view, state) !== undefined)) return work(INTEGRATE_STAGE);
   const stage = ctx.definition.stages.find((s) => s.entry !== "supervisor" && !accepted(s.id));
   if (stage === undefined) return deliver(ctx, view, issue, state);
   if (stage.id === REVIEW_STAGE) {
@@ -1845,6 +1848,8 @@ function integrate(ctx: Context, view: RunView, issue: number, state: FixPrivate
   const refresh = (why: string): GraphDecision =>
     withPrivate(refreshBase({ stageId: INTEGRATE_STAGE, rebase: moves < MAX_BASE_MOVES }, moves < MAX_BASE_MOVES ? why : `${why}; the base moved ${moves} times this run, so only report where it stands`), state);
   if (latest !== undefined && latest.payload.conflictTotal > 0) return resolveStep(ctx, view, issue, state, latest, refresh);
+  const changelog = changelogWork(ctx, view, state);
+  if (changelog !== undefined) return changelog;
   const current = all.filter((r) => r.record.candidateDigest === view.candidateDigest).at(-1);
   if (current === undefined) {
     return refresh(latest === undefined
@@ -1879,6 +1884,19 @@ function resolveStep(ctx: Context, view: RunView, issue: number, state: FixPriva
   if (r.conflictTotal > r.conflicts.length) {
     return integrationQuestion(view, move, `Carrying the change onto ${where} conflicts in ${r.conflictTotal} files, more than the ${r.conflicts.length} the graph hands a resolver. How should the change be integrated?`);
   }
+  // The changelog first (docs/design-issue-fix-graph.md, "The changelog after an integration"): a conflict in it that
+  // only adds entries on both sides is merged by the graph itself, and the resolver gets only the rest.
+  const clPath = profile.changelog?.path;
+  let rest = conflicted;
+  let clNote: string | undefined;
+  if (clPath !== undefined && conflicted.includes(clPath)) {
+    const s = changelogAfterMove(view.evidence, clPath, view.candidateDigest)?.step;
+    if (s?.kind === "observe" || s?.kind === "write") return changelogDecision(view, clPath, s, state);
+    if (s?.kind === "failed") return changelogFailed(ctx, view, state, move, s);
+    if (s?.kind === "settled") rest = conflicted.filter((p) => p !== clPath);
+    if (s?.kind === "not-applicable") clNote = s.reason;
+  }
+  if (rest.length === 0) return refresh(`${clPath}'s conflict is merged: refresh the base again so the change sits on its current head`);
   const resolvers = agentRuns(view.evidence.slice(move.index + 1), INTEGRATE_STAGE, "work");
   const last = resolvers.at(-1);
   // Fix took the conflict over (a reentry with it as the task, or the supervisor's after the operator answered): an
@@ -1897,9 +1915,10 @@ function resolveStep(ctx: Context, view: RunView, issue: number, state: FixPriva
       issue: issueRef(profile, issue),
       issueTitle: issueSnapshot(view.evidence, issue)?.issue.title ?? issueRef(profile, issue),
       record,
-      refresh: r,
+      refresh: rest.length === conflicted.length ? r : { ...r, conflicts: r.conflicts.filter((c) => rest.includes(c.path)), conflictTotal: r.conflictTotal - (conflicted.length - rest.length) },
       context: contextDocuments(view.evidence, profile),
       ...(retry !== undefined ? { retry } : {}),
+      ...(clNote !== undefined ? { changelog: clNote } : {}),
     });
     const job: JobSpec = {
       stageId: INTEGRATE_STAGE,
@@ -1907,12 +1926,12 @@ function resolveStep(ctx: Context, view: RunView, issue: number, state: FixPriva
       purpose: "work",
       instruction: "Resolve the conflicts of integrating the change",
       resultSchema: RESOLUTION_CONTRACT,
-      writeScope: conflicted,
+      writeScope: rest,
       executor: CODING_AGENT,
       input: { assignment, harness: profile.roles.implementer },
       ...agentClock(profile),
     };
-    return dispatchAgent(view, job, `resolve the conflicts of carrying the change onto ${where} (${conflicted.join(", ")})${retry !== undefined ? `, attempt ${resolvers.length + 1} of ${MAX_RESOLUTIONS}` : ""}`, state);
+    return dispatchAgent(view, job, `resolve the conflicts of carrying the change onto ${where} (${rest.join(", ")})${retry !== undefined ? `, attempt ${resolvers.length + 1} of ${MAX_RESOLUTIONS}` : ""}`, state);
   };
   if (last === undefined && !byFix) return resolver();
   // The conflicted files as they stand now: observed once per candidate, then read for markers.
@@ -1923,7 +1942,15 @@ function resolveStep(ctx: Context, view: RunView, issue: number, state: FixPriva
   // Settled only by someone who resolved it: a resolver that answered resolved, or Fix after it. A conflict without
   // markers (a modify/delete, a binary file) is never taken as resolved because nothing marks it.
   const settled = byFix || (answer !== undefined && !("problem" in answer) && answer.status === "resolved");
-  if (remaining.length === 0 && settled) return refresh("the integration's conflicts are resolved: refresh the base again so the change sits on its current head");
+  if (remaining.length === 0 && settled) {
+    // The resolver had the changelog too: its resolution is checked like the graph's own merge.
+    if (clNote !== undefined && !byFix) {
+      const s = changelogAfterMove(view.evidence, clPath, digest, true)?.step;
+      if (s?.kind === "observe") return changelogDecision(view, clPath!, s, state);
+      if (s?.kind === "failed") return changelogFailed(ctx, view, state, move, s);
+    }
+    return refresh("the integration's conflicts are resolved: refresh the base again so the change sits on its current head");
+  }
   const why = [
     ...(remaining.length > 0 ? [`${remaining.join(", ")} still hold${remaining.length === 1 ? "s" : ""} conflict markers`] : []),
     ...(answer !== undefined && "problem" in answer ? [answer.problem] : []),
@@ -1932,6 +1959,37 @@ function resolveStep(ctx: Context, view: RunView, issue: number, state: FixPriva
   const refs = [move.record.ref, ...(last !== undefined ? [last.record.ref] : [])];
   const reason = `carrying the change onto ${where} left conflicts in ${conflicted.join(", ")} that ${byFix ? "Fix" : `${MAX_RESOLUTIONS} resolver(s)`} did not settle (${why.join("; ")})`;
   return integrationReentry(ctx, view, state, reason, refs) ?? integrationQuestion(view, move, `${reason[0]!.toUpperCase()}${reason.slice(1)}, and Fix cannot be sent back again within the reentry cap and the corrections budget. How should the change be integrated?`, refs);
+}
+
+/**
+ * The changelog after an integration (docs/design-issue-fix-graph.md, "The changelog after an integration"), once the
+ * move's conflicts are settled, conflicted or not: observed as the move left it, its entries placed by the graph (moved
+ * into the current first section when a release on the base left them under a released one), and checked. Undefined
+ * when there is nothing to do here; a failed check sends Fix back with it as the task.
+ */
+function changelogWork(ctx: Context, view: RunView, state: FixPrivateState): GraphDecision | undefined {
+  const path = ctx.profile.changelog?.path;
+  if (path === undefined || !integrating(view)) return undefined;
+  const latest = refreshes(view.evidence).at(-1);
+  if (latest === undefined || latest.payload.conflictTotal > 0) return undefined;
+  const s = changelogSettledStep(view.evidence, path, view.candidateDigest);
+  if (s === undefined || s.kind === "settled" || s.kind === "not-applicable") return undefined;
+  if (s.kind === "failed") return changelogFailed(ctx, view, state, refreshes(view.evidence).filter((r) => r.payload.moved).at(-1)!, s);
+  return changelogDecision(view, path, s, state);
+}
+
+/** Observe the changelog, or write its deterministic merge (one command job of Integrate, writing only the changelog). */
+function changelogDecision(view: RunView, path: string, s: Extract<ChangelogStep, { kind: "observe" | "write" }>, state: FixPrivateState): GraphDecision {
+  if (s.kind === "observe") return withPrivate(observe({ paths: [path] }, s.reason), state);
+  const job: JobSpec = { stageId: INTEGRATE_STAGE, kind: "command", purpose: "work", readOnly: false, writeScope: [path], instruction: `Write ${path} as its deterministic merge`, input: { commands: [{ ...s.command, timeoutMs: 60_000 }] } };
+  if (view.budgets.jobs <= 0) return stop({ reason: "budgets exhausted", blocker: `no jobs left to write ${path}`, retryable: false }, `cannot write ${path}`, JSON.stringify(state));
+  return withPrivate(dispatch(job, s.reason), state);
+}
+
+/** The changelog's check fails on the integrated change: Fix is sent back with it as the task, within the reentry cap and the budget; past them, the operator is asked. */
+function changelogFailed(ctx: Context, view: RunView, state: FixPrivateState, move: Refresh, s: Extract<ChangelogStep, { kind: "failed" }>): GraphDecision {
+  const reason = `the changelog check fails on the change as integrated onto ${sourceName(move.payload)} at ${move.payload.base.slice(0, 12)}: ${s.reason}`;
+  return integrationReentry(ctx, view, state, reason, [move.record.ref, ...s.refs]) ?? integrationQuestion(view, move, `${reason[0]!.toUpperCase()}${reason.slice(1)}, and Fix cannot be sent back again within the reentry cap and the corrections budget. How should the changelog read?`, s.refs);
 }
 
 /** The operator decides an integration the graph cannot settle: a formal question the answer to which goes to the supervisor. */
@@ -1993,6 +2051,8 @@ function integrationFeedback(ctx: Context, view: RunView): string[] | undefined 
   if (markers.length === 0 && agentRuns(view.evidence.slice(lastMove.index + 1), FIX_STAGE, "work").length > 0) return undefined;
   const lines = [`Code review passed, and the run then carried your change onto ${sourceName(r)} at ${r.base.slice(0, 12)}, which other changes had moved on since your change was written (${r.incomingTotal} commit(s), newest first: ${incomingLines(r, 10).join("; ")}). Work on the change as it sits on the new base, keeping both your fix and what the new base changed:`];
   if (markers.length > 0) lines.push(`${markers.join(", ")} still hold${markers.length === 1 ? "s" : ""} conflict markers from carrying the change over; resolve them keeping both sides' intent (what the new base changed in each: ${r.conflicts.filter((c) => markers.includes(c.path)).map((c) => `${c.path}:\n${clip(c.theirs, 1_500)}`).join("\n")})`);
+  const changelog = changelogSettledStep(view.evidence, ctx.profile.changelog?.path, digest);
+  if (changelog?.kind === "failed") lines.push(`${changelog.reason}. Put each entry your change adds into the current (first) release section of ${ctx.profile.changelog!.path}, once, and keep every entry the new base added there.`);
   if (digest !== undefined) {
     const current = forIdentity(view.evidence, digest);
     const failing = evaluateFix(ctx, view, current, digest).filter((x) => x.result.status !== "passed");

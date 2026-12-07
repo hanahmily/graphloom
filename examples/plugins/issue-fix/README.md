@@ -217,6 +217,13 @@ A base that has not moved is one cheap refresh. `graphloom inspect <run>` shows
 request's test plan names the base it was checked on
 ([design](../../../docs/design-issue-fix-graph.md#integrate-0320)).
 
+Since 0.33.0 the profile's changelog is settled without an agent where it can be: a
+conflict in it where both sides only added entries is merged by the graph (both
+entries, once, in the current release section), so a changelog-only conflict runs no
+resolver, and an entry a release on the base left under the released version is moved
+into the new one. The changelog is checked after every move; a failed check sends Fix
+back with it ([design](../../../docs/design-issue-fix-graph.md#the-changelog-after-an-integration-0330)).
+
 ## Shared review profile and medium findings (0.23.0)
 
 A profile may carry `projectReview`, the project's review rules and documents,

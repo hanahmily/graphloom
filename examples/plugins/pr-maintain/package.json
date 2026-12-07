@@ -1,6 +1,6 @@
 {
   "name": "@graphloom/plugin-pr-maintain",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Keeps an open pull request current: rebases it onto its base branch's head, resolves conflicts, re-runs the issue-fix profile's checks and force-pushes with a lease; for other authors' pull requests, sets labels and milestone, has GitHub update a behind branch, and holds what it cannot do for the maintainer",
   "license": "Apache-2.0",
   "type": "module",
