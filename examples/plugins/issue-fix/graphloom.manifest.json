@@ -23,7 +23,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "819be748db1af9e6e222f7dff798bc4eb1258372fa8187ccce4701e518c600f9",
+    "sourceTree": "39f483ee050b7eaaeaac7605a90723b09dad9e5c8ed3c84f70177c60b39fcd82",
     "packageLock": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
     "files": {
       "package.json": "88020336768dce90df25c059d5330508e4b3d51a19e603110ce2ab107b40f1ca",
@@ -60,7 +60,7 @@
       "src/kit/bounds.ts": "22951122d81178bbb988d2f45837e0f0408a11100aa7fa66273ff19a48e77abb",
       "src/kit/briefing.ts": "50628794c7cf1a33975036ada92e80f76f99516f2f02ea1a4b8601ea22534d5f",
       "src/kit/cards.ts": "bd6c9eb38c9542d30ea6bfcc45985750316ec9c00cc62e65a4d5419cbe1921e3",
-      "src/kit/changelog.ts": "fd5ee0bffa20d61917bac79f1c38ccc0df5a361037ac68c05226c69fc4ca304d",
+      "src/kit/changelog.ts": "92ebbc6358682cffc8e6c512e5d795d39d2b71e79a1d154bc04346cc09f8e902",
       "src/kit/cites.ts": "aac861a7321fb094c1e6a199b1c53c34dddb98df29bc2e9812ca4d4ad6f28725",
       "src/kit/claimrecord.ts": "90c59b0282bd4632f588af77a3f51c669c2e9d2a13fc5f4ee6338651930dab08",
       "src/kit/claims.ts": "cf570c0ea188b7858cce87a6e43bcee302b061d595170341b5418758afdb2762",
@@ -162,7 +162,7 @@
       "tools/gometrics/testdata/gocyclo-expected.json": "9c6a7cc52edfce37fb13dec96efb4b8a789ff108b0a504b6571272b49049f6b8",
       "test/arbitrate.test.ts": "824d54a43ee975b0eb039f6dae3c6a6770fa0c4d491ed546bebf3ad3c1b6089e",
       "test/fit-assignment.test.ts": "fbf7f6103b4f42e3b3c124aa35c4ff30f4ad7ad68fa011766c92bf565ba9144e",
-      "test/issue-fix.test.ts": "0fca71d406fe723d08f51047b705c5f06bfb3fd87981bde73f44ba7996fd8eb5",
+      "test/issue-fix.test.ts": "fb8b87d78a35d6a67d1692f544227847f7c8043402c194234e6c22ef3474a94f",
       "test/issues.test.ts": "2002cb4156c8ee5902a90667735a5c506c9d1bb73733023e2b33f5b9ac06c82f",
       "test/kit-drift.test.ts": "a5288353181a83d1aed4e6b0adb330c4a8044f7e3ed7ae10d9a149a8210ef0b3",
       "test/loop.test.ts": "d7d40af35afd5c413c3d6597a5abb09bd0a509e83de0d6284d504202e26b8a52",

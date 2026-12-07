@@ -99,6 +99,14 @@ describe("settleChangelog: the deterministic merge", () => {
     expect((created as { text: string }).text).toBe(doc("## 0.10.0", "", "### Bugs", "", "- Change fix.", "", "## 0.9.0", "", "### Bugs", "", "## 0.8.0"));
   });
 
+  it("never moves the base's own entry that only shares a first line with the change's: the change's is inserted, the base's stays", () => {
+    // Both sides added "- Fix widget" with different continuations, and the base opened 2.0: git conflicts only the continuations.
+    const text = doc("## 2.0", "", "## 1.0", "", "- Existing.", "- Fix widget", conflict(["  for base."], ["  for change."]));
+    const change = addedEntries(adds("- Fix widget", "  for change."));
+    const r = settleChangelog({ text, change, base: addedEntries("@@ -1,0 +1,2 @@\n+## 2.0\n+\n@@ -3,0 +5,2 @@\n+- Fix widget\n+  for base.\n") });
+    expect(r).toMatchObject({ kind: "merged", text: doc("## 2.0", "", "- Fix widget", "  for change.", "", "## 1.0", "", "- Existing.", "- Fix widget", "  for base.") });
+  });
+
   it("is unchanged when the entry already sits in the first section", () => {
     const text = doc("## 0.9.0", "", "- Change fix.", "", "## 0.8.0");
     expect(settleChangelog({ text, change: addedEntries(adds("- Change fix.")) })).toMatchObject({ kind: "unchanged" });

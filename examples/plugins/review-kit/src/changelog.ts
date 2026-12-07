@@ -269,7 +269,10 @@ export function settleChangelog(args: { text: string; change: AddedEntries; base
     }
     const sec = changeSecs[own.section];
     const order = sec === undefined ? [] : body(v.change, sec.start, sec.end).subsections.map((s) => s.title);
-    const mapped = v.changeToBase[own.start] ?? -1;
+    // The change's copy is on the base's side only when every one of its lines is (outside every conflict), in order:
+    // an entry whose continuation conflicted shares its first line with another entry of the base's, which is not it.
+    const span = Array.from({ length: own.end - own.start }, (_, i) => v.changeToBase[own.start + i] ?? -1);
+    const mapped = span.every((at, i) => at >= 0 && at === span[0]! + i) ? span[0]! : -1;
     plans.push({ entry: { key: entry.key, lines: v.change.slice(own.start, own.end) }, ...(own.subsection !== undefined ? { subsection: own.subsection } : {}), order, ...(mapped >= 0 ? { copyAt: mapped } : {}) });
   }
 
@@ -298,11 +301,11 @@ export function settleChangelog(args: { text: string; change: AddedEntries; base
     // A copy outside the first section (a release on the base left it under a released version) moves.
     const copy = out.findIndex((l) => l.copyOf === p.entry.key);
     let moved: string | undefined;
-    if (copy >= 0 && copy >= first.end) {
+    const span = copy >= 0 ? allEntries(t).find((e) => e.start === copy) : undefined;
+    if (copy >= first.end && span !== undefined && span.key === p.entry.key) {
       const secs = sections(t);
       moved = t[secs.filter((s) => s.heading < copy).at(-1)!.heading]!.trim();
-      const span = allEntries(t).find((e) => e.start === copy);
-      out.splice(copy, span !== undefined ? span.end - span.start : p.entry.lines.length);
+      out.splice(copy, span.end - span.start);
       // No doubled blank line where it was.
       if (copy > 0 && copy < out.length && blank(out[copy - 1]!.text) && blank(out[copy]!.text)) out.splice(copy, 1);
     }

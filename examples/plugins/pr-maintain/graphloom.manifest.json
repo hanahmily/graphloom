@@ -22,7 +22,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "8745f63fb9d5e56a51a61e0dab0a55f16760b2bf3b10ed89a3a64fc44739c42a",
+    "sourceTree": "e75349c3178f053e8c97d1e8c531d3faa4046523d24b300e48494c0f9d6546c7",
     "packageLock": "90b63d9cf1ef71a883d9783e2295829dcb62faaaf809af563891de907e578730",
     "files": {
       "package.json": "9a90b09c1513e7efc3e2e3b4c948ad5131d6beb07473102ed01e1a8a2ce8a4df",
@@ -45,7 +45,7 @@
       "src/kit/bounds.ts": "22951122d81178bbb988d2f45837e0f0408a11100aa7fa66273ff19a48e77abb",
       "src/kit/briefing.ts": "50628794c7cf1a33975036ada92e80f76f99516f2f02ea1a4b8601ea22534d5f",
       "src/kit/cards.ts": "bd6c9eb38c9542d30ea6bfcc45985750316ec9c00cc62e65a4d5419cbe1921e3",
-      "src/kit/changelog.ts": "fd5ee0bffa20d61917bac79f1c38ccc0df5a361037ac68c05226c69fc4ca304d",
+      "src/kit/changelog.ts": "92ebbc6358682cffc8e6c512e5d795d39d2b71e79a1d154bc04346cc09f8e902",
       "src/kit/cites.ts": "aac861a7321fb094c1e6a199b1c53c34dddb98df29bc2e9812ca4d4ad6f28725",
       "src/kit/claimrecord.ts": "90c59b0282bd4632f588af77a3f51c669c2e9d2a13fc5f4ee6338651930dab08",
       "src/kit/claims.ts": "cf570c0ea188b7858cce87a6e43bcee302b061d595170341b5418758afdb2762",
@@ -133,7 +133,7 @@
       "tools/gometrics/testdata/corpus/basic.go": "85ef0acab8043f7693d7b013d1c79ae1cf4266552407cc0af448451740eaec08",
       "tools/gometrics/testdata/corpus/closures.go": "454bbc3416c0183cddbf9d17cbe27f46e58b3e871518dad8d7ee357a3020c29f",
       "tools/gometrics/testdata/gocyclo-expected.json": "9c6a7cc52edfce37fb13dec96efb4b8a789ff108b0a504b6571272b49049f6b8",
-      "test/changelog.test.ts": "b297f84f3d99de0a1ae8c5335e048e38acac2cce46391c8f5485459171a5e649",
+      "test/changelog.test.ts": "7619a815d2434fd5eb25dadb46ce2256322e79cd7c0dc681be40aa4bb7fe46c0",
       "test/contributor.test.ts": "e52a9ba81a4360efe610e7921ef935d65d20e92858ab5729d67b6bbe7804d627",
       "test/fixture.ts": "88f3c9a8c5d11f5e49f72babb2d61f2fa0c83511b0ca1db059927c0329015608",
       "test/kit-drift.test.ts": "5d40a8c0fa3783def0b0dfa03d373b59270c381f16bfdfa6ae9d6f34f3523844",

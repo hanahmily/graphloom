@@ -16,7 +16,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "46c877e78cac9ed740c26288a631356883b4ce6cba84ce4801096486ec83c8e7",
+    "sourceTree": "f1282e68799dd959d1ca3b88ff2ecbd9c8ad1aecdeb348cb7b699b78f39b7da3",
     "packageLock": "1123e4e7d6011e4d012ec8a7d176b90952dd9efc98c832e27e3c856aad263108",
     "files": {
       "package.json": "a86ede31a7f22b9f7fa91a32e115f8ffbadf2c10bc6649ecc49e38e5e39d4865",
@@ -74,7 +74,7 @@
       "src/kit/bounds.ts": "22951122d81178bbb988d2f45837e0f0408a11100aa7fa66273ff19a48e77abb",
       "src/kit/briefing.ts": "50628794c7cf1a33975036ada92e80f76f99516f2f02ea1a4b8601ea22534d5f",
       "src/kit/cards.ts": "bd6c9eb38c9542d30ea6bfcc45985750316ec9c00cc62e65a4d5419cbe1921e3",
-      "src/kit/changelog.ts": "fd5ee0bffa20d61917bac79f1c38ccc0df5a361037ac68c05226c69fc4ca304d",
+      "src/kit/changelog.ts": "92ebbc6358682cffc8e6c512e5d795d39d2b71e79a1d154bc04346cc09f8e902",
       "src/kit/cites.ts": "aac861a7321fb094c1e6a199b1c53c34dddb98df29bc2e9812ca4d4ad6f28725",
       "src/kit/claimrecord.ts": "90c59b0282bd4632f588af77a3f51c669c2e9d2a13fc5f4ee6338651930dab08",
       "src/kit/claims.ts": "cf570c0ea188b7858cce87a6e43bcee302b061d595170341b5418758afdb2762",
