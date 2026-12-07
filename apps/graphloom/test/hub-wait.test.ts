@@ -260,6 +260,33 @@ describe("loop events on a real hub", () => {
     await h.tick();
     expect((await h.all()).filter((event) => event.type === "loop.blocked")).toHaveLength(2);
   });
+
+  it("acknowledges by id the loop.blocked events the inbox lists, however the shell passed the ids, and still reports an unknown id", async () => {
+    const h = await loopHub();
+    const original = await readFile(h.manifest, "utf8");
+    // A loop blocked three times (each after a tick that was not): three open loop.blocked events.
+    for (const version of ["1.0.1", "1.0.2", "1.0.3"]) {
+      await writeFile(h.manifest, original.replace("1.0.0", version));
+      await h.tick();
+      await writeFile(h.manifest, original);
+      await h.tick();
+    }
+    const blocked = async () => (await hubRequest<HubInboxReply>("GET", "/v1/inbox?loop=nightly", undefined, h.socket)).events.filter((event) => event.type === "loop.blocked");
+    const listed = (await blocked()).map((event) => event.id);
+    expect(listed).toHaveLength(3);
+    const cli = async (...args: string[]) => {
+      const printed: string[] = [];
+      const log = console.log;
+      console.log = (line: string) => { printed.push(line); };
+      try { return { code: await hubCommand(["inbox", ...args, "--socket", h.socket]), printed }; } finally { console.log = log; }
+    };
+    // zsh passes an unquoted `$ids` (the inbox's ids joined by spaces) as one argument.
+    expect(await cli("--ack", `${listed[0]} ${listed[1]} `)).toEqual({ code: 0, printed: [`acknowledged 2: ${listed[0]} ${listed[1]}`] });
+    // A bare sequence number names its event; an id never recorded is still reported, and exits 1.
+    expect(await cli("--ack", listed[2]!.slice(1), "e999999")).toEqual({ code: 1, printed: [`acknowledged 1: ${listed[2]}`, "unknown (never recorded, or dropped by retention): e999999"] });
+    expect(await blocked()).toEqual([]);
+    await expect(cli("--ack", " , ")).rejects.toThrow(/at least one event id/);
+  });
 });
 
 /** `hub wait` against a socket, its output captured, its cursors in a temporary directory. */
