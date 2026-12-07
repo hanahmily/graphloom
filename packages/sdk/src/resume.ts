@@ -21,7 +21,7 @@ export interface ExecutorFailureEvidence {
   summary: string;
   /** The failed job's purpose (`JobSpec.purpose`), when the controller recorded it. */
   purpose?: string;
-  /** The executor's own declaration of the failed try's effects; `none`: it changed nothing. */
+  /** The executor's own declaration of the failed try's effects (`none`: it changed nothing), `unknown` when it declared none; absent in records from before it was kept. */
   effects?: "none" | "some" | "unknown";
   /**
    * True when the failure was handed back to the graph as the job's result

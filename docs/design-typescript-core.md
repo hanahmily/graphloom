@@ -694,8 +694,9 @@ result instead of starting recovery. Definite means all of:
   a recovery episode recovers as before, flag or not).
 
 The controller records the failure exactly as it does today, the job's own
-evidence plus its `executorFailure` record (now with `effects` and `returned:
-true`), charges the job to the budgets as any settled job, records a remedy that
+evidence plus its `executorFailure` record, which now always carries `effects` (the
+executor's declaration, `unknown` when it made none, so every executor's failure
+has the same record) and here `returned: true`, charges the job to the budgets as any settled job, records a remedy that
 names it ("returned to the graph"), and asks the graph for its next decision. The
 graph reads the failure from the evidence (`executorFailureOf`), as it reads any
 result; its validators recompute the node's requirement from the same records, so

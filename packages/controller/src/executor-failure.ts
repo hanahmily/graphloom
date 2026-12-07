@@ -25,7 +25,7 @@ export interface ExecutorFailure {
   failureKind?: string | undefined;
   /** With `failureKind: "quota"`: when the allowance renews. */
   resetAt?: string | undefined;
-  /** The executor's own declaration of the failed try's effects (`none`: it changed nothing). */
+  /** The executor's own declaration of the failed try's effects (`none`: it changed nothing); recorded as `unknown` when it declared none. */
   effects?: "none" | "some" | "unknown" | undefined;
 }
 
@@ -53,7 +53,8 @@ export function recordExecutorFailure(state: DurableRunState, failure: ExecutorF
         ...(retryAt !== undefined ? { retryAfterMs, retryAt } : {}),
         ...(failure.failureKind !== undefined ? { failureKind: failure.failureKind } : {}),
         ...(failure.resetAt !== undefined ? { resetAt: failure.resetAt } : {}),
-        ...(failure.effects !== undefined ? { effects: failure.effects } : {}),
+        // Always present, so every executor's failure has the same record: what the executor declared, else unknown.
+        effects: failure.effects ?? "unknown",
       },
       producer: failure.producer,
     },
