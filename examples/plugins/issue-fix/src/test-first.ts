@@ -125,6 +125,52 @@ export function greenRun(evidence: EvidenceRecord[], profile: Profile, t: Findin
     .at(-1);
 }
 
+/** The runner's argv for a finding's regression test. */
+export const findingTestArgv = (profile: Profile, t: Pick<FindingTest, "path" | "name">): string[] => profile.runner.argv(proofTestRef(profile, t));
+
+/**
+ * The argv of an approved version's failing half: the runner's, through `sh` with the finding as the shell's `$0`, so
+ * the run names the finding whose fix it reverted (two findings may share a test file, and only that finding's patch
+ * proves its own approval).
+ */
+export const pinRedArgv = (profile: Profile, t: Pick<FindingTest, "path" | "name">, finding: string): string[] => ["sh", "-c", '"$@"', `graphloom-pin-${finding}`, ...findingTestArgv(profile, t)];
+
+/**
+ * A finding-test run in a checkout of the change with a revert patch applied and nothing added: the failing half of
+ * an operator-approved version of a pinned regression test (pin-conflict.ts), whose file is the change's own.
+ */
+export function pinRedRun(record: EvidenceRecord): CommandRun | undefined {
+  const run = commandRuns([record], COMMAND.findingTest)[0];
+  if (run === undefined || record.candidateDigest === undefined) return undefined;
+  const c = run.checkout;
+  return c?.from === "candidate" && c.phase === "run" && c.reverted === true && (c.written ?? []).length === 0 ? run : undefined;
+}
+
+/**
+ * Why an approved version of a pinned test (its file's `bytes` on the run's candidate) is not proven by `run`, or
+ * undefined: the version differs from the pinned bytes, the revert patch touched no test file, and the test failed by
+ * assertion with the finding's fix reverted.
+ */
+export function pinRedProblem(profile: Profile, t: FindingTest, finding: string, bytes: string, run: CommandRun): string | undefined {
+  if (checkoutWriteDigest(bytes) === checkoutWriteDigest(t.content)) return `the change's version of ${t.path} is still the pinned one; there is no other version to take`;
+  const tests = (run.checkout?.revertedPaths ?? []).filter((p) => isTestPath(profile, p));
+  if (tests.length > 0) return `the revert patch for ${finding} touches test file(s) ${tests.join(", ")}; it must undo only the fix in production code`;
+  return proofProblem(profile, { ...t, expect: "fail" }, run, { what: "regression test", on: `the change with ${finding}'s fix reverted` });
+}
+
+/** The failing half of an approved version of finding `finding`'s (`F<n>`) test: the runner on it in a prepared checkout of the change with that finding's fix reverted. */
+export function pinRedJob(profile: Profile, t: FindingTest, finding: string, revertPatch: string): JobSpec {
+  return {
+    stageId: FIX_STAGE,
+    kind: "command",
+    purpose: "check",
+    readOnly: true,
+    instruction: `Regression test ${t.name} with ${finding}'s fix reverted`,
+    checkout: { from: "candidate", revertPatch },
+    input: { commands: [{ id: COMMAND.findingTest, argv: pinRedArgv(profile, t, finding), timeoutMs: profile.regressionTimeoutMs }] },
+  };
+}
+
 /** Why the failing half does not hold, or undefined when the test failed by assertion on the reviewed change. */
 export const redProblem = (profile: Profile, t: FindingTest, run: CommandRun | undefined): string | undefined =>
   proofProblem(profile, { ...t, expect: "fail" }, run, { what: "regression test", on: "the reviewed change with only the test added" });

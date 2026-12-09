@@ -52,6 +52,13 @@ export interface DecisionRecord {
    * test file itself.
    */
   revertPatch?: string;
+  /**
+   * For each finding whose pinned regression test the operator approved replacing with the change's version
+   * (the `regression-test` approval, since 0.34.0): a unified diff that, applied in reverse to the full candidate,
+   * undoes only that finding's fix in production code, never a test file. The graph runs the test with it reverted,
+   * where the change's version must fail by assertion before the pin moves to it.
+   */
+  pinReverts?: Array<{ finding: string; patch: string }>;
   /** What the implementer ran itself before returning ready, as "command: result" lines; the graph does not trust it. */
   selfChecks?: string[];
   /**
@@ -127,6 +134,10 @@ export const DECISION_RECORD_SCHEMA = JSON.stringify({
     needsE2E: { type: "boolean" },
     draftComment: { type: "string" },
     revertPatch: { type: "string" },
+    pinReverts: {
+      type: "array",
+      items: { type: "object", properties: { finding: { type: "string" }, patch: { type: "string" } }, required: ["finding", "patch"] },
+    },
     selfChecks: strings,
     acceptance: {
       type: "array",

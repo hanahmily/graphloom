@@ -120,6 +120,11 @@ pinned regression test with the change's file through the formatter, checks ever
 proof test against the rules, and runs every test whose name matches `names`
 through the wrapper with the regression runner's argv appended
 ([formatting, testing rules and pinned tests](../../../docs/design-issue-fix-graph.md#formatting-testing-rules-and-pinned-tests-0300)).
+A pinned test the change cannot keep stops for the `regression-test` approval
+(`--input finding=I2,I9` names several); since 0.34.0 an approved finding's pin
+moves to the change's version only once it fails by assertion with the finding's
+fix reverted (the implementer's `pinReverts` patch) and passes on the change
+([an approval moves the pin to a proven version](../../../docs/design-issue-fix-graph.md#an-approval-moves-the-pin-to-a-proven-version-0340)).
 
 A repository whose tests need more than one runner (since 0.31.0) lists them in
 `regression.runners` instead of `regression.runner`, each selected by the test's

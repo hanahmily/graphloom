@@ -286,6 +286,16 @@ export function latestRevertFailure(evidence: EvidenceRecord[], digest: string |
   return undefined;
 }
 
+/** Git's message for the latest report, bound to `digest`, that exactly `patch` did not apply to the candidate, or undefined. */
+export function revertFailureOf(evidence: EvidenceRecord[], digest: string, patch: string): string | undefined {
+  for (const record of [...evidence].reverse()) {
+    if (record.candidateDigest !== digest) continue;
+    const checkout = object(object(record.payload)?.checkout) as CheckoutRecord | undefined;
+    if (checkout?.revertError !== undefined && checkout.revertPatch === patch) return checkout.revertError;
+  }
+  return undefined;
+}
+
 /**
  * The latest run of `id` in the same checkout as `run`: the same candidate
  * digest and checkout base. A profile's checks may run as more than one job

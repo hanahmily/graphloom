@@ -89,6 +89,7 @@ import {
   latestCheckoutRun,
   latestFile,
   latestRevertFailure,
+  revertFailureOf,
   latestRevertedCheckoutRun,
   outputTail,
   sameCheckoutJob,
@@ -201,6 +202,7 @@ import { finalSections } from "./final.js";
 import { arbitration, judgeArbiterRun, type Arbitration } from "./arbitration.js";
 import { VERIFICATION_CONTRACT } from "./review-common.js";
 import {
+  asFindingId,
   deferredSectionLines,
   describeRuling,
   designPointCommand,
@@ -221,6 +223,7 @@ import {
   findingTestJob,
   greenRun,
   parseReproduction,
+  pinRedJob,
   regressionState,
   REPRODUCTION_CONTRACT,
   REPRODUCTION_SCHEMA,
@@ -253,7 +256,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.33.0";
+export const GRAPH_VERSION = "0.34.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -457,9 +460,9 @@ export function definitionFor(profile: Profile): GraphDefinition {
       {
         id: REGRESSION_TEST_APPROVAL,
         stageId: FIX_STAGE,
-        description: "Take the change's version of a pinned regression test the change cannot keep together with the repository's checks (decline: keep the pinned bytes)",
+        description: "Take the change's version of a pinned regression test the change cannot keep together with the repository's checks, once it fails by assertion with the finding's fix reverted and passes with it (decline: keep the pinned bytes)",
         inputs: [
-          { name: "finding", pattern: "[FI][0-9]+", required: true, description: "The finding whose regression test the blocker names (F<n> or I<n>)" },
+          { name: "finding", pattern: "[FI][0-9]+(,[FI][0-9]+)*", required: true, description: "The finding(s) whose regression test the blocker names (F<n> or I<n>), several separated by commas" },
           { name: "note", description: "Why, in a sentence or two; the implementer and the pull request are told" },
         ],
       },
@@ -1160,18 +1163,21 @@ function regressionStep(
     return withPrivate(dispatch(formatJob(profile, FIX_STAGE, toFormat.t.path, content), `format ${issueIdOf(toFormat.f.id)}'s regression test ${toFormat.t.path} (${content === toFormat.t.content ? "as pinned" : "as the change has it"}) with the repository's formatter, to compare them`), state);
   }
   const toRun = states.find((x) => x.s.kind === "run");
+  // A file the operator approved replacing is proven before its pin moves: it must fail with the finding's fix reverted.
+  const proving = states.filter((x) => x.f.reproduction!.pending !== undefined && x.s.kind === "problem" && (x.s as { differs?: boolean }).differs === true);
   // A check job that failed since the implementer's last run (a checkout that could not be prepared) is not retried here.
   const failures = view.evidence.slice(lastWork(view) + 1).flatMap((e) => {
     const failure = executorFailureOf(e);
     return failure !== undefined && failure.stageId === FIX_STAGE && failure.purpose === "check" && !isStaleFailure(e, view) ? [{ e, failure }] : [];
   });
-  if (toRun !== undefined && failures.length > 0) {
+  if ((toRun !== undefined || proving.length > 0) && failures.length > 0) {
     return supervise(
       { reason: `a behavioral finding's regression test could not run on the current change: ${failures.map((x) => clip(x.failure.summary, 300)).join("; ")}`, evidenceRefs: failures.map((x) => x.e.ref).slice(-3) },
       "escalate a regression test that could not run on the current change",
       JSON.stringify(state),
     );
   }
+  if (proving.length > 0) return pinProofStep(ctx, view, issue, state, record, digest, proving.map((x) => x.f), implementer);
   if (toRun !== undefined) {
     return withPrivate(dispatch(findingTestJob(profile, toRun.t, false), `run ${issueIdOf(toRun.f.id)}'s regression test ${toRun.t.name} on the current change: it must pass`), state);
   }
@@ -2380,15 +2386,17 @@ function pinConflictStep(
   const decided = pinDecisionAfter(view.evidence, indexOf(view, implemented.record));
   if (decided !== undefined) {
     if (decided.decision === "approve") {
-      const f = pinned.find((x) => x.id === decided.finding);
-      if (f === undefined || f.reproduction?.approved?.ref !== decided.record.ref) {
-        const named = decided.finding !== undefined ? issueIdOf(decided.finding) : "no finding";
-        return pinStop(view, pinned, `the operator's ${REGRESSION_TEST_APPROVAL} approval names ${named}, which is not a pinned regression test whose file the graph observed (pinned: ${pinned.map((x) => issueIdOf(x.id)).join(", ")})`, undefined, [decided.record.ref]);
+      const approved = pinned.filter((f) => decided.findings.includes(f.id) && (f.reproduction?.pending?.ref === decided.record.ref || f.reproduction?.approved?.ref === decided.record.ref));
+      const unknown = decided.findings.filter((id) => !approved.some((f) => f.id === id));
+      if (approved.length === 0 || unknown.length > 0) {
+        const named = decided.findings.length > 0 ? decided.findings.map(issueIdOf).join(", ") : "no finding";
+        const not = unknown.length > 0 ? unknown.map(issueIdOf).join(", ") : named;
+        return pinStop(view, pinned, `the operator's ${REGRESSION_TEST_APPROVAL} approval names ${named}; not a pinned regression test: ${not} (pinned: ${pinned.map((x) => issueIdOf(x.id)).join(", ")})`, undefined, [decided.record.ref]);
       }
-      // Approved and already ready: the checks below take the approved bytes.
+      // Approved and already ready: the checks below prove the change's version before the pin moves to it.
       if (record.status === "ready") return undefined;
-      const feedback = [`The operator (${decided.operator}) approved your version of ${f.reproduction!.test.path} as ${issueIdOf(f.id)}'s regression test${decided.note !== undefined ? `: ${decided.note}` : ""}. Keep that file as it is now; it must still pass. Finish the change and return status ready.`];
-      return implementer(implementJob(ctx, view, issue, record, feedback), `continue the implementation with the operator's approval of ${issueIdOf(f.id)}'s regression test`, state);
+      const feedback = [`The operator (${decided.operator}) approved replacing the pinned regression test(s) ${approved.map((f) => `${issueIdOf(f.id)} (${f.reproduction!.test.path})`).join(", ")} with your version${decided.note !== undefined ? `: ${decided.note}` : "."}`, ...pinProofAsk(approved)];
+      return implementer(implementJob(ctx, view, issue, record, feedback), `continue the implementation with the operator's approval of ${approved.map((f) => issueIdOf(f.id)).join(", ")}'s regression test(s)`, state);
     }
     const feedback = [
       `The operator (${decided.operator}) keeps the pinned regression test(s) ${pinned.map((f) => `${issueIdOf(f.id)} (${f.reproduction!.test.path})`).join(", ")} as pinned${decided.reason !== undefined ? `: ${decided.reason}` : "."} Keep their tokens and values, satisfy the repository's checks as the operator says, and return status ready.`,
@@ -2406,6 +2414,73 @@ function pinConflictStep(
   return pinStop(view, named, "the implementer cannot keep the pinned regression test(s) together with the repository's checks", question, [implemented.record.ref]);
 }
 
+/** Most implementer runs after a `regression-test` approval that may be asked for its revert patches before the graph stops again. */
+const MAX_PIN_PROOF_ASKS = 2;
+
+/** What the implementer is asked for when the operator approved its version of pinned tests: the patches that undo each finding's fix. */
+function pinProofAsk(findings: Finding[], why: string[] = []): string[] {
+  const ids = findings.map((f) => issueIdOf(f.id));
+  return [
+    ...why,
+    `Keep your version of ${findings.map((f) => f.reproduction!.test.path).join(", ")}, with the same test name${findings.length > 1 ? "s" : ""}; it must pass on the change. Before the pin moves to it, the graph runs it with the finding's fix reverted, where it must fail by assertion (not by a build error), as the pinned version failed on the reviewed change.`,
+    `Add "pinReverts" to your decision record: one entry per finding (${ids.join(", ")}), { "finding": "${ids[0]}", "patch": "…" }, the patch a unified diff (\`git diff\` format, applying cleanly in reverse to the full candidate as it is now) that undoes only that finding's fix in the production code and touches no test file. Finish the change and return status ready.`,
+  ];
+}
+
+/**
+ * The operator approved replacing pinned regression tests with the change's
+ * versions (pin-conflict.ts): each version is proven like the pinned bytes
+ * were, failing by assertion where the finding is not fixed, here the change
+ * with the implementer's patch for that finding reverted. The ledger moves
+ * the pin once a run shows it; until then the graph runs that check, asks the
+ * implementer for a patch it lacks or one that did not prove the version (at
+ * most `MAX_PIN_PROOF_ASKS` runs after the approval), and then stops for the
+ * operator again, saying why.
+ */
+function pinProofStep(
+  ctx: Context,
+  view: RunView,
+  issue: number,
+  state: FixPrivateState,
+  record: DecisionRecord,
+  digest: string,
+  proving: Finding[],
+  implementer: (job: AgentJob, summary: string, next: FixPrivateState) => GraphDecision,
+): GraphDecision {
+  const { profile } = ctx;
+  const implemented = agentRuns(view.evidence, FIX_STAGE, "work").at(-1);
+  const since = implemented !== undefined ? indexOf(view, implemented.record) : -1;
+  const current = implemented !== undefined && implemented.record.candidateDigest === digest;
+  const why: Array<{ f: Finding; why: string }> = [];
+  for (const f of proving) {
+    const r = f.reproduction!;
+    const id = issueIdOf(f.id);
+    const patch = current ? record.pinReverts?.find((p) => typeof p?.finding === "string" && asFindingId(p.finding) === f.id && typeof p.patch === "string" && p.patch.trim() !== "")?.patch : undefined;
+    if (patch === undefined) {
+      why.push({ f, why: `${id}: your decision record ${current ? "gives" : "for the change as it is now gives"} no "pinReverts" patch for it` });
+      continue;
+    }
+    const failed = revertFailureOf(view.evidence.slice(since + 1), digest, patch);
+    if (failed !== undefined) {
+      why.push({ f, why: `${id}: its revert patch does not apply (in reverse) to the change: ${clip(failed, 300)}` });
+      continue;
+    }
+    const refused = r.pending!.refused;
+    if (refused !== undefined && indexOfRef(view, refused.run) > since) {
+      why.push({ f, why: `${id}: ${refused.why}` });
+      continue;
+    }
+    return withPrivate(dispatch(pinRedJob(profile, r.test, f.id, patch), `run ${id}'s regression test as the change has it with ${id}'s fix reverted: it must fail by assertion before the operator's approval takes it`), state);
+  }
+  const approval = Math.max(...proving.map((f) => indexOfRef(view, f.reproduction!.pending!.ref)));
+  const asked = agentRuns(view.evidence, FIX_STAGE, "work").filter((r) => indexOf(view, r.record) > approval).length;
+  if (asked < MAX_PIN_PROOF_ASKS && view.budgets.agentInvocations > 0) {
+    const reasons = [`The operator's approval of your version of a pinned regression test is not proven yet: ${why.map((w) => w.why).join("; ")}.`];
+    return implementer(implementJob(ctx, view, issue, record, pinProofAsk(why.map((w) => w.f), reasons)), `ask for the revert patches that prove the approved version(s) of ${why.map((w) => issueIdOf(w.f.id)).join(", ")}`, state);
+  }
+  return pinStop(view, why.map((w) => w.f), `the operator's approval of the change's version of ${why.map((w) => issueIdOf(w.f.id)).join(", ")} is not proven after ${asked} implementer run(s): ${why.map((w) => w.why).join("; ")}`);
+}
+
 /**
  * The run waits for the operator's `regression-test` decision: a final stop
  * whose blocker names the tests and the two commands that answer it, the
@@ -2413,16 +2488,15 @@ function pinConflictStep(
  */
 function pinStop(view: RunView, findings: Finding[], why: string, question?: string, refs: string[] = []): GraphDecision {
   const resume = view.resumeCommand ?? `graphloom resume ${view.runId}`;
-  const first = findings[0]!;
   const tests = findings.map((f) => `${issueIdOf(f.id)}: ${describeTest(f.reproduction!.test)}${f.reproduction!.by !== "implementer" ? `, the proof test of design ruling ${f.reproduction!.by}` : ""}`);
   const blocker = [
     `${clip(why, 600)}.`,
-    `Take the change's version of the file as the regression test (it must still pass): ${resume} --approve ${REGRESSION_TEST_APPROVAL} --input finding=${issueIdOf(first.id)} --input note="…"`,
+    `Take the change's version of the file(s) as the regression test (it must still fail by assertion with the finding's fix reverted, and pass): ${resume} --approve ${REGRESSION_TEST_APPROVAL} --input finding=${findings.map((f) => issueIdOf(f.id)).join(",")} --input note="…"`,
     `Or keep the pinned bytes, and tell the implementer how to satisfy the checks: ${resume} --decline ${REGRESSION_TEST_APPROVAL} --reason "…"`,
     `Pinned: ${tests.join("; ")}`,
     ...(question !== undefined && question.trim() !== "" ? [`The implementer: ${clip(question, 1_000)}`] : []),
   ].join("\n");
-  return stop({ reason: "regression test pin needs the operator", blocker, evidenceRefs: refs, retryable: false }, `wait for the operator's decision on the pinned regression test of ${issueIdOf(first.id)}`);
+  return stop({ reason: "regression test pin needs the operator", blocker, evidenceRefs: refs, retryable: false }, `wait for the operator's decision on the pinned regression test(s) of ${findings.map((f) => issueIdOf(f.id)).join(", ")}`);
 }
 
 /** RED's checkout did not even run the named test: a reason to ask for a revert patch, not a generic correction. */
@@ -2623,6 +2697,7 @@ function implementJob(ctx: Context, view: RunView, issue: number, given: Decisio
 
 /** Where a record sits in the run's evidence, or -1. */
 const indexOf = (view: RunView, record: EvidenceRecord | undefined): number => (record === undefined ? -1 : view.evidence.findIndex((e) => e.ref === record.ref));
+const indexOfRef = (view: RunView, ref: string): number => view.evidence.findIndex((e) => e.ref === ref);
 
 function lastIndexWhere(evidence: EvidenceRecord[], keep: (e: EvidenceRecord) => boolean): number {
   for (let i = evidence.length - 1; i >= 0; i -= 1) if (keep(evidence[i]!)) return i;
