@@ -63,6 +63,8 @@ Version 0.32.0, 2026-12-06, adds [Integrate](#integrate-0320), a node between Re
 
 Version 0.33.0, 2026-12-07, settles [the changelog after an integration](#the-changelog-after-an-integration-0330) without an agent where it can: a conflict in the profile's `changelog` that only adds entries on both sides is merged by the graph itself before any resolver (the base's side, plus the change's entries not already present, in their subsections), so a changelog-only conflict runs no resolver and with other conflicts the resolver gets only the rest; after every move, conflicted or not, an entry a clean rebase left under a version the base released meanwhile is moved into the current first section, and the changelog is checked (each of the change's entries and the base's once in the current first section); a failed check re-enters Fix with it as the task. The topology is unchanged.
 
+Version 0.34.0, 2026-12-09, makes the [`regression-test` approval](#when-a-pin-conflicts-with-the-checks) move a pin only to a proven version (hub run `hub-a8de8d2b`, where approving a regression test the base's removed API forced the implementer to port changed nothing): the approval no longer takes the file as last observed before it, which there was the pinned bytes the implementer had put back when it reported blocked, but the change's version once it fails by assertion with the finding's fix reverted (a patch the implementer gives in the decision record's new `pinReverts`) and passes on the change; the approval's `finding` input takes a list (`I2,I9,I12`), each approved finding's pin moves on its own so the next stop names only those left, and its proof has its own bound instead of waiting on the spent Fix corrections. The topology is unchanged; the approval's declaration and the decision record's contract grow, so a 0.33 run keeps its version.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -3396,9 +3398,9 @@ operator decides through the declared approval:
 
 ```ts
 { id: "regression-test", stageId: "fix",
-  description: "Take the change's version of a pinned regression test the change cannot keep together with the repository's checks (decline: keep the pinned bytes)",
+  description: "Take the change's version of a pinned regression test the change cannot keep together with the repository's checks, once it fails by assertion with the finding's fix reverted and passes with it (decline: keep the pinned bytes)",
   inputs: [
-    { name: "finding", pattern: "[FI][0-9]+", required: true, description: "The finding whose regression test the blocker names (F<n> or I<n>)" },
+    { name: "finding", pattern: "[FI][0-9]+(,[FI][0-9]+)*", required: true, description: "The finding(s) whose regression test the blocker names (F<n> or I<n>), several separated by commas" },
     { name: "note", description: "Why, in a sentence or two; the implementer and the pull request are told" },
   ] }
 ```
@@ -3406,14 +3408,71 @@ operator decides through the declared approval:
 The graph stops for it, final, with reason `regression test pin needs the
 operator` and a blocker that names the two commands first, when the
 implementer returns `blocked` and its record names a pinned test's file (the
-file is observed first), or when the corrections run out on a pinned test whose
-file differs from the pin. The implementer is told to do the first rather than
-change a pinned test's tokens. An approval takes the change's version of the
-file, as the graph observed it before it stopped, as the regression test from
-then on (it must still pass; the pull request says the operator approved it);
-a decline keeps the pinned bytes and gives the operator's reason to the
-implementer, which continues. Before 0.30.0 a `blocked` record always stopped
-with the record's question as prose.
+file is observed first), or when the corrections run out on pinned tests whose
+files differ from the pin. The approve command names every such finding
+(`--input finding=I2,I9,I12`); the operator may name only some. The implementer
+is told to do the first rather than change a pinned test's tokens. A decline
+keeps the pinned bytes, drops approvals not yet proven, and gives the
+operator's reason to the implementer, which continues. Before 0.30.0 a
+`blocked` record always stopped with the record's question as prose.
+
+#### An approval moves the pin to a proven version (0.34.0)
+
+From 0.30.0 to 0.33.0 an approval took the file as the graph had last observed
+it before the approval, on any candidate, unproven. In hub run `hub-a8de8d2b`
+the base removed the API three pinned tests called; the implementer ported
+them (they passed, and failed without the fix), was told to keep the pins, put
+the pinned bytes back and reported `blocked`. The graph observed those bytes on
+that candidate and stopped; the approval of I2 took them, so it moved nothing.
+The implementer then went back to its ported version, a candidate whose files
+the graph had observed before the approval; with the corrections spent, the
+pin check stopped at once naming I2 again. The approval of I9 took the bytes
+last observed before it, again that blocked candidate's pinned bytes, and the
+run stopped with the same blocker.
+
+Since 0.34.0:
+
+- **Each named finding's approval is pending** until the change's version of
+  its file is proven. The `finding` input is one finding or a comma-separated
+  list (pattern `[FI][0-9]+(,[FI][0-9]+)*`; the CLI refuses an input given
+  twice, so a list is one value). Each finding's pin moves on its own: a stop
+  after an approval names only the findings still differing.
+- **Proven like the pin was.** A pinned test failed by assertion on the
+  reviewed change with only it added and passes on the fix. Once the change
+  has moved on (onto a new base, say), the reviewed change cannot run a test
+  written for the change's API, so the change's version is proven where the
+  finding is not fixed on the change itself: the graph runs the test
+  (`finding-test`, by its pinned name, through `sh` with `graphloom-pin-F<n>` as
+  its `$0`, so each run names the finding whose proof it is, even when two
+  findings share a test file) in a checkout of the current change with the
+  finding's fix reverted, and it must fail by assertion. The patch is the
+  implementer's: its decision record gives `pinReverts`, one
+  `{ finding, patch }` per approved finding, a unified diff that applies in
+  reverse to the full candidate and undoes only that finding's fix in
+  production code, as the record's `revertPatch` does for the issue's own test
+  when RED cannot build on the base. A patch that touches a test file, does not
+  apply, or leaves the test passing (or failing any other way) proves nothing.
+  Then the version must pass on the change, the pin's usual check, with the
+  new bytes.
+- **The ledger moves the pin** (`applyPinRed` in `src/findings.ts`) when such a
+  run failed by assertion on a candidate whose file is not the pinned bytes:
+  the finding's regression test becomes that candidate's file, its
+  `approved` records the approval and the run. Until then the pinned bytes
+  stand, with the latest refusal and why.
+- **Its own bound.** The implementer is asked for missing or unusable patches
+  (with the reason) at most twice after the newest approval
+  (`MAX_PIN_PROOF_ASKS`), whether or not the Fix corrections are spent; then
+  the run stops for the operator again, the blocker naming the findings not
+  proven and why. A new approval starts a new count. The proof's runs are
+  checks, not corrections.
+- **The pull request** says, for a moved pin, that the pinned version failed
+  on the reviewed change, that the operator approved the change's version, and
+  that it fails by assertion with the fix reverted and passes with it.
+
+The code is `pinProofStep` in `src/graph.ts`, `pinRedRun`, `pinRedProblem` and
+`pinRedJob` in `src/test-first.ts`, and `approvedFindings` in
+`src/pin-conflict.ts`. Tests: `test/arbitrate.test.ts`, "approving the
+change's version of pinned regression tests (0.34.0)".
 
 ### Arbitrate after a supervisor's question
 
