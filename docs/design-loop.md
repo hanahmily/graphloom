@@ -878,19 +878,23 @@ followed; `node_modules` and `.git` skipped, the files the hub's submission
 bundle digest covers), with exactly the bundle's own version stamps normalized:
 
 - `graphloom.manifest.json` without `version` and `digests` (its digests are of
-  files the digest hashes itself), as canonical JSON;
+  files the digest hashes itself), re-serialized as parsed (layout does not
+  count; key order does, since Node resolves conditional `exports` in order);
 - the top-level `package.json` without `version`;
 - the top-level `package-lock.json` without its own `version` and the `version` of
   each local entry (a `packages` key not under `node_modules/`, such as `""` and
   the `file:` dependency on the SDK, whose version is the product's); every
   registry entry keeps its version, `resolved` and `integrity`;
 - in a JavaScript or TypeScript file (`.js`, `.mjs`, `.cjs`, `.ts`, `.mts`,
-  `.cts`, `.d.ts`, `.jsx`, `.tsx`), a whole quoted string literal equal to the
-  bundle's own (manifest) version that is assigned to, or the property value of,
-  a name containing `version` in any case: `export const GRAPH_VERSION =
-  "0.35.0"` in the sources, the built JavaScript and the declarations,
-  `version: "0.1.3"`. These are the stamps the release bump writes ("What the bump
-  writes", release design §6).
+  `.cts`, `.d.ts`, `.jsx`, `.tsx`), a line that is a version stamp and nothing
+  else: a declaration (`export const GRAPH_VERSION = "0.35.0";`, `export declare
+  const ...`, `let` or `var`, an optional `: string`) or a property
+  (`version: "0.1.3",`, `"version": "0.1.3"`) whose name contains `version` in
+  any case and whose value is a whole quoted string literal equal to the
+  bundle's own (manifest) version. Whole lines only: the version inside a
+  regular expression, a call or a longer string is never replaced. These are the
+  stamps the release bump writes ("What the bump writes", release design §6),
+  in the sources, the built JavaScript and the declarations.
 
 Everything else is hashed as it is: the built JavaScript, the sources, the
 manifest's topology, contracts, requirements and `loop` reads, the profiles, the
@@ -899,9 +903,12 @@ The digest is therefore stronger than the manifest digest it sits beside, which
 does not cover the built JavaScript. A version stamp is code that may show in a
 run's outputs or evidence (the plugin's own version); counting its move as
 version-only is the point, and a run still records the bundle version it used.
-A literal under another name, or one left at the old version (a sample quoting a
-hub version that happens to equal the bundle's), keeps the bundles different, so
-the rule can only err towards blocking. The digest names no plugin or graph
+A literal under another name, or a stamp line left at the old version (a sample
+quoting a hub version that happens to equal the bundle's), keeps the bundles
+different, which errs towards blocking. The one thing the rule cannot tell from
+a stamp is a line of that exact shape that moves from the old version to the new
+one in the same bump, for example inside a multi-line template string; it then
+says the new version where it said the old, which is what a stamp does. The digest names no plugin or graph
 notion: it is generic bundle handling in the CLI's hub host, computed by the hub
 from the installed files, not read from the manifest.
 

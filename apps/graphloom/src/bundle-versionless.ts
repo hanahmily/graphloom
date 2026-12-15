@@ -38,13 +38,11 @@ export interface VersionlessBundle {
 const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** JSON with its object keys sorted, so a reformatted or reordered file is the same file. */
-function canonical(value: unknown): string {
-  return JSON.stringify(value, (_key, item: unknown) => {
-    if (item === null || typeof item !== "object" || Array.isArray(item)) return item;
-    return Object.fromEntries(Object.keys(item as object).sort().map((key) => [key, (item as Record<string, unknown>)[key]]));
-  });
-}
+/**
+ * JSON re-serialized as parsed, so whitespace and layout do not count. Key order is kept: it can carry meaning (Node resolves
+ * a package's conditional `exports` in property order).
+ */
+const canonical = (value: unknown): string => JSON.stringify(value);
 
 /**
  * The bytes of `rel` with the bundle's version stamps taken out, given the bundle's own `version` (the manifest's):
@@ -53,11 +51,13 @@ function canonical(value: unknown): string {
  * - the top-level `package-lock.json`: without its own `version` and the `version` of each local entry (a `packages` key
  *   that is not under `node_modules/`, such as `""` and a `file:` dependency on the SDK, whose version is the product's);
  *   every registry entry keeps its version, `resolved` and `integrity`;
- * - a JavaScript or TypeScript file (`.js`, `.mjs`, `.cjs`, `.ts`, `.mts`, `.cts`, `.d.ts`, `.jsx`, `.tsx`): a version
- *   stamp, that is a whole quoted string literal equal to the bundle's own version assigned to a name or given as the value
- *   of a property whose name contains `version` in any case (`export const GRAPH_VERSION = "0.35.0"`, `version: "0.1.3"`,
- *   `"version": "0.1.3"`), is replaced by a placeholder. Only the bundle's own version is replaced, so a stamp that changes
- *   to anything else, a literal under another name, or one left at the old version still differs.
+ * - a JavaScript or TypeScript file (`.js`, `.mjs`, `.cjs`, `.ts`, `.mts`, `.cts`, `.d.ts`, `.jsx`, `.tsx`): a line that is
+ *   a version stamp and nothing else has its version replaced by a placeholder. A stamp line is a declaration
+ *   (`export const GRAPH_VERSION = "0.35.0";`, `export declare const GRAPH_VERSION = "0.35.0";`, with `let` or `var`, an
+ *   optional `: string`) or a property (`version: "0.1.3",`, `"version": "0.1.3"`) whose name contains `version` in any
+ *   case and whose value is a whole quoted string literal equal to the bundle's own version. Whole lines only, so the version
+ *   inside a regular expression, a call or a longer string is never replaced. Only the bundle's own version is replaced, so a
+ *   stamp that changes to anything else, a literal under another name, or one left at the old version still differs.
  * Anything else is hashed as it is. A JSON file named above that does not parse is hashed as it is.
  */
 function normalized(rel: string, bytes: Buffer, version: string): Buffer | string {
@@ -80,10 +80,12 @@ function normalized(rel: string, bytes: Buffer, version: string): Buffer | strin
   }
   if (SOURCE.test(rel)) {
     const text = bytes.toString("utf8");
-    // A stamp: a name (bare or quoted) containing `version`, `=` or `:`, then the bundle's own version as a whole quoted literal.
-    const stamp = new RegExp(`((?:[A-Za-z_$][\\w$]*|"[^"\\n]*"|'[^'\\n]*')\\s*[=:]\\s*)(["'\`])${escape(version)}\\2`, "g");
-    const named = (name: string) => /version/i.test(name);
-    if (Buffer.from(text, "utf8").equals(bytes)) return text.replace(stamp, (whole, head: string, quote: string) => named(head) ? `${head}${quote}\u0000bundle-version\u0000${quote}` : whole);
+    if (!Buffer.from(text, "utf8").equals(bytes)) return bytes;
+    const v = escape(version);
+    const declaration = new RegExp(`^([ \\t]*(?:export[ \\t]+)?(?:declare[ \\t]+)?(?:const|let|var)[ \\t]+([A-Za-z_$][\\w$]*)[ \\t]*(?::[ \\t]*string[ \\t]*)?=[ \\t]*)(["'])${v}\\3([ \\t]*;?[ \\t]*\\r?)$`, "gm");
+    const property = new RegExp(`^([ \\t]*([A-Za-z_$][\\w$]*|"[A-Za-z_$][\\w$]*"|'[A-Za-z_$][\\w$]*')[ \\t]*:[ \\t]*)(["'])${v}\\3([ \\t]*,?[ \\t]*\\r?)$`, "gm");
+    const stamp = (whole: string, head: string, name: string, quote: string, tail: string) => /version/i.test(name) ? `${head}${quote}\u0000bundle-version\u0000${quote}${tail}` : whole;
+    return text.replace(declaration, stamp).replace(property, stamp);
   }
   return bytes;
 }
