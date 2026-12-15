@@ -1893,7 +1893,14 @@ is not part of a prepare command's cache key. Beside it, every check and
 preparation command sees `$GRAPHLOOM_BASE_COMMIT` (`BASE_COMMIT_ENV`): the full
 commit the run starts from (its pinned base), in the worktree, in every
 checkout of a candidate, and under `graphloom check` and `graphloom doctor
---task`, which run the checks in the task's repository as it stands. A check
+--task`. Those two run the checks where the run's worktree would be made: in
+the task's repository as it stands when its checked-out `HEAD` is the base (a
+`local` base), otherwise in a temporary detached checkout of the base (a
+`--shared` clone under umask 022 with hooks off, removed afterwards or, when
+its process was killed, by the next one, writing nothing to the operator's
+clone), so a remote base the clone has not checked out (the hub's
+preflight, a task's `baseSource: remote` or `base:`) is checked as its run will
+find it. A check
 that asks what the base holds (`git cat-file -e "$GRAPHLOOM_BASE_COMMIT:<path>"`)
 gets the same answer in all of them. Nor is it part of the cache key.
 

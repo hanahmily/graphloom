@@ -339,7 +339,9 @@ base its submission will start from: the hub runs `doctor --task <file>
 starts from), so for a task without `base:` or `baseSource:` the environment
 checks and a `from:<file>` toolchain (`go: from:go.mod`,
 [per-run toolchains §2.1](design-toolchains.md#21-a-version-the-repository-names-fromfile))
-see the remote's default branch (§3.5), not a clone's HEAD that nobody moves. A
+see the remote's default branch (§3.5), not a clone's HEAD that nobody moves;
+the checks run in a temporary detached checkout of that commit when the clone's
+HEAD is elsewhere, never in the stale working tree and never moving the clone. A
 version read there resolves through the hub's toolchains config like a literal
 one; one it does not map fails the preflight naming the version, the file and how
 to register it. The run's own intake reads the file again at the captured base and

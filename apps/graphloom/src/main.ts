@@ -1132,8 +1132,12 @@ one (inspect: toolchains[].source); a file that names no exact version, or a
 version the toolchains config does not map, refuses the run naming the file.
 The same form works in a graph's profile and a loop's task.toolchains, so a
 version bump in the repository needs no edit and no loop add --replace. check
-shows what each resolves to now; doctor --task --base-source remote reads the
-remote's default branch as a hub submission does (the hub's preflight passes it).
+shows what each resolves to at the base run would start from (the clone's HEAD
+unless the task says baseSource: remote or base:); doctor --task --base-source
+remote reads the remote's default branch as a hub submission does (the hub's
+preflight passes it). Both run the environment checks at that base: in the
+clone's working tree when its HEAD is the base, else in a temporary checkout of
+the base that leaves the clone untouched.
 
 Installed releases own their runs (docs/design-release.md §5): a run belongs to
 the version that created it. resume, stop, wait, inspect, stats, replay,
