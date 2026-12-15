@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+/**
+ * A bundle's version-independent digest (docs/design-loop.md section 11, "Version-only changes"): a content digest over every
+ * file of the resolved bundle directory, with the bundle's own version stamps normalized, so two bundles that differ only in
+ * their version number hash the same and any other difference (built JavaScript, sources, the manifest's topology, contracts
+ * and requirements, profiles, vendored files and tools, the lockfile's dependencies) does not.
+ *
+ * The files are those the hub's submission bundle digest covers (`digestExecutorSource`: every file, `node_modules` and `.git`
+ * skipped), with each file's executable bit, and a link recorded by its target rather than refused.
+ *
+ * Generic bundle handling: it names no plugin, graph or field of one beyond the manifest's `version`, npm's `package.json` and
+ * `package-lock.json`, and the version stamps a release's version bump writes (docs/design-release.md section 6, "What the
+ * bump writes"). Every path is hashed with its bytes, so an added, removed or renamed file is a difference.
+ */
+import { createHash } from "node:crypto";
+import { lstat, readdir, readlink } from "node:fs/promises";
+import path from "node:path";
+import { readRegularFile } from "./safe-read.js";
+
+/** The digest's format: a stored digest of another format is never compared (it reads as "no digest", today's behaviour). */
+export const VERSIONLESS_FORMAT = "v1";
+const MAX_FILES = 20_000;
+const MAX_FILE_BYTES = 64 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
+const MAX_DEPTH = 32;
+const SOURCE = /\.(?:[cm]?[jt]s|tsx|jsx)$/;
+
+export interface VersionlessBundle {
+  /** `v1:` and the sha256 of the normalized listing. */
+  versionlessDigest: string;
+  /** sha256 of the manifest's bytes as this pass read them (what the loop's capture and tick compare first). */
+  manifestDigest: string;
+  version: string;
+}
+
+const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
+const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** JSON with its object keys sorted, so a reformatted or reordered file is the same file. */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) => {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) return item;
+    return Object.fromEntries(Object.keys(item as object).sort().map((key) => [key, (item as Record<string, unknown>)[key]]));
+  });
+}
+
+/**
+ * The bytes of `rel` with the bundle's version stamps taken out, given the bundle's own `version` (the manifest's):
+ * - `graphloom.manifest.json`: without `version` and `digests` (the digests are of files this pass hashes itself);
+ * - the top-level `package.json`: without `version`;
+ * - the top-level `package-lock.json`: without its own `version` and the `version` of each local entry (a `packages` key
+ *   that is not under `node_modules/`, such as `""` and a `file:` dependency on the SDK, whose version is the product's);
+ *   every registry entry keeps its version, `resolved` and `integrity`;
+ * - a JavaScript or TypeScript file (`.js`, `.mjs`, `.cjs`, `.ts`, `.mts`, `.cts`, `.d.ts`, `.jsx`, `.tsx`): a version
+ *   stamp, that is a whole quoted string literal equal to the bundle's own version assigned to a name or given as the value
+ *   of a property whose name contains `version` in any case (`export const GRAPH_VERSION = "0.35.0"`, `version: "0.1.3"`,
+ *   `"version": "0.1.3"`), is replaced by a placeholder. Only the bundle's own version is replaced, so a stamp that changes
+ *   to anything else, a literal under another name, or one left at the old version still differs.
+ * Anything else is hashed as it is. A JSON file named above that does not parse is hashed as it is.
+ */
+function normalized(rel: string, bytes: Buffer, version: string): Buffer | string {
+  if (rel === "graphloom.manifest.json" || rel === "package.json" || rel === "package-lock.json") {
+    let value: unknown;
+    try { value = JSON.parse(bytes.toString("utf8")); } catch { return bytes; }
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return bytes;
+    const object = { ...(value as Record<string, unknown>) };
+    delete object.version;
+    if (rel === "graphloom.manifest.json") delete object.digests;
+    if (rel === "package-lock.json" && object.packages !== null && typeof object.packages === "object" && !Array.isArray(object.packages)) {
+      object.packages = Object.fromEntries(Object.entries(object.packages as Record<string, unknown>).map(([key, entry]) => {
+        if (key.split("/").includes("node_modules") || entry === null || typeof entry !== "object" || Array.isArray(entry)) return [key, entry];
+        const { version: _version, ...rest } = entry as Record<string, unknown>;
+        void _version;
+        return [key, rest];
+      }));
+    }
+    return canonical(object);
+  }
+  if (SOURCE.test(rel)) {
+    const text = bytes.toString("utf8");
+    // A stamp: a name (bare or quoted) containing `version`, `=` or `:`, then the bundle's own version as a whole quoted literal.
+    const stamp = new RegExp(`((?:[A-Za-z_$][\\w$]*|"[^"\\n]*"|'[^'\\n]*')\\s*[=:]\\s*)(["'\`])${escape(version)}\\2`, "g");
+    const named = (name: string) => /version/i.test(name);
+    if (Buffer.from(text, "utf8").equals(bytes)) return text.replace(stamp, (whole, head: string, quote: string) => named(head) ? `${head}${quote}\u0000bundle-version\u0000${quote}` : whole);
+  }
+  return bytes;
+}
+
+/**
+ * The version-independent digest of the bundle at `directory` (a resolved directory, not a link). Walks it without following
+ * links (a link is hashed as its target's text), skips every `node_modules` and `.git` directory, and refuses (throws) anything that is
+ * not a regular file, directory or link, more than 20 000 files, a file over 64 MiB or 512 MiB in all: a caller treats a
+ * refusal as "no digest", so the loop falls back to blocking on the manifest digest.
+ */
+export async function versionlessDigest(directory: string): Promise<VersionlessBundle> {
+  const manifestBytes = await readRegularFile(path.join(directory, "graphloom.manifest.json"), 1024 * 1024, { follow: false, what: "manifest" });
+  let manifest: unknown;
+  try { manifest = JSON.parse(manifestBytes.toString("utf8")); } catch { throw new Error("the bundle's manifest is not valid JSON"); }
+  const version = (manifest as { version?: unknown } | null)?.version;
+  if (typeof version !== "string" || version === "") throw new Error("the bundle's manifest has no version");
+  const lines: string[] = [];
+  let files = 0;
+  let total = 0;
+  const walk = async (dir: string, prefix: string, depth: number): Promise<void> => {
+    if (depth > MAX_DEPTH) throw new Error(`the bundle is nested deeper than ${MAX_DEPTH} directories`);
+    for (const name of (await readdir(dir)).sort()) {
+      if (name === "node_modules" || name === ".git") continue;
+      const full = path.join(dir, name);
+      const rel = prefix === "" ? name : `${prefix}/${name}`;
+      const stat = await lstat(full);
+      if (++files > MAX_FILES) throw new Error(`the bundle holds more than ${MAX_FILES} files`);
+      if (stat.isDirectory()) { await walk(full, rel, depth + 1); continue; }
+      if (stat.isSymbolicLink()) { lines.push(`l\0${rel}\0${await readlink(full)}`); continue; }
+      if (!stat.isFile()) throw new Error(`${rel} in the bundle is not a regular file, directory or link`);
+      // The manifest is the one this pass read and parsed, so the digest and the version belong together.
+      const bytes = rel === "graphloom.manifest.json" ? manifestBytes : await readRegularFile(full, MAX_FILE_BYTES, { follow: false, what: "bundle file" });
+      total += bytes.length;
+      if (total > MAX_TOTAL_BYTES) throw new Error(`the bundle's files exceed ${MAX_TOTAL_BYTES} bytes`);
+      lines.push(`f\0${rel}\0${(stat.mode & 0o111) !== 0 ? "x" : "-"}\0${sha256(normalized(rel, bytes, version))}`);
+    }
+  };
+  await walk(directory, "", 0);
+  return { versionlessDigest: `${VERSIONLESS_FORMAT}:${sha256(lines.join("\n"))}`, manifestDigest: sha256(manifestBytes), version };
+}

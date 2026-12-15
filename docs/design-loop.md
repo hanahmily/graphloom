@@ -384,7 +384,11 @@ loop running. Anything else sends it back to disabled: a different `graph`, loop
 directory, profile name or contents, `task` (request, grants, toolchains or
 `baseSource`), `sink`, `version` guard, task repository (path, source or the
 definition's `repo`), a different bundle manifest, or any other difference in the
-definition. Then the control file is written back to `enabled: false`, mode
+definition. A bundle whose manifest differs but which is a **version-only change**
+of the captured one (section 11) keeps the control file like a limits change: the
+reply lists `the bundle's version 0.35.0 -> 0.35.1 (code unchanged)`; a capture
+without a version-independent digest (made before it existed) counts any manifest
+change as before. Then the control file is written back to `enabled: false`, mode
 `live`, before anything else is written, and the reply says `disabled: true` with
 the reason, so a loop never goes live on a changed task or bundle without passing
 through disabled. A repair of an incomplete loop keeps the control file. The reply
@@ -420,7 +424,10 @@ profile.
 
 `loop status` reports the definition digest, `enabled` and `mode`, the captured
 bundle, and whether the plugin link still resolves to the captured manifest
-(`bundle: unchanged`, `changed` or `missing`; never an error), the starts whose
+(`bundle: unchanged`, `version-only`, `changed` or `missing`; never an error;
+`version-only` is a version-only change of the captured bundle, section 11, that
+the next tick accepts, and a move a tick accepted shows as `bundle: version-only
+change 0.35.0 → 0.35.1 (code unchanged); accepted automatically at <time>`), the starts whose
 intent was written today (UTC) and the per-subject generations, both read from
 `state.json` without its lock (`LoopStore.peek`), `liveRuns` (the hub's non-terminal
 submissions whose key starts with `loop:<name>:`, `Hub.countLive`; `null` on a host
@@ -447,7 +454,9 @@ its file. One tick:
 1. resolve the plugin link **once** (`realpath`; a link that does not resolve is
    `blocked: bundle missing`), read the manifest from the resolved directory and
    compare its digest with the captured one (section 11: `blocked: bundle changed
-   since add ...`). The evaluator is handed that resolved, verified bundle
+   since add ...`). A manifest that differs only by a version-only change
+   (section 11) is accepted instead: the capture moves to it and the tick goes on
+   with it. The evaluator is handed that resolved, verified bundle
    (`bundle: { path, manifestDigest, version }`) and **must evaluate that path,
    never the link**. When the evaluator returns, the link is resolved and hashed
    again: any change of path or digest (an identical copy elsewhere included) makes
@@ -801,7 +810,7 @@ each with a severity and the exact commands the operator runs next:
 | Event | Severity | When | `next` |
 | --- | --- | --- | --- |
 | `loop.started` | info | A tick submitted a run: one per start, with the loop, the subject, the submission and the run | `graphloom hub wait --submission <s>`, `graphloom hub inspect <s>` |
-| `loop.blocked` | attention | A tick was blocked (preflight failed, bundle changed or missing, the repository or a toolchain no longer resolves, recovery, the evaluator or `state.json` failed) or the tick itself failed. Raised once per reason: a loop blocked again for the same reason raises nothing until a tick that is not blocked | `graphloom loop status <name>`, then `graphloom hub doctor` (a preflight) or `graphloom loop add <definition> --replace` (a bundle change), then `graphloom loop tick <name>` |
+| `loop.blocked` | attention | A tick was blocked (preflight failed, bundle changed (not a version-only change, section 11) or missing, the repository or a toolchain no longer resolves, recovery, the evaluator or `state.json` failed) or the tick itself failed. Raised once per reason: a loop blocked again for the same reason raises nothing until a tick that is not blocked | `graphloom loop status <name>`, then `graphloom hub doctor` (a preflight) or `graphloom loop add <definition> --replace` (a bundle change), then `graphloom loop tick <name>` |
 | `loop.held` | attention | A tick found the loop held (section 8.1). Raised once per hold: a tick still held by the same run raises nothing | `graphloom loop status <name>`, `graphloom hub inspect <s>`, `graphloom loop release <name>` |
 | `loop.released` | info | The operator released the hold | `graphloom loop status <name>` |
 
@@ -852,10 +861,71 @@ version it saw, and `loop status` says whether the link still resolves to them
 digest and version it found in its log entry, and **fails closed**: a manifest
 that differs from the captured one is a `blocked` tick (`bundle changed since add
 (loop add --replace to accept)`), a link that does not resolve is `blocked: bundle
-missing`, and the evaluator is not asked in either case. Pinning
+missing`, and the evaluator is not asked in either case. The one exception is a
+version-only change, below. Pinning
 stays where it is: at acceptance, the hub resolves the link and pins that
 bundle's digest into the submission ([hub §4.2](design-run-hub.md#42-moving-a-run-to-a-newer-plugin)).
 So a loop is a producer of ordinary submissions, each pinned on its own.
+
+**Version-only changes.** A local snapshot bumps every component's version in
+lockstep (release design §3), which changes every bundle's manifest even when its
+code did not change. A loop does not block on that. `loop add` records, beside
+the manifest digest and version, the bundle's **version-independent digest**
+(`bundle.versionlessDigest`, `v1:<sha256>`, `apps/graphloom/src/bundle-versionless.ts`):
+a digest over every file of the resolved bundle directory (path, executable bit
+and the sha256 of its normalized bytes; a symbolic link by its target, not
+followed; `node_modules` and `.git` skipped, the files the hub's submission
+bundle digest covers), with exactly the bundle's own version stamps normalized:
+
+- `graphloom.manifest.json` without `version` and `digests` (its digests are of
+  files the digest hashes itself), as canonical JSON;
+- the top-level `package.json` without `version`;
+- the top-level `package-lock.json` without its own `version` and the `version` of
+  each local entry (a `packages` key not under `node_modules/`, such as `""` and
+  the `file:` dependency on the SDK, whose version is the product's); every
+  registry entry keeps its version, `resolved` and `integrity`;
+- in a JavaScript or TypeScript file (`.js`, `.mjs`, `.cjs`, `.ts`, `.mts`,
+  `.cts`, `.d.ts`, `.jsx`, `.tsx`), a whole quoted string literal equal to the
+  bundle's own (manifest) version that is assigned to, or the property value of,
+  a name containing `version` in any case: `export const GRAPH_VERSION =
+  "0.35.0"` in the sources, the built JavaScript and the declarations,
+  `version: "0.1.3"`. These are the stamps the release bump writes ("What the bump
+  writes", release design §6).
+
+Everything else is hashed as it is: the built JavaScript, the sources, the
+manifest's topology, contracts, requirements and `loop` reads, the profiles, the
+tests, the vendored kit, skills and tools, and an added, removed or renamed file.
+The digest is therefore stronger than the manifest digest it sits beside, which
+does not cover the built JavaScript. A version stamp is code that may show in a
+run's outputs or evidence (the plugin's own version); counting its move as
+version-only is the point, and a run still records the bundle version it used.
+A literal under another name, or one left at the old version (a sample quoting a
+hub version that happens to equal the bundle's), keeps the bundles different, so
+the rule can only err towards blocking. The digest names no plugin or graph
+notion: it is generic bundle handling in the CLI's hub host, computed by the hub
+from the installed files, not read from the manifest.
+
+When a tick finds a manifest that differs from the captured one, the hub computes
+the current bundle's version-independent digest; when it equals the captured one
+the change is **version-only**: the tick rewrites the capture's bundle record
+(under the loop's lock: the new manifest digest and version, the same
+version-independent digest, and `previous: { version, manifestDigest,
+acceptedAt }`), logs `versionOnly: { from, to }` in its decision log entry and
+report, and goes on as an unchanged tick on the installed version; nothing raises
+an attention event. Any other difference, a bundle the digest cannot walk (a FIFO
+or device, more than 20 000 files, a file over 64 MiB or 512 MiB in all), and a
+capture without the digest still block exactly as before. Every tick does this,
+dry runs and rehearsals included (the capture is not the ledger). `loop add
+--replace` uses the same comparison (section 6.1). Each run pins the bundle it
+started on as before.
+
+*Migration.* A capture made before this release has no version-independent
+digest, so its first manifest change still blocks (`loop add --replace` to
+accept, which disables an enabled loop as before); that replace, or any add,
+records the digest, and later version-only changes are accepted. A hub that
+reads a capture with the new fields is this release or later; an older release
+reads such a `definition.json` as incomplete (its parser refuses unknown fields),
+and `loop add --replace` repairs it after a downgrade.
 
 | Thing | Pinned to | Changes when |
 |---|---|---|
