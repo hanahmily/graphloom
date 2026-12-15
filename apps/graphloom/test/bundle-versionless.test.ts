@@ -22,6 +22,7 @@ async function bundle(version: string, sdk = "0.2.39"): Promise<string> {
     packages: {
       "": { name: "@acme/g", version: "0.17.1", dependencies: { left: "^1.2.0" } },
       "../../../packages/sdk": { name: "@graphloom/sdk", version: sdk },
+      "../helper": { name: "@acme/helper", version: "1.0.0" },
       "node_modules/left": { version: "1.2.3", resolved: "https://registry.npmjs.org/left/-/left-1.2.3.tgz", integrity: "sha512-aaa" },
     },
   }, null, 2)}\n`);
@@ -52,7 +53,7 @@ describe("the version-independent digest of a bundle", () => {
   it("normalizes only whole stamp lines: declarations and properties named for a version, with or without a type or quotes", async () => {
     const a = await bundle("1.0.0");
     const b = await bundle("1.0.1");
-    const stamps = (v: string) => `export const GRAPH_VERSION: string = "${v}";\nlet pluginVersion = '${v}'\nconst meta = {\n  "version": "${v}",\n  apiVersion: '${v}'\n};\n`;
+    const stamps = (v: string) => `export const GRAPH_VERSION: string = "${v}";\nlet pluginVersion = '${v}';\nconst meta = {\n  "version": "${v}",\n  apiVersion: '${v}'\n};\n`;
     await writeFile(path.join(a, "src", "stamps.ts"), stamps("1.0.0"));
     await writeFile(path.join(b, "src", "stamps.ts"), stamps("1.0.1"));
     expect(await digestOf(b)).toBe(await digestOf(a));
@@ -97,6 +98,14 @@ describe("the version-independent digest of a bundle", () => {
     }],
     ["a regular expression that quotes the version", (dir) => writeFile(path.join(dir, "dist", "index.d.ts"), `export declare const GRAPH_VERSION = "1.0.1";\nexport const pattern = /version="1.0.1"/;\n`)],
     ["a call that passes the version inline", (dir) => writeFile(path.join(dir, "dist", "index.d.ts"), `export declare const GRAPH_VERSION = "1.0.1";\nconfigure({ version: "1.0.1" });\n`)],
+    ["a local file: dependency other than the SDK (its version is the only evidence)", async (dir) => {
+      const file = path.join(dir, "package-lock.json");
+      const l = JSON.parse(await readFile(file, "utf8")) as { packages: Record<string, { name?: string; version?: string }> };
+      l.packages["../helper"]!.version = "2.0.0";
+      await writeFile(file, JSON.stringify(l));
+    }],
+    ["a declaration whose expression continues on the next line", (dir) => writeFile(path.join(dir, "src", "graph.ts"), `export const GRAPH_VERSION = "1.0.1";\nconst isOne = "1.0.1"\n  === "1.0.0";\nexport const definition = {\n  graphId: "g",\n  version: '1.0.1',\n  protocol: "1.0.0",\n};\n`)],
+    ["a property whose expression continues on the next line", (dir) => writeFile(path.join(dir, "src", "graph.ts"), `export const GRAPH_VERSION = "1.0.1";\nexport const definition = {\n  graphId: "g",\n  version: '1.0.1'\n    + "-x",\n  protocol: "1.0.0",\n};\n`)],
     ["a vendored file", (dir) => writeFile(path.join(dir, "vendor", "skill", "SKILL.md"), "# a changed skill\n")],
     ["an added file", (dir) => writeFile(path.join(dir, "dist", "extra.js"), "")],
     ["a removed file", (dir) => rm(path.join(dir, "vendor", "skill", "SKILL.md"))],
@@ -113,6 +122,8 @@ describe("the version-independent digest of a bundle", () => {
       await writeFile(path.join(a, "package.json"), JSON.stringify({ ...p, exports: { ".": { node: "./node.js", default: "./fallback.js" } } }));
     }
     if (what.startsWith("a regular expression")) await writeFile(path.join(a, "dist", "index.d.ts"), `export declare const GRAPH_VERSION = "1.0.0";\nexport const pattern = /version="1.0.0"/;\n`);
+    if (what.startsWith("a declaration whose")) await writeFile(path.join(a, "src", "graph.ts"), `export const GRAPH_VERSION = "1.0.0";\nconst isOne = "1.0.0"\n  === "1.0.0";\nexport const definition = {\n  graphId: "g",\n  version: '1.0.0',\n  protocol: "1.0.0",\n};\n`);
+    if (what.startsWith("a property whose")) await writeFile(path.join(a, "src", "graph.ts"), `export const GRAPH_VERSION = "1.0.0";\nexport const definition = {\n  graphId: "g",\n  version: '1.0.0'\n    + "-x",\n  protocol: "1.0.0",\n};\n`);
     if (what.startsWith("a call")) await writeFile(path.join(a, "dist", "index.d.ts"), `export declare const GRAPH_VERSION = "1.0.0";\nconfigure({ version: "1.0.0" });\n`);
     await change(b);
     expect(await digestOf(b)).not.toBe(await digestOf(a));

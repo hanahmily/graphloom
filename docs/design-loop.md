@@ -881,18 +881,23 @@ bundle digest covers), with exactly the bundle's own version stamps normalized:
   files the digest hashes itself), re-serialized as parsed (layout does not
   count; key order does, since Node resolves conditional `exports` in order);
 - the top-level `package.json` without `version`;
-- the top-level `package-lock.json` without its own `version` and the `version` of
-  each local entry (a `packages` key not under `node_modules/`, such as `""` and
-  the `file:` dependency on the SDK, whose version is the product's); every
-  registry entry keeps its version, `resolved` and `integrity`;
+- the top-level `package-lock.json` without its own `version`, the root entry's
+  (`packages[""]`), and that of the local entry of GraphLoom's own SDK (a key
+  not under `node_modules/` whose `name` is `@graphloom/sdk`: the install
+  supplies it, and its version is the product's, release design §3.1). Every
+  other entry keeps its version: a registry entry with its `resolved` and
+  `integrity`, and any other local (`file:`) dependency, whose files the bundle
+  does not hold, so its version is the only evidence of a change to it;
 - in a JavaScript or TypeScript file (`.js`, `.mjs`, `.cjs`, `.ts`, `.mts`,
   `.cts`, `.d.ts`, `.jsx`, `.tsx`), a line that is a version stamp and nothing
-  else: a declaration (`export const GRAPH_VERSION = "0.35.0";`, `export declare
-  const ...`, `let` or `var`, an optional `: string`) or a property
-  (`version: "0.1.3",`, `"version": "0.1.3"`) whose name contains `version` in
+  else: a declaration ending in `;` (`export const GRAPH_VERSION = "0.35.0";`,
+  `export declare const ...`, `let` or `var`, an optional `: string`) or a
+  property ending in `,` or followed by a line that starts with `}`
+  (`version: "0.1.3",`, `"version": "0.1.3"`), whose name contains `version` in
   any case and whose value is a whole quoted string literal equal to the
-  bundle's own (manifest) version. Whole lines only: the version inside a
-  regular expression, a call or a longer string is never replaced. These are the
+  bundle's own (manifest) version. Whole, terminated lines only: the version
+  inside a regular expression, a call, a longer string or an expression that
+  continues on the next line is never replaced. These are the
   stamps the release bump writes ("What the bump writes", release design §6),
   in the sources, the built JavaScript and the declarations.
 
@@ -900,7 +905,9 @@ Everything else is hashed as it is: the built JavaScript, the sources, the
 manifest's topology, contracts, requirements and `loop` reads, the profiles, the
 tests, the vendored kit, skills and tools, and an added, removed or renamed file.
 The digest is therefore stronger than the manifest digest it sits beside, which
-does not cover the built JavaScript. A version stamp is code that may show in a
+does not cover the built JavaScript. The SDK's own code is not the bundle's: like
+the rest of the install it changes with a GraphLoom upgrade, which no loop blocks
+on, and each run records the host build it ran on. A version stamp is code that may show in a
 run's outputs or evidence (the plugin's own version); counting its move as
 version-only is the point, and a run still records the bundle version it used.
 A literal under another name, or a stamp line left at the old version (a sample
