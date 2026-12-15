@@ -204,7 +204,7 @@ export async function resolveDeclaredToolchains(declared: Readonly<Record<string
       resolutions = await resolveToolchains(read.requested, config, file, read.sources);
     } catch (err) {
       if (!(err instanceof ToolchainError)) throw err;
-      resolutions = Object.keys(read.requested).sort().map((name) => ({ name, version: read.requested[name]!, ...(read.sources[name] !== undefined ? { source: read.sources[name] } : {}), problem: err.message }));
+      resolutions = Object.keys(read.requested).sort().map((name) => ({ name, version: read.requested[name]!, ...(Object.hasOwn(read.sources, name) ? { source: read.sources[name]! } : {}), problem: err.message }));
     }
   }
   return [...resolutions, ...read.problems].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -317,7 +317,8 @@ export async function readDeclaredVersions(
     const problem = (text: string, source?: ToolchainSource) => problems.push({ name, version: value, ...(source !== undefined ? { source } : {}), problem: `${name} ${value}: ${text}` });
     if (!isKind(name)) { problem(`toolchain ${name} is not one GraphLoom puts on PATH (${TOOLCHAIN_KINDS.join(", ")})`); continue; }
     const base = path.posix.basename(file);
-    const reader = VERSION_FILES[base];
+    // Own entries only: a file named `constructor` or `__proto__` is just an unknown file.
+    const reader = Object.hasOwn(VERSION_FILES, base) ? VERSION_FILES[base] : undefined;
     const readable = Object.entries(VERSION_FILES).filter(([, r]) => r.kinds === "any" || r.kinds.includes(name)).map(([f]) => f);
     if (reader === undefined || (reader.kinds !== "any" && !reader.kinds.includes(name))) {
       problem(`GraphLoom reads a ${name} version from ${readable.join(", ")}, not from ${base}`);

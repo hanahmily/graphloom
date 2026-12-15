@@ -115,6 +115,7 @@ describe("reading a toolchain's version from the repository", () => {
     expect(await problems({ go: "from:.tool-versions" })).toEqual([`go from:.tool-versions: .tool-versions at ${short}: it has no golang line`]);
     expect(await problems({ go: "from:.nvmrc" })).toEqual(["go from:.nvmrc: GraphLoom reads a go version from go.mod, .tool-versions, not from .nvmrc"]);
     expect(await problems({ node: "from:VERSION" })).toEqual(["node from:VERSION: GraphLoom reads a node version from .nvmrc, .node-version, package.json, .tool-versions, not from VERSION"]);
+    for (const name of ["constructor", "__proto__", "web/toString"]) expect(await problems({ node: `from:${name}` })).toEqual([expect.stringMatching(/^node from:\S+: GraphLoom reads a node version from .* not from (constructor|__proto__|toString)$/)]);
     expect(await problems({ go: "from:sub/go.mod" })).toEqual([`go from:sub/go.mod: sub/go.mod is not a file in ${repo} at ${short} (the run's base commit)`]);
     expect((await readDeclaredVersions({ go: "from:go.mod" }, undefined)).problems.map((p) => p.problem)).toEqual(["go from:go.mod: the run has no repository to read it from"]);
   });
