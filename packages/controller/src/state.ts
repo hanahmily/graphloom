@@ -253,6 +253,19 @@ export interface ToolchainPin {
   name: string;
   version: string;
   dir: string;
+  /**
+   * Where the version came from when the run declared it as `from:<file>`
+   * (docs/design-toolchains.md §2.1): the file and the base commit it was read
+   * at. Absent for a literal version and for one an operator moved with
+   * `resume --toolchain`.
+   */
+  source?: ToolchainSource;
+}
+
+/** The repository file a toolchain's version was read from, and the commit it was read at. */
+export interface ToolchainSource {
+  file: string;
+  commit: string;
 }
 
 /** One operator move of the run's toolchains (`resume --toolchain <name>=<version>`). */

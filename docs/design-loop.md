@@ -176,7 +176,7 @@ version: ">=0.17 <0.18"          # optional guard on the bundle (parsed, not che
 task:                           # how a tick builds a submission's task
   request: "Fix {key} ({args})"  # 1 to 2000 characters; one line; {key} and {args} only
   grants: { sourceRepair: true } # optional: sourceRepair, validatorSubstitution
-  toolchains: { go: "1.27.4", node: "24.22.3" } # optional: exact versions, as a task file's toolchains block
+  toolchains: { go: "1.27.4", node: "24.22.3" } # optional: exact versions (or "from:go.mod"), as a task file's toolchains block
   baseSource: local              # optional: remote (the default: fetched at each start) or local (the clone's HEAD)
 ```
 
@@ -217,7 +217,14 @@ the config does not map is refused (add, enable) or blocks the tick, with the
 mapped versions listed, before the evaluator runs and with nothing submitted. The
 resolved directories are not stored; each run pins them at its own intake, as for
 a hand-written task. `graphloom loop evaluate` takes a graph and a profile, not
-a definition, so it has no task block to resolve.
+a definition, so it has no task block to resolve. A value may instead be
+`from:<file>` (`go: "from:go.mod"`), the repository file that holds the version
+([per-run toolchains §2.1](design-toolchains.md#21-a-version-the-repository-names-fromfile)):
+it names no version until a run's base is known, so the hub process checks only its
+shape; the live tick's preflight reads it at the remote's default branch and each
+run at its own base at intake. The declaration, not a resolved version, is what
+the capture records and a `--replace` compares, so a repository that bumps its Go
+needs no `loop add --replace`.
 
 **Safety requirement for the tick that does.** `taskArgs` are bundle-controlled
 text, and intake's `parseTaskYaml` is line-based with the last value winning, so

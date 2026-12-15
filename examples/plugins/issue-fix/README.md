@@ -98,6 +98,11 @@ overrides them name by name. Each version resolves only through the operator's
 `~/.config/graphloom/toolchains.json` (`{ "kind": { "0.31.0": "~/kind-0.31.0" } }`,
 each directory holding `bin/<name>`), and `graphloom check` refuses one it does not
 map, naming the mapped versions ([per-run toolchains](../../../docs/design-toolchains.md)).
+Since 0.35.0 a version may instead be the repository file that holds it,
+`"go": "from:go.mod"` (also `.nvmrc`, `.node-version`, an exact `package.json`
+`engines.node`, `.java-version`, `.tool-versions`): GraphLoom reads it at each
+run's base commit and pins the version it names, so a `go.mod` bump needs no
+profile edit (design [§2.1](../../../docs/design-toolchains.md#21-a-version-the-repository-names-fromfile)).
 
 The repository's formatters, testing rules and integration tests (since 0.30.0)
 go in the optional `format` and `testing` sections, for example (a Go repository

@@ -46,10 +46,11 @@ in the current first section) runs after every integration.
 _Avoid_: Union merge (git's `--union` keeps duplicates and order blindly)
 
 **Toolchain pin**:
-A toolchain (Go, Node) and exact version a task names, resolved through the
-operator's toolchains config to an install directory and recorded on the run;
-every process of the run gets it first on `PATH`, and only an operator's
-`resume --toolchain` moves it.
+A toolchain (Go, Node) and exact version a task names, or that the repository
+file it names holds at the run's base commit (`go: from:go.mod`), resolved through
+the operator's toolchains config to an install directory and recorded on the run
+(with the file and commit it was read from); every process of the run gets it
+first on `PATH`, and only an operator's `resume --toolchain` moves it.
 
 **Hub**:
 The operator's coordinator for admitting queued runs to a shared concurrency

@@ -333,6 +333,19 @@ refuses the unknown field; the CLI then runs the preflight itself against
 `--no-preflight` is for an operator who knows better (a check that fails for
 a reason the run does not meet); it prints `preflight: skipped`.
 
+The doctor the preflight runs (and `hub doctor --task`) reads the task at the
+base its submission will start from: the hub runs `doctor --task <file>
+--base-source remote` (a rehearsal's preflight `local`, the base a rehearsal
+starts from), so for a task without `base:` or `baseSource:` the environment
+checks and a `from:<file>` toolchain (`go: from:go.mod`,
+[per-run toolchains §2.1](design-toolchains.md#21-a-version-the-repository-names-fromfile))
+see the remote's default branch (§3.5), not a clone's HEAD that nobody moves. A
+version read there resolves through the hub's toolchains config like a literal
+one; one it does not map fails the preflight naming the version, the file and how
+to register it. The run's own intake reads the file again at the captured base and
+is the authority: a bump between the preflight (or a cached pass) and the capture
+is refused there, an intake error that blocks the submission at once.
+
 ### 3.4 One submission per subject
 
 A key dedups one submitter's retries; it does not stop two submitters (a hand
@@ -420,7 +433,11 @@ operator configured for the clone.
 the captured commit; the managed launch hands the captured `base` to the
 controller (`RunRequest.base`), which records it on the run (`IntakePin.base`)
 when its commit is the pinned head. Queueing never moves it: a submission that
-waits an hour still starts from what was fetched when it was captured.
+waits an hour still starts from what was fetched when it was captured. A
+`from:<file>` toolchain is read at that same captured commit by the launch's
+`graphloom run`, so a hand-submitted task that says `go: from:go.mod` gets the Go
+the base's `go.mod` names, not the hub's own default
+([per-run toolchains §2.1](design-toolchains.md#21-a-version-the-repository-names-fromfile)).
 
 **Shown.** `graphloom inspect <run>` reports `base` (`source`, `commit`, and
 `remote`, `branch`, `fetchedAt` or `requested` or `note`); `hub inspect`'s

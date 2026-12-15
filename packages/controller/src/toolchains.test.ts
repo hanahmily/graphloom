@@ -149,3 +149,41 @@ describe("a task's toolchains", () => {
     expect(after.toolchainTransitions).toEqual([expect.objectContaining({ from: [go("/opt/go1.27.4")], to: [{ name: "go", version: "1.27.5", dir: "/opt/go1.27.5" }] })]);
   });
 });
+
+describe("a toolchain whose version is read from the repository (from:<file>)", () => {
+  const base = "a".repeat(40);
+  const sourced = (dir: string, commit = base) => ({ name: "go", version: "1.27.5", dir, source: { file: "go.mod", commit } });
+
+  it("accepts a pin of an exact version read from the declared file at the run's base, and refuses anything else", () => {
+    const task = { toolchains: { go: "from:go.mod" } };
+    expect(intakeToolchains(task, [sourced("/g")], undefined, base)).toEqual([sourced("/g")]);
+    // A pin without a source, from another file, or a literal declaration given a sourced pin: not what the run declares.
+    expect(() => intakeToolchains(task, [{ name: "go", version: "1.27.5", dir: "/g" }], undefined, base)).toThrow(/declares toolchains go from:go.mod, but was given go 1.27.5$/);
+    expect(() => intakeToolchains(task, [{ ...sourced("/g"), source: { file: "sub/go.mod", commit: base } }], undefined, base)).toThrow(IntakeError);
+    expect(() => intakeToolchains({ toolchains: { go: "1.27.5" } }, [sourced("/g")], undefined, base)).toThrow(/given go 1.27.5 \(from go.mod\)/);
+    // Read at another commit than the run starts from (the base moved in between): refused, the run not started on it.
+    expect(() => intakeToolchains(task, [sourced("/g", "b".repeat(40))], undefined, base)).toThrow(/was read from go.mod at bbbbbbbbbbbb, but the run starts from aaaaaaaaaaaa; start it again/);
+    // A graph's from: declaration is the run's when the task does not override it.
+    expect(intakeToolchains({}, [sourced("/g")], { toolchains: { go: "from:go.mod" } }, base)).toEqual([sourced("/g")]);
+  });
+
+  it("keeps an unmoved pin's source across a resume that moves another toolchain; a moved one is the operator's literal", () => {
+    const node = { name: "node", version: "24.22.3", dir: "/n", source: { file: ".nvmrc", commit: base } };
+    const state = { toolchains: [sourced("/g"), node], generation: 1 };
+    expect(resumeToolchains(state, { pins: [{ name: "go", version: "1.27.5", dir: "/g" }, { name: "node", version: "24.22.3", dir: "/n" }] })).toEqual({ pins: state.toolchains });
+    const moved = resumeToolchains(state, { pins: [{ name: "go", version: "1.27.6", dir: "/g6" }, { name: "node", version: "24.22.3", dir: "/n" }], moved: ["go"] });
+    expect(moved).toMatchObject({ pins: [{ name: "go", version: "1.27.6", dir: "/g6" }, node] });
+    expect((moved as { pins: Array<{ source?: unknown }> }).pins[0]!.source).toBeUndefined();
+  });
+
+  it("pins it at intake through the controller, checked against the commit intake pinned", async () => {
+    const env = await makeEnv("toolchains:\n  go: from:go.mod\n");
+    const head = (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: path.join(env.dir, "repo") })).stdout.trim();
+    const controller = createController();
+    const runner = createScriptedRunner({ jobs: [] });
+    await expect(controller.run({ taskPath: env.taskPath, stateRoot: env.stateRoot, runner, toolchains: [sourced("/g", "c".repeat(40))] })).rejects.toThrow(/but the run starts from/);
+    const report = await controller.run({ taskPath: env.taskPath, stateRoot: env.stateRoot, runner, toolchains: [sourced("/g", head)] });
+    expect(report.status).toBe("succeeded");
+    expect((await controller.inspect(report.stateDir)).toolchains).toEqual([sourced("/g", head)]);
+  });
+});

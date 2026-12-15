@@ -113,9 +113,9 @@ export interface HubDoctorResult {
  * of the hub with the hub's run environment, so it checks exactly what a run
  * would find. Never through a shell; the task path is an argument.
  */
-export async function runHubDoctor(env: NodeJS.ProcessEnv, config: Pick<HubServiceConfig, "runnerConfig" | "supervisorConfig" | "directory">, taskPath?: string, timeoutMs = 180_000): Promise<HubDoctorResult> {
+export async function runHubDoctor(env: NodeJS.ProcessEnv, config: Pick<HubServiceConfig, "runnerConfig" | "supervisorConfig" | "directory">, taskPath?: string, timeoutMs = 180_000, baseSource?: "remote" | "local"): Promise<HubDoctorResult> {
   const main = path.join(installRoot(), "apps", "graphloom", "dist", "main.js");
-  const args = [main, "doctor", "--json", ...(taskPath !== undefined ? ["--task", taskPath] : [])];
+  const args = [main, "doctor", "--json", ...(taskPath !== undefined ? ["--task", taskPath, ...(baseSource !== undefined ? ["--base-source", baseSource] : [])] : [])];
   const { code, stdout, stderr } = await new Promise<{ code: number | null; stdout: string; stderr: string }>((done, fail) => {
     execFile(process.execPath, args, { cwd: config.directory, env: hubRunEnvironment(env, config), timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (error, out, err) => {
       if (error && typeof (error as { code?: unknown }).code !== "number") { fail(new Error(`the hub could not run the doctor: ${error.message.slice(0, 1024)}`)); return; }

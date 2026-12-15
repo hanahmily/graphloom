@@ -60,9 +60,15 @@ request: "Fix acme/widgets#42."                   # what to do; issue-fix names 
 - A repository that needs an exact Go, Java, Node, kind, Helm or kubectl names it in a
   `toolchains:` block (`  go: 1.27.4`, `  kind: 0.31.0`), never a path; an issue-fix
   profile may declare them in its `toolchains` section, and the task's block wins per
-  name. The operator maps each version to its install directory in
+  name. When the repository already pins the version in a file, name the file
+  instead of copying the version, so a bump needs no edit: `  go: from:go.mod`
+  (its `go` line), `  node: from:.nvmrc` (or `.node-version`, or `package.json`
+  when its `engines.node` is one exact version), `  java: from:.java-version`, or
+  `from:.tool-versions`; a subdirectory's file works too (`from:web/.nvmrc`).
+  GraphLoom reads it at the run's base commit, not the working tree. The operator maps each version to its install directory in
   `~/.config/graphloom/toolchains.json`, and `graphloom check` fails, naming the
-  configured versions, when one is not.
+  configured versions (and for `from:` the file and how to register the version),
+  when one is not; its `toolchains` list shows what each resolves to now.
 - **Paths:** `repo` and `config` are relative to the task file. The run's state
   goes to `<repo>/graphloom-state/<run>` and its worktree to
   `<repo>/graphloom/<run>` on branch `graphloom/<run>`, created from the
@@ -98,15 +104,28 @@ keep this base. Never move or reset the user's branch without a yes.
 
 ### The repository's own toolchain
 
-The run's command jobs (builds, tests, `npm ci`) use the `PATH` of the shell
-that starts `graphloom run` or `graphloom resume`; GraphLoom itself always
-runs on its bundled Node. When the repository pins a Node version (a
-`.nvmrc`, or an exact `engines.node` in a `package.json`, often with
-`engine-strict`), compare it with `node --version` in that shell. If they
-differ and nvm has the pinned version (`$NVM_DIR/versions/node/v<version>/bin`),
-put that directory first on `PATH` in the start command of section 3; if it is
-not installed, ask the user. Do the same for any other toolchain the profile's
-environment checks report as the wrong version.
+When the repository pins a version in a file (a `go.mod` `go` line, a `.nvmrc`
+or `.node-version`, an exact `engines.node` in a `package.json`, often with
+`engine-strict`, a `.java-version` or `.tool-versions`) and the profile does not
+already declare that toolchain, add it to the task's `toolchains:` block as
+`from:<file>` (section 1), for example `  go: from:go.mod`. This is the way for a
+**hub submission** (section 3), which never sees your shell: without it the run
+gets the hub service's default Go or Node, and a profile check that compares
+the version with `go.mod` fails. `graphloom check task.yaml` then shows the
+version it resolves to; when the toolchains config does not map it, the message
+names the entry to add (for Go also the one-line install `GOTOOLCHAIN=go<version>
+go version`); relay that to the user, who registers it.
+
+Only for a run started directly (`graphloom run`, detached, section 3) with no
+toolchains declared do the command jobs (builds, tests, `npm ci`) use the `PATH`
+of the shell that starts `graphloom run` or `graphloom resume`; GraphLoom itself
+always runs on its bundled Node. Then compare the pinned Node with `node
+--version` in that shell; if they differ and nvm has the pinned version
+(`$NVM_DIR/versions/node/v<version>/bin`), put that directory first on `PATH` in
+the start command of section 3; if it is not installed, ask the user. Prefer
+`toolchains:` over the `PATH` prefix whenever the toolchains config can map the
+version. Do the same for any other toolchain the profile's environment checks
+report as the wrong version.
 
 ### A graph that prepares its own task
 
@@ -201,7 +220,7 @@ Start directly instead, as below, when it is unreachable (exit 1, `cannot
 reach hub at ...`; say so, and that the operator starts it with `systemctl
 --user start`), when it is faulted or shutting down (exit 3; quote its
 `Fault:` line), or when the run needs what only your shell
-has: a toolchain prefixed on `PATH` (section 1) or a token the user exports.
+has: a toolchain prefixed on `PATH` that `toolchains:` cannot name (section 1) or a token the user exports.
 A hub run takes `PATH` and token variables from the hub service's
 environment; ask the user whether it provides them.
 

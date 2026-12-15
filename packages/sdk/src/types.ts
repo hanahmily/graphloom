@@ -134,9 +134,12 @@ export interface GraphDefinition {
    * file's `toolchains:` block names them (docs/design-toolchains.md §2).
    * Intake merges them under the task's own block (the task's version wins
    * for a name both declare); each still resolves only through the operator's
-   * toolchains config, and the run pins what it resolved. The SDK checks the
-   * names and versions only (`TOOLCHAIN_NAME`, `TOOLCHAIN_VERSION`). Read at
-   * intake only, like `defaultBudgets`: a run keeps its pins on resume.
+   * toolchains config, and the run pins what it resolved. A value may instead
+   * be `from:<path>` (`{ "go": "from:go.mod" }`): the version is read from that
+   * file at the run's base commit at intake (docs/design-toolchains.md §2.1).
+   * The SDK checks the names and the values' shape only (`TOOLCHAIN_NAME`,
+   * `isToolchainDeclaration`). Read at intake only, like `defaultBudgets`: a
+   * run keeps its pins on resume.
    */
   toolchains?: Record<string, string>;
   /**
@@ -261,6 +264,25 @@ export const TOOLCHAIN_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 export const TOOLCHAIN_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/;
 /** The most toolchains a graph's `toolchains` may name. */
 export const MAX_GRAPH_TOOLCHAINS = 8;
+/**
+ * A toolchain declared by where its version is written in the repository instead of a literal:
+ * `from:<path>`, a relative path of plain segments (no `.` or `..`, no leading `/`) to a file at the run's base commit,
+ * such as `from:go.mod` or `from:web/.nvmrc` (docs/design-toolchains.md §2.1). Which files can be read, and for which
+ * toolchain, is the composition root's; the shape is all the SDK, the controller and a loop check.
+ */
+export const TOOLCHAIN_FROM = /^from:(?!\.\.?(?:\/|$))[A-Za-z0-9._-]+(?:\/(?!\.\.?(?:\/|$))[A-Za-z0-9._-]+)*$/;
+/** The longest `from:<path>` declaration. */
+export const MAX_TOOLCHAIN_FROM = 200;
+
+/** The file a `from:<path>` toolchain declaration names, or undefined when the value is not one. */
+export function toolchainFromFile(value: unknown): string | undefined {
+  return typeof value === "string" && value.length <= MAX_TOOLCHAIN_FROM && TOOLCHAIN_FROM.test(value) ? value.slice("from:".length) : undefined;
+}
+
+/** A toolchain declaration a task file, a graph's `toolchains` or a loop may carry: an exact version, or `from:<path>`. */
+export function isToolchainDeclaration(value: unknown): value is string {
+  return typeof value === "string" && (TOOLCHAIN_VERSION.test(value) || toolchainFromFile(value) !== undefined);
+}
 
 /** The budget names a graph's `defaultBudgets` may set. */
 export const GRAPH_BUDGET_KEYS = [

@@ -309,6 +309,7 @@ describe("profiles", () => {
     expect(broken({ toolchains: { go: ">=1.27" } })).toThrow(/toolchains.go must be an exact version/);
     expect(broken({ toolchains: { go: "/opt/go" } })).toThrow(/toolchains.go must be an exact version/);
     expect(broken({ toolchains: { go: 1.27 } })).toThrow(/toolchains.go must be an exact version/);
+    expect(broken({ toolchains: { go: "from:../go.mod" } })).toThrow(/toolchains.go must be an exact version .*or "from:<file>"/);
     expect(broken({ toolchains: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`t${i}`, "1.0.0"])) })).toThrow(/more than 8/);
   });
 
@@ -457,6 +458,9 @@ describe("profiles", () => {
     const definition = definitionFor(parseProfile({ ...(GRAPHLOOM as object), toolchains }));
     expect(definition.toolchains).toEqual(toolchains);
     expect(definitionFor(graphloom).toolchains).toBeUndefined();
+    // A version the repository names: the run reads it from that file at its base commit (docs/design-toolchains.md §2.1).
+    const fromRepo = { go: "from:go.mod", node: "from:web/.nvmrc", java: "25.0.4" };
+    expect(definitionFor(parseProfile({ ...(GRAPHLOOM as object), toolchains: fromRepo })).toolchains).toEqual(fromRepo);
   });
 
   it("stops a run whose view carries no usable profile, instead of guessing one", () => {

@@ -85,7 +85,7 @@ import {
   type RehearsalReply,
   type RehearsalScenario,
 } from "@graphloom/sdk";
-import { continueRehearsalScenario, matchRehearsalAnswer, RequestRefusedError, restartReplies } from "@graphloom/sdk";
+import { continueRehearsalScenario, matchRehearsalAnswer, RequestRefusedError, restartReplies, type RunBase } from "@graphloom/sdk";
 import {
   claudeRehearsalStandIn,
   CODING_AGENT_RUN_ID,
@@ -102,7 +102,7 @@ import { hubMaintenanceRehearsalModule } from "@graphloom/executor-hub-maintenan
 import type { Runner } from "@graphloom/runner";
 import { probeHarnessCapabilities, type CapabilityProbeResult } from "./capability-probe.js";
 import { createCliRunner } from "./cli-runner.js";
-import { applyRehearsalToolchains, loadToolchainsConfig, resolveToolchains, toolchainEnvironment, type ToolchainResolution } from "./toolchains.js";
+import { applyRehearsalToolchains, describePins, describeSource, resolveDeclaredToolchains, toolchainEnvironment, type ToolchainRepository, type ToolchainResolution } from "./toolchains.js";
 import { loadRunnerConfig, requireRunnerConfig } from "./runner-config.js";
 import type { RunnerConfig } from "./runner-config.js";
 
@@ -159,6 +159,11 @@ export interface CheckReport {
   environmentOutputs: Record<string, string>;
   /** The supervisor selection `run` would make here (design-supervisor-harnesses.md §7.3). */
   supervisor: SupervisorCheck;
+  /**
+   * What each declared toolchain resolves to now (docs/design-toolchains.md), one line each: a `from:<file>` one names
+   * the version it read and the commit (`go 1.27.5 from go.mod at 0123456789ab (/home/me/go1.27.5)`). Absent when none is declared.
+   */
+  toolchains?: string[];
 }
 
 /**
@@ -376,11 +381,13 @@ function checkFailure(err: unknown): string {
  * toolchains resolved as `run` resolves them (docs/design-toolchains.md), and its environment checks, run on the
  * toolchains that resolved, as the run's own would be.
  */
-export async function describeTask(taskPath: string): Promise<{ definition: GraphDefinition; config?: string; environment: EnvironmentCheckResult[]; toolchains: ToolchainResolution[] }> {
-  const intake = await readTaskIntake(taskPath);
+export async function describeTask(taskPath: string, options: { baseSource?: "remote" | "local" } = {}): Promise<{ definition: GraphDefinition; config?: string; environment: EnvironmentCheckResult[]; toolchains: ToolchainResolution[] }> {
+  // The hub's preflight asks for the base its submission will start from (the remote's default branch, run-hub §3.5), so a
+  // `from:<file>` toolchain and the checks are read where the run will read them, not at a clone's stale HEAD.
+  const intake = await readTaskIntake(taskPath, options.baseSource !== undefined ? { defaultBaseSource: options.baseSource } : {});
   const definition = await describeBundle(intake);
   // The run's toolchains: the graph's declared ones (from its task config) with the task's own block over them.
-  const toolchains = await taskToolchainResolutions(declaredToolchains(intake.task, definition));
+  const toolchains = await taskToolchainResolutions(declaredToolchains(intake.task, definition), process.env, taskToolchainRepository(intake));
   const pins = toolchains.flatMap((r) => ("pin" in r ? [r.pin] : []));
   const environment = await withTaskRepository(intake, (repoPath, base) => runEnvironmentChecks(intake, definition, repoPath, base, toolchainEnvironment(pins, process.env)));
   return { definition, ...(intake.task.config !== undefined ? { config: intake.task.config } : {}), environment, toolchains };
@@ -392,28 +399,42 @@ export async function describeTask(taskPath: string): Promise<{ definition: Grap
  * them. Described as `check` describes the bundle; undefined when neither declares any. A task that cannot be read or
  * a bundle that does not describe gives the task's own block, and the run's intake then reports why.
  */
-export async function declaredTaskToolchains(taskPath: string): Promise<Record<string, string> | undefined> {
+export async function declaredTaskToolchains(taskPath: string): Promise<{ declared?: Record<string, string>; repository?: ToolchainRepository; base?: RunBase }> {
   let intake: Awaited<ReturnType<typeof readTaskIntake>>;
   try {
     intake = await readTaskIntake(taskPath);
   } catch {
-    return undefined;
+    return {};
   }
   const definition = await describeBundle(intake).catch(() => undefined);
-  return declaredToolchains(intake.task, definition);
+  const declared = declaredToolchains(intake.task, definition);
+  const repository = taskToolchainRepository(intake);
+  return {
+    ...(declared !== undefined ? { declared } : {}),
+    ...(repository !== undefined ? { repository } : {}),
+    // The base intake picked here: `run` hands it to the controller so the run starts from the commit a `from:<file>` was read at.
+    ...(intake.repository.mode === "git" ? { base: intake.repository.base } : {}),
+  };
 }
 
-/** Each of the task's toolchains resolved against the operator's config, or why it does not resolve. */
-export async function taskToolchainResolutions(requested: Readonly<Record<string, string>> | undefined, env: NodeJS.ProcessEnv = process.env): Promise<ToolchainResolution[]> {
+/** Where a task's `from:<file>` toolchains are read: its repository at the base commit intake picked; none for a graph without one. */
+export function taskToolchainRepository(intake: Pick<TaskIntakeRead, "repository">): ToolchainRepository | undefined {
+  return intake.repository.mode === "git" ? { repoPath: intake.repository.repoPath, commit: intake.repository.pinnedHead } : undefined;
+}
+
+/**
+ * Each of the task's toolchains resolved against the operator's config, or why it does not resolve; a `from:<file>` one
+ * read at `repository`'s commit first.
+ */
+export async function taskToolchainResolutions(requested: Readonly<Record<string, string>> | undefined, env: NodeJS.ProcessEnv = process.env, repository?: ToolchainRepository): Promise<ToolchainResolution[]> {
   if (requested === undefined) return [];
-  let loaded: Awaited<ReturnType<typeof loadToolchainsConfig>>;
-  try {
-    loaded = await loadToolchainsConfig(env);
-  } catch (err) {
-    const problem = err instanceof Error ? err.message : String(err);
-    return Object.keys(requested).sort().map((name) => ({ name, version: requested[name]!, problem }));
-  }
-  return resolveToolchains(requested, loaded.config, loaded.file);
+  return resolveDeclaredToolchains(requested, repository, env);
+}
+
+/** One resolution as `check` reports it: `go 1.27.5 from go.mod at 0123456789ab (/home/me/go1.27.5)`, or why it does not resolve. */
+function describeResolution(r: ToolchainResolution): string {
+  if ("pin" in r) return describePins([r.pin]);
+  return `${r.name} ${r.version}${r.source !== undefined ? ` from ${describeSource(r.source)}` : ""}: does not resolve`;
 }
 
 /**
@@ -514,7 +535,7 @@ export async function check(taskPath: string): Promise<CheckReport> {
   const definition = await describeBundle(intake);
   // The run resolves the same toolchains before it starts (docs/design-toolchains.md): the graph's declared ones with the
   // task's block over them; one that does not resolve refuses it.
-  const toolchains = await taskToolchainResolutions(declaredToolchains(intake.task, definition));
+  const toolchains = await taskToolchainResolutions(declaredToolchains(intake.task, definition), process.env, taskToolchainRepository(intake));
   for (const r of toolchains) if ("problem" in r) problems.push(`toolchains: ${r.problem}`);
   const toolchainEnv = toolchainEnvironment(toolchains.flatMap((r) => ("pin" in r ? [r.pin] : [])), process.env);
   // The run's final budgets: the graph's defaultBudgets under the task's, checked across budgets.
@@ -642,7 +663,7 @@ export async function check(taskPath: string): Promise<CheckReport> {
   const supervisor = await checkSupervisorSelection(definition);
   if (supervisor.status === "refused") problems.push(`supervisor: run would refuse: ${supervisor.reason}`);
 
-  return { ok: problems.length === 0, problems, definition, capabilities, environmentOutputs, supervisor, ...(rehearsal !== undefined ? { rehearsal } : {}) };
+  return { ok: problems.length === 0, problems, definition, capabilities, environmentOutputs, supervisor, ...(rehearsal !== undefined ? { rehearsal } : {}), ...(toolchains.length > 0 ? { toolchains: toolchains.map(describeResolution) } : {}) };
 }
 
 interface RehearsalRun {
@@ -1054,7 +1075,12 @@ export async function resumeRehearsal(
   const saved = JSON.parse(await readFile(path.join(rehearsalRoot, REHEARSAL_OPTIONS_FILE), "utf8").catch(() => "{}")) as RehearsalHarnessOptions & { scenario?: string };
   // The run's toolchains, as the rehearsal started with them (the graph's declared ones with the task's over them), for the
   // commands its continuation runs for real.
-  await applyRehearsalToolchains(declaredToolchains((raw as { intake?: { task?: { toolchains?: Record<string, string> } } }).intake?.task ?? {}, raw.definition), saved.commands);
+  const kept = (raw as { intake?: { task?: { toolchains?: Record<string, string> }; repoPath?: string; pinnedHead?: string } }).intake;
+  await applyRehearsalToolchains(
+    declaredToolchains(kept?.task ?? {}, raw.definition),
+    saved.commands,
+    kept?.repoPath !== undefined && kept.pinnedHead !== undefined ? { repoPath: kept.repoPath, commit: kept.pinnedHead } : undefined,
+  );
   // The script continues where the run left it: one decision per decide() call the run recorded, never from the first again.
   const start = scriptedDecisionsConsumed(raw.supervisorEpisodes);
   // An operator's answer the scenario rehearses continues it as the answer scripts (§4.4); the scenario file

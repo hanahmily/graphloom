@@ -9,7 +9,7 @@
  * See docs/design-issue-fix-graph.md for the schema. It lives in the review kit because pr-maintain
  * reads the same profile for the checks it runs again (docs/design-pr-maintain.md).
  */
-import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_JOB_TIMEOUT_MS, MAX_TEARDOWN_COMMANDS, MAX_TEARDOWN_TIMEOUT_MS, MAX_TIMEOUT_CONTINUATIONS, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type EnvironmentCommand, type EnvironmentDeclaration, type GraphBudgetDefaults, type SupervisorPreference } from "@graphloom/sdk";
+import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_JOB_TIMEOUT_MS, MAX_TEARDOWN_COMMANDS, MAX_TEARDOWN_TIMEOUT_MS, MAX_TIMEOUT_CONTINUATIONS, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, isToolchainDeclaration, type EnvironmentCommand, type EnvironmentDeclaration, type GraphBudgetDefaults, type SupervisorPreference } from "@graphloom/sdk";
 import { DEFAULT_ARBITER, DEFAULT_MAX_RULINGS, FIX_COMMAND as COMMAND } from "./fixconstants.js";
 import { describeSelection, runnerById, RUNNERS, testRunners, type RunnerEntry, type RunnerEntryData, type RunnerId, type TestRunners } from "./runners/index.js";
 import { matchesGeneratedGlob } from "./metrics/generated.js";
@@ -243,8 +243,9 @@ export interface ProfileData {
   budgets?: GraphBudgetDefaults;
   /**
    * The toolchains this repository's runs need first on `PATH`, name to exact
-   * version (`{ "go": "1.27.4", "kind": "0.31.0" }`), docs/design-toolchains.md
-   * §2. The graph declares them as its `toolchains`; the task's own
+   * version (`{ "go": "1.27.4", "kind": "0.31.0" }`) or to the repository file
+   * that names it (`{ "go": "from:go.mod" }`, read at each run's base commit),
+   * docs/design-toolchains.md §2. The graph declares them as its `toolchains`; the task's own
    * `toolchains:` block overrides them name by name, and each version
    * resolves only through the operator's toolchains config.
    */
@@ -478,16 +479,16 @@ function checkBudgets(raw: unknown): void {
   // override them, so the controller checks it after merging every layer.
 }
 
-/** Names and exact versions only: which names a machine can provide, and where, is the operator's toolchains config. */
+/** Names and exact versions (or `from:<file>`) only: which names a machine can provide, and where, is the operator's toolchains config. */
 function checkToolchains(raw: unknown): void {
   if (raw === undefined) return;
-  need(isObject(raw), 'toolchains must be an object of toolchain name to exact version, such as { "go": "1.27.4" }');
+  need(isObject(raw), 'toolchains must be an object of toolchain name to exact version, such as { "go": "1.27.4" } or { "go": "from:go.mod" }');
   const entries = Object.entries(raw as Record<string, unknown>);
   need(entries.length > 0, "toolchains names none; list each as \"go\": \"1.27.4\", or remove it");
   need(entries.length <= MAX_GRAPH_TOOLCHAINS, `toolchains names more than ${MAX_GRAPH_TOOLCHAINS} toolchains`);
   for (const [name, version] of entries) {
     need(TOOLCHAIN_NAME.test(name), `toolchains: ${JSON.stringify(name)} is not a toolchain name (lower-case letters, digits and -)`);
-    need(typeof version === "string" && TOOLCHAIN_VERSION.test(version), `toolchains.${name} must be an exact version such as "1.27.4" (no range, no path)`);
+    need(isToolchainDeclaration(version), `toolchains.${name} must be an exact version such as "1.27.4" (no range, no path), or "from:<file>" naming the repository file that holds it, such as "from:go.mod"`);
   }
 }
 
