@@ -1,6 +1,6 @@
 {
   "graphId": "pr-maintain",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -22,15 +22,15 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "e75349c3178f053e8c97d1e8c531d3faa4046523d24b300e48494c0f9d6546c7",
-    "packageLock": "90b63d9cf1ef71a883d9783e2295829dcb62faaaf809af563891de907e578730",
+    "sourceTree": "7cfe3bc66bdf25b46b104deff6c632a02408ef963754b6d0033f171416e08c1c",
+    "packageLock": "3e079c332d0220302e53222f757c97143020b8301867130e3b99cd82cd11f983",
     "files": {
-      "package.json": "9a90b09c1513e7efc3e2e3b4c948ad5131d6beb07473102ed01e1a8a2ce8a4df",
-      "package-lock.json": "90b63d9cf1ef71a883d9783e2295829dcb62faaaf809af563891de907e578730",
+      "package.json": "bb4035b928898952d94f0d63cd55abf88f46ce7fc856d6837e281e2e0bb10a21",
+      "package-lock.json": "3e079c332d0220302e53222f757c97143020b8301867130e3b99cd82cd11f983",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/example.json": "fc1c72891ea2c091f635bc95584a01756361b656860bc2f5d189e51645c2acb6",
       "scripts/generate-manifest.mjs": "3b79b5ae8cb332e4f50725d171cfad15ff21ab9ed76897a5b4258d63eaa33f4f",
-      "src/constants.ts": "0cc2601f0a5bc4806bdebabdc4f0023c4f5cac9ec19ad43ceaee779eedd6cab3",
+      "src/constants.ts": "1548ddeb8963fe1270ea303ae649c78094833390cb42b695fade21b99c6164ff",
       "src/contributor.ts": "bce3d48e134eb34d42c368583777639d78319ac3799a50dacbc1c900d86accf2",
       "src/evidence.ts": "5957b93de969604f539fc0a5e0ed2ee7d79f6519d123652d4b37fd1f781e9a39",
       "src/flow.ts": "dcd254cfb4126507a0c32b1fa6d729f1999356e0ec656718a3c8486bd67a0078",
@@ -61,7 +61,7 @@
       "src/kit/evidence.ts": "0abf96c514781c1e1abf5b53012dbe8d9f657252f8e03022f8bf47dbe5f5f7f5",
       "src/kit/fit.ts": "7d93ebbf37bb49266ecf8c78c86fc24a5a42822dd87974fcc82ec41d9907c3b6",
       "src/kit/fixconstants.ts": "0fad4caffe75731ea1a70b3e42ca550c3eb1b1211553090100728c166ab0154e",
-      "src/kit/fixprofile.ts": "43ee8bccb7d42ad5158f76690fa0406dd21015bbb0a8cc22cbb74685c58b23ca",
+      "src/kit/fixprofile.ts": "fbcff97c974bca881b5894b0b60750c34b2788709a02944ae9d8619db47afdbc",
       "src/kit/flow.ts": "079592a90ae779b5b8c036c37f26f3551e34530b5e4eef4e94a1656e3f463d6d",
       "src/kit/flowlayout.ts": "18175cd7867230794ee384eeae0719ce29b61cb32004f471d6b9c932013dcc94",
       "src/kit/groundwork.ts": "f280ab39578dc4901b8b3f283c1ef0af50e9fed154757fb1e79e70ecb2b64344",

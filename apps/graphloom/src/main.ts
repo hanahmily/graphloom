@@ -131,11 +131,16 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
   if (cmd === "doctor") {
     const taskFlag = flagValue(args, "--task");
     if (args.includes("--task") && (taskFlag === undefined || taskFlag.startsWith("--"))) throw new Error("--task needs a task file");
+    // The base the task's repository is read at when the task names none: the hub's preflight asks for `remote`, where its
+    // submission will start (docs/design-run-hub.md §3.5); otherwise the clone's HEAD, as `graphloom run` starts.
+    const baseSource = flagValue(args, "--base-source");
+    if (args.includes("--base-source") && baseSource !== "remote" && baseSource !== "local") throw new Error("--base-source needs remote or local");
+    if (baseSource !== undefined && taskFlag === undefined) throw new Error("--base-source applies to --task");
     const discovery = await discover();
     let task: TaskInputs | undefined;
     if (taskFlag !== undefined) {
       const taskPath = path.resolve(taskFlag);
-      task = await describeTask(taskPath).then(
+      task = await describeTask(taskPath, baseSource === "remote" || baseSource === "local" ? { baseSource } : {}).then(
         (t) => ({ taskPath, definition: t.definition, environment: t.environment, toolchains: t.toolchains, ...(t.config !== undefined ? { profile: taskProfile(taskPath, t.config)! } : {}) }),
         (err: unknown) => ({ taskPath, environment: [], error: err instanceof Error ? err.message : String(err) }),
       );
@@ -226,7 +231,11 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
     const runnerConfig = await requireRunnerConfig(process.env, (loaded) => stopHook.useConfig(loaded.notify));
     // docs/design-toolchains.md: the graph's declared toolchains with the task's over them, resolved and put on this process's PATH
     // before anything starts, so every process of the run inherits them; the controller pins exactly these at intake.
-    const toolchains = await resolveTaskToolchains(await declaredTaskToolchains(taskPath));
+    // A `from:<file>` toolchain is read at the base intake picks for the task; the controller is handed that base, so the run
+    // starts from the very commit the version was read at.
+    const declared = await declaredTaskToolchains(taskPath);
+    const toolchains = await resolveTaskToolchains(declared.declared, process.env, declared.repository);
+    const readBase = toolchains.some((t) => t.source !== undefined) && managed?.base === undefined ? declared.base : undefined;
     applyToolchains(toolchains);
     if (toolchains.length > 0) console.error(`toolchains: ${describePins(toolchains)}`);
     const runner = createCliRunner(runnerConfig);
@@ -244,6 +253,7 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
       taskPath,
       ...(managed ? { managed: managed.grant, runId: managed.grant.runId } : {}),
       ...(managed?.base !== undefined ? { base: managed.base } : {}),
+      ...(readBase !== undefined ? { base: readBase } : {}),
       install: self.record,
       toolchains,
       onRunCreated: async ({ runId, stateDir }) => {
@@ -828,7 +838,8 @@ async function skillsCommand(args: string[]): Promise<number> {
 
 /** A rehearsal's toolchains: its graph's declared ones with its task file's over them (docs/design-toolchains.md). */
 async function rehearsalToolchains(taskPath: string, commands: "stub" | "run" | undefined): Promise<void> {
-  await applyRehearsalToolchains(await declaredTaskToolchains(taskPath), commands);
+  const { declared, repository } = await declaredTaskToolchains(taskPath);
+  await applyRehearsalToolchains(declared, commands, repository);
 }
 
 function requireCommandsMode(args: string[]): "stub" | "run" | undefined {
@@ -891,7 +902,7 @@ Usage:
   graphloom switch-model <stateDir|runId> <model> --reason <text> [--state-root <dir>]
   graphloom delete <stateDir|runId> [--state-root <dir>] [--force]
   graphloom version [--json | --root]
-  graphloom doctor [--task <task.yaml>] [--json]
+  graphloom doctor [--task <task.yaml> [--base-source remote|local]] [--json]
   graphloom setup [--yes]
   ${SANDBOX_USAGE}
   graphloom skills list [--agent <claude-code|codex|opencode>] [--dir <dir>] [--json]
@@ -1110,6 +1121,19 @@ unconfigured version refuses the run, naming the configured ones. A resume runs
 on the pin: a directory that changed stops it with "toolchain pin mismatch".
 Resume --toolchain <name>=<version> (repeatable) moves the pin, recorded in the
 run as a transition (docs/design-toolchains.md).
+
+A toolchain may instead take its version from the repository: "  go: from:go.mod"
+(the go directive), "  node: from:.nvmrc" (or .node-version, or package.json
+when its engines.node is one exact version), "  java: from:.java-version", or
+from:.tool-versions for any of them; a path in the repository such as
+from:web/.nvmrc works too. The file is read at the run's base commit, never the
+working tree, and the version it names is resolved and pinned like a literal
+one (inspect: toolchains[].source); a file that names no exact version, or a
+version the toolchains config does not map, refuses the run naming the file.
+The same form works in a graph's profile and a loop's task.toolchains, so a
+version bump in the repository needs no edit and no loop add --replace. check
+shows what each resolves to now; doctor --task --base-source remote reads the
+remote's default branch as a hub submission does (the hub's preflight passes it).
 
 Installed releases own their runs (docs/design-release.md §5): a run belongs to
 the version that created it. resume, stop, wait, inspect, stats, replay,

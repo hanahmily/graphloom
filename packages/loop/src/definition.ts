@@ -11,8 +11,9 @@ export interface LoopTask {
   request: string;
   grants?: { sourceRepair?: boolean; validatorSubstitution?: boolean };
   /**
-   * The toolchains every task of the loop declares, name to exact version, the shape a task file's `toolchains:` block has
-   * once parsed (docs/design-toolchains.md). Never a path or a range; the hub resolves them against the operator's toolchains config.
+   * The toolchains every task of the loop declares, name to exact version or `from:<file>` (the version read from that repository
+   * file at each run's base commit), the shape a task file's `toolchains:` block has once parsed (docs/design-toolchains.md).
+   * Never a directory or a range; the hub resolves them against the operator's toolchains config.
    */
   toolchains?: Record<string, string>;
   /**
@@ -56,6 +57,9 @@ const TASK = ["request", "grants", "toolchains", "baseSource"];
 /** The same name and version rules as a task file's toolchains block (the controller's TOOLCHAIN_NAME and TOOLCHAIN_VERSION; a test keeps them equal). */
 export const TOOLCHAIN_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 export const TOOLCHAIN_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/;
+/** A version read from a repository file, `from:<relative path>` (the SDK's TOOLCHAIN_FROM; a test keeps them equal). */
+export const TOOLCHAIN_FROM = /^from:(?!\.\.?(?:\/|$))[A-Za-z0-9._-]+(?:\/(?!\.\.?(?:\/|$))[A-Za-z0-9._-]+)*$/;
+export const MAX_TOOLCHAIN_FROM = 200;
 export const MAX_TOOLCHAINS = 8;
 const GRANTS = ["sourceRepair", "validatorSubstitution"];
 export const MAX_REQUEST_CHARS = 2000;
@@ -109,8 +113,11 @@ function parseTask(value: unknown): LoopTask {
     const toolchains: Record<string, string> = {};
     for (const [name, version] of entries) {
       if (!TOOLCHAIN_NAME.test(name)) fail(`task.toolchains: ${JSON.stringify(name)} is not a toolchain name (lower-case letters, digits and -)`);
-      if (typeof version !== "string") fail(`task.toolchains.${name} must be a string, an exact version such as "1.27.4"`);
-      if (!TOOLCHAIN_VERSION.test(version as string)) fail(`task.toolchains.${name}: ${JSON.stringify(version)} is not an exact version such as "1.27.4" (no range, no path)`);
+      if (typeof version !== "string") fail(`task.toolchains.${name} must be a string, an exact version such as "1.27.4" or "from:go.mod"`);
+      const v = version as string;
+      if (!TOOLCHAIN_VERSION.test(v) && !(v.length <= MAX_TOOLCHAIN_FROM && TOOLCHAIN_FROM.test(v))) {
+        fail(`task.toolchains.${name}: ${JSON.stringify(version)} is not an exact version such as "1.27.4" (no range, no path), nor "from:<file>" naming a repository file such as "from:go.mod"`);
+      }
       toolchains[name] = version as string;
     }
     task.toolchains = toolchains;

@@ -48,7 +48,7 @@ export interface HubServiceOptions {
   /** The environment the hub's doctor and status summary see; production: the hub process's own, which its runs inherit. */
   environment?: NodeJS.ProcessEnv;
   /** Tests replace the doctor the hub runs (`hub doctor`, the submit preflight); production runs this installation's. */
-  doctor?: (taskPath: string | undefined) => Promise<HubDoctorResult>;
+  doctor?: (taskPath: string | undefined, baseSource?: "remote" | "local") => Promise<HubDoctorResult>;
   /**
    * Called once when a requested restart finds the hub idle (docs/design-run-hub.md §9.2):
    * `hub serve` under its systemd unit exits so systemd starts the installed version.
@@ -188,7 +188,9 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
   // Doctor runs, the endpoint's and the submit preflight's, one at a time.
   let doctorQueue: Promise<unknown> = Promise.resolve();
   const serialDoctor = <T>(run: () => Promise<T>): Promise<T> => { const next = doctorQueue.then(run); doctorQueue = next.catch(() => undefined); return next; };
-  const doctor = options.doctor ?? ((taskPath: string | undefined) => runHubDoctor(environment, config, taskPath));
+  // A task is read at the base a submission of it starts from (the remote's default branch unless the task says otherwise,
+  // §3.5; a rehearsal's is the clone's HEAD), so its checks and `from:<file>` toolchains see what its run will.
+  const doctor = options.doctor ?? ((taskPath: string | undefined, baseSource?: "remote" | "local") => runHubDoctor(environment, config, taskPath, undefined, baseSource));
   const preflights = new PreflightCache();
   /**
    * The submit preflight (§3.3): the hub's doctor for the task, answered as a verdict, before anything is captured. The
@@ -201,7 +203,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     const key = await preflights.key(taskPath, rehearsal, fingerprint);
     const known = key !== undefined ? preflights.get(key) : undefined;
     if (known !== undefined) return { ok: true, note: preflightNote(known, true) };
-    const verdict = preflightVerdict((await serialDoctor(() => doctor(taskPath))).report, rehearsal);
+    const verdict = preflightVerdict((await serialDoctor(() => doctor(taskPath, rehearsal === undefined ? "remote" : "local"))).report, rehearsal);
     if (verdict.failures.length > 0) return { ok: false, verdict, message: preflightRefusal(verdict, taskPath, rehearsal !== undefined) };
     if (key !== undefined) preflights.remember(key, verdict);
     return { ok: true, note: preflightNote(verdict, false) };
@@ -413,7 +415,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
         if (doctoring) throw new HubHttpError("the hub is already running a doctor; try again when it finishes", 409);
         doctoring = true;
         try {
-          const result = await serialDoctor(() => doctor(taskPath));
+          const result = await serialDoctor(() => doctor(taskPath, taskPath !== undefined ? "remote" : undefined));
           // The doctor's child cannot see the hub's cgroups as the hub does: the memory checks are the hub's own (§9.1).
           const status = scheduler.list();
           result.report.checks = withMemoryChecks(result.report.checks, memoryChecks(await summarizeHubMemory(config, status.maxConcurrentRuns, status.submissions)));

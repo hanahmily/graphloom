@@ -338,3 +338,13 @@ describe("reachability", () => {
     expect(topologyProblem(issueFix017)).toBeUndefined();
   });
 });
+
+describe("a definition's toolchains (docs/design-toolchains.md §2)", () => {
+  const base = definition([{ id: "a" }]);
+  it("takes exact versions and from:<file>, and refuses a range, a path leaving the repository or a directory", () => {
+    expect(() => assertGraphDefinition({ ...base, toolchains: { go: "1.27.4", node: "from:web/.nvmrc", java: "from:.java-version" } })).not.toThrow();
+    for (const bad of [">=1.27", "from:../go.mod", "from:/go.mod", "from:", "/opt/go"]) {
+      expect(refusal({ ...base, toolchains: { go: bad } })).toMatch(/definition\.toolchains\.go must be an exact version or from:<path>/);
+    }
+  });
+});

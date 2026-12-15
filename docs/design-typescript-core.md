@@ -135,7 +135,17 @@ A task may name the toolchains its run needs, by exact version
 (`GraphDefinition.toolchains`, an issue-fix profile's `toolchains`), the task's
 winning per name; the operator's toolchains config maps each to its install
 directory, the run pins the result, and every process of the run gets them first on `PATH`
-([per-run toolchains](design-toolchains.md)).
+([per-run toolchains](design-toolchains.md)). Instead of a version, an entry may
+name the repository file that holds it, `go: from:go.mod` (also `.nvmrc`,
+`.node-version`, an exact `package.json` `engines.node`, `.java-version`,
+`.tool-versions`, in a subdirectory too): the CLI reads it at the run's base commit
+at intake, never the working tree, resolves the version it names like a literal one,
+and the pin records the file and commit (`toolchains[].source`), so a repository's
+version bump needs no task, profile or loop edit
+([§2.1 there](design-toolchains.md#21-a-version-the-repository-names-fromfile)).
+`graphloom run` hands the base it read at to the controller, whose intake starts from
+that commit (`RunRequest.base`), and the controller refuses a pin read at another;
+a later base move keeps the pin, and `resume --toolchain` moves it to a literal.
 
 These are target interfaces. Relative paths resolve from the task file. `hello`
 selects an operator-installed bundle at `plugins/hello/` beside that file. Reject

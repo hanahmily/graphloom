@@ -3,7 +3,7 @@
 
 import type { GraphRehearsal, RehearsalAnswer, RehearsalExpectation, RehearsalReply, RehearsalScenario } from "./rehearsal.js";
 import { topologyProblem } from "./topology.js";
-import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_TEARDOWN_COMMANDS, MAX_TEARDOWN_TIMEOUT_MS, PROTOCOL_VERSION, STOP_OUTCOME, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type GraphAction, type GraphDecision, type GraphDefinition, type RunView, type ValidationInput, type ValidationResult, type WireRequest, type WireResponse } from "./types.js";
+import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_TEARDOWN_COMMANDS, MAX_TEARDOWN_TIMEOUT_MS, PROTOCOL_VERSION, STOP_OUTCOME, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, isToolchainDeclaration, type GraphAction, type GraphDecision, type GraphDefinition, type RunView, type ValidationInput, type ValidationResult, type WireRequest, type WireResponse } from "./types.js";
 
 /**
  * A run's RunView grows with its evidence (command stdout/stderr tails, file
@@ -508,14 +508,14 @@ function assertDefaultBudgets(value: unknown): void {
   }
 }
 
-/** The shape of `toolchains` only: names and exact versions, as a task file's block; what each resolves to is the operator's. */
+/** The shape of `toolchains` only: names and exact versions or `from:<path>`, as a task file's block; what each resolves to is the operator's. */
 function assertGraphToolchains(value: unknown): void {
   const obj = asObject(value, "definition.toolchains");
   const entries = Object.entries(obj);
   if (entries.length > MAX_GRAPH_TOOLCHAINS) throw new WireValidationError("malformed", `definition.toolchains names more than ${MAX_GRAPH_TOOLCHAINS} toolchains`);
   for (const [name, version] of entries) {
     if (!TOOLCHAIN_NAME.test(name)) throw new WireValidationError("malformed", `definition.toolchains: ${JSON.stringify(name)} is not a toolchain name`);
-    if (typeof version !== "string" || !TOOLCHAIN_VERSION.test(version)) throw new WireValidationError("malformed", `definition.toolchains.${name} must be an exact version`);
+    if (!isToolchainDeclaration(version)) throw new WireValidationError("malformed", `definition.toolchains.${name} must be an exact version or from:<path>`);
   }
 }
 

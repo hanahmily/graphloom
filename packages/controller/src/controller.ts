@@ -223,7 +223,10 @@ export interface RunRequest {
   /**
    * Where the task's base came from when the caller resolved it before the task
    * pinned it with `base:` (a hub submission captures it, docs/design-run-hub.md
-   * §3.5); recorded on the run when its commit is the pinned head. Absent: intake's own.
+   * §3.5); recorded on the run when its commit is the pinned head. For a task
+   * without `base:`, intake starts from it instead of resolving the base again
+   * (`graphloom run` passes the base it read `from:<file>` toolchains at).
+   * Absent: intake's own.
    */
   base?: RunBase;
   /** Where a task that names neither `base:` nor `baseSource:` starts: `local` (the clone's HEAD) unless the caller says `remote`. */
@@ -547,6 +550,9 @@ export function createController(): Controller {
       const intaken = await intakeTask(request.taskPath, {
         ...(request.stateRoot !== undefined ? { privateRepository: path.join(request.stateRoot, proposedRunId, PRIVATE_REPOSITORY_DIRECTORY) } : {}),
         ...(request.defaultBaseSource !== undefined ? { defaultBaseSource: request.defaultBaseSource } : {}),
+        // A base the caller already resolved for this task (the CLI does, to read a `from:<file>` toolchain at it) is
+        // the one intake pins, so the version read and the run's base are the same commit; `base:` still wins.
+        ...(request.base !== undefined ? { resolvedBase: request.base } : {}),
       });
       // The caller's record of where the base came from holds only for the commit intake pinned.
       if (request.base !== undefined && intaken.base !== undefined && request.base.commit !== intaken.pinnedHead) {
@@ -608,7 +614,7 @@ export function createController(): Controller {
           const definition = described.value;
           assertDefinitionMatchesPin(definition, intake);
           // A run that declares toolchains (the task's block over the graph's own) never starts without exactly those.
-          const toolchains = request.toolchains !== undefined ? intakeToolchains(intake.task, request.toolchains, definition) : undefined;
+          const toolchains = request.toolchains !== undefined ? intakeToolchains(intake.task, request.toolchains, definition, intake.pinnedHead) : undefined;
           const stopAfter = request.stopAfterStage !== undefined ? stopNodeNamed(definition, request.stopAfterStage) : undefined;
           // Controller defaults < the graph's declared defaultBudgets < task budgets.
           const budgeted = applyGraphDefaultBudgets(intake, definition);
@@ -2082,7 +2088,7 @@ export { admitValidation, freshEvidence } from "./admit.js";
 export { toRunView, bumpGeneration, classifyAgentResult } from "./loop.js";
 export type { ContractOutcome } from "./loop.js";
 export { loadRunState, saveRunState } from "./state.js";
-export type { DurableRunState, RunBaseMove, RunBaseState, ExecutorTransitionRecord, HostChangeRecord, RecheckRecord, RecheckRequest, RemedyRecord, RunStatus, SupervisorOutcomeRecord, ToolchainPin, ToolchainTransitionRecord, VersionRecord } from "./state.js";
+export type { DurableRunState, RunBaseMove, RunBaseState, ExecutorTransitionRecord, HostChangeRecord, RecheckRecord, RecheckRequest, RemedyRecord, RunStatus, SupervisorOutcomeRecord, ToolchainPin, ToolchainSource, ToolchainTransitionRecord, VersionRecord } from "./state.js";
 export type { ToolchainRequest } from "./toolchains.js";
 export type { DeleteReport } from "./delete-run.js";
 export type { IntakePin, TaskConfigPin } from "./intake.js";

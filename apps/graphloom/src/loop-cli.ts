@@ -178,6 +178,8 @@ const LOOP_HELP = [
   "A definition's task may carry \"toolchains\": { \"go\": \"1.27.4\", \"node\": \"24.22.3\" } (exact versions): every task the loop composes",
   "declares them, add, enable and every tick resolve them against the operator's toolchains config (docs/design-toolchains.md) and refuse or",
   "block with the mapped versions when one does not resolve, and each run pins them at its intake. A replace that changes them disables the loop again.",
+  "A value may be \"from:go.mod\" (or another repository file that holds the version, docs/design-toolchains.md section 2.1): each run reads it",
+  "at its own base at intake, so a repository's version bump needs no add --replace; the hub process checks only its shape.",
   "A definition's task may carry \"baseSource\": \"local\": each start then pins the clone's checked-out HEAD instead of fetching the",
   "repository's remote and pinning its default branch's current head (the default for a live start; docs/design-run-hub.md section 3.5).",
   "add --replace keeps an enabled loop enabled, in its mode, when only every and limits changed; any other change (task, profile, bundle,",

@@ -7,7 +7,7 @@ import { copyFile, lstat, mkdir, readFile, readdir, readlink, realpath, rmdir, s
 import { userInfo } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { IntakeError, parseTaskYaml, TOOLCHAIN_NAME, TOOLCHAIN_VERSION } from "@graphloom/controller";
+import { IntakeError, isToolchainDeclaration, parseTaskYaml, TOOLCHAIN_NAME, toolchainFromFile } from "@graphloom/controller";
 import { atomicWrite, expandTaskRequest, hasControlCharacter, LoopDefinitionError, LoopStore, LoopStoreError, mapHubState, nextDue, nextTickAfter, parseLoopDefinition, runKey, scanOutcomes, TaskRequestError, tickDecisions, type Decision, type EvaluateOutcome, type KeyView, type LoopDefinition, type LoopHold, type LoopRelease, type LoopState, type TickResult } from "@graphloom/loop";
 import type { HubInput, HubKeyLookup, HubRehearsal, HubSubjectHolder } from "@graphloom/sdk";
 import { HubSubjectHeldError } from "@graphloom/hub";
@@ -597,8 +597,11 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
   async function toolchainProblem(definition: LoopDefinition): Promise<string | undefined> {
     // The loop's own only: the ones its bundle declares for the profile are checked by a live tick's submit preflight
     // (`doctor --task`, in a child) and pinned at each run's intake; the hub process never runs bundle code itself.
-    const declared = definition.task?.toolchains;
-    if (declared === undefined) return undefined;
+    // A `from:<file>` one names no version until a run's base commit is known: the live tick's preflight reads it at the
+    // remote's default branch, as the run's capture does, and each run reads it again at its own base at intake. A repository
+    // that bumps its version therefore needs no `loop add --replace`: the declaration did not change.
+    const declared = Object.fromEntries(Object.entries(definition.task?.toolchains ?? {}).filter(([, value]) => toolchainFromFile(value) === undefined));
+    if (Object.keys(declared).length === 0) return undefined;
     try { await resolveTaskToolchains(declared, options.env ?? process.env); return undefined; }
     catch (error) {
       if (error instanceof ToolchainError) return `toolchains: ${error.message}`;
@@ -1750,7 +1753,7 @@ export function composeLoopTask(input: { graph: string; request: string; config?
   if (toolchains !== undefined) {
     const names = Object.keys(toolchains).sort();
     if (names.length === 0) throw new Refused("toolchains names none");
-    for (const name of names) if (!TOOLCHAIN_NAME.test(name) || typeof toolchains[name] !== "string" || !TOOLCHAIN_VERSION.test(toolchains[name]!)) throw new Refused(`toolchain ${JSON.stringify(name)} is not a name with an exact version`);
+    for (const name of names) if (!TOOLCHAIN_NAME.test(name) || !isToolchainDeclaration(toolchains[name])) throw new Refused(`toolchain ${JSON.stringify(name)} is not a name with an exact version or from:<file>`);
     blocks.push("toolchains:", ...names.map((name) => `  ${name}: ${toolchains[name]}`));
   }
   if (baseSource !== undefined) blocks.push(`baseSource: ${baseSource}`);
