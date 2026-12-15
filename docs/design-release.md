@@ -467,7 +467,11 @@ The release runs without a host Node. The host still needs the tools in §4.4.
   parts of any version. A component whose version on `main` is below the
   previous release's (main lags a local snapshot release, §6 "Local snapshot
   releases") is moved to one patch above the previous release's version, so
-  the operator never edits versions by hand.
+  the operator never edits versions by hand. A plugin bumped only this way
+  differs from its previous release in its version stamps alone, and a hub loop
+  accepts that on its own instead of blocking until `loop add --replace`
+  ([loop design §11](design-loop.md#11-versions-and-upgrades), "Version-only
+  changes").
 - **Breaking changes.** Before 1.0, a breaking change needs a minor release;
   after 1.0, a major release. Breaking changes include the SDK protocol
   (`sdkProtocol`), CLI flags, configuration keys, and the support window for

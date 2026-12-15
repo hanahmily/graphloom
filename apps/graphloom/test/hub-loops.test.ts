@@ -338,6 +338,8 @@ describe("status and the bundle pin", () => {
     const loops = make();
     await loops.addLoop(file);
     await bundle("g", { version: "1.1.0" });
+    expect((await status(loops)).bundle).toMatchObject({ state: "version-only", captured: { version: "1.0.0" }, current: { version: "1.1.0" } });
+    await bundle("g", { version: "1.1.0", loop: { protocol: 1, reads: ["acme/list"] } });
     const changed = await status(loops);
     expect(changed.bundle).toMatchObject({ state: "changed", captured: { version: "1.0.0" }, current: { version: "1.1.0" } });
     expect(changed.bundle.current!.manifestDigest).not.toBe(changed.bundle.captured.manifestDigest);
@@ -761,7 +763,8 @@ describe("a replace that changes more than the schedule and the limits goes back
     ["a different task request", { task: { request: "one" } }, async () => { await definition({ task: { request: "two" } }); }],
     ["different grants", { task: { request: "one" } }, async () => { await definition({ task: { request: "one", grants: { sourceRepair: true } } }); }],
     ["a task added", {}, async () => { await definition({ task: { request: "one" } }); }],
-    ["a changed bundle manifest", {}, async () => { await bundle("g", { version: "2.0.0" }); }],
+    ["a changed bundle manifest", {}, async () => { await bundle("g", { version: "2.0.0", loop: { protocol: 1, reads: ["acme/list"] } }); }],
+    ["changed bundle code at a new version", {}, async () => { await bundle("g", { version: "2.0.0" }); await writeFile(path.join(loopDir, "plugins", "g", "index.mjs"), "export function createGraph() { return { changed: true }; }\n"); }],
     ["a changed version guard", {}, async () => { await definition({ version: ">=1 <2" }); }],
   ];
   it.each(triggers)("%s", async (_name, initial, change) => {
@@ -772,6 +775,27 @@ describe("a replace that changes more than the schedule and the limits goes back
     expect(reply).toMatchObject({ replaced: true, disabled: true, reason: expect.stringMatching(/./) });
     expect(reply.loop).toMatchObject({ enabled: false, mode: "live" });
     expect(JSON.parse(await readFile(path.join(loopsDir(), "nightly", "loop.json"), "utf8"))).toEqual({ schema: "graphloom-loop-control-v1", enabled: false, mode: "live" });
+  });
+
+  it("keeps a live loop enabled for a bundle that changed only its version (docs/design-loop.md section 11)", async () => {
+    const { file, loops } = await added();
+    await writeFile(path.join(loopsDir(), "nightly", "loop.json"), JSON.stringify({ schema: "graphloom-loop-control-v1", enabled: true, mode: "live" }));
+    await bundle("g", { version: "1.0.1" });
+    const reply = await loops.addLoop(file, { replace: true });
+    expect(reply.disabled).toBeUndefined();
+    expect(reply.changes).toEqual(["the bundle's version 1.0.0 -> 1.0.1 (code unchanged)"]);
+    expect(reply.loop).toMatchObject({ enabled: true, mode: "live", bundle: { state: "unchanged", captured: { version: "1.0.1" } } });
+  });
+
+  it("disables a live loop as before when the capture it replaces has no version-independent digest", async () => {
+    const { file, loops } = await added();
+    const recordFile = path.join(loopsDir(), "nightly", "definition.json");
+    const record = JSON.parse(await readFile(recordFile, "utf8")) as { bundle: Record<string, unknown> };
+    delete record.bundle.versionlessDigest;
+    await writeFile(recordFile, JSON.stringify(record, null, 2));
+    await bundle("g", { version: "1.0.1" });
+    const reply = await loops.addLoop(file, { replace: true });
+    expect(reply).toMatchObject({ disabled: true, changes: ["the bundle's manifest"] });
   });
 
   it("names what changed in the reason, and lists the schedule and limit changes beside it", async () => {

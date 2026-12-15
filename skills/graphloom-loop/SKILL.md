@@ -190,7 +190,9 @@ graphloom hub inbox --ack <event-id>
 - `loop.blocked`: the tick submitted nothing. `bundle changed since add`:
   offer `graphloom loop add <definition> --replace` (a replace that changes
   more than `every` and `limits`, a bundle change included, disables the loop
-  and its output says why; re-enable on a yes). `preflight: ...`: quote the failing
+  and its output says why; re-enable on a yes). A bundle that changed only its
+  version never blocks: the tick accepts it and `loop status` says
+  `version-only change ... accepted automatically`. `preflight: ...`: quote the failing
   checks and `graphloom hub doctor`; the hub service's environment is the
   operator's. Then offer `graphloom loop tick <name>`.
 
