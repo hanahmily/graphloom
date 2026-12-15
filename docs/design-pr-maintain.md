@@ -151,11 +151,13 @@ it:
   are opened as. `base`, `headPrefix` (such as `fix/`, the branch issue-fix delivers),
   `labels.any`/`labels.none` and `drafts` narrow the selection.
 - The pull requests are in the issue-fix profile's `project` (`owner/name`).
-- The definition uses the issue-fix profile's environment (checks and preparation),
-  toolchains, budgets (over pr-maintain's own small defaults), implementer harness
-  (the resolver) and supervisor preference. It leaves out the `ocr` check, which is
-  issue-fix's code reviewer's tool, found beside issue-fix's own plugin; pr-maintain
-  never runs it.
+- The definition uses the issue-fix profile's budgets (over pr-maintain's own small
+  defaults), implementer harness (the resolver) and supervisor preference. In the
+  author loop (`holds: "stop"`) it also uses the profile's environment (checks,
+  preparation, teardown and pinned files) and toolchains, which Check needs; it
+  leaves out the `ocr` check, which is issue-fix's code reviewer's tool, found
+  beside issue-fix's own plugin; pr-maintain never runs it. The contributor loop
+  (`holds: "label"`) declares no environment and no toolchains (§13.1).
 
 `examples/plugins/pr-maintain/profiles/example.json` is an example set for a Go
 repository.
@@ -439,7 +441,17 @@ The author loop behaves exactly as 0.1.0 does; `hold` and `update` are never
 reached there. A contributor-loop run never executes the contributor's code in a
 local command job and never gives a model a contributor's conflict to resolve: its
 only local git work is fetching, comparing and the changelog merge, all with hooks
-off. That removes the untrusted-code question for that loop except for Describe's
+off. Since it builds and runs none of the repository's code, it also prepares no
+environment (0.3.2): its definition declares none of the issue-fix profile's
+environment, so no check, preparation, teardown or pinned file, and none of its
+toolchains. A change in the base those were written against (a Go bump that
+rewrites a pinned `CONTRIBUTING.md`, a generator that no longer builds) therefore
+cannot stop a contributor run in setup; only git (which every run needs) and the
+GitHub executors are used. Toolchains a loop's own `task.toolchains` names (such as
+`go: from:go.mod`) still resolve and pin at intake as for any task, harmlessly,
+since nothing in the run uses them; a contributor loop need not name any. The author
+loop keeps the whole environment, since its Check runs the profile's checks in
+prepared checkouts. That removes the untrusted-code question for that loop except for Describe's
 later classifier, which reads a bounded diff summary and only picks labels
 (§13.3). The author loop keeps both the resolver and Check; before any document
 claims a boundary for running untrusted code there, it is verified that the read

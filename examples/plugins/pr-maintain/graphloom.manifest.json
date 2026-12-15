@@ -1,6 +1,6 @@
 {
   "graphId": "pr-maintain",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -22,19 +22,19 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "7cfe3bc66bdf25b46b104deff6c632a02408ef963754b6d0033f171416e08c1c",
-    "packageLock": "3e079c332d0220302e53222f757c97143020b8301867130e3b99cd82cd11f983",
+    "sourceTree": "54d21079714a46a742b299b3f22c8597c91d39f72a3e222d007ee3e82a621b13",
+    "packageLock": "7ef543e9e3401b2e6e6410d7c0a0496dbe3804b9eddcfd3eb6e71d7fae2e34ea",
     "files": {
-      "package.json": "bb4035b928898952d94f0d63cd55abf88f46ce7fc856d6837e281e2e0bb10a21",
-      "package-lock.json": "3e079c332d0220302e53222f757c97143020b8301867130e3b99cd82cd11f983",
+      "package.json": "cea61f110e1ab54019ba44bab10c4df8a07dbfd5cb88afbc197010c1d9cecee0",
+      "package-lock.json": "7ef543e9e3401b2e6e6410d7c0a0496dbe3804b9eddcfd3eb6e71d7fae2e34ea",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/example.json": "fc1c72891ea2c091f635bc95584a01756361b656860bc2f5d189e51645c2acb6",
       "scripts/generate-manifest.mjs": "3b79b5ae8cb332e4f50725d171cfad15ff21ab9ed76897a5b4258d63eaa33f4f",
-      "src/constants.ts": "1548ddeb8963fe1270ea303ae649c78094833390cb42b695fade21b99c6164ff",
+      "src/constants.ts": "fa593b6098c66b4ad05b6d86cf373106a7fa0577cbd2b9b1bdb8f79ead57ca40",
       "src/contributor.ts": "bce3d48e134eb34d42c368583777639d78319ac3799a50dacbc1c900d86accf2",
       "src/evidence.ts": "5957b93de969604f539fc0a5e0ed2ee7d79f6519d123652d4b37fd1f781e9a39",
       "src/flow.ts": "dcd254cfb4126507a0c32b1fa6d729f1999356e0ec656718a3c8486bd67a0078",
-      "src/graph.ts": "6e95cad5ab49d2d8f903ddf2bc53895f2ec78d53731900f6bbcbc4daea182fda",
+      "src/graph.ts": "e3210b1cc0c59ad482fb7a69928498bc58276490f90c5cc311f6e0c4a6470d52",
       "src/index.ts": "781f03e53120a86314f2f23787d94360ce3f80699c8ecd0e092e4427e29d3768",
       "src/kit/analysis.ts": "98e49401ab61e25e0663a6b8aeecf0903eca7e12b81f859654c08332fde597fa",
       "src/kit/answertext.ts": "6bea1ec706ae22d177b3d76f4a747c33fe406d22b5a73a5ea3277fd1726db2a3",
@@ -138,7 +138,7 @@
       "test/fixture.ts": "88f3c9a8c5d11f5e49f72babb2d61f2fa0c83511b0ca1db059927c0329015608",
       "test/kit-drift.test.ts": "5d40a8c0fa3783def0b0dfa03d373b59270c381f16bfdfa6ae9d6f34f3523844",
       "test/loop.test.ts": "813015379c78256c4d1bd5fef2a8f7ec76e2c7a0a3c5d5f7a37345b3948b6650",
-      "test/profile.test.ts": "63ea1dc5b24380940cd34b90a74e27e7c2503eeff97f6e44a11a3a3f57d9c634",
+      "test/profile.test.ts": "410d1ca616a46c2961d02f46b42c888fbb332559fb2ac9ebf333b157c68a3d7c",
       "test/scripts.test.ts": "711e7c24196c8384015d9f9699eeb16f4f02742a17cacdc2f18a79cb72c3bdb0"
     }
   }

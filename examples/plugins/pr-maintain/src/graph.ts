@@ -79,7 +79,7 @@ export const INSPECT_CONTRACT = "pr-inspect-v1";
 const DIFF_BUDGET = 16_000;
 const RUN_ID_ENV = "GRAPHLOOM_RUN_ID";
 
-/** The run's definition: the profile's environment, toolchains and budgets, the four nodes, and the resolver's contract. */
+/** The run's definition: the profile's budgets, the nodes, the resolver's contract and, in the author loop, the profile's environment and toolchains. */
 export function definitionFor(profile: Profile): GraphDefinition {
   const contributor = profile.maintain.holds === "label";
   const requirements: Requirement[] = [
@@ -181,11 +181,14 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { requirementId: REQUIREMENT_APPROVED, validatorId: "pr-approved", version: "1" },
       { requirementId: REQUIREMENT_HELD, validatorId: "pr-held", version: "1" },
     ],
-    // The issue-fix profile's environment (its checks and preparation), as every checkout of the rebased change prepares it,
-    // without its `ocr` check: that is issue-fix's code reviewer's tool, found beside issue-fix's own plugin, and nothing here runs it.
-    environment: withoutOcr(fix.environment),
+    // The author loop: the issue-fix profile's environment (its checks and preparation), as every checkout of the rebased
+    // change prepares it, without its `ocr` check (issue-fix's code reviewer's tool, found beside issue-fix's own plugin,
+    // which nothing here runs), and its toolchains. The contributor loop builds and runs none of the repository's code
+    // (GitHub executors, git and the changelog's plain-code merge only, docs/design-pr-maintain.md §13.1), so it declares
+    // neither: no checks, preparation, teardown or pinned files that a change in the base could break, and no toolchain.
+    ...(contributor ? {} : { environment: withoutOcr(fix.environment) }),
     defaultBudgets: { agentInvocations: 8, recoveryReserve: 2, jobs: 64, ...(fix.budgets ?? {}) },
-    ...(fix.toolchains !== undefined ? { toolchains: { ...fix.toolchains } } : {}),
+    ...(!contributor && fix.toolchains !== undefined ? { toolchains: { ...fix.toolchains } } : {}),
     agentRoles: [{ role: "implementer", harness: fix.roles.implementer, access: "write", setting: "harnesses.implementer" }],
     supervisor: structuredClone(fix.supervisorPreference),
   };

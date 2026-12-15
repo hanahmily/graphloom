@@ -35,7 +35,15 @@ function profile(): Record<string, unknown> {
         name: "widget",
         project: "acme/widget",
         issues: { owner: "acme", repo: "widget" },
-        environment: { checks: [{ id: "ocr", argv: ["sh", "-c", "echo /nonexistent/ocr"] }, { id: "git", argv: ["git", "--version"] }] },
+        // An environment the contributor loop must never touch (docs/design-pr-maintain.md §13.1): a check and a
+        // preparation that fail, a pinned file that does not match, and a toolchain the repository cannot name (go.mod
+        // has no go line). The author loop would stop on any of them; the contributor loop declares none of them.
+        environment: {
+          checks: [{ id: "ocr", argv: ["sh", "-c", "echo /nonexistent/ocr"] }, { id: "git", argv: ["git", "--version"] }, { id: "go", argv: ["sh", "-c", "echo go is missing >&2; exit 1"] }],
+          prepare: [{ id: "generate", argv: ["sh", "-c", "echo make generate fails >&2; exit 1"] }],
+          pinnedFiles: [{ path: "CONTRIBUTING.md", sha256: "0".repeat(64) }],
+        },
+        toolchains: { go: "from:go.mod" },
         regression: { runner: "go-test" },
         commands: [{ id: "unit", argv: ["sh", "-c", "exit 1"], requirement: "builds" }],
         testPaths: { suffixes: ["_test.go"] },
@@ -129,6 +137,11 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "approve"]);
     // No local command ran and no agent: the contributor's code is never executed here.
     expect(state.evidence.some((e) => e.kind === "command" && (e.payload as { environment?: unknown }).environment === undefined)).toBe(false);
+    // Nor was an environment checked or prepared, and no toolchain pinned: the definition declares none.
+    expect(state.definition.environment).toBeUndefined();
+    expect(state.definition.toolchains).toBeUndefined();
+    expect(state.toolchains).toBeUndefined();
+    expect(state.evidence.some((e) => (e.payload as { environment?: unknown } | undefined)?.environment !== undefined)).toBe(false);
     // Writes went out on the write token, never the push token.
     expect(writes(github).every((r) => r.authorization === "Bearer write-token")).toBe(true);
   }, 120_000);
@@ -346,6 +359,10 @@ describe("pr-maintain's contributor loop: a changelog-only conflict (docs/design
     // Only git work and the changelog's write ran locally: no check in a checkout, no agent.
     const commands = state.evidence.filter((e) => e.kind === "command" && (e.payload as { environment?: unknown }).environment === undefined).map((e) => (e.payload as { command: { id: string } }).command.id);
     expect(commands).toEqual(["pr-apply", "changelog-write", "pr-compose"]);
+    // The failing check and preparation, the stale pin and the unnameable toolchain of the profile never came into it.
+    expect(state.definition.environment).toBeUndefined();
+    expect(state.toolchains).toBeUndefined();
+    expect(state.evidence.some((e) => (e.payload as { environment?: unknown } | undefined)?.environment !== undefined)).toBe(false);
     expect(comments(github)).toEqual([]);
   }, 180_000);
 
