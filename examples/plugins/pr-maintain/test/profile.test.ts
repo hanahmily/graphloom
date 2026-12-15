@@ -71,6 +71,31 @@ describe("the profile", () => {
     expect(d.environment?.checks?.map((c) => c.id)).toEqual(["git"]);
     expect(d.requirements.find((r) => r.id === "inspected")?.identityArtifactSchema).toBe("pr-inspect-v1");
   });
+
+  it("declares the profile's environment and toolchains in the author loop only: the contributor loop runs no repository code", () => {
+    const fix = fixProfile({
+      environment: {
+        checks: [{ id: "ocr", argv: ["sh", "-c", "echo /bin/true"] }, { id: "go", argv: ["go", "version"] }],
+        prepare: [{ id: "generate", argv: ["make", "generate"] }],
+        teardown: [{ id: "cluster", argv: ["sh", "-c", "true"] }],
+        pinnedFiles: [{ path: "CONTRIBUTING.md", sha256: "0".repeat(64) }],
+      },
+      toolchains: { go: "from:go.mod" },
+    });
+    const author = createGraph().describe(profileSet({ loop: { author: "dev" } }, fix));
+    expect(author.environment).toEqual({
+      checks: [{ id: "go", argv: ["go", "version"] }],
+      prepare: [{ id: "generate", argv: ["make", "generate"] }],
+      teardown: [{ id: "cluster", argv: ["sh", "-c", "true"] }],
+      pinnedFiles: [{ path: "CONTRIBUTING.md", sha256: "0".repeat(64) }],
+    });
+    expect(author.toolchains).toEqual({ go: "from:go.mod" });
+    const contributor = createGraph().describe(profileSet({ holds: "label", loop: { author: "dev" } }, fix));
+    expect(contributor.environment).toBeUndefined();
+    expect(contributor.toolchains).toBeUndefined();
+    expect(contributor.defaultBudgets).toEqual(author.defaultBudgets);
+    expect(contributor.agentRoles).toEqual(author.agentRoles);
+  });
 });
 
 describe("the request and task new", () => {
