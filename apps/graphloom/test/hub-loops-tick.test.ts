@@ -249,6 +249,23 @@ describe("a version-only bundle change (docs/design-loop.md section 11)", () => 
     expect(next.versionOnly).toBeUndefined();
   });
 
+  it("checks an accepted capture's files again every tick: a bundle edited in place after its new manifest blocks", async () => {
+    const w = await world({}, stub(cands("a")));
+    // An in-place upgrade writes the new manifest first: a tick in between sees a version-only change and accepts it.
+    await w.writeManifest("1.0.1");
+    expect((await w.tick())).toMatchObject({ result: { kind: "decided" }, versionOnly: { from: "1.0.0", to: "1.0.1" } });
+    // Then the code lands, under the manifest already accepted.
+    await writeFile(path.join(w.work, "bundles", "v1", "index.mjs"), "export function createGraph() { return { changed: true }; }\n");
+    const report = await w.tick();
+    expect(report.result).toEqual({ kind: "blocked", reason: "bundle changed since add (loop add --replace to accept)" });
+    expect(report.detail).toBe("the bundle's files changed since its version-only change 1.0.0 -> 1.0.1 was accepted");
+    expect(w.evaluator.state.calls).toBe(1);
+    expect((await w.loops.loopStatus("nightly") as LoopStatus).bundle).toMatchObject({ state: "changed", reason: expect.stringContaining("files changed") });
+    // A replace accepts it as a fresh capture.
+    await w.loops.addLoop(path.join(w.work, "loop.json"), { replace: true });
+    expect((await w.tick()).result).toEqual({ kind: "decided" });
+  });
+
   it("is not a version-only change when the code changed too: blocked as before", async () => {
     const w = await world();
     await writeFile(path.join(w.work, "bundles", "v1", "index.mjs"), "export function createGraph() { return { changed: true }; }\n");

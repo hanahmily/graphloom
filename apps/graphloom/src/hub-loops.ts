@@ -812,7 +812,12 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     try {
       const current = await loadBundle(record.loopDir, definition.graph);
       const found = { manifestDigest: sha256(current.manifestRaw), version: current.version };
-      if (found.manifestDigest === captured.manifestDigest) bundle = { state: "unchanged", captured, current: found };
+      if (found.manifestDigest === captured.manifestDigest) {
+        // A capture a tick accepted must still have the files it accepted (the tick checks the same).
+        const stale = captured.previous !== undefined && captured.versionlessDigest !== undefined
+          && await realpath(current.bundle).then((dir) => versionlessOf(dir, found.manifestDigest), () => undefined) !== captured.versionlessDigest;
+        bundle = stale ? { state: "changed", captured, current: found, reason: "the bundle's files changed since its version-only change was accepted" } : { state: "unchanged", captured, current: found };
+      }
       else {
         const versionless = captured.versionlessDigest === undefined ? undefined : await realpath(current.bundle).then((dir) => versionlessOf(dir, found.manifestDigest), () => undefined);
         bundle = { state: versionOnlyMove(captured, versionless) ? "version-only" : "changed", captured, current: found };
@@ -1189,8 +1194,8 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     });
   }
 
-  async function runTick(name: string, captured: Extract<Loaded, { kind: "complete" }>, tickId: string, at: string, live: boolean, rehearsal: boolean): Promise<TickReport> {
-    let loaded = captured;
+  async function runTick(name: string, complete: Extract<Loaded, { kind: "complete" }>, tickId: string, at: string, live: boolean, rehearsal: boolean): Promise<TickReport> {
+    let loaded = complete;
     let record = loaded.record;
     const definition = loaded.definition;
     const directory = path.join(root, name);
@@ -1210,6 +1215,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     // tick goes on with it. Any other difference, or a capture without a version-independent digest, blocks below as before.
     let versionOnly: { from: string; to: string } | undefined;
     let acceptFailed: string | undefined;
+    let filesChanged = false;
     if (unsafe === undefined && bundle !== undefined && bundle.manifestDigest !== record.bundle.manifestDigest && record.bundle.versionlessDigest !== undefined) {
       const found = await versionlessOf(bundle.path, bundle.manifestDigest);
       if (versionOnlyMove(record.bundle, found)) {
@@ -1220,7 +1226,16 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           versionOnly = { from, to: bundle.version };
         } catch (error) { acceptFailed = clip(`a version-only bundle change could not be recorded: ${error instanceof Error ? error.message : String(error)}`); }
       }
+    } else if (unsafe === undefined && bundle !== undefined && bundle.manifestDigest === record.bundle.manifestDigest && record.bundle.previous !== undefined && record.bundle.versionlessDigest !== undefined) {
+      // A capture a tick accepted is checked again every tick: the bundle's files must still be the ones accepted, so a bundle
+      // edited in place (its new manifest written before the rest) cannot pass as version-only and then change under it.
+      if (await versionlessOf(bundle.path, bundle.manifestDigest) !== record.bundle.versionlessDigest) {
+        filesChanged = true;
+        detail = clip(`the bundle's files changed since its version-only change ${record.bundle.previous.version} -> ${record.bundle.version} was accepted`);
+      }
     }
+    /** The bundle the link resolves to is the captured one: same manifest and, for an accepted capture, the same files. */
+    const captured = bundle !== undefined && bundle.manifestDigest === record.bundle.manifestDigest && !filesChanged;
     let result: TickResultView = { kind: "blocked", reason: "no result" };
     let decisions: Decision[] = [];
     let submissions: LiveSubmission[] = [];
@@ -1230,7 +1245,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     let held: { subject: string; outcome: string } | undefined;
     // A live tick starts from a recovered loop: unfinished intents of an earlier tick are settled before anything is looked up.
     let recoveryFailed: string | undefined;
-    if (live && unsafe === undefined && bundle !== undefined && bundle.manifestDigest === record.bundle.manifestDigest) {
+    if (live && unsafe === undefined && captured) {
       try {
         const store = await LoopStore.open(base);
         try {
@@ -1241,18 +1256,18 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     }
     // A graph that needs a repository: what it resolves to now must be what was recorded at add (checked after recovery, so a blocked tick still settles its intents).
     let repositoryBlock: string | undefined;
-    if (unsafe === undefined && bundle !== undefined && bundle.manifestDigest === record.bundle.manifestDigest && recoveryFailed === undefined && record.repository !== undefined) {
+    if (unsafe === undefined && captured && recoveryFailed === undefined && record.repository !== undefined) {
       repositoryBlock = await readFile(path.join(directory, "profile.json"), "utf8").then((text) => checkRecordedRepository(record, definition, text), (error: unknown) => `repository: the captured profile cannot be read: ${error instanceof Error ? error.message : String(error)}`);
     }
     // The declared toolchains must still resolve: every tick, dry-run included, asks again (the pin itself is made at each run's intake).
     let toolchainBlock: string | undefined;
-    if (unsafe === undefined && bundle !== undefined && bundle.manifestDigest === record.bundle.manifestDigest && recoveryFailed === undefined && repositoryBlock === undefined) {
+    if (unsafe === undefined && captured && recoveryFailed === undefined && repositoryBlock === undefined) {
       toolchainBlock = await toolchainProblem(definition);
     }
     if (unsafe !== undefined) result = { kind: "blocked", reason: unsafe };
     else if (bundle === undefined) result = { kind: "blocked", reason: "bundle missing" };
     else if (acceptFailed !== undefined) result = { kind: "blocked", reason: acceptFailed };
-    else if (bundle.manifestDigest !== record.bundle.manifestDigest) result = { kind: "blocked", reason: "bundle changed since add (loop add --replace to accept)" };
+    else if (!captured) result = { kind: "blocked", reason: "bundle changed since add (loop add --replace to accept)" };
     else if (recoveryFailed !== undefined) result = { kind: "blocked", reason: recoveryFailed };
     else if (repositoryBlock !== undefined) result = { kind: "blocked", reason: repositoryBlock };
     else if (toolchainBlock !== undefined) result = { kind: "blocked", reason: clip(toolchainBlock) };

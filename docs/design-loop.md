@@ -926,7 +926,13 @@ the change is **version-only**: the tick rewrites the capture's bundle record
 version-independent digest, and `previous: { version, manifestDigest,
 acceptedAt }`), logs `versionOnly: { from, to }` in its decision log entry and
 report, and goes on as an unchanged tick on the installed version; nothing raises
-an attention event. Any other difference, a bundle the digest cannot walk (a FIFO
+an attention event. A capture a tick accepted is checked again on every later
+tick (and by `loop status`): its files must still hash to the accepted
+version-independent digest, so a bundle edited in place whose new manifest was
+written before the rest of its files cannot pass as version-only and change
+afterwards; a mismatch blocks as `bundle changed since add` with the detail
+`the bundle's files changed since its version-only change ... was accepted`,
+until `loop add --replace` makes a fresh capture. Any other difference, a bundle the digest cannot walk (a FIFO
 or device, more than 20 000 files, a file over 64 MiB or 512 MiB in all), and a
 capture without the digest still block exactly as before. Every tick does this,
 dry runs and rehearsals included (the capture is not the ledger). `loop add
