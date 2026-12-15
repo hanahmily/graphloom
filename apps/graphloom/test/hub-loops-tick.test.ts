@@ -266,6 +266,15 @@ describe("a version-only bundle change (docs/design-loop.md section 11)", () => 
     expect((await w.tick()).result).toEqual({ kind: "decided" });
   });
 
+  it("blocks the tick that accepted a version-only change when the code lands while the evaluator runs", async () => {
+    const w = await world({}, stub(cands("a")));
+    await w.writeManifest("1.0.1");
+    w.evaluator.state.during = () => writeFile(path.join(w.work, "bundles", "v1", "index.mjs"), "export function createGraph() { return { changed: true }; }\n");
+    const report = await w.tick();
+    expect(report).toMatchObject({ result: { kind: "blocked", reason: "bundle changed during the tick" }, versionOnly: { from: "1.0.0", to: "1.0.1" }, decisions: [] });
+    expect(report.detail).toMatch(/files changed during the tick/);
+  });
+
   it("is not a version-only change when the code changed too: blocked as before", async () => {
     const w = await world();
     await writeFile(path.join(w.work, "bundles", "v1", "index.mjs"), "export function createGraph() { return { changed: true }; }\n");

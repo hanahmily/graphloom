@@ -1283,6 +1283,11 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           outcome = undefined;
           result = { kind: "blocked", reason: "bundle changed during the tick" };
           detail = clip(again === undefined ? "the plugin link no longer resolves" : `the plugin link now resolves to ${again.path} (manifest ${again.manifestDigest.slice(0, 12)}), was ${bundle.path} (manifest ${bundle.manifestDigest.slice(0, 12)})`);
+        } else if (record.bundle.previous !== undefined && record.bundle.versionlessDigest !== undefined && await versionlessOf(bundle.path, bundle.manifestDigest) !== record.bundle.versionlessDigest) {
+          // An accepted capture's files are checked again too, so code that lands during the evaluation is never started.
+          outcome = undefined;
+          result = { kind: "blocked", reason: "bundle changed during the tick" };
+          detail = clip(`the bundle's files changed during the tick, after its version-only change ${record.bundle.previous.version} -> ${record.bundle.version} was accepted`);
         }
       }
       if (outcome !== undefined) {

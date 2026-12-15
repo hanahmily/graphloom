@@ -932,7 +932,9 @@ version-independent digest, so a bundle edited in place whose new manifest was
 written before the rest of its files cannot pass as version-only and change
 afterwards; a mismatch blocks as `bundle changed since add` with the detail
 `the bundle's files changed since its version-only change ... was accepted`,
-until `loop add --replace` makes a fresh capture. Any other difference, a bundle the digest cannot walk (a FIFO
+until `loop add --replace` makes a fresh capture. The same check runs after the
+evaluator returns, beside the link's path and manifest, so code that lands while
+a tick evaluates is never started (`bundle changed during the tick`). Any other difference, a bundle the digest cannot walk (a FIFO
 or device, more than 20 000 files, a file over 64 MiB or 512 MiB in all), and a
 capture without the digest still block exactly as before. Every tick does this,
 dry runs and rehearsals included (the capture is not the ledger). `loop add
