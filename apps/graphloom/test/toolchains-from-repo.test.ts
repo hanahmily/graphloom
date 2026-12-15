@@ -8,7 +8,7 @@
  * scripts in temporary directories stand for the installs; HOME and the toolchains config are temporary.
  */
 import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { loadRunState, parseTaskYaml, saveRunState } from "@graphloom/controller";
 import { describePins, readDeclaredVersions, resolveDeclaredToolchains, resolveTaskToolchains } from "../src/toolchains.js";
 import { hubRequest } from "../src/hub-client.js";
+import { runHubDoctor } from "../src/hub-environment.js";
+import { preflightVerdict } from "../src/hub-preflight.js";
+import { sweepStaleBaseCheckouts } from "../src/rehearsal.js";
 import { childEnvironment } from "./hub-harness.js";
 import { passingDoctor, socketEnvironment } from "./hub-test-env.js";
 
@@ -168,7 +171,7 @@ export function createGraph() {
 }
 `;
 
-async function runFixture(toolchains: string) {
+async function runFixture(toolchains: string, plugin = PLUGIN) {
   const dir = await tempDir("gl-tcf-run-");
   const repo = path.join(dir, "repo");
   await mkdir(repo);
@@ -176,7 +179,7 @@ async function runFixture(toolchains: string) {
   const bundle = path.join(dir, "bundle");
   await mkdir(bundle);
   await writeFile(path.join(bundle, "graphloom.manifest.json"), JSON.stringify({ graphId: "tc", version: "1.0.0", sdkProtocol: 1, repairContract: "opaque", entryPoints: { createGraph: "./index.mjs" } }));
-  await writeFile(path.join(bundle, "index.mjs"), PLUGIN);
+  await writeFile(path.join(bundle, "index.mjs"), plugin);
   const taskDir = path.join(dir, "task");
   await mkdir(path.join(taskDir, "plugins"), { recursive: true });
   await symlink(bundle, path.join(taskDir, "plugins", "tc"));
@@ -190,7 +193,9 @@ async function runFixture(toolchains: string) {
   const toolchainsFile = path.join(dir, "toolchains.json");
   const env: NodeJS.ProcessEnv = { ...childEnvironment(dir), GRAPHLOOM_RUNNER_CONFIG: runner, GRAPHLOOM_TOOLCHAINS_CONFIG: toolchainsFile };
   const graphloom = (args: string[]) =>
-    execFileAsync(process.execPath, [cli, ...args], { cwd: dir, env, maxBuffer: 16 * 1024 * 1024 }).then(
+    (args[0] === "__umask077"
+      ? execFileAsync("sh", ["-c", 'umask 077 && exec "$0" "$@"', process.execPath, cli, ...args.slice(1)], { cwd: dir, env, maxBuffer: 16 * 1024 * 1024 })
+      : execFileAsync(process.execPath, [cli, ...args], { cwd: dir, env, maxBuffer: 16 * 1024 * 1024 })).then(
       ({ stdout, stderr }) => ({ stdout, stderr, code: 0 }),
       (err: { stdout?: string; stderr?: string; code?: number }) => ({ stdout: err.stdout ?? "", stderr: err.stderr ?? "", code: typeof err.code === "number" ? err.code : 1 }),
     );
@@ -294,5 +299,134 @@ describe("the hub's preflight", () => {
     await hubRequest("POST", "/v1/submissions", { taskPath: "/tasks/b.yaml", preflight: true, rehearsal: { commands: "stub" } }, env.socket);
     await hubRequest("POST", "/v1/doctor", { taskPath: "/tasks/c.yaml" }, env.socket);
     expect(calls).toEqual([["/tasks/a.yaml", "remote"], ["/tasks/b.yaml", "local"], ["/tasks/c.yaml", "remote"]]);
+  });
+});
+
+/**
+ * A graph whose environment check compares the Go on PATH with go.mod's go line in its working directory, as an issue-fix
+ * profile's environment check does (`go env GOVERSION` against go.mod), and one that needs a file only the newer base has.
+ */
+const BASE_PLUGIN = `
+export function createGraph() {
+  return {
+    describe() {
+      return {
+        graphId: "tc", version: "1.0.0",
+        stages: [{ id: "done", name: "Done", requirementIds: [] }], requirements: [], defaultValidators: [],
+        environment: { checks: [
+          { id: "go", argv: ["sh", "-c", 'have=$(go version | cut -d" " -f3); want=go$(sed -n "s/^go //p" go.mod); [ "$have" = "$want" ] || { echo "$have found; go.mod needs $want" >&2; exit 1; }; echo "$have"'], timeoutMs: 30000 },
+          { id: "check-req", argv: ["sh", "-c", "test -f scripts/check-req || { echo missing scripts/check-req >&2; exit 2; }"], timeoutMs: 30000 },
+          { id: "modes", argv: ["stat", "-c", "%a", "go.mod"], timeoutMs: 30000 },
+        ] },
+      };
+    },
+    advance() { return { action: { type: "stop", stop: { reason: "complete", blocker: "none" } }, reason: "No work required" }; },
+  };
+}
+`;
+
+/** The operator's clone as git sees it: HEAD, its branches, index and working tree, and its worktrees. */
+async function cloneState(repo: string): Promise<string> {
+  return [
+    await git(repo, "rev-parse", "HEAD"),
+    await git(repo, "symbolic-ref", "HEAD"),
+    await git(repo, "for-each-ref", "refs/heads", "refs/tags"),
+    await git(repo, "status", "--porcelain", "--untracked-files=all"),
+    await git(repo, "worktree", "list", "--porcelain"),
+  ].join("\n--\n");
+}
+
+/**
+ * The scenario of #448's report: the clone's checked-out HEAD is stale (go 1.27.4, no scripts/check-req) while the remote's
+ * default branch has moved on (go 1.27.5 and the file); toolchains say go: from:go.mod.
+ */
+async function staleCloneFixture(taskExtra = "") {
+  const f = await runFixture("  go: from:go.mod\n", BASE_PLUGIN);
+  const installs = path.join(f.dir, "installs");
+  const go4 = await fakeGo(installs, "1.27.4");
+  const go5 = await fakeGo(installs, "1.27.5");
+  await writeFile(f.toolchainsFile, JSON.stringify({ go: { "1.27.4": go4, "1.27.5": go5 } }));
+  if (taskExtra !== "") await writeFile(f.taskPath, `graph: tc\nrepo: ./repo\n${taskExtra}toolchains:\n  go: from:go.mod\nrequest: Check the toolchains.\n`);
+  const remote = path.join(f.dir, "remote.git");
+  await execFileAsync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+  await git(f.repo, "checkout", "-q", "-b", "main");
+  const stale = await commitFiles(f.repo, { "go.mod": "module m\n\ngo 1.27.4\n" });
+  await git(f.repo, "remote", "add", "origin", remote);
+  await git(f.repo, "push", "-q", "-u", "origin", "main");
+  const other = path.join(f.dir, "other");
+  await execFileAsync("git", ["clone", "-q", remote, other]);
+  const bumped = await commitFiles(other, { "go.mod": "module m\n\ngo 1.27.5\n", "scripts/check-req": "ok\n" }, "bump go");
+  await git(other, "push", "-q", "origin", "main");
+  // An untracked file of the operator's: it must stay where it is, untouched.
+  await writeFile(path.join(f.repo, "notes.txt"), "mine\n");
+  return { ...f, go4, go5, stale, bumped };
+}
+
+type DoctorJson = { checks: Array<{ section: string; name: string; status: string; detail: string }> };
+
+describe("environment checks at the base a run starts from", () => {
+  it("doctor --task --base-source remote runs them in a checkout of the remote's base, leaving the operator's clone as it was", async () => {
+    const f = await staleCloneFixture();
+    const before = await cloneState(f.repo);
+    const doctor = async (extra: string[]) => {
+      // Under the hub's UMask=0077: the base checkout still has a developer's clone's modes, as a run's worktree does.
+      const ran = await f.graphloom(["__umask077", "doctor", "--json", "--task", f.taskPath, ...extra]);
+      const checks = (JSON.parse(ran.stdout) as DoctorJson).checks;
+      return Object.fromEntries(checks.filter((c) => c.section === "task" && /^(toolchain|environment) /.test(c.name)).map((c) => [c.name, `${c.status} ${c.detail}`]));
+    };
+    expect(await doctor(["--base-source", "remote"])).toEqual({
+      "toolchain go": `pass 1.27.5 from go.mod at ${f.bumped.slice(0, 12)} (${f.go5}): go version go1.27.5 linux/amd64`,
+      "environment go": "pass go1.27.5",
+      "environment check-req": "pass sh -c test -f scripts/check-req || { echo missing scripts/check-req >&2; exit 2; }",
+      "environment modes": "pass 644",
+    });
+    expect(await readdir(os.tmpdir()).then((names) => names.filter((n) => n.startsWith("graphloom-base-checkout-")))).toEqual([]);
+    expect(await cloneState(f.repo)).toBe(before);
+    // Local (and the default): the clone's HEAD and working tree, as before.
+    const local = await doctor(["--base-source", "local"]);
+    expect(local["toolchain go"]).toMatch(/^pass 1\.27\.4 from go\.mod at /);
+    expect(local["environment go"]).toBe("pass go1.27.4");
+    expect(local["environment check-req"]).toMatch(/^fail missing scripts\/check-req \(exit 2\)/);
+    expect(await doctor([])).toEqual(local);
+    expect(await cloneState(f.repo)).toBe(before);
+  }, 120_000);
+
+  it("the hub's preflight (its doctor child, read at the remote's base) would not refuse a loop's or a submission's start", async () => {
+    const f = await staleCloneFixture();
+    const before = await cloneState(f.repo);
+    const env: NodeJS.ProcessEnv = { ...childEnvironment(f.dir), GRAPHLOOM_TOOLCHAINS_CONFIG: f.toolchainsFile };
+    const { report } = await runHubDoctor(env, { directory: f.dir, runnerConfig: path.join(f.dir, "runner.json") }, f.taskPath, 120_000, "remote");
+    const verdict = preflightVerdict(report);
+    expect(verdict.failures.filter((c) => c.section === "task")).toEqual([]);
+    expect(report.checks.filter((c) => c.section === "task" && c.name.startsWith("environment ")).map((c) => [c.name, c.status])).toEqual([["environment go", "pass"], ["environment check-req", "pass"], ["environment modes", "pass"]]);
+    expect(await cloneState(f.repo)).toBe(before);
+  }, 120_000);
+
+  it("check runs them where the task's base is: baseSource: remote in the task reads the remote's default branch", async () => {
+    const f = await staleCloneFixture("baseSource: remote\n");
+    const before = await cloneState(f.repo);
+    const checked = JSON.parse((await f.graphloom(["check", f.taskPath])).stdout) as { problems: string[]; toolchains: string[]; environmentOutputs: Record<string, string> };
+    expect(checked.problems.filter((p) => !p.startsWith("harness capability:"))).toEqual([]);
+    expect(checked.toolchains).toEqual([`go 1.27.5 from go.mod at ${f.bumped.slice(0, 12)} (${f.go5})`]);
+    expect(checked.environmentOutputs.go).toBe("go1.27.5\n");
+    expect(await cloneState(f.repo)).toBe(before);
+  }, 120_000);
+});
+
+describe("a base checkout a killed doctor left behind", () => {
+  it("is removed by the next one when its process is gone; a live one's, one with no owner pid, another prefix and a link are kept", async () => {
+    const tmp = await tempDir("gl-tcf-sweep-");
+    const dead = await new Promise<number>((done) => { const child = execFile(process.execPath, ["-e", ""]); child.on("exit", () => done(child.pid!)); });
+    const make = async (name: string, owner?: number) => { const dir = path.join(tmp, name); await mkdir(path.join(dir, "repository"), { recursive: true }); if (owner !== undefined) await writeFile(path.join(dir, "owner.pid"), `${owner}\n`); return dir; };
+    await make("graphloom-base-checkout-dead", dead);
+    await make("graphloom-base-checkout-live", process.pid);
+    await make("graphloom-base-checkout-new");
+    const old = await make("graphloom-base-checkout-backup");
+    await utimes(old, new Date(0), new Date(0));
+    await make("other-dead", dead);
+    const target = await make("target", dead);
+    await symlink(target, path.join(tmp, "graphloom-base-checkout-link"));
+    await sweepStaleBaseCheckouts(tmp);
+    expect((await readdir(tmp)).sort()).toEqual(["graphloom-base-checkout-backup", "graphloom-base-checkout-link", "graphloom-base-checkout-live", "graphloom-base-checkout-new", "other-dead", "target"]);
   });
 });

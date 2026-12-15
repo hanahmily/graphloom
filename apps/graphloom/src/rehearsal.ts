@@ -10,7 +10,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -26,6 +26,7 @@ import {
   evaluateRehearsal,
   PRIVATE_REPOSITORY_COMMIT,
   readTaskIntake,
+  gitWithCheckoutUmask,
   isClaimStale,
   loadRunState,
   readOwnerClaim,
@@ -335,10 +336,74 @@ async function withTaskRepository<T>(intake: Pick<TaskIntakeRead, "repository">,
   }
 }
 
+/** Git configuration for the base checkout: no hook, fsmonitor, gc or maintenance runs, and no template is copied. */
+const QUIET_CHECKOUT_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "advice.detachedHead=false"];
+
+/** Variables that would point git at another repository, index or object store than the one named. */
+const GIT_LOCATION_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX"];
+
+/** Quiet git with umask 022 (a run's worktree has a developer's clone's modes even under the hub's `UMask=0077`). */
+function quietGit(cwd: string, args: string[]): Promise<string> {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  for (const name of GIT_LOCATION_VARIABLES) delete env[name];
+  const command = gitWithCheckoutUmask([...QUIET_CHECKOUT_GIT, ...args]);
+  return execFileAsync(command.file, command.args, { cwd, env, maxBuffer: 1024 * 1024 }).then((r) => r.stdout.trim());
+}
+
+const BASE_CHECKOUT_PREFIX = "graphloom-base-checkout-";
+const BASE_CHECKOUT_OWNER = "owner.pid";
+
 /**
- * The graph's environment checks in the task's repository, with the bundle root and the base commit a run's checks
- * get: the repository is used as it stands, so `baseCommit` (the commit the run would start from) is how a check
- * asks what the base holds when the task's `base` is not the repository's `HEAD`.
+ * Remove the base checkouts a killed process left behind (the hub's doctor child is ended by its timeout, an operator
+ * interrupts `check`): each records its process's pid, and one whose process is gone is removed. Only this user's
+ * directories, never through a link; one without a readable owner pid (not ours, or killed before it wrote one) is kept.
+ */
+export async function sweepStaleBaseCheckouts(tmp = os.tmpdir()): Promise<void> {
+  const names = await readdir(tmp).catch(() => [] as string[]);
+  for (const name of names) {
+    if (!name.startsWith(BASE_CHECKOUT_PREFIX)) continue;
+    const dir = path.join(tmp, name);
+    const stat = await lstat(dir).catch(() => undefined);
+    if (stat === undefined || !stat.isDirectory() || (process.getuid !== undefined && stat.uid !== process.getuid())) continue;
+    const owner = Number.parseInt(await readFile(path.join(dir, BASE_CHECKOUT_OWNER), "utf8").catch(() => ""), 10);
+    if (Number.isSafeInteger(owner) && owner > 0 && !processAlive(owner)) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+function processAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+/**
+ * Run `fn` in a working tree at the task's base, where its run's environment checks will run (the run's worktree is
+ * made at that commit): the task's repository itself when its checked-out `HEAD` is the base (a `local` base, or a
+ * remote one the clone is already at), so the checks see the operator's tree as they always did; otherwise a temporary
+ * checkout of the base (a `--shared` clone, detached, removed afterwards). The temporary checkout reads the clone's
+ * objects and writes nothing to it: its `HEAD`, index, branches, worktrees and working tree stay as they were.
+ */
+async function withTaskBaseTree<T>(intake: Pick<TaskIntakeRead, "repository">, fn: (cwd: string, baseCommit: string) => Promise<T>): Promise<T> {
+  return withTaskRepository(intake, async (repoPath, base) => {
+    if (intake.repository.mode !== "git") return fn(repoPath, base);
+    const head = await quietGit(repoPath, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).catch(() => undefined);
+    if (head === base) return fn(repoPath, base);
+    await sweepStaleBaseCheckouts();
+    const scratch = await mkdtemp(path.join(os.tmpdir(), BASE_CHECKOUT_PREFIX));
+    try {
+      await writeFile(path.join(scratch, BASE_CHECKOUT_OWNER), `${process.pid}\n`);
+      const checkout = path.join(scratch, "repository");
+      await quietGit(scratch, ["clone", "--quiet", "--no-checkout", "--shared", "--template=", repoPath, checkout]);
+      await quietGit(checkout, ["checkout", "--quiet", "--detach", base]);
+      return await fn(checkout, base);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+}
+
+/**
+ * The graph's environment checks in `cwd` (a working tree at the task's base, `withTaskBaseTree`), with the bundle
+ * root and the base commit a run's checks get.
  */
 export async function runEnvironmentChecks(intake: Pick<IntakePin, "bundle">, definition: GraphDefinition, cwd: string, baseCommit: string, env: NodeJS.ProcessEnv = process.env): Promise<EnvironmentCheckResult[]> {
   const results: EnvironmentCheckResult[] = [];
@@ -389,7 +454,7 @@ export async function describeTask(taskPath: string, options: { baseSource?: "re
   // The run's toolchains: the graph's declared ones (from its task config) with the task's own block over them.
   const toolchains = await taskToolchainResolutions(declaredToolchains(intake.task, definition), process.env, taskToolchainRepository(intake));
   const pins = toolchains.flatMap((r) => ("pin" in r ? [r.pin] : []));
-  const environment = await withTaskRepository(intake, (repoPath, base) => runEnvironmentChecks(intake, definition, repoPath, base, toolchainEnvironment(pins, process.env)));
+  const environment = await withTaskBaseTree(intake, (repoPath, base) => runEnvironmentChecks(intake, definition, repoPath, base, toolchainEnvironment(pins, process.env)));
   return { definition, ...(intake.task.config !== undefined ? { config: intake.task.config } : {}), environment, toolchains };
 }
 
@@ -647,7 +712,7 @@ export async function check(taskPath: string): Promise<CheckReport> {
   }
 
   const environmentOutputs: Record<string, string> = {};
-  for (const result of await withTaskRepository(intake, (repoPath, base) => runEnvironmentChecks(intake, definition, repoPath, base, toolchainEnv))) {
+  for (const result of await withTaskBaseTree(intake, (repoPath, base) => runEnvironmentChecks(intake, definition, repoPath, base, toolchainEnv))) {
     if (result.error !== undefined) problems.push(result.argv.length === 0 ? `environment check ${result.id}: empty argv` : `environment check ${result.id} failed: ${result.error}`);
     else environmentOutputs[result.id] = result.stdout ?? "";
   }

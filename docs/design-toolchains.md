@@ -281,7 +281,9 @@ process environment), coding-agent sessions and the supervisor (the harnesses ke
 `PATH`, `GOROOT`, `GOTOOLCHAIN`, `JAVA_HOME` and `COREPACK_ENABLE_DOWNLOAD_PROMPT` in their
 minimal environment), and the supervisor's own commands. `graphloom session open`
 reads the run's pins and gives the opened agent the same environment. `check` and
-`doctor --task` run a task's environment checks on the toolchains that resolve, and
+`doctor --task` run a task's environment checks on the toolchains that resolve, at
+the task's base (the clone's working tree when its `HEAD` is the base, else a
+temporary checkout of the base; core design §14), and
 a rehearsal applies them without pinning, again when a kept one continues (a
 stubbed-commands rehearsal only notes one that does not resolve). Docker-confined
 command jobs run in their image and are not affected.
@@ -304,8 +306,11 @@ path is added, and no variable but the five above; a secret is never part of a p
 - `graphloom check` reports a toolchain that does not resolve as a problem, a
   graph's declared one as well as a task's, and lists what each declared one
   resolves to now (`toolchains`: `go 1.27.5 from go.mod at 0123456789ab
-  (/home/me/go1.27.5)`), reading a `from:<file>` at the base `graphloom run` would
-  start from.
+  (/home/me/go1.27.5)`), reading a `from:<file>` and running the environment
+  checks at the base `graphloom run` would start from: the clone's HEAD unless the
+  task says `baseSource: remote` or `base:`. `check` takes no `--base-source`: it
+  answers for `graphloom run`; for a hub submission use `hub doctor --task` (or
+  `doctor --task <t> --base-source remote`), which checks the base the hub will use.
 - `graphloom doctor --task` adds one `toolchain <name>` check per declared toolchain (pass:
   directory and what the binary reported; fail: why, with the configured versions).
   The hub's `hub doctor --task` and the submit preflight run the same doctor in the
@@ -315,7 +320,11 @@ path is added, and no variable but the five above; a secret is never part of a p
   `doctor --task <t> --base-source remote` (a rehearsal's preflight `local`), so a
   task without `base:` or `baseSource:` is read, its `from:<file>` toolchains and
   its environment checks included, at the remote's default branch its submission
-  will start from, not at a clone whose HEAD nobody moves. The run's own intake
+  will start from, not at a clone whose HEAD nobody moves: when the clone's HEAD is
+  not that commit, the checks run in a temporary detached checkout of it (the
+  operator's clone, its HEAD, index, branches and working tree, is not touched), so
+  a stale clone does not make the preflight refuse a submission or a loop's start
+  over a version or file only the old HEAD has. The run's own intake
   reads the file again at its captured base and is the authority: a version bumped
   between the preflight (or its cached pass) and the capture is refused there, as
   an intake error that blocks the submission.
@@ -347,7 +356,11 @@ range, a missing file, an unknown file and a file the toolchain cannot be read f
 refused saying what was found; an unregistered version refused naming the version,
 file, commit and the registration and install hint; `check` listing what each
 resolves to, `doctor --task` with and without `--base-source remote` against a
-remote that moved on, the run's pin with its source, `inspect`, a resume that keeps
+remote that moved on (its environment checks, which compare go.mod with the Go on
+`PATH` and need a file only the new base has, pass at the remote base and the
+operator's clone is left exactly as it was), the hub's doctor child
+(`runHubDoctor`) giving a preflight verdict with no task failure in that case, a
+task's `baseSource: remote` under `check`, the run's pin with its source, `inspect`, a resume that keeps
 it and a `resume --toolchain` that moves it to a literal; the controller refusing a
 pin read at another commit than intake pinned; the hub's preflight asking for the
 remote base (a rehearsal's for the local one); and a loop that says `from:go.mod`
