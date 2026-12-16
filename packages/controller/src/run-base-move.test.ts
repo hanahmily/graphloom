@@ -252,11 +252,53 @@ describe("refresh_base: a graph refreshes the run's base (docs/design-typescript
     expect(await readFile(path.join(report.worktreePath, "calc.go"), "utf8")).toBe(CHANGED_CALC);
   });
 
+  it("fetches any ref of the remote read-only, into a controller-owned tracking ref (a forge's pull request head, say)", async () => {
+    const env = await makeEnv();
+    // A commit no branch holds, served under a ref of its own, as a forge serves a fork's pull request head.
+    await git(env.upstream, "checkout", "-q", "-b", "fork-work");
+    const head = await commit(env.upstream, { "fork.go": "package calc\n" }, "from a fork");
+    await git(env.upstream, "update-ref", "refs/pull/7/head", head);
+    await git(env.upstream, "checkout", "-q", "main");
+    await git(env.upstream, "branch", "-q", "-D", "fork-work");
+    const { plugin } = graph([{ stageId: "s", ref: "refs/pull/7/head" }]);
+    const report = await createController().run({ taskPath: env.taskPath, plugin, validators: {}, runner: changing({ "calc.go": CHANGED_CALC }), stateRoot: env.stateRoot, runId: "byref" });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "stopped", stopReason: "done" });
+    const state = await loadRunState(report.stateDir);
+    const [record] = refreshes(state);
+    expect(record).toMatchObject({ schema: BASE_REFRESH_SCHEMA, stageId: "s", source: "remote", remote: "origin", ref: "refs/pull/7/head", head, previous: env.first, base: env.first, rebase: false, moved: false, behind: true });
+    expect(record).not.toHaveProperty("branch");
+    expect(record!.error).toBeUndefined();
+    // The object is in the clone under the controller's own ref; the clone's branches and remote-tracking refs are untouched.
+    expect(await git(env.clone, "rev-parse", "refs/graphloom/fetched/origin/pull/7/head")).toBe(head);
+    expect(await git(env.clone, "rev-parse", "refs/remotes/origin/main")).toBe(env.first);
+    expect(await git(env.clone, "for-each-ref", "--format=%(refname)", "refs/remotes/origin")).not.toContain("pull");
+    // The run's base did not move, and the worktree still holds only the run's change.
+    expect(state.runBase).toBeUndefined();
+    expect(await git(report.worktreePath, "rev-parse", "HEAD")).toBe(env.first);
+  });
+
+  it("records a ref the remote does not serve as an error, without moving or falling back to a branch", async () => {
+    const env = await makeEnv();
+    const { plugin } = graph([{ stageId: "s", ref: "refs/pull/99/head" }]);
+    const report = await createController().run({ taskPath: env.taskPath, plugin, validators: {}, runner: changing({ "calc.go": CHANGED_CALC }), stateRoot: env.stateRoot, runId: "noref" });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "stopped", stopReason: "done" });
+    const [record] = refreshes(await loadRunState(report.stateDir));
+    expect(record).toMatchObject({ source: "remote", remote: "origin", ref: "refs/pull/99/head", head: env.first, base: env.first, moved: false });
+    expect(record).not.toHaveProperty("branch");
+    expect(record!.error).toMatch(/cannot fetch refs\/pull\/99\/head from remote origin/);
+  });
+
   it("is a graph action: the supervisor's proposals never name it", async () => {
     const { assertGraphAction } = await import("@graphloom/sdk");
     expect(() => assertGraphAction({ type: "refresh_base", refreshBase: { stageId: "s", branch: "--upload-pack=x" } })).toThrow(/refreshBase.branch/);
     expect(() => assertGraphAction({ type: "refresh_base", refreshBase: { stageId: "s", rebase: "yes" } })).toThrow(/refreshBase.rebase must be boolean/);
     expect(() => assertGraphAction({ type: "refresh_base", refreshBase: { stageId: "s", extra: 1 } })).toThrow(/unknown field extra/);
     expect(assertGraphAction({ type: "refresh_base", refreshBase: { stageId: "s", branch: "release/1.2", rebase: true } })).toBeDefined();
+    expect(assertGraphAction({ type: "refresh_base", refreshBase: { stageId: "s", ref: "refs/pull/12/head" } })).toBeDefined();
+    for (const ref of ["pull/12/head", "refs/", "refs/pull/12/head/", "refs/a..b", "refs//x", "refs/x.lock", "--upload-pack=x", "refs/pull/1 2/head"]) {
+      expect(() => assertGraphAction({ type: "refresh_base", refreshBase: { stageId: "s", ref } }), ref).toThrow(/refreshBase.ref/);
+    }
+    expect(() => assertGraphAction({ type: "refresh_base", refreshBase: { stageId: "s", ref: "refs/pull/1/head", branch: "main" } })).toThrow(/a branch or a ref, not both/);
+    expect(() => assertGraphAction({ type: "refresh_base", refreshBase: { stageId: "s", ref: "refs/pull/1/head", rebase: true } })).toThrow(/read only/);
   });
 });

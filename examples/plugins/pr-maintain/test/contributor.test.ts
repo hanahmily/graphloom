@@ -110,14 +110,17 @@ describe("Describe from deterministic sources", () => {
     expect(describing(ev, pull({ ...set, labels: ["bug", "gl:review-passed"] }), profile)).toMatchObject({ kind: "done", route: "update" });
   });
 
-  it("routes a conflict to Integrate only when it changes the profile's changelog and its head is in this repository; a fork or another conflict holds", () => {
+  it("routes a conflict to Integrate only when it changes the profile's changelog (a fork's too, when its author allows maintainers' edits); another conflict holds", () => {
     const withChangelog = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" } }, fixProfile({ changelog: { path: "CHANGES.md", rule: "first-release-section-entry" } })));
     const set = { labels: ["bug"], milestone: { number: 9, title: "1.0.0" }, mergeable: false, mergeableState: "dirty" };
     const sameRepo = pull({ ...set, headRepository: "acme/widget" });
     const touching = [...labels(...REPO_LABELS), ...files(["server/widget.go", "CHANGES.md"])];
     expect(describing(touching, sameRepo, withChangelog)).toMatchObject({ kind: "done", route: "integrate", reason: expect.stringContaining("on to Integrate") });
-    // A fork's head cannot be fetched yet: it holds, saying so.
-    expect(describing(touching, pull(set), withChangelog)).toMatchObject({ kind: "done", route: "hold", hold: { id: "conflict", reason: expect.stringContaining("in a fork") } });
+    // A fork's head is fetched by the ref GitHub serves it under, so it goes to Integrate too...
+    expect(describing(touching, pull(set), withChangelog)).toMatchObject({ kind: "done", route: "integrate" });
+    // ...unless its author does not allow maintainers' edits: the merge could not be pushed, so it holds before anything is fetched.
+    expect(describing(touching, pull({ ...set, maintainerCanModify: false }), withChangelog)).toMatchObject({ kind: "done", route: "hold", hold: { id: "maintainer-edits", reason: expect.stringContaining("does not allow edits from maintainers") } });
+    expect(describing(touching, pull({ ...set, headRepository: "acme/widget", maintainerCanModify: false }), withChangelog)).toMatchObject({ kind: "done", route: "integrate" });
     // A pull request that does not change the changelog cannot have a changelog-only conflict.
     expect(describing([...labels(...REPO_LABELS), ...files(["server/widget.go"])], sameRepo, withChangelog)).toMatchObject({ kind: "done", route: "hold" });
     // A profile without a changelog holds every conflict, as 0.2.x did.

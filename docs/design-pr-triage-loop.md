@@ -339,9 +339,10 @@ and `approve` `→ hold`.
 
 ### 4.7 Forks, pushing and untrusted code
 
-- **Fetching a fork's head** needs a generic controller extension, `refresh_base { ref }`:
-  any `refs/…` name of the base's remote, fetched into a controller-owned tracking ref,
-  with no pull-request notion. It is a small core change and its own slice.
+- **Fetching a fork's head** uses the generic controller extension `refresh_base { ref }`
+  (built, core design §21): any `refs/…` name of the base's remote, fetched read only into
+  a controller-owned tracking ref, with no pull-request notion; the contributor loop asks
+  for `refs/pull/<N>/head`, which GitHub serves in the base repository for a fork too.
 - **`push-branch` and forks.** It targets the head repository but does not check
   `maintainer_can_modify`; a fine-grained token scoped to the base repository may not
   push to the fork, or read its branch-protection status, which `push-branch` reads
@@ -561,7 +562,7 @@ follow the repository's gate (the GitHub `test` check, squash).
 |---|---|---|
 | 0 | `pr-maintain` 0.1.0 (#440) | Built and installed |
 | 0b | `pr-maintain` 0.2.0 first slice (#442) | Built. The whole topology of [§4.6](#46-the-graphs-cut), the `holds` switch (default `stop`), deterministic Describe, documents-only, `hold`, `update` with `update-pull-branch`, the loop for other authors and the `list-pull-states` extension. **Deployed**: the `banyandb-prs` loop is live on BanyanDB (30 minutes, bundle 0.3.5), and its holds are visible on the real pull requests (`gl:needs-maintainer` with a hold comment per head and reason) |
-| 0c | `pr-maintain` later slices | Built: the changelog merge and its check (0.3.0, [§4.2](#42-branch-currency-and-changelog-conflicts)) and Approve with the trust policy (0.4.0, [§4.3](#43-approve-the-trust-policy)). **Not built**: `refresh_base { ref }` with fork integration, and the classifier. To deploy next: accept 0.4.0 on `banyandb-prs` (`loop add --replace`) with `ci.autoApprove` and `ci.trustedWorkflows` in the BanyanDB profile, after the token check on a scratch fork ([§4.7](#47-forks-pushing-and-untrusted-code)) |
+| 0c | `pr-maintain` later slices | Built: the changelog merge and its check (0.3.0, [§4.2](#42-branch-currency-and-changelog-conflicts)) and Approve with the trust policy (0.4.0, [§4.3](#43-approve-the-trust-policy)). Built in 0.5.0: `refresh_base { ref }` and fork integration (a fork's changelog-only conflict). **Not built**: the classifier. To deploy next: accept 0.4.0 on `banyandb-prs` (`loop add --replace`) with `ci.autoApprove` and `ci.trustedWorkflows` in the BanyanDB profile, after the token check on a scratch fork ([§4.7](#47-forks-pushing-and-untrusted-code)) |
 | 1 | `pr-triage` | Until the classifier lands, a pull request with no kind label waits (skipped, "waiting for pr-maintain") and the maintainer may label it by hand. The plugin, its hook and loop file, `transition-stage-label`, `list-commit-statuses`. The review loops stay off, so `gl:design-review` and `gl:review-ready` only accumulate |
 | 2 | `pr-design-review` | Its hook, its loop-compatible Fetch and request ([§2](#2-the-four-loops)), the transition in its Publish (kit change, vendor, manifests), the stale sweep of [§6](#6-outcome-labels-and-transitions) in triage |
 | 3 | `pr-review` | The same for `pr-review` (the kit's transition step is shared; edit the kit, run the vendor scripts and regenerate manifests, the drift tests check it) |

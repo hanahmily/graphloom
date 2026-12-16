@@ -67,7 +67,7 @@ import {
 } from "./constants.js";
 import { approving, describing, holding, updating, type HoldReason, type NextJob } from "./contributor.js";
 import { clip, observedFile, short, type PullSnapshot } from "./evidence.js";
-import { checking, inspection, integration, pushHold, pushing, type Carry, type CheckJob } from "./flow.js";
+import { checking, headFetch, headName, inspection, integration, pushHold, pushing, type Carry, type CheckJob } from "./flow.js";
 import { loopCandidates } from "./loop.js";
 import { loadProfile, parseMaintainProfile, type Profile } from "./profile.js";
 import { requestedPull, type PullRef } from "./request.js";
@@ -317,7 +317,7 @@ function integrate(ctx: Context, pull: PullSnapshot): GraphDecision {
   const refresh = (reason: string, rebase: boolean): GraphDecision => refreshBase({ stageId: INTEGRATE_STAGE, ...(ctx.rehearsal ? {} : { branch: pull.baseRef }), rebase }, rebase ? reason : `${reason}; the base moved its bound of times this run, so only report where it stands`);
   switch (state.kind) {
     case "head-refresh":
-      return refreshBase({ stageId: INTEGRATE_STAGE, branch: pull.headRef, rebase: false }, `fetch the pull request's head branch ${pull.headRef} to carry it onto ${pull.baseRef}`);
+      return refreshBase({ stageId: INTEGRATE_STAGE, ...headFetch(pull), rebase: false }, `fetch the pull request's ${headName(pull)} to carry it onto ${pull.baseRef}`);
     case "refresh":
       return refresh(state.reason, state.rebase);
     case "apply":

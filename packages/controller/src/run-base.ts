@@ -149,9 +149,26 @@ export async function resolveRunBase(repoPath: string, source: BaseSource, optio
  * ref lock. Throws an `IntakeError` naming the remote, the branch and git's own error.
  */
 async function fetchBaseBranch(git: GitRunner, repoPath: string, remote: string, branch: string, now?: () => Date): Promise<{ commit: string; fetchedAt: string }> {
-  const tracking = `refs/remotes/${remote}/${branch}`;
+  return fetchRemoteRef(git, repoPath, remote, branch, `refs/heads/${branch}`, `refs/remotes/${remote}/${branch}`, now);
+}
+
+/**
+ * The tracking ref `fetchBaseRef` keeps `ref` of `remote` in: controller-owned (nothing else writes under
+ * `refs/graphloom/fetched/`), apart from the remote-tracking refs of branches and from the clone's own refs.
+ */
+export function fetchedRefName(remote: string, ref: string): string {
+  return `refs/graphloom/fetched/${remote}/${ref.replace(/^refs\//, "")}`;
+}
+
+/** Fetches any `refs/...` name of `remote` (`refs/pull/12/head` of a forge that serves a pull request there) into `fetchedRefName` and returns its commit. */
+async function fetchBaseRef(git: GitRunner, repoPath: string, remote: string, ref: string, now?: () => Date): Promise<{ commit: string; fetchedAt: string }> {
+  return fetchRemoteRef(git, repoPath, remote, ref, ref, fetchedRefName(remote, ref), now);
+}
+
+async function fetchRemoteRef(git: GitRunner, repoPath: string, remote: string, label: string, source: string, tracking: string, now?: () => Date): Promise<{ commit: string; fetchedAt: string }> {
+  const branch = label;
   await serialized(repoPath, async () => {
-    const fetch = () => git(repoPath, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", remote, `+refs/heads/${branch}:${tracking}`], { timeoutMs: BASE_FETCH_TIMEOUT_MS });
+    const fetch = () => git(repoPath, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", remote, `+${source}:${tracking}`], { timeoutMs: BASE_FETCH_TIMEOUT_MS });
     try {
       await fetch();
     } catch (first) {
@@ -176,6 +193,8 @@ export interface BaseHead {
   head: string;
   remote?: string;
   branch?: string;
+  /** The `refs/...` name that was fetched, when the read named one instead of a branch. */
+  ref?: string;
   fetchedAt?: string;
   /** Why the head is the base itself (a task's pinned base) or not fetched (a repository with no remote). */
   note?: string;
@@ -188,7 +207,7 @@ export interface BaseHead {
  * commit, which does not move. `branch` needs a remote: the base's, else the clone's default one. A fetch that fails
  * throws, naming the remote and git's error; nothing falls back to a stale ref.
  */
-export async function readBaseHead(repoPath: string, recorded: RunBase | undefined, options: ResolveBaseOptions & { branch?: string } = {}): Promise<BaseHead> {
+export async function readBaseHead(repoPath: string, recorded: RunBase | undefined, options: ResolveBaseOptions & { branch?: string; ref?: string } = {}): Promise<BaseHead> {
   const git = options.git ?? defaultGit(options.env ?? process.env);
   const fetchFrom = async (remote: string, branch: string): Promise<BaseHead> => {
     if (remote.startsWith("-")) throw new IntakeError(`remote ${JSON.stringify(remote)} of ${repoPath} is not a name git can fetch safely`);
@@ -200,6 +219,18 @@ export async function readBaseHead(repoPath: string, recorded: RunBase | undefin
     const { commit, fetchedAt } = await fetchBaseBranch(git, repoPath, remote, branch, options.now);
     return { source: "remote", head: commit, remote, branch, fetchedAt };
   };
+  if (options.ref !== undefined) {
+    const remote = recorded?.source === "remote" && recorded.remote !== undefined ? recorded.remote : await defaultRemote(git, repoPath);
+    if (remote === undefined) throw new IntakeError(`cannot fetch ${options.ref}: ${repoPath} has no remote`);
+    if (remote.startsWith("-")) throw new IntakeError(`remote ${JSON.stringify(remote)} of ${repoPath} is not a name git can fetch safely`);
+    try {
+      await git(repoPath, ["check-ref-format", options.ref]);
+    } catch {
+      throw new IntakeError(`${JSON.stringify(options.ref)} is not a ref name git can fetch from remote ${remote}`);
+    }
+    const { commit, fetchedAt } = await fetchBaseRef(git, repoPath, remote, options.ref, options.now);
+    return { source: "remote", head: commit, remote, ref: options.ref, fetchedAt };
+  }
   if (options.branch !== undefined) {
     const remote = recorded?.source === "remote" && recorded.remote !== undefined ? recorded.remote : await defaultRemote(git, repoPath);
     if (remote === undefined) throw new IntakeError(`cannot fetch branch ${options.branch}: ${repoPath} has no remote`);

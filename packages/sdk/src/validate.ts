@@ -748,10 +748,10 @@ function assertEnterSpec(spec: Record<string, unknown>): void {
   }
 }
 
-/** `refresh_base` names its node, optionally a branch and whether to move; whether it may run is the controller's to admit. */
+/** `refresh_base` names its node, optionally a branch or a ref (not both) and whether to move; whether it may run is the controller's to admit. */
 function assertRefreshBaseSpec(spec: Record<string, unknown>): void {
   for (const key of Object.keys(spec)) {
-    if (key !== "stageId" && key !== "branch" && key !== "rebase") throw new WireValidationError("malformed", `refreshBase has an unknown field ${key}`);
+    if (key !== "stageId" && key !== "branch" && key !== "ref" && key !== "rebase") throw new WireValidationError("malformed", `refreshBase has an unknown field ${key}`);
   }
   if (typeof spec["stageId"] !== "string" || spec["stageId"].trim() === "") {
     throw new WireValidationError("malformed", "refreshBase.stageId must be a non-empty string");
@@ -761,9 +761,16 @@ function assertRefreshBaseSpec(spec: Record<string, unknown>): void {
   if (branch !== undefined && (typeof branch !== "string" || !/^[A-Za-z0-9._/-]{1,200}$/.test(branch) || branch.startsWith("-") || branch.includes(".."))) {
     throw new WireValidationError("malformed", "refreshBase.branch must be a branch name of letters, digits, '.', '_', '/' and '-', at most 200 characters, not starting with '-'");
   }
+  const ref = spec["ref"];
+  // A ref name git can fetch: under refs/, no option, no revision syntax; check-ref-format runs again where it is fetched.
+  if (ref !== undefined && (typeof ref !== "string" || !/^refs\/[A-Za-z0-9._/-]{1,200}$/.test(ref) || ref.includes("..") || ref.includes("//") || ref.endsWith("/") || ref.endsWith(".lock"))) {
+    throw new WireValidationError("malformed", "refreshBase.ref must be a ref name under refs/ of letters, digits, '.', '_', '/' and '-', at most 205 characters");
+  }
+  if (ref !== undefined && branch !== undefined) throw new WireValidationError("malformed", "refreshBase names a branch or a ref, not both");
   if (spec["rebase"] !== undefined && typeof spec["rebase"] !== "boolean") {
     throw new WireValidationError("malformed", "refreshBase.rebase must be boolean");
   }
+  if (ref !== undefined && spec["rebase"] === true) throw new WireValidationError("malformed", "refreshBase.ref is read only: it cannot be combined with rebase");
 }
 
 /** The property that holds each action type's spec. */

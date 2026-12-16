@@ -300,11 +300,11 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(writes(github).some((r) => r.path.endsWith("/approve"))).toBe(false);
   }, 120_000);
 
-  it("holds a fork's conflicting pull request that changes the changelog: its head cannot be fetched yet", async () => {
-    const { report, github } = await run("prc-fork-changelog", { pull: { mergeable: "CONFLICTING", mergeState: "DIRTY" }, files: ["server/widget.go", "CHANGES.md"] });
+  it("holds a fork's conflicting pull request that changes the changelog when its author does not allow maintainers' edits, before fetching anything", async () => {
+    const { report, github } = await run("prc-fork-changelog", { pull: { mergeable: "CONFLICTING", mergeState: "DIRTY", maintainerCanModify: false }, files: ["server/widget.go", "CHANGES.md"] });
     expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
     expect(report.outcome?.label).toBe("held");
-    expect(comments(github)[0]!.body).toContain("its head is in a fork");
+    expect(comments(github)[0]!.body).toContain("does not allow edits from maintainers");
     const state = await loadRunState(report.stateDir);
     expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "hold"]);
   }, 120_000);
@@ -320,7 +320,7 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
  * A same-repository pull request #7 (`fix` off the root, one commit of `pr`) on a clone whose `origin` is a local bare
  * repository, `main` moved on by `upstream` since, and the fake GitHub naming #7 at its head as conflicting.
  */
-async function branchRun(id: string, pr: Record<string, string>, upstream: Record<string, string>, options: { push?: boolean } = {}) {
+async function branchRun(id: string, pr: Record<string, string>, upstream: Record<string, string>, options: { push?: boolean; fork?: boolean } = {}) {
   const ws = await createTaskWorkspace(scope, {
     graph: "pr-maintain",
     request: "Keep acme/widget#7 current.",
@@ -336,7 +336,9 @@ async function branchRun(id: string, pr: Record<string, string>, upstream: Recor
   const bare = path.join(gitRoot, "acme", "widget.git");
   await mkdir(path.dirname(bare), { recursive: true });
   const git = (...args: string[]): string => execFileSync("git", args, { cwd: ws.repo.path, encoding: "utf8" }).trim();
-  const remote = (...args: string[]): string => execFileSync("git", args, { cwd: bare, encoding: "utf8" }).trim();
+  const remote = (...args: string[]): string => execFileSync("git", args, { cwd: options.fork === true ? path.join(gitRoot, "contributor", "widget.git") : bare, encoding: "utf8" }).trim();
+  /** The base repository's own refs (`main`), which a fork's branch never moves. */
+  const base = (...args: string[]): string => execFileSync("git", args, { cwd: bare, encoding: "utf8" }).trim();
   execFileSync("git", ["clone", "-q", "--bare", ws.repo.path, bare]);
   git("remote", "add", "origin", bare);
   git("fetch", "-q", "origin");
@@ -344,7 +346,14 @@ async function branchRun(id: string, pr: Record<string, string>, upstream: Recor
   await ws.repo.write(pr);
   await ws.repo.commit("fix: the contributor's change");
   const head = git("rev-parse", "HEAD");
-  git("push", "-q", "origin", "fix");
+  // A fork's pull request: its branch lives in the fork's repository, and the base repository serves its head as refs/pull/7/head.
+  const forkBare = path.join(gitRoot, "contributor", "widget.git");
+  if (options.fork === true) {
+    await mkdir(path.dirname(forkBare), { recursive: true });
+    execFileSync("git", ["clone", "-q", "--bare", ws.repo.path, forkBare]);
+    git("push", "-q", forkBare, "fix");
+    git("push", "-q", "origin", `${head}:refs/pull/7/head`);
+  } else git("push", "-q", "origin", "fix");
   git("checkout", "-q", "main");
   git("branch", "-q", "-D", "fix");
   const other = path.join(ws.dir, "other");
@@ -360,7 +369,7 @@ async function branchRun(id: string, pr: Record<string, string>, upstream: Recor
     labels: ["bug", "area/server"],
     milestones: [{ number: 1, title: "0.9.0", state: "open" }],
     issues: [],
-    pulls: [{ number: 7, title: "Greet the widget", state: "open", head: "fix", base: "main", body: "Adds Greet.", author: "contributor", headRepository: "acme/widget", headSha: head, mergeable: "CONFLICTING", mergeState: "DIRTY", maintainerCanModify: true, labels: ["bug"], milestone: 1 }],
+    pulls: [{ number: 7, title: "Greet the widget", state: "open", head: "fix", base: "main", body: "Adds Greet.", author: "contributor", headRepository: options.fork === true ? "contributor/widget" : "acme/widget", headSha: head, mergeable: "CONFLICTING", mergeState: "DIRTY", maintainerCanModify: true, labels: ["bug"], milestone: 1 }],
   });
   scope.defer(() => github.close());
   github.pullFiles.set(7, Object.keys(pr).map((filename) => ({ filename, additions: 1, deletions: 0 })));
@@ -373,7 +382,7 @@ async function branchRun(id: string, pr: Record<string, string>, upstream: Recor
     fallback: noAgents,
   });
   const report = await createController().run({ taskPath: ws.taskPath, runner, stateRoot: ws.stateRoot, runId: id });
-  return { report, github, remote, head };
+  return { report, github, remote, base, head };
 }
 
 const WIDGET = "package widget\n\n// Hello greets.\nfunc Hello() string { return \"hello\" }\n";
@@ -399,6 +408,27 @@ describe("pr-maintain's contributor loop: a changelog-only conflict (docs/design
     expect(state.definition.environment).toBeUndefined();
     expect(state.toolchains).toBeUndefined();
     expect(state.evidence.some((e) => (e.payload as { environment?: unknown } | undefined)?.environment !== undefined)).toBe(false);
+    expect(comments(github)).toEqual([]);
+  }, 180_000);
+
+  it("merges a fork's changelog-only conflict from the ref GitHub serves its head under and pushes it to the fork's branch with the lease", async () => {
+    const { report, github, remote, base, head } = await branchRun("prc-fork-merge", { "greet.go": "package widget\n", "CHANGES.md": withEntry("- Greet the widget.") }, { "CHANGES.md": withEntry("- Bye parts.") }, { fork: true });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(report.outcome?.label).toBe("pushed");
+    const pushed = remote("rev-parse", "fix");
+    expect(pushed).not.toBe(head);
+    // The merge sits on the base's current head, in the fork's repository; the base repository's own branch did not move.
+    expect(remote("rev-parse", `${pushed}^`)).toBe(base("rev-parse", "main"));
+    expect(remote("show", `${pushed}:CHANGES.md`)).toBe(withEntry("- Bye parts.\n- Greet the widget.").trimEnd());
+    expect(remote("show", `${pushed}:greet.go`)).toBe("package widget");
+    expect(base("rev-parse", "refs/pull/7/head")).toBe(head);
+    const state = await loadRunState(report.stateDir);
+    expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "integrate", "push"]);
+    // The head was fetched by ref, not by the fork's branch name; no agent and no check ran.
+    const refreshed = state.evidence.map((e) => e.payload as { schema?: string; ref?: string; branch?: string; rebase?: boolean }).filter((p) => p.schema === "run-base-refresh-v1");
+    expect(refreshed.some((p) => p.ref === "refs/pull/7/head" && p.rebase === false && p.branch === undefined)).toBe(true);
+    const commands = state.evidence.filter((e) => e.kind === "command" && (e.payload as { environment?: unknown }).environment === undefined).map((e) => (e.payload as { command: { id: string } }).command.id);
+    expect(commands).toEqual(["pr-apply", "changelog-write", "pr-compose"]);
     expect(comments(github)).toEqual([]);
   }, 180_000);
 

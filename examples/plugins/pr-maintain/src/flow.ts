@@ -133,8 +133,20 @@ export function latestApply(evidence: readonly EvidenceRecord[], head: string): 
   return applyRuns(evidence).filter((a): a is ApplyRun & { report: ApplyReport } => a.head === head && a.report?.kind === "applied").at(-1);
 }
 
-/** A fetch of the pull request's head branch (the contributor loop's Integrate, rebase false), not a refresh of the base. */
-const isHeadFetch = (r: Refresh, pull: PullSnapshot): boolean => r.payload.rebase === false && r.payload.branch === pull.headRef && pull.headRef !== pull.baseRef;
+/**
+ * What fetches the pull request's head: its branch by name when it is a branch of the base repository, else (a fork's)
+ * the ref GitHub serves it under in the base repository, `refs/pull/<N>/head`. Only the ref works for a fork whose
+ * branch is named like the base's (a fork's `main`), and it needs no knowledge of the fork.
+ */
+export const headFetch = (pull: PullSnapshot): { branch: string } | { ref: string } => (sameRepository(pull) ? { branch: pull.headRef } : { ref: `refs/pull/${pull.number}/head` });
+/** The head's name in a message: the branch, or the ref. */
+export const headName = (pull: PullSnapshot): string => { const f = headFetch(pull); return "branch" in f ? `head branch ${f.branch}` : `head ${f.ref}`; };
+/** A fetch of the pull request's head (the contributor loop's Integrate, rebase false), not a refresh of the base. */
+const isHeadFetch = (r: Refresh, pull: PullSnapshot): boolean => {
+  if (r.payload.rebase !== false) return false;
+  const f = headFetch(pull);
+  return "ref" in f ? r.payload.ref === f.ref : r.payload.branch === f.branch && pull.headRef !== pull.baseRef;
+};
 /** Integrate's refreshes of the run's base, oldest first: a fetch of the head is not one. */
 export const baseRefreshes = (evidence: readonly EvidenceRecord[], pull: PullSnapshot): Refresh[] => refreshes(evidence, INTEGRATE_STAGE).filter((r) => !isHeadFetch(r, pull));
 
@@ -171,7 +183,7 @@ function integrationOf(evidence: readonly EvidenceRecord[], pull: PullSnapshot, 
     const fetches = refreshes(evidence, INTEGRATE_STAGE).filter((r) => isHeadFetch(r, pull));
     const head = fetches.at(-1);
     if ((fetchHead === true || (fetchHead === "if-present" && head !== undefined)) && (head === undefined || (head.payload.error !== undefined && stale(head.record)))) return { kind: "head-refresh" };
-    if (head?.payload.error !== undefined) return held({ id: "head-fetch", reason: `its head branch ${pull.headRef} could not be fetched to rebase it` }, `the head branch ${pull.headRef} could not be fetched: ${head.payload.error}`, [head.record.ref]);
+    if (head?.payload.error !== undefined) return held({ id: "head-fetch", reason: `its ${headName(pull)} could not be fetched to merge its changelog` }, `the ${headName(pull)} could not be fetched: ${head.payload.error}`, [head.record.ref]);
   }
   const all = baseRefreshes(evidence, pull);
   const moves = all.filter((r) => r.payload.moved).length;
