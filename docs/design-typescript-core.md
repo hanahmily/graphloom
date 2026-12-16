@@ -2746,6 +2746,10 @@ answer to the supervisor is not. Its planner or implementer that returns
 `blocked` stops `needs maintainer decision` with its draft question whole as the
 blocker and asks it as question `maintainer-decision`, so the operator answers
 with `--answer maintainer-decision --text "…"` instead of starting a new run.
+Since issue-fix 0.36.0 it also reads the answer itself: later planner and
+implementer assignments quote it verbatim as binding, and a blocked record that
+asks it again goes back to the agent rather than to the operator
+([issue-fix](design-issue-fix-graph.md#a-maintainers-answer-binds-the-run-0360)).
 
 **Older runs.** A final supervisor stop recorded without a question (by any
 earlier GraphLoom, for example issue-fix 0.20's "Blocked on a user design

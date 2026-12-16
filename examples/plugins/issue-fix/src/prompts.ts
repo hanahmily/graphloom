@@ -6,7 +6,8 @@ import { COMMAND } from "./constants.js";
 import type { DecisionRecord } from "./decision-record.js";
 import { acceptanceItems } from "./acceptance.js";
 import { contextPrompt, type ContextDocument } from "./context.js";
-import { writeScopeFor } from "./decision-record.js";
+import { scopeGrants, writeScopeFor } from "./decision-record.js";
+import { answersSection, type OperatorAnswer } from "./answers.js";
 import type { Issue, IssueComment } from "./evidence.js";
 import { checkCommands, commandLabel, contextRefs, commandsFor, commandSummary, commandTier, enforcedProtectedPaths, finalCommands, hasRunnerList, issueRef, listAnd, runnerGuidance, testingGuidance, type CommandTier, type Profile, type ProfileCommand } from "./profile.js";
 import { ISSUES_DIR, ISSUES_FILE, ISSUES_MARKDOWN } from "./issues.js";
@@ -56,7 +57,7 @@ function contextSection(context: ContextDocument[] | undefined): string[] {
   return contextPrompt(context);
 }
 
-export function planInstruction(profile: Profile, args: { issue: number; request: string; snapshot: string; context?: ContextDocument[] }): string {
+export function planInstruction(profile: Profile, args: { issue: number; request: string; snapshot: string; context?: ContextDocument[]; answers?: readonly OperatorAnswer[] }): string {
   const e2e = profile.planning.e2e !== undefined ? `needsE2E when the behaviour needs ${profile.planning.e2e}, ` : "";
   return [
     `Plan a fix for ${issueRef(profile, args.issue)} in this repository (${profile.project}). Do not modify any file.`,
@@ -67,6 +68,7 @@ export function planInstruction(profile: Profile, args: { issue: number; request
     "",
     "Operator request (it may add answers in a Decisions: block; the issue stays the authority):",
     args.request.trim(),
+    ...answersSection(args.answers ?? []),
     "",
     "Read AGENTS.md and CLAUDE.md if present, the code the issue names, its tests and its production callers.",
     "A read-only reviewer checks this plan before you implement it.",
@@ -84,7 +86,7 @@ export function planInstruction(profile: Profile, args: { issue: number; request
     `- ${profile.planning.reach}`,
     `- openQuestions for maintainers, followUps, ${e2e}and title for the pull request.`,
     ACCEPTANCE_FIELD + ((args.context ?? []).length > 0 ? " Where the issue defers to a context document, one item per requirement of that document the issue assigns to this change; an item's text may cite the document by its name." : ""),
-    ...(enforcedProtectedPaths(profile).length > 0 ? [`- scopeExceptions: only when the fix must change ${enforcedProtectedPaths(profile).join(", ")}, with the reason.`] : []),
+    ...(enforcedProtectedPaths(profile).length > 0 ? [`- scopeExceptions: only when the fix must change ${enforcedProtectedPaths(profile).join(", ")}, with the reason; name the protected path itself or the files under a protected directory the fix changes.`] : []),
   ].join("\n");
 }
 
@@ -115,13 +117,14 @@ function testFieldHelp(profile: Profile): string {
 }
 
 /** The plan went back to the planner: the code review's confirmed findings, after the supervisor re-entered Fix. */
-export function planRevisionInstruction(profile: Profile, args: { issue: number; feedback: string[]; changed: boolean; files?: string[] }): string {
+export function planRevisionInstruction(profile: Profile, args: { issue: number; feedback: string[]; changed: boolean; files?: string[]; answers?: readonly OperatorAnswer[] }): string {
   return [
     `Revise your plan for ${issueRef(profile, args.issue)}. Do not modify any file.`,
     ...(args.changed ? ["The working tree holds your previous change; plan what to change in it."] : []),
     "",
     ...filesBlock(args.files ?? []),
     ...args.feedback.map((f) => `- ${f}`),
+    ...answersSection(args.answers ?? []),
     "",
     "Read the code again where a finding needs it. A finding you disagree with is answered in the basis of the decision it concerns, with the evidence.",
     profile.planning.reach,
@@ -207,12 +210,16 @@ export function implementInstruction(
     rulingsMore?: string;
     /** The files a fitted assignment points to, each with what it holds. */
     files?: string[];
+    /** The operator's answers to the run's questions, quoted verbatim as binding decisions. */
+    answers?: readonly OperatorAnswer[];
   },
 ): string {
   const { plan } = args;
   const scope = writeScopeFor(plan, profile);
   const excluded = writeScopeExcludes(scope);
-  const exceptions = writeScopeExceptions(scope);
+  // Files the decision record's scope exceptions open inside a protected directory, apart from what a check regenerates.
+  const granted = scopeGrants(plan, profile);
+  const exceptions = writeScopeExceptions(scope).filter((p) => !granted.includes(p));
   const regenerated = regeneratedNote(profile);
   return [
     ...filesBlock(args.files ?? []),
@@ -222,11 +229,12 @@ export function implementInstruction(
     `Implement the fix for ${issueRef(profile, args.issue)} following this decision record:`,
     args.record ?? JSON.stringify(plan, null, 2),
     ...contextSection(args.context),
+    ...answersSection(args.answers ?? []),
     "",
     `- Write the regression test ${plan.test?.name ?? "(name it)"} in ${plan.test?.package ?? "(the affected package)"} first. Its expected value must come from ${plan.test?.expectedValueSource ?? "the issue"}, not from the new code's output.`,
     `- Change the production caller (${plan.productionCaller ?? "name it"}) so the test passes. ${profile.implementation.conventions}`,
     ...(profile.changelog !== undefined ? [`- Add an entry for the fix under the current release (the first "## " section) of ${profile.changelog.path}, in the matching subsection.`] : []),
-    `- ${excluded.length > 0 ? `Do not change ${excluded.join(", ")}${exceptions.length > 0 ? `, except ${exceptions.join(", ")}, which a check regenerates` : ""}. ` : ""}${regenerated === "" ? "Do not commit, push, create branches or edit generated files." : `Do not commit, push or create branches. Do not edit generated files by hand${regenerated}.`}`,
+    `- ${excluded.length > 0 ? `Do not change ${excluded.join(", ")}${granted.length > 0 ? `, except ${granted.join(", ")}, which the decision record's scope exceptions open` : ""}${exceptions.length > 0 ? `${granted.length > 0 ? ", and" : ", except"} ${exceptions.join(", ")}, which a check regenerates` : ""}. ` : ""}${regenerated === "" ? "Do not commit, push, create branches or edit generated files." : `Do not commit, push or create branches. Do not edit generated files by hand${regenerated}.`}`,
     checksNote(profile),
     ...selfCheckNote(profile, plan),
     ...coverageNote(plan),

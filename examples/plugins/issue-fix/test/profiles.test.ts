@@ -10,7 +10,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { assertGraphDefinition, type EvidenceRecord, type JobSpec, type RunView } from "@graphloom/sdk";
+import { assertGraphDefinition, writeScopeAllows, type EvidenceRecord, type JobSpec, type RunView } from "@graphloom/sdk";
 import {
   advanceFix,
   exampleBenchReport,
@@ -200,7 +200,28 @@ describe("the graphloom profile", () => {
     expect(writeScopeFor(TS_PLAN, graphloom)).toEqual([".", "!package-lock.json", "!.github"]);
     expect(writeScopeFor({ ...TS_PLAN, scopeExceptions: [{ path: "package-lock.json", reason: "a new dependency" }] }, graphloom)).toEqual([".", "!.github"]);
     expect(decisionProblems({ ...TS_PLAN, scopeExceptions: [{ path: "go.mod", reason: "x" }] }, graphloom)).toEqual([
-      'scope exception "go.mod" is not one of package-lock.json, .github',
+      'scope exception "go.mod" is neither one of package-lock.json, .github nor a path under one of them',
+    ]);
+  });
+
+  it("opens only the named files under a protected directory a scope exception names", () => {
+    // Live run hub-25f4ea1f: the plan named three files under the protected api/proto; they were dropped and the implementer stayed banned.
+    const files = [".github/workflows/ci.yml", ".github/dependabot.yml"];
+    const record = { ...TS_PLAN, scopeExceptions: files.map((path) => ({ path, reason: "the fix changes the CI matrix" })) };
+    expect(decisionProblems(record, graphloom)).toEqual([]);
+    const scope = writeScopeFor(record, graphloom);
+    expect(scope).toEqual([".", "!package-lock.json", "!.github", "+.github/workflows/ci.yml", "+.github/dependabot.yml"]);
+    expect(writeScopeAllows(".github/workflows/ci.yml", scope)).toBe(true);
+    expect(writeScopeAllows(".github/workflows/release.yml", scope)).toBe(false);
+    expect(outOfScope([".github/dependabot.yml", ".github/CODEOWNERS"], record, graphloom)).toEqual([".github/CODEOWNERS"]);
+    const prompt = implementInstruction(graphloom, { issue: 7, plan: record });
+    expect(prompt).toContain("Do not change package-lock.json, .github, except .github/workflows/ci.yml, .github/dependabot.yml, which the decision record's scope exceptions open.");
+    // A path that leaves the directory, or one with no reason, opens nothing.
+    const escaping = { ...TS_PLAN, scopeExceptions: [{ path: ".github/../go.mod", reason: "x" }, { path: ".github/x.yml", reason: " " }] };
+    expect(writeScopeFor(escaping, graphloom)).toEqual([".", "!package-lock.json", "!.github"]);
+    expect(decisionProblems(escaping, graphloom)).toEqual([
+      'scope exception ".github/../go.mod" is neither one of package-lock.json, .github nor a path under one of them',
+      'scope exception ".github/x.yml" has no reason',
     ]);
   });
 

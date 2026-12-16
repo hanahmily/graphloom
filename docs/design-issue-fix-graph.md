@@ -67,6 +67,8 @@ Version 0.34.0, 2026-12-09, makes the [`regression-test` approval](#when-a-pin-c
 
 Version 0.35.0, 2026-12-15, lets the profile's [`toolchains`](#what-is-generic-and-what-the-profile-supplies) name the repository file that holds a version instead of the version (`{ "go": "from:go.mod" }`): GraphLoom reads it at each run's base commit at intake and pins the version it names ([per-run toolchains §2.1](design-toolchains.md#21-a-version-the-repository-names-fromfile)); the graph is unchanged.
 
+Version 0.36.0, 2026-12-16, makes [a maintainer's answer bind the run](#a-maintainers-answer-binds-the-run-0360) (hub run `hub-25f4ea1f`, where the operator's answer to `maintainer-decision` was recorded and the next implementer pass asked the same question again): every later planner and implementer assignment quotes each `operator-answer` verbatim with its question as a binding decision; a blocked record from before the answer is continued with it; a later blocked record whose question quotes no answer goes back with the answer once and then to the supervisor, never to the operator a second time; and a `scopeExceptions` entry may name files under a protected directory, which the write scope then opens one by one. The topology and the contracts are unchanged, so a 0.35 run moves onto it with `--update-plugin`.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -3488,6 +3490,69 @@ Since 0.30.0 every handover from Fix or Review offers Arbitrate while a design
 conflict has no ruling, required before a stop only on the conflict's own
 handovers, and the supervisor is told to offer only options the next episode
 can carry out.
+
+## A maintainer's answer binds the run (0.36.0)
+
+A planner or implementer that returns `blocked` stops `needs maintainer
+decision` and asks its draft question as the formal question
+`maintainer-decision` ([core §19](design-typescript-core.md#19-questions-a-supervisor-stop-asks-the-operator)).
+The operator's `resume --answer maintainer-decision --text "…"` records an
+`operator-answer` evidence record and opens a supervisor episode that starts
+with the question and the answer. Until 0.36.0 that episode was the answer's
+only way back into the run: the plugin read nothing from the record.
+
+### What went wrong (hub run `hub-25f4ea1f`)
+
+The plan named three files under the profile's protected `api/proto` in
+`scopeExceptions`. The write scope honoured only an exception naming a
+protected path exactly, so the implementer's assignment still said "Do not
+change api/proto", and it returned `blocked`: may this run change the three
+files, or must they land first? The operator answered that they go in the same
+pull request. The supervisor's episode re-entered Fix with the answer in its
+reentry reason, but a reentry's reason reaches no assignment: the
+implementer's next pass was told only that "the run returned to Fix after a
+resume or a supervisor decision", its scope still banned the files, and it
+asked the same question again, which the graph asked the operator as a new
+`maintainer-decision`.
+
+### The rules
+
+- **Every later assignment quotes the answers.** The planner's first plan,
+  its revisions and every implementer pass carry an *Operator decisions*
+  block: each answered question and its answer, verbatim (no summary, no
+  widening), stated as binding over the plan and the agent's own earlier
+  record, with the instruction not to ask it again. A decline answers nothing
+  and is not listed. The reentry that follows an answer says the run returned
+  to Fix because the operator answered.
+- **A record from before the answer is answered by it.** When the newest
+  plan or implementer record is `blocked` and predates the operator's latest
+  answer, the graph sends that agent back with the answer instead of stopping
+  on the record again, whether or not the supervisor re-entered Fix.
+- **A re-asked question goes back, not to the operator.** A `blocked` record
+  after the latest answer whose question (its draft comment, else its first
+  open question, else its summary) quotes no answer, at least eight
+  consecutive words of one or all of a shorter one, punctuation around words
+  aside, asks an answered question again. The graph sends the agent back with
+  the answers once (`MAX_ANSWER_REASKS`); a second such record goes to the
+  supervisor with the question and the answer, so the operator is never asked
+  the same question twice.
+- **A new question is still asked.** A `blocked` record whose question quotes
+  an answer stops for the operator as before. The assignment tells the agent
+  that such a question must say exactly what is new and quote the answer it
+  builds on; the quote is the graph's only test, since whether two questions
+  ask the same thing is not decidable from their text.
+- **A scope exception may name files under a protected directory.** An entry
+  naming a protected path lifts its exclusion, as before; an entry naming a
+  path under a protected directory (`api/proto/v1/query.proto` under
+  `api/proto`), with a reason, adds that file as a `+path` exception to the
+  write scope, so the rest of the directory stays excluded. A path with a
+  `..`, `.` or empty segment opens nothing and is a problem of the record.
+  The implementer's assignment names the files opened this way apart from
+  those a check regenerates.
+
+The topology, the questions and the contracts are unchanged; a run stopped on
+an answered question moves onto 0.36.0 with `--update-plugin` together with
+the operator's `--answer`.
 
 ## Review aligned with pr-review
 

@@ -250,6 +250,12 @@ interface Scenario {
   fixerFiles?: Array<Record<string, string> | undefined>;
   /** The operator answers this many graph questions; the supervisor then reenters Fix with the answer. */
   answerQuestions?: number;
+  /** The operator's answer text for each answered question, in order (the last repeats), recorded as the controller's `operator-answer` evidence. */
+  answers?: string[];
+  /** After an answer the supervisor's episode returns to the graph without reentering Fix (a resume alone: a new generation, no new attempt). */
+  answerReturns?: boolean;
+  /** After each answer the supervisor's episode completes a free-form work job (no decision-record contract) before it returns. */
+  supervisorWorkAfterAnswer?: boolean;
   /** Each integration resolver's result and the files it writes (into `files`), in order; the last repeats. */
   resolutions?: Array<{ output: unknown; status?: string; files?: Record<string, string> }>;
 }
@@ -681,11 +687,22 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       attempt += 1;
     } else if (action.type === "stop" && action.stop.question !== undefined && answered < (scenario.answerQuestions ?? 0)) {
       // The operator answers; the supervisor's episode reenters Fix with the answer.
+      const text = nth(scenario.answers, answered);
       answered += 1;
-      budgets.corrections -= 1;
-      openAttempt.fix = true;
       generation += 1;
-      attempt += 1;
+      if (text !== undefined) {
+        const question = action.stop.question;
+        evidence.push({ ref: `ev-${++seq}`, kind: "other", generation, payload: { type: "operator-answer", questionId: question.id, question: question.text, decision: "answer", text, stopReason: action.stop.reason, evidenceRefs: action.stop.evidenceRefs ?? [], operator: "maintainer", at: "2026-12-16T02:23:28.000Z", generation } });
+      }
+      if (scenario.supervisorWorkAfterAnswer === true) {
+        const free: JobSpec = { stageId: "fix", kind: "agent", purpose: "work", instruction: "supervisor work", readOnly: false };
+        record("other", { codingAgent: { harness: "claude-code", status: "completed", output: null } }, free, `op-sup-${step}`);
+      }
+      if (scenario.answerReturns !== true) {
+        budgets.corrections -= 1;
+        openAttempt.fix = true;
+        attempt += 1;
+      }
     } else if (
       action.type === "stop" && action.stop.reason === "delivery failed" && scenario.resumeAfterFailedDelivery === true && !resumedDelivery
     ) {
@@ -911,6 +928,87 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(spec.question.text.length).toBeLessThanOrEqual(2_000);
     expect(spec.question.text).toMatch(/caller\?\n\(clipped; the stop's blocker holds the whole text\)$/);
     expect(long.startsWith(spec.question.text.replace(/\n\(clipped;.*$/, ""))).toBe(true);
+  });
+
+  describe("an operator's answer to maintainer-decision binds the run (live run hub-25f4ea1f)", () => {
+    // Neutral stand-ins for the live run: the implementer asked whether a schema change goes in this pull request,
+    // the operator answered, and the next implementer pass asked the same thing again.
+    const QUESTION = "The fix needs additive changes to schema/v1/query.def and schema/v1/rpc.def. Should they be part of this pull request, or land first in a separate one?";
+    const ANSWER = "1. The schema additions (schema/v1/query.def, schema/v1/rpc.def) go in this same pull request as the handler. 2. The benchmark numbers go in this pull request as well.";
+    const blocked = (draftComment: string): DecisionRecord => ({ ...PLAN, status: "blocked", summary: "Blocked on the schema files.", draftComment, decisions: [], openQuestions: [draftComment] });
+    const questionStops = (decisions: GraphDecision[]) => decisions.filter((d) => d.action.type === "stop" && d.action.stop.question !== undefined);
+    const work = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "fix" && j.purpose === "work");
+
+    it("does not ask the answered question again when the next implementer pass re-raises it: it goes back with the answer and the run finishes", () => {
+      const { decision, decisions, jobs } = simulate({ implement: [blocked(QUESTION), blocked(QUESTION), PLAN], answerQuestions: 2, answers: [ANSWER] });
+      expect(decision.action, JSON.stringify(decision.action).slice(0, 600)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(questionStops(decisions)).toHaveLength(1);
+      const passes = work(jobs);
+      expect(passes).toHaveLength(3);
+      expect(assignment(passes[0])).not.toContain("Operator decisions");
+      // Every pass after the answer quotes the question and the answer verbatim, as binding.
+      for (const pass of passes.slice(1)) {
+        expect(assignment(pass)).toContain("Operator decisions. The operator answered these questions this run asked");
+        expect(assignment(pass)).toContain(`Question (maintainer-decision): ${QUESTION}`);
+        expect(assignment(pass)).toContain(`Answer (maintainer): ${ANSWER}`);
+      }
+      expect(assignment(passes[1])).toContain("The run returned to Fix after the operator answered question maintainer-decision.");
+      expect(assignment(passes[2])).toContain(`You returned blocked asking: "${QUESTION}"`);
+    });
+
+    it("continues the implementer with the answer when the supervisor's episode returns without reentering Fix", () => {
+      const { decision, decisions, jobs } = simulate({ implement: [blocked(QUESTION), PLAN], answerQuestions: 1, answers: [ANSWER], answerReturns: true });
+      expect(decision.action, JSON.stringify(decision.action).slice(0, 600)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(questionStops(decisions)).toHaveLength(1);
+      const passes = work(jobs);
+      expect(passes).toHaveLength(2);
+      expect(assignment(passes[1])).toContain("The operator answered question maintainer-decision after the implementer returned blocked.");
+      expect(assignment(passes[1])).toContain(`Answer (maintainer): ${ANSWER}`);
+    });
+
+    it("still asks a genuinely new question, which quotes the answer it builds on", () => {
+      const NEW = `The operator said "the schema additions (schema/v1/query.def, schema/v1/rpc.def) go in this same pull request as the handler". New: the generator also rewrites docs/reference.md, which the profile protects. May this pull request change it?`;
+      const { decision, decisions, jobs } = simulate({ implement: [blocked(QUESTION), blocked(NEW)], answerQuestions: 1, answers: [ANSWER] });
+      expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "needs maintainer decision", question: { id: "maintainer-decision", text: NEW } } });
+      expect(questionStops(decisions)).toHaveLength(2);
+      expect(work(jobs)).toHaveLength(2);
+    });
+
+    it("dates a blocked record by the run that gave it, not by a later free-form work run of the supervisor's", () => {
+      const NEW = `The operator said "the schema additions (schema/v1/query.def, schema/v1/rpc.def) go in this same pull request as the handler". New: may the generator also rewrite docs/reference.md?`;
+      const { decision, decisions, jobs } = simulate({
+        implement: [blocked(QUESTION), blocked(NEW), PLAN],
+        answerQuestions: 2,
+        answers: [ANSWER, "Yes, docs/reference.md may change with the generated output."],
+        answerReturns: true,
+        supervisorWorkAfterAnswer: true,
+      });
+      expect(decision.action, JSON.stringify(decision.action).slice(0, 600)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(questionStops(decisions)).toHaveLength(2);
+      const passes = work(jobs).filter((j) => j.instruction === "Implement the fix");
+      expect(passes).toHaveLength(3);
+      expect(assignment(passes[2])).toContain("Answer (maintainer): Yes, docs/reference.md may change with the generated output.");
+    });
+
+    it("hands the run to the supervisor, not the operator, when the implementer re-asks once more after being sent back", () => {
+      const { decision, decisions, jobs } = simulate({ implement: [blocked(QUESTION), blocked(QUESTION), blocked(`Still: ${QUESTION}`)], answerQuestions: 2, answers: [ANSWER] });
+      expect(questionStops(decisions)).toHaveLength(1);
+      expect(work(jobs)).toHaveLength(3);
+      expect(decision.action).toMatchObject({ type: "supervise" });
+      const reason = (decision.action as { supervise: { reason: string } }).supervise.reason;
+      expect(reason).toContain("the implementer returned blocked 2 time(s) after the operator answered question maintainer-decision");
+      expect(reason).toContain(`The operator's answer: ${ANSWER}`);
+    });
+
+    it("revises a blocked plan with the answer instead of asking again", () => {
+      const { decision, decisions, jobs } = simulate({ plans: [blocked(QUESTION), PLAN], answerQuestions: 1, answers: [ANSWER] });
+      expect(decision.action, JSON.stringify(decision.action).slice(0, 600)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(questionStops(decisions)).toHaveLength(1);
+      const plans = jobs.filter((j) => j.stageId === "fix" && j.purpose === "diagnostic" && j.kind === "agent");
+      expect(plans).toHaveLength(2);
+      expect(assignment(plans[1])).toContain(`Answer (maintainer): ${ANSWER}`);
+      expect(assignment(work(jobs)[0])).toContain(`Answer (maintainer): ${ANSWER}`);
+    });
   });
 
   it("verifies a high comment, sweeps once more for new ones, and hands the confirmed finding to the supervisor", () => {
