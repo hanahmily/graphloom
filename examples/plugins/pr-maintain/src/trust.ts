@@ -36,7 +36,7 @@ export type WorkflowReading =
       calls: string[];
       /** Its steps' `run:` scripts. */
       scripts: string[];
-      /** Local actions its steps use (`uses: ./path`), as repository-relative directories. */
+      /** Local actions its steps use (`uses: ./path`), as normalized repository-relative directories ("" is the root). */
       localActions: string[];
     }
   | { ok: false; reason: string };
@@ -100,12 +100,27 @@ export function readWorkflow(path: string, text: string): WorkflowReading {
         if (!isMap(step)) continue;
         if (typeof step.run === "string") scripts.push(step.run);
         if (typeof step.uses === "string" && step.uses.trim().startsWith("./")) {
-          localActions.push(step.uses.trim().slice(2).replace(/\/+$/, ""));
+          const dir = repositoryPath(step.uses.trim());
+          if (dir === undefined) return { ok: false, reason: `${path} job ${id} uses the local action ${step.uses.trim()}, which leaves the repository` };
+          localActions.push(dir);
         }
       }
     }
   }
   return { ok: true, calls, scripts, localActions };
+}
+
+/** A `./…` path, normalized (`.` and `..` resolved, no trailing `/`); "" is the repository's root; undefined when it leaves it. */
+export function repositoryPath(relative: string): string | undefined {
+  const out: string[] = [];
+  for (const part of relative.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (out.length === 0) return undefined;
+      out.pop();
+    } else out.push(part);
+  }
+  return out.join("/");
 }
 
 const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -128,7 +143,8 @@ export function diffProblem(paths: readonly string[], protectedPaths: readonly s
     if (path === ".github" || path.startsWith(".github/")) return `it changes ${path}, under .github/`;
     const pp = protectedPaths.find((p) => underPath(path, p));
     if (pp !== undefined) return `it changes ${path}, under the protected path ${pp}`;
-    const action = localActions.find((a) => path === a || path.startsWith(`${a}/`));
+    // A local action at the repository's root ("") holds every file.
+    const action = localActions.find((a) => a === "" || path === a || path.startsWith(`${a}/`));
     if (action !== undefined) return `it changes ${path}, in the local action ./${action} a trusted workflow uses`;
     const named = new RegExp(`(^|[^A-Za-z0-9_./-])(\\./)?${escape(path)}($|[^A-Za-z0-9_./-])`);
     if (scripts.some((s) => named.test(s))) return `it changes ${path}, which a trusted workflow's run: script names`;

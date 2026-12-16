@@ -32,6 +32,7 @@ export const GITHUB_EXECUTOR_IDS = [
   "graphloom.github/list-check-runs",
   "graphloom.github/list-check-suites",
   "graphloom.github/list-workflow-runs",
+  "graphloom.github/list-commits",
   "graphloom.github/create-issue-comment",
   "graphloom.github/create-pull",
   "graphloom.github/create-pull-review",

@@ -1706,6 +1706,7 @@ interface RawWorkflowRun {
   workflow_id?: number;
   html_url?: string;
   head_repository?: { full_name?: string } | null;
+  created_at?: string;
 }
 
 const workflowRunItem = (r: RawWorkflowRun) => ({
@@ -1720,6 +1721,7 @@ const workflowRunItem = (r: RawWorkflowRun) => ({
   runAttempt: r.run_attempt ?? null,
   workflowId: r.workflow_id ?? null,
   headRepository: r.head_repository?.full_name ?? null,
+  createdAt: r.created_at ?? null,
   url: r.html_url ?? null,
 });
 
@@ -1763,6 +1765,64 @@ export const listWorkflowRuns = defineExecutor<WorkflowRunsInput, JobOutput>({
       return {
         summary: `listed ${items.length} workflow runs of ${input.headSha.slice(0, 12)}, ${waiting} awaiting approval; ${describeComplete(pages.page)}`,
         github: { items, totalCount, page: pages.page, rateLimit: pages.rateLimit },
+      };
+    });
+  },
+});
+
+interface ListCommitsInput extends RepoInput {
+  /** The branch, tag or commit whose history is listed. */
+  ref: string;
+  /** Only commits touching this file or directory. */
+  path?: string;
+  /** Only commits since this time (ISO 8601). */
+  since?: string;
+  perPage?: number;
+  cursor?: string;
+  maxPages?: number;
+}
+
+interface RawListedCommit {
+  sha: string;
+  commit?: { message?: string; committer?: { date?: string } | null; author?: { date?: string } | null };
+}
+
+/**
+ * A ref's commits (`GET /repos/{o}/{r}/commits?sha=`), newest first, optionally only those touching a path and since a
+ * time, each with its sha, committer date and subject line. Paged, with `complete`.
+ */
+export const listCommits = defineExecutor<ListCommitsInput, JobOutput>({
+  id: "graphloom.github/list-commits",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...readShape(
+    ["ref"],
+    {
+      ref: { type: "string", pattern: "^[A-Za-z0-9_.\\/:-]{1,255}$", description: "The branch, tag or commit whose history is listed." },
+      path: { type: "string", minLength: 1, maxLength: 1_000, description: "Only commits touching this file or directory." },
+      since: { type: "string", minLength: 1, maxLength: 40, description: "Only commits since this ISO 8601 time." },
+      ...PAGE_PROPERTIES,
+    },
+    { ref: "main", path: ".github", since: "2026-12-01T00:00:00Z", perPage: SNAPSHOT_PER_PAGE },
+  ),
+  inputSchema: (v): v is ListCommitsInput =>
+    isRepoInput(v) && isRef(field(v, "ref")) && (field(v, "path") === undefined || isFilePath(field(v, "path"))) && (field(v, "since") === undefined || isTimestamp(field(v, "since"))) && isPageInput(v),
+  async execute(input, ctx) {
+    const query = { owner: input.owner, repo: input.repo, ref: input.ref, path: input.path ?? null, since: input.since ?? null, perPage: input.perPage ?? SNAPSHOT_PER_PAGE };
+    return runRead(ctx, "list-commits", query, async (client) => {
+      const params = new URLSearchParams({ sha: input.ref, per_page: String(query.perPage) });
+      if (input.path !== undefined) params.set("path", input.path);
+      if (input.since !== undefined) params.set("since", new Date(input.since).toISOString());
+      const pages = await fetchPages<RawListedCommit>(client, `/repos/${repoPath(input)}/commits`, params, { ...input, perPage: query.perPage });
+      const items = pages.items.map((c) => ({
+        sha: c.sha,
+        committedDate: c.commit?.committer?.date ?? c.commit?.author?.date ?? null,
+        subject: (c.commit?.message ?? "").split("\n")[0]!.slice(0, 200),
+      }));
+      return {
+        summary: `listed ${items.length} commits of ${input.ref}${input.path !== undefined ? ` touching ${input.path}` : ""}${input.since !== undefined ? ` since ${input.since}` : ""}; ${describeComplete(pages.page)}`,
+        github: { items, page: pages.page, rateLimit: pages.rateLimit },
       };
     });
   },
@@ -1831,12 +1891,17 @@ export const approveWorkflowRun = defineExecutor<ApproveRunInput, JobOutput>({
       if (!awaitsApproval(run)) {
         return result("ok", `workflow run ${input.runId} does not wait for approval (status ${run.status ?? "unknown"}, conclusion ${run.conclusion ?? "none"}): approved already`, "reconciled", run);
       }
+      // After an ambiguous attempt, a later refusal settles nothing: the earlier request may still apply.
+      let uncertain: string | undefined;
       for (let attempt = 1; ; attempt += 1) {
         try {
           const res = await githubRequest<unknown>(client, "POST", `${runPath}/approve`, {});
           return result("ok", `approved workflow run ${input.runId} (${run.name ?? run.path ?? "workflow"}) of ${input.expectedHead.slice(0, 12)}`, "approved", run, { rateLimit: res.rateLimit });
         } catch (err) {
-          if (err instanceof GitHubRateLimitError) return rateLimited(err);
+          if (err instanceof GitHubRateLimitError) {
+            if (uncertain === undefined) return rateLimited(err);
+            return result("failed", `approval of workflow run ${input.runId} unknown: ${uncertain}, then ${err.message}; a retry reads the run first`, "ambiguous", run, { error: uncertain });
+          }
           const text = errorText(err).slice(0, 600);
           // A refusal or an unknown outcome: the run's state says whether it was approved meanwhile.
           let after: RawWorkflowRun | undefined;
@@ -1849,6 +1914,7 @@ export const approveWorkflowRun = defineExecutor<ApproveRunInput, JobOutput>({
             if (after !== undefined && after.head_sha === input.expectedHead && !awaitsApproval(after)) {
               return result("ok", `workflow run ${input.runId} no longer waits for approval (GitHub answered: ${text})`, "reconciled", after);
             }
+            if (uncertain !== undefined) return result("failed", `approval of workflow run ${input.runId} unknown: ${uncertain}, then GitHub refused the retry (${text}); a retry reads the run first`, "ambiguous", after ?? run, { error: uncertain });
             return refused(`GitHub refused approving workflow run ${input.runId}: ${text}; nothing was approved`, after ?? run, { error: text });
           }
           if (after !== undefined && !awaitsApproval(after)) {
@@ -1857,6 +1923,7 @@ export const approveWorkflowRun = defineExecutor<ApproveRunInput, JobOutput>({
           if (after === undefined || attempt >= 2) {
             return result("failed", `approval of workflow run ${input.runId} unknown: ${text}; a retry reads the run first`, "ambiguous", after ?? run, { error: text });
           }
+          uncertain = text;
         }
       }
     });
@@ -2212,6 +2279,7 @@ export const executors = [
   listCheckRuns,
   listCheckSuites,
   listWorkflowRuns,
+  listCommits,
   createIssueComment,
   createPull,
   createPullReview,

@@ -740,7 +740,10 @@ first condition that failed and the run or workflow it failed on:
    (`get-file` at the pull request's base ref) and every job either runs on a literal
    GitHub-hosted label, or calls a reusable workflow of this repository
    (`uses: ./.github/workflows/<file>`), which is read from the base branch and judged
-   the same way, recursively, at most 4 levels deep and 32 files in all. No
+   the same way, recursively, at most 4 levels deep on every call chain and 32 files in
+  all. Since a waiting run runs the workflow as its event found it, not as the base has
+  it now, nothing under the base's `.github/` may have changed since the oldest pending
+  run was created. No
    `self-hosted` label and no runner group; a `runs-on` that is an expression (a matrix
    value included) is not provable and holds; a job that calls a reusable workflow of
    another repository (or one named by an expression) fails. For a `pull_request` run
@@ -761,7 +764,8 @@ no branch write (§13.2).
 **How 0.4.0 checks each condition**, where the list above leaves a choice:
 
 - **Order.** Approve first reads the head's workflow runs (`list-workflow-runs`, up to
-  10 pages of 100; a list that is not complete holds, since not every run could be
+  10 pages of 100; a list that is not complete, by its pages or by GitHub's total
+  count, which GitHub caps for a filtered list, holds, since not every run could be
   bound). The pending runs are those with conclusion (or status) `action_required` and
   `head_sha` equal to the inspected head; none is `nothing-to-approve`, whatever other
   heads have waiting. Then conditions 1 to 5 in order, and the first failure holds; no
@@ -780,12 +784,20 @@ no branch write (§13.2).
   quoted and block scalars, flow collections, comments) and **refuses** anything else
   with its line: anchors, aliases and merge keys (which could bring a `runs-on` in from
   elsewhere), tags, complex keys, directives, several documents, tabs in indentation,
-  duplicate keys. A refused file is not provable and holds. A workflow with no `jobs`
+  duplicate keys. A refused file is not provable and holds. A double-quoted scalar's
+  escaped line break joins its lines with nothing between, as YAML does.
+- **The workflows as the runs found them (condition 3).** After the files are read,
+  Approve lists the base branch's commits touching `.github/` since the oldest pending
+  run's `created_at` (`list-commits`); any such commit holds, since the workflow a run
+  will execute may not be the one read. The check rests on GitHub's committer dates on
+  the base branch, which only the base's maintainers write. A workflow with no `jobs`
   mapping, a job with neither `runs-on` nor `uses`, and a job with both hold too.
 - **Scripts the workflows read (condition 4).** Mechanically: a changed path (a rename by
   both paths) that a trusted workflow's `run:` script names verbatim, with or without a
   leading `./`, or that lies inside a local action a trusted workflow's step uses
-  (`uses: ./path`). A file a script reaches without naming it (a `Makefile` behind
+  (`uses: ./path`, normalized: `.` and `..` resolved, `./` the repository's root, which
+  holds every change; a path that leaves the repository is not provable). A file a
+  script reaches without naming it (a `Makefile` behind
   `make`) is not caught; that is condition 1's statement again. The diff is read whole
   (`list-pull-files`, up to 10 pages of 100); one that is not complete holds.
 - **Binding (condition 5).** After the diff is read, Approve reads the pull request again
@@ -828,7 +840,9 @@ listed; it is judged with its caller. Condition 4 reads the issue-fix profile's
 failing alone (a `pull_request_target` or other event, an untrusted workflow, a
 self-hosted runner, a runner group, an expression or matrix `runs-on`, a remote reusable
 workflow, a too-deep local one, a `.github/` or protected change, a scripted file, a moved
-head) and all holding, and the approvals' outcomes (superseded, refused, unknown twice, no
+head, a base whose `.github/` changed since the run was created, a run list GitHub
+capped, a root or escaping local action, a script path split by an escaped line break)
+and all holding, and the approvals' outcomes (superseded, refused, unknown twice, no
 grant); `test/yaml.test.ts` covers the reader and the label set;
 `executors/github/src/workflows.test.ts` covers both executors against the fake GitHub
 (403, 422, a rate limit, a 404, a dropped connection, a 5xx retried, unknown after two);
@@ -837,7 +851,8 @@ a `pull_request_target` run held, through the real controller.
 
 **Executors** (`executors/github`, the main package; design-executors.md):
 `graphloom.github/list-workflow-runs` (read) and `graphloom.github/approve-workflow-run`
-(write, on the write token, which needs `actions: write`), with the existing `get-file`,
+(write, on the write token, which needs `actions: write`), `graphloom.github/list-commits`
+(read), with the existing `get-file`,
 `list-pull-files` and `get-pull`.
 
 ### 13.8 Slices
@@ -848,7 +863,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.3.0 (built) | The changelog merge and check (§13.5), also for the author loop: the review kit's `changelog.ts`, shared with issue-fix 0.33.0's Integrate |
 | next | `refresh_base { ref }` (any `refs/…` of the base's remote into a controller-owned tracking ref, no pull-request notion) and fork heads in a loop start: the changelog-only conflict of a fork, and the author loop's `task new`-free forks |
 | next | Describe's classifier (kind, area fallback, milestone pick) |
-| 0.4.0 (built) | Approve with the trust policy (§13.7): `list-workflow-runs`, `approve-workflow-run` (executor-github 0.7.0), the profile's `ci` section and the workflow-file reader |
+| 0.4.0 (built) | Approve with the trust policy (§13.7): `list-workflow-runs`, `approve-workflow-run`, `list-commits` (executor-github 0.7.0), the profile's `ci` section and the workflow-file reader |
 
 Before the first contributor-loop run: the push-package token check on a scratch
 fork (§13.4), and squash authorship. When replay does not reproduce the checked

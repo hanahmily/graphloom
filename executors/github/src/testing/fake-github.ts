@@ -170,6 +170,18 @@ export interface FakeFile {
   size?: number;
 }
 
+/** A commit of a branch, as `GET /repos/:o/:r/commits?sha=&path=&since=` lists it (newest first, as seeded). */
+export interface FakeBranchCommit {
+  sha: string;
+  /** The branch it is on; "main" when absent. */
+  ref?: string;
+  /** Files it touches. */
+  paths: string[];
+  /** Committer date (ISO 8601). */
+  date: string;
+  message?: string;
+}
+
 /** A workflow run, as `GET /repos/:o/:r/actions/runs` and `/actions/runs/:id` answer it; `approve` moves one waiting for approval to `queued`. */
 export interface FakeWorkflowRun {
   id: number;
@@ -183,6 +195,8 @@ export interface FakeWorkflowRun {
   path: string;
   headSha: string;
   runAttempt?: number;
+  /** Creation time; "2026-09-01T00:00:00Z" when absent. */
+  createdAt?: string;
   /**
    * How `POST .../approve` answers: `approve` (the default) approves it; `forbidden` is a 403 with nothing applied;
    * `raced` is a 403 because somebody approved it just before (the run no longer waits).
@@ -220,6 +234,8 @@ export interface FakeGitHub {
   files: FakeFile[];
   /** Repositories `GET /repos/:o/:r` describes; any other answers with default branch main and no protected branch. */
   repositories: FakeRepository[];
+  /** Branch commits, served at `/commits` (filtered by `sha`, `path` and `since`). */
+  branchCommits: FakeBranchCommit[];
   /** Workflow runs, served at `/actions/runs` (filtered by `head_sha`), `/actions/runs/:id` and `/actions/runs/:id/approve`. */
   workflowRuns: FakeWorkflowRun[];
   /** Answer the next N requests with a primary rate-limit 403. */
@@ -253,8 +269,10 @@ export async function startFakeGitHub(
     files?: FakeFile[];
     repositories?: FakeRepository[];
     workflowRuns?: FakeWorkflowRun[];
+    branchCommits?: FakeBranchCommit[];
   } = {},
 ): Promise<FakeGitHub> {
+  const branchCommits = [...(seed.branchCommits ?? [])];
   const workflowRuns = [...(seed.workflowRuns ?? [])];
   const repositories = [...(seed.repositories ?? [])];
   const issues = [...(seed.issues ?? [])];
@@ -651,6 +669,14 @@ export async function startFakeGitHub(
       const behind = base === head || (ancestors.get(head)?.has(base) ?? false) ? 0 : pull !== undefined && pull.base === base ? (pull.behindBy ?? 0) : 1;
       return send(res, 200, { status: behind === 0 ? "ahead" : "diverged", behind_by: behind, ahead_by: 1 });
     }
+    if (resource === "commits" && id === undefined && method === "GET") {
+      const ref = url.searchParams.get("sha") ?? "main";
+      const path = url.searchParams.get("path");
+      const since = url.searchParams.get("since");
+      const matching = branchCommits.filter((c) => (c.ref ?? "main") === ref && (path === null || c.paths.some((p) => p === path || p.startsWith(`${path}/`))) && (since === null || Date.parse(c.date) >= Date.parse(since)));
+      paginate(res, url, matching.map((c) => ({ sha: c.sha, commit: { message: c.message ?? "change", committer: { date: c.date } } })));
+      return;
+    }
     if (resource === "actions" && id === "runs") {
       const rawRun = (r: FakeWorkflowRun) => ({
         id: r.id,
@@ -661,6 +687,7 @@ export async function startFakeGitHub(
         path: r.path,
         head_sha: r.headSha,
         run_attempt: r.runAttempt ?? 1,
+        created_at: r.createdAt ?? "2026-09-01T00:00:00Z",
         html_url: `https://github.com/${owner}/${repo}/actions/runs/${r.id}`,
       });
       if (sub === undefined && method === "GET") {
@@ -726,6 +753,7 @@ export async function startFakeGitHub(
     files,
     repositories,
     workflowRuns,
+    branchCommits,
     rateLimitNext(count, resetInSeconds) {
       rateLimited = count;
       resetIn = resetInSeconds;

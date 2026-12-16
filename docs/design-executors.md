@@ -172,7 +172,11 @@ described below, but not effects elsewhere on the machine.
   `list-workflow-runs` (0.7.0: a head commit's workflow runs, `GET /actions/runs?head_sha=`,
   each with `id`, `name`, `event`, `status`, `conclusion` (`action_required` while it
   waits for a maintainer), workflow `path`, `headSha`, `headBranch`, `runAttempt`,
-  `workflowId` and `headRepository`; paged, with `complete`), and
+  `workflowId`, `headRepository` and `createdAt`; paged, with `complete` and GitHub's
+  `totalCount`, which a caller compares since GitHub caps a filtered list),
+  `list-commits` (0.7.0: a ref's commits, `GET /commits?sha=`, optionally only those
+  touching a `path` and `since` a time, each with its sha, committer date and subject;
+  paged), and
   `list-review-threads`, which uses GraphQL for resolution and outdated state and
   pages with GraphQL's opaque cursors. `list-pull-states` (0.5.0) lists a repository's open
   pull requests oldest first in one GraphQL query per page of up to 100 (an optional
@@ -214,7 +218,8 @@ described below, but not effects elsewhere on the machine.
   shows the run no longer waiting (somebody approved it meanwhile) is `reconciled`.
   After an ambiguous failure (a 5xx, a dropped connection, a body that is not JSON)
   it re-reads the run: one that no longer waits is `approved`; one still waiting is
-  approved again once, which cannot apply twice; still unknown is a failure with the
+  approved again once, which cannot apply twice; still unknown, or a retry GitHub
+  refuses after an ambiguous attempt (which settles nothing), is a failure with the
   outcome `ambiguous` and no effects declaration, which goes to recovery. Evidence:
   `{ github: { operation: "approve-workflow-run", outcome, run, target, idempotencyKey } }`.
   pr-maintain's Approve uses it ([pr-maintain §13.7](design-pr-maintain.md#137-approve-built-in-040)).

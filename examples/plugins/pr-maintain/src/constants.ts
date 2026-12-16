@@ -39,6 +39,7 @@ export const GET_ISSUE: ExecutorPin = { id: "graphloom.github/get-issue", versio
 export const LIST_MILESTONES: ExecutorPin = { id: "graphloom.github/list-milestones", version: "1" };
 export const LIST_WORKFLOW_RUNS: ExecutorPin = { id: "graphloom.github/list-workflow-runs", version: "1" };
 export const APPROVE_WORKFLOW_RUN: ExecutorPin = { id: "graphloom.github/approve-workflow-run", version: "1" };
+export const LIST_COMMITS: ExecutorPin = { id: "graphloom.github/list-commits", version: "1" };
 export const GET_FILE: ExecutorPin = { id: "graphloom.github/get-file", version: "1" };
 export const LIST_ISSUE_COMMENTS: ExecutorPin = { id: "graphloom.github/list-issue-comments", version: "1" };
 export const ADD_LABELS: ExecutorPin = { id: "graphloom.github/add-labels", version: "1" };

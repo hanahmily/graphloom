@@ -32,6 +32,7 @@ import {
   APPROVE_WORKFLOW_RUN,
   GET_FILE,
   GET_PULL,
+  LIST_COMMITS,
   LIST_WORKFLOW_RUNS,
   LIST_ISSUE_COMMENTS,
   LIST_LABELS,
@@ -335,6 +336,7 @@ interface WorkflowRun {
   path: string;
   headSha: string;
   waiting: boolean;
+  createdAt: string | undefined;
 }
 
 /** Approve jobs per run whose outcome stayed unknown before the run stops for the operator (the executor re-reads the run first). */
@@ -351,6 +353,7 @@ const runOf = (r: Record<string, unknown>): WorkflowRun | undefined =>
         path: typeof r.path === "string" ? r.path : "",
         headSha: typeof r.headSha === "string" ? r.headSha : "",
         waiting: r.conclusion === "action_required" || r.status === "action_required",
+        createdAt: typeof r.createdAt === "string" && !Number.isNaN(Date.parse(r.createdAt)) ? r.createdAt : undefined,
       }
     : undefined;
 const named = (r: WorkflowRun): string => `workflow run ${r.id} (${r.name || "unnamed"}, ${r.path || "no path"})`;
@@ -383,8 +386,13 @@ export function approving(evidence: readonly EvidenceRecord[], p: PullSnapshot, 
   if (runsRead === undefined) return read(LIST_WORKFLOW_RUNS.id, { headSha: p.headSha, perPage: 100, maxPages: 10 }, `read the workflow runs of ${head12}: are runs waiting for approval?`);
   refs.push(runsRead.record.ref);
   if (runsRead.failure !== undefined || !Array.isArray(runsRead.github?.items)) return hold("approval-unread", undefined, `its workflow runs could not be read (${clipped(runsRead.failure ?? "no items")})`);
-  if ((runsRead.github.page as { complete?: unknown } | undefined)?.complete !== true) return hold("approval-unread", 5, "it has more workflow runs than one read returns, so not every run can be bound to its head");
-  const runs = (runsRead.github.items as Array<Record<string, unknown>>).flatMap((r) => runOf(r) ?? []);
+  const runItems = runsRead.github.items as Array<Record<string, unknown>>;
+  const totalCount = runsRead.github.totalCount;
+  // GitHub caps a filtered run list (1,000 runs): the pages alone may end early, so the count must agree too.
+  if ((runsRead.github.page as { complete?: unknown } | undefined)?.complete !== true || (typeof totalCount === "number" && totalCount !== runItems.length)) {
+    return hold("approval-unread", 5, "it has more workflow runs than one read returns, so not every run can be bound to its head");
+  }
+  const runs = runItems.flatMap((r) => runOf(r) ?? []);
   const pending = runs.filter((r) => r.waiting && r.headSha === p.headSha).sort((a, b) => a.id - b.id);
   const elsewhere = runs.filter((r) => r.waiting && r.headSha !== p.headSha).length;
   const leftAlone = elsewhere > 0 ? `; ${elsewhere} waiting run(s) of another head left alone` : "";
@@ -402,6 +410,17 @@ export function approving(evidence: readonly EvidenceRecord[], p: PullSnapshot, 
   const walked = walkWorkflows(evidence, p, [...new Set(pending.map((r) => r.path))].sort(), stale, refs);
   if (walked.kind === "job") return read(GET_FILE.id, { path: walked.path, ref: p.baseRef }, `read ${walked.path} from ${p.baseRef}: does it run on GitHub-hosted runners only?`);
   if (walked.kind === "problem") return hold(walked.unread ? "approval-unread" : "approval-runner", 3, walked.reason);
+  // A waiting run runs the workflow as its event found it (the merge ref then), not as the base has it now: nothing under
+  // .github/ may have changed on the base since the oldest waiting run was created, or what was read is not what runs.
+  const undated = pending.find((r) => r.createdAt === undefined);
+  if (undated !== undefined) return hold("approval-runner", 3, `${named(undated)} has no creation time, so the workflow it runs cannot be bound to what was read`);
+  const oldest = pending.map((r) => r.createdAt!).sort((a, b) => Date.parse(a) - Date.parse(b))[0]!;
+  const since = latest(evidence, LIST_COMMITS.id, APPROVE_STAGE, stale);
+  if (since === undefined) return read(LIST_COMMITS.id, { ref: p.baseRef, path: ".github", since: oldest, perPage: 100, maxPages: 1 }, `read ${p.baseRef}'s commits touching .github/ since ${oldest}: are the workflows read the ones the waiting runs run?`);
+  refs.push(since.record.ref);
+  if (since.failure !== undefined || !Array.isArray(since.github?.items)) return hold("approval-unread", 3, `${p.baseRef}'s commits touching .github/ could not be read (${clipped(since.failure ?? "no items")})`);
+  const moved = (since.github.items as Array<{ sha?: unknown }>)[0];
+  if (moved !== undefined) return hold("approval-runner", 3, `${p.baseRef} changed .github/ (${short(String(moved.sha ?? ""))}) after the oldest waiting run was created (${oldest}), so the workflows read may not be the ones it runs`);
 
   // (4) The diff, read whole: nothing the trusted workflows run, or any workflow, changes.
   const filesRead = latest(evidence, LIST_PULL_FILES.id, APPROVE_STAGE, stale);
@@ -472,6 +491,7 @@ type Walk =
  */
 function walkWorkflows(evidence: readonly EvidenceRecord[], p: PullSnapshot, start: string[], stale: Stale, refs: string[]): Walk {
   const reads = jobResults(evidence, GET_FILE.id, APPROVE_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record)));
+  if (start.length > MAX_WORKFLOW_FILES) return { kind: "problem", unread: false, reason: `the waiting runs use more than ${MAX_WORKFLOW_FILES} workflow files, which are not all read` };
   const queue = start.map((path) => ({ path, depth: 1 }));
   const seen = new Set(start);
   const scripts: string[] = [];
@@ -490,8 +510,9 @@ function walkWorkflows(evidence: readonly EvidenceRecord[], p: PullSnapshot, sta
     scripts.push(...reading.scripts);
     localActions.push(...reading.localActions);
     for (const call of reading.calls) {
-      if (seen.has(call)) continue;
+      // The depth bound holds on every call chain, also one reaching a file read already by a shorter chain.
       if (depth + 1 > MAX_WORKFLOW_DEPTH) return { kind: "problem", unread: false, reason: `${path} calls ${call}, nested deeper than ${MAX_WORKFLOW_DEPTH} levels, which is not followed` };
+      if (seen.has(call)) continue;
       if (seen.size >= MAX_WORKFLOW_FILES) return { kind: "problem", unread: false, reason: `the trusted workflows call more than ${MAX_WORKFLOW_FILES} workflow files, which are not all read` };
       seen.add(call);
       queue.push({ path: call, depth: depth + 1 });

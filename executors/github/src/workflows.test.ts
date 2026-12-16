@@ -83,6 +83,21 @@ describe("graphloom.github/list-workflow-runs", () => {
   });
 });
 
+describe("graphloom.github/list-commits", () => {
+  it("lists a ref's commits touching a path since a time", async () => {
+    const server = await startFakeGitHub({ branchCommits: [
+      { sha: "c".repeat(40), paths: [".github/workflows/ci.yml"], date: "2026-12-10T00:00:00Z", message: "ci: hosted\n\nbody" },
+      { sha: "d".repeat(40), paths: ["main.go"], date: "2026-12-11T00:00:00Z" },
+      { sha: "e".repeat(40), paths: [".github/dependabot.yml"], date: "2026-11-01T00:00:00Z" },
+    ] });
+    cleanups.push(() => server.close());
+    const r = await run(server, "list-commits", { owner: "acme", repo: "app", ref: "main", path: ".github", since: "2026-12-01T00:00:00Z" });
+    expect(r.status).toBe("ok");
+    expect(github(r)).toMatchObject({ items: [{ sha: "c".repeat(40), committedDate: "2026-12-10T00:00:00Z", subject: "ci: hosted" }], page: { complete: true } });
+    expect((await run(server, "list-commits", { owner: "acme", repo: "app", ref: "main", since: "yesterday" })).summary).toMatch(/schema validation/);
+  });
+});
+
 describe("graphloom.github/approve-workflow-run", () => {
   it("approves a waiting run of the expected head", async () => {
     const server = await fake([ci(41)]);
@@ -161,6 +176,16 @@ describe("graphloom.github/approve-workflow-run", () => {
     expect(unknown.effects).toBeUndefined();
     expect(github(unknown).outcome).toBe("ambiguous");
     expect(approvals(down)).toHaveLength(2);
+  });
+
+  it("a refusal of the retry after an ambiguous attempt settles nothing: unknown, no effects declaration", async () => {
+    const server = await fake([ci(44)]);
+    server.refuseNext("POST", "/repos/acme/app/actions/runs/44/approve", 502, "Bad Gateway");
+    server.refuseNext("POST", "/repos/acme/app/actions/runs/44/approve", 422, "Validation Failed");
+    const r = await run(server, "approve-workflow-run", approve(44));
+    expect(r.status).toBe("failed");
+    expect(r.effects).toBeUndefined();
+    expect(github(r).outcome).toBe("ambiguous");
   });
 
   it("refuses an input without the expected head or with extra fields, and needs the write credential", async () => {

@@ -178,7 +178,13 @@ class Reader {
         const next = this.lines[this.i];
         if (next === undefined) throw new YamlError("an unterminated quoted scalar", no);
         if (next.text.trim() !== "" && next.indent <= parent) throw new YamlError("a quoted scalar's continuation is not indented", next.no);
-        source += next.text.trim() === "" ? "\n" : ` ${next.text.trim()}`;
+        // An escaped line break (a double-quoted line ending in an odd run of backslashes) joins with nothing between.
+        const escapedBreak = first === '"' && /(?:^|[^\\])(?:\\\\)*\\$/.test(source);
+        if (escapedBreak) source = source.slice(0, -1) + next.text.trim();
+        else {
+          source = source.replace(/[ \t]+$/, "");
+          source += next.text.trim() === "" ? "\n" : `${source.endsWith("\n") ? "" : " "}${next.text.trim()}`;
+        }
         this.i += 1;
       }
     }

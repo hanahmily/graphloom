@@ -60,6 +60,10 @@ interface World {
   approve?: Record<number, Array<{ outcome: string; failure?: string; error?: string }>>;
   /** A read that fails, by executor id. */
   failRead?: string;
+  /** Commits of the base touching .github/ since the oldest waiting run. */
+  baseChanges?: string[];
+  /** The run list's total count, when it differs from the runs listed. */
+  totalCount?: number;
 }
 
 const world = (over: Partial<World> = {}): World => ({
@@ -93,7 +97,7 @@ function drive(w: World, profile = profileWith(), granted = true, p = pull()) {
     if (w.failRead === id) { evidence = [...evidence, ...record(job.executorId, undefined, `${id} failed: 502`)]; continue; }
     switch (id) {
       case "list-workflow-runs":
-        evidence = [...evidence, ...record(job.executorId, { items: w.runs.map((r) => ({ id: r.id, name: r.name ?? "CI", event: r.event ?? "pull_request", status: r.status ?? "completed", conclusion: r.conclusion === undefined ? "action_required" : r.conclusion, path: r.path ?? CI, headSha: r.headSha ?? HEAD })), page: { complete: w.runsComplete ?? true } })];
+        evidence = [...evidence, ...record(job.executorId, { items: w.runs.map((r) => ({ id: r.id, name: r.name ?? "CI", event: r.event ?? "pull_request", status: r.status ?? "completed", conclusion: r.conclusion === undefined ? "action_required" : r.conclusion, path: r.path ?? CI, headSha: r.headSha ?? HEAD, createdAt: "2026-12-01T00:00:00Z" })), totalCount: w.totalCount ?? w.runs.length, page: { complete: w.runsComplete ?? true } })];
         break;
       case "get-file": {
         const path = String(job.input.path);
@@ -101,6 +105,9 @@ function drive(w: World, profile = profileWith(), granted = true, p = pull()) {
         evidence = [...evidence, ...record(job.executorId, { item: text === undefined ? { found: false, path, ref: job.input.ref, reason: "not-found" } : { found: true, path, ref: job.input.ref, text } })];
         break;
       }
+      case "list-commits":
+        evidence = [...evidence, ...record(job.executorId, { items: (w.baseChanges ?? []).map((sha) => ({ sha })), page: { complete: true } })];
+        break;
       case "list-pull-files":
         evidence = [...evidence, ...record(job.executorId, { items: w.files.map((path) => ({ path, previousPath: null })), page: { complete: w.filesComplete ?? true } })];
         break;
@@ -127,7 +134,7 @@ describe("Approve: every condition holds", () => {
   it("reads the runs, the trusted workflows from the base branch (and the reusable ones they call), the whole diff and the pull request again, then approves each waiting run bound to the head", () => {
     const { state, jobs } = drive(world({ runs: [{ id: 12 }, { id: 11 }, { id: 13, conclusion: "success" }] }));
     expect(state).toMatchObject({ kind: "done", outcome: "approved", reason: expect.stringContaining("approved the 2 waiting workflow run(s)") });
-    expect(jobs.map((j) => j.executorId.replace("graphloom.github/", ""))).toEqual(["list-workflow-runs", "get-file", "get-file", "list-pull-files", "get-pull", "approve-workflow-run", "approve-workflow-run"]);
+    expect(jobs.map((j) => j.executorId.replace("graphloom.github/", ""))).toEqual(["list-workflow-runs", "get-file", "get-file", "list-commits", "list-pull-files", "get-pull", "approve-workflow-run", "approve-workflow-run"]);
     expect(jobs.filter((j) => j.executorId.endsWith("get-file")).map((j) => j.input)).toEqual([
       { owner: "acme", repo: "widget", path: CI, ref: "main" },
       { owner: "acme", repo: "widget", path: ".github/workflows/reusable.yml", ref: "main" },
@@ -239,8 +246,42 @@ describe("Approve: each condition failing alone holds, naming it, and approves n
     expect(approvals(r.jobs)).toHaveLength(0);
   });
 
-  it("(5) a run list that is not complete holds: not every run can be bound", () => {
+  it("(5) a run list that is not complete (by its pages, or by GitHub's total count) holds: not every run can be bound", () => {
     expect(held(world({ runsComplete: false })).reason).toMatch(/more workflow runs than one read returns/);
+    expect(held(world({ totalCount: 1500 })).reason).toMatch(/more workflow runs than one read returns/);
+  });
+
+  it("(3) the base changed .github/ after the oldest waiting run was created: what was read may not be what it runs", () => {
+    const r = drive(world({ baseChanges: ["c".repeat(40)] }));
+    expect(r.state).toMatchObject({ kind: "hold", hold: { id: "approval-runner" }, reason: expect.stringContaining("changed .github/ (cccccccccccc) after the oldest waiting run was created") });
+    expect(r.jobs.find((j) => j.executorId.endsWith("list-commits"))!.input).toMatchObject({ ref: "main", path: ".github", since: "2026-12-01T00:00:00Z" });
+    expect(approvals(r.jobs)).toHaveLength(0);
+  });
+
+  it("(3) the depth bound holds on every call chain, also one reaching a file read already", () => {
+    const wf: Record<string, string> = {
+      ".github/workflows/l0.yml": "jobs:\n  z:\n    uses: ./.github/workflows/z.yml\n  b:\n    uses: ./.github/workflows/l1.yml\n",
+      ".github/workflows/l1.yml": "jobs:\n  c:\n    uses: ./.github/workflows/l2.yml\n",
+      ".github/workflows/l2.yml": "jobs:\n  d:\n    uses: ./.github/workflows/l3.yml\n",
+      ".github/workflows/l3.yml": "jobs:\n  z:\n    uses: ./.github/workflows/z.yml\n",
+      ".github/workflows/z.yml": "jobs:\n  leaf:\n    runs-on: ubuntu-latest\n",
+    };
+    const r = drive(world({ runs: [{ id: 11, path: ".github/workflows/l0.yml" }], workflows: wf }), profileWith({ autoApprove: true, trustedWorkflows: [".github/workflows/l0.yml"] }));
+    expect(r.state).toMatchObject({ kind: "hold", reason: expect.stringContaining("nested deeper than 4 levels") });
+  });
+
+  it("(4) a local action at the repository's root holds every change; one that leaves the repository is not provable", () => {
+    const root = drive(world({ workflows: { [CI]: "jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./\n" } }));
+    expect(root.state).toMatchObject({ kind: "hold", hold: { id: "approval-diff" }, reason: expect.stringContaining("local action ./") });
+    const dotted = drive(world({ files: ["ci-action/action.yml"], workflows: { [CI]: "jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./actions/../ci-action\n" } }));
+    expect(dotted.state).toMatchObject({ kind: "hold", reason: expect.stringContaining("local action ./ci-action") });
+    const out = drive(world({ workflows: { [CI]: "jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./../x\n" } }));
+    expect(out.state).toMatchObject({ kind: "hold", hold: { id: "approval-runner" }, reason: expect.stringContaining("leaves the repository") });
+  });
+
+  it("(4) a script path split by an escaped line break in a double-quoted scalar is still named", () => {
+    const r = drive(world({ files: ["ci/check.sh"], workflows: { [CI]: 'jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "./ci/\\\n          check.sh"\n' } }));
+    expect(r.state).toMatchObject({ kind: "hold", hold: { id: "approval-diff" }, reason: expect.stringContaining("ci/check.sh") });
   });
 });
 
