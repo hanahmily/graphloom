@@ -37,6 +37,12 @@ describe("the profile", () => {
     expect(kindLabels(set.maintain)).toEqual(["enhancement", "bug", "documentation"]);
   });
 
+  it("reads ci: approving is off unless autoApprove is true, and only the listed workflow files are trusted", () => {
+    expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" } })).maintain.ci).toBeUndefined();
+    expect(parseMaintainProfile(profileSet({ ci: { trustedWorkflows: [".github/workflows/ci.yml"] } })).maintain.ci).toEqual({ autoApprove: false, trustedWorkflows: [".github/workflows/ci.yml"] });
+    expect(parseMaintainProfile(profileSet({ ci: { autoApprove: true, trustedWorkflows: [".github/workflows/ci.yml", ".github/workflows/lint.yaml", ".github/workflows/ci.yml"] } })).maintain.ci).toEqual({ autoApprove: true, trustedWorkflows: [".github/workflows/ci.yml", ".github/workflows/lint.yaml"] });
+  });
+
   it("refuses the contributor loop's settings it cannot use, naming the field", () => {
     expect(() => parseMaintainProfile(profileSet({ holds: "comment" }))).toThrow(/holds must be "stop".*or "label"/);
     expect(() => parseMaintainProfile(profileSet({ holds: "label" }))).toThrow(/holds "label" needs loop.author/);
@@ -49,6 +55,9 @@ describe("the profile", () => {
     expect(() => parseMaintainProfile(profileSet({ milestone: { next: "x" } }))).toThrow(/milestone.next is not a field/);
     expect(() => parseMaintainProfile(profileSet({ milestone: { default: " " } }))).toThrow(/milestone.default must be an open milestone's title/);
     expect(() => parseMaintainProfile(profileSet({ update: { method: "squash" } }))).toThrow(/update.method must be "merge"/);
+    expect(() => parseMaintainProfile(profileSet({ ci: { autoApprove: "yes" } }))).toThrow(/ci.autoApprove must be true or false/);
+    expect(() => parseMaintainProfile(profileSet({ ci: { trustedWorkflows: ["ci.yml"] } }))).toThrow(/ci.trustedWorkflows must list at most 64 workflow files as .github\/workflows/);
+    expect(() => parseMaintainProfile(profileSet({ ci: { approve: true } }))).toThrow(/ci.approve is not a field; the fields are autoApprove, trustedWorkflows/);
   });
 
   it("refuses what it cannot use, naming the field: issue-fix's own problems with their prefix, and its own", () => {

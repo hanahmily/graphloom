@@ -45,6 +45,14 @@ an entry a release left under a released section. Its check (each side's entries
 in the current first section) runs after every integration.
 _Avoid_: Union merge (git's `--union` keeps duplicates and order blindly)
 
+**Approval trust policy**:
+The conditions under which pr-maintain approves a contributor's workflow runs that
+wait for a maintainer, each checked by plugin code: the profile's `ci.autoApprove`,
+only `pull_request` runs, workflows listed in `ci.trustedWorkflows` that provably run
+on GitHub-hosted runners as the base branch has them, no protected or `.github/`
+change, and every approval bound to the inspected head. The first condition that
+fails holds the pull request, named.
+
 **Toolchain pin**:
 A toolchain (Go, Node) and exact version a task names, or that the repository
 file it names holds at the run's base commit (`go: from:go.mod`), resolved through

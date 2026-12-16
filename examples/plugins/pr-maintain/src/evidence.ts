@@ -4,7 +4,7 @@
 /** Reading the run's evidence: the pull request read, the base refreshes, the git jobs' reports, checkouts and pushes. */
 import { BASE_REFRESH_SCHEMA, executorFailureOf, type BaseRefreshRecord, type EvidenceRecord } from "@graphloom/sdk";
 import { commandRuns, isObject, producer, succeeded, type CommandOutcome } from "./kit/evidence.js";
-import { COMMAND, GET_PULL, PUSH_BRANCH } from "./constants.js";
+import { APPROVE_STAGE, COMMAND, GET_PULL, PUSH_BRANCH } from "./constants.js";
 import { parseApply, parseCompose, parseStatus, type ApplyReport, type ComposeReport, type StatusReport } from "./scripts.js";
 
 export interface PullSnapshot {
@@ -34,10 +34,14 @@ export interface PullSnapshot {
   closes: string[];
 }
 
-/** The latest read of pull request `number` (`graphloom.github/get-pull`). */
+/**
+ * The latest read of pull request `number` (`graphloom.github/get-pull`) that is the run's own: Approve's read again
+ * (its binding check, docs/design-pr-maintain.md §13.7) only compares, it never moves the head the run works on.
+ */
 export function pullSnapshot(evidence: readonly EvidenceRecord[], number: number): { record: EvidenceRecord; pull: PullSnapshot } | undefined {
   for (const record of [...evidence].reverse()) {
-    if (producer(record)?.executorId !== GET_PULL.id) continue;
+    const by = producer(record);
+    if (by?.executorId !== GET_PULL.id || by.stageId === APPROVE_STAGE) continue;
     const item = isObject(record.payload) && isObject(record.payload.github) && isObject(record.payload.github.item) ? record.payload.github.item : undefined;
     if (item === undefined || item.number !== number) continue;
     const head = isObject(item.head) ? item.head : {};

@@ -52,6 +52,9 @@ describe.skipIf(!live)("live GitHub snapshot reads (apache/skywalking-banyandb)"
     await read("list-pull-review-comments", { ...repo, number });
     const checks = await read("list-check-runs", { ...repo, sha: pull.head.sha });
     expect(checks.page.complete).toBe(true);
+    const runs = await read("list-workflow-runs", { ...repo, headSha: pull.head.sha });
+    expect(runs.page.complete).toBe(true);
+    for (const r of runs.items) expect(r.headSha).toBe(pull.head.sha);
   });
 
   it.skipIf(token === undefined)("reads review threads through GraphQL", async () => {

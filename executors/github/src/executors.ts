@@ -1686,6 +1686,250 @@ export const listCheckSuites = defineExecutor<CheckRunsInput, JobOutput>({
   },
 });
 
+interface WorkflowRunsInput extends RepoInput {
+  headSha: string;
+  perPage?: number;
+  cursor?: string;
+  maxPages?: number;
+}
+
+interface RawWorkflowRun {
+  id: number;
+  name?: string | null;
+  event?: string;
+  status?: string | null;
+  conclusion?: string | null;
+  path?: string;
+  head_sha?: string;
+  head_branch?: string | null;
+  run_attempt?: number;
+  workflow_id?: number;
+  html_url?: string;
+  head_repository?: { full_name?: string } | null;
+  created_at?: string;
+}
+
+const workflowRunItem = (r: RawWorkflowRun) => ({
+  id: r.id,
+  name: r.name ?? null,
+  event: r.event ?? null,
+  status: r.status ?? null,
+  conclusion: r.conclusion ?? null,
+  path: r.path ?? null,
+  headSha: r.head_sha ?? null,
+  headBranch: r.head_branch ?? null,
+  runAttempt: r.run_attempt ?? null,
+  workflowId: r.workflow_id ?? null,
+  headRepository: r.head_repository?.full_name ?? null,
+  createdAt: r.created_at ?? null,
+  url: r.html_url ?? null,
+});
+
+/** Whether a workflow run waits for a maintainer's approval: GitHub reports it `completed` with conclusion `action_required`. */
+const awaitsApproval = (r: { status?: string | null; conclusion?: string | null }): boolean =>
+  r.conclusion === "action_required" || r.status === "action_required";
+
+/**
+ * The workflow runs of one head commit (`GET /repos/{o}/{r}/actions/runs?head_sha=`), each with its event, status,
+ * conclusion (`action_required`: waiting for a maintainer's approval), workflow file path, head commit and attempt.
+ * Paged; the page says whether the list is complete, so a caller that must see every run can refuse a partial one.
+ */
+export const listWorkflowRuns = defineExecutor<WorkflowRunsInput, JobOutput>({
+  id: "graphloom.github/list-workflow-runs",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...readShape(
+    ["headSha"],
+    { headSha: { type: "string", pattern: "^[0-9a-f]{40}$", description: "The head commit whose workflow runs are listed." }, ...PAGE_PROPERTIES },
+    { headSha: "0123456789abcdef0123456789abcdef01234567", perPage: SNAPSHOT_PER_PAGE, maxPages: MAX_PAGES_PER_CALL },
+  ),
+  inputSchema: (v): v is WorkflowRunsInput => isRepoInput(v) && typeof field(v, "headSha") === "string" && /^[0-9a-f]{40}$/.test(field(v, "headSha") as string) && isPageInput(v),
+  async execute(input, ctx) {
+    const query = { owner: input.owner, repo: input.repo, headSha: input.headSha, perPage: input.perPage ?? SNAPSHOT_PER_PAGE };
+    return runRead(ctx, "list-workflow-runs", query, async (client) => {
+      const params = new URLSearchParams({ head_sha: input.headSha, per_page: String(query.perPage) });
+      let totalCount: number | null = null;
+      const pages = await fetchPages<RawWorkflowRun, { total_count?: number; workflow_runs?: RawWorkflowRun[] }>(
+        client,
+        `/repos/${repoPath(input)}/actions/runs`,
+        params,
+        { ...input, perPage: query.perPage },
+        (data) => {
+          totalCount = data.total_count ?? totalCount;
+          return data.workflow_runs ?? [];
+        },
+      );
+      const items = pages.items.map(workflowRunItem);
+      const waiting = items.filter(awaitsApproval).length;
+      return {
+        summary: `listed ${items.length} workflow runs of ${input.headSha.slice(0, 12)}, ${waiting} awaiting approval; ${describeComplete(pages.page)}`,
+        github: { items, totalCount, page: pages.page, rateLimit: pages.rateLimit },
+      };
+    });
+  },
+});
+
+interface ListCommitsInput extends RepoInput {
+  /** The branch, tag or commit whose history is listed. */
+  ref: string;
+  /** Only commits touching this file or directory. */
+  path?: string;
+  /** Only commits since this time (ISO 8601). */
+  since?: string;
+  perPage?: number;
+  cursor?: string;
+  maxPages?: number;
+}
+
+interface RawListedCommit {
+  sha: string;
+  commit?: { message?: string; committer?: { date?: string } | null; author?: { date?: string } | null };
+}
+
+/**
+ * A ref's commits (`GET /repos/{o}/{r}/commits?sha=`), newest first, optionally only those touching a path and since a
+ * time, each with its sha, committer date and subject line. Paged, with `complete`.
+ */
+export const listCommits = defineExecutor<ListCommitsInput, JobOutput>({
+  id: "graphloom.github/list-commits",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...readShape(
+    ["ref"],
+    {
+      ref: { type: "string", pattern: "^[A-Za-z0-9_.\\/:-]{1,255}$", description: "The branch, tag or commit whose history is listed." },
+      path: { type: "string", minLength: 1, maxLength: 1_000, description: "Only commits touching this file or directory." },
+      since: { type: "string", minLength: 1, maxLength: 40, description: "Only commits since this ISO 8601 time." },
+      ...PAGE_PROPERTIES,
+    },
+    { ref: "main", path: ".github", since: "2026-12-01T00:00:00Z", perPage: SNAPSHOT_PER_PAGE },
+  ),
+  inputSchema: (v): v is ListCommitsInput =>
+    isRepoInput(v) && isRef(field(v, "ref")) && (field(v, "path") === undefined || isFilePath(field(v, "path"))) && (field(v, "since") === undefined || isTimestamp(field(v, "since"))) && isPageInput(v),
+  async execute(input, ctx) {
+    const query = { owner: input.owner, repo: input.repo, ref: input.ref, path: input.path ?? null, since: input.since ?? null, perPage: input.perPage ?? SNAPSHOT_PER_PAGE };
+    return runRead(ctx, "list-commits", query, async (client) => {
+      const params = new URLSearchParams({ sha: input.ref, per_page: String(query.perPage) });
+      if (input.path !== undefined) params.set("path", input.path);
+      if (input.since !== undefined) params.set("since", new Date(input.since).toISOString());
+      const pages = await fetchPages<RawListedCommit>(client, `/repos/${repoPath(input)}/commits`, params, { ...input, perPage: query.perPage });
+      const items = pages.items.map((c) => ({
+        sha: c.sha,
+        committedDate: c.commit?.committer?.date ?? c.commit?.author?.date ?? null,
+        subject: (c.commit?.message ?? "").split("\n")[0]!.slice(0, 200),
+      }));
+      return {
+        summary: `listed ${items.length} commits of ${input.ref}${input.path !== undefined ? ` touching ${input.path}` : ""}${input.since !== undefined ? ` since ${input.since}` : ""}; ${describeComplete(pages.page)}`,
+        github: { items, page: pages.page, rateLimit: pages.rateLimit },
+      };
+    });
+  },
+});
+
+interface ApproveRunInput extends RepoInput {
+  runId: number;
+  expectedHead: string;
+  idempotencyKey: string;
+}
+
+const APPROVE_KEYS = ["owner", "repo", "runId", "expectedHead", "idempotencyKey"];
+
+/**
+ * Approve one workflow run that waits for a maintainer (`POST /repos/{o}/{r}/actions/runs/{id}/approve`), bound to the
+ * head the caller judged. It reads the run first: a run of another head is `superseded` and a run no longer waiting
+ * (approved already, by an earlier attempt or a person) is `reconciled`, neither written. GitHub's refusal (a 4xx, a
+ * rate limit) is a definite failure, outcome `refused` (`effects: "none"`), unless a re-read shows the run no longer
+ * waits (`reconciled`). After an ambiguous failure (a 5xx, a dropped connection) it re-reads the run: one no longer
+ * waiting is `approved`; one still waiting is approved again once (approving cannot apply twice); still unknown is a
+ * failure with the outcome `ambiguous` and no effects declaration, so it goes to recovery.
+ */
+export const approveWorkflowRun = defineExecutor<ApproveRunInput, JobOutput>({
+  id: "graphloom.github/approve-workflow-run",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "write",
+  capabilities: ["network:github", "github:write"],
+  inputSchema: (v): v is ApproveRunInput =>
+    isRepoInput(v) &&
+    isPositiveInt(field(v, "runId")) &&
+    typeof field(v, "expectedHead") === "string" &&
+    /^[0-9a-f]{40}$/.test(field(v, "expectedHead") as string) &&
+    isIdempotencyKey(field(v, "idempotencyKey")) &&
+    Object.keys(v as object).every((k) => APPROVE_KEYS.includes(k)),
+  async execute(input, ctx) {
+    const client = await writeClient(ctx);
+    if (typeof client === "string") return failed(client);
+    const target = { owner: input.owner, repo: input.repo, runId: input.runId, expectedHead: input.expectedHead };
+    const runPath = `/repos/${repoPath(input)}/actions/runs/${input.runId}`;
+    const result = (status: JobOutput["status"], summary: string, outcome: string, run?: RawWorkflowRun, extra: Record<string, unknown> = {}): JobOutput => ({
+      status,
+      summary,
+      evidence: [evidence("write", { outcome, ...(run !== undefined ? { run: workflowRunItem(run) } : {}), ...extra })],
+    });
+    const refused = (summary: string, run?: RawWorkflowRun, extra: Record<string, unknown> = {}): JobOutput => ({ ...result("failed", summary, "refused", run, extra), effects: "none" });
+    const rateLimited = (err: GitHubRateLimitError): JobOutput => ({
+      ...result("failed", `${err.message}; nothing was approved`, "rate-limited", undefined, { rateLimit: err.rateLimit }),
+      effects: "none",
+      ...(err.rateLimit.retryAfterMs !== undefined ? { retryAfterMs: err.rateLimit.retryAfterMs } : {}),
+    });
+    const read = async (): Promise<RawWorkflowRun> => (await githubRequest<RawWorkflowRun>(client, "GET", runPath)).data;
+
+    return runWrite("approve-workflow-run", target, input.idempotencyKey, async () => {
+      // Before: the run is of the expected head and still waits for approval.
+      let run: RawWorkflowRun;
+      try {
+        run = await read();
+      } catch (err) {
+        if (err instanceof GitHubRateLimitError) return rateLimited(err);
+        if (err instanceof GitHubHttpError && !err.ambiguous) return refused(`reading workflow run ${input.runId} failed: ${errorText(err)}; nothing was approved`, undefined, { error: errorText(err).slice(0, 600) });
+        return definite(failed(`reading workflow run ${input.runId} before approving it failed: ${errorText(err)}; nothing was approved`));
+      }
+      if (run.head_sha !== input.expectedHead) {
+        return result("ok", `workflow run ${input.runId} is of ${(run.head_sha ?? "no head").slice(0, 12)}, not ${input.expectedHead.slice(0, 12)}; nothing was approved`, "superseded", run);
+      }
+      if (!awaitsApproval(run)) {
+        return result("ok", `workflow run ${input.runId} does not wait for approval (status ${run.status ?? "unknown"}, conclusion ${run.conclusion ?? "none"}): approved already`, "reconciled", run);
+      }
+      // After an ambiguous attempt, a later refusal settles nothing: the earlier request may still apply.
+      let uncertain: string | undefined;
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          const res = await githubRequest<unknown>(client, "POST", `${runPath}/approve`, {});
+          return result("ok", `approved workflow run ${input.runId} (${run.name ?? run.path ?? "workflow"}) of ${input.expectedHead.slice(0, 12)}`, "approved", run, { rateLimit: res.rateLimit });
+        } catch (err) {
+          if (err instanceof GitHubRateLimitError) {
+            if (uncertain === undefined) return rateLimited(err);
+            return result("failed", `approval of workflow run ${input.runId} unknown: ${uncertain}, then ${err.message}; a retry reads the run first`, "ambiguous", run, { error: uncertain });
+          }
+          const text = errorText(err).slice(0, 600);
+          // A refusal or an unknown outcome: the run's state says whether it was approved meanwhile.
+          let after: RawWorkflowRun | undefined;
+          try {
+            after = await read();
+          } catch {
+            after = undefined;
+          }
+          if (err instanceof GitHubHttpError && !err.ambiguous) {
+            if (after !== undefined && after.head_sha === input.expectedHead && !awaitsApproval(after)) {
+              return result("ok", `workflow run ${input.runId} no longer waits for approval (GitHub answered: ${text})`, "reconciled", after);
+            }
+            if (uncertain !== undefined) return result("failed", `approval of workflow run ${input.runId} unknown: ${uncertain}, then GitHub refused the retry (${text}); a retry reads the run first`, "ambiguous", after ?? run, { error: uncertain });
+            return refused(`GitHub refused approving workflow run ${input.runId}: ${text}; nothing was approved`, after ?? run, { error: text });
+          }
+          if (after !== undefined && !awaitsApproval(after)) {
+            return result("ok", `approval of workflow run ${input.runId} confirmed by a re-read after: ${text}`, "approved", after);
+          }
+          if (after === undefined || attempt >= 2) {
+            return result("failed", `approval of workflow run ${input.runId} unknown: ${text}; a retry reads the run first`, "ambiguous", after ?? run, { error: text });
+          }
+          uncertain = text;
+        }
+      }
+    });
+  },
+});
+
 // Review threads exist only in GraphQL (resolution and outdated state are not in REST).
 // Their cursors are GraphQL's opaque ones, unlike the page numbers of the REST lists.
 
@@ -2034,12 +2278,15 @@ export const executors = [
   listPullStates,
   listCheckRuns,
   listCheckSuites,
+  listWorkflowRuns,
+  listCommits,
   createIssueComment,
   createPull,
   createPullReview,
   addLabels,
   removeLabels,
   updateIssue,
+  approveWorkflowRun,
 ];
 
 // ---------------------------------------------------------------------------

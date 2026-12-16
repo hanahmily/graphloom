@@ -170,6 +170,40 @@ export interface FakeFile {
   size?: number;
 }
 
+/** A commit of a branch, as `GET /repos/:o/:r/commits?sha=&path=&since=` lists it (newest first, as seeded). */
+export interface FakeBranchCommit {
+  sha: string;
+  /** The branch it is on; "main" when absent. */
+  ref?: string;
+  /** Files it touches. */
+  paths: string[];
+  /** Committer date (ISO 8601). */
+  date: string;
+  message?: string;
+}
+
+/** A workflow run, as `GET /repos/:o/:r/actions/runs` and `/actions/runs/:id` answer it; `approve` moves one waiting for approval to `queued`. */
+export interface FakeWorkflowRun {
+  id: number;
+  name: string;
+  /** `pull_request` when absent. */
+  event?: string;
+  /** `completed` when absent. */
+  status?: string;
+  /** `action_required` (waiting for a maintainer's approval) when absent. */
+  conclusion?: string | null;
+  path: string;
+  headSha: string;
+  runAttempt?: number;
+  /** Creation time; "2026-09-01T00:00:00Z" when absent. */
+  createdAt?: string;
+  /**
+   * How `POST .../approve` answers: `approve` (the default) approves it; `forbidden` is a 403 with nothing applied;
+   * `raced` is a 403 because somebody approved it just before (the run no longer waits).
+   */
+  approve?: "approve" | "forbidden" | "raced";
+}
+
 export interface FakeRequest {
   method: string;
   path: string;
@@ -200,6 +234,10 @@ export interface FakeGitHub {
   files: FakeFile[];
   /** Repositories `GET /repos/:o/:r` describes; any other answers with default branch main and no protected branch. */
   repositories: FakeRepository[];
+  /** Branch commits, served at `/commits` (filtered by `sha`, `path` and `since`). */
+  branchCommits: FakeBranchCommit[];
+  /** Workflow runs, served at `/actions/runs` (filtered by `head_sha`), `/actions/runs/:id` and `/actions/runs/:id/approve`. */
+  workflowRuns: FakeWorkflowRun[];
   /** Answer the next N requests with a primary rate-limit 403. */
   rateLimitNext(count: number, resetInSeconds: number): void;
   /** Answer the next N GraphQL requests with a GraphQL error (no data), as GitHub does when a query fails. */
@@ -230,8 +268,12 @@ export async function startFakeGitHub(
     milestones?: FakeMilestone[];
     files?: FakeFile[];
     repositories?: FakeRepository[];
+    workflowRuns?: FakeWorkflowRun[];
+    branchCommits?: FakeBranchCommit[];
   } = {},
 ): Promise<FakeGitHub> {
+  const branchCommits = [...(seed.branchCommits ?? [])];
+  const workflowRuns = [...(seed.workflowRuns ?? [])];
   const repositories = [...(seed.repositories ?? [])];
   const issues = [...(seed.issues ?? [])];
   const pulls = [...(seed.pulls ?? [])];
@@ -627,6 +669,50 @@ export async function startFakeGitHub(
       const behind = base === head || (ancestors.get(head)?.has(base) ?? false) ? 0 : pull !== undefined && pull.base === base ? (pull.behindBy ?? 0) : 1;
       return send(res, 200, { status: behind === 0 ? "ahead" : "diverged", behind_by: behind, ahead_by: 1 });
     }
+    if (resource === "commits" && id === undefined && method === "GET") {
+      const ref = url.searchParams.get("sha") ?? "main";
+      const path = url.searchParams.get("path");
+      const since = url.searchParams.get("since");
+      const matching = branchCommits.filter((c) => (c.ref ?? "main") === ref && (path === null || c.paths.some((p) => p === path || p.startsWith(`${path}/`))) && (since === null || Date.parse(c.date) >= Date.parse(since)));
+      paginate(res, url, matching.map((c) => ({ sha: c.sha, commit: { message: c.message ?? "change", committer: { date: c.date } } })));
+      return;
+    }
+    if (resource === "actions" && id === "runs") {
+      const rawRun = (r: FakeWorkflowRun) => ({
+        id: r.id,
+        name: r.name,
+        event: r.event ?? "pull_request",
+        status: r.status ?? "completed",
+        conclusion: r.conclusion === undefined ? "action_required" : r.conclusion,
+        path: r.path,
+        head_sha: r.headSha,
+        run_attempt: r.runAttempt ?? 1,
+        created_at: r.createdAt ?? "2026-09-01T00:00:00Z",
+        html_url: `https://github.com/${owner}/${repo}/actions/runs/${r.id}`,
+      });
+      if (sub === undefined && method === "GET") {
+        const head = url.searchParams.get("head_sha");
+        const matching = workflowRuns.filter((r) => head === null || r.headSha === head);
+        paginate(res, url, matching.map(rawRun), (slice) => ({ total_count: matching.length, workflow_runs: slice }));
+        return;
+      }
+      const run = workflowRuns.find((r) => String(r.id) === sub);
+      if (run === undefined) return send(res, 404, { message: "Not Found" });
+      if (parts[6] === undefined && method === "GET") return send(res, 200, rawRun(run));
+      if (parts[6] === "approve" && method === "POST") {
+        if (run.approve === "forbidden") return send(res, 403, { message: "Resource not accessible by integration" });
+        if (run.approve === "raced") {
+          run.status = "queued";
+          run.conclusion = null;
+          return send(res, 403, { message: "This run is not waiting for approval" });
+        }
+        if ((run.conclusion === undefined ? "action_required" : run.conclusion) !== "action_required") return send(res, 403, { message: "This run is not waiting for approval" });
+        run.status = "queued";
+        run.conclusion = null;
+        if (interruptWrite(req)) return;
+        return send(res, 201, {});
+      }
+    }
     if (resource === "commits" && sub === "check-suites" && method === "GET") {
       const suites = pulls.filter((p) => (p.headSha ?? "abc123") === id).flatMap((p) => p.checkSuites ?? []);
       paginate(res, url, suites.map((c, i) => ({ id: 7000 + i, status: c.status, conclusion: c.conclusion, head_sha: id, app: { slug: "github-actions" } })), (slice) => ({ total_count: suites.length, check_suites: slice }));
@@ -666,6 +752,8 @@ export async function startFakeGitHub(
     milestones,
     files,
     repositories,
+    workflowRuns,
+    branchCommits,
     rateLimitNext(count, resetInSeconds) {
       rateLimited = count;
       resetIn = resetInSeconds;

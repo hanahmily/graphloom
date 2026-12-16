@@ -59,9 +59,11 @@ Nothing about pull requests. pr-maintain uses only generic pieces:
 | `graphloom.github/push-branch` | `executors/github`, its own unrestricted package | A narrow write: move a pull request's own head branch to a commit, with a lease (§9) |
 | `graphloom.github/list-pull-states` | `executors/github` | Read the open pull requests with GitHub's merge state, one GraphQL query per page (since 0.2.0 also labels, milestone, files and check suites, §13.6) |
 | `graphloom.github/update-pull-branch` | `executors/github`, the push package | GitHub's own branch update of a pull request, on the push grant (§13.4) |
-| `graphloom.github/list-check-suites` | `executors/github` | Read a commit's check suites (runs awaiting approval, §13.7) |
+| `graphloom.github/list-check-suites` | `executors/github` | Read a commit's check suites (runs awaiting approval; Approve's read until 0.3.x) |
+| `graphloom.github/list-workflow-runs` | `executors/github` | Read a head commit's workflow runs with event, conclusion and workflow path (§13.7, since 0.4.0) |
+| `graphloom.github/approve-workflow-run` | `executors/github`, on the write token | Approve one workflow run waiting for a maintainer, bound to an expected head (§13.7, since 0.4.0) |
 | `github.pushTokenEnv` | runner config | The operator's grant of pushes (§9) |
-| `JobSpec.onFailure: "return"` | SDK, controller ([core §4](design-typescript-core.md#a-failure-the-graph-handles)) | A job's definite failure (the executor declared it changed nothing) comes back to the graph as its result instead of starting recovery; Describe's jobs use it (§13.3, since 0.2.1) |
+| `JobSpec.onFailure: "return"` | SDK, controller ([core §4](design-typescript-core.md#a-failure-the-graph-handles)) | A job's definite failure (the executor declared it changed nothing) comes back to the graph as its result instead of starting recovery; Describe's jobs use it (§13.3, since 0.2.1), and Approve's (§13.7, since 0.4.0) |
 
 What a pull request is, when one needs maintenance, and how the graph picks its
 subjects all belong to the plugin. The plugin declares them as data, in its
@@ -159,8 +161,10 @@ it:
   beside issue-fix's own plugin; pr-maintain never runs it. The contributor loop
   (`holds: "label"`) declares no environment and no toolchains (§13.1).
 
+The contributor loop's own settings (`holds`, `routing`, `areas`, `documents`,
+`milestone`, `update`, §13.9, and `ci`, §13.7) sit beside these.
 `examples/plugins/pr-maintain/profiles/example.json` is an example set for a Go
-repository.
+repository, with a `ci` section that leaves approving off.
 
 ## 6. The git jobs
 
@@ -342,16 +346,17 @@ sees any token.
 
 Every success is `complete` with an outcome label and `nothingToDeliver: true`:
 `pushed`, `superseded`, `up-to-date`, `mergeable` or `closed`; in the contributor loop
-(§13) also `not-listed`, `documents-only`, `updated`, `nothing-to-approve` and `held`. The hub shows
+(§13) also `not-listed`, `documents-only`, `updated`, `approved`, `nothing-to-approve` and `held`. The hub shows
 `succeeded (<label>)` with the result as an info event, "nothing to deliver",
 without a `git log` of the run's branch. The stops are `rebase needs the
 maintainer` (with the question `integration-conflict`), `checks fail on the rebased
 pull request`, `pushing not enabled`, `push refused`, `push outcome unknown`, `pull
 request cannot be inspected` and `pull request cannot be integrated` (a fetch or a
 git job failed since the operator's latest resume; one that failed before it is
-tried once more), `rebased commits cannot be composed`, and `incompatible task`; the contributor loop's are `update outcome unknown`, `pull request
-cannot be approved` (its check suites could not be read) and `pull request cannot be
-held` (a hold write failed), all retryable.
+tried once more), `rebased commits cannot be composed`, and `incompatible task`; the contributor loop's are `update outcome unknown`, `approval outcome
+unknown` (an approval's outcome stayed unknown twice; a read that fails or an approval
+GitHub refuses holds instead, §13.7) and `pull request cannot be held` (a hold write
+failed), all retryable.
 
 ## 11. Rehearsal and verification
 
@@ -420,10 +425,11 @@ milestone, and its CI approval. It is the first stage of the PR triage design
 (§13.8, row 0.2.0) is built in pr-maintain 0.2.0: the whole cut, the `holds` switch,
 Describe from deterministic sources, documents-only, Hold, Update with
 `update-pull-branch`, Approve as a no-op or hold, and the `list-pull-states` extension.
-The changelog slice (§13.5) is built in pr-maintain 0.3.0. The later slices (fork
-heads in a loop start, the classifier, approving) are designed and not built; §13.9
-records how the first slice was built where this section leaves a choice, and §13.5
-how the changelog slice was.
+The changelog slice (§13.5) is built in pr-maintain 0.3.0, and approving under the
+trust policy (§13.7) in pr-maintain 0.4.0. The other later slices (fork heads in a loop
+start, the classifier) are designed and not built; §13.9 records how the first slice was
+built where this section leaves a choice, §13.5 how the changelog slice was, and §13.7
+how Approve is.
 
 ### 13.1 Two loops, one switch
 
@@ -473,7 +479,7 @@ node's; the evidence lists every step's result.
 | `check` | no | |
 | `push` | yes | `pushed`, `superseded` (lease lost) |
 | `update` | yes | `updated`, `superseded` |
-| `approve` | yes | `approved`, `nothing-to-approve` |
+| `approve` | yes | `approved`, `nothing-to-approve`, `superseded` (the head moved before approving) |
 | `hold` | yes | `held` |
 
 Edges:
@@ -708,19 +714,168 @@ submission ended, archived included (loop design §7), so a key per head is a
 
 The author loop's listing and keys are 0.1.0's (§8).
 
-### 13.7 Approve (the last slice)
+### 13.7 Approve (built in 0.4.0)
 
-Approve is in the topology from the first slice, where it ends `nothing-to-approve`
+Approve is in the topology from the first slice, where it ended `nothing-to-approve`
 or, with runs awaiting approval, `hold` (the maintainer approves in the GitHub UI).
-The last slice approves under the trust policy of the
-PR triage design (proposal), its §4.3: all of
-`ci.autoApprove` (off by default; on for BanyanDB), only `pull_request` runs, workflow
-files on the base branch that are provably on GitHub-hosted runners (literal `runs-on`,
-no self-hosted label or runner group, no reusable workflow from another repository,
-listed in `ci.trustedWorkflows`), no protected path and no `.github/**` in the diff,
-and the run id and `head_sha` read at Approve time equal to the inspected head. Any
-failed condition holds, naming it. Its executors are `list-workflow-runs` (read) and
-`approve-workflow-run` (write, on the write token with `actions: write`).
+pr-maintain 0.4.0 approves under the trust policy below. It is the PR triage design's
+(proposal) §4.3, copied here so this document stands alone; where that proposal and
+this section differ, this section is what is built.
+
+**Why a policy.** Approving a first-time contributor's workflow run executes their code
+with the repository's CI. A path exclusion (`.github/**` and the like) is not a
+boundary: a change to an ordinary test or source file runs under unchanged CI. Approve
+therefore approves only when **all** of these hold, each checked by plugin code;
+otherwise the run goes to Hold (`gl:needs-maintainer` and one comment) naming the
+first condition that failed and the run or workflow it failed on:
+
+1. **The profile enables it**: `ci.autoApprove: true` (off by default). It is the
+   operator's statement that the repository's CI is safe to run on untrusted code.
+2. **Only `pull_request` runs.** Every pending run's `event` is `pull_request`. A run
+   triggered by `pull_request_target`, `workflow_run` or any other event (these run
+   with the base repository's secrets) is never approved.
+3. **Trusted workflows, provably on GitHub-hosted runners.** Every pending run's
+   workflow path is in the profile's `ci.trustedWorkflows`; a run of any other
+   workflow is not approved. Each such workflow file is read from the **base** branch
+   (`get-file` at the pull request's base ref) and every job either runs on a literal
+   GitHub-hosted label (or a matrix or inputs expression that provably resolves to one,
+   below), or calls a reusable workflow of this repository
+   (`uses: ./.github/workflows/<file>`), which is read from the base branch and judged
+   the same way, recursively, at most 4 levels deep on every call chain and 32 files in
+  all. Since a waiting run runs the workflow as its event found it, not as the base has
+  it now, nothing under the base's `.github/` may have changed since the oldest pending
+  run was created. No
+   `self-hosted` label and no runner group; any other expression in `runs-on` (a matrix
+   that is not fully literal included) is not provable and holds; a job that calls a reusable workflow of
+   another repository (or one named by an expression) fails. For a `pull_request` run
+   GitHub actually runs the workflow from the merge ref, not the base branch: the two
+   are the same only because condition 4 bans `.github/**`.
+4. **No protected change.** The diff, read whole, touches no path under `.github/`,
+   none under the issue-fix profile's `protectedPaths`, and no file the trusted
+   workflows read as a script.
+5. **Bound to the head.** The run ids and their `head_sha` are read at Approve time (not
+   at Inspect), and only runs whose head equals the inspected head are approved; a run
+   for another head is left alone.
+
+When condition 1 is off, every pending first-time-contributor run is the maintainer's to
+approve in the GitHub UI, and the pull request waits under `gl:needs-maintainer`.
+Approving makes no new head; it only lets CI start. Approve happens only on a path with
+no branch write (§13.2).
+
+**How 0.4.0 checks each condition**, where the list above leaves a choice:
+
+- **Order.** Approve first reads the head's workflow runs (`list-workflow-runs`, up to
+  10 pages of 100; a list that is not complete, by its pages or by GitHub's total
+  count, which GitHub caps for a filtered list, holds, since not every run could be
+  bound). The pending runs are those with conclusion (or status) `action_required` and
+  `head_sha` equal to the inspected head; none is `nothing-to-approve`, whatever other
+  heads have waiting. Then conditions 1 to 5 in order, and the first failure holds; no
+  approval is written unless every pending run passes every condition.
+- **GitHub-hosted labels (condition 3).** A label, compared case-insensitively, is one of
+  `ubuntu-latest`, `ubuntu-NN.NN` and their `-arm` forms (`ubuntu-24.04-arm`);
+  `windows-latest`, `windows-NNNN` (`windows-2025`) and `windows-11-arm`;
+  `macos-latest`, `macos-NN` and their `-large`, `-xlarge` and `-intel` forms. A list
+  `runs-on` passes when every entry does; a mapping only as `{ labels: ... }` (a `group`
+  fails). Larger runners an organization names itself (`ubuntu-24.04-16core`) are not on
+  the list, so they hold. The check is on labels: a self-hosted runner an organization
+  gave a GitHub-hosted label's name would not be told apart, which condition 1's
+  statement covers.
+- **Matrix and inputs expressions (condition 3).** A `runs-on` that is exactly
+  `${{ matrix.<key> }}`, `${{ matrix.<key>.<field> }}` or either with `|| '<label>'` is
+  resolved against the job's `strategy.matrix` as the base-branch file has it, only when
+  the matrix is fully literal: every key a literal list, `include` and `exclude` lists of
+  literal mappings, no expression anywhere. The combinations are GitHub's: the product of
+  the keys' lists, less every combination an `exclude` entry matches (exclude only
+  removes), then each `include` entry merged into every combination whose original values
+  it does not change, or added as a combination of its own when it fits none (with no
+  original keys, each entry is one combination); each include entry's own value counts
+  too, so where an entry lands can only add values. Every value `runs-on` can take must
+  be an allowed label; where a combination lacks the key (or it is empty) the `||`
+  fallback applies, which must itself be allowed, and with no fallback the job holds. A
+  matrix from `fromJSON(...)` or another expression, a `needs`/outputs-derived matrix, an
+  expression inside a `runs-on` list or mapping, and any other expression form hold. A
+  reusable workflow's `runs-on: ${{ inputs.<name> }}` (with or without a fallback) is
+  resolved against every caller's `with:`: each must pass a literal allowed label, or
+  omit it with an allowed fallback; a caller passing an expression holds, and a trusted
+  workflow run by its own event has no inputs. All files are read before any is judged,
+  so every caller is known. At most 256 combinations per job are resolved.
+- **Reading the workflow file.** A small YAML reader in the plugin (`src/yaml.ts`, no
+  dependency) reads the subset workflows use (block mappings and sequences, plain,
+  quoted and block scalars, flow collections, comments) and **refuses** anything else
+  with its line: anchors, aliases and merge keys (which could bring a `runs-on` in from
+  elsewhere), tags, complex keys, directives, several documents, tabs in indentation,
+  duplicate keys. A refused file is not provable and holds. A double-quoted scalar's
+  escaped line break joins its lines with nothing between, as YAML does.
+- **The workflows as the runs found them (condition 3).** After the files are read,
+  Approve lists the base branch's commits touching `.github/` since the oldest pending
+  run's `created_at` (`list-commits`); any such commit holds, since the workflow a run
+  will execute may not be the one read. The check rests on GitHub's committer dates on
+  the base branch, which only the base's maintainers write. A workflow with no `jobs`
+  mapping, a job with neither `runs-on` nor `uses`, and a job with both hold too.
+- **Scripts the workflows read (condition 4).** Mechanically: a changed path (a rename by
+  both paths) that a trusted workflow's `run:` script names verbatim, with or without a
+  leading `./`, or that lies inside a local action a trusted workflow's step uses
+  (`uses: ./path`, normalized: `.` and `..` resolved, `./` the repository's root, which
+  holds every change; a path that leaves the repository is not provable). A file a
+  script reaches without naming it (a `Makefile` behind
+  `make`) is not caught; that is condition 1's statement again. The diff is read whole
+  (`list-pull-files`, up to 10 pages of 100); one that is not complete holds.
+- **Binding (condition 5).** After the diff is read, Approve reads the pull request again
+  (`get-pull`, in the Approve node; it never replaces the snapshot Inspect read): closed or
+  at another head is `superseded` and nothing is approved. Each approval is then
+  `approve-workflow-run` with the inspected head as `expectedHead`, one job per pending
+  run in id order; the executor reads the run first, so a run that moved is `superseded`
+  (the run ends `superseded`, approving no more) and one approved already is
+  `reconciled`.
+- **Failures.** Every Approve job carries `onFailure: "return"`: a read that failed holds
+  (`approval-unread`), and an approval GitHub refused (a 403, a 422, a rate limit) holds
+  (`approval-refused`), naming what was approved before it. Without the write grant the
+  node holds before approving anything (`approval-not-enabled`). An approval whose outcome
+  stayed unknown (the executor's own re-read and one retry did not settle it) is not
+  returned: it goes to recovery, the graph tries it once more (the executor reads the run
+  first), and then the run stops `approval outcome unknown`, retryable.
+- **Outcomes.** `approved` (every pending run approved or already approved),
+  `nothing-to-approve`, `superseded`; all `nothingToDeliver`. The next tick sees no
+  `action_required` suite for an approved head, so the loop does not list it again.
+- **Hold ids** (the comment marker's): `approval` (condition 1), `approval-event` (2),
+  `approval-workflow` and `approval-runner` (3), `approval-diff` (4), `approval-unread`,
+  `approval-refused`, `approval-not-enabled`.
+
+**Profile.** `graphs["pr-maintain"].ci`:
+
+```json
+"ci": {
+  "autoApprove": true,
+  "trustedWorkflows": [".github/workflows/ci.yml", ".github/workflows/dependency-review.yml"]
+}
+```
+
+`autoApprove` is a boolean, false when absent; `trustedWorkflows` lists at most 64 paths
+of the form `.github/workflows/<file>.yml` (or `.yaml`), exactly as GitHub's workflow runs
+name them. A workflow a trusted one calls (`uses: ./.github/workflows/...`) need not be
+listed; it is judged with its caller. Condition 4 reads the issue-fix profile's
+`protectedPaths` (a path and everything under it, or a glob).
+
+**Tests.** `test/approve.test.ts` in the plugin drives Approve through each condition
+failing alone (a `pull_request_target` or other event, an untrusted workflow, a
+self-hosted runner, a runner group, an unresolvable expression `runs-on`, a matrix
+`runs-on` in every form (include-added combinations, exclude, `||` fallback, nested keys,
+`fromJSON` and other non-literal matrices held), an inputs `runs-on` and its callers, a
+remote reusable workflow, a too-deep local one, a `.github/` or protected change, a scripted file, a moved
+head, a base whose `.github/` changed since the run was created, a run list GitHub
+capped, a root or escaping local action, a script path split by an escaped line break)
+and all holding, and the approvals' outcomes (superseded, refused, unknown twice, no
+grant); `test/yaml.test.ts` covers the reader and the label set;
+`executors/github/src/workflows.test.ts` covers both executors against the fake GitHub
+(403, 422, a rate limit, a 404, a dropped connection, a 5xx retried, unknown after two);
+`pr-maintain-contributor.test.ts` runs a hold with `ci.autoApprove` off, an approval, and
+a `pull_request_target` run held, through the real controller.
+
+**Executors** (`executors/github`, the main package; design-executors.md):
+`graphloom.github/list-workflow-runs` (read) and `graphloom.github/approve-workflow-run`
+(write, on the write token, which needs `actions: write`), `graphloom.github/list-commits`
+(read), with the existing `get-file`,
+`list-pull-files` and `get-pull`.
 
 ### 13.8 Slices
 
@@ -730,7 +885,7 @@ failed condition holds, naming it. Its executors are `list-workflow-runs` (read)
 | 0.3.0 (built) | The changelog merge and check (§13.5), also for the author loop: the review kit's `changelog.ts`, shared with issue-fix 0.33.0's Integrate |
 | next | `refresh_base { ref }` (any `refs/…` of the base's remote into a controller-owned tracking ref, no pull-request notion) and fork heads in a loop start: the changelog-only conflict of a fork, and the author loop's `task new`-free forks |
 | next | Describe's classifier (kind, area fallback, milestone pick) |
-| last | Approve with the trust policy (§13.7) |
+| 0.4.0 (built) | Approve with the trust policy (§13.7): `list-workflow-runs`, `approve-workflow-run`, `list-commits` (executor-github 0.7.0), the profile's `ci` section and the workflow-file reader |
 
 Before the first contributor-loop run: the push-package token check on a scratch
 fork (§13.4), and squash authorship. When replay does not reproduce the checked
@@ -746,7 +901,7 @@ Where §13.1–§13.8 leave a choice, pr-maintain 0.2.0 does this (0.2.1 makes D
   requests the contributor loop leaves to the author loop); `routing`
   (`{ "feature": [...], "fix": [...] }`, the kind labels); `areas` (path glob → area
   label); `documents` (path globs); `milestone.default` (an open milestone's title); and
-  `update.method` (`merge`, the default, or `rebase`). Globs are repository-relative, and
+  `update.method` (`merge`, the default, or `rebase`); since 0.4.0 also `ci` (§13.7). Globs are repository-relative, and
   `**` crosses directories. Each field's problem is refused with its name.
 - **Inspect in the contributor loop fetches nothing.** It reads the pull request
   (`get-pull`, which now carries `mergeable`, `mergeableState`, `maintainerCanModify` and
@@ -786,8 +941,10 @@ Where §13.1–§13.8 leave a choice, pr-maintain 0.2.0 does this (0.2.1 makes D
   a head that holds this update (an earlier attempt's) is `updated`. An outcome
   that stayed unknown is tried once more (the executor re-reads the head first), then the
   run stops `update outcome unknown`, retryable.
-- **Approve** reads the head's check suites (`list-check-suites`); one whose conclusion
-  is `action_required` holds, else the run ends `nothing-to-approve`.
+- **Approve** read the head's check suites (`list-check-suites`) in 0.2.0 and 0.3.x; one
+  whose conclusion was `action_required` held, else the run ended `nothing-to-approve`.
+  Since 0.4.0 it reads the head's workflow runs and approves under the trust policy
+  (§13.7).
 - **Hold** adds `gl:needs-maintainer` (`createMissing`), reads the comments (page by page,
   up to 5,000), and posts one
   comment unless one carries the marker `<!-- graphloom-pr-maintain-hold: <head12>

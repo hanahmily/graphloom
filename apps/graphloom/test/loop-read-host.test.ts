@@ -97,7 +97,7 @@ describe("loop read host: never write-capable", () => {
     for (const id of GITHUB_EXECUTOR_IDS) {
       const outcome = await h.read({ id: "y", executor: id, input: { __probe: true } }, live);
       const refusedAsWrite = /loop reads may use read executors only/.test(outcome.summary);
-      expect(refusedAsWrite).toBe(/create|add-|remove-|update-/.test(id));
+      expect(refusedAsWrite).toBe(/create|add-|remove-|update-|approve-/.test(id));
     }
   });
 });

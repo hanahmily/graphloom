@@ -14,7 +14,9 @@
  * - **Update** (§13.4) has GitHub bring a behind branch up to date (`update-pull-branch`).
  * - A conflicting pull request that changes the profile's changelog, with its head in this repository, goes to Integrate
  *   (flow.ts), which merges a changelog-only conflict deterministically and pushes it; any other conflict holds.
- * - **Approve** (§13.7, first slice) approves nothing yet: runs awaiting approval hold the pull request.
+ * - **Approve** (§13.7) approves the head's workflow runs waiting for a maintainer only under the trust policy
+ *   (`ci.autoApprove`, `pull_request` runs, trusted workflows provably on GitHub-hosted runners, no protected change,
+ *   bound to the head); the first condition that fails holds the pull request, named.
  * - **Hold** writes `gl:needs-maintainer` and one comment naming the reason (one per head and reason, by a marker).
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
@@ -27,7 +29,11 @@ import {
   GET_ISSUE,
   HOLD_LABEL,
   HOLD_STAGE,
-  LIST_CHECK_SUITES,
+  APPROVE_WORKFLOW_RUN,
+  GET_FILE,
+  GET_PULL,
+  LIST_COMMITS,
+  LIST_WORKFLOW_RUNS,
   LIST_ISSUE_COMMENTS,
   LIST_LABELS,
   LIST_MILESTONES,
@@ -41,6 +47,8 @@ import {
 import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
 import { kindLabels, type Profile } from "./profile.js";
+import { diffProblem, judgeWorkflow, MAX_WORKFLOW_DEPTH, MAX_WORKFLOW_FILES, parseWorkflow, type ParsedWorkflow } from "./trust.js";
+import type { YamlMap } from "./yaml.js";
 
 /** Whether a recorded failure predates the operator's latest resume, so the step runs again (validators: never). */
 export type Stale = (record: EvidenceRecord) => boolean;
@@ -318,20 +326,210 @@ export function updating(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
 export type Approving =
   | { kind: "job"; job: NextJob }
   | { kind: "hold"; hold: HoldReason; refs: string[]; reason: string }
-  | { kind: "done"; reason: string; refs: string[] }
+  | { kind: "done"; outcome: "approved" | "nothing-to-approve" | "superseded"; reason: string; refs: string[] }
   | { kind: "failed"; reason: string; refs: string[] };
 
-/** Approve, first slice: the head's check suites; one awaiting approval (`action_required`) holds for the maintainer, else nothing to approve. */
-export function approving(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: Pick<Profile, "owner" | "repo">, stale: Stale = never): Approving {
-  const r = latest(evidence, LIST_CHECK_SUITES.id, APPROVE_STAGE, stale);
-  if (r === undefined) return { kind: "job", job: { stageId: APPROVE_STAGE, executorId: LIST_CHECK_SUITES.id, effect: "read", input: { owner: profile.owner, repo: profile.repo, sha: p.headSha, perPage: 100 }, summary: `read the check suites of ${short(p.headSha)}: are runs waiting for approval?` } };
-  const refs = [r.record.ref];
-  if (r.failure !== undefined || !Array.isArray(r.github?.items)) return { kind: "failed", refs, reason: `the check suites of ${short(p.headSha)} could not be read: ${r.failure ?? "no items"}` };
-  const waiting = (r.github.items as Array<{ conclusion?: unknown }>).filter((s) => typeof s.conclusion === "string" && lower(s.conclusion) === "action_required").length;
-  if (waiting > 0) {
-    return { kind: "hold", refs, reason: `${waiting} check suite(s) of ${short(p.headSha)} await a maintainer's approval`, hold: { id: "approval", reason: `its workflow runs at ${short(p.headSha)} are waiting for a maintainer to approve them, which GraphLoom does not do yet` } };
+/** A workflow run as `list-workflow-runs` reads it. */
+interface WorkflowRun {
+  id: number;
+  name: string;
+  event: string;
+  path: string;
+  headSha: string;
+  waiting: boolean;
+  createdAt: string | undefined;
+}
+
+/** Approve jobs per run whose outcome stayed unknown before the run stops for the operator (the executor re-reads the run first). */
+export const MAX_APPROVE_ATTEMPTS = 2;
+/** A failure that says the approve executor may not write: the write grant or its credential missing, or not served. */
+const APPROVE_NOT_ENABLED = /is not granted|credential binding|does not serve executor|no executor|allowWrites/i;
+
+const runOf = (r: Record<string, unknown>): WorkflowRun | undefined =>
+  typeof r.id === "number"
+    ? {
+        id: r.id,
+        name: typeof r.name === "string" ? r.name : "",
+        event: typeof r.event === "string" ? r.event : "",
+        path: typeof r.path === "string" ? r.path : "",
+        headSha: typeof r.headSha === "string" ? r.headSha : "",
+        waiting: r.conclusion === "action_required" || r.status === "action_required",
+        createdAt: typeof r.createdAt === "string" && !Number.isNaN(Date.parse(r.createdAt)) ? r.createdAt : undefined,
+      }
+    : undefined;
+const named = (r: WorkflowRun): string => `workflow run ${r.id} (${r.name || "unnamed"}, ${r.path || "no path"})`;
+
+/**
+ * Approve (docs/design-pr-maintain.md §13.7): read the head's workflow runs; with none of this head waiting for approval
+ * there is nothing to approve. Otherwise every condition of the trust policy is checked, in order, and the first that
+ * fails holds the pull request, named: (1) the profile's `ci.autoApprove`; (2) every waiting run's event is
+ * `pull_request`; (3) every waiting run's workflow is in `ci.trustedWorkflows` and, read from the base branch with the
+ * reusable workflows of this repository it calls, provably runs on GitHub-hosted runners; (4) the diff (read whole)
+ * changes nothing under `.github/`, a protected path, a local action the workflows use or a file their scripts name;
+ * (5) the pull request, read again, is still at the inspected head (else `superseded`), and each approval is bound to
+ * it (`approve-workflow-run` with `expectedHead`). Then every waiting run is approved, one job each. Runs of another
+ * head are left alone. Every job carries `onFailure: "return"`: a read that failed or an approval GitHub refused holds
+ * the pull request; an approval whose outcome stayed unknown goes to recovery and is tried again once.
+ */
+export function approving(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: Pick<Profile, "owner" | "repo" | "maintain" | "fix">, stale: Stale = never, granted = false): Approving {
+  const { owner, repo } = profile;
+  const head12 = short(p.headSha);
+  const read = (executorId: string, input: Record<string, unknown>, summary: string): Approving => ({ kind: "job", job: { stageId: APPROVE_STAGE, executorId, effect: "read", input: { owner, repo, ...input }, summary, onFailure: "return" } });
+  const refs: string[] = [];
+  const hold = (id: string, condition: number | undefined, reason: string): Approving => ({
+    kind: "hold",
+    refs,
+    reason: `${condition !== undefined ? `approval condition ${condition} fails: ` : ""}${reason}`,
+    hold: { id, reason: `its workflow runs at ${head12} wait for a maintainer's approval, and GraphLoom does not approve them: ${reason}` },
+  });
+
+  const runsRead = latest(evidence, LIST_WORKFLOW_RUNS.id, APPROVE_STAGE, stale);
+  if (runsRead === undefined) return read(LIST_WORKFLOW_RUNS.id, { headSha: p.headSha, perPage: 100, maxPages: 10 }, `read the workflow runs of ${head12}: are runs waiting for approval?`);
+  refs.push(runsRead.record.ref);
+  if (runsRead.failure !== undefined || !Array.isArray(runsRead.github?.items)) return hold("approval-unread", undefined, `its workflow runs could not be read (${clipped(runsRead.failure ?? "no items")})`);
+  const runItems = runsRead.github.items as Array<Record<string, unknown>>;
+  const totalCount = runsRead.github.totalCount;
+  // GitHub caps a filtered run list (1,000 runs): the pages alone may end early, so the count must agree too.
+  if ((runsRead.github.page as { complete?: unknown } | undefined)?.complete !== true || (typeof totalCount === "number" && totalCount !== runItems.length)) {
+    return hold("approval-unread", 5, "it has more workflow runs than one read returns, so not every run can be bound to its head");
   }
-  return { kind: "done", refs, reason: `no workflow run of ${short(p.headSha)} awaits approval` };
+  const runs = runItems.flatMap((r) => runOf(r) ?? []);
+  const pending = runs.filter((r) => r.waiting && r.headSha === p.headSha).sort((a, b) => a.id - b.id);
+  const elsewhere = runs.filter((r) => r.waiting && r.headSha !== p.headSha).length;
+  const leftAlone = elsewhere > 0 ? `; ${elsewhere} waiting run(s) of another head left alone` : "";
+  if (pending.length === 0) return { kind: "done", outcome: "nothing-to-approve", refs, reason: `no workflow run of ${head12} awaits approval${leftAlone}` };
+
+  // (1) The operator's statement that the repository's CI is safe to run on untrusted code.
+  const ci = profile.maintain.ci;
+  if (ci?.autoApprove !== true) return hold("approval", 1, `${pending.length} run(s) wait, and the profile does not enable approving (ci.autoApprove is off)`);
+  // (2) Only pull_request runs: any other event runs with the base repository's secrets.
+  const event = pending.find((r) => r.event !== "pull_request");
+  if (event !== undefined) return hold("approval-event", 2, `${named(event)} was triggered by ${event.event || "an unknown event"}, and only pull_request runs are approved`);
+  // (3) Trusted workflows, provably on GitHub-hosted runners, as the base branch has them.
+  const untrusted = pending.find((r) => !ci.trustedWorkflows.includes(r.path));
+  if (untrusted !== undefined) return hold("approval-workflow", 3, `${named(untrusted)} is not one of the profile's ci.trustedWorkflows`);
+  const walked = walkWorkflows(evidence, p, [...new Set(pending.map((r) => r.path))].sort(), stale, refs);
+  if (walked.kind === "job") return read(GET_FILE.id, { path: walked.path, ref: p.baseRef }, `read ${walked.path} from ${p.baseRef}: does it run on GitHub-hosted runners only?`);
+  if (walked.kind === "problem") return hold(walked.unread ? "approval-unread" : "approval-runner", 3, walked.reason);
+  // A waiting run runs the workflow as its event found it (the merge ref then), not as the base has it now: nothing under
+  // .github/ may have changed on the base since the oldest waiting run was created, or what was read is not what runs.
+  const undated = pending.find((r) => r.createdAt === undefined);
+  if (undated !== undefined) return hold("approval-runner", 3, `${named(undated)} has no creation time, so the workflow it runs cannot be bound to what was read`);
+  const oldest = pending.map((r) => r.createdAt!).sort((a, b) => Date.parse(a) - Date.parse(b))[0]!;
+  const since = latest(evidence, LIST_COMMITS.id, APPROVE_STAGE, stale);
+  if (since === undefined) return read(LIST_COMMITS.id, { ref: p.baseRef, path: ".github", since: oldest, perPage: 100, maxPages: 1 }, `read ${p.baseRef}'s commits touching .github/ since ${oldest}: are the workflows read the ones the waiting runs run?`);
+  refs.push(since.record.ref);
+  if (since.failure !== undefined || !Array.isArray(since.github?.items)) return hold("approval-unread", 3, `${p.baseRef}'s commits touching .github/ could not be read (${clipped(since.failure ?? "no items")})`);
+  const moved = (since.github.items as Array<{ sha?: unknown }>)[0];
+  if (moved !== undefined) return hold("approval-runner", 3, `${p.baseRef} changed .github/ (${short(String(moved.sha ?? ""))}) after the oldest waiting run was created (${oldest}), so the workflows read may not be the ones it runs`);
+
+  // (4) The diff, read whole: nothing the trusted workflows run, or any workflow, changes.
+  const filesRead = latest(evidence, LIST_PULL_FILES.id, APPROVE_STAGE, stale);
+  if (filesRead === undefined) return read(LIST_PULL_FILES.id, { number: p.number, perPage: 100, maxPages: 10 }, `read every file pull request #${p.number} changes: does it touch .github/ or a protected path?`);
+  refs.push(filesRead.record.ref);
+  const files = changedFiles(filesRead);
+  if (files === undefined) return hold("approval-unread", 4, `its changed files could not be read (${clipped(filesRead.failure ?? "no items")})`);
+  if ((filesRead.github?.page as { complete?: unknown } | undefined)?.complete !== true) return hold("approval-diff", 4, "it changes more files than one read returns, so its diff cannot be checked whole");
+  const changed = diffProblem(files.paths, profile.fix.protectedPaths, walked.scripts, walked.localActions);
+  if (changed !== undefined) return hold("approval-diff", 4, changed);
+
+  // (5) Bound to the inspected head: the pull request, read again now, and each run, read again by its approval.
+  const pullRead = latest(evidence, GET_PULL.id, APPROVE_STAGE, stale);
+  if (pullRead === undefined) return read(GET_PULL.id, { number: p.number }, `read pull request #${p.number} again: is it still at ${head12}?`);
+  refs.push(pullRead.record.ref);
+  const now = pullRead.failure === undefined ? (pullRead.github?.item as { state?: unknown; head?: { sha?: unknown } } | undefined) : undefined;
+  if (now === undefined) return hold("approval-unread", 5, `pull request #${p.number} could not be read again (${clipped(pullRead.failure ?? "no item")})`);
+  if (now.state !== "open" || now.head?.sha !== p.headSha) {
+    return { kind: "done", outcome: "superseded", refs, reason: `pull request #${p.number} is ${now.state !== "open" ? `${String(now.state ?? "not open")}` : `at ${short(String(now.head?.sha ?? ""))}`} now, not open at ${head12}: nothing was approved` };
+  }
+
+  // Every condition holds: approve each waiting run, bound to the head.
+  const approvals = jobResults(evidence, APPROVE_WORKFLOW_RUN.id, APPROVE_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record)));
+  refs.push(...approvals.map((r) => r.record.ref));
+  const orphan = approvals.find((r) => r.failure !== undefined && r.github === undefined);
+  if (orphan !== undefined) {
+    return APPROVE_NOT_ENABLED.test(orphan.failure!)
+      ? hold("approval-not-enabled", undefined, `approving workflow runs is not enabled for GraphLoom here (${clipped(orphan.failure!)})`)
+      : hold("approval-refused", undefined, `approving failed: ${clipped(orphan.failure!)}`);
+  }
+  const done: string[] = [];
+  for (const run of pending) {
+    const mine = approvals.filter((r) => (r.github?.target as { runId?: unknown } | undefined)?.runId === run.id);
+    const last = mine.at(-1);
+    const approve: Approving = { kind: "job", job: { stageId: APPROVE_STAGE, executorId: APPROVE_WORKFLOW_RUN.id, effect: "write", input: { owner, repo, runId: run.id, expectedHead: p.headSha, idempotencyKey: `approve-${run.id}` }, summary: `approve ${named(run)} of ${head12}`, onFailure: "return" } };
+    if (last === undefined) {
+      if (!granted) return hold("approval-not-enabled", undefined, "approving workflow runs is not enabled for GraphLoom here (the runner config grants no GitHub writes)");
+      return approve;
+    }
+    const outcome = typeof last.github?.outcome === "string" ? last.github.outcome : undefined;
+    if (last.failure === undefined && (outcome === "approved" || outcome === "reconciled")) {
+      done.push(`${run.id}${outcome === "reconciled" ? " (approved already)" : ""}`);
+      continue;
+    }
+    if (last.failure === undefined && outcome === "superseded") {
+      return { kind: "done", outcome: "superseded", refs, reason: `${named(run)} is no longer of ${head12}: nothing more was approved${done.length > 0 ? ` (approved before: ${done.join(", ")})` : ""}` };
+    }
+    if (outcome === "ambiguous") {
+      if (mine.length < MAX_APPROVE_ATTEMPTS) return approve;
+      return { kind: "failed", refs, reason: `the approval of ${named(run)} stayed unknown ${mine.length} times: ${clipped(last.failure ?? "")}` };
+    }
+    return hold("approval-refused", undefined, `GitHub refused approving ${named(run)}: ${clipped(String(last.github?.error ?? last.failure ?? outcome ?? "refused"))}${done.length > 0 ? ` (approved before: ${done.join(", ")})` : ""}`);
+  }
+  return { kind: "done", outcome: "approved", refs, reason: `approved the ${pending.length} waiting workflow run(s) of ${head12} (${done.join(", ")}) under the trust policy: ci.autoApprove, pull_request only, trusted workflows on GitHub-hosted runners, no protected change, bound to the head${leftAlone}` };
+}
+
+const clipped = (text: string): string => (text.length <= 300 ? text : `${text.slice(0, 299)}…`);
+
+type Walk =
+  | { kind: "job"; path: string }
+  | { kind: "problem"; reason: string; unread: boolean }
+  | { kind: "done"; scripts: string[]; localActions: string[] };
+
+/**
+ * The trusted workflows and the reusable workflows of this repository they call, read from the base branch one
+ * `get-file` at a time, breadth first; the reads come back in the order they were asked for, so the n-th result is the
+ * n-th file of the walk. Every file is read (and its calls followed) before any is judged, since a reusable workflow's
+ * `runs-on` may take its value from the inputs every caller passes; a trusted workflow run by its own event is judged
+ * with no inputs.
+ */
+function walkWorkflows(evidence: readonly EvidenceRecord[], p: PullSnapshot, start: string[], stale: Stale, refs: string[]): Walk {
+  if (start.length > MAX_WORKFLOW_FILES) return { kind: "problem", unread: false, reason: `the waiting runs use more than ${MAX_WORKFLOW_FILES} workflow files, which are not all read` };
+  const reads = jobResults(evidence, GET_FILE.id, APPROVE_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record)));
+  const queue = start.map((path) => ({ path, depth: 1 }));
+  const seen = new Set(start);
+  const parsed: Array<Extract<ParsedWorkflow, { ok: true }>> = [];
+  for (let n = 0; n < queue.length; n += 1) {
+    const { path, depth } = queue[n]!;
+    const r = reads[n];
+    if (r === undefined) return { kind: "job", path };
+    refs.push(r.record.ref);
+    if (r.failure !== undefined) return { kind: "problem", unread: true, reason: `${path} could not be read from ${p.baseRef} (${clipped(r.failure)})` };
+    const item = r.github?.item as { found?: unknown; path?: unknown; text?: unknown; reason?: unknown } | undefined;
+    if (item?.path !== path) return { kind: "problem", unread: true, reason: `the read of ${path} from ${p.baseRef} answered for ${String(item?.path ?? "nothing")}` };
+    if (item.found !== true || typeof item.text !== "string") return { kind: "problem", unread: false, reason: `${path} is not a workflow file on ${p.baseRef} (${String(item.reason ?? "not found")}), so where it runs is not provable` };
+    const reading = parseWorkflow(path, item.text);
+    if (!reading.ok) return { kind: "problem", unread: false, reason: reading.reason };
+    parsed.push(reading);
+    for (const call of reading.calls) {
+      // The depth bound holds on every call chain, also one reaching a file read already by a shorter chain.
+      if (depth + 1 > MAX_WORKFLOW_DEPTH) return { kind: "problem", unread: false, reason: `${path} calls ${call.path}, nested deeper than ${MAX_WORKFLOW_DEPTH} levels, which is not followed` };
+      if (seen.has(call.path)) continue;
+      if (seen.size >= MAX_WORKFLOW_FILES) return { kind: "problem", unread: false, reason: `the trusted workflows call more than ${MAX_WORKFLOW_FILES} workflow files, which are not all read` };
+      seen.add(call.path);
+      queue.push({ path: call.path, depth: depth + 1 });
+    }
+  }
+  const scripts: string[] = [];
+  const localActions: string[] = [];
+  for (const wf of parsed) {
+    const callers: YamlMap[] = parsed.flatMap((caller) => caller.calls.filter((c) => c.path === wf.path).map((c) => c.with));
+    if (start.includes(wf.path)) callers.push(Object.create(null) as YamlMap);
+    const judged = judgeWorkflow(wf, callers);
+    if (!judged.ok) return { kind: "problem", unread: false, reason: judged.reason };
+    scripts.push(...judged.scripts);
+    localActions.push(...judged.localActions);
+  }
+  return { kind: "done", scripts, localActions };
 }
 
 // ---------------------------------------------------------------------------
