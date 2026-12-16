@@ -6,7 +6,7 @@ export {
   REQUIREMENT_APPROVED, REQUIREMENT_CHECKED, REQUIREMENT_DESCRIBED, REQUIREMENT_HELD, REQUIREMENT_INSPECTED, REQUIREMENT_INTEGRATED, REQUIREMENT_PUSHED, REQUIREMENT_UPDATED,
 } from "./constants.js";
 export { approving, branchState, closingIssue, describing, holdComment, holding, holdMarker, updating, type Approving, type NextJob } from "./contributor.js";
-export { diffProblem, HOSTED_LABEL, MAX_WORKFLOW_DEPTH, MAX_WORKFLOW_FILES, readWorkflow, runnerProblem, underPath, type WorkflowReading } from "./trust.js";
+export { diffProblem, HOSTED_LABEL, judgeWorkflow, matrixValues, MAX_MATRIX_COMBINATIONS, MAX_WORKFLOW_DEPTH, MAX_WORKFLOW_FILES, parseWorkflow, readWorkflow, runnerProblem, runsOnProblem, underPath, type ParsedWorkflow, type WorkflowCall, type WorkflowReading } from "./trust.js";
 export { parseYaml, YamlError, type YamlMap, type YamlValue } from "./yaml.js";
 export { advanceMaintain, createGraph, definitionFor, INSPECT_CONTRACT } from "./graph.js";
 export { loopCandidates } from "./loop.js";

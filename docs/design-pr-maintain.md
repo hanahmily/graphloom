@@ -738,14 +738,15 @@ first condition that failed and the run or workflow it failed on:
    workflow path is in the profile's `ci.trustedWorkflows`; a run of any other
    workflow is not approved. Each such workflow file is read from the **base** branch
    (`get-file` at the pull request's base ref) and every job either runs on a literal
-   GitHub-hosted label, or calls a reusable workflow of this repository
+   GitHub-hosted label (or a matrix or inputs expression that provably resolves to one,
+   below), or calls a reusable workflow of this repository
    (`uses: ./.github/workflows/<file>`), which is read from the base branch and judged
    the same way, recursively, at most 4 levels deep on every call chain and 32 files in
   all. Since a waiting run runs the workflow as its event found it, not as the base has
   it now, nothing under the base's `.github/` may have changed since the oldest pending
   run was created. No
-   `self-hosted` label and no runner group; a `runs-on` that is an expression (a matrix
-   value included) is not provable and holds; a job that calls a reusable workflow of
+   `self-hosted` label and no runner group; any other expression in `runs-on` (a matrix
+   that is not fully literal included) is not provable and holds; a job that calls a reusable workflow of
    another repository (or one named by an expression) fails. For a `pull_request` run
    GitHub actually runs the workflow from the merge ref, not the base branch: the two
    are the same only because condition 4 bans `.github/**`.
@@ -779,6 +780,25 @@ no branch write (§13.2).
   the list, so they hold. The check is on labels: a self-hosted runner an organization
   gave a GitHub-hosted label's name would not be told apart, which condition 1's
   statement covers.
+- **Matrix and inputs expressions (condition 3).** A `runs-on` that is exactly
+  `${{ matrix.<key> }}`, `${{ matrix.<key>.<field> }}` or either with `|| '<label>'` is
+  resolved against the job's `strategy.matrix` as the base-branch file has it, only when
+  the matrix is fully literal: every key a literal list, `include` and `exclude` lists of
+  literal mappings, no expression anywhere. The combinations are GitHub's: the product of
+  the keys' lists, less every combination an `exclude` entry matches (exclude only
+  removes), then each `include` entry merged into every combination whose original values
+  it does not change, or added as a combination of its own when it fits none (with no
+  original keys, each entry is one combination); each include entry's own value counts
+  too, so where an entry lands can only add values. Every value `runs-on` can take must
+  be an allowed label; where a combination lacks the key (or it is empty) the `||`
+  fallback applies, which must itself be allowed, and with no fallback the job holds. A
+  matrix from `fromJSON(...)` or another expression, a `needs`/outputs-derived matrix, an
+  expression inside a `runs-on` list or mapping, and any other expression form hold. A
+  reusable workflow's `runs-on: ${{ inputs.<name> }}` (with or without a fallback) is
+  resolved against every caller's `with:`: each must pass a literal allowed label, or
+  omit it with an allowed fallback; a caller passing an expression holds, and a trusted
+  workflow run by its own event has no inputs. All files are read before any is judged,
+  so every caller is known. At most 256 combinations per job are resolved.
 - **Reading the workflow file.** A small YAML reader in the plugin (`src/yaml.ts`, no
   dependency) reads the subset workflows use (block mappings and sequences, plain,
   quoted and block scalars, flow collections, comments) and **refuses** anything else
@@ -838,8 +858,10 @@ listed; it is judged with its caller. Condition 4 reads the issue-fix profile's
 
 **Tests.** `test/approve.test.ts` in the plugin drives Approve through each condition
 failing alone (a `pull_request_target` or other event, an untrusted workflow, a
-self-hosted runner, a runner group, an expression or matrix `runs-on`, a remote reusable
-workflow, a too-deep local one, a `.github/` or protected change, a scripted file, a moved
+self-hosted runner, a runner group, an unresolvable expression `runs-on`, a matrix
+`runs-on` in every form (include-added combinations, exclude, `||` fallback, nested keys,
+`fromJSON` and other non-literal matrices held), an inputs `runs-on` and its callers, a
+remote reusable workflow, a too-deep local one, a `.github/` or protected change, a scripted file, a moved
 head, a base whose `.github/` changed since the run was created, a run list GitHub
 capped, a root or escaping local action, a script path split by an escaped line break)
 and all holding, and the approvals' outcomes (superseded, refused, unknown twice, no

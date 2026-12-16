@@ -192,8 +192,9 @@ describe("Approve: each condition failing alone holds, naming it, and approves n
       ["jobs:\n  a:\n    runs-on: self-hosted\n", /self-hosted/],
       ["jobs:\n  a:\n    runs-on: [self-hosted, linux]\n", /self-hosted/],
       ["jobs:\n  a:\n    runs-on:\n      group: big\n", /runner group/],
-      ["jobs:\n  a:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n", /expression/],
-      ["jobs:\n  a:\n    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}\n", /expression/],
+      ["jobs:\n  a:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}\n", /matrix is not a literal mapping/],
+      ["jobs:\n  a:\n    runs-on: ${{ github.event.inputs.runner }}\n", /expression GraphLoom does not resolve/],
+      ["jobs:\n  a:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [ubuntu-latest, self-hosted]\n", /can be "self-hosted"/],
       ["jobs:\n  a:\n    runs-on: ubuntu-24.04-16core\n", /not a GitHub-hosted runner label/],
       ["jobs:\n  a:\n    steps: []\n", /names no runs-on/],
       ["jobs:\n  a:\n    uses: octo/shared/.github/workflows/build.yml@v1\n", /not a workflow of this repository/],
@@ -207,6 +208,50 @@ describe("Approve: each condition failing alone holds, naming it, and approves n
       expect(h.reason, text).toMatch(/approval condition 3 fails/);
       expect(h.reason, text).toMatch(why);
     }
+  });
+
+  it("(3) a runs-on of exactly a matrix expression is resolved against the base file's literal matrix: every combination, include-added ones, exclude, || fallback", () => {
+    const job = (runsOn: string, matrix: string) => `jobs:\n  a:\n    runs-on: ${runsOn}\n    strategy:\n      matrix:\n${matrix}`;
+    const approved = (text: string) => expect(drive(world({ workflows: { [CI]: text } })).state, text).toMatchObject({ kind: "done", outcome: "approved" });
+    const holds = (text: string, why: RegExp) => {
+      const r = drive(world({ workflows: { [CI]: text } }));
+      expect(r.state, text).toMatchObject({ kind: "hold", hold: { id: "approval-runner" } });
+      expect((r.state as { reason: string }).reason, text).toMatch(why);
+      expect(approvals(r.jobs)).toHaveLength(0);
+    };
+    // A key with a literal list; include entries that only add keys; a nested path.
+    approved(job("${{ matrix.os }}", "        os: [ubuntu-24.04, macos-latest, windows-latest]\n        go: ['1.25', '1.26']\n"));
+    approved(job("${{ matrix.os }}", "        include:\n          - os: ubuntu-24.04\n            container: true\n          - os: macos-latest\n"));
+    approved(job("${{ matrix.test.runner }}", "        test:\n          - name: a\n            runner: ubuntu-24.04\n          - name: b\n            runner: ubuntu-24.04-arm\n"));
+    // An include entry that fits no combination adds one: its label counts.
+    holds(job("${{ matrix.os }}", "        os: [ubuntu-latest]\n        arch: [x64]\n        include:\n          - os: self-hosted\n            arch: arm\n"), /can be "self-hosted"/);
+    // An include entry that fits adds a key every fitting combination takes; a combination it misses lacks it.
+    holds(job("${{ matrix.runner }}", "        os: [linux, mac]\n        include:\n          - os: linux\n            runner: ubuntu-latest\n"), /no value in some matrix combination and no fallback/);
+    approved(job("${{ matrix.runner || 'ubuntu-latest' }}", "        os: [linux, mac]\n        include:\n          - os: linux\n            runner: ubuntu-24.04-arm\n"));
+    // exclude only removes: the excluded self-hosted combination is gone.
+    approved(job("${{ matrix.os }}", "        os: [ubuntu-latest, self-hosted]\n        exclude:\n          - os: self-hosted\n"));
+    // The e2e.yml form: a nested key some entries lack, with an allowed fallback; a fallback that is not allowed holds.
+    approved(job("${{ matrix.test.runs-on || 'ubuntu-24.04' }}", "        test:\n          - name: Storage\n          - name: Cluster\n            runs-on: ubuntu-24.04\n"));
+    holds(job("${{ matrix.test.runs-on || 'self-hosted' }}", "        test:\n          - name: Storage\n"), /fallback of runs-on/);
+    holds(job("${{ matrix.test.runs-on || 'ubuntu-24.04' }}", "        test:\n          - name: Big\n            runs-on: ubuntu-24.04-16core\n"), /can be "ubuntu-24.04-16core"/);
+    // Not fully literal: fromJSON, an expression inside the matrix, no matrix, an expression in an array, other forms.
+    holds(job("${{ matrix.os }}", "        os: ${{ fromJSON(inputs.oses) }}\n"), /not fully literal/);
+    holds(job("${{ matrix.os }}", "        os: [ubuntu-latest, '${{ inputs.os }}']\n"), /not fully literal/);
+    holds("jobs:\n  a:\n    runs-on: ${{ matrix.os }}\n", /matrix is not a literal mapping/);
+    holds(job("[\"${{ matrix.os }}\"]", "        os: [ubuntu-latest]\n"), /expression/);
+    holds(job("${{ matrix.os == 'a' && 'ubuntu-latest' || 'macos-latest' }}", "        os: [a]\n"), /does not resolve/);
+    holds("jobs:\n  a:\n    runs-on:\n      group: ${{ matrix.g }}\n", /runner group/);
+  });
+
+  it("(3) a reusable workflow's runs-on from inputs resolves only when every caller passes a literal allowed label (or the fallback applies)", () => {
+    const callee = "on:\n  workflow_call:\n    inputs:\n      runner:\n        type: string\njobs:\n  t:\n    runs-on: ${{ inputs.runner }}\n";
+    const caller = (...withs: string[]) => `jobs:\n${withs.map((w, i) => `  c${i}:\n    uses: ./.github/workflows/reusable.yml\n${w}`).join("")}`;
+    const run = (callerText: string, calleeText = callee) => drive(world({ workflows: { [CI]: callerText, ".github/workflows/reusable.yml": calleeText } })).state;
+    expect(run(caller("    with:\n      runner: ubuntu-24.04\n", "    with:\n      runner: macos-15\n"))).toMatchObject({ kind: "done", outcome: "approved" });
+    expect(run(caller("    with:\n      runner: ubuntu-24.04\n", "    with:\n      runner: self-hosted\n"))).toMatchObject({ kind: "hold", reason: expect.stringContaining('can be "self-hosted"') });
+    expect(run(caller("    with:\n      runner: ${{ matrix.os }}\n"))).toMatchObject({ kind: "hold", reason: expect.stringContaining("an expression") });
+    expect(run(caller("    with:\n      other: x\n"))).toMatchObject({ kind: "hold", reason: expect.stringContaining("no value in some caller") });
+    expect(run(caller("    with:\n      other: x\n"), callee.replace("${{ inputs.runner }}", "${{ inputs.runner || 'ubuntu-latest' }}"))).toMatchObject({ kind: "done", outcome: "approved" });
   });
 
   it("(3) a local reusable workflow is judged the same way, recursively, bounded in depth; a missing or unreadable workflow file holds", () => {

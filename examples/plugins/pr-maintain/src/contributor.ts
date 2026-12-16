@@ -47,7 +47,8 @@ import {
 import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
 import { kindLabels, type Profile } from "./profile.js";
-import { diffProblem, MAX_WORKFLOW_DEPTH, MAX_WORKFLOW_FILES, readWorkflow } from "./trust.js";
+import { diffProblem, judgeWorkflow, MAX_WORKFLOW_DEPTH, MAX_WORKFLOW_FILES, parseWorkflow, type ParsedWorkflow } from "./trust.js";
+import type { YamlMap } from "./yaml.js";
 
 /** Whether a recorded failure predates the operator's latest resume, so the step runs again (validators: never). */
 export type Stale = (record: EvidenceRecord) => boolean;
@@ -486,16 +487,17 @@ type Walk =
 
 /**
  * The trusted workflows and the reusable workflows of this repository they call, read from the base branch one
- * `get-file` at a time, breadth first, each judged by `readWorkflow`. The reads come back in the order they were asked
- * for, so the n-th result is the n-th file of the walk.
+ * `get-file` at a time, breadth first; the reads come back in the order they were asked for, so the n-th result is the
+ * n-th file of the walk. Every file is read (and its calls followed) before any is judged, since a reusable workflow's
+ * `runs-on` may take its value from the inputs every caller passes; a trusted workflow run by its own event is judged
+ * with no inputs.
  */
 function walkWorkflows(evidence: readonly EvidenceRecord[], p: PullSnapshot, start: string[], stale: Stale, refs: string[]): Walk {
-  const reads = jobResults(evidence, GET_FILE.id, APPROVE_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record)));
   if (start.length > MAX_WORKFLOW_FILES) return { kind: "problem", unread: false, reason: `the waiting runs use more than ${MAX_WORKFLOW_FILES} workflow files, which are not all read` };
+  const reads = jobResults(evidence, GET_FILE.id, APPROVE_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record)));
   const queue = start.map((path) => ({ path, depth: 1 }));
   const seen = new Set(start);
-  const scripts: string[] = [];
-  const localActions: string[] = [];
+  const parsed: Array<Extract<ParsedWorkflow, { ok: true }>> = [];
   for (let n = 0; n < queue.length; n += 1) {
     const { path, depth } = queue[n]!;
     const r = reads[n];
@@ -505,18 +507,27 @@ function walkWorkflows(evidence: readonly EvidenceRecord[], p: PullSnapshot, sta
     const item = r.github?.item as { found?: unknown; path?: unknown; text?: unknown; reason?: unknown } | undefined;
     if (item?.path !== path) return { kind: "problem", unread: true, reason: `the read of ${path} from ${p.baseRef} answered for ${String(item?.path ?? "nothing")}` };
     if (item.found !== true || typeof item.text !== "string") return { kind: "problem", unread: false, reason: `${path} is not a workflow file on ${p.baseRef} (${String(item.reason ?? "not found")}), so where it runs is not provable` };
-    const reading = readWorkflow(path, item.text);
+    const reading = parseWorkflow(path, item.text);
     if (!reading.ok) return { kind: "problem", unread: false, reason: reading.reason };
-    scripts.push(...reading.scripts);
-    localActions.push(...reading.localActions);
+    parsed.push(reading);
     for (const call of reading.calls) {
       // The depth bound holds on every call chain, also one reaching a file read already by a shorter chain.
-      if (depth + 1 > MAX_WORKFLOW_DEPTH) return { kind: "problem", unread: false, reason: `${path} calls ${call}, nested deeper than ${MAX_WORKFLOW_DEPTH} levels, which is not followed` };
-      if (seen.has(call)) continue;
+      if (depth + 1 > MAX_WORKFLOW_DEPTH) return { kind: "problem", unread: false, reason: `${path} calls ${call.path}, nested deeper than ${MAX_WORKFLOW_DEPTH} levels, which is not followed` };
+      if (seen.has(call.path)) continue;
       if (seen.size >= MAX_WORKFLOW_FILES) return { kind: "problem", unread: false, reason: `the trusted workflows call more than ${MAX_WORKFLOW_FILES} workflow files, which are not all read` };
-      seen.add(call);
-      queue.push({ path: call, depth: depth + 1 });
+      seen.add(call.path);
+      queue.push({ path: call.path, depth: depth + 1 });
     }
+  }
+  const scripts: string[] = [];
+  const localActions: string[] = [];
+  for (const wf of parsed) {
+    const callers: YamlMap[] = parsed.flatMap((caller) => caller.calls.filter((c) => c.path === wf.path).map((c) => c.with));
+    if (start.includes(wf.path)) callers.push(Object.create(null) as YamlMap);
+    const judged = judgeWorkflow(wf, callers);
+    if (!judged.ok) return { kind: "problem", unread: false, reason: judged.reason };
+    scripts.push(...judged.scripts);
+    localActions.push(...judged.localActions);
   }
   return { kind: "done", scripts, localActions };
 }

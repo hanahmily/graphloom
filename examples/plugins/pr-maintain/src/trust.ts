@@ -8,11 +8,13 @@
  * Condition 3, "provably on GitHub-hosted runners", as code: the workflow file (read from the base branch) parses
  * (yaml.ts refuses what it does not read), has jobs, and every job either runs on a literal GitHub-hosted label
  * (`HOSTED_LABEL`) or calls a reusable workflow of this repository (`./.github/workflows/<file>`), which is read and
- * judged the same way. An expression (a matrix value included) is not provable; `self-hosted`, any other label, a runner
- * group and a reusable workflow from another repository fail.
+ * judged the same way. A `runs-on` that is exactly `${{ matrix.<path> }}` (optionally `|| '<label>'`) is resolved
+ * against the job's fully literal matrix, every combination GitHub would produce; `${{ inputs.<name> }}` in a reusable
+ * workflow against every caller's literal `with:`. Any other expression is not provable; `self-hosted`, any other
+ * label, a runner group and a reusable workflow from another repository fail.
  */
 import { globToRegExp } from "./kit/metrics/generated.js";
-import { isMap, parseYaml, YamlError, type YamlValue } from "./yaml.js";
+import { isMap, parseYaml, YamlError, type YamlMap, type YamlValue } from "./yaml.js";
 
 /**
  * The GitHub-hosted runner labels the policy accepts, case-insensitively: `ubuntu-latest`, `ubuntu-NN.NN` and their
@@ -41,23 +43,35 @@ export type WorkflowReading =
     }
   | { ok: false; reason: string };
 
+/** A job's call of a reusable workflow of this repository, with the inputs it passes (`with:`). */
+export interface WorkflowCall {
+  job: string;
+  path: string;
+  with: YamlMap;
+}
+
+/** A workflow file parsed, with its calls: the first phase of judging it (the calls are followed before any is judged). */
+export type ParsedWorkflow = { ok: true; path: string; jobs: YamlMap; calls: WorkflowCall[] } | { ok: false; reason: string };
+
 const isExpression = (s: string): boolean => s.includes("${{");
 
-/** Why a job's `runs-on` is not provably GitHub-hosted; undefined when it is. */
+/** Why one literal label is not provably GitHub-hosted; undefined when it is. */
+function labelProblem(v: YamlValue | undefined): string | undefined {
+  if (typeof v !== "string") return `a runs-on entry that is not a label is not provable`;
+  if (isExpression(v)) return `runs-on ${JSON.stringify(v)} is an expression, so where it runs is not provable`;
+  if (v.trim().toLowerCase() === "self-hosted") return "it runs on a self-hosted runner";
+  if (!HOSTED_LABEL.test(v.trim())) return `runs-on ${JSON.stringify(v)} is not a GitHub-hosted runner label`;
+  return undefined;
+}
+
+/** Why a job's literal `runs-on` is not provably GitHub-hosted; undefined when it is. An expression is not provable here. */
 export function runnerProblem(value: YamlValue | undefined): string | undefined {
-  const label = (v: YamlValue): string | undefined => {
-    if (typeof v !== "string") return `a runs-on entry that is not a label is not provable`;
-    if (isExpression(v)) return `runs-on ${JSON.stringify(v)} is an expression, so where it runs is not provable`;
-    if (v.trim().toLowerCase() === "self-hosted") return "it runs on a self-hosted runner";
-    if (!HOSTED_LABEL.test(v.trim())) return `runs-on ${JSON.stringify(v)} is not a GitHub-hosted runner label`;
-    return undefined;
-  };
   if (value === undefined || value === null) return "it names no runs-on";
-  if (typeof value === "string") return label(value);
+  if (typeof value === "string") return labelProblem(value);
   if (Array.isArray(value)) {
     if (value.length === 0) return "its runs-on is an empty list";
     for (const v of value) {
-      const problem = label(v);
+      const problem = labelProblem(v);
       if (problem !== undefined) return problem;
     }
     return undefined;
@@ -68,8 +82,115 @@ export function runnerProblem(value: YamlValue | undefined): string | undefined 
   return runnerProblem(value.labels ?? null);
 }
 
-/** One workflow file, judged: what it calls and runs, or the first reason it is not provably on GitHub-hosted runners. */
-export function readWorkflow(path: string, text: string): WorkflowReading {
+/**
+ * The one expression form a `runs-on` may take and still be resolved: exactly `${{ matrix.<path> }}` or
+ * `${{ inputs.<name> }}`, optionally `|| '<literal>'`. Anything else (a function, another context, a comparison) is not.
+ */
+const RUNS_ON_EXPRESSION = /^\$\{\{\s*(matrix|inputs)((?:\.[A-Za-z0-9_-]+)+)\s*(?:\|\|\s*'([^']*)'\s*)?\}\}$/;
+/** Matrix combinations resolved for one job, at most. */
+export const MAX_MATRIX_COMBINATIONS = 256;
+
+const deepEqual = (a: YamlValue | undefined, b: YamlValue | undefined): boolean => JSON.stringify(a) === JSON.stringify(b);
+const literal = (v: YamlValue | undefined): boolean =>
+  v === undefined || v === null ? true : typeof v === "string" ? !isExpression(v) : Array.isArray(v) ? v.every(literal) : Object.values(v).every(literal);
+const at = (v: YamlValue | undefined, parts: readonly string[]): YamlValue | undefined => {
+  let cur = v;
+  for (const part of parts) {
+    if (!isMap(cur) || !Object.prototype.hasOwnProperty.call(cur, part)) return undefined;
+    cur = cur[part];
+  }
+  return cur;
+};
+
+/**
+ * Every value `matrix.<parts>` takes in a job's literal matrix, as GitHub expands it: the product of its keys' lists,
+ * less the `exclude` entries (which only remove), then each `include` entry added to every combination whose original
+ * values it does not change, or as a combination of its own when it fits none (with no original keys, each entry is
+ * one). `undefined` in the list: some combination lacks the value. Every include entry's own value is counted too, so a
+ * subtlety of where an entry lands can only add values, never hide one. A matrix that is not fully literal (an
+ * expression anywhere, `fromJSON(...)`) is not resolved.
+ */
+export function matrixValues(strategy: YamlValue | undefined, parts: readonly string[]): { ok: true; values: Array<YamlValue | undefined> } | { ok: false; reason: string } {
+  const matrix = isMap(strategy) ? strategy.matrix : undefined;
+  if (!isMap(matrix)) return { ok: false, reason: "its matrix is not a literal mapping" };
+  if (!literal(matrix)) return { ok: false, reason: "its matrix is not fully literal (it holds an expression)" };
+  const include = matrix.include ?? [];
+  const exclude = matrix.exclude ?? [];
+  if (!Array.isArray(include) || !include.every(isMap) || !Array.isArray(exclude) || !exclude.every(isMap)) return { ok: false, reason: "its matrix include or exclude is not a list of mappings" };
+  const original = Object.keys(matrix).filter((k) => k !== "include" && k !== "exclude");
+  let combos: YamlMap[] = [];
+  if (original.length > 0) {
+    combos = [Object.create(null) as YamlMap];
+    for (const key of original) {
+      const list = matrix[key];
+      if (!Array.isArray(list) || list.length === 0) return { ok: false, reason: `its matrix key ${key} is not a literal list` };
+      combos = combos.flatMap((c) => list.map((v) => ({ ...c, [key]: v }) as YamlMap));
+      if (combos.length > MAX_MATRIX_COMBINATIONS) return { ok: false, reason: `its matrix has more than ${MAX_MATRIX_COMBINATIONS} combinations` };
+    }
+    combos = combos.filter((c) => !(exclude as YamlMap[]).some((e) => Object.keys(e).every((k) => deepEqual(c[k], e[k]))));
+  }
+  const base = combos.length;
+  for (const entry of include as YamlMap[]) {
+    let fitted = false;
+    if (original.length > 0) {
+      for (let i = 0; i < base; i += 1) {
+        const c = combos[i]!;
+        if (Object.keys(entry).filter((k) => original.includes(k)).every((k) => deepEqual(c[k], entry[k]))) {
+          combos[i] = { ...c, ...entry } as YamlMap;
+          fitted = true;
+        }
+      }
+    }
+    if (!fitted) combos.push({ ...entry } as YamlMap);
+    if (combos.length > MAX_MATRIX_COMBINATIONS) return { ok: false, reason: `its matrix has more than ${MAX_MATRIX_COMBINATIONS} combinations` };
+  }
+  if (combos.length === 0) return { ok: false, reason: "its matrix has no combination" };
+  const values: Array<YamlValue | undefined> = combos.map((c) => at(c, parts));
+  for (const entry of include as YamlMap[]) {
+    const v = at(entry, parts);
+    if (v !== undefined) values.push(v);
+  }
+  return { ok: true, values };
+}
+
+/**
+ * Why a job's `runs-on` is not provably GitHub-hosted, resolving a matrix or inputs expression where it can: every value
+ * it can take (each matrix combination; each caller's literal `with:`, `callers` being every caller's inputs, `{}` for a
+ * run of the workflow itself), or the `||` fallback where that value is missing or empty, must be an allowed label.
+ */
+export function runsOnProblem(job: YamlMap, callers: readonly YamlMap[]): string | undefined {
+  const value = job["runs-on"];
+  if (typeof value !== "string" || !isExpression(value)) return runnerProblem(value);
+  const m = RUNS_ON_EXPRESSION.exec(value.trim());
+  if (m === null) return `runs-on ${JSON.stringify(value)} is an expression GraphLoom does not resolve, so where it runs is not provable`;
+  const [, context, path, fallback] = m as unknown as [string, "matrix" | "inputs", string, string | undefined];
+  const parts = path.slice(1).split(".");
+  if (fallback !== undefined) {
+    const problem = labelProblem(fallback);
+    if (problem !== undefined) return `the fallback of runs-on ${JSON.stringify(value)}: ${problem}`;
+  }
+  let values: Array<YamlValue | undefined>;
+  if (context === "matrix") {
+    const r = matrixValues(job.strategy, parts);
+    if (!r.ok) return `runs-on ${JSON.stringify(value)} cannot be resolved: ${r.reason}, so where it runs is not provable`;
+    values = r.values;
+  } else {
+    if (parts.length !== 1) return `runs-on ${JSON.stringify(value)} is not one input, so where it runs is not provable`;
+    values = callers.map((c) => c[parts[0]!]);
+    const passed = values.find((v) => v !== undefined && v !== null && !literal(v));
+    if (passed !== undefined) return `runs-on ${JSON.stringify(value)}: a caller passes ${JSON.stringify(passed)}, an expression, so where it runs is not provable`;
+  }
+  for (const v of values) {
+    const resolved = v === undefined || v === null || v === "" ? fallback : v;
+    if (resolved === undefined) return `runs-on ${JSON.stringify(value)} has no value in some ${context === "matrix" ? "matrix combination" : "caller"} and no fallback, so where it runs is not provable`;
+    const problem = labelProblem(resolved);
+    if (problem !== undefined) return `runs-on ${JSON.stringify(value)} can be ${JSON.stringify(resolved)}: ${problem}`;
+  }
+  return undefined;
+}
+
+/** Phase one: parse a workflow file and its calls of reusable workflows (a call of another repository's fails here). */
+export function parseWorkflow(path: string, text: string): ParsedWorkflow {
   let doc: YamlValue;
   try {
     doc = parseYaml(text);
@@ -78,21 +199,31 @@ export function readWorkflow(path: string, text: string): WorkflowReading {
     throw err;
   }
   if (!isMap(doc) || !isMap(doc.jobs) || Object.keys(doc.jobs).length === 0) return { ok: false, reason: `${path} has no jobs mapping, so where its jobs run is not provable` };
-  const calls: string[] = [];
-  const scripts: string[] = [];
-  const localActions: string[] = [];
+  const calls: WorkflowCall[] = [];
   for (const [id, job] of Object.entries(doc.jobs)) {
     if (!isMap(job)) return { ok: false, reason: `${path} job ${id} is not a mapping, so where it runs is not provable` };
-    if (job.uses !== undefined) {
-      if (typeof job.uses !== "string") return { ok: false, reason: `${path} job ${id} has a uses: that is not a string` };
-      const local = LOCAL_WORKFLOW.exec(job.uses.trim());
-      if (local !== null) calls.push(local[1]!);
-      else if (isExpression(job.uses)) return { ok: false, reason: `${path} job ${id} calls a reusable workflow named by an expression (${job.uses}), so it is not provable` };
-      else return { ok: false, reason: `${path} job ${id} calls the reusable workflow ${job.uses}, which is not a workflow of this repository` };
-      if (job["runs-on"] !== undefined) return { ok: false, reason: `${path} job ${id} has both uses: and runs-on:, which is not provable` };
-      continue;
+    if (job.uses === undefined) continue;
+    if (typeof job.uses !== "string") return { ok: false, reason: `${path} job ${id} has a uses: that is not a string` };
+    const local = LOCAL_WORKFLOW.exec(job.uses.trim());
+    if (local === null) {
+      if (isExpression(job.uses)) return { ok: false, reason: `${path} job ${id} calls a reusable workflow named by an expression (${job.uses}), so it is not provable` };
+      return { ok: false, reason: `${path} job ${id} calls the reusable workflow ${job.uses}, which is not a workflow of this repository` };
     }
-    const problem = runnerProblem(job["runs-on"]);
+    if (job["runs-on"] !== undefined) return { ok: false, reason: `${path} job ${id} has both uses: and runs-on:, which is not provable` };
+    if (job.with !== undefined && job.with !== null && !isMap(job.with)) return { ok: false, reason: `${path} job ${id} passes a with: that is not a mapping` };
+    calls.push({ job: id, path: local[1]!, with: isMap(job.with) ? job.with : (Object.create(null) as YamlMap) });
+  }
+  return { ok: true, path, jobs: doc.jobs, calls };
+}
+
+/** Phase two: judge every job's runner, with the inputs every caller passes; collect the scripts and local actions. */
+export function judgeWorkflow(parsed: Extract<ParsedWorkflow, { ok: true }>, callers: readonly YamlMap[]): WorkflowReading {
+  const { path } = parsed;
+  const scripts: string[] = [];
+  const localActions: string[] = [];
+  for (const [id, job] of Object.entries(parsed.jobs) as Array<[string, YamlMap]>) {
+    if (job.uses !== undefined) continue;
+    const problem = runsOnProblem(job, callers);
     if (problem !== undefined) return { ok: false, reason: `${path} job ${id}: ${problem}` };
     if (job.steps !== undefined && job.steps !== null) {
       if (!Array.isArray(job.steps)) return { ok: false, reason: `${path} job ${id} has steps that are not a list` };
@@ -107,7 +238,13 @@ export function readWorkflow(path: string, text: string): WorkflowReading {
       }
     }
   }
-  return { ok: true, calls, scripts, localActions };
+  return { ok: true, calls: parsed.calls.map((c) => c.path), scripts, localActions };
+}
+
+/** One workflow file, both phases: what it calls and runs, or the first reason it is not provably on GitHub-hosted runners. */
+export function readWorkflow(path: string, text: string, callers: readonly YamlMap[] = [Object.create(null) as YamlMap]): WorkflowReading {
+  const parsed = parseWorkflow(path, text);
+  return parsed.ok ? judgeWorkflow(parsed, callers) : parsed;
 }
 
 /** A `./…` path, normalized (`.` and `..` resolved, no trailing `/`); "" is the repository's root; undefined when it leaves it. */
