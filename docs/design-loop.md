@@ -519,7 +519,10 @@ decisions made:
    (the hub's own intake, as `hub submit` does), the hub's own `submit` in process
    with the key `loop:<name>:<subject>:<generation>` and the candidate's key as the
    submission's subject (through the same retention guard as the submit route),
-   then `started(key, runId)`. The subject lock is asked again just before the
+   then `started(key, runId)`. The submission's plugin source (`pluginLink`) is
+   the loop's own link `<loop dir>/plugins/<graph>`, unresolved, while its pin is
+   the bundle the tick checked: an explicit `hub resume --update-plugin` of the run
+   follows the loop's link to the plugin it names then ([hub §4.2](design-run-hub.md#42-moving-a-run-to-a-newer-plugin)). The subject lock is asked again just before the
    intent, and a submit the hub refuses for the lock (a submission took the subject
    since the decision) leaves nothing to recover: the intent is abandoned and the
    candidate reported `held by <submission> (<state>)`, not a failure. Any other
@@ -865,7 +868,13 @@ missing`, and the evaluator is not asked in either case. The one exception is a
 version-only change, below. Pinning
 stays where it is: at acceptance, the hub resolves the link and pins that
 bundle's digest into the submission ([hub §4.2](design-run-hub.md#42-moving-a-run-to-a-newer-plugin)).
-So a loop is a producer of ordinary submissions, each pinned on its own.
+So a loop is a producer of ordinary submissions, each pinned on its own. Each
+records the loop's link as its plugin source, so a run a loop started moves to a
+newer plugin the way a hand-submitted one does: a new install changes no run,
+and `hub resume <s> --update-plugin` follows the loop's link to the bundle it
+names then, under the core's plugin-update rules. That resume does not consult
+the loop's captured digests; they gate the loop's next starts, not a run already
+started.
 
 **Version-only changes.** A local snapshot bumps every component's version in
 lockstep (release design §3), which changes every bundle's manifest even when its

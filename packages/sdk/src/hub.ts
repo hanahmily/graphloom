@@ -234,8 +234,9 @@ export interface HubInput {
   bundlePath: string;
   bundleDigest: string;
   /**
-   * The operator's task's plugin link, unresolved (`<task dir>/plugins/<graph>`).
-   * A hub `--update-plugin` re-resolves it; absent on older submissions, which derive it from `taskPath`.
+   * The run's plugin source, unresolved: the operator's task's plugin link (`<task dir>/plugins/<graph>`), or for a
+   * loop's start the loop's own link (`<loop dir>/plugins/<graph>`). A hub `--update-plugin` re-resolves it; absent on
+   * older submissions, which derive it from `taskPath` (docs/design-run-hub.md §4.2).
    */
   pluginLink?: string;
   runtimePath: string;

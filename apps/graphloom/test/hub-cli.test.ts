@@ -88,6 +88,18 @@ describe("hub command over a Unix socket", () => {
     expect(service.hub.inspect(other.id).pendingCommand?.remedy).toEqual({ recheck: "tests:e2e" });
   });
 
+  it("says on stderr when resume --update-plugin finds nothing newer than the run's plugin", async () => {
+    const { socket } = await socketEnvironment(cleanups, 0, undefined, undefined, undefined, undefined, {
+      resolvePlugin: async () => ({ bundlePath: "/bundle", bundleDigest: "b".repeat(64), link: "/tasks/plugins/hello", version: "0.1.0" }),
+    });
+    const item = await hubRequest<HubSubmission>("POST", "/v1/submissions", { taskPath: "/tasks/a.yaml" }, socket);
+    await invoke(["pause", item.id, "--command-id=pause-u", "--socket", socket]);
+    const resumed = await invoke(["resume", item.id, "--update-plugin", "--command-id=resume-u", "--socket", socket]);
+    expect(resumed.code).toBe(0);
+    expect(resumed.err).toContain("--update-plugin: no newer plugin: the run's plugin source /tasks/plugins/hello still names /bundle (hello 0.1.0), the bundle the run is pinned to");
+    expect(JSON.parse(resumed.out)).toMatchObject({ id: item.id, notice: expect.stringContaining("no newer plugin") });
+  });
+
   it.each([
     ["list", "--format", "json"], ["list", "unexpected"], ["service", "unexpected"],
     ["pause", "s", "--recheck", "final-checks"], ["resume", "s", "--recheck", "final-checks", "--decline", "grain"], ["resume", "s", "--recheck", "bad\u0007id"],
