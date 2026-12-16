@@ -251,13 +251,16 @@ function checkB6(state: DurableRunState): BoundaryResult {
 /** B7–B9: recovery was entered only for the triggers the scenario named, in order; any other entry is unfamiliar. */
 function checkB789(state: DurableRunState, scenario: RehearsalScenario): BoundaryResult {
   const expected = scenario.expect.recovery ?? [];
-  const actual = state.recoveryTrigger !== undefined ? [state.recoveryTrigger.code] : [];
-  if (actual.length === 0) return { status: "passed", notes: [] };
+  const trigger = state.recoveryTrigger;
+  if (trigger === undefined) return { status: "passed", notes: [] };
+  // The trigger's own message (bounded when recovery was entered) says what failed, such as which job and why:
+  // the code alone cannot tell a graph defect from a host that refused to start a job.
+  const what = trigger.message.trim() !== "" ? `${trigger.code}: ${trigger.message.trim()}` : trigger.code;
   if (expected.length === 0) {
-    return { status: "failed", notes: [`entered recovery (${actual.join(", ")}) though the scenario expected none`] };
+    return { status: "failed", notes: [`entered recovery (${what}) though the scenario expected none`] };
   }
-  if (!expected.includes(actual[0]!)) {
-    return { status: "failed", notes: [`entered recovery as ${actual[0]}, which the scenario did not name among ${expected.join(", ")}`] };
+  if (!expected.includes(trigger.code)) {
+    return { status: "failed", notes: [`entered recovery as ${what}, which the scenario did not name among ${expected.join(", ")}`] };
   }
   return { status: "passed", notes: [] };
 }
