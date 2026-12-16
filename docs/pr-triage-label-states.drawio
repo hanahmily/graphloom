@@ -1,0 +1,86 @@
+<mxGraphModel adaptiveColors="auto">
+  <root>
+    <mxCell id="0"/>
+    <mxCell id="1" parent="0"/>
+    <mxCell id="title" value="PR label state machine: a label says whose turn it is, or which stage runs next" style="text;html=1;fontStyle=1;fontSize=16;align=left;" vertex="1" parent="1">
+      <mxGeometry x="40" y="8" width="760" height="30" as="geometry"/>
+    </mxCell>
+    <mxCell id="opened" value="PR opened&lt;br&gt;(no gl: label, author is not the maintainer)&lt;br&gt;pr-maintain first: branch current, CI approved, kind labels, milestone" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontStyle=1;" vertex="1" parent="1">
+      <mxGeometry x="40" y="295" width="150" height="60" as="geometry"/>
+    </mxCell>
+    <mxCell id="design" value="gl:design-review&lt;br&gt;(next: pr-design-review)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontStyle=1;" vertex="1" parent="1">
+      <mxGeometry x="300" y="140" width="150" height="50" as="geometry"/>
+    </mxCell>
+    <mxCell id="ready" value="gl:review-ready&lt;br&gt;(next: pr-review)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontStyle=1;" vertex="1" parent="1">
+      <mxGeometry x="300" y="460" width="150" height="50" as="geometry"/>
+    </mxCell>
+    <mxCell id="needs" value="gl:needs-maintainer&lt;br&gt;(your decision)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontStyle=1;" vertex="1" parent="1">
+      <mxGeometry x="640" y="40" width="170" height="50" as="geometry"/>
+    </mxCell>
+    <mxCell id="awaiting" value="gl:awaiting-author&lt;br&gt;(contributor answers)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontStyle=1;" vertex="1" parent="1">
+      <mxGeometry x="640" y="300" width="170" height="60" as="geometry"/>
+    </mxCell>
+    <mxCell id="passed" value="gl:review-passed&lt;br&gt;(only your merge decision left)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontStyle=1;" vertex="1" parent="1">
+      <mxGeometry x="640" y="540" width="170" height="60" as="geometry"/>
+    </mxCell>
+    <mxCell id="decision" value="contributor re-requests&lt;br&gt;review and the head&lt;br&gt;changed?" style="rhombus;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;" vertex="1" parent="1">
+      <mxGeometry x="920" y="290" width="190" height="100" as="geometry"/>
+    </mxCell>
+    <mxCell id="e1" value="pr-triage: feature label" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=1;exitY=0.3;entryX=0;entryY=0.5;labelBackgroundColor=default;" edge="1" parent="1" source="opened" target="design">
+      <mxGeometry relative="1" as="geometry"/>
+    </mxCell>
+    <mxCell id="e2" value="pr-triage: fix label" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=1;exitY=0.7;entryX=0;entryY=0.5;labelBackgroundColor=default;" edge="1" parent="1" source="opened" target="ready">
+      <mxGeometry relative="1" as="geometry"/>
+    </mxCell>
+    <mxCell id="e3" value="pr-triage: documents only. pr-maintain: protected paths, untrusted CI, unresolved conflict" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=0.5;exitY=0;entryX=0;entryY=0.5;labelBackgroundColor=default;" edge="1" parent="1" source="opened" target="needs">
+      <mxGeometry relative="1" as="geometry">
+        <Array as="points">
+          <mxPoint x="115" y="65"/>
+        </Array>
+      </mxGeometry>
+    </mxCell>
+    <mxCell id="e3b" value="pr-triage: red CI (exit: new head or recovered CI)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=1;exitY=0.5;entryX=0;entryY=0.5;labelBackgroundColor=default;verticalAlign=bottom;" edge="1" parent="1" source="opened" target="awaiting">
+      <mxGeometry relative="1" as="geometry"/>
+    </mxCell>
+    <mxCell id="e4" value="pr-design-review: clean" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=0.5;exitY=1;entryX=0.5;entryY=0;labelBackgroundColor=default;" edge="1" parent="1" source="design" target="ready">
+      <mxGeometry relative="1" as="geometry"/>
+    </mxCell>
+    <mxCell id="e5" value="pr-design-review: open questions" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=1;exitY=0.8;entryX=0.5;entryY=0;labelBackgroundColor=default;" edge="1" parent="1" source="design" target="awaiting">
+      <mxGeometry relative="1" as="geometry"/>
+    </mxCell>
+    <mxCell id="e5b" value="pr-design-review: N1 open (is it necessary?)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=1;exitY=0.2;entryX=0.5;entryY=1;labelBackgroundColor=default;" edge="1" parent="1" source="design" target="needs">
+      <mxGeometry relative="1" as="geometry"/>
+    </mxCell>
+    <mxCell id="e6" value="pr-review: clean" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=1;exitY=0.75;entryX=0;entryY=0.5;labelBackgroundColor=default;" edge="1" parent="1" source="ready" target="passed">
+      <mxGeometry relative="1" as="geometry"/>
+    </mxCell>
+    <mxCell id="e7" value="pr-review: findings" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=1;exitY=0.25;entryX=0.5;entryY=1;labelBackgroundColor=default;" edge="1" parent="1" source="ready" target="awaiting">
+      <mxGeometry relative="1" as="geometry"/>
+    </mxCell>
+    <mxCell id="e8" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="awaiting" target="decision">
+      <mxGeometry relative="1" as="geometry"/>
+    </mxCell>
+    <mxCell id="e10" value="yes, the last review was the design review: pr-triage relabels" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=0.5;exitY=0;entryX=0.5;entryY=0;dashed=1;strokeColor=#9673a6;labelBackgroundColor=default;" edge="1" parent="1" source="decision" target="design">
+      <mxGeometry relative="1" as="geometry">
+        <Array as="points">
+          <mxPoint x="1015" y="115"/>
+          <mxPoint x="375" y="115"/>
+        </Array>
+      </mxGeometry>
+    </mxCell>
+    <mxCell id="e11" value="yes, the last review was pr-review: pr-triage relabels" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=0.5;exitY=1;entryX=0.5;entryY=1;dashed=1;strokeColor=#9673a6;labelBackgroundColor=default;" edge="1" parent="1" source="decision" target="ready">
+      <mxGeometry relative="1" as="geometry">
+        <Array as="points">
+          <mxPoint x="1015" y="700"/>
+          <mxPoint x="375" y="700"/>
+        </Array>
+      </mxGeometry>
+    </mxCell>
+    <mxCell id="e12" value="head changed after the pass" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;exitX=0.85;exitY=0;entryX=0.85;entryY=1;dashed=1;strokeColor=#9673a6;labelBackgroundColor=default;" edge="1" parent="1" source="passed" target="awaiting">
+      <mxGeometry relative="1" as="geometry"/>
+    </mxCell>
+    <mxCell id="note1" value="&lt;b&gt;Rules&lt;/b&gt;&lt;br&gt;- A graph removes its own stage label when its result is final, so its loop never lists the PR twice.&lt;br&gt;- A re-review only marks existing items resolved, still open or withdrawn; it adds no new item.&lt;br&gt;- After 3 rounds on the same items, a re-review sets gl:needs-maintainer instead of looping.&lt;br&gt;- pr-maintain owns the branch, CI approval, kind labels and milestone; triage waits and sets no label until they are ready.&lt;br&gt;- Every label change is one guarded transition bound to the reviewed head." style="rounded=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;fillColor=none;strokeColor=#999999;dashed=1;fontSize=11;spacing=6;" vertex="1" parent="1">
+      <mxGeometry x="40" y="400" width="230" height="210" as="geometry"/>
+    </mxCell>
+  </root>
+</mxGraphModel>
