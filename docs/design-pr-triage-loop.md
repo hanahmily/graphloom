@@ -1,9 +1,11 @@
 # PR maintenance, triage and the review loops
 
-Status: proposal, revised after an independent review (§12). `pr-maintain`'s
-first 0.2.0 slice is built ([#442](https://github.com/hanahmily/graphloom/pull/442),
-[its design §13](design-pr-maintain.md#13-pr-maintain-020-other-authors-pull-requests-first-slice-built)); everything else here is not
-implemented. Four graphs take an incoming pull request from "opened" to "reviewed"
+Status: proposal, revised after an independent review (§12). `pr-maintain` is built
+through 0.4.0: the first 0.2.0 slice ([#442](https://github.com/hanahmily/graphloom/pull/442)),
+the changelog merge (0.3.0, #446) and Approve under the trust policy (0.4.0, #456);
+[its design §13](design-pr-maintain.md#13-pr-maintain-020-other-authors-pull-requests-first-slice-built) is what is built, and
+where §4 differs from it, §13 wins. Not built: `refresh_base { ref }` for fork
+heads, the Describe classifier, `pr-triage` and the review graphs' hooks. Four graphs take an incoming pull request from "opened" to "reviewed"
 without the maintainer starting a run, each in its own loop on the hub's
 [loop](design-loop.md) engine:
 
@@ -172,6 +174,9 @@ branch and rerun their CI. For other authors the default is therefore
 
 ### 4.2 Branch currency and changelog conflicts
 
+The changelog merge and its check are built in `pr-maintain` 0.3.0 (#446), shared with
+issue-fix 0.33.0's Integrate; the text below is the reasoning.
+
 Rebase and conflict resolution are `pr-maintain`'s existing work. Two pull requests
 that each add a `CHANGES.md` line conflict on every merge and the resolution is "keep
 both, once", but nothing guarantees that today: the resolver (the kit's
@@ -200,35 +205,27 @@ loop it stays the hub stop `integration-conflict` ([§4.6](#46-the-graphs-cut)).
 
 ### 4.3 Approve: the trust policy
 
-Approving a first-time contributor's workflow run executes their code with the
-repository's CI. A path exclusion (`.github/**` and the like) is not a boundary: a
-change to an ordinary test or source file runs under unchanged CI. Approve therefore
-approves only when **all** of these hold, each checked by plugin code; otherwise the
-run ends `held`, labelling the pull request `gl:needs-maintainer` and naming the
-failed condition:
+Built in `pr-maintain` 0.4.0; the conditions and how each is checked are
+[`design-pr-maintain.md` §13.7](design-pr-maintain.md#137-approve-built-in-040), which is authoritative. In short:
+approving a first-time contributor's workflow run executes their code with the
+repository's CI, and a path exclusion is not a boundary (a change to an ordinary test
+or source file runs under unchanged CI), so Approve approves only when **all** hold,
+each checked by plugin code, and otherwise ends `held` (`gl:needs-maintainer` and one
+comment naming the first failed condition):
 
-1. The profile enables it (`ci.autoApprove: true`, off by default, on for BanyanDB),
-   which is the operator's statement that the repository's CI is safe to run on
-   untrusted code.
-2. Every pending run's `event` is `pull_request`. A run triggered by
-   `pull_request_target`, `workflow_run` or any other event (these run with the base
-   repository's secrets) is never approved.
-3. Every job of every pending run is provably on GitHub-hosted runners: the workflow
-   file read from the **base** branch (`get-file`) names no `self-hosted` label and no
-   runner group, every `runs-on` is a literal (an expression or a matrix value is
-   "not provable" and holds), no job calls a reusable workflow from another
-   repository, and the profile lists the workflow paths allowed
-   (`ci.trustedWorkflows`); a run of any other workflow is not approved. For a
-   `pull_request` run GitHub actually runs the workflow from the merge ref, not the
-   base branch: the two are the same only because condition 4 bans `.github/**`.
-4. The diff touches no protected path (the profile's `protectedPaths` and
-   `.github/**`), and no file the trusted workflows read as a script.
-5. The approval binds to the run: the run id and `head_sha` are read at Approve time
-   (not at Inspect) and the head equals the inspected head; a run for another head is
-   left alone.
+1. the profile enables it (`ci.autoApprove`, off by default, on for BanyanDB);
+2. every pending run is a `pull_request` run (never `pull_request_target` or
+   `workflow_run`, which run with the base repository's secrets);
+3. every pending run's workflow is in `ci.trustedWorkflows` and is provably on
+   GitHub-hosted runners (read from the base branch, with nothing under `.github/`
+   changed since the oldest pending run was created);
+4. the diff touches nothing under `.github/`, no protected path and no file the trusted
+   workflows read as a script;
+5. the run ids and `head_sha` are read at Approve time and only runs of the inspected
+   head are approved.
 
-When condition 1 is off, every pending first-time-contributor run is the maintainer's
-to approve in the GitHub UI, and the pull request waits under `gl:needs-maintainer`.
+With condition 1 off, every pending first-time-contributor run is the maintainer's to
+approve in the GitHub UI, and the pull request waits under `gl:needs-maintainer`.
 Approving makes no new head; it only lets CI start.
 
 ### 4.4 Describe: kind labels, area labels and milestone
@@ -562,9 +559,9 @@ follow the repository's gate (the GitHub `test` check, squash).
 
 | Stage | Graph | Builds |
 |---|---|---|
-| 0 | `pr-maintain` 0.1.0 (#440, merged) | Built. Not yet installed; its install and its push token (`github.pushTokenEnv`) are the maintainer's |
-| 0b | `pr-maintain` 0.2.0, first slice (built, #442; to deploy) | The whole topology of [§4.6](#46-the-graphs-cut) (including the no-op `approve` and `hold` nodes and the `holds` switch, default `stop`, so 0.1.0 behaves as before); Describe with deterministic sources only (existing labels, the closing issue's labels and milestone, `areas`, `milestone.default`); documents-only from the GitHub file list; the loop for other authors listing every pull request for Describe, integrating same-repository heads with `maintainerCanModify` and `conflicting` only; the `list-pull-states` extension; `approve` ends `nothing-to-approve`, or `hold` when runs await approval (the policy-off behaviour). Only `add-labels` and `update-issue` are written. Deployed and soaked before stage 1 |
-| 0c | `pr-maintain` later slices | Each on its own, each with its own gates: the changelog merge and its check ([§4.2](#42-branch-currency-and-changelog-conflicts), also useful to the issue-fix loop at once); `update-pull-branch` and the `update` node for clean behind contributor pull requests ([§4.7](#47-forks-pushing-and-untrusted-code)); `refresh_base { ref }` and fork integration; the classifier; Approve with the trust policy and `list-workflow-runs` / `approve-workflow-run`, last, since it is the riskiest, after the token-masking check of [§4.7](#47-forks-pushing-and-untrusted-code) |
+| 0 | `pr-maintain` 0.1.0 (#440) | Built and installed |
+| 0b | `pr-maintain` 0.2.0 first slice (#442) | Built. The whole topology of [§4.6](#46-the-graphs-cut), the `holds` switch (default `stop`), deterministic Describe, documents-only, `hold`, `update` with `update-pull-branch`, the loop for other authors and the `list-pull-states` extension. **Deployed**: the `banyandb-prs` loop is live on BanyanDB (30 minutes, bundle 0.3.5), and its holds are visible on the real pull requests (`gl:needs-maintainer` with a hold comment per head and reason) |
+| 0c | `pr-maintain` later slices | Built: the changelog merge and its check (0.3.0, [§4.2](#42-branch-currency-and-changelog-conflicts)) and Approve with the trust policy (0.4.0, [§4.3](#43-approve-the-trust-policy)). **Not built**: `refresh_base { ref }` with fork integration, and the classifier. To deploy next: accept 0.4.0 on `banyandb-prs` (`loop add --replace`) with `ci.autoApprove` and `ci.trustedWorkflows` in the BanyanDB profile, after the token check on a scratch fork ([§4.7](#47-forks-pushing-and-untrusted-code)) |
 | 1 | `pr-triage` | Until the classifier lands, a pull request with no kind label waits (skipped, "waiting for pr-maintain") and the maintainer may label it by hand. The plugin, its hook and loop file, `transition-stage-label`, `list-commit-statuses`. The review loops stay off, so `gl:design-review` and `gl:review-ready` only accumulate |
 | 2 | `pr-design-review` | Its hook, its loop-compatible Fetch and request ([§2](#2-the-four-loops)), the transition in its Publish (kit change, vendor, manifests), the stale sweep of [§6](#6-outcome-labels-and-transitions) in triage |
 | 3 | `pr-review` | The same for `pr-review` (the kit's transition step is shared; edit the kit, run the vendor scripts and regenerate manifests, the drift tests check it) |
@@ -627,8 +624,8 @@ memory, so every loop starts at one live run.
 ## 11. Open questions
 
 1. The label names ([§3](#3-stage-labels-the-state-machine)) are proposals.
-2. Settled: `pr-maintain`'s resolver does not guarantee "keep both, once"; a
-   deterministic changelog merge and check are added ([§4.2](#42-branch-currency-and-changelog-conflicts)).
+2. Settled and built: `pr-maintain`'s resolver does not guarantee "keep both, once"; a
+   deterministic changelog merge and check are added ([§4.2](#42-branch-currency-and-changelog-conflicts), 0.3.0).
 3. The profile's `routing`, `areas`, `documents`, `milestone` and `ci` sections are
    repository-specific; the first deployment writes them from that repository's own
    labels, milestones and workflows.
@@ -637,14 +634,15 @@ memory, so every loop starts at one live run.
 5. Decided: `ci.autoApprove` is on for the first repository (BanyanDB), under the
    trust policy of [§4.3](#43-approve-the-trust-policy); it stays off by default
    for any other profile.
-6. The first repository and its maintainer login are the operator's choice.
-7. Settled by `pr-maintain`'s implementor ([§4.6](#46-the-graphs-cut)); that design document
-   (`docs/design-pr-maintain.md`) is to be updated to match.
+6. Decided: the first repository is BanyanDB (`apache/skywalking-banyandb`), the maintainer login `hanahmily`.
+7. Settled and built ([§4.6](#46-the-graphs-cut)); `docs/design-pr-maintain.md` §13 matches.
 8. Decided: contributor conflicts hold directly; the resolver agent never runs on a
-   contributor's pull request ([§4.2](#42-branch-currency-and-changelog-conflicts)). Consequence still to confirm with
-   `pr-maintain`'s implementor: the contributor loop also skips the local Check.
-9. Decided: a clean behind contributor pull request uses `update-branch`
+   contributor's pull request ([§4.2](#42-branch-currency-and-changelog-conflicts)), and the contributor loop skips the local
+   Check (confirmed and built, `design-pr-maintain.md` §13.1).
+9. Decided and built: a clean behind contributor pull request uses `update-branch`
    ([§4.7](#47-forks-pushing-and-untrusted-code)).
+10. Open: the push-token check on a scratch fork ([§4.7](#47-forks-pushing-and-untrusted-code)) and the token-masking check
+    for the author loop's Check and resolver, both before the wider claims of §4.7.
 
 ## 12. Review of this design
 
