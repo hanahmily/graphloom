@@ -6,14 +6,17 @@
  * every task the loop composes carries them, add, enable and every tick resolve them against the operator's toolchains config,
  * and each run pins them at its intake. Fake `go`, `java` and `node` trees under a temporary HOME stand for the installs.
  */
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseTaskYaml, TOOLCHAIN_NAME, TOOLCHAIN_VERSION } from "@graphloom/controller";
-import { LOOP_TOOLCHAIN_NAME, LOOP_TOOLCHAIN_VERSION, LoopStore, parseLoopDefinition, type EvaluateOutcome } from "@graphloom/loop";
+import { TOOLCHAIN_FROM } from "@graphloom/sdk";
+import { LOOP_TOOLCHAIN_FROM, LOOP_TOOLCHAIN_NAME, LOOP_TOOLCHAIN_VERSION, LoopStore, parseLoopDefinition, type EvaluateOutcome } from "@graphloom/loop";
 import type { LoopCandidate } from "@graphloom/sdk";
 import { hubRequest, type HubHttpError } from "../src/hub-client.js";
 import { inputDigest } from "../src/hub-input.js";
@@ -22,6 +25,7 @@ import { loopCommand } from "../src/loop-cli.js";
 import { resolveTaskToolchains } from "../src/toolchains.js";
 import { fakeInput, socketEnvironment } from "./hub-test-env.js";
 
+const execFileAsync = promisify(execFile);
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); });
 const sha = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
@@ -98,6 +102,12 @@ describe("composeLoopTask with toolchains", () => {
     const quoted = composeLoopTask({ ...base, request: 'say "toolchains: {go: 1.0.0}"', toolchains: TOOLCHAINS });
     expect(parseTaskYaml(quoted)).toMatchObject({ toolchains: TOOLCHAINS, request: 'say "toolchains: {go: 1.0.0}"' });
   });
+  it("writes a from:<file> declaration as it is, and intake reads it back", () => {
+    const text = composeLoopTask({ ...base, toolchains: { go: "from:go.mod", node: "24.22.3" } });
+    expect(text).toBe('graph: g\nconfig: profile.json\ntoolchains:\n  go: from:go.mod\n  node: 24.22.3\nrequest: "Handle a."\n');
+    expect(parseTaskYaml(text).toolchains).toEqual({ go: "from:go.mod", node: "24.22.3" });
+    expect(() => composeLoopTask({ ...base, toolchains: { go: "from:../go.mod" } })).toThrow(/exact version or from:<file>/);
+  });
   it("refuses a block that is not name: exact version", () => {
     for (const bad of [{}, { go: ">=1.27" }, { go: "1.27.4\nrequest: y" }, { Go: "1.27.4" }, { go: "/opt/go" }]) {
       expect(() => composeLoopTask({ ...base, toolchains: bad })).toThrow();
@@ -106,6 +116,7 @@ describe("composeLoopTask with toolchains", () => {
   it("the loop definition and the task file share their name and version rules", () => {
     expect(LOOP_TOOLCHAIN_NAME.source).toBe(TOOLCHAIN_NAME.source);
     expect(LOOP_TOOLCHAIN_VERSION.source).toBe(TOOLCHAIN_VERSION.source);
+    expect(LOOP_TOOLCHAIN_FROM.source).toBe(TOOLCHAIN_FROM.source);
     expect(parseLoopDefinition({ name: "n", every: "1h", graph: "g", profile: "p", sink: "hub", limits: { maxLiveRuns: 1, maxStartsPerDay: 1 }, task: { request: "x", toolchains: TOOLCHAINS } }).task!.toolchains).toEqual(TOOLCHAINS);
   });
 });
@@ -256,6 +267,40 @@ describe("a loop with toolchains", () => {
     expect(await resolveTaskToolchains(parseTaskYaml(text).toolchains, w.tc.env)).toEqual([{ name: "java", version: "25.0.4", dir: path.join(w.tc.home, "graalvm-jdk-25") }]);
     const refused = await world({ request: "x", toolchains: { java: "25.0.3" } }, cands("a"), false);
     expect((await refusal(refused.loops.addLoop(refused.file)))?.message).toMatch(/java 25\.0\.3 is not in the toolchains config .*\(java: 25\.0\.4\)/);
+  });
+
+  it("a from:go.mod loop needs no replace when the repository bumps Go: each start's task carries the declaration and resolves at its own base", async () => {
+    const declared = { go: "from:go.mod", node: "24.22.3" };
+    const w = await world({ request: "Handle {key} with {args}.", toolchains: declared }, cands("a"));
+    // The repository the runs start from: go.mod says 1.27.4 at the first start.
+    const repo = path.join(w.base, "repo");
+    await mkdir(repo);
+    const git = (...args: string[]) => execFileAsync("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", ...args], { cwd: repo }).then((r) => r.stdout.trim());
+    const commitGo = async (version: string) => { await writeFile(path.join(repo, "go.mod"), `module m\n\ngo ${version}\n`); await git("add", "-A"); await git("commit", "-q", "-m", version); return git("rev-parse", "HEAD"); };
+    await git("init", "-q");
+    const first = await commitGo("1.27.4");
+    await w.live();
+    expect((await w.tick()).submissions).toHaveLength(1);
+    const taskOf = async (subject: string) => readFile(w.hub.inspect(w.hub.lookupKey(KEY(subject), false)!.id).input.taskPath, "utf8");
+    const textA = await taskOf("a");
+    expect(parseTaskYaml(textA).toolchains).toEqual(declared);
+    // Each run resolves its task's block at its own base at intake (main.ts: declaredTaskToolchains, resolveTaskToolchains).
+    expect(await resolveTaskToolchains(parseTaskYaml(textA).toolchains, w.tc.env, { repoPath: repo, commit: first })).toEqual([
+      { name: "go", version: "1.27.4", dir: path.join(w.tc.home, "go1.27.4"), source: { file: "go.mod", commit: first } },
+      { name: "node", version: "24.22.3", dir: path.join(w.tc.home, "node-v24.22.3") },
+    ]);
+    // The repository moves to Go 1.26.9 (registered): the loop is not replaced, stays enabled, and its next start resolves the new version.
+    const bumped = await commitGo("1.26.9");
+    expect((await w.replace({ request: "Handle {key} with {args}.", toolchains: { node: "24.22.3", go: "from:go.mod" } })).disabled).toBeUndefined();
+    w.state.next = cands("b");
+    expect((await w.tick()).submissions).toHaveLength(1);
+    const textB = await taskOf("b");
+    expect(textB.replace(/b with/, "a with")).toBe(textA);
+    expect((await resolveTaskToolchains(parseTaskYaml(textB).toolchains, w.tc.env, { repoPath: repo, commit: bumped }))[0]).toEqual({ name: "go", version: "1.26.9", dir: path.join(w.tc.home, "go1.26.9"), source: { file: "go.mod", commit: bumped } });
+    // A version not registered blocks nothing in the hub process (it names no version until a base is known); the run's intake refuses it.
+    const unregistered = await commitGo("1.28.1");
+    expect((await w.dry()).result).toMatchObject({ kind: "decided" });
+    await expect(resolveTaskToolchains(parseTaskYaml(textB).toolchains, w.tc.env, { repoPath: repo, commit: unregistered })).rejects.toThrow(/go 1\.28\.1 \(from go\.mod at [0-9a-f]{12}\) is not in the toolchains config .*register it there/);
   });
 
   it("a loop without toolchains never reads the toolchains config", async () => {

@@ -333,6 +333,21 @@ refuses the unknown field; the CLI then runs the preflight itself against
 `--no-preflight` is for an operator who knows better (a check that fails for
 a reason the run does not meet); it prints `preflight: skipped`.
 
+The doctor the preflight runs (and `hub doctor --task`) reads the task at the
+base its submission will start from: the hub runs `doctor --task <file>
+--base-source remote` (a rehearsal's preflight `local`, the base a rehearsal
+starts from), so for a task without `base:` or `baseSource:` the environment
+checks and a `from:<file>` toolchain (`go: from:go.mod`,
+[per-run toolchains §2.1](design-toolchains.md#21-a-version-the-repository-names-fromfile))
+see the remote's default branch (§3.5), not a clone's HEAD that nobody moves;
+the checks run in a temporary detached checkout of that commit when the clone's
+HEAD is elsewhere, never in the stale working tree and never moving the clone. A
+version read there resolves through the hub's toolchains config like a literal
+one; one it does not map fails the preflight naming the version, the file and how
+to register it. The run's own intake reads the file again at the captured base and
+is the authority: a bump between the preflight (or a cached pass) and the capture
+is refused there, an intake error that blocks the submission at once.
+
 ### 3.4 One submission per subject
 
 A key dedups one submitter's retries; it does not stop two submitters (a hand
@@ -420,7 +435,11 @@ operator configured for the clone.
 the captured commit; the managed launch hands the captured `base` to the
 controller (`RunRequest.base`), which records it on the run (`IntakePin.base`)
 when its commit is the pinned head. Queueing never moves it: a submission that
-waits an hour still starts from what was fetched when it was captured.
+waits an hour still starts from what was fetched when it was captured. A
+`from:<file>` toolchain is read at that same captured commit by the launch's
+`graphloom run`, so a hand-submitted task that says `go: from:go.mod` gets the Go
+the base's `go.mod` names, not the hub's own default
+([per-run toolchains §2.1](design-toolchains.md#21-a-version-the-repository-names-fromfile)).
 
 **Shown.** `graphloom inspect <run>` reports `base` (`source`, `commit`, and
 `remote`, `branch`, `fetchedAt` or `requested` or `note`); `hub inspect`'s
@@ -563,17 +582,35 @@ carries `purgedAt`.
 ### 4.2 Moving a run to a newer plugin
 
 Submission records the plugin twice: the bundle the run is pinned to (resolved,
-`bundlePath`/`bundleDigest`) and the operator's task's plugin link, unresolved
-(`pluginLink`, `<task dir>/plugins/<graph>`; submissions made before it existed
-derive it from the task path). The run reads its plugin through the hub's
+`bundlePath`/`bundleDigest`) and the run's plugin source, the link an
+`--update-plugin` follows, unresolved (`pluginLink`). For a hand-submitted task
+it is the operator's task's plugin link, `<task dir>/plugins/<graph>`
+(submissions made before it existed derive it from the task path). For a
+[loop](design-loop.md)'s start it is the **loop's own link**,
+`<loop dir>/plugins/<graph>`, not the link of the task directory the tick
+materialized: that one names the bundle version the tick resolved (a
+`versions/<v>` directory) and never moves, so following it would find nothing
+newer after an install. A loop's submission recorded before this (its
+`pluginLink` is a materialized task link under the hub's
+`loops/<name>/[rehearsal/]tasks/`) follows the loop's link as the loop's
+definition records it now, or its recorded link when the loop is gone. The
+run reads its plugin through the hub's
 private link `submissions/<s>/plugins/<graph>`, which the controller pins as the
-bundle path and which names the recorded bundle.
+bundle path and which names the recorded bundle. Recording a link is not
+pinning: a new install that moves the link (`current`) changes no run; only an
+accepted `--update-plugin` moves one.
 
 `hub resume <s> --update-plugin` does what `graphloom resume --update-plugin`
 does from the task directory: it takes the plugin the operator's task names
 now. At acceptance the hub resolves the operator's link and refuses, with the
 reason, a link that is gone, points nowhere, or names no bundle of the run's
-graph; the reply names the link to repoint. The resolved bundle and its digest
+graph; the reply names the link to repoint. When the link names the very
+bundle the run is pinned to (same digest), nothing is newer: the resume is
+accepted as asked (its other remedies, an answer say, still apply), and the
+reply carries a `notice`, which `hub resume` prints on stderr: `--update-plugin:
+no newer plugin: the run's plugin source <link> still names <bundle> (<graph>
+<version>), the bundle the run is pinned to; ...` (a retried command ID gets it
+from the record until its resume settles). The resolved bundle and its digest
 travel with the single-use command (a client cannot supply them; a retried command
 ID is answered from the record without resolving again), and the hub
 pins that bundle's installed version before acknowledging. Before the launch
@@ -582,7 +619,8 @@ points the private link at it; the owning CLI then applies `--update-plugin`
 under the run lock with the core's rules unchanged (same graph, unchanged
 stages and topology, protocol level; see the core design's plugin update).
 With `--upgrade` the same resolution applies: install the newer GraphLoom,
-repoint the task's link at its plugin if the link names a version directory,
+repoint the task's link at its plugin if the link names a version directory
+(a loop's link that names `current/...` follows the install by itself),
 restart the hub service, then `hub resume <s> --update-plugin --upgrade`.
 
 When the launch drains, the hub compares the run's plugin pin (manifest and entry
@@ -1470,7 +1508,10 @@ lists the unacknowledged attention events, oldest first; `graphloom hub inbox`
 prints them with their next commands. `POST /v1/inbox/ack` with `{"ids": [...]}`,
 or `{"all": true, "loops"?, "submissions"?, "done"?}` for every one in a scope,
 acknowledges them (`graphloom hub inbox --ack <id>...`, `--ack-all`), answering
-what it acknowledged, what already was and what it does not know. Acknowledgement
+what it acknowledged, what already was and what it does not know. An event's id is
+`e<sequence>`; the CLI also reads a bare sequence number as its id, and splits one
+`--ack` argument holding several ids (separated by whitespace or commas, as an
+unquoted `$ids` reaches it from zsh) before it asks the hub. Acknowledgement
 is the hub's, durable and the same for every session; it changes no submission or
 loop, and an event is never acknowledged by the hub itself.
 

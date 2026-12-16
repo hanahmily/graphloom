@@ -30,6 +30,7 @@ import {
   type JobSpec,
   type Requirement,
   type RunView,
+  type SuperviseSpec,
   type ValidationResult,
   type ValidatorBinding,
 } from "@graphloom/sdk";
@@ -75,6 +76,7 @@ import { acceptanceItems, coverageEntries, coverageFeedback, coverageFiles, cove
 import { contextCommandId, contextDocumentPaths, contextDocuments, CONTEXT_CHECK_SCRIPT, contextInline, contextPath, describeContext, MAX_CONTEXT_BYTES, readContext, type ContextDocument } from "./context.js";
 import { formatJob } from "./format.js";
 import { pinDecisionAfter } from "./pin-conflict.js";
+import { operatorAnswers, quotesAnswer, type OperatorAnswer } from "./answers.js";
 import { PROOF_RULES_CONTRACT, PROOF_RULES_SCHEMA, proofRulesInstruction, proofRulesJob } from "./proof-rules.js";
 import { DECISION_RECORD_SCHEMA, parseDecisionRecord, writeScopeFor, type DecisionRecord } from "./decision-record.js";
 import {
@@ -89,6 +91,7 @@ import {
   latestCheckoutRun,
   latestFile,
   latestRevertFailure,
+  revertFailureOf,
   latestRevertedCheckoutRun,
   outputTail,
   sameCheckoutJob,
@@ -201,6 +204,7 @@ import { finalSections } from "./final.js";
 import { arbitration, judgeArbiterRun, type Arbitration } from "./arbitration.js";
 import { VERIFICATION_CONTRACT } from "./review-common.js";
 import {
+  asFindingId,
   deferredSectionLines,
   describeRuling,
   designPointCommand,
@@ -221,6 +225,7 @@ import {
   findingTestJob,
   greenRun,
   parseReproduction,
+  pinRedJob,
   regressionState,
   REPRODUCTION_CONTRACT,
   REPRODUCTION_SCHEMA,
@@ -233,6 +238,8 @@ import { cleanRun, codeReview, finalRun, implementerRecord, latestImplementerRec
 import { loopCandidates } from "./loop.js";
 import {
   baseMoves,
+  changelogAfterMove,
+  changelogSettledStep,
   hasConflictMarkers,
   incomingLines,
   integrationLine,
@@ -247,10 +254,11 @@ import {
   sourceName,
   type Refresh,
 } from "./integrate.js";
+import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.32.0";
+export const GRAPH_VERSION = "0.36.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -454,9 +462,9 @@ export function definitionFor(profile: Profile): GraphDefinition {
       {
         id: REGRESSION_TEST_APPROVAL,
         stageId: FIX_STAGE,
-        description: "Take the change's version of a pinned regression test the change cannot keep together with the repository's checks (decline: keep the pinned bytes)",
+        description: "Take the change's version of a pinned regression test the change cannot keep together with the repository's checks, once it fails by assertion with the finding's fix reverted and passes with it (decline: keep the pinned bytes)",
         inputs: [
-          { name: "finding", pattern: "[FI][0-9]+", required: true, description: "The finding whose regression test the blocker names (F<n> or I<n>)" },
+          { name: "finding", pattern: "[FI][0-9]+(,[FI][0-9]+)*", required: true, description: "The finding(s) whose regression test the blocker names (F<n> or I<n>), several separated by commas" },
           { name: "note", description: "Why, in a sentence or two; the implementer and the pull request are told" },
         ],
       },
@@ -593,8 +601,8 @@ export function advanceFix(view: RunView): GraphDecision {
   // Arbitrate's work while the supervisor's side visit of it is open.
   if (topology?.sideVisit?.stageId === ARBITRATE_STAGE) return arbitrate(ctx, view, issue, state, topology.sideVisit.attempt);
   if (topology !== undefined && topology.path.length > 0) {
-    // An integration whose conflicts are not yet settled is Integrate's own work, before the checks run again.
-    if (integrating(view) && (refreshes(view.evidence).at(-1)?.payload.conflictTotal ?? 0) > 0) return work(INTEGRATE_STAGE);
+    // An integration whose conflicts or changelog are not yet settled is Integrate's own work, before the checks run again.
+    if (integrating(view) && ((refreshes(view.evidence).at(-1)?.payload.conflictTotal ?? 0) > 0 || changelogWork(ctx, view, state) !== undefined)) return work(INTEGRATE_STAGE);
     // The first live-path node that is open or lacks a receipt.
     const open = topology.path.find((v) => !accepted(v.stageId));
     if (open !== undefined) return work(open.stageId);
@@ -611,7 +619,7 @@ export function advanceFix(view: RunView): GraphDecision {
     return deliver(ctx, view, issue, state);
   }
   // A caller that shows no topology: the first graph-entered stage that is incomplete or open.
-  if (integrating(view) && (refreshes(view.evidence).at(-1)?.payload.conflictTotal ?? 0) > 0) return work(INTEGRATE_STAGE);
+  if (integrating(view) && ((refreshes(view.evidence).at(-1)?.payload.conflictTotal ?? 0) > 0 || changelogWork(ctx, view, state) !== undefined)) return work(INTEGRATE_STAGE);
   const stage = ctx.definition.stages.find((s) => s.entry !== "supervisor" && !accepted(s.id));
   if (stage === undefined) return deliver(ctx, view, issue, state);
   if (stage.id === REVIEW_STAGE) {
@@ -778,13 +786,15 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
   // is already right.
   const reopened = view.openAttempt?.[FIX_STAGE] === true;
 
+  // The operator's answers to the run's questions: every planner and implementer assignment quotes them as binding.
+  const answers = operatorAnswers(view.evidence);
   const planRun = agentRuns(view.evidence, FIX_STAGE, "diagnostic").filter((r) => r.status === "completed").at(-1);
   if (planRun === undefined) {
     const revisit = agentRuns(view.evidence, FIX_STAGE, "diagnostic").some((r) => r.status === "completed");
     const changed = agentRuns(view.evidence, FIX_STAGE, "work").length > 0;
     const fitted: Fitted = revisit
-      ? fitParts({ feedback: reentryFeedback(ctx, view) }, (parts) => planRevisionInstruction(profile, { issue, feedback: parts.feedback, changed, files: parts.files }))
-      : { text: planInstruction(profile, { issue, request: requestWithoutOverride(view.task.request), snapshot: snapshotBody, context: context.docs }), spills: [] };
+      ? fitParts({ feedback: reentryFeedback(ctx, view) }, (parts) => planRevisionInstruction(profile, { issue, feedback: parts.feedback, changed, files: parts.files, answers }))
+      : { text: planInstruction(profile, { issue, request: requestWithoutOverride(view.task.request), snapshot: snapshotBody, context: context.docs, answers }), spills: [] };
     const sections: AssignmentSections = revisit ? [] : [["the issue snapshot (the issue and its comments)", snapshotBody.length]];
     return dispatchAgent(view, { job: planJob(ctx, view, fitted.text), spills: fitted.spills, sections }, revisit ? "revisit the plan after returning to Fix (read-only)" : "plan the fix (read-only)", state);
   }
@@ -792,6 +802,13 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
   if ("problem" in plan) {
     return supervise({ reason: `the plan returned no valid decision record: ${plan.problem}`, evidenceRefs: [planRun.record.ref] }, "escalate an invalid plan", JSON.stringify(state));
   }
+  const planAnswered = answeredStep(view, answers, planRun, plan.record, agentRuns(view.evidence, FIX_STAGE, "diagnostic"), "the plan");
+  if (planAnswered !== undefined && "feedback" in planAnswered) {
+    const changed = agentRuns(view.evidence, FIX_STAGE, "work").length > 0;
+    const fitted = fitParts({ feedback: items(planAnswered.feedback) }, (parts) => planRevisionInstruction(profile, { issue, feedback: parts.feedback, changed, files: parts.files, answers }));
+    return dispatchAgent(view, { job: planJob(ctx, view, fitted.text), spills: fitted.spills, sections: [] }, "revise the plan with the operator's answer (read-only)", state);
+  }
+  if (planAnswered !== undefined) return supervise(planAnswered.escalate, planAnswered.summary, JSON.stringify(state));
   const blocked = notReady(plan.record, [planRun.record.ref], "the plan");
   if (blocked !== undefined) return blocked;
 
@@ -819,11 +836,17 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
       state,
     );
   }
-  const record = implementerRecord(view.evidence).record;
+  const { record, run: recordRun } = implementerRecord(view.evidence);
   if (record !== undefined) {
     // A pinned regression test the implementer cannot keep with the checks goes to the operator as an approval, not prose.
     const pin = pinConflictStep(ctx, view, issue, state, record, implemented, implementer);
     if (pin !== undefined) return pin;
+    // Dated by the run that gave the record: a later free-form work run (a supervisor's) answers nothing.
+    const answered = answeredStep(view, answers, recordRun ?? implemented, record, agentRuns(view.evidence, FIX_STAGE, "work"), "the implementer");
+    if (answered !== undefined && "feedback" in answered) {
+      return implementer(implementJob(ctx, view, issue, plan.record, answered.feedback), "continue the implementation with the operator's answer", state);
+    }
+    if (answered !== undefined) return supervise(answered.escalate, answered.summary, JSON.stringify(state));
     const stopped = notReady(record, [implemented.record.ref], "the implementer");
     if (stopped !== undefined) return stopped;
   }
@@ -1157,18 +1180,21 @@ function regressionStep(
     return withPrivate(dispatch(formatJob(profile, FIX_STAGE, toFormat.t.path, content), `format ${issueIdOf(toFormat.f.id)}'s regression test ${toFormat.t.path} (${content === toFormat.t.content ? "as pinned" : "as the change has it"}) with the repository's formatter, to compare them`), state);
   }
   const toRun = states.find((x) => x.s.kind === "run");
+  // A file the operator approved replacing is proven before its pin moves: it must fail with the finding's fix reverted.
+  const proving = states.filter((x) => x.f.reproduction!.pending !== undefined && x.s.kind === "problem" && (x.s as { differs?: boolean }).differs === true);
   // A check job that failed since the implementer's last run (a checkout that could not be prepared) is not retried here.
   const failures = view.evidence.slice(lastWork(view) + 1).flatMap((e) => {
     const failure = executorFailureOf(e);
     return failure !== undefined && failure.stageId === FIX_STAGE && failure.purpose === "check" && !isStaleFailure(e, view) ? [{ e, failure }] : [];
   });
-  if (toRun !== undefined && failures.length > 0) {
+  if ((toRun !== undefined || proving.length > 0) && failures.length > 0) {
     return supervise(
       { reason: `a behavioral finding's regression test could not run on the current change: ${failures.map((x) => clip(x.failure.summary, 300)).join("; ")}`, evidenceRefs: failures.map((x) => x.e.ref).slice(-3) },
       "escalate a regression test that could not run on the current change",
       JSON.stringify(state),
     );
   }
+  if (proving.length > 0) return pinProofStep(ctx, view, issue, state, record, digest, proving.map((x) => x.f), implementer);
   if (toRun !== undefined) {
     return withPrivate(dispatch(findingTestJob(profile, toRun.t, false), `run ${issueIdOf(toRun.f.id)}'s regression test ${toRun.t.name} on the current change: it must pass`), state);
   }
@@ -1845,6 +1871,8 @@ function integrate(ctx: Context, view: RunView, issue: number, state: FixPrivate
   const refresh = (why: string): GraphDecision =>
     withPrivate(refreshBase({ stageId: INTEGRATE_STAGE, rebase: moves < MAX_BASE_MOVES }, moves < MAX_BASE_MOVES ? why : `${why}; the base moved ${moves} times this run, so only report where it stands`), state);
   if (latest !== undefined && latest.payload.conflictTotal > 0) return resolveStep(ctx, view, issue, state, latest, refresh);
+  const changelog = changelogWork(ctx, view, state);
+  if (changelog !== undefined) return changelog;
   const current = all.filter((r) => r.record.candidateDigest === view.candidateDigest).at(-1);
   if (current === undefined) {
     return refresh(latest === undefined
@@ -1879,6 +1907,19 @@ function resolveStep(ctx: Context, view: RunView, issue: number, state: FixPriva
   if (r.conflictTotal > r.conflicts.length) {
     return integrationQuestion(view, move, `Carrying the change onto ${where} conflicts in ${r.conflictTotal} files, more than the ${r.conflicts.length} the graph hands a resolver. How should the change be integrated?`);
   }
+  // The changelog first (docs/design-issue-fix-graph.md, "The changelog after an integration"): a conflict in it that
+  // only adds entries on both sides is merged by the graph itself, and the resolver gets only the rest.
+  const clPath = profile.changelog?.path;
+  let rest = conflicted;
+  let clNote: string | undefined;
+  if (clPath !== undefined && conflicted.includes(clPath)) {
+    const s = changelogAfterMove(view.evidence, clPath, view.candidateDigest)?.step;
+    if (s?.kind === "observe" || s?.kind === "write") return changelogDecision(view, clPath, s, state);
+    if (s?.kind === "failed") return changelogFailed(ctx, view, state, move, s);
+    if (s?.kind === "settled") rest = conflicted.filter((p) => p !== clPath);
+    if (s?.kind === "not-applicable") clNote = s.reason;
+  }
+  if (rest.length === 0) return refresh(`${clPath}'s conflict is merged: refresh the base again so the change sits on its current head`);
   const resolvers = agentRuns(view.evidence.slice(move.index + 1), INTEGRATE_STAGE, "work");
   const last = resolvers.at(-1);
   // Fix took the conflict over (a reentry with it as the task, or the supervisor's after the operator answered): an
@@ -1897,9 +1938,10 @@ function resolveStep(ctx: Context, view: RunView, issue: number, state: FixPriva
       issue: issueRef(profile, issue),
       issueTitle: issueSnapshot(view.evidence, issue)?.issue.title ?? issueRef(profile, issue),
       record,
-      refresh: r,
+      refresh: rest.length === conflicted.length ? r : { ...r, conflicts: r.conflicts.filter((c) => rest.includes(c.path)), conflictTotal: r.conflictTotal - (conflicted.length - rest.length) },
       context: contextDocuments(view.evidence, profile),
       ...(retry !== undefined ? { retry } : {}),
+      ...(clNote !== undefined ? { changelog: clNote } : {}),
     });
     const job: JobSpec = {
       stageId: INTEGRATE_STAGE,
@@ -1907,12 +1949,12 @@ function resolveStep(ctx: Context, view: RunView, issue: number, state: FixPriva
       purpose: "work",
       instruction: "Resolve the conflicts of integrating the change",
       resultSchema: RESOLUTION_CONTRACT,
-      writeScope: conflicted,
+      writeScope: rest,
       executor: CODING_AGENT,
       input: { assignment, harness: profile.roles.implementer },
       ...agentClock(profile),
     };
-    return dispatchAgent(view, job, `resolve the conflicts of carrying the change onto ${where} (${conflicted.join(", ")})${retry !== undefined ? `, attempt ${resolvers.length + 1} of ${MAX_RESOLUTIONS}` : ""}`, state);
+    return dispatchAgent(view, job, `resolve the conflicts of carrying the change onto ${where} (${rest.join(", ")})${retry !== undefined ? `, attempt ${resolvers.length + 1} of ${MAX_RESOLUTIONS}` : ""}`, state);
   };
   if (last === undefined && !byFix) return resolver();
   // The conflicted files as they stand now: observed once per candidate, then read for markers.
@@ -1923,7 +1965,15 @@ function resolveStep(ctx: Context, view: RunView, issue: number, state: FixPriva
   // Settled only by someone who resolved it: a resolver that answered resolved, or Fix after it. A conflict without
   // markers (a modify/delete, a binary file) is never taken as resolved because nothing marks it.
   const settled = byFix || (answer !== undefined && !("problem" in answer) && answer.status === "resolved");
-  if (remaining.length === 0 && settled) return refresh("the integration's conflicts are resolved: refresh the base again so the change sits on its current head");
+  if (remaining.length === 0 && settled) {
+    // The resolver had the changelog too: its resolution is checked like the graph's own merge.
+    if (clNote !== undefined && !byFix) {
+      const s = changelogAfterMove(view.evidence, clPath, digest, true)?.step;
+      if (s?.kind === "observe") return changelogDecision(view, clPath!, s, state);
+      if (s?.kind === "failed") return changelogFailed(ctx, view, state, move, s);
+    }
+    return refresh("the integration's conflicts are resolved: refresh the base again so the change sits on its current head");
+  }
   const why = [
     ...(remaining.length > 0 ? [`${remaining.join(", ")} still hold${remaining.length === 1 ? "s" : ""} conflict markers`] : []),
     ...(answer !== undefined && "problem" in answer ? [answer.problem] : []),
@@ -1932,6 +1982,37 @@ function resolveStep(ctx: Context, view: RunView, issue: number, state: FixPriva
   const refs = [move.record.ref, ...(last !== undefined ? [last.record.ref] : [])];
   const reason = `carrying the change onto ${where} left conflicts in ${conflicted.join(", ")} that ${byFix ? "Fix" : `${MAX_RESOLUTIONS} resolver(s)`} did not settle (${why.join("; ")})`;
   return integrationReentry(ctx, view, state, reason, refs) ?? integrationQuestion(view, move, `${reason[0]!.toUpperCase()}${reason.slice(1)}, and Fix cannot be sent back again within the reentry cap and the corrections budget. How should the change be integrated?`, refs);
+}
+
+/**
+ * The changelog after an integration (docs/design-issue-fix-graph.md, "The changelog after an integration"), once the
+ * move's conflicts are settled, conflicted or not: observed as the move left it, its entries placed by the graph (moved
+ * into the current first section when a release on the base left them under a released one), and checked. Undefined
+ * when there is nothing to do here; a failed check sends Fix back with it as the task.
+ */
+function changelogWork(ctx: Context, view: RunView, state: FixPrivateState): GraphDecision | undefined {
+  const path = ctx.profile.changelog?.path;
+  if (path === undefined || !integrating(view)) return undefined;
+  const latest = refreshes(view.evidence).at(-1);
+  if (latest === undefined || latest.payload.conflictTotal > 0) return undefined;
+  const s = changelogSettledStep(view.evidence, path, view.candidateDigest);
+  if (s === undefined || s.kind === "settled" || s.kind === "not-applicable") return undefined;
+  if (s.kind === "failed") return changelogFailed(ctx, view, state, refreshes(view.evidence).filter((r) => r.payload.moved).at(-1)!, s);
+  return changelogDecision(view, path, s, state);
+}
+
+/** Observe the changelog, or write its deterministic merge (one command job of Integrate, writing only the changelog). */
+function changelogDecision(view: RunView, path: string, s: Extract<ChangelogStep, { kind: "observe" | "write" }>, state: FixPrivateState): GraphDecision {
+  if (s.kind === "observe") return withPrivate(observe({ paths: [path] }, s.reason), state);
+  const job: JobSpec = { stageId: INTEGRATE_STAGE, kind: "command", purpose: "work", readOnly: false, writeScope: [path], instruction: `Write ${path} as its deterministic merge`, input: { commands: [{ ...s.command, timeoutMs: 60_000 }] } };
+  if (view.budgets.jobs <= 0) return stop({ reason: "budgets exhausted", blocker: `no jobs left to write ${path}`, retryable: false }, `cannot write ${path}`, JSON.stringify(state));
+  return withPrivate(dispatch(job, s.reason), state);
+}
+
+/** The changelog's check fails on the integrated change: Fix is sent back with it as the task, within the reentry cap and the budget; past them, the operator is asked. */
+function changelogFailed(ctx: Context, view: RunView, state: FixPrivateState, move: Refresh, s: Extract<ChangelogStep, { kind: "failed" }>): GraphDecision {
+  const reason = `the changelog check fails on the change as integrated onto ${sourceName(move.payload)} at ${move.payload.base.slice(0, 12)}: ${s.reason}`;
+  return integrationReentry(ctx, view, state, reason, [move.record.ref, ...s.refs]) ?? integrationQuestion(view, move, `${reason[0]!.toUpperCase()}${reason.slice(1)}, and Fix cannot be sent back again within the reentry cap and the corrections budget. How should the changelog read?`, s.refs);
 }
 
 /** The operator decides an integration the graph cannot settle: a formal question the answer to which goes to the supervisor. */
@@ -1993,6 +2074,8 @@ function integrationFeedback(ctx: Context, view: RunView): string[] | undefined 
   if (markers.length === 0 && agentRuns(view.evidence.slice(lastMove.index + 1), FIX_STAGE, "work").length > 0) return undefined;
   const lines = [`Code review passed, and the run then carried your change onto ${sourceName(r)} at ${r.base.slice(0, 12)}, which other changes had moved on since your change was written (${r.incomingTotal} commit(s), newest first: ${incomingLines(r, 10).join("; ")}). Work on the change as it sits on the new base, keeping both your fix and what the new base changed:`];
   if (markers.length > 0) lines.push(`${markers.join(", ")} still hold${markers.length === 1 ? "s" : ""} conflict markers from carrying the change over; resolve them keeping both sides' intent (what the new base changed in each: ${r.conflicts.filter((c) => markers.includes(c.path)).map((c) => `${c.path}:\n${clip(c.theirs, 1_500)}`).join("\n")})`);
+  const changelog = changelogSettledStep(view.evidence, ctx.profile.changelog?.path, digest);
+  if (changelog?.kind === "failed") lines.push(`${changelog.reason}. Put each entry your change adds into the current (first) release section of ${ctx.profile.changelog!.path}, once, and keep every entry the new base added there.`);
   if (digest !== undefined) {
     const current = forIdentity(view.evidence, digest);
     const failing = evaluateFix(ctx, view, current, digest).filter((x) => x.result.status !== "passed");
@@ -2214,6 +2297,11 @@ function reentryFeedback(ctx: Context, view: RunView): FeedbackItem[] {
     return items(["Code review confirmed behavioral findings you could not reproduce with a failing test, and nothing else is open:", ...unreproduced, "Return your decision record (status ready) without changing code for them."]);
   }
   if (confirmed.length === 0) {
+    const answered = operatorAnswers(view.evidence).at(-1);
+    const lastWork = agentRuns(view.evidence, FIX_STAGE, "work").at(-1);
+    if (answered !== undefined && (lastWork === undefined || indexOf(view, lastWork.record) < answered.index)) {
+      return items([`The run returned to Fix after the operator answered question ${answered.questionId}. The answer, quoted under Operator decisions, is binding: continue the fix with it, and check the plan against the current code and the change in the working tree.`]);
+    }
     return items(["The run returned to Fix after a resume or a supervisor decision. Check the plan against the current code and the change in the working tree."]);
   }
   const current = view.candidateDigest;
@@ -2281,9 +2369,62 @@ const QUESTION_CHARS = 2_000;
 function notReady(record: DecisionRecord, refs: string[], who: string): GraphDecision | undefined {
   if (record.status === "ready") return undefined;
   const reason = record.status === "blocked" ? "needs maintainer decision" : "cannot reproduce";
-  const text = (record.draftComment?.trim() || record.openQuestions[0] || record.summary).trim();
+  const text = askedText(record);
   const question = record.status === "blocked" ? { question: { id: MAINTAINER_QUESTION, text: questionText(text) } } : {};
   return stop({ reason, blocker: text, evidenceRefs: refs, retryable: false, ...question }, `${who} returned ${record.status}: ${record.summary.slice(0, 200)}`);
+}
+
+/** What a not-ready record asks the operator: its draft comment, else its first open question, else its summary. */
+function askedText(record: DecisionRecord): string {
+  return (record.draftComment?.trim() || record.openQuestions[0] || record.summary).trim();
+}
+
+/** Blocked records that quote no answer, after the operator's latest answer, the graph sends back before it hands the run to the supervisor. */
+export const MAX_ANSWER_REASKS = 1;
+
+/**
+ * A blocked plan or implementer record once the operator has answered a question in this run
+ * (docs/design-issue-fix-graph.md, "A maintainer's answer binds the run"). A record from before
+ * the latest answer is answered by it: the agent continues with the answer. A later record whose
+ * question quotes an answer asks something new and stops for the operator as usual. One that
+ * quotes none asks an answered question again: the agent is sent back with the answer, at most
+ * {@link MAX_ANSWER_REASKS} time(s) after the latest answer, and then the supervisor decides,
+ * so the operator is never asked the same question twice. Undefined when no answer bears on it.
+ */
+function answeredStep(
+  view: RunView,
+  answers: readonly OperatorAnswer[],
+  run: AgentRun,
+  record: DecisionRecord,
+  runs: readonly AgentRun[],
+  who: string,
+): { feedback: string[] } | { escalate: SuperviseSpec; summary: string } | undefined {
+  const latest = answers.at(-1);
+  if (record.status !== "blocked" || latest === undefined) return undefined;
+  const quoted = (r: DecisionRecord) => quotesAnswer(askedText(r), answers);
+  if (indexOf(view, run.record) < latest.index) {
+    return { feedback: [`The operator answered question ${latest.questionId} after ${who} returned blocked. The answer, quoted under Operator decisions, settles that question: continue with it and return the result; do not ask it again.`] };
+  }
+  if (quoted(record)) return undefined;
+  const reasks = runs.filter((r) => r.status === "completed" && indexOf(view, r.record) > latest.index).filter((r) => {
+    const parsed = parseDecisionRecord(r.output);
+    return !("problem" in parsed) && parsed.record.status === "blocked" && !quoted(parsed.record);
+  });
+  const asked = clip(askedText(record), 600);
+  if (reasks.length <= MAX_ANSWER_REASKS) {
+    return {
+      feedback: [
+        `You returned blocked asking: "${asked}" The operator already answered the run's question; the answers are quoted under Operator decisions and are binding. Continue with them. Only if a point they do not cover blocks the fix, return blocked again with a draftComment that says exactly what is new and quotes the answer it builds on word for word.`,
+      ],
+    };
+  }
+  return {
+    escalate: {
+      reason: `${who} returned blocked ${reasks.length} time(s) after the operator answered question ${latest.questionId} (${latest.record.ref}), each time with a question that quotes no answer, so the graph does not ask the operator again. Its question: ${asked} The operator's answer: ${clip(latest.text, 600)}`,
+      evidenceRefs: [run.record.ref, latest.record.ref],
+    },
+    summary: `escalate ${who} asking an answered question again`,
+  };
 }
 
 /** The question within the controller's bound, cut at a paragraph or sentence end and saying so; the blocker keeps it whole. */
@@ -2320,15 +2461,17 @@ function pinConflictStep(
   const decided = pinDecisionAfter(view.evidence, indexOf(view, implemented.record));
   if (decided !== undefined) {
     if (decided.decision === "approve") {
-      const f = pinned.find((x) => x.id === decided.finding);
-      if (f === undefined || f.reproduction?.approved?.ref !== decided.record.ref) {
-        const named = decided.finding !== undefined ? issueIdOf(decided.finding) : "no finding";
-        return pinStop(view, pinned, `the operator's ${REGRESSION_TEST_APPROVAL} approval names ${named}, which is not a pinned regression test whose file the graph observed (pinned: ${pinned.map((x) => issueIdOf(x.id)).join(", ")})`, undefined, [decided.record.ref]);
+      const approved = pinned.filter((f) => decided.findings.includes(f.id) && (f.reproduction?.pending?.ref === decided.record.ref || f.reproduction?.approved?.ref === decided.record.ref));
+      const unknown = decided.findings.filter((id) => !approved.some((f) => f.id === id));
+      if (approved.length === 0 || unknown.length > 0) {
+        const named = decided.findings.length > 0 ? decided.findings.map(issueIdOf).join(", ") : "no finding";
+        const not = unknown.length > 0 ? unknown.map(issueIdOf).join(", ") : named;
+        return pinStop(view, pinned, `the operator's ${REGRESSION_TEST_APPROVAL} approval names ${named}; not a pinned regression test: ${not} (pinned: ${pinned.map((x) => issueIdOf(x.id)).join(", ")})`, undefined, [decided.record.ref]);
       }
-      // Approved and already ready: the checks below take the approved bytes.
+      // Approved and already ready: the checks below prove the change's version before the pin moves to it.
       if (record.status === "ready") return undefined;
-      const feedback = [`The operator (${decided.operator}) approved your version of ${f.reproduction!.test.path} as ${issueIdOf(f.id)}'s regression test${decided.note !== undefined ? `: ${decided.note}` : ""}. Keep that file as it is now; it must still pass. Finish the change and return status ready.`];
-      return implementer(implementJob(ctx, view, issue, record, feedback), `continue the implementation with the operator's approval of ${issueIdOf(f.id)}'s regression test`, state);
+      const feedback = [`The operator (${decided.operator}) approved replacing the pinned regression test(s) ${approved.map((f) => `${issueIdOf(f.id)} (${f.reproduction!.test.path})`).join(", ")} with your version${decided.note !== undefined ? `: ${decided.note}` : "."}`, ...pinProofAsk(approved)];
+      return implementer(implementJob(ctx, view, issue, record, feedback), `continue the implementation with the operator's approval of ${approved.map((f) => issueIdOf(f.id)).join(", ")}'s regression test(s)`, state);
     }
     const feedback = [
       `The operator (${decided.operator}) keeps the pinned regression test(s) ${pinned.map((f) => `${issueIdOf(f.id)} (${f.reproduction!.test.path})`).join(", ")} as pinned${decided.reason !== undefined ? `: ${decided.reason}` : "."} Keep their tokens and values, satisfy the repository's checks as the operator says, and return status ready.`,
@@ -2346,6 +2489,73 @@ function pinConflictStep(
   return pinStop(view, named, "the implementer cannot keep the pinned regression test(s) together with the repository's checks", question, [implemented.record.ref]);
 }
 
+/** Most implementer runs after a `regression-test` approval that may be asked for its revert patches before the graph stops again. */
+const MAX_PIN_PROOF_ASKS = 2;
+
+/** What the implementer is asked for when the operator approved its version of pinned tests: the patches that undo each finding's fix. */
+function pinProofAsk(findings: Finding[], why: string[] = []): string[] {
+  const ids = findings.map((f) => issueIdOf(f.id));
+  return [
+    ...why,
+    `Keep your version of ${findings.map((f) => f.reproduction!.test.path).join(", ")}, with the same test name${findings.length > 1 ? "s" : ""}; it must pass on the change. Before the pin moves to it, the graph runs it with the finding's fix reverted, where it must fail by assertion (not by a build error), as the pinned version failed on the reviewed change.`,
+    `Add "pinReverts" to your decision record: one entry per finding (${ids.join(", ")}), { "finding": "${ids[0]}", "patch": "…" }, the patch a unified diff (\`git diff\` format, applying cleanly in reverse to the full candidate as it is now) that undoes only that finding's fix in the production code and touches no test file. Finish the change and return status ready.`,
+  ];
+}
+
+/**
+ * The operator approved replacing pinned regression tests with the change's
+ * versions (pin-conflict.ts): each version is proven like the pinned bytes
+ * were, failing by assertion where the finding is not fixed, here the change
+ * with the implementer's patch for that finding reverted. The ledger moves
+ * the pin once a run shows it; until then the graph runs that check, asks the
+ * implementer for a patch it lacks or one that did not prove the version (at
+ * most `MAX_PIN_PROOF_ASKS` runs after the approval), and then stops for the
+ * operator again, saying why.
+ */
+function pinProofStep(
+  ctx: Context,
+  view: RunView,
+  issue: number,
+  state: FixPrivateState,
+  record: DecisionRecord,
+  digest: string,
+  proving: Finding[],
+  implementer: (job: AgentJob, summary: string, next: FixPrivateState) => GraphDecision,
+): GraphDecision {
+  const { profile } = ctx;
+  const implemented = agentRuns(view.evidence, FIX_STAGE, "work").at(-1);
+  const since = implemented !== undefined ? indexOf(view, implemented.record) : -1;
+  const current = implemented !== undefined && implemented.record.candidateDigest === digest;
+  const why: Array<{ f: Finding; why: string }> = [];
+  for (const f of proving) {
+    const r = f.reproduction!;
+    const id = issueIdOf(f.id);
+    const patch = current ? record.pinReverts?.find((p) => typeof p?.finding === "string" && asFindingId(p.finding) === f.id && typeof p.patch === "string" && p.patch.trim() !== "")?.patch : undefined;
+    if (patch === undefined) {
+      why.push({ f, why: `${id}: your decision record ${current ? "gives" : "for the change as it is now gives"} no "pinReverts" patch for it` });
+      continue;
+    }
+    const failed = revertFailureOf(view.evidence.slice(since + 1), digest, patch);
+    if (failed !== undefined) {
+      why.push({ f, why: `${id}: its revert patch does not apply (in reverse) to the change: ${clip(failed, 300)}` });
+      continue;
+    }
+    const refused = r.pending!.refused;
+    if (refused !== undefined && indexOfRef(view, refused.run) > since) {
+      why.push({ f, why: `${id}: ${refused.why}` });
+      continue;
+    }
+    return withPrivate(dispatch(pinRedJob(profile, r.test, f.id, patch), `run ${id}'s regression test as the change has it with ${id}'s fix reverted: it must fail by assertion before the operator's approval takes it`), state);
+  }
+  const approval = Math.max(...proving.map((f) => indexOfRef(view, f.reproduction!.pending!.ref)));
+  const asked = agentRuns(view.evidence, FIX_STAGE, "work").filter((r) => indexOf(view, r.record) > approval).length;
+  if (asked < MAX_PIN_PROOF_ASKS && view.budgets.agentInvocations > 0) {
+    const reasons = [`The operator's approval of your version of a pinned regression test is not proven yet: ${why.map((w) => w.why).join("; ")}.`];
+    return implementer(implementJob(ctx, view, issue, record, pinProofAsk(why.map((w) => w.f), reasons)), `ask for the revert patches that prove the approved version(s) of ${why.map((w) => issueIdOf(w.f.id)).join(", ")}`, state);
+  }
+  return pinStop(view, why.map((w) => w.f), `the operator's approval of the change's version of ${why.map((w) => issueIdOf(w.f.id)).join(", ")} is not proven after ${asked} implementer run(s): ${why.map((w) => w.why).join("; ")}`);
+}
+
 /**
  * The run waits for the operator's `regression-test` decision: a final stop
  * whose blocker names the tests and the two commands that answer it, the
@@ -2353,16 +2563,15 @@ function pinConflictStep(
  */
 function pinStop(view: RunView, findings: Finding[], why: string, question?: string, refs: string[] = []): GraphDecision {
   const resume = view.resumeCommand ?? `graphloom resume ${view.runId}`;
-  const first = findings[0]!;
   const tests = findings.map((f) => `${issueIdOf(f.id)}: ${describeTest(f.reproduction!.test)}${f.reproduction!.by !== "implementer" ? `, the proof test of design ruling ${f.reproduction!.by}` : ""}`);
   const blocker = [
     `${clip(why, 600)}.`,
-    `Take the change's version of the file as the regression test (it must still pass): ${resume} --approve ${REGRESSION_TEST_APPROVAL} --input finding=${issueIdOf(first.id)} --input note="…"`,
+    `Take the change's version of the file(s) as the regression test (it must still fail by assertion with the finding's fix reverted, and pass): ${resume} --approve ${REGRESSION_TEST_APPROVAL} --input finding=${findings.map((f) => issueIdOf(f.id)).join(",")} --input note="…"`,
     `Or keep the pinned bytes, and tell the implementer how to satisfy the checks: ${resume} --decline ${REGRESSION_TEST_APPROVAL} --reason "…"`,
     `Pinned: ${tests.join("; ")}`,
     ...(question !== undefined && question.trim() !== "" ? [`The implementer: ${clip(question, 1_000)}`] : []),
   ].join("\n");
-  return stop({ reason: "regression test pin needs the operator", blocker, evidenceRefs: refs, retryable: false }, `wait for the operator's decision on the pinned regression test of ${issueIdOf(first.id)}`);
+  return stop({ reason: "regression test pin needs the operator", blocker, evidenceRefs: refs, retryable: false }, `wait for the operator's decision on the pinned regression test(s) of ${findings.map((f) => issueIdOf(f.id)).join(", ")}`);
 }
 
 /** RED's checkout did not even run the named test: a reason to ask for a revert patch, not a generic correction. */
@@ -2536,6 +2745,7 @@ function implementJob(ctx: Context, view: RunView, issue: number, given: Decisio
       ...(parts.rulingsMore !== undefined ? { rulingsMore: parts.rulingsMore } : {}),
       ...(parts.record !== undefined ? { record: parts.record } : {}),
       files: parts.files,
+      answers: operatorAnswers(view.evidence),
     }),
   );
   const sections: AssignmentSections = [
@@ -2563,6 +2773,7 @@ function implementJob(ctx: Context, view: RunView, issue: number, given: Decisio
 
 /** Where a record sits in the run's evidence, or -1. */
 const indexOf = (view: RunView, record: EvidenceRecord | undefined): number => (record === undefined ? -1 : view.evidence.findIndex((e) => e.ref === record.ref));
+const indexOfRef = (view: RunView, ref: string): number => view.evidence.findIndex((e) => e.ref === ref);
 
 function lastIndexWhere(evidence: EvidenceRecord[], keep: (e: EvidenceRecord) => boolean): number {
   for (let i = evidence.length - 1; i >= 0; i -= 1) if (keep(evidence[i]!)) return i;

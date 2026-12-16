@@ -55,7 +55,8 @@ must not do that to the runs of another; each run pins what it resolved instead
 ## 2. Declaration: the task file and the graph
 
 A run's toolchains are declared in two places, each as `name: version` with exact
-versions and never a path: the operator's task file, and the graph's definition for
+versions (or `from:<file>`, the repository file that holds the version, §2.1) and
+never an install path: the operator's task file, and the graph's definition for
 the task config it is given. The task file names them in a block:
 
 ```yaml
@@ -72,10 +73,11 @@ request: |
 
 The controller's task parser accepts `toolchains:` as a block of `name: version`
 lines and reads no meaning into either. A flow map (`toolchains: {go: 1.27.4}`),
-an empty block, a name given twice or anything but an exact version is refused.
+an empty block, a name given twice or anything but an exact version or
+`from:<file>` is refused.
 
 A graph declares them as data in its definition: `GraphDefinition.toolchains`, a
-map of name to exact version that `describe(config)` returns, as it returns
+map of name to exact version (or `from:<file>`) that `describe(config)` returns, as it returns
 `defaultBudgets`. The SDK checks its shape only (the task file's name and version
 rules, at most 8). A task config links a graph to one repository (an issue-fix
 profile names the project it fixes), so the versions that repository needs belong
@@ -103,13 +105,107 @@ Declaring is not providing. The operator's authority is unchanged: a version fro
 a profile resolves only through the operator's toolchains config, exactly as one
 from a task does, and one the config does not map refuses the run at `check` with
 the mapped versions listed (§3). The graph names no directory and runs nothing to
-find its versions: they are static values in its task config. A graph that read
-versions from the repository (a pins file, `.nvmrc`) would need a command to run
-before the run's environment exists; that remains out. The controller and the CLI
-read the declaration as opaque names and versions; which repository needs what is
-the plugin's knowledge, carried in its config. A plugin keeps verifying what it
-needs with its `environment.checks` (`go version`, `java -version`, `node
+find its versions: they are static values in its task config, or the name of the
+repository file that holds one (§2.1), which GraphLoom reads itself. The controller
+and the CLI read the declaration as opaque names and values; which repository needs
+what is the plugin's knowledge, carried in its config. A plugin keeps verifying what
+it needs with its `environment.checks` (`go version`, `java -version`, `node
 --version`), which run on the pinned toolchains.
+
+### 2.1 A version the repository names: `from:<file>`
+
+A repository often writes its exact version down already: Go's `go.mod`, Node's
+`.nvmrc`. Copying it into a task, a profile or a loop means editing all of them on
+every bump (BanyanDB's `go.mod` moved 1.26.11, 1.26.12, 1.27.5 within days, and its
+profile's check requires `go env GOVERSION` to equal the `go` line exactly), and a
+hand-submitted hub task that names none gets the hub's own Go and fails that check.
+So a toolchain may name the file instead of the version, in the same string form
+everywhere a version goes (a task's block, a graph's `toolchains`, an issue-fix
+profile's `toolchains`, a loop's `task.toolchains`):
+
+```yaml
+toolchains:
+  go: from:go.mod
+  node: from:web/.nvmrc
+  java: 25.0.4
+```
+
+```json
+"toolchains": { "go": "from:go.mod", "node": "from:web/.nvmrc" }
+```
+
+`from:` is followed by a relative path in the repository of plain segments
+(letters, digits, `.`, `_`, `-`; no `.` or `..` segment, no leading `/`, at most
+200 characters); the SDK, the controller's task parser and the loop definition
+check that shape only (`TOOLCHAIN_FROM`, `isToolchainDeclaration`). A string form
+was chosen over a map (`go: { from: go.mod }`) because a task file's block is
+`name: value` lines and refuses flow maps (§2), and every layer already carries
+`Record<string, string>`: the loop capture, the composed task and the profile pass
+it through unchanged.
+
+The CLI reads the file with a reader per file kind, never a configurable pattern:
+
+| File (base name) | Toolchains | What is read |
+|---|---|---|
+| `go.mod` | `go` | the `go` directive (`go 1.27.5`); a language version (`go 1.27`) is refused |
+| `.nvmrc`, `.node-version` | `node` | the first line that is not empty or a comment, with an optional leading `v` |
+| `package.json` | `node` | `engines.node` when it is one exact version (`24.22.3`, `v24.22.3`, `=24.22.3`); a range is refused |
+| `.java-version` | `java` | the first line |
+| `.tool-versions` | any | the toolchain's asdf line (`golang`, `nodejs`, `java`, `kind`, `helm`, `kubectl`), its first version |
+
+The version must be an exact release (three numeric parts; for Go also a
+prerelease Go names exactly, `1.28rc1`). Anything else refuses the run as an intake
+error naming the file, the commit and what it found:
+
+```text
+go from:go.mod: go.mod at 0123456789ab: its go directive is "1.27", a language version rather than an exact release such as 1.27.4; ...
+node from:package.json: package.json at 0123456789ab: its engines.node is ">=20", a range rather than one exact version such as 24.22.3
+```
+
+For `go.mod` the `go` line is read, not a `toolchain go1.27.6` directive: the `go`
+line is the minimum Go itself enforces and what a profile's check compares `go env
+GOVERSION` with, while `toolchain` only asks a newer Go to switch, which the pin's
+`GOTOOLCHAIN=local` (§4) forbids anyway. A repository whose `go` line is a language
+version (`go 1.27`) names no release; it writes the release there, or the task names
+a literal version.
+
+**Which commit.** The file is read at the run's base commit with `git cat-file`,
+never from the working tree: the commit intake pins as the run's base
+([core design §2](design-typescript-core.md#2-task-and-operator-experience); `base:`, else the
+`baseSource:` the task or the caller chooses, which for a hub submission and a
+loop's start is the remote's default branch fetched at intake,
+[run hub §3.5](design-run-hub.md#35-where-a-run-starts-the-remotes-default-branch)). An
+operator's uncommitted edit or checked-out feature branch plays no part unless it
+is the base. `graphloom run` reads the base once, reads the files at it, and hands
+that same base to the controller, whose intake starts from it instead of resolving
+it again; a hub launch's task pins the captured base with `base:` already.
+
+**The pin.** The version read resolves through the toolchains config exactly as a
+literal one does (§3), and the pin records where it came from:
+`{ "name": "go", "version": "1.27.5", "dir": "...", "source": { "file": "go.mod",
+"commit": "<base>" } }`. The controller does not read the file; it checks that a
+`from:<file>` declaration got a pin of an exact version whose `source` names that
+file at the commit intake pinned, and refuses a pin read at another commit (a base
+that moved between the CLI's read and intake) without starting the run.
+`inspect` shows the pin with its source, and the run's start line says
+`toolchains: go 1.27.5 from go.mod at 0123456789ab (/home/me/go1.27.5)`.
+
+A version the config does not map names the version, the file and the commit, and
+how to register it; for Go, how to install the release with Go itself:
+
+```text
+go 1.27.5 (from go.mod at 0123456789ab) is not in the toolchains config ~/.config/graphloom/toolchains.json (go: 1.27.4); register it there: add "1.27.5": "<install dir>" under "go"; to install it, `GOTOOLCHAIN=go1.27.5 go version` downloads it to $(go env GOMODCACHE)/golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64, the directory to map
+```
+
+**After a base move.** The version is read once, at intake, and the run keeps it.
+A run whose base later moves (`refresh_base`, pr-maintain's Integrate) onto a
+commit whose file names another version is not re-pinned: a pinned run is the
+point of a pin, and a resume compares only directories (§3). The mismatch then
+surfaces where it matters, through the profile's own environment check (`go env
+GOVERSION` against `go.mod`) and the existing recovery paths, and the operator moves
+the pin with `resume --toolchain go=<version>`, which records a literal pin with no
+`source`. An unmoved pin keeps its source across a resume that moves another
+toolchain.
 
 ## 3. Resolution and pin
 
@@ -185,7 +281,9 @@ process environment), coding-agent sessions and the supervisor (the harnesses ke
 `PATH`, `GOROOT`, `GOTOOLCHAIN`, `JAVA_HOME` and `COREPACK_ENABLE_DOWNLOAD_PROMPT` in their
 minimal environment), and the supervisor's own commands. `graphloom session open`
 reads the run's pins and gives the opened agent the same environment. `check` and
-`doctor --task` run a task's environment checks on the toolchains that resolve, and
+`doctor --task` run a task's environment checks on the toolchains that resolve, at
+the task's base (the clone's working tree when its `HEAD` is the base, else a
+temporary checkout of the base; core design §14), and
 a rehearsal applies them without pinning, again when a kept one continues (a
 stubbed-commands rehearsal only notes one that does not resolve). Docker-confined
 command jobs run in their image and are not affected.
@@ -206,13 +304,30 @@ path is added, and no variable but the five above; a secret is never part of a p
 ## 6. Hub and operator surfaces
 
 - `graphloom check` reports a toolchain that does not resolve as a problem, a
-  graph's declared one as well as a task's.
+  graph's declared one as well as a task's, and lists what each declared one
+  resolves to now (`toolchains`: `go 1.27.5 from go.mod at 0123456789ab
+  (/home/me/go1.27.5)`), reading a `from:<file>` and running the environment
+  checks at the base `graphloom run` would start from: the clone's HEAD unless the
+  task says `baseSource: remote` or `base:`. `check` takes no `--base-source`: it
+  answers for `graphloom run`; for a hub submission use `hub doctor --task` (or
+  `doctor --task <t> --base-source remote`), which checks the base the hub will use.
 - `graphloom doctor --task` adds one `toolchain <name>` check per declared toolchain (pass:
   directory and what the binary reported; fail: why, with the configured versions).
   The hub's `hub doctor --task` and the submit preflight run the same doctor in the
   hub's environment, so a submission whose toolchain does not resolve is refused
   before it is queued; a rehearsal needs it only with `--commands run`. The
-  preflight's cached pass is keyed on the toolchains file too.
+  preflight's cached pass is keyed on the toolchains file too. The hub runs it as
+  `doctor --task <t> --base-source remote` (a rehearsal's preflight `local`), so a
+  task without `base:` or `baseSource:` is read, its `from:<file>` toolchains and
+  its environment checks included, at the remote's default branch its submission
+  will start from, not at a clone whose HEAD nobody moves: when the clone's HEAD is
+  not that commit, the checks run in a temporary detached checkout of it (the
+  operator's clone, its HEAD, index, branches and working tree, is not touched), so
+  a stale clone does not make the preflight refuse a submission or a loop's start
+  over a version or file only the old HEAD has. The run's own intake
+  reads the file again at its captured base and is the authority: a version bumped
+  between the preflight (or its cached pass) and the capture is refused there, as
+  an intake error that blocks the submission.
 - `hub service --capture-env` captures `GRAPHLOOM_TOOLCHAINS_CONFIG` like the other
   GraphLoom settings.
 
@@ -232,7 +347,25 @@ coding-agent session; a toolchain under a hidden home visible read-only to a
 bwrap-sandboxed command only when the runner was given it; the pin at intake, the
 `toolchain pin mismatch` on resume and a `--toolchain` transition; `check` and
 `doctor --task`; and two hub submissions on different toolchains whose checks run
-at the same time.
+at the same time. For `from:<file>` (`apps/graphloom/test/toolchains-from-repo.test.ts`,
+the controller's `toolchains.test.ts`, `hub-loops-toolchains.test.ts`): go.mod's `go`
+line read at the base commit while the working tree says otherwise, a `toolchain`
+directive ignored; `.nvmrc`, `.node-version`, an exact `package.json` `engines.node`,
+`.java-version` and `.tool-versions`, in subdirectories too; a language version, a
+range, a missing file, an unknown file and a file the toolchain cannot be read from
+refused saying what was found; an unregistered version refused naming the version,
+file, commit and the registration and install hint; `check` listing what each
+resolves to, `doctor --task` with and without `--base-source remote` against a
+remote that moved on (its environment checks, which compare go.mod with the Go on
+`PATH` and need a file only the new base has, pass at the remote base and the
+operator's clone is left exactly as it was), the hub's doctor child
+(`runHubDoctor`) giving a preflight verdict with no task failure in that case, a
+task's `baseSource: remote` under `check`, the run's pin with its source, `inspect`, a resume that keeps
+it and a `resume --toolchain` that moves it to a literal; the controller refusing a
+pin read at another commit than intake pinned; the hub's preflight asking for the
+remote base (a rehearsal's for the local one); and a loop that says `from:go.mod`
+staying enabled across a repository bump, each start resolving the version its base
+names.
 
 ## 8. Loops
 
@@ -259,7 +392,14 @@ is submitted, and blocks the tick naming the mapped versions when one does not
 resolve; each run pins them at its intake. An unmapped
 version is refused, or blocks the tick before anything is submitted, with the
 mapped versions listed; a toolchain removed after add therefore stops the loop
-rather than starting runs that would be refused at intake. The loop capture records
+rather than starting runs that would be refused at intake. A `from:<file>`
+declaration (§2.1) names no version until a run's base is known, so add, enable
+and a tick do not resolve it in the hub process (its shape is checked); the live
+tick's submit preflight reads it at the remote's default branch, where the start
+will begin, and each run reads it again at its captured base at intake. A loop that
+says `go: from:go.mod` is therefore stable across the repository's bumps: the
+declaration did not change, so no `loop add --replace` is needed, and each start
+resolves the version its base names. The loop capture records
 the declared versions, never directories: each run pins its own at intake like a
 hand-written task. `loop status` shows them, and a `loop add --replace` that
 changes them disables the loop again.

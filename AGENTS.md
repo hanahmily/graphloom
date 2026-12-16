@@ -113,8 +113,8 @@ The push is `graphloom.github/push-branch`, an unrestricted package of
 `executors/github` granted only by the runner config's `github.pushTokenEnv` (separate
 from `writeTokenEnv`; without it the run stops `pushing not enabled`, leaving the
 rebased branch); the plugin never sees a token. issue-fix's profile parser, its
-regression runners and the resolver live in the review kit for it
-(`fixprofile.ts`, `runners/`, `integration.ts`).
+regression runners, the resolver and the changelog merge live in the review kit for it
+(`fixprofile.ts`, `runners/`, `integration.ts`, `changelog.ts`).
 
 The `hub-janitor` graph (`examples/plugins/hub-janitor`) is the hub's housekeeping,
 a single-node graph (`housekeeping`: inspect, plan, apply, report as jobs) with no model and no repository (its manifest declares

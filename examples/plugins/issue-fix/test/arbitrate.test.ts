@@ -19,6 +19,7 @@ import { assertGraphDefinition, type AgentSessionView, type EvidenceRecord, type
 import {
   acceptedRulingSources,
   applyFixerRead,
+  approvedFindings,
   chronological,
   checkRuling,
   createGraph,
@@ -67,6 +68,8 @@ const BASE_FILES: Record<string, string> = {
 };
 const FIXED = "package timestamp\n\nfunc Status(minutes int, running bool) string {\n\tif minutes >= generatedLimit {\n\t\tif running {\n\t\t\treturn \"running\"\n\t\t}\n\t\treturn \"timed out\"\n\t}\n\treturn \"ok\"\n}\n";
 const TEST_FILE = 'package timestamp\n\nimport "testing"\n\nfunc TestStatus(t *testing.T) {\n\tif Status(generatedLimit, true) != "running" {\n\t\tt.Fatal("not running")\n\t}\n}\n';
+/** A revert patch undoing the fix in the scheduler, as an implementer's `pinReverts` gives it. */
+const SCHEDULER_REVERT = `diff --git a/${SCHEDULER} b/${SCHEDULER}\n--- a/${SCHEDULER}\n+++ b/${SCHEDULER}\n@@ -4,3 +4,6 @@\n \tif minutes >= generatedLimit {\n+\t\tif running {\n+\t\t\treturn "running"\n+\t\t}\n`;
 const CHANGES = "# Changes by Version\n\n## 0.12.0\n\n### Bug Fixes\n\n- Report a long-running action as running.\n- Older fix.\n";
 
 const RECORD: DecisionRecord = {
@@ -133,8 +136,12 @@ interface Scenario {
   supervisor?: Supervisor[];
   /** Outcomes of proof tests by test name. */
   proofs?: Record<string, "pass" | "fail">;
-  /** Outcomes of behavioral findings' regression tests by test name: on the reviewed change with the test added (red, default fail), and on the change (green, default pass). */
-  findingTests?: Record<string, { red?: "pass" | "fail"; green?: "pass" | "fail" }>;
+  /**
+   * Outcomes of behavioral findings' regression tests by test name: on the reviewed change with the test added (red,
+   * default fail), on the change (green, default pass), and on the change with a revert patch applied (reverted,
+   * default fail).
+   */
+  findingTests?: Record<string, { red?: "pass" | "fail"; green?: "pass" | "fail"; reverted?: "pass" | "fail" }>;
   /** The operator's answer to a stop for a design ruling, in order. */
   approvals?: Array<{ decision: "approve" | "decline"; inputs?: Record<string, string>; reason?: string }>;
   /** GREEN's regression outcome for each candidate-checks run (1-based), when not a pass. */
@@ -146,6 +153,8 @@ interface Scenario {
   resumeCommand?: string;
   /** What the profile's formatter makes of a file (pin-format-* commands); `undefined` from it fails the formatter. */
   format?: (text: string) => string | undefined;
+  /** Revert patches that do not apply to the candidate: the controller records git's message, and no command runs. */
+  revertFails?: (patch: string) => boolean;
   /** The operator's answers to a stop for a pinned regression test, in order. */
   pinApprovals?: Array<{ decision: "approve" | "decline"; inputs?: Record<string, string>; reason?: string }>;
 }
@@ -343,6 +352,13 @@ function simulate(s: Scenario) {
     if (checkout !== undefined) {
       const changed = Object.keys(files).filter((p) => !p.startsWith(".graphloom/") && BASE_FILES[p] !== files[p]);
       const written = "write" in checkout && checkout.write !== undefined ? checkout.write.map((w) => ({ path: w.path, digest: `sha256:${createHash("sha256").update(w.content, "utf8").digest("hex")}`, bytes: Buffer.byteLength(w.content) })) : undefined;
+      // A revert patch applied to the candidate: the paths it touches, as the controller's checkout record lists them.
+      const revertPatch = checkout.from === "candidate" ? checkout.revertPatch : undefined;
+      const reverted = revertPatch !== undefined ? { reverted: true, revertedPaths: [...new Set([...revertPatch.matchAll(/^\+\+\+ b\/(.+)$/gm)].map((m) => m[1]!))] } : {};
+      if (revertPatch !== undefined && s.revertFails?.(revertPatch) === true) {
+        push("other", { checkout: { from: "candidate", base: "base-sha", commit: `c-${op}`, paths: changed, prepared: false, mutations: [], phase: "run", revertError: "error: patch failed", revertPatch } }, job, op);
+        return;
+      }
       const green = checkout.from === "candidate" && input.commands!.some((c) => c.id === "regression");
       if (green) candidates += 1;
       let formatted: string | undefined;
@@ -366,7 +382,7 @@ function simulate(s: Scenario) {
           exitCode = fails ? 1 : 0;
         } else if (c.id === "finding-test") {
           const entry = Object.entries(s.findingTests ?? {}).find(([n]) => c.argv.join(" ").includes(n));
-          const outcome = written !== undefined ? (entry?.[1].red ?? "fail") : (entry?.[1].green ?? "pass");
+          const outcome = written !== undefined ? (entry?.[1].red ?? "fail") : revertPatch !== undefined ? (entry?.[1].reverted ?? "fail") : (entry?.[1].green ?? "pass");
           text = ranTest(c.argv).vitest ? reportFor(c.argv, outcome) : report(entry?.[0] ?? /Test[A-Za-z0-9_]+/.exec(c.argv.join(" "))?.[0] ?? "TestUnknown", outcome);
           exitCode = outcome === "fail" ? 1 : 0;
         } else if (c.id === "proof-test") {
@@ -381,7 +397,7 @@ function simulate(s: Scenario) {
           "command",
           {
             command: { id: c.id, argv: c.argv, exitCode, stdoutTail: stdout, stderrTail: "", ...(text !== undefined ? { report: { text, truncated: false } } : {}) },
-            checkout: { from: checkout.from, base: "base-sha", commit: `c-${op}`, paths: checkout.from === "base" ? (checkout as { paths: string[] }).paths : changed, prepared: true, mutations: [], phase: "run", ...(written !== undefined ? { written } : {}) },
+            checkout: { from: checkout.from, base: "base-sha", commit: `c-${op}`, paths: checkout.from === "base" ? (checkout as { paths: string[] }).paths : changed, prepared: true, mutations: [], phase: "run", ...reverted, ...(written !== undefined ? { written } : {}) },
           },
           job,
           op,
@@ -518,9 +534,10 @@ describe("issue-fix 0.17.0 topology", () => {
       {
         id: "regression-test",
         stageId: "fix",
-        description: "Take the change's version of a pinned regression test the change cannot keep together with the repository's checks (decline: keep the pinned bytes)",
+        description: "Take the change's version of a pinned regression test the change cannot keep together with the repository's checks, once it fails by assertion with the finding's fix reverted and passes with it (decline: keep the pinned bytes)",
         inputs: [
-          { name: "finding", pattern: "[FI][0-9]+", required: true, description: "The finding whose regression test the blocker names (F<n> or I<n>)" },
+          // 0.34.0: one finding or several, separated by commas.
+          { name: "finding", pattern: "[FI][0-9]+(,[FI][0-9]+)*", required: true, description: "The finding(s) whose regression test the blocker names (F<n> or I<n>), several separated by commas" },
           { name: "note", description: "Why, in a sentence or two; the implementer and the pull request are told" },
         ],
       },
@@ -1386,13 +1403,13 @@ describe("formatting, testing rules and pinned tests (0.30.0)", () => {
     expect(assignmentOf(works.at(-1)!)).toContain("The profile declares no formatter for it (`format`), so even a whitespace change counts: restore the pinned bytes");
   });
 
-  it("raises the regression-test approval when the implementer cannot keep a pinned test with the checks, and takes the operator's approval", () => {
+  it("raises the regression-test approval when the implementer cannot keep a pinned test with the checks, and takes the operator's approval once proven", () => {
     const pinned = tidy(PROOF_TEXT);
     const mine = pinned.replace("t.Fatal(got)", 't.Fatalf("got %s", got)');
     const blocked: DecisionRecord = { ...RECORD, status: "blocked", summary: `Blocked: ${PROOF.path} as pinned fails the linter.`, draftComment: `May ${PROOF.path} use Fatalf, as the linter requires?` };
     const sim = simulate(
       scenario({
-        fixes: [{ output: blocked, files: { [PROOF.path]: mine, [SCHEDULER]: FIX_AGAIN } }, { output: RECORD }],
+        fixes: [{ output: blocked, files: { [PROOF.path]: mine, [SCHEDULER]: FIX_AGAIN } }, { output: { ...RECORD, pinReverts: [{ finding: "I1", patch: SCHEDULER_REVERT }] } }],
         pinApprovals: [{ decision: "approve", inputs: { finding: "I1", note: "the linter's rule wins" } }],
         resumeCommand: "graphloom hub resume s-1",
       }),
@@ -1405,9 +1422,14 @@ describe("formatting, testing rules and pinned tests (0.30.0)", () => {
     expect(blocker.blocker).toContain('graphloom hub resume s-1 --decline regression-test --reason "…"');
     expect(blocker.blocker).toContain(`The implementer: May ${PROOF.path} use Fatalf`);
     const works = sim.jobs.filter((j) => j.purpose === "work");
-    expect(assignmentOf(works.at(-1)!)).toContain(`The operator (maintainer) approved your version of ${PROOF.path} as I1's regression test: the linter's rule wins.`);
-    expect(sim.ledger.findings[0]).toMatchObject({ state: "fixed", reproduction: { test: { content: mine }, approved: { operator: "maintainer" } } });
-    expect(sim.body).toContain("The operator (maintainer) approved the change's version of the file in place of the pinned bytes: the linter's rule wins.");
+    expect(assignmentOf(works.at(-1)!)).toContain(`The operator (maintainer) approved replacing the pinned regression test(s) I1 (${PROOF.path}) with your version: the linter's rule wins`);
+    expect(assignmentOf(works.at(-1)!)).toContain('Add "pinReverts" to your decision record');
+    // The approved version failed by assertion with the finding's fix reverted before the pin moved to it.
+    const reverted = sim.jobs.find((j) => j.checkout !== undefined && "revertPatch" in j.checkout)!;
+    expect(reverted).toMatchObject({ stageId: "fix", readOnly: true, checkout: { from: "candidate", revertPatch: SCHEDULER_REVERT } });
+    expect((reverted.input as { commands: Array<{ id: string }> }).commands[0]!.id).toBe("finding-test");
+    expect(sim.ledger.findings[0]).toMatchObject({ state: "fixed", reproduction: { test: { content: mine }, approved: { operator: "maintainer", red: expect.any(String) } } });
+    expect(sim.body).toContain("The operator (maintainer) approved the change's version of the file in place of those bytes (the linter's rule wins); that version fails by assertion with the finding's fix reverted and passes with the fix.");
   });
 
   it("hands the operator's decline to the implementer: the pinned bytes stand", () => {
@@ -1474,6 +1496,167 @@ describe("formatting, testing rules and pinned tests (0.30.0)", () => {
     ).toThrow("captured");
     expect(seen[0]!.reason).toMatch(/^Fix still fails after \d+ corrections/);
     expect(seen[0]!.offers).toEqual([{ stageId: "arbitrate", reason: expect.stringContaining("1 design conflict(s) without a ruling (I1)"), requiredBeforeStop: false }]);
+  });
+});
+
+describe("approving the change's version of pinned regression tests (0.34.0)", () => {
+  // Two behavioral findings, each with a regression test that failed on the reviewed change. The base then removed the
+  // API both tests call, so the change can only keep them ported to its replacement: the files differ from the pins.
+  const OTHER = { path: SCHEDULER, start_line: 3, end_line: 3, category: "bug", severity: "high", content: "Status reports ok for a negative elapsed time.", evidence: "Status(-1, false) reports ok.", distinct: true };
+  const test = (name: string, file: string, call: string) => ({ path: `pkg/timestamp/${file}`, name, content: `package timestamp\n\nimport "testing"\n\nfunc ${name}(t *testing.T) {\n\tif ${call} {\n\t\tt.Fatal("wrong")\n\t}\n}\n` });
+  const A = test("TestRunningAtLimit", "running_limit_test.go", 'Status(generatedLimit, true) != "running"');
+  const B = test("TestNegativeElapsed", "negative_elapsed_test.go", 'Status(-1, false) == "ok"');
+  // The same tests against the API the base moved to.
+  const port = (t: typeof A) => ({ ...t, content: t.content.replace("Status(", "Evaluate(") });
+  const A2 = port(A);
+  const B2 = port(B);
+  const BEHAVIORAL = (finding: string) => verdict(finding, "confirmed", { behavioral: true });
+  const reproduced = { reproductions: [A, B].map((t, i) => ({ finding: `I${i + 1}`, outcome: "reproduced", test: t, attempt: "shown", observed: "--- FAIL" })) };
+  const FIX_AGAIN = `${FIXED}// tells running apart at the limit\n`;
+  const ported = { [A.path]: A2.content, [B.path]: B2.content, [SCHEDULER]: FIX_AGAIN };
+  const reverts = (...ids: string[]) => ({ ...RECORD, pinReverts: ids.map((finding) => ({ finding, patch: SCHEDULER_REVERT })) });
+  const scenario = (fixes: Reply[], extra: Partial<Scenario> = {}): Scenario => ({
+    results: {
+      "decision-record-v2": [...PLAN_AND_FIX(), ...fixes],
+      "code-review-v3": [{ output: pass([FINDING, OTHER]) }, { output: pass([], [["F1", "still_present"], ["F2", "still_present"]]) }, { output: pass([], [["I1", "resolved"], ["I2", "resolved"]]) }],
+      "finding-verification-v2": [{ output: { verdicts: [BEHAVIORAL("F1"), BEHAVIORAL("F2")] } }],
+      "finding-reproduction-v1": [{ output: reproduced }],
+    },
+    resumeCommand: "graphloom hub resume s-1",
+    ...extra,
+  });
+  const pinStops = (sim: ReturnType<typeof simulate>) =>
+    sim.decisions.flatMap((d) => (d.action.type === "stop" && d.action.stop.reason === "regression test pin needs the operator" ? [d.action.stop.blocker ?? ""] : []));
+  const revertedJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.checkout !== undefined && "revertPatch" in j.checkout && (j.input as { commands: Array<{ id: string }> }).commands[0]!.id === "finding-test");
+  const works = (sim: ReturnType<typeof simulate>) => sim.jobs.filter((j) => j.purpose === "work");
+
+  it("declares a finding list in the approval's input", () => {
+    const approval = createGraph().describe(BANYANDB).approvals!.find((a) => a.id === "regression-test")!;
+    const pattern = new RegExp(`^(?:${approval.inputs!.find((i) => i.name === "finding")!.pattern!})$`);
+    expect(["I2", "I2,I9,I12", "F1,I3"].every((v) => pattern.test(v))).toBe(true);
+    expect(["I2,", "I2 I9", "I2;I9", ""].some((v) => pattern.test(v))).toBe(false);
+    expect(approvedFindings(" I2, I9 ,F9,I12")).toEqual(["F2", "F9", "F12"]);
+  });
+
+  it("moves only the approved finding's pin, once its version fails with the fix reverted; the next stop names the rest", () => {
+    const sim = simulate(
+      scenario([{ output: RECORD, files: ported }, { output: RECORD }, { output: RECORD }, { output: reverts("I1") }, { output: RECORD }, { output: reverts("I1", "I2") }], {
+        pinApprovals: [{ decision: "approve", inputs: { finding: "I1", note: "the base removed Status" } }, { decision: "approve", inputs: { finding: "I2" } }],
+      }),
+    );
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const [first, second, ...rest] = pinStops(sim);
+    expect(rest).toEqual([]);
+    // After the corrections ran out the stop names both, with one command for both.
+    expect(first).toContain("the change still does not keep the pinned regression test(s) after 2 corrections");
+    expect(first).toContain('graphloom hub resume s-1 --approve regression-test --input finding=I1,I2 --input note="…"');
+    // The approval of I1 is honoured after that stop: only I2 is left.
+    expect(second).toContain('--input finding=I2 --input note="…"');
+    expect(second).toContain(B.path);
+    expect(second).not.toContain(A.path);
+    // Each approved version ran with the fix reverted, on the change as it is, before its pin moved.
+    expect(revertedJobs(sim.jobs).map((j) => (j.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv.join(" "))).toEqual([
+      expect.stringContaining(A.name),
+      expect.stringContaining(B.name),
+    ]);
+    // The implementer is asked for the patch that undoes each approved finding's fix, one approval at a time.
+    expect(assignmentOf(works(sim)[4]!)).toContain('The operator\'s approval of your version of a pinned regression test is not proven yet: I1: your decision record gives no "pinReverts" patch for it.');
+    expect(assignmentOf(works(sim)[5]!)).toContain('not proven yet: I2: your decision record gives no "pinReverts" patch for it.');
+    expect(sim.ledger.findings.map((f) => f.reproduction)).toEqual([
+      expect.objectContaining({ test: A2, approved: expect.objectContaining({ operator: "maintainer", note: "the base removed Status", red: expect.any(String) }) }),
+      expect.objectContaining({ test: B2, approved: expect.objectContaining({ operator: "maintainer", red: expect.any(String) }) }),
+    ]);
+    expect(sim.ledger.findings.map((f) => f.state)).toEqual(["fixed", "fixed"]);
+    expect(sim.body).toContain("The operator (maintainer) approved the change's version of the file in place of those bytes (the base removed Status); that version fails by assertion with the finding's fix reverted");
+  });
+
+  it("takes a list of findings in one approval", () => {
+    const sim = simulate(
+      scenario([{ output: RECORD, files: ported }, { output: RECORD }, { output: RECORD }, { output: reverts("I1", "I2") }], {
+        pinApprovals: [{ decision: "approve", inputs: { finding: "I1,I2", note: "ported to Evaluate" } }],
+      }),
+    );
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(pinStops(sim)).toHaveLength(1);
+    // Each run names the finding whose fix it reverted, so one finding's run never proves another's approval.
+    expect(revertedJobs(sim.jobs).map((j) => (j.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv.slice(0, 4))).toEqual([
+      ["sh", "-c", '"$@"', "graphloom-pin-F1"],
+      ["sh", "-c", '"$@"', "graphloom-pin-F2"],
+    ]);
+    expect(sim.ledger.findings.map((f) => f.reproduction?.test)).toEqual([A2, B2]);
+  });
+
+  it("asks again for patches that do not apply, then stops for the operator", () => {
+    const record = { ...RECORD, pinReverts: [{ finding: "I1", patch: `${SCHEDULER_REVERT}# one\n` }, { finding: "I2", patch: `${SCHEDULER_REVERT}# two\n` }] };
+    const sim = simulate(
+      scenario([{ output: RECORD, files: ported }, { output: RECORD }, { output: RECORD }, { output: record }], {
+        pinApprovals: [{ decision: "approve", inputs: { finding: "I1,I2" } }],
+        revertFails: () => true,
+      }),
+    );
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "regression test pin needs the operator" } });
+    const last = pinStops(sim).at(-1)!;
+    expect(last).toContain("is not proven after 2 implementer run(s): I1: its revert patch does not apply (in reverse) to the change: error: patch failed; I2: its revert patch does not apply");
+    expect(last).toContain("--input finding=I1,I2 ");
+    // Each patch is tried once per implementer run, not again and again.
+    expect(revertedJobs(sim.jobs)).toHaveLength(4);
+  });
+
+  it("takes the change's version as the implementer writes it after the approval, not a version observed before it", () => {
+    // The live case: the implementer, told to keep the pins, put the pinned bytes back and said it was blocked; the
+    // approval must not take those bytes (the version last observed before it), but the version the implementer then
+    // writes, which is the ported one the run had already observed on an earlier change.
+    const blocked: DecisionRecord = { ...RECORD, status: "blocked", summary: `Blocked: ${A.path} and ${B.path} as pinned do not build on the base.` };
+    const sim = simulate(
+      scenario([{ output: RECORD, files: ported }, { output: blocked, files: { [A.path]: A.content, [B.path]: B.content } }, { output: reverts("I1"), files: ported }, { output: RECORD }, { output: reverts("I1", "I2") }], {
+        pinApprovals: [{ decision: "approve", inputs: { finding: "I1" } }, { decision: "approve", inputs: { finding: "I2" } }],
+      }),
+    );
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const [first, second] = pinStops(sim);
+    expect(first).toContain("the implementer cannot keep the pinned regression test(s)");
+    expect(second).toContain("--input finding=I2 ");
+    expect(assignmentOf(works(sim)[3]!)).toContain(`The operator (maintainer) approved replacing the pinned regression test(s) I1 (${A.path}) with your version.`);
+    expect(sim.ledger.findings.map((f) => f.reproduction?.test)).toEqual([A2, B2]);
+  });
+
+  it("refuses an approved version that does not fail with the fix reverted, saying why, and keeps the pinned bytes", () => {
+    const sim = simulate(
+      scenario([{ output: RECORD, files: ported }, { output: RECORD }, { output: RECORD }, { output: reverts("I1") }], {
+        pinApprovals: [{ decision: "approve", inputs: { finding: "I1" } }],
+        findingTests: { [A.name]: { reverted: "pass" } },
+      }),
+    );
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "regression test pin needs the operator" } });
+    const last = pinStops(sim).at(-1)!;
+    expect(last).toContain("the operator's approval of the change's version of I1 is not proven after 2 implementer run(s)");
+    expect(last).toContain(`I1: regression test ${A.name}`);
+    expect(last).toContain("was to fail by assertion on the change with I1's fix reverted, but its run reports passed");
+    expect(last).toContain("--input finding=I1 ");
+    expect(assignmentOf(works(sim).at(-1)!)).toContain("was to fail by assertion on the change with I1's fix reverted, but its run reports passed");
+    expect(sim.ledger.findings[0]!.reproduction).toMatchObject({ test: A, pending: { refused: { why: expect.stringContaining("reports passed") } } });
+  });
+
+  it("holds an approved version to passing on the change", () => {
+    // Proven without the fix, the pin moves; failing on the change, it is a failing regression test like any other.
+    expect(() =>
+      simulate(
+        scenario([{ output: RECORD, files: ported }, { output: RECORD }, { output: RECORD }, { output: reverts("I1", "I2") }], {
+          pinApprovals: [{ decision: "approve", inputs: { finding: "I1,I2" } }],
+          findingTests: { [A.name]: { green: "fail" } },
+        }),
+      ),
+    ).toThrow(new RegExp(`I1's regression test \`${A.name}\` in \`${A.path}\`: regression test ${A.name} \\(${A.path}\\) was to pass on the change, but its run reports failed`));
+  });
+
+  it("refuses a revert patch that touches a test file", () => {
+    const touching = `diff --git a/${A.path} b/${A.path}\n--- a/${A.path}\n+++ b/${A.path}\n@@ -1 +1 @@\n-x\n+y\n`;
+    const sim = simulate(
+      scenario([{ output: RECORD, files: ported }, { output: RECORD }, { output: RECORD }, { output: { ...RECORD, pinReverts: [{ finding: "I1", patch: touching }] } }], {
+        pinApprovals: [{ decision: "approve", inputs: { finding: "I1" } }],
+      }),
+    );
+    expect(pinStops(sim).at(-1)).toContain(`the revert patch for I1 touches test file(s) ${A.path}; it must undo only the fix in production code`);
   });
 });
 

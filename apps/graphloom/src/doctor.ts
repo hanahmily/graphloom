@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 /**
- * `graphloom doctor [--task <task.yaml>] [--json]` (docs/design-release.md
+ * `graphloom doctor [--task <task.yaml> [--base-source remote|local]] [--json]` (docs/design-release.md
  * §4.4): what this machine can run and how to finish setting it up. Each
  * check is `pass`, `warn`, or `fail`; every `warn` and `fail` carries the
  * exact next command as its `fix`. It exits 1 on any `fail`. It never prints
@@ -366,7 +366,7 @@ export interface TaskInputs {
   /** The plugin's environment checks: each id with its failure, if any. */
   environment: Array<{ id: string; argv: string[]; stdout?: string; error?: string }>;
   /** The task's toolchains (docs/design-toolchains.md): each resolved, with what its binary reported, or why not. */
-  toolchains?: Array<{ name: string; version: string; pin?: { dir: string }; reported?: string; problem?: string }>;
+  toolchains?: Array<{ name: string; version: string; pin?: { dir: string }; reported?: string; problem?: string; source?: { file: string; commit: string } }>;
   /**
    * The enabled supervisor harnesses probed as `run` would probe them for this
    * task: on their models reordered by the plugin's hints
@@ -479,7 +479,7 @@ export function taskChecks(d: Discovery, task: TaskInputs): DoctorCheck[] {
   for (const t of task.toolchains ?? []) {
     checks.push(
       t.problem === undefined && t.pin !== undefined
-        ? check("task", `toolchain ${t.name}`, "pass", `${t.version} (${t.pin.dir}): ${t.reported ?? ""}`.trim())
+        ? check("task", `toolchain ${t.name}`, "pass", `${t.version}${t.source !== undefined ? ` from ${t.source.file} at ${t.source.commit.slice(0, 12)}` : ""} (${t.pin.dir}): ${t.reported ?? ""}`.trim())
         : check("task", `toolchain ${t.name}`, "fail", t.problem ?? "not resolved", `map ${t.name} ${t.version} to its install directory in the toolchains config (docs/design-toolchains.md), or name a configured version in the task's toolchains (they override the ones its graph declares)`),
     );
   }

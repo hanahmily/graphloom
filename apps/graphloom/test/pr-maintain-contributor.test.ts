@@ -7,12 +7,15 @@
  * sandboxed package on the write token, the push package on the push token) against the fake GitHub. The contributor
  * loop runs no local command and no agent, so there is no Go here. Nothing reaches the network.
  */
+import { execFileSync } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createBuiltinExecutorRunner, type Runner } from "@graphloom/runner";
 import { createController, loadRunState } from "@graphloom/controller";
 import { commandBinding, commandExecutorPackage } from "@graphloom/executor-command";
 import { githubBinding, githubExecutorPackage, githubPushBinding, githubPushExecutorPackage } from "@graphloom/executor-github";
-import { startFakeGitHub, type FakeGitHub, type FakeIssue, type FakePull } from "@graphloom/executor-github/testing";
+import { startFakeGitHub, type FakeFile, type FakeGitHub, type FakeIssue, type FakePull, type FakeWorkflowRun } from "@graphloom/executor-github/testing";
 import { createScope, createTaskWorkspace, execFileAsync, repoRoot } from "@graphloom/testkit";
 
 const scope = createScope();
@@ -24,15 +27,24 @@ beforeAll(async () => {
 afterAll(() => fileScope.dispose());
 
 const HEAD = "a".repeat(40);
+const CI_WORKFLOW = ".github/workflows/ci.yml";
 
-function profile(): Record<string, unknown> {
+function profile(ci?: Record<string, unknown>): Record<string, unknown> {
   return {
     graphs: {
       "issue-fix": {
         name: "widget",
         project: "acme/widget",
         issues: { owner: "acme", repo: "widget" },
-        environment: { checks: [{ id: "ocr", argv: ["sh", "-c", "echo /nonexistent/ocr"] }, { id: "git", argv: ["git", "--version"] }] },
+        // An environment the contributor loop must never touch (docs/design-pr-maintain.md §13.1): a check and a
+        // preparation that fail, a pinned file that does not match, and a toolchain the repository cannot name (go.mod
+        // has no go line). The author loop would stop on any of them; the contributor loop declares none of them.
+        environment: {
+          checks: [{ id: "ocr", argv: ["sh", "-c", "echo /nonexistent/ocr"] }, { id: "git", argv: ["git", "--version"] }, { id: "go", argv: ["sh", "-c", "echo go is missing >&2; exit 1"] }],
+          prepare: [{ id: "generate", argv: ["sh", "-c", "echo make generate fails >&2; exit 1"] }],
+          pinnedFiles: [{ path: "CONTRIBUTING.md", sha256: "0".repeat(64) }],
+        },
+        toolchains: { go: "from:go.mod" },
         regression: { runner: "go-test" },
         commands: [{ id: "unit", argv: ["sh", "-c", "exit 1"], requirement: "builds" }],
         testPaths: { suffixes: ["_test.go"] },
@@ -41,6 +53,7 @@ function profile(): Record<string, unknown> {
         implementation: { conventions: "Go." },
         review: { language: "Go", testFiles: "Go test files", rules: [] },
         pullRequest: { checklist: [], footer: [] },
+        changelog: { path: "CHANGES.md", rule: "first-release-section-entry" },
       },
       "pr-maintain": {
         holds: "label",
@@ -49,6 +62,7 @@ function profile(): Record<string, unknown> {
         areas: { "server/**": "area/server" },
         documents: ["docs/design/**"],
         milestone: { default: "0.9.0" },
+        ...(ci !== undefined ? { ci } : {}),
       },
     },
   };
@@ -60,13 +74,20 @@ interface Case {
   issues?: FakeIssue[];
   push?: boolean;
   labels?: string[];
+  /** Requests the fake GitHub refuses once each: method, path, status. */
+  refuse?: Array<[string, string, number]>;
+  /** The head's workflow runs, and the profile's ci section (§13.7). */
+  workflowRuns?: FakeWorkflowRun[];
+  ci?: Record<string, unknown>;
+  /** Files of the base branch (workflow files). */
+  baseFiles?: FakeFile[];
 }
 
-async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ report: Awaited<ReturnType<ReturnType<typeof createController>["run"]>>; github: FakeGitHub }> {
+async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ report: Awaited<ReturnType<ReturnType<typeof createController>["run"]>>; github: FakeGitHub; runner: Runner }> {
   const ws = await createTaskWorkspace(scope, {
     graph: "pr-maintain",
     request: `Keep acme/widget#7 at ${HEAD} current.`,
-    config: { name: "profile.json", value: profile() },
+    config: { name: "profile.json", value: profile(c.ci) },
     files: { "go.mod": "module example.com/widget\n" },
     budgets: { jobs: 32, agentInvocations: 4 },
   });
@@ -78,11 +99,14 @@ async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ r
     labels: c.labels ?? ["bug", "enhancement", "documentation", "area/server"],
     milestones: [{ number: 1, title: "0.8.0", state: "open" }, { number: 2, title: "0.9.0", state: "open" }],
     issues: c.issues ?? [{ number: 3, title: "It breaks", state: "open", labels: ["bug"], milestone: 1 }],
+    workflowRuns: c.workflowRuns ?? [],
+    files: c.baseFiles ?? [],
     pulls: [{ number: 7, title: "Fix the widget", state: "open", head: "contributor:fix", base: "main", body: "Fixes #3.", author: "contributor", headRepository: "contributor/widget", headSha: HEAD, mergeable: "MERGEABLE", mergeState: "BLOCKED", maintainerCanModify: true, behindBy: 2, ...c.pull }],
   });
   if (existing === undefined) {
     scope.defer(() => github.close());
     github.pullFiles.set(7, (c.files ?? ["server/widget.go"]).map((filename) => ({ filename, additions: 1, deletions: 0 })));
+    for (const [method, path, status] of c.refuse ?? []) github.refuseNext(method, path, status);
   }
   const runner: Runner = createBuiltinExecutorRunner({
     packages: [
@@ -93,7 +117,7 @@ async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ r
     fallback: noAgents,
   });
   const report = await createController().run({ taskPath: ws.taskPath, runner, stateRoot: ws.stateRoot, runId: id });
-  return { report, github };
+  return { report, github, runner };
 }
 
 /** The contributor loop runs no agent: any job that reaches here fails the test's run. */
@@ -122,8 +146,51 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "approve"]);
     // No local command ran and no agent: the contributor's code is never executed here.
     expect(state.evidence.some((e) => e.kind === "command" && (e.payload as { environment?: unknown }).environment === undefined)).toBe(false);
+    // Nor was an environment checked or prepared, and no toolchain pinned: the definition declares none.
+    expect(state.definition.environment).toBeUndefined();
+    expect(state.definition.toolchains).toBeUndefined();
+    expect(state.toolchains).toBeUndefined();
+    expect(state.evidence.some((e) => (e.payload as { environment?: unknown } | undefined)?.environment !== undefined)).toBe(false);
     // Writes went out on the write token, never the push token.
     expect(writes(github).every((r) => r.authorization === "Bearer write-token")).toBe(true);
+  }, 120_000);
+
+  it("records Describe's write GitHub refused (403, 422) and goes on: the run ends with its normal outcome, so the loop is not held", async () => {
+    const { report, github } = await run("prc-refused", { refuse: [["POST", "/repos/acme/widget/issues/7/labels", 403], ["PATCH", "/repos/acme/widget/issues/7", 422]] });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(report.outcome?.label).toBe("nothing-to-approve");
+    expect(report.blocker).toContain("the labels bug, area/server could not be added");
+    expect(report.blocker).toContain("the milestone 0.8.0 could not be set");
+    expect(pr(github).labels ?? []).toEqual([]);
+    expect(pr(github).milestone ?? null).toBeNull();
+    const state = await loadRunState(report.stateDir);
+    // No recovery episode: each failure came back to the graph as its job's result, once, and was not tried again.
+    expect(state.recoveryEpisodeId).toBeUndefined();
+    expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "approve"]);
+    const returned = state.evidence.flatMap((e) => (e.payload as { executorFailure?: { returned?: boolean } } | undefined)?.executorFailure ?? []);
+    expect(returned).toEqual([expect.objectContaining({ returned: true, effects: "none" }), expect.objectContaining({ returned: true, effects: "none" })]);
+    expect(writes(github).map((r) => r.method)).toEqual(["POST", "PATCH"]);
+  }, 120_000);
+
+  it("keeps an accepted Describe's recorded failure across a resume: a later stop in Hold resumes into Hold, not into Describe again", async () => {
+    // Describe's labels are refused (returned, recorded); Hold's label write is refused too, which stops the run (no supervisor).
+    const { report, github, runner } = await run("prc-resume", { pull: { mergeable: "CONFLICTING", mergeState: "DIRTY" }, refuse: [["POST", "/repos/acme/widget/issues/7/labels", 403], ["POST", "/repos/acme/widget/issues/7/labels", 403]] });
+    expect(report.status).toBe("stopped");
+    expect((await loadRunState(report.stateDir)).receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe"]);
+    const resumed = await createController().resume({ runRef: report.stateDir, runner });
+    expect(resumed, `${resumed.stopReason}: ${resumed.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(resumed.outcome?.label).toBe("held");
+    expect(resumed.blocker).toContain("could not be added");
+    // Describe's refused write was not tried again; Hold's was.
+    expect(pr(github).labels).toEqual(["gl:needs-maintainer"]);
+    expect(comments(github)).toHaveLength(1);
+  }, 180_000);
+
+  it("never returns a label write whose outcome is unknown (a 5xx the re-read does not settle): it takes the failure path, a stop without a supervisor", async () => {
+    const { report, github } = await run("prc-unknown", { refuse: [["POST", "/repos/acme/widget/issues/7/labels", 502]] });
+    expect(report.status).toBe("stopped");
+    expect(report.stopReason).toMatch(/^job failed: label outcome unknown/);
+    expect(pr(github).labels ?? []).toEqual([]);
   }, 120_000);
 
   it("never overwrites a person: a kind label and a milestone already set are kept, and nothing is written", async () => {
@@ -198,12 +265,48 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(locked.github.requests.some((r) => r.method === "PUT")).toBe(false);
   }, 180_000);
 
-  it("holds a pull request whose runs await approval, for the maintainer to approve in GitHub", async () => {
-    const { report, github } = await run("prc-approval", { pull: { checkSuites: [{ status: "completed", conclusion: "action_required" }] } });
+  it("holds a pull request whose runs await approval while ci.autoApprove is off, for the maintainer to approve in GitHub", async () => {
+    const { report, github } = await run("prc-approval", { pull: { checkSuites: [{ status: "completed", conclusion: "action_required" }] }, workflowRuns: [{ id: 501, name: "CI", path: CI_WORKFLOW, headSha: HEAD }] });
     expect(report.outcome?.label).toBe("held");
-    expect(comments(github)[0]!.body).toContain("waiting for a maintainer to approve them");
+    expect(comments(github)[0]!.body).toContain("wait for a maintainer's approval");
+    expect(comments(github)[0]!.body).toContain("ci.autoApprove is off");
+    expect(writes(github).some((r) => r.path.endsWith("/approve"))).toBe(false);
     const state = await loadRunState(report.stateDir);
     expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "approve", "hold"]);
+  }, 120_000);
+
+  it("approves a contributor's waiting pull_request runs under the trust policy: trusted workflow on GitHub-hosted runners at the base, no protected change, bound to the head", async () => {
+    const { report, github } = await run("prc-approve", {
+      ci: { autoApprove: true, trustedWorkflows: [CI_WORKFLOW] },
+      workflowRuns: [{ id: 501, name: "CI", path: CI_WORKFLOW, headSha: HEAD }, { id: 502, name: "CI", path: CI_WORKFLOW, headSha: "c".repeat(40) }],
+      baseFiles: [{ path: CI_WORKFLOW, ref: "main", content: "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: go test ./...\n" }],
+    });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(report.outcome).toMatchObject({ label: "approved", nothingToDeliver: true });
+    // The run of another head (502) is left alone: still waiting.
+    expect(github.workflowRuns.map((r) => [r.id, r.status ?? "completed", r.conclusion === undefined ? "action_required" : r.conclusion])).toEqual([[501, "queued", null], [502, "completed", "action_required"]]);
+    expect(writes(github).filter((r) => r.path.endsWith("/approve")).map((r) => r.path)).toEqual(["/repos/acme/widget/actions/runs/501/approve"]);
+    expect(comments(github)).toEqual([]);
+  }, 120_000);
+
+  it("never approves a pull_request_target run: it holds, naming the condition, and writes no approval", async () => {
+    const { report, github } = await run("prc-approve-target", {
+      ci: { autoApprove: true, trustedWorkflows: [CI_WORKFLOW] },
+      workflowRuns: [{ id: 501, name: "CI", path: CI_WORKFLOW, headSha: HEAD }, { id: 503, name: "Label", event: "pull_request_target", path: CI_WORKFLOW, headSha: HEAD }],
+      baseFiles: [{ path: CI_WORKFLOW, ref: "main", content: "jobs:\n  test:\n    runs-on: ubuntu-latest\n" }],
+    });
+    expect(report.outcome?.label).toBe("held");
+    expect(comments(github)[0]!.body).toContain("triggered by pull_request_target");
+    expect(writes(github).some((r) => r.path.endsWith("/approve"))).toBe(false);
+  }, 120_000);
+
+  it("holds a fork's conflicting pull request that changes the changelog: its head cannot be fetched yet", async () => {
+    const { report, github } = await run("prc-fork-changelog", { pull: { mergeable: "CONFLICTING", mergeState: "DIRTY" }, files: ["server/widget.go", "CHANGES.md"] });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(report.outcome?.label).toBe("held");
+    expect(comments(github)[0]!.body).toContain("its head is in a fork");
+    const state = await loadRunState(report.stateDir);
+    expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "hold"]);
   }, 120_000);
 
   it("leaves the maintainer's own pull request alone: not-listed at Inspect", async () => {
@@ -211,4 +314,113 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(report.outcome?.label).toBe("not-listed");
     expect(writes(github)).toEqual([]);
   }, 120_000);
+});
+
+/**
+ * A same-repository pull request #7 (`fix` off the root, one commit of `pr`) on a clone whose `origin` is a local bare
+ * repository, `main` moved on by `upstream` since, and the fake GitHub naming #7 at its head as conflicting.
+ */
+async function branchRun(id: string, pr: Record<string, string>, upstream: Record<string, string>, options: { push?: boolean } = {}) {
+  const ws = await createTaskWorkspace(scope, {
+    graph: "pr-maintain",
+    request: "Keep acme/widget#7 current.",
+    config: { name: "profile.json", value: profile() },
+    files: { "go.mod": "module example.com/widget\n", "widget.go": WIDGET, "CHANGES.md": CHANGES },
+    budgets: { jobs: 32, agentInvocations: 4 },
+  });
+  const home = await scope.tempDir("pr-maintain-contributor-home-");
+  const saved = process.env.HOME;
+  process.env.HOME = home;
+  scope.defer(() => { if (saved === undefined) delete process.env.HOME; else process.env.HOME = saved; });
+  const gitRoot = path.join(ws.dir, "github");
+  const bare = path.join(gitRoot, "acme", "widget.git");
+  await mkdir(path.dirname(bare), { recursive: true });
+  const git = (...args: string[]): string => execFileSync("git", args, { cwd: ws.repo.path, encoding: "utf8" }).trim();
+  const remote = (...args: string[]): string => execFileSync("git", args, { cwd: bare, encoding: "utf8" }).trim();
+  execFileSync("git", ["clone", "-q", "--bare", ws.repo.path, bare]);
+  git("remote", "add", "origin", bare);
+  git("fetch", "-q", "origin");
+  git("checkout", "-q", "-b", "fix");
+  await ws.repo.write(pr);
+  await ws.repo.commit("fix: the contributor's change");
+  const head = git("rev-parse", "HEAD");
+  git("push", "-q", "origin", "fix");
+  git("checkout", "-q", "main");
+  git("branch", "-q", "-D", "fix");
+  const other = path.join(ws.dir, "other");
+  execFileSync("git", ["clone", "-q", bare, other]);
+  const og = (...args: string[]): string => execFileSync("git", args, { cwd: other, encoding: "utf8" }).trim();
+  og("config", "user.name", "Upstream");
+  og("config", "user.email", "upstream@example.com");
+  for (const [file, text] of Object.entries(upstream)) await writeFile(path.join(other, file), text);
+  og("add", "-A");
+  og("commit", "-q", "-m", "upstream: merged meanwhile");
+  og("push", "-q", "origin", "main");
+  const github = await startFakeGitHub({
+    labels: ["bug", "area/server"],
+    milestones: [{ number: 1, title: "0.9.0", state: "open" }],
+    issues: [],
+    pulls: [{ number: 7, title: "Greet the widget", state: "open", head: "fix", base: "main", body: "Adds Greet.", author: "contributor", headRepository: "acme/widget", headSha: head, mergeable: "CONFLICTING", mergeState: "DIRTY", maintainerCanModify: true, labels: ["bug"], milestone: 1 }],
+  });
+  scope.defer(() => github.close());
+  github.pullFiles.set(7, Object.keys(pr).map((filename) => ({ filename, additions: 1, deletions: 0 })));
+  const runner: Runner = createBuiltinExecutorRunner({
+    packages: [
+      { manifest: commandExecutorPackage, ...commandBinding({ timeoutMs: 60_000 }) },
+      { manifest: githubExecutorPackage, ...githubBinding({ baseUrl: github.baseUrl, token: "write-token", allowWrites: true }) },
+      { manifest: githubPushExecutorPackage, ...githubPushBinding({ ...(options.push === false ? {} : { token: "push-token" }), baseUrl: github.baseUrl, gitUrl: `file://${gitRoot}` }) },
+    ],
+    fallback: noAgents,
+  });
+  const report = await createController().run({ taskPath: ws.taskPath, runner, stateRoot: ws.stateRoot, runId: id });
+  return { report, github, remote, head };
+}
+
+const WIDGET = "package widget\n\n// Hello greets.\nfunc Hello() string { return \"hello\" }\n";
+const CHANGES = "# Changes by Version\n\nRelease Notes.\n\n## 0.9.0\n\n### Bugs\n\n- Existing fix.\n\n## 0.8.0\n\n- Old.\n";
+const withEntry = (entry: string): string => CHANGES.replace("- Existing fix.\n", `- Existing fix.\n${entry}\n`);
+
+describe("pr-maintain's contributor loop: a changelog-only conflict (docs/design-pr-maintain.md §13.5)", () => {
+  it("merges a same-repository pull request's changelog-only conflict deterministically and pushes it with the lease: no agent, no local check", async () => {
+    const { report, github, remote, head } = await branchRun("prc-changelog", { "greet.go": "package widget\n", "CHANGES.md": withEntry("- Greet the widget.") }, { "CHANGES.md": withEntry("- Bye parts.") });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(report.outcome?.label).toBe("pushed");
+    const pushed = remote("rev-parse", "fix");
+    expect(pushed).not.toBe(head);
+    expect(remote("rev-parse", `${pushed}^`)).toBe(remote("rev-parse", "main"));
+    expect(remote("show", `${pushed}:CHANGES.md`)).toBe(withEntry("- Bye parts.\n- Greet the widget.").trimEnd());
+    expect(remote("show", `${pushed}:greet.go`)).toBe("package widget");
+    const state = await loadRunState(report.stateDir);
+    expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "integrate", "push"]);
+    // Only git work and the changelog's write ran locally: no check in a checkout, no agent.
+    const commands = state.evidence.filter((e) => e.kind === "command" && (e.payload as { environment?: unknown }).environment === undefined).map((e) => (e.payload as { command: { id: string } }).command.id);
+    expect(commands).toEqual(["pr-apply", "changelog-write", "pr-compose"]);
+    // The failing check and preparation, the stale pin and the unnameable toolchain of the profile never came into it.
+    expect(state.definition.environment).toBeUndefined();
+    expect(state.toolchains).toBeUndefined();
+    expect(state.evidence.some((e) => (e.payload as { environment?: unknown } | undefined)?.environment !== undefined)).toBe(false);
+    expect(comments(github)).toEqual([]);
+  }, 180_000);
+
+  it("holds a same-repository pull request whose conflict is not only the changelog, writing nothing to its branch", async () => {
+    const { report, github, remote, head } = await branchRun(
+      "prc-changelog-code",
+      { "widget.go": WIDGET.replace("\"hello\"", "\"hello, fix\""), "CHANGES.md": withEntry("- Greet the widget.") },
+      { "widget.go": WIDGET.replace("\"hello\"", "\"hello, main\""), "CHANGES.md": withEntry("- Bye parts.") },
+    );
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(report.outcome?.label).toBe("held");
+    expect(comments(github)[0]!.body).toContain("in widget.go");
+    expect(remote("rev-parse", "fix")).toBe(head);
+    const state = await loadRunState(report.stateDir);
+    expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "integrate", "hold"]);
+  }, 180_000);
+
+  it("holds after merging when pushing is not enabled", async () => {
+    const { report, github, remote, head } = await branchRun("prc-changelog-no-push", { "CHANGES.md": withEntry("- Greet the widget.") }, { "CHANGES.md": withEntry("- Bye parts.") }, { push: false });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(report.outcome?.label).toBe("held");
+    expect(comments(github)[0]!.body).toContain("pushing is not enabled");
+    expect(remote("rev-parse", "fix")).toBe(head);
+  }, 180_000);
 });

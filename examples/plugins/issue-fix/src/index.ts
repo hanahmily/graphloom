@@ -167,7 +167,7 @@ export { conflictNote, MAX_CONFLICT_NOTE } from "./issues.js";
 export { describeFormatters, FORMAT_COMMAND_PREFIX, formattersFor, hasRunnerList, pinnedRefs, principlesRef, runnerGuidance, testingGuidance, type FormatterEntry, type IntegrationTests, type TestingRules } from "./profile.js";
 export { FORMAT_READ_COMMAND, formatJob, formatOutcome, formatPath, formattedContent, type FormatOutcome } from "./format.js";
 export { hasTestingRules, parseProofRules, PROOF_RULES_CONTRACT, PROOF_RULES_SCHEMA, proofRulesInstruction, proofRulesJob, proofRulesProblems, proofRulesRuns, type ProofRulesVerdict } from "./proof-rules.js";
-export { pinApproval, pinDecisionAfter, type PinApproval } from "./pin-conflict.js";
+export { approvedFindings, pinApproval, pinDecisionAfter, type PinApproval } from "./pin-conflict.js";
 export {
   acceptedRulingSources,
   asFindingId,

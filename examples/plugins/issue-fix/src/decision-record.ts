@@ -52,6 +52,13 @@ export interface DecisionRecord {
    * test file itself.
    */
   revertPatch?: string;
+  /**
+   * For each finding whose pinned regression test the operator approved replacing with the change's version
+   * (the `regression-test` approval, since 0.34.0): a unified diff that, applied in reverse to the full candidate,
+   * undoes only that finding's fix in production code, never a test file. The graph runs the test with it reverted,
+   * where the change's version must fail by assertion before the pin moves to it.
+   */
+  pinReverts?: Array<{ finding: string; patch: string }>;
   /** What the implementer ran itself before returning ready, as "command: result" lines; the graph does not trust it. */
   selfChecks?: string[];
   /**
@@ -127,6 +134,10 @@ export const DECISION_RECORD_SCHEMA = JSON.stringify({
     needsE2E: { type: "boolean" },
     draftComment: { type: "string" },
     revertPatch: { type: "string" },
+    pinReverts: {
+      type: "array",
+      items: { type: "object", properties: { finding: { type: "string" }, patch: { type: "string" } }, required: ["finding", "patch"] },
+    },
     selfChecks: strings,
     acceptance: {
       type: "array",
@@ -199,10 +210,10 @@ export function decisionProblems(record: DecisionRecord, profile: Profile): stri
     if (d.tier === "behaviour" && !chosen) problems.push(`${label} is a behaviour point without a chosen option`);
   });
   for (const e of record.scopeExceptions ?? []) {
-    if (!profile.protectedPaths.includes(e.path)) {
+    if (!profile.protectedPaths.some((p) => e.path === p || (e.path.startsWith(`${p}/`) && insideTree(e.path)))) {
       problems.push(
         profile.protectedPaths.length > 0
-          ? `scope exception ${JSON.stringify(e.path)} is not one of ${profile.protectedPaths.join(", ")}`
+          ? `scope exception ${JSON.stringify(e.path)} is neither one of ${profile.protectedPaths.join(", ")} nor a path under one of them`
           : `scope exception ${JSON.stringify(e.path)} names no protected path; this repository protects none`,
       );
     }
@@ -211,10 +222,31 @@ export function decisionProblems(record: DecisionRecord, profile: Profile): stri
   return problems;
 }
 
+/** The protected paths the record's scope exceptions justify, each with a reason. */
+function justified(record: DecisionRecord | undefined): string[] {
+  return (record?.scopeExceptions ?? []).filter((e) => typeof e?.path === "string" && typeof e.reason === "string" && e.reason.trim() !== "").map((e) => e.path);
+}
+
+/**
+ * Paths inside a protected directory the record's scope exceptions open (a file
+ * the fix changes under `api/proto`, say), each a `+` entry of the write scope;
+ * an exception naming the protected path itself lifts its exclusion instead.
+ */
+export function scopeGrants(record: DecisionRecord | undefined, profile: Profile): string[] {
+  const held = enforcedProtectedPaths(profile);
+  const whole = new Set(justified(record));
+  return [...new Set(justified(record).filter((path) => insideTree(path) && held.some((p) => path.startsWith(`${p}/`) && !whole.has(p))))];
+}
+
+/** A relative path with no `..`, `.` or empty segment. */
+function insideTree(path: string): boolean {
+  return path.split("/").every((s) => s !== "" && s !== "." && s !== "..");
+}
+
 /** The implementer's write scope: the repository except protected paths the record does not justify. */
 export function writeScopeFor(record: DecisionRecord | undefined, profile: Profile): string[] {
-  const allowed = new Set((record?.scopeExceptions ?? []).filter((e) => typeof e.reason === "string" && e.reason.trim() !== "").map((e) => e.path));
-  return [".", ...enforcedProtectedPaths(profile).filter((p) => !allowed.has(p)).map((p) => `!${p}`), ...regeneratedExceptions(profile)];
+  const allowed = new Set(justified(record));
+  return [".", ...enforcedProtectedPaths(profile).filter((p) => !allowed.has(p)).map((p) => `!${p}`), ...regeneratedExceptions(profile), ...scopeGrants(record, profile).map((p) => `+${p}`)];
 }
 
 export function outOfScope(paths: string[], record: DecisionRecord | undefined, profile: Profile): string[] {

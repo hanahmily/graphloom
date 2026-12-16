@@ -6,7 +6,7 @@ import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { PROTOCOL_VERSION, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, type GraphBudgetDefaults, type GraphDefinition } from "@graphloom/sdk";
+import { isToolchainDeclaration, PROTOCOL_VERSION, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, toolchainFromFile, type GraphBudgetDefaults, type GraphDefinition } from "@graphloom/sdk";
 import { assertSafeGraphId } from "./ids.js";
 import { resolveBundleEntryFromManifest } from "./bundle.js";
 import { IntakeError } from "./intake-error.js";
@@ -144,9 +144,11 @@ export interface TaskFile {
   baseSource?: BaseSource;
   /**
    * Toolchains every process of the run gets first on `PATH`, by name and
-   * exact version (`go: 1.27.4`), docs/design-toolchains.md. The controller
-   * reads no meaning into either: the composition root resolves each against
-   * the operator's toolchains config and the run pins what it resolved to.
+   * exact version (`go: 1.27.4`) or by the repository file that names the
+   * version (`go: from:go.mod`, read at the run's base commit),
+   * docs/design-toolchains.md. The controller reads no meaning into either:
+   * the composition root resolves each against the operator's toolchains
+   * config and the run pins what it resolved to.
    */
   toolchains?: Record<string, string>;
 }
@@ -383,7 +385,9 @@ export function parseTaskYaml(text: string): TaskFile {
         const name = indented[2]!;
         const version = unquote(indented[3]!);
         if (!TOOLCHAIN_NAME.test(name)) throw new IntakeError(`toolchains: ${JSON.stringify(name)} is not a toolchain name (lower-case letters, digits and -)`);
-        if (!TOOLCHAIN_VERSION.test(version)) throw new IntakeError(`toolchains ${name}: ${JSON.stringify(version)} is not an exact version such as 1.27.4`);
+        if (!isToolchainDeclaration(version)) {
+          throw new IntakeError(`toolchains ${name}: ${JSON.stringify(version)} is not an exact version such as 1.27.4, nor from:<file> (such as from:go.mod, a relative path in the repository)`);
+        }
         if (Object.hasOwn(toolchains, name)) throw new IntakeError(`toolchains ${name} is declared twice`);
         toolchains[name] = version;
         continue;
@@ -519,8 +523,8 @@ export function parseTaskYaml(text: string): TaskFile {
   return task;
 }
 
-/** A toolchain's name and exact version in a task file: the SDK's rules, which a graph's `toolchains` follow too. */
-export { TOOLCHAIN_NAME, TOOLCHAIN_VERSION };
+/** A toolchain's name and exact version (or `from:<path>`) in a task file: the SDK's rules, which a graph's `toolchains` follow too. */
+export { isToolchainDeclaration, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, toolchainFromFile };
 
 function parseBoolYaml(value: string): boolean {
   if (value === "true" || value === "yes" || value === "1") return true;

@@ -5,7 +5,7 @@ import type { EvidenceRecord } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
 import { approving, describing, holding, holdMarker, parseMaintainProfile, updating } from "../src/index.js";
 import type { PullSnapshot } from "../src/evidence.js";
-import { profileSet } from "./fixture.js";
+import { fixProfile, profileSet } from "./fixture.js";
 
 const HEAD = "a".repeat(40);
 const profile = parseMaintainProfile(profileSet({
@@ -45,15 +45,15 @@ describe("Describe from deterministic sources", () => {
   it("reads the labels, the files and the closing issue, then adds the issue's kind and the area labels, and sets the issue's milestone", () => {
     const p = pull();
     let ev: EvidenceRecord[] = [];
-    expect(describing(ev, p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-labels" } });
+    expect(describing(ev, p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-labels", onFailure: "return" } });
     ev = [...ev, ...labels(...REPO_LABELS)];
     expect(describing(ev, p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-pull-files", input: { number: 7, perPage: 100, maxPages: 1 } } });
     ev = [...ev, ...files(["server/widget.go", "CHANGES.md"])];
     expect(describing(ev, p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/get-issue", input: { number: 3 } } });
     ev = [...ev, ...issue(["Bug", "help wanted"], { number: 5, title: "0.8.0" })];
-    expect(describing(ev, p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/add-labels", effect: "write", input: { labels: ["bug", "area/server"], idempotencyKey: `describe-labels-${HEAD.slice(0, 12)}` } } });
+    expect(describing(ev, p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/add-labels", effect: "write", onFailure: "return", input: { labels: ["bug", "area/server"], idempotencyKey: `describe-labels-${HEAD.slice(0, 12)}` } } });
     ev = [...ev, ...job("graphloom.github/add-labels", "describe", { operation: "add-labels", outcome: "updated" })];
-    expect(describing(ev, p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/update-issue", input: { milestone: 5 } } });
+    expect(describing(ev, p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/update-issue", onFailure: "return", input: { milestone: 5 } } });
     ev = [...ev, ...job("graphloom.github/update-issue", "describe", { operation: "update-issue", outcome: "updated" })];
     const done = describing(ev, p, profile);
     expect(done).toMatchObject({ kind: "done", documentsOnly: false, added: ["bug", "area/server"], milestone: "0.8.0", route: "approve" });
@@ -109,6 +109,20 @@ describe("Describe from deterministic sources", () => {
     expect(describing(ev, pull(set), profile)).toMatchObject({ kind: "done", route: "approve" });
     expect(describing(ev, pull({ ...set, labels: ["bug", "gl:review-passed"] }), profile)).toMatchObject({ kind: "done", route: "update" });
   });
+
+  it("routes a conflict to Integrate only when it changes the profile's changelog and its head is in this repository; a fork or another conflict holds", () => {
+    const withChangelog = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" } }, fixProfile({ changelog: { path: "CHANGES.md", rule: "first-release-section-entry" } })));
+    const set = { labels: ["bug"], milestone: { number: 9, title: "1.0.0" }, mergeable: false, mergeableState: "dirty" };
+    const sameRepo = pull({ ...set, headRepository: "acme/widget" });
+    const touching = [...labels(...REPO_LABELS), ...files(["server/widget.go", "CHANGES.md"])];
+    expect(describing(touching, sameRepo, withChangelog)).toMatchObject({ kind: "done", route: "integrate", reason: expect.stringContaining("on to Integrate") });
+    // A fork's head cannot be fetched yet: it holds, saying so.
+    expect(describing(touching, pull(set), withChangelog)).toMatchObject({ kind: "done", route: "hold", hold: { id: "conflict", reason: expect.stringContaining("in a fork") } });
+    // A pull request that does not change the changelog cannot have a changelog-only conflict.
+    expect(describing([...labels(...REPO_LABELS), ...files(["server/widget.go"])], sameRepo, withChangelog)).toMatchObject({ kind: "done", route: "hold" });
+    // A profile without a changelog holds every conflict, as 0.2.x did.
+    expect(describing(touching, sameRepo, parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" } })))).toMatchObject({ kind: "done", route: "hold" });
+  });
 });
 
 describe("Update, Approve and Hold", () => {
@@ -139,18 +153,20 @@ describe("Update, Approve and Hold", () => {
     expect(updating([...once, ...result("ambiguous", "update outcome unknown")], due, profile)).toMatchObject({ kind: "failed" });
   });
 
-  it("Approve holds when a check suite awaits approval, else there is nothing to approve", () => {
+  it("Approve reads the head's workflow runs: none waiting is nothing to approve; waiting runs hold while ci.autoApprove is off (approve.test.ts has the policy)", () => {
     const p = pull();
-    expect(approving([], p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-check-suites", input: { sha: HEAD } } });
-    const suites = (conclusion: string | null) => job("graphloom.github/list-check-suites", "approve", { items: [{ status: "completed", conclusion: "success" }, { status: "queued", conclusion }] });
-    expect(approving(suites("action_required"), p, profile)).toMatchObject({ kind: "hold", hold: { id: "approval" } });
-    expect(approving(suites(null), p, profile)).toMatchObject({ kind: "done" });
+    expect(approving([], p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-workflow-runs", input: { headSha: HEAD }, onFailure: "return" } });
+    const runs = (conclusion: string | null) => job("graphloom.github/list-workflow-runs", "approve", { items: [{ id: 1, event: "pull_request", status: "completed", conclusion: "success", path: ".github/workflows/ci.yml", headSha: HEAD }, { id: 2, event: "pull_request", status: "completed", conclusion, path: ".github/workflows/ci.yml", headSha: HEAD }], page: { complete: true } });
+    expect(approving(runs("action_required"), p, profile)).toMatchObject({ kind: "hold", hold: { id: "approval" }, reason: expect.stringContaining("approval condition 1 fails") });
+    expect(approving(runs(null), p, profile)).toMatchObject({ kind: "done", outcome: "nothing-to-approve" });
   });
 
   it("Hold adds gl:needs-maintainer (created when missing), then one comment per head and reason, found again by its marker", () => {
     const p = pull();
     const reason = { id: "conflict", reason: "it conflicts" };
     expect(holding([], p, profile, reason)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/add-labels", input: { labels: ["gl:needs-maintainer"], createMissing: true } } });
+    // The hold is not best-effort: its writes keep the default failure path (§13.9).
+    expect((holding([], p, profile, reason) as { job: { onFailure?: string } }).job.onFailure).toBeUndefined();
     const labelled = job("graphloom.github/add-labels", "hold", { outcome: "updated" });
     expect(holding(labelled, p, profile, reason)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-issue-comments" } });
     const none = [...labelled, ...job("graphloom.github/list-issue-comments", "hold", { items: [{ body: holdMarker(HEAD, "approval") }] })];

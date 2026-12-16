@@ -6,8 +6,8 @@
  * stands; Describe sets its labels and milestone from deterministic sources (the contributor loop; a pass-through in the
  * author loop); Integrate carries its change onto the base branch's head and has what conflicts resolved as its
  * implementer would; Check runs the issue-fix profile's checks again there; Push force-pushes the result with a lease.
- * In the contributor loop (`holds: "label"`, §13) Update has GitHub bring a behind branch up to date, Approve looks at
- * runs awaiting approval, and Hold labels what the graph cannot do `gl:needs-maintainer` with a comment, so the loop
+ * In the contributor loop (`holds: "label"`, §13) Update has GitHub bring a behind branch up to date, Approve approves
+ * runs awaiting approval under the trust policy (§13.7), and Hold labels what the graph cannot do `gl:needs-maintainer` with a comment, so the loop
  * goes on. It never merges. The author loop stops for the operator only on a conflict it cannot resolve, a failing
  * check, or a push it may not make.
  */
@@ -35,6 +35,7 @@ import { agentRuns } from "./kit/evidence.js";
 import { incomingLines, INTEGRATION_QUESTION, parseResolution, RESOLUTION_CONTRACT, RESOLUTION_SCHEMA, resolutionAssignment, sourceName } from "./kit/integration.js";
 import {
   APPROVE_STAGE,
+  APPROVE_WORKFLOW_RUN,
   CHECK_STAGE,
   CODING_AGENT,
   COMMAND,
@@ -66,7 +67,7 @@ import {
 } from "./constants.js";
 import { approving, describing, holding, updating, type HoldReason, type NextJob } from "./contributor.js";
 import { clip, observedFile, short, type PullSnapshot } from "./evidence.js";
-import { checking, inspection, integration, pushing, type Carry, type CheckJob } from "./flow.js";
+import { checking, inspection, integration, pushHold, pushing, type Carry, type CheckJob } from "./flow.js";
 import { loopCandidates } from "./loop.js";
 import { loadProfile, parseMaintainProfile, type Profile } from "./profile.js";
 import { requestedPull, type PullRef } from "./request.js";
@@ -79,7 +80,7 @@ export const INSPECT_CONTRACT = "pr-inspect-v1";
 const DIFF_BUDGET = 16_000;
 const RUN_ID_ENV = "GRAPHLOOM_RUN_ID";
 
-/** The run's definition: the profile's environment, toolchains and budgets, the four nodes, and the resolver's contract. */
+/** The run's definition: the profile's budgets, the nodes, the resolver's contract and, in the author loop, the profile's environment and toolchains. */
 export function definitionFor(profile: Profile): GraphDefinition {
   const contributor = profile.maintain.holds === "label";
   const requirements: Requirement[] = [
@@ -100,7 +101,9 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_INTEGRATED,
-      statement: "The pull request's change sits on its base branch's head as the latest refresh of the run's base found it, carried over with a three-way merge; every file that conflicted was resolved by the resolver keeping both sides' intent and holds no conflict marker.",
+      statement: contributor
+        ? `The pull request's head branch was fetched and its change carried onto its base branch's head with a three-way merge, as the latest refresh of the run's base found it; a conflict in the changelog ${profile.fix.changelog?.path ?? "(the profile names none)"} alone was merged deterministically (each side's added entries kept once, in the current first release section) and checked, with no resolver; anything else (another conflicting file, a merge that does not apply, a failed check, a head that cannot be rebased) holds the pull request for the maintainer.`
+        : `The pull request's change sits on its base branch's head as the latest refresh of the run's base found it, carried over with a three-way merge; ${profile.fix.changelog !== undefined ? `a conflict in the changelog ${profile.fix.changelog.path} was merged deterministically before any resolver when both sides only added entries, every other` : "every"} file that conflicted was resolved by the resolver keeping both sides' intent and holds no conflict marker${profile.fix.changelog !== undefined ? `, and every entry the pull request and the base added to ${profile.fix.changelog.path} appears exactly once in its current first release section` : ""}.`,
       evidenceSchema: "run-base-refresh-v1",
     },
     {
@@ -120,8 +123,8 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_APPROVED,
-      statement: "The head's check suites were read: with none awaiting approval there is nothing to approve; runs awaiting approval go to Hold (approving is a later slice).",
-      evidenceSchema: "github-read-v1",
+      statement: "The head's workflow runs were read at Approve time: with none of this head awaiting approval there is nothing to approve. Runs awaiting approval were approved, each bound to the inspected head, only when every condition of the trust policy held: the profile's ci.autoApprove; every waiting run a pull_request run; every waiting run's workflow listed in ci.trustedWorkflows and, read from the base branch with the reusable workflows of this repository it calls, running every job on a literal GitHub-hosted runner label; no changed file under .github/, a protected path, a local action those workflows use or a file their scripts name; and the pull request still open at the inspected head (else superseded). Otherwise the first condition that failed, or a refused approval, goes to Hold, named.",
+      evidenceSchema: "github-write-v1",
     },
     {
       id: REQUIREMENT_HELD,
@@ -179,11 +182,14 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { requirementId: REQUIREMENT_APPROVED, validatorId: "pr-approved", version: "1" },
       { requirementId: REQUIREMENT_HELD, validatorId: "pr-held", version: "1" },
     ],
-    // The issue-fix profile's environment (its checks and preparation), as every checkout of the rebased change prepares it,
-    // without its `ocr` check: that is issue-fix's code reviewer's tool, found beside issue-fix's own plugin, and nothing here runs it.
-    environment: withoutOcr(fix.environment),
+    // The author loop: the issue-fix profile's environment (its checks and preparation), as every checkout of the rebased
+    // change prepares it, without its `ocr` check (issue-fix's code reviewer's tool, found beside issue-fix's own plugin,
+    // which nothing here runs), and its toolchains. The contributor loop builds and runs none of the repository's code
+    // (GitHub executors, git and the changelog's plain-code merge only, docs/design-pr-maintain.md §13.1), so it declares
+    // neither: no checks, preparation, teardown or pinned files that a change in the base could break, and no toolchain.
+    ...(contributor ? {} : { environment: withoutOcr(fix.environment) }),
     defaultBudgets: { agentInvocations: 8, recoveryReserve: 2, jobs: 64, ...(fix.budgets ?? {}) },
-    ...(fix.toolchains !== undefined ? { toolchains: { ...fix.toolchains } } : {}),
+    ...(!contributor && fix.toolchains !== undefined ? { toolchains: { ...fix.toolchains } } : {}),
     agentRoles: [{ role: "implementer", harness: fix.roles.implementer, access: "write", setting: "harnesses.implementer" }],
     supervisor: structuredClone(fix.supervisorPreference),
   };
@@ -307,24 +313,46 @@ function integrate(ctx: Context, pull: PullSnapshot): GraphDecision {
   const { view } = ctx;
   const failed = lastJobFailure(view, INTEGRATE_STAGE);
   if (failed !== undefined) return failed;
-  const state = integration(view.evidence, pull, view.candidateDigest, (record) => isStaleFailure(record, view));
+  const state = integration(view.evidence, pull, ctx.profile, view.candidateDigest, (record) => isStaleFailure(record, view), !ctx.rehearsal);
   const refresh = (reason: string, rebase: boolean): GraphDecision => refreshBase({ stageId: INTEGRATE_STAGE, ...(ctx.rehearsal ? {} : { branch: pull.baseRef }), rebase }, rebase ? reason : `${reason}; the base moved its bound of times this run, so only report where it stands`);
   switch (state.kind) {
+    case "head-refresh":
+      return refreshBase({ stageId: INTEGRATE_STAGE, branch: pull.headRef, rebase: false }, `fetch the pull request's head branch ${pull.headRef} to carry it onto ${pull.baseRef}`);
     case "refresh":
       return refresh(state.reason, state.rebase);
     case "apply":
       return send(
         view,
-        gitJob(INTEGRATE_STAGE, `Carry pull request #${pull.number} onto ${pull.baseRef}`, COMMAND.apply, APPLY_SCRIPT, [state.base, pull.headSha, String(DIFF_BUDGET), "--", ...ctx.profile.fix.testPaths.suffixes], { readOnly: false, writeScope: ["."] }),
+        gitJob(INTEGRATE_STAGE, `Carry pull request #${pull.number} onto ${pull.baseRef}`, COMMAND.apply, APPLY_SCRIPT, [state.base, pull.headSha, String(DIFF_BUDGET), ctx.profile.fix.changelog?.path ?? "", "--", ...ctx.profile.fix.testPaths.suffixes], { readOnly: false, writeScope: ["."] }),
         `carry ${short(pull.headSha)} onto ${pull.baseRef} at ${short(state.base)}`,
       );
     case "failed":
       return failedStop(state, "pull request cannot be integrated");
+    case "changelog":
+      if (state.step.kind === "observe") return observe({ paths: [ctx.profile.fix.changelog!.path] }, state.step.reason);
+      return send(view, changelogJob(ctx.profile.fix.changelog!.path, state.step.command), state.step.reason);
+    case "changelog-failed":
+      return stop(
+        {
+          reason: "changelog check fails on the rebased pull request",
+          blocker: clip(`${state.reason}. The rebase put the changelog's entries where the check does not accept them. Nothing was pushed: ${pull.headRef} still points at ${short(pull.headSha)}. The rebased change is in the run's worktree. Fix the changelog in the pull request and push it yourself, or resume once the cause is fixed.`, 3_500),
+          evidenceRefs: state.refs.slice(-10),
+          retryable: false,
+        },
+        "stop: the changelog check fails on the rebased pull request",
+      );
+    case "held":
+      return validate({ stageId: INTEGRATE_STAGE }, `validate Integrate: ${state.reason}; it holds`);
     case "conflicts":
-      return resolve(ctx, pull, state.carry, state.conflicted, (reason) => refresh(reason, state.rebase));
+      return resolve(ctx, pull, state.carry, state.conflicted, (reason) => refresh(reason, state.rebase), state.changelog);
     case "done":
       return validate({ stageId: INTEGRATE_STAGE }, `validate Integrate: ${state.reason}`);
   }
+}
+
+/** The job that writes the changelog's deterministic merge: one command, writing only the changelog. */
+function changelogJob(path: string, command: { id: string; argv: string[] }): JobSpec {
+  return { stageId: INTEGRATE_STAGE, kind: "command", purpose: "work", readOnly: false, writeScope: [path], instruction: `Write ${path} as its deterministic merge`, input: { commands: [{ ...command, timeoutMs: 60_000 }] } };
 }
 
 /**
@@ -333,7 +361,7 @@ function integrate(ctx: Context, pull: PullSnapshot): GraphDecision {
  * left and the resolver said resolved, the base is refreshed again. A resolver that cannot resolve it with confidence,
  * markers left after `MAX_RESOLUTIONS` resolvers, or more conflicted files than a resolver is handed, ask the operator.
  */
-function resolve(ctx: Context, pull: PullSnapshot, carry: Carry, conflicted: string[], refresh: (reason: string) => GraphDecision): GraphDecision {
+function resolve(ctx: Context, pull: PullSnapshot, carry: Carry, conflicted: string[], refresh: (reason: string) => GraphDecision, changelog?: string): GraphDecision {
   const { view, profile } = ctx;
   const where = `${pull.baseRef} at ${short(carry.base)}`;
   if (carry.source.conflictTotal > carry.source.conflicts.length || carry.source.conflictTotal > MAX_CONFLICTS) {
@@ -349,10 +377,11 @@ function resolve(ctx: Context, pull: PullSnapshot, carry: Carry, conflicted: str
     if (view.budgets.agentInvocations <= 0) return stop({ reason: "budgets exhausted", blocker: "no agent invocations left for the conflict resolver", retryable: false }, "cannot resolve the conflicts");
     const assignment = resolutionAssignment({
       intro: `You work in ${profile.fix.project}. The change below is pull request #${pull.number} (${pull.title}), which was written on ${short(carry.previous)}; since then ${sourceName(carry.source)} moved to ${short(carry.base)}, and the run carried the pull request's change onto it.`,
-      refresh: carry.source,
+      refresh: { ...carry.source, conflicts: carry.source.conflicts.filter((c) => conflicted.includes(c.path)), conflictTotal: carry.source.conflictTotal - carry.source.conflicts.filter((c) => !conflicted.includes(c.path)).length },
       about: [
         "The pull request's description:",
         clip(`${pull.title}\n\n${pull.body}`, 4_000),
+        ...(changelog !== undefined ? ["", `The changelog's conflict is yours too: ${changelog}. Keep every entry both sides added, once each, in the current (first) release section.`] : []),
       ],
       ...(retry !== undefined ? { retry } : {}),
     });
@@ -512,15 +541,17 @@ function push(ctx: Context, pull: PullSnapshot): GraphDecision {
 function sendJob(view: RunView, job: NextJob): GraphDecision {
   return send(
     view,
-    { stageId: job.stageId, kind: "command", purpose: "diagnostic", readOnly: job.effect === "read", effect: job.effect, instruction: job.summary.charAt(0).toUpperCase() + job.summary.slice(1), executor: { id: job.executorId, version: "1" }, input: job.input },
+    { stageId: job.stageId, kind: "command", purpose: "diagnostic", readOnly: job.effect === "read", effect: job.effect, instruction: job.summary.charAt(0).toUpperCase() + job.summary.slice(1), executor: { id: job.executorId, version: "1" }, input: job.input, ...(job.onFailure !== undefined ? { onFailure: job.onFailure } : {}) },
     job.summary,
   );
 }
 
 function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
   const { view, profile } = ctx;
-  const stale = (record: EvidenceRecord): boolean => isStaleFailure(record, view);
-  const described = describing(view.evidence, pull, profile, stale);
+  // A failure the operator's latest resume predates runs again, but only in a node not yet accepted: an accepted node's
+  // result (a failure it recorded and went on from included) stands, as its validator judged it.
+  const staleUnless = (stageId: string) => (record: EvidenceRecord): boolean => !accepted(view, stageId) && isStaleFailure(record, view);
+  const described = describing(view.evidence, pull, profile, staleUnless(DESCRIBE_STAGE));
   if (!accepted(view, DESCRIBE_STAGE)) {
     if (described.kind === "job") return sendJob(view, described.job);
     return validate({ stageId: DESCRIBE_STAGE }, `validate Describe: ${described.reason}`);
@@ -533,7 +564,7 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
     case "hold":
       return hold(ctx, pull, described.hold!, told);
     case "update": {
-      const state = updating(view.evidence, pull, profile, stale, executorGranted(view, UPDATE_PULL_BRANCH.id) !== false);
+      const state = updating(view.evidence, pull, profile, staleUnless(UPDATE_STAGE), executorGranted(view, UPDATE_PULL_BRANCH.id) !== false);
       if (!accepted(view, UPDATE_STAGE)) {
         if (state.kind === "job") return sendJob(view, state.job);
         if (state.kind === "failed") return stop({ reason: "update outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the head first, so an update that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: the branch update's outcome is unknown");
@@ -543,14 +574,33 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
       if (state.kind === "hold") return hold(ctx, pull, state.hold, told);
       return supervise({ reason: "Update is accepted, but its evidence no longer reads back" }, "escalate an Update that does not read back");
     }
+    case "integrate": {
+      // A changelog-only conflict (docs/design-pr-maintain.md §13.5): Integrate merges it deterministically and checks
+      // it, then Push; no local check, no resolver. Anything else holds.
+      const state = integration(view.evidence, pull, profile, view.candidateDigest, staleUnless(INTEGRATE_STAGE), !ctx.rehearsal);
+      if (!accepted(view, INTEGRATE_STAGE)) return integrate(ctx, pull);
+      if (state.kind === "held") return hold(ctx, pull, state.hold, told);
+      if (state.kind !== "done") return supervise({ reason: "Integrate is accepted, but its evidence no longer reads back" }, "escalate an Integrate that does not read back");
+      const pushed = pushing(view.evidence, pull, view.candidateDigest, staleUnless(PUSH_STAGE));
+      const held = pushHold(pushed, pull, pushGranted(view) !== false);
+      if (!accepted(view, PUSH_STAGE)) {
+        if (held !== undefined) return validate({ stageId: PUSH_STAGE }, `validate Push: ${held.reason}; it holds`);
+        return push(ctx, pull);
+      }
+      if (held !== undefined) return hold(ctx, pull, held, told);
+      if (pushed.kind !== "done") return supervise({ reason: "Push is accepted, but its evidence no longer shows the push" }, "escalate a Push that does not read back");
+      return complete(pushed.outcome === "pushed" ? OUTCOME.pushed : OUTCOME.superseded, told(`${pushed.reason}; rebased onto ${pull.baseRef}, its changelog's conflict merged deterministically${state.changelog !== undefined ? ` (${state.changelog})` : ""}`), [pushed.result.record.ref]);
+    }
     case "approve": {
-      const state = approving(view.evidence, pull, profile, stale);
+      // The trust policy (docs/design-pr-maintain.md §13.7): approve the head's waiting runs only when every condition
+      // holds; the first that fails holds the pull request, named.
+      const state = approving(view.evidence, pull, profile, staleUnless(APPROVE_STAGE), executorGranted(view, APPROVE_WORKFLOW_RUN.id) !== false);
       if (!accepted(view, APPROVE_STAGE)) {
         if (state.kind === "job") return sendJob(view, state.job);
-        if (state.kind === "failed") return stop({ reason: "pull request cannot be approved", blocker: `${state.reason}. A resume reads them again.`, evidenceRefs: state.refs, retryable: true }, "stop: the check suites cannot be read");
+        if (state.kind === "failed") return stop({ reason: "approval outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the run first, so an approval that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: an approval's outcome is unknown");
         return validate({ stageId: APPROVE_STAGE }, `validate Approve: ${state.reason}`);
       }
-      if (state.kind === "done") return complete(OUTCOME.nothingToApprove, told(state.reason), state.refs);
+      if (state.kind === "done") return complete(state.outcome === "approved" ? OUTCOME.approved : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.nothingToApprove, told(state.reason), state.refs);
       if (state.kind === "hold") return hold(ctx, pull, state.hold, told);
       return supervise({ reason: "Approve is accepted, but its evidence no longer reads back" }, "escalate an Approve that does not read back");
     }
@@ -560,7 +610,7 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
 /** Hold: `gl:needs-maintainer` and one comment naming the reason, then success `held`; the loop goes on. */
 function hold(ctx: Context, pull: PullSnapshot, reason: HoldReason, told: (summary: string) => string): GraphDecision {
   const { view, profile } = ctx;
-  const state = holding(view.evidence, pull, profile, reason, (record) => isStaleFailure(record, view));
+  const state = holding(view.evidence, pull, profile, reason, (record) => !accepted(view, HOLD_STAGE) && isStaleFailure(record, view));
   if (!accepted(view, HOLD_STAGE)) {
     if (state.kind === "job") return sendJob(view, state.job);
     if (state.kind === "failed") return stop({ reason: "pull request cannot be held", blocker: `${state.reason}. The pull request should carry ${HOLD_LABEL} because ${reason.reason}. A resume tries again.`, evidenceRefs: state.refs, retryable: true }, "stop: the hold cannot be written");

@@ -37,6 +37,12 @@ describe("the profile", () => {
     expect(kindLabels(set.maintain)).toEqual(["enhancement", "bug", "documentation"]);
   });
 
+  it("reads ci: approving is off unless autoApprove is true, and only the listed workflow files are trusted", () => {
+    expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" } })).maintain.ci).toBeUndefined();
+    expect(parseMaintainProfile(profileSet({ ci: { trustedWorkflows: [".github/workflows/ci.yml"] } })).maintain.ci).toEqual({ autoApprove: false, trustedWorkflows: [".github/workflows/ci.yml"] });
+    expect(parseMaintainProfile(profileSet({ ci: { autoApprove: true, trustedWorkflows: [".github/workflows/ci.yml", ".github/workflows/lint.yaml", ".github/workflows/ci.yml"] } })).maintain.ci).toEqual({ autoApprove: true, trustedWorkflows: [".github/workflows/ci.yml", ".github/workflows/lint.yaml"] });
+  });
+
   it("refuses the contributor loop's settings it cannot use, naming the field", () => {
     expect(() => parseMaintainProfile(profileSet({ holds: "comment" }))).toThrow(/holds must be "stop".*or "label"/);
     expect(() => parseMaintainProfile(profileSet({ holds: "label" }))).toThrow(/holds "label" needs loop.author/);
@@ -49,6 +55,9 @@ describe("the profile", () => {
     expect(() => parseMaintainProfile(profileSet({ milestone: { next: "x" } }))).toThrow(/milestone.next is not a field/);
     expect(() => parseMaintainProfile(profileSet({ milestone: { default: " " } }))).toThrow(/milestone.default must be an open milestone's title/);
     expect(() => parseMaintainProfile(profileSet({ update: { method: "squash" } }))).toThrow(/update.method must be "merge"/);
+    expect(() => parseMaintainProfile(profileSet({ ci: { autoApprove: "yes" } }))).toThrow(/ci.autoApprove must be true or false/);
+    expect(() => parseMaintainProfile(profileSet({ ci: { trustedWorkflows: ["ci.yml"] } }))).toThrow(/ci.trustedWorkflows must list at most 64 workflow files as .github\/workflows/);
+    expect(() => parseMaintainProfile(profileSet({ ci: { approve: true } }))).toThrow(/ci.approve is not a field; the fields are autoApprove, trustedWorkflows/);
   });
 
   it("refuses what it cannot use, naming the field: issue-fix's own problems with their prefix, and its own", () => {
@@ -70,6 +79,31 @@ describe("the profile", () => {
     expect({ stages: contributor.stages, edges: contributor.edges, terminal: contributor.terminal, start: contributor.start }).toEqual({ stages: d.stages, edges: d.edges, terminal: d.terminal, start: d.start });
     expect(d.environment?.checks?.map((c) => c.id)).toEqual(["git"]);
     expect(d.requirements.find((r) => r.id === "inspected")?.identityArtifactSchema).toBe("pr-inspect-v1");
+  });
+
+  it("declares the profile's environment and toolchains in the author loop only: the contributor loop runs no repository code", () => {
+    const fix = fixProfile({
+      environment: {
+        checks: [{ id: "ocr", argv: ["sh", "-c", "echo /bin/true"] }, { id: "go", argv: ["go", "version"] }],
+        prepare: [{ id: "generate", argv: ["make", "generate"] }],
+        teardown: [{ id: "cluster", argv: ["sh", "-c", "true"] }],
+        pinnedFiles: [{ path: "CONTRIBUTING.md", sha256: "0".repeat(64) }],
+      },
+      toolchains: { go: "from:go.mod" },
+    });
+    const author = createGraph().describe(profileSet({ loop: { author: "dev" } }, fix));
+    expect(author.environment).toEqual({
+      checks: [{ id: "go", argv: ["go", "version"] }],
+      prepare: [{ id: "generate", argv: ["make", "generate"] }],
+      teardown: [{ id: "cluster", argv: ["sh", "-c", "true"] }],
+      pinnedFiles: [{ path: "CONTRIBUTING.md", sha256: "0".repeat(64) }],
+    });
+    expect(author.toolchains).toEqual({ go: "from:go.mod" });
+    const contributor = createGraph().describe(profileSet({ holds: "label", loop: { author: "dev" } }, fix));
+    expect(contributor.environment).toBeUndefined();
+    expect(contributor.toolchains).toBeUndefined();
+    expect(contributor.defaultBudgets).toEqual(author.defaultBudgets);
+    expect(contributor.agentRoles).toEqual(author.agentRoles);
   });
 });
 

@@ -115,9 +115,15 @@ export interface JobResult {
   /** With `failureKind: "quota"`: the absolute time (ISO 8601) the allowance renews, when the executor knows it. */
   resetAt?: string;
   /**
-   * With `failureKind: "quota"`: whether the failed try may have had effects
-   * (graph tool calls, native tool use, worktree changes) a re-run from the
-   * original assignment would repeat. Absent means unknown.
+   * A failed or conflicting try's effects, as the executor itself declared
+   * them: whether it may have had effects (graph tool calls, native tool use,
+   * worktree changes, remote writes) a re-run would repeat. Absent means
+   * unknown. Only the executor's own output carries it; a failure the runner
+   * produces (a crash, a launch or confinement failure, an executor not
+   * served) never does. With `failureKind: "quota"` it decides whether the
+   * try may simply run again; without a failure category, `none` makes the
+   * failure definite, which a job with `onFailure: "return"` hands back to
+   * its graph.
    */
   effects?: "none" | "some" | "unknown";
 }

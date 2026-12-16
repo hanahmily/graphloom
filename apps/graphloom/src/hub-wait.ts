@@ -175,10 +175,21 @@ export async function hubInbox(options: { scope: WaitScope; done: boolean; json:
   return 0;
 }
 
+/**
+ * The event ids `--ack` names, as the hub records them: one argument may hold several (`--ack "$ids"`, or a shell that does not
+ * split an unquoted variable, as zsh does not), separated by whitespace or commas, and an event's sequence number (`9220`) names
+ * its id (`e9220`). Duplicates are named once.
+ */
+export function eventIds(values: string[]): string[] {
+  return [...new Set(values.flatMap((value) => value.split(/[\s,]+/)).filter((id) => id.length > 0).map((id) => /^\d+$/.test(id) ? `e${id}` : id))];
+}
+
 /** `hub inbox --ack <id>...` and `--ack-all`: acknowledged for the hub (every session), durably. */
 export async function hubAcknowledge(options: { ids?: string[]; scope?: WaitScope; done: boolean; json: boolean; socket: string; out?: (line: string) => void }): Promise<number> {
   const out = options.out ?? ((line: string) => console.log(line));
-  const body = options.ids !== undefined ? { ids: options.ids } : {
+  const ids = options.ids === undefined ? undefined : eventIds(options.ids);
+  if (ids !== undefined && ids.length === 0) throw new Error("--ack needs at least one event id");
+  const body = ids !== undefined ? { ids } : {
     all: true, ...(options.done ? { done: true } : {}),
     ...(options.scope !== undefined && !options.scope.all ? { ...(options.scope.loops.length > 0 ? { loops: options.scope.loops } : {}), ...(options.scope.submissions.length > 0 ? { submissions: options.scope.submissions } : {}) } : {}),
   };

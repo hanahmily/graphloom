@@ -216,7 +216,8 @@ crashes; filesystem and execution scopes require host enforcement.
   and bounded automatic resume of eligible runs.
 - [Per-run toolchains](design-toolchains.md) (implemented): a task (or the graph,
   for its task config, such as an issue-fix profile) names the Go, Java, Node, kind,
-  Helm and kubectl versions its run needs (`toolchains:`), the operator's
+  Helm and kubectl versions its run needs (`toolchains:`), literally or as the
+  repository file that holds one (`go: from:go.mod`, read at the run's base), the operator's
   toolchains config maps each to its install directory, and every process of the
   run gets them first on `PATH`, pinned for its resumes; runs on one hub may differ.
 - [Monitoring panels](design-monitor-panels.md): independently

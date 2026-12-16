@@ -178,6 +178,8 @@ const LOOP_HELP = [
   "A definition's task may carry \"toolchains\": { \"go\": \"1.27.4\", \"node\": \"24.22.3\" } (exact versions): every task the loop composes",
   "declares them, add, enable and every tick resolve them against the operator's toolchains config (docs/design-toolchains.md) and refuse or",
   "block with the mapped versions when one does not resolve, and each run pins them at its intake. A replace that changes them disables the loop again.",
+  "A value may be \"from:go.mod\" (or another repository file that holds the version, docs/design-toolchains.md section 2.1): each run reads it",
+  "at its own base at intake, so a repository's version bump needs no add --replace; the hub process checks only its shape.",
   "A definition's task may carry \"baseSource\": \"local\": each start then pins the clone's checked-out HEAD instead of fetching the",
   "repository's remote and pinning its default branch's current head (the default for a live start; docs/design-run-hub.md section 3.5).",
   "add --replace keeps an enabled loop enabled, in its mode, when only every and limits changed; any other change (task, profile, bundle,",
@@ -371,6 +373,7 @@ function formatOutcome(result: TickReport["result"], decisions: TickReport["deci
 function formatTick(name: string, t: TickReport): string {
   const lines = [`${t.dryRun ? "dry-run tick" : t.rehearsal === true ? "rehearsal tick" : "tick"} ${t.tickId} of loop ${name} at ${t.now}: ${formatOutcome(t.result, t.decisions)}`];
   if (t.held !== undefined) lines.push(`the loop is held by ${t.held.subject} (${t.held.outcome}): it starts nothing until graphloom loop release ${name}`);
+  if (t.versionOnly !== undefined) lines.push(`bundle: version-only change ${t.versionOnly.from} → ${t.versionOnly.to} (code unchanged); accepted automatically`);
   if (t.bundleDigest !== undefined) lines.push(`bundle version ${t.version}, manifest ${t.bundleDigest.slice(0, 12)}`);
   if (t.detail !== undefined) lines.push(`bundle: ${t.detail}`);
   for (const d of t.decisions) lines.push(`  ${d.action === "start" ? (t.dryRun ? "would start" : "started    ") : "skip       "} ${d.subject} (${d.key})${d.reason !== undefined ? `: ${d.reason}` : ""}`);
@@ -397,6 +400,12 @@ function formatLoopStatus(l: LoopStatusReply): string {
     `definition ${l.definitionDigest.slice(0, 12)} from ${l.source}, captured ${l.capturedAt}`,
     `plugin link ${l.pluginLink}`,
     ...(l.repository !== undefined ? [`repository ${l.repository.path} (${l.repository.source === "definition" ? "the loop file's repo" : l.repository.source === "runner-config" ? `runner config repositories[${l.repository.project ?? ""}]` : "the loop file's directory"})`] : []),
+    ...(l.bundle.state === "version-only" && l.bundle.current !== undefined
+      ? [`bundle: version-only change ${l.bundle.captured.version} → ${l.bundle.current.version} (code unchanged); the next tick accepts it`]
+      : []),
+    ...(l.bundle.captured.previous !== undefined && l.bundle.state !== "version-only"
+      ? [`bundle: version-only change ${l.bundle.captured.previous.version} → ${l.bundle.captured.version} (code unchanged); accepted automatically at ${l.bundle.captured.previous.acceptedAt}`]
+      : []),
     `bundle: ${l.bundle.state} (captured version ${l.bundle.captured.version}, manifest ${l.bundle.captured.manifestDigest.slice(0, 12)}${l.bundle.current ? `; now version ${l.bundle.current.version}, manifest ${l.bundle.current.manifestDigest.slice(0, 12)}` : ""}${l.bundle.reason ? `; ${l.bundle.reason}` : ""})`,
     ...(l.definition.task?.toolchains !== undefined ? [`toolchains: ${Object.entries(l.definition.task.toolchains).sort(([a], [b]) => (a < b ? -1 : 1)).map(([n, v]) => `${n} ${v}`).join(", ")}`] : []),
     `starts today: ${l.startsToday ?? "unknown"}, live runs: ${l.liveRuns ?? "unknown"}`,

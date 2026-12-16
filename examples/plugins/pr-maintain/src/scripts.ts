@@ -51,11 +51,14 @@ export const STATUS_SCRIPT = [
   'printf "merge-base %s\\nincoming %s\\nbehind true\\nconflicts %s\\n" "$M" "$(git rev-list --count "$M..$B")" "$n" >> "$out"',
 ].join("\n");
 
-/** `pr-apply <base> <head> <diff budget> -- <test suffix>...`. */
+/** Bytes of each side's diff of the changelog `pr-apply` reports. */
+export const CHANGELOG_DIFF_BYTES = 8_000;
+
+/** `pr-apply <base> <head> <diff budget> <changelog path, or empty> -- <test suffix>...`. */
 export const APPLY_SCRIPT = [
   PRELUDE,
   FIELDS,
-  'B="$1"; H="$2"; budget="$3"; shift 3; [ "${1:-}" = "--" ] && shift',
+  'B="$1"; H="$2"; budget="$3"; cl="$4"; shift 4; [ "${1:-}" = "--" ] && shift',
   'git cat-file -e "$H^{commit}" 2>/dev/null || { echo "head-missing" > "$out"; echo "the pull request\'s head $H is not in the repository" >&2; exit 0; }',
   'M=$(git merge-base "$B" "$H") || { echo "unrelated" > "$out"; exit 0; }',
   'cur=$(git rev-parse --verify -q HEAD) || cur=""',
@@ -74,8 +77,8 @@ export const APPLY_SCRIPT = [
   'per=6000; [ "$n" -gt 0 ] && per=$((budget / n / 2)); [ "$per" -gt 6000 ] && per=6000',
   'fields "$tmp" path | head -n ' + String(MAX_CONFLICTS) + ' | while read -r _ p64; do',
   '  p=$(printf "%s" "$p64" | base64 -d)',
-  '  ours=$(git diff "$M" "$H" -- "$p" | head -c "$per")',
-  '  theirs=$(git diff "$M" "$B" -- "$p" | head -c "$per")',
+  '  ours=$(git diff --no-ext-diff --no-textconv "$M" "$H" -- "$p" | head -c "$per")',
+  '  theirs=$(git diff --no-ext-diff --no-textconv "$M" "$B" -- "$p" | head -c "$per")',
   '  printf "conflict %s %s %s\\n" "$p64" "$(b64 "$ours")" "$(b64 "$theirs")" >> "$out"',
   "done",
   // The lines the pull request adds to its test files, for the regression tests it names (bounded).
@@ -84,11 +87,18 @@ export const APPLY_SCRIPT = [
   'for suffix in "$@"; do',
   '  xargs -0 -n1 printf "%s\\n" < "$tmp.changed" | while IFS= read -r p; do',
   '    case "$p" in *"$suffix") ;; *) continue ;; esac',
-  '    added=$(git diff -U0 "$M" "$H" -- "$p" | grep "^+" | grep -v "^+++" | head -c 3000)',
+  '    added=$(git diff --no-ext-diff --no-textconv -U0 "$M" "$H" -- "$p" | grep "^+" | grep -v "^+++" | head -c 3000)',
   '    [ -n "$added" ] && printf "added %s %s\\n" "$(b64 "$p")" "$(b64 "$added")" >> "$out"',
   "  done",
   "done",
   'rm -f "$tmp.changed"',
+  // The changelog's diffs since the merge base, each side's (`-U0`), bounded, with their whole sizes: the changelog merge
+  // and its check read the entries each side added.
+  'if [ -n "$cl" ]; then',
+  '  git diff --no-ext-diff --no-textconv -U0 "$M" "$H" -- "$cl" > "$tmp.co"; git diff --no-ext-diff --no-textconv -U0 "$M" "$B" -- "$cl" > "$tmp.ct"',
+  '  printf "changelog %s %s %s %s\\n" "$(head -c ' + String(CHANGELOG_DIFF_BYTES) + ' "$tmp.co" | base64 | tr -d "\\n")" "$(head -c ' + String(CHANGELOG_DIFF_BYTES) + ' "$tmp.ct" | base64 | tr -d "\\n")" "$(wc -c < "$tmp.co" | tr -d " ")" "$(wc -c < "$tmp.ct" | tr -d " ")" >> "$out"',
+  '  rm -f "$tmp.co" "$tmp.ct"',
+  "fi",
   'git log --format="incoming-commit %H %s" -n 50 "$M..$B" >> "$out"',
   'git log --format="pr-commit %H %s" -n 50 "$M..$H" >> "$out"',
   'printf "merge-base %s\\ntree %s\\nincoming %s\\npr-commits %s\\nchanged %s\\nconflicts %s\\n" "$M" "$tree" "$(git rev-list --count "$M..$B")" "$(git rev-list --count "$M..$H")" "$(git diff --name-only "$M" "$H" | wc -l | tr -d " ")" "$n" >> "$out"',
@@ -183,6 +193,8 @@ export interface ApplyReport {
   added: Array<{ path: string; lines: string }>;
   /** Files the change adds that the repository ignores: they cannot be carried as an uncommitted change. */
   ignoredAdded: string[];
+  /** The changelog's `-U0` diffs since the merge base (the pull request's, the base's), when the profile names one; `complete` false when either was cut short. */
+  changelog?: { ours: string; theirs: string; oursComplete: boolean; theirsComplete: boolean };
 }
 
 function commitRows(rows: string[][], key: string): Commit[] {
@@ -211,7 +223,16 @@ export function parseApply(text: string): ApplyReport | { kind: "head-missing" |
     conflictTotal: nums[3]!,
     added: rows.filter((r) => r[0] === "added").map((r) => ({ path: decode(r[1] ?? ""), lines: decode(r[2] ?? "") })),
     ignoredAdded: rows.filter((r) => r[0] === "ignored-added" && r[1] !== undefined && r[1] !== "").map((r) => decode(r[1]!)),
+    ...changelogRow(rows.filter((r) => r[0] === "changelog").at(-1)),
   };
+}
+
+function changelogRow(r: string[] | undefined): Pick<ApplyReport, "changelog"> {
+  if (r === undefined) return {};
+  const ours = decode(r[1] ?? "");
+  const theirs = decode(r[2] ?? "");
+  const total = (v: string | undefined): number => (Number.isSafeInteger(Number(v)) ? Number(v) : Infinity);
+  return { changelog: { ours, theirs, oursComplete: Buffer.byteLength(ours) >= total(r[3]), theirsComplete: Buffer.byteLength(theirs) >= total(r[4]) } };
 }
 
 export type ComposeReport =

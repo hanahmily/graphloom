@@ -16,12 +16,14 @@ import { boundedText } from "./hub-input.js";
  * (docs/design-run-hub.md §4.2).
  */
 export interface PluginBundle { bundlePath: string; bundleDigest: string }
+/** What `--update-plugin` resolved: the bundle, the link it followed, and the bundle's manifest version. */
+export interface ResolvedPlugin extends PluginBundle { link: string; version?: string }
 
 async function capturedGraph(input: HubStoredInput): Promise<string> {
   return parseTaskYaml(await boundedText(input.taskFile, 256 * 1024)).graph;
 }
 
-/** The operator's task's plugin link, unresolved; older submissions did not record it. */
+/** The run's plugin source, unresolved (the task's link, or a loop's own link); older submissions did not record it. */
 export function operatorPluginLink(input: HubStoredInput, graph: string): string {
   return input.pluginLink ?? path.join(path.dirname(input.taskPath), "plugins", graph);
 }
@@ -31,14 +33,27 @@ function privatePluginLink(input: HubStoredInput, graph: string): string {
 }
 
 /**
- * Resolves the plugin the operator's task names now, for a hub `--update-plugin`.
+ * True when `link` is a task directory's plugin link a loop's tick materialized under the hub
+ * (`<hub>/loops/<name>/[rehearsal/]tasks/<key>/plugins/<graph>`). Such a link names the bundle the tick resolved
+ * (a version directory), never the loop's own link; submissions made before the loop's link was recorded carry it.
+ */
+export function isLoopTaskPluginLink(link: string, hubDirectories: string[], loop: string): boolean {
+  return hubDirectories.some((hub) => {
+    const relative = path.relative(path.join(hub, "loops", loop), link);
+    return /^(rehearsal\/)?tasks\/[^/]+\/plugins\/[^/]+$/.test(relative);
+  });
+}
+
+/**
+ * Resolves the plugin the operator's task names now, for a hub `--update-plugin`
+ * (`link` overrides the recorded link: the loop's own link for a loop's legacy submission).
  * Refuses, with the reason, a link that is gone, points nowhere, or names no bundle
  * of this graph; the controller's plugin-update rules still apply at the resume.
  */
-export async function resolveOperatorPlugin(submission: Pick<HubSubmission, "input">): Promise<PluginBundle> {
+export async function resolveOperatorPlugin(submission: Pick<HubSubmission, "input">, options: { link?: string } = {}): Promise<ResolvedPlugin> {
   const { input } = submission;
   const graph = await capturedGraph(input);
-  const link = operatorPluginLink(input, graph);
+  const link = options.link ?? operatorPluginLink(input, graph);
   const fix = `point it at the installed plugin (for example ~/.local/share/graphloom/versions/<version>/examples/plugins/${graph}), then resume again`;
   try { await lstat(link); }
   catch (error) {
@@ -53,16 +68,37 @@ export async function resolveOperatorPlugin(submission: Pick<HubSubmission, "inp
     throw new Error(`--update-plugin: the task's plugin link ${link} points nowhere${named !== undefined ? ` (${named})` : ""}; ${fix}`);
   }
   if (!(await stat(target)).isDirectory()) throw new Error(`--update-plugin: the task's plugin link ${link} names ${target}, which is not a plugin bundle directory; ${fix}`);
-  let manifest: { graphId?: unknown };
-  try { manifest = JSON.parse(await boundedText(path.join(target, "graphloom.manifest.json"), 1024 * 1024)) as { graphId?: unknown }; }
+  let manifest: { graphId?: unknown; version?: unknown };
+  try { manifest = JSON.parse(await boundedText(path.join(target, "graphloom.manifest.json"), 1024 * 1024)) as { graphId?: unknown; version?: unknown }; }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error(`--update-plugin: ${target} (the task's plugin link ${link}) has no graphloom.manifest.json; ${fix}`);
     throw new Error(`--update-plugin: cannot read the manifest at ${target}: ${error instanceof Error ? error.message : String(error)}`);
   }
   const pinned = await manifestGraph(input.bundlePath);
   if (pinned !== undefined && manifest.graphId !== pinned) throw new Error(`--update-plugin: the task's plugin link ${link} names graph ${String(manifest.graphId)}, not this run's ${pinned}; a plugin update keeps the graph`);
-  return { bundlePath: target, bundleDigest: await digestExecutorSource(target) };
+  return { bundlePath: target, bundleDigest: await digestExecutorSource(target), link, ...(typeof manifest.version === "string" ? { version: manifest.version } : {}) };
 }
+
+/**
+ * The resume's notice when `--update-plugin` found nothing newer: the link names the bundle the run is pinned to
+ * (same bytes), so the resume goes on with the run's plugin unchanged. Undefined when the bundle differs.
+ */
+export function unchangedPluginNotice(input: HubStoredInput, graph: string, resolved: PluginBundle & { link?: string; version?: string }): string | undefined {
+  if (resolved.bundleDigest !== input.bundleDigest) return undefined;
+  const source = resolved.link ?? operatorPluginLink(input, graph);
+  return `--update-plugin: no newer plugin: the run's plugin source ${source} still names ${resolved.bundlePath} (${graph}${resolved.version !== undefined ? ` ${resolved.version}` : ""}), the bundle the run is pinned to; the resume goes on with it unchanged. To move the run, point that link at the newer plugin, then resume --update-plugin again`;
+}
+
+/** The version a bundle's manifest names, or undefined when it cannot be read. */
+export async function bundleVersion(bundle: string): Promise<string | undefined> {
+  try {
+    const value = (JSON.parse(await boundedText(path.join(bundle, "graphloom.manifest.json"), 1024 * 1024)) as { version?: unknown }).version;
+    return typeof value === "string" ? value : undefined;
+  } catch { return undefined; }
+}
+
+/** The graph a submission's captured task names. */
+export async function submissionGraph(input: HubStoredInput): Promise<string> { return capturedGraph(input); }
 
 async function manifestGraph(bundle: string): Promise<string | undefined> {
   try {

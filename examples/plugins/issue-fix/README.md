@@ -98,6 +98,11 @@ overrides them name by name. Each version resolves only through the operator's
 `~/.config/graphloom/toolchains.json` (`{ "kind": { "0.31.0": "~/kind-0.31.0" } }`,
 each directory holding `bin/<name>`), and `graphloom check` refuses one it does not
 map, naming the mapped versions ([per-run toolchains](../../../docs/design-toolchains.md)).
+Since 0.35.0 a version may instead be the repository file that holds it,
+`"go": "from:go.mod"` (also `.nvmrc`, `.node-version`, an exact `package.json`
+`engines.node`, `.java-version`, `.tool-versions`): GraphLoom reads it at each
+run's base commit and pins the version it names, so a `go.mod` bump needs no
+profile edit (design [§2.1](../../../docs/design-toolchains.md#21-a-version-the-repository-names-fromfile)).
 
 The repository's formatters, testing rules and integration tests (since 0.30.0)
 go in the optional `format` and `testing` sections, for example (a Go repository
@@ -120,6 +125,11 @@ pinned regression test with the change's file through the formatter, checks ever
 proof test against the rules, and runs every test whose name matches `names`
 through the wrapper with the regression runner's argv appended
 ([formatting, testing rules and pinned tests](../../../docs/design-issue-fix-graph.md#formatting-testing-rules-and-pinned-tests-0300)).
+A pinned test the change cannot keep stops for the `regression-test` approval
+(`--input finding=I2,I9` names several); since 0.34.0 an approved finding's pin
+moves to the change's version only once it fails by assertion with the finding's
+fix reverted (the implementer's `pinReverts` patch) and passes on the change
+([an approval moves the pin to a proven version](../../../docs/design-issue-fix-graph.md#an-approval-moves-the-pin-to-a-proven-version-0340)).
 
 A repository whose tests need more than one runner (since 0.31.0) lists them in
 `regression.runners` instead of `regression.runner`, each selected by the test's
@@ -197,6 +207,22 @@ about ten minutes; its commands allow 45.
 GRAPHLOOM_GITHUB_LIVE_TOKEN="$(gh auth token)" node ../apps/graphloom/dist/main.js run issue-fix-graphloom-task.yaml
 ```
 
+## A maintainer's answer binds the run (0.36.0)
+
+A planner or implementer that returns `blocked` stops with the question
+`maintainer-decision`; `graphloom resume <run> --answer maintainer-decision --text "…"`
+(or `hub resume`) records the answer. Since 0.36.0 every later planner and
+implementer assignment quotes each answer verbatim, with the question it
+answers, as a binding decision. A blocked record from before the answer is
+continued with it, without waiting for the supervisor. A later blocked record
+whose question quotes no answer asks an answered question again: the graph
+sends it back with the answer once, and then hands the run to the supervisor,
+never asking the operator twice. A genuinely new question still stops for the
+operator, and must say what is new and quote the answer it builds on. A
+`scopeExceptions` entry may also name files under a protected directory
+(`api/proto/v1/query.proto` under `api/proto`): the write scope opens exactly
+those files ([design](../../../docs/design-issue-fix-graph.md#a-maintainers-answer-binds-the-run-0360)).
+
 ## Integrate: onto the base's current head (0.32.0)
 
 After Review accepts the change, Integrate refreshes the run's base from where it
@@ -216,6 +242,13 @@ A base that has not moved is one cheap refresh. `graphloom inspect <run>` shows
 `runBase` (every move), `hub inspect` an `Integrated onto:` line, and the pull
 request's test plan names the base it was checked on
 ([design](../../../docs/design-issue-fix-graph.md#integrate-0320)).
+
+Since 0.33.0 the profile's changelog is settled without an agent where it can be: a
+conflict in it where both sides only added entries is merged by the graph (both
+entries, once, in the current release section), so a changelog-only conflict runs no
+resolver, and an entry a release on the base left under the released version is moved
+into the new one. The changelog is checked after every move; a failed check sends Fix
+back with it ([design](../../../docs/design-issue-fix-graph.md#the-changelog-after-an-integration-0330)).
 
 ## Shared review profile and medium findings (0.23.0)
 

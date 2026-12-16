@@ -7,7 +7,7 @@ import { copyFile, lstat, mkdir, readFile, readdir, readlink, realpath, rmdir, s
 import { userInfo } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { IntakeError, parseTaskYaml, TOOLCHAIN_NAME, TOOLCHAIN_VERSION } from "@graphloom/controller";
+import { IntakeError, isToolchainDeclaration, parseTaskYaml, TOOLCHAIN_NAME, toolchainFromFile } from "@graphloom/controller";
 import { atomicWrite, expandTaskRequest, hasControlCharacter, LoopDefinitionError, LoopStore, LoopStoreError, mapHubState, nextDue, nextTickAfter, parseLoopDefinition, runKey, scanOutcomes, TaskRequestError, tickDecisions, type Decision, type EvaluateOutcome, type KeyView, type LoopDefinition, type LoopHold, type LoopRelease, type LoopState, type TickResult } from "@graphloom/loop";
 import type { HubInput, HubKeyLookup, HubRehearsal, HubSubjectHolder } from "@graphloom/sdk";
 import { HubSubjectHeldError } from "@graphloom/hub";
@@ -15,6 +15,7 @@ import { HubHttpError } from "./hub-client.js";
 import { appendDecisionLog, clip, KEPT_TICK_FILES, MAX_LOG_LINE_BYTES, MAX_LOGGED_DECISIONS, prepareTicksDirectory, readDecisionLog, readTickFile, removeTickFile, TICK_ID, UnsafeLoopDirectoryError, writeTickFile } from "./loop-log.js";
 import { loopManifest } from "./loop-cli.js";
 import { resolveTaskToolchains, ToolchainError } from "./toolchains.js";
+import { versionlessDigest } from "./bundle-versionless.js";
 import { readRegularFile, UnreadableFileError } from "./safe-read.js";
 import { composeTask, loadBundle, Refused, resolveProfile } from "./task-new.js";
 
@@ -23,7 +24,8 @@ import { composeTask, loadBundle, Refused, resolveProfile } from "./task-new.js"
  * on a schedule (one 30 s poll over the enabled loops, see `startScheduler`). One directory per loop under `<hub dir>/loops/<name>/`:
  *
  * - `definition.json`: the capture record (the definition as written, the digest of its source bytes, the profile's
- *   digest, the loop directory, the unresolved plugin link and the bundle's manifest digest and version);
+ *   digest, the loop directory, the unresolved plugin link and the bundle's manifest digest, version and version-independent
+ *   digest, and the version-only move a tick last accepted);
  * - `profile.json`: the profile's bytes as they were at `loop add`;
  * - `loop.json`: the control file (enabled, mode, and the schedule: when the last tick started, when the next is due, a
  *   deferral, the last tick's result);
@@ -81,10 +83,22 @@ interface CaptureRecord {
   /** `<loopDir>/plugins/<graph>`, never resolved here: a tick follows it to the bundle it names then. */
   pluginLink: string;
   profile: { name: string; source: string; digest: string };
-  bundle: { manifestDigest: string; version: string };
+  bundle: CapturedBundle;
   /** The task repository as resolved at add (a graph that needs one); absent for a graph with no repository. */
   repository?: LoopRepository;
   capturedAt: string;
+}
+
+/**
+ * The bundle a loop captured (docs/design-loop.md section 11). `versionlessDigest` is the bundle's version-independent digest
+ * (`bundle-versionless.ts`); a capture written before it existed has none, and any manifest change then blocks as before.
+ * `previous` is the version-only move a tick accepted automatically: the version and manifest it moved from, and when.
+ */
+export interface CapturedBundle {
+  manifestDigest: string;
+  version: string;
+  versionlessDigest?: string;
+  previous?: { version: string; manifestDigest: string; acceptedAt: string };
 }
 
 /** Where a loop's task repository came from (docs/design-loop.md section 6). */
@@ -148,7 +162,8 @@ export interface LoopHeld { subject: string; key: string; runId: string; submiss
 export interface LoopSummaryIncomplete { name: string; complete: false; reason: string }
 export type LoopSummary = LoopSummaryComplete | LoopSummaryIncomplete;
 
-export type LoopBundleState = "unchanged" | "changed" | "missing";
+/** `version-only`: the manifest differs from the captured one, but the bundle only in its version; the next tick accepts it. */
+export type LoopBundleState = "unchanged" | "version-only" | "changed" | "missing";
 
 export interface LoopStatus extends LoopSummaryComplete {
   definition: LoopDefinition;
@@ -162,7 +177,7 @@ export interface LoopStatus extends LoopSummaryComplete {
   repository?: LoopRepository;
   bundle: {
     state: LoopBundleState;
-    captured: { manifestDigest: string; version: string };
+    captured: CapturedBundle;
     /** What the link resolves to now; absent when it does not resolve. */
     current?: { manifestDigest: string; version: string };
     reason?: string;
@@ -312,6 +327,8 @@ export interface TickReport {
   detail?: string;
   /** The loop was held when the tick decided (docs/design-loop.md section 8.1): every candidate that would have started was skipped. */
   held?: { subject: string; outcome: string };
+  /** The tick found a version-only bundle change and accepted it (docs/design-loop.md section 11): the versions it moved between. */
+  versionOnly?: { from: string; to: string };
 }
 export interface LiveSubmission { subject: string; key: string; submissionId: string; runId: string }
 /** What startup (or pre-tick) recovery decided for one unfinished intent. */
@@ -356,6 +373,8 @@ export interface HubLoops {
   addLoop(definitionPath: string, options?: { replace?: boolean }): Promise<LoopAddReply>;
   listLoops(): Promise<{ loops: LoopSummary[] }>;
   loopStatus(name: string): Promise<LoopStatusReply>;
+  /** The loop's own plugin link, unresolved (`<loop dir>/plugins/<graph>`); undefined for a loop that is absent or incomplete. */
+  pluginLink(name: string): Promise<string | undefined>;
   removeLoop(name: string): Promise<LoopRemoveReply>;
   /** One tick, awaited. A live tick (`dryRun: false`) needs the loop enabled live and recovers its unfinished intents first. */
   tickLoop(name: string, options: { dryRun: boolean; now?: string }): Promise<TickReport>;
@@ -491,7 +510,14 @@ function parseRecord(text: string): CaptureRecord {
   if (!plain(profile)) throw new Error("profile must be an object");
   if (!plain(bundle)) throw new Error("bundle must be an object");
   exact(profile, ["name", "source", "digest"], "profile");
-  exact(bundle, ["manifestDigest", "version"], "bundle");
+  exact(bundle, ["manifestDigest", "version", "versionlessDigest", "previous"], "bundle");
+  let previous: CapturedBundle["previous"];
+  if (bundle.previous !== undefined) {
+    const p = bundle.previous;
+    if (!plain(p)) throw new Error("bundle.previous must be an object");
+    exact(p, ["version", "manifestDigest", "acceptedAt"], "bundle.previous");
+    previous = { version: str(p, "version", 256), manifestDigest: digest(p, "manifestDigest"), acceptedAt: str(p, "acceptedAt", 64) };
+  }
   let repository: LoopRepository | undefined;
   if (value.repository !== undefined) {
     const r = value.repository;
@@ -508,7 +534,11 @@ function parseRecord(text: string): CaptureRecord {
     loopDir: str(value, "loopDir"),
     pluginLink: str(value, "pluginLink"),
     profile: { name: str(profile, "name"), source: str(profile, "source"), digest: digest(profile, "digest") },
-    bundle: { manifestDigest: digest(bundle, "manifestDigest"), version: str(bundle, "version", 256) },
+    bundle: {
+      manifestDigest: digest(bundle, "manifestDigest"), version: str(bundle, "version", 256),
+      ...(bundle.versionlessDigest !== undefined ? { versionlessDigest: str(bundle, "versionlessDigest", 128) } : {}),
+      ...(previous !== undefined ? { previous } : {}),
+    },
     ...(repository !== undefined ? { repository } : {}),
     capturedAt: str(value, "capturedAt", 64),
   };
@@ -529,6 +559,19 @@ interface ReplaceChange { what: string; keepsEnabled: boolean }
  * something the loop must not do live without passing through disabled again. A definition difference not named below
  * counts as such a change too, so a field added later is never followed silently.
  */
+/** Whether a bundle whose manifest differs from `captured` and whose version-independent digest is `found` differs only in its version. */
+function versionOnlyMove(captured: CapturedBundle, found: string | undefined): boolean {
+  return captured.versionlessDigest !== undefined && found !== undefined && found === captured.versionlessDigest;
+}
+
+/** The version-independent digest of the bundle at the resolved `directory`, when its manifest still hashes to `manifestDigest`; undefined when it cannot be computed. */
+async function versionlessOf(directory: string, manifestDigest: string): Promise<string | undefined> {
+  try {
+    const found = await versionlessDigest(directory);
+    return found.manifestDigest === manifestDigest ? found.versionlessDigest : undefined;
+  } catch { return undefined; }
+}
+
 function replaceChanges(old: { record: CaptureRecord; definition: LoopDefinition }, next: { record: CaptureRecord; definition: LoopDefinition }): ReplaceChange[] {
   const a = old.definition, b = next.definition;
   const changes: ReplaceChange[] = [];
@@ -542,7 +585,11 @@ function replaceChanges(old: { record: CaptureRecord; definition: LoopDefinition
   if ((a.task?.baseSource ?? "remote") !== (b.task?.baseSource ?? "remote")) widened(`the task's baseSource (${a.task?.baseSource ?? "remote"} -> ${b.task?.baseSource ?? "remote"})`);
   if (a.sink !== b.sink) widened("sink");
   if (a.version !== b.version) widened("the version guard");
-  if (old.record.bundle.manifestDigest !== next.record.bundle.manifestDigest) widened("the bundle's manifest");
+  if (old.record.bundle.manifestDigest !== next.record.bundle.manifestDigest) {
+    // A bundle that differs only in its version is no change of what the loop does (section 11): it keeps an enabled loop enabled.
+    if (versionOnlyMove(old.record.bundle, next.record.bundle.versionlessDigest)) changes.push({ what: `the bundle's version ${old.record.bundle.version} -> ${next.record.bundle.version} (code unchanged)`, keepsEnabled: true });
+    else widened("the bundle's manifest");
+  }
   if (old.record.repository?.path !== next.record.repository?.path || old.record.repository?.source !== next.record.repository?.source || a.repo !== b.repo) widened("the task repository");
   // Anything else the definition holds, apart from the schedule and the limits, is a change of what the loop does.
   const rest = (d: LoopDefinition) => {
@@ -597,8 +644,11 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
   async function toolchainProblem(definition: LoopDefinition): Promise<string | undefined> {
     // The loop's own only: the ones its bundle declares for the profile are checked by a live tick's submit preflight
     // (`doctor --task`, in a child) and pinned at each run's intake; the hub process never runs bundle code itself.
-    const declared = definition.task?.toolchains;
-    if (declared === undefined) return undefined;
+    // A `from:<file>` one names no version until a run's base commit is known: the live tick's preflight reads it at the
+    // remote's default branch, as the run's capture does, and each run reads it again at its own base at intake. A repository
+    // that bumps its version therefore needs no `loop add --replace`: the declaration did not change.
+    const declared = Object.fromEntries(Object.entries(definition.task?.toolchains ?? {}).filter(([, value]) => toolchainFromFile(value) === undefined));
+    if (Object.keys(declared).length === 0) return undefined;
     try { await resolveTaskToolchains(declared, options.env ?? process.env); return undefined; }
     catch (error) {
       if (error instanceof ToolchainError) return `toolchains: ${error.message}`;
@@ -764,7 +814,16 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     try {
       const current = await loadBundle(record.loopDir, definition.graph);
       const found = { manifestDigest: sha256(current.manifestRaw), version: current.version };
-      bundle = found.manifestDigest === captured.manifestDigest ? { state: "unchanged", captured, current: found } : { state: "changed", captured, current: found };
+      if (found.manifestDigest === captured.manifestDigest) {
+        // A capture a tick accepted must still have the files it accepted (the tick checks the same).
+        const stale = captured.previous !== undefined && captured.versionlessDigest !== undefined
+          && await realpath(current.bundle).then((dir) => versionlessOf(dir, found.manifestDigest), () => undefined) !== captured.versionlessDigest;
+        bundle = stale ? { state: "changed", captured, current: found, reason: "the bundle's files changed since its version-only change was accepted" } : { state: "unchanged", captured, current: found };
+      }
+      else {
+        const versionless = captured.versionlessDigest === undefined ? undefined : await realpath(current.bundle).then((dir) => versionlessOf(dir, found.manifestDigest), () => undefined);
+        bundle = { state: versionOnlyMove(captured, versionless) ? "version-only" : "changed", captured, current: found };
+      }
     } catch (error) {
       bundle = { state: "missing", captured, reason: (error instanceof Error ? error.message : String(error)).slice(0, 1024) };
     }
@@ -1091,7 +1150,11 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
         const captured = await options.captureInput!(file, rehearsal ? LOOP_REHEARSAL : undefined);
         // What the hub captured must be the repository recorded at add, never another one a link or a task edit would reach.
         if (record.repository !== undefined && captured.repoPath !== record.repository.path) throw new Error(`the captured repository ${captured.repoPath} is not the loop's ${record.repository.path}`);
-        const input: HubInput = rehearsal ? { ...captured, rehearsal: LOOP_REHEARSAL } : captured;
+        // The run is pinned to the bundle the tick checked (the task's link names it, resolved), and the submission records the
+        // loop's own link, unresolved, as its plugin source: an explicit hub resume --update-plugin follows it to the plugin the
+        // loop names then, as it follows a hand-written task's link (docs/design-run-hub.md section 4.2).
+        const sourced: HubInput = { ...captured, pluginLink: record.pluginLink };
+        const input: HubInput = rehearsal ? { ...sourced, rehearsal: LOOP_REHEARSAL } : sourced;
         await step("captured", d.key);
         try { submitted = await options.submit!(input, d.key, d.subject); }
         catch (error) {
@@ -1118,8 +1181,29 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     return { decisions: out, result: failure === undefined ? { kind: "decided" } : { kind: "blocked", reason: clip(`start failed for ${failure}`) }, submissions: created };
   }
 
-  async function runTick(name: string, loaded: Extract<Loaded, { kind: "complete" }>, tickId: string, at: string, live: boolean, rehearsal: boolean): Promise<TickReport> {
-    const { record, definition } = loaded;
+  /**
+   * Records a version-only bundle change a tick found (docs/design-loop.md section 11): the capture's bundle becomes the one the
+   * link resolves to now, with the move it accepted, under the loop's lock. Refused when the capture changed since the tick read it.
+   */
+  async function acceptVersionOnly(name: string, record: CaptureRecord, bundle: PinnedBundle, versionless: string, at: string): Promise<CaptureRecord> {
+    return withLock(name, async () => {
+      const loaded = await load(name);
+      if (loaded.kind !== "complete" || loaded.record.definitionDigest !== record.definitionDigest || loaded.record.bundle.manifestDigest !== record.bundle.manifestDigest) {
+        throw new Error("the loop's capture changed during the tick");
+      }
+      const next: CaptureRecord = {
+        ...loaded.record,
+        bundle: { manifestDigest: bundle.manifestDigest, version: bundle.version, versionlessDigest: versionless, previous: { version: record.bundle.version, manifestDigest: record.bundle.manifestDigest, acceptedAt: at } },
+      };
+      await atomicWrite(path.join(root, name, "definition.json"), `${JSON.stringify(next, null, 2)}\n`);
+      return next;
+    });
+  }
+
+  async function runTick(name: string, complete: Extract<Loaded, { kind: "complete" }>, tickId: string, at: string, live: boolean, rehearsal: boolean): Promise<TickReport> {
+    let loaded = complete;
+    let record = loaded.record;
+    const definition = loaded.definition;
     const directory = path.join(root, name);
     /** Where this tick's store and task directories live: the loop's own, or `rehearsal/` apart from it. */
     const base = storeDirectory(name, rehearsal);
@@ -1133,6 +1217,31 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     let detail: string | undefined;
     try { bundle = await pinBundle(record.pluginLink, definition.graph); }
     catch (error) { detail = clip(error instanceof Error ? error.message : String(error)); }
+    // A manifest that differs from the captured one only by the bundle's version is accepted: the capture moves to it, and the
+    // tick goes on with it. Any other difference, or a capture without a version-independent digest, blocks below as before.
+    let versionOnly: { from: string; to: string } | undefined;
+    let acceptFailed: string | undefined;
+    let filesChanged = false;
+    if (unsafe === undefined && bundle !== undefined && bundle.manifestDigest !== record.bundle.manifestDigest && record.bundle.versionlessDigest !== undefined) {
+      const found = await versionlessOf(bundle.path, bundle.manifestDigest);
+      if (versionOnlyMove(record.bundle, found)) {
+        try {
+          const from = record.bundle.version;
+          record = await acceptVersionOnly(name, record, bundle, found!, at);
+          loaded = { ...loaded, record };
+          versionOnly = { from, to: bundle.version };
+        } catch (error) { acceptFailed = clip(`a version-only bundle change could not be recorded: ${error instanceof Error ? error.message : String(error)}`); }
+      }
+    } else if (unsafe === undefined && bundle !== undefined && bundle.manifestDigest === record.bundle.manifestDigest && record.bundle.previous !== undefined && record.bundle.versionlessDigest !== undefined) {
+      // A capture a tick accepted is checked again every tick: the bundle's files must still be the ones accepted, so a bundle
+      // edited in place (its new manifest written before the rest) cannot pass as version-only and then change under it.
+      if (await versionlessOf(bundle.path, bundle.manifestDigest) !== record.bundle.versionlessDigest) {
+        filesChanged = true;
+        detail = clip(`the bundle's files changed since its version-only change ${record.bundle.previous.version} -> ${record.bundle.version} was accepted`);
+      }
+    }
+    /** The bundle the link resolves to is the captured one: same manifest and, for an accepted capture, the same files. */
+    const captured = bundle !== undefined && bundle.manifestDigest === record.bundle.manifestDigest && !filesChanged;
     let result: TickResultView = { kind: "blocked", reason: "no result" };
     let decisions: Decision[] = [];
     let submissions: LiveSubmission[] = [];
@@ -1142,7 +1251,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     let held: { subject: string; outcome: string } | undefined;
     // A live tick starts from a recovered loop: unfinished intents of an earlier tick are settled before anything is looked up.
     let recoveryFailed: string | undefined;
-    if (live && unsafe === undefined && bundle !== undefined && bundle.manifestDigest === record.bundle.manifestDigest) {
+    if (live && unsafe === undefined && captured) {
       try {
         const store = await LoopStore.open(base);
         try {
@@ -1153,17 +1262,18 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     }
     // A graph that needs a repository: what it resolves to now must be what was recorded at add (checked after recovery, so a blocked tick still settles its intents).
     let repositoryBlock: string | undefined;
-    if (unsafe === undefined && bundle !== undefined && bundle.manifestDigest === record.bundle.manifestDigest && recoveryFailed === undefined && record.repository !== undefined) {
+    if (unsafe === undefined && captured && recoveryFailed === undefined && record.repository !== undefined) {
       repositoryBlock = await readFile(path.join(directory, "profile.json"), "utf8").then((text) => checkRecordedRepository(record, definition, text), (error: unknown) => `repository: the captured profile cannot be read: ${error instanceof Error ? error.message : String(error)}`);
     }
     // The declared toolchains must still resolve: every tick, dry-run included, asks again (the pin itself is made at each run's intake).
     let toolchainBlock: string | undefined;
-    if (unsafe === undefined && bundle !== undefined && bundle.manifestDigest === record.bundle.manifestDigest && recoveryFailed === undefined && repositoryBlock === undefined) {
+    if (unsafe === undefined && captured && recoveryFailed === undefined && repositoryBlock === undefined) {
       toolchainBlock = await toolchainProblem(definition);
     }
     if (unsafe !== undefined) result = { kind: "blocked", reason: unsafe };
     else if (bundle === undefined) result = { kind: "blocked", reason: "bundle missing" };
-    else if (bundle.manifestDigest !== record.bundle.manifestDigest) result = { kind: "blocked", reason: "bundle changed since add (loop add --replace to accept)" };
+    else if (acceptFailed !== undefined) result = { kind: "blocked", reason: acceptFailed };
+    else if (!captured) result = { kind: "blocked", reason: "bundle changed since add (loop add --replace to accept)" };
     else if (recoveryFailed !== undefined) result = { kind: "blocked", reason: recoveryFailed };
     else if (repositoryBlock !== undefined) result = { kind: "blocked", reason: repositoryBlock };
     else if (toolchainBlock !== undefined) result = { kind: "blocked", reason: clip(toolchainBlock) };
@@ -1179,6 +1289,11 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           outcome = undefined;
           result = { kind: "blocked", reason: "bundle changed during the tick" };
           detail = clip(again === undefined ? "the plugin link no longer resolves" : `the plugin link now resolves to ${again.path} (manifest ${again.manifestDigest.slice(0, 12)}), was ${bundle.path} (manifest ${bundle.manifestDigest.slice(0, 12)})`);
+        } else if (record.bundle.previous !== undefined && record.bundle.versionlessDigest !== undefined && await versionlessOf(bundle.path, bundle.manifestDigest) !== record.bundle.versionlessDigest) {
+          // An accepted capture's files are checked again too, so code that lands during the evaluation is never started.
+          outcome = undefined;
+          result = { kind: "blocked", reason: "bundle changed during the tick" };
+          detail = clip(`the bundle's files changed during the tick, after its version-only change ${record.bundle.previous.version} -> ${record.bundle.version} was accepted`);
         }
       }
       if (outcome !== undefined) {
@@ -1245,6 +1360,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       decisions: shown, droppedDecisions: all.length - shown.length, ...(live ? { submissions: submissions.slice(0, 100) } : {}),
       ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
       ...(held !== undefined ? { held: { subject: clip(held.subject, MAX_SUBJECT_CHARS), outcome: held.outcome } } : {}),
+      ...(versionOnly !== undefined ? { versionOnly } : {}),
     });
     while (kept.length > 0 && Buffer.byteLength(JSON.stringify(entry(kept))) + 1 > MAX_LOG_LINE_BYTES) kept = kept.slice(0, Math.floor(kept.length / 2));
     const line = entry(kept);
@@ -1260,6 +1376,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       tickId, dryRun: !live, ...(rehearsal ? { rehearsal: true } : {}), now: at, result, decisions: kept, droppedDecisions: all.length - kept.length, ...(live ? { submissions } : {}),
       ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
       ...(held !== undefined ? { held } : {}),
+      ...(versionOnly !== undefined ? { versionOnly } : {}),
     };
     return report;
   }
@@ -1628,6 +1745,9 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
 
         const unresolved = await toolchainProblem(definition);
         if (unresolved !== undefined) return bad(`loop ${name}: ${unresolved}`);
+        // The version-independent digest of the bundle whose manifest was just read; none (a bundle it cannot walk) means a later
+        // manifest change blocks as before.
+        const versionless = await realpath(bundle.bundle).then((dir) => versionlessOf(dir, sha256(bundle.manifestRaw)), () => undefined);
 
         const record: CaptureRecord = {
           schema: LOOP_RECORD_SCHEMA,
@@ -1637,7 +1757,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           loopDir,
           pluginLink: path.join(loopDir, "plugins", definition.graph),
           profile: { name: definition.profile, source: profileFile, digest: sha256(profileBytes) },
-          bundle: { manifestDigest: sha256(bundle.manifestRaw), version: bundle.version },
+          bundle: { manifestDigest: sha256(bundle.manifestRaw), version: bundle.version, ...(versionless !== undefined ? { versionlessDigest: versionless } : {}) },
           ...(repository !== undefined ? { repository } : {}),
           capturedAt: now().toISOString(),
         };
@@ -1699,6 +1819,12 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       return { loops };
     },
 
+    async pluginLink(name) {
+      checkedName(name);
+      const loaded = await withLock(name, () => load(name)).catch(() => undefined);
+      return loaded?.kind === "complete" ? loaded.record.pluginLink : undefined;
+    },
+
     async loopStatus(name) {
       checkedName(name);
       return withLock(name, async () => {
@@ -1750,7 +1876,7 @@ export function composeLoopTask(input: { graph: string; request: string; config?
   if (toolchains !== undefined) {
     const names = Object.keys(toolchains).sort();
     if (names.length === 0) throw new Refused("toolchains names none");
-    for (const name of names) if (!TOOLCHAIN_NAME.test(name) || typeof toolchains[name] !== "string" || !TOOLCHAIN_VERSION.test(toolchains[name]!)) throw new Refused(`toolchain ${JSON.stringify(name)} is not a name with an exact version`);
+    for (const name of names) if (!TOOLCHAIN_NAME.test(name) || !isToolchainDeclaration(toolchains[name])) throw new Refused(`toolchain ${JSON.stringify(name)} is not a name with an exact version or from:<file>`);
     blocks.push("toolchains:", ...names.map((name) => `  ${name}: ${toolchains[name]}`));
   }
   if (baseSource !== undefined) blocks.push(`baseSource: ${baseSource}`);

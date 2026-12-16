@@ -77,7 +77,7 @@ with the user.
 **The hub does not take your shell's environment.** Command jobs, agent CLIs
 and logins, and the runner config's token variables (`github.tokenEnv`,
 `writeTokenEnv`, `pushTokenEnv`) come from the **hub service's environment** (its `PATH` is
-the default toolchain; a task's `toolchains:` overrides it per run). `graphloom hub doctor --task task.yaml` runs the doctor's
+the default toolchain; a task's `toolchains:`, such as `go: from:go.mod`, overrides it per run). `graphloom hub doctor --task task.yaml` runs the doctor's
 checks inside the hub: exit 1 means one fails there even if `graphloom
 doctor` passes in your shell. `graphloom hub status` names the hub's `PATH`
 head, where `claude`/`codex` resolve, the token variables set, a `Warning:`
@@ -220,8 +220,8 @@ the run lock:
   GraphLoom (`graphloom upgrade` restarts the hub on it, at once or when
   idle); repoint the link if it names the old `versions/<old>/...`; then
   `graphloom hub resume <submission> --update-plugin` (`--upgrade` moves the
-  run's GraphLoom too). An update the
-  controller refuses (changed stages) keeps the pinned plugin.
+  run's GraphLoom too); a loop's run follows the loop's link. A `notice`
+  says when nothing is newer. A refused update keeps the pinned plugin.
 - A rehearsal (2.1) resumes only as a rehearsal, at its script's next
   decision; it refuses `--supervisor` and `--answer`.
 - A remedy needs a drained submission with no pending command and a run that

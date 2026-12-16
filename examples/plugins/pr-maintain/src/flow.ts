@@ -8,7 +8,9 @@
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { succeeded } from "./kit/evidence.js";
 import { commandTier, finalCommands, type ProfileCommand } from "./kit/fixprofile.js";
+import { changelogStep, type ChangelogStep } from "./kit/changelog.js";
 import { hasConflictMarkers, type ConflictSource } from "./kit/integration.js";
+import type { HoldReason } from "./contributor.js";
 import { CHECK_STAGE, INSPECT_STAGE, INTEGRATE_STAGE, MAX_BASE_MOVES, PUSH_STAGE, TEST_COMMAND_PREFIX } from "./constants.js";
 import { applyRuns, composeRuns, observedFile, pullSnapshot, pushResults, refreshes, runs, statusRuns, type ApplyRun, type PullSnapshot, type PushResult, type Refresh, type Run } from "./evidence.js";
 import type { ApplyReport, ComposeReport } from "./scripts.js";
@@ -112,25 +114,66 @@ export interface Carry {
 }
 
 export type Integration =
+  | { kind: "head-refresh" }
   | { kind: "refresh"; reason: string; rebase: boolean }
   | { kind: "apply"; base: string }
   | { kind: "failed"; reason: string; refs: string[]; retryable: boolean; record?: EvidenceRecord }
-  | { kind: "conflicts"; carry: Carry; conflicted: string[]; rebase: boolean }
-  | { kind: "done"; refresh: Refresh; apply: ApplyRun & { report: ApplyReport }; moves: number; reason: string };
+  /** What the rebase left conflicted for a resolver (the changelog left out once its deterministic merge settled it); `changelog` says why that merge does not apply when the resolver gets it. */
+  | { kind: "conflicts"; carry: Carry; conflicted: string[]; rebase: boolean; changelog?: string }
+  /** The changelog's next step (docs/design-pr-maintain.md §13.5): observe it, or write its deterministic merge. */
+  | { kind: "changelog"; step: Extract<ChangelogStep, { kind: "observe" | "write" }> }
+  /** The changelog's check fails on the rebased change (the author loop's stop; the contributor loop holds). */
+  | { kind: "changelog-failed"; reason: string; refs: string[] }
+  /** The contributor loop holds what it may not do: another file conflicts, the merge does not apply, a check fails. */
+  | { kind: "held"; hold: HoldReason; reason: string; refs: string[] }
+  | { kind: "done"; refresh: Refresh; apply: ApplyRun & { report: ApplyReport }; moves: number; reason: string; changelog?: string };
 
 /** The latest successful apply of the pull request's head, with its report. */
 export function latestApply(evidence: readonly EvidenceRecord[], head: string): (ApplyRun & { report: ApplyReport }) | undefined {
   return applyRuns(evidence).filter((a): a is ApplyRun & { report: ApplyReport } => a.head === head && a.report?.kind === "applied").at(-1);
 }
 
+/** A fetch of the pull request's head branch (the contributor loop's Integrate, rebase false), not a refresh of the base. */
+const isHeadFetch = (r: Refresh, pull: PullSnapshot): boolean => r.payload.rebase === false && r.payload.branch === pull.headRef && pull.headRef !== pull.baseRef;
+/** Integrate's refreshes of the run's base, oldest first: a fetch of the head is not one. */
+export const baseRefreshes = (evidence: readonly EvidenceRecord[], pull: PullSnapshot): Refresh[] => refreshes(evidence, INTEGRATE_STAGE).filter((r) => !isHeadFetch(r, pull));
+
+const contributorConflict = (pull: PullSnapshot, detail: string): HoldReason => ({
+  id: "conflict",
+  reason: `it conflicts with its base branch ${pull.baseRef}${detail}, and GraphLoom's maintenance resolves only a conflict in the changelog alone in contributors' pull requests`,
+});
+
 /**
  * Integrate: move the run's base onto the base branch's head (`refresh_base` with `rebase`, the change still empty), carry
  * the pull request's change onto it (`pr-apply`), have what conflicts resolved, and refresh once more, so the change sits
  * on what the latest refresh on it found. Later refreshes carry the change on (the controller's three-way move) when the
  * base moved meanwhile, at most `MAX_BASE_MOVES` times.
+ *
+ * The profile's changelog (docs/design-pr-maintain.md §13.5) is settled before any resolver: a conflict in it is merged
+ * deterministically when both sides only added entries, and after every carry, conflicted or not, the change's entries
+ * are checked (moved into the current first section when a release left them under a released one). In the contributor
+ * loop (`holds: "label"`) Integrate first fetches the pull request's head branch, resolves nothing but a changelog-only
+ * conflict, and holds anything else.
  */
-export function integration(evidence: readonly EvidenceRecord[], pull: PullSnapshot, digest: string | undefined, stale: Stale = never): Integration {
-  const all = refreshes(evidence, INTEGRATE_STAGE);
+export function integration(evidence: readonly EvidenceRecord[], pull: PullSnapshot, profile: Profile, digest: string | undefined, stale: Stale = never, fetchHead: boolean | "if-present" = "if-present"): Integration {
+  const state = integrationOf(evidence, pull, profile, digest, stale, fetchHead);
+  // The contributor loop holds a pull request it cannot rebase (its head gone, no shared history); a failure a resume may
+  // fix (a fetch, a crashed job) still stops the run.
+  if (profile.maintain.holds === "label" && state.kind === "failed" && !state.retryable) return { kind: "held", hold: { id: "integrate", reason: `GraphLoom could not rebase it: ${state.reason}` }, reason: state.reason, refs: state.refs };
+  return state;
+}
+
+function integrationOf(evidence: readonly EvidenceRecord[], pull: PullSnapshot, profile: Profile, digest: string | undefined, stale: Stale, fetchHead: boolean | "if-present"): Integration {
+  const contributor = profile.maintain.holds === "label";
+  const clPath = profile.fix.changelog?.path;
+  const held = (hold: HoldReason, reason: string, refs: string[]): Integration => ({ kind: "held", hold, reason, refs });
+  if (contributor) {
+    const fetches = refreshes(evidence, INTEGRATE_STAGE).filter((r) => isHeadFetch(r, pull));
+    const head = fetches.at(-1);
+    if ((fetchHead === true || (fetchHead === "if-present" && head !== undefined)) && (head === undefined || (head.payload.error !== undefined && stale(head.record)))) return { kind: "head-refresh" };
+    if (head?.payload.error !== undefined) return held({ id: "head-fetch", reason: `its head branch ${pull.headRef} could not be fetched to rebase it` }, `the head branch ${pull.headRef} could not be fetched: ${head.payload.error}`, [head.record.ref]);
+  }
+  const all = baseRefreshes(evidence, pull);
   const moves = all.filter((r) => r.payload.moved).length;
   const rebase = moves < MAX_BASE_MOVES;
   const first = all.find((r) => r.payload.error === undefined);
@@ -164,6 +207,29 @@ export function integration(evidence: readonly EvidenceRecord[], pull: PullSnaps
         base: applied.base,
       };
   const conflicted = carry.source.conflicts.map((c) => c.path);
+  const clConflicted = clPath !== undefined && conflicted.includes(clPath);
+  if (contributor && carry.source.conflictTotal > 0 && (carry.source.conflictTotal > carry.source.conflicts.length || conflicted.some((p) => p !== clPath))) {
+    const others = conflicted.filter((p) => p !== clPath);
+    return held(contributorConflict(pull, ` in ${others.slice(0, 5).join(", ")}${carry.source.conflictTotal > conflicted.length ? " and more" : ""}`), `rebasing onto ${pull.baseRef} conflicts in ${conflicted.join(", ")}: not the changelog alone`, [carry.record.ref]);
+  }
+  // The changelog after this carry: its entries as each side's diff since the merge base gives them (pr-apply's report).
+  const clDiffs = applied.report.changelog;
+  const step = (resolved: boolean): ChangelogStep | undefined =>
+    clPath === undefined
+      ? undefined
+      : changelogStep({
+          path: clPath,
+          since: evidence.slice(carry.index + 1),
+          digest,
+          change: clDiffs?.ours,
+          changeComplete: clDiffs?.oursComplete ?? true,
+          ...(carry.index === applied.run.index && clDiffs !== undefined ? { base: clDiffs.theirs } : {}),
+          conflicted: clConflicted,
+          resolved,
+        });
+  const clFailed = (s: Extract<ChangelogStep, { kind: "failed" }>): Integration =>
+    contributor ? held({ id: "changelog", reason: `its changelog ${clPath} could not be settled after rebasing it onto ${pull.baseRef}: ${s.problems.slice(0, 3).join("; ")}` }, s.reason, s.refs) : { kind: "changelog-failed", reason: s.reason, refs: s.refs };
+  let clNote: string | undefined;
   if (carry.source.conflictTotal > 0) {
     // Settled once every conflicted file was observed on the current change with no marker and a refresh followed it.
     const latest = all.at(-1)!;
@@ -172,7 +238,33 @@ export function integration(evidence: readonly EvidenceRecord[], pull: PullSnaps
       const f = observedFile(evidence, p, digest);
       return f !== undefined && !hasConflictMarkers(f.bytes);
     });
-    if (!(settledByRefresh && clean)) return { kind: "conflicts", carry, conflicted, rebase };
+    if (!(settledByRefresh && clean)) {
+      let rest = conflicted;
+      if (clConflicted) {
+        const s = step(false)!;
+        if (s.kind === "observe" || s.kind === "write") return { kind: "changelog", step: s };
+        if (s.kind === "failed") return clFailed(s);
+        if (s.kind === "not-applicable") {
+          if (contributor) return held({ id: "changelog", reason: `its changelog ${clPath} conflicts with ${pull.baseRef} in a way GraphLoom does not merge on its own (${s.reason.replace(/^the deterministic merge of \S+ does not apply: /, "")})` }, s.reason, s.refs);
+          clNote = s.reason;
+        } else rest = conflicted.filter((p) => p !== clPath);
+      }
+      if (rest.length === 0) {
+        if (settledByRefresh) {
+          const f = observedFile(evidence, clPath!, digest);
+          if (f === undefined) return { kind: "changelog", step: { kind: "observe", reason: `observe ${clPath} on the current change` } };
+        } else return { kind: "refresh", rebase, reason: `${clPath}'s conflict is merged: refresh the base again so the change sits on its current head` };
+      } else return { kind: "conflicts", carry, conflicted: rest, rebase, ...(clNote !== undefined ? { changelog: clNote } : {}) };
+    }
+  }
+  // After every carry, conflicted or not: the changelog's entries placed and checked (a resolver's resolution only checked).
+  let clReason: string | undefined;
+  const s0 = step(false);
+  const s = s0?.kind === "not-applicable" ? step(true) : s0;
+  if (s !== undefined) {
+    if (s.kind === "observe" || s.kind === "write") return { kind: "changelog", step: s };
+    if (s.kind === "failed") return clFailed(s);
+    if (s.kind === "settled") clReason = s.reason;
   }
   const current = all.filter((r) => r.record.candidateDigest === digest && r.index > applied.run.index).at(-1);
   if (current === undefined) return { kind: "refresh", rebase, reason: `the change moved since the base was last refreshed: refresh it so the change sits on ${pull.baseRef}'s current head` };
@@ -181,7 +273,10 @@ export function integration(evidence: readonly EvidenceRecord[], pull: PullSnaps
     if (stale(current.record)) return { kind: "refresh", rebase, reason: `refresh the base again: it could not be fetched before the operator's resume` };
     return { kind: "failed", refs: [current.record.ref], retryable: true, record: current.record, reason: `the base branch ${pull.baseRef} could not be fetched: ${r.error}` };
   }
-  if (r.conflictTotal > 0) return { kind: "conflicts", carry: { index: current.index, record: current.record, source: r, previous: r.previous, base: r.base }, conflicted: r.conflicts.map((c) => c.path), rebase };
+  if (r.conflictTotal > 0) {
+    if (contributor && r.conflicts.some((c) => c.path !== clPath)) return held(contributorConflict(pull, ` in ${r.conflicts.map((c) => c.path).filter((p) => p !== clPath).slice(0, 5).join(", ")}`), `the base moved during the run and conflicts again`, [current.record.ref]);
+    return { kind: "conflicts", carry: { index: current.index, record: current.record, source: r, previous: r.previous, base: r.base }, conflicted: r.conflicts.map((c) => c.path), rebase };
+  }
   if (r.behind && rebase) return { kind: "refresh", rebase, reason: `${pull.baseRef} moved to ${r.head.slice(0, 12)}: carry the change onto it` };
   const where = `${pull.baseRef} at ${r.base.slice(0, 12)}`;
   return {
@@ -189,7 +284,8 @@ export function integration(evidence: readonly EvidenceRecord[], pull: PullSnaps
     refresh: current,
     apply: applied,
     moves,
-    reason: r.behind ? `the change sits on ${where}, the base of the last of ${moves} moves this run allows; ${pull.baseRef} has since moved on` : `the pull request's change sits on ${where}${carry.source.conflictTotal > 0 ? `, its conflicts in ${conflicted.join(", ")} resolved` : ""}`,
+    reason: `${r.behind ? `the change sits on ${where}, the base of the last of ${moves} moves this run allows; ${pull.baseRef} has since moved on` : `the pull request's change sits on ${where}${carry.source.conflictTotal > 0 ? `, its conflicts in ${conflicted.join(", ")} resolved` : ""}`}${clReason !== undefined ? `; ${clReason}` : ""}`,
+    ...(clReason !== undefined ? { changelog: clReason } : {}),
   };
 }
 
@@ -307,6 +403,26 @@ export function pushing(evidence: readonly EvidenceRecord[], pull: PullSnapshot,
     return { kind: "done", outcome: "superseded", compose: composed, result: last, reason: `${pull.headRef} moved to ${last.remoteHead.slice(0, 12)} during the run (the lease was ${pull.headSha.slice(0, 12)}): nothing was pushed or overwritten` };
   }
   return { kind: "push", compose: composed, attempts: results.length, ...(last !== undefined ? { last } : {}) };
+}
+
+/** A push failure that says pushing may not happen here: no push token, or the push package not served. */
+const PUSH_NOT_ENABLED = /is not granted|github\.pushTokenEnv|does not serve executor|github-push credential|no executor/i;
+
+/**
+ * Why the contributor loop holds at Push (docs/design-pr-maintain.md §13.5), or undefined when the push goes on: the push
+ * grant is missing (`granted` is the run view's; a validator, which does not see it, reads "no push dispatched" as the
+ * grant missing, since the graph dispatches whenever it is there), GitHub refused the push, or the rebased change is
+ * empty. A failure a resume may fix (an outcome that stayed unknown, a crashed compose) is not a hold.
+ */
+export function pushHold(state: Pushing, pull: PullSnapshot, granted = false): HoldReason | undefined {
+  const notEnabled: HoldReason = { id: "push-not-enabled", reason: `its conflict with ${pull.baseRef} is only in the changelog and GraphLoom merged it, but pushing is not enabled for GraphLoom here` };
+  if (state.kind === "failed") return state.retryable ? undefined : { id: "push", reason: `its rebased branch cannot be pushed: ${state.reason}` };
+  if (state.kind !== "push") return undefined;
+  const last = state.last;
+  if (last === undefined) return granted ? undefined : notEnabled;
+  if (last.outcome === "failed" && PUSH_NOT_ENABLED.test(last.summary)) return notEnabled;
+  if (!["pushed", "reconciled", "lease-lost", "ambiguous", "failed"].includes(last.outcome)) return { id: "push-refused", reason: `GitHub refused the push of its rebased branch (${last.outcome}: ${last.summary.slice(0, 200)})` };
+  return undefined;
 }
 
 export { CHECK_STAGE, PUSH_STAGE };

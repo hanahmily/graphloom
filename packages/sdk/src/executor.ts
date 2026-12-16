@@ -428,6 +428,9 @@ export function pinJobExecutor(job: JobSpec): JobSpec {
     }
     if (n > 0 && job.kind !== "agent") throw new Error(`only agent jobs carry sessions; a ${job.kind} job cannot set timeoutContinuations`);
   }
+  if (job.onFailure !== undefined && job.onFailure !== "recover" && job.onFailure !== "return") {
+    throw new Error(`job onFailure must be "recover" or "return"; got ${JSON.stringify(job.onFailure)}`);
+  }
 
   const withConfinement = job.confinement !== undefined ? { ...withTools, confinement: assertConfinement(job.confinement) } : withTools;
   if (withConfinement.confinement?.kind === "docker" && job.kind !== "command") {

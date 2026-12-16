@@ -47,7 +47,7 @@ async function world(over: Record<string, unknown> = {}, evaluator = stub()) {
   await symlink(path.join(work, "bundles", "v1"), path.join(work, "plugins", "g"));
   await mkdir(path.join(work, "profiles"));
   const manifest = path.join(work, "plugins", "g", "graphloom.manifest.json");
-  const writeManifest = (version: string) => writeFile(manifest, JSON.stringify({ graphId: "g", version, sdkProtocol: 1, entryPoints: { createGraph: "./index.mjs" }, repository: "none", loop: { protocol: 1, reads: [] } }));
+  const writeManifest = (version: string, extra: Record<string, unknown> = {}) => writeFile(manifest, JSON.stringify({ graphId: "g", version, sdkProtocol: 1, entryPoints: { createGraph: "./index.mjs" }, repository: "none", loop: { protocol: 1, reads: [] }, ...extra }));
   await writeManifest("1.0.0");
   await writeFile(path.join(work, "plugins", "g", "index.mjs"), "export function createGraph() { return {}; }\n");
   await writeFile(path.join(work, "profiles", "p.json"), JSON.stringify({ name: "p" }));
@@ -186,7 +186,7 @@ describe("a dry-run tick on a real hub", () => {
 describe("the bundle at tick time", () => {
   it("is blocked, with the evaluator never asked, when the manifest changed since add", async () => {
     const w = await world();
-    await w.writeManifest("2.0.0");
+    await w.writeManifest("2.0.0", { loop: { protocol: 1, reads: ["acme/list"] } });
     const report = await w.tick();
     expect(report.result).toEqual({ kind: "blocked", reason: "bundle changed since add (loop add --replace to accept)" });
     expect(report).toMatchObject({ version: "2.0.0", bundleDigest: sha(await readFile(w.manifest)) });
@@ -206,10 +206,114 @@ describe("the bundle at tick time", () => {
 
   it("runs again after loop add --replace accepts the new manifest", async () => {
     const w = await world();
-    await w.writeManifest("2.0.0");
+    await w.writeManifest("2.0.0", { taskConfig: "required" });
     expect((await w.tick()).result.kind).toBe("blocked");
     await w.loops.addLoop(path.join(path.dirname(path.dirname(w.manifest)), "..", "loop.json"), { replace: true });
     expect((await w.tick()).result).toEqual({ kind: "decided" });
+  });
+});
+
+describe("a version-only bundle change (docs/design-loop.md section 11)", () => {
+  const definitionOf = async (w: Awaited<ReturnType<typeof world>>) => JSON.parse(await readFile(path.join(w.dir, "definition.json"), "utf8")) as { bundle: Record<string, unknown> };
+
+  it("is accepted by the tick: it decides on the installed version, records the move, and raises no block", async () => {
+    const w = await world({}, stub(cands("a")));
+    const before = await definitionOf(w);
+    expect(before.bundle.versionlessDigest).toMatch(/^v1:[0-9a-f]{64}$/);
+    // The version stamp in the code moves with the manifest's version, as a release's bump writes it.
+    await writeFile(path.join(w.work, "bundles", "v1", "index.mjs"), "export const GRAPH_VERSION = \"1.0.0\";\nexport function createGraph() { return {}; }\n");
+    await w.loops.addLoop(path.join(w.work, "loop.json"), { replace: true });
+    const captured = await definitionOf(w);
+    expect((await w.loops.loopStatus("nightly") as LoopStatus).bundle.state).toBe("unchanged");
+    await writeFile(path.join(w.work, "bundles", "v1", "index.mjs"), "export const GRAPH_VERSION = \"1.0.1\";\nexport function createGraph() { return {}; }\n");
+    await w.writeManifest("1.0.1");
+    const pending = await w.loops.loopStatus("nightly") as LoopStatus;
+    expect(pending.bundle).toMatchObject({ state: "version-only", captured: { version: "1.0.0" }, current: { version: "1.0.1" } });
+    const report = await w.tick();
+    expect(report.result).toEqual({ kind: "decided" });
+    expect(report).toMatchObject({ version: "1.0.1", bundleDigest: sha(await readFile(w.manifest)), versionOnly: { from: "1.0.0", to: "1.0.1" } });
+    expect(w.evaluator.state.calls).toBe(1);
+    expect(w.evaluator.state.requests[0]!.bundle).toMatchObject({ version: "1.0.1", manifestDigest: sha(await readFile(w.manifest)) });
+    expect(JSON.parse((await readFile(path.join(w.dir, "decisions.ndjson"), "utf8")).trim().split("\n").at(-1)!)).toMatchObject({ result: { kind: "decided" }, version: "1.0.1", versionOnly: { from: "1.0.0", to: "1.0.1" } });
+    // The new version is captured, with the move it accepted.
+    const after = await definitionOf(w);
+    expect(after.bundle).toEqual({
+      manifestDigest: sha(await readFile(w.manifest)), version: "1.0.1", versionlessDigest: captured.bundle.versionlessDigest,
+      previous: { version: "1.0.0", manifestDigest: captured.bundle.manifestDigest, acceptedAt: report.now },
+    });
+    const status = await w.loops.loopStatus("nightly") as LoopStatus;
+    expect(status.bundle).toMatchObject({ state: "unchanged", captured: { version: "1.0.1", previous: { version: "1.0.0" } } });
+    // The next tick has nothing to accept.
+    const next = await w.tick();
+    expect(next.result).toEqual({ kind: "decided" });
+    expect(next.versionOnly).toBeUndefined();
+  });
+
+  it("checks an accepted capture's files again every tick: a bundle edited in place after its new manifest blocks", async () => {
+    const w = await world({}, stub(cands("a")));
+    // An in-place upgrade writes the new manifest first: a tick in between sees a version-only change and accepts it.
+    await w.writeManifest("1.0.1");
+    expect((await w.tick())).toMatchObject({ result: { kind: "decided" }, versionOnly: { from: "1.0.0", to: "1.0.1" } });
+    // Then the code lands, under the manifest already accepted.
+    await writeFile(path.join(w.work, "bundles", "v1", "index.mjs"), "export function createGraph() { return { changed: true }; }\n");
+    const report = await w.tick();
+    expect(report.result).toEqual({ kind: "blocked", reason: "bundle changed since add (loop add --replace to accept)" });
+    expect(report.detail).toBe("the bundle's files changed since its version-only change 1.0.0 -> 1.0.1 was accepted");
+    expect(w.evaluator.state.calls).toBe(1);
+    expect((await w.loops.loopStatus("nightly") as LoopStatus).bundle).toMatchObject({ state: "changed", reason: expect.stringContaining("files changed") });
+    // A replace accepts it as a fresh capture.
+    await w.loops.addLoop(path.join(w.work, "loop.json"), { replace: true });
+    expect((await w.tick()).result).toEqual({ kind: "decided" });
+  });
+
+  it("blocks the tick that accepted a version-only change when the code lands while the evaluator runs", async () => {
+    const w = await world({}, stub(cands("a")));
+    await w.writeManifest("1.0.1");
+    w.evaluator.state.during = () => writeFile(path.join(w.work, "bundles", "v1", "index.mjs"), "export function createGraph() { return { changed: true }; }\n");
+    const report = await w.tick();
+    expect(report).toMatchObject({ result: { kind: "blocked", reason: "bundle changed during the tick" }, versionOnly: { from: "1.0.0", to: "1.0.1" }, decisions: [] });
+    expect(report.detail).toMatch(/files changed during the tick/);
+  });
+
+  it("is not a version-only change when the code changed too: blocked as before", async () => {
+    const w = await world();
+    await writeFile(path.join(w.work, "bundles", "v1", "index.mjs"), "export function createGraph() { return { changed: true }; }\n");
+    await w.writeManifest("1.0.1");
+    expect((await w.loops.loopStatus("nightly") as LoopStatus).bundle.state).toBe("changed");
+    expect((await w.tick()).result).toEqual({ kind: "blocked", reason: "bundle changed since add (loop add --replace to accept)" });
+    expect(w.evaluator.state.calls).toBe(0);
+    expect((await definitionOf(w)).bundle.version).toBe("1.0.0");
+  });
+
+  it.each([
+    ["the topology", { stages: [{ id: "fix" }] }],
+    ["a contract (the loop's reads)", { loop: { protocol: 1, reads: ["acme/list"] } }],
+    ["a requirement", { requirements: { tools: ["go"] } }],
+  ])("is not a version-only change when the manifest's %s changed: blocked as before", async (_what, extra) => {
+    const w = await world();
+    await w.writeManifest("1.0.1", extra);
+    expect((await w.tick()).result).toEqual({ kind: "blocked", reason: "bundle changed since add (loop add --replace to accept)" });
+    expect(w.evaluator.state.calls).toBe(0);
+  });
+
+  it("blocks as before for a capture made before the version-independent digest existed", async () => {
+    const w = await world();
+    const record = JSON.parse(await readFile(path.join(w.dir, "definition.json"), "utf8")) as { bundle: Record<string, unknown> };
+    delete record.bundle.versionlessDigest;
+    await writeFile(path.join(w.dir, "definition.json"), JSON.stringify(record, null, 2));
+    await w.writeManifest("1.0.1");
+    expect((await w.loops.loopStatus("nightly") as LoopStatus).bundle.state).toBe("changed");
+    expect((await w.tick()).result).toEqual({ kind: "blocked", reason: "bundle changed since add (loop add --replace to accept)" });
+    expect(w.evaluator.state.calls).toBe(0);
+  });
+
+  it("is accepted also when the link is repointed to another directory holding the same bundle at a new version", async () => {
+    const w = await world({}, stub(cands("a")));
+    await w.copyBundle("v2", "1.0.1");
+    await w.repoint("v2");
+    const report = await w.tick();
+    expect(report).toMatchObject({ result: { kind: "decided" }, versionOnly: { from: "1.0.0", to: "1.0.1" } });
+    expect(w.evaluator.state.requests[0]!.bundle.path).toBe(path.join(w.work, "bundles", "v2"));
   });
 });
 
@@ -598,6 +702,57 @@ describe("the routes and the CLI on a real hub", () => {
     return { env, evaluator, run, wait, loopDir: path.join(env.directory, "loops", "hub-housekeeping") };
   }
   const status = (p: Promise<unknown>) => p.then(() => 200, (e: { status: number }) => e.status);
+
+  it("accepts a release-style version bump of the shipped hub-janitor bundle: status says so, the tick takes it, and no block is raised", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "gl-loop-version-only-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const bundle = path.join(dir, "bundle");
+    await cp(janitor, bundle, { recursive: true, filter: (source) => path.basename(source) !== "node_modules" });
+    const own = JSON.parse(await readFile(path.join(bundle, "graphloom.manifest.json"), "utf8")) as { version: string };
+    /** What a release's bump writes (docs/design-release.md section 6): the manifest's version and digests, package.json, the lockfile's own and local versions, the GRAPH_VERSION declarations. */
+    const bump = async (from: string, to: string, sdk: string) => {
+      const edit = async (rel: string, change: (text: string) => string) => { const file = path.join(bundle, rel); await writeFile(file, change(await readFile(file, "utf8"))); };
+      for (const rel of ["src/constants.ts", "dist/constants.js", "dist/constants.d.ts"]) await edit(rel, (t) => t.replace(`GRAPH_VERSION = "${from}"`, `GRAPH_VERSION = "${to}"`));
+      await edit("package.json", (t) => { const v = JSON.parse(t) as Record<string, unknown>; v.version = to; return `${JSON.stringify(v, null, 2)}\n`; });
+      await edit("package-lock.json", (t) => {
+        const v = JSON.parse(t) as { packages: Record<string, { version?: string }> };
+        for (const [key, entry] of Object.entries(v.packages)) if (!key.includes("node_modules/") && key !== "") entry.version = sdk;
+        return `${JSON.stringify(v, null, 2)}\n`;
+      });
+      await edit("graphloom.manifest.json", (t) => { const v = JSON.parse(t) as { version: string; digests: Record<string, unknown> }; v.version = to; v.digests = { ...v.digests, sourceTree: sha(`${to} tree`) }; return `${JSON.stringify(v, null, 2)}\n`; });
+    };
+    // A version of its own first, so no other literal of the bundle equals it (the samples quote a hub version).
+    await bump(own.version, "9.8.0", "0.2.39");
+    await mkdir(path.join(dir, "plugins"));
+    await symlink(bundle, path.join(dir, "plugins", "hub-janitor"));
+    const file = path.join(dir, "hub-housekeeping.json");
+    await writeFile(file, JSON.stringify({ name: "hub-housekeeping", every: "1d", graph: "hub-janitor", profile: "default", sink: "hub", limits: { maxLiveRuns: 1, maxStartsPerDay: 1 }, task: { request: "Housekeeping for {key}." } }));
+    const evaluator = stub(cands("day:2026-11-30"));
+    const env = await socketEnvironment(cleanups, 0, undefined, undefined, undefined, undefined, { loopEvaluate: evaluator.evaluate, loopTimer: { every: () => () => undefined } });
+    await hubRequest("POST", "/v1/loops", { definitionPath: file }, env.socket);
+    const run = async (...argv: string[]) => {
+      const out: string[] = [];
+      const code = await loopCommand([...argv, "--socket", env.socket], (l) => out.push(l), (l) => out.push(l), { pollMs: 10, timeoutMs: 5000 });
+      return { code, text: out.join("\n") };
+    };
+    await bump("9.8.0", "9.8.1", "0.2.40");
+    let r = await run("status", "hub-housekeeping");
+    expect(r.text).toContain("bundle: version-only change 9.8.0 → 9.8.1 (code unchanged); the next tick accepts it");
+    r = await run("tick", "hub-housekeeping", "--dry-run");
+    expect(r).toMatchObject({ code: 0 });
+    expect(r.text).toContain("decided: 1 to start, 0 skipped");
+    expect(r.text).toContain("bundle: version-only change 9.8.0 → 9.8.1 (code unchanged); accepted automatically");
+    r = await run("status", "hub-housekeeping");
+    expect(r.text).toMatch(/bundle: version-only change 9\.8\.0 → 9\.8\.1 \(code unchanged\); accepted automatically at 20\d\d-/);
+    expect(r.text).toMatch(/bundle: unchanged \(captured version 9\.8\.1/);
+    const events = await hubRequest<{ events: Array<{ type: string }> }>("GET", "/v1/events/wait?all=1&until=moves&since=0&timeoutMs=0", undefined, env.socket);
+    expect(events.events.filter((event) => event.type === "loop.blocked")).toEqual([]);
+    // A real change at the next version still blocks, and raises the block.
+    await bump("9.8.1", "9.8.2", "0.2.41");
+    await writeFile(path.join(bundle, "dist", "constants.js"), `${await readFile(path.join(bundle, "dist", "constants.js"), "utf8")}\nexport const EXTRA = 1;\n`);
+    r = await run("tick", "hub-housekeeping", "--dry-run");
+    expect(r.text).toContain("blocked: bundle changed since add (loop add --replace to accept)");
+  });
 
   it("answers 202 with a tick id, then the result, without writing state or submitting", async () => {
     const s = await served(stub(cands("day:2026-11-30")));

@@ -168,7 +168,15 @@ described below, but not effects elsewhere on the machine.
   GitHub dropped a patch for size), `list-pull-commits`, `list-pull-reviews`,
   `list-pull-review-comments`, `list-check-runs` (for a commit sha), `list-check-suites`
   (0.6.0: a commit's check suites with status and conclusion; `action_required` marks
-  workflow runs waiting for a maintainer's approval, which have no check runs yet), and
+  workflow runs waiting for a maintainer's approval, which have no check runs yet),
+  `list-workflow-runs` (0.7.0: a head commit's workflow runs, `GET /actions/runs?head_sha=`,
+  each with `id`, `name`, `event`, `status`, `conclusion` (`action_required` while it
+  waits for a maintainer), workflow `path`, `headSha`, `headBranch`, `runAttempt`,
+  `workflowId`, `headRepository` and `createdAt`; paged, with `complete` and GitHub's
+  `totalCount`, which a caller compares since GitHub caps a filtered list),
+  `list-commits` (0.7.0: a ref's commits, `GET /commits?sha=`, optionally only those
+  touching a `path` and `since` a time, each with its sha, committer date and subject;
+  paged), and
   `list-review-threads`, which uses GraphQL for resolution and outdated state and
   pages with GraphQL's opaque cursors. `list-pull-states` (0.5.0) lists a repository's open
   pull requests oldest first in one GraphQL query per page of up to 100 (an optional
@@ -194,9 +202,27 @@ described below, but not effects elsewhere on the machine.
   before this version needs `--update-executors` to see them.
 - Writes (effect `write`): `create-issue-comment`, `create-pull`,
   `create-pull-review` (request changes, comment, or approve, with optional
-  inline comments), `add-labels`, `remove-labels`, and `update-issue` (title,
-  body, and milestone; a `null` milestone removes it). The label executors and
+  inline comments), `add-labels`, `remove-labels`, `update-issue` (title,
+  body, and milestone; a `null` milestone removes it), and `approve-workflow-run`
+  (0.7.0, below). The label executors and
   `update-issue` accept either an issue or a pull request number.
+- `approve-workflow-run` takes `{ owner, repo, runId, expectedHead, idempotencyKey }`
+  and approves one workflow run that waits for a maintainer
+  (`POST /repos/{o}/{r}/actions/runs/{id}/approve`; the write token needs
+  `actions: write`). It reads the run first: a `head_sha` other than `expectedHead` is
+  `superseded` and a run that no longer waits (conclusion and status not
+  `action_required`) is `reconciled`, neither written (status `ok`). An approval is
+  `approved`. GitHub's refusal (a 403, a 404, a 422, a rate limit) is a definite
+  failure, outcome `refused` (or `rate-limited`), with `effects: "none"`, so a job
+  with `onFailure: "return"` hands it to its graph; a refusal after which a re-read
+  shows the run no longer waiting (somebody approved it meanwhile) is `reconciled`.
+  After an ambiguous failure (a 5xx, a dropped connection, a body that is not JSON)
+  it re-reads the run: one that no longer waits is `approved`; one still waiting is
+  approved again once, which cannot apply twice; still unknown, or a retry GitHub
+  refuses after an ambiguous attempt (which settles nothing), is a failure with the
+  outcome `ambiguous` and no effects declaration, which goes to recovery. Evidence:
+  `{ github: { operation: "approve-workflow-run", outcome, run, target, idempotencyKey } }`.
+  pr-maintain's Approve uses it ([pr-maintain §13.7](design-pr-maintain.md#137-approve-built-in-040)).
 
 How the package behaves:
 
@@ -233,6 +259,15 @@ How the package behaves:
   REST API has no conditional update, so an edit that lands between the
   executor's re-read and its PATCH can still be overwritten. The recorded prior
   values are the recovery path.
+- A failure that changed nothing on GitHub is declared definite (`effects: "none"`
+  in the result, 0.6.1), which a job with `onFailure: "return"` hands back to its
+  graph ([core design §4](design-typescript-core.md#a-failure-the-graph-handles)):
+  every read's failure, an `add-labels` or `update-issue` that failed before
+  writing or whose write GitHub refused outright (a 4xx or a rate limit), and an
+  `approve-workflow-run` that read or approved nothing (0.7.0). A write
+  whose outcome is unknown (a 5xx or a dropped connection the re-read cannot settle),
+  one that wrote something before failing (a label `createMissing` created), and a
+  missing write credential carry no declaration, so they still go to recovery.
 - GitHub's validation details are passed through in failure summaries. Examples
   are reviewing your own pull request, an unknown milestone, or an inline comment
   on a line outside the diff.

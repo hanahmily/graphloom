@@ -38,6 +38,8 @@ describe("parseLoopDefinition", () => {
     expect(d.task!.toolchains).toEqual({ go: "1.27.4", node: "24.22.3" });
     expect(parseLoopDefinition({ ...good, task: { request: "x", toolchains: { java: "25.0.4" } } }).task!.toolchains).toEqual({ java: "25.0.4" });
     expect(parseLoopDefinition({ ...good, task: { request: "x" } }).task!.toolchains).toBeUndefined();
+    // Or the repository file that names the version, read at each run's base: stable across the repository's bumps.
+    expect(parseLoopDefinition({ ...good, task: { request: "x", toolchains: { go: "from:go.mod", node: "from:web/.nvmrc" } } }).task!.toolchains).toEqual({ go: "from:go.mod", node: "from:web/.nvmrc" });
   });
   it("accepts the literal-brace escapes", () => {
     expect(parseLoopDefinition({ ...good, task: { request: "a {{literal}} {key}" } }).task!.request).toBe("a {{literal}} {key}");
@@ -100,6 +102,9 @@ describe("parseLoopDefinition", () => {
     ["task toolchain version empty", { ...good, task: { request: "x", toolchains: { go: "" } } }, /not an exact version/],
     ["task toolchain version a range", { ...good, task: { request: "x", toolchains: { go: ">=1.27" } } }, /not an exact version.*no range, no path/],
     ["task toolchain version a caret range", { ...good, task: { request: "x", toolchains: { node: "^24" } } }, /not an exact version/],
+    ["task toolchain from a path leaving the repository", { ...good, task: { request: "x", toolchains: { go: "from:../go.mod" } } }, /nor "from:<file>"/],
+    ["task toolchain from an absolute path", { ...good, task: { request: "x", toolchains: { go: "from:/go.mod" } } }, /nor "from:<file>"/],
+    ["task toolchain from nothing", { ...good, task: { request: "x", toolchains: { go: "from:" } } }, /nor "from:<file>"/],
     ["task toolchain version a path", { ...good, task: { request: "x", toolchains: { go: "/opt/go1.27.4" } } }, /not an exact version/],
     ["task toolchain version with a newline", { ...good, task: { request: "x", toolchains: { go: "1.27.4\nrequest: y" } } }, /not an exact version/],
     ["task toolchain version too long", { ...good, task: { request: "x", toolchains: { go: "1".repeat(65) } } }, /not an exact version/],

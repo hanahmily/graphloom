@@ -36,11 +36,29 @@ The head commit a pr-maintain run read when it started; its push to the pull
 request's branch (`--force-with-lease`) goes through only while the branch is still
 there, so a head that moved meanwhile is never overwritten.
 
+**Changelog merge**:
+The review kit's deterministic resolution of a profile changelog after an
+integration (issue-fix's and pr-maintain's Integrate): when both sides only added
+entries, the base's file plus the change's entries not already present, in their
+subsections of the current first release section, with no agent; the same step moves
+an entry a release left under a released section. Its check (each side's entries once
+in the current first section) runs after every integration.
+_Avoid_: Union merge (git's `--union` keeps duplicates and order blindly)
+
+**Approval trust policy**:
+The conditions under which pr-maintain approves a contributor's workflow runs that
+wait for a maintainer, each checked by plugin code: the profile's `ci.autoApprove`,
+only `pull_request` runs, workflows listed in `ci.trustedWorkflows` that provably run
+on GitHub-hosted runners as the base branch has them, no protected or `.github/`
+change, and every approval bound to the inspected head. The first condition that
+fails holds the pull request, named.
+
 **Toolchain pin**:
-A toolchain (Go, Node) and exact version a task names, resolved through the
-operator's toolchains config to an install directory and recorded on the run;
-every process of the run gets it first on `PATH`, and only an operator's
-`resume --toolchain` moves it.
+A toolchain (Go, Node) and exact version a task names, or that the repository
+file it names holds at the run's base commit (`go: from:go.mod`), resolved through
+the operator's toolchains config to an install directory and recorded on the run
+(with the file and commit it was read from); every process of the run gets it
+first on `PATH`, and only an operator's `resume --toolchain` moves it.
 
 **Hub**:
 The operator's coordinator for admitting queued runs to a shared concurrency
@@ -97,6 +115,13 @@ _Avoid_: Optional stage
 **Job**:
 One bounded agent or command execution requested during normal operation or recovery.
 _Avoid_: Stage
+
+**Returned failure**:
+A definite failure (the executor declared its try changed nothing) of a job the graph
+dispatched with `onFailure: "return"`: recorded as the job's result and handed back
+to the graph instead of starting a recovery episode. An unknown outcome or an
+infrastructure failure is never returned.
+_Avoid_: Ignored failure
 
 **Job containment**:
 What makes everything a job started end when the job settles: a child cgroup of

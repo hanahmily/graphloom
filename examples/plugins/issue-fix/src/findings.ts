@@ -3,7 +3,7 @@
 
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { COMMAND, MAX_DISCOVERY_ROUNDS, MAX_SWEEP_PASSES, REVIEW_STAGE } from "./constants.js";
-import { agentRuns, forIdentity, latestCheckoutRun, latestFile, type AgentRun } from "./evidence.js";
+import { agentRuns, forIdentity, latestCheckoutRun, latestFile, ranArgv, type AgentRun, type CommandRun } from "./evidence.js";
 import { pinApproval, type PinApproval } from "./pin-conflict.js";
 import { ASPECTS, type Aspect } from "./kit/aspects.js";
 import { fixedP0Lead, parseLeadStatuses, type Lead } from "./kit/leads.js";
@@ -77,7 +77,7 @@ import {
   type RulingDecision,
 } from "./rulings.js";
 
-import { describeAttempt, describeTest, parseReproduction, redProblem, redRun, regressionState, reproductionRuns, testProblem, type FindingTest } from "./test-first.js";
+import { describeAttempt, describeTest, parseReproduction, pinRedProblem, pinRedRun, redProblem, redRun, pinRedArgv, regressionState, reproductionRuns, testProblem, type FindingTest } from "./test-first.js";
 
 export {
   MAX_REFUTATION_QUOTES,
@@ -173,8 +173,17 @@ export interface Reproduction {
   red: string;
   /** Who wrote it: the implementer, or the design ruling (`R<n>`) whose proof test it is. */
   by: string;
-  /** The operator's `regression-test` approval that took the change's version of the file as the test (pin-conflict.ts). */
-  approved?: { ref: string; operator: string; note?: string };
+  /**
+   * The operator's `regression-test` approval that took the change's version of the file as the test (pin-conflict.ts),
+   * and `red`, the run where that version failed by assertion with the finding's fix reverted (since 0.34.0; before,
+   * an approval took the bytes last observed before it, unproven).
+   */
+  approved?: { ref: string; operator: string; note?: string; red: string };
+  /**
+   * An approval still to be proven (since 0.34.0): the pinned bytes stand until the change's version fails by
+   * assertion with the finding's fix reverted. `refused` is why the latest such run did not prove it, with that run.
+   */
+  pending?: { ref: string; operator: string; note?: string; refused?: { why: string; run: string } };
 }
 
 /** An attempt that did not reproduce a behavioral finding. */
@@ -312,8 +321,10 @@ export function findingLedger(evidence: EvidenceRecord[], options: LedgerOptions
     const receipt = accepted.get(record.ref);
     if (receipt !== undefined) applyRuling(ledger, evidence, i, receipt, ctx, options.profile);
     const pin = pinApproval(record);
-    if (pin !== undefined) applyPinApproval(ledger, evidence, i, pin);
+    if (pin !== undefined) applyPinApproval(ledger, pin);
     if (record.candidateDigest === undefined) continue;
+    const pinRed = pinRedRun(record);
+    if (pinRed !== undefined && env.profile !== undefined) applyPinRed(ledger, evidence, env.profile, pinRed);
     const pass = agentRuns([record], REVIEW_STAGE, "review")[0];
     if (pass !== undefined) applyPass(ledger, pass, digest, files, round, env);
     const verification = agentRuns([record], REVIEW_STAGE, "diagnostic")[0];
@@ -347,19 +358,48 @@ export function findingLedger(evidence: EvidenceRecord[], options: LedgerOptions
 }
 
 /**
- * The operator's approval of a regression test the change could not keep: the
- * finding's test becomes the file as the graph last observed it before the
- * approval (the change's version, read before the graph stopped). It must still
- * pass on the change; its failing run stays the one on the reviewed change.
+ * The operator's decision on regression tests the change could not keep. An
+ * approval makes each named finding's approval pending: the pinned bytes stand
+ * until the change's version of the file is proven (`applyPinRed`), so an
+ * approval never takes bytes the graph has not seen fail without the fix. A
+ * decline drops every pending approval: the pinned bytes stand.
  */
-function applyPinApproval(ledger: FindingLedger, evidence: EvidenceRecord[], at: number, pin: PinApproval): void {
-  if (pin.decision !== "approve" || pin.finding === undefined) return;
-  const f = findingById(ledger, pin.finding);
-  const r = f?.reproduction;
-  if (f === undefined || r === undefined) return;
-  const file = latestFile(evidence.slice(0, at), r.test.path, undefined);
-  if (file === undefined || file.record.fingerprint === "missing" || file.bytes === "") return;
-  f.reproduction = { ...r, test: { ...r.test, content: file.bytes }, approved: { ref: pin.record.ref, operator: pin.operator, ...(pin.note !== undefined ? { note: pin.note } : {}) } };
+function applyPinApproval(ledger: FindingLedger, pin: PinApproval): void {
+  if (pin.decision === "decline") {
+    for (const f of ledger.findings) if (f.reproduction?.pending !== undefined) delete f.reproduction.pending;
+    return;
+  }
+  for (const id of pin.findings) {
+    const f = findingById(ledger, id);
+    const r = f?.reproduction;
+    if (f === undefined || r === undefined) continue;
+    f.reproduction = { ...r, pending: { ref: pin.record.ref, operator: pin.operator, ...(pin.note !== undefined ? { note: pin.note } : {}) } };
+  }
+}
+
+/**
+ * A regression test's run with a finding's fix reverted, after the operator
+ * approved the change's version of its file: the pin moves to that version
+ * when it is the file the change has on that candidate, differs from the
+ * pinned bytes, and failed by assertion there (it must still pass on the
+ * change, which the pin's usual check then requires of the new bytes).
+ * Otherwise the approval stays pending, with why.
+ */
+function applyPinRed(ledger: FindingLedger, evidence: EvidenceRecord[], profile: Profile, run: CommandRun): void {
+  const digest = run.record.candidateDigest!;
+  for (const f of ledger.findings) {
+    const r = f.reproduction;
+    if (r?.pending === undefined || !ranArgv(run, pinRedArgv(profile, r.test, f.id))) continue;
+    const file = latestFile(evidence, r.test.path, digest);
+    const bytes = file === undefined || file.record.fingerprint === "missing" ? "" : file.bytes;
+    const why = bytes === "" ? `${r.test.path} is not part of the change with any content` : pinRedProblem(profile, r.test, issueIdOf(f.id), bytes, run);
+    if (why !== undefined) {
+      f.reproduction = { ...r, pending: { ...r.pending, refused: { why, run: run.record.ref } } };
+      continue;
+    }
+    const { pending, ...rest } = r;
+    f.reproduction = { ...rest, test: { ...r.test, content: bytes }, approved: { ref: pending.ref, operator: pending.operator, ...(pending.note !== undefined ? { note: pending.note } : {}), red: run.record.ref } };
+  }
 }
 
 /**
@@ -384,8 +424,11 @@ export function regressionSectionLines(ledger: FindingLedger): string[] {
     const r = f.reproduction;
     if (r !== undefined && f.state === "fixed") {
       const by = r.by === "implementer" ? "" : `, the proof test of design ruling ${r.by},`;
-      const approved = r.approved !== undefined ? ` The operator (${r.approved.operator}) approved the change's version of the file in place of the pinned bytes${r.approved.note !== undefined ? `: ${clip(r.approved.note, 300)}` : ""}.` : "";
-      return [`- ${id}: ${describeTest(r.test)}${by} failed by assertion on the reviewed change (${shortDigest(r.digest)}) with only it added, and passes with the fix.${approved}`];
+      const a = r.approved;
+      if (a !== undefined) {
+        return [`- ${id}: ${describeTest(r.test)}${by} failed by assertion on the reviewed change (${shortDigest(r.digest)}) with only it added. The operator (${a.operator}) approved the change's version of the file in place of those bytes${a.note !== undefined ? ` (${clip(a.note, 300)})` : ""}; that version fails by assertion with the finding's fix reverted and passes with the fix.`];
+      }
+      return [`- ${id}: ${describeTest(r.test)}${by} failed by assertion on the reviewed change (${shortDigest(r.digest)}) with only it added, and passes with the fix.`];
     }
     if (f.unreproduced === undefined) return [];
     const ruling = holdingRuling(ledger, f);
@@ -397,7 +440,10 @@ export function regressionSectionLines(ledger: FindingLedger): string[] {
 /** The regression test the issue shows for a behavioral finding: its test, or why it has none. */
 export function regressionNote(f: Finding): string | undefined {
   const r = f.reproduction;
-  if (r !== undefined) return `${r.test.name} (${r.test.path})${r.by !== "implementer" ? `, the proof test of design ruling ${r.by}` : ""}: fails on the reviewed change ${shortDigest(r.digest)}, must pass with the fix`;
+  if (r !== undefined) {
+    const fails = r.approved !== undefined ? "the operator-approved version fails with the finding's fix reverted" : `fails on the reviewed change ${shortDigest(r.digest)}`;
+    return `${r.test.name} (${r.test.path})${r.by !== "implementer" ? `, the proof test of design ruling ${r.by}` : ""}: ${fails}, must pass with the fix`;
+  }
   if (f.unreproduced !== undefined) return `not reproduced: ${clip(describeAttempt(f.unreproduced), 300)}`;
   return undefined;
 }

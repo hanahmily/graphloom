@@ -134,9 +134,12 @@ export interface GraphDefinition {
    * file's `toolchains:` block names them (docs/design-toolchains.md §2).
    * Intake merges them under the task's own block (the task's version wins
    * for a name both declare); each still resolves only through the operator's
-   * toolchains config, and the run pins what it resolved. The SDK checks the
-   * names and versions only (`TOOLCHAIN_NAME`, `TOOLCHAIN_VERSION`). Read at
-   * intake only, like `defaultBudgets`: a run keeps its pins on resume.
+   * toolchains config, and the run pins what it resolved. A value may instead
+   * be `from:<path>` (`{ "go": "from:go.mod" }`): the version is read from that
+   * file at the run's base commit at intake (docs/design-toolchains.md §2.1).
+   * The SDK checks the names and the values' shape only (`TOOLCHAIN_NAME`,
+   * `isToolchainDeclaration`). Read at intake only, like `defaultBudgets`: a
+   * run keeps its pins on resume.
    */
   toolchains?: Record<string, string>;
   /**
@@ -261,6 +264,25 @@ export const TOOLCHAIN_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 export const TOOLCHAIN_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/;
 /** The most toolchains a graph's `toolchains` may name. */
 export const MAX_GRAPH_TOOLCHAINS = 8;
+/**
+ * A toolchain declared by where its version is written in the repository instead of a literal:
+ * `from:<path>`, a relative path of plain segments (no `.` or `..`, no leading `/`) to a file at the run's base commit,
+ * such as `from:go.mod` or `from:web/.nvmrc` (docs/design-toolchains.md §2.1). Which files can be read, and for which
+ * toolchain, is the composition root's; the shape is all the SDK, the controller and a loop check.
+ */
+export const TOOLCHAIN_FROM = /^from:(?!\.\.?(?:\/|$))[A-Za-z0-9._-]+(?:\/(?!\.\.?(?:\/|$))[A-Za-z0-9._-]+)*$/;
+/** The longest `from:<path>` declaration. */
+export const MAX_TOOLCHAIN_FROM = 200;
+
+/** The file a `from:<path>` toolchain declaration names, or undefined when the value is not one. */
+export function toolchainFromFile(value: unknown): string | undefined {
+  return typeof value === "string" && value.length <= MAX_TOOLCHAIN_FROM && TOOLCHAIN_FROM.test(value) ? value.slice("from:".length) : undefined;
+}
+
+/** A toolchain declaration a task file, a graph's `toolchains` or a loop may carry: an exact version, or `from:<path>`. */
+export function isToolchainDeclaration(value: unknown): value is string {
+  return typeof value === "string" && (TOOLCHAIN_VERSION.test(value) || toolchainFromFile(value) !== undefined);
+}
 
 /** The budget names a graph's `defaultBudgets` may set. */
 export const GRAPH_BUDGET_KEYS = [
@@ -640,6 +662,8 @@ export interface AgentSessionView {
 }
 
 export type JobKind = "agent" | "command";
+/** `JobSpec.onFailure`: recover from every failure (the default), or return a definite one to the graph. */
+export type JobFailureHandling = "recover" | "return";
 export type JobPurpose = "work" | "check" | "review" | "repair" | "diagnostic" | "verify";
 
 export interface JobSpec {
@@ -690,6 +714,23 @@ export interface JobSpec {
    * `MAX_TIMEOUT_CONTINUATIONS`.
    */
   timeoutContinuations?: number;
+  /**
+   * What a failure of this job means for the run (docs/design-typescript-core.md
+   * §4, "A failure the graph handles"). `recover` (the default): every failure
+   * takes the controller's failure path (a declared retry, then a recovery
+   * episode, or a stop without a supervisor). `return`: a *definite* failure
+   * is recorded as the job's evidence and handed back to the graph, which
+   * decides what follows, instead of starting recovery. Definite means the
+   * executor itself reported `failed` or `conflict` and declared that the try
+   * changed nothing (`effects: "none"`), with no failure category (not a
+   * timeout, usage limit or contract violation). Everything else still
+   * recovers as before: an outcome the executor left unknown, a failure the
+   * runner or controller produced (the executor crashed, could not launch, is
+   * not served or not granted, the job broke its write scope), and any failure
+   * of a job the supervisor dispatched. A failure the executor declared
+   * retryable is retried first, as before; its last try is judged the same way.
+   */
+  onFailure?: JobFailureHandling;
   /**
    * Run a read-only command job in a disposable checkout instead of the
    * worktree. The controller commits the checkout's contents, runs the graph's

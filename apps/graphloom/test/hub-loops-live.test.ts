@@ -105,6 +105,8 @@ describe("a live tick", () => {
     expect((await stat(path.join(taskDir, "task.yaml"))).mode & 0o777).toBe(0o600);
     // What the hub captured is that task.
     expect((await w.hub.inspect(found.id)).input.taskPath).toBe(path.join(taskDir, "task.yaml"));
+    // Its plugin source is the loop's own link, unresolved: an explicit hub resume --update-plugin follows it, the run's pin does not.
+    expect((await w.hub.inspect(found.id)).input.pluginLink).toBe(path.join(w.work, "plugins", "g"));
     const logged = JSON.parse((await readFile(path.join(w.dir, "decisions.ndjson"), "utf8")).trim()) as Record<string, unknown>;
     expect(logged).toMatchObject({ dryRun: false, started: 1, submissions: [{ key: KEY("a") }] });
   });

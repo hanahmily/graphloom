@@ -15,7 +15,9 @@ the static measurements and the leads (`leads.ts`) with it; and, since pr-mainta
 0.1.0, `pr-maintain` (`examples/plugins/pr-maintain/src/kit/`), which reads the
 issue-fix profile with issue-fix's own parser (`fixprofile.ts`, `fixconstants.ts`),
 selects and runs regression tests with its runners (`runners/`) and resolves a
-rebase's conflicts with the resolver issue-fix's Integrate uses (`integration.ts`).
+rebase's conflicts with the resolver issue-fix's Integrate uses (`integration.ts`);
+since pr-maintain 0.3.0 and issue-fix 0.33.0 both Integrate nodes merge, place and
+check the profile's changelog with `changelog.ts`.
 
 The kit's tools live in `tools/`: `tools/gometrics`, the static Go metrics tool
 (Go standard library only), which every consumer runs from its own

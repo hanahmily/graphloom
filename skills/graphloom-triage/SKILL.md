@@ -122,6 +122,7 @@ its index entry, whose `stateDir` (with `--json`) is the run to diagnose.
 | `job failed: ...` | An executor or agent failure | The job's evidence and the agent's output |
 | `executor pin mismatch` | Installed executor bytes changed since the run started | `inspect` and what changed (an upgrade?) |
 | `toolchain pin mismatch` | A pinned toolchain (Go, Java, Node, kind, Helm, kubectl) now resolves to another directory in the toolchains config | The blocker and `inspect`'s `toolchains`; was the config edited on purpose? |
+| an environment check reports the wrong Go or Node after the run's base moved | A toolchain read `from:go.mod` (inspect's `toolchains[].source`) is pinned at intake and kept when the base moves; the new base names another version | `inspect`'s `toolchains` (version, `source.commit`) against the file at the run's current base |
 | `pin mismatch` / plugin manifest changed | The plugin bundle changed since intake | Whether the change is intended |
 | `environment check failed` / `changed` | A tool, login or pinned file the plugin declares | `graphloom check <task.yaml>` |
 | `supervisor provider ...` | The supervisor's model provider failed (quota, auth, transient) | The remedies; the doctor's harness rows |
@@ -144,7 +145,7 @@ option that addresses it:
 | A final check failed on the environment, which the user has since fixed (a host limit raised, a daemon restarted) | `graphloom resume <run> --recheck <requirement>` (inspect lists `recheckable`) |
 | Partial effects reconciled by hand (you checked the worktree and external state, the user agreed) | `graphloom resume <run> --reconciled` |
 | A GraphLoom upgrade changed a built-in executor | `graphloom resume <run> --update-executors` |
-| The user moved a pinned toolchain on purpose | `graphloom resume <run> --toolchain <name>=<version>` |
+| The user moved a pinned toolchain on purpose (or the base now names another version) | `graphloom resume <run> --toolchain <name>=<version>` |
 | The plugin was fixed (same graph id, nodes and edges, requirements, validator bindings) | `graphloom resume <run> --update-plugin` |
 | The run belongs to an older installed GraphLoom and should move to this one | `graphloom resume <run> --upgrade` |
 | The pinned supervisor harness is unavailable or unsuitable | `graphloom resume <run> --supervisor <harness> --reason "<why>"` |

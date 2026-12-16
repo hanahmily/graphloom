@@ -61,6 +61,14 @@ Version 0.31.0, 2026-12-06, lets a profile declare [several regression runners](
 
 Version 0.32.0, 2026-12-06, adds [Integrate](#integrate-0320), a node between Review and the end: once Review accepted the change, the run's base is refreshed from where it came from (the remote's default branch, fetched by GraphLoom outside every job, or the clone's HEAD; [core §21](design-typescript-core.md#21-refreshing-a-runs-base)) and the change is carried onto the new head; a conflict goes to a resolver that keeps both sides' intent, Fix's and Review's checks run again on the integrated change (the profile's commands of every tier, the regression test through its runner, and a verify-only code review pass), a check that now fails re-enters Fix with the failure as its task, and a conflict that cannot be resolved with confidence stops as the formal question `integration-conflict`. The topology gains the node `integrate` and the edges `review → integrate` and `integrate → fix`, and ends at `triage` or `integrate`, so a 0.31 run cannot move onto it with `--update-plugin`.
 
+Version 0.33.0, 2026-12-07, settles [the changelog after an integration](#the-changelog-after-an-integration-0330) without an agent where it can: a conflict in the profile's `changelog` that only adds entries on both sides is merged by the graph itself before any resolver (the base's side, plus the change's entries not already present, in their subsections), so a changelog-only conflict runs no resolver and with other conflicts the resolver gets only the rest; after every move, conflicted or not, an entry a clean rebase left under a version the base released meanwhile is moved into the current first section, and the changelog is checked (each of the change's entries and the base's once in the current first section); a failed check re-enters Fix with it as the task. The topology is unchanged.
+
+Version 0.34.0, 2026-12-09, makes the [`regression-test` approval](#when-a-pin-conflicts-with-the-checks) move a pin only to a proven version (hub run `hub-a8de8d2b`, where approving a regression test the base's removed API forced the implementer to port changed nothing): the approval no longer takes the file as last observed before it, which there was the pinned bytes the implementer had put back when it reported blocked, but the change's version once it fails by assertion with the finding's fix reverted (a patch the implementer gives in the decision record's new `pinReverts`) and passes on the change; the approval's `finding` input takes a list (`I2,I9,I12`), each approved finding's pin moves on its own so the next stop names only those left, and its proof has its own bound instead of waiting on the spent Fix corrections. The topology is unchanged; the approval's declaration and the decision record's contract grow, so a 0.33 run keeps its version.
+
+Version 0.35.0, 2026-12-15, lets the profile's [`toolchains`](#what-is-generic-and-what-the-profile-supplies) name the repository file that holds a version instead of the version (`{ "go": "from:go.mod" }`): GraphLoom reads it at each run's base commit at intake and pins the version it names ([per-run toolchains §2.1](design-toolchains.md#21-a-version-the-repository-names-fromfile)); the graph is unchanged.
+
+Version 0.36.0, 2026-12-16, makes [a maintainer's answer bind the run](#a-maintainers-answer-binds-the-run-0360) (hub run `hub-25f4ea1f`, where the operator's answer to `maintainer-decision` was recorded and the next implementer pass asked the same question again): every later planner and implementer assignment quotes each `operator-answer` verbatim with its question as a binding decision; a blocked record from before the answer is continued with it; a later blocked record whose question quotes no answer goes back with the answer once and then to the supervisor, never to the operator a second time; and a `scopeExceptions` entry may name files under a protected directory, which the write scope then opens one by one. The topology and the contracts are unchanged, so a 0.35 run moves onto it with `--update-plugin`.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -115,7 +123,7 @@ The profile supplies, as data:
 | `budgets` | Optional run budgets (`agentInvocations`, `jobs`, `decisions`, `corrections`, `waitMs`, `activeMs`, `recoveryReserve`, `probes`), positive integers. `describe` declares them as `defaultBudgets`; intake applies them over the controller's defaults and under the task's own `budgets` ([budgets](budgets.md)) | 6,000 agent calls, 250 jobs, 500 decisions, 100 corrections, 20 h active | 1,800, 250, 350, 30, 10 h |
 | `format` | Optional formatters (since 0.30.0): a list of `{ paths, argv }`, `paths` repository-relative globs (`**` crosses directories; a glob without a slash also matches the base name) and `argv` a command naming `{file}`, which formats that file in place in a prepared checkout. Every matching entry runs, in order. Used on [pinned tests](#formatting-testing-rules-and-pinned-tests-0300); absent, a pin compares exact bytes | none | none |
 | `testing` | Optional (since 0.30.0): `rules`, the repository's testing rules (at most 32 texts), which the planner, the implementer and the arbiter follow and an independent check holds every proof test to; `integration`, `{ names, wrapper, convention }`: a regular expression an integration test's name matches, the argv the regression runner's argv is appended to for such a test (it starts the services the test needs and cleans up), and how integration tests are written, for the agents ([testing rules](#testing-rules-and-integration-tests)); with `regression.runners`, an integration runner is an entry of that list instead | none | none |
-| `toolchains` | Optional exact versions of the toolchains the repository's runs need first on `PATH`, name to version (`{ "go": "1.27.4", "kind": "0.31.0" }`; names in lower case, versions exact and written without a leading `v`, at most 8). `describe` declares them as `GraphDefinition.toolchains`; the task's own `toolchains:` block overrides them name by name, and each resolves only through the operator's toolchains config, which `check` refuses naming the mapped versions when it does not ([per-run toolchains](design-toolchains.md#2-declaration-the-task-file-and-the-graph)) | none | none |
+| `toolchains` | Optional exact versions of the toolchains the repository's runs need first on `PATH`, name to version (`{ "go": "1.27.4", "kind": "0.31.0" }`; names in lower case, versions exact and written without a leading `v`, at most 8), or, since 0.35.0, the repository file that holds the version (`{ "go": "from:go.mod", "node": "from:.nvmrc" }`), read by GraphLoom at each run's base commit at intake ([§2.1 there](design-toolchains.md#21-a-version-the-repository-names-fromfile)), so a repository's version bump needs no profile edit. `describe` declares them as `GraphDefinition.toolchains`; the task's own `toolchains:` block overrides them name by name, and each resolves only through the operator's toolchains config, which `check` refuses naming the mapped versions when it does not ([per-run toolchains](design-toolchains.md#2-declaration-the-task-file-and-the-graph)) | none | none |
 
 `parseProfile` checks every field and names the first problem; `describe`
 refuses a missing or unusable profile, so a run cannot start on one.
@@ -2433,6 +2441,40 @@ run is needed.
    and every file the last move left conflicted was observed on the current change
    without a marker.
 
+### The changelog after an integration (0.33.0)
+
+Parallel runs each add a changelog entry, so their changes conflict in the
+changelog on nearly every integration, and the right resolution is always the same:
+keep both entries, once. A release on the base meanwhile (a new first `## ` section)
+can also leave the change's entry, after a clean text rebase, under the released
+version, which Fix's `changelog-entry` check then refuses. For a profile `changelog`
+(rule `first-release-section-entry`) Integrate settles both itself, with the review
+kit's `changelog.ts`, which [pr-maintain](design-pr-maintain.md#135-the-changelog-built-in-030)
+shares (its §13.5 states the merge's rules):
+
+- **Before any resolver.** When the move left the changelog conflicted, the graph
+  observes it, merges it when the change's diff of it only adds entries (the move's
+  record gives both sides' diffs; the base's side of every conflict is kept, the
+  change's entries not already present are added in their subsections), writes it
+  with one command job (`changelog-write`, writing only the changelog, no repository
+  code), observes it again and checks it. A changelog-only conflict runs no resolver;
+  with other conflicts the resolver gets only the rest. When the merge does not apply
+  (the change edits an entry, the file is not sectioned bullets), the resolver gets the
+  changelog too, told why, and its resolution is checked the same way.
+- **After every move.** With no conflict in it, the changelog is observed as the move
+  left it: an entry of the change that sits under a released section moves into the
+  current first section (same subsection), written the same way. The change's entries
+  come from Fix's last changelog diff before the move.
+- **The check**: each entry the change added is in the current first section once;
+  each the base added to its own first section is there as often as the base has it.
+  Integrate's validator includes it. A failure re-enters Fix with the problems as its
+  task (the implementer is told to put each entry in the current section once and keep
+  the base's), within the reentry cap and the corrections budget; past them, the
+  operator is asked.
+- Once Fix worked on the change after the move, Fix's own `changelog-entry` check
+  covers the changelog, and Integrate does not merge or move anything again until the
+  next move.
+
 ### When it does not go cleanly
 
 | What happens | What the graph does |
@@ -2441,6 +2483,7 @@ run is needed.
 | A verify-only pass or the final tier fails on it | Review's own reentry and final-check reentry, unchanged. |
 | The resolver says `unresolvable` | Stops final with reason `integration needs the maintainer` and the formal question `integration-conflict` ([core §19](design-typescript-core.md#19-questions-a-supervisor-stop-asks-the-operator)): the conflicted files, the resolver's question and the incoming commits. The answer goes to a supervisor episode, which can re-enter Fix with it. |
 | Markers remain after 2 resolvers | Re-enters Fix with the conflict as the task, within the cap and the budget; past them, the same question. |
+| The changelog fails its check after the move (0.33.0) | Re-enters Fix with the check's problems as the task, within the same cap and budget; past them, the same question. |
 | More than 32 files conflict | The same question at once. |
 | The fetch fails | Stops retryable `base refresh failed` with git's words; a failure before the operator's resume is tried once more. |
 | The base keeps moving | At most 3 moves per run. After the third, a refresh only reports where the base stands, and Integrate accepts the change on the base it last moved to; the pull request says the base has moved on. |
@@ -3359,9 +3402,9 @@ operator decides through the declared approval:
 
 ```ts
 { id: "regression-test", stageId: "fix",
-  description: "Take the change's version of a pinned regression test the change cannot keep together with the repository's checks (decline: keep the pinned bytes)",
+  description: "Take the change's version of a pinned regression test the change cannot keep together with the repository's checks, once it fails by assertion with the finding's fix reverted and passes with it (decline: keep the pinned bytes)",
   inputs: [
-    { name: "finding", pattern: "[FI][0-9]+", required: true, description: "The finding whose regression test the blocker names (F<n> or I<n>)" },
+    { name: "finding", pattern: "[FI][0-9]+(,[FI][0-9]+)*", required: true, description: "The finding(s) whose regression test the blocker names (F<n> or I<n>), several separated by commas" },
     { name: "note", description: "Why, in a sentence or two; the implementer and the pull request are told" },
   ] }
 ```
@@ -3369,14 +3412,71 @@ operator decides through the declared approval:
 The graph stops for it, final, with reason `regression test pin needs the
 operator` and a blocker that names the two commands first, when the
 implementer returns `blocked` and its record names a pinned test's file (the
-file is observed first), or when the corrections run out on a pinned test whose
-file differs from the pin. The implementer is told to do the first rather than
-change a pinned test's tokens. An approval takes the change's version of the
-file, as the graph observed it before it stopped, as the regression test from
-then on (it must still pass; the pull request says the operator approved it);
-a decline keeps the pinned bytes and gives the operator's reason to the
-implementer, which continues. Before 0.30.0 a `blocked` record always stopped
-with the record's question as prose.
+file is observed first), or when the corrections run out on pinned tests whose
+files differ from the pin. The approve command names every such finding
+(`--input finding=I2,I9,I12`); the operator may name only some. The implementer
+is told to do the first rather than change a pinned test's tokens. A decline
+keeps the pinned bytes, drops approvals not yet proven, and gives the
+operator's reason to the implementer, which continues. Before 0.30.0 a
+`blocked` record always stopped with the record's question as prose.
+
+#### An approval moves the pin to a proven version (0.34.0)
+
+From 0.30.0 to 0.33.0 an approval took the file as the graph had last observed
+it before the approval, on any candidate, unproven. In hub run `hub-a8de8d2b`
+the base removed the API three pinned tests called; the implementer ported
+them (they passed, and failed without the fix), was told to keep the pins, put
+the pinned bytes back and reported `blocked`. The graph observed those bytes on
+that candidate and stopped; the approval of I2 took them, so it moved nothing.
+The implementer then went back to its ported version, a candidate whose files
+the graph had observed before the approval; with the corrections spent, the
+pin check stopped at once naming I2 again. The approval of I9 took the bytes
+last observed before it, again that blocked candidate's pinned bytes, and the
+run stopped with the same blocker.
+
+Since 0.34.0:
+
+- **Each named finding's approval is pending** until the change's version of
+  its file is proven. The `finding` input is one finding or a comma-separated
+  list (pattern `[FI][0-9]+(,[FI][0-9]+)*`; the CLI refuses an input given
+  twice, so a list is one value). Each finding's pin moves on its own: a stop
+  after an approval names only the findings still differing.
+- **Proven like the pin was.** A pinned test failed by assertion on the
+  reviewed change with only it added and passes on the fix. Once the change
+  has moved on (onto a new base, say), the reviewed change cannot run a test
+  written for the change's API, so the change's version is proven where the
+  finding is not fixed on the change itself: the graph runs the test
+  (`finding-test`, by its pinned name, through `sh` with `graphloom-pin-F<n>` as
+  its `$0`, so each run names the finding whose proof it is, even when two
+  findings share a test file) in a checkout of the current change with the
+  finding's fix reverted, and it must fail by assertion. The patch is the
+  implementer's: its decision record gives `pinReverts`, one
+  `{ finding, patch }` per approved finding, a unified diff that applies in
+  reverse to the full candidate and undoes only that finding's fix in
+  production code, as the record's `revertPatch` does for the issue's own test
+  when RED cannot build on the base. A patch that touches a test file, does not
+  apply, or leaves the test passing (or failing any other way) proves nothing.
+  Then the version must pass on the change, the pin's usual check, with the
+  new bytes.
+- **The ledger moves the pin** (`applyPinRed` in `src/findings.ts`) when such a
+  run failed by assertion on a candidate whose file is not the pinned bytes:
+  the finding's regression test becomes that candidate's file, its
+  `approved` records the approval and the run. Until then the pinned bytes
+  stand, with the latest refusal and why.
+- **Its own bound.** The implementer is asked for missing or unusable patches
+  (with the reason) at most twice after the newest approval
+  (`MAX_PIN_PROOF_ASKS`), whether or not the Fix corrections are spent; then
+  the run stops for the operator again, the blocker naming the findings not
+  proven and why. A new approval starts a new count. The proof's runs are
+  checks, not corrections.
+- **The pull request** says, for a moved pin, that the pinned version failed
+  on the reviewed change, that the operator approved the change's version, and
+  that it fails by assertion with the fix reverted and passes with it.
+
+The code is `pinProofStep` in `src/graph.ts`, `pinRedRun`, `pinRedProblem` and
+`pinRedJob` in `src/test-first.ts`, and `approvedFindings` in
+`src/pin-conflict.ts`. Tests: `test/arbitrate.test.ts`, "approving the
+change's version of pinned regression tests (0.34.0)".
 
 ### Arbitrate after a supervisor's question
 
@@ -3390,6 +3490,69 @@ Since 0.30.0 every handover from Fix or Review offers Arbitrate while a design
 conflict has no ruling, required before a stop only on the conflict's own
 handovers, and the supervisor is told to offer only options the next episode
 can carry out.
+
+## A maintainer's answer binds the run (0.36.0)
+
+A planner or implementer that returns `blocked` stops `needs maintainer
+decision` and asks its draft question as the formal question
+`maintainer-decision` ([core §19](design-typescript-core.md#19-questions-a-supervisor-stop-asks-the-operator)).
+The operator's `resume --answer maintainer-decision --text "…"` records an
+`operator-answer` evidence record and opens a supervisor episode that starts
+with the question and the answer. Until 0.36.0 that episode was the answer's
+only way back into the run: the plugin read nothing from the record.
+
+### What went wrong (hub run `hub-25f4ea1f`)
+
+The plan named three files under the profile's protected `api/proto` in
+`scopeExceptions`. The write scope honoured only an exception naming a
+protected path exactly, so the implementer's assignment still said "Do not
+change api/proto", and it returned `blocked`: may this run change the three
+files, or must they land first? The operator answered that they go in the same
+pull request. The supervisor's episode re-entered Fix with the answer in its
+reentry reason, but a reentry's reason reaches no assignment: the
+implementer's next pass was told only that "the run returned to Fix after a
+resume or a supervisor decision", its scope still banned the files, and it
+asked the same question again, which the graph asked the operator as a new
+`maintainer-decision`.
+
+### The rules
+
+- **Every later assignment quotes the answers.** The planner's first plan,
+  its revisions and every implementer pass carry an *Operator decisions*
+  block: each answered question and its answer, verbatim (no summary, no
+  widening), stated as binding over the plan and the agent's own earlier
+  record, with the instruction not to ask it again. A decline answers nothing
+  and is not listed. The reentry that follows an answer says the run returned
+  to Fix because the operator answered.
+- **A record from before the answer is answered by it.** When the newest
+  plan or implementer record is `blocked` and predates the operator's latest
+  answer, the graph sends that agent back with the answer instead of stopping
+  on the record again, whether or not the supervisor re-entered Fix.
+- **A re-asked question goes back, not to the operator.** A `blocked` record
+  after the latest answer whose question (its draft comment, else its first
+  open question, else its summary) quotes no answer, at least eight
+  consecutive words of one or all of a shorter one, punctuation around words
+  aside, asks an answered question again. The graph sends the agent back with
+  the answers once (`MAX_ANSWER_REASKS`); a second such record goes to the
+  supervisor with the question and the answer, so the operator is never asked
+  the same question twice.
+- **A new question is still asked.** A `blocked` record whose question quotes
+  an answer stops for the operator as before. The assignment tells the agent
+  that such a question must say exactly what is new and quote the answer it
+  builds on; the quote is the graph's only test, since whether two questions
+  ask the same thing is not decidable from their text.
+- **A scope exception may name files under a protected directory.** An entry
+  naming a protected path lifts its exclusion, as before; an entry naming a
+  path under a protected directory (`api/proto/v1/query.proto` under
+  `api/proto`), with a reason, adds that file as a `+path` exception to the
+  write scope, so the rest of the directory stays excluded. A path with a
+  `..`, `.` or empty segment opens nothing and is a problem of the record.
+  The implementer's assignment names the files opened this way apart from
+  those a check regenerates.
+
+The topology, the questions and the contracts are unchanged; a run stopped on
+an answered question moves onto 0.36.0 with `--update-plugin` together with
+the operator's `--answer`.
 
 ## Review aligned with pr-review
 

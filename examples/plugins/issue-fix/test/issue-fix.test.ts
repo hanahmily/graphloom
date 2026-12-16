@@ -245,11 +245,17 @@ interface Scenario {
    * What each refresh of the run's base finds, in order (the last repeats); by default the base has not moved. A move
    * makes a new candidate; its conflicts are written into `files` with conflict markers.
    */
-  refreshes?: Array<{ moved?: boolean; conflicts?: string[]; error?: string; incoming?: number }>;
+  refreshes?: Array<{ moved?: boolean; conflicts?: string[]; error?: string; incoming?: number; files?: Record<string, string>; diffs?: Record<string, { ours: string; theirs: string }> }>;
   /** What each implement pass (by index) writes into `files`, the bytes the graph observes. */
   fixerFiles?: Array<Record<string, string> | undefined>;
   /** The operator answers this many graph questions; the supervisor then reenters Fix with the answer. */
   answerQuestions?: number;
+  /** The operator's answer text for each answered question, in order (the last repeats), recorded as the controller's `operator-answer` evidence. */
+  answers?: string[];
+  /** After an answer the supervisor's episode returns to the graph without reentering Fix (a resume alone: a new generation, no new attempt). */
+  answerReturns?: boolean;
+  /** After each answer the supervisor's episode completes a free-form work job (no decision-record contract) before it returns. */
+  supervisorWorkAfterAnswer?: boolean;
   /** Each integration resolver's result and the files it writes (into `files`), in order; the last repeats. */
   resolutions?: Array<{ output: unknown; status?: string; files?: Record<string, string> }>;
 }
@@ -550,6 +556,11 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         const named = scenario.inputDigests?.(digest, c.id.slice("final-inputs-".length)) ?? digest;
         const hex = createHash("sha256").update(named).digest("hex");
         record("command", commandPayload(c.id, (scenario.inputsFail ?? []).includes(digest) ? { exitCode: 1, stderr: "fatal: not a git repository\n" } : { stdout: `digest=${hex}\nfiles=3\n` }, c.argv), job, op);
+      } else if (c.id === "changelog-write") {
+        // The changelog's deterministic merge, written into the worktree: a new candidate.
+        files[c.argv[4]!] = Buffer.from(c.argv.slice(5).join(""), "base64").toString("utf8");
+        digest = `d${++changed}`;
+        record("command", commandPayload(c.id, {}, c.argv), job, op);
       } else if (c.id.startsWith("input-")) {
         // A file an agent's fitted assignment points to (src/fit-assignment.ts).
         record("command", commandPayload(c.id, { stdout: "written\n" }, c.argv), job, op);
@@ -610,7 +621,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       for (const p of action.observe.paths ?? []) {
         observed.push(p);
         const inRepo = scenario.repo !== undefined && p !== CHANGES_PATH ? path.join(scenario.repo, p) : undefined;
-        const bytes = inRepo !== undefined ? (existsSyncNode(inRepo) ? readFileSyncNode(inRepo, "utf8") : null) : p === CHANGES_PATH ? (scenario.changes ?? CHANGES) : (files[p] ?? "");
+        const bytes = inRepo !== undefined ? (existsSyncNode(inRepo) ? readFileSyncNode(inRepo, "utf8") : null) : p === CHANGES_PATH ? (files[p] ?? scenario.changes ?? CHANGES) : (files[p] ?? "");
         const file = record("file", { path: p, bytes: bytes ?? "" }, undefined, op);
         // A null file is one the worktree does not have: the controller records it as missing.
         if (files[p] === null || bytes === null) file.fingerprint = "missing";
@@ -626,13 +637,14 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         base = head;
         digest = `d${++changed}`;
         for (const c of conflicts) files[c] = `<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n`;
+        for (const [p, text] of Object.entries(step.files ?? {})) files[p] = text;
       }
       const incoming = head === previous ? [] : Array.from({ length: step.incoming ?? 1 }, (_, i) => ({ commit: `${head}-c${i}`.padEnd(40, "0"), subject: `upstream change ${i + 1}` }));
       record("other", {
         schema: "run-base-refresh-v1", stageId: action.refreshBase.stageId, source: "remote", remote: "origin", branch: "main",
         head: step.error !== undefined ? previous : head, previous, base, rebase: action.refreshBase.rebase === true, moved: moves, behind: !moves && head !== previous,
         fastForward: true, incoming, incomingTotal: incoming.length,
-        conflicts: conflicts.map((path) => ({ path, ours: `+ours ${path}`, theirs: `+theirs ${path}` })), conflictTotal: conflicts.length,
+        conflicts: conflicts.map((path) => ({ path, ours: step.diffs?.[path]?.ours ?? `+ours ${path}`, theirs: step.diffs?.[path]?.theirs ?? `+theirs ${path}` })), conflictTotal: conflicts.length,
         fetchedAt: "2026-12-06T00:00:00.000Z", ...(step.error !== undefined ? { error: step.error } : {}),
       }, undefined, op);
     } else if (action.type === "validate" && action.validate.stageId === "review" && scenario.reenterAfterFinal !== undefined && scenario.reenterAfterFinal === finalJobs && !reenteredAfterFinal) {
@@ -675,11 +687,22 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       attempt += 1;
     } else if (action.type === "stop" && action.stop.question !== undefined && answered < (scenario.answerQuestions ?? 0)) {
       // The operator answers; the supervisor's episode reenters Fix with the answer.
+      const text = nth(scenario.answers, answered);
       answered += 1;
-      budgets.corrections -= 1;
-      openAttempt.fix = true;
       generation += 1;
-      attempt += 1;
+      if (text !== undefined) {
+        const question = action.stop.question;
+        evidence.push({ ref: `ev-${++seq}`, kind: "other", generation, payload: { type: "operator-answer", questionId: question.id, question: question.text, decision: "answer", text, stopReason: action.stop.reason, evidenceRefs: action.stop.evidenceRefs ?? [], operator: "maintainer", at: "2026-12-16T02:23:28.000Z", generation } });
+      }
+      if (scenario.supervisorWorkAfterAnswer === true) {
+        const free: JobSpec = { stageId: "fix", kind: "agent", purpose: "work", instruction: "supervisor work", readOnly: false };
+        record("other", { codingAgent: { harness: "claude-code", status: "completed", output: null } }, free, `op-sup-${step}`);
+      }
+      if (scenario.answerReturns !== true) {
+        budgets.corrections -= 1;
+        openAttempt.fix = true;
+        attempt += 1;
+      }
     } else if (
       action.type === "stop" && action.stop.reason === "delivery failed" && scenario.resumeAfterFailedDelivery === true && !resumedDelivery
     ) {
@@ -905,6 +928,87 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(spec.question.text.length).toBeLessThanOrEqual(2_000);
     expect(spec.question.text).toMatch(/caller\?\n\(clipped; the stop's blocker holds the whole text\)$/);
     expect(long.startsWith(spec.question.text.replace(/\n\(clipped;.*$/, ""))).toBe(true);
+  });
+
+  describe("an operator's answer to maintainer-decision binds the run (live run hub-25f4ea1f)", () => {
+    // Neutral stand-ins for the live run: the implementer asked whether a schema change goes in this pull request,
+    // the operator answered, and the next implementer pass asked the same thing again.
+    const QUESTION = "The fix needs additive changes to schema/v1/query.def and schema/v1/rpc.def. Should they be part of this pull request, or land first in a separate one?";
+    const ANSWER = "1. The schema additions (schema/v1/query.def, schema/v1/rpc.def) go in this same pull request as the handler. 2. The benchmark numbers go in this pull request as well.";
+    const blocked = (draftComment: string): DecisionRecord => ({ ...PLAN, status: "blocked", summary: "Blocked on the schema files.", draftComment, decisions: [], openQuestions: [draftComment] });
+    const questionStops = (decisions: GraphDecision[]) => decisions.filter((d) => d.action.type === "stop" && d.action.stop.question !== undefined);
+    const work = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "fix" && j.purpose === "work");
+
+    it("does not ask the answered question again when the next implementer pass re-raises it: it goes back with the answer and the run finishes", () => {
+      const { decision, decisions, jobs } = simulate({ implement: [blocked(QUESTION), blocked(QUESTION), PLAN], answerQuestions: 2, answers: [ANSWER] });
+      expect(decision.action, JSON.stringify(decision.action).slice(0, 600)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(questionStops(decisions)).toHaveLength(1);
+      const passes = work(jobs);
+      expect(passes).toHaveLength(3);
+      expect(assignment(passes[0])).not.toContain("Operator decisions");
+      // Every pass after the answer quotes the question and the answer verbatim, as binding.
+      for (const pass of passes.slice(1)) {
+        expect(assignment(pass)).toContain("Operator decisions. The operator answered these questions this run asked");
+        expect(assignment(pass)).toContain(`Question (maintainer-decision): ${QUESTION}`);
+        expect(assignment(pass)).toContain(`Answer (maintainer): ${ANSWER}`);
+      }
+      expect(assignment(passes[1])).toContain("The run returned to Fix after the operator answered question maintainer-decision.");
+      expect(assignment(passes[2])).toContain(`You returned blocked asking: "${QUESTION}"`);
+    });
+
+    it("continues the implementer with the answer when the supervisor's episode returns without reentering Fix", () => {
+      const { decision, decisions, jobs } = simulate({ implement: [blocked(QUESTION), PLAN], answerQuestions: 1, answers: [ANSWER], answerReturns: true });
+      expect(decision.action, JSON.stringify(decision.action).slice(0, 600)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(questionStops(decisions)).toHaveLength(1);
+      const passes = work(jobs);
+      expect(passes).toHaveLength(2);
+      expect(assignment(passes[1])).toContain("The operator answered question maintainer-decision after the implementer returned blocked.");
+      expect(assignment(passes[1])).toContain(`Answer (maintainer): ${ANSWER}`);
+    });
+
+    it("still asks a genuinely new question, which quotes the answer it builds on", () => {
+      const NEW = `The operator said "the schema additions (schema/v1/query.def, schema/v1/rpc.def) go in this same pull request as the handler". New: the generator also rewrites docs/reference.md, which the profile protects. May this pull request change it?`;
+      const { decision, decisions, jobs } = simulate({ implement: [blocked(QUESTION), blocked(NEW)], answerQuestions: 1, answers: [ANSWER] });
+      expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "needs maintainer decision", question: { id: "maintainer-decision", text: NEW } } });
+      expect(questionStops(decisions)).toHaveLength(2);
+      expect(work(jobs)).toHaveLength(2);
+    });
+
+    it("dates a blocked record by the run that gave it, not by a later free-form work run of the supervisor's", () => {
+      const NEW = `The operator said "the schema additions (schema/v1/query.def, schema/v1/rpc.def) go in this same pull request as the handler". New: may the generator also rewrite docs/reference.md?`;
+      const { decision, decisions, jobs } = simulate({
+        implement: [blocked(QUESTION), blocked(NEW), PLAN],
+        answerQuestions: 2,
+        answers: [ANSWER, "Yes, docs/reference.md may change with the generated output."],
+        answerReturns: true,
+        supervisorWorkAfterAnswer: true,
+      });
+      expect(decision.action, JSON.stringify(decision.action).slice(0, 600)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(questionStops(decisions)).toHaveLength(2);
+      const passes = work(jobs).filter((j) => j.instruction === "Implement the fix");
+      expect(passes).toHaveLength(3);
+      expect(assignment(passes[2])).toContain("Answer (maintainer): Yes, docs/reference.md may change with the generated output.");
+    });
+
+    it("hands the run to the supervisor, not the operator, when the implementer re-asks once more after being sent back", () => {
+      const { decision, decisions, jobs } = simulate({ implement: [blocked(QUESTION), blocked(QUESTION), blocked(`Still: ${QUESTION}`)], answerQuestions: 2, answers: [ANSWER] });
+      expect(questionStops(decisions)).toHaveLength(1);
+      expect(work(jobs)).toHaveLength(3);
+      expect(decision.action).toMatchObject({ type: "supervise" });
+      const reason = (decision.action as { supervise: { reason: string } }).supervise.reason;
+      expect(reason).toContain("the implementer returned blocked 2 time(s) after the operator answered question maintainer-decision");
+      expect(reason).toContain(`The operator's answer: ${ANSWER}`);
+    });
+
+    it("revises a blocked plan with the answer instead of asking again", () => {
+      const { decision, decisions, jobs } = simulate({ plans: [blocked(QUESTION), PLAN], answerQuestions: 1, answers: [ANSWER] });
+      expect(decision.action, JSON.stringify(decision.action).slice(0, 600)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(questionStops(decisions)).toHaveLength(1);
+      const plans = jobs.filter((j) => j.stageId === "fix" && j.purpose === "diagnostic" && j.kind === "agent");
+      expect(plans).toHaveLength(2);
+      expect(assignment(plans[1])).toContain(`Answer (maintainer): ${ANSWER}`);
+      expect(assignment(work(jobs)[0])).toContain(`Answer (maintainer): ${ANSWER}`);
+    });
   });
 
   it("verifies a high comment, sweeps once more for new ones, and hands the confirmed finding to the supervisor", () => {
@@ -4523,6 +4627,90 @@ describe("Integrate: the change onto the base's current head before success (0.3
     const failed = simulate({ refreshes: [{ error: "cannot fetch main from remote origin: Could not resolve host" }] });
     expect(failed.decision.action).toMatchObject({ type: "stop", stop: { reason: "base refresh failed", retryable: true } });
     expect((failed.decision.action as { stop: { blocker: string } }).stop.blocker).toContain("Could not resolve host");
+  });
+
+  describe("the changelog after an integration (0.33.0)", () => {
+    const ENTRY = "- Warn while a scheduled action is still running.";
+    const conflictText = (base: string) => CHANGES.replace(`${ENTRY}\n`, `<<<<<<< ours\n${base}\n=======\n${ENTRY}\n>>>>>>> theirs\n`);
+    const diffs = (base: string) => ({ [CHANGES_PATH]: { ours: `diff --git a/CHANGES.md b/CHANGES.md\n@@ -8,0 +9 @@\n+${ENTRY}\n`, theirs: `diff --git a/CHANGES.md b/CHANGES.md\n@@ -8,0 +9 @@\n+${base}\n` } });
+    const writes = (jobs: JobSpec[]) => jobs.filter((j) => (j.input as { commands?: Array<{ id: string }> } | undefined)?.commands?.[0]?.id === "changelog-write");
+
+    it("a conflict only in the changelog is merged by the graph, with no resolver: both entries once, then the checks run on it", () => {
+      const { decision, decisions, jobs, files } = simulate({ refreshes: [{ moved: true, conflicts: [CHANGES_PATH], files: { [CHANGES_PATH]: conflictText("- Report the base's own fix.") }, diffs: diffs("- Report the base's own fix.") }, {}] });
+      expect(decision.action, JSON.stringify(decision)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(resolverJobs(jobs)).toEqual([]);
+      expect(writes(jobs)).toHaveLength(1);
+      expect(writes(jobs)[0]).toMatchObject({ stageId: "integrate", kind: "command", readOnly: false, writeScope: [CHANGES_PATH] });
+      expect(files[CHANGES_PATH]).toBe(CHANGES.replace(`${ENTRY}\n`, `- Report the base's own fix.\n${ENTRY}\n`));
+      // Refreshed again after the merge, and Fix's checks ran on the merged change.
+      expect(refreshDecisions(decisions)).toHaveLength(2);
+      expect(candidateJobs(jobs).length).toBe(2);
+    });
+
+    it("a conflict in the changelog and in code: the graph merges the changelog, and the resolver gets only the code", () => {
+      const { decision, jobs, files } = simulate({
+        refreshes: [{ moved: true, conflicts: [CHANGES_PATH, SCHEDULER_GO], files: { [CHANGES_PATH]: conflictText("- Report the base's own fix.") }, diffs: diffs("- Report the base's own fix.") }, {}],
+        resolutions: [{ output: { status: "resolved", summary: "kept both", files: [{ path: SCHEDULER_GO, resolution: "both" }] }, files: { [SCHEDULER_GO]: "package timestamp // both sides\n" } }],
+      });
+      expect(decision.action, JSON.stringify(decision)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      const [resolver] = resolverJobs(jobs);
+      expect(resolverJobs(jobs)).toHaveLength(1);
+      expect(resolver!.writeScope).toEqual([SCHEDULER_GO]);
+      const text = assignment(resolver);
+      expect(text).toContain(`### ${SCHEDULER_GO}`);
+      expect(text).not.toContain(`### ${CHANGES_PATH}`);
+      expect(text).toContain(`Git could not carry one file over: ${SCHEDULER_GO}.`);
+      // The changelog was written before the resolver ran.
+      expect(jobs.indexOf(writes(jobs)[0]!)).toBeLessThan(jobs.indexOf(resolver!));
+      expect(files[CHANGES_PATH]).toBe(CHANGES.replace(`${ENTRY}\n`, `- Report the base's own fix.\n${ENTRY}\n`));
+    });
+
+    it("a changelog conflict whose change diff is cut short goes to the resolver, told why, never merged blind", () => {
+      const clipped = { [CHANGES_PATH]: { ours: `${diffs("x")[CHANGES_PATH]!.ours}\n... (9000 more characters)`, theirs: diffs("- Report the base's own fix.")[CHANGES_PATH]!.theirs } };
+      const merged = CHANGES.replace(`${ENTRY}\n`, `- Report the base's own fix.\n${ENTRY}\n`);
+      const { decision, jobs } = simulate({
+        refreshes: [{ moved: true, conflicts: [CHANGES_PATH], files: { [CHANGES_PATH]: conflictText("- Report the base's own fix.") }, diffs: clipped }, {}],
+        // Fix's own diff is only an output tail here: not whole either.
+        candidate: [{ [COMMAND.changesDiff]: { stdout: `+${ENTRY}\n` } }],
+        resolutions: [{ output: { status: "resolved", summary: "kept both entries", files: [{ path: CHANGES_PATH, resolution: "both" }] }, files: { [CHANGES_PATH]: merged } }],
+      });
+      expect(decision.action, JSON.stringify(decision)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(writes(jobs)).toEqual([]);
+      const [resolver] = resolverJobs(jobs);
+      expect(resolver!.writeScope).toEqual([CHANGES_PATH]);
+      expect(assignment(resolver)).toContain("The changelog's conflict is yours too: the deterministic merge of CHANGES.md does not apply: the change's diff of it was cut short");
+    });
+
+    it("a clean rebase that left the entry under a version the base released meanwhile: the graph moves it into the new first section", () => {
+      const released = CHANGES.replace("## 0.12.0\n", "## 0.13.0\n\n### Bug Fixes\n\n- A newer fix.\n\n## 0.12.0\n");
+      const { decision, jobs, files } = simulate({
+        refreshes: [{ moved: true, files: { [CHANGES_PATH]: released } }, {}],
+        candidate: [{ [COMMAND.changesDiff]: { stdout: `diff --git a/CHANGES.md b/CHANGES.md\n@@ -8,0 +9 @@\n+${ENTRY}\n` } }],
+      });
+      expect(decision.action, JSON.stringify(decision)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(writes(jobs)).toHaveLength(1);
+      expect(files[CHANGES_PATH]).toBe(released.replace(`${ENTRY}\n\n`, "").replace("- A newer fix.\n", `- A newer fix.\n${ENTRY}\n`));
+      expect(resolverJobs(jobs)).toEqual([]);
+    });
+
+    it("a changelog the graph cannot place fails its check: Fix is re-entered with it as the task", () => {
+      // The new first section opens with prose, so the graph does not write into it; the entry stays under 0.12.0.
+      const released = CHANGES.replace("## 0.12.0\n", "## 0.13.0\n\nNothing yet.\n\n## 0.12.0\n");
+      const fixed = released.replace(`${ENTRY}\n`, "").replace("Nothing yet.\n", `${ENTRY}\n`);
+      const { decision, decisions, jobs } = simulate({
+        refreshes: [{ moved: true, files: { [CHANGES_PATH]: released } }, {}],
+        candidate: [{ [COMMAND.changesDiff]: { stdout: `diff --git a/CHANGES.md b/CHANGES.md\n@@ -8,0 +9 @@\n+${ENTRY}\n` } }],
+        fixerFiles: [undefined, { [CHANGES_PATH]: fixed }],
+        graphReenters: {},
+      });
+      expect(decision.action, JSON.stringify(decision)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      const back = decisions.filter((d) => d.action.type === "reenter");
+      expect(back).toHaveLength(1);
+      expect((back[0]!.action as { reenter: { reason: string } }).reenter.reason).toContain("the changelog check fails on the change as integrated onto origin/main at base-1");
+      expect((back[0]!.action as { reenter: { reason: string } }).reenter.reason).toContain("a released section");
+      expect(assignment(implementJobs(jobs).at(-1))).toContain("Put each entry your change adds into the current (first) release section");
+      expect(writes(jobs)).toEqual([]);
+    });
   });
 
   it("validator: the change sits on what the latest refresh on it found; behind only after the last allowed move", () => {
