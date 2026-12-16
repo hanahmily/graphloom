@@ -15,7 +15,7 @@ import { createBuiltinExecutorRunner, type Runner } from "@graphloom/runner";
 import { createController, loadRunState } from "@graphloom/controller";
 import { commandBinding, commandExecutorPackage } from "@graphloom/executor-command";
 import { githubBinding, githubExecutorPackage, githubPushBinding, githubPushExecutorPackage } from "@graphloom/executor-github";
-import { startFakeGitHub, type FakeGitHub, type FakeIssue, type FakePull } from "@graphloom/executor-github/testing";
+import { startFakeGitHub, type FakeFile, type FakeGitHub, type FakeIssue, type FakePull, type FakeWorkflowRun } from "@graphloom/executor-github/testing";
 import { createScope, createTaskWorkspace, execFileAsync, repoRoot } from "@graphloom/testkit";
 
 const scope = createScope();
@@ -27,8 +27,9 @@ beforeAll(async () => {
 afterAll(() => fileScope.dispose());
 
 const HEAD = "a".repeat(40);
+const CI_WORKFLOW = ".github/workflows/ci.yml";
 
-function profile(): Record<string, unknown> {
+function profile(ci?: Record<string, unknown>): Record<string, unknown> {
   return {
     graphs: {
       "issue-fix": {
@@ -61,6 +62,7 @@ function profile(): Record<string, unknown> {
         areas: { "server/**": "area/server" },
         documents: ["docs/design/**"],
         milestone: { default: "0.9.0" },
+        ...(ci !== undefined ? { ci } : {}),
       },
     },
   };
@@ -74,13 +76,18 @@ interface Case {
   labels?: string[];
   /** Requests the fake GitHub refuses once each: method, path, status. */
   refuse?: Array<[string, string, number]>;
+  /** The head's workflow runs, and the profile's ci section (§13.7). */
+  workflowRuns?: FakeWorkflowRun[];
+  ci?: Record<string, unknown>;
+  /** Files of the base branch (workflow files). */
+  baseFiles?: FakeFile[];
 }
 
 async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ report: Awaited<ReturnType<ReturnType<typeof createController>["run"]>>; github: FakeGitHub; runner: Runner }> {
   const ws = await createTaskWorkspace(scope, {
     graph: "pr-maintain",
     request: `Keep acme/widget#7 at ${HEAD} current.`,
-    config: { name: "profile.json", value: profile() },
+    config: { name: "profile.json", value: profile(c.ci) },
     files: { "go.mod": "module example.com/widget\n" },
     budgets: { jobs: 32, agentInvocations: 4 },
   });
@@ -92,6 +99,8 @@ async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ r
     labels: c.labels ?? ["bug", "enhancement", "documentation", "area/server"],
     milestones: [{ number: 1, title: "0.8.0", state: "open" }, { number: 2, title: "0.9.0", state: "open" }],
     issues: c.issues ?? [{ number: 3, title: "It breaks", state: "open", labels: ["bug"], milestone: 1 }],
+    workflowRuns: c.workflowRuns ?? [],
+    files: c.baseFiles ?? [],
     pulls: [{ number: 7, title: "Fix the widget", state: "open", head: "contributor:fix", base: "main", body: "Fixes #3.", author: "contributor", headRepository: "contributor/widget", headSha: HEAD, mergeable: "MERGEABLE", mergeState: "BLOCKED", maintainerCanModify: true, behindBy: 2, ...c.pull }],
   });
   if (existing === undefined) {
@@ -256,12 +265,39 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(locked.github.requests.some((r) => r.method === "PUT")).toBe(false);
   }, 180_000);
 
-  it("holds a pull request whose runs await approval, for the maintainer to approve in GitHub", async () => {
-    const { report, github } = await run("prc-approval", { pull: { checkSuites: [{ status: "completed", conclusion: "action_required" }] } });
+  it("holds a pull request whose runs await approval while ci.autoApprove is off, for the maintainer to approve in GitHub", async () => {
+    const { report, github } = await run("prc-approval", { pull: { checkSuites: [{ status: "completed", conclusion: "action_required" }] }, workflowRuns: [{ id: 501, name: "CI", path: CI_WORKFLOW, headSha: HEAD }] });
     expect(report.outcome?.label).toBe("held");
-    expect(comments(github)[0]!.body).toContain("waiting for a maintainer to approve them");
+    expect(comments(github)[0]!.body).toContain("wait for a maintainer's approval");
+    expect(comments(github)[0]!.body).toContain("ci.autoApprove is off");
+    expect(writes(github).some((r) => r.path.endsWith("/approve"))).toBe(false);
     const state = await loadRunState(report.stateDir);
     expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "approve", "hold"]);
+  }, 120_000);
+
+  it("approves a contributor's waiting pull_request runs under the trust policy: trusted workflow on GitHub-hosted runners at the base, no protected change, bound to the head", async () => {
+    const { report, github } = await run("prc-approve", {
+      ci: { autoApprove: true, trustedWorkflows: [CI_WORKFLOW] },
+      workflowRuns: [{ id: 501, name: "CI", path: CI_WORKFLOW, headSha: HEAD }, { id: 502, name: "CI", path: CI_WORKFLOW, headSha: "c".repeat(40) }],
+      baseFiles: [{ path: CI_WORKFLOW, ref: "main", content: "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: go test ./...\n" }],
+    });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(report.outcome).toMatchObject({ label: "approved", nothingToDeliver: true });
+    // The run of another head (502) is left alone: still waiting.
+    expect(github.workflowRuns.map((r) => [r.id, r.status ?? "completed", r.conclusion === undefined ? "action_required" : r.conclusion])).toEqual([[501, "queued", null], [502, "completed", "action_required"]]);
+    expect(writes(github).filter((r) => r.path.endsWith("/approve")).map((r) => r.path)).toEqual(["/repos/acme/widget/actions/runs/501/approve"]);
+    expect(comments(github)).toEqual([]);
+  }, 120_000);
+
+  it("never approves a pull_request_target run: it holds, naming the condition, and writes no approval", async () => {
+    const { report, github } = await run("prc-approve-target", {
+      ci: { autoApprove: true, trustedWorkflows: [CI_WORKFLOW] },
+      workflowRuns: [{ id: 501, name: "CI", path: CI_WORKFLOW, headSha: HEAD }, { id: 503, name: "Label", event: "pull_request_target", path: CI_WORKFLOW, headSha: HEAD }],
+      baseFiles: [{ path: CI_WORKFLOW, ref: "main", content: "jobs:\n  test:\n    runs-on: ubuntu-latest\n" }],
+    });
+    expect(report.outcome?.label).toBe("held");
+    expect(comments(github)[0]!.body).toContain("triggered by pull_request_target");
+    expect(writes(github).some((r) => r.path.endsWith("/approve"))).toBe(false);
   }, 120_000);
 
   it("holds a fork's conflicting pull request that changes the changelog: its head cannot be fetched yet", async () => {

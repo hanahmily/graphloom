@@ -31,12 +31,14 @@ export const GITHUB_EXECUTOR_IDS = [
   "graphloom.github/list-pull-states",
   "graphloom.github/list-check-runs",
   "graphloom.github/list-check-suites",
+  "graphloom.github/list-workflow-runs",
   "graphloom.github/create-issue-comment",
   "graphloom.github/create-pull",
   "graphloom.github/create-pull-review",
   "graphloom.github/add-labels",
   "graphloom.github/remove-labels",
   "graphloom.github/update-issue",
+  "graphloom.github/approve-workflow-run",
 ] as const;
 
 /** Host-facing declaration; the host runs `entryModule` in an executor process and never imports it. */

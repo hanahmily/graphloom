@@ -129,7 +129,7 @@ export const approvedValidator: Validator = {
     const s = approving(t.all, c.pull, t.profile);
     if (s.kind === "done" || s.kind === "hold") return passed(s.reason, s.refs);
     if (s.kind === "failed") return failed(s.reason, s.refs);
-    return inconclusive(`Approve has not read the check suites yet`);
+    return inconclusive(`Approve has not finished: it still needs to ${s.job.summary}`);
   },
 };
 

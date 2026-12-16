@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "pr-maintain";
-export const GRAPH_VERSION = "0.3.2";
+export const GRAPH_VERSION = "0.4.0";
 export const PRIVATE_STATE_SCHEMA = "pr-maintain-private-v1";
 
 /**
@@ -37,7 +37,9 @@ export const LIST_LABELS: ExecutorPin = { id: "graphloom.github/list-labels", ve
 export const LIST_PULL_FILES: ExecutorPin = { id: "graphloom.github/list-pull-files", version: "1" };
 export const GET_ISSUE: ExecutorPin = { id: "graphloom.github/get-issue", version: "1" };
 export const LIST_MILESTONES: ExecutorPin = { id: "graphloom.github/list-milestones", version: "1" };
-export const LIST_CHECK_SUITES: ExecutorPin = { id: "graphloom.github/list-check-suites", version: "1" };
+export const LIST_WORKFLOW_RUNS: ExecutorPin = { id: "graphloom.github/list-workflow-runs", version: "1" };
+export const APPROVE_WORKFLOW_RUN: ExecutorPin = { id: "graphloom.github/approve-workflow-run", version: "1" };
+export const GET_FILE: ExecutorPin = { id: "graphloom.github/get-file", version: "1" };
 export const LIST_ISSUE_COMMENTS: ExecutorPin = { id: "graphloom.github/list-issue-comments", version: "1" };
 export const ADD_LABELS: ExecutorPin = { id: "graphloom.github/add-labels", version: "1" };
 export const UPDATE_ISSUE: ExecutorPin = { id: "graphloom.github/update-issue", version: "1" };

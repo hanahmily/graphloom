@@ -48,6 +48,12 @@ export interface MaintainSection {
   milestone?: { default?: string };
   /** How GitHub updates a contributor's behind branch: a merge commit (the default) or a rebase. */
   update?: { method: "merge" | "rebase" };
+  /**
+   * Approving contributors' workflow runs (docs/design-pr-maintain.md §13.7): off unless `autoApprove` is true, the
+   * operator's statement that the repository's CI is safe to run on untrusted code; then only runs of the workflow files
+   * `trustedWorkflows` lists, and only under every other condition of the trust policy.
+   */
+  ci?: { autoApprove: boolean; trustedWorkflows: string[] };
 }
 
 export interface Profile {
@@ -87,7 +93,7 @@ function section(config: Record<string, unknown>): MaintainSection {
   if (raw === undefined) return { when: "behind", holds: "stop" };
   need(isObject(raw), 'graphs["pr-maintain"] must be an object such as { "when": "behind", "loop": { "author": "<login>" } }');
   const s = raw as Record<string, unknown>;
-  onlyKeys(s, 'graphs["pr-maintain"]', ["when", "holds", "loop", "routing", "areas", "documents", "milestone", "update"]);
+  onlyKeys(s, 'graphs["pr-maintain"]', ["when", "holds", "loop", "routing", "areas", "documents", "milestone", "update", "ci"]);
   need(s.when === undefined || s.when === "behind" || s.when === "conflicting", 'graphs["pr-maintain"].when must be "behind" (strict status checks) or "conflicting" (a merge queue)');
   need(s.holds === undefined || s.holds === "stop" || s.holds === "label", 'graphs["pr-maintain"].holds must be "stop" (the author loop: loop.author\'s pull requests, a stop for the operator) or "label" (the contributor loop: every other author\'s pull requests, held with gl:needs-maintainer)');
   const out: MaintainSection = { when: (s.when as MaintainWhen | undefined) ?? "behind", holds: (s.holds as Holds | undefined) ?? "stop" };
@@ -175,7 +181,22 @@ function describing(s: Record<string, unknown>, out: MaintainSection): void {
     need(u.method === "merge" || u.method === "rebase", `${where("update.method")} must be "merge" (GitHub merges the base into the head, the default) or "rebase" (GitHub rebases the head onto the base)`);
     out.update = { method: u.method as "merge" | "rebase" };
   }
+  if (s.ci !== undefined) {
+    need(isObject(s.ci), `${where("ci")} must be { "autoApprove": true, "trustedWorkflows": [".github/workflows/<file>.yml", ...] }`);
+    const c = s.ci as Record<string, unknown>;
+    onlyKeys(c, where("ci"), ["autoApprove", "trustedWorkflows"]);
+    need(c.autoApprove === undefined || typeof c.autoApprove === "boolean", `${where("ci.autoApprove")} must be true or false (false, the default: the maintainer approves contributors' workflow runs)`);
+    const list = c.trustedWorkflows ?? [];
+    need(
+      Array.isArray(list) && list.length <= 64 && list.every((w) => typeof w === "string" && WORKFLOW_PATH.test(w)),
+      `${where("ci.trustedWorkflows")} must list at most 64 workflow files as .github/workflows/<file>.yml (or .yaml)`,
+    );
+    out.ci = { autoApprove: c.autoApprove === true, trustedWorkflows: [...new Set(list as string[])] };
+  }
 }
+
+/** A workflow file's path, as GitHub's workflow runs name it. */
+const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
 
 /** The kind labels the profile's `routing` names, lower-cased: a pull request carrying one has its kind. */
 export function kindLabels(maintain: MaintainSection): string[] {

@@ -153,12 +153,12 @@ describe("Update, Approve and Hold", () => {
     expect(updating([...once, ...result("ambiguous", "update outcome unknown")], due, profile)).toMatchObject({ kind: "failed" });
   });
 
-  it("Approve holds when a check suite awaits approval, else there is nothing to approve", () => {
+  it("Approve reads the head's workflow runs: none waiting is nothing to approve; waiting runs hold while ci.autoApprove is off (approve.test.ts has the policy)", () => {
     const p = pull();
-    expect(approving([], p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-check-suites", input: { sha: HEAD } } });
-    const suites = (conclusion: string | null) => job("graphloom.github/list-check-suites", "approve", { items: [{ status: "completed", conclusion: "success" }, { status: "queued", conclusion }] });
-    expect(approving(suites("action_required"), p, profile)).toMatchObject({ kind: "hold", hold: { id: "approval" } });
-    expect(approving(suites(null), p, profile)).toMatchObject({ kind: "done" });
+    expect(approving([], p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-workflow-runs", input: { headSha: HEAD }, onFailure: "return" } });
+    const runs = (conclusion: string | null) => job("graphloom.github/list-workflow-runs", "approve", { items: [{ id: 1, event: "pull_request", status: "completed", conclusion: "success", path: ".github/workflows/ci.yml", headSha: HEAD }, { id: 2, event: "pull_request", status: "completed", conclusion, path: ".github/workflows/ci.yml", headSha: HEAD }], page: { complete: true } });
+    expect(approving(runs("action_required"), p, profile)).toMatchObject({ kind: "hold", hold: { id: "approval" }, reason: expect.stringContaining("approval condition 1 fails") });
+    expect(approving(runs(null), p, profile)).toMatchObject({ kind: "done", outcome: "nothing-to-approve" });
   });
 
   it("Hold adds gl:needs-maintainer (created when missing), then one comment per head and reason, found again by its marker", () => {
