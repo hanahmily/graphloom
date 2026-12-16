@@ -30,6 +30,7 @@ import {
   type JobSpec,
   type Requirement,
   type RunView,
+  type SuperviseSpec,
   type ValidationResult,
   type ValidatorBinding,
 } from "@graphloom/sdk";
@@ -75,6 +76,7 @@ import { acceptanceItems, coverageEntries, coverageFeedback, coverageFiles, cove
 import { contextCommandId, contextDocumentPaths, contextDocuments, CONTEXT_CHECK_SCRIPT, contextInline, contextPath, describeContext, MAX_CONTEXT_BYTES, readContext, type ContextDocument } from "./context.js";
 import { formatJob } from "./format.js";
 import { pinDecisionAfter } from "./pin-conflict.js";
+import { operatorAnswers, quotesAnswer, type OperatorAnswer } from "./answers.js";
 import { PROOF_RULES_CONTRACT, PROOF_RULES_SCHEMA, proofRulesInstruction, proofRulesJob } from "./proof-rules.js";
 import { DECISION_RECORD_SCHEMA, parseDecisionRecord, writeScopeFor, type DecisionRecord } from "./decision-record.js";
 import {
@@ -256,7 +258,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.35.0";
+export const GRAPH_VERSION = "0.36.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -784,13 +786,15 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
   // is already right.
   const reopened = view.openAttempt?.[FIX_STAGE] === true;
 
+  // The operator's answers to the run's questions: every planner and implementer assignment quotes them as binding.
+  const answers = operatorAnswers(view.evidence);
   const planRun = agentRuns(view.evidence, FIX_STAGE, "diagnostic").filter((r) => r.status === "completed").at(-1);
   if (planRun === undefined) {
     const revisit = agentRuns(view.evidence, FIX_STAGE, "diagnostic").some((r) => r.status === "completed");
     const changed = agentRuns(view.evidence, FIX_STAGE, "work").length > 0;
     const fitted: Fitted = revisit
-      ? fitParts({ feedback: reentryFeedback(ctx, view) }, (parts) => planRevisionInstruction(profile, { issue, feedback: parts.feedback, changed, files: parts.files }))
-      : { text: planInstruction(profile, { issue, request: requestWithoutOverride(view.task.request), snapshot: snapshotBody, context: context.docs }), spills: [] };
+      ? fitParts({ feedback: reentryFeedback(ctx, view) }, (parts) => planRevisionInstruction(profile, { issue, feedback: parts.feedback, changed, files: parts.files, answers }))
+      : { text: planInstruction(profile, { issue, request: requestWithoutOverride(view.task.request), snapshot: snapshotBody, context: context.docs, answers }), spills: [] };
     const sections: AssignmentSections = revisit ? [] : [["the issue snapshot (the issue and its comments)", snapshotBody.length]];
     return dispatchAgent(view, { job: planJob(ctx, view, fitted.text), spills: fitted.spills, sections }, revisit ? "revisit the plan after returning to Fix (read-only)" : "plan the fix (read-only)", state);
   }
@@ -798,6 +802,13 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
   if ("problem" in plan) {
     return supervise({ reason: `the plan returned no valid decision record: ${plan.problem}`, evidenceRefs: [planRun.record.ref] }, "escalate an invalid plan", JSON.stringify(state));
   }
+  const planAnswered = answeredStep(view, answers, planRun, plan.record, agentRuns(view.evidence, FIX_STAGE, "diagnostic"), "the plan");
+  if (planAnswered !== undefined && "feedback" in planAnswered) {
+    const changed = agentRuns(view.evidence, FIX_STAGE, "work").length > 0;
+    const fitted = fitParts({ feedback: items(planAnswered.feedback) }, (parts) => planRevisionInstruction(profile, { issue, feedback: parts.feedback, changed, files: parts.files, answers }));
+    return dispatchAgent(view, { job: planJob(ctx, view, fitted.text), spills: fitted.spills, sections: [] }, "revise the plan with the operator's answer (read-only)", state);
+  }
+  if (planAnswered !== undefined) return supervise(planAnswered.escalate, planAnswered.summary, JSON.stringify(state));
   const blocked = notReady(plan.record, [planRun.record.ref], "the plan");
   if (blocked !== undefined) return blocked;
 
@@ -825,11 +836,17 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
       state,
     );
   }
-  const record = implementerRecord(view.evidence).record;
+  const { record, run: recordRun } = implementerRecord(view.evidence);
   if (record !== undefined) {
     // A pinned regression test the implementer cannot keep with the checks goes to the operator as an approval, not prose.
     const pin = pinConflictStep(ctx, view, issue, state, record, implemented, implementer);
     if (pin !== undefined) return pin;
+    // Dated by the run that gave the record: a later free-form work run (a supervisor's) answers nothing.
+    const answered = answeredStep(view, answers, recordRun ?? implemented, record, agentRuns(view.evidence, FIX_STAGE, "work"), "the implementer");
+    if (answered !== undefined && "feedback" in answered) {
+      return implementer(implementJob(ctx, view, issue, plan.record, answered.feedback), "continue the implementation with the operator's answer", state);
+    }
+    if (answered !== undefined) return supervise(answered.escalate, answered.summary, JSON.stringify(state));
     const stopped = notReady(record, [implemented.record.ref], "the implementer");
     if (stopped !== undefined) return stopped;
   }
@@ -2280,6 +2297,11 @@ function reentryFeedback(ctx: Context, view: RunView): FeedbackItem[] {
     return items(["Code review confirmed behavioral findings you could not reproduce with a failing test, and nothing else is open:", ...unreproduced, "Return your decision record (status ready) without changing code for them."]);
   }
   if (confirmed.length === 0) {
+    const answered = operatorAnswers(view.evidence).at(-1);
+    const lastWork = agentRuns(view.evidence, FIX_STAGE, "work").at(-1);
+    if (answered !== undefined && (lastWork === undefined || indexOf(view, lastWork.record) < answered.index)) {
+      return items([`The run returned to Fix after the operator answered question ${answered.questionId}. The answer, quoted under Operator decisions, is binding: continue the fix with it, and check the plan against the current code and the change in the working tree.`]);
+    }
     return items(["The run returned to Fix after a resume or a supervisor decision. Check the plan against the current code and the change in the working tree."]);
   }
   const current = view.candidateDigest;
@@ -2347,9 +2369,62 @@ const QUESTION_CHARS = 2_000;
 function notReady(record: DecisionRecord, refs: string[], who: string): GraphDecision | undefined {
   if (record.status === "ready") return undefined;
   const reason = record.status === "blocked" ? "needs maintainer decision" : "cannot reproduce";
-  const text = (record.draftComment?.trim() || record.openQuestions[0] || record.summary).trim();
+  const text = askedText(record);
   const question = record.status === "blocked" ? { question: { id: MAINTAINER_QUESTION, text: questionText(text) } } : {};
   return stop({ reason, blocker: text, evidenceRefs: refs, retryable: false, ...question }, `${who} returned ${record.status}: ${record.summary.slice(0, 200)}`);
+}
+
+/** What a not-ready record asks the operator: its draft comment, else its first open question, else its summary. */
+function askedText(record: DecisionRecord): string {
+  return (record.draftComment?.trim() || record.openQuestions[0] || record.summary).trim();
+}
+
+/** Blocked records that quote no answer, after the operator's latest answer, the graph sends back before it hands the run to the supervisor. */
+export const MAX_ANSWER_REASKS = 1;
+
+/**
+ * A blocked plan or implementer record once the operator has answered a question in this run
+ * (docs/design-issue-fix-graph.md, "A maintainer's answer binds the run"). A record from before
+ * the latest answer is answered by it: the agent continues with the answer. A later record whose
+ * question quotes an answer asks something new and stops for the operator as usual. One that
+ * quotes none asks an answered question again: the agent is sent back with the answer, at most
+ * {@link MAX_ANSWER_REASKS} time(s) after the latest answer, and then the supervisor decides,
+ * so the operator is never asked the same question twice. Undefined when no answer bears on it.
+ */
+function answeredStep(
+  view: RunView,
+  answers: readonly OperatorAnswer[],
+  run: AgentRun,
+  record: DecisionRecord,
+  runs: readonly AgentRun[],
+  who: string,
+): { feedback: string[] } | { escalate: SuperviseSpec; summary: string } | undefined {
+  const latest = answers.at(-1);
+  if (record.status !== "blocked" || latest === undefined) return undefined;
+  const quoted = (r: DecisionRecord) => quotesAnswer(askedText(r), answers);
+  if (indexOf(view, run.record) < latest.index) {
+    return { feedback: [`The operator answered question ${latest.questionId} after ${who} returned blocked. The answer, quoted under Operator decisions, settles that question: continue with it and return the result; do not ask it again.`] };
+  }
+  if (quoted(record)) return undefined;
+  const reasks = runs.filter((r) => r.status === "completed" && indexOf(view, r.record) > latest.index).filter((r) => {
+    const parsed = parseDecisionRecord(r.output);
+    return !("problem" in parsed) && parsed.record.status === "blocked" && !quoted(parsed.record);
+  });
+  const asked = clip(askedText(record), 600);
+  if (reasks.length <= MAX_ANSWER_REASKS) {
+    return {
+      feedback: [
+        `You returned blocked asking: "${asked}" The operator already answered the run's question; the answers are quoted under Operator decisions and are binding. Continue with them. Only if a point they do not cover blocks the fix, return blocked again with a draftComment that says exactly what is new and quotes the answer it builds on word for word.`,
+      ],
+    };
+  }
+  return {
+    escalate: {
+      reason: `${who} returned blocked ${reasks.length} time(s) after the operator answered question ${latest.questionId} (${latest.record.ref}), each time with a question that quotes no answer, so the graph does not ask the operator again. Its question: ${asked} The operator's answer: ${clip(latest.text, 600)}`,
+      evidenceRefs: [run.record.ref, latest.record.ref],
+    },
+    summary: `escalate ${who} asking an answered question again`,
+  };
 }
 
 /** The question within the controller's bound, cut at a paragraph or sentence end and saying so; the blocker keeps it whole. */
@@ -2670,6 +2745,7 @@ function implementJob(ctx: Context, view: RunView, issue: number, given: Decisio
       ...(parts.rulingsMore !== undefined ? { rulingsMore: parts.rulingsMore } : {}),
       ...(parts.record !== undefined ? { record: parts.record } : {}),
       files: parts.files,
+      answers: operatorAnswers(view.evidence),
     }),
   );
   const sections: AssignmentSections = [

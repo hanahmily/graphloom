@@ -207,6 +207,22 @@ about ten minutes; its commands allow 45.
 GRAPHLOOM_GITHUB_LIVE_TOKEN="$(gh auth token)" node ../apps/graphloom/dist/main.js run issue-fix-graphloom-task.yaml
 ```
 
+## A maintainer's answer binds the run (0.36.0)
+
+A planner or implementer that returns `blocked` stops with the question
+`maintainer-decision`; `graphloom resume <run> --answer maintainer-decision --text "…"`
+(or `hub resume`) records the answer. Since 0.36.0 every later planner and
+implementer assignment quotes each answer verbatim, with the question it
+answers, as a binding decision. A blocked record from before the answer is
+continued with it, without waiting for the supervisor. A later blocked record
+whose question quotes no answer asks an answered question again: the graph
+sends it back with the answer once, and then hands the run to the supervisor,
+never asking the operator twice. A genuinely new question still stops for the
+operator, and must say what is new and quote the answer it builds on. A
+`scopeExceptions` entry may also name files under a protected directory
+(`api/proto/v1/query.proto` under `api/proto`): the write scope opens exactly
+those files ([design](../../../docs/design-issue-fix-graph.md#a-maintainers-answer-binds-the-run-0360)).
+
 ## Integrate: onto the base's current head (0.32.0)
 
 After Review accepts the change, Integrate refreshes the run's base from where it

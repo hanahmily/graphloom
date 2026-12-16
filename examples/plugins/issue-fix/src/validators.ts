@@ -57,13 +57,13 @@ function profiled(evaluate: (input: ValidationInput, profile: Profile) => Valida
  * work dispatch carries no `resultSchema`) is not an implementer answer and is
  * skipped; the latest contract-bound run that fails to parse is the problem.
  */
-export function implementerRecord(evidence: EvidenceRecord[]): { record?: DecisionRecord; problem?: string } {
+export function implementerRecord(evidence: EvidenceRecord[]): { record?: DecisionRecord; problem?: string; run?: AgentRun } {
   const runs = agentRuns(evidence, FIX_STAGE, "work");
   if (runs.length === 0) return { problem: "the implementer has not run" };
   let freeForm: string | undefined;
   for (const run of [...runs].reverse()) {
     const parsed = parseDecisionRecord(run.output);
-    if ("record" in parsed) return { record: parsed.record };
+    if ("record" in parsed) return { record: parsed.record, run };
     if (run.record.resultSchema !== undefined) return { problem: `the implementer's decision record is invalid: ${parsed.problem}` };
     freeForm ??= parsed.problem;
   }
