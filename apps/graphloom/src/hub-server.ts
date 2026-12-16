@@ -4,7 +4,7 @@
 import { existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createConnection } from "node:net";
-import { chmod, lstat, mkdir, open, readdir, unlink } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, realpath, unlink } from "node:fs/promises";
 import path from "node:path";
 import { checkHubStateFormat, HUB_SUBJECT_MAX_BYTES, HubSubjectHeldError, openHub, validSubject, type Hub, type HubDriver } from "@graphloom/hub";
 import type { HubHealth, HubInput, HubPurgeReport, HubRehearsal, HubRehearsalVerdict, HubResumeRemedy, HubRetryPolicy, HubStatus, HubSubmission, MonitorSnapshot } from "@graphloom/sdk";
@@ -15,7 +15,7 @@ import { captureHubInput, inputDigest, writePrivateJsonOrText } from "./hub-inpu
 import { createHubRuntime, readSubmissionMonitor, cacheMonitor, type HubMonitorCache } from "./hub-runtime.js";
 import { withHubSnapshot } from "./hub-observe.js";
 import { HubInstallationRetention, inputReferences } from "./hub-retention.js";
-import { resolveOperatorPlugin } from "./hub-plugin.js";
+import { bundleVersion, isLoopTaskPluginLink, operatorPluginLink, resolveOperatorPlugin, submissionGraph, unchangedPluginNotice, type ResolvedPlugin } from "./hub-plugin.js";
 import { installHome, selfInstall, type SelfInstall } from "./ownership.js";
 import { purgeRunFiles } from "./hub-purge.js";
 import { HUB_WAIT_UNTIL, HubEvents, loopOfKey, shellQuote, type HubEventScope, type HubWaitUntil } from "./hub-events.js";
@@ -43,7 +43,7 @@ export interface HubServiceOptions {
   cache?: Map<string, HubMonitorCache>;
   captureInput?: (file: string, rehearsal?: HubRehearsal) => Promise<HubInput>;
   /** Tests replace how a `--update-plugin` resume resolves the operator's plugin link. */
-  resolvePlugin?: (submission: HubSubmission) => Promise<{ bundlePath: string; bundleDigest: string }>;
+  resolvePlugin?: (submission: HubSubmission, options: { link?: string }) => Promise<{ bundlePath: string; bundleDigest: string } & Partial<Pick<ResolvedPlugin, "link" | "version">>>;
   observe?: (submission: HubSubmission) => Promise<MonitorSnapshot>;
   /** The environment the hub's doctor and status summary see; production: the hub process's own, which its runs inherit. */
   environment?: NodeJS.ProcessEnv;
@@ -316,6 +316,18 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
       message: `loop ${reply.name} released by ${reply.by}: the hold of ${reply.released.subject} (${reply.released.outcome}) is lifted${reply.acknowledged.length > 0 ? `, with ${reply.acknowledged.length} more run(s) acknowledged` : ""}`.slice(0, 1500),
       next: [`graphloom loop status ${reply.name}`] });
   };
+  /**
+   * The loop's own plugin link for a loop's submission recorded before intake recorded it: its link is the materialized task
+   * directory's, which names the version the tick resolved and never moves. Undefined otherwise (the recorded link is used).
+   */
+  const loopPluginSource = async (submission: HubSubmission): Promise<string | undefined> => {
+    const loop = loopOfKey(submission.key);
+    if (loop === undefined) return undefined;
+    const recorded = operatorPluginLink(submission.input, await submissionGraph(submission.input).catch(() => ""));
+    const hubs = [path.resolve(config.directory), await realpath(config.directory).catch(() => path.resolve(config.directory))];
+    if (!isLoopTaskPluginLink(recorded, hubs, loop)) return undefined;
+    return loops.pluginLink(loop).catch(() => undefined);
+  };
   const loops = createHubLoops({
     directory: config.directory, hub: scheduler, onTick: tickEvents, onRelease: releaseEvents,
     protectedDirectories: runtimeProtectedDirectories(),
@@ -578,12 +590,30 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
             if (missing !== undefined) throw new HubHttpError(missing, 400);
             // --update-plugin follows the operator's task's plugin link to the bundle it names now (§4.2).
             // A retried command ID is answered from the hub's record, never resolved again.
+            // A loop's run follows the loop's own link: recorded at intake, or for a submission made before that (whose link is
+            // the task directory's, naming the version the tick resolved) the link of the loop as it is now.
+            let notice: string | undefined;
             if (remedy?.updatePlugin === true && !(commandId !== undefined && await scheduler.knownCommand(id, commandId))) {
-              const plugin = await (options.resolvePlugin ?? resolveOperatorPlugin)(submission).catch((error: unknown) => { throw new HubHttpError(error instanceof Error ? error.message : String(error), 400); });
-              remedy = { ...remedy, plugin };
+              const link = await loopPluginSource(submission);
+              const resolved = await (options.resolvePlugin ?? resolveOperatorPlugin)(submission, link !== undefined ? { link } : {}).catch((error: unknown) => { throw new HubHttpError(error instanceof Error ? error.message : String(error), 400); });
+              const { bundlePath, bundleDigest } = resolved;
+              notice = unchangedPluginNotice(submission.input, await submissionGraph(submission.input).catch(() => "the graph"), { ...(link !== undefined ? { link } : {}), ...resolved });
+              remedy = { ...remedy, plugin: { bundlePath, bundleDigest } };
             }
             const resume = () => scheduler.resume(id, { ...command, ...(remedy !== undefined ? { remedy } : {}) });
             result = retention && remedy?.plugin ? await retention.protect([remedy.plugin.bundlePath], resume) : await resume();
+            // A retried command is answered from the record: its notice too, while the resume it accepted has not settled
+            // (the record's bundle is still the one the run was pinned to when it was accepted).
+            if (notice === undefined && remedy?.updatePlugin === true && commandId !== undefined) {
+              const item = result as HubSubmission;
+              const recorded = [item.pendingCommand, item.launch?.command].find((c) => c?.id === commandId)?.remedy?.plugin;
+              const settled = item.lastResume?.commandId === commandId && !["pending", "launched"].includes(item.lastResume.status);
+              if (recorded !== undefined && !settled) {
+                const link = await loopPluginSource(item).catch(() => undefined);
+                notice = unchangedPluginNotice(item.input, await submissionGraph(item.input).catch(() => "the graph"), { ...recorded, ...(link !== undefined ? { link } : {}), ...await bundleVersion(recorded.bundlePath).then((version) => version !== undefined ? { version } : {}) });
+              }
+            }
+            if (notice !== undefined) result = { ...(result as object), notice };
           }
           else if (action === "archive") result = await scheduler.archive(id);
           else if (action === "policy") result = await scheduler.updatePolicy(id, object(body.retry, "retry") as unknown as HubRetryPolicy, { ...command, ...(body.renew === true ? { renew: true } : {}) });

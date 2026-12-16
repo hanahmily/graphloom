@@ -373,6 +373,8 @@ export interface HubLoops {
   addLoop(definitionPath: string, options?: { replace?: boolean }): Promise<LoopAddReply>;
   listLoops(): Promise<{ loops: LoopSummary[] }>;
   loopStatus(name: string): Promise<LoopStatusReply>;
+  /** The loop's own plugin link, unresolved (`<loop dir>/plugins/<graph>`); undefined for a loop that is absent or incomplete. */
+  pluginLink(name: string): Promise<string | undefined>;
   removeLoop(name: string): Promise<LoopRemoveReply>;
   /** One tick, awaited. A live tick (`dryRun: false`) needs the loop enabled live and recovers its unfinished intents first. */
   tickLoop(name: string, options: { dryRun: boolean; now?: string }): Promise<TickReport>;
@@ -1148,7 +1150,11 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
         const captured = await options.captureInput!(file, rehearsal ? LOOP_REHEARSAL : undefined);
         // What the hub captured must be the repository recorded at add, never another one a link or a task edit would reach.
         if (record.repository !== undefined && captured.repoPath !== record.repository.path) throw new Error(`the captured repository ${captured.repoPath} is not the loop's ${record.repository.path}`);
-        const input: HubInput = rehearsal ? { ...captured, rehearsal: LOOP_REHEARSAL } : captured;
+        // The run is pinned to the bundle the tick checked (the task's link names it, resolved), and the submission records the
+        // loop's own link, unresolved, as its plugin source: an explicit hub resume --update-plugin follows it to the plugin the
+        // loop names then, as it follows a hand-written task's link (docs/design-run-hub.md section 4.2).
+        const sourced: HubInput = { ...captured, pluginLink: record.pluginLink };
+        const input: HubInput = rehearsal ? { ...sourced, rehearsal: LOOP_REHEARSAL } : sourced;
         await step("captured", d.key);
         try { submitted = await options.submit!(input, d.key, d.subject); }
         catch (error) {
@@ -1811,6 +1817,12 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
         loops.push({ ...summary(name, loaded), ...(held !== undefined ? { held } : {}) } as LoopSummary);
       }
       return { loops };
+    },
+
+    async pluginLink(name) {
+      checkedName(name);
+      const loaded = await withLock(name, () => load(name)).catch(() => undefined);
+      return loaded?.kind === "complete" ? loaded.record.pluginLink : undefined;
     },
 
     async loopStatus(name) {

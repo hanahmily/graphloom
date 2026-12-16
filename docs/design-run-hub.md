@@ -582,17 +582,35 @@ carries `purgedAt`.
 ### 4.2 Moving a run to a newer plugin
 
 Submission records the plugin twice: the bundle the run is pinned to (resolved,
-`bundlePath`/`bundleDigest`) and the operator's task's plugin link, unresolved
-(`pluginLink`, `<task dir>/plugins/<graph>`; submissions made before it existed
-derive it from the task path). The run reads its plugin through the hub's
+`bundlePath`/`bundleDigest`) and the run's plugin source, the link an
+`--update-plugin` follows, unresolved (`pluginLink`). For a hand-submitted task
+it is the operator's task's plugin link, `<task dir>/plugins/<graph>`
+(submissions made before it existed derive it from the task path). For a
+[loop](design-loop.md)'s start it is the **loop's own link**,
+`<loop dir>/plugins/<graph>`, not the link of the task directory the tick
+materialized: that one names the bundle version the tick resolved (a
+`versions/<v>` directory) and never moves, so following it would find nothing
+newer after an install. A loop's submission recorded before this (its
+`pluginLink` is a materialized task link under the hub's
+`loops/<name>/[rehearsal/]tasks/`) follows the loop's link as the loop's
+definition records it now, or its recorded link when the loop is gone. The
+run reads its plugin through the hub's
 private link `submissions/<s>/plugins/<graph>`, which the controller pins as the
-bundle path and which names the recorded bundle.
+bundle path and which names the recorded bundle. Recording a link is not
+pinning: a new install that moves the link (`current`) changes no run; only an
+accepted `--update-plugin` moves one.
 
 `hub resume <s> --update-plugin` does what `graphloom resume --update-plugin`
 does from the task directory: it takes the plugin the operator's task names
 now. At acceptance the hub resolves the operator's link and refuses, with the
 reason, a link that is gone, points nowhere, or names no bundle of the run's
-graph; the reply names the link to repoint. The resolved bundle and its digest
+graph; the reply names the link to repoint. When the link names the very
+bundle the run is pinned to (same digest), nothing is newer: the resume is
+accepted as asked (its other remedies, an answer say, still apply), and the
+reply carries a `notice`, which `hub resume` prints on stderr: `--update-plugin:
+no newer plugin: the run's plugin source <link> still names <bundle> (<graph>
+<version>), the bundle the run is pinned to; ...` (a retried command ID gets it
+from the record until its resume settles). The resolved bundle and its digest
 travel with the single-use command (a client cannot supply them; a retried command
 ID is answered from the record without resolving again), and the hub
 pins that bundle's installed version before acknowledging. Before the launch
@@ -601,7 +619,8 @@ points the private link at it; the owning CLI then applies `--update-plugin`
 under the run lock with the core's rules unchanged (same graph, unchanged
 stages and topology, protocol level; see the core design's plugin update).
 With `--upgrade` the same resolution applies: install the newer GraphLoom,
-repoint the task's link at its plugin if the link names a version directory,
+repoint the task's link at its plugin if the link names a version directory
+(a loop's link that names `current/...` follows the install by itself),
 restart the hub service, then `hub resume <s> --update-plugin --upgrade`.
 
 When the launch drains, the hub compares the run's plugin pin (manifest and entry

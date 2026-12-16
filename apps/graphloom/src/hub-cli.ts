@@ -231,7 +231,11 @@ export async function hubCommand(args: string[]): Promise<number> {
       return value === true ? [`--${name}`] : typeof value === "string" ? [`--${name}`, value] : Array.isArray(value) ? value.flatMap(item => [`--${name}`, item]) : [];
     });
     const remedy = command === "resume" ? parseRemedy(remedyArgs) : undefined;
-    console.log(JSON.stringify(await hubRequest("POST", `/v1/submissions/${encodeURIComponent(id)}/${command}`, { commandId, ...(remedy !== undefined ? { remedy } : {}) }, socket), null, 2)); return 0;
+    const reply = await hubRequest<{ notice?: unknown }>("POST", `/v1/submissions/${encodeURIComponent(id)}/${command}`, { commandId, ...(remedy !== undefined ? { remedy } : {}) }, socket);
+    console.log(JSON.stringify(reply, null, 2));
+    // What the hub says about the resume itself, e.g. an --update-plugin that found nothing newer.
+    if (typeof reply?.notice === "string") console.error(reply.notice);
+    return 0;
   }
   if (command === "policy") {
     const id = need();
