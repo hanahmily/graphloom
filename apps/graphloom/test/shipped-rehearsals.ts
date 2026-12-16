@@ -256,6 +256,16 @@ export function summarize(report: Record<string, unknown>): VerdictSummary {
   };
 }
 
+/**
+ * Why a `rehearse` report is not ready, as its blocker says (the B7 note names the recovery trigger and its message).
+ * Not compared, since it carries run-specific text such as paths: printed beside a failed comparison, so a verdict
+ * that differed says what went wrong, not only which boundary failed.
+ */
+export function blockerReason(report: Record<string, unknown>): string | undefined {
+  const blocker = report.blocker as { boundary?: string; reason?: string } | undefined;
+  return blocker?.reason !== undefined ? `${blocker.boundary ?? "?"}: ${blocker.reason}` : undefined;
+}
+
 /** The same summary of the verdict a hub recorded for a rehearsal submission. */
 export function summarizeHubVerdict(verdict: HubRehearsalVerdict): VerdictSummary {
   return {

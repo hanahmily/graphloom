@@ -198,6 +198,15 @@ describe("evaluateRehearsal", () => {
     const report = evaluateRehearsal(state, scenario);
     expect(report.boundaries.B7.status).toBe("failed");
     expect(report.verdict).toBe("not-ready");
+    expect(report.blocker?.reason).toBe("entered recovery (stalled: unexpected stall) though the scenario expected none");
+  });
+
+  it("names the trigger's message in a B7 failure, so a job the host refused is told apart from a graph defect", () => {
+    const message = "executor graphloom.coding-agent/run failed: executor graphloom.coding-agent/run runs with the user's permissions and cannot be confined to the run, so the job was not run";
+    const state = baseState({ status: "stopped", recoveryTrigger: { code: "executor_failed", message } });
+    expect(evaluateRehearsal(state, scenario).boundaries.B7.notes).toEqual([`entered recovery (executor_failed: ${message}) though the scenario expected none`]);
+    const other: RehearsalScenario = { ...scenario, expect: { ...scenario.expect, status: "stopped", recovery: ["supervise"] } };
+    expect(evaluateRehearsal(state, other).boundaries.B7.notes).toEqual([`entered recovery as executor_failed: ${message}, which the scenario did not name among supervise`]);
   });
 
   it("merges a CLI-supplied B2 capability-probe result instead of recomputing it", () => {

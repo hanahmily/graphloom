@@ -17,7 +17,7 @@ import { createScope, type TestScope } from "@graphloom/testkit";
 import { hubRequest } from "../src/hub-client.js";
 import { useTestHubs } from "./hub-harness.js";
 import { execFileAsync } from "./cli-env.js";
-import { CLI, commandsFor, eachLimited, GO, rehearseDirect, shippedTask, SHIPPED_GRAPHS, summarizeHubVerdict, type ShippedGraph, type ShippedTask, type VerdictSummary } from "./shipped-rehearsals.js";
+import { blockerReason, CLI, commandsFor, eachLimited, GO, rehearseDirect, shippedTask, SHIPPED_GRAPHS, summarizeHubVerdict, type ShippedGraph, type ShippedTask, type VerdictSummary } from "./shipped-rehearsals.js";
 
 /** Direct and hub rehearsals in flight at once: each is a CLI process with its plugin host and stand-ins. */
 const PARALLEL = 3;
@@ -91,8 +91,13 @@ export function shippedHubSuite(select: (graph: ShippedGraph, scenarios: string[
         const commands = commandsFor(graph);
 
         const direct: Record<string, VerdictSummary> = {};
+        // Why a verdict is not ready, direct and through the hub: shown when a comparison fails, never compared.
+        const reasons: Record<string, { direct?: string; hub?: string }> = {};
         await eachLimited(scenarios, PARALLEL, async (scenario) => {
-          direct[scenario] = (await rehearseDirect(task, scenario)).summary;
+          const { summary, report } = await rehearseDirect(task, scenario);
+          direct[scenario] = summary;
+          const reason = blockerReason(report);
+          if (reason !== undefined) reasons[scenario] = { direct: reason };
         });
 
         // The hub's launches run in the task's environment: its stand-in tools on PATH, a temporary HOME.
@@ -106,11 +111,13 @@ export function shippedHubSuite(select: (graph: ShippedGraph, scenarios: string[
           const done = await waitForState(hub, submission.id, ["succeeded", "failed", "blocked", "canceled"], timeoutMs);
           expect(done.rehearsalVerdict, `${scenario}: ${hub.driver.log().slice(-4000)}`).toBeDefined();
           viaHub[scenario] = summarizeHubVerdict(done.rehearsalVerdict!);
+          const blocker = done.rehearsalVerdict!.blocker;
+          if (blocker !== undefined) reasons[scenario] = { ...reasons[scenario], hub: `${blocker.boundary}: ${blocker.reason}` };
         }
 
-        expect(viaHub).toEqual(direct);
+        expect(viaHub, `why a verdict is not ready: ${JSON.stringify(reasons, null, 2)}`).toEqual(direct);
         const notReady = Object.entries(direct).filter(([, summary]) => summary.verdict !== "ready");
-        expect(notReady, JSON.stringify(notReady, null, 2)).toEqual([]);
+        expect(notReady, JSON.stringify({ notReady, reasons }, null, 2)).toEqual([]);
 
         // A scenario that stops for the operator rehearses each answer its blocker names: answered directly
         // (`resume --rehearsal`) and through the hub (`hub resume`), every one runs to a ready verdict.
