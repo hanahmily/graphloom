@@ -126,6 +126,17 @@ describe("the contributor loop's selection (holds: label)", () => {
     expect((reply as { skipped: { key: string }[] }).skipped.map((s) => s.key)).toEqual([key(2), key(3), key(4), key(6), key(7)]);
   });
 
+  it("a clean, approved pull request whose checks passed is merge-ready: its own subject, `-merge` for a dry run and `-merge-live` once merging is real; one with a failing check says why it waits", () => {
+    const set = (merge: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] }, merge });
+    const ready = { ...ok, mergeState: "clean", labels: ["bug"], reviews: [{ user: "maintainer", state: "approved", commit: sha("1") }], checkSuites: [{ status: "completed", conclusion: "success" }] };
+    const items = [pull(1, { ...ready, author: "maintainer" }), pull(2, { ...ready, author: "maintainer", reviews: [{ user: "maintainer", state: "approved", commit: sha("2") }], checkSuites: [{ status: "completed", conclusion: "failure" }] })];
+    const dry = loopCandidates(round1(set({ enabled: true, dryRun: true }), items));
+    expect(dry).toMatchObject({ candidates: [{ key: `${key(1)}-merge` }] });
+    expect((dry as { skipped: { key: string; reason: string }[] }).skipped).toEqual([{ key: key(2), reason: "approved by maintainer, not merge-ready: GitHub says clean, and a check suite has not passed" }]);
+    expect(loopCandidates(round1(set({ enabled: true }), items))).toMatchObject({ candidates: [{ key: `${key(1)}-merge-live` }] });
+    expect(loopCandidates(round1(set({ enabled: false }), items))).toMatchObject({ candidates: [{ key: `${key(1)}-merge` }] });
+  });
+
   it("lists the maintainer's pull requests like everybody else's with loop.includeAuthor", () => {
     const all = profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] } });
     const reply = loopCandidates(round1(all, [
