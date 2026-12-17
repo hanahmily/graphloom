@@ -201,9 +201,14 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
       ...(lacksKind ? ["no kind label"] : []),
       ...(lacksMilestone ? ["no milestone"] : []),
     ];
+    if (reasons.length === 0 && m.merge !== undefined && approved && !conflicting && !documentsOnly && !mergeReady) {
+      skip(head, `approved by ${loop.author}, not merge-ready: GitHub says ${p.mergeState}${p.suitesPassed ? "" : ", and a check suite has not passed"}`);
+      continue;
+    }
     if (reasons.length === 0) { skip(head, documentsOnly ? "documents-only and described" : "nothing to prepare: labelled, with a milestone, no branch work due and no run awaiting approval"); continue; }
     // Merge work is its own subject: the head's earlier run (Describe, Approve) must not stand for it.
-    const key = mergeReady ? `${head}-merge` : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}` : head;
+    // A dry run's success (`-merge`) must not stand for the real merge once `merge.dryRun` is off: the real one is `-merge-live`.
+    const key = mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${head}-merge-live` : `${head}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}` : head;
     if (candidates.length < MAX_CANDIDATES) candidates.push({ key, taskArgs: [`${ref} at ${p.headSha}`] });
   }
   return skipped.length > 0 ? { candidates, skipped } : { candidates };
