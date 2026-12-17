@@ -254,6 +254,9 @@ request's file list, which the GitHub files read gives for a fork without any fe
   (design review is the cautious path). It never sees the repository's tokens or
   the review ledger, its output is bounded by a result contract checked by plugin
   code, and it only picks labels.
+  Built in pr-maintain 0.6.0 as `design-pr-maintain.md` §13.11: it picks one of the
+  `routing` lists' labels, high confidence only (an unclear answer sets no label, and
+  `pr-triage` then takes the cautious path), and area labels stay glob-only.
 - **Milestone**, first match wins: the milestone the pull request already has
   (kept); the milestone of the issue it closes; the one open milestone the profile
   names as `milestone.default`; the classifier's pick among open milestones

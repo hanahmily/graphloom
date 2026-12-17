@@ -103,7 +103,7 @@ export const describedValidator: Validator = {
     if (!("pull" in c)) return c;
     const s = describing(t.all, c.pull, t.profile);
     if (s.kind === "done") return passed(s.reason, s.refs);
-    return inconclusive(`Describe has not finished: it still needs to ${s.job.summary}`);
+    return inconclusive(`Describe has not finished: it still needs to ${s.kind === "job" ? s.job.summary : s.request.summary}`);
   },
 };
 

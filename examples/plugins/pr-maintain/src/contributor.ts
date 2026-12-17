@@ -21,6 +21,7 @@
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
 import {
+  CODING_AGENT,
   ADD_LABELS,
   APPROVE_STAGE,
   CREATE_ISSUE_COMMENT,
@@ -45,6 +46,8 @@ import {
   UPDATE_PULL_BRANCH,
   UPDATE_STAGE,
 } from "./constants.js";
+import { agentRuns } from "./kit/evidence.js";
+import { classifyAssignment, CLASSIFY_CONTRACT, diffText, parseClassification, type DiffFile } from "./classify.js";
 import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
 import { kindLabels, type Profile } from "./profile.js";
@@ -102,14 +105,35 @@ export interface DescribeChoice {
   text: string;
 }
 
+/** The classifier's agent job, as Describe asks for it; the graph builds the job (§13.3). */
+export interface ClassifyRequest {
+  stageId: string;
+  assignment: string;
+  harness: string;
+  harnessOptions?: { model?: string; effort?: string };
+  timeoutMs?: number;
+  summary: string;
+}
+
 export type Describing =
   | { kind: "job"; job: NextJob }
+  | { kind: "classify"; request: ClassifyRequest }
   | { kind: "done"; documentsOnly: boolean; added: string[]; milestone: string | undefined; choices: string[]; route: Route; hold?: HoldReason; reason: string; refs: string[] };
 
 /** The repository's label names, as `list-labels` read them; undefined when the read failed. */
 function repositoryLabels(r: JobResult | undefined): string[] | undefined {
   if (r === undefined || r.failure !== undefined || !Array.isArray(r.github?.items)) return undefined;
   return (r.github.items as Array<{ name?: unknown }>).flatMap((l) => (typeof l.name === "string" ? [l.name] : []));
+}
+
+/** The changed files with their patches, as `list-pull-files` read them (empty when the read failed). */
+function diffFilesOf(r: JobResult | undefined): DiffFile[] {
+  if (r === undefined || r.failure !== undefined || !Array.isArray(r.github?.items)) return [];
+  return (r.github.items as Array<Record<string, unknown>>).flatMap((f) =>
+    typeof f.path === "string"
+      ? [{ path: f.path, status: typeof f.status === "string" ? f.status : "modified", additions: typeof f.additions === "number" ? f.additions : 0, deletions: typeof f.deletions === "number" ? f.deletions : 0, patch: typeof f.patch === "string" ? f.patch : null }]
+      : [],
+  );
 }
 
 /** The changed files' paths (a rename by both its paths) and whether they are all of them; undefined when the read failed. */
@@ -207,7 +231,42 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   if (kindPresent === undefined && kinds.length > 0) {
     const fromIssue = issue?.labels.filter((l) => kinds.includes(lower(l))) ?? [];
     if (fromIssue.length > 0) for (const l of fromIssue) add(l, `the kind of issue #${issueNumber}, which it closes (routing)`);
-    else choices.push(issueNumber === undefined ? "no kind label: it closes no issue of this repository (the classifier is a later slice)" : `no kind label: issue #${issueNumber} carries none of the routing lists' labels`);
+    else {
+      const why = issueNumber === undefined ? "it closes no issue of this repository" : `issue #${issueNumber} carries none of the routing lists' labels`;
+      // The classifier (§13.3) picks among the routing lists' labels the repository has, when the profile turns it on.
+      const classify = m.classify;
+      const choose = (list: readonly string[] | undefined): string[] => (list ?? []).flatMap((l) => (existing(l) !== undefined ? [existing(l)!] : []));
+      const feature = choose(m.routing?.feature);
+      const fix = choose(m.routing?.fix);
+      if (classify === undefined) choices.push(`no kind label: ${why}`);
+      else if (known === undefined || files === undefined || feature.length + fix.length === 0) choices.push(`no kind label: ${why}, and the classifier has no labels to choose among or no files to read`);
+      else {
+        const result = jobResults(evidence, CODING_AGENT.id, DESCRIBE_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record))).at(-1);
+        if (result === undefined) {
+          const diff = diffText(diffFilesOf(filesRead), classify.maxPatchBytes);
+          const harnessOptions = classify.model !== undefined || classify.effort !== undefined ? { ...(classify.model !== undefined ? { model: classify.model } : {}), ...(classify.effort !== undefined ? { effort: classify.effort } : {}) } : undefined;
+          return {
+            kind: "classify",
+            request: {
+              stageId: DESCRIBE_STAGE,
+              assignment: classifyAssignment({ project: `${owner}/${repo}`, number: p.number, title: p.title, body: p.body, feature, fix, diff }),
+              harness: classify.harness,
+              ...(harnessOptions !== undefined ? { harnessOptions } : {}),
+              ...(classify.timeoutMs !== undefined ? { timeoutMs: classify.timeoutMs } : {}),
+              summary: `classify pull request #${p.number}'s kind: ${why}`,
+            },
+          };
+        }
+        refs.push(result.record.ref);
+        const run = agentRuns(evidence, CLASSIFY_CONTRACT).filter((r) => r.producer.stageId === DESCRIBE_STAGE).at(-1);
+        const answer = result.failure !== undefined ? { problem: result.failure } : run === undefined || run.status !== "completed" ? { problem: `the classifier did not finish (${run?.status ?? "no result"})` } : parseClassification(run.output);
+        if ("problem" in answer) choices.push(`no kind label: ${why}, and the classifier gave none (${answer.problem})`);
+        else if (answer.label === null) choices.push(`no kind label: ${why}, and the classifier named none (${answer.reason})`);
+        else if (answer.confidence !== "high") choices.push(`no kind label: the classifier leaned to ${answer.label} but with ${answer.confidence} confidence (${answer.reason})`);
+        else if (![...feature, ...fix].some((l) => lower(l) === lower(answer.label!))) choices.push(`no kind label: the classifier named ${answer.label}, which is not one of ${[...feature, ...fix].join(", ")}`);
+        else add(answer.label, `the classifier's pick, high confidence: ${answer.reason}`);
+      }
+    }
   }
   // Areas: each glob that matches a changed file.
   if (files !== undefined) for (const a of m.areas ?? []) if (files.paths.some((path) => matches([a.glob], path))) add(a.label, `a changed file matches ${a.glob} (areas)`);

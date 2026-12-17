@@ -32,6 +32,7 @@ import {
   type RunView,
 } from "@graphloom/sdk";
 import { agentRuns } from "./kit/evidence.js";
+import { CLASSIFY_CONTRACT, CLASSIFY_SCHEMA } from "./classify.js";
 import { incomingLines, INTEGRATION_QUESTION, parseResolution, RESOLUTION_CONTRACT, RESOLUTION_SCHEMA, resolutionAssignment, sourceName } from "./kit/integration.js";
 import {
   APPROVE_STAGE,
@@ -65,7 +66,7 @@ import {
   UPDATE_PULL_BRANCH,
   UPDATE_STAGE,
 } from "./constants.js";
-import { approving, describing, holding, updating, type HoldReason, type NextJob } from "./contributor.js";
+import { approving, describing, holding, updating, type ClassifyRequest, type HoldReason, type NextJob } from "./contributor.js";
 import { clip, observedFile, short, type PullSnapshot } from "./evidence.js";
 import { checking, headFetch, headName, inspection, integration, pushHold, pushing, type Carry, type CheckJob } from "./flow.js";
 import { loopCandidates } from "./loop.js";
@@ -140,6 +141,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     resultContracts: [
       { name: INSPECT_CONTRACT, schema: { type: "object" }, evidenceKind: "other" },
       { name: RESOLUTION_CONTRACT, schema: JSON.parse(RESOLUTION_SCHEMA) as Record<string, unknown>, evidenceKind: "other" },
+      { name: CLASSIFY_CONTRACT, schema: JSON.parse(CLASSIFY_SCHEMA) as Record<string, unknown>, evidenceKind: "other" },
     ],
     // The whole cut of docs/design-pr-maintain.md §13.2, the same for both loops and every later slice, so a run is
     // never stranded by a topology change.
@@ -190,7 +192,10 @@ export function definitionFor(profile: Profile): GraphDefinition {
     ...(contributor ? {} : { environment: withoutOcr(fix.environment) }),
     defaultBudgets: { agentInvocations: 8, recoveryReserve: 2, jobs: 64, ...(fix.budgets ?? {}) },
     ...(!contributor && fix.toolchains !== undefined ? { toolchains: { ...fix.toolchains } } : {}),
-    agentRoles: [{ role: "implementer", harness: fix.roles.implementer, access: "write", setting: "harnesses.implementer" }],
+    agentRoles: [
+      { role: "implementer", harness: fix.roles.implementer, access: "write", setting: "harnesses.implementer" },
+      ...(contributor && profile.maintain.classify !== undefined ? [{ role: "classifier", harness: profile.maintain.classify.harness, access: "read" as const, setting: 'graphs["pr-maintain"].classify.harness' }] : []),
+    ],
     supervisor: structuredClone(fix.supervisorPreference),
   };
 }
@@ -546,6 +551,30 @@ function sendJob(view: RunView, job: NextJob): GraphDecision {
   );
 }
 
+/**
+ * Describe's classifier: a read-only agent job with no GitHub token, in a confined sandbox (home hidden, no write scope),
+ * which reads the assignment only. A definite failure comes back to Describe (`onFailure: "return"`), which records it and goes on.
+ */
+function classifyJob(view: RunView, r: ClassifyRequest): GraphDecision {
+  return send(
+    view,
+    {
+      stageId: r.stageId,
+      kind: "agent",
+      purpose: "diagnostic",
+      readOnly: true,
+      instruction: "Choose the pull request's kind label",
+      resultSchema: CLASSIFY_CONTRACT,
+      executor: CODING_AGENT,
+      input: { assignment: r.assignment, harness: r.harness, ...(r.harnessOptions !== undefined ? { harnessOptions: r.harnessOptions } : {}) },
+      confinement: { kind: "bwrap", network: true, mask: [], binds: [] },
+      onFailure: "return",
+      ...(r.timeoutMs !== undefined ? { timeoutMs: r.timeoutMs } : {}),
+    },
+    r.summary,
+  );
+}
+
 function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
   const { view, profile } = ctx;
   // A failure the operator's latest resume predates runs again, but only in a node not yet accepted: an accepted node's
@@ -554,6 +583,7 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
   const described = describing(view.evidence, pull, profile, staleUnless(DESCRIBE_STAGE));
   if (!accepted(view, DESCRIBE_STAGE)) {
     if (described.kind === "job") return sendJob(view, described.job);
+    if (described.kind === "classify") return classifyJob(view, described.request);
     return validate({ stageId: DESCRIBE_STAGE }, `validate Describe: ${described.reason}`);
   }
   if (described.kind !== "done") return supervise({ reason: "Describe is accepted, but its evidence no longer reads back" }, "escalate a Describe that does not read back");

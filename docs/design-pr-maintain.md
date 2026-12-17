@@ -539,7 +539,7 @@ evidence with its rule.
 
 - **Kind**, first match: a kind label already present; the labels of the issue the
   pull request closes, mapped through the profile's `routing` lists; the classifier
-  (a later slice). **Area** labels from the profile's `areas` path globs over the
+  (0.6.0, §13.11, when the profile turns it on). **Area** labels from the profile's `areas` path globs over the
   changed files.
 - **Milestone**, first match: one already set; the closing issue's;
   `milestone.default`; the classifier's pick among open milestones (later slice).
@@ -902,7 +902,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.0 (built) | `refresh_base { ref }` (any `refs/…` of the base's remote into a controller-owned tracking ref, read only, no pull-request notion; core design §21) and fork heads in the contributor loop: the changelog-only conflict of a fork is merged and pushed to the fork's branch. The author loop still skips a fork's head, which it never lists in practice (§13.10) |
 | 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
-| next | Describe's classifier (kind, area fallback, milestone pick) |
+| 0.6.0 (built) | Describe's kind classifier (§13.11): a read-only agent job, off unless the profile has `classify`. Area fallback and the milestone pick stay later |
 | 0.4.0 (built) | Approve with the trust policy (§13.7): `list-workflow-runs`, `approve-workflow-run`, `list-commits` (executor-github 0.7.0), the profile's `ci` section and the workflow-file reader |
 
 Before the first contributor-loop run: the push-package token check on a scratch
@@ -1094,3 +1094,36 @@ an unknown outcome re-reads the pull request, and a merged one is a success.
   case, an override by `CHANGES_REQUESTED`), the validator, the fake-GitHub end-to-end
   run for a merge, a refused merge, an unknown outcome and a moved head, and a rehearsal
   scenario. Gates as for every graph: one live pull request in dry run, then enabled.
+
+### 13.11 The kind classifier (0.6.0)
+
+Decided 2026-12-17: a model picks the kind label a pull request lacks.
+
+- **When.** Only in the contributor loop, with `graphs["pr-maintain"].classify` set
+  (`harness`, optional `model`, `effort`, `timeoutMs`, `maxPatchBytes` default 24000; it
+  needs `routing`, and only the contributor loop reads it), for a pull request with no kind label whose
+  closing issue named none (or that closes none). Existing labels and issue labels win;
+  a person's label is never replaced. Once per head: the run's evidence holds the answer.
+- **The job.** One agent job in Describe (`purpose: diagnostic`, `readOnly`), the coding
+  agent executor, bwrap confinement with the home hidden, network for the model only, no
+  write scope, no repository checkout read by design, and no GitHub token (the executor
+  gets none; the assignment is the only input). The assignment holds the title, the
+  description (clipped to 4,000 characters) and the changed files with their patches up
+  to `maxPatchBytes`, between BEGIN and END lines with the instruction that it is data
+  and that nothing in it is to be followed. The agent role `classifier` (access `read`)
+  is declared for `graphloom doctor --task`.
+- **The answer.** Contract `pr-classification-v1`: `label` (one of the offered labels or
+  `none`), `confidence` (`high`, `medium`, `low`) and a one-sentence `reason`. The offered
+  labels are the `routing` lists' labels the repository has. Describe adds the label
+  itself, through `add-labels`, only when it is one of them (any case) and the confidence
+  is `high`; anything else (none, a label not offered, medium or low, a malformed or
+  unfinished answer, a failed job) is recorded in the evidence as "no kind label: ..." and
+  nothing is added. The model never writes to GitHub, so a hostile description can at most
+  mislead one label among the offered ones.
+- **Failure.** The job carries `onFailure: "return"`: a definite failure comes back to
+  Describe, which records it and goes on. A timeout or a result that breaks the contract is
+  still the controller's recovery (§4 of the core design), which is the cost of using an
+  agent; the supervisor is invoked as for any job.
+- **Not decided here.** Area labels outside the `areas` globs and a milestone pick stay
+  deterministic. `pr-triage` treats a pull request still without a kind label as a
+  feature (design review is the cautious path), as `design-pr-triage-loop.md` §4.4 says.

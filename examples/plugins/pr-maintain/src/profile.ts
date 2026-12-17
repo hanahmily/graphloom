@@ -56,6 +56,11 @@ export interface MaintainSection {
    * `trustedWorkflows` lists, and only under every other condition of the trust policy.
    */
   ci?: { autoApprove: boolean; trustedWorkflows: string[] };
+  /**
+   * Describe's classifier (§13.3): a read-only agent job that picks the kind label a pull request lacks, among the labels
+   * `routing` names, from its title, description and a bounded diff. Off unless this section is present.
+   */
+  classify?: { harness: string; model?: string; effort?: string; timeoutMs?: number; maxPatchBytes: number };
 }
 
 export interface Profile {
@@ -95,7 +100,7 @@ function section(config: Record<string, unknown>): MaintainSection {
   if (raw === undefined) return { when: "behind", holds: "stop" };
   need(isObject(raw), 'graphs["pr-maintain"] must be an object such as { "when": "behind", "loop": { "author": "<login>" } }');
   const s = raw as Record<string, unknown>;
-  onlyKeys(s, 'graphs["pr-maintain"]', ["when", "holds", "loop", "routing", "areas", "documents", "milestone", "update", "ci"]);
+  onlyKeys(s, 'graphs["pr-maintain"]', ["when", "holds", "loop", "routing", "areas", "documents", "milestone", "update", "ci", "classify"]);
   need(s.when === undefined || s.when === "behind" || s.when === "conflicting", 'graphs["pr-maintain"].when must be "behind" (strict status checks) or "conflicting" (a merge queue)');
   need(s.holds === undefined || s.holds === "stop" || s.holds === "label", 'graphs["pr-maintain"].holds must be "stop" (the author loop: loop.author\'s pull requests, a stop for the operator) or "label" (the contributor loop: every other author\'s pull requests, held with gl:needs-maintainer)');
   const out: MaintainSection = { when: (s.when as MaintainWhen | undefined) ?? "behind", holds: (s.holds as Holds | undefined) ?? "stop" };
@@ -198,7 +203,27 @@ function describing(s: Record<string, unknown>, out: MaintainSection): void {
     );
     out.ci = { autoApprove: c.autoApprove === true, trustedWorkflows: [...new Set(list as string[])] };
   }
+  if (s.classify !== undefined) {
+    need(isObject(s.classify), `${where("classify")} must be { "harness": "claude-code", "model": "haiku" }`);
+    const c = s.classify as Record<string, unknown>;
+    onlyKeys(c, where("classify"), ["harness", "model", "effort", "timeoutMs", "maxPatchBytes"]);
+    need(typeof c.harness === "string" && CLASSIFY_HARNESSES.includes(c.harness), `${where("classify.harness")} must be one of ${CLASSIFY_HARNESSES.join(", ")}`);
+    for (const key of ["model", "effort"] as const) need(c[key] === undefined || (typeof c[key] === "string" && /^[A-Za-z0-9._:\/-]{1,100}$/.test(c[key] as string)), `${where(`classify.${key}`)} must be a model or effort name`);
+    need(c.timeoutMs === undefined || (Number.isSafeInteger(c.timeoutMs) && (c.timeoutMs as number) >= 30_000 && (c.timeoutMs as number) <= 1_800_000), `${where("classify.timeoutMs")} must be 30000 to 1800000 milliseconds`);
+    need(c.maxPatchBytes === undefined || (Number.isSafeInteger(c.maxPatchBytes) && (c.maxPatchBytes as number) >= 1_000 && (c.maxPatchBytes as number) <= 40_000), `${where("classify.maxPatchBytes")} must be 1000 to 40000 bytes of patch text`);
+    need(out.routing !== undefined, `${where("classify")} needs ${where("routing")}: the labels the classifier chooses among`);
+    out.classify = {
+      harness: c.harness as string,
+      ...(c.model !== undefined ? { model: c.model as string } : {}),
+      ...(c.effort !== undefined ? { effort: c.effort as string } : {}),
+      ...(c.timeoutMs !== undefined ? { timeoutMs: c.timeoutMs as number } : {}),
+      maxPatchBytes: (c.maxPatchBytes as number | undefined) ?? 24_000,
+    };
+  }
 }
+
+/** The harnesses a classifier may run on (the issue-fix profile's own set). */
+const CLASSIFY_HARNESSES = ["claude-code", "codex", "pi"];
 
 /** A workflow file's path, as GitHub's workflow runs name it. */
 const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
