@@ -897,6 +897,12 @@ export interface RefreshBaseSpec {
    * remote: the base's own, else the clone's default remote.
    */
   branch?: string;
+  /**
+   * Any `refs/...` name of the base's remote to fetch instead (a branch of another repository's fork that the remote
+   * serves under its own ref, say): fetched into a controller-owned tracking ref, with no notion of what the ref
+   * is. Exclusive with `branch`, and read only: it cannot be combined with `rebase`, since a base moves onto a branch.
+   */
+  ref?: string;
   /** Move the run's base onto the refreshed head and carry the change over; default false: only report where the head stands. */
   rebase?: boolean;
 }
@@ -921,6 +927,8 @@ export interface BaseRefreshRecord {
   source: "remote" | "local" | "task";
   remote?: string;
   branch?: string;
+  /** The `refs/...` name the refresh fetched, when the action named one (`RefreshBaseSpec.ref`); then there is no `branch`. */
+  ref?: string;
   /** The commit the base's source stands at now (the fetched remote-tracking ref, or the clone's `HEAD`). */
   head: string;
   /** The run's base before the refresh. */

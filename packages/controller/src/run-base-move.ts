@@ -176,7 +176,7 @@ export async function planRefresh(
   const common = { schema: BASE_REFRESH_SCHEMA, stageId: spec.stageId, previous, rebase: spec.rebase === true } as const;
   let read;
   try {
-    read = await readBaseHead(state.intake.repoPath, recorded, { ...options, ...(spec.branch !== undefined ? { branch: spec.branch } : {}) });
+    read = await readBaseHead(state.intake.repoPath, recorded, { ...options, ...(spec.branch !== undefined ? { branch: spec.branch } : {}), ...(spec.ref !== undefined ? { ref: spec.ref } : {}) });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return {
@@ -184,12 +184,12 @@ export async function planRefresh(
         ...common, source: recorded?.source ?? "local", head: previous, base: previous, moved: false, behind: false, fastForward: true,
         incoming: [], incomingTotal: 0, conflicts: [], conflictTotal: 0,
         ...(recorded?.remote !== undefined ? { remote: recorded.remote } : {}),
-        ...((spec.branch ?? recorded?.branch) !== undefined ? { branch: (spec.branch ?? recorded?.branch)! } : {}),
+        ...(spec.ref !== undefined ? { ref: spec.ref } : (spec.branch ?? recorded?.branch) !== undefined ? { branch: (spec.branch ?? recorded?.branch)! } : {}),
         error: message.slice(0, 2_000),
       },
     };
   }
-  const where = { source: read.source, ...(read.remote !== undefined ? { remote: read.remote } : {}), ...(read.branch !== undefined ? { branch: read.branch } : {}), ...(read.fetchedAt !== undefined ? { fetchedAt: read.fetchedAt } : {}), ...(read.note !== undefined ? { note: read.note } : {}) };
+  const where = { source: read.source, ...(read.remote !== undefined ? { remote: read.remote } : {}), ...(read.branch !== undefined ? { branch: read.branch } : {}), ...(read.ref !== undefined ? { ref: read.ref } : {}), ...(read.fetchedAt !== undefined ? { fetchedAt: read.fetchedAt } : {}), ...(read.note !== undefined ? { note: read.note } : {}) };
   const { incoming, incomingTotal, fastForward } = await incomingCommits(state.worktreePath, previous, read.head);
   const unchanged = { ...common, ...where, head: read.head, incoming, incomingTotal, fastForward, conflicts: [], conflictTotal: 0 };
   if (read.head === previous || spec.rebase !== true) {

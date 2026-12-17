@@ -233,15 +233,18 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   else if (state.conflict) {
     // A conflict that may be the changelog's alone goes to Integrate (docs/design-pr-maintain.md §13.5): the profile names
     // a changelog, the pull request changes it (its whole file list read), and its head is a branch of this repository,
-    // which the run can fetch (a fork's head cannot be fetched yet). Integrate holds any other conflict it finds.
+    // which the run fetches by branch name, or, for a fork, by the ref GitHub serves its head under. The merge is pushed to
+    // the head branch, so a fork whose author does not allow maintainers' edits holds before anything is fetched.
+    // Integrate holds any other conflict it finds.
     const changelog = profile.fix.changelog?.path;
     const touches = changelog !== undefined && files !== undefined && files.complete && files.paths.includes(changelog);
-    if (touches && !isFork(p)) route = "integrate";
+    if (touches && isFork(p) && !p.maintainerCanModify) {
+      route = "hold";
+      hold = { id: "maintainer-edits", reason: `it conflicts with its base branch ${p.baseRef}, and its head is in a fork whose author does not allow edits from maintainers, so GraphLoom cannot push the merge of its changelog` };
+    } else if (touches) route = "integrate";
     else {
       route = "hold";
-      hold = touches
-        ? { id: "conflict", reason: `it conflicts with its base branch ${p.baseRef}, and its head is in a fork, whose branch GraphLoom cannot fetch to merge its changelog yet` }
-        : { id: "conflict", reason: `it conflicts with its base branch ${p.baseRef}, and GraphLoom's maintenance does not resolve conflicts in contributors' pull requests` };
+      hold = { id: "conflict", reason: `it conflicts with its base branch ${p.baseRef}, and GraphLoom's maintenance does not resolve conflicts in contributors' pull requests` };
     }
   } else if (state.behind && has(p.labels, REVIEW_PASSED_LABEL)) route = "update";
   else route = "approve";

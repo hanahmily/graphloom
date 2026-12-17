@@ -426,8 +426,9 @@ milestone, and its CI approval. It is the first stage of the PR triage design
 Describe from deterministic sources, documents-only, Hold, Update with
 `update-pull-branch`, Approve as a no-op or hold, and the `list-pull-states` extension.
 The changelog slice (§13.5) is built in pr-maintain 0.3.0, and approving under the
-trust policy (§13.7) in pr-maintain 0.4.0. The other later slices (fork heads in a loop
-start, the classifier) are designed and not built; §13.9 records how the first slice was
+trust policy (§13.7) in pr-maintain 0.4.0, and a fork's changelog-only conflict (fork
+heads fetched by `refs/pull/<N>/head`, §13.5) in pr-maintain 0.5.0. The classifier is
+designed and not built; §13.9 records how the first slice was
 built where this section leaves a choice, §13.5 how the changelog slice was, and §13.7
 how Approve is.
 
@@ -673,8 +674,12 @@ How 0.3.0 builds them, where the paragraphs above leave a choice:
   fails on the rebased pull request`, final, with the evidence, as a failing check
   does.
 - **The contributor loop.** Describe routes a conflict to Integrate only as §13.2 says;
-  forks hold until `refresh_base { ref }` (§13.8). Integrate fetches the head branch
-  (`refresh_base` with the head's `branch`, `rebase` false), moves the run onto the base
+  a fork's goes there too when its author allows maintainers' edits (the merge is pushed
+  to the fork's branch), and holds before anything is fetched when not
+  (`maintainer-edits`). Integrate fetches the head, by its branch name when it is a
+  branch of the base repository (`refresh_base` with the head's `branch`, `rebase`
+  false) and by the ref GitHub serves it under in the base repository for a fork
+  (`refresh_base` with `ref: refs/pull/<N>/head`, read only, §13.10), moves the run onto the base
   branch's head, carries the change over (`pr-apply`, git only, hooks off), and holds
   when any other file conflicts, the merge does not apply, the check fails, or the head
   cannot be rebased. Then Push, with no Check: `pr-compose` and `push-branch` with the
@@ -883,7 +888,7 @@ a `pull_request_target` run held, through the real controller.
 |---|---|
 | 0.2.0 (built) | The whole cut (§13.2) with the `holds` switch (default `stop`, 0.1.0 unchanged); the contributor loop with Describe from deterministic sources only, documents-only, `hold`, `update` with `update-pull-branch`, and `approve` as a no-op or hold; the `list-pull-states` extension. Contributor branch work is `update` only: conflicts hold |
 | 0.3.0 (built) | The changelog merge and check (§13.5), also for the author loop: the review kit's `changelog.ts`, shared with issue-fix 0.33.0's Integrate |
-| next | `refresh_base { ref }` (any `refs/…` of the base's remote into a controller-owned tracking ref, no pull-request notion) and fork heads in a loop start: the changelog-only conflict of a fork, and the author loop's `task new`-free forks |
+| 0.5.0 (built) | `refresh_base { ref }` (any `refs/…` of the base's remote into a controller-owned tracking ref, read only, no pull-request notion; core design §21) and fork heads in the contributor loop: the changelog-only conflict of a fork is merged and pushed to the fork's branch. The author loop still skips a fork's head, which it never lists in practice (§13.10) |
 | next | Describe's classifier (kind, area fallback, milestone pick) |
 | 0.4.0 (built) | Approve with the trust policy (§13.7): `list-workflow-runs`, `approve-workflow-run`, `list-commits` (executor-github 0.7.0), the profile's `ci` section and the workflow-file reader |
 
@@ -967,10 +972,32 @@ Where §13.1–§13.8 leave a choice, pr-maintain 0.2.0 does this (0.2.1 makes D
   changelog through `pr-apply`, the merge and the write; `pr-maintain-e2e.test.ts` runs
   the author loop's changelog-only conflict and a release on the base, and
   `pr-maintain-contributor.test.ts` the contributor loop's changelog-only conflict
-  (pushed), a code conflict and a fork (held), and a missing push grant (held).
+  (pushed), a code conflict (held), a fork's changelog-only conflict (fetched by ref and pushed to the fork), a fork without maintainers' edits (held) and a missing push grant (held).
 - **Tests**: `apps/graphloom/test/pr-maintain-contributor.test.ts` (group `pr-maintain`)
   runs the contributor loop through the real controller, the GitHub executors and the push
   package against the fake GitHub; `test/contributor.test.ts` and `test/loop.test.ts` in
   the plugin cover Describe's sources, the routes and the listing;
   `executors/github/src/update.test.ts` covers `update-pull-branch`.
 
+### 13.10 Fork heads (0.5.0)
+
+A fork's head is not a branch of the base repository, so it cannot be fetched by name,
+and a fork's branch is often named like the base's (`main`). GitHub serves every pull
+request's head, fork or not, in the base repository as `refs/pull/<N>/head`.
+`refresh_base` therefore takes a `ref` (core design §21): any `refs/…` name of the
+base's remote, fetched read only into the controller-owned
+`refs/graphloom/fetched/<remote>/<ref without refs/>`, with no meaning attached to it
+by the core. The record carries `ref` where a branch refresh carries `branch`.
+
+- **Which head is fetched how.** `headFetch` (in `flow.ts`): by `branch` when the head
+  repository is the base repository, else by `ref: refs/pull/<N>/head`. Only the
+  contributor loop's Integrate fetches a head; the author loop's Inspect fetches a
+  same-repository branch as before.
+- **Before the fetch.** A fork whose author does not allow maintainers' edits holds
+  (`maintainer-edits`) before Integrate, since the merge could not be pushed.
+- **The push.** `push-branch` already targets the head repository: the merge goes to
+  the fork's branch with the lease on the head the run read. The push token's reach into
+  a fork is the check of §13.4, done on a scratch fork before this is relied on.
+- **What is not done.** The head the ref serves is not compared with the head the pull
+  request was read at before Integrate (a branch fetch is not either): `pr-apply`
+  names the head by its commit, and the lease on the push is what stops a moved head.

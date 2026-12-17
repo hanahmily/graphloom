@@ -2857,12 +2857,14 @@ stays in the plugin.
 
 **The action.** `refresh_base` is a graph action (`GraphAction`,
 `{ type: "refresh_base", refreshBase: RefreshBaseSpec }`, `refreshBase(...)` in
-`@graphloom/sdk`), not a job: `{ stageId, branch?, rebase? }`. `stageId` names a
+`@graphloom/sdk`), not a job: `{ stageId, branch?, ref?, rebase? }`. `stageId` names a
 live-path node, or one a forward move reaches, as a dispatch does (§4); the
 supervisor's proposals never name it (its admission refuses the type, and in
 recovery the controller refuses it), since moving the base belongs to the graph's
 normal routing. The wire check refuses unknown fields, a `branch` that is not a
-plain branch name (no leading `-`, no `..`) and a non-boolean `rebase`.
+plain branch name (no leading `-`, no `..`), a `ref` that is not a ref name under
+`refs/` (no `..`, `//`, trailing `/` or `.lock`), a `branch` together with a `ref`, a
+`ref` together with `rebase: true`, and a non-boolean `rebase`.
 
 **Where the source stands** (`readBaseHead`, `packages/controller/src/run-base.ts`).
 In the controller's own process, never in a confined job, with the same git setup
@@ -2876,6 +2878,7 @@ configuration and credentials):
 | `local` (`graphloom run`), or a run saved before bases were recorded | the clone's checked-out `HEAD`; no network |
 | `task` (a task's `base:`) | the pinned commit: it does not move, and the record says so in `note` |
 | any, with `branch` named | that branch of the base's remote (else the clone's default remote) |
+| any, with `ref` named | that `refs/...` name of the base's remote (else the clone's default remote), fetched into the controller-owned `refs/graphloom/fetched/<remote>/<ref without refs/>`; read only, so never with `rebase`. The core attaches no meaning to the ref (a forge serves a pull request's head, fork or not, as `refs/pull/<N>/head`), and the record carries `ref` instead of `branch` |
 
 The fetch adds objects and moves that one remote-tracking ref; it never touches the
 operator clone's working tree, index or branches, and pushes nothing. A fetch that
