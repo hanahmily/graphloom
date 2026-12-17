@@ -92,7 +92,8 @@ function latest(evidence: readonly EvidenceRecord[], executorId: string, stageId
 /** Where GitHub says the pull request's branch stands against its base (the run fetches nothing in the contributor loop). */
 export function branchState(p: PullSnapshot): { conflict: boolean; behind: boolean; known: boolean } {
   const conflict = p.mergeable === false || p.mergeableState === "dirty";
-  return { conflict, behind: !conflict && (p.mergeableState === "behind" || p.mergeableState === "blocked"), known: conflict || p.mergeable !== null };
+  return { conflict, // `blocked` is not behind: it is what GitHub says while checks are pending or await approval, and an update then finds nothing to do.
+    behind: !conflict && p.mergeableState === "behind", known: conflict || p.mergeable !== null };
 }
 
 // ---------------------------------------------------------------------------

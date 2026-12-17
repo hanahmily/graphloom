@@ -177,6 +177,8 @@ describe("Describe from deterministic sources", () => {
     const base = [...job("graphloom.github/list-labels", "describe", { items: REPO_LABELS.map((name) => ({ name })), page: { complete: true } }), ...files(["main.go"])];
     const set = { labels: ["bug"], milestone: { number: 9, title: "1.0.0" }, mergeableState: "behind" };
     const route = (...items: Array<{ user: string; state: string; commitId: string }>) => describing([...base, ...reviewsOf(...items)], pull(set), profile);
+    // A blocked pull request (checks pending or awaiting approval) is not behind: no reviews are read and it goes to Approve.
+    expect(describing(base, pull({ ...set, mergeableState: "blocked" }), profile)).toMatchObject({ kind: "done", route: "approve" });
     // Unread reviews are read first.
     expect(describing(base, pull(set), profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-pull-reviews", input: { number: 7 } } });
     expect(route({ user: "maintainer", state: "APPROVED", commitId: HEAD })).toMatchObject({ kind: "done", route: "update", reason: expect.stringContaining("approved by maintainer") });

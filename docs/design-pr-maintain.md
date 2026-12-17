@@ -902,6 +902,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.0 (built) | `refresh_base { ref }` (any `refs/…` of the base's remote into a controller-owned tracking ref, read only, no pull-request notion; core design §21) and fork heads in the contributor loop: the changelog-only conflict of a fork is merged and pushed to the fork's branch. The author loop still skips a fork's head, which it never lists in practice (§13.10) |
 | 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
+| 0.6.1 (built) | Only GitHub's `behind` state is branch work due: `blocked` (checks pending or awaiting approval) is not behind, so an approved pull request whose CI awaits approval goes to Approve instead of an update that finds nothing to do (found by running 0.5.2 on #1540) |
 | 0.6.0 (built) | Describe's kind classifier (§13.11): a read-only agent job, off unless the profile has `classify`. Area fallback and the milestone pick stay later |
 | 0.4.0 (built) | Approve with the trust policy (§13.7): `list-workflow-runs`, `approve-workflow-run`, `list-commits` (executor-github 0.7.0), the profile's `ci` section and the workflow-file reader |
 

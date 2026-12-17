@@ -184,7 +184,7 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
     const documentsOnly = documents.length > 0 && p.fileRenames === 0 && p.fileTotal !== null && p.fileTotal > 0 && p.fileTotal <= p.files.length && p.files.every((f) => documents.some((re) => re.test(f)));
     const conflicting = p.mergeable === "conflicting" || p.mergeState === "dirty";
     const approved = p.reviews.some((r) => r.state === "approved" && r.commit === p.headSha && r.user.toLowerCase() === loop.author.toLowerCase());
-    const behindDue = !conflicting && (p.mergeState === "behind" || p.mergeState === "blocked") && (labels.includes(REVIEW_PASSED_LABEL) || approved);
+    const behindDue = !conflicting && p.mergeState === "behind" && (labels.includes(REVIEW_PASSED_LABEL) || approved);
     // A documents-only pull request has branch work only to be brought up to date once approved (Describe ends the rest).
     const branchWork = documentsOnly ? behindDue : conflicting || behindDue;
     const lacksKind = kinds.length > 0 && !labels.some((l) => kinds.includes(l));
