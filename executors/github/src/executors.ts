@@ -2137,6 +2137,7 @@ interface RawPullState {
   milestone?: { number?: number; title?: string } | null;
   files?: { totalCount?: number; nodes?: ({ path?: string; changeType?: string } | null)[] } | null;
   commits?: { nodes?: ({ commit?: { checkSuites?: { nodes?: ({ status?: string | null; conclusion?: string | null } | null)[] } | null } | null } | null)[] } | null;
+  latestReviews?: { nodes?: ({ state?: string | null; author?: { login?: string } | null; commit?: { oid?: string } | null } | null)[] } | null;
 }
 
 interface RawPullStatesPage {
@@ -2157,6 +2158,7 @@ const PULL_STATES_QUERY = `query($owner: String!, $name: String!, $first: Int!, 
         mergeable mergeStateStatus maintainerCanModify
         files(first: 100) { totalCount nodes { path changeType } }
         commits(last: 1) { nodes { commit { checkSuites(first: 50) { nodes { status conclusion } } } } }
+        latestReviews(first: 20) { nodes { state author { login } commit { oid } } }
       }
       pageInfo { hasNextPage endCursor }
     }
@@ -2188,6 +2190,11 @@ function pullStateItem(p: RawPullState) {
     fileTotal: typeof p.files?.totalCount === "number" ? p.files.totalCount : null,
     // Renames among them: GraphQL names only a rename's new path, so a caller cannot judge its old one from the listing.
     fileRenames: (p.files?.nodes ?? []).filter((f) => f !== null && f.changeType === "RENAMED").length,
+    // Each reviewer's latest review (GitHub's `latestReviews`: at most one per reviewer, dismissed ones left out): who, its
+    // state (`approved`, `changes_requested`, `commented`) and the commit it was given on.
+    reviews: (p.latestReviews?.nodes ?? []).flatMap((r) =>
+      r === null || r === undefined || typeof r.author?.login !== "string" ? [] : [{ user: r.author.login, state: typeof r.state === "string" ? r.state.toLowerCase() : null, commit: typeof r.commit?.oid === "string" ? r.commit.oid : null }],
+    ),
     // The head commit's check suites; `action_required` is a workflow run waiting for a maintainer's approval.
     checkSuites: (p.commits?.nodes?.at(-1)?.commit?.checkSuites?.nodes ?? []).flatMap((c) =>
       c === null ? [] : [{ status: typeof c.status === "string" ? c.status.toLowerCase() : null, conclusion: typeof c.conclusion === "string" ? c.conclusion.toLowerCase() : null }],

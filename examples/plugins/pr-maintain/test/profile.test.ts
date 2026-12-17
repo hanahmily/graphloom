@@ -46,6 +46,12 @@ describe("the profile", () => {
   it("refuses the contributor loop's settings it cannot use, naming the field", () => {
     expect(() => parseMaintainProfile(profileSet({ holds: "comment" }))).toThrow(/holds must be "stop".*or "label"/);
     expect(() => parseMaintainProfile(profileSet({ holds: "label" }))).toThrow(/holds "label" needs loop.author/);
+    expect(() => parseMaintainProfile(profileSet({ loop: { author: "dev", includeAuthor: true } }))).toThrow(/includeAuthor needs holds "label"/);
+    expect(() => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "dev", includeAuthor: "yes" } }))).toThrow(/includeAuthor must be true or false/);
+    expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "dev", includeAuthor: true } })).maintain.loop?.includeAuthor).toBe(true);
+    expect(() => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, classify: { harness: "claude-code" } }))).toThrow(/classify needs graphs\["pr-maintain"\]\.routing/);
+    expect(() => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, routing: { fix: ["bug"] }, classify: { harness: "gpt" } }))).toThrow(/classify.harness must be one of/);
+    expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, routing: { fix: ["bug"] }, classify: { harness: "claude-code", model: "haiku" } })).maintain.classify).toEqual({ harness: "claude-code", model: "haiku", maxPatchBytes: 24_000 });
     expect(() => parseMaintainProfile(profileSet({ routing: { kind: ["bug"] } }))).toThrow(/routing.kind is not a field; the fields are feature, fix/);
     expect(() => parseMaintainProfile(profileSet({ routing: { fix: [] } }))).toThrow(/routing.fix must list 1 to 20 label names/);
     expect(() => parseMaintainProfile(profileSet({ areas: { "../x/**": "area/x" } }))).toThrow(/areas glob "..\/x\/\*\*" must be repository-relative/);

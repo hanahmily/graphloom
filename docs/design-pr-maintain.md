@@ -30,7 +30,8 @@ conflicts with its base branch, the graph:
 The run stops for the operator in three cases only: a conflict it cannot resolve
 (the formal question `integration-conflict`), a failing check (a final stop with
 the evidence), and a push it may not make (pushing not enabled, or the push was
-refused). It never merges; auto-merge or a maintainer does that. A pull request
+refused). It never merges, until the Merge node of §14 is built (decided 2026-12-17, not yet built); then
+only a pull request the maintainer approved, under that section's rules. A pull request
 that is already up to date costs one read, one fetch and one local comparison.
 
 A loop runs the graph for the open pull requests that issue-fix runs produced
@@ -152,6 +153,10 @@ it:
 - `loop` (needed only to loop): `author` is the login the issue-fix pull requests
   are opened as. `base`, `headPrefix` (such as `fix/`, the branch issue-fix delivers),
   `labels.any`/`labels.none` and `drafts` narrow the selection.
+  `includeAuthor: true` (with `holds: "label"`, 0.5.1) lists `author`'s own pull
+  requests like everybody else's: the maintainer's pull requests get the same labels,
+  milestone, changelog merge and approval, and a conflict outside the changelog holds
+  rather than starting a resolver.
 - The pull requests are in the issue-fix profile's `project` (`owner/name`).
 - The definition uses the issue-fix profile's budgets (over pr-maintain's own small
   defaults), implementer harness (the resolver) and supervisor preference. In the
@@ -441,7 +446,7 @@ The profile's `holds` switch picks the rules:
 | Whose pull requests | `loop.author`'s, as in 0.1.0 | every other author's, forks included; never the maintainer's or a draft |
 | A conflict | the resolver agent; one it cannot resolve is the hub stop `integration-conflict` (0.1.0) | **the resolver agent never runs.** Only the deterministic changelog merge (§13.5), when the changelog is the only conflicting file; any other conflict ends the run `held` |
 | Local checks (`check`) | run, as in 0.1.0 | **never run**: the contributor's own CI is the check |
-| Behind and clean | rebase, check, push (0.1.0) | `update` through GitHub (§13.4), only when the pull request is about to merge |
+| Behind and clean | rebase, check, push (0.1.0) | `update` through GitHub (§13.4), only when the pull request is about to merge: the maintainer approved its head, or it carries `gl:review-passed` (0.5.2) |
 | Something it cannot do | a hub stop, which holds the loop until the operator releases it | the `hold` node: `gl:needs-maintainer` and one comment naming the reason, then success `held`; the loop goes on |
 
 The author loop behaves exactly as 0.1.0 does; `hold` and `update` are never
@@ -494,7 +499,8 @@ Edges:
   `describe → hold` without touching the worktree; Integrate holds a conflict it
   finds is not the changelog's alone.
 - `describe → update`: contributor loop, behind, no conflict, and due (it carries
-  `gl:review-passed`, §13.6).
+  `gl:review-passed`, or the maintainer, `loop.author`, approved its head, §13.6; Describe
+  reads the reviews only for a behind pull request).
 - `describe → approve`: no branch work is due or possible, and the pull request is
   not documents-only.
 - `describe → hold`: contributor loop, a conflict that is not changelog-only.
@@ -533,7 +539,7 @@ evidence with its rule.
 
 - **Kind**, first match: a kind label already present; the labels of the issue the
   pull request closes, mapped through the profile's `routing` lists; the classifier
-  (a later slice). **Area** labels from the profile's `areas` path globs over the
+  (0.6.0, §13.11, when the profile turns it on). **Area** labels from the profile's `areas` path globs over the
   changed files.
 - **Milestone**, first match: one already set; the closing issue's;
   `milestone.default`; the classifier's pick among open milestones (later slice).
@@ -698,7 +704,12 @@ The contributor loop lists a pull request, never one labelled `gl:needs-maintain
 when any of these holds:
 
 - it conflicts with its base;
-- it is behind and about to merge (it carries `gl:review-passed`). It is not listed
+- it is behind and about to merge: the maintainer's latest review is an approval given on
+  the current head (`list-pull-states` returns each reviewer's `latestReviews`: user, state
+  and commit; a push after it, a later request for changes, or someone else's approval does
+  not count), or it carries `gl:review-passed`. A documents-only pull request is listed for
+  that too, so an approved design document is brought up to date like any other (it never
+  gets other branch work). It is not listed
   for being behind alone: under strict status checks every merge puts every open
   pull request behind, and updating all of them would rewrite contributors' branches
   and rerun their CI after every merge;
@@ -889,7 +900,10 @@ a `pull_request_target` run held, through the real controller.
 | 0.2.0 (built) | The whole cut (§13.2) with the `holds` switch (default `stop`, 0.1.0 unchanged); the contributor loop with Describe from deterministic sources only, documents-only, `hold`, `update` with `update-pull-branch`, and `approve` as a no-op or hold; the `list-pull-states` extension. Contributor branch work is `update` only: conflicts hold |
 | 0.3.0 (built) | The changelog merge and check (§13.5), also for the author loop: the review kit's `changelog.ts`, shared with issue-fix 0.33.0's Integrate |
 | 0.5.0 (built) | `refresh_base { ref }` (any `refs/…` of the base's remote into a controller-owned tracking ref, read only, no pull-request notion; core design §21) and fork heads in the contributor loop: the changelog-only conflict of a fork is merged and pushed to the fork's branch. The author loop still skips a fork's head, which it never lists in practice (§13.10) |
-| next | Describe's classifier (kind, area fallback, milestone pick) |
+| 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
+| 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
+| 0.6.1 (built) | Only GitHub's `behind` state is branch work due: `blocked` (checks pending or awaiting approval) is not behind, so an approved pull request whose CI awaits approval goes to Approve instead of an update that finds nothing to do (found by running 0.5.2 on #1540) |
+| 0.6.0 (built) | Describe's kind classifier (§13.11): a read-only agent job, off unless the profile has `classify`. Area fallback and the milestone pick stay later |
 | 0.4.0 (built) | Approve with the trust policy (§13.7): `list-workflow-runs`, `approve-workflow-run`, `list-commits` (executor-github 0.7.0), the profile's `ci` section and the workflow-file reader |
 
 Before the first contributor-loop run: the push-package token check on a scratch
@@ -1001,3 +1015,116 @@ by the core. The record carries `ref` where a branch refresh carries `branch`.
 - **What is not done.** The head the ref serves is not compared with the head the pull
   request was read at before Integrate (a branch fetch is not either): `pr-apply`
   names the head by its commit, and the lease on the push is what stops a moved head.
+
+## 14. Merge (decided 2026-12-17, designed, not built)
+
+The maintainer's decision: a pull request the maintainer approved, whose CI is green on its
+current head, is merged by GraphLoom, whoever wrote it and whether or not GraphLoom
+touched it, with a squash commit whose message an agent rewrites to be short and exact.
+This reverses "never merges" (§1, `AGENTS.md`) for exactly the case below.
+
+### 14.1 Merge-ready
+
+All of these hold on the head the run reads, each recorded in the evidence:
+
+1. Open, not a draft, into the loop's `base`, and GitHub says it merges cleanly
+   (`mergeStateStatus` is `CLEAN`; behind with strict checks is *Update*'s work first).
+2. **The maintainer's approval.** The latest review by the maintainer (`loop.author`) is
+   `APPROVED`, and the head it was given on is the current head, or every commit since
+   is GraphLoom's own (the changelog merge of §13.5 or an update-branch merge commit,
+   told apart by `list-commits` authorship and by the run records of the push). Any
+   later `CHANGES_REQUESTED` by the maintainer overrides it. A review is read only as
+   state; **GraphLoom never submits an approving review**, so an `APPROVED` by the
+   maintainer is the person's even though GraphLoom writes with the same account
+   (its reviews are `COMMENT`s, `design-pr-review.md`).
+3. **CI is green and settled** on the head, by the contract of `design-pr-triage-loop.md`
+   §5: every check suite completed, none failing, none awaiting approval or pending.
+   The profile's `merge.requiredChecks` (default: whatever GitHub's branch protection
+   requires) must be among the passing ones.
+4. No label in the profile's `merge.blockLabels` (such as `do-not-merge`), and none of the
+   hold labels of §13.3.
+
+When 2 and 3 hold, the run sets `gl:review-passed` if missing (the stage label that says
+the review is done), then merges. Documents-only pull requests are included: the
+approval is the maintainer's, and that is the whole policy for them.
+
+If the repository dismisses approvals on a push, a head GraphLoom moved is no longer
+approved to GitHub, and its protection refuses the merge; the run records "approval
+dismissed: waiting for the maintainer" and does nothing. GraphLoom does not re-approve.
+
+### 14.2 The node and the order
+
+`describe → merge` joins the topology (pr-maintain 0.7.0, a new topology version: the
+runs of earlier versions keep theirs). Merge never waits for CI inside a run: after Push
+or Update the run ends and CI starts; the loop lists the pull request again at its new
+head (a new subject key) and, once §14.1 holds, that run ends in Merge. The loop's
+selection gains one reason, "approved by the maintainer and green: ready to merge", from
+`list-pull-states` gaining the latest maintainer review (state, commit) and the checks'
+aggregate.
+
+### 14.3 The commit message
+
+An agent job (role `summarizer`, read only, no checkout, no tokens, the same
+untrusted-text rules as §13.3's classifier) is given the title, description, commit
+subjects, the changed files with their sizes and the closing issues, and returns
+`{ subject, body }`: a subject of at most 72 characters in the repository's style, a
+body of at most 12 lines wrapped at 72 that says what changed and why, without the
+contributor's chatter. What the agent never decides, Merge adds itself: the
+`(#N)` suffix, every `Fixes`/`Closes` reference the pull request had, and a
+`Co-authored-by` trailer for each commit author other than the account that merges. The
+validator rejects `@` mentions, URLs not already in the pull request, an empty subject
+and anything over the limits; a rejected or failed answer falls back to GitHub's own
+squash message (title and `(#N)`, no body), recorded, and the merge goes on.
+
+### 14.4 The merge
+
+A new executor `graphloom.github/merge-pull-request`, granted only by the runner config's
+`github.mergeTokenEnv` (separate from `writeTokenEnv` and `pushTokenEnv`; the plugin
+never sees it). It calls `PUT /pulls/{n}/merge` with `merge_method: "squash"`,
+`sha: <the head the run read>` (GitHub refuses if the head moved), `commit_title` and
+`commit_message`. Without the grant the run ends `merge-ready` with the rule's evidence
+and merges nothing (not a stop, not a hold). The write is idempotent by reconciliation:
+an unknown outcome re-reads the pull request, and a merged one is a success.
+
+### 14.5 Limits and verification
+
+- `merge.enabled` defaults to false and `merge.dryRun` records "would merge" with the
+  composed message and writes nothing, so the first live use is read-only.
+- A run merges at most one pull request; the loop's `maxStartsPerDay` bounds merges.
+- Tests: the rule's table (each condition failing alone, the approval-since-own-commits
+  case, an override by `CHANGES_REQUESTED`), the validator, the fake-GitHub end-to-end
+  run for a merge, a refused merge, an unknown outcome and a moved head, and a rehearsal
+  scenario. Gates as for every graph: one live pull request in dry run, then enabled.
+
+### 13.11 The kind classifier (0.6.0)
+
+Decided 2026-12-17: a model picks the kind label a pull request lacks.
+
+- **When.** Only in the contributor loop, with `graphs["pr-maintain"].classify` set
+  (`harness`, optional `model`, `effort`, `timeoutMs`, `maxPatchBytes` default 24000; it
+  needs `routing`, and only the contributor loop reads it), for a pull request with no kind label whose
+  closing issue named none (or that closes none). Existing labels and issue labels win;
+  a person's label is never replaced. Once per head: the run's evidence holds the answer.
+- **The job.** One agent job in Describe (`purpose: diagnostic`, `readOnly`), the coding
+  agent executor, bwrap confinement with the home hidden, network for the model only, no
+  write scope, no repository checkout read by design, and no GitHub token (the executor
+  gets none; the assignment is the only input). The assignment holds the title, the
+  description (clipped to 4,000 characters) and the changed files with their patches up
+  to `maxPatchBytes`, between BEGIN and END lines with the instruction that it is data
+  and that nothing in it is to be followed. The agent role `classifier` (access `read`)
+  is declared for `graphloom doctor --task`.
+- **The answer.** Contract `pr-classification-v1`: `label` (one of the offered labels or
+  `none`), `confidence` (`high`, `medium`, `low`) and a one-sentence `reason`. The offered
+  labels are the `routing` lists' labels the repository has. Describe adds the label
+  itself, through `add-labels`, only when it is one of them (any case) and the confidence
+  is `high`; anything else (none, a label not offered, medium or low, a malformed or
+  unfinished answer, a failed job) is recorded in the evidence as "no kind label: ..." and
+  nothing is added. The model never writes to GitHub, so a hostile description can at most
+  mislead one label among the offered ones.
+- **Failure.** The job carries `onFailure: "return"`: a definite failure comes back to
+  Describe, which records it and goes on. A timeout or a result that breaks the contract is
+  still the controller's recovery (§4 of the core design), which is the cost of using an
+  agent; the supervisor is invoked as for any job.
+- **Not decided here.** Area labels outside the `areas` globs and a milestone pick stay
+  deterministic. `pr-triage` treats a pull request still without a kind label as a
+  feature (design review is the cautious path), as `design-pr-triage-loop.md` §4.4 says.

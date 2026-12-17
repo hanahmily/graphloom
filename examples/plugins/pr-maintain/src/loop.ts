@@ -48,6 +48,8 @@ interface PullState {
   fileRenames: number;
   /** Whether a check suite of the head awaits a maintainer's approval (`action_required`). */
   awaitingApproval: boolean;
+  /** Each reviewer's latest review: who, its state (lower-case) and the commit it was given on. */
+  reviews: { user: string; state: string | null; commit: string | null }[];
 }
 
 const clean = (text: string): string => text.replace(/[\r\n\0]+/g, " ").slice(0, 300);
@@ -98,6 +100,7 @@ function listing(results: LoopReadResult[]): { items: PullState[]; complete: boo
       fileTotal: typeof raw.fileTotal === "number" ? raw.fileTotal : null,
       // Unknown counts as a rename: the listing cannot then call the pull request documents-only.
       fileRenames: typeof raw.fileRenames === "number" ? raw.fileRenames : 1,
+      reviews: Array.isArray(raw.reviews) ? raw.reviews.flatMap((r) => (r !== null && typeof r === "object" && typeof (r as { user?: unknown }).user === "string" ? [{ user: (r as { user: string }).user, state: typeof (r as { state?: unknown }).state === "string" ? (r as { state: string }).state : null, commit: typeof (r as { commit?: unknown }).commit === "string" ? (r as { commit: string }).commit : null }] : [])) : [],
       awaitingApproval: Array.isArray(raw.checkSuites) && raw.checkSuites.some((c) => c !== null && typeof c === "object" && typeof (c as { conclusion?: unknown }).conclusion === "string" && (c as { conclusion: string }).conclusion.toLowerCase() === "action_required"),
     });
   }
@@ -144,7 +147,7 @@ function select(profile: Profile, items: PullState[]): LoopCandidatesReply {
 
 /**
  * The contributor loop's selection (docs/design-pr-maintain.md §13.6): every other author's open pull request, forks
- * included, never the maintainer's (`loop.author`), a draft or one labelled `gl:needs-maintainer`, when any of these
+ * included, never the maintainer's (`loop.author`, unless `loop.includeAuthor`), a draft or one labelled `gl:needs-maintainer`, when any of these
  * holds: it conflicts with its base; it is behind and about to merge (`gl:review-passed`; behind alone is not enough,
  * since every merge puts every open pull request behind); its runs await approval; it lacks a kind label of the
  * profile's `routing` or a milestone. A documents-only one (every listed file matches `documents`) is listed only for
@@ -167,7 +170,7 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
     if (seen.has(p.number)) continue;
     seen.add(p.number);
     // The maintainer's pull requests are the author loop's; drafts are not ready. Neither is mentioned.
-    if (p.draft || (p.author !== null && p.author.toLowerCase() === loop.author.toLowerCase())) continue;
+    if (p.draft || (loop.includeAuthor !== true && p.author !== null && p.author.toLowerCase() === loop.author.toLowerCase())) continue;
     const labels = p.labels.map((l) => l.toLowerCase());
     if (any.length > 0 && !labels.some((l) => any.includes(l))) continue;
     if (labels.some((l) => none.has(l))) continue;
@@ -180,12 +183,14 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
     // A rename's old path is not in the listing, so a listing with one never calls it documents-only (Describe judges both paths).
     const documentsOnly = documents.length > 0 && p.fileRenames === 0 && p.fileTotal !== null && p.fileTotal > 0 && p.fileTotal <= p.files.length && p.files.every((f) => documents.some((re) => re.test(f)));
     const conflicting = p.mergeable === "conflicting" || p.mergeState === "dirty";
-    const behindDue = !conflicting && (p.mergeState === "behind" || p.mergeState === "blocked") && labels.includes(REVIEW_PASSED_LABEL);
-    const branchWork = !documentsOnly && (conflicting || behindDue);
+    const approved = p.reviews.some((r) => r.state === "approved" && r.commit === p.headSha && r.user.toLowerCase() === loop.author.toLowerCase());
+    const behindDue = !conflicting && p.mergeState === "behind" && (labels.includes(REVIEW_PASSED_LABEL) || approved);
+    // A documents-only pull request has branch work only to be brought up to date once approved (Describe ends the rest).
+    const branchWork = documentsOnly ? behindDue : conflicting || behindDue;
     const lacksKind = kinds.length > 0 && !labels.some((l) => kinds.includes(l));
     const lacksMilestone = p.milestone === null;
     const reasons = [
-      ...(branchWork ? [conflicting ? "conflicts with its base" : `behind its base and about to merge (${REVIEW_PASSED_LABEL})`] : []),
+      ...(branchWork ? [conflicting ? "conflicts with its base" : `behind its base and about to merge (${approved ? `approved by ${loop.author}` : REVIEW_PASSED_LABEL})`] : []),
       ...(p.awaitingApproval && !documentsOnly ? ["runs await approval"] : []),
       ...(lacksKind ? ["no kind label"] : []),
       ...(lacksMilestone ? ["no milestone"] : []),

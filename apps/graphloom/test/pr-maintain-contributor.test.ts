@@ -11,6 +11,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import type { JobSpec } from "@graphloom/sdk";
 import { createBuiltinExecutorRunner, type Runner } from "@graphloom/runner";
 import { createController, loadRunState } from "@graphloom/controller";
 import { commandBinding, commandExecutorPackage } from "@graphloom/executor-command";
@@ -29,7 +30,7 @@ afterAll(() => fileScope.dispose());
 const HEAD = "a".repeat(40);
 const CI_WORKFLOW = ".github/workflows/ci.yml";
 
-function profile(ci?: Record<string, unknown>): Record<string, unknown> {
+function profile(ci?: Record<string, unknown>, classify?: Record<string, unknown>): Record<string, unknown> {
   return {
     graphs: {
       "issue-fix": {
@@ -63,6 +64,7 @@ function profile(ci?: Record<string, unknown>): Record<string, unknown> {
         documents: ["docs/design/**"],
         milestone: { default: "0.9.0" },
         ...(ci !== undefined ? { ci } : {}),
+        ...(classify !== undefined ? { classify } : {}),
       },
     },
   };
@@ -79,15 +81,18 @@ interface Case {
   /** The head's workflow runs, and the profile's ci section (§13.7). */
   workflowRuns?: FakeWorkflowRun[];
   ci?: Record<string, unknown>;
+  /** The profile's classify section, and the scripted classifier's answer (or "fail"). */
+  classify?: Record<string, unknown>;
+  classifier?: Record<string, unknown> | "fail";
   /** Files of the base branch (workflow files). */
   baseFiles?: FakeFile[];
 }
 
-async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ report: Awaited<ReturnType<ReturnType<typeof createController>["run"]>>; github: FakeGitHub; runner: Runner }> {
+async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ report: Awaited<ReturnType<ReturnType<typeof createController>["run"]>>; github: FakeGitHub; runner: Runner; agentJobs: JobSpec[] }> {
   const ws = await createTaskWorkspace(scope, {
     graph: "pr-maintain",
     request: `Keep acme/widget#7 at ${HEAD} current.`,
-    config: { name: "profile.json", value: profile(c.ci) },
+    config: { name: "profile.json", value: profile(c.ci, c.classify) },
     files: { "go.mod": "module example.com/widget\n" },
     budgets: { jobs: 32, agentInvocations: 4 },
   });
@@ -108,16 +113,17 @@ async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ r
     github.pullFiles.set(7, (c.files ?? ["server/widget.go"]).map((filename) => ({ filename, additions: 1, deletions: 0 })));
     for (const [method, path, status] of c.refuse ?? []) github.refuseNext(method, path, status);
   }
+  const agentJobs: JobSpec[] = [];
   const runner: Runner = createBuiltinExecutorRunner({
     packages: [
       { manifest: commandExecutorPackage, ...commandBinding({ timeoutMs: 60_000 }) },
       { manifest: githubExecutorPackage, ...githubBinding({ baseUrl: github.baseUrl, token: "write-token", allowWrites: true }) },
       { manifest: githubPushExecutorPackage, ...githubPushBinding({ ...(c.push === false ? {} : { token: "push-token" }), baseUrl: github.baseUrl }) },
     ],
-    fallback: noAgents,
+    fallback: c.classifier === undefined ? noAgents : classifierAgent(c.classifier, agentJobs),
   });
   const report = await createController().run({ taskPath: ws.taskPath, runner, stateRoot: ws.stateRoot, runId: id });
-  return { report, github, runner };
+  return { report, github, runner, agentJobs };
 }
 
 /** The contributor loop runs no agent: any job that reaches here fails the test's run. */
@@ -129,6 +135,21 @@ const noAgents: Runner = {
     return { status: "failed", summary: `no agent in the contributor loop, got ${job.kind} ${job.executor?.id ?? ""}`, runId: ctx.runId, operationId: ctx.operationId, generation: ctx.generation };
   },
 };
+
+/** The scripted classifier: declared as the coding agent, it answers every job with `answer`, or fails definitely. */
+function classifierAgent(answer: Record<string, unknown> | "fail", jobs: JobSpec[]): Runner {
+  return {
+    async describeExecutors() {
+      return [{ id: "graphloom.coding-agent/run", digest: "scripted", source: "in-process", isolation: "in-process", builtin: false }];
+    },
+    async runJob(job, ctx) {
+      jobs.push(job);
+      const base = { runId: ctx.runId, operationId: ctx.operationId, generation: ctx.generation };
+      if (answer === "fail") return { status: "failed", summary: "the harness refused to start", effects: "none", ...base };
+      return { status: "ok", summary: "classified", ...base, evidence: [{ kind: "other", payload: { codingAgent: { harness: "claude-code", status: "completed", output: answer } } }] };
+    },
+  };
+}
 
 const writes = (g: FakeGitHub) => g.requests.filter((r) => r.method !== "GET" && r.path !== "/graphql");
 const pr = (g: FakeGitHub) => g.pulls[0]!;
@@ -307,6 +328,29 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(comments(github)[0]!.body).toContain("does not allow edits from maintainers");
     const state = await loadRunState(report.stateDir);
     expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "hold"]);
+  }, 120_000);
+
+  it("classifies a pull request that closes no issue: the scripted classifier's high-confidence kind label is added, read only and confined", async () => {
+    const { report, github, agentJobs } = await run("prc-classify", {
+      classify: { harness: "claude-code", model: "haiku" },
+      pull: { body: "Copies the value before projecting it.", title: "fix(widget): do not mutate the shared value" },
+      classifier: { label: "bug", confidence: "high", reason: "it corrects a mutation" },
+    });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(agentJobs).toHaveLength(1);
+    expect(agentJobs[0]).toMatchObject({ kind: "agent", readOnly: true, resultSchema: "pr-classification-v1", confinement: { kind: "bwrap", mask: [], binds: [] }, input: { harness: "claude-code", harnessOptions: { model: "haiku" } } });
+    expect(pr(github).labels).toContain("bug");
+  }, 120_000);
+
+  it("a failed classifier adds nothing, and the run still succeeds", async () => {
+    const { report, github, agentJobs } = await run("prc-classify-fails", {
+      classify: { harness: "claude-code" },
+      pull: { body: "x", title: "fix: x" },
+      classifier: "fail",
+    });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(agentJobs).toHaveLength(1);
+    expect(pr(github).labels ?? []).not.toContain("bug");
   }, 120_000);
 
   it("leaves the maintainer's own pull request alone: not-listed at Inspect", async () => {

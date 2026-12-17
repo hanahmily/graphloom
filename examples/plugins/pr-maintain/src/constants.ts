@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "pr-maintain";
-export const GRAPH_VERSION = "0.5.0";
+export const GRAPH_VERSION = "0.6.1";
 export const PRIVATE_STATE_SCHEMA = "pr-maintain-private-v1";
 
 /**
@@ -35,6 +35,7 @@ export const PUSH_BRANCH: ExecutorPin = { id: "graphloom.github/push-branch", ve
 export const UPDATE_PULL_BRANCH: ExecutorPin = { id: "graphloom.github/update-pull-branch", version: "1" };
 export const LIST_LABELS: ExecutorPin = { id: "graphloom.github/list-labels", version: "1" };
 export const LIST_PULL_FILES: ExecutorPin = { id: "graphloom.github/list-pull-files", version: "1" };
+export const LIST_PULL_REVIEWS: ExecutorPin = { id: "graphloom.github/list-pull-reviews", version: "1" };
 export const GET_ISSUE: ExecutorPin = { id: "graphloom.github/get-issue", version: "1" };
 export const LIST_MILESTONES: ExecutorPin = { id: "graphloom.github/list-milestones", version: "1" };
 export const LIST_WORKFLOW_RUNS: ExecutorPin = { id: "graphloom.github/list-workflow-runs", version: "1" };

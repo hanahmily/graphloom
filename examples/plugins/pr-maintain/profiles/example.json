@@ -134,6 +134,10 @@
         "trustedWorkflows": [
           ".github/workflows/ci.yml"
         ]
+      },
+      "classify": {
+        "harness": "claude-code",
+        "model": "haiku"
       }
     }
   }

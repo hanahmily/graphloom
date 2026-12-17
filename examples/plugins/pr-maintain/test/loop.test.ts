@@ -87,7 +87,7 @@ describe("the contributor loop's selection (holds: label)", () => {
       pull(10, { ...ok, labels: [], mergeable: "conflicting", mergeState: "dirty", files: ["docs/design/x.md"], fileTotal: 1, fileRenames: 0 }),
       // A rename into the documents: its old path is unknown here, so it is not documents-only and its conflict is branch work.
       pull(12, { ...ok, mergeable: "conflicting", mergeState: "dirty", files: ["docs/design/y.md"], fileTotal: 1, fileRenames: 1 }),
-      pull(11, { ...ok, mergeState: "blocked", labels: ["gl:review-passed", "enhancement"] }),
+      pull(11, { ...ok, mergeState: "behind", labels: ["gl:review-passed", "enhancement"] }),
     ]));
     expect(validateLoopReply(reply, { maxReadsPerRound: 8, maxCandidates: 500 })).toBeTruthy();
     expect(reply).toEqual({
@@ -107,6 +107,32 @@ describe("the contributor loop's selection (holds: label)", () => {
         { key: key(9), reason: "held for the maintainer (gl:needs-maintainer): listed again once the label is removed" },
       ],
     });
+  });
+
+  it("a behind pull request is due once the maintainer's approval is on its head; a stale one, someone else's, or a request for changes is not", () => {
+    const behind = { ...ok, mergeState: "behind", labels: ["bug"] };
+    const review = (user: string, state: string, commit: string) => ({ reviews: [{ user, state, commit }] });
+    const reply = loopCandidates(round1(profile, [
+      pull(1, { ...behind, ...review("maintainer", "approved", sha("1")) }),
+      pull(2, { ...behind, ...review("maintainer", "approved", sha("9")) }),
+      pull(3, { ...behind, ...review("someone", "approved", sha("3")) }),
+      pull(4, { ...behind, ...review("maintainer", "changes_requested", sha("4")) }),
+      pull(5, { ...behind, files: ["docs/design/x.md"], fileTotal: 1, fileRenames: 0, ...review("maintainer", "approved", sha("5")) }),
+      pull(6, { ...behind, files: ["docs/design/x.md"], fileTotal: 1, fileRenames: 0 }),
+      // Blocked (checks pending or awaiting approval) is not behind: an update would find nothing to do.
+      pull(7, { ...behind, mergeState: "blocked", ...review("maintainer", "approved", sha("7")) }),
+    ]));
+    expect(reply).toMatchObject({ candidates: [{ key: key(1, "b") }, { key: key(5, "b") }] });
+    expect((reply as { skipped: { key: string }[] }).skipped.map((s) => s.key)).toEqual([key(2), key(3), key(4), key(6), key(7)]);
+  });
+
+  it("lists the maintainer's pull requests like everybody else's with loop.includeAuthor", () => {
+    const all = profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] } });
+    const reply = loopCandidates(round1(all, [
+      pull(7, { ...ok, author: "maintainer", mergeable: "conflicting", mergeState: "dirty" }),
+      pull(8, { ...ok, author: "maintainer", draft: true, milestone: null }),
+    ]));
+    expect(reply).toEqual({ candidates: [{ key: key(7, "b"), taskArgs: [`acme/widget#7 at ${sha("7")}`] }] });
   });
 
   it("the author loop's listing is unchanged by the contributor fields", () => {
