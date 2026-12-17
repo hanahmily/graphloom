@@ -99,7 +99,7 @@ export function branchState(p: PullSnapshot): { conflict: boolean; behind: boole
 // ---------------------------------------------------------------------------
 // Describe
 
-export type Route = "end" | "hold" | "update" | "approve" | "integrate";
+export type Route = "end" | "hold" | "update" | "approve" | "integrate" | "merge";
 
 export interface DescribeChoice {
   /** What was chosen (a label, a milestone) or left alone, and by which rule. */
@@ -293,7 +293,9 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   const early = branchState(p);
   let approvedByMaintainer = false;
   const maintainer = m.loop?.author;
-  if (!early.conflict && early.behind && !has(p.labels, REVIEW_PASSED_LABEL) && maintainer !== undefined) {
+  // The same read serves Merge (§14): a clean pull request, with merging configured, is merge-ready only if approved.
+  const mergeCandidate = m.merge !== undefined && !early.conflict && p.mergeableState === "clean";
+  if (!early.conflict && ((early.behind && !has(p.labels, REVIEW_PASSED_LABEL)) || mergeCandidate) && maintainer !== undefined) {
     const reviewsRead = latest(evidence, LIST_PULL_REVIEWS.id, DESCRIBE_STAGE, stale);
     if (reviewsRead === undefined) return read(LIST_PULL_REVIEWS.id, { number: p.number, perPage: 100, maxPages: 1 }, `read the reviews of pull request #${p.number}: is its head approved by ${maintainer}?`);
     refs.push(reviewsRead.record.ref);
@@ -323,8 +325,11 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   const state = branchState(p);
   let route: Route;
   let hold: HoldReason | undefined;
+  // A clean, approved pull request goes to Merge when the profile configures it (§14: whoever wrote it, documents included).
+  const mergeable = mergeCandidate && approvedByMaintainer;
   // A documents-only pull request ends here, unless it is behind, clean and approved: that one is brought up to date too.
-  if (documentsOnly && !(!state.conflict && state.behind && (has(p.labels, REVIEW_PASSED_LABEL) || approvedByMaintainer))) route = "end";
+  if (mergeable) route = "merge";
+  else if (documentsOnly && !(!state.conflict && state.behind && (has(p.labels, REVIEW_PASSED_LABEL) || approvedByMaintainer))) route = "end";
   else if (state.conflict) {
     // A conflict that may be the changelog's alone goes to Integrate (docs/design-pr-maintain.md §13.5): the profile names
     // a changelog, the pull request changes it (its whole file list read), and its head is a branch of this repository,
@@ -343,7 +348,7 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
     }
   } else if (state.behind && (has(p.labels, REVIEW_PASSED_LABEL) || approvedByMaintainer)) route = "update";
   else route = "approve";
-  const where = route === "end" ? "documents-only: nothing else to do" : route === "hold" ? "it conflicts with its base: hold" : route === "integrate" ? `it conflicts with its base and changes the changelog ${profile.fix.changelog!.path}: on to Integrate, which merges a changelog-only conflict` : route === "update" ? `behind ${p.baseRef} and about to merge (${approvedByMaintainer ? `approved by ${maintainer}` : REVIEW_PASSED_LABEL}): update its branch` : "no branch work due: on to Approve";
+  const where = route === "end" ? "documents-only: nothing else to do" : route === "hold" ? "it conflicts with its base: hold" : route === "integrate" ? `it conflicts with its base and changes the changelog ${profile.fix.changelog!.path}: on to Integrate, which merges a changelog-only conflict` : route === "merge" ? `clean and approved by ${maintainer}: on to Merge` : route === "update" ? `behind ${p.baseRef} and about to merge (${approvedByMaintainer ? `approved by ${maintainer}` : REVIEW_PASSED_LABEL}): update its branch` : "no branch work due: on to Approve";
   return {
     kind: "done",
     documentsOnly,

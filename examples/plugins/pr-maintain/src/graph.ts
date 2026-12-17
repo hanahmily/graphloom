@@ -33,6 +33,8 @@ import {
 } from "@graphloom/sdk";
 import { agentRuns } from "./kit/evidence.js";
 import { CLASSIFY_CONTRACT, CLASSIFY_SCHEMA } from "./classify.js";
+import { COMMIT_MESSAGE_CONTRACT, COMMIT_MESSAGE_SCHEMA } from "./commitmsg.js";
+import { merging, type SummarizeRequest } from "./merge.js";
 import { incomingLines, INTEGRATION_QUESTION, parseResolution, RESOLUTION_CONTRACT, RESOLUTION_SCHEMA, resolutionAssignment, sourceName } from "./kit/integration.js";
 import {
   APPROVE_STAGE,
@@ -48,6 +50,8 @@ import {
   HOLD_STAGE,
   INSPECT_STAGE,
   INTEGRATE_STAGE,
+  MERGE_PULL_REQUEST,
+  MERGE_STAGE,
   MAX_CONFLICTS,
   MAX_PUSH_ATTEMPTS,
   MAX_RESOLUTIONS,
@@ -61,6 +65,7 @@ import {
   REQUIREMENT_HELD,
   REQUIREMENT_INSPECTED,
   REQUIREMENT_INTEGRATED,
+  REQUIREMENT_MERGED,
   REQUIREMENT_PUSHED,
   REQUIREMENT_UPDATED,
   UPDATE_PULL_BRANCH,
@@ -128,6 +133,11 @@ export function definitionFor(profile: Profile): GraphDefinition {
       evidenceSchema: "github-write-v1",
     },
     {
+      id: REQUIREMENT_MERGED,
+      statement: "Pull request merge (docs/design-pr-maintain.md §14): read again at Merge time, the pull request is open, not a draft, at the head Describe judged, carries none of the profile's merge.blockLabels, GitHub calls it clean, its latest review by the maintainer is an approval given on that head, and every check suite of the head completed and passed. Then, when merging is enabled and the runner grants it (graphloom.github/merge-pull-request on github.mergeTokenEnv), it was squash-merged at that head with a message composed from the summarizer's checked subject and body plus the closing references and co-author trailers the graph adds (the pull request's own title when the summarizer's answer is not used); under merge.dryRun the message was composed and nothing written; without the switch or the grant the run records it is merge-ready. A condition that does not hold is recorded, and nothing is merged.",
+      evidenceSchema: "github-write-v1",
+    },
+    {
       id: REQUIREMENT_HELD,
       statement: `The pull request carries ${HOLD_LABEL} and one comment for this head naming why the graph cannot go on.`,
       evidenceSchema: "github-write-v1",
@@ -142,6 +152,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { name: INSPECT_CONTRACT, schema: { type: "object" }, evidenceKind: "other" },
       { name: RESOLUTION_CONTRACT, schema: JSON.parse(RESOLUTION_SCHEMA) as Record<string, unknown>, evidenceKind: "other" },
       { name: CLASSIFY_CONTRACT, schema: JSON.parse(CLASSIFY_SCHEMA) as Record<string, unknown>, evidenceKind: "other" },
+      { name: COMMIT_MESSAGE_CONTRACT, schema: JSON.parse(COMMIT_MESSAGE_SCHEMA) as Record<string, unknown>, evidenceKind: "other" },
     ],
     // The whole cut of docs/design-pr-maintain.md §13.2, the same for both loops and every later slice, so a run is
     // never stranded by a topology change.
@@ -153,6 +164,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { id: PUSH_STAGE, name: "Push", requirementIds: [REQUIREMENT_PUSHED] },
       { id: UPDATE_STAGE, name: "Update", requirementIds: [REQUIREMENT_UPDATED] },
       { id: APPROVE_STAGE, name: "Approve", requirementIds: [REQUIREMENT_APPROVED] },
+      { id: MERGE_STAGE, name: "Merge", requirementIds: [REQUIREMENT_MERGED] },
       { id: HOLD_STAGE, name: "Hold", requirementIds: [REQUIREMENT_HELD] },
     ],
     edges: [
@@ -160,6 +172,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { from: DESCRIBE_STAGE, to: INTEGRATE_STAGE },
       { from: DESCRIBE_STAGE, to: UPDATE_STAGE },
       { from: DESCRIBE_STAGE, to: APPROVE_STAGE },
+      { from: DESCRIBE_STAGE, to: MERGE_STAGE },
       { from: DESCRIBE_STAGE, to: HOLD_STAGE },
       { from: INTEGRATE_STAGE, to: CHECK_STAGE },
       { from: INTEGRATE_STAGE, to: PUSH_STAGE },
@@ -172,7 +185,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     ],
     start: INSPECT_STAGE,
     // Inspect ends a run with nothing to do; Describe a documents-only one; Push, Update and Approve one whose work is done; Hold one held for the maintainer.
-    terminal: [INSPECT_STAGE, DESCRIBE_STAGE, PUSH_STAGE, UPDATE_STAGE, APPROVE_STAGE, HOLD_STAGE],
+    terminal: [INSPECT_STAGE, DESCRIBE_STAGE, PUSH_STAGE, UPDATE_STAGE, APPROVE_STAGE, MERGE_STAGE, HOLD_STAGE],
     requirements,
     defaultValidators: [
       { requirementId: REQUIREMENT_INSPECTED, validatorId: "pr-inspected", version: "1" },
@@ -182,6 +195,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { requirementId: REQUIREMENT_PUSHED, validatorId: "pr-pushed", version: "1" },
       { requirementId: REQUIREMENT_UPDATED, validatorId: "pr-updated", version: "1" },
       { requirementId: REQUIREMENT_APPROVED, validatorId: "pr-approved", version: "1" },
+      { requirementId: REQUIREMENT_MERGED, validatorId: "pr-merged", version: "1" },
       { requirementId: REQUIREMENT_HELD, validatorId: "pr-held", version: "1" },
     ],
     // The author loop: the issue-fix profile's environment (its checks and preparation), as every checkout of the rebased
@@ -195,6 +209,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     agentRoles: [
       { role: "implementer", harness: fix.roles.implementer, access: "write", setting: "harnesses.implementer" },
       ...(contributor && profile.maintain.classify !== undefined ? [{ role: "classifier", harness: profile.maintain.classify.harness, access: "read" as const, setting: 'graphs["pr-maintain"].classify.harness' }] : []),
+      ...(contributor && profile.maintain.merge?.summarizer !== undefined ? [{ role: "summarizer", harness: profile.maintain.merge.summarizer.harness, access: "read" as const, setting: 'graphs["pr-maintain"].merge.summarizer.harness' }] : []),
     ],
     supervisor: structuredClone(fix.supervisorPreference),
   };
@@ -555,7 +570,7 @@ function sendJob(view: RunView, job: NextJob): GraphDecision {
  * Describe's classifier: a read-only agent job with no GitHub token, in a confined sandbox (home hidden, no write scope),
  * which reads the assignment only. A definite failure comes back to Describe (`onFailure: "return"`), which records it and goes on.
  */
-function classifyJob(view: RunView, r: ClassifyRequest): GraphDecision {
+function classifyJob(view: RunView, r: ClassifyRequest, contract: string = CLASSIFY_CONTRACT, instruction = "Choose the pull request's kind label"): GraphDecision {
   return send(
     view,
     {
@@ -563,8 +578,8 @@ function classifyJob(view: RunView, r: ClassifyRequest): GraphDecision {
       kind: "agent",
       purpose: "diagnostic",
       readOnly: true,
-      instruction: "Choose the pull request's kind label",
-      resultSchema: CLASSIFY_CONTRACT,
+      instruction,
+      resultSchema: contract,
       executor: CODING_AGENT,
       input: { assignment: r.assignment, harness: r.harness, ...(r.harnessOptions !== undefined ? { harnessOptions: r.harnessOptions } : {}) },
       confinement: { kind: "bwrap", network: true, mask: [], binds: [] },
@@ -620,6 +635,18 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
       if (held !== undefined) return hold(ctx, pull, held, told);
       if (pushed.kind !== "done") return supervise({ reason: "Push is accepted, but its evidence no longer shows the push" }, "escalate a Push that does not read back");
       return complete(pushed.outcome === "pushed" ? OUTCOME.pushed : OUTCOME.superseded, told(`${pushed.reason}; rebased onto ${pull.baseRef}, its changelog's conflict merged deterministically${state.changelog !== undefined ? ` (${state.changelog})` : ""}`), [pushed.result.record.ref]);
+    }
+    case "merge": {
+      // Merge (docs/design-pr-maintain.md §14): every condition read again, the message composed, the squash merge bound to the head.
+      const state = merging(view.evidence, pull, profile, staleUnless(MERGE_STAGE), executorGranted(view, MERGE_PULL_REQUEST.id) !== false);
+      if (!accepted(view, MERGE_STAGE)) {
+        if (state.kind === "job") return sendJob(view, state.job);
+        if (state.kind === "summarize") return classifyJob(view, state.request satisfies SummarizeRequest, COMMIT_MESSAGE_CONTRACT, "Write the squash commit's subject and body");
+        if (state.kind === "failed") return stop({ reason: "merge outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the pull request first, so a merge that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: a merge's outcome is unknown");
+        return validate({ stageId: MERGE_STAGE }, `validate Merge: ${state.reason}`);
+      }
+      if (state.kind === "done") return complete(state.outcome === "merged" ? OUTCOME.merged : state.outcome === "merge-ready" ? OUTCOME.mergeReady : state.outcome === "merge-dry-run" ? OUTCOME.mergeDryRun : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.mergeWaiting, told(state.reason), state.refs);
+      return supervise({ reason: "Merge is accepted, but its evidence no longer reads back" }, "escalate a Merge that does not read back");
     }
     case "approve": {
       // The trust policy (docs/design-pr-maintain.md §13.7): approve the head's waiting runs only when every condition

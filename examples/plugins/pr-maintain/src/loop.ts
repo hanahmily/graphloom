@@ -48,6 +48,8 @@ interface PullState {
   fileRenames: number;
   /** Whether a check suite of the head awaits a maintainer's approval (`action_required`). */
   awaitingApproval: boolean;
+  /** Whether the head has check suites and every one completed passing (success, neutral or skipped). */
+  suitesPassed: boolean;
   /** Each reviewer's latest review: who, its state (lower-case) and the commit it was given on. */
   reviews: { user: string; state: string | null; commit: string | null }[];
 }
@@ -101,6 +103,7 @@ function listing(results: LoopReadResult[]): { items: PullState[]; complete: boo
       // Unknown counts as a rename: the listing cannot then call the pull request documents-only.
       fileRenames: typeof raw.fileRenames === "number" ? raw.fileRenames : 1,
       reviews: Array.isArray(raw.reviews) ? raw.reviews.flatMap((r) => (r !== null && typeof r === "object" && typeof (r as { user?: unknown }).user === "string" ? [{ user: (r as { user: string }).user, state: typeof (r as { state?: unknown }).state === "string" ? (r as { state: string }).state : null, commit: typeof (r as { commit?: unknown }).commit === "string" ? (r as { commit: string }).commit : null }] : [])) : [],
+      suitesPassed: Array.isArray(raw.checkSuites) && raw.checkSuites.length > 0 && raw.checkSuites.every((c) => c !== null && typeof c === "object" && (c as { status?: unknown }).status === "completed" && ["success", "neutral", "skipped"].includes(String((c as { conclusion?: unknown }).conclusion))),
       awaitingApproval: Array.isArray(raw.checkSuites) && raw.checkSuites.some((c) => c !== null && typeof c === "object" && typeof (c as { conclusion?: unknown }).conclusion === "string" && (c as { conclusion: string }).conclusion.toLowerCase() === "action_required"),
     });
   }
@@ -187,16 +190,20 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
     const behindDue = !conflicting && p.mergeState === "behind" && (labels.includes(REVIEW_PASSED_LABEL) || approved);
     // A documents-only pull request has branch work only to be brought up to date once approved (Describe ends the rest).
     const branchWork = documentsOnly ? behindDue : conflicting || behindDue;
+    // Merge-ready (§14): approved by the maintainer on this head, GitHub says clean, every check passed.
+    const mergeReady = m.merge !== undefined && !conflicting && p.mergeState === "clean" && approved && p.suitesPassed;
     const lacksKind = kinds.length > 0 && !labels.some((l) => kinds.includes(l));
     const lacksMilestone = p.milestone === null;
     const reasons = [
+      ...(mergeReady ? [`approved by ${loop.author}, clean and every check passed: ready to merge`] : []),
       ...(branchWork ? [conflicting ? "conflicts with its base" : `behind its base and about to merge (${approved ? `approved by ${loop.author}` : REVIEW_PASSED_LABEL})`] : []),
       ...(p.awaitingApproval && !documentsOnly ? ["runs await approval"] : []),
       ...(lacksKind ? ["no kind label"] : []),
       ...(lacksMilestone ? ["no milestone"] : []),
     ];
     if (reasons.length === 0) { skip(head, documentsOnly ? "documents-only and described" : "nothing to prepare: labelled, with a milestone, no branch work due and no run awaiting approval"); continue; }
-    const key = branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}` : head;
+    // Merge work is its own subject: the head's earlier run (Describe, Approve) must not stand for it.
+    const key = mergeReady ? `${head}-merge` : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}` : head;
     if (candidates.length < MAX_CANDIDATES) candidates.push({ key, taskArgs: [`${ref} at ${p.headSha}`] });
   }
   return skipped.length > 0 ? { candidates, skipped } : { candidates };

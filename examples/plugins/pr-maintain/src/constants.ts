@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "pr-maintain";
-export const GRAPH_VERSION = "0.6.1";
+export const GRAPH_VERSION = "0.7.0";
 export const PRIVATE_STATE_SCHEMA = "pr-maintain-private-v1";
 
 /**
@@ -18,6 +18,7 @@ export const CHECK_STAGE = "check";
 export const PUSH_STAGE = "push";
 export const UPDATE_STAGE = "update";
 export const APPROVE_STAGE = "approve";
+export const MERGE_STAGE = "merge";
 export const HOLD_STAGE = "hold";
 
 export const REQUIREMENT_INSPECTED = "inspected";
@@ -27,6 +28,7 @@ export const REQUIREMENT_CHECKED = "checked";
 export const REQUIREMENT_PUSHED = "pushed";
 export const REQUIREMENT_UPDATED = "updated";
 export const REQUIREMENT_APPROVED = "approved";
+export const REQUIREMENT_MERGED = "merged";
 export const REQUIREMENT_HELD = "held";
 
 export const CODING_AGENT: ExecutorPin = { id: "graphloom.coding-agent/run", version: "1" };
@@ -36,6 +38,9 @@ export const UPDATE_PULL_BRANCH: ExecutorPin = { id: "graphloom.github/update-pu
 export const LIST_LABELS: ExecutorPin = { id: "graphloom.github/list-labels", version: "1" };
 export const LIST_PULL_FILES: ExecutorPin = { id: "graphloom.github/list-pull-files", version: "1" };
 export const LIST_PULL_REVIEWS: ExecutorPin = { id: "graphloom.github/list-pull-reviews", version: "1" };
+export const LIST_PULL_COMMITS: ExecutorPin = { id: "graphloom.github/list-pull-commits", version: "1" };
+export const LIST_CHECK_SUITES: ExecutorPin = { id: "graphloom.github/list-check-suites", version: "1" };
+export const MERGE_PULL_REQUEST: ExecutorPin = { id: "graphloom.github/merge-pull-request", version: "1" };
 export const GET_ISSUE: ExecutorPin = { id: "graphloom.github/get-issue", version: "1" };
 export const LIST_MILESTONES: ExecutorPin = { id: "graphloom.github/list-milestones", version: "1" };
 export const LIST_WORKFLOW_RUNS: ExecutorPin = { id: "graphloom.github/list-workflow-runs", version: "1" };
@@ -84,6 +89,10 @@ export const OUTCOME = {
   approved: "approved",
   nothingToApprove: "nothing-to-approve",
   held: "held",
+  merged: "merged",
+  mergeReady: "merge-ready",
+  mergeWaiting: "merge-waiting",
+  mergeDryRun: "merge-dry-run",
 } as const;
 
 /** Moves of the base in one run (issue-fix's Integrate has the same bound). */

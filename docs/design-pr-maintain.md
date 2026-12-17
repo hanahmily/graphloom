@@ -30,7 +30,7 @@ conflicts with its base branch, the graph:
 The run stops for the operator in three cases only: a conflict it cannot resolve
 (the formal question `integration-conflict`), a failing check (a final stop with
 the evidence), and a push it may not make (pushing not enabled, or the push was
-refused). It never merges, until the Merge node of §14 is built (decided 2026-12-17, not yet built); then
+refused). It merges only through the Merge node of §14 (0.7.0, off unless the profile's `merge.enabled`), and
 only a pull request the maintainer approved, under that section's rules. A pull request
 that is already up to date costs one read, one fetch and one local comparison.
 
@@ -902,6 +902,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.0 (built) | `refresh_base { ref }` (any `refs/…` of the base's remote into a controller-owned tracking ref, read only, no pull-request notion; core design §21) and fork heads in the contributor loop: the changelog-only conflict of a fork is merged and pushed to the fork's branch. The author loop still skips a fork's head, which it never lists in practice (§13.10) |
 | 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
+| 0.7.0 (built) | The Merge node (§14): `merge` route, `merging()` re-reads the pull request, the maintainer's reviews and the head's check suites, the optional summarizer agent (`pr-commit-message-v1`), and `graphloom.github/merge-pull-request` (executor-github 0.9.0, granted only by `github.mergeTokenEnv`). Profile `merge { enabled, dryRun, blockLabels, summarizer }`; a merge-ready pull request's subject key is `…@<head12>-merge`. Without `enabled` it ends `merge-ready`; with `dryRun` it composes the message and writes nothing |
 | 0.6.1 (built) | Only GitHub's `behind` state is branch work due: `blocked` (checks pending or awaiting approval) is not behind, so an approved pull request whose CI awaits approval goes to Approve instead of an update that finds nothing to do (found by running 0.5.2 on #1540) |
 | 0.6.0 (built) | Describe's kind classifier (§13.11): a read-only agent job, off unless the profile has `classify`. Area fallback and the milestone pick stay later |
 | 0.4.0 (built) | Approve with the trust policy (§13.7): `list-workflow-runs`, `approve-workflow-run`, `list-commits` (executor-github 0.7.0), the profile's `ci` section and the workflow-file reader |
@@ -1016,7 +1017,7 @@ by the core. The record carries `ref` where a branch refresh carries `branch`.
   request was read at before Integrate (a branch fetch is not either): `pr-apply`
   names the head by its commit, and the lease on the push is what stops a moved head.
 
-## 14. Merge (decided 2026-12-17, designed, not built)
+## 14. Merge (decided 2026-12-17, built in 0.7.0)
 
 The maintainer's decision: a pull request the maintainer approved, whose CI is green on its
 current head, is merged by GraphLoom, whoever wrote it and whether or not GraphLoom

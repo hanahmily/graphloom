@@ -337,6 +337,18 @@ describe("configured CLI runner", () => {
     // The push token grants no other write.
     expect(grant(pushDescribed)).toMatchObject({ effectGranted: false });
     expect(JSON.stringify(pushDescribed)).not.toContain("pu5h");
+
+    // The merge executor is its own package on its own token: no other token grants it, and its token grants nothing else.
+    const merge = (list: typeof described) => list.find((e) => e.id === "graphloom.github/merge-pull-request");
+    expect(merge(described)).toMatchObject({ effect: "write", effectGranted: false });
+    expect(merge(await writable.describeExecutors!())).toMatchObject({ effectGranted: false });
+    expect(merge(pushDescribed)).toMatchObject({ effectGranted: false });
+    const merging = createCliRunner(parseRunnerConfig({ ...base, github: { tokenEnv: "GL_TEST_GITHUB_TOKEN", mergeTokenEnv: "GL_TEST_GITHUB_MERGE" } }), { GL_TEST_GITHUB_TOKEN: "t0ken", GL_TEST_GITHUB_MERGE: "m3rge" });
+    const mergeDescribed = await merging.describeExecutors!();
+    expect(merge(mergeDescribed)).toMatchObject({ effect: "write", effectGranted: true });
+    expect(grant(mergeDescribed)).toMatchObject({ effectGranted: false });
+    expect(push(mergeDescribed)).toMatchObject({ effectGranted: false });
+    expect(JSON.stringify(mergeDescribed)).not.toContain("m3rge");
   });
 
   it("tells command jobs where the enabled harnesses' agents and logins are", async () => {

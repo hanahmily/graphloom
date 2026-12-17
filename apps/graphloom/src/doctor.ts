@@ -248,6 +248,15 @@ function configurationChecks(d: Discovery): DoctorCheck[] {
     );
   }
 
+  const mergeTokenEnv = r.config?.github?.mergeTokenEnv;
+  if (mergeTokenEnv !== undefined) {
+    checks.push(
+      d.env[mergeTokenEnv]
+        ? check("configuration", "github merge token", "pass", `${mergeTokenEnv} is set: graphs may squash-merge a pull request (pr-maintain merges one the maintainer approved)`)
+        : check("configuration", "github merge token", "warn", `github.mergeTokenEnv names ${mergeTokenEnv}, which is not set: a graph that merges ends "merge-ready" without merging`, `export ${mergeTokenEnv}=<token>   (a token with "Pull requests: read and write" and "Contents: read and write" on the repositories whose pull requests it merges)`),
+    );
+  }
+
   for (const l of d.sessionLaunchers ?? []) {
     const name = `session launcher ${l.harness}`;
     const where = l.setup.source === "environment" ? SESSION_LAUNCHER_ENV[l.harness] : `${l.harness === "claude-code" ? "claude" : "codex"}.sessionLauncher`;
