@@ -35,7 +35,7 @@ const approved = reviews({ user: "maintainer", state: "APPROVED", commitId: HEAD
 const suites = (...items: Array<{ status: string; conclusion: string | null }>) => job("graphloom.github/list-check-suites", "merge", { items, page: { complete: true } });
 const green = suites({ status: "completed", conclusion: "success" }, { status: "completed", conclusion: "skipped" });
 const labels = job("graphloom.github/list-labels", "describe", { items: ["bug", "gl:review-passed"].map((name) => ({ name })), page: { complete: true } });
-const commits = job("graphloom.github/list-pull-commits", "merge", { items: [{ message: "fix: x\n\nbody", author: "contributor", authorName: "C" }, { message: "fix: y", author: "helper", authorName: "Help Er" }], page: { complete: true } });
+const commits = job("graphloom.github/list-pull-commits", "merge", { items: [{ message: "fix: x\n\nbody", author: "contributor", authorName: "C" }, { message: "fix: y", author: "helper", authorName: "Help Er" }, { message: "Merge branch main", author: "maintainer", authorName: "Gao Hongtao" }], page: { complete: true } });
 const labelled = job("graphloom.github/add-labels", "merge", { outcome: "updated" });
 function summarized(output: unknown, status = "completed", failure?: string): EvidenceRecord[] {
   const operationId = `op-${++seq}`;
@@ -158,6 +158,8 @@ describe("the commit message pieces", () => {
   it("closing references, co-authors and the (#N) suffix", () => {
     expect(closingLines(["acme/widget#3", "other/repo#4"], "acme", "widget")).toEqual(["Fixes #3", "Fixes other/repo#4"]);
     expect(coAuthorLines([{ login: "contributor", name: "C" }, { login: "helper", name: "H" }, { login: "Helper", name: "again" }, { login: null, name: "bot" }, { login: "bad login", name: "x" }], "Contributor")).toEqual(["Co-authored-by: H <helper@users.noreply.github.com>"]);
+    // The maintainer's account authors GraphLoom's own branch updates: never a co-author.
+    expect(coAuthorLines([{ login: "Maintainer", name: "M" }, { login: "helper", name: "H" }], "contributor", "maintainer")).toEqual(["Co-authored-by: H <helper@users.noreply.github.com>"]);
     expect(composeCommit({ subject: "fix: x (#7)", body: "" }, source, 7, [])).toEqual({ title: "fix: x (#7)", message: "" });
     expect(composeCommit(undefined, { title: "A title\nwith breaks", body: "" }, 7, ["Fixes #3"])).toEqual({ title: "A title with breaks (#7)", message: "Fixes #3" });
   });

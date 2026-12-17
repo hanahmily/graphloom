@@ -70,9 +70,12 @@ export function closingLines(closes: readonly string[], owner: string, repo: str
   return closes.map((c) => `Fixes ${c.toLowerCase().startsWith(own) ? `#${c.slice(own.length)}` : c}`);
 }
 
-/** `Co-authored-by` for each commit author other than the pull request's own author, once each. */
-export function coAuthorLines(commits: readonly CommitAuthor[], prAuthor: string | null): string[] {
-  const seen = new Set<string>(prAuthor !== null ? [prAuthor.toLowerCase()] : []);
+/**
+ * `Co-authored-by` for each commit author other than the pull request's own author and the `excluded` logins (the
+ * maintainer, whose account GraphLoom's own branch updates are authored by), once each.
+ */
+export function coAuthorLines(commits: readonly CommitAuthor[], prAuthor: string | null, ...excluded: Array<string | null | undefined>): string[] {
+  const seen = new Set<string>([prAuthor, ...excluded].filter((l): l is string => typeof l === "string").map((l) => l.toLowerCase()));
   const out: string[] = [];
   for (const c of commits) {
     if (c.login === null || seen.has(c.login.toLowerCase()) || !/^[A-Za-z0-9-]{1,39}$/.test(c.login)) continue;

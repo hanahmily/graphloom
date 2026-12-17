@@ -145,7 +145,7 @@ export function merging(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
     if ("problem" in answer) note = `the summarizer's answer was not used (${clipped(answer.problem, 200)}): the pull request's own title is the subject`;
     else { text = answer; note = "the summarizer wrote the subject and body"; }
   }
-  const trailers = [...closingLines(p.closes, owner, repo), ...coAuthorLines(commitItems.map((c) => ({ login: typeof c.author === "string" ? c.author : null, name: typeof c.authorName === "string" ? c.authorName : null })), p.author)];
+  const trailers = [...closingLines(p.closes, owner, repo), ...coAuthorLines(commitItems.map((c) => ({ login: typeof c.author === "string" ? c.author : null, name: typeof c.authorName === "string" ? c.authorName : null })), p.author, maintainer)];
   const message = composeCommit(text, source, p.number, trailers);
 
   if (config.dryRun) return { kind: "done", outcome: "merge-dry-run", refs, reason: `would squash-merge pull request #${p.number} at ${head12} (approved by ${maintainer}, clean, every check passed) as "${message.title}"; ${note}; merge.dryRun is on, nothing was written` };
