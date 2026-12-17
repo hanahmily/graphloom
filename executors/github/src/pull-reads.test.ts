@@ -421,7 +421,7 @@ describe("list-pull-states", () => {
     expect(g.items[0]).toEqual({
       number: 8, title: "older", author: "alice", draft: false, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-02T00:00:00Z", labels: [],
       headRef: "fix/8", headSha: "8".repeat(40), headRepository: "acme/demo", crossRepository: false, baseRef: "main", baseSha: null,
-      mergeable: "mergeable", mergeState: "behind", maintainerCanModify: true, milestone: null, files: [], fileTotal: 0, fileRenames: 0, checkSuites: [],
+      mergeable: "mergeable", mergeState: "behind", maintainerCanModify: true, milestone: null, files: [], fileTotal: 0, fileRenames: 0, checkSuites: [], reviews: [],
     });
     expect(g.items[1]).toMatchObject({ headRef: "fix/10", headRepository: "bob/demo", crossRepository: true, mergeable: "unknown", mergeState: "unknown" });
     expect(g.items[2]).toMatchObject({ mergeable: "conflicting", mergeState: "dirty", labels: ["graphloom"] });
@@ -457,6 +457,16 @@ describe("the contributor loop's reads", () => {
     expect(g.items[0]).toMatchObject({ milestone: { number: 3, title: "0.9.0" }, fileTotal: 120, crossRepository: true, maintainerCanModify: true, checkSuites: [{ status: "completed", conclusion: "action_required" }, { status: "queued", conclusion: null }] });
     expect(g.items[0].files).toHaveLength(100);
     // One query per page: the files and suites ride along, no per-pull request read.
+    expect(server.requests.filter((r) => r.path === "/graphql")).toHaveLength(1);
+  });
+
+  it("list-pull-states returns each reviewer's latest review with its state and commit", async () => {
+    const server = await startFakeGitHub({
+      pulls: [{ number: 5, title: "x", state: "open", head: "bob:fix", base: "main", body: "", author: "bob", headSha: "5".repeat(40), latestReviews: [{ user: "maint", state: "approved" }, { user: "other", state: "changes_requested", commit: "4".repeat(40) }] }],
+    });
+    cleanups.push(() => server.close());
+    const g = github(await run(server, "list-pull-states", { owner: "acme", repo: "demo" }));
+    expect(g.items[0].reviews).toEqual([{ user: "maint", state: "approved", commit: "5".repeat(40) }, { user: "other", state: "changes_requested", commit: "4".repeat(40) }]);
     expect(server.requests.filter((r) => r.path === "/graphql")).toHaveLength(1);
   });
 

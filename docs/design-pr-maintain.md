@@ -446,7 +446,7 @@ The profile's `holds` switch picks the rules:
 | Whose pull requests | `loop.author`'s, as in 0.1.0 | every other author's, forks included; never the maintainer's or a draft |
 | A conflict | the resolver agent; one it cannot resolve is the hub stop `integration-conflict` (0.1.0) | **the resolver agent never runs.** Only the deterministic changelog merge (§13.5), when the changelog is the only conflicting file; any other conflict ends the run `held` |
 | Local checks (`check`) | run, as in 0.1.0 | **never run**: the contributor's own CI is the check |
-| Behind and clean | rebase, check, push (0.1.0) | `update` through GitHub (§13.4), only when the pull request is about to merge |
+| Behind and clean | rebase, check, push (0.1.0) | `update` through GitHub (§13.4), only when the pull request is about to merge: the maintainer approved its head, or it carries `gl:review-passed` (0.5.2) |
 | Something it cannot do | a hub stop, which holds the loop until the operator releases it | the `hold` node: `gl:needs-maintainer` and one comment naming the reason, then success `held`; the loop goes on |
 
 The author loop behaves exactly as 0.1.0 does; `hold` and `update` are never
@@ -499,7 +499,8 @@ Edges:
   `describe → hold` without touching the worktree; Integrate holds a conflict it
   finds is not the changelog's alone.
 - `describe → update`: contributor loop, behind, no conflict, and due (it carries
-  `gl:review-passed`, §13.6).
+  `gl:review-passed`, or the maintainer, `loop.author`, approved its head, §13.6; Describe
+  reads the reviews only for a behind pull request).
 - `describe → approve`: no branch work is due or possible, and the pull request is
   not documents-only.
 - `describe → hold`: contributor loop, a conflict that is not changelog-only.
@@ -703,7 +704,12 @@ The contributor loop lists a pull request, never one labelled `gl:needs-maintain
 when any of these holds:
 
 - it conflicts with its base;
-- it is behind and about to merge (it carries `gl:review-passed`). It is not listed
+- it is behind and about to merge: the maintainer's latest review is an approval given on
+  the current head (`list-pull-states` returns each reviewer's `latestReviews`: user, state
+  and commit; a push after it, a later request for changes, or someone else's approval does
+  not count), or it carries `gl:review-passed`. A documents-only pull request is listed for
+  that too, so an approved design document is brought up to date like any other (it never
+  gets other branch work). It is not listed
   for being behind alone: under strict status checks every merge puts every open
   pull request behind, and updating all of them would rewrite contributors' branches
   and rerun their CI after every merge;
@@ -895,6 +901,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.3.0 (built) | The changelog merge and check (§13.5), also for the author loop: the review kit's `changelog.ts`, shared with issue-fix 0.33.0's Integrate |
 | 0.5.0 (built) | `refresh_base { ref }` (any `refs/…` of the base's remote into a controller-owned tracking ref, read only, no pull-request notion; core design §21) and fork heads in the contributor loop: the changelog-only conflict of a fork is merged and pushed to the fork's branch. The author loop still skips a fork's head, which it never lists in practice (§13.10) |
 | 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
+| 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
 | next | Describe's classifier (kind, area fallback, milestone pick) |
 | 0.4.0 (built) | Approve with the trust policy (§13.7): `list-workflow-runs`, `approve-workflow-run`, `list-commits` (executor-github 0.7.0), the profile's `ci` section and the workflow-file reader |
 

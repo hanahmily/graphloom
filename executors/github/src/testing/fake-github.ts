@@ -70,6 +70,8 @@ export interface FakePull {
   maintainerCanModify?: boolean;
   /** The head commit's check suites (`action_required`: workflow runs waiting for a maintainer's approval). */
   checkSuites?: { status: string; conclusion: string | null }[];
+  /** Each reviewer's latest review, as list-pull-states returns them (GraphQL `latestReviews`). */
+  latestReviews?: { user: string; state: string; commit?: string }[];
   /** Commits of the base branch the head lacks (GitHub's compare `behind_by`); 0 when absent. */
   behindBy?: number;
   /**
@@ -1042,6 +1044,7 @@ function graphql(
                   return m === undefined ? null : { number: m.number, title: m.title };
                 })(),
                 files: { totalCount: (pullFiles.get(p.number) ?? []).length, nodes: (pullFiles.get(p.number) ?? []).slice(0, 100).map((f) => ({ path: f.filename, changeType: (f.status ?? "modified").toUpperCase() })) },
+                latestReviews: { nodes: (p.latestReviews ?? []).map((r) => ({ state: r.state.toUpperCase(), author: { login: r.user }, commit: { oid: r.commit ?? p.headSha ?? "abc123" } })) },
                 commits: { nodes: [{ commit: { checkSuites: { nodes: (p.checkSuites ?? []).map((c) => ({ status: c.status.toUpperCase(), conclusion: c.conclusion === null ? null : c.conclusion.toUpperCase() })) } } }] },
               };
             }),

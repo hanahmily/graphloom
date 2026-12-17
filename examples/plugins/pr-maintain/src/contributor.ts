@@ -38,6 +38,7 @@ import {
   LIST_LABELS,
   LIST_MILESTONES,
   LIST_PULL_FILES,
+  LIST_PULL_REVIEWS,
   MAX_DESCRIBE_FILES,
   REVIEW_PASSED_LABEL,
   UPDATE_ISSUE,
@@ -118,6 +119,22 @@ function changedFiles(r: JobResult | undefined): { paths: string[]; count: numbe
   const page = r.github.page as { complete?: unknown } | undefined;
   const paths = items.flatMap((f) => [f.path, f.previousPath].filter((p): p is string => typeof p === "string" && p !== ""));
   return { paths, count: items.length, complete: page?.complete === true && items.length <= MAX_DESCRIBE_FILES };
+}
+
+/**
+ * Whether the maintainer's latest decision on the pull request (an approval, a request for changes or a dismissal; a plain
+ * comment decides nothing) is an approval given on `head`: a push after it makes the new commits unreviewed.
+ */
+export function maintainerApproves(reviews: readonly unknown[], maintainer: string, head: string): boolean {
+  let decision: { state: string; commit: string | null } | undefined;
+  for (const r of reviews) {
+    if (r === null || typeof r !== "object") continue;
+    const x = r as { user?: unknown; state?: unknown; commitId?: unknown };
+    if (typeof x.user !== "string" || lower(x.user) !== lower(maintainer) || typeof x.state !== "string") continue;
+    const state = lower(x.state);
+    if (state === "approved" || state === "changes_requested" || state === "dismissed") decision = { state, commit: typeof x.commitId === "string" ? x.commitId : null };
+  }
+  return decision?.state === "approved" && decision.commit === head;
 }
 
 /** The closing issue of the pull request's own repository, the first its text names. */
@@ -211,6 +228,23 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   } else choices.push("no milestone: none fits");
   if (milestone !== undefined) choices.push(`milestone ${milestone.title}: ${milestone.rule}`);
 
+  // A behind pull request is brought up to date once the maintainer approved its head (or it carries `gl:review-passed`):
+  // read the reviews only then, since nothing else needs them.
+  const early = branchState(p);
+  let approvedByMaintainer = false;
+  const maintainer = m.loop?.author;
+  if (!early.conflict && early.behind && !has(p.labels, REVIEW_PASSED_LABEL) && maintainer !== undefined) {
+    const reviewsRead = latest(evidence, LIST_PULL_REVIEWS.id, DESCRIBE_STAGE, stale);
+    if (reviewsRead === undefined) return read(LIST_PULL_REVIEWS.id, { number: p.number, perPage: 100, maxPages: 1 }, `read the reviews of pull request #${p.number}: is its head approved by ${maintainer}?`);
+    refs.push(reviewsRead.record.ref);
+    const items = reviewsRead.failure === undefined && Array.isArray(reviewsRead.github?.items) ? (reviewsRead.github.items as unknown[]) : undefined;
+    if (items === undefined) choices.push(`not updated: the reviews could not be read (${reviewsRead.failure ?? "no items"})`);
+    else {
+      approvedByMaintainer = maintainerApproves(items, maintainer, p.headSha);
+      choices.push(approvedByMaintainer ? `approved by ${maintainer} at this head` : `not approved by ${maintainer} at this head`);
+    }
+  }
+
   // The writes, each once; a failure is recorded and Describe goes on.
   if (toAdd.length > 0) {
     const w = latest(evidence, ADD_LABELS.id, DESCRIBE_STAGE, stale);
@@ -229,7 +263,8 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   const state = branchState(p);
   let route: Route;
   let hold: HoldReason | undefined;
-  if (documentsOnly) route = "end";
+  // A documents-only pull request ends here, unless it is behind, clean and approved: that one is brought up to date too.
+  if (documentsOnly && !(!state.conflict && state.behind && (has(p.labels, REVIEW_PASSED_LABEL) || approvedByMaintainer))) route = "end";
   else if (state.conflict) {
     // A conflict that may be the changelog's alone goes to Integrate (docs/design-pr-maintain.md §13.5): the profile names
     // a changelog, the pull request changes it (its whole file list read), and its head is a branch of this repository,
@@ -246,9 +281,9 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
       route = "hold";
       hold = { id: "conflict", reason: `it conflicts with its base branch ${p.baseRef}, and GraphLoom's maintenance does not resolve conflicts in contributors' pull requests` };
     }
-  } else if (state.behind && has(p.labels, REVIEW_PASSED_LABEL)) route = "update";
+  } else if (state.behind && (has(p.labels, REVIEW_PASSED_LABEL) || approvedByMaintainer)) route = "update";
   else route = "approve";
-  const where = route === "end" ? "documents-only: nothing else to do" : route === "hold" ? "it conflicts with its base: hold" : route === "integrate" ? `it conflicts with its base and changes the changelog ${profile.fix.changelog!.path}: on to Integrate, which merges a changelog-only conflict` : route === "update" ? `behind ${p.baseRef} and about to merge (${REVIEW_PASSED_LABEL}): update its branch` : "no branch work due: on to Approve";
+  const where = route === "end" ? "documents-only: nothing else to do" : route === "hold" ? "it conflicts with its base: hold" : route === "integrate" ? `it conflicts with its base and changes the changelog ${profile.fix.changelog!.path}: on to Integrate, which merges a changelog-only conflict` : route === "update" ? `behind ${p.baseRef} and about to merge (${approvedByMaintainer ? `approved by ${maintainer}` : REVIEW_PASSED_LABEL}): update its branch` : "no branch work due: on to Approve";
   return {
     kind: "done",
     documentsOnly,

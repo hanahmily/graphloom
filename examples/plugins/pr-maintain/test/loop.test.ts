@@ -109,6 +109,21 @@ describe("the contributor loop's selection (holds: label)", () => {
     });
   });
 
+  it("a behind pull request is due once the maintainer's approval is on its head; a stale one, someone else's, or a request for changes is not", () => {
+    const behind = { ...ok, mergeState: "behind", labels: ["bug"] };
+    const review = (user: string, state: string, commit: string) => ({ reviews: [{ user, state, commit }] });
+    const reply = loopCandidates(round1(profile, [
+      pull(1, { ...behind, ...review("maintainer", "approved", sha("1")) }),
+      pull(2, { ...behind, ...review("maintainer", "approved", sha("9")) }),
+      pull(3, { ...behind, ...review("someone", "approved", sha("3")) }),
+      pull(4, { ...behind, ...review("maintainer", "changes_requested", sha("4")) }),
+      pull(5, { ...behind, files: ["docs/design/x.md"], fileTotal: 1, fileRenames: 0, ...review("maintainer", "approved", sha("5")) }),
+      pull(6, { ...behind, files: ["docs/design/x.md"], fileTotal: 1, fileRenames: 0 }),
+    ]));
+    expect(reply).toMatchObject({ candidates: [{ key: key(1, "b") }, { key: key(5, "b") }] });
+    expect((reply as { skipped: { key: string }[] }).skipped.map((s) => s.key)).toEqual([key(2), key(3), key(4), key(6)]);
+  });
+
   it("lists the maintainer's pull requests like everybody else's with loop.includeAuthor", () => {
     const all = profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] } });
     const reply = loopCandidates(round1(all, [

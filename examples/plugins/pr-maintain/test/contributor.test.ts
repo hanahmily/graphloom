@@ -35,7 +35,9 @@ function job(executorId: string, stageId: string, github: Record<string, unknown
   if (failure !== undefined) out.push({ ref: `ev-${seq}-f`, kind: "other", payload: { producer, executorFailure: { operationId, stageId, attempt: 1, status: "failed", summary: failure } } });
   return out;
 }
-const labels = (...names: string[]) => job("graphloom.github/list-labels", "describe", { items: names.map((name) => ({ name })), page: { complete: true } });
+const reviewsOf = (...items: Array<{ user: string; state: string; commitId: string }>) => job("graphloom.github/list-pull-reviews", "describe", { items, page: { complete: true } });
+// The repository's labels, with no reviews on the pull request (Describe reads those only for a behind one).
+const labels = (...names: string[]) => [...job("graphloom.github/list-labels", "describe", { items: names.map((name) => ({ name })), page: { complete: true } }), ...reviewsOf()];
 const files = (paths: Array<string | { path: string; previousPath: string }>, complete = true) =>
   job("graphloom.github/list-pull-files", "describe", { items: paths.map((p) => (typeof p === "string" ? { path: p, previousPath: null } : p)), page: { complete } });
 const issue = (labelNames: string[], milestone: { number: number; title: string } | null) => job("graphloom.github/get-issue", "describe", { item: { number: 3, labels: labelNames, milestone } });
@@ -97,6 +99,7 @@ describe("Describe from deterministic sources", () => {
       ...job("graphloom.github/list-labels", "describe", undefined, "GitHub returned 502"),
       ...files(["server/x.go"]),
       ...job("graphloom.github/list-milestones", "describe", undefined, "timeout"),
+      ...reviewsOf(),
     ];
     expect(describing(ev, p, profile)).toMatchObject({ kind: "done", added: [], route: "approve", reason: expect.stringContaining("the repository's labels could not be read") });
     const write = [...labels(...REPO_LABELS), ...files(["server/x.go"]), ...job("graphloom.github/list-milestones", "describe", { items: [] }), ...job("graphloom.github/add-labels", "describe", undefined, "403 Forbidden")];
@@ -108,6 +111,28 @@ describe("Describe from deterministic sources", () => {
     const set = { labels: ["bug"], milestone: { number: 9, title: "1.0.0" }, mergeableState: "behind" };
     expect(describing(ev, pull(set), profile)).toMatchObject({ kind: "done", route: "approve" });
     expect(describing(ev, pull({ ...set, labels: ["bug", "gl:review-passed"] }), profile)).toMatchObject({ kind: "done", route: "update" });
+  });
+
+  it("routes a behind pull request to Update once the maintainer approved its head: a push after the approval, a later request for changes or a comment alone does not", () => {
+    const base = [...job("graphloom.github/list-labels", "describe", { items: REPO_LABELS.map((name) => ({ name })), page: { complete: true } }), ...files(["main.go"])];
+    const set = { labels: ["bug"], milestone: { number: 9, title: "1.0.0" }, mergeableState: "behind" };
+    const route = (...items: Array<{ user: string; state: string; commitId: string }>) => describing([...base, ...reviewsOf(...items)], pull(set), profile);
+    // Unread reviews are read first.
+    expect(describing(base, pull(set), profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-pull-reviews", input: { number: 7 } } });
+    expect(route({ user: "maintainer", state: "APPROVED", commitId: HEAD })).toMatchObject({ kind: "done", route: "update", reason: expect.stringContaining("approved by maintainer") });
+    expect(route({ user: "Maintainer", state: "approved", commitId: HEAD }, { user: "maintainer", state: "COMMENTED", commitId: HEAD })).toMatchObject({ route: "update" });
+    expect(route({ user: "maintainer", state: "APPROVED", commitId: "f".repeat(40) })).toMatchObject({ route: "approve" });
+    expect(route({ user: "maintainer", state: "APPROVED", commitId: HEAD }, { user: "maintainer", state: "CHANGES_REQUESTED", commitId: HEAD })).toMatchObject({ route: "approve" });
+    expect(route({ user: "someone", state: "APPROVED", commitId: HEAD })).toMatchObject({ route: "approve" });
+    // A failed read is recorded, nothing is updated and the node goes on.
+    expect(describing([...base, ...job("graphloom.github/list-pull-reviews", "describe", undefined, "502")], pull(set), profile)).toMatchObject({ kind: "done", route: "approve", reason: expect.stringContaining("the reviews could not be read") });
+  });
+
+  it("brings a behind documents-only pull request up to date too once the maintainer approved it", () => {
+    const base = [...job("graphloom.github/list-labels", "describe", { items: REPO_LABELS.map((name) => ({ name })), page: { complete: true } }), ...files(["docs/design/a.md"])];
+    const set = { labels: ["bug", "documentation"], milestone: { number: 9, title: "1.0.0" }, mergeableState: "behind" };
+    expect(describing([...base, ...reviewsOf()], pull(set), profile)).toMatchObject({ kind: "done", documentsOnly: true, route: "end" });
+    expect(describing([...base, ...reviewsOf({ user: "maintainer", state: "APPROVED", commitId: HEAD })], pull(set), profile)).toMatchObject({ kind: "done", documentsOnly: true, route: "update" });
   });
 
   it("routes a conflict to Integrate only when it changes the profile's changelog (a fork's too, when its author allows maintainers' edits); another conflict holds", () => {
