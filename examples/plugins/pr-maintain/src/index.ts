@@ -2,10 +2,12 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 export {
-  APPROVE_STAGE, CHECK_STAGE, COMMAND, DESCRIBE_STAGE, GRAPH_ID, GRAPH_VERSION, HOLD_LABEL, HOLD_STAGE, INSPECT_STAGE, INTEGRATE_STAGE, OUTCOME, PUSH_STAGE, REVIEW_PASSED_LABEL, UPDATE_STAGE,
-  REQUIREMENT_APPROVED, REQUIREMENT_CHECKED, REQUIREMENT_DESCRIBED, REQUIREMENT_HELD, REQUIREMENT_INSPECTED, REQUIREMENT_INTEGRATED, REQUIREMENT_PUSHED, REQUIREMENT_UPDATED,
+  APPROVE_STAGE, CHECK_STAGE, COMMAND, DESCRIBE_STAGE, GRAPH_ID, GRAPH_VERSION, HOLD_LABEL, HOLD_STAGE, INSPECT_STAGE, INTEGRATE_STAGE, MERGE_STAGE, OUTCOME, PUSH_STAGE, REVIEW_PASSED_LABEL, UPDATE_STAGE,
+  REQUIREMENT_APPROVED, REQUIREMENT_CHECKED, REQUIREMENT_DESCRIBED, REQUIREMENT_HELD, REQUIREMENT_INSPECTED, REQUIREMENT_INTEGRATED, REQUIREMENT_MERGED, REQUIREMENT_PUSHED, REQUIREMENT_UPDATED,
 } from "./constants.js";
 export { approving, branchState, closingIssue, describing, holdComment, holding, holdMarker, updating, type Approving, type NextJob } from "./contributor.js";
+export { merging, type Merging, type MergeOutcome, type SummarizeRequest } from "./merge.js";
+export { closingLines, coAuthorLines, COMMIT_MESSAGE_CONTRACT, composeCommit, parseCommitText, summarizeAssignment } from "./commitmsg.js";
 export { diffProblem, HOSTED_LABEL, judgeWorkflow, matrixValues, MAX_MATRIX_COMBINATIONS, MAX_WORKFLOW_DEPTH, MAX_WORKFLOW_FILES, parseWorkflow, readWorkflow, runnerProblem, runsOnProblem, underPath, type ParsedWorkflow, type WorkflowCall, type WorkflowReading } from "./trust.js";
 export { parseYaml, YamlError, type YamlMap, type YamlValue } from "./yaml.js";
 export { advanceMaintain, createGraph, definitionFor, INSPECT_CONTRACT } from "./graph.js";
@@ -15,4 +17,4 @@ export { parsePullText, requestedPull, requestText, type PullRef } from "./reque
 export { prepareTask } from "./taskplan.js";
 export { APPLY_SCRIPT, COMPOSE_SCRIPT, parseApply, parseCompose, parseStatus, STATUS_SCRIPT } from "./scripts.js";
 export { pullTests } from "./tests.js";
-export { approvedValidator, checkedValidator, describedValidator, heldValidator, holdReason, inspectedValidator, integratedValidator, pushedValidator, updatedValidator, validatorById } from "./validators.js";
+export { approvedValidator, checkedValidator, describedValidator, heldValidator, holdReason, inspectedValidator, integratedValidator, mergedValidator, pushedValidator, updatedValidator, validatorById } from "./validators.js";

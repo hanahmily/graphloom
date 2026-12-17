@@ -338,6 +338,17 @@ author's fork, the same authority as a push, so it is served by the push package
 without that grant it is served with the write effect withheld, as `push-branch` is.
 pr-maintain's contributor loop uses it ([pr-maintain §13.4](design-pr-maintain.md#134-update-githubs-branch-update-for-a-contributor)).
 
+The merge package (0.9.0) is `graphloom.github/merge-pull-request` (effect `write`), served on
+its own credential `github-merge`, filled only by the runner config's `github.mergeTokenEnv`;
+no other executor gets that token and it gets no other. Input `{ owner, repo, number,
+expectedHead, commitTitle, commitMessage, idempotencyKey }`. It reads the pull request first
+(merged: `reconciled`; closed or draft: `refused`; head moved: `superseded`), then squash-merges
+with `sha: expectedHead`, so GitHub itself refuses a head that moved (409, `superseded`; 405,
+403 and 422, `refused`). An ambiguous failure re-reads the pull request: merged means `merged`,
+otherwise one retry, then `ambiguous`. Without the grant it is served with the write effect
+withheld. pr-maintain's Merge node uses it ([pr-maintain §14](design-pr-maintain.md#14-merge)).
+
+
 `update-pull-branch` takes `{ owner, repo, number, expectedHead, method, idempotencyKey }`
 (`expectedHead` 40 hex, `method` `merge` or `rebase`), checked strictly:
 

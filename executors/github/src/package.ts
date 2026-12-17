@@ -118,3 +118,37 @@ export function githubPushBinding(options: GitHubPushBindingOptions = {}): Execu
     allowUnrestricted: true,
   };
 }
+
+/** The credential binding the merge executor reads (the runner config's `github.mergeTokenEnv`). */
+export const GITHUB_MERGE_CREDENTIAL = "github-merge";
+/** The merge package's executors. */
+export const GITHUB_MERGE_EXECUTOR_IDS = ["graphloom.github/merge-pull-request"] as const;
+
+/**
+ * The merge package (`merge.ts`, docs/design-pr-maintain.md §14): a squash merge of a pull request. It makes GitHub API
+ * calls only, so it is sandboxed like the main package, but it is its own package with its own credential: the merge token
+ * reaches no other package, and no other token reaches this one.
+ */
+export const githubMergeExecutorPackage: ExecutorPackageManifest = {
+  name: "@graphloom/executor-github/merge",
+  entryModule: fileURLToPath(new URL("./merge.js", import.meta.url)),
+  executorIds: GITHUB_MERGE_EXECUTOR_IDS,
+  credentials: [GITHUB_MERGE_CREDENTIAL],
+  configEnv: [GITHUB_API_URL_ENV],
+};
+
+export interface GitHubMergeBindingOptions {
+  /** Token for the `github-merge` credential; without one the binding grants only the read effect, so a merge is refused. */
+  token?: string;
+  /** GitHub API base URL (GitHub Enterprise or a test server). */
+  baseUrl?: string;
+}
+
+/** The merge package's binding: writes only with a token. */
+export function githubMergeBinding(options: GitHubMergeBindingOptions = {}): ExecutorBinding {
+  return {
+    allowedEffects: options.token !== undefined && options.token !== "" ? ["read", "write"] : ["read"],
+    ...(options.token !== undefined && options.token !== "" ? { credentials: { [GITHUB_MERGE_CREDENTIAL]: options.token } } : {}),
+    ...(options.baseUrl !== undefined ? { env: { [GITHUB_API_URL_ENV]: options.baseUrl } } : {}),
+  };
+}

@@ -83,6 +83,11 @@ export interface FakePull {
   updateBranch?: "move" | "conflict" | "forbidden" | "stay" | "mismatch";
   /** Reads of the pull request that still show the old head after an accepted update; 0 when absent. */
   updateDelayReads?: number;
+  /**
+   * How `PUT .../merge` answers: `merge` (the default) squash-merges (200, sets `merged`, records the request in
+   * `FakeGitHub.merges`); `notmergeable` is a 405; `moved` a 409 (the head moved after the read); `forbidden` a 403.
+   */
+  mergeResult?: "merge" | "notmergeable" | "moved" | "forbidden";
 }
 
 /** A repository as `GET /repos/:owner/:repo` and its branches answer. */
@@ -223,6 +228,8 @@ export interface FakeGitHub {
   closingPulls: Map<number, FakeClosingPull[]>;
   pulls: FakePull[];
   reviews: Map<number, FakeReview[]>;
+  /** The squash merges `PUT .../merge` accepted. */
+  merges: { number: number; method: string; sha: string; title: string; message: string }[];
   /** Per pull request number. */
   pullFiles: Map<number, FakePullFile[]>;
   pullCommits: Map<number, FakeCommit[]>;
@@ -286,6 +293,7 @@ export async function startFakeGitHub(
   const timeline = new Map<number, FakeTimelineEvent[]>();
   const closingPulls = new Map<number, FakeClosingPull[]>();
   const reviews = new Map<number, FakeReview[]>();
+  const merges: { number: number; method: string; sha: string; title: string; message: string }[] = [];
   const pullFiles = new Map<number, FakePullFile[]>();
   const pullCommits = new Map<number, FakeCommit[]>();
   const reviewComments = new Map<number, FakeReviewComment[]>();
@@ -663,6 +671,20 @@ export async function startFakeGitHub(
       if (interruptWrite(req)) return;
       return send(res, 202, { message: answer.message, url: `https://api.github.com/repos/${owner}/${repo}/pulls/${pull.number}` });
     }
+    if (resource === "pulls" && id !== undefined && sub === "merge" && method === "PUT") {
+      const pull = pulls.find((p) => p.number === Number(id));
+      if (!pull) return send(res, 404, { message: "Not Found" });
+      const b = body as { merge_method?: string; sha?: string; commit_title?: string; commit_message?: string };
+      const mode = pull.mergeResult ?? "merge";
+      if (mode === "forbidden") return send(res, 403, { message: "Resource not accessible by personal access token" });
+      if (mode === "notmergeable") return send(res, 405, { message: "Pull Request is not mergeable" });
+      if (mode === "moved" || (b.sha !== undefined && b.sha !== (pull.headSha ?? "abc123"))) return send(res, 409, { message: "Head branch was modified. Review and try the merge again." });
+      if (interruptWrite(req)) return;
+      merges.push({ number: pull.number, method: String(b.merge_method), sha: String(b.sha), title: String(b.commit_title), message: String(b.commit_message) });
+      pull.merged = true;
+      pull.state = "closed";
+      return send(res, 200, { sha: `m${String(pull.number).padStart(39, "0")}`, merged: true, message: "Pull Request successfully merged" });
+    }
     if (resource === "compare" && id !== undefined && method === "GET") {
       // `<base>...<head>`: a branch name or a commit on each side.
       const spec = parts.slice(4).join("/");
@@ -745,6 +767,7 @@ export async function startFakeGitHub(
     closingPulls,
     pulls,
     reviews,
+    merges,
     pullFiles,
     pullCommits,
     reviewComments,
@@ -855,6 +878,7 @@ function rawPull(owner: string, repo: string, pull: FakePull, milestoneOf: Miles
     updated_at: pull.updatedAt ?? "2026-09-02T00:00:00Z",
     draft: pull.draft ?? false,
     merged_at: pull.merged === true ? "2026-09-02T00:00:00Z" : null,
+    merge_commit_sha: pull.merged === true ? `m${String(pull.number).padStart(39, "0")}` : null,
     head: {
       ref: pull.head.split(":").pop(),
       label: pull.head,

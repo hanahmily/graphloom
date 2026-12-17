@@ -15,8 +15,8 @@ import type { JobSpec } from "@graphloom/sdk";
 import { createBuiltinExecutorRunner, type Runner } from "@graphloom/runner";
 import { createController, loadRunState } from "@graphloom/controller";
 import { commandBinding, commandExecutorPackage } from "@graphloom/executor-command";
-import { githubBinding, githubExecutorPackage, githubPushBinding, githubPushExecutorPackage } from "@graphloom/executor-github";
-import { startFakeGitHub, type FakeFile, type FakeGitHub, type FakeIssue, type FakePull, type FakeWorkflowRun } from "@graphloom/executor-github/testing";
+import { githubBinding, githubExecutorPackage, githubMergeBinding, githubMergeExecutorPackage, githubPushBinding, githubPushExecutorPackage } from "@graphloom/executor-github";
+import { startFakeGitHub, type FakeFile, type FakeGitHub, type FakeIssue, type FakePull, type FakeReview, type FakeWorkflowRun } from "@graphloom/executor-github/testing";
 import { createScope, createTaskWorkspace, execFileAsync, repoRoot } from "@graphloom/testkit";
 
 const scope = createScope();
@@ -30,7 +30,7 @@ afterAll(() => fileScope.dispose());
 const HEAD = "a".repeat(40);
 const CI_WORKFLOW = ".github/workflows/ci.yml";
 
-function profile(ci?: Record<string, unknown>, classify?: Record<string, unknown>): Record<string, unknown> {
+function profile(ci?: Record<string, unknown>, classify?: Record<string, unknown>, merge?: Record<string, unknown>): Record<string, unknown> {
   return {
     graphs: {
       "issue-fix": {
@@ -65,6 +65,7 @@ function profile(ci?: Record<string, unknown>, classify?: Record<string, unknown
         milestone: { default: "0.9.0" },
         ...(ci !== undefined ? { ci } : {}),
         ...(classify !== undefined ? { classify } : {}),
+        ...(merge !== undefined ? { merge } : {}),
       },
     },
   };
@@ -84,6 +85,10 @@ interface Case {
   /** The profile's classify section, and the scripted classifier's answer (or "fail"). */
   classify?: Record<string, unknown>;
   classifier?: Record<string, unknown> | "fail";
+  /** The profile's merge section (§14), whether the runner is granted the merge token, the maintainer's reviews, and the summarizer's scripted answer. */
+  merge?: Record<string, unknown>;
+  mergeToken?: boolean;
+  reviews?: FakeReview[];
   /** Files of the base branch (workflow files). */
   baseFiles?: FakeFile[];
 }
@@ -92,7 +97,7 @@ async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ r
   const ws = await createTaskWorkspace(scope, {
     graph: "pr-maintain",
     request: `Keep acme/widget#7 at ${HEAD} current.`,
-    config: { name: "profile.json", value: profile(c.ci, c.classify) },
+    config: { name: "profile.json", value: profile(c.ci, c.classify, c.merge) },
     files: { "go.mod": "module example.com/widget\n" },
     budgets: { jobs: 32, agentInvocations: 4 },
   });
@@ -112,6 +117,7 @@ async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ r
     scope.defer(() => github.close());
     github.pullFiles.set(7, (c.files ?? ["server/widget.go"]).map((filename) => ({ filename, additions: 1, deletions: 0 })));
     for (const [method, path, status] of c.refuse ?? []) github.refuseNext(method, path, status);
+    if (c.reviews !== undefined) github.reviews.set(7, c.reviews);
   }
   const agentJobs: JobSpec[] = [];
   const runner: Runner = createBuiltinExecutorRunner({
@@ -119,6 +125,7 @@ async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ r
       { manifest: commandExecutorPackage, ...commandBinding({ timeoutMs: 60_000 }) },
       { manifest: githubExecutorPackage, ...githubBinding({ baseUrl: github.baseUrl, token: "write-token", allowWrites: true }) },
       { manifest: githubPushExecutorPackage, ...githubPushBinding({ ...(c.push === false ? {} : { token: "push-token" }), baseUrl: github.baseUrl }) },
+      { manifest: githubMergeExecutorPackage, ...githubMergeBinding({ ...(c.mergeToken === true ? { token: "merge-token" } : {}), baseUrl: github.baseUrl }) },
     ],
     fallback: c.classifier === undefined ? noAgents : classifierAgent(c.classifier, agentJobs),
   });
@@ -340,6 +347,38 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(agentJobs).toHaveLength(1);
     expect(agentJobs[0]).toMatchObject({ kind: "agent", readOnly: true, resultSchema: "pr-classification-v1", confinement: { kind: "bwrap", mask: [], binds: [] }, input: { harness: "claude-code", harnessOptions: { model: "haiku" } } });
     expect(pr(github).labels).toContain("bug");
+  }, 120_000);
+
+  const MERGE = { enabled: true, summarizer: { harness: "claude-code", model: "haiku" } };
+  const approvedHead: FakeReview[] = [{ id: 1, user: "maintainer", body: "", state: "APPROVED", commitId: HEAD, comments: [] }];
+  const clean: Partial<FakePull> = { mergeState: "CLEAN", behindBy: 0, labels: ["bug"], checkSuites: [{ status: "completed", conclusion: "success" }] };
+
+  it("merges an approved clean pull request with green checks: the summarizer's message plus the graph's trailers, squash, at the judged head", async () => {
+    const { report, github, agentJobs } = await run("prc-merge", {
+      merge: MERGE, mergeToken: true, reviews: approvedHead, pull: clean, labels: ["bug", "enhancement", "documentation", "area/server", "gl:review-passed"],
+      classifier: { subject: "fix(widget): copy the shared value", body: "Query mutated the shared value.\nIt now builds a copy." },
+    });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(report.outcome).toMatchObject({ label: "merged" });
+    expect(agentJobs[0]).toMatchObject({ kind: "agent", readOnly: true, resultSchema: "pr-commit-message-v1", confinement: { kind: "bwrap", mask: [], binds: [] } });
+    expect(github.merges).toEqual([{ number: 7, method: "squash", sha: HEAD, title: "fix(widget): copy the shared value (#7)", message: "Query mutated the shared value.\nIt now builds a copy.\n\nFixes #3" }]);
+    expect(pr(github).labels).toContain("gl:review-passed");
+  }, 120_000);
+
+  it("never merges when the maintainer approved an older head, a check suite is pending, or the runner has no merge token", async () => {
+    const stale = await run("prc-merge-stale", { merge: MERGE, mergeToken: true, reviews: [{ ...approvedHead[0]!, commitId: "b".repeat(40) }], pull: clean, classifier: "fail" });
+    expect(stale.github.merges).toEqual([]);
+    const pending = await run("prc-merge-pending", { merge: MERGE, mergeToken: true, reviews: approvedHead, pull: { ...clean, checkSuites: [{ status: "in_progress", conclusion: null }] }, classifier: "fail" });
+    expect(pending.github.merges).toEqual([]);
+    const ungranted = await run("prc-merge-ungranted", { merge: { enabled: true }, reviews: approvedHead, pull: clean });
+    expect(ungranted.report.outcome).toMatchObject({ label: "merge-ready" });
+    expect(ungranted.github.merges).toEqual([]);
+  }, 240_000);
+
+  it("merge.dryRun composes the message and merges nothing", async () => {
+    const { report, github } = await run("prc-merge-dry", { merge: { ...MERGE, dryRun: true }, mergeToken: true, reviews: approvedHead, pull: clean, classifier: { subject: "fix(widget): copy it", body: "" } });
+    expect(report.outcome).toMatchObject({ label: "merge-dry-run" });
+    expect(github.merges).toEqual([]);
   }, 120_000);
 
   it("a failed classifier adds nothing, and the run still succeeds", async () => {

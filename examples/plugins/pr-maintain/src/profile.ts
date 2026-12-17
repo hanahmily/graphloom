@@ -61,6 +61,13 @@ export interface MaintainSection {
    * `routing` names, from its title, description and a bounded diff. Off unless this section is present.
    */
   classify?: { harness: string; model?: string; effort?: string; timeoutMs?: number; maxPatchBytes: number };
+  /**
+   * Merging a pull request the maintainer approved (docs/design-pr-maintain.md §14), contributor loop only: absent, the graph
+   * never routes to Merge. `enabled` false records "merge-ready" without merging; `dryRun` composes the message and records
+   * "would merge" without writing; `blockLabels` are labels that stop a merge; `summarizer` is the agent that rewrites the
+   * squash commit's message (without it the pull request's own title is used).
+   */
+  merge?: { enabled: boolean; dryRun: boolean; blockLabels: string[]; summarizer?: { harness: string; model?: string; effort?: string; timeoutMs?: number } };
 }
 
 export interface Profile {
@@ -100,11 +107,12 @@ function section(config: Record<string, unknown>): MaintainSection {
   if (raw === undefined) return { when: "behind", holds: "stop" };
   need(isObject(raw), 'graphs["pr-maintain"] must be an object such as { "when": "behind", "loop": { "author": "<login>" } }');
   const s = raw as Record<string, unknown>;
-  onlyKeys(s, 'graphs["pr-maintain"]', ["when", "holds", "loop", "routing", "areas", "documents", "milestone", "update", "ci", "classify"]);
+  onlyKeys(s, 'graphs["pr-maintain"]', ["when", "holds", "loop", "routing", "areas", "documents", "milestone", "update", "ci", "classify", "merge"]);
   need(s.when === undefined || s.when === "behind" || s.when === "conflicting", 'graphs["pr-maintain"].when must be "behind" (strict status checks) or "conflicting" (a merge queue)');
   need(s.holds === undefined || s.holds === "stop" || s.holds === "label", 'graphs["pr-maintain"].holds must be "stop" (the author loop: loop.author\'s pull requests, a stop for the operator) or "label" (the contributor loop: every other author\'s pull requests, held with gl:needs-maintainer)');
   const out: MaintainSection = { when: (s.when as MaintainWhen | undefined) ?? "behind", holds: (s.holds as Holds | undefined) ?? "stop" };
   describing(s, out);
+  if (s.merge !== undefined) merging(s, out);
   if (s.loop === undefined) {
     need(out.holds !== "label", 'graphs["pr-maintain"].holds "label" needs loop.author: the maintainer\'s login, whose pull requests the contributor loop leaves to the author loop');
     return out;
@@ -220,6 +228,28 @@ function describing(s: Record<string, unknown>, out: MaintainSection): void {
       maxPatchBytes: (c.maxPatchBytes as number | undefined) ?? 24_000,
     };
   }
+}
+
+/** Describe's `merge` section (§14), checked, into `out`. */
+function merging(s: Record<string, unknown>, out: MaintainSection): void {
+  need(isObject(s.merge), `${where("merge")} must be { "enabled": true, "summarizer": { "harness": "claude-code", "model": "haiku" } }`);
+  const m = s.merge as Record<string, unknown>;
+  onlyKeys(m, where("merge"), ["enabled", "dryRun", "blockLabels", "summarizer"]);
+  need(m.enabled === undefined || typeof m.enabled === "boolean", `${where("merge.enabled")} must be true or false (false, the default: a merge-ready pull request is recorded, not merged)`);
+  need(m.dryRun === undefined || typeof m.dryRun === "boolean", `${where("merge.dryRun")} must be true or false (true: compose the message and record "would merge", write nothing)`);
+  const block = m.blockLabels ?? [];
+  need(Array.isArray(block) && block.length <= 20 && block.every(isLabel), `${where("merge.blockLabels")} must list at most 20 label names`);
+  const merge: NonNullable<MaintainSection["merge"]> = { enabled: m.enabled === true, dryRun: m.dryRun === true, blockLabels: [...(block as string[])] };
+  if (m.summarizer !== undefined) {
+    need(isObject(m.summarizer), `${where("merge.summarizer")} must be { "harness": "claude-code", "model": "haiku" }`);
+    const c = m.summarizer as Record<string, unknown>;
+    onlyKeys(c, where("merge.summarizer"), ["harness", "model", "effort", "timeoutMs"]);
+    need(typeof c.harness === "string" && CLASSIFY_HARNESSES.includes(c.harness), `${where("merge.summarizer.harness")} must be one of ${CLASSIFY_HARNESSES.join(", ")}`);
+    for (const key of ["model", "effort"] as const) need(c[key] === undefined || (typeof c[key] === "string" && /^[A-Za-z0-9._:\/-]{1,100}$/.test(c[key] as string)), `${where(`merge.summarizer.${key}`)} must be a model or effort name`);
+    need(c.timeoutMs === undefined || (Number.isSafeInteger(c.timeoutMs) && (c.timeoutMs as number) >= 30_000 && (c.timeoutMs as number) <= 1_800_000), `${where("merge.summarizer.timeoutMs")} must be 30000 to 1800000 milliseconds`);
+    merge.summarizer = { harness: c.harness as string, ...(c.model !== undefined ? { model: c.model as string } : {}), ...(c.effort !== undefined ? { effort: c.effort as string } : {}), ...(c.timeoutMs !== undefined ? { timeoutMs: c.timeoutMs as number } : {}) };
+  }
+  out.merge = merge;
 }
 
 /** The harnesses a classifier may run on (the issue-fix profile's own set). */

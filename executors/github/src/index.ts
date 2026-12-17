@@ -8,11 +8,16 @@ export {
   githubExecutorPackage,
   githubRehearsalModule,
   GITHUB_GIT_URL_ENV,
+  GITHUB_MERGE_CREDENTIAL,
+  GITHUB_MERGE_EXECUTOR_IDS,
+  githubMergeBinding,
+  githubMergeExecutorPackage,
   GITHUB_PUSH_CREDENTIAL,
   GITHUB_PUSH_EXECUTOR_IDS,
   githubPushBinding,
   githubPushExecutorPackage,
   type GitHubBindingOptions,
+  type GitHubMergeBindingOptions,
   type GitHubPushBindingOptions,
 } from "./package.js";
 export {

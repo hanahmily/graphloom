@@ -9,6 +9,7 @@ import type { EvidenceRecord, ValidationInput, ValidationResult, Validator } fro
 import { pullSnapshot } from "./evidence.js";
 import { approving, describing, holding, updating, type HoldReason } from "./contributor.js";
 import { checking, inspection, integration, pushHold, pushing } from "./flow.js";
+import { merging } from "./merge.js";
 import { loadProfile, type Profile } from "./profile.js";
 import { requestedPull, type PullRef } from "./request.js";
 
@@ -120,6 +121,19 @@ export const updatedValidator: Validator = {
   },
 };
 
+export const mergedValidator: Validator = {
+  evaluate(input) {
+    const t = task(input);
+    if (!("all" in t)) return t;
+    const c = contributorPull(t);
+    if (!("pull" in c)) return c;
+    const s = merging(t.all, c.pull, t.profile);
+    if (s.kind === "done") return passed(s.reason, s.refs);
+    if (s.kind === "failed") return failed(s.reason, s.refs);
+    return inconclusive(`Merge has not finished: it still needs to ${s.kind === "job" ? s.job.summary : s.request.summary}`);
+  },
+};
+
 export const approvedValidator: Validator = {
   evaluate(input) {
     const t = task(input);
@@ -185,6 +199,8 @@ export function validatorById(id: string): Validator | undefined {
       return updatedValidator;
     case "pr-approved":
       return approvedValidator;
+    case "pr-merged":
+      return mergedValidator;
     case "pr-held":
       return heldValidator;
     default:

@@ -138,6 +138,15 @@
       "classify": {
         "harness": "claude-code",
         "model": "haiku"
+      },
+      "merge": {
+        "enabled": false,
+        "dryRun": true,
+        "blockLabels": ["do-not-merge"],
+        "summarizer": {
+          "harness": "claude-code",
+          "model": "haiku"
+        }
       }
     }
   }

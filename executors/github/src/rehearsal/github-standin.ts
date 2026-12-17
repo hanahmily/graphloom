@@ -25,6 +25,7 @@
 import { defineExecutor, nextRead, recordUnverifiedRead, requireScenario, type ExecutorDefinition } from "@graphloom/sdk";
 import { executors as realExecutors } from "../executors.js";
 import { executors as pushExecutors } from "../push.js";
+import { executors as mergeExecutors } from "../merge.js";
 
 const STAND_IN_NAME = "github";
 
@@ -95,4 +96,6 @@ export const executors = [
   ...(realExecutors as ExecutorDefinition<unknown, unknown>[]).filter((e) => e.effect === "write").map(writeExecutor),
   // The push package's write, declared the same way: the CLI runner loads this module as the push package's entry too.
   ...(pushExecutors as ExecutorDefinition<unknown, unknown>[]).map(writeExecutor),
+  // And the merge package's.
+  ...(mergeExecutors as ExecutorDefinition<unknown, unknown>[]).map(writeExecutor),
 ];
