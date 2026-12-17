@@ -30,7 +30,8 @@ conflicts with its base branch, the graph:
 The run stops for the operator in three cases only: a conflict it cannot resolve
 (the formal question `integration-conflict`), a failing check (a final stop with
 the evidence), and a push it may not make (pushing not enabled, or the push was
-refused). It never merges; auto-merge or a maintainer does that. A pull request
+refused). It never merges, until the Merge node of §14 is built (decided 2026-12-17, not yet built); then
+only a pull request the maintainer approved, under that section's rules. A pull request
 that is already up to date costs one read, one fetch and one local comparison.
 
 A loop runs the graph for the open pull requests that issue-fix runs produced
@@ -152,6 +153,10 @@ it:
 - `loop` (needed only to loop): `author` is the login the issue-fix pull requests
   are opened as. `base`, `headPrefix` (such as `fix/`, the branch issue-fix delivers),
   `labels.any`/`labels.none` and `drafts` narrow the selection.
+  `includeAuthor: true` (with `holds: "label"`, 0.5.1) lists `author`'s own pull
+  requests like everybody else's: the maintainer's pull requests get the same labels,
+  milestone, changelog merge and approval, and a conflict outside the changelog holds
+  rather than starting a resolver.
 - The pull requests are in the issue-fix profile's `project` (`owner/name`).
 - The definition uses the issue-fix profile's budgets (over pr-maintain's own small
   defaults), implementer harness (the resolver) and supervisor preference. In the
@@ -889,6 +894,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.2.0 (built) | The whole cut (§13.2) with the `holds` switch (default `stop`, 0.1.0 unchanged); the contributor loop with Describe from deterministic sources only, documents-only, `hold`, `update` with `update-pull-branch`, and `approve` as a no-op or hold; the `list-pull-states` extension. Contributor branch work is `update` only: conflicts hold |
 | 0.3.0 (built) | The changelog merge and check (§13.5), also for the author loop: the review kit's `changelog.ts`, shared with issue-fix 0.33.0's Integrate |
 | 0.5.0 (built) | `refresh_base { ref }` (any `refs/…` of the base's remote into a controller-owned tracking ref, read only, no pull-request notion; core design §21) and fork heads in the contributor loop: the changelog-only conflict of a fork is merged and pushed to the fork's branch. The author loop still skips a fork's head, which it never lists in practice (§13.10) |
+| 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
 | next | Describe's classifier (kind, area fallback, milestone pick) |
 | 0.4.0 (built) | Approve with the trust policy (§13.7): `list-workflow-runs`, `approve-workflow-run`, `list-commits` (executor-github 0.7.0), the profile's `ci` section and the workflow-file reader |
 
@@ -1001,3 +1007,83 @@ by the core. The record carries `ref` where a branch refresh carries `branch`.
 - **What is not done.** The head the ref serves is not compared with the head the pull
   request was read at before Integrate (a branch fetch is not either): `pr-apply`
   names the head by its commit, and the lease on the push is what stops a moved head.
+
+## 14. Merge (decided 2026-12-17, designed, not built)
+
+The maintainer's decision: a pull request the maintainer approved, whose CI is green on its
+current head, is merged by GraphLoom, whoever wrote it and whether or not GraphLoom
+touched it, with a squash commit whose message an agent rewrites to be short and exact.
+This reverses "never merges" (§1, `AGENTS.md`) for exactly the case below.
+
+### 14.1 Merge-ready
+
+All of these hold on the head the run reads, each recorded in the evidence:
+
+1. Open, not a draft, into the loop's `base`, and GitHub says it merges cleanly
+   (`mergeStateStatus` is `CLEAN`; behind with strict checks is *Update*'s work first).
+2. **The maintainer's approval.** The latest review by the maintainer (`loop.author`) is
+   `APPROVED`, and the head it was given on is the current head, or every commit since
+   is GraphLoom's own (the changelog merge of §13.5 or an update-branch merge commit,
+   told apart by `list-commits` authorship and by the run records of the push). Any
+   later `CHANGES_REQUESTED` by the maintainer overrides it. A review is read only as
+   state; **GraphLoom never submits an approving review**, so an `APPROVED` by the
+   maintainer is the person's even though GraphLoom writes with the same account
+   (its reviews are `COMMENT`s, `design-pr-review.md`).
+3. **CI is green and settled** on the head, by the contract of `design-pr-triage-loop.md`
+   §5: every check suite completed, none failing, none awaiting approval or pending.
+   The profile's `merge.requiredChecks` (default: whatever GitHub's branch protection
+   requires) must be among the passing ones.
+4. No label in the profile's `merge.blockLabels` (such as `do-not-merge`), and none of the
+   hold labels of §13.3.
+
+When 2 and 3 hold, the run sets `gl:review-passed` if missing (the stage label that says
+the review is done), then merges. Documents-only pull requests are included: the
+approval is the maintainer's, and that is the whole policy for them.
+
+If the repository dismisses approvals on a push, a head GraphLoom moved is no longer
+approved to GitHub, and its protection refuses the merge; the run records "approval
+dismissed: waiting for the maintainer" and does nothing. GraphLoom does not re-approve.
+
+### 14.2 The node and the order
+
+`describe → merge` joins the topology (pr-maintain 0.7.0, a new topology version: the
+runs of earlier versions keep theirs). Merge never waits for CI inside a run: after Push
+or Update the run ends and CI starts; the loop lists the pull request again at its new
+head (a new subject key) and, once §14.1 holds, that run ends in Merge. The loop's
+selection gains one reason, "approved by the maintainer and green: ready to merge", from
+`list-pull-states` gaining the latest maintainer review (state, commit) and the checks'
+aggregate.
+
+### 14.3 The commit message
+
+An agent job (role `summarizer`, read only, no checkout, no tokens, the same
+untrusted-text rules as §13.3's classifier) is given the title, description, commit
+subjects, the changed files with their sizes and the closing issues, and returns
+`{ subject, body }`: a subject of at most 72 characters in the repository's style, a
+body of at most 12 lines wrapped at 72 that says what changed and why, without the
+contributor's chatter. What the agent never decides, Merge adds itself: the
+`(#N)` suffix, every `Fixes`/`Closes` reference the pull request had, and a
+`Co-authored-by` trailer for each commit author other than the account that merges. The
+validator rejects `@` mentions, URLs not already in the pull request, an empty subject
+and anything over the limits; a rejected or failed answer falls back to GitHub's own
+squash message (title and `(#N)`, no body), recorded, and the merge goes on.
+
+### 14.4 The merge
+
+A new executor `graphloom.github/merge-pull-request`, granted only by the runner config's
+`github.mergeTokenEnv` (separate from `writeTokenEnv` and `pushTokenEnv`; the plugin
+never sees it). It calls `PUT /pulls/{n}/merge` with `merge_method: "squash"`,
+`sha: <the head the run read>` (GitHub refuses if the head moved), `commit_title` and
+`commit_message`. Without the grant the run ends `merge-ready` with the rule's evidence
+and merges nothing (not a stop, not a hold). The write is idempotent by reconciliation:
+an unknown outcome re-reads the pull request, and a merged one is a success.
+
+### 14.5 Limits and verification
+
+- `merge.enabled` defaults to false and `merge.dryRun` records "would merge" with the
+  composed message and writes nothing, so the first live use is read-only.
+- A run merges at most one pull request; the loop's `maxStartsPerDay` bounds merges.
+- Tests: the rule's table (each condition failing alone, the approval-since-own-commits
+  case, an override by `CHANGES_REQUESTED`), the validator, the fake-GitHub end-to-end
+  run for a merge, a refused merge, an unknown outcome and a moved head, and a rehearsal
+  scenario. Gates as for every graph: one live pull request in dry run, then enabled.

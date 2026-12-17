@@ -60,7 +60,7 @@ export function inspection(evidence: readonly EvidenceRecord[], ref: PullRef, pr
   }
   if (profile.maintain.holds === "label") {
     // The contributor loop (docs/design-pr-maintain.md §13.1) fetches nothing: GitHub's merge state in the read says where the branch stands.
-    const maintainer = profile.maintain.loop?.author;
+    const maintainer = profile.maintain.loop?.includeAuthor === true ? undefined : profile.maintain.loop?.author;
     if (p.draft) return { kind: "done", verdict: "not-listed", pull: p, refs, reason: `pull request #${p.number} is a draft, which the contributor loop leaves alone` };
     if (maintainer !== undefined && p.author !== null && p.author.toLowerCase() === maintainer.toLowerCase()) {
       return { kind: "done", verdict: "not-listed", pull: p, refs, reason: `pull request #${p.number} is ${p.author}'s, the maintainer's, which the author loop keeps (holds: stop)` };

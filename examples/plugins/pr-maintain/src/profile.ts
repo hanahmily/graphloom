@@ -24,6 +24,8 @@ export interface MaintainLoop {
   headPrefix?: string;
   /** Keep draft pull requests too; default false. */
   drafts?: boolean;
+  /** Contributor loop only: treat `author`'s pull requests like everybody else's (default false: they are the author loop's). */
+  includeAuthor?: boolean;
 }
 
 /**
@@ -105,12 +107,15 @@ function section(config: Record<string, unknown>): MaintainSection {
   const where = 'graphs["pr-maintain"].loop';
   need(isObject(s.loop), `${where} must be an object such as { "author": "<login>" }`);
   const l = s.loop as Record<string, unknown>;
-  onlyKeys(l, where, ["author", "base", "labels", "headPrefix", "drafts"]);
+  onlyKeys(l, where, ["author", "base", "labels", "headPrefix", "drafts", "includeAuthor"]);
   need(typeof l.author === "string" && LOGIN.test(l.author), `${where}.author is required: the GitHub login the pull requests are opened as`);
   need(l.base === undefined || (typeof l.base === "string" && isBranchName(l.base)), `${where}.base must be a branch name`);
   need(l.headPrefix === undefined || (typeof l.headPrefix === "string" && l.headPrefix.length > 0 && l.headPrefix.length <= 100 && !/[\s~^:?*[\\]/.test(l.headPrefix)), `${where}.headPrefix must be the start of a branch name, such as fix/`);
   need(l.drafts === undefined || typeof l.drafts === "boolean", `${where}.drafts must be true or false`);
+  need(l.includeAuthor === undefined || typeof l.includeAuthor === "boolean", `${where}.includeAuthor must be true or false`);
+  need(l.includeAuthor !== true || out.holds === "label", `${where}.includeAuthor needs holds "label": the author loop keeps only loop.author's pull requests`);
   const loop: MaintainLoop = { author: l.author as string };
+  if (l.includeAuthor !== undefined) loop.includeAuthor = l.includeAuthor as boolean;
   if (l.base !== undefined) loop.base = l.base as string;
   if (l.headPrefix !== undefined) loop.headPrefix = l.headPrefix as string;
   if (l.drafts !== undefined) loop.drafts = l.drafts as boolean;

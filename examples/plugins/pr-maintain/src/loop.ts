@@ -144,7 +144,7 @@ function select(profile: Profile, items: PullState[]): LoopCandidatesReply {
 
 /**
  * The contributor loop's selection (docs/design-pr-maintain.md §13.6): every other author's open pull request, forks
- * included, never the maintainer's (`loop.author`), a draft or one labelled `gl:needs-maintainer`, when any of these
+ * included, never the maintainer's (`loop.author`, unless `loop.includeAuthor`), a draft or one labelled `gl:needs-maintainer`, when any of these
  * holds: it conflicts with its base; it is behind and about to merge (`gl:review-passed`; behind alone is not enough,
  * since every merge puts every open pull request behind); its runs await approval; it lacks a kind label of the
  * profile's `routing` or a milestone. A documents-only one (every listed file matches `documents`) is listed only for
@@ -167,7 +167,7 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
     if (seen.has(p.number)) continue;
     seen.add(p.number);
     // The maintainer's pull requests are the author loop's; drafts are not ready. Neither is mentioned.
-    if (p.draft || (p.author !== null && p.author.toLowerCase() === loop.author.toLowerCase())) continue;
+    if (p.draft || (loop.includeAuthor !== true && p.author !== null && p.author.toLowerCase() === loop.author.toLowerCase())) continue;
     const labels = p.labels.map((l) => l.toLowerCase());
     if (any.length > 0 && !labels.some((l) => any.includes(l))) continue;
     if (labels.some((l) => none.has(l))) continue;

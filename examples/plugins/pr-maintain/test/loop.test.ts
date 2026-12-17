@@ -109,6 +109,15 @@ describe("the contributor loop's selection (holds: label)", () => {
     });
   });
 
+  it("lists the maintainer's pull requests like everybody else's with loop.includeAuthor", () => {
+    const all = profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] } });
+    const reply = loopCandidates(round1(all, [
+      pull(7, { ...ok, author: "maintainer", mergeable: "conflicting", mergeState: "dirty" }),
+      pull(8, { ...ok, author: "maintainer", draft: true, milestone: null }),
+    ]));
+    expect(reply).toEqual({ candidates: [{ key: key(7, "b"), taskArgs: [`acme/widget#7 at ${sha("7")}`] }] });
+  });
+
   it("the author loop's listing is unchanged by the contributor fields", () => {
     const author = profileSet({ loop: { author: "dev" } });
     const reply = loopCandidates(round1(author, [pull(1, { mergeState: "behind", milestone: null, checkSuites: [{ status: "completed", conclusion: "action_required" }] }), pull(2, { author: "other", mergeable: "conflicting" })]));
