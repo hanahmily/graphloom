@@ -109,7 +109,7 @@ describe("Describe from deterministic sources", () => {
     let ev: EvidenceRecord[] = [];
     expect(describing(ev, p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-labels", onFailure: "return" } });
     ev = [...ev, ...labels(...REPO_LABELS)];
-    expect(describing(ev, p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-pull-files", input: { number: 7, perPage: 100, maxPages: 1 } } });
+    expect(describing(ev, p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-pull-files", input: { number: 7, perPage: 100, maxPages: 10 } } });
     ev = [...ev, ...files(["server/widget.go", "CHANGES.md"])];
     expect(describing(ev, p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/get-issue", input: { number: 3 } } });
     ev = [...ev, ...issue(["Bug", "help wanted"], { number: 5, title: "0.8.0" })];
@@ -139,7 +139,7 @@ describe("Describe from deterministic sources", () => {
     expect(describing(ev, p, profile)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/update-issue", input: { milestone: 4 } } });
   });
 
-  it("calls a pull request documents-only only when every file, a rename by both paths, is a design document; CHANGES.md alone or more than 100 files is not", () => {
+  it("calls a pull request documents-only only when every file, a rename by both paths, is a design document; CHANGES.md alone or more than 1000 files is not", () => {
     const p = pull({ labels: ["bug"], milestone: { number: 9, title: "1.0.0" }, mergeable: false, mergeableState: "dirty" });
     const base = labels(...REPO_LABELS);
     const docs = describing([...base, ...files(["docs/design/a.md", { path: "docs/design/b.md", previousPath: "docs/design/old.md" }])], p, profile);
@@ -150,7 +150,16 @@ describe("Describe from deterministic sources", () => {
     expect(describing([...base, ...files([{ path: "docs/design/a.md", previousPath: "src/a.go" }])], p, profile)).toMatchObject({ kind: "done", documentsOnly: false, route: "hold", hold: { id: "conflict" } });
     expect(describing([...base, ...files(["CHANGES.md"])], p, profile)).toMatchObject({ kind: "done", documentsOnly: false });
     expect(describing([...base, ...files(["docs/user/guide.md", "docs/design/a.md"])], p, profile)).toMatchObject({ kind: "done", documentsOnly: false });
-    expect(describing([...base, ...files(["docs/design/a.md"], false)], p, profile)).toMatchObject({ kind: "done", documentsOnly: false, reason: expect.stringContaining("more than the 100 files") });
+    expect(describing([...base, ...files(["docs/design/a.md"], false)], p, profile)).toMatchObject({ kind: "done", documentsOnly: false, reason: expect.stringContaining("more than the 1000 files") });
+  });
+
+  it("a conflicting pull request of more than 100 files is still judged by its whole list: one that changes the changelog goes to Integrate", () => {
+    const p = pull({ labels: ["bug"], milestone: { number: 9, title: "1.0.0" }, mergeable: false, mergeableState: "dirty" });
+    const base = labels(...REPO_LABELS);
+    const withChangelog = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" } }, fixProfile({ changelog: { path: "CHANGES.md", rule: "first-release-section-entry" } })));
+    const many = Array.from({ length: 127 }, (_, i) => `banyand/pkg${i}/file.go`);
+    expect(describing([...base, ...files(["CHANGES.md", ...many])], p, withChangelog)).toMatchObject({ kind: "done", route: "integrate" });
+    expect(describing([...base, ...files(many)], p, withChangelog)).toMatchObject({ kind: "done", route: "hold", hold: { id: "conflict" } });
   });
 
   it("never fails: failed reads and writes are recorded and the node goes on", () => {

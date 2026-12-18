@@ -185,7 +185,7 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   const labelsRead = latest(evidence, LIST_LABELS.id, DESCRIBE_STAGE, stale);
   if (labelsRead === undefined) return read(LIST_LABELS.id, { perPage: 100, maxPages: 3 }, "read the repository's labels: Describe adds only existing ones");
   const filesRead = latest(evidence, LIST_PULL_FILES.id, DESCRIBE_STAGE, stale);
-  if (filesRead === undefined) return read(LIST_PULL_FILES.id, { number: p.number, perPage: MAX_DESCRIBE_FILES, maxPages: 1 }, `read the files pull request #${p.number} changes`);
+  if (filesRead === undefined) return read(LIST_PULL_FILES.id, { number: p.number, perPage: 100, maxPages: MAX_DESCRIBE_FILES / 100 }, `read the files pull request #${p.number} changes`);
 
   const choices: string[] = [];
   const refs = [labelsRead.record.ref, filesRead.record.ref];

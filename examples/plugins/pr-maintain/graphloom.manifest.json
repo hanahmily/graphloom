@@ -1,6 +1,6 @@
 {
   "graphId": "pr-maintain",
-  "version": "0.8.0",
+  "version": "0.8.2",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -22,18 +22,18 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "36711f3741c2f919db1729d2dc1be002029c302dfe1168cae4e0107d70f00aba",
+    "sourceTree": "bff97655b34b14951bed3027278963c01b53c247180fc52c698ecfb0cdfd9f24",
     "packageLock": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
     "files": {
-      "package.json": "c0d9625ece5c198f8a1e03ffa595477f4527cd858193fb21e52c0d605831703a",
+      "package.json": "6df72c5cbd7bd2e063e10fe76377dcda294e66e59b0484255bb6e9653155095a",
       "package-lock.json": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/example.json": "dd6f902c2fe9a676daa00f5f2b1068c0a75dc6a99a58ef29d933877b2194665e",
       "scripts/generate-manifest.mjs": "3b79b5ae8cb332e4f50725d171cfad15ff21ab9ed76897a5b4258d63eaa33f4f",
       "src/classify.ts": "0a52f29cf6494d12799176990c06ac07b94f5bc797201ceaa801b03718d58f16",
       "src/commitmsg.ts": "e1a8f58c0bcb49a4a4c44613ae1fc4ca20b65c5f34b726d4d5d8f5442de2cc1a",
-      "src/constants.ts": "2241a6c5c40aff274e0a56f283eddadb43f8ae438053abd8855cc485bce79353",
-      "src/contributor.ts": "82a46009f8a40c7d47604fae96011d2df855021c4eadc222f09d201f4c437d0d",
+      "src/constants.ts": "f93bfdb44cbcffce56b8b636da69d61b0e69886f6fe8998a8d59428335d24926",
+      "src/contributor.ts": "e96e8d6f14a7b0c4952d947dd72631896d89ca7df4f5758cb19984bbe2d79ef9",
       "src/evidence.ts": "ff92da93311010dd2ff23c836da7204e7d163cc558e30b718a5842827bad620b",
       "src/flow.ts": "d1b223c24e756aac04123b99f6572416ba9519c395b826d20bec7724020fc4a8",
       "src/graph.ts": "e5df871f5df864e370e087bd2ef7c12dac81495498304c8adf0687e890e0d1ac",
@@ -127,7 +127,7 @@
       "src/rehearsal.ts": "e434b836139c59682d90c3ed625fda2935c667078b70e2a58721f5dce0336444",
       "src/request.ts": "cc4ad39121a65ef6cd31059ebb8bb2e6059fc03cca59db670a6555e4caf21380",
       "src/route.ts": "db2065c91288b3675b3233cd09bcdb526650a3f91fbf3550d3304140918db2ec",
-      "src/scripts.ts": "4c7f11b133d84d274a91dffeadc799bf78e6053e938f47bb8d22bdcb8426fe46",
+      "src/scripts.ts": "0c1a5d6427c6b08de9f15b211f86b454b9177314f7aadf967e21b79bc67e956f",
       "src/taskplan.ts": "0ce721e2fe724a6deda7bd275e0d8d0e3e516614c31b24784e86cb7fc4186ec0",
       "src/tests.ts": "bd1b89ceeb9b6f57e825be9ca32ad151463d95b562f2d62648b1d55094ad363f",
       "src/trust.ts": "4600eca1fdaa436bafb972aee01af89bd0fe5561ff83e26314e347971d43fe14",
@@ -142,14 +142,14 @@
       "tools/gometrics/testdata/gocyclo-expected.json": "9c6a7cc52edfce37fb13dec96efb4b8a789ff108b0a504b6571272b49049f6b8",
       "test/approve.test.ts": "bc8a5b7b8754e83aa87837bf65f879aebc98d5c4dfcbfe69f31bb97150230b6a",
       "test/changelog.test.ts": "7619a815d2434fd5eb25dadb46ce2256322e79cd7c0dc681be40aa4bb7fe46c0",
-      "test/contributor.test.ts": "c77548af883f5a4d2f50a57c5a20619efd52babac7fb67cfd19db115fa7522b8",
+      "test/contributor.test.ts": "8014030c3b2d3506e90f2563ea933b997000629ebaee2d4c2ff315685fb60fa9",
       "test/fixture.ts": "88f3c9a8c5d11f5e49f72babb2d61f2fa0c83511b0ca1db059927c0329015608",
       "test/kit-drift.test.ts": "5d40a8c0fa3783def0b0dfa03d373b59270c381f16bfdfa6ae9d6f34f3523844",
       "test/loop.test.ts": "df34126001eb7151d1f9dec7788a7b3345e401408445dd3853be479bff8bfb5d",
       "test/merge.test.ts": "cded48ccb9094ddfd8432f19aab9ef3be8ada3d133b8234909b16586f516393a",
       "test/profile.test.ts": "1ecf92bb8ae626062fa0540bef0059ef471cd0180c2f661f3567019d12131876",
       "test/route.test.ts": "820bb3a164a885626d79982d64d75908295d84b6c1840e7bb98762af1e297583",
-      "test/scripts.test.ts": "711e7c24196c8384015d9f9699eeb16f4f02742a17cacdc2f18a79cb72c3bdb0",
+      "test/scripts.test.ts": "20dbf8ac628fbcc02bb20cb76a2eb4b156725e559608e63664a4aef41a65b327",
       "test/yaml.test.ts": "99b0fef7ef4f1fbe62cf41691094fbd213a6173884a08f6faf70c506b277095f"
     }
   }
