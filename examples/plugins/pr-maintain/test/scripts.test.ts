@@ -102,6 +102,25 @@ describe("the git scripts", () => {
     expect(parseCompose(run(r.dir, COMPOSE_SCRIPT, "pr-compose", [base, head, "2026-12-01T00:00:00Z", "pr-maintain/7", "Fix b"]).report)).toMatchObject({ commit: c.commit });
   });
 
+  it("pr-apply keeps its report under the executor's 64 KiB tail however many test files the change adds, and the conflict stays in it (#1547: 127 files)", () => {
+    const r = repo();
+    const changes = "# Changes\n\n## 0.9.0\n\n### Bugs\n\n- Old fix.\n\n## 0.8.0\n\n- Older.\n";
+    r.write({ "CHANGES.md": changes });
+    r.commit("init");
+    r.git("checkout", "-q", "-b", "big");
+    const files: Record<string, string> = { "CHANGES.md": changes.replace("- Old fix.\n", "- Old fix.\n- The change's fix.\n") };
+    for (let i = 0; i < 80; i++) files[`pkg${i}/a_test.go`] = Array.from({ length: 80 }, (_, j) => `func Test${i}_${j}(t *testing.T) { _ = "line ${j} of a long enough test body to count" }`).join("\n") + "\n";
+    r.write(files);
+    const head = r.commit("feat: big");
+    r.git("checkout", "-q", "main");
+    r.write({ "CHANGES.md": changes.replace("- Old fix.\n", "- Old fix.\n- The base's fix.\n") });
+    const base = r.commit("main: entry");
+    const out = run(r.dir, APPLY_SCRIPT, "pr-apply", [base, head, "16000", "CHANGES.md", "--", "_test.go"]);
+    expect(Buffer.byteLength(out.report)).toBeLessThan(65_536);
+    const a = parseApply(out.report.slice(-65_536));
+    expect(a).toMatchObject({ kind: "applied", conflictTotal: 1, conflicts: [{ path: "CHANGES.md" }] });
+  });
+
   it("pr-apply reports each side's diff of the changelog; the kit merges git's real conflict in it, and the write command writes it", () => {
     const r = repo();
     const changes = "# Changes\n\n## 0.9.0\n\n### Bugs\n\n- Old fix.\n\n## 0.8.0\n\n- Older.\n";

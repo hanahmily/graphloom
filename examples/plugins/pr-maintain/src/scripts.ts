@@ -74,20 +74,14 @@ export const APPLY_SCRIPT = [
   // A file the change adds that the repository ignores (a force-added fixture) would drop out of the uncommitted change: reported, never lost silently.
   'git diff --name-only -z --diff-filter=A "$B" "$tree" | git check-ignore -z --stdin --no-index 2>/dev/null | xargs -0 -n1 sh -c \'printf "ignored-added %s\\n" "$(printf "%s" "$1" | base64 | tr -d "\\n")"\' _ | grep -v " $" >> "$out"',
   'n=$(fields "$tmp" conflict | wc -l | tr -d " ")',
-  'per=6000; [ "$n" -gt 0 ] && per=$((budget / n / 2)); [ "$per" -gt 6000 ] && per=6000',
-  'fields "$tmp" path | head -n ' + String(MAX_CONFLICTS) + ' | while read -r _ p64; do',
-  '  p=$(printf "%s" "$p64" | base64 -d)',
-  '  ours=$(git diff --no-ext-diff --no-textconv "$M" "$H" -- "$p" | head -c "$per")',
-  '  theirs=$(git diff --no-ext-diff --no-textconv "$M" "$B" -- "$p" | head -c "$per")',
-  '  printf "conflict %s %s %s\\n" "$p64" "$(b64 "$ours")" "$(b64 "$theirs")" >> "$out"',
-  "done",
   // The lines the pull request adds to its test files, for the regression tests it names (bounded).
   'git diff --name-only -z "$M" "$H" > "$tmp.changed"',
-  'left=6000',
   'for suffix in "$@"; do',
   '  xargs -0 -n1 printf "%s\\n" < "$tmp.changed" | while IFS= read -r p; do',
   '    case "$p" in *"$suffix") ;; *) continue ;; esac',
-  '    added=$(git diff --no-ext-diff --no-textconv -U0 "$M" "$H" -- "$p" | grep "^+" | grep -v "^+++" | head -c 3000)',
+  // The added lines of test files stop at 24 KB of report in all (the rest are named by `changed`, not shown).
+  '    [ "$(wc -c < "$out" | tr -d " ")" -lt 24000 ] || continue',
+  '    added=$(git diff --no-ext-diff --no-textconv -U0 "$M" "$H" -- "$p" | grep "^+" | grep -v "^+++" | head -c 2000)',
   '    [ -n "$added" ] && printf "added %s %s\\n" "$(b64 "$p")" "$(b64 "$added")" >> "$out"',
   "  done",
   "done",
@@ -101,6 +95,14 @@ export const APPLY_SCRIPT = [
   "fi",
   'git log --format="incoming-commit %H %s" -n 50 "$M..$B" >> "$out"',
   'git log --format="pr-commit %H %s" -n 50 "$M..$H" >> "$out"',
+  // The conflicts last: the executor keeps only the report's tail (64 KiB), so what the hold decision needs must not be cut by a large added-lines section.
+  'per=6000; [ "$n" -gt 0 ] && per=$((budget / n / 2)); [ "$per" -gt 6000 ] && per=6000',
+  'fields "$tmp" path | head -n ' + String(MAX_CONFLICTS) + ' | while read -r _ p64; do',
+  '  p=$(printf "%s" "$p64" | base64 -d)',
+  '  ours=$(git diff --no-ext-diff --no-textconv "$M" "$H" -- "$p" | head -c "$per")',
+  '  theirs=$(git diff --no-ext-diff --no-textconv "$M" "$B" -- "$p" | head -c "$per")',
+  '  printf "conflict %s %s %s\\n" "$p64" "$(b64 "$ours")" "$(b64 "$theirs")" >> "$out"',
+  "done",
   'printf "merge-base %s\\ntree %s\\nincoming %s\\npr-commits %s\\nchanged %s\\nconflicts %s\\n" "$M" "$tree" "$(git rev-list --count "$M..$B")" "$(git rev-list --count "$M..$H")" "$(git diff --name-only "$M" "$H" | wc -l | tr -d " ")" "$n" >> "$out"',
 ].join("\n");
 
