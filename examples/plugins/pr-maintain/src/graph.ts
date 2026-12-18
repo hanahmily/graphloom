@@ -35,6 +35,7 @@ import { agentRuns } from "./kit/evidence.js";
 import { CLASSIFY_CONTRACT, CLASSIFY_SCHEMA } from "./classify.js";
 import { COMMIT_MESSAGE_CONTRACT, COMMIT_MESSAGE_SCHEMA } from "./commitmsg.js";
 import { merging, type SummarizeRequest } from "./merge.js";
+import { routing } from "./route.js";
 import { incomingLines, INTEGRATION_QUESTION, parseResolution, RESOLUTION_CONTRACT, RESOLUTION_SCHEMA, resolutionAssignment, sourceName } from "./kit/integration.js";
 import {
   APPROVE_STAGE,
@@ -59,6 +60,7 @@ import {
   PRIVATE_STATE_SCHEMA,
   PUSH_BRANCH,
   PUSH_STAGE,
+  ROUTE_STAGE,
   REQUIREMENT_APPROVED,
   REQUIREMENT_CHECKED,
   REQUIREMENT_DESCRIBED,
@@ -67,6 +69,7 @@ import {
   REQUIREMENT_INTEGRATED,
   REQUIREMENT_MERGED,
   REQUIREMENT_PUSHED,
+  REQUIREMENT_ROUTED,
   REQUIREMENT_UPDATED,
   UPDATE_PULL_BRANCH,
   UPDATE_STAGE,
@@ -138,6 +141,11 @@ export function definitionFor(profile: Profile): GraphDefinition {
       evidenceSchema: "github-write-v1",
     },
     {
+      id: REQUIREMENT_ROUTED,
+      statement: "Pull request routing (docs/design-pr-maintain.md §15): read again at Route time, the pull request is open, not a draft, at the head Describe judged and carries no stage label (or only gl:awaiting-author from routing's own CI hold). A documents-only one moved to gl:needs-maintainer; otherwise, with its kind label and its head's check suites and commit statuses all read and settled, red CI moved it to gl:awaiting-author with one comment and green CI to gl:design-review (a feature) or gl:review-ready (a fix), each by one guarded graphloom.github/transition-stage-label bound to the head. CI not yet settled records route-waiting and writes nothing; with route.dryRun it records what it would do.",
+      evidenceSchema: "github-write-v1",
+    },
+    {
       id: REQUIREMENT_HELD,
       statement: `The pull request carries ${HOLD_LABEL} and one comment for this head naming why the graph cannot go on.`,
       evidenceSchema: "github-write-v1",
@@ -165,6 +173,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { id: UPDATE_STAGE, name: "Update", requirementIds: [REQUIREMENT_UPDATED] },
       { id: APPROVE_STAGE, name: "Approve", requirementIds: [REQUIREMENT_APPROVED] },
       { id: MERGE_STAGE, name: "Merge", requirementIds: [REQUIREMENT_MERGED] },
+      { id: ROUTE_STAGE, name: "Route", requirementIds: [REQUIREMENT_ROUTED] },
       { id: HOLD_STAGE, name: "Hold", requirementIds: [REQUIREMENT_HELD] },
     ],
     edges: [
@@ -173,6 +182,8 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { from: DESCRIBE_STAGE, to: UPDATE_STAGE },
       { from: DESCRIBE_STAGE, to: APPROVE_STAGE },
       { from: DESCRIBE_STAGE, to: MERGE_STAGE },
+      { from: DESCRIBE_STAGE, to: ROUTE_STAGE },
+      { from: APPROVE_STAGE, to: ROUTE_STAGE },
       { from: DESCRIBE_STAGE, to: HOLD_STAGE },
       { from: INTEGRATE_STAGE, to: CHECK_STAGE },
       { from: INTEGRATE_STAGE, to: PUSH_STAGE },
@@ -185,7 +196,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     ],
     start: INSPECT_STAGE,
     // Inspect ends a run with nothing to do; Describe a documents-only one; Push, Update and Approve one whose work is done; Hold one held for the maintainer.
-    terminal: [INSPECT_STAGE, DESCRIBE_STAGE, PUSH_STAGE, UPDATE_STAGE, APPROVE_STAGE, MERGE_STAGE, HOLD_STAGE],
+    terminal: [INSPECT_STAGE, DESCRIBE_STAGE, PUSH_STAGE, UPDATE_STAGE, APPROVE_STAGE, MERGE_STAGE, ROUTE_STAGE, HOLD_STAGE],
     requirements,
     defaultValidators: [
       { requirementId: REQUIREMENT_INSPECTED, validatorId: "pr-inspected", version: "1" },
@@ -196,6 +207,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { requirementId: REQUIREMENT_UPDATED, validatorId: "pr-updated", version: "1" },
       { requirementId: REQUIREMENT_APPROVED, validatorId: "pr-approved", version: "1" },
       { requirementId: REQUIREMENT_MERGED, validatorId: "pr-merged", version: "1" },
+      { requirementId: REQUIREMENT_ROUTED, validatorId: "pr-routed", version: "1" },
       { requirementId: REQUIREMENT_HELD, validatorId: "pr-held", version: "1" },
     ],
     // The author loop: the issue-fix profile's environment (its checks and preparation), as every checkout of the rebased
@@ -607,6 +619,7 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
   const told = (summary: string): string => `${summary}. ${described.reason}`;
   switch (described.route) {
     case "end":
+      if (profile.maintain.route?.enabled === true) return route(ctx, pull, true, told, staleUnless(ROUTE_STAGE));
       return complete(OUTCOME.documentsOnly, told(`pull request #${pull.number} changes documents only: labelled, nothing else to do`), described.refs);
     case "hold":
       return hold(ctx, pull, described.hold!, told);
@@ -659,11 +672,29 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
         if (state.kind === "failed") return stop({ reason: "approval outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the run first, so an approval that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: an approval's outcome is unknown");
         return validate({ stageId: APPROVE_STAGE }, `validate Approve: ${state.reason}`);
       }
+      // Nothing waits for approval: the pull request is prepared, so it goes on to Route (§15) when routing is on.
+      if (state.kind === "done" && state.outcome === "nothing-to-approve" && profile.maintain.route?.enabled === true) return route(ctx, pull, false, told, staleUnless(ROUTE_STAGE));
       if (state.kind === "done") return complete(state.outcome === "approved" ? OUTCOME.approved : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.nothingToApprove, told(state.reason), state.refs);
       if (state.kind === "hold") return hold(ctx, pull, state.hold, told);
       return supervise({ reason: "Approve is accepted, but its evidence no longer reads back" }, "escalate an Approve that does not read back");
     }
   }
+}
+
+/**
+ * Route (docs/design-pr-maintain.md §15): the guarded stage transition for a prepared pull request, after Describe
+ * (documents-only) or Approve (nothing waits for approval).
+ */
+function route(ctx: Context, pull: PullSnapshot, documentsOnly: boolean, told: (summary: string) => string, stale: (record: EvidenceRecord) => boolean): GraphDecision {
+  const { view, profile } = ctx;
+  const state = routing(view.evidence, pull, profile, documentsOnly, stale);
+  if (!accepted(view, ROUTE_STAGE)) {
+    if (state.kind === "job") return sendJob(view, state.job);
+    if (state.kind === "failed") return stop({ reason: "stage label cannot be moved", blocker: `${state.reason}. A resume tries again: the executor reads the pull request first, so a transition that went through is not made twice.`, evidenceRefs: state.refs.slice(-10), retryable: true }, "stop: routing failed");
+    return validate({ stageId: ROUTE_STAGE }, `validate Route: ${state.reason}`);
+  }
+  if (state.kind === "done") return complete(state.outcome === "routed" ? OUTCOME.routed : state.outcome === "route-dry-run" ? OUTCOME.routeDryRun : state.outcome === "route-moved" ? OUTCOME.routeMoved : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.routeWaiting, told(state.reason), state.refs);
+  return supervise({ reason: "Route is accepted, but its evidence no longer reads back" }, "escalate a Route that does not read back");
 }
 
 /** Hold: `gl:needs-maintainer` and one comment naming the reason, then success `held`; the loop goes on. */

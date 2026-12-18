@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import type { EvidenceRecord } from "@graphloom/sdk";
+import { describe, expect, it } from "vitest";
+import { ciState, parseMaintainProfile, routeHoldMarker, routing } from "../src/index.js";
+import type { PullSnapshot } from "../src/evidence.js";
+import { profileSet } from "./fixture.js";
+
+const HEAD = "a".repeat(40);
+const OLD = "b".repeat(40);
+const config = (route: Record<string, unknown>) => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, route }));
+const live = config({ enabled: true });
+const dry = config({ enabled: true, dryRun: true });
+
+function pull(fields: Partial<PullSnapshot> = {}): PullSnapshot {
+  return {
+    number: 7, title: "fix: x", body: "", state: "open", merged: false, draft: false, url: "", headRef: "fix", headSha: HEAD, headRepository: "fork/widget", baseRef: "main", baseRepository: "acme/widget",
+    author: "contributor", labels: ["bug"], milestone: null, maintainerCanModify: true, mergeable: true, mergeableState: "blocked", closes: [], ...fields,
+  };
+}
+
+let seq = 0;
+function job(executorId: string, github: Record<string, unknown> | undefined, failure?: string): EvidenceRecord[] {
+  const operationId = `op-${++seq}`;
+  const producer = { operationId, stageId: "route", purpose: "diagnostic", readOnly: true, kind: "command", executorId };
+  const out: EvidenceRecord[] = [];
+  if (github !== undefined) out.push({ ref: `ev-${seq}-a`, kind: "other", payload: { github, producer } });
+  if (failure !== undefined) out.push({ ref: `ev-${seq}-f`, kind: "other", payload: { producer, executorFailure: { operationId, stageId: "route", attempt: 1, status: "failed", summary: failure } } });
+  return out;
+}
+const fresh = (item: Record<string, unknown> = {}) => job("graphloom.github/get-pull", { item: { state: "open", draft: false, merged: false, head: { sha: HEAD }, labels: ["bug"], ...item } });
+const suites = (...items: Array<{ status: string; conclusion: string | null }>) => job("graphloom.github/list-check-suites", { items, page: { complete: true } });
+const statuses = (state: string, totalCount: number) => job("graphloom.github/list-commit-statuses", { state, totalCount, items: [], complete: true });
+const green = [...suites({ status: "completed", conclusion: "success" }), ...statuses("success", 1)];
+const comments = (...bodies: string[]) => job("graphloom.github/list-issue-comments", { items: bodies.map((body) => ({ body })), page: { complete: true } });
+const moved = (github: Record<string, unknown>) => job("graphloom.github/transition-stage-label", github);
+
+describe("CI state", () => {
+  const ok = { status: "completed", conclusion: "success" };
+  const table: Array<[string, Parameters<typeof ciState>, string]> = [
+    ["suites unreadable", [undefined, { state: "success", totalCount: 1 }], "pending"],
+    ["statuses unreadable", [[ok], undefined], "pending"],
+    ["no checks at all", [[], { state: "pending", totalCount: 0 }], "pending"],
+    ["green suites, no statuses", [[ok, { status: "completed", conclusion: "skipped" }], { state: "pending", totalCount: 0 }], "green"],
+    ["green suites and statuses", [[ok], { state: "success", totalCount: 2 }], "green"],
+    ["a suite still running", [[ok, { status: "in_progress", conclusion: null }], { state: "success", totalCount: 1 }], "pending"],
+    ["a suite awaiting approval", [[ok, { status: "completed", conclusion: "action_required" }], { state: "success", totalCount: 1 }], "pending"],
+    ["a failed suite", [[ok, { status: "completed", conclusion: "failure" }], { state: "success", totalCount: 1 }], "red"],
+    ["a cancelled suite", [[{ status: "completed", conclusion: "cancelled" }], { state: "pending", totalCount: 0 }], "red"],
+    ["a failing status", [[ok], { state: "failure", totalCount: 1 }], "red"],
+    ["a pending status", [[ok], { state: "pending", totalCount: 1 }], "pending"],
+    ["statuses not all read", [[ok], { state: "success", totalCount: 1, complete: false }], "pending"],
+    ["a red suite beats a pending one", [[{ status: "in_progress", conclusion: null }, { status: "completed", conclusion: "failure" }], { state: "pending", totalCount: 0 }], "red"],
+  ];
+  it.each(table)("%s is %s", (_name, args, expected) => {
+    expect(ciState(...args).state).toBe(expected);
+  });
+});
+
+describe("Route's reads", () => {
+  it("reads the pull request, then the head's check suites and commit statuses", () => {
+    expect(routing([], pull(), live, false)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/get-pull", stageId: "route", effect: "read" } });
+    expect(routing(fresh(), pull(), live, false)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-check-suites", input: { sha: HEAD } } });
+    expect(routing([...fresh(), ...suites({ status: "completed", conclusion: "success" })], pull(), live, false)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-commit-statuses" } });
+  });
+
+  it("is a documents-only pull request's route with no CI read at all", () => {
+    expect(routing(fresh(), pull(), live, true)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/transition-stage-label", effect: "write", input: { from: "", to: "gl:needs-maintainer", expectedHead: HEAD, number: 7 } } });
+  });
+});
+
+describe("Route's decisions", () => {
+  const waits = (ev: EvidenceRecord[], text: string, p = pull(), docs = false) => expect(routing(ev, p, live, docs)).toMatchObject({ kind: "done", outcome: "route-waiting", reason: expect.stringContaining(text) });
+
+  it("waits, writing nothing, while anything is unsettled or unknown", () => {
+    waits([...fresh({ draft: true })], "is a draft");
+    waits([...fresh({ labels: ["gl:design-review"] })], "already carries gl:design-review");
+    waits([...fresh({ labels: ["gl:review-passed"] })], "already carries gl:review-passed");
+    waits([...fresh({ labels: ["gl:review-ready", "gl:awaiting-author"] })], "more than one stage label");
+    waits([...fresh({ labels: ["area/server"] })], "no kind label");
+    waits([...fresh(), ...suites({ status: "in_progress", conclusion: null }), ...statuses("pending", 0)], "not settled");
+    waits([...fresh(), ...job("graphloom.github/list-check-suites", undefined, "502"), ...statuses("success", 1)], "could not be read");
+    waits([...fresh(), ...suites(), ...statuses("pending", 0)], "no check suite and no commit status");
+  });
+
+  it("a pull request that moved or closed is superseded, never routed", () => {
+    for (const item of [{ state: "closed" }, { head: { sha: OLD } }]) expect(routing(fresh(item), pull(), live, false)).toMatchObject({ kind: "done", outcome: "superseded" });
+  });
+
+  it.each([
+    ["a fix with green CI goes to review", ["bug"], "gl:review-ready"],
+    ["a feature with green CI goes to design review", ["enhancement"], "gl:design-review"],
+    ["a pull request with both kind labels is a feature", ["bug", "enhancement"], "gl:design-review"],
+  ])("%s", (_name, labels, to) => {
+    const step = routing([...fresh({ labels }), ...green], pull({ labels }), live, false);
+    expect(step).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/transition-stage-label", input: { from: "", to, expectedHead: HEAD, idempotencyKey: `route-${"a".repeat(12)}-${to.slice(3)}` } } });
+    expect(routing([...fresh({ labels }), ...green, ...moved({ outcome: "updated" })], pull({ labels }), live, false)).toMatchObject({ kind: "done", outcome: "routed", reason: expect.stringContaining(to) });
+  });
+
+  it("red CI goes to awaiting-author and leaves one comment for this head, once", () => {
+    const red = [...fresh(), ...suites({ status: "completed", conclusion: "failure" }), ...statuses("success", 1)];
+    expect(routing(red, pull(), live, false)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/transition-stage-label", input: { from: "", to: "gl:awaiting-author" } } });
+    const after = [...red, ...moved({ outcome: "updated" })];
+    expect(routing(after, pull(), live, false)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-issue-comments" } });
+    const post = routing([...after, ...comments("hi")], pull(), live, false) as unknown as { job: { executorId: string; input: { body: string } } };
+    expect(post.job.executorId).toBe("graphloom.github/create-issue-comment");
+    expect(post.job.input.body).toContain(routeHoldMarker(HEAD, "ci-red"));
+    expect(post.job.input.body).toContain("CI is red");
+    expect(routing([...after, ...comments(`x\n${routeHoldMarker(HEAD, "ci-red")}`)], pull(), live, false)).toMatchObject({ kind: "done", outcome: "routed" });
+    expect(routing([...after, ...comments("hi"), ...job("graphloom.github/create-issue-comment", { outcome: "created" })], pull(), live, false)).toMatchObject({ kind: "done", outcome: "routed" });
+  });
+
+  it("a pull request waiting on its author is routed again only after routing's own hold, and only when the head changed or CI is green", () => {
+    const waiting = [...fresh({ labels: ["bug", "gl:awaiting-author"] })];
+    expect(routing(waiting, pull({ labels: ["bug", "gl:awaiting-author"] }), live, false)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-issue-comments" } });
+    const p = pull({ labels: ["bug", "gl:awaiting-author"] });
+    waits([...waiting, ...comments("a review's open items")], "re-review request", p);
+    // Held for this very head and still red: left alone.
+    const red = [...suites({ status: "completed", conclusion: "failure" }), ...statuses("success", 1)];
+    waits([...waiting, ...comments(routeHoldMarker(HEAD, "ci-red")), ...red], "waits for its author on this head's red CI", p);
+    // Held for an older head, still red: keeps the label, comments for the new head.
+    const stillRed = routing([...waiting, ...comments(routeHoldMarker(OLD, "ci-red")), ...red], p, live, false);
+    expect(stillRed).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/create-issue-comment" } });
+    expect((stillRed as unknown as { job: { input: { body: string } } }).job.input.body).toContain(routeHoldMarker(HEAD, "ci-red"));
+    // Held for this head, now green: from awaiting-author to the review stage.
+    expect(routing([...waiting, ...comments(routeHoldMarker(HEAD, "ci-red")), ...green], p, live, false)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/transition-stage-label", input: { from: "gl:awaiting-author", to: "gl:review-ready" } } });
+  });
+
+  it("ends by the transition's outcome: stale and moved are recorded, a failure fails", () => {
+    const base = [...fresh(), ...green];
+    expect(routing([...base, ...moved({ outcome: "reconciled" })], pull(), live, false)).toMatchObject({ kind: "done", outcome: "routed" });
+    expect(routing([...base, ...moved({ outcome: "stale" })], pull(), live, false)).toMatchObject({ kind: "done", outcome: "superseded" });
+    expect(routing([...base, ...moved({ outcome: "moved", stageLabels: ["gl:needs-maintainer"] })], pull(), live, false)).toMatchObject({ kind: "done", outcome: "route-moved", reason: expect.stringContaining("gl:needs-maintainer") });
+    expect(routing([...base, ...moved({ outcome: "ambiguous" })], pull(), live, false)).toMatchObject({ kind: "failed" });
+    expect(routing([...base, ...job("graphloom.github/transition-stage-label", undefined, "403")], pull(), live, false)).toMatchObject({ kind: "failed" });
+  });
+
+  it("route.dryRun decides and records what it would do, writing nothing", () => {
+    expect(routing([...fresh(), ...green], pull(), dry, false)).toMatchObject({ kind: "done", outcome: "route-dry-run", reason: expect.stringContaining("would move pull request #7") });
+    expect(routing([...fresh(), ...green], pull(), dry, false)).toMatchObject({ reason: expect.stringContaining("to gl:review-ready") });
+    expect(routing(fresh(), pull(), dry, true)).toMatchObject({ outcome: "route-dry-run", reason: expect.stringContaining("gl:needs-maintainer") });
+  });
+});

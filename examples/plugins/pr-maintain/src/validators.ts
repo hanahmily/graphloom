@@ -9,6 +9,7 @@ import type { EvidenceRecord, ValidationInput, ValidationResult, Validator } fro
 import { pullSnapshot } from "./evidence.js";
 import { approving, describing, holding, updating, type HoldReason } from "./contributor.js";
 import { checking, inspection, integration, pushHold, pushing } from "./flow.js";
+import { routing } from "./route.js";
 import { merging } from "./merge.js";
 import { loadProfile, type Profile } from "./profile.js";
 import { requestedPull, type PullRef } from "./request.js";
@@ -134,6 +135,20 @@ export const mergedValidator: Validator = {
   },
 };
 
+export const routedValidator: Validator = {
+  evaluate(input) {
+    const t = task(input);
+    if (!("all" in t)) return t;
+    const c = contributorPull(t);
+    if (!("pull" in c)) return c;
+    const d = describing(t.all, c.pull, t.profile);
+    const s = routing(t.all, c.pull, t.profile, d.kind === "done" && d.documentsOnly);
+    if (s.kind === "done") return passed(s.reason, s.refs);
+    if (s.kind === "failed") return failed(s.reason, s.refs);
+    return inconclusive(`Route has not finished: it still needs to ${s.job.summary}`);
+  },
+};
+
 export const approvedValidator: Validator = {
   evaluate(input) {
     const t = task(input);
@@ -201,6 +216,8 @@ export function validatorById(id: string): Validator | undefined {
       return approvedValidator;
     case "pr-merged":
       return mergedValidator;
+    case "pr-routed":
+      return routedValidator;
     case "pr-held":
       return heldValidator;
     default:

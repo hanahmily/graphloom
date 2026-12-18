@@ -284,7 +284,7 @@ describe("the shipped plugins as implicit chains", () => {
   const declared: Record<string, string[]> = {
     "issue-fix": ["triage", "fix", "review", "integrate", "arbitrate"],
     "hub-janitor": ["housekeeping"],
-    "pr-maintain": ["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "hold"],
+    "pr-maintain": ["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "route", "hold"],
   };
 
   it("covers every shipped graph plugin", () => {

@@ -68,6 +68,12 @@ export interface MaintainSection {
    * squash commit's message (without it the pull request's own title is used).
    */
   merge?: { enabled: boolean; dryRun: boolean; blockLabels: string[]; summarizer?: { harness: string; model?: string; effort?: string; timeoutMs?: number } };
+  /**
+   * Routing a prepared pull request to the stage that acts next (docs/design-pr-maintain.md §15; it folds in pr-triage),
+   * contributor loop only: absent or `enabled` false, the graph never routes. `dryRun` reads and decides and records
+   * "would move it to ..." without writing a label or a comment.
+   */
+  route?: { enabled: boolean; dryRun: boolean };
 }
 
 export interface Profile {
@@ -107,12 +113,13 @@ function section(config: Record<string, unknown>): MaintainSection {
   if (raw === undefined) return { when: "behind", holds: "stop" };
   need(isObject(raw), 'graphs["pr-maintain"] must be an object such as { "when": "behind", "loop": { "author": "<login>" } }');
   const s = raw as Record<string, unknown>;
-  onlyKeys(s, 'graphs["pr-maintain"]', ["when", "holds", "loop", "routing", "areas", "documents", "milestone", "update", "ci", "classify", "merge"]);
+  onlyKeys(s, 'graphs["pr-maintain"]', ["when", "holds", "loop", "routing", "areas", "documents", "milestone", "update", "ci", "classify", "merge", "route"]);
   need(s.when === undefined || s.when === "behind" || s.when === "conflicting", 'graphs["pr-maintain"].when must be "behind" (strict status checks) or "conflicting" (a merge queue)');
   need(s.holds === undefined || s.holds === "stop" || s.holds === "label", 'graphs["pr-maintain"].holds must be "stop" (the author loop: loop.author\'s pull requests, a stop for the operator) or "label" (the contributor loop: every other author\'s pull requests, held with gl:needs-maintainer)');
   const out: MaintainSection = { when: (s.when as MaintainWhen | undefined) ?? "behind", holds: (s.holds as Holds | undefined) ?? "stop" };
   describing(s, out);
   if (s.merge !== undefined) merging(s, out);
+  if (s.route !== undefined) routing(s, out);
   if (s.loop === undefined) {
     need(out.holds !== "label", 'graphs["pr-maintain"].holds "label" needs loop.author: the maintainer\'s login, whose pull requests the contributor loop leaves to the author loop');
     return out;
@@ -250,6 +257,17 @@ function merging(s: Record<string, unknown>, out: MaintainSection): void {
     merge.summarizer = { harness: c.harness as string, ...(c.model !== undefined ? { model: c.model as string } : {}), ...(c.effort !== undefined ? { effort: c.effort as string } : {}), ...(c.timeoutMs !== undefined ? { timeoutMs: c.timeoutMs as number } : {}) };
   }
   out.merge = merge;
+}
+
+/** The `route` section (§15), checked, into `out`. */
+function routing(s: Record<string, unknown>, out: MaintainSection): void {
+  need(isObject(s.route), `${where("route")} must be { "enabled": true } (or { "enabled": true, "dryRun": true } to decide without writing)`);
+  const r = s.route as Record<string, unknown>;
+  onlyKeys(r, where("route"), ["enabled", "dryRun"]);
+  need(r.enabled === undefined || typeof r.enabled === "boolean", `${where("route.enabled")} must be true or false (false, the default: the graph never routes)`);
+  need(r.dryRun === undefined || typeof r.dryRun === "boolean", `${where("route.dryRun")} must be true or false (true: decide and record, write nothing)`);
+  need(out.routing !== undefined, `${where("route")} needs ${where("routing")}: the kind labels that say whether a pull request is a feature or a fix`);
+  out.route = { enabled: r.enabled === true, dryRun: r.dryRun === true };
 }
 
 /** The harnesses a classifier may run on (the issue-fix profile's own set). */

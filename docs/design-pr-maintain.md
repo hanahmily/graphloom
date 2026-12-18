@@ -548,10 +548,10 @@ evidence with its rule.
   profile's `documents` globs. For BanyanDB that is `docs/design/**` only. A
   `CHANGES.md` change alone is **not** documents-only, nor are other `docs/` pages or
   `README.md`. Describe labels such a pull request `documentation` and the run ends
-  `documents-only`; `pr-triage` gives it to the maintainer. A pull request with more
+  `documents-only`; Route (§15) gives it to the maintainer. A pull request with more
   files than the read returns (100) is never called documents-only.
 - **Never fails the run**: a failed classifier or label write is recorded and the node
-  succeeds; `pr-triage` keeps skipping the pull request ("waiting for pr-maintain").
+  succeeds; Route (§15) keeps waiting for the pull request's kind label.
   Describe's jobs carry `onFailure: "return"`
   ([core design §4](design-typescript-core.md#a-failure-the-graph-handles)), so a
   definite failure (a read that failed, a write GitHub refused) comes back to the
@@ -902,6 +902,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.0 (built) | `refresh_base { ref }` (any `refs/…` of the base's remote into a controller-owned tracking ref, read only, no pull-request notion; core design §21) and fork heads in the contributor loop: the changelog-only conflict of a fork is merged and pushed to the fork's branch. The author loop still skips a fork's head, which it never lists in practice (§13.10) |
 | 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
+| 0.8.0 (built) | The Route node (§15; `pr-triage` folded in): a prepared pull request is moved to its next stage label by one guarded `transition-stage-label` (executor-github 0.11.0, with `list-commit-statuses` and `ciState` in `list-pull-states`). Profile `route { enabled, dryRun }`; routing's own loop subject `…@<head12>-route-<docs|ok|red>[-live]` |
 | 0.7.3 (built) | A pull request's description in the classifier's, the summarizer's and the conflict resolver's assignments says where it is cut and when the GitHub read cut it (executor-github 0.10.0 flags a cut; an older one cut at 4,000 silently), instead of a bare `…`; a hold's comment marker is found in a comment past 4,000 characters, since the read returns comments whole |
 | 0.7.2 (built) | The squash message's `Co-authored-by` lines skip the maintainer (GraphLoom's own branch updates are authored by that account) as well as the pull request's author (found on #1541) |
 | 0.7.1 (built) | A merge-ready pull request's subject key is `…@<head12>-merge` while merging is not real (dry run or `merge.enabled` off) and `…@<head12>-merge-live` once `merge.enabled` is true and `merge.dryRun` is off, so a dry run's success does not stand for the real merge (found on #1541); an approved, clean pull request that is not merge-ready is skipped with the reason (GitHub's state, a check suite not passed) instead of "nothing to prepare" |
@@ -1131,5 +1132,88 @@ Decided 2026-12-17: a model picks the kind label a pull request lacks.
   still the controller's recovery (§4 of the core design), which is the cost of using an
   agent; the supervisor is invoked as for any job.
 - **Not decided here.** Area labels outside the `areas` globs and a milestone pick stay
-  deterministic. `pr-triage` treats a pull request still without a kind label as a
-  feature (design review is the cautious path), as `design-pr-triage-loop.md` §4.4 says.
+  deterministic. Route (§15) waits for a kind label rather than guessing: a pull request still
+  without one is not routed (the classifier, §13.11, is the usual way it gets one).
+
+## 15. Route: the stage label of a prepared pull request (decided 2026-12-18, built in 0.8.0)
+
+`pr-triage` was designed as its own graph (`design-pr-triage-loop.md`). It is the Route node
+of this graph instead: it reads what Inspect, Describe and Approve already read (the files, the
+labels, documents-only, the head's checks), it writes only `gl:` stage labels and one hold
+comment, it runs no model and no contributor code, and a second always-on loop would cost a
+hub slot and a tick of latency between "prepared" and "routed". The state machine of stage
+labels (`design-pr-triage-loop.md` §3 and §6) is unchanged; what changed is who runs it.
+
+### 15.1 Where it runs
+
+Contributor loop only, off unless `graphs["pr-maintain"].route.enabled`. Describe or Approve
+reaches Route: Describe's `documents-only` end, and Approve when no run awaits approval
+(`nothing-to-approve`: the pull request is prepared). It does not run for a conflicting or
+behind pull request (Integrate, Update and Hold come first), for one the maintainer approved
+(that is Merge's, §14), nor for a draft. Topology: edges `describe → route` and
+`approve → route`; Route is terminal.
+
+### 15.2 The rule, read again at Route time
+
+1. The pull request is read again: open, not a draft, at the head Describe judged.
+2. Its stage labels. More than one: not routed, the maintainer's to sort out. One that is
+   not `gl:awaiting-author`: not routed (another stage or the maintainer owns it). Only
+   `gl:awaiting-author` is routed again, and only when routing's own hold put it there (a
+   comment with the marker below); one a review graph set waits for a re-review request.
+3. The target:
+   - documents-only: `gl:needs-maintainer`, with no CI read (a design document needs the
+     maintainer, not a review graph);
+   - otherwise a kind label from the profile's `routing` is needed (none: not routed); with
+     CI **green**: `gl:design-review` for a feature, `gl:review-ready` for a fix (both kind
+     labels: feature wins); with CI **red**: `gl:awaiting-author` and one comment; CI
+     **pending**: not routed, nothing written.
+4. The write is one `graphloom.github/transition-stage-label` call, bound to the head.
+   A head that moved is `superseded`; stage labels changed by someone else meanwhile is
+   `route-moved` (nothing written); a retry after a crash finds the label already there
+   (`reconciled`).
+
+### 15.3 CI: green, red, pending
+
+Read from the head's check suites (`list-check-suites`) and its combined commit status
+(`list-commit-statuses`). Pending is never green: no suite and no status yet, a suite not
+completed or awaiting approval, a pending status, a read that failed or is not complete.
+Red is a completed suite whose conclusion is not `success`, `neutral` or `skipped`, or a
+failing status. Not yet built from the triage design: `ci.expected` (named required checks)
+and `ci.settleSeconds` (an age floor for the latest completion). GitHub's own required-check
+rule and the `pending` reading above cover the common case, and a later version adds them if
+a repository needs them.
+
+### 15.4 The loop: relisting when CI settles
+
+A run is keyed per subject and runs once, so a pull request that waited for CI must be
+listed again when CI settles. The hook reads GitHub's own rollup of the head's checks and
+statuses (`list-pull-states` returns it as `ciState`) and lists a prepared pull request only
+when it is settled: `…@<head12>-route-ok` (success), `-route-red` (failure or error),
+`-route-docs` (documents-only), each with `-live` unless `route.dryRun`. The CI state and the
+mode are in the key, so a head that was waiting and then settled is a new subject, and a dry
+run's success never stands for the real routing (the lesson of #1541's merge key). A
+pull request with CI still pending is skipped with the reason "ready to route, waiting for
+CI". The hook does not list one the maintainer approved, one with another stage label, a
+conflicting or behind one, or one with runs awaiting approval. If the rollup says settled and
+Route's own reading says pending, the run ends `route-waiting` and the key is consumed until
+the state changes.
+
+### 15.5 The red-CI hold
+
+Red CI moves the pull request to `gl:awaiting-author` and posts one comment with the marker
+`<!-- graphloom-triage-hold: <head, 40 hex> ci-red -->` (distinct from the maintain hold's
+`graphloom-pr-maintain-hold`). A run finds the marker and does not comment again. A pull
+request that is `gl:awaiting-author` with such a hold is routed again when its head differs
+from the hold's head, or CI is green now; if the head changed and CI is still red it keeps the
+label and gets one comment for the new head.
+
+### 15.6 Limits and verification
+
+- `route.enabled` defaults to false; `route.dryRun` records "would move it to ..." and writes
+  nothing (outcome `route-dry-run`), so the first live use is read-only.
+- Outcomes: `routed`, `route-waiting`, `route-dry-run`, `route-moved`, `superseded`.
+- Tests: the CI table (each state alone), Route's decisions per target and each waiting
+  reason, the transition's outcomes (stale, moved, reconciled, ambiguous, failed), the
+  executor against the fake GitHub (403, head moved, already set, a dropped connection),
+  the loop's selection with its keys, and the end-to-end runs for a fix, a feature, red CI
+  with its one comment, documents-only, CI pending, disabled and dry.

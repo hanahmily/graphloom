@@ -139,6 +139,10 @@
         "harness": "claude-code",
         "model": "haiku"
       },
+      "route": {
+        "enabled": false,
+        "dryRun": true
+      },
       "merge": {
         "enabled": false,
         "dryRun": true,

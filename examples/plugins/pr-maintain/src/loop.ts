@@ -18,7 +18,7 @@
 import type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopReadResult, LoopSkipped } from "@graphloom/sdk";
 import { LIST_PULL_STATES } from "./constants.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
-import { HOLD_LABEL, REVIEW_PASSED_LABEL } from "./constants.js";
+import { HOLD_LABEL, REVIEW_PASSED_LABEL, STAGE_AWAITING_AUTHOR, STAGE_LABELS } from "./constants.js";
 import { kindLabels, parseMaintainProfile, ProfileError, type Profile } from "./profile.js";
 
 const PER_PAGE = 100;
@@ -50,6 +50,8 @@ interface PullState {
   awaitingApproval: boolean;
   /** Whether the head has check suites and every one completed passing (success, neutral or skipped). */
   suitesPassed: boolean;
+  /** GitHub's rollup of the head's checks and commit statuses: success, failure, error, pending or expected; null when it has none. */
+  ciState: string | null;
   /** Each reviewer's latest review: who, its state (lower-case) and the commit it was given on. */
   reviews: { user: string; state: string | null; commit: string | null }[];
 }
@@ -103,6 +105,7 @@ function listing(results: LoopReadResult[]): { items: PullState[]; complete: boo
       // Unknown counts as a rename: the listing cannot then call the pull request documents-only.
       fileRenames: typeof raw.fileRenames === "number" ? raw.fileRenames : 1,
       reviews: Array.isArray(raw.reviews) ? raw.reviews.flatMap((r) => (r !== null && typeof r === "object" && typeof (r as { user?: unknown }).user === "string" ? [{ user: (r as { user: string }).user, state: typeof (r as { state?: unknown }).state === "string" ? (r as { state: string }).state : null, commit: typeof (r as { commit?: unknown }).commit === "string" ? (r as { commit: string }).commit : null }] : [])) : [],
+      ciState: typeof raw.ciState === "string" ? raw.ciState.toLowerCase() : null,
       suitesPassed: Array.isArray(raw.checkSuites) && raw.checkSuites.length > 0 && raw.checkSuites.every((c) => c !== null && typeof c === "object" && (c as { status?: unknown }).status === "completed" && ["success", "neutral", "skipped"].includes(String((c as { conclusion?: unknown }).conclusion))),
       awaitingApproval: Array.isArray(raw.checkSuites) && raw.checkSuites.some((c) => c !== null && typeof c === "object" && typeof (c as { conclusion?: unknown }).conclusion === "string" && (c as { conclusion: string }).conclusion.toLowerCase() === "action_required"),
     });
@@ -201,6 +204,13 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
       ...(lacksKind ? ["no kind label"] : []),
       ...(lacksMilestone ? ["no milestone"] : []),
     ];
+    // Routing (§15): a prepared pull request with no stage label (or one waiting on its author) whose CI has settled.
+    const stages = labels.filter((l) => (STAGE_LABELS as readonly string[]).includes(l));
+    const routeWork = m.route?.enabled === true && !conflicting && !approved && p.mergeState !== "behind" && !p.awaitingApproval && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR)) && (documentsOnly || !lacksKind);
+    const routeCi = documentsOnly ? "docs" : p.ciState === "success" ? "ok" : p.ciState === "failure" || p.ciState === "error" ? "red" : undefined;
+    const routeReady = routeWork && routeCi !== undefined;
+    if (routeReady) reasons.push(documentsOnly ? "documents-only, ready to route to the maintainer" : `CI is ${routeCi === "ok" ? "green" : "red"}: ready to route`);
+    if (reasons.length === 0 && routeWork && routeCi === undefined) { skip(head, `ready to route, waiting for CI (GitHub's rollup: ${p.ciState ?? "no checks yet"})`); continue; }
     if (reasons.length === 0 && m.merge !== undefined && approved && !conflicting && !documentsOnly && !mergeReady) {
       skip(head, `approved by ${loop.author}, not merge-ready: GitHub says ${p.mergeState}${p.suitesPassed ? "" : ", and a check suite has not passed"}`);
       continue;
@@ -208,7 +218,9 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
     if (reasons.length === 0) { skip(head, documentsOnly ? "documents-only and described" : "nothing to prepare: labelled, with a milestone, no branch work due and no run awaiting approval"); continue; }
     // Merge work is its own subject: the head's earlier run (Describe, Approve) must not stand for it.
     // A dry run's success (`-merge`) must not stand for the real merge once `merge.dryRun` is off: the real one is `-merge-live`.
-    const key = mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${head}-merge-live` : `${head}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}` : head;
+    // Routing's own subject names the CI state it saw and whether it writes, so a CI that settles later lists the head again and a dry run never stands for the real routing.
+    const routeKey = `${head}-route-${routeCi}${m.route?.dryRun === true ? "" : "-live"}`;
+    const key = routeReady ? routeKey : mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${head}-merge-live` : `${head}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}` : head;
     if (candidates.length < MAX_CANDIDATES) candidates.push({ key, taskArgs: [`${ref} at ${p.headSha}`] });
   }
   return skipped.length > 0 ? { candidates, skipped } : { candidates };
