@@ -6,7 +6,8 @@
  * from the title, the description and a bounded diff, for a pull request that has none and whose closing issue names none.
  * It only chooses among labels the profile's `routing` lists and the repository has; Describe adds the label itself.
  */
-import { clip } from "./evidence.js";
+import { clip, describedBody } from "./evidence.js";
+import type { TextCut } from "./kit/textcut.js";
 
 export const CLASSIFY_CONTRACT = "pr-classification-v1";
 
@@ -73,6 +74,8 @@ export interface ClassifyAssignment {
   number: number;
   title: string;
   body: string;
+  /** Where the GitHub read cut the body, when it did. */
+  bodyCut?: TextCut;
   /** The kind labels the repository has, by the kind the profile's `routing` gives them. */
   feature: string[];
   fix: string[];
@@ -99,7 +102,7 @@ export function classifyAssignment(a: ClassifyAssignment): string {
     `Title: ${clip(a.title, 300)}`,
     "",
     "Description:",
-    clip(a.body, 4_000) || "(none)",
+    describedBody(a.body, 4_000, a.bodyCut) || "(none)",
     "",
     "Changed files and diff:",
     a.diff,

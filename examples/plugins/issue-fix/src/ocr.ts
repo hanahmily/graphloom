@@ -138,7 +138,11 @@ export function reviewBackground(profile: Profile, issue: Issue, record: Decisio
   const room = MAX_BACKGROUND_CHARS - head.length - 2;
   const body = issue.body.trim();
   if (room <= 0) return head.slice(0, MAX_BACKGROUND_CHARS);
-  return `${head}\n${body.length <= room ? body : `${body.slice(0, room - 1)}…`}`;
+  if (body.length <= room) return `${head}\n${body}`;
+  // Background only: the acceptance items, the planner's reading of the whole issue, are what the change is checked against.
+  const note = (left: number) => `\n… (the issue continues for ${left} more characters; the plan's acceptance items are its reading of the whole issue)`;
+  const keep = Math.max(0, room - note(body.length).length);
+  return `${head}\n${body.slice(0, keep)}${note(body.length - keep)}`;
 }
 
 /** How many file names a rule group lists in the assignment; the reviewer's own list has them all. */

@@ -23,7 +23,7 @@ export const MAX_REVIEW_BODY = 40_000;
 export const MAX_INLINE_COMMENTS = 50;
 
 export const findingMarker = (id: string): string => `<!-- graphloom-finding: ${id} -->`;
-/** A body longer than this has lost its trailing marker when read back (the read keeps 4,000 characters). */
+/** A body longer than this has lost its trailing marker when read back by an executor-github before 0.10.0, which kept 4,000 characters (0.10.0 keeps GitHub's 65,536). */
 export const READ_WINDOW = 3_900;
 /** An item's posted body: its text, then its marker; a body past what a read keeps leads with the marker too, so the id is still found. */
 export function markedBody(id: string, text: string): string {
@@ -43,7 +43,7 @@ export const reviewMarker = (head: string, nonce: string): string => `<!-- graph
 export const designReviewMarker = (head: string, nonce: string): string => `<!-- graphloom-design-review: ${head} ${nonce} -->`;
 /** The marker publication appends: the last thing in a body. Marker-looking text in an item's content is neutralized and never matches. */
 const MARKER = /<!-- graphloom-finding: ([A-Z][0-9]+) -->$/;
-/** The same marker as the first thing in a body: a read cuts a body at 4,000 characters, so a longer body also leads with it. */
+/** The same marker as the first thing in a body: an older read cut a body at 4,000 characters, so a longer body also leads with it. */
 const LEADING_MARKER = /^<!-- graphloom-finding: ([A-Z][0-9]+) -->(?:\n|$)/;
 /** Content that looks like one of the graphs' markers (or any HTML comment) is made inert, so it cannot be taken for a marker or hide text. */
 export const neutralize = (text: string): string => text.replace(/<!--/g, "&lt;!--");

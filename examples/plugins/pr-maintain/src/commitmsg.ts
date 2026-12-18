@@ -7,7 +7,8 @@
  * `(#N)` suffix, the closing references, the co-author trailers) and validates what it wrote. A rejected or failed answer
  * falls back to the pull request's own title.
  */
-import { clip } from "./evidence.js";
+import { clip, describedBody } from "./evidence.js";
+import type { TextCut } from "./kit/textcut.js";
 
 export const COMMIT_MESSAGE_CONTRACT = "pr-commit-message-v1";
 
@@ -99,6 +100,8 @@ export interface SummarizeAssignment {
   number: number;
   title: string;
   body: string;
+  /** Where the GitHub read cut the body, when it did. */
+  bodyCut?: TextCut;
   commits: string[];
   files: string[];
 }
@@ -117,7 +120,7 @@ export function summarizeAssignment(a: SummarizeAssignment): string {
     `Title: ${clip(a.title, 300)}`,
     "",
     "Description:",
-    clip(a.body, 6_000) || "(none)",
+    describedBody(a.body, 6_000, a.bodyCut) || "(none)",
     "",
     "Commits:",
     ...a.commits.slice(0, 40).map((c) => `- ${clip(c, 200)}`),

@@ -9,6 +9,7 @@ import { hardCapProblem, reportMode, type ReviewMode } from "./mode.js";
 import { parsePatch, type ParsedPatch } from "./patch.js";
 import type { Limits } from "./profile.js";
 import type { PullRequest } from "./request.js";
+import { textCut, type TextCut } from "./textcut.js";
 
 export interface PullFile {
   path: string;
@@ -27,6 +28,8 @@ export interface PullMeta {
   state: string;
   url: string;
   body: string;
+  /** Where the GitHub read cut the body (textcut.ts); absent when it is whole. */
+  bodyCut?: TextCut;
   author: string | null;
   labels: string[];
   draft: boolean;
@@ -158,12 +161,14 @@ export function snapshotState(allEvidence: readonly EvidenceRecord[], pr: PullRe
   const item = results.get("pull")!.item!;
   const head = isObject(item.head) ? item.head : {};
   const base = isObject(item.base) ? item.base : {};
+  const bodyCut = textCut(item);
   const pull: PullMeta = {
     number: typeof item.number === "number" ? item.number : pr.number,
     title: str(item.title) ?? "",
     state: str(item.state) ?? "",
     url: str(item.url) ?? "",
     body: str(item.body) ?? "",
+    ...(bodyCut !== undefined ? { bodyCut } : {}),
     author: str(item.author),
     labels: Array.isArray(item.labels) ? item.labels.filter((l): l is string => typeof l === "string") : [],
     draft: item.draft === true,

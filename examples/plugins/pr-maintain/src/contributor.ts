@@ -250,7 +250,7 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
             kind: "classify",
             request: {
               stageId: DESCRIBE_STAGE,
-              assignment: classifyAssignment({ project: `${owner}/${repo}`, number: p.number, title: p.title, body: p.body, feature, fix, diff }),
+              assignment: classifyAssignment({ project: `${owner}/${repo}`, number: p.number, title: p.title, body: p.body, ...(p.bodyCut !== undefined ? { bodyCut: p.bodyCut } : {}), feature, fix, diff }),
               harness: classify.harness,
               ...(harnessOptions !== undefined ? { harnessOptions } : {}),
               ...(classify.timeoutMs !== undefined ? { timeoutMs: classify.timeoutMs } : {}),

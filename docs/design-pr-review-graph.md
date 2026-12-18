@@ -1194,7 +1194,8 @@ The N1, questioner and answer rows are the design review's.
 
 Every job also shows the pull request's text bounded: the title at 500 characters,
 the body at 8,000 and the first 20 commit messages (the plugin matches a stated
-purpose against the whole text). Feedback of a correction is listed to 8,000
+purpose against the whole text); each cut is said where it is made, and a body the
+GitHub read itself cut (since 1.3.2) is said to be cut after the body's block. Feedback of a correction is listed to 8,000
 characters, with a count of the rest. The files are named by their content's digest,
 so a revised report or a corrected answer writes a new file and never reads an old one.
 
@@ -2235,7 +2236,8 @@ head and the event is always `COMMENT`.
      body, inline or not, is shortened at a sentence end, else at a word boundary,
      never inside a word, before its marker is appended (a merged design-review
      item's covered answers are built by the same rule); the whole text is kept for the ledger and the input fits an
-     executor's 256,000 bytes. A read cuts a body at 4,000 characters, so a body longer
+     executor's 256,000 bytes. An executor-github before 0.10.0 cut a body it read at
+     4,000 characters (0.10.0 returns GitHub's 65,536 and flags a cut), so a body longer
      than that also leads with its marker, and an id is read back from the marker that
      starts or ends a comment's body. Marker-looking text in an item's content is
      neutralized (`<!--` becomes `&lt;!--`).
@@ -3426,6 +3428,12 @@ graph over time.
 - **1.3.1:** the review kit change of issue-fix 0.24.0: `leads.ts` and
   `tools/gometrics` moved into the kit ([§14](#14-the-review-kit)). pr-review's
   behavior is unchanged.
+- **1.3.2:** the review kit change of issue-fix 0.37.0: `textcut.ts` reads whether
+  the GitHub read cut the pull request's body (executor-github 0.10.0 returns up to
+  65,536 characters and flags a cut; an older executor cut at 4,000 silently), and
+  the snapshot keeps it as `bodyCut`; every job's pull request text then says, after
+  the author's untrusted block, that the read returned only part of the body and how
+  much.
 
 **Where 1.0 differs from its design.** The split design (now
 [a pointer](design-pr-review-split.md)) planned a Checks stage when the profile has

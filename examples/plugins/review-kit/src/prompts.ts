@@ -6,6 +6,7 @@ import { citeLabel, MAX_BEHAVIOR_PER_ITEM, MAX_ITEM_CHARS, MAX_ITEMS_PER_SECTION
 import type { StateCandidate } from "./statecandidates.js";
 import type { Fact } from "./detectors.js";
 import type { Snapshot } from "./snapshot.js";
+import { describeCut } from "./textcut.js";
 import type { Section } from "./template.js";
 import type { PullRequest } from "./request.js";
 import { MAX_QUOTES, type ClaimTarget } from "./claims.js";
@@ -37,9 +38,11 @@ export function pullText(snapshot: Pick<Snapshot, "pull" | "commits">): string {
   const more = snapshot.commits.length > commits.length ? `\n… and ${snapshot.commits.length - commits.length} more commits` : "";
   const body = snapshot.pull.body;
   const shownBody = body.length <= MAX_BODY_CHARS ? body : `${body.slice(0, MAX_BODY_CHARS)}\n… (the body is cut here: ${body.length - MAX_BODY_CHARS} more characters of ${body.length}; the plugin matches a stated purpose against the whole text)`;
+  // A body the GitHub read itself cut is said to be cut, so a prefix never passes for the author's whole description.
+  const readCut = snapshot.pull.bodyCut !== undefined ? `\n(The GitHub read returned only part of this body: it was ${describeCut(snapshot.pull.bodyCut)}. What the author wrote after it is unknown to this review.)` : "";
   return [
     untrusted("pull request title", snapshot.pull.title.length <= MAX_TITLE_CHARS ? snapshot.pull.title : `${snapshot.pull.title.slice(0, MAX_TITLE_CHARS)}…`),
-    untrusted("pull request body", body === "" ? "(empty)" : shownBody),
+    `${untrusted("pull request body", body === "" ? "(empty)" : shownBody)}${readCut}`,
     untrusted("commit messages", commits.join("\n") + more),
   ].join("\n\n");
 }

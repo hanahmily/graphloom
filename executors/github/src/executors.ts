@@ -22,7 +22,14 @@ export const GITHUB_EXECUTOR_VERSION = "1";
 const MAX_PAGES_PER_CALL = 10;
 /** Pages scanned for an idempotency marker before reconciliation gives up. */
 const MAX_RECONCILE_PAGES = 10;
-const MAX_BODY_CHARS = 4_000;
+/**
+ * The most characters of an issue's or pull request's body, a comment, a review or a commit message a read returns:
+ * GitHub's own maximum for a body (65,536), so a body GitHub stores comes back whole. Past it the text is cut, and the
+ * read says so beside it (`bodyTruncated`, `bodyLength`), so a caller never mistakes a prefix for the whole.
+ */
+export const MAX_BODY_CHARS = 65_536;
+/** The most characters of a pull request's title a timeline event reports (`titleTruncated` says when it was cut). */
+export const MAX_TIMELINE_TITLE_CHARS = 200;
 /** Largest file `get-file` returns whole: what the contents API itself serves inline. */
 export const MAX_FILE_BYTES = 1_000_000;
 
@@ -369,7 +376,7 @@ export const getIssue = defineExecutor<NumberInput, JobOutput>({
       );
       return {
         summary: `fetched issue #${res.data.number}`,
-        github: { item: { ...summarizeIssue(res.data), body: boundBody(res.data.body) }, rateLimit: res.rateLimit },
+        github: { item: { ...summarizeIssue(res.data), ...bodyFields(res.data.body) }, rateLimit: res.rateLimit },
       };
     });
   },
@@ -397,7 +404,7 @@ export const getPull = defineExecutor<NumberInput, JobOutput>({
         github: {
           item: {
             ...summarizePull(pull),
-            body: boundBody(pull.body),
+            ...bodyFields(pull.body),
             // Whether the author lets maintainers edit the head branch (a fork's), GitHub's merge state (`mergeable`: true,
             // false on a conflict, null while GitHub computes it; `mergeableState`: `behind`, `dirty`, `clean`, `blocked`, ...),
             // and the issues its title and body close with GitHub's closing keywords, read from the whole text.
@@ -515,7 +522,7 @@ export const listIssueComments = defineExecutor<ListCommentsInput, JobOutput>({
         url: c.html_url,
         author: c.user?.login ?? null,
         createdAt: c.created_at ?? null,
-        body: boundBody(c.body),
+        ...bodyFields(c.body),
       }));
       return {
         summary: `listed ${items.length} comments on #${input.number}; ${
@@ -951,7 +958,11 @@ export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
       const patch: Record<string, unknown> = {};
       for (const f of changed) {
         if (f === "title") previous.title = before.data.title;
-        if (f === "body") previous.body = boundBody(before.data.body);
+        if (f === "body") {
+          const body = boundText(before.data.body);
+          previous.body = body.text;
+          if (body.truncated) Object.assign(previous, { bodyTruncated: true, bodyLength: body.length });
+        }
         if (f === "milestone") previous.milestone = before.data.milestone?.number ?? null;
         patch[f] = input[f];
       }
@@ -1423,11 +1434,6 @@ const SNAPSHOT_EXAMPLE = { number: 1, perPage: SNAPSHOT_PER_PAGE, maxPages: MAX_
 const pullSnapshotShape = () => readShape(["number"], { number: NUMBER, ...PAGE_PROPERTIES }, SNAPSHOT_EXAMPLE);
 const isPullPageInput = (v: unknown): v is PullPageInput => isRepoInput(v) && isPositiveInt(field(v, "number")) && isPageInput(v);
 
-/** Bound a free-text field and say so when it was cut, so a caller never mistakes a prefix for the whole. */
-function boundText(text: string | null | undefined): { text: string | null; truncated: boolean } {
-  const bounded = boundBody(text);
-  return { text: bounded, truncated: text !== null && text !== undefined && bounded !== text };
-}
 
 /** Apply a service-side cap to a finished page: a list that reached it cannot be called complete. */
 function capped<P extends { startCursor: string; perPage: number; complete: boolean }>(
@@ -1496,6 +1502,7 @@ export const listPullCommits = defineExecutor<PullPageInput, JobOutput>({
           parents: (c.parents ?? []).map((p) => p.sha),
           message: message.text,
           messageTruncated: message.truncated,
+          messageLength: message.length,
           author: c.author?.login ?? null,
           authorName: c.commit?.author?.name ?? null,
           authoredDate: c.commit?.author?.date ?? null,
@@ -1532,6 +1539,7 @@ export const listPullReviews = defineExecutor<PullPageInput, JobOutput>({
           state: r.state ?? null,
           body: body.text,
           bodyTruncated: body.truncated,
+          bodyLength: body.length,
           commitId: r.commit_id ?? null,
           submittedAt: r.submitted_at ?? null,
           url: r.html_url ?? null,
@@ -1574,6 +1582,7 @@ export const listPullReviewComments = defineExecutor<PullPageInput, JobOutput>({
           inReplyTo: c.in_reply_to_id ?? null,
           body: body.text,
           bodyTruncated: body.truncated,
+          bodyLength: body.length,
           user: c.user?.login ?? null,
           createdAt: c.created_at ?? null,
           url: c.html_url ?? null,
@@ -2002,6 +2011,7 @@ function summarizeThreadComment(c: RawThreadComment) {
     author: c.author?.login ?? null,
     body: body.text,
     bodyTruncated: body.truncated,
+    bodyLength: body.length,
     path: c.path ?? null,
     outdated: c.outdated ?? false,
     inReplyTo: c.replyTo?.databaseId ?? null,
@@ -2563,6 +2573,7 @@ function summarizeTimelineEvent(e: RawTimelineEvent) {
                       merged: pull.merged_at !== undefined && pull.merged_at !== null,
                       headRef: source.head?.ref ?? null,
                       title: boundTitle(source.title),
+                      titleTruncated: (source.title ?? "").length > MAX_TIMELINE_TITLE_CHARS,
                       closes: closingReferences(`${source.title ?? ""}\n${source.body ?? ""}`, source.repository?.full_name ?? repositoryOf(source.html_url), webHost(source.html_url)),
                     },
             },
@@ -2643,15 +2654,29 @@ function webHost(url: string | null | undefined): string {
   }
 }
 
-/** A pull request's title as a timeline event reports it: at most 200 characters. */
+/** A pull request's title as a timeline event reports it: at most {@link MAX_TIMELINE_TITLE_CHARS} characters. */
 function boundTitle(title: string | null | undefined): string | null {
   if (title === null || title === undefined) return null;
-  return title.length > 200 ? `${title.slice(0, 200)}…` : title;
+  return title.length > MAX_TIMELINE_TITLE_CHARS ? `${title.slice(0, MAX_TIMELINE_TITLE_CHARS)}…` : title;
 }
 
-function boundBody(body: string | null | undefined): string | null {
-  if (body === null || body === undefined) return null;
-  return body.length > MAX_BODY_CHARS ? `${body.slice(0, MAX_BODY_CHARS)}…` : body;
+/**
+ * Bound a free-text field to {@link MAX_BODY_CHARS} and say so when it was cut, with the original length in characters,
+ * so a caller never mistakes a prefix for the whole. A cut never splits a surrogate pair.
+ */
+function boundText(text: string | null | undefined): { text: string | null; truncated: boolean; length: number } {
+  if (text === null || text === undefined) return { text: null, truncated: false, length: 0 };
+  if (text.length <= MAX_BODY_CHARS) return { text, truncated: false, length: text.length };
+  let end = MAX_BODY_CHARS;
+  const code = text.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return { text: `${text.slice(0, end)}…`, truncated: true, length: text.length };
+}
+
+/** An issue's, pull request's or comment's body as a read reports it: the text, whether it was cut and its whole length. */
+function bodyFields(body: string | null | undefined): { body: string | null; bodyTruncated: boolean; bodyLength: number } {
+  const bounded = boundText(body);
+  return { body: bounded.text, bodyTruncated: bounded.truncated, bodyLength: bounded.length };
 }
 
 function repoPath(input: RepoInput): string {

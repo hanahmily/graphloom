@@ -164,3 +164,23 @@ describe("the commit message pieces", () => {
     expect(composeCommit(undefined, { title: "A title\nwith breaks", body: "" }, 7, ["Fixes #3"])).toEqual({ title: "A title with breaks (#7)", message: "Fixes #3" });
   });
 });
+
+describe("a pull request's description in an agent's prompt", () => {
+  it("says where the prompt cuts the description and where the GitHub read cut it, never silently", async () => {
+    const { describedBody, pullSnapshot } = await import("../src/evidence.js");
+    const { classifyAssignment } = await import("../src/classify.js");
+    const { summarizeAssignment } = await import("../src/commitmsg.js");
+    expect(describedBody("short", 4_000)).toBe("short");
+    expect(describedBody("d".repeat(5_000), 4_000)).toBe(`${"d".repeat(4_000)}\n… (the description is cut here for this prompt: 1000 more characters of 5000)`);
+    const cut = { shown: 65_536, length: 70_000 };
+    expect(describedBody("e".repeat(10), 4_000, cut)).toBe(`${"e".repeat(10)}\n(The GitHub read returned only part of the description: it was cut at 65,536 characters of 70,000 (4,464 characters missing).)`);
+    // The read's flag reaches the snapshot, and an older executor's silent 4,000-character cut is taken as cut too.
+    const record = (item: Record<string, unknown>): EvidenceRecord => ({ ref: "r", kind: "other", payload: { producer: { operationId: "op", stageId: "inspect", purpose: "diagnostic", readOnly: true, kind: "command", executorId: "graphloom.github/get-pull" }, github: { item: { number: 7, title: "t", head: {}, base: {}, ...item } } } });
+    expect(pullSnapshot([record({ body: "f".repeat(70), bodyTruncated: true, bodyLength: 90_000 })], 7)!.pull.bodyCut).toEqual({ shown: 70, length: 90_000 });
+    expect(pullSnapshot([record({ body: `${"g".repeat(4_000)}…` })], 7)!.pull.bodyCut).toEqual({ shown: 4_000, length: null });
+    expect(pullSnapshot([record({ body: "whole", bodyTruncated: false, bodyLength: 5 })], 7)!.pull.bodyCut).toBeUndefined();
+    const assignment = { project: "o/r", number: 7, title: "t", body: "h".repeat(7_000), bodyCut: cut };
+    expect(classifyAssignment({ ...assignment, feature: ["feature"], fix: ["bug"], diff: "" })).toContain("more characters of 7000)\n(The GitHub read returned only part of the description");
+    expect(summarizeAssignment({ ...assignment, commits: [], files: [] })).toContain("for this prompt: 1000 more characters of 7000)");
+  });
+});

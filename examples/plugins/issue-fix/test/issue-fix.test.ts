@@ -194,6 +194,8 @@ interface Scenario {
    */
   supervisorWorkAfterFix?: boolean;
   issueBody?: string;
+  /** Fields the get-issue item carries beside the body (the executor's `bodyTruncated`, `bodyLength`). */
+  issueItem?: Record<string, unknown>;
   /** Triage's fake GitHub: the issue's state, its timeline's events and the repository's pull requests (the executors' item shapes). */
   issueState?: string;
   timeline?: Array<Record<string, unknown>>;
@@ -206,7 +208,7 @@ interface Scenario {
   failTriageReads?: Record<string, number>;
   /** What a fake GitHub serves for a context document, by "owner/name:path"; a file not listed (or null) is not found. */
   contextFiles?: Record<string, string | null>;
-  comments?: Array<{ author: string; createdAt: string; body: string }>;
+  comments?: Array<{ author: string; createdAt: string; body: string } & Record<string, unknown>>;
   /** Whether the comment listing reached its last page. */
   commentsComplete?: boolean;
   /** Supervise decisions the supervisor answers by re-entering Fix. */
@@ -402,7 +404,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       return;
     }
     if (job.executor?.id === "graphloom.github/get-issue") {
-      record("other", { github: { query: job.input, item: { number: input!.number, title: "Scheduler reports long actions as timed out", state: scenario.issueState ?? "open", url: "u", labels: [], body: scenario.issueBody ?? "Backups longer than five minutes are reported as action timed out." } } }, job, op);
+      record("other", { github: { query: job.input, item: { number: input!.number, title: "Scheduler reports long actions as timed out", state: scenario.issueState ?? "open", url: "u", labels: [], body: scenario.issueBody ?? "Backups longer than five minutes are reported as action timed out.", ...scenario.issueItem } } }, job, op);
       return;
     }
     if (job.executor?.id === "graphloom.github/get-file") {
@@ -4732,5 +4734,106 @@ describe("Integrate: the change onto the base's current head before success (0.3
     expect(v([rec({ base: "h" })], [conflicted]).status).toBe("inconclusive");
     expect(v([rec({ base: "h" }), file("<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\n")], [conflicted]).status).toBe("failed");
     expect(v([rec({ base: "h" }), file("x and y\n")], [conflicted]).status).toBe("passed");
+  });
+});
+
+/**
+ * apache/skywalking#14296: a 5,640-character issue whose last section ("BydbQL streaming delivery", from character 4,728)
+ * assigned required scope. An executor-github before 0.10.0 cut every body at 4,000 characters with no flag, the run
+ * planned from the start of the issue, left that scope out and delivered "Fixes #14296". Since 0.37.0 the graph never
+ * plans from a cut requirement: Triage (the body) and Fix (the comments) stop with the formal question issue-text-cut.
+ */
+describe("a requirement the read cut stops the run (0.37.0)", () => {
+  const LAST_SECTION = "## BydbQL streaming delivery\n\nThe BydbQL query path must deliver results as a stream; the change is incomplete without it.";
+  const lead = "Background: the OAP query layer reads BanyanDB through the gRPC client and buffers every result. ".repeat(60);
+  const LIVE_BODY = `${lead.slice(0, 4_728)}${LAST_SECTION}`.padEnd(5_640, " ");
+  const planJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.kind === "agent" && j.purpose === "diagnostic" && j.stageId === "fix");
+  const question = (decision: GraphDecision) => (decision.action as { stop?: { reason: string; blocker?: string; question?: { id: string; text: string }; evidenceRefs?: string[] } }).stop;
+  const writtenFiles = (jobs: JobSpec[]) => jobs.flatMap((j) => (j.input as { commands?: Array<{ argv: string[] }> } | undefined)?.commands ?? []).map((c) => c.argv.slice(6).join(""));
+
+  it("reproduces the live cut: a 5,640-character body read by an old executor is cut at 4,000 with no flag, and Triage asks instead of planning", () => {
+    expect(LIVE_BODY).toHaveLength(5_640);
+    expect(LIVE_BODY.indexOf("BydbQL streaming delivery")).toBe(4_731);
+    // What an executor-github before 0.10.0 returned: the first 4,000 characters and "…", no bodyTruncated, no bodyLength.
+    const legacy = `${LIVE_BODY.slice(0, 4_000)}…`;
+    expect(legacy).not.toContain("BydbQL");
+    const run = simulate({ issueBody: legacy });
+    const stop = question(run.decision)!;
+    expect(stop).toMatchObject({ reason: "issue text cut", question: { id: "issue-text-cut" } });
+    expect(stop.question!.text).toContain(`the body of apache/skywalking#${ISSUE} was cut at 4,000 characters of an unknown length`);
+    expect(stop.blocker).toContain("start a new run with executor-github 0.10.0 or later");
+    // Four Triage reads and nothing else: no plan, no agent, no receipt.
+    expect(run.jobs.every((j) => j.stageId === "triage")).toBe(true);
+    expect(run.receipts).toEqual([]);
+  });
+
+  it("plans from the whole 5,640-character body when the read returns it, so the planner sees the last section", () => {
+    const run = simulate({ issueBody: LIVE_BODY, issueItem: { bodyTruncated: false, bodyLength: 5_640 } });
+    expect(run.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const plan = assignment(planJobs(run.jobs)[0]);
+    // Inline: a ~6k issue fits the assignment, and the planner extracts acceptance items from all of it.
+    expect(plan).toContain(LAST_SECTION.trim());
+    expect(plan).toContain("- acceptance: what the issue asks for");
+    expect(plan).not.toContain("The complete assignment is the file");
+  });
+
+  it("hands a ~60,000-character complete body to the planner whole, through a spilled file", () => {
+    const body = `${"Requirement detail that matters for the scope of the change. ".repeat(1_000)}\n\n${LAST_SECTION}`;
+    expect(body.length).toBeGreaterThan(60_000);
+    expect(body.length).toBeLessThan(65_536);
+    const run = simulate({ issueBody: body, issueItem: { bodyTruncated: false, bodyLength: body.length } });
+    expect(run.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const plan = assignment(planJobs(run.jobs)[0]);
+    expect(plan.length).toBeLessThanOrEqual(ASSIGNMENT_BUDGET_CHARS);
+    const file = /The complete assignment is the file (\.graphloom\/review\/assignment-[0-9a-f]{8}\.md)/.exec(plan)?.[1];
+    expect(file).toBeDefined();
+    // The file holds the whole issue, its last section included, and is not marked as cut.
+    const whole = writtenFiles(run.jobs).find((t) => t.startsWith("Plan a fix for"))!;
+    expect(whole).toContain(body.trim());
+    expect(whole).not.toContain("issue-text-cut");
+  });
+
+  it("stops with the question for a body past GitHub's maximum, naming how much is missing, and does not plan", () => {
+    const cut = `${"x".repeat(65_536)}…`;
+    const run = simulate({ issueBody: cut, issueItem: { bodyTruncated: true, bodyLength: 70_000 } });
+    const stop = question(run.decision)!;
+    expect(stop).toMatchObject({ reason: "issue text cut", question: { id: "issue-text-cut" } });
+    expect(stop.question!.text).toContain("was cut at 65,536 characters of 70,000 (4,464 characters missing)");
+    expect(stop.question!.text.length).toBeLessThanOrEqual(2_000);
+    expect(stop.evidenceRefs).toHaveLength(1);
+    expect(planJobs(run.jobs)).toEqual([]);
+  });
+
+  it("goes on once the operator answers, quoting the answer as binding and marking the body as cut", () => {
+    const cut = `${"y".repeat(65_536)}…`;
+    const ANSWER = "The missing part only repeats the reproduction steps; it adds no scope.";
+    const run = simulate({ issueBody: cut, issueItem: { bodyTruncated: true, bodyLength: 70_000 }, answerQuestions: 1, answers: [ANSWER], answerReturns: true });
+    expect(run.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(run.decisions.filter((d) => question(d)?.question?.id === "issue-text-cut")).toHaveLength(1);
+    const whole = writtenFiles(run.jobs).find((t) => t.startsWith("Plan a fix for"))!;
+    expect(whole).toContain("[This text is cut at 65,536 characters of 70,000 (4,464 characters missing) by the GitHub read.");
+    expect(whole).toContain(`Question (issue-text-cut)`);
+    expect(whole).toContain(ANSWER);
+  });
+
+  it("stops in Fix with the same question for a comment the read cut", () => {
+    const run = simulate({ comments: [{ author: "maintainer", createdAt: "2026-09-01", body: `${"c".repeat(65_536)}…`, bodyTruncated: true, bodyLength: 80_000 }] });
+    const stop = question(run.decision)!;
+    expect(stop).toMatchObject({ reason: "issue text cut", question: { id: "issue-text-cut" } });
+    expect(stop.question!.text).toContain("comment 1 on apache/skywalking#14111 by maintainer at 2026-09-01 was cut at 65,536 characters of 80,000");
+    expect(run.receipts.map((r) => r.stageId)).toEqual(["triage"]);
+    expect(planJobs(run.jobs)).toEqual([]);
+  });
+
+  it("says where the code reviewer's background cuts the issue, never cutting it silently", () => {
+    const text = reviewBackground(parseProfile(BANYANDB), { number: ISSUE, title: "t", state: "open", url: "u", body: LIVE_BODY, labels: [] }, PLAN);
+    expect(text.length).toBeLessThanOrEqual(2_000);
+    expect(text).toMatch(/… \(the issue continues for \d+ more characters; the plan's acceptance items are its reading of the whole issue\)$/);
+  });
+
+  it("takes neither a whole body that happens to end in an ellipsis nor a new executor's unflagged body as cut", () => {
+    const run = simulate({ issueBody: `${"z".repeat(4_000)}…`, issueItem: { bodyTruncated: false, bodyLength: 4_001 } });
+    expect(run.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(simulate({ issueBody: "Short and complete…" }).decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
   });
 });

@@ -167,13 +167,13 @@ describe("graphloom.github/list-pull-commits", () => {
     const server = await fake();
     server.pullCommits.set(7, [
       { sha: "c1", parents: ["p0"], message: "first\n\nbody", author: "alice", committedDate: "2026-09-01T10:00:00Z" },
-      { sha: "c2", parents: ["c1", "m1"], message: "x".repeat(5000) },
+      { sha: "c2", parents: ["c1", "m1"], message: "x".repeat(70_000) },
     ]);
     const result = await run(server, "list-pull-commits", pull);
     const items = github(result).items;
     expect(items[0]).toMatchObject({ sha: "c1", parents: ["p0"], message: "first\n\nbody", messageTruncated: false, author: "alice", committedDate: "2026-09-01T10:00:00Z" });
-    expect(items[1]).toMatchObject({ sha: "c2", parents: ["c1", "m1"], messageTruncated: true });
-    expect(items[1].message.length).toBeLessThan(5000);
+    expect(items[1]).toMatchObject({ sha: "c2", parents: ["c1", "m1"], messageTruncated: true, messageLength: 70_000 });
+    expect(items[1].message.length).toBe(65_537);
     expect(github(result).page).toMatchObject({ complete: true, limitReached: false });
   });
 
@@ -203,13 +203,13 @@ describe("graphloom.github/list-pull-reviews", () => {
     server.reviews.set(7, [
       { id: 1, user: "bob", body: "needs work", state: "CHANGES_REQUESTED", commitId: "c1", comments: [] },
       { id: 2, user: "carol", body: "lgtm", state: "APPROVED", commitId: "c2", comments: [] },
-      { id: 3, body: "y".repeat(5000), state: "COMMENTED", commitId: "c2", comments: [] },
+      { id: 3, body: "y".repeat(70_000), state: "COMMENTED", commitId: "c2", comments: [] },
     ]);
     const first = await run(server, "list-pull-reviews", { ...pull, perPage: 2 });
     expect(github(first).items[0]).toMatchObject({ id: 1, user: "bob", state: "CHANGES_REQUESTED", body: "needs work", commitId: "c1", submittedAt: "2026-09-04T00:00:00Z" });
     expect(github(first).page).toMatchObject({ complete: false, nextCursor: "2" });
     const second = await run(server, "list-pull-reviews", { ...pull, perPage: 2, cursor: "2" });
-    expect(github(second).items[0]).toMatchObject({ id: 3, bodyTruncated: true });
+    expect(github(second).items[0]).toMatchObject({ id: 3, bodyTruncated: true, bodyLength: 70_000 });
     expect(github(second).page.complete).toBe(true);
   });
 

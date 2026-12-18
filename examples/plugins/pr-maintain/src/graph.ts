@@ -72,7 +72,7 @@ import {
   UPDATE_STAGE,
 } from "./constants.js";
 import { approving, describing, holding, updating, type ClassifyRequest, type HoldReason, type NextJob } from "./contributor.js";
-import { clip, observedFile, short, type PullSnapshot } from "./evidence.js";
+import { clip, describedBody, observedFile, short, type PullSnapshot } from "./evidence.js";
 import { checking, headFetch, headName, inspection, integration, pushHold, pushing, type Carry, type CheckJob } from "./flow.js";
 import { loopCandidates } from "./loop.js";
 import { loadProfile, parseMaintainProfile, type Profile } from "./profile.js";
@@ -400,7 +400,9 @@ function resolve(ctx: Context, pull: PullSnapshot, carry: Carry, conflicted: str
       refresh: { ...carry.source, conflicts: carry.source.conflicts.filter((c) => conflicted.includes(c.path)), conflictTotal: carry.source.conflictTotal - carry.source.conflicts.filter((c) => !conflicted.includes(c.path)).length },
       about: [
         "The pull request's description:",
-        clip(`${pull.title}\n\n${pull.body}`, 4_000),
+        clip(pull.title, 300),
+        "",
+        describedBody(pull.body, 4_000, pull.bodyCut),
         ...(changelog !== undefined ? ["", `The changelog's conflict is yours too: ${changelog}. Keep every entry both sides added, once each, in the current (first) release section.`] : []),
       ],
       ...(retry !== undefined ? { retry } : {}),
