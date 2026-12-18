@@ -30,7 +30,7 @@ afterAll(() => fileScope.dispose());
 const HEAD = "a".repeat(40);
 const CI_WORKFLOW = ".github/workflows/ci.yml";
 
-function profile(ci?: Record<string, unknown>, classify?: Record<string, unknown>, merge?: Record<string, unknown>): Record<string, unknown> {
+function profile(ci?: Record<string, unknown>, classify?: Record<string, unknown>, merge?: Record<string, unknown>, route?: Record<string, unknown>): Record<string, unknown> {
   return {
     graphs: {
       "issue-fix": {
@@ -66,6 +66,7 @@ function profile(ci?: Record<string, unknown>, classify?: Record<string, unknown
         ...(ci !== undefined ? { ci } : {}),
         ...(classify !== undefined ? { classify } : {}),
         ...(merge !== undefined ? { merge } : {}),
+        ...(route !== undefined ? { route } : {}),
       },
     },
   };
@@ -88,6 +89,8 @@ interface Case {
   /** The profile's merge section (§14), whether the runner is granted the merge token, the maintainer's reviews, and the summarizer's scripted answer. */
   merge?: Record<string, unknown>;
   mergeToken?: boolean;
+  /** The profile's route section (§15). */
+  route?: Record<string, unknown>;
   reviews?: FakeReview[];
   /** Files of the base branch (workflow files). */
   baseFiles?: FakeFile[];
@@ -97,7 +100,7 @@ async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ r
   const ws = await createTaskWorkspace(scope, {
     graph: "pr-maintain",
     request: `Keep acme/widget#7 at ${HEAD} current.`,
-    config: { name: "profile.json", value: profile(c.ci, c.classify, c.merge) },
+    config: { name: "profile.json", value: profile(c.ci, c.classify, c.merge, c.route) },
     files: { "go.mod": "module example.com/widget\n" },
     budgets: { jobs: 32, agentInvocations: 4 },
   });
@@ -380,6 +383,56 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(report.outcome).toMatchObject({ label: "merge-dry-run" });
     expect(github.merges).toEqual([]);
   }, 120_000);
+
+  const ROUTE = { enabled: true };
+  const greenCi: Partial<FakePull> = { labels: ["bug"], checkSuites: [{ status: "completed", conclusion: "success" }], commitStatuses: [{ context: "ci/legacy", state: "success" }] };
+  const stageOf = (g: FakeGitHub): string[] => (pr(g).labels ?? []).filter((l) => l.startsWith("gl:"));
+
+  it("routes a fix with green CI to gl:review-ready, with one guarded label write and nothing else written for routing", async () => {
+    const { report, github } = await run("prc-route-fix", { route: ROUTE, pull: greenCi });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(report.outcome).toMatchObject({ label: "routed" });
+    expect(stageOf(github)).toEqual(["gl:review-ready"]);
+    expect(pr(github).labels).toContain("bug");
+    expect(writes(github).filter((r) => r.method === "PUT" && r.path.endsWith("/issues/7/labels"))).toHaveLength(1);
+  }, 120_000);
+
+  it("routes a feature to gl:design-review, even with a fix label too", async () => {
+    const { report, github } = await run("prc-route-feature", { route: ROUTE, pull: { ...greenCi, labels: ["bug", "enhancement"] } });
+    expect(report.outcome).toMatchObject({ label: "routed" });
+    expect(stageOf(github)).toEqual(["gl:design-review"]);
+  }, 120_000);
+
+  it("red CI moves it to gl:awaiting-author with one comment naming the marker; a second run adds no comment", async () => {
+    const first = await run("prc-route-red", { route: ROUTE, pull: { ...greenCi, checkSuites: [{ status: "completed", conclusion: "failure" }] } });
+    expect(first.report.outcome).toMatchObject({ label: "routed" });
+    expect(stageOf(first.github)).toEqual(["gl:awaiting-author"]);
+    const hold = comments(first.github).filter((c) => c.body.includes("graphloom-triage-hold"));
+    expect(hold).toHaveLength(1);
+    expect(hold[0]!.body).toContain(`graphloom-triage-hold: ${HEAD} ci-red`);
+    const second = await run("prc-route-red-again", { route: ROUTE, pull: {} }, first.github);
+    expect(second.report.outcome).toMatchObject({ label: "route-waiting" });
+    expect(comments(first.github).filter((c) => c.body.includes("graphloom-triage-hold"))).toHaveLength(1);
+  }, 240_000);
+
+  it("documents-only goes to gl:needs-maintainer without reading CI", async () => {
+    const { report, github } = await run("prc-route-docs", { route: ROUTE, files: ["docs/design/x.md"], pull: { labels: [] } });
+    expect(report.outcome).toMatchObject({ label: "routed" });
+    expect(stageOf(github)).toEqual(["gl:needs-maintainer"]);
+    expect(github.requests.some((r) => r.path.includes("/check-suites"))).toBe(false);
+  }, 120_000);
+
+  it("waits with CI pending and writes no stage label; disabled or dry, it writes none either", async () => {
+    const pending = await run("prc-route-pending", { route: ROUTE, pull: { ...greenCi, checkSuites: [{ status: "in_progress", conclusion: null }] } });
+    expect(pending.report.outcome).toMatchObject({ label: "route-waiting" });
+    expect(stageOf(pending.github)).toEqual([]);
+    const off = await run("prc-route-off", { pull: greenCi });
+    expect(stageOf(off.github)).toEqual([]);
+    expect(off.report.outcome).toMatchObject({ label: "nothing-to-approve" });
+    const dry = await run("prc-route-dry", { route: { enabled: true, dryRun: true }, pull: greenCi });
+    expect(dry.report.outcome).toMatchObject({ label: "route-dry-run" });
+    expect(stageOf(dry.github)).toEqual([]);
+  }, 300_000);
 
   it("a failed classifier adds nothing, and the run still succeeds", async () => {
     const { report, github, agentJobs } = await run("prc-classify-fails", {

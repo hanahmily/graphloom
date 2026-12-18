@@ -70,6 +70,8 @@ export interface FakePull {
   maintainerCanModify?: boolean;
   /** The head commit's check suites (`action_required`: workflow runs waiting for a maintainer's approval). */
   checkSuites?: { status: string; conclusion: string | null }[];
+  /** The head commit's statuses (`GET .../commits/:sha/status`); the combined state is derived (failure/error > pending > success). */
+  commitStatuses?: { context: string; state: "success" | "failure" | "error" | "pending" }[];
   /** Each reviewer's latest review, as list-pull-states returns them (GraphQL `latestReviews`). */
   latestReviews?: { user: string; state: string; commit?: string }[];
   /** Commits of the base branch the head lacks (GitHub's compare `behind_by`); 0 when absent. */
@@ -551,6 +553,21 @@ export async function startFakeGitHub(
       send(res, 200, item.labels.map(rawLabel));
       return;
     }
+    if (resource === "issues" && sub === "labels" && method === "PUT") {
+      const item = issueLike(Number(id));
+      if (!item) return send(res, 404, { message: "Not Found" });
+      const next = ((body as { labels?: string[] }).labels ?? []);
+      const unknown = next.find((name) => !labels.includes(name));
+      if (unknown !== undefined) {
+        send(res, 422, { message: "Validation Failed", errors: [{ message: `Label ${unknown} does not exist` }] });
+        return;
+      }
+      item.labels = [...new Set(next)];
+      item.updatedAt = touch();
+      if (interruptWrite(req)) return;
+      send(res, 200, item.labels.map(rawLabel));
+      return;
+    }
     if (resource === "issues" && sub === "labels" && method === "DELETE") {
       const item = issueLike(Number(id));
       const name = parts[6];
@@ -742,6 +759,12 @@ export async function startFakeGitHub(
       paginate(res, url, suites.map((c, i) => ({ id: 7000 + i, status: c.status, conclusion: c.conclusion, head_sha: id, app: { slug: "github-actions" } })), (slice) => ({ total_count: suites.length, check_suites: slice }));
       return;
     }
+    if (resource === "commits" && sub === "status" && method === "GET") {
+      const statuses = pulls.filter((p) => (p.headSha ?? "abc123") === id).flatMap((p) => p.commitStatuses ?? []);
+      const state = statuses.some((c) => c.state === "failure" || c.state === "error") ? "failure" : statuses.some((c) => c.state === "pending") || statuses.length === 0 ? "pending" : "success";
+      send(res, 200, { state, total_count: statuses.length, statuses: statuses.map((c, i) => ({ id: 8000 + i, context: c.context, state: c.state })) });
+      return;
+    }
     if (resource === "commits" && sub === "check-runs" && method === "GET") {
       const runs = checkRuns.get(id ?? "");
       if (runs === undefined) return send(res, 422, { message: `No commit found for SHA: ${id}` });
@@ -891,6 +914,17 @@ function rawPull(owner: string, repo: string, pull: FakePull, milestoneOf: Miles
     mergeable_state: (pull.mergeState ?? "unknown").toLowerCase(),
     maintainer_can_modify: pull.maintainerCanModify ?? false,
   };
+}
+
+/** GitHub's `statusCheckRollup` of a fake pull's head: failure, pending (a suite not completed or a status pending) or success; null with no check at all. */
+function rollupOf(p: FakePull): { state: string } | null {
+  const suites = p.checkSuites ?? [];
+  const statuses = p.commitStatuses ?? [];
+  if (suites.length === 0 && statuses.length === 0) return null;
+  const failing = (c: string | null): boolean => c !== null && !["success", "neutral", "skipped", "action_required"].includes(c);
+  if (suites.some((c) => c.status === "completed" && failing(c.conclusion)) || statuses.some((c) => c.state === "failure" || c.state === "error")) return { state: "FAILURE" };
+  if (suites.some((c) => c.status !== "completed" || c.conclusion === "action_required") || statuses.some((c) => c.state === "pending")) return { state: "PENDING" };
+  return { state: "SUCCESS" };
 }
 
 function rawReview(owner: string, repo: string, pull: number, review: FakeReview) {
@@ -1069,7 +1103,7 @@ function graphql(
                 })(),
                 files: { totalCount: (pullFiles.get(p.number) ?? []).length, nodes: (pullFiles.get(p.number) ?? []).slice(0, 100).map((f) => ({ path: f.filename, changeType: (f.status ?? "modified").toUpperCase() })) },
                 latestReviews: { nodes: (p.latestReviews ?? []).map((r) => ({ state: r.state.toUpperCase(), author: { login: r.user }, commit: { oid: r.commit ?? p.headSha ?? "abc123" } })) },
-                commits: { nodes: [{ commit: { checkSuites: { nodes: (p.checkSuites ?? []).map((c) => ({ status: c.status.toUpperCase(), conclusion: c.conclusion === null ? null : c.conclusion.toUpperCase() })) } } }] },
+                commits: { nodes: [{ commit: { checkSuites: { nodes: (p.checkSuites ?? []).map((c) => ({ status: c.status.toUpperCase(), conclusion: c.conclusion === null ? null : c.conclusion.toUpperCase() })) }, statusCheckRollup: rollupOf(p) } }] },
               };
             }),
             pageInfo: { hasNextPage: end < all.length, endCursor: end < all.length ? cursorOf(end) : null },

@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+/**
+ * Route (docs/design-pr-maintain.md §15; it folds in pr-triage): a pull request the graph has prepared (branch current,
+ * its CI runs approved, its kind label and milestone set) is moved to the stage that acts next with one guarded
+ * transition of its stage label: documents-only to `gl:needs-maintainer`; red CI to `gl:awaiting-author` with one hold
+ * comment; green CI to `gl:design-review` (a feature) or `gl:review-ready` (a fix). Every condition is read again here.
+ * The state machine reads the run's evidence and says what is next, with no state of its own, so the graph and its
+ * validator replay it alike. It writes only `gl:` stage labels and the hold comment; it runs no model and no code.
+ */
+import type { EvidenceRecord } from "@graphloom/sdk";
+import {
+  CREATE_ISSUE_COMMENT,
+  GET_PULL,
+  LIST_CHECK_SUITES,
+  LIST_COMMIT_STATUSES,
+  LIST_ISSUE_COMMENTS,
+  ROUTE_STAGE,
+  STAGE_AWAITING_AUTHOR,
+  STAGE_DESIGN_REVIEW,
+  STAGE_LABELS,
+  STAGE_REVIEW_READY,
+  HOLD_LABEL,
+  TRANSITION_STAGE_LABEL,
+} from "./constants.js";
+import type { NextJob, Stale } from "./contributor.js";
+import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
+import type { Profile } from "./profile.js";
+
+const never: Stale = () => false;
+const lower = (s: string): string => s.toLowerCase();
+const clipped = (text: string, max = 300): string => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
+
+export type RouteOutcome = "routed" | "route-waiting" | "route-dry-run" | "route-moved" | "superseded";
+
+export type Routing =
+  | { kind: "job"; job: NextJob }
+  | { kind: "done"; outcome: RouteOutcome; reason: string; refs: string[] }
+  | { kind: "failed"; reason: string; refs: string[] };
+
+/** What CI says about a head. `pending` is never green: no CI, an unreadable CI and a CI still running all wait. */
+export type CiState = { state: "green" } | { state: "red"; why: string } | { state: "pending"; why: string };
+
+/** A check suite is passing when it completed with a conclusion that blocks nothing. */
+const PASSING = new Set(["success", "neutral", "skipped"]);
+
+/** The CI state of a head from its check suites and its combined commit status (docs/design-pr-maintain.md §15.3). */
+export function ciState(suites: readonly { status?: unknown; conclusion?: unknown }[] | undefined, statuses: { state?: unknown; totalCount?: unknown; complete?: unknown } | undefined): CiState {
+  if (suites === undefined) return { state: "pending", why: "the check suites could not be read" };
+  if (statuses === undefined) return { state: "pending", why: "the commit statuses could not be read" };
+  const total = typeof statuses.totalCount === "number" ? statuses.totalCount : 0;
+  if (suites.length === 0 && total === 0) return { state: "pending", why: "the head has no check suite and no commit status yet" };
+  const waiting = suites.filter((s) => s.status !== "completed" || s.conclusion === "action_required");
+  const failed = suites.filter((s) => s.status === "completed" && s.conclusion !== "action_required" && !PASSING.has(String(s.conclusion)));
+  const statusState = typeof statuses.state === "string" ? statuses.state : "pending";
+  if (failed.length > 0) return { state: "red", why: `${failed.length} check suite(s) did not pass (${[...new Set(failed.map((s) => String(s.conclusion ?? "none")))].join(", ")})` };
+  if (total > 0 && (statusState === "failure" || statusState === "error")) return { state: "red", why: `a commit status is ${statusState}` };
+  if (waiting.length > 0) return { state: "pending", why: `${waiting.length} check suite(s) have not completed or await approval` };
+  if (total > 0 && statusState !== "success") return { state: "pending", why: `the combined commit status is ${statusState}` };
+  if (statuses.complete === false) return { state: "pending", why: "not every commit status was read" };
+  return { state: "green" };
+}
+
+/** The marker of the triage hold comment for one head and reason: a later run finds it and does not comment again. */
+export const routeHoldMarker = (head: string, id: string): string => `<!-- graphloom-triage-hold: ${head} ${id} -->`;
+const MARKER = /<!-- graphloom-triage-hold: ([0-9a-f]{40}) ([a-z-]+) -->/;
+
+export function routeHoldComment(p: PullSnapshot, why: string): string {
+  return [
+    routeHoldMarker(p.headSha, "ci-red"),
+    `GraphLoom's pull request routing stopped at ${short(p.headSha)}: CI is red (${why}).`,
+    "",
+    `It labelled this pull request \`${STAGE_AWAITING_AUTHOR}\`. Push a fix, or re-run the failed checks if they failed for an unrelated reason: it is routed again when the head changes or CI turns green.`,
+  ].join("\n");
+}
+
+function latest(evidence: readonly EvidenceRecord[], executorId: string, stale: Stale): JobResult | undefined {
+  const last = jobResults(evidence, executorId, ROUTE_STAGE).at(-1);
+  return last !== undefined && last.failure !== undefined && stale(last.record) ? undefined : last;
+}
+
+/** Reads of a pull request's comments Route makes looking for its marker. */
+export const MAX_ROUTE_COMMENT_READS = 5;
+
+/**
+ * Route. `documentsOnly` is Describe's verdict (it needs no CI). The reads, in order: the pull request again (open, not
+ * a draft, at the head, its labels), the hold comments when it carries `gl:awaiting-author` (only a triage hold may be
+ * routed again), then for a code change the head's check suites and commit statuses; then the one transition.
+ */
+export function routing(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: Pick<Profile, "owner" | "repo" | "maintain">, documentsOnly: boolean, stale: Stale = never): Routing {
+  const { owner, repo } = profile;
+  const config = profile.maintain.route;
+  const head12 = short(p.headSha);
+  const refs: string[] = [];
+  const read = (executorId: string, input: Record<string, unknown>, summary: string): Routing => ({ kind: "job", job: { stageId: ROUTE_STAGE, executorId, effect: "read", input: { owner, repo, ...input }, summary, onFailure: "return" } });
+  const waiting = (reason: string): Routing => ({ kind: "done", outcome: "route-waiting", reason, refs });
+  if (config === undefined) return waiting("the profile's pr-maintain section has no route configuration");
+
+  // (1) The pull request, read again now.
+  const pullRead = latest(evidence, GET_PULL.id, stale);
+  if (pullRead === undefined) return read(GET_PULL.id, { number: p.number }, `read pull request #${p.number} again: is it still at ${head12}, and which stage label does it carry?`);
+  refs.push(pullRead.record.ref);
+  const now = pullRead.failure === undefined ? (pullRead.github?.item as { state?: unknown; draft?: unknown; merged?: unknown; head?: { sha?: unknown }; labels?: unknown } | undefined) : undefined;
+  if (now === undefined) return waiting(`not routed: pull request #${p.number} could not be read again (${clipped(pullRead.failure ?? "no item")})`);
+  if (now.state !== "open" || now.head?.sha !== p.headSha) {
+    return { kind: "done", outcome: "superseded", refs, reason: `pull request #${p.number} is ${now.state !== "open" ? String(now.state ?? "not open") : `at ${short(String(now.head?.sha ?? ""))}`} now, not open at ${head12}: nothing was routed` };
+  }
+  if (now.draft === true) return waiting(`not routed: pull request #${p.number} is a draft`);
+  const labels = Array.isArray(now.labels) ? now.labels.filter((l): l is string => typeof l === "string") : p.labels;
+  const stages = labels.filter((l) => (STAGE_LABELS as readonly string[]).includes(lower(l))).map(lower);
+  if (stages.length > 1) return waiting(`not routed: it carries more than one stage label (${stages.join(", ")}): the maintainer's to sort out`);
+  const from = stages[0] ?? "";
+  if (from !== "" && from !== STAGE_AWAITING_AUTHOR) return waiting(`not routed: it already carries ${from}, which another stage or the maintainer owns`);
+
+  // (2) A pull request waiting on its author is routed again only if triage's own hold put it there.
+  let ciWasRed = false;
+  if (from === STAGE_AWAITING_AUTHOR) {
+    const commentRead = latest(evidence, LIST_ISSUE_COMMENTS.id, stale);
+    if (commentRead === undefined) return read(LIST_ISSUE_COMMENTS.id, { number: p.number, perPage: 100, maxPages: 10 }, `read the comments of pull request #${p.number}: did routing hold it?`);
+    refs.push(commentRead.record.ref);
+    const bodies = commentRead.failure === undefined && Array.isArray(commentRead.github?.items) ? (commentRead.github.items as Array<{ body?: unknown }>).map((c) => String(c.body ?? "")) : undefined;
+    if (bodies === undefined) return waiting(`not routed: the comments could not be read (${clipped(commentRead.failure ?? "no items")})`);
+    const holds = bodies.map((b) => MARKER.exec(b)).filter((m): m is RegExpExecArray => m !== null);
+    if (holds.length === 0) return waiting("not routed: it waits for its author on a review's open items, which a re-review request clears, not routing");
+    ciWasRed = holds.at(-1)![1] === p.headSha;
+  }
+
+  // (3) The target stage.
+  const has = (list: string[] | undefined): boolean => (list ?? []).some((l) => labels.some((x) => lower(x) === lower(l)));
+  let to: string;
+  let why: string;
+  let red: string | undefined;
+  if (documentsOnly) {
+    to = HOLD_LABEL;
+    why = "it changes documents only, which needs the maintainer, not a review graph";
+  } else {
+    const feature = has(profile.maintain.routing?.feature);
+    const fix = has(profile.maintain.routing?.fix);
+    if (!feature && !fix) return waiting("not routed: it carries no kind label yet (waiting for Describe's labels or the maintainer's)");
+    const suitesRead = latest(evidence, LIST_CHECK_SUITES.id, stale);
+    if (suitesRead === undefined) return read(LIST_CHECK_SUITES.id, { sha: p.headSha, perPage: 100 }, `read the check suites of ${head12}: is CI settled?`);
+    refs.push(suitesRead.record.ref);
+    const statusRead = latest(evidence, LIST_COMMIT_STATUSES.id, stale);
+    if (statusRead === undefined) return read(LIST_COMMIT_STATUSES.id, { sha: p.headSha }, `read the commit statuses of ${head12}: is CI settled?`);
+    refs.push(statusRead.record.ref);
+    const suites = suitesRead.failure === undefined && Array.isArray(suitesRead.github?.items) && (suitesRead.github?.page as { complete?: unknown } | undefined)?.complete !== false ? (suitesRead.github.items as Array<{ status?: unknown; conclusion?: unknown }>) : undefined;
+    const statuses = statusRead.failure === undefined ? (statusRead.github as { state?: unknown; totalCount?: unknown; complete?: unknown } | undefined) : undefined;
+    const ci = ciState(suites, statuses);
+    if (ci.state === "pending") return waiting(`not routed: CI of ${head12} is not settled (${ci.why}); routed once it is`);
+    if (ci.state === "red") {
+      if (ciWasRed && from === STAGE_AWAITING_AUTHOR) return waiting(`not routed: it waits for its author on this head's red CI (${ci.why}); routed again when the head changes or CI turns green`);
+      to = STAGE_AWAITING_AUTHOR;
+      why = `CI is red (${ci.why})`;
+      red = ci.why;
+    } else {
+      to = feature ? STAGE_DESIGN_REVIEW : STAGE_REVIEW_READY;
+      why = `CI is green and it is ${feature ? "a feature, which gets a design review first" : "a fix, which goes to review"}`;
+    }
+  }
+  // A pull request already waiting on its author, whose head changed and whose CI is still red, keeps its label: only this head's comment is new.
+  const moves = from !== to;
+  if (!moves && red === undefined) return waiting(`already ${to}`);
+
+  // (4) The transition: one guarded write, bound to the head.
+  if (config.dryRun) return { kind: "done", outcome: "route-dry-run", refs, reason: `would move pull request #${p.number} at ${head12} from ${from || "no stage label"} to ${to}: ${why}; route.dryRun is on, nothing was written` };
+  const move = moves ? latest(evidence, TRANSITION_STAGE_LABEL.id, stale) : undefined;
+  if (moves && move === undefined) {
+    return { kind: "job", job: { stageId: ROUTE_STAGE, executorId: TRANSITION_STAGE_LABEL.id, effect: "write", input: { owner, repo, number: p.number, from, to, expectedHead: p.headSha, idempotencyKey: `route-${head12}-${to.slice(3)}` }, summary: `move pull request #${p.number} from ${from || "no stage label"} to ${to}`, onFailure: "return" } };
+  }
+  if (move !== undefined) refs.push(move.record.ref);
+  const outcome = move === undefined ? "reconciled" : typeof move.github?.outcome === "string" ? move.github.outcome : undefined;
+  if (move !== undefined && move.failure !== undefined && outcome === undefined) return { kind: "failed", refs, reason: `the stage label of pull request #${p.number} could not be moved to ${to}: ${clipped(move.failure)}` };
+  if (move !== undefined && outcome === "stale") return { kind: "done", outcome: "superseded", refs, reason: `pull request #${p.number} moved past ${head12} while routing: its label was left alone` };
+  if (move !== undefined && outcome === "moved") return { kind: "done", outcome: "route-moved", refs, reason: `pull request #${p.number}'s stage label was changed by someone else while routing (it carries ${String((move.github?.stageLabels as unknown[] | undefined)?.join(", ") || "none")}): left as it is` };
+  if (outcome !== "updated" && outcome !== "reconciled") return { kind: "failed", refs, reason: `moving the stage label of pull request #${p.number} to ${to} ended ${outcome ?? "unknown"}: ${clipped(move?.failure ?? "no outcome")}` };
+
+  // (5) Red CI also leaves one comment for the contributor, unless this head's is there.
+  if (red !== undefined) {
+    const marker = routeHoldMarker(p.headSha, "ci-red");
+    const commentRead = jobResults(evidence, LIST_ISSUE_COMMENTS.id, ROUTE_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record))).at(-1);
+    if (commentRead === undefined) return read(LIST_ISSUE_COMMENTS.id, { number: p.number, perPage: 100, maxPages: 10 }, `read the comments of pull request #${p.number}: is this head's hold comment there?`);
+    refs.push(commentRead.record.ref);
+    const bodies = commentRead.failure === undefined && Array.isArray(commentRead.github?.items) ? (commentRead.github.items as Array<{ body?: unknown }>).map((c) => String(c.body ?? "")) : [];
+    if (!bodies.some((b) => b.includes(marker))) {
+      const comment = latest(evidence, CREATE_ISSUE_COMMENT.id, stale);
+      if (comment === undefined) return { kind: "job", job: { stageId: ROUTE_STAGE, executorId: CREATE_ISSUE_COMMENT.id, effect: "write", input: { owner, repo, issueNumber: p.number, body: routeHoldComment(p, red), idempotencyKey: `route-hold-${head12}` }, summary: `comment on pull request #${p.number} that CI is red at ${head12}`, onFailure: "return" } };
+      refs.push(comment.record.ref);
+      if (comment.failure !== undefined) return { kind: "failed", refs, reason: `the comment on pull request #${p.number} could not be posted: ${clipped(comment.failure)}` };
+    }
+  }
+  return { kind: "done", outcome: "routed", refs, reason: `moved pull request #${p.number} at ${head12} to ${to}: ${why}` };
+}

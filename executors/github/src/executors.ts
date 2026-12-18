@@ -889,6 +889,102 @@ export const removeLabels = defineExecutor<RemoveLabelsInput, JobOutput>({
   },
 });
 
+/** The stage labels (docs/design-pr-triage-loop.md §3): a pull request carries at most one. */
+export const STAGE_LABELS = ["gl:design-review", "gl:review-ready", "gl:awaiting-author", "gl:needs-maintainer", "gl:review-passed"] as const;
+
+interface TransitionStageLabelInput extends NumberInput {
+  from: string;
+  to: string;
+  expectedHead: string;
+  idempotencyKey: string;
+}
+
+/**
+ * One guarded stage transition (docs/design-pr-triage-loop.md §6): reads the pull request, then replaces its label set
+ * in one request (`PUT /issues/{n}/labels`: every non-stage label unchanged, the one stage label `to`), so there is no
+ * window with no stage label or with two. The state read decides: a head other than `expectedHead` is `stale` (nothing
+ * written); stage labels exactly `{to}` is `reconciled` (a retry); exactly `{from}` (none, when `from` is empty) is
+ * written (`updated`); anything else, a person or another graph having moved it, is `moved` (nothing written).
+ */
+const TRANSITION_SCHEMA = {
+  type: "object",
+  required: ["owner", "repo", "number", "from", "to", "expectedHead", "idempotencyKey"],
+  properties: {
+    ...REPO_PROPERTIES,
+    number: { type: "integer", minimum: 1 },
+    from: { type: "string", enum: ["", ...STAGE_LABELS], description: "The stage label the pull request carries now, or empty when it carries none." },
+    to: { type: "string", enum: [...STAGE_LABELS] },
+    expectedHead: { type: "string", pattern: "^[0-9a-f]{40}$", description: "The head the transition is about: a pull request at another head is left alone." },
+    idempotencyKey: { type: "string", pattern: "^[A-Za-z0-9._:-]{1,100}$" },
+  },
+};
+
+export const transitionStageLabel = defineExecutor<TransitionStageLabelInput, JobOutput>({
+  id: "graphloom.github/transition-stage-label",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "write",
+  capabilities: ["network:github", "github:write"],
+  inputShape: {
+    schema: TRANSITION_SCHEMA,
+    example: { ...EXAMPLE_REPO, number: 7, from: "", to: "gl:review-ready", expectedHead: "a".repeat(40), idempotencyKey: "route-7" },
+  },
+  inputProblem: (v) => jsonSchemaProblem(TRANSITION_SCHEMA, v),
+  inputSchema: (v): v is TransitionStageLabelInput =>
+    isRepoInput(v) &&
+    isPositiveInt(field(v, "number")) &&
+    (field(v, "from") === "" || (STAGE_LABELS as readonly unknown[]).includes(field(v, "from"))) &&
+    (STAGE_LABELS as readonly unknown[]).includes(field(v, "to")) &&
+    isSha(field(v, "expectedHead")) &&
+    String(field(v, "expectedHead")).length === 40 &&
+    isIdempotencyKey(field(v, "idempotencyKey")),
+  async execute(input, ctx) {
+    const client = await writeClient(ctx);
+    if (typeof client === "string") return failed(client);
+    const target = { owner: input.owner, repo: input.repo, number: input.number, from: input.from, to: input.to };
+    const issuePath = `/repos/${repoPath(input)}/issues/${input.number}`;
+    const isStage = (l: string): boolean => (STAGE_LABELS as readonly string[]).includes(l.toLowerCase());
+    const stagesOf = (labels: string[]): string[] => labels.filter(isStage).map((l) => l.toLowerCase());
+    let wrote = false;
+    return runWrite("transition-stage-label", target, input.idempotencyKey, async () => {
+      let out: JobOutput;
+      try {
+        const pull = await githubRequest<RawPull>(client, "GET", `/repos/${repoPath(input)}/pulls/${input.number}`);
+        const head = pull.data.head?.sha ?? "";
+        const labels = labelNames(pull.data);
+        const stages = stagesOf(labels);
+        if (head !== input.expectedHead) {
+          out = { status: "ok", summary: `#${input.number} is at ${head.slice(0, 12)}, not ${input.expectedHead.slice(0, 12)}: no label changed`, evidence: [evidence("write", { outcome: "stale", head, labels })] };
+        } else if (stages.length === 1 && stages[0] === input.to) {
+          out = reconciled(`#${input.number} already carries ${input.to}`, { labels });
+        } else if ((input.from === "" && stages.length === 0) || (stages.length === 1 && stages[0] === input.from)) {
+          if (!(await labelExists(client, input, input.to))) {
+            wrote = true;
+            await createLabel(client, input, input.to);
+          }
+          const next = [...labels.filter((l) => !isStage(l)), input.to];
+          try {
+            const res = await githubRequest<RawLabel[]>(client, "PUT", `${issuePath}/labels`, { labels: next });
+            wrote = true;
+            out = updated(`moved #${input.number} from ${input.from || "no stage label"} to ${input.to}`, { from: input.from, to: input.to, labels: res.data.map((l) => l.name), rateLimit: res.rateLimit });
+          } catch (err) {
+            if (!refusedByGitHub(err)) wrote = true;
+            if (!isAmbiguous(err)) throw err;
+            const after = await githubRequest<RawIssue>(client, "GET", issuePath).catch(() => undefined);
+            const now = after === undefined ? [] : stagesOf(labelNames(after.data));
+            if (now.length === 1 && now[0] === input.to) out = updated(`stage label write confirmed by re-read of #${input.number}`, { from: input.from, to: input.to, labels: labelNames(after!.data) });
+            else out = ambiguous(`stage label outcome unknown: ${errorText(err)}; retry re-reads #${input.number} before writing`);
+          }
+        } else {
+          out = { status: "ok", summary: `#${input.number} carries ${stages.join(", ") || "no stage label"}, not ${input.from || "none"}: someone moved it; no label changed`, evidence: [evidence("write", { outcome: "moved", stageLabels: stages, labels })] };
+        }
+      } catch (err) {
+        out = failure("transition-stage-label", err);
+      }
+      return wrote ? out : definite(out);
+    });
+  },
+});
+
 export const updateIssue = defineExecutor<UpdateIssueInput, JobOutput>({
   id: "graphloom.github/update-issue",
   version: GITHUB_EXECUTOR_VERSION,
@@ -1695,6 +1791,42 @@ export const listCheckSuites = defineExecutor<CheckRunsInput, JobOutput>({
   },
 });
 
+interface RawCombinedStatus {
+  state?: string;
+  total_count?: number;
+  statuses?: { context?: string; state?: string; updated_at?: string }[];
+}
+
+/**
+ * The commit statuses of a commit (`GET /repos/{o}/{r}/commits/{sha}/status`): the combined state GitHub computes
+ * (`success`, `failure`, `error` or `pending`; `pending` with no statuses at all means none was ever posted) and each
+ * context's latest state. Checks posted as check runs are in the check suites, not here (docs/design-pr-maintain.md §15).
+ */
+export const listCommitStatuses = defineExecutor<CheckRunsInput, JobOutput>({
+  id: "graphloom.github/list-commit-statuses",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...readShape(
+    ["sha"],
+    { sha: { type: "string", pattern: "^[0-9a-f]{7,64}$", description: "The commit whose combined status is read." } },
+    { sha: "0123456789abcdef0123456789abcdef01234567" },
+  ),
+  inputSchema: (v): v is CheckRunsInput => isRepoInput(v) && isSha(field(v, "sha")),
+  async execute(input, ctx) {
+    const query = { owner: input.owner, repo: input.repo, sha: input.sha };
+    return runRead(ctx, "list-commit-statuses", query, async (client) => {
+      const res = await githubRequest<RawCombinedStatus>(client, "GET", `/repos/${repoPath(input)}/commits/${input.sha}/status?per_page=100`);
+      const items = (res.data.statuses ?? []).map((c) => ({ context: c.context ?? null, state: c.state ?? null }));
+      const total = res.data.total_count ?? items.length;
+      return {
+        summary: `read the combined status of ${input.sha.slice(0, 12)}: ${res.data.state ?? "unknown"} (${total} context${total === 1 ? "" : "s"})`,
+        github: { state: res.data.state ?? null, totalCount: total, items, complete: items.length >= total, rateLimit: res.rateLimit },
+      };
+    });
+  },
+});
+
 interface WorkflowRunsInput extends RepoInput {
   headSha: string;
   perPage?: number;
@@ -2146,7 +2278,7 @@ interface RawPullState {
   maintainerCanModify?: boolean;
   milestone?: { number?: number; title?: string } | null;
   files?: { totalCount?: number; nodes?: ({ path?: string; changeType?: string } | null)[] } | null;
-  commits?: { nodes?: ({ commit?: { checkSuites?: { nodes?: ({ status?: string | null; conclusion?: string | null } | null)[] } | null } | null } | null)[] } | null;
+  commits?: { nodes?: ({ commit?: { checkSuites?: { nodes?: ({ status?: string | null; conclusion?: string | null } | null)[] } | null; statusCheckRollup?: { state?: string | null } | null } | null } | null)[] } | null;
   latestReviews?: { nodes?: ({ state?: string | null; author?: { login?: string } | null; commit?: { oid?: string } | null } | null)[] } | null;
 }
 
@@ -2167,7 +2299,7 @@ const PULL_STATES_QUERY = `query($owner: String!, $name: String!, $first: Int!, 
         headRefName headRefOid headRepository { nameWithOwner } isCrossRepository baseRefName baseRefOid
         mergeable mergeStateStatus maintainerCanModify
         files(first: 100) { totalCount nodes { path changeType } }
-        commits(last: 1) { nodes { commit { checkSuites(first: 50) { nodes { status conclusion } } } } }
+        commits(last: 1) { nodes { commit { checkSuites(first: 50) { nodes { status conclusion } } statusCheckRollup { state } } } }
         latestReviews(first: 20) { nodes { state author { login } commit { oid } } }
       }
       pageInfo { hasNextPage endCursor }
@@ -2209,6 +2341,8 @@ function pullStateItem(p: RawPullState) {
     checkSuites: (p.commits?.nodes?.at(-1)?.commit?.checkSuites?.nodes ?? []).flatMap((c) =>
       c === null ? [] : [{ status: typeof c.status === "string" ? c.status.toLowerCase() : null, conclusion: typeof c.conclusion === "string" ? c.conclusion.toLowerCase() : null }],
     ),
+    // GitHub's rollup of the head's checks and commit statuses: `success`, `failure`, `error`, `pending` or `expected`; null when the head has none.
+    ciState: typeof p.commits?.nodes?.at(-1)?.commit?.statusCheckRollup?.state === "string" ? p.commits.nodes.at(-1)!.commit!.statusCheckRollup!.state!.toLowerCase() : null,
   };
 }
 
@@ -2295,6 +2429,7 @@ export const executors = [
   listPullStates,
   listCheckRuns,
   listCheckSuites,
+  listCommitStatuses,
   listWorkflowRuns,
   listCommits,
   createIssueComment,
@@ -2302,6 +2437,7 @@ export const executors = [
   createPullReview,
   addLabels,
   removeLabels,
+  transitionStageLabel,
   updateIssue,
   approveWorkflowRun,
 ];

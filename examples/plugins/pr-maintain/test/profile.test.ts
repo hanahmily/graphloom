@@ -57,6 +57,14 @@ describe("the profile", () => {
     expect(() => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { auto: true } }))).toThrow(/merge.auto is not a field/);
     expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { enabled: true, blockLabels: ["do-not-merge"], summarizer: { harness: "claude-code", model: "haiku" } } })).maintain.merge).toEqual({ enabled: true, dryRun: false, blockLabels: ["do-not-merge"], summarizer: { harness: "claude-code", model: "haiku" } });
     expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" } })).maintain.merge).toBeUndefined();
+    const routed = (route: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "m" }, routing: { feature: ["enhancement"], fix: ["bug"] }, route });
+    expect(parseMaintainProfile(routed({ enabled: true })).maintain.route).toEqual({ enabled: true, dryRun: false });
+    expect(parseMaintainProfile(routed({ enabled: true, dryRun: true })).maintain.route).toEqual({ enabled: true, dryRun: true });
+    expect(parseMaintainProfile(routed({})).maintain.route).toEqual({ enabled: false, dryRun: false });
+    expect(() => parseMaintainProfile(routed({ enabled: "yes" }))).toThrow(/route.enabled must be true or false/);
+    expect(() => parseMaintainProfile(routed({ enabled: true, ci: {} }))).toThrow(/route.ci is not a field/);
+    expect(() => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, route: { enabled: true } }))).toThrow(/needs .*routing/);
+    expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" } })).maintain.route).toBeUndefined();
     expect(() => parseMaintainProfile(profileSet({ routing: { kind: ["bug"] } }))).toThrow(/routing.kind is not a field; the fields are feature, fix/);
     expect(() => parseMaintainProfile(profileSet({ routing: { fix: [] } }))).toThrow(/routing.fix must list 1 to 20 label names/);
     expect(() => parseMaintainProfile(profileSet({ areas: { "../x/**": "area/x" } }))).toThrow(/areas glob "..\/x\/\*\*" must be repository-relative/);
@@ -83,9 +91,9 @@ describe("the profile", () => {
 
   it("describes the whole cut of 0.2.0 (the same for both loops) over the issue-fix profile's environment without its ocr check", () => {
     const d = createGraph().describe(fixProfile());
-    expect(d.stages.map((s) => s.id)).toEqual(["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "hold"]);
-    expect(d.terminal).toEqual(["inspect", "describe", "push", "update", "approve", "merge", "hold"]);
-    expect(d.edges).toHaveLength(14);
+    expect(d.stages.map((s) => s.id)).toEqual(["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "route", "hold"]);
+    expect(d.terminal).toEqual(["inspect", "describe", "push", "update", "approve", "merge", "route", "hold"]);
+    expect(d.edges).toHaveLength(16);
     const contributor = createGraph().describe(profileSet({ holds: "label", loop: { author: "maintainer" } }));
     expect({ stages: contributor.stages, edges: contributor.edges, terminal: contributor.terminal, start: contributor.start }).toEqual({ stages: d.stages, edges: d.edges, terminal: d.terminal, start: d.start });
     expect(d.environment?.checks?.map((c) => c.id)).toEqual(["git"]);

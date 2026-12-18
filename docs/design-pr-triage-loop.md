@@ -1,22 +1,29 @@
 # PR maintenance, triage and the review loops
 
+> **Update 2026-12-18: `pr-triage` is not a graph.** Its job (§5, the stage labels of §3 and §6) is the
+> **Route node of `pr-maintain`** 0.8.0, [design-pr-maintain.md §15](design-pr-maintain.md#15-route-the-stage-label-of-a-prepared-pull-request-decided-2026-12-18-built-in-080).
+> Below, "Route" is the node that replaced `pr-triage`, and "the Route loop" is the contributor loop of `pr-maintain`:
+> there is no `pr-triage` plugin, loop file or `graphloom task new pr-triage`. Stages 2 to 4 (the two review
+> loops and re-review) are unchanged, and so are the labels and their transitions. Where §5 and §15 differ
+> (`ci.expected` and `ci.settleSeconds` are not built; the loop subject names the CI state), §15 wins.
+
 Status: proposal, revised after an independent review (§12). `pr-maintain` is built
 through 0.4.0: the first 0.2.0 slice ([#442](https://github.com/hanahmily/graphloom/pull/442)),
 the changelog merge (0.3.0, #446) and Approve under the trust policy (0.4.0, #456);
 [its design §13](design-pr-maintain.md#13-pr-maintain-020-other-authors-pull-requests-first-slice-built) is what is built, and
 where §4 differs from it, §13 wins. Not built: `refresh_base { ref }` for fork
-heads, the Describe classifier, `pr-triage` and the review graphs' hooks. Four graphs take an incoming pull request from "opened" to "reviewed"
+heads, the Describe classifier and Route are built since (pr-maintain 0.5 to 0.8); not built: the review graphs' hooks. Three graphs and a node take an incoming pull request from "opened" to "reviewed"
 without the maintainer starting a run, each in its own loop on the hub's
 [loop](design-loop.md) engine:
 
 | Graph | Job |
 |---|---|
 | [`pr-maintain`](design-pr-maintain.md) | Gets the pull request in good shape: its branch current, its CI approved and running, its kind labels and milestone set ([§4](#4-pr-maintain-the-pull-requests-housekeeping)) |
-| `pr-triage` | Decides which review graph runs next, and owns the stage labels ([§5](#5-pr-triage-the-handoff)) |
+| Route (a node of `pr-maintain`) | Decides which review graph runs next, and owns the stage labels ([§5](#5-route-the-handoff-built-as-pr-maintain-15); built as [pr-maintain §15](design-pr-maintain.md#15-route-the-stage-label-of-a-prepared-pull-request-decided-2026-12-18-built-in-080)) |
 | [`pr-design-review`](design-pr-design-review.md) | Round 1 of the review |
 | [`pr-review`](design-pr-review-graph.md) | Round 2 of the review |
 
-`pr-maintain` 0.2.0's first slice is on main (#440, #442); `pr-triage` is new;
+`pr-maintain` 0.2.0's first slice is on main (#440, #442), and 0.8.0 adds Route in place of a separate `pr-triage` graph;
 the two review graphs gain loop hooks and label handoffs. Each graph is built,
 verified live and deployed on its own before the next ([§9](#9-stages-one-graph-at-a-time)).
 
@@ -28,7 +35,7 @@ prepared and routed automatically, and a person only where a person is needed.
 | Decision | Consequence |
 |---|---|
 | One loop per graph | Each graph has a loop definition and a profile and lists only the pull requests it should act on. No run starts another; GitHub state and labels are the only handoff ([§2](#2-the-four-loops)) |
-| `pr-maintain` prepares, `pr-triage` routes | The graph that pushes branches and approves CI also sets the kind labels and the milestone; triage reads and sets only `gl:` stage labels. Triage runs no model and no contributor code ([§4](#4-pr-maintain-the-pull-requests-housekeeping), [§5](#5-pr-triage-the-handoff)) |
+| `pr-maintain` prepares, Route routes | The graph that pushes branches and approves CI also sets the kind labels and the milestone; triage reads and sets only `gl:` stage labels. Triage runs no model and no contributor code ([§4](#4-pr-maintain-the-pull-requests-housekeeping), [§5](#5-route-the-handoff-built-as-pr-maintain-15)) |
 | A stage label says whose turn it is or which stage runs next | The same rule for every graph; there is no label for "a review happened" ([§3](#3-stage-labels-the-state-machine)) |
 | The maintainer's own pull requests and drafts are never listed | Skipped with a recorded reason, so `loop decisions` shows why |
 | A documents-only pull request is never reviewed by a graph | Its files are all documents: it is labelled `documentation` and `gl:needs-maintainer`, and no review loop lists it. A design document needs the maintainer, and its content has no uniform policy a graph could check ([§4.5](#45-documents-only-pull-requests)) |
@@ -48,7 +55,7 @@ checked with `loop enable --dry-run` and then enabled.
 | Loop | Graph | Lists pull requests |
 |---|---|---|
 | `pr-maintain` | `pr-maintain` | open, not a draft, not the maintainer's, and any of: conflicting with its base (behind too, when it is about to merge); CI runs waiting for approval; no kind label; no milestone ([§4.1](#41-which-pull-requests)). Forks are described and approved from the start, integrated only once [§4.7](#47-forks-pushing-and-untrusted-code) lands |
-| `pr-triage` | `pr-triage` | open, not a draft, not the maintainer's, ready for routing ([§5](#5-pr-triage-the-handoff)), carrying no `gl:` label, or `gl:awaiting-author` in an exit state |
+| (Route) | `pr-maintain` | the same loop as the first row: a prepared pull request, not a draft, with CI settled ([§5](#5-route-the-handoff-built-as-pr-maintain-15), pr-maintain §15.4), carrying no `gl:` label, or `gl:awaiting-author` in an exit state |
 | `pr-design-review` | `pr-design-review` | open, labelled `gl:design-review`, and only that stage label |
 | `pr-review` | `pr-review` | open, labelled `gl:review-ready`, and only that stage label |
 
@@ -87,23 +94,23 @@ Limits are conservative at first (`maxLiveRuns: 1`, `maxStartsPerTick: 1`).
 
 ## 3. Stage labels: the state machine
 
-The `gl:` stage labels are written only by `pr-triage`, the two review graphs and,
+The `gl:` stage labels are written only by Route, the two review graphs and,
 for holds, `pr-maintain`. The graphs create a missing label. (The content labels,
 `bug`, `enhancement` and the like, are the repository's own and are
 `pr-maintain`'s, [§4.4](#44-describe-kind-labels-area-labels-and-milestone).)
 
 | Label | Meaning | Set by | Cleared by |
 |---|---|---|---|
-| `gl:design-review` | Triaged as a new feature: `pr-design-review` runs next | `pr-triage` | `pr-design-review` when its result is final |
-| `gl:review-ready` | `pr-review` runs next | `pr-triage` (a bug or tiny improvement) or `pr-design-review` (nothing open) | `pr-review` when its result is final |
-| `gl:awaiting-author` | The contributor's turn: open questions or findings, red CI, or a head that changed after a pass | `pr-design-review`, `pr-review`, `pr-triage` | a re-review request ([§7](#7-re-review)), a recovered CI or a new head ([§5.3](#53-red-ci-and-its-exit)), or the maintainer |
-| `gl:needs-maintainer` | The maintainer's decision: a documents-only pull request, a branch `pr-maintain` cannot bring current, protected paths or an untrusted CI configuration, an open N1 (is the change necessary), or three re-review rounds without convergence. No loop lists it | `pr-maintain`, `pr-triage`, `pr-design-review`, a re-review | the maintainer |
+| `gl:design-review` | Triaged as a new feature: `pr-design-review` runs next | Route | `pr-design-review` when its result is final |
+| `gl:review-ready` | `pr-review` runs next | Route (a bug or tiny improvement) or `pr-design-review` (nothing open) | `pr-review` when its result is final |
+| `gl:awaiting-author` | The contributor's turn: open questions or findings, red CI, or a head that changed after a pass | `pr-design-review`, `pr-review`, Route | a re-review request ([§7](#7-re-review)), a recovered CI or a new head ([§5.3](#53-red-ci-and-its-exit)), or the maintainer |
+| `gl:needs-maintainer` | The maintainer's decision: a documents-only pull request, a branch `pr-maintain` cannot bring current, protected paths or an untrusted CI configuration, an open N1 (is the change necessary), or three re-review rounds without convergence. No loop lists it | `pr-maintain`, Route, `pr-design-review`, a re-review | the maintainer |
 | `gl:review-passed` | `pr-review` found nothing open: only the maintainer's merge decision is left | `pr-review` | the maintainer, or [§6](#6-outcome-labels-and-transitions) when the head changes |
 
 The picture is [pr-triage-label-states.drawio](pr-triage-label-states.drawio).
 
 ```
- opened ─ pr-maintain (branch current, CI approved, kind labels, milestone) ─ pr-triage ─┬─ feature ───▶ gl:design-review
+ opened ─ pr-maintain (branch current, CI approved, kind labels, milestone) ─ Route ───┬─ feature ───▶ gl:design-review
                                                                                           │      └─ pr-design-review ─┬─ clean ───────────▶ gl:review-ready
                                                                                           │                           ├─ open questions ──▶ gl:awaiting-author
                                                                                           │                           └─ N1 open ─────────▶ gl:needs-maintainer
@@ -112,8 +119,8 @@ The picture is [pr-triage-label-states.drawio](pr-triage-label-states.drawio).
                                                                                           ├─ red CI ─────────────────────────────────────────────▶ gl:awaiting-author
                                                                                           └─ documents only ──────────────────────────────────────▶ gl:needs-maintainer
  pr-maintain holds: untrusted CI, protected paths, a conflict it cannot resolve ────────────────────────────────▶ gl:needs-maintainer
- gl:awaiting-author ─ author re-requests review, head changed ─ pr-triage relabels ─▶ the stage that posted last
- gl:awaiting-author (red CI) ─ a new head or a recovered CI ─ pr-triage runs again
+ gl:awaiting-author ─ author re-requests review, head changed ─ Route relabels ─▶ the stage that posted last
+ gl:awaiting-author (red CI) ─ a new head or a recovered CI ─ Route runs again
  gl:review-passed ─ the head changed ─▶ gl:awaiting-author (re-request review to run again)
 ```
 
@@ -232,7 +239,7 @@ Approving makes no new head; it only lets CI start.
 
 Describe gives the pull request the labels and milestone a maintainer would give it
 by hand, so the repository's own views (label filters, milestone progress) stay
-useful, and so `pr-triage` can route from labels alone. It needs only the pull
+useful, and so Route can route from labels alone. It needs only the pull
 request's file list, which the GitHub files read gives for a fork without any fetch.
 
 - **Labels come only from the repository's existing ones** (`list-labels`), never
@@ -256,7 +263,7 @@ request's file list, which the GitHub files read gives for a fork without any fe
   code, and it only picks labels.
   Built in pr-maintain 0.6.0 as `design-pr-maintain.md` §13.11: it picks one of the
   `routing` lists' labels, high confidence only (an unclear answer sets no label, and
-  `pr-triage` then takes the cautious path), and area labels stay glob-only.
+  Route then takes the cautious path), and area labels stay glob-only.
 - **Milestone**, first match wins: the milestone the pull request already has
   (kept); the milestone of the issue it closes; the one open milestone the profile
   names as `milestone.default`; the classifier's pick among open milestones
@@ -272,7 +279,7 @@ request's file list, which the GitHub files read gives for a fork without any fe
   idempotent.
 - **Describe never fails the run.** A failed classifier or a failed label write is
   recorded (for example "classifier failed, nothing set"), the node still succeeds,
-  and `pr-triage` keeps skipping that pull request with the reason "waiting for
+  and Route keeps skipping that pull request with the reason "waiting for
   pr-maintain", since a failed loop run would hold branch maintenance for every other
   pull request.
 
@@ -283,7 +290,7 @@ When **every** changed file matches the profile's `documents` globs (BanyanDB:
 file counts by both its paths), the pull request is not routed to a review graph.
 `pr-maintain` labels it `documentation` (the repository's own label) and skips
 Integrate, Check, Update and Approve, even when the pull request conflicts: there is no code
-to test and no CI to approve, and the maintainer handles the rest. `pr-triage` reads
+to test and no CI to approve, and the maintainer handles the rest. Route reads
 the same file list and sets `gl:needs-maintainer`: a design document always needs the
 maintainer, and what it argues has no uniform policy for a graph to apply. This is
 plugin code over the file list, with no classifier and no judgement of the text. A
@@ -379,7 +386,7 @@ and `approve` `→ hold`.
   variables, `~/.config/gh` and the agents' logins are masked from command jobs (not
   verified yet).
 
-## 5. `pr-triage`: the handoff
+## 5. Route: the handoff (built as pr-maintain §15)
 
 One graph, one run per (pull request, head). It reads GitHub, runs no model and no
 contributor code, uses no Docker, needs a clone only to read the diff's paths, and
@@ -551,7 +558,7 @@ live-test hooks like their neighbours. Branch writes are not new: they are
 | `graphloom.github/create-issue-comment` | write (exists) | triage | hold and stale-pass comments |
 
 Tokens: `pr-maintain` needs `actions: write` (approve) and `issues: write` (labels, milestone) on the write
-token, and branch-push scope on its separate `github.pushTokenEnv`. `pr-triage`
+token, and branch-push scope on its separate `github.pushTokenEnv`. Route
 needs `issues: write` (stage labels, comments). The review graphs keep
 `pull_requests: write` for their one review.
 
@@ -566,7 +573,7 @@ follow the repository's gate (the GitHub `test` check, squash).
 | 0 | `pr-maintain` 0.1.0 (#440) | Built and installed |
 | 0b | `pr-maintain` 0.2.0 first slice (#442) | Built. The whole topology of [§4.6](#46-the-graphs-cut), the `holds` switch (default `stop`), deterministic Describe, documents-only, `hold`, `update` with `update-pull-branch`, the loop for other authors and the `list-pull-states` extension. **Deployed**: the `banyandb-prs` loop is live on BanyanDB (30 minutes, bundle 0.3.5), and its holds are visible on the real pull requests (`gl:needs-maintainer` with a hold comment per head and reason) |
 | 0c | `pr-maintain` later slices | Built: the changelog merge and its check (0.3.0, [§4.2](#42-branch-currency-and-changelog-conflicts)) and Approve with the trust policy (0.4.0, [§4.3](#43-approve-the-trust-policy)). Built in 0.5.0: `refresh_base { ref }` and fork integration (a fork's changelog-only conflict). **Not built**: the classifier. To deploy next: accept 0.4.0 on `banyandb-prs` (`loop add --replace`) with `ci.autoApprove` and `ci.trustedWorkflows` in the BanyanDB profile, after the token check on a scratch fork ([§4.7](#47-forks-pushing-and-untrusted-code)) |
-| 1 | `pr-triage` | Until the classifier lands, a pull request with no kind label waits (skipped, "waiting for pr-maintain") and the maintainer may label it by hand. The plugin, its hook and loop file, `transition-stage-label`, `list-commit-statuses`. The review loops stay off, so `gl:design-review` and `gl:review-ready` only accumulate |
+| 1 | Route in `pr-maintain` 0.8.0 (**built**, replaces the Route plugin) | Until the classifier lands, a pull request with no kind label waits (skipped, "waiting for pr-maintain") and the maintainer may label it by hand. The plugin, its hook and loop file, `transition-stage-label`, `list-commit-statuses`. The review loops stay off, so `gl:design-review` and `gl:review-ready` only accumulate |
 | 2 | `pr-design-review` | Its hook, its loop-compatible Fetch and request ([§2](#2-the-four-loops)), the transition in its Publish (kit change, vendor, manifests), the stale sweep of [§6](#6-outcome-labels-and-transitions) in triage |
 | 3 | `pr-review` | The same for `pr-review` (the kit's transition step is shared; edit the kit, run the vendor scripts and regenerate manifests, the drift tests check it) |
 | 4 | Re-review | The timeline extension, the round marker, the re-request trigger in triage's hook, the no-new-item contract in both review graphs |
@@ -604,7 +611,7 @@ memory, so every loop starts at one live run.
   added; a fork's head fetched through `refs/pull/<N>/head`; a changelog-only
   conflict resolved with both entries and no duplicate; a fork without maintainer
   edits stopping `push refused`.
-- `pr-triage`: a maintainer-authored pull request (skipped), a draft (skipped), a
+- Route: a maintainer-authored pull request (skipped), a draft (skipped), a
   behind branch, runs awaiting approval, pending CI and a missing kind label (each
   skipped with its reason), partial and empty CI (pending, never green), red CI and
   its exit by a new head or a rerun, a documents-only pull request

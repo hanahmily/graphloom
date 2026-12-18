@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "pr-maintain";
-export const GRAPH_VERSION = "0.7.3";
+export const GRAPH_VERSION = "0.8.0";
 export const PRIVATE_STATE_SCHEMA = "pr-maintain-private-v1";
 
 /**
@@ -19,6 +19,7 @@ export const PUSH_STAGE = "push";
 export const UPDATE_STAGE = "update";
 export const APPROVE_STAGE = "approve";
 export const MERGE_STAGE = "merge";
+export const ROUTE_STAGE = "route";
 export const HOLD_STAGE = "hold";
 
 export const REQUIREMENT_INSPECTED = "inspected";
@@ -29,6 +30,7 @@ export const REQUIREMENT_PUSHED = "pushed";
 export const REQUIREMENT_UPDATED = "updated";
 export const REQUIREMENT_APPROVED = "approved";
 export const REQUIREMENT_MERGED = "merged";
+export const REQUIREMENT_ROUTED = "routed";
 export const REQUIREMENT_HELD = "held";
 
 export const CODING_AGENT: ExecutorPin = { id: "graphloom.coding-agent/run", version: "1" };
@@ -41,6 +43,8 @@ export const LIST_PULL_REVIEWS: ExecutorPin = { id: "graphloom.github/list-pull-
 export const LIST_PULL_COMMITS: ExecutorPin = { id: "graphloom.github/list-pull-commits", version: "1" };
 export const LIST_CHECK_SUITES: ExecutorPin = { id: "graphloom.github/list-check-suites", version: "1" };
 export const MERGE_PULL_REQUEST: ExecutorPin = { id: "graphloom.github/merge-pull-request", version: "1" };
+export const LIST_COMMIT_STATUSES: ExecutorPin = { id: "graphloom.github/list-commit-statuses", version: "1" };
+export const TRANSITION_STAGE_LABEL: ExecutorPin = { id: "graphloom.github/transition-stage-label", version: "1" };
 export const GET_ISSUE: ExecutorPin = { id: "graphloom.github/get-issue", version: "1" };
 export const LIST_MILESTONES: ExecutorPin = { id: "graphloom.github/list-milestones", version: "1" };
 export const LIST_WORKFLOW_RUNS: ExecutorPin = { id: "graphloom.github/list-workflow-runs", version: "1" };
@@ -56,6 +60,11 @@ export const CREATE_ISSUE_COMMENT: ExecutorPin = { id: "graphloom.github/create-
 export const HOLD_LABEL = "gl:needs-maintainer";
 /** The label pr-review sets when nothing is open: the pull request is about to merge, so a behind branch is due. */
 export const REVIEW_PASSED_LABEL = "gl:review-passed";
+/** The stage labels (docs/design-pr-triage-loop.md §3): whose turn it is, or which review graph runs next. */
+export const STAGE_DESIGN_REVIEW = "gl:design-review";
+export const STAGE_REVIEW_READY = "gl:review-ready";
+export const STAGE_AWAITING_AUTHOR = "gl:awaiting-author";
+export const STAGE_LABELS = [STAGE_DESIGN_REVIEW, STAGE_REVIEW_READY, STAGE_AWAITING_AUTHOR, HOLD_LABEL, REVIEW_PASSED_LABEL] as const;
 /** The repository's label for a documents-only pull request. */
 export const DOCUMENTATION_LABEL = "documentation";
 /** Changed files GitHub's file read returns in one page; a pull request with more is never documents-only. */
@@ -93,6 +102,10 @@ export const OUTCOME = {
   mergeReady: "merge-ready",
   mergeWaiting: "merge-waiting",
   mergeDryRun: "merge-dry-run",
+  routed: "routed",
+  routeWaiting: "route-waiting",
+  routeDryRun: "route-dry-run",
+  routeMoved: "route-moved",
 } as const;
 
 /** Moves of the base in one run (issue-fix's Integrate has the same bound). */

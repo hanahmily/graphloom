@@ -137,6 +137,34 @@ describe("the contributor loop's selection (holds: label)", () => {
     expect(loopCandidates(round1(set({ enabled: false }), items))).toMatchObject({ candidates: [{ key: `${key(1)}-merge` }] });
   });
 
+  it("lists a prepared pull request for routing once its CI has settled, under a subject that names the CI state and the mode; one with CI pending waits with the reason", () => {
+    const set = (route: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, documents: ["docs/design/**"], route });
+    const ready = { ...ok, mergeState: "blocked" };
+    const items = [
+      pull(1, { ...ready, ciState: "success" }),
+      pull(2, { ...ready, ciState: "failure" }),
+      pull(3, { ...ready, ciState: "pending" }),
+      pull(4, { ...ready, ciState: null }),
+      pull(5, { ...ready, ciState: "success", labels: ["bug", "gl:review-ready"] }),
+      pull(6, { ...ready, ciState: "success", labels: ["bug", "gl:awaiting-author"] }),
+      pull(7, { ...ready, ciState: "success", labels: [] }),
+      pull(8, { ...ready, ciState: "success", mergeState: "behind" }),
+      pull(9, { ...ready, ciState: "success", checkSuites: [{ status: "completed", conclusion: "action_required" }] }),
+      pull(0, { ...ready, files: ["docs/design/x.md"], fileTotal: 1, fileRenames: 0, ciState: "pending" }),
+      pull(11, { ...ready, ciState: "success", reviews: [{ user: "maintainer", state: "approved", commit: sha("1") }] }),
+    ];
+    const reply = loopCandidates(round1(set({ enabled: true, dryRun: true }), items)) as { candidates: { key: string }[]; skipped: { key: string; reason: string }[] };
+    // #7 lacks a kind label and #9 has runs awaiting approval: Describe's and Approve's work, under the head's own subject, as before.
+    expect(reply.candidates.map((c) => c.key)).toEqual([`${key(1)}-route-ok`, `${key(2)}-route-red`, `${key(6)}-route-ok`, key(7), key(9), `${key(0)}-route-docs`]);
+    expect(reply.skipped.find((s) => s.key === key(3))!.reason).toBe("ready to route, waiting for CI (GitHub's rollup: pending)");
+    expect(reply.skipped.find((s) => s.key === key(4))!.reason).toBe("ready to route, waiting for CI (GitHub's rollup: no checks yet)");
+    expect(reply.skipped.find((s) => s.key === key(5))!.reason).toMatch(/nothing to prepare/);
+    const live = loopCandidates(round1(set({ enabled: true }), [items[0]!, items[1]!])) as { candidates: { key: string }[] };
+    expect(live.candidates.map((c) => c.key)).toEqual([`${key(1)}-route-ok-live`, `${key(2)}-route-red-live`]);
+    const off = loopCandidates(round1(set({ enabled: false }), [items[0]!])) as { skipped?: { reason: string }[] };
+    expect(off.skipped?.[0]?.reason).toMatch(/nothing to prepare/);
+  });
+
   it("lists the maintainer's pull requests like everybody else's with loop.includeAuthor", () => {
     const all = profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] } });
     const reply = loopCandidates(round1(all, [

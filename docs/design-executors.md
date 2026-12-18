@@ -169,6 +169,7 @@ described below, but not effects elsewhere on the machine.
   `list-pull-review-comments`, `list-check-runs` (for a commit sha), `list-check-suites`
   (0.6.0: a commit's check suites with status and conclusion; `action_required` marks
   workflow runs waiting for a maintainer's approval, which have no check runs yet),
+  `list-commit-statuses` (0.11.0: a commit's combined status and each context, `GET .../commits/{sha}/status`),
   `list-workflow-runs` (0.7.0: a head commit's workflow runs, `GET /actions/runs?head_sha=`,
   each with `id`, `name`, `event`, `status`, `conclusion` (`action_required` while it
   waits for a maintainer), workflow `path`, `headSha`, `headBranch`, `runAttempt`,
@@ -221,7 +222,9 @@ described below, but not effects elsewhere on the machine.
   `issue-text-cut` ([issue-fix design](design-issue-fix-graph.md#a-cut-requirement-stops-the-run-0370)).
 - Writes (effect `write`): `create-issue-comment`, `create-pull`,
   `create-pull-review` (request changes, comment, or approve, with optional
-  inline comments), `add-labels`, `remove-labels`, `update-issue` (title,
+  inline comments), `add-labels`, `remove-labels`, `transition-stage-label` (0.11.0: one
+  guarded `PUT .../labels` that replaces the `gl:` stage label bound to the head the caller read,
+  with the outcomes `updated`, `reconciled`, `stale` and `moved`; [pr-maintain §15](design-pr-maintain.md#15-route-the-stage-label-of-a-prepared-pull-request-decided-2026-12-18-built-in-080)), `update-issue` (title,
   body, and milestone; a `null` milestone removes it), and `approve-workflow-run`
   (0.7.0, below). The label executors and
   `update-issue` accept either an issue or a pull request number.

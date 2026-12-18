@@ -103,7 +103,7 @@ reads it and where its head stands, Integrate moves the run onto the base branch
 head (`refresh_base` with a `branch`) and carries the pull request's change onto it,
 issue-fix's resolver settling conflicts, Check runs the issue-fix profile's checks
 again (its regression tests per runner, the cheap, full and final tiers), and Push
-force-pushes with a lease on the head the run started from. It merges only through the Merge node (0.7.0, `merge.enabled`, the maintainer's approval on the head, green checks, `github.mergeTokenEnv`; [design](docs/design-pr-maintain.md#14-merge)), and stops
+force-pushes with a lease on the head the run started from. With `route.enabled` (0.8.0) its Route node, which replaces the separate `pr-triage` graph, moves a prepared pull request to its next `gl:` stage label with one guarded `transition-stage-label` ([design](docs/design-pr-maintain.md#15-route-the-stage-label-of-a-prepared-pull-request-decided-2026-12-18-built-in-080)). It merges only through the Merge node (0.7.0, `merge.enabled`, the maintainer's approval on the head, green checks, `github.mergeTokenEnv`; [design](docs/design-pr-maintain.md#14-merge)), and stops
 for the operator only on an unresolvable conflict (`integration-conflict`), a failing
 check, or a push it may not make. Its config is the issue-fix profile (a set may add
 `graphs["pr-maintain"]`: `when`, `loop`); `graphloom task new pr-maintain <owner/repo>
