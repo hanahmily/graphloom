@@ -1,6 +1,6 @@
 # PR design review graph (`pr-design-review`)
 
-Status: implemented, `pr-design-review` 0.2.1 (`examples/plugins/pr-design-review`).
+Status: implemented, `pr-design-review` 0.2.2 (`examples/plugins/pr-design-review`).
 This is round 1 of a pull request's review: the design-level review. Round 2, the
 detail review, is the [PR-review graph](design-pr-review-graph.md) (`pr-review`
 1.x). The two graphs are independent plugins that share the review kit
@@ -706,3 +706,7 @@ and `large-artifacts` exercise the shared report. The design review's own:
 - **0.2.1:** the review kit change of issue-fix 0.24.0 (`leads.ts` and
   `tools/gometrics` moved into the kit, which the vendor step now copies into
   `tools/gometrics`); the design review's behavior is unchanged.
+- **0.2.2:** the review kit change of issue-fix 0.37.0 (`textcut.ts`: a pull request
+  body the GitHub read cut is said to be cut in every job's pull request text, as in
+  pr-review 1.3.2), and the author's replies the answer checker reads say where they
+  are cut at 600 characters, and when the read cut one, instead of ending in a bare `…`.

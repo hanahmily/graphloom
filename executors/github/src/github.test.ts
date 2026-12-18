@@ -327,8 +327,8 @@ describe("graphloom.github/list-issue-timeline", () => {
     expect(r.status).toBe("ok");
     const out = github(r);
     expect(out.items).toEqual([
-      { event: "cross-referenced", createdAt: "2026-09-02T00:00:00Z", actor: "octo", source: { number: 10, repository: "acme/app", url: "https://github.com/acme/app/pull/10", state: "open", pullRequest: { merged: false, headRef: null, title: null, closes: [] } } },
-      { event: "cross-referenced", createdAt: "2026-09-02T00:00:00Z", actor: "octo", source: { number: 11, repository: "acme/app", url: "https://github.com/acme/app/pull/11", state: "closed", pullRequest: { merged: true, headRef: null, title: null, closes: [] } } },
+      { event: "cross-referenced", createdAt: "2026-09-02T00:00:00Z", actor: "octo", source: { number: 10, repository: "acme/app", url: "https://github.com/acme/app/pull/10", state: "open", pullRequest: { merged: false, headRef: null, title: null, titleTruncated: false, closes: [] } } },
+      { event: "cross-referenced", createdAt: "2026-09-02T00:00:00Z", actor: "octo", source: { number: 11, repository: "acme/app", url: "https://github.com/acme/app/pull/11", state: "closed", pullRequest: { merged: true, headRef: null, title: null, titleTruncated: false, closes: [] } } },
       { event: "cross-referenced", createdAt: "2026-09-02T00:00:00Z", actor: "octo", source: { number: 12, repository: "acme/app", url: "https://github.com/acme/app/pull/12", state: "open", pullRequest: null } },
       { event: "closed", createdAt: "2026-09-04T00:00:00Z", actor: "octo", commitId: "abc", stateReason: "completed" },
     ]);
@@ -384,6 +384,70 @@ describe("graphloom.github/list-issue-timeline", () => {
       expect((await run(runner(server), "list-issue-timeline", input)).summary).toMatch(/input failed schema validation/);
     }
     expect(server.requests).toHaveLength(before);
+  });
+
+  it("reports a timeline title it cut", async () => {
+    const server = await fake({ issues });
+    server.timeline.set(1, [crossRef(30, "open", { pull_request: { merged_at: null }, title: "t".repeat(250), body: "" })]);
+    const r = await run(runner(server), "list-issue-timeline", { owner: "acme", repo: "app", number: 1 });
+    const pull = (github(r).items as Array<{ source: { pullRequest: { title: string; titleTruncated: boolean } } }>)[0]!.source.pullRequest;
+    expect(pull).toMatchObject({ titleTruncated: true });
+    expect(pull.title).toHaveLength(201);
+  });
+});
+
+/**
+ * Bodies a graph decides scope from (apache/skywalking#14296: a 5,640-character issue whose last section, at character
+ * 4,728, assigned required scope, was cut at 4,000 with no flag). A read returns a body whole up to GitHub's own maximum,
+ * and says, beside the text, when it cut one and how long the whole was.
+ */
+describe("graphloom.github bodies", () => {
+  const LAST_SECTION = "## BydbQL streaming delivery\n\nThe query path must stream results.";
+  const longIssue = `${"Background paragraph. ".repeat(250)}\n\n${LAST_SECTION}`;
+  const huge = "z".repeat(70_000);
+
+  it("returns a long issue body whole, its last section past character 4,000 included", async () => {
+    expect(longIssue.indexOf("BydbQL")).toBeGreaterThan(4_700);
+    const server = await fake({ issues: [{ number: 1, title: "long", state: "open", labels: [], body: longIssue }] });
+    const item = github(await run(runner(server), "get-issue", { owner: "acme", repo: "app", number: 1 })).item as Record<string, unknown>;
+    expect(item).toMatchObject({ body: longIssue, bodyTruncated: false, bodyLength: longIssue.length });
+    expect(String(item.body)).toContain(LAST_SECTION);
+  });
+
+  it("returns a body at GitHub's maximum whole and flags one past it with its length", async () => {
+    const atMax = "m".repeat(65_536);
+    const server = await fake({ issues: [{ number: 1, title: "max", state: "open", labels: [], body: atMax }, { number: 2, title: "past", state: "open", labels: [], body: huge }] });
+    const whole = github(await run(runner(server), "get-issue", { owner: "acme", repo: "app", number: 1 })).item as Record<string, unknown>;
+    expect(whole).toMatchObject({ bodyTruncated: false, bodyLength: 65_536 });
+    expect(whole.body).toBe(atMax);
+    const cut = github(await run(runner(server), "get-issue", { owner: "acme", repo: "app", number: 2 })).item as Record<string, unknown>;
+    expect(cut).toMatchObject({ bodyTruncated: true, bodyLength: 70_000 });
+    expect(String(cut.body)).toHaveLength(65_537);
+    expect(String(cut.body).endsWith("…")).toBe(true);
+  });
+
+  it("reports an empty body as complete", async () => {
+    const server = await fake({ issues: [{ number: 1, title: "x", state: "open", labels: [], body: "" }] });
+    expect(github(await run(runner(server), "get-issue", { owner: "acme", repo: "app", number: 1 })).item).toMatchObject({ body: "", bodyTruncated: false, bodyLength: 0 });
+  });
+
+  it("returns a long pull request body whole, and flags one past the maximum", async () => {
+    const server = await fake({
+      pulls: [
+        { number: 7, title: "long", state: "open", head: "fix/7", base: "main", body: longIssue },
+        { number: 8, title: "huge", state: "open", head: "fix/8", base: "main", body: huge },
+      ],
+    });
+    expect(github(await run(runner(server), "get-pull", { owner: "acme", repo: "app", number: 7 })).item).toMatchObject({ body: longIssue, bodyTruncated: false, bodyLength: longIssue.length });
+    expect(github(await run(runner(server), "get-pull", { owner: "acme", repo: "app", number: 8 })).item).toMatchObject({ bodyTruncated: true, bodyLength: 70_000 });
+  });
+
+  it("returns issue comments whole and flags one past the maximum", async () => {
+    const server = await fake({ issues: [{ number: 1, title: "x", state: "open", labels: [] }] });
+    server.comments.set(1, [{ id: 1, body: longIssue }, { id: 2, body: huge }]);
+    const items = github(await run(runner(server), "list-issue-comments", { owner: "acme", repo: "app", number: 1 })).items as Record<string, unknown>[];
+    expect(items[0]).toMatchObject({ body: longIssue, bodyTruncated: false, bodyLength: longIssue.length });
+    expect(items[1]).toMatchObject({ bodyTruncated: true, bodyLength: 70_000 });
   });
 });
 

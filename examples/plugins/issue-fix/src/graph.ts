@@ -77,6 +77,7 @@ import { contextCommandId, contextDocumentPaths, contextDocuments, CONTEXT_CHECK
 import { formatJob } from "./format.js";
 import { pinDecisionAfter } from "./pin-conflict.js";
 import { operatorAnswers, quotesAnswer, type OperatorAnswer } from "./answers.js";
+import { cutBlocker, cutQuestionText, requirementCuts, TEXT_CUT_QUESTION, unansweredCuts, type RequirementCut } from "./cuts.js";
 import { PROOF_RULES_CONTRACT, PROOF_RULES_SCHEMA, proofRulesInstruction, proofRulesJob } from "./proof-rules.js";
 import { DECISION_RECORD_SCHEMA, parseDecisionRecord, writeScopeFor, type DecisionRecord } from "./decision-record.js";
 import {
@@ -258,7 +259,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.36.0";
+export const GRAPH_VERSION = "0.37.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -751,6 +752,12 @@ function triage(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
   if (decided.triage.kind === "unresolved") {
     return supervise({ reason: `Triage cannot decide: ${decided.triage.problem}`, evidenceRefs: decided.triage.refs }, "escalate a Triage read that does not settle the decision", JSON.stringify(state));
   }
+  // An issue the run goes on with must have reached it whole: a body the read cut is a question, never a plan from its start.
+  if (decided.triage.outcome === "proceed") {
+    const snapshot = issueSnapshot(view.candidateDigest === undefined ? view.evidence : forIdentity(view.evidence, view.candidateDigest), issue);
+    const cut = snapshot !== undefined ? cutStop(view, issueRef(profile, issue), requirementCuts(issueRef(profile, issue), snapshot), "Triage") : undefined;
+    if (cut !== undefined) return cut;
+  }
   return withPrivate(validate({ stageId: TRIAGE_STAGE }, `validate Triage: ${decided.triage.outcome === "skip" ? "skip" : "proceed"}`), state);
 }
 
@@ -770,6 +777,9 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
       state,
     );
   }
+  // The comments are requirements too (later ones take precedence): one the read cut stops the run with the same question.
+  const cut = cutStop(view, issueRef(profile, issue), requirementCuts(issueRef(profile, issue), snapshot, comments), "Fix");
+  if (cut !== undefined) return cut;
   const snapshotResult = snapshotText(profile, snapshot.issue, comments.comments, comments.complete);
   if ("problem" in snapshotResult) return partialSnapshot(snapshotResult.problem, [snapshot.record.ref, comments.record.ref]);
   const snapshotBody = snapshotResult.text;
@@ -2158,6 +2168,20 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
 }
 
 /** Agents act only on the whole issue snapshot; when it cannot be supplied, the run stops rather than work from part of it. */
+/**
+ * The stop for requirement texts a GitHub read cut that no operator answer covers (cuts.ts): the formal question
+ * `issue-text-cut`, naming each text and how much is missing, its blocker the evidence. Undefined when every cut is
+ * answered, or there is none.
+ */
+function cutStop(view: RunView, ref: string, cuts: readonly RequirementCut[], where: string): GraphDecision | undefined {
+  const open = unansweredCuts(cuts, operatorAnswers(view.evidence), (r) => indexOf(view, r));
+  if (open.length === 0) return undefined;
+  return stop(
+    { reason: "issue text cut", blocker: cutBlocker(ref, open), evidenceRefs: [...new Set(open.map((c) => c.record.ref))], retryable: false, question: { id: TEXT_CUT_QUESTION, text: questionText(cutQuestionText(ref, open)) } },
+    `stop (${where}): the GitHub read of ${ref} cut ${open.map((c) => c.source).join(" and ")}`,
+  );
+}
+
 function partialSnapshot(problem: string, refs: string[]): GraphDecision {
   return stop({ reason: "incompatible task", blocker: problem, evidenceRefs: refs, retryable: false }, "stop: the issue snapshot cannot be handed to the agents whole");
 }
@@ -2399,6 +2423,8 @@ function answeredStep(
   runs: readonly AgentRun[],
   who: string,
 ): { feedback: string[] } | { escalate: SuperviseSpec; summary: string } | undefined {
+  // An answer to a cut requirement completes the issue; it answers no question an agent asked.
+  answers = answers.filter((a) => a.questionId !== TEXT_CUT_QUESTION);
   const latest = answers.at(-1);
   if (record.status !== "blocked" || latest === undefined) return undefined;
   const quoted = (r: DecisionRecord) => quotesAnswer(askedText(r), answers);

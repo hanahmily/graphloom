@@ -69,6 +69,8 @@ Version 0.35.0, 2026-12-15, lets the profile's [`toolchains`](#what-is-generic-a
 
 Version 0.36.0, 2026-12-16, makes [a maintainer's answer bind the run](#a-maintainers-answer-binds-the-run-0360) (hub run `hub-25f4ea1f`, where the operator's answer to `maintainer-decision` was recorded and the next implementer pass asked the same question again): every later planner and implementer assignment quotes each `operator-answer` verbatim with its question as a binding decision; a blocked record from before the answer is continued with it; a later blocked record whose question quotes no answer goes back with the answer once and then to the supervisor, never to the operator a second time; and a `scopeExceptions` entry may name files under a protected directory, which the write scope then opens one by one. The topology and the contracts are unchanged, so a 0.35 run moves onto it with `--update-plugin`.
 
+Version 0.37.0, 2026-12-18, never plans from [a cut requirement](#a-cut-requirement-stops-the-run-0370) (an issue-fix run on apache/skywalking#14296, a 5,640-character issue whose last section, from character 4,728, assigned required scope: executor-github cut every body at 4,000 characters with no flag, the run recorded that the issue did not mention the scope, left it out and delivered "Fixes #14296"). executor-github 0.10.0 returns a body whole up to GitHub's 65,536 characters and flags a cut; Triage (the body) and Fix (the comments) stop with the formal question `issue-text-cut` on a text a read cut, flagged or cut silently by an older executor, and go on once the operator answers. The code reviewer's background says where it cuts the issue. A long, complete issue reaches the agents whole through the [assignment fitting](#every-assignment-fits-the-executors-bound-0290) of 0.29.0.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -639,6 +641,51 @@ smaller than the one the graph fits to; it names the parts the assignment was
 built from with their sizes, and since a resume builds the same input, says to
 install an issue-fix version or an executor whose bounds agree, or to start a new
 run.
+
+### A cut requirement stops the run (0.37.0)
+
+The issue's body and its comments are the run's authority, and later comments
+take precedence, so a prefix of any of them cannot stand for it. Before
+executor-github 0.10.0 every body a read returned was cut at 4,000 characters,
+with `…` appended and no flag: an issue-fix run on apache/skywalking#14296 (5,640
+characters, its last section, "BydbQL streaming delivery", from character 4,728)
+planned from the start of the issue, recorded that the issue did not mention the
+streaming scope that section assigned, left it out and delivered "Fixes #14296".
+
+Since executor-github 0.10.0 a read returns a body whole up to GitHub's own
+maximum, 65,536 characters, with `bodyTruncated` and `bodyLength` beside it
+([executors design](design-executors.md), "Bodies"). The review kit's
+`textcut.ts` reads that flag, and takes a read without it whose text is exactly
+4,000 characters and `…` as cut by an older executor, its whole length unknown.
+
+- **Triage** checks the issue's body once its reads decide to proceed (a skipped
+  issue is skipped whatever its body). A body a read cut stops the run with reason
+  `issue text cut` and the formal question `issue-text-cut`
+  ([core §19](design-typescript-core.md#19-questions-a-supervisor-stop-asks-the-operator)):
+  it names the text, how many characters the read kept and how long the whole is
+  (or that an older executor cut it silently), and the stop cites the read. No
+  agent runs.
+- **Fix** checks the comments the same way when it reads them, before the
+  snapshot is built: a cut comment is the same question.
+- **The answer.** `resume --answer issue-text-cut --text …` (the missing text, or
+  how to treat it) covers every text cut by a read recorded before it. The run goes
+  on; every later planner and implementer assignment quotes the answer under
+  Operator decisions as binding, and the snapshot marks each cut text with a line
+  saying it is cut, how much is missing and that the answer stands for the rest. An
+  answer to `issue-text-cut` answers no question an agent asked, so it never sends a
+  blocked plan or implementer back as asking an answered question. A decline leaves
+  the run stopped; the blocker says to shorten the text (split the issue, or move
+  detail into a document `issues.context` names) or, after an older executor's cut,
+  to start a new run with executor-github 0.10.0 or later, which reads the issue
+  again.
+
+A long issue that the read returned whole is not cut anywhere on the way to an
+agent: the snapshot (at most 200,000 characters, else the existing "incompatible
+task" stop) goes into the plan's assignment, which, past the coding agent's bound,
+is [fitted whole](#every-assignment-fits-the-executors-bound-0290) into
+`.graphloom/review/assignment-<digest>.md`. The code reviewer's background, which
+open-code-review bounds to 2,000 characters, says where it cuts the issue and that
+the plan's acceptance items are the planner's reading of the whole issue.
 
 ## Review convergence
 

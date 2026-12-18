@@ -130,6 +130,7 @@ export function merging(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
             number: p.number,
             title: p.title,
             body: p.body,
+            ...(p.bodyCut !== undefined ? { bodyCut: p.bodyCut } : {}),
             commits: commitItems.flatMap((c) => (typeof c.message === "string" ? [c.message.split("\n")[0]!] : [])),
             files: fileItems.flatMap((f) => (typeof f.path === "string" ? [f.path] : [])),
           }),

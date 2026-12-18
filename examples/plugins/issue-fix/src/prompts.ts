@@ -9,6 +9,7 @@ import { contextPrompt, type ContextDocument } from "./context.js";
 import { scopeGrants, writeScopeFor } from "./decision-record.js";
 import { answersSection, type OperatorAnswer } from "./answers.js";
 import type { Issue, IssueComment } from "./evidence.js";
+import { cutNote } from "./cuts.js";
 import { checkCommands, commandLabel, contextRefs, commandsFor, commandSummary, commandTier, enforcedProtectedPaths, finalCommands, hasRunnerList, issueRef, listAnd, runnerGuidance, testingGuidance, type CommandTier, type Profile, type ProfileCommand } from "./profile.js";
 import { ISSUES_DIR, ISSUES_FILE, ISSUES_MARKDOWN } from "./issues.js";
 import { filesBlock } from "./fit-assignment.js";
@@ -37,9 +38,11 @@ export const UNCLEAR_POLICY = [
 export function snapshotText(profile: Profile, issue: Issue, comments: IssueComment[], commentsComplete: boolean): { text: string } | { problem: string } {
   const ref = issueRef(profile, issue.number);
   if (!commentsComplete) return { problem: `${ref} has more comments than the run fetched, and later comments take precedence` };
-  const parts = [`# ${ref}: ${issue.title}`, `State: ${issue.state}. Labels: ${issue.labels.join(", ") || "none"}. ${issue.url}`, "", issue.body.trim() || "(no description)"];
+  // A text the read cut reaches here only once the operator answered for it (cuts.ts); it says so, never passing for whole.
+  const marked = (text: string, cut: Issue["cut"]): string[] => (cut === undefined ? [text] : [text, cutNote(cut)]);
+  const parts = [`# ${ref}: ${issue.title}`, `State: ${issue.state}. Labels: ${issue.labels.join(", ") || "none"}. ${issue.url}`, "", ...marked(issue.body.trim() || "(no description)", issue.cut)];
   for (const c of comments) {
-    parts.push("", `## Comment by ${c.author ?? "unknown"}${c.createdAt !== null ? ` at ${c.createdAt}` : ""}`, c.body.trim());
+    parts.push("", `## Comment by ${c.author ?? "unknown"}${c.createdAt !== null ? ` at ${c.createdAt}` : ""}`, ...marked(c.body.trim(), c.cut));
   }
   const text = parts.join("\n");
   if (text.length > MAX_SNAPSHOT_CHARS) {

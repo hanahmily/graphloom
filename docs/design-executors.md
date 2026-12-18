@@ -200,6 +200,25 @@ described below, but not effects elsewhere on the machine.
   `incompleteThreads`. All are served by the rehearsal stand-in and
   `testing/fake-github.ts`. The package is pinned by digest, so a run started
   before this version needs `--update-executors` to see them.
+- Bodies (0.10.0). A graph decides scope and acceptance from an issue's or pull
+  request's text, so a read never cuts one silently. `get-issue`, `get-pull` and
+  each `list-issue-comments` item return `body` whole up to GitHub's own maximum
+  for a body, 65,536 characters (`MAX_BODY_CHARS`), with `bodyTruncated` and
+  `bodyLength` (the whole text's length in characters) beside it; past the maximum
+  the body is cut there, ends in `…`, and says so. Reviews, review comments and
+  review thread comments carry the same `bodyTruncated` and `bodyLength`, a
+  commit of `list-pull-commits` `messageTruncated` and `messageLength`, and
+  `update-issue`'s `previous.body` adds `bodyTruncated` and `bodyLength` when it cut
+  the old body. A timeline event's pull request title, which is never scope, stays
+  bounded to 200 characters and reports `titleTruncated`. Before 0.10.0 every one
+  of these texts was cut at 4,000 characters; the bodies of `get-issue`, `get-pull`
+  and `list-issue-comments` carried no flag (apache/skywalking#14296, a 5,640-character
+  issue whose last section assigned required scope, lost it that way, and the run
+  said the issue did not mention it). The fields are additive: every older field keeps
+  its name and meaning. The review kit's `textcut.ts` reads the flag for every graph,
+  and takes a read without it whose text is exactly 4,000 characters and `…` as cut,
+  its length unknown; issue-fix stops on a cut requirement with the question
+  `issue-text-cut` ([issue-fix design](design-issue-fix-graph.md#a-cut-requirement-stops-the-run-0370)).
 - Writes (effect `write`): `create-issue-comment`, `create-pull`,
   `create-pull-review` (request changes, comment, or approve, with optional
   inline comments), `add-labels`, `remove-labels`, `update-issue` (title,

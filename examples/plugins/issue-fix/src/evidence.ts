@@ -3,6 +3,7 @@
 
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { CODING_AGENT, GET_ISSUE, LIST_ISSUE_COMMENTS } from "./constants.js";
+import { textCut, type TextCut } from "./kit/textcut.js";
 
 /** Who produced a piece of evidence; the controller attaches it to job evidence. */
 export interface Producer {
@@ -60,12 +61,16 @@ export interface Issue {
   url: string;
   body: string;
   labels: string[];
+  /** Where the GitHub read cut the body; absent when it is whole (kit/textcut.ts). */
+  cut?: TextCut;
 }
 
 export interface IssueComment {
   author: string | null;
   createdAt: string | null;
   body: string;
+  /** Where the GitHub read cut the comment; absent when it is whole. */
+  cut?: TextCut;
 }
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -375,6 +380,7 @@ export function issueSnapshot(evidence: EvidenceRecord[], number?: number): { re
     const item = object(object(object(record.payload)?.github)?.item);
     if (item === undefined || (number !== undefined && item.number !== number)) continue;
     const labels = Array.isArray(item.labels) ? item.labels.filter((l): l is string => typeof l === "string") : [];
+    const cut = textCut(item);
     return {
       record,
       issue: {
@@ -384,6 +390,7 @@ export function issueSnapshot(evidence: EvidenceRecord[], number?: number): { re
         url: String(item.url ?? ""),
         body: String(item.body ?? ""),
         labels,
+        ...(cut !== undefined ? { cut } : {}),
       },
     };
   }
@@ -401,10 +408,12 @@ export function issueComments(evidence: EvidenceRecord[]): { record: EvidenceRec
       complete: object(github?.page)?.complete === true,
       comments: items.map((raw) => {
         const c = object(raw) ?? {};
+        const cut = textCut(c);
         return {
           author: typeof c.author === "string" ? c.author : null,
           createdAt: typeof c.createdAt === "string" ? c.createdAt : null,
           body: String(c.body ?? ""),
+          ...(cut !== undefined ? { cut } : {}),
         };
       }),
     };

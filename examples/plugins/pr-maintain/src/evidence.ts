@@ -4,6 +4,7 @@
 /** Reading the run's evidence: the pull request read, the base refreshes, the git jobs' reports, checkouts and pushes. */
 import { BASE_REFRESH_SCHEMA, executorFailureOf, type BaseRefreshRecord, type EvidenceRecord } from "@graphloom/sdk";
 import { commandRuns, isObject, producer, succeeded, type CommandOutcome } from "./kit/evidence.js";
+import { describeCut, textCut, type TextCut } from "./kit/textcut.js";
 import { APPROVE_STAGE, COMMAND, GET_PULL, PUSH_BRANCH } from "./constants.js";
 import { parseApply, parseCompose, parseStatus, type ApplyReport, type ComposeReport, type StatusReport } from "./scripts.js";
 
@@ -11,6 +12,8 @@ export interface PullSnapshot {
   number: number;
   title: string;
   body: string;
+  /** Where the GitHub read cut the body (kit/textcut.ts); absent when it is whole. */
+  bodyCut?: TextCut;
   state: string;
   merged: boolean;
   draft: boolean;
@@ -53,6 +56,7 @@ export function pullSnapshot(evidence: readonly EvidenceRecord[], number: number
         number,
         title: str(item.title),
         body: str(item.body),
+        ...(textCut(item) !== undefined ? { bodyCut: textCut(item)! } : {}),
         state: str(item.state),
         merged: item.merged === true,
         draft: item.draft === true,
@@ -222,3 +226,13 @@ export function jobResults(evidence: readonly EvidenceRecord[], executorId: stri
 
 export const short = (commit: string): string => commit.slice(0, 12);
 export const clip = (text: string, max: number): string => (text.trim().length <= max ? text.trim() : `${text.trim().slice(0, max)}…`);
+
+/**
+ * A pull request's description for an agent's prompt, at most `max` characters of it: a cut, this one or the one the
+ * GitHub read made (`readCut`), is said on a line of its own, so a prefix never passes for the whole description.
+ */
+export function describedBody(body: string, max: number, readCut?: TextCut): string {
+  const text = body.trim();
+  const shown = text.length <= max ? text : `${text.slice(0, max)}\n… (the description is cut here for this prompt: ${text.length - max} more characters of ${text.length})`;
+  return readCut !== undefined ? `${shown}\n(The GitHub read returned only part of the description: it was ${describeCut(readCut)}.)` : shown;
+}

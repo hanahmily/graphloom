@@ -8,6 +8,7 @@
  */
 import { clipText } from "./kit/fit.js";
 import { isObject } from "./kit/evidence.js";
+import { describeCut, textCut } from "./kit/textcut.js";
 import type { PriorItem } from "./prior.js";
 
 const MAX_REPLIES = 3;
@@ -31,11 +32,19 @@ export function authorReplies(items: readonly PriorItem[], threads: readonly unk
     const replies = comments
       .filter((c) => c !== root && typeof c.body === "string" && c.body.trim() !== "" && c.author !== root?.author)
       .slice(0, MAX_REPLIES)
-      .map((c) => ({ author: typeof c.author === "string" ? c.author : "someone", body: clipText(String(c.body).replace(/\s+/g, " ").trim(), MAX_REPLY_CHARS) }));
+      .map((c) => ({ author: typeof c.author === "string" ? c.author : "someone", body: replyText(c) }));
     if (replies.length > 0) out.push({ question: item.id, replies });
     if (out.length >= MAX_QUESTIONS) break;
   }
   return out;
+}
+
+/** A reply on one line, at most {@link MAX_REPLY_CHARS} characters of it; a cut, this one or the GitHub read's, is said, never silent. */
+function replyText(c: Record<string, unknown>): string {
+  const whole = String(c.body).replace(/\s+/g, " ").trim();
+  const read = textCut(c);
+  const shown = whole.length <= MAX_REPLY_CHARS ? whole : `${clipText(whole, MAX_REPLY_CHARS)} [cut here: ${whole.length - MAX_REPLY_CHARS + 1} more characters of ${whole.length}]`;
+  return read !== undefined ? `${shown} [the GitHub read returned only part of this reply: ${describeCut(read)}]` : shown;
 }
 
 /** The checker's block of replies for the questions it is given (empty when none has any). */

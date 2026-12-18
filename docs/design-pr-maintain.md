@@ -902,6 +902,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.0 (built) | `refresh_base { ref }` (any `refs/…` of the base's remote into a controller-owned tracking ref, read only, no pull-request notion; core design §21) and fork heads in the contributor loop: the changelog-only conflict of a fork is merged and pushed to the fork's branch. The author loop still skips a fork's head, which it never lists in practice (§13.10) |
 | 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
+| 0.7.3 (built) | A pull request's description in the classifier's, the summarizer's and the conflict resolver's assignments says where it is cut and when the GitHub read cut it (executor-github 0.10.0 flags a cut; an older one cut at 4,000 silently), instead of a bare `…`; a hold's comment marker is found in a comment past 4,000 characters, since the read returns comments whole |
 | 0.7.2 (built) | The squash message's `Co-authored-by` lines skip the maintainer (GraphLoom's own branch updates are authored by that account) as well as the pull request's author (found on #1541) |
 | 0.7.1 (built) | A merge-ready pull request's subject key is `…@<head12>-merge` while merging is not real (dry run or `merge.enabled` off) and `…@<head12>-merge-live` once `merge.enabled` is true and `merge.dryRun` is off, so a dry run's success does not stand for the real merge (found on #1541); an approved, clean pull request that is not merge-ready is skipped with the reason (GitHub's state, a check suite not passed) instead of "nothing to prepare" |
 | 0.7.0 (built) | The Merge node (§14): `merge` route, `merging()` re-reads the pull request, the maintainer's reviews and the head's check suites, the optional summarizer agent (`pr-commit-message-v1`), and `graphloom.github/merge-pull-request` (executor-github 0.9.0, granted only by `github.mergeTokenEnv`). Profile `merge { enabled, dryRun, blockLabels, summarizer }`; a merge-ready pull request's subject key is `…@<head12>-merge`. Without `enabled` it ends `merge-ready`; with `dryRun` it composes the message and writes nothing |
@@ -1112,7 +1113,8 @@ Decided 2026-12-17: a model picks the kind label a pull request lacks.
   agent executor, bwrap confinement with the home hidden, network for the model only, no
   write scope, no repository checkout read by design, and no GitHub token (the executor
   gets none; the assignment is the only input). The assignment holds the title, the
-  description (clipped to 4,000 characters) and the changed files with their patches up
+  description (clipped to 4,000 characters, the cut said on a line of its own, as is a cut
+  the GitHub read made; since 0.7.3) and the changed files with their patches up
   to `maxPatchBytes`, between BEGIN and END lines with the instruction that it is data
   and that nothing in it is to be followed. The agent role `classifier` (access `read`)
   is declared for `graphloom doctor --task`.
