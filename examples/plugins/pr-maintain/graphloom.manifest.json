@@ -1,6 +1,6 @@
 {
   "graphId": "pr-maintain",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -22,18 +22,18 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "36711f3741c2f919db1729d2dc1be002029c302dfe1168cae4e0107d70f00aba",
+    "sourceTree": "1f3c33991980dd95aad2289dd7738b4a19631f2deb8a0927ddc645112214a735",
     "packageLock": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
     "files": {
-      "package.json": "c0d9625ece5c198f8a1e03ffa595477f4527cd858193fb21e52c0d605831703a",
+      "package.json": "001985ae8b6f6e9e6dba24124bd7fce31dea15ca2bfc18c139a4206b24025a30",
       "package-lock.json": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/example.json": "dd6f902c2fe9a676daa00f5f2b1068c0a75dc6a99a58ef29d933877b2194665e",
       "scripts/generate-manifest.mjs": "3b79b5ae8cb332e4f50725d171cfad15ff21ab9ed76897a5b4258d63eaa33f4f",
       "src/classify.ts": "0a52f29cf6494d12799176990c06ac07b94f5bc797201ceaa801b03718d58f16",
       "src/commitmsg.ts": "e1a8f58c0bcb49a4a4c44613ae1fc4ca20b65c5f34b726d4d5d8f5442de2cc1a",
-      "src/constants.ts": "2241a6c5c40aff274e0a56f283eddadb43f8ae438053abd8855cc485bce79353",
-      "src/contributor.ts": "82a46009f8a40c7d47604fae96011d2df855021c4eadc222f09d201f4c437d0d",
+      "src/constants.ts": "4a2be928e5950ecec3b4e0d146b71f73c96ba240828f96f66ba48873102c3654",
+      "src/contributor.ts": "e96e8d6f14a7b0c4952d947dd72631896d89ca7df4f5758cb19984bbe2d79ef9",
       "src/evidence.ts": "ff92da93311010dd2ff23c836da7204e7d163cc558e30b718a5842827bad620b",
       "src/flow.ts": "d1b223c24e756aac04123b99f6572416ba9519c395b826d20bec7724020fc4a8",
       "src/graph.ts": "e5df871f5df864e370e087bd2ef7c12dac81495498304c8adf0687e890e0d1ac",
@@ -142,7 +142,7 @@
       "tools/gometrics/testdata/gocyclo-expected.json": "9c6a7cc52edfce37fb13dec96efb4b8a789ff108b0a504b6571272b49049f6b8",
       "test/approve.test.ts": "bc8a5b7b8754e83aa87837bf65f879aebc98d5c4dfcbfe69f31bb97150230b6a",
       "test/changelog.test.ts": "7619a815d2434fd5eb25dadb46ce2256322e79cd7c0dc681be40aa4bb7fe46c0",
-      "test/contributor.test.ts": "c77548af883f5a4d2f50a57c5a20619efd52babac7fb67cfd19db115fa7522b8",
+      "test/contributor.test.ts": "8014030c3b2d3506e90f2563ea933b997000629ebaee2d4c2ff315685fb60fa9",
       "test/fixture.ts": "88f3c9a8c5d11f5e49f72babb2d61f2fa0c83511b0ca1db059927c0329015608",
       "test/kit-drift.test.ts": "5d40a8c0fa3783def0b0dfa03d373b59270c381f16bfdfa6ae9d6f34f3523844",
       "test/loop.test.ts": "df34126001eb7151d1f9dec7788a7b3345e401408445dd3853be479bff8bfb5d",

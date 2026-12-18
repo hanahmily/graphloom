@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "pr-maintain";
-export const GRAPH_VERSION = "0.8.0";
+export const GRAPH_VERSION = "0.8.1";
 export const PRIVATE_STATE_SCHEMA = "pr-maintain-private-v1";
 
 /**
@@ -68,7 +68,7 @@ export const STAGE_LABELS = [STAGE_DESIGN_REVIEW, STAGE_REVIEW_READY, STAGE_AWAI
 /** The repository's label for a documents-only pull request. */
 export const DOCUMENTATION_LABEL = "documentation";
 /** Changed files GitHub's file read returns in one page; a pull request with more is never documents-only. */
-export const MAX_DESCRIBE_FILES = 100;
+export const MAX_DESCRIBE_FILES = 1000;
 /** The loop's one read: the open pull requests with GitHub's merge state. */
 export const LIST_PULL_STATES = "graphloom.github/list-pull-states";
 
