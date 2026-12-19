@@ -295,7 +295,7 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   const maintainer = m.loop?.author;
   // The same read serves Merge (§14): a clean pull request, with merging configured, is merge-ready only if approved.
   const mergeCandidate = m.merge !== undefined && !early.conflict && p.mergeableState === "clean";
-  if (!early.conflict && ((early.behind && !has(p.labels, REVIEW_PASSED_LABEL)) || mergeCandidate) && maintainer !== undefined) {
+  if (!early.conflict && ((early.behind && !has(p.labels, REVIEW_PASSED_LABEL)) || mergeCandidate || documentsOnly) && maintainer !== undefined) {
     const reviewsRead = latest(evidence, LIST_PULL_REVIEWS.id, DESCRIBE_STAGE, stale);
     if (reviewsRead === undefined) return read(LIST_PULL_REVIEWS.id, { number: p.number, perPage: 100, maxPages: 1 }, `read the reviews of pull request #${p.number}: is its head approved by ${maintainer}?`);
     refs.push(reviewsRead.record.ref);
@@ -327,9 +327,10 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   let hold: HoldReason | undefined;
   // A clean, approved pull request goes to Merge when the profile configures it (§14: whoever wrote it, documents included).
   const mergeable = mergeCandidate && approvedByMaintainer;
-  // A documents-only pull request ends here, unless it is behind, clean and approved: that one is brought up to date too.
+  // A documents-only pull request ends here, unless the maintainer approved its head (or it is behind and review-passed): it
+  // is then kept current like any other, its CI approved and, when clean and green, merged (§14, whoever wrote it).
   if (mergeable) route = "merge";
-  else if (documentsOnly && !(!state.conflict && state.behind && (has(p.labels, REVIEW_PASSED_LABEL) || approvedByMaintainer))) route = "end";
+  else if (documentsOnly && !(!state.conflict && (approvedByMaintainer || (state.behind && has(p.labels, REVIEW_PASSED_LABEL))))) route = "end";
   else if (state.conflict) {
     // A conflict that may be the changelog's alone goes to Integrate (docs/design-pr-maintain.md §13.5): the profile names
     // a changelog, the pull request changes it (its whole file list read), and its head is a branch of this repository,
