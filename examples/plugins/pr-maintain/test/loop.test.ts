@@ -104,7 +104,7 @@ describe("the contributor loop's selection (holds: label)", () => {
       ],
       skipped: [
         { key: key(3), reason: "nothing to prepare: labelled, with a milestone, no branch work due and no run awaiting approval" },
-        { key: key(9), reason: "held for the maintainer (gl:needs-maintainer): listed again once the label is removed" },
+        { key: key(9), reason: "held for the maintainer (gl:needs-maintainer): listed again once the label is removed or the maintainer approves its head" },
       ],
     });
   });
@@ -135,6 +135,25 @@ describe("the contributor loop's selection (holds: label)", () => {
     expect((dry as { skipped: { key: string; reason: string }[] }).skipped).toEqual([{ key: key(2), reason: "approved by maintainer, not merge-ready: GitHub says clean, and a check suite has not passed" }]);
     expect(loopCandidates(round1(set({ enabled: true }), items))).toMatchObject({ candidates: [{ key: `${key(1)}-merge-live` }] });
     expect(loopCandidates(round1(set({ enabled: false }), items))).toMatchObject({ candidates: [{ key: `${key(1)}-merge` }] });
+  });
+
+  it("a documents-only pull request: routed even when behind; once the maintainer approved its head its CI is approved and it is updated; an approval also answers a gl:needs-maintainer hold", () => {
+    const set = profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug", "documentation"] }, documents: ["docs/design/**"], route: { enabled: true } });
+    const docs = { ...ok, labels: ["documentation"], files: ["docs/design/x.md"], fileTotal: 1, fileRenames: 0, mergeState: "behind" };
+    const approval = (n: number) => ({ reviews: [{ user: "maintainer", state: "approved", commit: sha(String(n % 10)) }] });
+    const reply = loopCandidates(round1(set, [
+      pull(1, docs),
+      pull(2, { ...docs, mergeState: "blocked", checkSuites: [{ status: "completed", conclusion: "action_required" }], ...approval(2) }),
+      pull(3, { ...docs, mergeState: "blocked", checkSuites: [{ status: "completed", conclusion: "action_required" }] }),
+      pull(4, { ...docs, labels: ["documentation", "gl:needs-maintainer"], ...approval(4) }),
+      pull(5, { ...docs, labels: ["documentation", "gl:needs-maintainer"] }),
+    ]));
+    const keys = (reply as { candidates: { key: string }[] }).candidates.map((c) => c.key);
+    expect(keys.some((k) => k.includes("#1@") && k.includes("-route-docs"))).toBe(true);
+    expect(keys.some((k) => k.includes("#2@"))).toBe(true);
+    expect(keys.some((k) => k.includes("#3@") && k.includes("-route-docs"))).toBe(true);
+    expect(keys.some((k) => k.includes("#4@"))).toBe(true);
+    expect(keys.some((k) => k.includes("#5@"))).toBe(false);
   });
 
   it("lists a prepared pull request for routing once its CI has settled, under a subject that names the CI state and the mode; one with CI pending waits with the reason", () => {
