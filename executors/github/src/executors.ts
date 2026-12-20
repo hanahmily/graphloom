@@ -890,7 +890,7 @@ export const removeLabels = defineExecutor<RemoveLabelsInput, JobOutput>({
 });
 
 /** The stage labels (docs/design-pr-triage-loop.md §3): a pull request carries at most one. */
-export const STAGE_LABELS = ["gl:design-review", "gl:review-ready", "gl:awaiting-author", "gl:needs-maintainer", "gl:review-passed"] as const;
+export const STAGE_LABELS = ["gl:design-review", "gl:code-review", "gl:awaiting-author", "gl:needs-maintainer", "gl:review-passed"] as const;
 
 interface TransitionStageLabelInput extends NumberInput {
   from: string;
@@ -926,7 +926,7 @@ export const transitionStageLabel = defineExecutor<TransitionStageLabelInput, Jo
   capabilities: ["network:github", "github:write"],
   inputShape: {
     schema: TRANSITION_SCHEMA,
-    example: { ...EXAMPLE_REPO, number: 7, from: "", to: "gl:review-ready", expectedHead: "a".repeat(40), idempotencyKey: "route-7" },
+    example: { ...EXAMPLE_REPO, number: 7, from: "", to: "gl:code-review", expectedHead: "a".repeat(40), idempotencyKey: "route-7" },
   },
   inputProblem: (v) => jsonSchemaProblem(TRANSITION_SCHEMA, v),
   inputSchema: (v): v is TransitionStageLabelInput =>

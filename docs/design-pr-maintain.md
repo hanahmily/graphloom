@@ -902,6 +902,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.0 (built) | `refresh_base { ref }` (any `refs/…` of the base's remote into a controller-owned tracking ref, read only, no pull-request notion; core design §21) and fork heads in the contributor loop: the changelog-only conflict of a fork is merged and pushed to the fork's branch. The author loop still skips a fork's head, which it never lists in practice (§13.10) |
 | 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
+| 0.8.4 (built) | The stage label `gl:review-ready` is renamed `gl:code-review` (executor-github 0.11.1), parallel to `gl:design-review`: the stage whose graph runs next. Nothing had written the old label yet (Route is still dry-run) |
 | 0.8.3 (built) | The maintainer's approval of the head answers a documents-only or held pull request: a documents-only one is then kept current (Approve, Update, Merge) like any other and its CI runs are approved (they need no code review); `gl:needs-maintainer` no longer keeps the loop away from a pull request the maintainer approved on its head (the trust policy still holds a protected change). Routing sends a behind or CI-waiting documents-only pull request to the maintainer too (found on #1546, approved, behind, CI never approved) |
 | 0.8.2 (built) | `pr-apply`'s report is bounded under the command executor's 64 KiB tail: the added test lines stop at 24 KB in all and the conflict rows come last, so a large change (#1547: 127 files, 121 KB of added lines) no longer loses its conflict row and gets held as "conflicts in  and more" |
 | 0.8.1 (built) | Describe reads a pull request's files up to 1000 (10 pages of 100) instead of one page of 100, so a large conflicting pull request that changes the changelog still goes to Integrate and not to a `conflict` hold (found on #1547, 127 files) |
@@ -1167,7 +1168,7 @@ behind pull request (Integrate, Update and Hold come first), for one the maintai
    - documents-only: `gl:needs-maintainer`, with no CI read (a design document needs the
      maintainer, not a review graph);
    - otherwise a kind label from the profile's `routing` is needed (none: not routed); with
-     CI **green**: `gl:design-review` for a feature, `gl:review-ready` for a fix (both kind
+     CI **green**: `gl:design-review` for a feature, `gl:code-review` for a fix (both kind
      labels: feature wins); with CI **red**: `gl:awaiting-author` and one comment; CI
      **pending**: not routed, nothing written.
 4. The write is one `graphloom.github/transition-stage-label` call, bound to the head.

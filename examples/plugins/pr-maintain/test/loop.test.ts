@@ -164,7 +164,7 @@ describe("the contributor loop's selection (holds: label)", () => {
       pull(2, { ...ready, ciState: "failure" }),
       pull(3, { ...ready, ciState: "pending" }),
       pull(4, { ...ready, ciState: null }),
-      pull(5, { ...ready, ciState: "success", labels: ["bug", "gl:review-ready"] }),
+      pull(5, { ...ready, ciState: "success", labels: ["bug", "gl:code-review"] }),
       pull(6, { ...ready, ciState: "success", labels: ["bug", "gl:awaiting-author"] }),
       pull(7, { ...ready, ciState: "success", labels: [] }),
       pull(8, { ...ready, ciState: "success", mergeState: "behind" }),
