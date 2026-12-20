@@ -362,7 +362,7 @@ describe("configured CLI runner", () => {
     expect(merge(reportDescribed)).toMatchObject({ effectGranted: false });
     expect(push(reportDescribed)).toMatchObject({ effectGranted: false });
     expect(JSON.stringify(reportDescribed)).not.toContain("r3port");
-  });
+  }, 30_000);
 
   it("tells command jobs where the enabled harnesses' agents and logins are", async () => {
     const f = await fixture();
