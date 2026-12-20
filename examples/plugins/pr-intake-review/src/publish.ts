@@ -26,6 +26,7 @@ import { reviewMarkdown, type Section } from "./kit/ledgerv2.js";
 import { pinnedBase } from "./kit/commands.js";
 import { intakeReviewMarker, findingMarker, markedBody, MAX_INLINE_COMMENTS, MAX_REVIEW_BODY, neutralize, postFlow, unmarkedText, verdictLine, viewerOf, type Posted, type PostFlow } from "./kit/post.js";
 import type { CommentsConfig } from "./kit/profile.js";
+import { reportLine, reportStatus } from "./kit/reportpages.js";
 import type { PullRequest } from "./kit/request.js";
 import { registryFromEvidence, type PriorItem, type PriorRegistry } from "./prior.js";
 import { MAX_ITEM_TEXT, recordedRound1, type Round1Covered, type Round1Record } from "./round1.js";
@@ -149,6 +150,8 @@ export function planReview(i: {
   prior?: readonly PriorLine[] | undefined;
   closed?: readonly ClosedLine[] | undefined;
   comments?: CommentsConfig | undefined;
+  /** The published report page, when the review links it (design-pr-review-graph.md §6.11.1): one line after the verdict section. */
+  reportUrl?: string | undefined;
   maxInputBytes?: number | undefined;
 }): ReviewPlan {
   const priors = [...(i.prior ?? [])];
@@ -179,14 +182,16 @@ export function planReview(i: {
   const post = open > 0 || note;
   const closed = post && open > 0 ? [...(i.closed ?? [])] : [];
   const footer = i.comments?.footer !== undefined ? [neutralize(i.comments.footer)] : [];
+  const link = i.reportUrl !== undefined ? [reportLine(i.reportUrl)] : [];
   if (!post) return { verdict, open, post, note, body: "", comments: [], items: [], firstLine: verdictLine(0), priors, listed: [] };
   if (note) {
     const marker = intakeReviewMarker(i.head, i.nonce);
-    return { verdict, open, post, note, body: [`${PASSED_LINE}\n${marker}\n${NOTE_LINE}`, ...footer].join("\n\n"), comments: [], items: [], firstLine: PASSED_LINE, priors, listed: [] };
+    return { verdict, open, post, note, body: [`${PASSED_LINE}\n${marker}\n${NOTE_LINE}`, ...link, ...footer].join("\n\n"), comments: [], items: [], firstLine: PASSED_LINE, priors, listed: [] };
   }
   const firstLine = verdictLine(open);
   const sections = [
     `${firstLine}\n${intakeReviewMarker(i.head, i.nonce)}\n${ROUND_LINE}`,
+    ...link,
     ...(priors.length > 0 || closed.length > 0 ? [priorSection(priors, closed, i.head)] : []),
     ...(inline > 0 ? [`${inline} item${inline === 1 ? " is" : "s are"} commented on the diff.`] : []),
   ];
@@ -410,11 +415,12 @@ export function closedLines(registry: PriorRegistry, pull: Pick<PullRequest, "ow
 
 /** The review the run posts (or the head it records clean), recomputed from the recorded round 1 and the ledger's earlier items. */
 export function publishPlan(evidence: readonly EvidenceRecord[], analysis: Analysis, pr: PullRequest, comments: CommentsConfig): PublishPlan {
+  const reported = comments.reportPages !== undefined ? reportStatus(evidence, pr.head) : undefined;
   const round1 = recordedRound1(evidence);
   if (round1.state === "none") return { state: "pending", reason: "round 1 was not recorded" };
   if (round1.state === "failed") return round1;
   const nonce = viewerOf(evidence)?.nonce ?? "pending";
   const registry = registryFromEvidence(evidence);
   const prior = priorLines(registry, pr, round1.value, analysis.snapshot.threads);
-  return { state: "ready", round1: round1.value, plan: planReview({ pull: pr, head: pr.head, nonce, round1: round1.value, prior, closed: closedLines(registry, pr), comments }) };
+  return { state: "ready", round1: round1.value, plan: planReview({ pull: pr, head: pr.head, nonce, round1: round1.value, prior, closed: closedLines(registry, pr), comments, ...(reported?.state === "published" ? { reportUrl: reported.url } : {}) }) };
 }

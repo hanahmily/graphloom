@@ -55,6 +55,7 @@ import {
   REQUIREMENT_ANSWERS,
   CREATE_PULL_REVIEW,
   GET_VIEWER,
+  PUBLISH_REPORT,
   PUBLISH_STAGE,
   REQUIREMENT_PUBLISHED,
   REQUIREMENT_ROUND1,
@@ -91,7 +92,8 @@ import { COMMENTS_READ, REVIEWS_READ } from "./kit/post.js";
 import { requestedPull, type PullRequest } from "./kit/request.js";
 import { secretFindings } from "./kit/secrets.js";
 import { readInput, snapshotState, type PullFile, type ReadSpec } from "./kit/snapshot.js";
-import { appendixWriteCommands, htmlWriteCommands, partCommands, recordCommands, reportWriteCommands } from "./kit/parts.js";
+import { appendixWriteCommands, htmlWriteCommands, partCommands, recordCommands, recordedAppendix, recordedHtml, reportWriteCommands } from "./kit/parts.js";
+import { MAX_PUBLISH_ATTEMPTS, planReport, reportStatus } from "./kit/reportpages.js";
 import { baseDirIn } from "./kit/basetree.js";
 import { sourceDirs } from "./kit/inventory.js";
 import { ledgerRead, oldValue, priorState, writtenLedger } from "./kit/ledger.js";
@@ -347,6 +349,40 @@ export function resultLine(pr: Pick<PullRequest, "owner" | "repo" | "number" | "
   return `intake review clean at ${pr.head.slice(0, 7)}; ${posted}. Next: graphloom task new pr-review ${pr.owner}/${pr.repo}#${pr.number} --profile ${profileName}`;
 }
 
+/** Whether the runner grants the report executor's write (`github.reportTokenEnv`). Without a declared grant the report is not published. */
+const reportGranted = (view: RunView): boolean => view.executors?.find((e) => e.id === PUBLISH_REPORT.id)?.effectGranted === true;
+
+/**
+ * What the Publish stage does about the HTML report before it posts (design-pr-review-graph.md §6.11.1): nothing when the profile
+ * names no reports repository, the runner grants no write, an attempt already ended or two failed, or the report cannot be
+ * sent (too large, or it holds what looks like a credential); else one publish job. Never a stop: the review is posted either way.
+ */
+function reportStep(ctx: Context, view: RunView): { state: "none" } | { state: "skip"; reason: string } | { state: "publish"; job: JobSpec } {
+  const config = ctx.profile.comments.reportPages;
+  if (config === undefined) return { state: "none" };
+  if (!reportGranted(view)) return { state: "skip", reason: "the runner config grants no github.reportTokenEnv" };
+  const status = reportStatus(view.evidence, ctx.pr.head);
+  if (status.state === "published") return { state: "none" };
+  if (status.state === "failed" && status.attempts >= MAX_PUBLISH_ATTEMPTS) return { state: "skip", reason: status.reason };
+  const html = recordedHtml(view.evidence, true);
+  if (html.state !== "read") return { state: "skip", reason: "the report was not recorded" };
+  const appendix = recordedAppendix(view.evidence, true);
+  const plan = planReport(config, ctx.pr, html.value, appendix.state === "read" ? appendix.value : undefined);
+  if (plan.state === "skip") return plan;
+  const job: JobSpec = { stageId: PUBLISH_STAGE, kind: "command", purpose: "diagnostic", effect: "write", instruction: `Publish the intake review's report (${plan.files.join(", ")}) to ${config.repo} for ${ctx.pr.owner}/${ctx.pr.repo}#${ctx.pr.number} at head ${ctx.pr.head.slice(0, 12)}`, executor: PUBLISH_REPORT, input: plan.input };
+  return { state: "publish", job };
+}
+
+/** The clause the run's result adds about the report: where it is, or why it is not published. Empty when the profile publishes none. */
+function reportNote(ctx: Context, view: RunView): string {
+  if (ctx.profile.comments.reportPages === undefined) return "";
+  const status = reportStatus(view.evidence, ctx.pr.head);
+  if (status.state === "published") return `; report ${status.url}`;
+  const step = reportStep(ctx, view);
+  const why = status.state === "failed" ? status.reason : step.state === "skip" ? step.reason : "no publication was recorded";
+  return `; the report was not published (${why}), and the review does not link it`;
+}
+
 /** Every stage is accepted: the run ends complete, with the line that says what round 1 found (design-pr-review-split §3.7). */
 function finished(ctx: Context, view: RunView): GraphDecision {
   const a = analyze(view.evidence, ctx.profile, ctx.pr);
@@ -355,7 +391,7 @@ function finished(ctx: Context, view: RunView): GraphDecision {
   const flow = plan !== undefined ? publishFlow(view.evidence, plan, ctx.pr) : undefined;
   const url = flow?.state === "done" ? flow.posted?.url : undefined;
   const open = plan?.open ?? 0;
-  const blocker = resultLine(ctx.pr, ctx.profile.name, open, url, plan?.note === true);
+  const blocker = resultLine(ctx.pr, ctx.profile.name, open, url, plan?.note === true) + (plan?.post === true ? reportNote(ctx, view) : "");
   return withPrivate(stop({ reason: "complete", blocker, retryable: false }, open > 0 ? "round 1 has open items: the intake review is posted and the run ends" : "round 1 is clean: the run ends, and the next command is named, not run"));
 }
 
@@ -1138,6 +1174,8 @@ function publishStage(ctx: Context, view: RunView): GraphDecision {
     case "comments":
       return withPrivate(dispatch(githubJob(COMMENTS_READ, { ...base, perPage: 100, maxPages: 10, ...(flow.cursor !== undefined ? { cursor: flow.cursor } : {}) }, PUBLISH_STAGE), flow.why));
     case "create": {
+      const step = reportStep(ctx, view);
+      if (step.state === "publish") return withPrivate(dispatch(step.job, "publish the report page the review links, before the review is posted"));
       const input = createInput(pr, p.plan);
       const sent = Buffer.byteLength(JSON.stringify(input), "utf8");
       if (sent > MAX_EXECUTOR_INPUT_BYTES) return stop({ reason: "incompatible task", blocker: `the review is ${sent} bytes once serialized, more than the ${MAX_EXECUTOR_INPUT_BYTES} an executor input carries`, retryable: false }, "stop: the review does not fit an executor input");

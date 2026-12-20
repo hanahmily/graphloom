@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { validateResultShape, type EvidenceRecord, type GraphDecision, type JobSpec, type Receipt, type RehearsalScenario, type RunView } from "@graphloom/sdk";
 import { advancePullRequest, definitionFor } from "../src/graph.js";
-import { CODING_AGENT, CREATE_PULL_REVIEW, GET_VIEWER, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, PUBLISH_STAGE } from "../src/kit/constants.js";
+import { CODING_AGENT, CREATE_PULL_REVIEW, GET_VIEWER, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, PUBLISH_REPORT, PUBLISH_STAGE } from "../src/kit/constants.js";
 import { parseProfile, type Profile } from "../src/kit/profile.js";
 import { TRANSITION_STAGE_LABEL } from "../src/kit/stagelabels.js";
 import { REHEARSAL_HEAD_FILES, REHEARSAL_REQUEST, rehearsal } from "../src/rehearsal.js";
@@ -47,6 +47,8 @@ export interface FakeGithub {
   creates: Array<Record<string, unknown>>;
   /** Every input a `transition-stage-label` job carried, in order. */
   transitions: Array<Record<string, unknown>>;
+  /** Every input a `publish-report` job carried, in order. */
+  reports: Array<Record<string, unknown>>;
   /** The reviews the pull request holds: seeded ones, and the ones the creates posted. */
   reviews: FakeReview[];
 }
@@ -88,6 +90,8 @@ interface Options {
   create?: Array<"post" | "lost" | "posted-then-failed">;
   /** What the Publish stage's `transition-stage-label` job reports: `updated` (the default), `stale`, `moved`, or `lost` (an ambiguous failure). */
   transition?: "updated" | "stale" | "moved" | "lost";
+  /** What the Publish stage's `publish-report` does: `publish` (the default) or `fail` (refused). A list gives one outcome per attempt. */
+  report?: Array<"publish" | "fail">;
   /** The executors the run view declares (what the controller reports of the runner's grants); absent: none, as for a runner that reports nothing. */
   executors?: RunView["executors"];
   /** Evidence the run already holds when the graph first runs: an operator's approval, a recorded conversation. */
@@ -174,7 +178,7 @@ function* simulationSteps(options: Options = {}): Generator<undefined, Simulatio
     cursors.set(`${kind}:${key}`, i + 1);
     return list[i];
   };
-  const github: FakeGithub = { creates: [], transitions: [], reviews: [...(options.reviews ?? [])] };
+  const github: FakeGithub = { creates: [], transitions: [], reports: [], reviews: [...(options.reviews ?? [])] };
   let nextReviewId = 7000;
   let commentReads = 0;
   let nextCommentId = 9000;
@@ -317,6 +321,12 @@ function* simulationSteps(options: Options = {}): Generator<undefined, Simulatio
         github.transitions.push(input);
         const how = options.transition ?? "updated";
         out = how === "updated" ? { outcome: "updated", from: input.from, to: input.to } : how === "stale" ? { outcome: "stale", head: "f".repeat(40) } : how === "moved" ? { outcome: "moved", stageLabels: ["gl:awaiting-author"] } : { outcome: "ambiguous" };
+      } else if (job.executor.id === PUBLISH_REPORT.id) {
+        const input = job.input as { owner: string; repo: string; path: string; files: Array<{ name: string }>; idempotencyKey: string };
+        github.reports.push(job.input as Record<string, unknown>);
+        const how = options.report?.[Math.min(github.reports.length - 1, (options.report?.length ?? 1) - 1)] ?? "publish";
+        const urls = Object.fromEntries(input.files.map((x) => [x.name, `https://${input.owner}.github.io/${input.repo}/${input.path}/${x.name}`]));
+        out = { operation: "publish-report", outcome: how === "publish" ? "published" : "refused", idempotencyKey: input.idempotencyKey, files: input.files.map((x) => x.name), urls };
       } else throw new Error(`the publish stage dispatched ${job.executor.id}`);
       evidence.push({ ref: `e${(n += 1)}`, kind: "other", candidateDigest: digest, payload: { producer, github: out } });
     } else if (job.kind === "command" && job.executor !== undefined) {

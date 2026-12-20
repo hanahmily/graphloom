@@ -219,6 +219,16 @@ export interface FakeRequest {
   authorization: string | undefined;
 }
 
+/** A Git Data repository of the fake: blobs, trees (path to blob id) and commits, and the head of each branch. */
+export interface FakeGitRepo {
+  branches: Map<string, string>;
+  commits: Map<string, { tree: string; parents: string[]; message: string }>;
+  trees: Map<string, Map<string, string>>;
+  blobs: Map<string, Buffer>;
+  /** The head commit's files, path to text. */
+  files(branch?: string): Record<string, string>;
+}
+
 export interface FakeGitHub {
   baseUrl: string;
   requests: FakeRequest[];
@@ -230,6 +240,13 @@ export interface FakeGitHub {
   closingPulls: Map<number, FakeClosingPull[]>;
   pulls: FakePull[];
   reviews: Map<number, FakeReview[]>;
+  /**
+   * Git Data repositories (`/git/ref|commits|trees|blobs|refs`), by lower-case `owner/repo`; created with `reportRepo`.
+   * The reports repository the `publish-report` executor writes to: one branch, its commits and trees in memory.
+   */
+  gitRepos: Map<string, FakeGitRepo>;
+  /** Creates a Git Data repository with an initial commit holding `files` (path to text) on `main`. */
+  reportRepo(fullName: string, files?: Record<string, string>): FakeGitRepo;
   /** The squash merges `PUT .../merge` accepted. */
   merges: { number: number; method: string; sha: string; title: string; message: string }[];
   /** Per pull request number. */
@@ -296,6 +313,101 @@ export async function startFakeGitHub(
   const closingPulls = new Map<number, FakeClosingPull[]>();
   const reviews = new Map<number, FakeReview[]>();
   const merges: { number: number; method: string; sha: string; title: string; message: string }[] = [];
+  const gitRepos = new Map<string, FakeGitRepo>();
+  let gitSeq = 0;
+  const gitId = (kind: string): string => `${kind}${String(++gitSeq).padStart(39 - kind.length, "0")}`;
+  function blobId(content: Buffer): string {
+    return createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
+  }
+  function makeGitRepo(files: Record<string, string> = {}): FakeGitRepo {
+    const repoState: FakeGitRepo = {
+      branches: new Map(),
+      commits: new Map(),
+      trees: new Map(),
+      blobs: new Map(),
+      files(branch = "main") {
+        const head = repoState.branches.get(branch);
+        const tree = head === undefined ? undefined : repoState.trees.get(repoState.commits.get(head)!.tree);
+        return Object.fromEntries([...(tree ?? new Map<string, string>())].map(([path, id]) => [path, repoState.blobs.get(id)!.toString("utf8")]));
+      },
+    };
+    const entries = new Map<string, string>();
+    for (const [path, text] of Object.entries(files)) {
+      const buf = Buffer.from(text, "utf8");
+      const id = blobId(buf);
+      repoState.blobs.set(id, buf);
+      entries.set(path, id);
+    }
+    const treeId = gitId("t");
+    repoState.trees.set(treeId, entries);
+    const commitId = gitId("c");
+    repoState.commits.set(commitId, { tree: treeId, parents: [], message: "initial" });
+    repoState.branches.set("main", commitId);
+    return repoState;
+  }
+  function gitData(res: ServerResponse, req: IncomingMessage, url: URL, owner: string, repo: string, rest: string[], method: string, body: unknown): void {
+    const state = gitRepos.get(`${owner}/${repo}`.toLowerCase());
+    if (state === undefined) return send(res, 404, { message: "Not Found" });
+    const [kind, ...tail] = rest;
+    const b = (body ?? {}) as Record<string, unknown>;
+    if (kind === "ref" && method === "GET" && tail[0] === "heads") {
+      const sha = state.branches.get(tail.slice(1).join("/"));
+      return sha === undefined ? send(res, 404, { message: "Not Found" }) : send(res, 200, { ref: `refs/heads/${tail.slice(1).join("/")}`, object: { sha, type: "commit" } });
+    }
+    if (kind === "commits" && method === "GET" && tail[0] !== undefined) {
+      const c = state.commits.get(tail[0]);
+      return c === undefined ? send(res, 404, { message: "Not Found" }) : send(res, 200, { sha: tail[0], tree: { sha: c.tree }, parents: c.parents.map((sha) => ({ sha })) });
+    }
+    if (kind === "trees" && method === "GET" && tail[0] !== undefined) {
+      const t = state.trees.get(tail[0]);
+      return t === undefined ? send(res, 404, { message: "Not Found" }) : send(res, 200, { sha: tail[0], truncated: false, tree: [...t].map(([path, sha]) => ({ path, mode: "100644", type: "blob", sha })) });
+    }
+    if (kind === "blobs" && method === "GET" && tail[0] !== undefined) {
+      const blob = state.blobs.get(tail[0]);
+      return blob === undefined ? send(res, 404, { message: "Not Found" }) : send(res, 200, { sha: tail[0], encoding: "base64", content: blob.toString("base64"), size: blob.length });
+    }
+    if (kind === "blobs" && method === "POST") {
+      const buf = Buffer.from(String(b.content ?? ""), b.encoding === "base64" ? "base64" : "utf8");
+      const id = blobId(buf);
+      state.blobs.set(id, buf);
+      if (interruptWrite(req)) return;
+      return send(res, 201, { sha: id });
+    }
+    if (kind === "trees" && method === "POST") {
+      const base = state.trees.get(String(b.base_tree ?? ""));
+      const next = new Map(base ?? []);
+      for (const e of (b.tree as Array<{ path: string; sha: string | null }> | undefined) ?? []) {
+        if (e.sha === null) next.delete(e.path);
+        else if (!state.blobs.has(e.sha)) return send(res, 422, { message: "GitRPC::BadObjectState" });
+        else next.set(e.path, e.sha);
+      }
+      const id = gitId("t");
+      state.trees.set(id, next);
+      if (interruptWrite(req)) return;
+      return send(res, 201, { sha: id });
+    }
+    if (kind === "commits" && method === "POST") {
+      if (!state.trees.has(String(b.tree ?? ""))) return send(res, 422, { message: "Tree SHA does not exist" });
+      const id = gitId("c");
+      state.commits.set(id, { tree: String(b.tree), parents: (b.parents as string[] | undefined) ?? [], message: String(b.message ?? "") });
+      if (interruptWrite(req)) return;
+      return send(res, 201, { sha: id });
+    }
+    if (kind === "refs" && method === "PATCH" && tail[0] === "heads") {
+      const name = tail.slice(1).join("/");
+      const current = state.branches.get(name);
+      const next = String(b.sha ?? "");
+      if (current === undefined) return send(res, 422, { message: "Reference does not exist" });
+      const commit = state.commits.get(next);
+      if (commit === undefined) return send(res, 422, { message: "Object does not exist" });
+      if (b.force !== true && commit.parents[0] !== current) return send(res, 422, { message: "Update is not a fast forward" });
+      state.branches.set(name, next);
+      if (interruptWrite(req)) return;
+      return send(res, 200, { ref: `refs/heads/${name}`, object: { sha: next, type: "commit" } });
+    }
+    void url;
+    return send(res, 404, { message: "Not Found" });
+  }
   const pullFiles = new Map<number, FakePullFile[]>();
   const pullCommits = new Map<number, FakeCommit[]>();
   const reviewComments = new Map<number, FakeReviewComment[]>();
@@ -457,6 +569,10 @@ export async function startFakeGitHub(
       return;
     }
     const milestoneOf = (n: number | null | undefined) => rawMilestone(milestones, n);
+    if (resource === "git") {
+      gitData(res, req, url, owner, repo, parts.slice(4), method, body);
+      return;
+    }
 
     if (resource === "labels") {
       if (id === undefined && method === "POST") {
@@ -791,6 +907,12 @@ export async function startFakeGitHub(
     pulls,
     reviews,
     merges,
+    gitRepos,
+    reportRepo(fullName, files) {
+      const created = makeGitRepo(files);
+      gitRepos.set(fullName.toLowerCase(), created);
+      return created;
+    },
     pullFiles,
     pullCommits,
     reviewComments,
