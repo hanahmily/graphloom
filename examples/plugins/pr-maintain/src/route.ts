@@ -5,7 +5,7 @@
  * Route (docs/design-pr-maintain.md §15; it folds in pr-triage): a pull request the graph has prepared (branch current,
  * its CI runs approved, its kind label and milestone set) is moved to the stage that acts next with one guarded
  * transition of its stage label: documents-only to `gl:needs-maintainer`; red CI to `gl:awaiting-author` with one hold
- * comment; green CI to `gl:design-review` (a feature) or `gl:review-ready` (a fix). Every condition is read again here.
+ * comment; green CI to `gl:design-review` (a feature) or `gl:code-review` (a fix). Every condition is read again here.
  * The state machine reads the run's evidence and says what is next, with no state of its own, so the graph and its
  * validator replay it alike. It writes only `gl:` stage labels and the hold comment; it runs no model and no code.
  */
@@ -20,7 +20,7 @@ import {
   STAGE_AWAITING_AUTHOR,
   STAGE_DESIGN_REVIEW,
   STAGE_LABELS,
-  STAGE_REVIEW_READY,
+  STAGE_CODE_REVIEW,
   HOLD_LABEL,
   TRANSITION_STAGE_LABEL,
 } from "./constants.js";
@@ -154,7 +154,7 @@ export function routing(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
       why = `CI is red (${ci.why})`;
       red = ci.why;
     } else {
-      to = feature ? STAGE_DESIGN_REVIEW : STAGE_REVIEW_READY;
+      to = feature ? STAGE_DESIGN_REVIEW : STAGE_CODE_REVIEW;
       why = `CI is green and it is ${feature ? "a feature, which gets a design review first" : "a fix, which goes to review"}`;
     }
   }

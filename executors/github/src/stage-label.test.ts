@@ -11,7 +11,7 @@ import { startFakeGitHub, type FakeGitHub, type FakePull } from "./testing/fake-
 
 const TOKEN = "ghp_fake_secret_token_value";
 const HEAD = "1".repeat(40);
-const STAGES = ["gl:design-review", "gl:review-ready", "gl:awaiting-author", "gl:needs-maintainer", "gl:review-passed"];
+const STAGES = ["gl:design-review", "gl:code-review", "gl:awaiting-author", "gl:needs-maintainer", "gl:review-passed"];
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -52,37 +52,37 @@ describe("transition-stage-label", () => {
     expect(def.effect).toBe("write");
     const server = await fake();
     expect((await transition(server, "", "bug")).status).toBe("failed");
-    expect((await transition(server, "bug", "gl:review-ready")).status).toBe("failed");
-    expect((await transition(server, "", "gl:review-ready", { expectedHead: "abc" })).status).toBe("failed");
+    expect((await transition(server, "bug", "gl:code-review")).status).toBe("failed");
+    expect((await transition(server, "", "gl:code-review", { expectedHead: "abc" })).status).toBe("failed");
   });
 
   it("gives a pull request with no stage label its first one, keeping every other label", async () => {
     const server = await fake({ labels: ["bug", "area/server"] }, ["bug", "area/server", ...STAGES]);
-    const out = await transition(server, "", "gl:review-ready");
+    const out = await transition(server, "", "gl:code-review");
     expect(out.status).toBe("ok");
-    expect(github(out)).toMatchObject({ outcome: "updated", to: "gl:review-ready" });
-    expect(labelsOf(server)).toEqual(["area/server", "bug", "gl:review-ready"]);
+    expect(github(out)).toMatchObject({ outcome: "updated", to: "gl:code-review" });
+    expect(labelsOf(server)).toEqual(["area/server", "bug", "gl:code-review"]);
     expect(server.requests.filter((r) => r.method === "PUT" && r.path.endsWith("/labels"))).toHaveLength(1);
   });
 
   it("replaces the one stage label with the next in a single write: never none, never two", async () => {
     const server = await fake({ labels: ["bug", "gl:awaiting-author"] });
-    const out = await transition(server, "gl:awaiting-author", "gl:review-ready");
-    expect(github(out)).toMatchObject({ outcome: "updated", from: "gl:awaiting-author", to: "gl:review-ready" });
-    expect(labelsOf(server)).toEqual(["bug", "gl:review-ready"]);
+    const out = await transition(server, "gl:awaiting-author", "gl:code-review");
+    expect(github(out)).toMatchObject({ outcome: "updated", from: "gl:awaiting-author", to: "gl:code-review" });
+    expect(labelsOf(server)).toEqual(["bug", "gl:code-review"]);
     expect(server.requests.filter((r) => r.method !== "GET")).toHaveLength(1);
   });
 
   it("a retry after the write went through is reconciled, with no write", async () => {
-    const server = await fake({ labels: ["bug", "gl:review-ready"] });
-    const out = await transition(server, "", "gl:review-ready");
+    const server = await fake({ labels: ["bug", "gl:code-review"] });
+    const out = await transition(server, "", "gl:code-review");
     expect(github(out)).toMatchObject({ outcome: "reconciled" });
     expect(server.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
   });
 
   it("a head that moved is stale: no label changes", async () => {
     const server = await fake({ labels: ["bug"], headSha: "2".repeat(40) });
-    const out = await transition(server, "", "gl:review-ready");
+    const out = await transition(server, "", "gl:code-review");
     expect(out.status).toBe("ok");
     expect(github(out)).toMatchObject({ outcome: "stale", head: "2".repeat(40) });
     expect(labelsOf(server)).toEqual(["bug"]);
@@ -90,9 +90,9 @@ describe("transition-stage-label", () => {
 
   it("another graph or a person having moved it is moved: nothing is written, nothing resurrected", async () => {
     const server = await fake({ labels: ["bug", "gl:needs-maintainer"] });
-    const out = await transition(server, "gl:awaiting-author", "gl:review-ready");
+    const out = await transition(server, "gl:awaiting-author", "gl:code-review");
     expect(github(out)).toMatchObject({ outcome: "moved", stageLabels: ["gl:needs-maintainer"] });
-    const two = await fake({ labels: ["gl:design-review", "gl:review-ready"] });
+    const two = await fake({ labels: ["gl:design-review", "gl:code-review"] });
     expect(github(await transition(two, "", "gl:awaiting-author"))).toMatchObject({ outcome: "moved" });
     expect(labelsOf(server)).toEqual(["bug", "gl:needs-maintainer"]);
     expect(server.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
@@ -109,10 +109,10 @@ describe("transition-stage-label", () => {
   it("a write GitHub refuses (403) or no write credential is a definite failure: nothing was changed", async () => {
     const server = await fake({ labels: ["bug"] });
     server.refuseNext("PUT", "/repos/acme/demo/issues/7/labels", 403);
-    const refused = await transition(server, "", "gl:review-ready");
+    const refused = await transition(server, "", "gl:code-review");
     expect(refused).toMatchObject({ status: "failed", effects: "none" });
     expect(labelsOf(server)).toEqual(["bug"]);
-    const none = await transition(server, "", "gl:review-ready", {}, null);
+    const none = await transition(server, "", "gl:code-review", {}, null);
     expect(none.status).toBe("failed");
     expect(none.summary).toMatch(/credential/);
   });
@@ -120,10 +120,10 @@ describe("transition-stage-label", () => {
   it("a connection that drops after the write is confirmed by re-reading; a retry then reconciles", async () => {
     const server = await fake({ labels: ["bug"] });
     server.dropAfterNextWrite();
-    const out = await transition(server, "", "gl:review-ready");
+    const out = await transition(server, "", "gl:code-review");
     expect(github(out)).toMatchObject({ outcome: "updated" });
-    expect(labelsOf(server)).toEqual(["bug", "gl:review-ready"]);
-    expect(github(await transition(server, "", "gl:review-ready"))).toMatchObject({ outcome: "reconciled" });
+    expect(labelsOf(server)).toEqual(["bug", "gl:code-review"]);
+    expect(github(await transition(server, "", "gl:code-review"))).toMatchObject({ outcome: "reconciled" });
   });
 });
 

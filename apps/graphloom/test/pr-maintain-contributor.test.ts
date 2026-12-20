@@ -388,11 +388,11 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
   const greenCi: Partial<FakePull> = { labels: ["bug"], checkSuites: [{ status: "completed", conclusion: "success" }], commitStatuses: [{ context: "ci/legacy", state: "success" }] };
   const stageOf = (g: FakeGitHub): string[] => (pr(g).labels ?? []).filter((l) => l.startsWith("gl:"));
 
-  it("routes a fix with green CI to gl:review-ready, with one guarded label write and nothing else written for routing", async () => {
+  it("routes a fix with green CI to gl:code-review, with one guarded label write and nothing else written for routing", async () => {
     const { report, github } = await run("prc-route-fix", { route: ROUTE, pull: greenCi });
     expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
     expect(report.outcome).toMatchObject({ label: "routed" });
-    expect(stageOf(github)).toEqual(["gl:review-ready"]);
+    expect(stageOf(github)).toEqual(["gl:code-review"]);
     expect(pr(github).labels).toContain("bug");
     expect(writes(github).filter((r) => r.method === "PUT" && r.path.endsWith("/issues/7/labels"))).toHaveLength(1);
   }, 120_000);

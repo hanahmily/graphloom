@@ -1,6 +1,6 @@
 {
   "graphId": "pr-maintain",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -22,22 +22,22 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "5f99863b8def0114ed2b166b0386388bb13384c8f397a290970383ca450f66cf",
+    "sourceTree": "af760485a06282a1646d2b269732aad1474fbade8092d6d8d4d8c06520b44c39",
     "packageLock": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
     "files": {
-      "package.json": "ac3f6f2bfc6236edf314baecf5b90136c33ebe254835277cdae9d61d3d0cc136",
+      "package.json": "705a2676b0ac2d64f841613306b001923c205f91fcc66b3042715b83ce65d578",
       "package-lock.json": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/example.json": "dd6f902c2fe9a676daa00f5f2b1068c0a75dc6a99a58ef29d933877b2194665e",
       "scripts/generate-manifest.mjs": "3b79b5ae8cb332e4f50725d171cfad15ff21ab9ed76897a5b4258d63eaa33f4f",
       "src/classify.ts": "0a52f29cf6494d12799176990c06ac07b94f5bc797201ceaa801b03718d58f16",
       "src/commitmsg.ts": "e1a8f58c0bcb49a4a4c44613ae1fc4ca20b65c5f34b726d4d5d8f5442de2cc1a",
-      "src/constants.ts": "e52106e5f239a62e54dbaed131bb0018ca9c483c3a5dee6506b5d0c431a83ada",
+      "src/constants.ts": "5331b53cddf349c2094fe0da4dedebddbfc2cdfe3f29b504fa7dc74410d8f80e",
       "src/contributor.ts": "b1dc2ed2b9ca1dd73657c6ebf3869c98e3fbf561868767357ba4df0da054300c",
       "src/evidence.ts": "ff92da93311010dd2ff23c836da7204e7d163cc558e30b718a5842827bad620b",
       "src/flow.ts": "d1b223c24e756aac04123b99f6572416ba9519c395b826d20bec7724020fc4a8",
-      "src/graph.ts": "e5df871f5df864e370e087bd2ef7c12dac81495498304c8adf0687e890e0d1ac",
-      "src/index.ts": "84916e4487870b7427aab6d4cbdf21bb0952bf51be9e40eec233bc389e513a42",
+      "src/graph.ts": "4d44a4713a64b3f0a26897222ce4c8f4b9a3e73837c791cda0439303f4175bd4",
+      "src/index.ts": "dbbd16643947209ef9d7f01a96fae9a489371f30841bf45a1b4f428b4dd9effb",
       "src/kit/analysis.ts": "98e49401ab61e25e0663a6b8aeecf0903eca7e12b81f859654c08332fde597fa",
       "src/kit/answertext.ts": "6bea1ec706ae22d177b3d76f4a747c33fe406d22b5a73a5ea3277fd1726db2a3",
       "src/kit/areas.ts": "660a2790e2d233fd9a6583ea6e81eaf099b5e14ec1e1bb41362e1a73b896982a",
@@ -126,7 +126,7 @@
       "src/profile.ts": "71d2b91d33331b03a95c6ac1260bb570a3eb892e0f8b55d2adb1fd02946a6bf6",
       "src/rehearsal.ts": "e434b836139c59682d90c3ed625fda2935c667078b70e2a58721f5dce0336444",
       "src/request.ts": "cc4ad39121a65ef6cd31059ebb8bb2e6059fc03cca59db670a6555e4caf21380",
-      "src/route.ts": "db2065c91288b3675b3233cd09bcdb526650a3f91fbf3550d3304140918db2ec",
+      "src/route.ts": "f65cdb7e78efa25395626b890b8fabf39a05aaedad99e73be6127ae9da2a8e40",
       "src/scripts.ts": "0c1a5d6427c6b08de9f15b211f86b454b9177314f7aadf967e21b79bc67e956f",
       "src/taskplan.ts": "0ce721e2fe724a6deda7bd275e0d8d0e3e516614c31b24784e86cb7fc4186ec0",
       "src/tests.ts": "bd1b89ceeb9b6f57e825be9ca32ad151463d95b562f2d62648b1d55094ad363f",
@@ -145,10 +145,10 @@
       "test/contributor.test.ts": "019d3475a3783e4550c830eba8e9e351820f738ddec130b18503580535165462",
       "test/fixture.ts": "88f3c9a8c5d11f5e49f72babb2d61f2fa0c83511b0ca1db059927c0329015608",
       "test/kit-drift.test.ts": "5d40a8c0fa3783def0b0dfa03d373b59270c381f16bfdfa6ae9d6f34f3523844",
-      "test/loop.test.ts": "b32d581689216986a0dc859a17b86a5012a512599dd53e39da4b2834c8a5742a",
+      "test/loop.test.ts": "1fcd81c6435ab055042a29a1e3de5ba43b782c7e869ac459e5e56551a611c82a",
       "test/merge.test.ts": "cded48ccb9094ddfd8432f19aab9ef3be8ada3d133b8234909b16586f516393a",
       "test/profile.test.ts": "1ecf92bb8ae626062fa0540bef0059ef471cd0180c2f661f3567019d12131876",
-      "test/route.test.ts": "820bb3a164a885626d79982d64d75908295d84b6c1840e7bb98762af1e297583",
+      "test/route.test.ts": "81e2dc3b3ac5e2403f1d1945f3966e95422fc4a0f218ee6945753edec9862996",
       "test/scripts.test.ts": "20dbf8ac628fbcc02bb20cb76a2eb4b156725e559608e63664a4aef41a65b327",
       "test/yaml.test.ts": "99b0fef7ef4f1fbe62cf41691094fbd213a6173884a08f6faf70c506b277095f"
     }

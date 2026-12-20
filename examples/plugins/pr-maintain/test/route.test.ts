@@ -77,7 +77,7 @@ describe("Route's decisions", () => {
     waits([...fresh({ draft: true })], "is a draft");
     waits([...fresh({ labels: ["gl:design-review"] })], "already carries gl:design-review");
     waits([...fresh({ labels: ["gl:review-passed"] })], "already carries gl:review-passed");
-    waits([...fresh({ labels: ["gl:review-ready", "gl:awaiting-author"] })], "more than one stage label");
+    waits([...fresh({ labels: ["gl:code-review", "gl:awaiting-author"] })], "more than one stage label");
     waits([...fresh({ labels: ["area/server"] })], "no kind label");
     waits([...fresh(), ...suites({ status: "in_progress", conclusion: null }), ...statuses("pending", 0)], "not settled");
     waits([...fresh(), ...job("graphloom.github/list-check-suites", undefined, "502"), ...statuses("success", 1)], "could not be read");
@@ -89,7 +89,7 @@ describe("Route's decisions", () => {
   });
 
   it.each([
-    ["a fix with green CI goes to review", ["bug"], "gl:review-ready"],
+    ["a fix with green CI goes to review", ["bug"], "gl:code-review"],
     ["a feature with green CI goes to design review", ["enhancement"], "gl:design-review"],
     ["a pull request with both kind labels is a feature", ["bug", "enhancement"], "gl:design-review"],
   ])("%s", (_name, labels, to) => {
@@ -124,7 +124,7 @@ describe("Route's decisions", () => {
     expect(stillRed).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/create-issue-comment" } });
     expect((stillRed as unknown as { job: { input: { body: string } } }).job.input.body).toContain(routeHoldMarker(HEAD, "ci-red"));
     // Held for this head, now green: from awaiting-author to the review stage.
-    expect(routing([...waiting, ...comments(routeHoldMarker(HEAD, "ci-red")), ...green], p, live, false)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/transition-stage-label", input: { from: "gl:awaiting-author", to: "gl:review-ready" } } });
+    expect(routing([...waiting, ...comments(routeHoldMarker(HEAD, "ci-red")), ...green], p, live, false)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/transition-stage-label", input: { from: "gl:awaiting-author", to: "gl:code-review" } } });
   });
 
   it("ends by the transition's outcome: stale and moved are recorded, a failure fails", () => {
@@ -138,7 +138,7 @@ describe("Route's decisions", () => {
 
   it("route.dryRun decides and records what it would do, writing nothing", () => {
     expect(routing([...fresh(), ...green], pull(), dry, false)).toMatchObject({ kind: "done", outcome: "route-dry-run", reason: expect.stringContaining("would move pull request #7") });
-    expect(routing([...fresh(), ...green], pull(), dry, false)).toMatchObject({ reason: expect.stringContaining("to gl:review-ready") });
+    expect(routing([...fresh(), ...green], pull(), dry, false)).toMatchObject({ reason: expect.stringContaining("to gl:code-review") });
     expect(routing(fresh(), pull(), dry, true)).toMatchObject({ outcome: "route-dry-run", reason: expect.stringContaining("gl:needs-maintainer") });
   });
 });

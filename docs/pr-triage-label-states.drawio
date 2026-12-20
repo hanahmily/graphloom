@@ -11,7 +11,7 @@
     <mxCell id="design" value="gl:design-review&lt;br&gt;(next: pr-design-review)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontStyle=1;" vertex="1" parent="1">
       <mxGeometry x="300" y="140" width="150" height="50" as="geometry"/>
     </mxCell>
-    <mxCell id="ready" value="gl:review-ready&lt;br&gt;(next: pr-review)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontStyle=1;" vertex="1" parent="1">
+    <mxCell id="ready" value="gl:code-review&lt;br&gt;(next: pr-review)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontStyle=1;" vertex="1" parent="1">
       <mxGeometry x="300" y="460" width="150" height="50" as="geometry"/>
     </mxCell>
     <mxCell id="needs" value="gl:needs-maintainer&lt;br&gt;(your decision)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontStyle=1;" vertex="1" parent="1">
