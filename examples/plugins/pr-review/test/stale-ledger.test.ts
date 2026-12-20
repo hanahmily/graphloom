@@ -29,7 +29,7 @@ function ledgerAt(sha: string, trees: { design?: string; review?: string }): Evi
   return [
     read(listing),
     run(root.id, root.argv, priorChunkText(JSON.stringify({ schema: LEDGER_V2, qa: [], findings: [] }), 0)),
-    section("design", trees.design !== undefined ? { schema: "pr-design-review-ledger-v1", heads: [], qa: [], findings: [], items: [] } : undefined),
+    section("design", trees.design !== undefined ? { schema: "pr-intake-review-ledger-v1", heads: [], qa: [], findings: [], items: [] } : undefined),
     section("review", trees.review !== undefined ? { schema: "pr-review-ledger-v1", heads: [], qa: [], findings: [{ id: "F1" }] } : undefined),
   ];
 }

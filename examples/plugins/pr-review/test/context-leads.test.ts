@@ -42,26 +42,26 @@ const evaluate = (s: Simulation, request: string | undefined) => {
 const ended = (s: Simulation) => expect(s.final.action, JSON.stringify(s.final).slice(0, 800)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
 
 describe("the context source, chosen by its rule and recomputed by review-context (design-pr-review-split §4.2)", () => {
-  const thisHead = simulate({ scenarioName: "design-review" });
-  const earlier = simulate({ scenarioName: "design-review-earlier-head" });
-  const unusable = simulate({ scenarioName: "design-review-unusable-delta" });
+  const thisHead = simulate({ scenarioName: "intake-review" });
+  const earlier = simulate({ scenarioName: "intake-review-earlier-head" });
+  const unusable = simulate({ scenarioName: "intake-review-unusable-delta" });
   const prelude = simulate({ scenarioName: "prelude" });
   const none = simulate({ scenarioName: "no-report", request: REHEARSAL_REQUEST_NO_REPORT });
 
-  it("takes the design section's report of this head as it is: no reporter runs, and the seed is the design review's report", () => {
+  it("takes the design section's report of this head as it is: no reporter runs, and the seed is the intake review's report", () => {
     ended(thisHead);
-    expect(contextOf(thisHead)).toMatchObject({ source: "design-review", head: REHEARSAL_HEAD, reasons: [], noReport: false });
+    expect(contextOf(thisHead)).toMatchObject({ source: "intake-review", head: REHEARSAL_HEAD, reasons: [], noReport: false });
     expect(contextOf(thisHead).delta).toBeUndefined();
     expect(reporters(thisHead)).toBe(0);
     expect(thisHead.jobs.filter((j) => j.resultSchema === "claim-check-v1")).toEqual([]);
-    expect(seedOf(thisHead)).toContain("The context of this review is the design review (round 1, pr-design-review) of this head");
+    expect(seedOf(thisHead)).toContain("The context of this review is the intake review (round 1, pr-intake-review) of this head");
     expect(seedOf(thisHead)).not.toContain("## Since this report");
     expect(evaluate(thisHead, REHEARSAL_REQUEST)).toMatchObject({ status: "passed" });
   });
 
   it("takes an earlier design head's report when the delta to this head is usable, with a Since this report part", () => {
     ended(earlier);
-    expect(contextOf(earlier)).toMatchObject({ source: "design-review", head: REHEARSAL_DESIGN_HEAD, delta: [{ path: "docs/retention.md", whole: false, hunks: [{ oldStart: 3, oldCount: 0, newStart: 4, newCount: 1 }] }] });
+    expect(contextOf(earlier)).toMatchObject({ source: "intake-review", head: REHEARSAL_DESIGN_HEAD, delta: [{ path: "docs/retention.md", whole: false, hunks: [{ oldStart: 3, oldCount: 0, newStart: 4, newCount: 1 }] }] });
     expect(reporters(earlier)).toBe(0);
     const seed = seedOf(earlier);
     expect(seed).toContain("## Since this report");
@@ -95,8 +95,8 @@ describe("the context source, chosen by its rule and recomputed by review-contex
   });
 
   it("keeps a usable design report under --no-report: the suffix replaces the prelude only", () => {
-    const s = simulate({ scenarioName: "design-review", request: REHEARSAL_REQUEST_NO_REPORT });
-    expect(contextOf(s)).toMatchObject({ source: "design-review", noReport: true });
+    const s = simulate({ scenarioName: "intake-review", request: REHEARSAL_REQUEST_NO_REPORT });
+    expect(contextOf(s)).toMatchObject({ source: "intake-review", noReport: true });
     expect(evaluate(s, REHEARSAL_REQUEST_NO_REPORT)).toMatchObject({ status: "passed" });
     // A prelude recorded where the request asked for none is not what the evidence recomputes.
     expect(evaluate(prelude, REHEARSAL_REQUEST_NO_REPORT)).toMatchObject({ status: "failed", reason: expect.stringContaining("recompute none") });
@@ -104,11 +104,11 @@ describe("the context source, chosen by its rule and recomputed by review-contex
 });
 
 describe("round 1 in the posted review (design-pr-review-split §4.5)", () => {
-  it("lists and counts the design review's open item, with a link, and posts nothing of round 1 again", () => {
-    const s = simulate({ scenarioName: "design-review" });
+  it("lists and counts the intake review's open item, with a link, and posts nothing of round 1 again", () => {
+    const s = simulate({ scenarioName: "intake-review" });
     const text = body(s);
     expect(text.split("\n")[0]).toBe("Changes requested: 2 open");
-    expect(text).toContain("Design review at 0123456 (this head): 1 open item:");
+    expect(text).toContain("Intake review at 0123456 (this head): 1 open item:");
     // The item says what it is (its question, from the design head's qa.json) and its state on this head.
     expect(text).toMatch(/\n- Q1 \(open on this head\): What is the purpose of [^\n]*\? The pull request's text does not state it\. \[comment\]\(https:\/\/github\.com\/apache\/skywalking-banyandb\/pull\/7#discussion_r6001\)\n/);
     expect(text).not.toContain("not re-checked");
@@ -118,23 +118,23 @@ describe("round 1 in the posted review (design-pr-review-split §4.5)", () => {
     for (const c of s.github.creates[0]!.comments as Array<{ body: string }>) expect(c.body).toMatch(/<!-- graphloom-finding: F\d+ -->$/);
   });
 
-  it("says the head it is as of when the design review reviewed another head", () => {
-    const s = simulate({ scenarioName: "design-review-earlier-head" });
+  it("says the head it is as of when the intake review reviewed another head", () => {
+    const s = simulate({ scenarioName: "intake-review-earlier-head" });
     const text = body(s);
     const d7 = REHEARSAL_DESIGN_HEAD.slice(0, 7);
-    expect(text).toContain(`Design review as of ${d7}; run pr-design-review on this head to re-check them: 1 open item:\n- Q1 (open as of ${d7}, not re-checked on this head): What is the purpose of `);
+    expect(text).toContain(`Intake review as of ${d7}; run pr-intake-review on this head to re-check them: 1 open item:\n- Q1 (open as of ${d7}, not re-checked on this head): What is the purpose of `);
     // draft.md's maintainer list nests the items under the round-1 bullet: never "- - ".
     const md = writtenDraftFiles(s.evidence).draftMd;
     expect(md.state).toBe("read");
     const draftMd = (md as { value: string }).value;
-    expect(draftMd).toContain(`\n- Design review as of ${d7}; run pr-design-review on this head to re-check them: 1 open item:\n  - Q1 (open as of ${d7}, not re-checked on this head): What is the purpose of `);
+    expect(draftMd).toContain(`\n- Intake review as of ${d7}; run pr-intake-review on this head to re-check them: 1 open item:\n  - Q1 (open as of ${d7}, not re-checked on this head): What is the purpose of `);
     for (const t of [text, draftMd]) expect(t).not.toMatch(/^\s*- - /m);
   });
 
   it("counts the findings only when round 1 was not run", () => {
     const text = body(simulate({ scenarioName: "prelude" }));
     expect(text.split("\n")[0]).toBe("Changes requested: 1 open");
-    expect(text).toContain("Round 1 (the design review) was not run on this pull request; the verdict counts this review's findings only.");
+    expect(text).toContain("Round 1 (the intake review) was not run on this pull request; the verdict counts this review's findings only.");
   });
 
   it("reads a v1 ledger migrated in memory, and its first write of the review section migrates it", () => {

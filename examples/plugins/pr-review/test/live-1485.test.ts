@@ -39,7 +39,7 @@ const item = (id: string, q: string, commentId: number) => ({
   history: [{ head: DESIGN, status: "open" }],
 });
 const designSection = {
-  schema: "pr-design-review-ledger-v1",
+  schema: "pr-intake-review-ledger-v1",
   heads: [{ sha: DESIGN, base: "3c4844fe2db1907d954c125646873b60fd76c4dc", files: 27, commits: 1, facts: 0, round1: "items", open: 2, reviewId: 5971198998 }],
   purposes: [],
   qa: [],
@@ -49,7 +49,7 @@ const qaJson = JSON.stringify({ schema: "pr-qa-v1", pull: { ...PULL, head: DESIG
 
 const PATCH = "@@ -510,0 +511,20 @@\n" + Array.from({ length: 20 }, (_, i) => `+line ${i}`).join("\n");
 const files: PullFile[] = [{ path: "banyand/measure/metrics.go", status: "modified", previousPath: null, additions: 20, deletions: 0, patch: PATCH, patchOmitted: false, parsed: parsePatch(PATCH) }];
-const scope = { schema: "pr-review-scope-v2" as const, mode: "standard" as const, source: "whole" as const, areas: [], files: ["banyand/measure/metrics.go"], context: { kind: "seeded" as const, reason: "every reviewer starts a fresh session seeded with review.md only" }, contextSource: "design-review" as const, harnesses: {} };
+const scope = { schema: "pr-review-scope-v2" as const, mode: "standard" as const, source: "whole" as const, areas: [], files: ["banyand/measure/metrics.go"], context: { kind: "seeded" as const, reason: "every reviewer starts a fresh session seeded with review.md only" }, contextSource: "intake-review" as const, harnesses: {} };
 const record = (aspect: AspectRecord["aspect"], findings: Finding[]): AspectRecord => ({ schema: "pr-review-aspect-v2", aspect, reviewer: "claude-code", verifier: "codex", context: { kind: "seeded", reason: "every reviewer starts a fresh session seeded with review.md only" }, scopeFiles: 1, passes: [{ n: 1, reviewed: 1, raised: findings.map((f) => f.id), reaffirmed: [], nits: 0, merged: 0 }], findings, unsaturated: false, leads: [] });
 
 /** F6 of #1485: the verifier confirmed it and found six call sites, not nine. */
@@ -74,14 +74,14 @@ const F6 = (corrections?: Array<{ original: string; corrected: string }>): Findi
   notes: [],
   verdict: { verdict: "confirmed", kind: "non-behavioral", witness: "banyand/measure/metrics.go:519", quotes: [], reason: "The finding overstates the call count: there are six heldGroup calls, not nine.", fixes: false, ...(corrections !== undefined ? { corrections } : {}) },
 });
-const input = (round1: Round1Status | null, head = HEAD, f: Finding = F6()): DraftInput => ({ pull: PULL, head, files, scope, records: [record("correctness", []), record("maintainability", [f]), record("security", [])], context: { source: "design-review", head: DESIGN }, round1 });
+const input = (round1: Round1Status | null, head = HEAD, f: Finding = F6()): DraftInput => ({ pull: PULL, head, files, scope, records: [record("correctness", []), record("maintainability", [f]), record("security", [])], context: { source: "intake-review", head: DESIGN }, round1 });
 
 describe("the round-1 lines (design §8.4)", () => {
   it("say each open item's id, question and state: open as of an earlier design head and not re-checked on this head", () => {
     const r = round1Status(designSection, PULL, { head: DESIGN, qaJson })!;
     expect(r.open.map((o) => [o.id, o.question])).toEqual([["Q4", Q4], ["Q5", Q5]]);
     const s = round1Section(r, HEAD);
-    expect(s.lead).toBe("Design review as of 8382af2; run pr-design-review on this head to re-check them: 2 open items:");
+    expect(s.lead).toBe("Intake review as of 8382af2; run pr-intake-review on this head to re-check them: 2 open items:");
     expect(s.items).toEqual([
       `Q4 (open as of 8382af2, not re-checked on this head): ${Q4} [comment](https://github.com/apache/skywalking-banyandb/pull/1485#discussion_r4625798480)`,
       `Q5 (open as of 8382af2, not re-checked on this head): ${Q5} [comment](https://github.com/apache/skywalking-banyandb/pull/1485#discussion_r4625798492)`,
@@ -90,11 +90,11 @@ describe("the round-1 lines (design §8.4)", () => {
     expect(planReview({ pull: PULL, head: HEAD, nonce: "n", draft: composeDraft(input(r)), round1: r }).open).toBe(1 + 2);
   });
 
-  it("keep the this-head wording when the design review reviewed this head", () => {
+  it("keep the this-head wording when the intake review reviewed this head", () => {
     const same = { ...designSection, heads: [{ ...designSection.heads[0]!, sha: HEAD }], items: designSection.items.map((x) => ({ ...x, history: [{ head: HEAD, status: "open" }] })) };
     const r = round1Status(same, PULL)!;
     const s = round1Section(r, HEAD);
-    expect(s.lead).toBe("Design review at 702b6a2 (this head): 2 open items:");
+    expect(s.lead).toBe("Intake review at 702b6a2 (this head): 2 open items:");
     expect(s.items[0]).toBe(`Q4 (open on this head): ${Q4} [comment](https://github.com/apache/skywalking-banyandb/pull/1485#discussion_r4625798480)`);
     expect(s.items.join("\n")).not.toContain("not re-checked");
   });
@@ -114,11 +114,11 @@ describe("the round-1 lines (design §8.4)", () => {
     const r = round1Status(designSection, PULL, { head: DESIGN, qaJson })!;
     const draft = composeDraft(input(r));
     const md = draftMarkdown(draft);
-    expect(md).toContain(`## Design review (round 1)\nDesign review as of 8382af2; run pr-design-review on this head to re-check them: 2 open items:\n- Q4 (open as of 8382af2, not re-checked on this head): ${Q4}`);
-    expect(md).toContain(`\n- Design review as of 8382af2; run pr-design-review on this head to re-check them: 2 open items:\n  - Q4 (open as of 8382af2, not re-checked on this head): ${Q4}`);
+    expect(md).toContain(`## Intake review (round 1)\nIntake review as of 8382af2; run pr-intake-review on this head to re-check them: 2 open items:\n- Q4 (open as of 8382af2, not re-checked on this head): ${Q4}`);
+    expect(md).toContain(`\n- Intake review as of 8382af2; run pr-intake-review on this head to re-check them: 2 open items:\n  - Q4 (open as of 8382af2, not re-checked on this head): ${Q4}`);
     const review = withReview("# apache/skywalking-banyandb#1485\n", draft);
     const body = planReview({ pull: PULL, head: HEAD, nonce: "n", draft, round1: r }).body;
-    expect(body).toContain(`Design review (round 1):\nDesign review as of 8382af2; run pr-design-review on this head to re-check them: 2 open items:\n- Q4 (open as of 8382af2, not re-checked on this head): ${Q4}`);
+    expect(body).toContain(`Intake review (round 1):\nIntake review as of 8382af2; run pr-intake-review on this head to re-check them: 2 open items:\n- Q4 (open as of 8382af2, not re-checked on this head): ${Q4}`);
     for (const text of [md, review, body, draftJson(draft)]) expect(text).not.toMatch(/(^|\\n|\n)\s*- - /);
   });
 });

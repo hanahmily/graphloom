@@ -1254,7 +1254,7 @@ each graph's `happy`, the full tier every scenario).
   profile names in another repository (a stand-in text for each). A
   rehearsal task names that issue; the plugin's rehearsal entry exports
   `rehearsalRequest(config)` for it.
-- The review graphs' expectations follow the graphs: a pr-design-review
+- The review graphs' expectations follow the graphs: a pr-intake-review
   scenario with open items stops after Round 1 with `posting not enabled`
   (it said `report ready`, from before Round 1 and Publish), and a clean one
   (`design-clean`, `added-other`, `other-corrected`, `incremental-round1`)

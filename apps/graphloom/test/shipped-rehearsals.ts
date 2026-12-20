@@ -4,7 +4,7 @@
 /**
  * The shipped graphs' rehearsal scenarios, each on a task a user could write
  * for it: hello and release on an empty repository, issue-fix on the banyandb
- * profile's fixture module and its issue, pr-design-review and pr-review on the
+ * profile's fixture module and its issue, pr-intake-review and pr-review on the
  * banyandb profile and the pull request their scenarios replay, hub-janitor on
  * its shipped default profile and a task with no `repo:` (it declares
  * `repository: "none"`). Each task runs
@@ -34,7 +34,7 @@ export interface ShippedTask {
   scenarios: string[];
 }
 
-export const SHIPPED_GRAPHS = ["hello", "release", "issue-fix", "pr-design-review", "pr-review", "hub-janitor", "pr-maintain"] as const;
+export const SHIPPED_GRAPHS = ["hello", "release", "issue-fix", "pr-intake-review", "pr-review", "hub-janitor", "pr-maintain"] as const;
 export type ShippedGraph = (typeof SHIPPED_GRAPHS)[number];
 
 /** The environment without GraphLoom or Claude settings, on `home`, with `bins` first on PATH. */

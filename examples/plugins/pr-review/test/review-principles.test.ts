@@ -15,7 +15,7 @@ import { scenarioWith, simulate, assignmentOf, type Simulation } from "./support
 
 const read: PrinciplesRead = { path: PRINCIPLES_PATH, commit: "c".repeat(40), file: "present", text: PRINCIPLES_FILE, truncated: false };
 const SYNC = "pkg/offline/sync.go";
-const base = { pr: { mode: "review" as const, owner: "o", repo: "r", number: 1, head: "a".repeat(40) }, snapshot: { pull: { title: "t", body: "b" }, commits: [] } as never, aspect: "correctness" as const, pass: 1, files: [SYNC, "docs/x.md"], scopeLine: "the whole pull request", groups: [], known: [], feedback: [], reviewDir: "/work/.graphloom/review", source: "design-review" as const };
+const base = { pr: { mode: "review" as const, owner: "o", repo: "r", number: 1, head: "a".repeat(40) }, snapshot: { pull: { title: "t", body: "b" }, commits: [] } as never, aspect: "correctness" as const, pass: 1, files: [SYNC, "docs/x.md"], scopeLine: "the whole pull request", groups: [], known: [], feedback: [], reviewDir: "/work/.graphloom/review", source: "intake-review" as const };
 
 describe("a reviewer's assignment lists the principles that apply to its scope", () => {
   it("gives each one with its statement, the source and what round 1 concluded, and asks for the principle field", () => {
@@ -31,7 +31,7 @@ describe("a reviewer's assignment lists the principles that apply to its scope",
     expect(text).toMatch(/principle \(the id of the design principle/);
   });
 
-  it("says round 1 was not run beside each principle when the design review is not the context (design-pr-review-split §4.2)", () => {
+  it("says round 1 was not run beside each principle when the intake review is not the context (design-pr-review-split §4.2)", () => {
     const principles = principlesContext(read, [{ path: SYNC }]);
     const text = planReviewer({ ...base, source: "prelude", principles }).text;
     expect(text).toContain("- offline-idempotent [round 1: not run]: Offline sync must be safe to repeat");
@@ -137,8 +137,8 @@ describe("the Review stage gives the reviewers the principles", () => {
     expect(sim.jobs.find((j) => j.jobId === "reviewer-correctness")!.knownReferences?.["comments[].principle"]?.ids).toEqual(["", "small-steps", "offline-idempotent"]);
   });
 
-  it("gives N1's verdicts and the checker's beside each principle when the design review is the context", () => {
-    const scenario = scenarioWith("design-review", (s) => {
+  it("gives N1's verdicts and the checker's beside each principle when the intake review is the context", () => {
+    const scenario = scenarioWith("intake-review", (s) => {
       const stub = s.commands!["ledger-prior-nec"]!.stdout!;
       const nec = JSON.parse(stub.slice(stub.indexOf("\n") + 1)) as { answer: { necessity: { principles: unknown[] }; check: { principles: unknown[] } } };
       nec.answer.necessity.principles = [{ id: "small-steps", verdict: "preserves", explanation: "one thing", citations: [] }];

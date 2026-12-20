@@ -142,7 +142,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_ROUTED,
-      statement: "Pull request routing (docs/design-pr-maintain.md §15): read again at Route time, the pull request is open, not a draft, at the head Describe judged and carries no stage label (or only gl:awaiting-author from routing's own CI hold). A documents-only one moved to gl:needs-maintainer; otherwise, with its kind label and its head's check suites and commit statuses all read and settled, red CI moved it to gl:awaiting-author with one comment and green CI to gl:design-review (a feature) or gl:code-review (a fix), each by one guarded graphloom.github/transition-stage-label bound to the head. CI not yet settled records route-waiting and writes nothing; with route.dryRun it records what it would do.",
+      statement: "Pull request routing (docs/design-pr-maintain.md §15): read again at Route time, the pull request is open, not a draft, at the head Describe judged and carries no stage label (or only gl:awaiting-author from routing's own CI hold). A documents-only one moved to gl:needs-maintainer; otherwise, with its kind label and its head's check suites and commit statuses all read and settled, red CI moved it to gl:awaiting-author with one comment and green CI to gl:intake-review (a feature) or gl:code-review (a fix), each by one guarded graphloom.github/transition-stage-label bound to the head. CI not yet settled records route-waiting and writes nothing; with route.dryRun it records what it would do.",
       evidenceSchema: "github-write-v1",
     },
     {

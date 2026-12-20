@@ -119,7 +119,7 @@ function verdictSection(i: HtmlInput, l: VisualLinks): string {
   const n = i.necessity;
   const conclusion = n !== undefined ? effectiveConclusion(n.final) : undefined;
   const principles = n?.final.necessity?.principles ?? [];
-  // No design review is the context of this run (design-pr-review-split §4.2), which is not "pending".
+  // No intake review is the context of this run (design-pr-review-split §4.2), which is not "pending".
   const skipped = n === undefined ? i.qa?.noDesign : undefined;
   const n1 = tile(
     conclusion === undefined ? "grey" : (CONCLUSION_TONE[conclusion] ?? "grey"),
@@ -394,7 +394,7 @@ function questionsSection(i: HtmlInput, l: VisualLinks): string {
   const qa = i.qa;
   const head = `<section class="vis" id="questions"><h2>Questions</h2>`;
   if (qa === undefined) return `${head}${tile("grey", "pending", "the Questions and Answers stages follow the report")}</section>`;
-  if (qa.noDesign !== undefined) return `${head}${tile("grey", "no design review in this run", qa.noDesign.note)}</section>`;
+  if (qa.noDesign !== undefined) return `${head}${tile("grey", "no intake review in this run", qa.noDesign.note)}</section>`;
   const tiles: QuestionTile[] = qa.questions.map((q) => ({ id: q.id, type: q.type, item: q.item, text: q.text, status: q.answer?.status ?? "unanswered" }));
   const { n1, groups } = questionGroups(tiles);
   const one = (q: QuestionTile): string => tile(STATUS_TONE[q.status] ?? "grey", `<strong>${esc(q.id)}</strong><small>${esc(TYPE_ABBREVIATIONS[q.type] ?? q.type.slice(0, 5).toUpperCase())}</small>`, `${q.id} [${q.type}] ${q.status}: ${clip(q.text, 200)}`, appendixAt(l, `q-${q.id}`), " q");

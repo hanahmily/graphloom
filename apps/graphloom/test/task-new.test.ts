@@ -531,7 +531,7 @@ describe("pr-review: graphloom task new, end to end against a fixture remote", (
     expect((await refused(["acme/widgets#7", "--base", "a..b"])).errors.join("\n")).toMatch(/not a branch name/);
   }, 120_000);
 
-  it("--no-report writes the request suffix the validators read (pr-review 1.x); --all-questions is refused, naming pr-design-review", async () => {
+  it("--no-report writes the request suffix the validators read (pr-review 1.x); --all-questions is refused, naming pr-intake-review", async () => {
     const w = await prWorld();
     const r = await run({ graph: "pr-review", args: ["acme/widgets#7", "--no-report"], repo: w.repo.path, out: w.out, profile: "widgets" });
     expect(r.errors).toEqual([]);
@@ -541,34 +541,34 @@ describe("pr-review: graphloom task new, end to end against a fixture remote", (
     expect((await check(taskPath)).problems).toEqual([]);
     const refused = await run({ graph: "pr-review", args: ["acme/widgets#7", "--all-questions"], repo: w.repo.path, out: w.out, profile: "widgets", force: true });
     expect(refused.code).toBe(2);
-    expect(refused.errors.join("\n")).toMatch(/pr-design-review/);
+    expect(refused.errors.join("\n")).toMatch(/pr-intake-review/);
   }, 120_000);
 });
 
-describe("pr-design-review: graphloom task new, end to end against a fixture remote", () => {
+describe("pr-intake-review: graphloom task new, end to end against a fixture remote", () => {
   const profile = { name: "widgets", project: "acme/widgets", environment: { checks: [] } };
 
-  it("writes refs only under refs/graphloom/pr-design-review/ and the task in its own -design directory; the task passes check", async () => {
+  it("writes refs only under refs/graphloom/pr-intake-review/ and the task in its own -design directory; the task passes check", async () => {
     const w = await worldWithMain();
     await mkdir(path.join(w.out, "plugins"), { recursive: true });
-    await symlink(exampleBundle("pr-design-review"), path.join(w.out, "plugins", "pr-design-review"));
+    await symlink(exampleBundle("pr-intake-review"), path.join(w.out, "plugins", "pr-intake-review"));
     await mkdir(path.join(w.out, "profiles"), { recursive: true });
     await writeFile(path.join(w.out, "profiles", "widgets.json"), JSON.stringify(profile));
     const before = (await w.repo.git("for-each-ref", "--format=%(refname)")).split("\n").filter(Boolean);
-    const r = await run({ graph: "pr-design-review", args: ["acme/widgets#7", "--all-questions"], repo: w.repo.path, out: w.out, profile: "widgets" });
+    const r = await run({ graph: "pr-intake-review", args: ["acme/widgets#7", "--all-questions"], repo: w.repo.path, out: w.out, profile: "widgets" });
     expect(r.errors).toEqual([]);
     expect(r.code).toBe(0);
-    const R = "refs/graphloom/pr-design-review/acme/widgets/7";
+    const R = "refs/graphloom/pr-intake-review/acme/widgets/7";
     const added = (await w.repo.git("for-each-ref", "--format=%(refname)")).split("\n").filter((ref) => ref !== "" && !before.includes(ref));
     expect(added.sort()).toEqual([`${R}/base`, `${R}/head`, `${R}/heads/${w.head}`]);
     const taskPath = path.join(w.out, "reviews", "widgets-7-design", "task.yaml");
     const task = await readFile(taskPath, "utf8");
-    expect(task).toContain("graph: pr-design-review");
-    expect(task).toContain(`request: "Design review on acme/widgets#7 at ${w.head}, asking every question."`);
-    expect(r.lines[0]).toBe("plan: design review of acme/widgets#7 against main, asking every question even if the change is judged unnecessary");
+    expect(task).toContain("graph: pr-intake-review");
+    expect(task).toContain(`request: "Intake review on acme/widgets#7 at ${w.head}, asking every question."`);
+    expect(r.lines[0]).toBe("plan: intake review of acme/widgets#7 against main, asking every question even if the change is judged unnecessary");
     expect((await check(taskPath)).problems).toEqual([]);
-    const refused = await run({ graph: "pr-design-review", args: ["acme/widgets#7", "--no-report"], repo: w.repo.path, out: w.out, profile: "widgets", force: true });
-    expect(refused.errors.join("\n")).toMatch(/--no-report is not an option of pr-design-review/);
+    const refused = await run({ graph: "pr-intake-review", args: ["acme/widgets#7", "--no-report"], repo: w.repo.path, out: w.out, profile: "widgets", force: true });
+    expect(refused.errors.join("\n")).toMatch(/--no-report is not an option of pr-intake-review/);
   }, 120_000);
 });
 

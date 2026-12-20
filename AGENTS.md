@@ -59,16 +59,16 @@ binaries and a temporary `HOME`, never the real login; the one live check of
 Claude Code's fork is opt-in (`GRAPHLOOM_LIVE_CLAUDE_FORK=1`).
 
 A pull request is reviewed by two graphs, each its own plugin and its own run, with
-no human in a run and no run starting another. `pr-design-review`
-(`examples/plugins/pr-design-review`, round 1) writes a neutral change report and
+no human in a run and no run starting another. `pr-intake-review`
+(`examples/plugins/pr-intake-review`, round 1) writes a neutral change report and
 asks design-level questions with their answers, the first being whether the change
 is necessary; it needs no Docker, posts its open items as one `COMMENT` review, posts
 nothing when clean, and its clean result names the `graphloom task new pr-review …`
 command, which the `graphloom-run` skill starts only when the user asks
-([design review](docs/design-pr-design-review.md)). `pr-review` 1.x
-(`examples/plugins/pr-review`, round 2) runs alone or after a design review: three
+([intake review](docs/design-pr-intake-review.md)). `pr-review` 1.x
+(`examples/plugins/pr-review`, round 2) runs alone or after an intake review: three
 aspect reviewers with verified findings and deterministic leads, seeded with the
-design review's report, a report-only prelude, or, with `task new pr-review …
+intake review's report, a report-only prelude, or, with `task new pr-review …
 --no-report`, the pull request alone; it always posts one `COMMENT` review whose
 first line is the verdict ([PR-review design](docs/design-pr-review-graph.md)). Both
 share one ledger per pull request, a section per graph. Their one write, the review,
@@ -85,7 +85,7 @@ report, measurements, groundwork, the profile parser, posting a review, the
 source tree copied byte for byte into each plugin's `src/kit/` (design
 [§14](docs/design-pr-review-graph.md#14-the-review-kit)): edit the kit, never
 a copy, then `npm run vendor -w @graphloom/plugin-pr-review`,
-`npm run vendor -w @graphloom/plugin-pr-design-review`,
+`npm run vendor -w @graphloom/plugin-pr-intake-review`,
 `npm run vendor -w @graphloom/plugin-issue-fix` and
 `npm run vendor -w @graphloom/plugin-pr-maintain` and regenerate the four
 manifests; each plugin's `kit-drift.test.ts` fails, naming the file, when they differ.

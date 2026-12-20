@@ -167,10 +167,10 @@ describe("the draft", () => {
     const none = composeDraft(input([record("correctness", [])]));
     expect(none.comments).toEqual([]);
     expect(none.round1).toBeNull();
-    expect(draftMarkdown(none)).toContain("## Design review (round 1)\nRound 1 (the design review) was not run on this pull request; the verdict counts this review's findings only.");
+    expect(draftMarkdown(none)).toContain("## Intake review (round 1)\nRound 1 (the intake review) was not run on this pull request; the verdict counts this review's findings only.");
     const open = composeDraft(input([record("correctness", [])], { round1: { head: "b".repeat(40), open: [{ id: "N1", link: "https://github.com/o/r/pull/7#discussion_r1" }, { id: "Q2" }] } }));
     const md = draftMarkdown(open);
-    expect(md).toContain("Design review as of bbbbbbb; run pr-design-review on this head to re-check them: 2 open items:\n- N1 (open as of bbbbbbb, not re-checked on this head) [comment](https://github.com/o/r/pull/7#discussion_r1)\n- Q2 (open as of bbbbbbb, not re-checked on this head) (not posted)");
+    expect(md).toContain("Intake review as of bbbbbbb; run pr-intake-review on this head to re-check them: 2 open items:\n- N1 (open as of bbbbbbb, not re-checked on this head) [comment](https://github.com/o/r/pull/7#discussion_r1)\n- Q2 (open as of bbbbbbb, not re-checked on this head) (not posted)");
     expect(open.comments).toEqual([]);
     expect(open.recommended).toBe("approve");
   });
@@ -251,11 +251,11 @@ describe("the draft", () => {
     expect(scrub("see .graphloom/review/review.md:3 and `.graphloom/x`")).toBe("see [a review file]:3 and `[a review file]`");
   });
 
-  it("renders the sections of the design: Summary, Design review (round 1), Comments by aspect, Needs your judgment, For the maintainer", () => {
+  it("renders the sections of the design: Summary, Intake review (round 1), Comments by aspect, Needs your judgment, For the maintainer", () => {
     const f1 = finding({ id: "F1", aspect: "security", raisedBy: "security", suggestion: "safe()" });
     const f2 = finding({ id: "F2", startLine: 40, endLine: 40, aspect: "maintainability", raisedBy: "maintainability" });
     const md = draftMarkdown(composeDraft(input([record("correctness", []), record("maintainability", [f2]), record("security", [f1])])));
-    for (const h of ["## Summary", "## Design review (round 1)", "## Comments", "### Security", "### Maintainability", "## Needs your judgment", "## For the maintainer (never posted)"]) expect(md).toContain(h);
+    for (const h of ["## Summary", "## Intake review (round 1)", "## Comments", "### Security", "### Maintainability", "## Needs your judgment", "## For the maintainer (never posted)"]) expect(md).toContain(h);
     expect(md).not.toContain("## Not selected");
     expect(md.indexOf("### Security")).toBeLessThan(md.indexOf("### Maintainability"));
     expect(md).toContain("```suggestion\nsafe()\n```");

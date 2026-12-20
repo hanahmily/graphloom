@@ -75,7 +75,7 @@ describe("Route's decisions", () => {
 
   it("waits, writing nothing, while anything is unsettled or unknown", () => {
     waits([...fresh({ draft: true })], "is a draft");
-    waits([...fresh({ labels: ["gl:design-review"] })], "already carries gl:design-review");
+    waits([...fresh({ labels: ["gl:intake-review"] })], "already carries gl:intake-review");
     waits([...fresh({ labels: ["gl:review-passed"] })], "already carries gl:review-passed");
     waits([...fresh({ labels: ["gl:code-review", "gl:awaiting-author"] })], "more than one stage label");
     waits([...fresh({ labels: ["area/server"] })], "no kind label");
@@ -90,8 +90,8 @@ describe("Route's decisions", () => {
 
   it.each([
     ["a fix with green CI goes to review", ["bug"], "gl:code-review"],
-    ["a feature with green CI goes to design review", ["enhancement"], "gl:design-review"],
-    ["a pull request with both kind labels is a feature", ["bug", "enhancement"], "gl:design-review"],
+    ["a feature with green CI goes to intake review", ["enhancement"], "gl:intake-review"],
+    ["a pull request with both kind labels is a feature", ["bug", "enhancement"], "gl:intake-review"],
   ])("%s", (_name, labels, to) => {
     const step = routing([...fresh({ labels }), ...green], pull({ labels }), live, false);
     expect(step).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/transition-stage-label", input: { from: "", to, expectedHead: HEAD, idempotencyKey: `route-${"a".repeat(12)}-${to.slice(3)}` } } });

@@ -890,7 +890,7 @@ export const removeLabels = defineExecutor<RemoveLabelsInput, JobOutput>({
 });
 
 /** The stage labels (docs/design-pr-triage-loop.md §3): a pull request carries at most one. */
-export const STAGE_LABELS = ["gl:design-review", "gl:code-review", "gl:awaiting-author", "gl:needs-maintainer", "gl:review-passed"] as const;
+export const STAGE_LABELS = ["gl:intake-review", "gl:code-review", "gl:awaiting-author", "gl:needs-maintainer", "gl:review-passed"] as const;
 
 interface TransitionStageLabelInput extends NumberInput {
   from: string;

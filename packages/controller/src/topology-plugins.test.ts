@@ -47,7 +47,7 @@ const pluginsRoot = path.join(repoRoot, "examples/plugins");
 
 /**
  * Each shipped plugin's stage ids, in order: hello's and release's from their
- * manifests; issue-fix, pr-review and pr-design-review describe theirs per
+ * manifests; issue-fix, pr-review and pr-intake-review describe theirs per
  * profile (`definitionFor`), with these ids (issue-fix/src/constants.ts,
  * review-kit/src/constants.ts).
  */
@@ -55,7 +55,7 @@ const SHIPPED: Record<string, string[]> = {
   hello: manifestStages("hello"),
   release: manifestStages("release"),
   "pr-review": ["fetch", "report", "review", "draft", "publish"],
-  "pr-design-review": ["fetch", "report", "answers", "publish"],
+  "pr-intake-review": ["fetch", "report", "answers", "publish"],
 };
 
 /**
@@ -238,7 +238,7 @@ describe("hello on the engine", () => {
 /**
  * A graph that acts like the shipped "first incomplete or open stage"
  * selection (issue-fix/src/graph.ts:332-338, pr-review/src/graph.ts:312,
- * pr-design-review/src/graph.ts:307): work, then validate, the first stage
+ * pr-intake-review/src/graph.ts:307): work, then validate, the first stage
  * whose receipts are missing or whose attempt a reentry opened; `complete`
  * when there is none.
  */

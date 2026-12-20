@@ -376,7 +376,7 @@ describe("a large pull request: only the areas the briefing cites are reviewed",
   }, config);
   const sim = simulate({ scenario, config, request: REVIEW_REQUEST, through: "end", maxSteps: 700 });
 
-  it("is large, with no design review, so its context is the report-only prelude", () => {
+  it("is large, with no intake review, so its context is the report-only prelude", () => {
     expect(recordedContext(sim.evidence)).toMatchObject({ state: "read", value: { source: "prelude" } });
   });
 

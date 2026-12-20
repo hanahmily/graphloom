@@ -278,7 +278,7 @@ describe("the shipped plugins as implicit chains", () => {
     hello: ["write", "review"],
     release: ["bump", "changelog", "review"],
     "pr-review": ["fetch", "report", "review", "draft", "publish"],
-    "pr-design-review": ["fetch", "report", "answers", "publish"],
+    "pr-intake-review": ["fetch", "report", "answers", "publish"],
   };
   /** Plugins that declare their own topology (edges), so they are not implicit chains. */
   const declared: Record<string, string[]> = {

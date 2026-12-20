@@ -3,7 +3,7 @@
 
 /**
  * The draft review (design §8.4, §10; design-pr-review-split §4.5): composed by plugin code from the aspects' records and the
- * verdicts, never by a model. No Q&A item is drafted: round 1 is the design review's (pr-design-review), and the draft lists its
+ * verdicts, never by a model. No Q&A item is drafted: round 1 is the intake review's (pr-intake-review), and the draft lists its
  * open items, or says it was not run. `draft.json` (`pr-review-draft-v2`) is canonical; `draft.md` is its rendering, for whoever wants
  * to read it. The Publish stage (`publish.ts`) posts the draft's comments; nothing here writes to GitHub. The summary is plain text,
  * at most 1,200 characters.
@@ -143,7 +143,7 @@ export interface Draft {
   summary: string;
   /** The context the reviewers started from (design-pr-review-split §4.2). */
   context: { source: ContextSource; head?: string };
-  /** Round 1 on the pull request (§4.5): the design review's open items, or null when round 1 was not run. */
+  /** Round 1 on the pull request (§4.5): the intake review's open items, or null when round 1 was not run. */
   round1: Round1Status | null;
   /** How many leads the maintainability reviewer was given, and how many it raised (§4.3). */
   leads: { given: number; raised: number };
@@ -470,7 +470,7 @@ export function draftMarkdown(d: Draft): string {
     "## Summary",
     d.summary,
     "",
-    "## Design review (round 1)",
+    "## Intake review (round 1)",
     ...round1Lines(d.round1, d.head),
     "",
     "## Comments",

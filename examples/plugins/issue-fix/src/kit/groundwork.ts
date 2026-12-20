@@ -70,7 +70,7 @@ export interface GroundworkOptions {
   base: string;
   /**
    * Whether the per-symbol groundwork runs (default true): the whole-repository searches, the candidate bodies, the similarity of
-   * new symbols and the test map. The design review asks nothing per symbol (design-pr-review-split §3.2), so it reads the symbols,
+   * new symbols and the test map. The intake review asks nothing per symbol (design-pr-review-split §3.2), so it reads the symbols,
    * the dependency inventory and the base export only.
    */
   perSymbol?: boolean;

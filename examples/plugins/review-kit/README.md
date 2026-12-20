@@ -7,8 +7,8 @@ byte-identical copy in its own `src/kit/`, so the copy is inside the plugin's
 manifest digest and a qualified repair in one plugin's run cannot change another
 plugin.
 
-Consumers: `pr-review` (`examples/plugins/pr-review/src/kit/`), `pr-design-review`
-(`examples/plugins/pr-design-review/src/kit/`) and, since issue-fix 0.23.0, `issue-fix`
+Consumers: `pr-review` (`examples/plugins/pr-review/src/kit/`), `pr-intake-review`
+(`examples/plugins/pr-intake-review/src/kit/`) and, since issue-fix 0.23.0, `issue-fix`
 (`examples/plugins/issue-fix/src/kit/`), which reads the shared review profile
 (`projectreview.ts`) and, since 0.24.0, runs the aspects' rule files, the groundwork,
 the static measurements and the leads (`leads.ts`) with it; and, since pr-maintain
@@ -27,7 +27,7 @@ The kit's tools live in `tools/`: `tools/gometrics`, the static Go metrics tool
 
 1. Edit `src/` here, never a plugin's `src/kit/` copy.
 2. Copy it into each consumer: `npm run vendor -w @graphloom/plugin-pr-review`,
-   `npm run vendor -w @graphloom/plugin-pr-design-review`,
+   `npm run vendor -w @graphloom/plugin-pr-intake-review`,
    `npm run vendor -w @graphloom/plugin-issue-fix` and
    `npm run vendor -w @graphloom/plugin-pr-maintain`
    (runs `vendor.mjs`, which replaces the plugin's `src/kit/` and each
@@ -65,10 +65,10 @@ graph's own keys are read.
 
 Where the two graphs differ, the kit takes a parameter: `parseProfile(config,
 graph)` (each graph accepts the other's keys unread and refuses `rounds`; the
-design review reads `comments.designPassedNote`, pr-review the reviewers' harnesses,
+intake review reads `comments.designPassedNote`, pr-review the reviewers' harnesses,
 which default to `claude-code`), `requestedPull(request, profile, graph)`,
 the head marker a post carries (`PostSpec.marker`), `metrics.staticOnly` (set by
-the design review's parser: complexity and nesting only, hotspots by complexity
+the intake review's parser: complexity and nesting only, hotspots by complexity
 then nesting), `groundworkState({ perSymbol, maxSearched })` (pr-review runs the
 searches of its `reuse` leads only up to `limits.maxNewSymbols` new symbols;
 issue-fix also passes `inventory: false` and `baseExport: false`: no dependency

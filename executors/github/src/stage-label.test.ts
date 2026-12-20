@@ -11,7 +11,7 @@ import { startFakeGitHub, type FakeGitHub, type FakePull } from "./testing/fake-
 
 const TOKEN = "ghp_fake_secret_token_value";
 const HEAD = "1".repeat(40);
-const STAGES = ["gl:design-review", "gl:code-review", "gl:awaiting-author", "gl:needs-maintainer", "gl:review-passed"];
+const STAGES = ["gl:intake-review", "gl:code-review", "gl:awaiting-author", "gl:needs-maintainer", "gl:review-passed"];
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -92,7 +92,7 @@ describe("transition-stage-label", () => {
     const server = await fake({ labels: ["bug", "gl:needs-maintainer"] });
     const out = await transition(server, "gl:awaiting-author", "gl:code-review");
     expect(github(out)).toMatchObject({ outcome: "moved", stageLabels: ["gl:needs-maintainer"] });
-    const two = await fake({ labels: ["gl:design-review", "gl:code-review"] });
+    const two = await fake({ labels: ["gl:intake-review", "gl:code-review"] });
     expect(github(await transition(two, "", "gl:awaiting-author"))).toMatchObject({ outcome: "moved" });
     expect(labelsOf(server)).toEqual(["bug", "gl:needs-maintainer"]);
     expect(server.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
@@ -100,9 +100,9 @@ describe("transition-stage-label", () => {
 
   it("creates a stage label the repository lacks, then writes", async () => {
     const server = await fake({ labels: ["bug"] }, ["bug"]);
-    const out = await transition(server, "", "gl:design-review");
+    const out = await transition(server, "", "gl:intake-review");
     expect(github(out)).toMatchObject({ outcome: "updated" });
-    expect(labelsOf(server)).toEqual(["bug", "gl:design-review"]);
+    expect(labelsOf(server)).toEqual(["bug", "gl:intake-review"]);
     expect(server.requests.some((r) => r.method === "POST" && r.path.endsWith("/labels") && !r.path.includes("/issues/"))).toBe(true);
   });
 

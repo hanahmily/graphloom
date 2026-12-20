@@ -146,7 +146,7 @@ describe("the report scenario, end to end through the graph", () => {
     expect(json.schema).toBe("pr-change-report-v1");
     expect(Object.keys(json).sort()).toEqual(["briefing", "cards", "checks", "commits", "facts", "files", "measurements", "mode", "notes", "pull", "removed", "removedParts", "schema", "scope", "sections", "summary"]);
     expect(written.markdown).toMatch(/^# apache\/skywalking-banyandb#7 at 0123456789ab \(base fedcba987654\)\nContents: Briefing · Appendix \(Report · Measurements\)/);
-    expect(written.markdown).toMatch(/\n# Briefing\n[\s\S]*\n## Design review\nNo design review in this run[\s\S]*\n# Appendix\n[\s\S]*\n## Report\n[\s\S]*\n## Measurements\n/);
+    expect(written.markdown).toMatch(/\n# Briefing\n[\s\S]*\n## Intake review\nNo intake review in this run[\s\S]*\n# Appendix\n[\s\S]*\n## Report\n[\s\S]*\n## Measurements\n/);
     expect(written.markdown).not.toMatch(/## Q&A|## Open questions|Pending: N1/);
     expect(written.markdown).not.toMatch(/verdict|severity|request-changes|\bapprove\b/i);
   });
@@ -373,10 +373,10 @@ describe("what makes the run stop before any agent", () => {
     expect(sim.jobs).toEqual([]);
   });
 
-  it("refuses a 0.x \"Report on …\" task (design-pr-review-split §8), naming pr-design-review, before any job", () => {
+  it("refuses a 0.x \"Report on …\" task (design-pr-review-split §8), naming pr-intake-review, before any job", () => {
     const sim = simulate({ request: `Report on apache/skywalking-banyandb#7 at ${REHEARSAL_HEAD}.` });
     expect(stopOf(sim)).toMatchObject({ reason: "incompatible task", retryable: false });
-    expect(stopOf(sim)!.blocker).toMatch(/pr-design-review/);
+    expect(stopOf(sim)!.blocker).toMatch(/pr-intake-review/);
     expect(sim.jobs).toEqual([]);
   });
 

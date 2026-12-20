@@ -253,7 +253,7 @@ back with it ([design](../../../docs/design-issue-fix-graph.md#the-changelog-aft
 ## Shared review profile and medium findings (0.23.0)
 
 A profile may carry `projectReview`, the project's review rules and documents,
-which pr-review and pr-design-review read too: `context` (documents pinned and
+which pr-review and pr-intake-review read too: `context` (documents pinned and
 handed over like `issues.context`, that list first), `designDocs` (globs the code
 reviewer reads from the base), `principles` (the arbiter's principles file, in
 place of `review.principles`; naming both is refused) and `rules` (per aspect,

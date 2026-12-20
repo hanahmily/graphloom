@@ -10,7 +10,7 @@ import type { EvidenceRecord } from "@graphloom/sdk";
 import { afterAll, describe, expect, it } from "vitest";
 import type { Draft, DraftEntry } from "../src/draft.js";
 import { readParts, partCommands } from "../src/kit/parts.js";
-import { commentIds, createInput, findPosted, findingMarker, ledgerPatch, ledgerPublishedCommand, MAX_ITEM_TEXT, planReview, publishFlow, publishPlan, designReviewMarker, reviewMarker, viewerOf, verdictLine, MAX_INLINE_COMMENTS, MAX_REVIEW_BODY, type PublishPlan } from "../src/publish.js";
+import { commentIds, createInput, findPosted, findingMarker, ledgerPatch, ledgerPublishedCommand, MAX_ITEM_TEXT, planReview, publishFlow, publishPlan, intakeReviewMarker, reviewMarker, viewerOf, verdictLine, MAX_INLINE_COMMENTS, MAX_REVIEW_BODY, type PublishPlan } from "../src/publish.js";
 import { analyze, evidencePull } from "../src/kit/analysis.js";
 import { measurementState } from "../src/kit/measurements.js";
 import { REHEARSAL_HEAD } from "../src/rehearsal.js";
@@ -48,7 +48,7 @@ describe("the review the Publish stage posts", () => {
     const passed = plan([]);
     expect(passed).toMatchObject({ verdict: "passed", open: 0, firstLine: "Review passed", comments: [] });
     expect(passed.body).toContain("no open finding.");
-    expect(passed.body).toContain("Round 1 (the design review) was not run on this pull request; the verdict counts this review's findings only.");
+    expect(passed.body).toContain("Round 1 (the intake review) was not run on this pull request; the verdict counts this review's findings only.");
     expect(plan([], { head: HEAD, open: [] }).firstLine).toBe("Review passed");
     expect(plan([], { head: HEAD, open: [{ id: "Q1" }] })).toMatchObject({ verdict: "changes-requested", open: 1, openFindings: 0 });
   });
@@ -118,7 +118,7 @@ describe("the review the Publish stage posts", () => {
     expect(p.body).not.toContain(findingMarker("F8"));
     const comments = [{ id: 1, reviewId: 5, body: p.comments[0]!.body }, { id: 2, reviewId: 5, body: `${findingMarker("F7")} quoted at the start\n\n${findingMarker("F3")}\n` }, { id: 3, reviewId: 5, body: `${findingMarker("F6")} and then nothing at the end` }];
     expect([...commentIds(comments, 5)]).toEqual([["F1", 1], ["F3", 2]]);
-    expect(plan([entry("F1", { body: `${reviewMarker(HEAD, "x")} ${designReviewMarker(HEAD, "x")}` })]).items[0]!.body).not.toMatch(/<!-- graphloom-(design-)?review/);
+    expect(plan([entry("F1", { body: `${reviewMarker(HEAD, "x")} ${intakeReviewMarker(HEAD, "x")}` })]).items[0]!.body).not.toMatch(/<!-- graphloom-(design-)?review/);
   });
 
   it("appends the profile's footer, neutralized", () => {
@@ -135,8 +135,8 @@ describe("the review the Publish stage posts", () => {
     expect(find({ user: "mallory" })).toBeUndefined();
     expect(find({ state: "APPROVED" })).toBeUndefined();
     expect(find({}, "op7")).toBeUndefined();
-    // The design review's post of this head, even with this run's nonce, is never this graph's (design-pr-review-split §5.3).
-    expect(find({ body: `Changes requested: 1 open\n${designReviewMarker(HEAD, NONCE)}\n\nx` })).toBeUndefined();
+    // The intake review's post of this head, even with this run's nonce, is never this graph's (design-pr-review-split §5.3).
+    expect(find({ body: `Changes requested: 1 open\n${intakeReviewMarker(HEAD, NONCE)}\n\nx` })).toBeUndefined();
     expect(find({ body: `Review passed\n\n${reviewMarker(HEAD, NONCE)}` })).toBeUndefined();
   });
 });
@@ -175,7 +175,7 @@ describe("a run posts round 2 once and records it in the review section", () => 
     const body = String(sim.github.creates[0]!.body);
     expect(body.split("\n")[0]).toBe("Changes requested: 1 open");
     expect(body.split("\n")[1]).toBe(reviewMarker(HEAD, nonceOf(sim)));
-    expect(body).toContain("Round 1 (the design review) was not run on this pull request");
+    expect(body).toContain("Round 1 (the intake review) was not run on this pull request");
   });
 
   it("reads the reviews before posting, posts, reads the comments back, then records the ids in the ledger", () => {
@@ -242,9 +242,9 @@ describe("publishing is idempotent across retries and runs: the reviews are read
     expect(publishJobs(sim)).toEqual(["graphloom.github/get-viewer", "graphloom.github/list-pull-reviews", "graphloom.github/list-pull-review-comments", "publish-patch-p1", "ledger-published"]);
   });
 
-  it("posts when the review there is of another head, carries no marker of this graph, or is the design review's", () => {
+  it("posts when the review there is of another head, carries no marker of this graph, or is the intake review's", () => {
     const n = nonceOf(first);
-    const sim = run({ reviews: [marked(n, { commitId: "b".repeat(40), id: 98 }), marked(n, { body: "Looks good to me", id: 97 }), marked(n, { id: 96, body: `Changes requested: 1 open\n${designReviewMarker(HEAD, n)}\n\nround 1`, comments: [] })] });
+    const sim = run({ reviews: [marked(n, { commitId: "b".repeat(40), id: 98 }), marked(n, { body: "Looks good to me", id: 97 }), marked(n, { id: 96, body: `Changes requested: 1 open\n${intakeReviewMarker(HEAD, n)}\n\nround 1`, comments: [] })] });
     expect(sim.github.creates).toHaveLength(1);
     expect([96, 97, 98]).not.toContain(ledgerPatchOf(sim).reviewId);
   });
@@ -312,7 +312,7 @@ describe("the ledger advance that records the published review, against a real r
   const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
   const git = async (cwd: string, ...args: string[]): Promise<string> => (await sh("git", args, { cwd, env })).stdout.trim();
   const TOP = JSON.stringify({ schema: "graphloom-pr-ledger-v2", pull: { owner: "apache", repo: "skywalking-banyandb", number: 7 }, sections: ["design", "review"] });
-  const DESIGN = JSON.stringify({ schema: "pr-design-review-ledger-v1", heads: [{ sha: "a".repeat(40), round1: "clean", open: 0 }], purposes: [], qa: [], items: [] });
+  const DESIGN = JSON.stringify({ schema: "pr-intake-review-ledger-v1", heads: [{ sha: "a".repeat(40), round1: "clean", open: 0 }], purposes: [], qa: [], items: [] });
 
   /** A repository whose ledger ref holds the Draft stage's commit: the v2 ledger.json, a design section, and the review section with this head. */
   async function ledgerRepo(): Promise<{ dir: string; first: string; baselines: { design: string; review: string } }> {
@@ -388,9 +388,9 @@ describe("the ledger advance that records the published review, against a real r
     expect(await git(dir, "rev-parse", REF)).toBe(once);
   });
 
-  it("carries the design section when the design review moved it in between", async () => {
+  it("carries the design section when the intake review moved it in between", async () => {
     const { dir, baselines } = await ledgerRepo();
-    const other = await advance(dir, { "design/ledger.json": JSON.stringify({ schema: "pr-design-review-ledger-v1", heads: [{ sha: "d".repeat(40) }] }) });
+    const other = await advance(dir, { "design/ledger.json": JSON.stringify({ schema: "pr-intake-review-ledger-v1", heads: [{ sha: "d".repeat(40) }] }) });
     expect((await write(dir, patchOf(), baselines)).stdout).toMatch(/^advanced /);
     const now = await git(dir, "rev-parse", REF);
     expect(await git(dir, "rev-parse", `${now}^`)).toBe(other);

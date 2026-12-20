@@ -73,13 +73,13 @@ export function readingOrder(reportJson: string | undefined, files: readonly str
   return [...files.filter((f) => first.has(f)), ...files.filter((f) => !first.has(f))];
 }
 
-/** What the html says of round 1 when the context has no design review: the prelude and `none` (design-pr-review-split §4.1). */
-export const NO_DESIGN_HTML = `${NO_DESIGN_LINE} The verdict of the posted review counts round 1's open items when the design review ran on this pull request.`;
+/** What the html says of round 1 when the context has no intake review: the prelude and `none` (design-pr-review-split §4.1). */
+export const NO_DESIGN_HTML = `${NO_DESIGN_LINE} The verdict of the posted review counts round 1's open items when the intake review ran on this pull request.`;
 
 /** The pages `review.html` and `review-appendix.html` of a context source, with the draft once there is one; undefined for `none`. */
 export function contextPages(json: string | undefined, context: ContextRecord, records: { qaJson: string; necessityJson: string } | undefined, draft?: string): { review: string; appendix: string } | undefined {
   if (json === undefined) return undefined;
-  if (context.source === "design-review") return htmlPagesFrom(json, records?.qaJson, records?.necessityJson, draft);
+  if (context.source === "intake-review") return htmlPagesFrom(json, records?.qaJson, records?.necessityJson, draft);
   return htmlPagesFrom(json, undefined, undefined, draft, { noDesign: NO_DESIGN_HTML });
 }
 
@@ -99,7 +99,7 @@ export function draftWrites(evidence: readonly EvidenceRecord[], analysis: Analy
   }
   const report = contextReport(evidence, pr, analysis, context, m, profile);
   if ("pending" in report) return { state: "pending", reason: report.pending };
-  // review.md as the Report stage wrote it: the prelude's report, or the seed of the design review's report or of no report.
+  // review.md as the Report stage wrote it: the prelude's report, or the seed of the intake review's report or of no report.
   const md = context.source === "prelude" ? recordedReport(evidence) : recordedSeed(evidence);
   if (md.state !== "read") return { state: "pending", reason: "review.md was not written" };
   const markdownBefore = typeof md.value === "string" ? md.value : md.value.markdown;

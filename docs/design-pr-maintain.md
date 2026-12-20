@@ -405,7 +405,7 @@ The paths without an agent are the end-to-end tests'.
 ## 12. Shared code
 
 Following AGENTS.md's vendor procedure, these moved into the review kit
-(`examples/plugins/review-kit/src`). issue-fix, pr-review and pr-design-review
+(`examples/plugins/review-kit/src`). issue-fix, pr-review and pr-intake-review
 vendor them too:
 
 - `fixprofile.ts` and `fixconstants.ts`: issue-fix's profile parser, unchanged.
@@ -903,6 +903,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
 | 0.8.4 (built) | The stage label `gl:review-ready` is renamed `gl:code-review` (executor-github 0.11.1), parallel to `gl:design-review`: the stage whose graph runs next. Nothing had written the old label yet (Route is still dry-run) |
+| 0.8.9 (built) | The stage label `gl:design-review` is renamed `gl:intake-review` (executor-github 0.11.2), with its graph `pr-design-review` → `pr-intake-review`. Route is still dry-run, so nothing had written the old label |
 | 0.8.8 (built) | Review kit change only (the profile key `kind`); behavior unchanged |
 | 0.8.7 (built) | Review kit change only (the profile's distinctness rules); behavior unchanged |
 | 0.8.6 (built) | Review kit change only (the profile's `checkers` flags); behavior unchanged |
@@ -1172,7 +1173,7 @@ behind pull request (Integrate, Update and Hold come first), for one the maintai
    - documents-only: `gl:needs-maintainer`, with no CI read (a design document needs the
      maintainer, not a review graph);
    - otherwise a kind label from the profile's `routing` is needed (none: not routed); with
-     CI **green**: `gl:design-review` for a feature, `gl:code-review` for a fix (both kind
+     CI **green**: `gl:intake-review` for a feature, `gl:code-review` for a fix (both kind
      labels: feature wins); with CI **red**: `gl:awaiting-author` and one comment; CI
      **pending**: not routed, nothing written.
 4. The write is one `graphloom.github/transition-stage-label` call, bound to the head.

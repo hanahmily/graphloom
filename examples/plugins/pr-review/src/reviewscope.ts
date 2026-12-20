@@ -42,7 +42,7 @@ export interface ScopeChoice {
  * the files of the areas the briefing's "What you need to check" entries for risks, behavior and compatibility cite (their
  * cites name files, and each file is in one area). A briefing that cites no area leaves nothing to narrow the scope by, so every readable area is reviewed (the generated
  * files never are); the scope's source says so. The briefing is the context source's (design-pr-review-split §4.2): this run's
- * prelude, or the design review's with its cites mapped to this head (a cite whose file left the pull request dropped); with no
+ * prelude, or the intake review's with its cites mapped to this head (a cite whose file left the pull request dropped); with no
  * report (`none`) there is none, and every readable area is reviewed.
  */
 export function chooseScope(i: { mode: ReviewMode; files: readonly PullFile[]; partition?: Partition | undefined; check: Record<"risks" | "behavior" | "compatibility", readonly Bullet[]> }): ScopeChoice {

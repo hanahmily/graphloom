@@ -69,7 +69,7 @@ export interface Limits {
 export interface MetricsConfig {
   /** Generated-file globs, skipped by the metrics tools. */
   generated: string[];
-  /** Only the static tools run (the design review, design-pr-review-split §3.4): complexity and nesting, no coverage, CRAP or mutation. Set by the parser, never by a profile. */
+  /** Only the static tools run (the intake review, design-pr-review-split §3.4): complexity and nesting, no coverage, CRAP or mutation. Set by the parser, never by a profile. */
   staticOnly?: true;
   /** Run the PR's tests for coverage (default true). */
   coverage: boolean;
@@ -150,7 +150,7 @@ export const ROLES: readonly Role[] = [
   ...ASPECTS.map(reviewerRole), ...ASPECTS.map(verifierRole),
 ];
 
-/** The roles only the design review runs (design-pr-review-split §7.2): `pr-review` accepts their `harnesses` entries unread. */
+/** The roles only the intake review runs (design-pr-review-split §7.2): `pr-review` accepts their `harnesses` entries unread. */
 export const DESIGN_ROLES: readonly Role[] = ["questioner", "answerer", "batch-answerer", "answer-checker"];
 /** The roles `pr-review` runs: the report-only prelude's, and each aspect's reviewer and verifier. */
 export const REVIEW_ROLES: readonly Role[] = ROLES.filter((r) => !DESIGN_ROLES.includes(r));
@@ -252,7 +252,7 @@ export interface Profile {
   /** The model and effort a role names, for the roles that name one. */
   roleSettings: Partial<Record<Role, RoleSettings>>;
   /**
-   * Whether the design review's checkers run: `harnesses.report-checker` and `harnesses.answer-checker` are optional there, and an
+   * Whether the intake review's checkers run: `harnesses.report-checker` and `harnesses.answer-checker` are optional there, and an
    * absent one means no check (the report's claims and the answers stand unchecked, and are said to). `pr-review` always has both.
    */
   checkers: { report: boolean; answer: boolean };
@@ -262,16 +262,16 @@ export interface Profile {
   agentTimeoutMs?: number;
   /** The review layer's settings (design §8.1). */
   review: ReviewConfig;
-  /** The comment settings (design-pr-review-split §7.2): the footer both graphs append, and the design review's `designPassedNote`. */
+  /** The comment settings (design-pr-review-split §7.2): the footer both graphs append, and the intake review's `designPassedNote`. */
   comments: CommentsConfig;
-  /** The design review's loop settings (`loop`, docs/design-pr-triage-loop.md §2), and whether a finished run moves the stage label (`stageLabels`). */
+  /** The intake review's loop settings (`loop`, docs/design-pr-triage-loop.md §2), and whether a finished run moves the stage label (`stageLabels`). */
   loop?: ReviewLoop;
   stageLabels: StageLabelsConfig;
-  /** The design review's kind labels (prkind.ts): which question set a pull request gets. */
+  /** The intake review's kind labels (prkind.ts): which question set a pull request gets. */
   kind: PrKindConfig;
   /**
    * The shared review profile as the profile states it (projectreview.ts). Its documents are also in `context` and, for the
-   * design review, `questions.designDocs`; its principles are `questions.principles`; its rules are in `review.rules`.
+   * intake review, `questions.designDocs`; its principles are `questions.principles`; its rules are in `review.rules`.
    */
   projectReview: ProjectReview;
 }
@@ -336,26 +336,26 @@ export class ProfileError extends Error {
 
 /**
  * Which graph a profile is parsed for (design-pr-review-split §7.2). One operator profile may serve both review graphs: the
- * design review's parser accepts the keys only `pr-review` reads, without reading or checking them, and refuses any key neither
- * reads. `pr-review` is round 2 (1.x): it accepts the design review's keys unread the same way.
+ * intake review's parser accepts the keys only `pr-review` reads, without reading or checking them, and refuses any key neither
+ * reads. `pr-review` is round 2 (1.x): it accepts the intake review's keys unread the same way.
  */
-export type ProfileGraph = "pr-review" | "pr-design-review";
+export type ProfileGraph = "pr-review" | "pr-intake-review";
 
-/** What the design review's `comments` holds (design-pr-review-split §3.7, §7.2). */
+/** What the intake review's `comments` holds (design-pr-review-split §3.7, §7.2). */
 export interface CommentsConfig {
   /** A paragraph appended to every review the graph posts. */
   footer?: string;
-  /** A clean round 1 posts one COMMENT review saying the design review passed (default false: a clean round 1 posts nothing). */
+  /** A clean round 1 posts one COMMENT review saying the intake review passed (default false: a clean round 1 posts nothing). */
   designPassedNote: boolean;
 }
 
-/** The `comments` keys only `pr-review` reads, which the design review accepts unread. */
+/** The `comments` keys only `pr-review` reads, which the intake review accepts unread. */
 const REVIEW_COMMENT_KEYS: readonly string[] = ["minSeverity", "nits", "maxComments", "suggestions"];
 const MAX_FOOTER_CHARS = 1_000;
-/** The top-level keys only `pr-review` reads, which the design review accepts unread. */
+/** The top-level keys only `pr-review` reads, which the intake review accepts unread. */
 const REVIEW_ONLY_KEYS: readonly string[] = ["review", "rules", "checks"];
 /** What both graphs say of `rounds`, which neither reads after the split (design-pr-review-split §7.2, §8). */
-const ROUNDS_GONE = "rounds is gone: a run of pr-design-review is round 1 (the design review) and a run of pr-review is round 2 (the PR review); drop rounds and run the graph you want (review-only meant: run pr-review)";
+const ROUNDS_GONE = "rounds is gone: a run of pr-intake-review is round 1 (the intake review) and a run of pr-review is round 2 (the PR review); drop rounds and run the graph you want (review-only meant: run pr-review)";
 
 /** `comments` as a graph reads it: `comments.questions` is refused by both, the other graph's keys are accepted unread. */
 function checkComments(raw: unknown, graph: ProfileGraph): CommentsConfig {
@@ -371,14 +371,14 @@ function checkComments(raw: unknown, graph: ProfileGraph): CommentsConfig {
 }
 
 /**
- * `pr-review`'s `comments`: the footer is read; `designPassedNote` is the design review's, accepted unread; `questions` is refused (no
+ * `pr-review`'s `comments`: the footer is read; `designPassedNote` is the intake review's, accepted unread; `questions` is refused (no
  * Q&A item is drafted); `minSeverity`, `nits`, `maxComments` and `suggestions` belong to a later version and are refused with that reason.
  */
 function checkReviewComments(raw: unknown): CommentsConfig {
   if (raw === undefined) return { designPassedNote: false };
   need(isObject(raw), "comments must be an object");
   const c = raw as Record<string, unknown>;
-  need(c.questions === undefined, "comments.questions is not a field: no Q&A item is drafted (the design review, pr-design-review, posts round 1's items)");
+  need(c.questions === undefined, "comments.questions is not a field: no Q&A item is drafted (the intake review, pr-intake-review, posts round 1's items)");
   for (const key of REVIEW_COMMENT_KEYS) need(c[key] === undefined, `comments.${key} is not supported in this version of pr-review`);
   onlyKeys(c, "comments", ["footer", "designPassedNote"]);
   need(c.footer === undefined || (isString(c.footer) && (c.footer as string).length <= MAX_FOOTER_CHARS && !(c.footer as string).includes("<!--")), `comments.footer must be text of at most ${MAX_FOOTER_CHARS} characters, with no HTML comment`);
@@ -709,7 +709,7 @@ function checkSupervisor(raw: unknown): SupervisorPreference {
 
 function checkRoles(raw: unknown, graph: ProfileGraph = "pr-review"): { roles: Record<Role, string>; settings: Partial<Record<Role, RoleSettings>>; checkers: { report: boolean; answer: boolean } } {
   need(raw === undefined || isObject(raw), "harnesses must be an object");
-  // Each graph accepts the other's roles unread (design-pr-review-split §7.2): the design review has no reviewer or verifier, and
+  // Each graph accepts the other's roles unread (design-pr-review-split §7.2): the intake review has no reviewer or verifier, and
   // pr-review no questioner or answerer. Those roles keep the defaults below and take part in no check.
   const unread = new Set<string>(graph === "pr-review" ? DESIGN_ROLES : ROLES.filter((r) => r.startsWith("reviewer-") || r.startsWith("verifier-")));
   const h = Object.fromEntries(Object.entries((raw ?? {}) as Record<string, unknown>).filter(([k]) => !unread.has(k)));
@@ -751,16 +751,16 @@ function checkRoles(raw: unknown, graph: ProfileGraph = "pr-review"): { roles: R
     if (h[v] === undefined) roles[v] = VERIFIER_PREFERENCE[a].find((x) => x !== roles[reviewerRole(a)])!;
   }
   // The maintainer opens the answerer's session (design §13.1), and a Pi session has no interactive restore.
-  if (graph === "pr-design-review") {
+  if (graph === "pr-intake-review") {
     need(roles.answerer !== "pi", 'harnesses.answerer must be claude-code or codex: a Pi session cannot be opened by the maintainer, so the review layer could not continue from it');
   }
-  // The design review's two checkers are optional: absent, nothing is checked and no distinctness is owed.
-  const checkers = graph === "pr-design-review" ? { report: h["report-checker"] !== undefined, answer: h["answer-checker"] !== undefined } : { report: true, answer: true };
+  // The intake review's two checkers are optional: absent, nothing is checked and no distinctness is owed.
+  const checkers = graph === "pr-intake-review" ? { report: h["report-checker"] !== undefined, answer: h["answer-checker"] !== undefined } : { report: true, answer: true };
   for (const [checked, author] of DISTINCT_PAIRS) {
     if (unread.has(checked) || unread.has(author)) continue;
-    // The questioner and the batch-answerer are gone from the design review (0.5.0, 0.6.0): a profile that names them keeps working, unread.
-    if (graph === "pr-design-review" && (["questioner", "batch-answerer"] as Role[]).some((r) => r === checked || r === author)) continue;
-    if (graph === "pr-design-review" && ((checked === "report-checker" && !checkers.report) || (checked === "answer-checker" && !checkers.answer))) continue;
+    // The questioner and the batch-answerer are gone from the intake review (0.5.0, 0.6.0): a profile that names them keeps working, unread.
+    if (graph === "pr-intake-review" && (["questioner", "batch-answerer"] as Role[]).some((r) => r === checked || r === author)) continue;
+    if (graph === "pr-intake-review" && ((checked === "report-checker" && !checkers.report) || (checked === "answer-checker" && !checkers.answer))) continue;
     need(roles[checked] !== roles[author], `harnesses.${checked} must differ from harnesses.${author} (both are ${roles[checked]}): an artifact is checked on a harness other than its author's`);
   }
   return { roles, settings, checkers };
@@ -824,7 +824,7 @@ export function parseProfile(config: unknown, graph: ProfileGraph = "pr-review")
 const without = (o: unknown, drop: readonly string[]): unknown => (isObject(o) ? Object.fromEntries(Object.entries(o).filter(([k]) => !drop.includes(k))) : o);
 
 function parseFor(config: unknown, graph: ProfileGraph): Profile {
-  const design = graph === "pr-design-review";
+  const design = graph === "pr-intake-review";
   if (config === undefined) throw new ProfileError("the task names no profile: set config: to a profile JSON file in the task file");
   need(isObject(config), "the config must be a JSON object");
   // A profile set gives each graph its own entry, with the set's shared review profile.
@@ -853,7 +853,7 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
     need(isObject(p.questions), "questions must be an object");
     const q = p.questions as Record<string, unknown>;
     onlyKeys(q, "questions", ["excludeRoots", "similarity", "maxCandidates", "designDocs", "principles", "incremental"]);
-    // questions.designDocs and questions.incremental are the design review's: pr-review accepts them unread.
+    // questions.designDocs and questions.incremental are the intake review's: pr-review accepts them unread.
     need(!design || q.incremental === undefined || typeof q.incremental === "boolean", "questions.incremental must be true or false");
     need(q.excludeRoots === undefined || isStrings(q.excludeRoots), "questions.excludeRoots must be a list of paths");
     // They travel in one argument of each search command, which a command allows 4,096 characters.
@@ -874,7 +874,7 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
     }
     questions = { excludeRoots: (q.excludeRoots as string[] | undefined) ?? [], similarity: design ? 0.5 : ((q.similarity as number | undefined) ?? 0.5), maxCandidates: design ? 5 : ((q.maxCandidates as number | undefined) ?? 5), designDocs: design ? ((q.designDocs as string[] | undefined) ?? []) : [], incremental: design ? ((q.incremental as boolean | undefined) ?? true) : true, ...(principles !== undefined ? { principles } : {}) };
   }
-  // The design review measures statically only (design-pr-review-split §3.4): coverage, mutation and the sandbox are pr-review keys, accepted unread.
+  // The intake review measures statically only (design-pr-review-split §3.4): coverage, mutation and the sandbox are pr-review keys, accepted unread.
   const metrics: MetricsConfig = design ? { ...checkMetrics(without(p.metrics, ["coverage", "mutation", "sandbox"]), { generated: [], coverage: false, mutation: { enabled: false }, files: {} }), coverage: false, mutation: { enabled: false }, staticOnly: true } : checkMetrics(p.metrics, { generated: [], coverage: true, mutation: { enabled: true }, files: {} });
   const shared = parseProjectReview(p.projectReview);
   // The shared section's documents join the graph's own; its principles file stands for questions.principles, never beside it.
@@ -884,7 +884,7 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
   need(p.privateRepos === undefined || (isStrings(p.privateRepos) && (p.privateRepos as string[]).every((r) => REPO_NAME.test(r))), 'privateRepos must be a list of "owner/name"');
   const { roles, settings: roleSettings, checkers } = checkRoles(p.harnesses, graph);
   const own = checkReview(design ? undefined : p.review);
-  // The design review accepts the rules unread, as it does review.aspects.
+  // The intake review accepts the rules unread, as it does review.aspects.
   const review: ReviewConfig = design ? own : { ...own, rules: mergeRules(shared.rules, own.rules) };
   const comments = checkComments(p.comments, graph);
   const loopParsed = parseReviewLoop(p.loop);

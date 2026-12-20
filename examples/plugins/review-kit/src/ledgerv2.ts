@@ -13,7 +13,7 @@ import { isObject } from "./evidence.js";
 
 export const LEDGER_V1 = "graphloom-pr-ledger-v1";
 export const LEDGER_V2 = "graphloom-pr-ledger-v2";
-export const DESIGN_SCHEMA = "pr-design-review-ledger-v1";
+export const DESIGN_SCHEMA = "pr-intake-review-ledger-v1";
 export const REVIEW_SCHEMA = "pr-review-ledger-v1";
 export const SECTIONS = ["design", "review"] as const;
 export type Section = (typeof SECTIONS)[number];
@@ -51,7 +51,7 @@ export const reviewMarkdown = (pull: Pull): string =>
 
 /** The design section's `ledger.md` as a migration leaves it (the next design write replaces it with its own). */
 export const migratedDesignMarkdown = (pull: Pull): string =>
-  [`# ${pull.owner}/${pull.repo}#${pull.number}: the design review`, "", `Migrated from a ${LEDGER_V1} ledger. The files beside this one are the latest report.json, qa.json and necessity.json.`, ""].join("\n");
+  [`# ${pull.owner}/${pull.repo}#${pull.number}: the intake review`, "", `Migrated from a ${LEDGER_V1} ledger. The files beside this one are the latest report.json, qa.json and necessity.json.`, ""].join("\n");
 
 /** A high-level `existing-reuse-common` key (`existing-reuse-common|item|<path>`) as v2 keys it (`existing-feature|item|<path>`); any other key is unchanged. */
 export const featureKey = (key: string): string => (key.startsWith(`${REUSE}|item|`) ? `${FEATURE_TYPE}${key.slice(REUSE.length)}` : key);
@@ -79,7 +79,7 @@ const openAt = (items: readonly Doc[], sha: string): number => items.filter((f) 
  * A v1 `ledger.json` (whole, or the registry Fetch extracts from it) as the two v2 sections (§5.4), field by field:
  *
  * - every head goes to `design.heads` (`round1` `issues` becomes `items`, `skipped` becomes `clean` with a note); a reviewed head
- *   also goes to `review.heads`, with its review id, verdict and open count, and its context (`design-review` at the head, or
+ *   also goes to `review.heads`, with its review id, verdict and open count, and its context (`intake-review` at the head, or
  *   `prelude` when round 1 was skipped); a round-1 post keeps its review id in `design`;
  * - `qa` and `purposes` go to `design`, a high-level `existing-reuse-common` key rewritten to `existing-feature`;
  * - posted items with an `N1` or `Q<n>` id go to `design.items` (an open one whose question round 1 no longer asks is closed as
@@ -122,7 +122,7 @@ export function migrateV1(v1: unknown): { design: Doc; review: Doc | undefined }
       reviewHeads.push({
         sha,
         ...(h.base !== undefined ? { base: h.base } : {}),
-        context: skipped ? { source: "prelude" } : { source: "design-review", head: sha },
+        context: skipped ? { source: "prelude" } : { source: "intake-review", head: sha },
         round1: skipped ? null : { head: sha, open },
         ...(h.reviewId !== undefined ? { reviewId: h.reviewId } : {}),
         ...(h.reviewUrl !== undefined ? { reviewUrl: h.reviewUrl } : {}),

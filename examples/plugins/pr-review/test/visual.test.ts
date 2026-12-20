@@ -184,21 +184,21 @@ describe("review.html of a large-mode run", () => {
     for (const d of dots) expect(d[1]).toMatch(/CRAP .*complexity .*— .+:\d+$/);
   });
 
-  it("says in the question grid that there is no design review in this run", () => {
+  it("says in the question grid that there is no intake review in this run", () => {
     const grid = html.slice(html.indexOf("<h2>Questions</h2>"));
-    expect(grid).toContain("no design review in this run");
+    expect(grid).toContain("no intake review in this run");
     expect(grid).not.toMatch(/href="review-appendix.html#q-Q/);
   });
 });
 
-describe("the question grid of a run whose context is the design review", () => {
-  const sim = simulate({ scenarioName: "design-review" });
+describe("the question grid of a run whose context is the intake review", () => {
+  const sim = simulate({ scenarioName: "intake-review" });
   const final = readParts(sim.evidence, PART_BASE.finalHtml, REVIEW_HTML);
   const finalAppendix = readParts(sim.evidence, PART_BASE.finalAppendix, REVIEW_APPENDIX_HTML);
   if (final.state !== "read" || finalAppendix.state !== "read") throw new Error("the pages were not written");
   const html = final.value;
 
-  it("shows every question of the design review as a tile that links to its anchor in the appendix, grouped by high-level change", () => {
+  it("shows every question of the intake review as a tile that links to its anchor in the appendix, grouped by high-level change", () => {
     const grid = html.slice(html.indexOf("<h2>Questions</h2>"));
     const tiles = [...grid.matchAll(/<a class="tile (ok|warn|bad|grey) (?:big|q)" href="review-appendix.html#q-([A-Za-z0-9]+)" title="([^"]*)">/g)];
     expect(tiles.map((t) => t[2])).toEqual(["Q1"]);

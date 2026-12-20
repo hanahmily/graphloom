@@ -48,7 +48,7 @@ describe("prepareTask", () => {
     expect(withBranch.steps[1]).toMatchObject({ refspec: "refs/heads/develop" });
   });
 
-  it("writes --no-report into the request as \", without a report\" (design-pr-review-split 7.1), validates, and refuses --all-questions naming pr-design-review", () => {
+  it("writes --no-report into the request as \", without a report\" (design-pr-review-split 7.1), validates, and refuses --all-questions naming pr-intake-review", () => {
     const plan = prepareTask(input(["apache/skywalking-banyandb#7", "--no-report"])) as { summary: string; steps: Array<Record<string, unknown>> };
     expect(plan.steps[5]).toMatchObject({ fields: { request: "Review on apache/skywalking-banyandb#7 at ${headSha}, without a report." } });
     expect(plan.summary).toBe("review of apache/skywalking-banyandb#7 against main, without a report (no report-only prelude)");
@@ -58,7 +58,7 @@ describe("prepareTask", () => {
     const plain = prepareTask(input(["apache/skywalking-banyandb#7"])) as { steps: Array<Record<string, unknown>> };
     expect(plain.steps[5]).toMatchObject({ fields: { request: "Review on apache/skywalking-banyandb#7 at ${headSha}." } });
     const refused = (prepareTask(input(["apache/skywalking-banyandb#7", "--all-questions"])) as { refused: string }).refused;
-    expect(refused).toContain("pr-design-review");
+    expect(refused).toContain("pr-intake-review");
   });
 
   it("matches a remote's URL literally: a dot in the repository name is not a wildcard", () => {

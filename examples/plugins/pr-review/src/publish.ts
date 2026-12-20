@@ -7,10 +7,10 @@
  * never `APPROVE` or `REQUEST_CHANGES`; its body's first line is the verdict (`Review passed`, or `Changes requested: <n> open`),
  * its second the head marker `<!-- graphloom-review: <head> <nonce> -->`, and the idempotency key is `review-<head12>`. It carries
  * round 2's postable findings (the draft's comments), each ending with its `<!-- graphloom-finding: F3 -->` marker, inline when
- * anchored and the rest in the body; a "Design review (round 1)" section lists round 1's open items with links to their comments, or
+ * anchored and the rest in the body; a "Intake review (round 1)" section lists round 1's open items with links to their comments, or
  * says round 1 was not run. Nothing of round 1 is posted again. The verdict counts the open `F` findings, earlier ones included, and
  * the open round-1 items listed. The post itself (the reconcile before posting, the read-back of the comment ids) is the review
- * kit's (`kit/post.ts`); a review of this head that carries `graphloom-design-review` is never this graph's.
+ * kit's (`kit/post.ts`); a review of this head that carries `graphloom-intake-review` is never this graph's.
  *
  * The posted review's id, its comments' ids, this head's context source and the round-1 head it counted are recorded in the ledger's
  * `review` section only, advanced from this run's Draft write (`ledger-published`). That write recorded every finding of the draft
@@ -43,7 +43,7 @@ import { findingMarker, findPostedBy, markedBody, MAX_INLINE_COMMENTS, MAX_REVIE
 
 export const PUBLISH_SCHEMA = "pr-review-publish-v2";
 export { publishBaselines } from "./kit/ledger.js";
-export { commentIds, designReviewMarker, findingMarker, markedBody, MAX_COMMENT_READS, MAX_CREATE_ATTEMPTS, MAX_INLINE_COMMENTS, MAX_REVIEW_BODY, neutralize, reviewMarker, unmarkedText, verdictLine, viewerOf, COMMENTS_READ, REVIEWS_READ, type Posted } from "./kit/post.js";
+export { commentIds, intakeReviewMarker, findingMarker, markedBody, MAX_COMMENT_READS, MAX_CREATE_ATTEMPTS, MAX_INLINE_COMMENTS, MAX_REVIEW_BODY, neutralize, reviewMarker, unmarkedText, verdictLine, viewerOf, COMMENTS_READ, REVIEWS_READ, type Posted } from "./kit/post.js";
 export { commentLink } from "./context.js";
 /** The longest text one posted item keeps, far below the 65,536 characters GitHub accepts in a comment. */
 export const MAX_ITEM_TEXT = 12_000;
@@ -223,7 +223,7 @@ export function planReview(i: {
   const sections = [
     `${firstLine}\n${reviewMarker(i.head, i.nonce)}`,
     round2Line,
-    ["Design review (round 1):", ...round1Lines(i.round1, i.head).map(neutralize)].join("\n"),
+    ["Intake review (round 1):", ...round1Lines(i.round1, i.head).map(neutralize)].join("\n"),
     ...(priors.length > 0 ? [priorSection(priors, i.head)] : []),
     ...(inline > 0 ? [`${inline} item${inline === 1 ? " is" : "s are"} commented on the diff.`] : []),
   ];
@@ -482,7 +482,7 @@ function threadOutdated(threads: readonly unknown[], commentId: number | null | 
 /**
  * What became of each finding an earlier head posted, from the aspects' records (judged by the sweep, or settled). A finding still open
  * is posted again only when its old thread is outdated on GitHub and its anchor was found again on this head. Round 1's items are the
- * design review's: never re-checked or posted here.
+ * intake review's: never re-checked or posted here.
  */
 export function priorLines(registry: PriorRegistry, pull: Pick<PullRequest, "owner" | "repo" | "number">, records: readonly AspectRecord[], files: readonly PullFile[], threads: readonly unknown[]): PriorLine[] {
   const out: PriorLine[] = [];

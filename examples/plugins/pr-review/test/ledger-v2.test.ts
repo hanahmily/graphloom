@@ -116,7 +116,7 @@ describe("migrating a v1 ledger (design-pr-review-split §5.4), field by field",
     ]);
     expect(m.review!.schema).toBe(REVIEW_SCHEMA);
     expect(m.review!.heads).toEqual([
-      { sha: H1, base: B, context: { source: "design-review", head: H1 }, round1: { head: H1, open: 0 }, reviewId: 7001, reviewUrl: url(7001), verdict: "changes-requested", open: 1, leads: { given: 0, raised: 0 } },
+      { sha: H1, base: B, context: { source: "intake-review", head: H1 }, round1: { head: H1, open: 0 }, reviewId: 7001, reviewUrl: url(7001), verdict: "changes-requested", open: 1, leads: { given: 0, raised: 0 } },
       { sha: H3, base: B, context: { source: "prelude" }, round1: null, reviewId: 7003, reviewUrl: url(7003), verdict: "changes-requested", open: 12, leads: { given: 0, raised: 0 } },
     ]);
   });
@@ -146,7 +146,7 @@ describe("migrating a v1 ledger (design-pr-review-split §5.4), field by field",
     for (const v1 of [OLD21, { ...OLD21, findings: [{ ...OLD21.findings[0]!, body: undefined }] }]) {
       const o = migrateV1(v1);
       expect(o.design).toEqual({ schema: DESIGN_SCHEMA, heads: [{ sha: hex("a") }], purposes: [], qa: [], items: [] });
-      expect(o.review).toEqual({ schema: REVIEW_SCHEMA, heads: [{ sha: hex("a"), context: { source: "design-review", head: hex("a") }, round1: { head: hex("a"), open: 0 }, leads: { given: 0, raised: 0 } }], findings: v1.findings });
+      expect(o.review).toEqual({ schema: REVIEW_SCHEMA, heads: [{ sha: hex("a"), context: { source: "intake-review", head: hex("a") }, round1: { head: hex("a"), open: 0 }, leads: { given: 0, raised: 0 } }], findings: v1.findings });
     }
   });
 
@@ -269,7 +269,7 @@ describe("writing the review section, against a real repository (design-pr-revie
     expect(w.baseline).toBe(trees.review);
   });
 
-  it("carries the design section when the design review advanced it between Fetch and the write, and never changes the top-level ledger.json", async () => {
+  it("carries the design section when the intake review advanced it between Fetch and the write, and never changes the top-level ledger.json", async () => {
     const repo = await repoOf();
     await v2Ledger(repo.dir, { design: DESIGN, review: REVIEW });
     const { commands } = await draftWrite(repo);
@@ -308,7 +308,7 @@ describe("writing the review section, against a real repository (design-pr-revie
     const fetchedReview = await repo.git("rev-parse", `${LEDGER_REF}:review`);
     const { commands } = await draftWrite(repo);
     const first = parseSectionRecord((await run(repo, commands)).stdout)!;
-    // The design review advances its section between this run's two writes.
+    // The intake review advances its section between this run's two writes.
     const other = await commitLedger(repo.dir, { ...(await ledgerFiles(repo.dir)), "design/ledger.json": JSON.stringify({ ...DESIGN, heads: [{ sha: H2 }] }) });
     const draft = { comments: [], summary: "", context: { source: "prelude" }, leads: { given: 2, raised: 0 } } as unknown as Draft;
     const plan = planReview({ pull: PR, head: PR.head, nonce: "n", draft, round1: null });
@@ -329,7 +329,7 @@ describe("writing the review section, against a real repository (design-pr-revie
     expect(err.stderr).toContain("its review section");
   });
 
-  /** A `git` on PATH that moves the ledger ref before the first `n` update-refs a write makes (the design review winning the race), then runs git. */
+  /** A `git` on PATH that moves the ledger ref before the first `n` update-refs a write makes (the intake review winning the race), then runs git. */
   async function racingGit(repo: LedgerRepo, n: number): Promise<Record<string, string>> {
     const bin = path.join(repo.dir, ".git", "racing-bin");
     await mkdir(bin, { recursive: true });

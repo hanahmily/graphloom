@@ -5,7 +5,7 @@
  * The context source of round 2 (design-pr-review-split §4.2): what the reviewers start from. Plugin code decides it, from what
  * Fetch recorded and the task's pinned request, and the first that applies is taken:
  *
- * 1. `design-review`: the ledger's `design` section holds the report of a design head D (`report.json`, `qa.json`, `necessity.json`
+ * 1. `intake-review`: the ledger's `design` section holds the report of a design head D (`report.json`, `qa.json`, `necessity.json`
  *    of the latest design head), of one mode with this head; when D is another head, the delta from D to this head is usable by the
  *    rules of design §9.2 items 2 and 3 (D's commit and base are in the review clone, the diff is complete and fits). A round-1 report
  *    with open items is used all the same: round 2 does not gate on round 1.
@@ -32,7 +32,7 @@ import type { PullRequest } from "./kit/request.js";
 import { isDeleted, type PullFile, type Snapshot } from "./kit/snapshot.js";
 
 export const CONTEXT_SCHEMA = "pr-review-context-v1";
-export const CONTEXT_SOURCES = ["design-review", "prelude", "none"] as const;
+export const CONTEXT_SOURCES = ["intake-review", "prelude", "none"] as const;
 export type ContextSource = (typeof CONTEXT_SOURCES)[number];
 
 /** The last line the head-delta command prints: its absence means the output was cut. */
@@ -194,7 +194,7 @@ const str = (v: unknown): string | undefined => (typeof v === "string" ? v : und
 export interface DesignHead {
   sha: string;
   base?: string;
-  /** Round 1's outcome on the head, set when the design review recorded it (its Publish stage). */
+  /** Round 1's outcome on the head, set when the intake review recorded it (its Publish stage). */
   round1?: "clean" | "items";
   open?: number;
 }
@@ -276,14 +276,14 @@ const sameArgv = (a: readonly string[], b: readonly string[]): boolean => a.leng
  * never a stop: the context is then the next source, with the reason recorded.
  */
 export function designReads(evidence: readonly EvidenceRecord[], i: DesignReadInput): DesignReads {
-  if (i.ledger === undefined) return { state: "unusable", reason: "the pull request has no ledger: the design review has not run on it" };
+  if (i.ledger === undefined) return { state: "unusable", reason: "the pull request has no ledger: the intake review has not run on it" };
   const heads = designHeads(i.design);
   const last = heads.at(-1);
-  if (last === undefined) return { state: "unusable", reason: "the ledger's design section holds no head: the design review has not run on this pull request" };
+  if (last === undefined) return { state: "unusable", reason: "the ledger's design section holds no head: the intake review has not run on this pull request" };
   const d = last.sha;
   const read = (file: DesignFile): { text: string } | { reason: string } | { run: DesignReads & { state: "run" } } => {
     const r = designFile(evidence, file, i.ledger!, i.node, i.dir);
-    if (r.state === "missing") return { run: { state: "run", commands: r.next, why: `read the design review's ${FILE_NAME[file]} of ${d.slice(0, 12)} from the ledger, the context of round 2` } };
+    if (r.state === "missing") return { run: { state: "run", commands: r.next, why: `read the intake review's ${FILE_NAME[file]} of ${d.slice(0, 12)} from the ledger, the context of round 2` } };
     if (r.state === "absent") return { reason: `the design section holds no ${FILE_NAME[file]}` };
     if (r.state === "unreadable") return { reason: `the design section's ${FILE_NAME[file]} cannot be read (${r.reason})` };
     return { text: r.text };
@@ -305,7 +305,7 @@ export function designReads(evidence: readonly EvidenceRecord[], i: DesignReadIn
   const nec = parsed(files.necessity!);
   if (nec === undefined || nec.schema !== "pr-necessity-v1") return { state: "unusable", reason: "the design section's necessity.json is not a necessity record" };
   const mode = str(report.mode) ?? "standard";
-  if (mode !== i.mode) return { state: "unusable", reason: `the design review's report of ${d.slice(0, 12)} is ${mode} and this head is ${i.mode}: they are not of one mode` };
+  if (mode !== i.mode) return { state: "unusable", reason: `the intake review's report of ${d.slice(0, 12)} is ${mode} and this head is ${i.mode}: they are not of one mode` };
   const base = str(pull.base);
   const records: DesignRecords = { head: d, ...(base !== undefined ? { base } : {}), mode, reportJson: files.report!, qaJson: files.qa!, necessityJson: files.necessity! };
   if (d === i.head) return { state: "usable", records };
@@ -337,10 +337,10 @@ export function designReads(evidence: readonly EvidenceRecord[], i: DesignReadIn
 export interface ContextRecord {
   schema: typeof CONTEXT_SCHEMA;
   source: ContextSource;
-  /** `design-review`: the design head D whose report is the context, and its base. */
+  /** `intake-review`: the design head D whose report is the context, and its base. */
   head?: string;
   base?: string;
-  /** `design-review` with D another head: the files the delta from D to this head changed, with their hunks. */
+  /** `intake-review` with D another head: the files the delta from D to this head changed, with their hunks. */
   delta?: Array<{ path: string; whole: boolean; hunks: Hunk[] }>;
   /** Why the sources before the one taken were not (the design head's report not usable, the operator's `--no-report`). */
   reasons: string[];
@@ -352,7 +352,7 @@ export interface ContextRecord {
 export function decideContext(reads: Exclude<DesignReads, { state: "run" }>, noReport: boolean): ContextRecord {
   if (reads.state === "usable") {
     const delta = reads.delta === undefined ? undefined : [...reads.delta].map(([path, f]) => ({ path, whole: f.whole, hunks: f.hunks })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    return { schema: CONTEXT_SCHEMA, source: "design-review", head: reads.records.head, ...(reads.records.base !== undefined ? { base: reads.records.base } : {}), ...(delta !== undefined ? { delta } : {}), reasons: [], noReport };
+    return { schema: CONTEXT_SCHEMA, source: "intake-review", head: reads.records.head, ...(reads.records.base !== undefined ? { base: reads.records.base } : {}), ...(delta !== undefined ? { delta } : {}), reasons: [], noReport };
   }
   if (noReport) return { schema: CONTEXT_SCHEMA, source: "none", reasons: [reads.reason, "the operator asked for no report (--no-report), so no report-only prelude runs"], noReport };
   return { schema: CONTEXT_SCHEMA, source: "prelude", reasons: [reads.reason], noReport };
@@ -368,24 +368,24 @@ export function parseContextRecord(json: string): ContextRecord | undefined {
 
 /** One line on where the reviewers' context comes from, for the records and the draft. */
 export function contextLine(c: { source: ContextSource; head?: string | undefined }, head: string): string {
-  if (c.source === "design-review") return c.head === head ? `the design review's report of this head (${head.slice(0, 7)})` : `the design review's report of ${(c.head ?? "").slice(0, 7)}, an earlier head, with the delta to this head`;
-  if (c.source === "prelude") return "a report-only prelude of this run (no design review's report was usable)";
+  if (c.source === "intake-review") return c.head === head ? `the intake review's report of this head (${head.slice(0, 7)})` : `the intake review's report of ${(c.head ?? "").slice(0, 7)}, an earlier head, with the delta to this head`;
+  if (c.source === "prelude") return "a report-only prelude of this run (no intake review's report was usable)";
   return "no report (--no-report): the pull request's metadata, its file list and the patches in scope";
 }
 
 // ---- review.md as the reviewers' seed ----
 
-/** What the briefing says of the verdict when the context has no design review (the prelude, design-pr-review-split §4.1). */
-export const NO_DESIGN_LINE = "No design review in this run: round 1 (the design review, pr-design-review) asks the design-level questions, and the review below is round 2 only.";
+/** What the briefing says of the verdict when the context has no intake review (the prelude, design-pr-review-split §4.1). */
+export const NO_DESIGN_LINE = "No intake review in this run: round 1 (the intake review, pr-intake-review) asks the design-level questions, and the review below is round 2 only.";
 
 /**
  * The prelude's `review.md` (design-pr-review-split §4.2 item 2): the report's own, with the briefing's verdict line saying there is
- * no design review in this run, and no open-questions or Q&A part.
+ * no intake review in this run, and no open-questions or Q&A part.
  */
 export function preludeMarkdown(reportMarkdown: string): string {
   return reportMarkdown
     .replace("Contents: Briefing · Appendix (Report · Measurements · Q&A)", "Contents: Briefing · Appendix (Report · Measurements)")
-    .replace("## Necessity and principles\n", "## Design review\n")
+    .replace("## Necessity and principles\n", "## Intake review\n")
     .replace(`${VERDICT_PENDING}\n`, `${NO_DESIGN_LINE}\n`)
     .replace(`## Open questions\n${OPEN_PENDING}\n\n`, "")
     .replace("Every change item with its lifecycles and tables, the full measurements, the claim check's removals and the whole Q&A.", "Every change item with its lifecycles and tables, the full measurements and the claim check's removals.")
@@ -403,7 +403,7 @@ export const citeText = (c: unknown): string => {
   return `${c.path}${start >= 1 ? (end > start ? `:${start}-${end}` : `:${start}`) : ""}${where === "base" ? " (base)" : where === "dependency" ? " (dependency)" : ""}`;
 };
 
-/** The design review's Q&A as the seed lists it: each question with its answer's status, text and citations. */
+/** The intake review's Q&A as the seed lists it: each question with its answer's status, text and citations. */
 function qaLines(qa: Record<string, unknown>): string[] {
   const qs = (Array.isArray(qa.questions) ? qa.questions : []).filter(isObject);
   if (qs.length === 0) return ["No question was asked besides N1."];
@@ -441,17 +441,17 @@ function itemLines(report: Record<string, unknown>): string[] {
 
 /** The "Since this report" part (§4.2): the report and the Q&A describe D, and the files and hunks the delta to this head changed. */
 function sinceLines(c: ContextRecord, head: string): string[] {
-  if (c.source !== "design-review" || c.head === head) return [];
+  if (c.source !== "intake-review" || c.head === head) return [];
   const changed = c.delta ?? [];
   return [
     "## Since this report",
-    `The design review's report and its questions and answers below describe ${(c.head ?? "").slice(0, 12)}; this head is ${head.slice(0, 12)}. Read the code at this head; where the delta changed a file, its cited lines may have moved or changed.`,
+    `The intake review's report and its questions and answers below describe ${(c.head ?? "").slice(0, 12)}; this head is ${head.slice(0, 12)}. Read the code at this head; where the delta changed a file, its cited lines may have moved or changed.`,
     ...(changed.length === 0 ? ["- The delta changed none of the files this head's change or the report names."] : changed.map((f) => `- ${f.path}: ${f.whole ? "changed whole" : f.hunks.map((h) => `@@ -${h.oldStart},${h.oldCount} +${h.newStart},${h.newCount} @@`).join(" ")}`)),
     "",
   ];
 }
 
-/** The seed of a `design-review` source (§4.2 item 1): rendered by plugin code from D's three records, with this run's measurements. */
+/** The seed of a `intake-review` source (§4.2 item 1): rendered by plugin code from D's three records, with this run's measurements. */
 export function designSeedMarkdown(i: { pr: PullRequest; base: string | undefined; context: ContextRecord; records: Pick<DesignRecords, "reportJson" | "qaJson" | "necessityJson">; measurements: MeasurementState; profile: Pick<Profile, "metrics"> }): string {
   const report = parsed(i.records.reportJson) ?? {};
   const qa = parsed(i.records.qaJson) ?? {};
@@ -463,10 +463,10 @@ export function designSeedMarkdown(i: { pr: PullRequest; base: string | undefine
   const whatsNew = (Array.isArray(b.whatsNew) ? b.whatsNew : []).map((w, n) => `- W${n + 1}. ${oneLine(w.text)} — ${w.cites.map(citeText).join(", ")}`);
   return [
     `# ${i.pr.owner}/${i.pr.repo}#${i.pr.number} at ${i.pr.head.slice(0, 12)}${i.base !== undefined ? ` (base ${i.base.slice(0, 12)})` : ""}`,
-    "Contents: Context · Briefing (the design review's, as of its head) · Measurements (this run's) · Necessity (N1) · Q&A · Report",
+    "Contents: Context · Briefing (the intake review's, as of its head) · Measurements (this run's) · Necessity (N1) · Q&A · Report",
     "",
     "# Context",
-    `The context of this review is the design review (round 1, pr-design-review) of ${d === i.pr.head ? "this head" : `head ${d.slice(0, 12)}`}: its report, its necessity answer (N1) and its questions and answers, rendered by plugin code from the ledger's records. The measurements are this run's. Round 2 does not gate on round 1: an open round-1 item is listed in the posted review, not re-checked here.`,
+    `The context of this review is the intake review (round 1, pr-intake-review) of ${d === i.pr.head ? "this head" : `head ${d.slice(0, 12)}`}: its report, its necessity answer (N1) and its questions and answers, rendered by plugin code from the ledger's records. The measurements are this run's. Round 2 does not gate on round 1: an open round-1 item is listed in the posted review, not re-checked here.`,
     "",
     ...sinceLines(i.context, i.pr.head),
     "# Briefing",
@@ -516,7 +516,7 @@ export function noneSeedMarkdown(i: { pr: PullRequest; base: string | undefined;
     "Contents: Context · The pull request · Files · Measurements (this run's) · Patches",
     "",
     "# Context",
-    `There is no report: the operator asked for none (--no-report), and no design review's report is usable (${i.context.reasons[0] ?? "none"}). You have the pull request's own text, its files and their patches; there is no map of the change, so read the code around each change yourself.`,
+    `There is no report: the operator asked for none (--no-report), and no intake review's report is usable (${i.context.reasons[0] ?? "none"}). You have the pull request's own text, its files and their patches; there is no map of the change, so read the code around each change yourself.`,
     "",
     "# The pull request",
     pullText(i.snapshot),
@@ -566,7 +566,7 @@ function qaQuestions(qaJson: string | undefined): Map<string, string> {
   }
 }
 
-/** N1's question, which every design review asks. */
+/** N1's question, which every intake review asks. */
 const NECESSITY_QUESTION = "Is this change necessary?";
 
 /**
@@ -583,7 +583,7 @@ function itemQuestion(id: string, text: unknown): string | undefined {
 
 /**
  * Round 1 on the pull request (design-pr-review-split §4.5), from the design section Fetch read: the latest design head whose outcome
- * the design review recorded, with the round-1 items (`N1`, `Q<n>`) open on it, each with its question and a link to its comment when
+ * the intake review recorded, with the round-1 items (`N1`, `Q<n>`) open on it, each with its question and a link to its comment when
  * that run posted it. The question is the one the design head's Q&A record (`qa.json`) holds when `qa` is that head's, else the one
  * the item's posted text opens with. Null when the design section records no outcome: round 1 was not run on this pull request.
  */
@@ -606,17 +606,17 @@ export function round1Status(design: unknown, pull: Pick<PullRequest, "owner" | 
 }
 
 /**
- * The "Design review (round 1)" section (§4.5) as a lead line and its items, each item without a list marker: a surface nests them
+ * The "Intake review (round 1)" section (§4.5) as a lead line and its items, each item without a list marker: a surface nests them
  * under the lead its own way (`- ` in the posted body and draft.md's section, indented under the lead's bullet in the maintainer's
  * list, a list in the HTML). Each open item says what it is (its id and question) and its state: open on this head, or open as of an
  * earlier design head and not re-checked on this one. Nothing of round 1 is posted again.
  */
 export function round1Section(r: Round1Status | null, head: string): { lead: string; items: string[] } {
-  if (r === null) return { lead: "Round 1 (the design review) was not run on this pull request; the verdict counts this review's findings only.", items: [] };
+  if (r === null) return { lead: "Round 1 (the intake review) was not run on this pull request; the verdict counts this review's findings only.", items: [] };
   const d = r.head.slice(0, 7);
-  if (r.open.length === 0) return { lead: `Design review at ${d}: no open item.`, items: [] };
+  if (r.open.length === 0) return { lead: `Intake review at ${d}: no open item.`, items: [] };
   const same = r.head === head;
-  const at = same ? `Design review at ${d} (this head)` : `Design review as of ${d}; run pr-design-review on this head to re-check them`;
+  const at = same ? `Intake review at ${d} (this head)` : `Intake review as of ${d}; run pr-intake-review on this head to re-check them`;
   const state = same ? "open on this head" : `open as of ${d}, not re-checked on this head`;
   return {
     lead: `${at}: ${r.open.length} open item${r.open.length === 1 ? "" : "s"}:`,

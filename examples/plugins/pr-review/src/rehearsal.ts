@@ -629,15 +629,15 @@ function measuredRecords(doc: { records?: MetricsRecord[]; files?: FileIndex[] }
   });
 }
 
-/** Where a scenario's context comes from (design-pr-review-split §4.2): no ledger, the design review's report of this head or of an earlier one, or no report. */
-export type ContextScenario = "prelude" | "design-review" | "design-earlier" | "design-unusable" | "none";
+/** Where a scenario's context comes from (design-pr-review-split §4.2): no ledger, the intake review's report of this head or of an earlier one, or no report. */
+export type ContextScenario = "prelude" | "intake-review" | "design-earlier" | "design-unusable" | "none";
 
 /** The design head of the `design-earlier` and `design-unusable` scenarios: an earlier head of the pull request, on the same base. */
 export const REHEARSAL_DESIGN_HEAD = "fedcba9876543210fedcba9876543210fedcba01";
 /** The ledger commit a design scenario's Fetch reads. */
 export const REHEARSAL_LEDGER = "1edbe11edbe11edbe11edbe11edbe11edbe11edb";
 
-/** N1's answer the design review recorded in a design scenario: necessary, on the pull request's title. */
+/** N1's answer the intake review recorded in a design scenario: necessary, on the pull request's title. */
 function designNecessity(title: string): Record<string, unknown> {
   return {
     conclusion: "necessary",
@@ -652,7 +652,7 @@ function designNecessity(title: string): Record<string, unknown> {
 }
 
 /**
- * The design review's records of head `d` (design-pr-review-split §5.1), as pr-design-review would have left them for the same change:
+ * The intake review's records of head `d` (design-pr-review-split §5.1), as pr-intake-review would have left them for the same change:
  * its report (the scenario's own, rendered by the kit), a Q&A with one open `purpose` question about the first high-level change, and
  * N1's record; and the design section's ledger.json with that question posted and open.
  */
@@ -669,7 +669,7 @@ function designRecords(profile: Profile, pull: Pull, files: readonly PullFile[],
     mode,
     refs: [],
   } as Snapshot;
-  const report = reportJson({ pr, snapshot, base: REHEARSAL_MERGE_BASE, final, facts, measurements: { state: "none", reason: "the design review measures statically; pr-review measures coverage" }, profile, mode });
+  const report = reportJson({ pr, snapshot, base: REHEARSAL_MERGE_BASE, final, facts, measurements: { state: "none", reason: "the intake review measures statically; pr-review measures coverage" }, profile, mode });
   const w1 = final.briefing.whatsNew[0];
   const cite = w1?.cites[0] ?? { path: files[0]!.path, side: "head" as const, start: 1, end: 1 };
   const question = { id: "Q1", type: "purpose", item: "W1", text: `What is the purpose of ${w1?.title ?? "this change"}? The pull request's text does not state it.`, origin: "required", stable: `purpose|item|${cite.path}`, answer: { answer: "Nothing the pull request's text, its commits or the code comments state why this change is made.", status: "needs author", none_found: false, citations: [], searches: [], inventory: [], metrics: [], proposal: { kind: "none", splits: [], testFile: "", testName: "", cases: [], assertion: "" }, check: { verdict: "supported", note: "", searches: [] }, notes: [], history: [] } };
@@ -677,7 +677,7 @@ function designRecords(profile: Profile, pull: Pull, files: readonly PullFile[],
   const answer = { question: "N1", answer: "The change is necessary.", status: "answered", citations: [], searches: [], inventory: [], metrics: [], proposal: { kind: "none", splits: [], testFile: "", testName: "", cases: [], assertion: "" }, necessity: designNecessity(pull.title), check: { verdict: "supported", note: "", searches: [], principles: [] }, notes: [], history: [] };
   const necessity = JSON.stringify({ schema: "pr-necessity-v1", question: { id: "N1", text: "Is the change necessary?" }, conclusion: "necessary", decision: { action: "ask-all", reason: "N1 concluded necessary: every question is asked" }, answer });
   const ledger = JSON.stringify({
-    schema: "pr-design-review-ledger-v1",
+    schema: "pr-intake-review-ledger-v1",
     heads: [{ sha: d, base: REHEARSAL_MERGE_BASE, files: files.length, commits: pull.commits.length, facts: facts.length, round1: "items", open: 1, reviewId: 5001, reviewUrl: `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}#pullrequestreview-5001` }],
     purposes: [],
     qa: [{ id: "Q1", type: "purpose", key: question.stable, symbol: null, item: "W1", status: "needs author", answer: question.answer.answer, state: "open", history: [] }],
@@ -761,7 +761,7 @@ function build(profile: Profile, pull: Pull, options: { body?: string; notes?: s
   // The measurements this run records, and the groundwork the leads rest on (design-pr-review-split §4.3), derived with the plugin's own functions.
   const records = options.coverage !== undefined ? measuredRecords({ ...(pull.doc as { files?: FileIndex[] }), records: recordsWithBase(pull) }, options.coverage) : recordsWithBase(pull).map((r) => withUnknownCoverage(r, `docker unavailable: ${REHEARSAL_NO_DOCKER}`));
   const gw = groundworkStubs({ profile, files, headFiles: options.headFiles ?? REHEARSAL_HEAD_FILES, mergeBase: REHEARSAL_MERGE_BASE, base: pull.base ?? {} });
-  // The context's high-level changes and "what to check": the report's (this run's prelude, or the design review's of the same change); none without one.
+  // The context's high-level changes and "what to check": the report's (this run's prelude, or the intake review's of the same change); none without one.
   const usesReport = context !== "none";
   const items = final.sections.flatMap((s) => s.items.map((i) => ({ id: i.id, section: s.id, text: i.text, cites: i.cites, facts: i.facts })));
   const whatsNew = final.briefing.whatsNew.map((w, n) => ({ id: highLevelId(n + 1), section: "highlevel", text: w.text, cites: w.cites, facts: [] as string[] }));
@@ -773,7 +773,7 @@ function build(profile: Profile, pull: Pull, options: { body?: string; notes?: s
   const reviewPath = scope.files.find((p) => p.endsWith(".go")) ?? scope.files[0]!;
   const review = reviewScenarioParts({ total: scope.files.length, path: reviewPath, leads, raise: options.raise?.(leads) ?? [] });
   Object.assign(results, review.results);
-  const d = context === "design-review" ? REHEARSAL_HEAD : REHEARSAL_DESIGN_HEAD;
+  const d = context === "intake-review" ? REHEARSAL_HEAD : REHEARSAL_DESIGN_HEAD;
   const design = context === "prelude" || context === "none" ? undefined : designRecords(profile, pull, files, final, facts, mode, d);
   return {
     scenario: {
@@ -1076,13 +1076,13 @@ export function rehearsal(config: unknown): GraphRehearsal {
       happy: report,
       report,
       prelude: report,
-      // The ledger's design section holds the design review of this head: its report is the context as it is, no reporter runs, and the
-      // posted review lists the design review's open item Q1 and counts it.
-      "design-review": build(profile, REPORT_PULL, { toolId: "static-go-1", context: "design-review" }).scenario,
-      // The design review reported an earlier head; the delta from it to this head is usable, so its report is the context with a "Since this report" part.
-      "design-review-earlier-head": build(profile, REPORT_PULL, { toolId: "static-go-1", context: "design-earlier" }).scenario,
-      // The design review reported an earlier head whose commit is not in the review clone: the delta is not usable, and the context falls back to the prelude.
-      "design-review-unusable-delta": build(profile, REPORT_PULL, { toolId: "static-go-1", context: "design-unusable" }).scenario,
+      // The ledger's design section holds the intake review of this head: its report is the context as it is, no reporter runs, and the
+      // posted review lists the intake review's open item Q1 and counts it.
+      "intake-review": build(profile, REPORT_PULL, { toolId: "static-go-1", context: "intake-review" }).scenario,
+      // The intake review reported an earlier head; the delta from it to this head is usable, so its report is the context with a "Since this report" part.
+      "intake-review-earlier-head": build(profile, REPORT_PULL, { toolId: "static-go-1", context: "design-earlier" }).scenario,
+      // The intake review reported an earlier head whose commit is not in the review clone: the delta is not usable, and the context falls back to the prelude.
+      "intake-review-unusable-delta": build(profile, REPORT_PULL, { toolId: "static-go-1", context: "design-unusable" }).scenario,
       // Run with the request REHEARSAL_REQUEST_NO_REPORT (`--no-report`): no ledger, no prelude; the seed is the pull request's metadata and patches.
       "no-report": build(profile, REPORT_PULL, { toolId: "static-go-1", context: "none" }).scenario,
       // The reporter misses a file and cites outside the diff; after the correction one claim is unsupported, twice.
