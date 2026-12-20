@@ -925,7 +925,7 @@ export function assemble(questions: readonly Question[], current: ReadonlyMap<st
     if (reading.unsupported.has(q.id)) {
       out.push({ ...mine, status: "needs author", check: { ...checked("unsupported", reading.unsupported.get(q.id) ?? ""), verdict: "downgraded" }, history: history.length > 0 ? history : [{ answer: a.answer, status: a.status }] });
     } else if (reading.partial.has(q.id)) out.push(settle({ ...mine, check: checked("partial", reading.partial.get(q.id) ?? ""), history }));
-    else if (reading.skipped === true) out.push(settle({ ...mine, check: { verdict: "unchecked", note: "no answer checker ran", searches: [] }, history }));
+    else if (reading.skipped === true) out.push(settle({ ...mine, check: { verdict: "unchecked", note: "no answer checker ran", searches: [], ...(reuseClaims(a).length > 0 ? { reuse: reuseClaims(a).map((n) => ({ equivalent: n, verdict: "supported" as const, note: "the use sites are added head lines of the diff naming it; no checker judged the claim" })) } : {}) }, history }));
     else out.push(settle({ ...mine, check: checked("supported", ""), history }));
   }
   return out;

@@ -22,7 +22,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "6b6832e892fcc899128efffda28d89169e80aaa90b5d232ac7a9adbb010ab2b5",
+    "sourceTree": "72cb554424789b258112ce35075fc55d4e5529343cac2c20a77bd7a4257d6e58",
     "packageLock": "6abe1ee61ea10688f7d8ae11564051daae1d0265442a48530dd14bbc87667461",
     "files": {
       "package.json": "d9f35ec78e088d593b775c9e9ec2dbd6de25eb11f02e69bf4fc3f3360903d8fb",
@@ -57,7 +57,7 @@
       "vendor/diagram-design/references/type-state.md": "9c8ed85762d5bbb3672907bc1664ebf94bcc72850efbacf33d5ee12731053122",
       "vendor/diagram-design/scripts/self_check.py": "444851f6e53f83d50920381df17cdd5f1b7a23cfba9c0ddda27786d78e53e2de",
       "vendor/diagram-design/scripts/verify-geometry.py": "33fb89edbdc8b9cf625a388ba47147bf46ec9e8ae84b7110e240de165732001f",
-      "src/answers.ts": "9055eda9e62caf2ff8f8d02265c2d4f7e767a34b251be0daea8bf96ed3fba89b",
+      "src/answers.ts": "01726d0b61d8c24a151e9559a00f1252685fb2e4f90d9d3aae30be3e696f4255",
       "src/designledger.ts": "da6399799ee770c6a8879a5badf8541266fc89f94dcad534b7836288d7a26fd0",
       "src/designvalidators.ts": "82800d783f8b36475e8776a639bd5e6538eb97343f14daa09787c76b10cb3dbc",
       "src/graph.ts": "fe5659cd70e65d512055b22916bcf6157e5ee9b09457eaa926741dcb01fc27b2",
