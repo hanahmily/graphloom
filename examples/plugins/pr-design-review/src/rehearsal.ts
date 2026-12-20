@@ -235,6 +235,8 @@ interface Pull {
   commits: string[];
   diff: string;
   doc: unknown;
+  /** The pull request's labels; `enhancement` (a feature, under the shipped profile's `kind`) unless the fixture says otherwise. */
+  labels?: string[];
   /** The base repository fixture and the answerer's behaviour for the Questions and Answers stages. */
   qa?: QaSpec;
 }
@@ -249,7 +251,7 @@ function reads(p: Pull): NonNullable<RehearsalScenario["reads"]> {
           state: "open",
           url: `https://github.com/${REHEARSAL_PULL.owner}/${REHEARSAL_PULL.repo}/pull/${REHEARSAL_PULL.number}`,
           author: "contributor",
-          labels: [],
+          labels: p.labels ?? ["enhancement"],
           milestone: null,
           comments: 0,
           createdAt: "2026-10-20T10:00:00Z",
@@ -654,6 +656,7 @@ function build(profile: Profile, pull: Pull, options: { body?: string; notes?: s
     // Static only (design-pr-review-split §3.4): complexity and nesting, no coverage record.
     records: recordsWithBase(pull),
     pull: { title: pull.title, body: options.body ?? pull.body, commits: pull.commits },
+    labels: pull.labels ?? ["enhancement"],
     mergeBase: REHEARSAL_MERGE_BASE,
     spec: options.qa ?? pull.qa ?? {},
     reportMode: mode,
@@ -1114,6 +1117,14 @@ export function rehearsal(config: unknown): GraphRehearsal {
       "large-pull-request": build(profile, LARGE_PULL, { toolId: "static-go-1" }).scenario,
       // Round 1 finds nothing (design-pr-review-split §3.6): Publish posts nothing and records the head as clean; no GitHub call, no write grant.
       "design-clean": { ...clean, expect: CLEAN },
+      // A fix (labelled bug) asks B1 and B2 only besides N1 ([design §5.1.1]): the reproduction fails on the base and no design statement is found; clean.
+      "bug-fix-clean": { ...build(profile, { ...COMPLEX_PULL, labels: ["bug"] }, { toolId: "static-go-1", qa: CLEAN_DESIGN }).scenario, expect: CLEAN },
+      // B1's case passes on the base: the bug is not shown, an open item for the author (kind not-reproduced).
+      "bug-fix-not-reproduced": { ...build(profile, { ...COMPLEX_PULL, labels: ["bug"] }, { toolId: "static-go-1", qa: { ...CLEAN_DESIGN, answer: (q, _s, _r, dflt) => (q.type === "bug-real" ? { ...dflt, status: "partially answered", answer: "The case passes on the base.", finding: { ...dflt.finding!, outcome: "passes-on-base", observed: "ok  \tpkg/schema\t0.01s" } } : dflt) } }).scenario, expect: OPEN_ITEMS },
+      // B2 finds a documented design decision: the bug may not need fixing, an open item (kind by-design).
+      "bug-fix-by-design": { ...build(profile, { ...COMPLEX_PULL, labels: ["bug"] }, { toolId: "static-go-1", qa: { ...CLEAN_DESIGN, answer: (q, _s, _r, dflt) => (q.type === "design-decision" ? { ...dflt, none_found: false, answer: "The design says writes are acknowledged once buffered.", searches: [], citations: [{ path: "docs/concept/clustering.md", tree: "base", start: 1, end: 2, quote: "A write is acknowledged once it is buffered." }], finding: { outcome: "design-decision", case: "", command: "", observed: "", statement: "A write is acknowledged once it is buffered." } } : dflt) } }).scenario, expect: OPEN_ITEMS },
+      // No kind label: both question sets are asked.
+      "unlabelled-both-sets": { ...build(profile, { ...COMPLEX_PULL, labels: [] }, { toolId: "static-go-1", qa: CLEAN_DESIGN }).scenario, expect: CLEAN },
       // A codebase feature does what the change adds: the existing-feature answer cites ParseDuration outside the change, an `existing` item.
       "answer-finds-existing-feature": build(profile, RETENTION_PULL, { toolId: "static-go-1" }).scenario,
       // The base has the scheduler the change needs and the pull request's added line calls it: the answer says it is reused, the

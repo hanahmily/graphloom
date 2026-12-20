@@ -27,6 +27,7 @@ import { necessityWriteCommand, writtenRecord } from "./kit/write.js";
 import { groundworkState, type Groundwork, type GroundworkState } from "./kit/groundwork.js";
 import { effectivePacks } from "./kit/packs.js";
 import type { Profile } from "./kit/profile.js";
+import { prKindOf, type PrKindReading } from "./kit/prkind.js";
 import { briefingQa, qaJson, renderNecessity, renderQa, type QaInput } from "./qa.js";
 import { finalQuestions, highLevelChanges, itemOfSymbol, pinnedTexts, requiredQuestions, type PinnedText, type PurposeRecord, type Question } from "./questions.js";
 import { reportView, type ReportView } from "./kit/reportview.js";
@@ -54,6 +55,8 @@ export interface QaContext {
   incremental: Exclude<IncrementalReads, { state: "run" }>;
   /** The profile names no answer checker: the answers stand unchecked (design §10.1). */
   unchecked?: boolean;
+  /** Which question set this pull request gets, from its labels and the profile's `kind` lists (prkind.ts). */
+  kind: PrKindReading;
 }
 
 export type QaContextState =
@@ -97,7 +100,7 @@ export function qaContext(evidence: readonly EvidenceRecord[], profile: Profile,
       : reads.state === "run"
         ? { state: "full", reason: "the ledger moved after Fetch read it, and the earlier Q&A of its new latest commit was not read" }
       : reads;
-  return { state: "ready", ctx: { analysis: a.analysis, mode, pr, base, view, groundwork, pinned: pinnedTexts(a.analysis.snapshot.pull, a.analysis.snapshot.commits), packs: effectivePacks(profile), refs: g.refs, prior: registry, incremental, designDocs: profile.questions.designDocs, context: profile.context, ...(profile.checkers.answer ? {} : { unchecked: true }), ...(principles !== undefined ? { principles } : {}) } };
+  return { state: "ready", ctx: { kind: prKindOf(a.analysis.snapshot.pull.labels, profile.kind), analysis: a.analysis, mode, pr, base, view, groundwork, pinned: pinnedTexts(a.analysis.snapshot.pull, a.analysis.snapshot.commits), packs: effectivePacks(profile), refs: g.refs, prior: registry, incremental, designDocs: profile.questions.designDocs, context: profile.context, ...(profile.checkers.answer ? {} : { unchecked: true }), ...(principles !== undefined ? { principles } : {}) } };
 }
 
 export interface QuestionSet {
@@ -116,7 +119,7 @@ export interface QuestionSet {
  */
 export function questionSet(ctx: QaContext, skipped = false): QuestionSet {
   if (skipped) return { questions: [{ ...necessityQuestion(), stable: "necessity|N1" }], purposes: [], skipped: true, carried: [] };
-  const required = requiredQuestions({ view: ctx.view, groundwork: ctx.groundwork });
+  const required = requiredQuestions({ view: ctx.view, groundwork: ctx.groundwork, kind: ctx.kind.kind });
   const purposes: PurposeRecord[] = highLevelChanges(ctx.view).map((i) => ({ item: i.id, status: "asked" }));
   const { questions, carried } = withCarried(ctx, continued(ctx, [necessityQuestion(), ...finalQuestions(required)]));
   return { questions, purposes, skipped: false, carried };

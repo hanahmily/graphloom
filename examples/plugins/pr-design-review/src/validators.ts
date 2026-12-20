@@ -274,7 +274,7 @@ export const questionsComplete: Validator = profiled((input, profile) => {
   if (m.state !== "ready" && m.state !== "none") return inconclusive("the measurements are not recorded yet");
   const set = questionSet(start.ctx);
   const have = new Set(set.questions.map((q) => q.key));
-  const missing = requiredQuestions({ view: start.ctx.view, groundwork: start.ctx.groundwork }).filter((r) => !have.has(r.key));
+  const missing = requiredQuestions({ view: start.ctx.view, groundwork: start.ctx.groundwork, kind: start.ctx.kind.kind }).filter((r) => !have.has(r.key));
   if (missing.length > 0) return failed(`required question(s) not asked: ${missing.slice(0, 5).map((r) => r.key).join(", ")}`);
   const asked = set.questions.filter((q) => q.id !== NECESSITY_ID);
   const required = asked.filter((q) => q.origin === "required").length;

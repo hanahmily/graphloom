@@ -178,7 +178,9 @@ export function questionKeys(questions: readonly KeyQuestion[], symbols: readonl
     const base =
       q.type === "necessity"
         ? "necessity|N1"
-        : sym !== undefined
+        : q.type === "bug-real" || q.type === "design-decision"
+          ? `${q.type}|${q.id}`
+          : sym !== undefined
           ? `${q.type}|sym|${sym.path}|${sym.qualified}`
           : q.fn !== undefined
             ? `${q.type}|fn|${q.fnPath ?? ""}|${q.fn}`
@@ -200,7 +202,7 @@ export function continueIds<T extends { id: string; type: string }>(questions: r
   const out = new Map<string, string>();
   let next = registry.nextQ;
   for (const q of questions) {
-    if (q.type === "necessity") {
+    if (q.type === "necessity" || q.type === "bug-real" || q.type === "design-decision") {
       out.set(q.id, q.id);
       continue;
     }

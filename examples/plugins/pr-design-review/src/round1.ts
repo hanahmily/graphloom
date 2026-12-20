@@ -23,13 +23,13 @@ import { coarsestChanges, highLevelId, type ViewItem } from "./kit/reportview.js
 import type { Cite } from "./kit/report.js";
 import { effectiveConclusion, brokenNote, parseNecessityRecord, NECESSITY_ID } from "./necessity.js";
 import { registryFromEvidence, type PriorItem } from "./prior.js";
-import { FEATURE_TYPE } from "./questions.js";
+import { BUG_TYPE, DECISION_TYPE, FEATURE_TYPE } from "./questions.js";
 
 export const ROUND1_SCHEMA = "pr-design-review-round1-v1";
 export const ROUND1_RECORD_ID = "round1";
 export const ROUND1_DIR = "round1";
 
-export type Round1Kind = "necessity" | "needs-author" | "partial" | "existing";
+export type Round1Kind = "necessity" | "needs-author" | "partial" | "existing" | "not-reproduced" | "by-design";
 
 /** What each kind of item says to the author, the first words of its comment. */
 export const ROUND1_LABEL: Record<Round1Kind, string> = {
@@ -37,6 +37,8 @@ export const ROUND1_LABEL: Record<Round1Kind, string> = {
   "needs-author": "needs the author",
   partial: "partially answered",
   existing: "the codebase or a declared library already has this",
+  "not-reproduced": "the bug is not shown to fail on the base",
+  "by-design": "the behavior may be a design decision or compromise",
 };
 
 export interface Round1Issue {
@@ -167,7 +169,7 @@ interface QaQuestion {
   item: string;
   stable: string;
   text: string;
-  answer?: { answer: string; status: string; none_found: boolean; reusable?: boolean; equivalents?: QaEquivalent[]; reuseChecks: Map<number, string>; citations: Array<{ path: string; start: number; end: number; tree: string }>; inventory: Array<{ name: string; version: string }>; proposal?: ProposalLike };
+  answer?: { finding?: { outcome: string; case: string; command: string; observed: string; statement: string }; answer: string; status: string; none_found: boolean; reusable?: boolean; equivalents?: QaEquivalent[]; reuseChecks: Map<number, string>; citations: Array<{ path: string; start: number; end: number; tree: string }>; inventory: Array<{ name: string; version: string }>; proposal?: ProposalLike };
 }
 
 /** An equivalent an existing-feature answer names, as `qa.json` records it (design §5.4); absent in an answer recorded before 0.1.9. */
@@ -205,11 +207,19 @@ function qaOf(json: string): { questions: QaQuestion[] } | undefined {
       stable: str(q.stable),
       text: str(q.text),
       ...(a !== undefined && typeof a.status === "string"
-        ? { answer: { answer: str(a.answer), status: a.status, none_found: a.none_found === true, ...(typeof a.reusable === "boolean" ? { reusable: a.reusable } : {}), ...(equivalentsOf(a.equivalents) !== undefined ? { equivalents: equivalentsOf(a.equivalents)! } : {}), reuseChecks: reuseChecksOf(a.check), citations: (Array.isArray(a.citations) ? a.citations.filter(isObj) : []).map((c) => ({ path: str(c.path), start: Number(c.start) || 0, end: Number(c.end) || 0, tree: str(c.tree) })), inventory: (Array.isArray(a.inventory) ? a.inventory.filter(isObj) : []).map((d) => ({ name: str(d.name), version: str(d.version) })), ...(isObj(a.proposal) ? { proposal: a.proposal as ProposalLike } : {}) } }
+        ? { answer: { ...(isObj(a.finding) ? { finding: { outcome: str(a.finding.outcome), case: str(a.finding.case), command: str(a.finding.command), observed: str(a.finding.observed), statement: str(a.finding.statement) } } : {}), answer: str(a.answer), status: a.status, none_found: a.none_found === true, ...(typeof a.reusable === "boolean" ? { reusable: a.reusable } : {}), ...(equivalentsOf(a.equivalents) !== undefined ? { equivalents: equivalentsOf(a.equivalents)! } : {}), reuseChecks: reuseChecksOf(a.check), citations: (Array.isArray(a.citations) ? a.citations.filter(isObj) : []).map((c) => ({ path: str(c.path), start: Number(c.start) || 0, end: Number(c.end) || 0, tree: str(c.tree) })), inventory: (Array.isArray(a.inventory) ? a.inventory.filter(isObj) : []).map((d) => ({ name: str(d.name), version: str(d.version) })), ...(isObj(a.proposal) ? { proposal: a.proposal as ProposalLike } : {}) } }
         : {}),
     };
   });
   return { questions };
+}
+
+/** What a bug question's finding adds to its item: the reproduction's command and output, or the quoted decision. */
+function findingText(type: string, f: { outcome: string; command: string; observed: string; statement: string } | undefined): string {
+  if (f === undefined) return "";
+  if (type === BUG_TYPE) return f.outcome === "not-run" ? ` The reproduction was not run: ${clip(oneLine(f.observed), 300)}` : ` Reproduction on the base (${f.outcome}), \`${clip(oneLine(f.command), 160)}\`: ${clip(oneLine(f.observed), 400)}`;
+  if (type === DECISION_TYPE && f.statement !== "") return ` ${f.outcome === "not-a-decision" ? "Searched" : "Stated"}: ${clip(oneLine(f.statement), 400)}`;
+  return "";
 }
 
 const NOTED_REASON = "the equivalent it names is the code this pull request changes";
@@ -408,6 +418,10 @@ export function round1Record(i: Round1Input): Round1Record | undefined {
     if (a.status === "partially answered") kinds.push("partial");
     let outside: string[] = [];
     let reused: string[] = [];
+    // A fix's B1 and B2 (design §5.1.1): a bug that does not fail on the base is not shown, and one that is a design decision or a
+    // compromise may not need fixing; either is an item for the author, like N1.
+    if (q.type === BUG_TYPE && a.finding?.outcome !== "fails-on-base" && !kinds.includes("needs-author")) kinds.push("not-reproduced");
+    if (q.type === DECISION_TYPE && (a.finding?.outcome === "design-decision" || a.finding?.outcome === "compromise")) kinds.push("by-design");
     if (q.type === FEATURE_TYPE && !a.none_found && a.reusable === false) {
       // The answer says it found nothing the change could use (what it cites is related code), so it is noted, never an item.
       noted.push({ id: q.id, key: q.stable, note: NOTED_NONE });
@@ -428,7 +442,7 @@ export function round1Record(i: Round1Input): Round1Record | undefined {
       id: q.id,
       head: scrub(`**${kinds.map((k) => ROUND1_LABEL[k]).join("; ")}** (${q.id}). ${oneLine(q.text)}${kinds.includes("existing") && reused.length > 0 ? ` The pull request already reuses ${nameList(reused)}; this item is about the other equivalents the answer names.` : ""}`),
       label: a.status === "needs author" ? "What was checked" : `Answer (${a.status})`,
-      answer: scrub(oneLine(a.answer)),
+      answer: scrub(oneLine(`${a.answer}${findingText(q.type, a.finding)}`)),
       cites: citationLinks(a.citations, i.github, a.inventory).map(scrub),
       proposal: scrub(proposalText(a.proposal)),
     };
