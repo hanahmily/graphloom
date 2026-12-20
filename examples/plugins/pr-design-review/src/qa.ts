@@ -105,7 +105,7 @@ function evidenceLine(a: FinalAnswer): string {
   if (a.inventory.length > 0) parts.push(`inventory ${a.inventory.map((d) => `${d.name}@${d.version}`).join(", ")}`);
   if (a.metrics.length > 0) parts.push(`metrics ${a.metrics.map((m) => `${m.function} (${m.path}) ${m.name} ${m.value}`).join(", ")}`);
   if ((a.equivalents ?? []).length > 0) parts.push(`equivalents ${reuseText(a)}`);
-  const check =a.check.verdict === "downgraded" ? `downgraded to needs author${a.check.note !== "" ? ` (${oneLine(a.check.note)})` : ""}` : `${a.check.verdict}${a.check.note !== "" ? `: ${oneLine(a.check.note)}` : ""}`;
+  const check =a.check.verdict === "unchecked" ? "not checked (no answer checker ran)" : a.check.verdict === "downgraded" ? `downgraded to needs author${a.check.note !== "" ? ` (${oneLine(a.check.note)})` : ""}` : `${a.check.verdict}${a.check.note !== "" ? `: ${oneLine(a.check.note)}` : ""}`;
   return `  Evidence: ${parts.length === 0 ? "none" : parts.join("; ")}. Checker: ${check}.${a.check.searches.length > 0 ? ` Its own searches: ${a.check.searches.map((s) => searchLine(s, 60)).join("; ")}.` : ""}`;
 }
 
@@ -226,11 +226,11 @@ export function renderNecessity(r: NecessityRecord): string {
   const a = r.final;
   const n = a.necessity!;
   const conclusion = effectiveConclusion(a);
-  const check = a.check.verdict === "downgraded" ? `downgraded to needs author${a.check.note !== "" ? ` (${oneLine(a.check.note)})` : ""}` : `${a.check.verdict}${a.check.note !== "" ? `: ${oneLine(a.check.note)}` : ""}`;
+  const check = a.check.verdict === "unchecked" ? "not checked (no answer checker ran)" : a.check.verdict === "downgraded" ? `downgraded to needs author${a.check.note !== "" ? ` (${oneLine(a.check.note)})` : ""}` : `${a.check.verdict}${a.check.note !== "" ? `: ${oneLine(a.check.note)}` : ""}`;
   const lines = [
     "# Necessity",
     `**${NECESSITY_ID} — Is this change necessary?** Conclusion: **${conclusion}**. ${oneLine(n.rationale)}${brokenNote(a) !== "" ? ` ${brokenNote(a)}` : ""}`,
-    `Checker: ${check}.${conclusion !== n.conclusion ? ` The answerer concluded ${n.conclusion}; ${a.check.verdict === "downgraded" ? "its evidence did not hold after one correction" : "the checker supports a broken design principle"}, so the conclusion is ${conclusion}.` : ""} ${r.decision.action === "skip" ? SKIPPED_NOTE : `All questions follow: ${r.decision.reason}.`}`,
+    `Checker: ${check}.${conclusion !== n.conclusion ? ` The answerer concluded ${n.conclusion}; ${a.check.verdict === "downgraded" ? "its evidence did not hold after one correction" : a.check.verdict === "unchecked" ? "no checker ran, so an unnecessary conclusion or a broken principle is not relied on as confirmed" : "the checker supports a broken design principle"}, so the conclusion is ${conclusion}.` : ""} ${r.decision.action === "skip" ? SKIPPED_NOTE : `All questions follow: ${r.decision.reason}.`}`,
     "",
     "## 1. Is the problem real on the base?",
     `Claimed: ${oneLine(n.problem.claim)}${n.problem.quotes.map((q) => ` — "${short(oneLine(q.quote), 200)}" (pull request ${q.source})`).join("")}`,

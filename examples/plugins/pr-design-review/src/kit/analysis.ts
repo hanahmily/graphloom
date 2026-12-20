@@ -47,7 +47,7 @@ export function analyze(evidence: readonly EvidenceRecord[], profile: Profile, p
   const sections = reporterSections(profile);
   const facts = detectFacts(s.snapshot.files, profile);
   const base = pinnedBase(evidence);
-  const ctx: ReportContext = { sections, files: s.snapshot.files, facts, pinned: pinnedTexts(s.snapshot.pull, s.snapshot.commits), candidates: detectStateCandidates(s.snapshot.files), ...(base !== undefined ? { base } : {}) };
+  const ctx: ReportContext = { sections, files: s.snapshot.files, facts, pinned: pinnedTexts(s.snapshot.pull, s.snapshot.commits), candidates: detectStateCandidates(s.snapshot.files), ...(base !== undefined ? { base } : {}), ...(profile.checkers.report ? {} : { unchecked: true }) };
   const partition = s.snapshot.partition;
   return { state: "ready", analysis: { snapshot: s.snapshot, sections, facts, ctx: s.snapshot.mode.mode === "large" && partition !== undefined ? largeContext(ctx, partition) : ctx } };
 }

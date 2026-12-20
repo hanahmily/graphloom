@@ -21,7 +21,7 @@ import { declaredDependencies, parseManifests, siteCommands } from "./kit/invent
 import type { MetricsRecord } from "./kit/metrics/record.js";
 import { effectivePacks } from "./kit/packs.js";
 import type { Profile } from "./kit/profile.js";
-import { FEATURE_TYPE, finalQuestions, itemOfSymbol, pinnedTexts, requiredQuestions, statedPurposes, type Question, type QuestionerOutput, type QuestionType } from "./questions.js";
+import { FEATURE_TYPE, finalQuestions, itemOfSymbol, pinnedTexts, quoteInPinned, requiredQuestions, type Question } from "./questions.js";
 import { highLevelId, type ReportView } from "./kit/reportview.js";
 import type { ReporterOutput } from "./kit/report.js";
 import { numbered } from "./kit/report.js";
@@ -81,10 +81,8 @@ export interface NecessitySpec {
 export interface QaSpec {
   necessity?: NecessitySpec;
   base?: BaseFixture;
-  /** Purposes the pull request's text states: the section of the change item (or, to name one of several in a section, its id), the source and a quote from it. */
+  /** Purposes the pull request's text states, which the answerer quotes in its answer to the purpose question: the section of the change item (or, to name one of several in a section, its id), the source and a quote from it. */
   purposes?: Array<{ section: string; item?: string; source: "title" | "body" | "commit"; quote: string }>;
-  /** Required questions the questioner leaves out, by type. */
-  omit?: QuestionType[];
   /** Changes an answer the answerer gives; the argument is the plugin's default for that question. */
   answer?: (q: Question, sym: SymbolDef | undefined, record: MetricsRecord | undefined, dflt: Answer) => Answer;
   /** The checker's verdict for a question, by round; a round it does not list judges everything supported. */
@@ -93,10 +91,6 @@ export interface QaSpec {
   revise?: (q: Question, sym: SymbolDef | undefined, prev: Answer) => Answer;
   /** Round 1 on a later head (design §9.3): only the questions this returns true for are asked; the others are carried, so the replies and canned checks leave them out. */
   asked?: (q: Question) => boolean;
-  /** Design-level questions the questioner adds (design-pr-review-split §3.3). */
-  added?: QuestionerOutput["questions"];
-  /** Added questions the first questioner result carries beside the right ones, which deterministic validation refuses; the correction drops them. */
-  rejectedFirst?: QuestionerOutput["questions"];
   /** N1 is carried too: no N1 job runs, so the checker has no verdict for it. */
   necessityCarried?: boolean;
 }
@@ -183,23 +177,23 @@ export function qaScenario(i: QaInput): QaScenario {
   // The design review asks per high-level change in both modes; the mode is the report's (limits.maxNewSymbols is accepted unread).
   const large = isLarge(i.reportMode ?? STANDARD);
   const changes = view.changes ?? [];
-  const purposes: QuestionerOutput["purposes"] = (spec.purposes ?? []).flatMap((p) => {
+  // A purpose the pull request's text states is what the answerer answers the purpose question with, quoting it.
+  const stated = new Map<string, { source: string; quote: string }>();
+  for (const p of spec.purposes ?? []) {
     const item = p.item !== undefined ? changes.find((x) => x.id === p.item) : changes.find((c) => items.some((it) => it.section === p.section && it.text.slice(0, 220) === c.text));
-    return item === undefined ? [] : [{ item: item.id, source: p.source, quote: p.quote }];
-  });
-  const stated = statedPurposes({ purposes, questions: [] }, view, pinned).stated;
-  const required = requiredQuestions({ view, groundwork }, stated);
-  const asked = required.filter((r) => !(spec.omit ?? []).includes(r.type));
-  const questionerOutput: QuestionerOutput = { purposes, questions: [...asked.map((r) => ({ key: r.key, type: r.type, item: r.item, symbol: r.symbol ?? "", text: r.text })), ...(spec.added ?? [])] };
+    if (item !== undefined && quoteInPinned(p.quote, p.source, pinned)) stated.set(item.id, { source: p.source, quote: p.quote });
+  }
+  const required = requiredQuestions({ view, groundwork });
   // A later head asks only some of them (design §9.3); the others are carried from an earlier head and have no reply here.
-  const questions = finalQuestions(required, questionerOutput).filter((q) => spec.asked?.(q) ?? true);
+  const questions = finalQuestions(required).filter((q) => spec.asked?.(q) ?? true);
   // The answerer and its checker.
   const manifest = base.manifests ?? { "go.mod": DEFAULT_GO_MOD };
   const deps = declaredDependencies(parseManifests(Object.entries(manifest).map(([p, t]) => `===== graphloom manifest ${p}\n${t}`).join("\n") + "\n# end\n").files);
   const recordOf = (q: Question): MetricsRecord | undefined => (q.symbol !== undefined ? i.records.find((r) => r.function === symbols.find((s) => s.id === q.symbol)?.qualified) : i.records.find((r) => r.function === q.fn && (q.fnPath === undefined || r.path === q.fnPath)));
   const symOf = (q: Question): SymbolDef | undefined => symbols.find((s) => s.id === q.symbol);
   const first: Answer[] = questions.map((q) => {
-    const dflt = defaultAnswer(q, symOf(q), recordOf(q), deps.length > 0);
+    const quoted = q.type === "purpose" ? stated.get(q.item) : undefined;
+    const dflt = quoted !== undefined ? { ...defaultAnswer(q, symOf(q), recordOf(q), deps.length > 0), answer: `The pull request's ${quoted.source} states it: "${quoted.quote}".`, status: "answered" as const } : defaultAnswer(q, symOf(q), recordOf(q), deps.length > 0);
     return spec.answer !== undefined ? spec.answer(q, symOf(q), recordOf(q), dflt) : dflt;
   });
   const revised = spec.revise !== undefined ? questions.flatMap((q, n) => (spec.checks?.[0]?.(q, first[n]!)?.verdict === "unsupported" ? [spec.revise!(q, symOf(q), first[n]!)] : [])) : [];
@@ -233,17 +227,18 @@ export function qaScenario(i: QaInput): QaScenario {
     });
   const rounds = revised.length > 0 || (spec.checks?.length ?? 0) > 1 ? [verdicts(0, first), verdicts(1, final)] : [verdicts(0, final)];
   // Large mode (design §7.6): the answerer takes the questions in batches, each checked in a fresh session; a scenario revises none.
-  const batches = large ? answerBatches(questions) : [];
+  const batches = answerBatches(questions);
+  // More than one batch: each is answered and checked on its own (a scenario revises none then); one batch is the usual run, with revisions.
+  const multi = batches.length > 1;
   const idsOf = (b: readonly Question[]): Set<string> => new Set(b.map((q) => q.id));
   const batchAnswers = (b: readonly Question[]): Answer[] => first.filter((a) => idsOf(b).has(a.question));
   const batchRounds = batches.map((b) => verdicts(0, final).filter((v) => idsOf(b).has(v.question)));
   const results: QaScenario["results"] = {
     "necessity-v1": [{ output: n1First }],
     ...(n1Revised !== undefined ? { "necessity-revision-v1": [{ output: n1Revised }] } : {}),
-    "questions-v1": [...(spec.rejectedFirst !== undefined ? [{ output: { ...questionerOutput, questions: [...questionerOutput.questions, ...spec.rejectedFirst] } }] : []), { output: questionerOutput }],
-    "answers-v1": large ? batches.map((b) => ({ output: { answers: batchAnswers(b) } })) : [{ output: { answers: first } }],
+    "answers-v1": multi ? batches.map((b) => ({ output: { answers: batchAnswers(b) } })) : [{ output: { answers: first } }],
     // N1's rounds come first, then the other answers' (a run that skips them never asks for those).
-    "answer-check-v1": [...(spec.necessityCarried === true ? [] : n1Rounds), ...(large ? batchRounds : rounds)].map((verdict) => ({ output: { verdicts: verdict } })),
+    "answer-check-v1": [...(spec.necessityCarried === true ? [] : n1Rounds), ...(multi ? batchRounds : rounds)].map((verdict) => ({ output: { verdicts: verdict } })),
     ...(revised.length > 0 ? { "answers-revision-v1": [{ output: { answers: revised } }] } : {}),
   };
   // Canned outputs of the read-only commands, by id, for the commands the graph will run.
@@ -271,23 +266,24 @@ export function qaScenario(i: QaInput): QaScenario {
     const lines = item.entries.map((_, n) => (item.kind === "cite" ? `${n + 1} ok` : "")).filter((l) => l !== "");
     commands[item.command.id] = ok(`${lines.join("\n")}${lines.length > 0 ? "\n" : ""}checked ${item.entries.length}\n`);
   };
-  if (large) {
+  if (multi) {
     batches.forEach((b, k) => {
       for (const item of verificationPlan(batchAnswers(b), { ...ctx, questions: b }, i.mergeBase, batchCitePrefix(k))) canned(item);
       commands[batchRecordId(k)] = ok("written\n");
     });
   } else {
-    for (const set of [first, revised, final]) for (const item of verificationPlan(set, ctx, i.mergeBase)) canned(item);
+    for (const set of [first, revised, final]) for (const item of verificationPlan(set, ctx, i.mergeBase, batchCitePrefix(0))) canned(item);
+    if (batches.length === 1) commands[batchRecordId(0)] = ok("written\n");
   }
   const nctx = { questions: [necessityQuestion()], groundwork, view, packs };
   for (const n of [n1First, ...(n1Revised !== undefined ? [n1Revised] : [])]) for (const item of verificationPlan([necessityAnswer(n)], nctx, i.mergeBase, COMMAND.citeNecessity)) canned(item);
   // The searches the checker reports are re-run too.
-  if (large) {
+  if (multi) {
     batchRounds.forEach((round, k) => {
       for (const item of searchItems(round.flatMap((v) => v.searches.map((search) => ({ question: v.question, search }))), i.mergeBase, batchCitePrefix(k), [], true)) canned(item);
     });
   } else {
-    for (const round of rounds) for (const item of searchItems(round.flatMap((v) => v.searches.map((search) => ({ question: v.question, search }))), i.mergeBase, COMMAND.cite, [], true)) canned(item);
+    for (const round of rounds) for (const item of searchItems(round.flatMap((v) => v.searches.map((search) => ({ question: v.question, search }))), i.mergeBase, batchCitePrefix(0), [], true)) canned(item);
   }
   for (const round of n1Rounds) for (const item of searchItems(round.flatMap((v) => v.searches.map((search) => ({ question: v.question, search }))), i.mergeBase, COMMAND.citeNecessity, [], true)) canned(item);
   commands["necessity-write"] = ok("written\n");

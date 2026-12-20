@@ -35,7 +35,7 @@ The product has three layers:
    ([§6](#6-the-change-report)).
 2. **Questions and answers**, `pr-design-review` only: N1 (is the change
    necessary), the purpose of each high-level change, whether the codebase already
-   has it, and design-level questions the questioner adds, each answered from the
+   has it, each answered from the
    whole codebase by a separate agent and checked by another
    ([design review §5](design-pr-design-review.md#5-questions-and-answers)).
 3. **The review layer**, `pr-review` only: three reviewers, each reviewing the
@@ -3288,7 +3288,7 @@ anyone who wants to look may fork a recorded session in their terminal
   any file of the head or the base.
 - `graphloom session list <run>` shows the other sessions by stage,
   operation, harness and session ref: the reporter and report checker under
-  `report`, the questioner under `questions`, the answer checker and any
+  `report`, the answerer, the answer checker and any
   conversations, each with its parent, under `answers` (a design review), and
   each reviewer and verifier under `review` (a PR review). A Pi session, such as the default
   `verifier-security`, is refused.
@@ -3438,6 +3438,10 @@ graph over time.
 - **1.3.3:** the review kit change of pr-design-review 0.3.0: the head guard's exits for a
   loop start (`loopfetch.ts`), the stage-label transition (`stagelabels.ts`) and the profile keys
   `loop` and `stageLabels`, accepted unread. pr-review's behavior is unchanged.
+- **1.3.4:** the review kit change of pr-design-review 0.4.0: the profile's `checkers` flags
+  (pr-review names both checkers, so its behavior is unchanged).
+- **1.3.5:** the review kit change of pr-design-review 0.6.0: a profile naming the design review's
+  `questioner` or `batch-answerer` owes them no distinct harness there (pr-review's behavior is unchanged).
 
 **Where 1.0 differs from its design.** The split design (now
 [a pointer](design-pr-review-split.md)) planned a Checks stage when the profile has

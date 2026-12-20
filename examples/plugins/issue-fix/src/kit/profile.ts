@@ -250,6 +250,11 @@ export interface Profile {
   roles: Record<Role, string>;
   /** The model and effort a role names, for the roles that name one. */
   roleSettings: Partial<Record<Role, RoleSettings>>;
+  /**
+   * Whether the design review's checkers run: `harnesses.report-checker` and `harnesses.answer-checker` are optional there, and an
+   * absent one means no check (the report's claims and the answers stand unchecked, and are said to). `pr-review` always has both.
+   */
+  checkers: { report: boolean; answer: boolean };
   supervisorPreference: SupervisorPreference;
   budgets?: GraphBudgetDefaults;
   limits: Limits;
@@ -699,7 +704,7 @@ function checkSupervisor(raw: unknown): SupervisorPreference {
   return structuredClone(s) as unknown as SupervisorPreference;
 }
 
-function checkRoles(raw: unknown, graph: ProfileGraph = "pr-review"): { roles: Record<Role, string>; settings: Partial<Record<Role, RoleSettings>> } {
+function checkRoles(raw: unknown, graph: ProfileGraph = "pr-review"): { roles: Record<Role, string>; settings: Partial<Record<Role, RoleSettings>>; checkers: { report: boolean; answer: boolean } } {
   need(raw === undefined || isObject(raw), "harnesses must be an object");
   // Each graph accepts the other's roles unread (design-pr-review-split §7.2): the design review has no reviewer or verifier, and
   // pr-review no questioner or answerer. Those roles keep the defaults below and take part in no check.
@@ -742,16 +747,20 @@ function checkRoles(raw: unknown, graph: ProfileGraph = "pr-review"): { roles: R
     const v = verifierRole(a);
     if (h[v] === undefined) roles[v] = VERIFIER_PREFERENCE[a].find((x) => x !== roles[reviewerRole(a)])!;
   }
-  // The maintainer opens the answerer's session (design §13.1; in large mode the batch-answerer's), and a Pi session has no interactive restore.
+  // The maintainer opens the answerer's session (design §13.1), and a Pi session has no interactive restore.
   if (graph === "pr-design-review") {
     need(roles.answerer !== "pi", 'harnesses.answerer must be claude-code or codex: a Pi session cannot be opened by the maintainer, so the review layer could not continue from it');
-    need(roles["batch-answerer"] !== "pi", 'harnesses.batch-answerer must be claude-code or codex: a Pi session cannot be opened by the maintainer, so the review layer could not continue from it');
   }
+  // The design review's two checkers are optional: absent, nothing is checked and no distinctness is owed.
+  const checkers = graph === "pr-design-review" ? { report: h["report-checker"] !== undefined, answer: h["answer-checker"] !== undefined } : { report: true, answer: true };
   for (const [checked, author] of DISTINCT_PAIRS) {
     if (unread.has(checked) || unread.has(author)) continue;
+    // The questioner and the batch-answerer are gone from the design review (0.5.0, 0.6.0): a profile that names them keeps working, unread.
+    if (graph === "pr-design-review" && (["questioner", "batch-answerer"] as Role[]).some((r) => r === checked || r === author)) continue;
+    if (graph === "pr-design-review" && ((checked === "report-checker" && !checkers.report) || (checked === "answer-checker" && !checkers.answer))) continue;
     need(roles[checked] !== roles[author], `harnesses.${checked} must differ from harnesses.${author} (both are ${roles[checked]}): an artifact is checked on a harness other than its author's`);
   }
-  return { roles, settings };
+  return { roles, settings, checkers };
 }
 
 function checkReview(raw: unknown): ReviewConfig {
@@ -870,7 +879,7 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
   questions = { ...questions, ...(shared.principles !== undefined ? { principles: { ...shared.principles } } : {}), designDocs: design ? [...new Set([...questions.designDocs, ...shared.designDocs])] : [] };
   const context = mergeDocuments(checkContext(p.context), shared.context);
   need(p.privateRepos === undefined || (isStrings(p.privateRepos) && (p.privateRepos as string[]).every((r) => REPO_NAME.test(r))), 'privateRepos must be a list of "owner/name"');
-  const { roles, settings: roleSettings } = checkRoles(p.harnesses, graph);
+  const { roles, settings: roleSettings, checkers } = checkRoles(p.harnesses, graph);
   const own = checkReview(design ? undefined : p.review);
   // The design review accepts the rules unread, as it does review.aspects.
   const review: ReviewConfig = design ? own : { ...own, rules: mergeRules(shared.rules, own.rules) };
@@ -918,6 +927,7 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
     privateRepos: (p.privateRepos as string[] | undefined) ?? [],
     roles,
     roleSettings,
+    checkers,
     supervisorPreference,
     ...(budgets !== undefined ? { budgets } : {}),
     limits,

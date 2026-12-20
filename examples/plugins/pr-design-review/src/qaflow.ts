@@ -28,7 +28,7 @@ import { groundworkState, type Groundwork, type GroundworkState } from "./kit/gr
 import { effectivePacks } from "./kit/packs.js";
 import type { Profile } from "./kit/profile.js";
 import { briefingQa, qaJson, renderNecessity, renderQa, type QaInput } from "./qa.js";
-import { finalQuestions, highLevelChanges, itemOfSymbol, pinnedTexts, questionerProblems, questionsFlow, requiredQuestions, statedPurposes, type PinnedText, type PurposeRecord, type Question, type QuestionerOutput, type QuestionsFlow } from "./questions.js";
+import { finalQuestions, highLevelChanges, itemOfSymbol, pinnedTexts, requiredQuestions, type PinnedText, type PurposeRecord, type Question } from "./questions.js";
 import { reportView, type ReportView } from "./kit/reportview.js";
 import type { PullRequest } from "./kit/request.js";
 
@@ -52,6 +52,8 @@ export interface QaContext {
   prior: PriorRegistry;
   /** Round 1 on a later head (design §9.3): no earlier ledger, a full round 1 with its reason, or the earlier Q&A and the delta to plan the carrying with. */
   incremental: Exclude<IncrementalReads, { state: "run" }>;
+  /** The profile names no answer checker: the answers stand unchecked (design §10.1). */
+  unchecked?: boolean;
 }
 
 export type QaContextState =
@@ -95,21 +97,13 @@ export function qaContext(evidence: readonly EvidenceRecord[], profile: Profile,
       : reads.state === "run"
         ? { state: "full", reason: "the ledger moved after Fetch read it, and the earlier Q&A of its new latest commit was not read" }
       : reads;
-  return { state: "ready", ctx: { analysis: a.analysis, mode, pr, base, view, groundwork, pinned: pinnedTexts(a.analysis.snapshot.pull, a.analysis.snapshot.commits), packs: effectivePacks(profile), refs: g.refs, prior: registry, incremental, designDocs: profile.questions.designDocs, context: profile.context, ...(principles !== undefined ? { principles } : {}) } };
-}
-
-/** The questioner's flow: its result checked by the deterministic rules. */
-export function questionerFlow(evidence: readonly EvidenceRecord[], ctx: QaContext): QuestionsFlow {
-  const required = requiredQuestions({ view: ctx.view, groundwork: ctx.groundwork }, new Map());
-  return questionsFlow(evidence, (output) => questionerProblems(output, ctx.view, required));
+  return { state: "ready", ctx: { analysis: a.analysis, mode, pr, base, view, groundwork, pinned: pinnedTexts(a.analysis.snapshot.pull, a.analysis.snapshot.commits), packs: effectivePacks(profile), refs: g.refs, prior: registry, incremental, designDocs: profile.questions.designDocs, context: profile.context, ...(profile.checkers.answer ? {} : { unchecked: true }), ...(principles !== undefined ? { principles } : {}) } };
 }
 
 export interface QuestionSet {
-  /** N1 first, then (unless skipped) the required questions and the questioner's. */
+  /** N1 first, then (unless skipped) the required questions. */
   questions: Question[];
   purposes: PurposeRecord[];
-  /** Stated purposes the questioner gave whose quotes are not in the pull request's text. */
-  rejected: string[];
   /** N1 concluded unnecessary and the checker supports it: no other question is asked (design §7.5). */
   skipped: boolean;
   /** The earlier answers a later head carried instead of asking again (design §9.3), as they read at this head; N1's is in `necessity.json`. */
@@ -117,16 +111,15 @@ export interface QuestionSet {
 }
 
 /**
- * The questions the Q&A asks, from the questioner's result (none yet means the plugin's own wording throughout).
+ * The questions the Q&A asks, all in the plugin's own wording.
  * N1, the necessity question, is always first; when it is skipped past, it is the only one.
  */
-export function questionSet(ctx: QaContext, output: QuestionerOutput | undefined, skipped = false): QuestionSet {
-  if (skipped) return { questions: [{ ...necessityQuestion(), stable: "necessity|N1" }], purposes: [], rejected: [], skipped: true, carried: [] };
-  const { stated, rejected } = statedPurposes(output, ctx.view, ctx.pinned);
-  const required = requiredQuestions({ view: ctx.view, groundwork: ctx.groundwork }, stated);
-  const purposes: PurposeRecord[] = highLevelChanges(ctx.view).map((i) => stated.get(i.id) ?? { item: i.id, status: "asked" });
-  const { questions, carried } = withCarried(ctx, continued(ctx, [necessityQuestion(), ...finalQuestions(required, output)]));
-  return { questions, purposes, rejected, skipped: false, carried };
+export function questionSet(ctx: QaContext, skipped = false): QuestionSet {
+  if (skipped) return { questions: [{ ...necessityQuestion(), stable: "necessity|N1" }], purposes: [], skipped: true, carried: [] };
+  const required = requiredQuestions({ view: ctx.view, groundwork: ctx.groundwork });
+  const purposes: PurposeRecord[] = highLevelChanges(ctx.view).map((i) => ({ item: i.id, status: "asked" }));
+  const { questions, carried } = withCarried(ctx, continued(ctx, [necessityQuestion(), ...finalQuestions(required)]));
+  return { questions, purposes, skipped: false, carried };
 }
 
 /** What the carry rule reads of this head (design §9.3); undefined when round 1 is not incremental. */
@@ -190,7 +183,7 @@ function continued(ctx: QaContext, questions: Question[]): Question[] {
   return questions.map((q) => ({ ...q, id: ids.get(q.id) ?? q.id, stable: keys.get(q.id) ?? "" }));
 }
 
-export const answerContext = (ctx: QaContext, questions: readonly Question[]): AnswerContext => ({ questions, groundwork: ctx.groundwork, view: ctx.view, packs: ctx.packs, pinned: ctx.pinned, files: ctx.analysis.snapshot.files });
+export const answerContext = (ctx: QaContext, questions: readonly Question[]): AnswerContext => ({ ...(ctx.unchecked ? { unchecked: true } : {}), questions, groundwork: ctx.groundwork, view: ctx.view, packs: ctx.packs, pinned: ctx.pinned, files: ctx.analysis.snapshot.files });
 
 /** N1's own answer context: the principles that apply to the change must each be judged once. */
 export const necessityContext = (ctx: QaContext): AnswerContext => ({ ...answerContext(ctx, [necessityQuestion()]), principles: ctx.principles?.applicable ?? [] });
@@ -200,11 +193,6 @@ export const necessityRecordOf = (ctx: QaContext, final: FinalAnswer, askAll: bo
 
 /** The questions the answerer answers after N1: every one but N1, which has its own flow and its own answerer job. */
 export const afterNecessity = (set: QuestionSet): Question[] => set.questions.filter((q) => q.type !== "necessity" && q.carried === undefined);
-
-/** The answers flow over the questions this head asks; with none to ask (everything is carried) it is done, and no job runs. */
-export function restFlow(evidence: readonly EvidenceRecord[], ctx: QaContext, rest: readonly Question[], retryable?: (r: CommandRun) => boolean): AnswersFlow {
-  return rest.length === 0 ? { state: "done", final: [], refs: [] } : answersFlow(evidence, answerContext(ctx, rest), ctx.base, retryable);
-}
 
 /** N1's flow: its answerer, the verification of its citations, and the checker (design §7.5), over the necessity contract. */
 export function necessityFlow(evidence: readonly EvidenceRecord[], ctx: QaContext, retryable?: (r: CommandRun) => boolean): AnswersFlow {
@@ -353,7 +341,7 @@ function checkBatchRecord(evidence: readonly EvidenceRecord[], value: unknown, i
   if (verified.state === "failed") return { problem: verified.reason };
   if (verified.state === "missing") return { problem: "its citations were not checked against the trees" };
   if (verified.problems.length > 0) return { problem: `its citations fail the checks: ${verified.problems.slice(0, 3).join("; ")}` };
-  const bad = final.filter((a) => a.check.verdict !== "supported" && a.check.verdict !== "partial" && !(a.check.verdict === "downgraded" && a.status === "needs author"));
+  const bad = final.filter((a) => a.check.verdict !== "supported" && a.check.verdict !== "partial" && a.check.verdict !== "unchecked" && !(a.check.verdict === "downgraded" && a.status === "needs author"));
   if (bad.length > 0) return { problem: `answer(s) ${bad.map((a) => a.question).join(", ")} stand without a supported or partial verdict` };
   return final;
 }

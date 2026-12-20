@@ -590,9 +590,9 @@ function diagramScenario(final: FinalReport, how: DiagramBehavior = "good"): { r
  * runner never grants it (docs/design-graph-rehearsal.md §4.6), so Publish stops final with `posting not enabled` (graph.ts
  * POSTING_NOT_ENABLED), offline or not.
  */
-const OPEN_ITEMS: RehearsalScenario["expect"] = { status: "stopped", stopReason: "posting not enabled", receipts: ["fetch", "report", "questions", "answers", "round1"] };
+const OPEN_ITEMS: RehearsalScenario["expect"] = { status: "stopped", stopReason: "posting not enabled", receipts: ["fetch", "report", "answers"] };
 /** Where a clean design review ends: Publish posts nothing, needs no write, and the run succeeds complete. */
-const CLEAN: RehearsalScenario["expect"] = { status: "succeeded", stopReason: "complete", receipts: ["fetch", "report", "questions", "answers", "round1", "publish"] };
+const CLEAN: RehearsalScenario["expect"] = { status: "succeeded", stopReason: "complete", receipts: ["fetch", "report", "answers", "publish"] };
 
 function build(profile: Profile, pull: Pull, options: { body?: string; notes?: string[]; toolId?: string; corrections?: boolean; qa?: QaSpec; report?: (files: readonly PullFile[], sectionIds: readonly string[]) => Core; features?: (files: readonly PullFile[]) => Feature[]; unsupported?: string[]; diagrams?: DiagramBehavior; headFiles?: Readonly<Record<string, string>> }): Built {
   const files = pull.files.map((f) => pullFile(fileItem(f))!);
@@ -832,8 +832,7 @@ const LIMIT_PULL: Pull = {
   commits: ["Add Limit"],
   diff: fixtureDiff("pkg/quota/limit.go", LIMIT_GO),
   doc: doc("pkg/quota/limit.go"),
-  // The questioner leaves out the existing-feature question; the plugin adds it in its own wording.
-  qa: { purposes: [{ section: "features", source: "body", quote: "clamps a requested quota at zero" }], omit: ["existing-feature"] },
+  qa: { purposes: [{ section: "features", source: "body", quote: "clamps a requested quota at zero" }] },
 };
 
 /** `git diff -U0 -w` for the Sync fixture: only the head-side hunk matters to the tools. */
@@ -1076,16 +1075,10 @@ export function reuseRehearsal(config: unknown, checks?: QaSpec["checks"]): Rehe
   return build(profile, REUSE_PULL, { toolId: "static-go-1", qa: { ...REUSE_DESIGN, ...(checks !== undefined ? { checks } : {}) } }).scenario;
 }
 
-/** The questioner adds design-level questions (design-pr-review-split §3.3), on the change and on a design-level change item. */
-const ADDED_OTHER = (question: { item: string; text: string }): QaSpec => ({ ...CLEAN_DESIGN, added: [{ key: "", type: "other", item: question.item, symbol: "", text: question.text }] });
-
-/**
- * The `COMPLEX_PULL` change with design-level questions the questioner adds, each answered as `answer` says: with two `other`
- * questions partially answered it is the shape of apache/skywalking-banyandb#1485, whose briefing must count round 1's two open items.
- */
-export function addedOtherRehearsal(config: unknown, added: ReadonlyArray<{ item: string; text: string }>, answer?: QaSpec["answer"]): RehearsalScenario {
+/** The `COMPLEX_PULL` change with a clean design review but for the answers `answer` changes (a test of the gate's kinds). */
+export function answeredRehearsal(config: unknown, answer: QaSpec["answer"]): RehearsalScenario {
   const profile = parseProfile(config, "pr-design-review");
-  return build(profile, COMPLEX_PULL, { toolId: "static-go-1", qa: { ...CLEAN_DESIGN, added: added.map((q) => ({ key: "", type: "other", item: q.item, symbol: "", text: q.text })), ...(answer !== undefined ? { answer } : {}) } }).scenario;
+  return build(profile, COMPLEX_PULL, { toolId: "static-go-1", qa: { ...CLEAN_DESIGN, ...(answer !== undefined ? { answer } : {}) } }).scenario;
 }
 
 /**
@@ -1121,10 +1114,6 @@ export function rehearsal(config: unknown): GraphRehearsal {
       "large-pull-request": build(profile, LARGE_PULL, { toolId: "static-go-1" }).scenario,
       // Round 1 finds nothing (design-pr-review-split §3.6): Publish posts nothing and records the head as clean; no GitHub call, no write grant.
       "design-clean": { ...clean, expect: CLEAN },
-      // The questioner adds a design-level question about the high-level change (§3.3): it is asked and answered like any other.
-      "added-other": { ...build(profile, COMPLEX_PULL, { toolId: "static-go-1", qa: ADDED_OTHER({ item: "W1", text: "Does ParseTTL belong in pkg/schema, or with the other duration parsing of the storage layer?" }) }).scenario, expect: CLEAN },
-      // The questioner first adds a detail question of another type than other; it is refused and corrected (§3.3).
-      "other-corrected": { ...build(profile, COMPLEX_PULL, { toolId: "static-go-1", qa: { ...ADDED_OTHER({ item: "W1", text: "Does ParseTTL belong in pkg/schema, or with the other duration parsing of the storage layer?" }), rejectedFirst: [{ key: "", type: "purpose", item: "W1", symbol: "", text: "Which test covers the error branches of this change?" }] } }).scenario, expect: CLEAN },
       // A codebase feature does what the change adds: the existing-feature answer cites ParseDuration outside the change, an `existing` item.
       "answer-finds-existing-feature": build(profile, RETENTION_PULL, { toolId: "static-go-1" }).scenario,
       // The base has the scheduler the change needs and the pull request's added line calls it: the answer says it is reused, the

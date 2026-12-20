@@ -26,7 +26,7 @@ import type { MetricsRecord } from "./kit/metrics/record.js";
 import { crapRounded } from "./kit/metrics/crap.js";
 import { effectiveConclusion, NECESSITY_SCHEMA, NECESSITY_REVISION_SCHEMA_NAME, NECESSITY_SCHEMA_NAME, necessityAnswer, necessityProblems, statusOf, type Necessity, type PrincipleCheck } from "./necessity.js";
 import type { Principle } from "./kit/principles.js";
-import { FEATURE_TYPE, type PinnedText, type Question } from "./questions.js";
+import { FEATURE_TYPE, quoteInPinned, type PinnedText, type Question } from "./questions.js";
 import type { ReportView } from "./kit/reportview.js";
 import { MAX_RERUN_SEARCHES, readSearchReport, searchCommand, searchKey, searchProblems, searchWhere, SEARCH_SCHEMA, type MeasuredSearch, type Search } from "./kit/searches.js";
 import { packOf, type SymbolDef } from "./kit/symbols.js";
@@ -241,6 +241,14 @@ export interface AnswerContext {
    * the equivalent (design §5.4). A claim no file here shows is sent back.
    */
   files?: ReadonlyArray<Pick<PullFile, "path"> & Partial<Pick<PullFile, "patch" | "parsed">>>;
+  /** No answer checker runs (the profile names none): every answer stands as the answerer gave it, marked `unchecked`. */
+  unchecked?: boolean;
+}
+
+/** Whether a double-quoted passage of the answer lies inside the pull request's own text (a stated purpose is answered by quoting it). */
+function quotesPinned(answer: string, pinned: readonly PinnedText[]): boolean {
+  const quoted = [...answer.matchAll(/"([^"]+)"|\u201c([^\u201d]+)\u201d/g)].map((m) => m[1] ?? m[2] ?? "");
+  return quoted.some((q) => (["title", "body", "commit"] as const).some((source) => quoteInPinned(q, source, pinned)));
 }
 
 const isRelative = (p: string): boolean => p !== "" && !p.startsWith("/") && !p.split("/").some((s) => s === ".." || s === "") && !/[\n\u0000|]/.test(p);
@@ -326,7 +334,7 @@ function answerProblemsOf(a: Answer, q: Question, ctx: AnswerContext, dirs: read
       else out.push(...necessityProblems(a.necessity, ctx.pinned ?? [], ctx.principles ?? []));
       break;
     case "purpose":
-      if (a.status === "answered" && a.citations.length === 0) out.push(`${at}: a purpose is answered only from cited code, comments or documents; otherwise it needs the author`);
+      if (a.status === "answered" && a.citations.length === 0 && !quotesPinned(a.answer, ctx.pinned ?? [])) out.push(`${at}: a purpose is answered only from cited code, comments or documents, or by quoting in double quotes the exact words of the pull request's title, body or a commit message that state it; otherwise it needs the author`);
       break;
     case FEATURE_TYPE:
       if (a.none_found) {
@@ -670,6 +678,8 @@ export interface AnswerReading {
   notes: Map<string, string[]>;
   /** Verdict ids that matched no question (unknown or ambiguous), which stay unjudged. */
   ignored: string[];
+  /** No checker ran: nothing was judged, and every answer is `unchecked`. */
+  skipped?: boolean;
 }
 
 /** The 1-based numbers of the equivalents an answer says the pull request already uses: the claims the checker judges. */
@@ -734,7 +744,7 @@ export interface FinalAnswer extends Answer {
   /** The searches as the plugin re-ran them: its own count beside the agent's, or why it has none. */
   searches: MeasuredSearch[];
   check: {
-    verdict: AnswerVerdict | "downgraded";
+    verdict: AnswerVerdict | "downgraded" | "unchecked";
     note: string;
     searches: MeasuredSearch[];
     /** N1: the checker's judgment of each principle verdict. */
@@ -855,6 +865,8 @@ export function answersFlow(evidence: readonly EvidenceRecord[], ctx: AnswerCont
   const outcome = verificationOutcome(evidence, verificationPlan([...current.values()], ctx, base, idPrefix), retryable);
   if (outcome.state === "missing") return { state: "verify", commands: outcome.commands, answers: current };
   if (outcome.state === "failed") return { state: "supervise", reason: outcome.reason, refs: outcome.refs };
+  // Without an answer checker the answers stand as the answerer gave them (their citations were still resolved against the trees above), marked unchecked.
+  if (reading === undefined && ctx.unchecked === true) reading = { unchecked: [], supported: new Set(), partial: new Map(), unsupported: new Map(), searches: new Map(), principles: new Map(), reuse: new Map(), notes: new Map(), ignored: [], skipped: true };
   if (reading === undefined) {
     if (checkTries > MAX_ANSWER_CHECK_RETRIES) return { state: "supervise", reason: `the answer checker did not judge every answer after ${checkTries} tries${ignored.length > 0 ? `; verdict ids that matched no question: ${ignored.slice(0, 4).join(", ")}` : ""}`, refs: tail };
     return { state: "checker", answers: current, retry: checkTries > 0 };
@@ -919,6 +931,7 @@ export function assemble(questions: readonly Question[], current: ReadonlyMap<st
     if (reading.unsupported.has(q.id)) {
       out.push({ ...mine, status: "needs author", check: { ...checked("unsupported", reading.unsupported.get(q.id) ?? ""), verdict: "downgraded" }, history: history.length > 0 ? history : [{ answer: a.answer, status: a.status }] });
     } else if (reading.partial.has(q.id)) out.push(settle({ ...mine, check: checked("partial", reading.partial.get(q.id) ?? ""), history }));
+    else if (reading.skipped === true) out.push(settle({ ...mine, check: { verdict: "unchecked", note: "no answer checker ran", searches: [], ...(reuseClaims(a).length > 0 ? { reuse: reuseClaims(a).map((n) => ({ equivalent: n, verdict: "supported" as const, note: "the use sites are added head lines of the diff naming it; no checker judged the claim" })) } : {}) }, history }));
     else out.push(settle({ ...mine, check: checked("supported", ""), history }));
   }
   return out;

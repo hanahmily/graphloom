@@ -281,6 +281,8 @@ type Judged = { necessity?: Pick<Necessity, "conclusion"> & { principles?: reado
 
 /** The principles the answerer says the change breaks and the checker supports (its verdict on that principle is `supported`). */
 export function supportedBreaks(a: Judged): string[] {
+  // Unchecked, the answerer's own claim of a broken principle stands as the safe reading (more for the maintainer to see), and is said to be unchecked.
+  if (a.check.verdict === "unchecked") return (a.necessity?.principles ?? []).filter((p) => p.verdict === "breaks").map((p) => p.id);
   const checked = new Set((a.check.principles ?? []).filter((c) => c.verdict === "supported").map((c) => c.id));
   return (a.necessity?.principles ?? []).filter((p) => p.verdict === "breaks" && checked.has(p.id)).map((p) => p.id);
 }
@@ -292,14 +294,15 @@ export function supportedBreaks(a: Judged): string[] {
  */
 export function effectiveConclusion(a: Judged): Conclusion {
   const stated = a.necessity?.conclusion ?? "needs author";
-  const settled = a.check.verdict === "downgraded" && stated !== "needs author" ? "questionable" : stated;
+  // An unchecked `unnecessary` is only the answerer's word: it stays questionable, so every question is asked and the maintainer decides.
+  const settled = (a.check.verdict === "downgraded" && stated !== "needs author") || (a.check.verdict === "unchecked" && stated === "unnecessary") ? "questionable" : stated;
   return settled === "necessary" && supportedBreaks(a).length > 0 ? "questionable" : settled;
 }
 
 /** The sentence that names the principles a supported break rests on, or empty. */
 export function brokenNote(a: Judged): string {
   const ids = supportedBreaks(a);
-  return ids.length === 0 ? "" : `Design principle${ids.length > 1 ? "s" : ""} broken (the checker supports it): ${ids.join(", ")}.`;
+  return ids.length === 0 ? "" : `Design principle${ids.length > 1 ? "s" : ""} broken (${a.check.verdict === "unchecked" ? "as the answerer says; unchecked" : "the checker supports it"}): ${ids.join(", ")}.`;
 }
 
 export type NecessityDecision =
@@ -314,7 +317,7 @@ export function necessityDecision(a: Judged, askAll: boolean): NecessityDecision
     return { action: "skip", reason: "N1 concluded unnecessary and the answer checker supports it" };
   }
   const broken = supportedBreaks(a);
-  const why = a.check.verdict === "downgraded" ? "the evidence for N1 stayed unsupported after one correction, so its conclusion is questionable" : conclusion === "unnecessary" ? `the checker's verdict on N1 is ${a.check.verdict}, not supported` : `N1 concluded ${conclusion}${broken.length > 0 ? ` (design principle${broken.length > 1 ? "s" : ""} broken: ${broken.join(", ")})` : ""}`;
+  const why = a.check.verdict === "unchecked" ? "no answer checker ran, so N1's conclusion is the answerer's word and is not relied on to skip the other questions" : a.check.verdict === "downgraded" ? "the evidence for N1 stayed unsupported after one correction, so its conclusion is questionable" : conclusion === "unnecessary" ? `the checker's verdict on N1 is ${a.check.verdict}, not supported` : `N1 concluded ${conclusion}${broken.length > 0 ? ` (design principle${broken.length > 1 ? "s" : ""} broken: ${broken.join(", ")})` : ""}`;
   return { action: "ask-all", reason: `${why}; every question is asked` };
 }
 

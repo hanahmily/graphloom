@@ -16,11 +16,17 @@ import { writtenQa, writtenReport } from "../src/kit/write.js";
 /** The login the fake GitHub's credential authenticates as. */
 export const FAKE_LOGIN = "graphloom-bot";
 
-/** The reason the default simulation ends with: Fetch, Report, Questions and Answers are accepted, and round 1 is next. */
+/** The reason the default simulation ends with: Fetch, Report and Answers are accepted, and round 1 is next. */
 export const ANSWERED = "answers accepted";
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const BANYANDB: Record<string, unknown> = JSON.parse(readFileSync(path.join(root, "profiles", "banyandb.json"), "utf8"));
+/** The shipped profile as it is: no checker roles, so the claim and answer checkers do not run (§10.1). */
+export const SHIPPED: Record<string, unknown> = JSON.parse(readFileSync(path.join(root, "profiles", "banyandb.json"), "utf8"));
+/** The shipped profile with the two optional checker roles named: the claim and answer checkers run (§10.1). Most tests exercise the checked path. */
+export const BANYANDB: Record<string, unknown> = {
+  ...SHIPPED,
+  harnesses: { ...(SHIPPED.harnesses as object), "report-checker": { harness: "codex", effort: "medium" }, "answer-checker": { harness: "codex", effort: "medium" } },
+};
 export const profileOf = (over: Record<string, unknown> = {}): Profile => parseProfile({ ...BANYANDB, ...over }, "pr-design-review");
 
 /** One review the fake GitHub holds: what `list-pull-reviews` shows of it, and the comments it carries. */
@@ -205,8 +211,8 @@ function* simulationSteps(options: Options = {}): Generator<undefined, Simulatio
   for (let step = 0; step < (options.maxSteps ?? 60); step += 1) {
     yield;
     // Through Answers only: the stages up to Answers are accepted, and the run would decide round 1 next.
-    if ((options.through ?? "answers") === "answers" && ["fetch", "report", "questions", "answers"].every((id) => definition.stages.find((st) => st.id === id)!.requirementIds.every((r) => receipts.some((x) => x.stageId === id && x.requirementId === r && x.valid)))) {
-      const stop: GraphDecision = { action: { type: "stop", stop: { reason: ANSWERED, blocker: "Fetch, Report, Questions and Answers are accepted", retryable: false } }, reason: "the simulation ends after Answers" };
+    if ((options.through ?? "answers") === "answers" && ["fetch", "report", "answers"].every((id) => definition.stages.find((st) => st.id === id)!.requirementIds.every((r) => receipts.some((x) => x.stageId === id && x.requirementId === r && x.valid)))) {
+      const stop: GraphDecision = { action: { type: "stop", stop: { reason: ANSWERED, blocker: "Fetch, Report and Answers are accepted", retryable: false } }, reason: "the simulation ends after Answers" };
       decisions.push(stop);
       return { decisions, jobs, evidence, receipts, final: stop, github, ...(written !== undefined ? { written } : {}), ...(qa !== undefined ? { qa } : {}) };
     }

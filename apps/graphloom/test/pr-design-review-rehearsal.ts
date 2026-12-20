@@ -98,17 +98,17 @@ export async function commandIds(stateDir: string): Promise<string[]> {
 export const SUITE = "graphloom check and rehearse on pr-design-review with the BanyanDB profile, offline";
 
 /**
- * The test that a scenario reaches Round 1. The offline stand-in never writes to GitHub (rehearsal design §4.6): a
- * run with open items stops once Round 1 is decided, since posting them is the graph's one write. No Docker image is
+ * The test that a scenario reaches the end of Answers (the open-item gate). The offline stand-in never writes to GitHub (rehearsal design §4.6): a
+ * run with open items stops once the open items are decided, since posting them is the graph's one write. No Docker image is
  * probed in any of them.
  */
 export function round1Test(rehearsal: Rehearsal, scenario: string): void {
   it(`reaches Round 1 for the ${scenario} scenario with no Docker probe`, async () => {
     const env = await rehearsal.ready();
-    const stopped = await rehearseStopAt(env.taskPath, "round1", { scenario, offline: true, commands: "stub" });
+    const stopped = await rehearseStopAt(env.taskPath, "answers", { scenario, offline: true, commands: "stub" });
     expect(stopped.ok, JSON.stringify(stopped)).toBe(true);
     const state = await loadRunState(stopped.stateDir);
-    expect([...new Set(state.receipts.filter((r) => r.valid).map((r) => r.stageId))].sort()).toEqual(["answers", "fetch", "questions", "report", "round1"]);
+    expect([...new Set(state.receipts.filter((r) => r.valid).map((r) => r.stageId))].sort()).toEqual(["answers", "fetch", "report"]);
     expect((await commandIds(stopped.stateDir)).filter((id) => id.startsWith("sandbox-") || id.startsWith("cover-") || id.startsWith("host-"))).toEqual([]);
     expect(rehearsal.github().requests).toEqual([]);
   }, 180_000);
