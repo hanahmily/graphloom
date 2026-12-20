@@ -16,7 +16,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "92ba879eb4d6b710ae9090780d361524f5198ef1c645ad2d66d172ad04ca9765",
+    "sourceTree": "227f0c84f509f7cbe588a127db7e2a371cfef8167b6354082f1973aaa926f0e4",
     "packageLock": "1123e4e7d6011e4d012ec8a7d176b90952dd9efc98c832e27e3c856aad263108",
     "files": {
       "package.json": "78fcf1bbe31867ba5969a971f473d8b6537da28f0b1cfb80a72b14715d45603d",
@@ -139,7 +139,7 @@
       "src/kit/secrets.ts": "35de234cdaf23788bdae1c1ed33e947276246bdedea60929b37e2881eb46edb0",
       "src/kit/similarity.ts": "2c0dc231912aca81e04e0785f1b57f00a4258bf9508ec02b64184f420257d022",
       "src/kit/snapshot.ts": "42e4c39d25fc265d1e73a17e2fa2c89fb5fd4c926a4ea67583f0f4017fd11c91",
-      "src/kit/stagelabels.ts": "c01a522d3a35257dd0aebc1d7493fd805aaa7deac3f967049ab9e5e74a3a335a",
+      "src/kit/stagelabels.ts": "3eaf2fe9cf42b6029d5648f099c220fa54c2f23f20b72031321207356de71f35",
       "src/kit/statecandidates.ts": "0d40b977003750a81d1407545e0344e4cfd21d8475bd420d1f2eec2f72363395",
       "src/kit/symbols.ts": "87317ee66ce07dc4512724d01deda2112d3a1167bd2d920a83cbc29d373a1350",
       "src/kit/taskplan.ts": "065b9ce8c1f3eeac4d10965c142d7005927b2ba21342eb8a307b011630afd3d0",
