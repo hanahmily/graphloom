@@ -26,4 +26,12 @@ describe.skipIf(GO === undefined)(SUITE, () => {
     expect(ids.filter((id) => id.startsWith("sandbox-") || id.startsWith("cover-"))).toEqual([]);
     expect(rehearsal.github().requests).toEqual([]);
   }, 180_000);
+
+  it("with stageLabels.transition on, a clean review's stage label is a write the rehearsal never grants: the run stops before any GitHub write and leaves the labels alone", async () => {
+    const env = await rehearsal.ready({ stageLabels: { transition: true } });
+    const stopped = await rehearseStopAt(env.taskPath, "publish", { scenario: "design-clean", offline: true, commands: "stub" });
+    expect(stopped).toMatchObject({ stoppedAt: "Publish", status: "stopped", stopReason: "posting not enabled" });
+    expect(stopped.blocker).toContain("stage label");
+    expect(rehearsal.github().requests).toEqual([]);
+  }, 180_000);
 });

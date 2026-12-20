@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+/**
+ * What a review graph's Fetch does itself when a loop started the run (docs/design-pr-triage-loop.md §2). `graphloom task new`
+ * fetches the head, pins it and writes the task with the merge base as its base; a loop's task has only the request, and its run
+ * starts at the remote's default branch head. So the guard (kit/commands.ts) reports what is missing, and this module plans the
+ * answer from the evidence:
+ *
+ * - the head commit is not in the repository (guard exit 4): `refresh_base` with `ref: refs/pull/<N>/head` fetches it (read only,
+ *   the base does not move) and records where the ref stands; a ref that stands at another commit than the request names means the
+ *   author pushed since the loop looked, so the run ends `superseded`, a successful no-op;
+ * - the run's base is not the head's merge base (guard exit 5, the pull request is behind its base branch): the worktree's HEAD is
+ *   moved to the merge base with a soft reset (the run's branch follows, the index and files stay), so `HEAD` means what every prompt and measurement says it means (the base the change
+ *   is read against) and the head's tree is then checked out over it as always.
+ */
+import { BASE_REFRESH_SCHEMA, type BaseRefreshRecord, type EnvironmentCommand, type EvidenceRecord } from "@graphloom/sdk";
+import { GUARD_BEHIND, GUARD_NO_HEAD, GUARD_UNRELATED } from "./commands.js";
+import { FETCH_STAGE } from "./constants.js";
+import { commandRuns, isObject, outputTail, type CommandRun } from "./evidence.js";
+
+export const ALIGN_ID = "base-align";
+
+/** The most refreshes or realignments one Fetch makes before it asks the supervisor. */
+const MAX_TRIES = 2;
+
+const ALIGN = 'set -eu; mb="$1"; git -c core.hooksPath=/dev/null cat-file -e "$mb^{commit}"; git -c core.hooksPath=/dev/null reset --soft "$mb"; echo "base=$(git rev-parse --verify HEAD)"';
+
+/** Moves the worktree's HEAD (not its files) to the head's merge base. */
+export const alignCommand = (mergeBase: string): EnvironmentCommand => ({ id: ALIGN_ID, argv: ["sh", "-c", ALIGN, ALIGN_ID, mergeBase] });
+
+/** The ref GitHub serves a pull request's head under. */
+export const pullRef = (number: number): string => `refs/pull/${number}/head`;
+
+export type LoopFetch =
+  /** The guard found nothing for the loop to do (it passed, or failed for another reason). */
+  | { state: "none" }
+  | { state: "refresh"; ref: string; why: string }
+  | { state: "align"; command: EnvironmentCommand; why: string }
+  /** What the guard failed on is now done: run it, and the checkout after it, again. */
+  | { state: "again"; why: string }
+  | { state: "superseded"; reason: string; refs: string[] }
+  | { state: "failed"; reason: string; refs: string[]; retryable: boolean };
+
+const index = (evidence: readonly EvidenceRecord[], record: EvidenceRecord): number => evidence.indexOf(record);
+
+/** The pull request's `refresh_base` records, oldest first. */
+function refreshes(evidence: readonly EvidenceRecord[], ref: string): Array<{ record: EvidenceRecord; payload: BaseRefreshRecord }> {
+  return evidence.flatMap((record) => (isObject(record.payload) && record.payload.schema === BASE_REFRESH_SCHEMA && record.payload.stageId === FETCH_STAGE && record.payload.ref === ref ? [{ record, payload: record.payload as unknown as BaseRefreshRecord }] : []));
+}
+
+/** What a failed guard asks of Fetch in a loop start, from the evidence after it. */
+export function loopFetch(evidence: readonly EvidenceRecord[], pull: { number: number; head: string }, guard: CommandRun): LoopFetch {
+  const code = guard.command.exitCode;
+  const at = index(evidence, guard.record);
+  if (code === GUARD_UNRELATED) return { state: "failed", reason: "the pull request's head shares no history with the run's base, so there is no merge base to review it against", refs: [guard.record.ref], retryable: false };
+  if (code === GUARD_NO_HEAD) {
+    const ref = pullRef(pull.number);
+    const made = refreshes(evidence, ref);
+    const after = made.filter((r) => index(evidence, r.record) > at);
+    if (after.length === 0) {
+      if (made.length >= MAX_TRIES) return { state: "failed", reason: `the head ${pull.head.slice(0, 12)} is still not in the repository after ${made.length} fetches of ${ref}`, refs: made.map((r) => r.record.ref), retryable: true };
+      return { state: "refresh", ref, why: `the head ${pull.head.slice(0, 12)} is not in the repository: fetch ${ref}` };
+    }
+    const last = after.at(-1)!;
+    if (last.payload.error !== undefined) return { state: "failed", reason: `${ref} could not be fetched: ${last.payload.error}`, refs: [last.record.ref], retryable: true };
+    if (last.payload.head !== pull.head) {
+      return { state: "superseded", reason: `${ref} stands at ${last.payload.head.slice(0, 12)}, not at the ${pull.head.slice(0, 12)} the loop saw: the author pushed since, and the new head is a new subject`, refs: [last.record.ref] };
+    }
+    return { state: "again", why: `${ref} was fetched at the head the request names` };
+  }
+  if (code === GUARD_BEHIND) {
+    const mergeBase = outputTail(guard.command, 200).trim().split(/\s+/).find((w) => /^[0-9a-f]{40}$/.test(w));
+    if (mergeBase === undefined) return { state: "failed", reason: `the guard found the run's base is not the head's merge base but did not name it: ${outputTail(guard.command, 300)}`, refs: [guard.record.ref], retryable: false };
+    const aligns = commandRuns(evidence, ALIGN_ID);
+    const after = aligns.filter((r) => index(evidence, r.record) > at);
+    if (after.length === 0) {
+      if (aligns.length >= MAX_TRIES) return { state: "failed", reason: `the run's base is still not the head's merge base after ${aligns.length} moves of HEAD`, refs: aligns.map((r) => r.record.ref), retryable: true };
+      return { state: "align", command: alignCommand(mergeBase), why: `the pull request is behind its base branch: move HEAD to the merge base ${mergeBase.slice(0, 12)}, so the change is read against it` };
+    }
+    const last = after.at(-1)!;
+    if (last.command.exitCode !== 0) return { state: "failed", reason: `moving HEAD to the merge base failed: ${outputTail(last.command, 300)}`, refs: [last.record.ref], retryable: true };
+    return { state: "again", why: `HEAD is at the merge base ${mergeBase.slice(0, 12)}` };
+  }
+  return { state: "none" };
+}

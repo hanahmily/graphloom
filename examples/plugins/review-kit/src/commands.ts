@@ -37,8 +37,16 @@ export const GIT_ENV = {
 /** The exit status of the guard when the head touches `.graphloom/`, which the graph reads as an incompatible task. */
 export const GUARD_REFUSED = 3;
 
+/** The guard's other exits: the head commit is not in the repository (a loop start fetches it), or the run's base is not the head's merge base. */
+export const GUARD_NO_HEAD = 4;
+export const GUARD_BEHIND = 5;
+export const GUARD_UNRELATED = 6;
+
 const GUARD =
-  'set -eu; names=$(git -c core.hooksPath=/dev/null diff --name-only --no-renames HEAD "$1" -- .graphloom); ' +
+  'set -eu; head="$1"; git -c core.hooksPath=/dev/null cat-file -e "$head^{commit}" 2>/dev/null || exit 4; ' +
+  'mb=$(git -c core.hooksPath=/dev/null merge-base HEAD "$head" 2>/dev/null) || exit 6; ' +
+  'if [ "$mb" != "$(git rev-parse --verify HEAD)" ]; then printf \'%s\\n\' "$mb"; exit 5; fi; ' +
+  'names=$(git -c core.hooksPath=/dev/null diff --name-only --no-renames HEAD "$head" -- .graphloom); ' +
   `if [ -n "$names" ]; then printf '%s\\n' "$names" | head -n 5 >&2; exit ${GUARD_REFUSED}; fi; echo clear`;
 
 /**

@@ -28,7 +28,7 @@ interface Fixture {
 
 export interface Rehearsal {
   /** A repository holding the head's files the static metrics read, and a task naming the shipped BanyanDB profile unmodified. */
-  ready(): Promise<Awaited<ReturnType<typeof createTaskWorkspace>>>;
+  ready(profileOver?: Record<string, unknown>): Promise<Awaited<ReturnType<typeof createTaskWorkspace>>>;
   /** The fake GitHub of the current test. */
   github(): FakeGitHub;
 }
@@ -55,8 +55,8 @@ export function useRehearsal(): Rehearsal {
   });
 
   return {
-    async ready() {
-      const profile = JSON.parse(await readFile(path.join(bundle, "profiles", "banyandb.json"), "utf8")) as object;
+    async ready(profileOver = {}) {
+      const profile = { ...(JSON.parse(await readFile(path.join(bundle, "profiles", "banyandb.json"), "utf8")) as object), ...profileOver };
       const env = await createTaskWorkspace(scope, {
         graph: "pr-design-review",
         repoName: "banyandb",

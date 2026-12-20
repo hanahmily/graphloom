@@ -11,6 +11,7 @@ import { confinementProblem, GRAPH_BUDGET_KEYS, MAX_JOB_TIMEOUT_MS, SUPERVISOR_H
 import { ASPECTS, isAspect, type Aspect, type RuleEntry } from "./aspects.js";
 import { RESERVED_CHECKS } from "./constants.js";
 import { checkRuleEntries, mergeDocuments, mergeRules, parseProjectReview, profileFor, ProjectReviewError, type ProjectReview } from "./projectreview.js";
+import { parseReviewLoop, parseStageLabels, type ReviewLoop, type StageLabelsConfig } from "./stagelabels.js";
 
 export type SectionId = string;
 
@@ -257,6 +258,9 @@ export interface Profile {
   review: ReviewConfig;
   /** The comment settings (design-pr-review-split §7.2): the footer both graphs append, and the design review's `designPassedNote`. */
   comments: CommentsConfig;
+  /** The design review's loop settings (`loop`, docs/design-pr-triage-loop.md §2), and whether a finished run moves the stage label (`stageLabels`). */
+  loop?: ReviewLoop;
+  stageLabels: StageLabelsConfig;
   /**
    * The shared review profile as the profile states it (projectreview.ts). Its documents are also in `context` and, for the
    * design review, `questions.designDocs`; its principles are `questions.principles`; its rules are in `review.rules`.
@@ -817,7 +821,7 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
   for (const key of design ? [] : Object.keys(p)) {
     if (LATER_FIELDS[key] !== undefined) throw new ProfileError(`${key} is not supported in this version: it belongs to ${LATER_FIELDS[key]}`);
   }
-  const common = ["name", "description", "project", "baseBranch", "issues", "environment", "report", "symbols", "questions", "metrics", "context", "projectReview", "privateRepos", "harnesses", "supervisor", "budgets", "limits", "agent"];
+  const common = ["name", "description", "project", "baseBranch", "issues", "environment", "report", "symbols", "questions", "metrics", "context", "projectReview", "privateRepos", "harnesses", "supervisor", "budgets", "limits", "agent", "loop", "stageLabels"];
   onlyKeys(p, "", design ? [...common, "comments", ...REVIEW_ONLY_KEYS] : [...common, "comments", "review"]);
   need(isString(p.name), "name is required");
   need(typeof p.description === "undefined" || isString(p.description), "description must be text");
@@ -871,6 +875,10 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
   // The design review accepts the rules unread, as it does review.aspects.
   const review: ReviewConfig = design ? own : { ...own, rules: mergeRules(shared.rules, own.rules) };
   const comments = checkComments(p.comments, graph);
+  const loopParsed = parseReviewLoop(p.loop);
+  need(loopParsed === undefined || !("problem" in loopParsed), loopParsed !== undefined && "problem" in loopParsed ? loopParsed.problem : "");
+  const stageLabels = parseStageLabels(p.stageLabels);
+  need(!("problem" in stageLabels), "problem" in stageLabels ? stageLabels.problem : "");
   const budgets = checkBudgets(p.budgets);
   const supervisorPreference = checkSupervisor(p.supervisor);
   let limits = { ...DEFAULT_LIMITS };
@@ -916,6 +924,8 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
     ...(agentTimeoutMs !== undefined ? { agentTimeoutMs } : {}),
     review,
     comments,
+    ...(loopParsed !== undefined && !("problem" in loopParsed) ? { loop: loopParsed } : {}),
+    stageLabels: stageLabels as StageLabelsConfig,
     projectReview: shared,
   };
 }

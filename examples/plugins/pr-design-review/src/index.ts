@@ -3,6 +3,7 @@
 
 export * from "./kit/constants.js";
 export * from "./version.js";
+export { loopCandidates, LIST_PULL_STATES } from "./loop.js";
 export { advancePullRequest, agentRoles, createGraph, definitionFor, DESIGN_ROLES, profileOf, resultLine } from "./graph.js";
 export { parsePullArgument, prepareTask } from "./prepare.js";
 export { parseProfile, ProfileError, harnessName, type Profile, type ProfileData, type Role } from "./kit/profile.js";

@@ -8,6 +8,7 @@ import { validateResultShape, type EvidenceRecord, type GraphDecision, type JobS
 import { advancePullRequest, definitionFor } from "../src/graph.js";
 import { CODING_AGENT, CREATE_PULL_REVIEW, GET_VIEWER, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, PUBLISH_STAGE } from "../src/kit/constants.js";
 import { parseProfile, type Profile } from "../src/kit/profile.js";
+import { TRANSITION_STAGE_LABEL } from "../src/kit/stagelabels.js";
 import { REHEARSAL_HEAD_FILES, REHEARSAL_REQUEST, rehearsal } from "../src/rehearsal.js";
 import { validatorById } from "../src/validators.js";
 import { writtenQa, writtenReport } from "../src/kit/write.js";
@@ -38,6 +39,8 @@ export interface FakeReview {
 export interface FakeGithub {
   /** Every input a `create-pull-review` job carried, in order. */
   creates: Array<Record<string, unknown>>;
+  /** Every input a `transition-stage-label` job carried, in order. */
+  transitions: Array<Record<string, unknown>>;
   /** The reviews the pull request holds: seeded ones, and the ones the creates posted. */
   reviews: FakeReview[];
 }
@@ -77,6 +80,8 @@ interface Options {
   reviews?: FakeReview[];
   /** What the Publish stage's `create-pull-review` does: `post` (the default); `lost` fails without posting; `posted-then-failed` posts and then reports an ambiguous failure. A list gives one outcome per attempt. */
   create?: Array<"post" | "lost" | "posted-then-failed">;
+  /** What the Publish stage's `transition-stage-label` job reports: `updated` (the default), `stale`, `moved`, or `lost` (an ambiguous failure). */
+  transition?: "updated" | "stale" | "moved" | "lost";
   /** The executors the run view declares (what the controller reports of the runner's grants); absent: none, as for a runner that reports nothing. */
   executors?: RunView["executors"];
   /** Evidence the run already holds when the graph first runs: an operator's approval, a recorded conversation. */
@@ -163,7 +168,7 @@ function* simulationSteps(options: Options = {}): Generator<undefined, Simulatio
     cursors.set(`${kind}:${key}`, i + 1);
     return list[i];
   };
-  const github: FakeGithub = { creates: [], reviews: [...(options.reviews ?? [])] };
+  const github: FakeGithub = { creates: [], transitions: [], reviews: [...(options.reviews ?? [])] };
   let nextReviewId = 7000;
   let commentReads = 0;
   let nextCommentId = 9000;
@@ -301,6 +306,11 @@ function* simulationSteps(options: Options = {}): Generator<undefined, Simulatio
         }
         const last = github.reviews.at(-1)!;
         out = how === "post" ? { outcome: "created", review: { id: last.id, state: last.state, url: last.url, commitId: last.commitId, author: "graphloom-bot" } } : { outcome: "ambiguous" };
+      } else if (job.executor.id === TRANSITION_STAGE_LABEL.id) {
+        const input = job.input as Record<string, unknown>;
+        github.transitions.push(input);
+        const how = options.transition ?? "updated";
+        out = how === "updated" ? { outcome: "updated", from: input.from, to: input.to } : how === "stale" ? { outcome: "stale", head: "f".repeat(40) } : how === "moved" ? { outcome: "moved", stageLabels: ["gl:awaiting-author"] } : { outcome: "ambiguous" };
       } else throw new Error(`the publish stage dispatched ${job.executor.id}`);
       evidence.push({ ref: `e${(n += 1)}`, kind: "other", candidateDigest: digest, payload: { producer, github: out } });
     } else if (job.kind === "command" && job.executor !== undefined) {

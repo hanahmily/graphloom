@@ -253,6 +253,7 @@ refuses any key neither reads.
 | `limits.maxNewSymbols` | accepts unread | reads |
 | `rounds`, `comments.questions` | refused | refused |
 | `projectReview` | reads (`rules` accepted unread) | reads |
+| `loop`, `stageLabels` | reads (the design review loop and its stage-label transition) | accepts unread |
 
 The validators of each graph see its pinned config only.
 
@@ -3161,7 +3162,7 @@ change report (template, detectors, briefing, claim check and its record, diagra
 large mode, Markdown and HTML rendering, part-set writes, [§6](#6-the-change-report)),
 the measurements and coverage with their recomputation (`metrics/`), symbol
 extraction, searches and test mapping ([§7.2](#72-deterministic-groundwork)), the
-profile parser, the `task new` plan, the post of one review
+profile parser, the `task new` plan, the loop's Fetch steps (`loopfetch.ts`) and the stage-label transition (`stagelabels.ts`), the post of one review
 ([§8.5](#85-publish)), the secret scan and the attempt bookkeeping. Where the
 graphs differ the kit takes a parameter: `parseProfile(config, graph)`,
 `requestedPull(request, profile, graph)`, the head marker a post carries,
@@ -3434,6 +3435,9 @@ graph over time.
   the snapshot keeps it as `bodyCut`; every job's pull request text then says, after
   the author's untrusted block, that the read returned only part of the body and how
   much.
+- **1.3.3:** the review kit change of pr-design-review 0.3.0: the head guard's exits for a
+  loop start (`loopfetch.ts`), the stage-label transition (`stagelabels.ts`) and the profile keys
+  `loop` and `stageLabels`, accepted unread. pr-review's behavior is unchanged.
 
 **Where 1.0 differs from its design.** The split design (now
 [a pointer](design-pr-review-split.md)) planned a Checks stage when the profile has

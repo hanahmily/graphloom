@@ -1,6 +1,6 @@
 # PR design review graph (`pr-design-review`)
 
-Status: implemented, `pr-design-review` 0.2.2 (`examples/plugins/pr-design-review`).
+Status: implemented, `pr-design-review` 0.3.0 (`examples/plugins/pr-design-review`).
 This is round 1 of a pull request's review: the design-level review. Round 2, the
 detail review, is the [PR-review graph](design-pr-review-graph.md) (`pr-review`
 1.x). The two graphs are independent plugins that share the review kit
@@ -87,6 +87,22 @@ Design review on <owner>/<repo>#<N> at <40-hex>[, asking every question].
 - The ledger ref is the shared one, `refs/graphloom/pr-review/<owner>/<repo>/<N>/ledger`,
   written by a command job, which the task-plan namespace rule does not bind.
 
+**Started by a loop.** The loop of [pr-triage-loop §2](design-pr-triage-loop.md#2-the-four-loops)
+starts the same graph with no `prepareTask` plan: the task holds the loop's repository and
+the request `Design review on <owner>/<repo>#<N> at <40-hex>.`, and the run starts at the
+remote's default branch head. Fetch does what the plan would have done, from what its
+first command, the head guard, reports:
+
+| Guard exit | Meaning | What Fetch does |
+|---|---|---|
+| 0 | the head is in the repository and the run's base is its merge base (`task new`) | nothing extra |
+| 4 | the head commit is not in the repository | `refresh_base` with `ref: refs/pull/<N>/head`, read only: the controller fetches the ref into its own tracking ref (which keeps the objects) and records where it stands. A ref that stands at another commit than the request names means the author pushed since the loop looked: the run ends `complete` with `design review superseded …`, a successful no-op, and the new head is a new subject |
+| 5 | the run's base (the default branch head) is not the head's merge base: the pull request is behind | the worktree's HEAD is moved to the merge base with `git reset --soft` (a writer job, no file changes), so `HEAD` is what every prompt and measurement calls the base |
+| 6 | no merge base | the supervisor is asked |
+
+The head's tree is then checked out over HEAD as always. After two fetches or two moves
+that did not settle, the supervisor is asked. The kit holds this (`loopfetch.ts`).
+
 ### 3.2 Profile
 
 The profile is parsed by the kit's parser for this graph
@@ -98,7 +114,11 @@ serve both graphs. This graph reads `name`, `description`, `project`,
 `incremental`, `metrics.generated` and the languages' `files`, `context`,
 `privateRepos`, `harnesses` (its roles, [§10](#10-roles-budgets-and-sessions)),
 `supervisor`, `budgets`, `limits`, `agent.timeoutMs`, and `comments.footer` and
-`comments.designPassedNote` (default `false`, [§9](#9-publish-and-the-runs-result)).
+`comments.designPassedNote` (default `false`, [§9](#9-publish-and-the-runs-result)),
+and the loop's two keys: `loop` (`author`, the maintainer, whose own pull requests the loop does
+not review unless `includeAuthor`; `documents`, path globs such as `docs/design/**`: a pull
+request every changed file of which matches is never reviewed) and `stageLabels.transition`
+(default `false`; [§9](#9-publish-and-the-runs-result)).
 It accepts `pr-review`'s keys unread and refuses `rounds` and
 `comments.questions`, each with its reason.
 
@@ -566,6 +586,17 @@ Publish uses the kit's post of one review
 - **Posting not enabled.** With open items (or the note) and no
   `github.writeTokenEnv`, the run stops final with `posting not enabled`, naming
   the report and the round-1 record; a resume after the grant posts.
+- **Stage label** (`stageLabels.transition: true`, for the loop of
+  [pr-triage-loop §6](design-pr-triage-loop.md#6-outcome-labels-and-transitions)). After the
+  review is posted and the ledger records the head, one guarded
+  `graphloom.github/transition-stage-label` write bound to the head moves the pull
+  request's stage label: nothing open → `gl:code-review`; N1 open → `gl:needs-maintainer`;
+  else `gl:awaiting-author`. The write is by (graph, head, target): a retry finishes it or
+  sees it done. A head that moved on (`stale`) or a label someone else changed (`moved`)
+  leaves the label alone and the run ends `complete`. The label is never touched by a run that
+  did not finish (a stop, a failed post, posting not enabled); with the runner's write
+  withheld the run stops `posting not enabled` naming the stage label. The profile key is
+  off by default, so a manual `task new` run moves no label.
 - **Ledger.** `ledger-published` advances the `design` section (from this run's
   Answers write) with the head's `round1` (`items` or `clean`), `open`, and any
   review and comment ids. The `review` section is never written.
@@ -710,3 +741,9 @@ and `large-artifacts` exercise the shared report. The design review's own:
   body the GitHub read cut is said to be cut in every job's pull request text, as in
   pr-review 1.3.2), and the author's replies the answer checker reads say where they
   are cut at 600 characters, and when the read cut one, instead of ending in a bare `…`.
+- **0.3.0:** the loop (docs/design-pr-triage-loop.md stage 2): the `loopCandidates` hook
+  (`src/loop.ts`) with its manifest `loop` section; Fetch started by a loop (the guard's exits 4–6,
+  `refs/pull/<N>/head` fetched by `refresh_base`, HEAD moved to the merge base, a moved head ends
+  `superseded`); the profile keys `loop` and `stageLabels`; the stage-label transition at Publish;
+  the shipped `loops/banyandb-design-review.json`. Review kit: `stagelabels.ts`, `loopfetch.ts`, the
+  guard's new exits, the two profile keys (pr-review 1.3.3, pr-maintain 0.8.5, issue-fix 0.37.1).
