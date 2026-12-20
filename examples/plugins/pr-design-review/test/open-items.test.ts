@@ -6,28 +6,23 @@ import type { Answer } from "../src/answers.js";
 import { htmlPagesFrom } from "../src/html.js";
 import { recordedNecessityJson } from "../src/kit/parts.js";
 import type { Question } from "../src/questions.js";
-import { addedOtherRehearsal } from "../src/rehearsal.js";
+import { answeredRehearsal } from "../src/rehearsal.js";
 import { OPEN_ITEMS_LABEL, openItems, recordedRound1, round1Record } from "../src/round1.js";
 import { BANYANDB, qaOf, simulate } from "./support.js";
 
 // apache/skywalking-banyandb#1485 (run 2baa5d23-ebc): N1 necessary, every required question answered, and two design-level
 // `other` questions partially answered. Round 1 had 2 open items and the review said "Changes requested: 2 open", while the
 // briefing said "Questions that need the author: 0", in green: it counted only `needs author` answers.
-const ADDED = [
-  { item: "W1", text: "What aggregation contract should operators use across instances to tell dropped rows from retried observations?" },
-  { item: "W1", text: "How should the group label handle nonexistent group names so that its metric cardinality stays bounded?" },
-];
-const partialOther = (q: Question, _s: unknown, _r: unknown, dflt: Answer): Answer => (q.type === "other" ? { ...dflt, status: "partially answered", answer: "Part of it is settled by the code; the rest is the author's design choice." } : dflt);
+const partialExisting = (q: Question, _s: unknown, _r: unknown, dflt: Answer): Answer => (q.type !== "necessity" ? { ...dflt, status: "partially answered", answer: "Part of it is settled by the code; the rest is the author's design choice." } : dflt);
 
 describe("the briefing counts round 1's open items, the gate's own (#1485)", () => {
-  const sim = simulate({ scenario: addedOtherRehearsal(BANYANDB, ADDED, partialOther), maxSteps: 900, through: "end" });
-  const others = qaOf(sim).questions.filter((q) => q.type === "other");
+  const sim = simulate({ scenario: answeredRehearsal(BANYANDB, partialExisting), maxSteps: 900, through: "end" });
+  const others = qaOf(sim).questions.filter((q) => q.type !== "necessity");
   const r1 = recordedRound1(sim.evidence);
   const issues = r1.state === "read" ? r1.value.issues : [];
 
-  it("has the shape of #1485: two partially answered `other` questions, every other question answered, N1 necessary", () => {
+  it("has the shape of #1485: the change's two questions partially answered, N1 necessary", () => {
     expect(others.map((q) => q.answer?.status)).toEqual(["partially answered", "partially answered"]);
-    expect(qaOf(sim).questions.filter((q) => q.type !== "other" && q.type !== "necessity").every((q) => q.answer?.status === "answered")).toBe(true);
     expect(issues.map((x) => [x.id, x.kinds])).toEqual(others.map((q) => [q.id, ["partial"]]));
   });
 
@@ -36,7 +31,7 @@ describe("the briefing counts round 1's open items, the gate's own (#1485)", () 
     expect(md).toContain(`- ${OPEN_ITEMS_LABEL}: 2\n`);
     expect(md).not.toContain("Questions that need the author");
     expect(issues).toHaveLength(2);
-    for (const q of others) expect(md).toMatch(new RegExp(`^- \\*\\*${q.id} \\[other\\] partially answered\\*\\*`, "m"));
+    for (const q of others) expect(md).toMatch(new RegExp(`^- \\*\\*${q.id} \\[(?:purpose|existing-feature)\\] partially answered\\*\\*`, "m"));
     expect(String(sim.github.creates[0]?.body ?? "").split("\n")[0]).toBe("Changes requested: 2 open");
   });
 

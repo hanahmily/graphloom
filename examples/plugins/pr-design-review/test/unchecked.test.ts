@@ -19,7 +19,7 @@ describe("a design review without the claim and answer checkers (the shipped pro
     expect(ids).not.toContain("claims-checked");
     const checked = definitionFor(parseProfile(BANYANDB, "pr-design-review")).requirements.length;
     expect(definitionFor(profile).requirements.length).toBeLessThan(checked);
-    expect(createGraph().describe(SHIPPED).stages).toHaveLength(6);
+    expect(createGraph().describe(SHIPPED).stages).toHaveLength(4);
   });
 
   it("runs no claim or answer check job, and records that the answers were not checked", () => {

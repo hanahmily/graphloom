@@ -22,10 +22,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "95fa87ef9247cf6fd8153e2c91e36d6c74018c29c80ce1652fb093f0ab5bf755",
+    "sourceTree": "36101677fa423cc550b5682c8355e69061d0d196299da5edf1a308855ddf24dc",
     "packageLock": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
     "files": {
-      "package.json": "b184dd5be56c1423cb77f9c03e3cc648410c61e2122c5bf064c5eba305d4536e",
+      "package.json": "8219f8c53fca311d6e7545b746c0a5775a7f7f874fa7d66eed60acc787f923c1",
       "package-lock.json": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/example.json": "dd6f902c2fe9a676daa00f5f2b1068c0a75dc6a99a58ef29d933877b2194665e",
@@ -95,7 +95,7 @@
       "src/kit/pinned.ts": "3cc7a9f9c1a04704f4e9a626f8ddca94981cd1554b59b788906d91885978fe96",
       "src/kit/post.ts": "77368b43a36d79ebe8c68abdce2f3731626fb8e90288916d231b2e33875bac15",
       "src/kit/principles.ts": "0edbbcc0008172d378364587e5091190f2498a490ab525552aa20b5a10475969",
-      "src/kit/profile.ts": "600153dab278d6f204fb90b42e1be3a6abaacdf5b21fd9357d8f11977eeab43f",
+      "src/kit/profile.ts": "0dd3b57dedc067418c066b781f379045b246612ce0aa639a5289ffc65d1cc04e",
       "src/kit/projectreview.ts": "50ce779f4dd4389030173ecdf29746c6f2886578d137e1c761b2c75c09ccc158",
       "src/kit/prompts.ts": "c52ecaf4492522581420db2649a7bbf0e1204cd04a60e9684c907d82d3d4d511",
       "src/kit/queries.ts": "a2461667ff41d31774ef8f161594b2371478a1409b601e9ab908b818cdbf9313",

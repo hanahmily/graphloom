@@ -17,22 +17,22 @@ const NO_GRANT = [{ id: CREATE_PULL_REVIEW.id, version: "1", effectGranted: fals
 const PR = { owner: "apache", repo: "skywalking-banyandb", number: 7, head: REHEARSAL_HEAD };
 
 describe("the design review's definition", () => {
-  it("has six stages, round 1 only: Fetch, Report, Questions, Answers, Round 1 and Publish", () => {
+  it("has four stages: Fetch, Report, Answers (N1, the batches, the open-item gate) and Publish", () => {
     const d = definitionFor(parseProfile(BANYANDB, "pr-design-review"));
     expect(d.graphId).toBe("pr-design-review");
-    expect(d.stages.map((s) => s.name)).toEqual(["Fetch", "Report", "Questions", "Answers", "Round 1", "Publish"]);
+    expect(d.stages.map((s) => s.name)).toEqual(["Fetch", "Report", "Answers", "Publish"]);
     expect(d.resultContracts!.map((c) => c.name)).not.toEqual(expect.arrayContaining(["pr-code-review-v1"]));
   });
 
   it("checks no Docker image and declares no reviewer or verifier role", () => {
     const d = createGraph().describe(BANYANDB);
     expect((d.environment?.checks ?? []).map((c) => c.id).filter((id) => id.startsWith("docker-") || id.startsWith("sandbox-"))).toEqual([]);
-    expect(agentRoles(parseProfile(BANYANDB, "pr-design-review")).map((r) => r.role)).toEqual(["reporter", "diagrammer", "report-checker", "questioner", "answerer", "answer-checker"]);
+    expect(agentRoles(parseProfile(BANYANDB, "pr-design-review")).map((r) => r.role)).toEqual(["reporter", "diagrammer", "report-checker", "answerer", "answer-checker"]);
   });
 
   it("reads a profile that also holds pr-review's keys, unread", () => {
     const shared = { ...BANYANDB, review: { repro: { enabled: false } }, rules: { anything: true }, checks: [{ id: "x" }], metrics: { ...(BANYANDB.metrics as object), coverage: true, sandbox: { go: { image: "golang:latest" } } }, harnesses: { ...(BANYANDB.harnesses as object), "reviewer-correctness": "codex" }, comments: { minSeverity: "P2", footer: "Reviewed by GraphLoom." } };
-    expect(createGraph().describe(shared).stages).toHaveLength(6);
+    expect(createGraph().describe(shared).stages).toHaveLength(4);
   });
 });
 

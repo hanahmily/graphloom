@@ -15,7 +15,7 @@ import type { Groundwork } from "./kit/groundwork.js";
 import { sourceStatus } from "./kit/inventory.js";
 import type { MetricsRecord } from "./kit/metrics/record.js";
 import { checkThresholds, LIMITS } from "./kit/metrics/crap.js";
-import { ADDED_TYPE, DESIGN_SECTIONS, MAX_ADDED_QUESTIONS, MAX_QUESTION_CHARS, type Question, type RequiredQuestion } from "./questions.js";
+import { type Question } from "./questions.js";
 import { changeItems, type ReportView } from "./kit/reportview.js";
 import type { PullRequest } from "./kit/request.js";
 import { feedbackBlock, pullText, UNTRUSTED_PREAMBLE } from "./kit/prompts.js";
@@ -153,24 +153,6 @@ export function fittingGroundwork(g: Groundwork, view: ReportView): string {
   return "";
 }
 
-export interface QuestionerAssignment {
-  pr: PullRequest;
-  snapshot: Pick<Snapshot, "pull" | "commits">;
-  view: ReportView;
-  groundwork: Groundwork;
-  required: readonly RequiredQuestion[];
-  feedback: string[];
-  kind: "first" | "correction";
-  /** Where the base commit's files are exported, when they are (design §7.3). */
-  baseDir?: string;
-  /** The absolute `.graphloom/review/` directory, where the report and the files an assignment points to are. */
-  reviewDir?: string;
-  /** Large mode (design §7.6): the changes listed are the briefing's high-level changes. */
-  large?: boolean;
-}
-
-/** The characters of required questions an assignment lists before the rest go to a file; a large pull request has more than fit one executor input. */
-const REQUIRED_INLINE_CHARS = 14_000;
 /** The characters of change items an assignment lists in full; past that, an index and the report's files. */
 const ITEMS_INLINE_CHARS = 14_000;
 const ITEMS_INDEX_CHARS = 14_000;
@@ -187,66 +169,6 @@ function itemsBlock(view: ReportView, scale: number, dir: string | undefined, la
     `${label} (${all.length}): too many to list in full here. The finished, claim-checked report is in ${md} (readable) and ${json} (sections[].items[]: every item with its id, text and cites; and the measurements), written before this job. Read the items you need there. Each item's id with the start of its text and its first cites:`,
     ...fitLines(index, ITEMS_INDEX_CHARS * scale, (n) => `… and ${n} more items, listed in ${json}`),
   ];
-}
-
-/** The high-level changes every question is about, then the design-level change items an added question may be about (design-pr-review-split §3.3). */
-function changesBlock(view: ReportView, scale: number, dir: string | undefined): string[] {
-  const changes = (view.changes ?? []).map((i) => `${i.id} ${oneLine(i.text)} — ${i.cites.map((c) => citeLabel(c)).join(", ")}`);
-  const design = view.items.filter((i) => DESIGN_SECTIONS.includes(i.section));
-  const designLines = design.map((i) => `${i.id} [${i.section}] ${clipText(i.text, 200)} — ${i.cites.slice(0, 2).map((c) => citeLabel(c)).join(", ")}`);
-  return [
-    `High-level changes (${changes.length}; each is asked about as one change):`,
-    ...(changes.length === 0 ? ["(none)"] : fitLines(changes, ITEMS_INLINE_CHARS * scale, (n) => `… and ${n} more, in ${reviewFile(dir, "report.json")}`)),
-    "",
-    `Design-level change items (${design.length}; of the ${DESIGN_SECTIONS.join(", ")} sections, which an added question may also be about):`,
-    ...(design.length === 0 ? ["(none)"] : fitLines(designLines, ITEMS_INDEX_CHARS * scale, (n) => `… and ${n} more, in ${reviewFile(dir, "report.json")}`)),
-  ];
-}
-
-/** The required questions: as lines while they fit, else the first ones and a file with all of them. */
-function requiredBlock(required: readonly RequiredQuestion[], scale: number, dir: string | undefined): { lines: string[]; spills: FileSpill[] } {
-  const all = required.map((q) => `- key ${JSON.stringify(q.key)} type ${q.type} item ${q.item} symbol ${JSON.stringify(q.symbol ?? "")}: ${q.text}`);
-  if (all.join("\n").length <= REQUIRED_INLINE_CHARS * scale) return { lines: all, spills: [] };
-  const spill = spillOf("required-questions", all.join("\n"));
-  const file = reviewFile(dir, spill.name);
-  const first = fitLines(all, REQUIRED_INLINE_CHARS * scale, () => "").slice(0, -1);
-  return { lines: [...first, `… and ${all.length - first.length} more required questions, which are too many to list here: all ${all.length} are in ${file}, in the same form. Phrase those too if you can; the plugin asks each one you leave out in its own wording, so you need not return them.`], spills: [spill] };
-}
-
-/** The questioner's assignment (design §7.1): ask, never answer. */
-export const questionerInstruction = (a: QuestionerAssignment): string => planQuestioner(a).text;
-
-/** The questioner's assignment and the files it points to: the report's items, the required questions and the groundwork, each inlined while it fits. */
-export function planQuestioner(a: QuestionerAssignment): Fitted {
-  return shrinkToFit((scale) => {
-    const items = changesBlock(a.view, scale, a.reviewDir);
-    const required = requiredBlock(a.required, scale, a.reviewDir);
-    const groundwork = groundworkBlock(a.groundwork, a.view, scale, a.reviewDir);
-    const feedback = feedbackBlock(a.feedback, scale, a.reviewDir);
-    const text = [
-    `You are the questioner of the design review for ${a.pr.owner}/${a.pr.repo}#${a.pr.number} at head ${a.pr.head}. Another agent wrote the change report; plugin rules decided which questions are required. You phrase the questions and may add a few design-level ones. You only ask: you never answer, and you are read-only.`,
-    "",
-    UNTRUSTED_PREAMBLE,
-    "",
-    howToRead(a.baseDir),
-    "",
-    "Purposes. For each high-level change below whose purpose the pull request's title, body or a commit message states, put one entry in the purposes of your result: the change id (W1…), the source (title, body or commit) and a quote, copied exactly and at least 12 characters long, that states why the change is made. The quote is matched against the pull request's own text with whitespace collapsed; a quote that is not there is discarded and the purpose is asked instead. Leave out a change whose purpose nothing states.",
-    "",
-    ...items,
-    "",
-    `Required questions (${a.required.length}). Return every one in the questions of your result, with its key copied exactly, its type and item as listed, symbol "", and your own clearer wording in text (at most ${MAX_QUESTION_CHARS} characters, one question, no answer, no severity or verdict). You cannot drop or merge a required question; one you leave out is asked in the plugin's wording.`,
-    ...required.lines,
-    "",
-    `You may add at most ${MAX_ADDED_QUESTIONS} design-level questions the rules do not require: key "", type ${ADDED_TYPE}, symbol "", an item that is a high-level change (W1…) or a design-level change item listed above, and the text. Add one only where the change raises a design question a maintainer would ask and the rules missed. A design-level question is about the change's fit with the system's architecture, a data model or storage schema, an interface, a protocol or a configuration surface, compatibility with existing clients or data, where a mechanism belongs, or the change's interaction with another subsystem. It is never about a function's body, naming, tests, complexity, error handling inside a function, or anything the PR review (pr-review) judges: those are the PR review's, not this one's. An added question that breaks these rules is refused and sent back.`,
-    "",
-    "Groundwork the plugin prepared (deterministic: the symbols the pull request adds or changes, the dependency inventory, the static measurements):",
-    ...groundwork.lines,
-    "",
-    pullText(a.snapshot),
-    ...(a.kind === "correction" ? ["", "Your previous result failed deterministic validation. Return the whole corrected result; every problem below must be fixed:", ...feedback.lines] : []),
-  ].join("\n");
-    return { text, spills: [...required.spills, ...groundwork.spills, ...(a.kind === "correction" ? feedback.spills : [])] };
-  });
 }
 
 export interface AnswererAssignment {
@@ -309,7 +231,7 @@ export function planAnswerer(a: AnswererAssignment): Fitted {
     'An existing-feature answer with reusable true lists every equivalent it names in equivalents, one entry each: name (the one symbol or library as the code writes it, for example setup.PauseDataNodeWatch), cites (the 1-based numbers of your citations that show it: its definition and the code under it or around it you cite for it; list every citation outside the change under the equivalent it is about, since a citation no equivalent lists counts as one the pull request does not use), reusedByPullRequest (true only when the pull request\'s own added code already calls or imports that equivalent instead of adding its own), and uses (when reusedByPullRequest is true: the head lines the pull request adds that call or import it, each with path, first and last line at the head and a verbatim quote; the plugin checks that each lies in the diff and that an added line names the equivalent; empty when false). Name each equivalent once; one the pull request does not use is reusedByPullRequest false. Leave equivalents empty for every other answer, and when none_found is true or reusable is false.',
     SEARCH_HELP,
     "Every number you cite from a measurement goes in metrics (function, path, complexity, nesting or crap, value) and must equal the measurement record below. Cite no number you did not take from there.",
-    "Per type. purpose: answered only from a code comment, a linked design document or a call site you cite; else needs author, with what you read. existing-feature (one question per high-level change: does the codebase already have this feature or mechanism, or does an already-declared library do it?): work out which code belongs to the change from its cites and the areas, then give ONE answer, one statement with one status and the evidence for it (citations, searches, inventory entries): describe and cite each existing feature, mechanism or library you found, or state the searches that show none; needs author when one exists and only the author can say why it was not used. It is about the feature as a whole, never about one helper function or duplicated lines. other: a design-level question; answer it from the code, the design documents and the comments you cite. Every answer has a proposal of kind none (with empty splits, testFile, testName, cases and assertion): the design review proposes no split, test or assertion. Never state a severity, a verdict or a recommendation.",
+    "Per type. purpose: answered from a code comment, a linked design document or a call site you cite, or from the pull request's title, body or a commit message by quoting in double quotes the exact words that state the purpose; else needs author, with what you read. existing-feature (one question per high-level change: does the codebase already have this feature or mechanism, or does an already-declared library do it?): work out which code belongs to the change from its cites and the areas, then give ONE answer, one statement with one status and the evidence for it (citations, searches, inventory entries): describe and cite each existing feature, mechanism or library you found, or state the searches that show none; needs author when one exists and only the author can say why it was not used. It is about the feature as a whole, never about one helper function or duplicated lines. other: a design-level question; answer it from the code, the design documents and the comments you cite. Every answer has a proposal of kind none (with empty splits, testFile, testName, cases and assertion): the design review proposes no split, test or assertion. Never state a severity, a verdict or a recommendation.",
     "",
     `Return the answers of your result: one entry for ${a.only !== undefined ? "each question below" : "every question below, none left out"}. The question field is the bare id exactly as listed below (${asked.slice(0, 2).map((q) => q.id).join(" or ") || "Q1"}, never the type or the text after it); the result contract accepts no other value.`,
     `Questions (${asked.length}):`,

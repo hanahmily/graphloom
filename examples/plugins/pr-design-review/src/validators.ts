@@ -12,11 +12,11 @@ import { measurementState, STATIC_ONLY_NOTE, type MeasurementState } from "./kit
 import { reportJson, reviewMarkdown } from "./kit/output.js";
 import { parseProfile, ProfileError, type Profile } from "./kit/profile.js";
 import type { PullRequest } from "./kit/request.js";
-import { afterNecessity, answerContext, batchedAnswers, answerWrites, necessityFlow, qaContext, questionSet, questionerFlow, recordedNecessity, type AnswerWrites, type QaContext } from "./qaflow.js";
+import { afterNecessity, answerContext, batchedAnswers, answerWrites, necessityFlow, qaContext, questionSet, recordedNecessity, type AnswerWrites, type QaContext } from "./qaflow.js";
 import { answersFlow, type FinalAnswer } from "./answers.js";
 import { admissibleDecision, effectiveConclusion, necessityJson, NECESSITY_ID, type NecessityRecord } from "./necessity.js";
 import { describeReasons, isLarge } from "./kit/mode.js";
-import { requiredQuestions, statedPurposes } from "./questions.js";
+import { requiredQuestions } from "./questions.js";
 import { principlesRecord } from "./kit/principles.js";
 import { htmlPagesFrom, htmlProblems } from "./html.js";
 import { ledgerRead, parseSectionRecord, writtenLedger } from "./kit/ledger.js";
@@ -240,11 +240,12 @@ const isFailure = (s: QaStart): s is ValidationResult => "status" in s;
 function necessityOutcome(evidence: readonly EvidenceRecord[], ctx: QaContext): { record: NecessityRecord } | ValidationResult {
   const nf = necessityFlow(evidence, ctx);
   if (nf.state === "supervise") return failed(nf.reason);
-  if (nf.state !== "done") return inconclusive(`the necessity question N1 is not answered and checked yet (${nf.state})`);
   const rec = recordedNecessity(evidence);
-  if (rec.state === "missing") return inconclusive("N1's checked answer and its decision are not recorded yet");
+  if (rec.state === "missing") return inconclusive(nf.state === "done" ? "N1's checked answer and its decision are not recorded yet" : `the necessity question N1 is not answered and checked yet (${nf.state})`);
   if (rec.state === "failed") return failed(rec.reason);
-  const final = nf.final[0]!;
+  // The stage validates once, after the batches: a validator sees only the newest review, which is then a batch's, so N1's own check is
+  // no longer in its view and its recorded answer stands as written (the graph recomputed it from that check before writing it).
+  const final = nf.state === "done" ? nf.final[0]! : rec.record.final;
   if (JSON.stringify(rec.record.final) !== JSON.stringify(final)) return failed("necessity.json is not N1's checked answer as the evidence recomputes it");
   if (!admissibleDecision(final, rec.record.decision)) return failed(`necessity.json decides ${rec.record.decision.action}, which N1's conclusion (${effectiveConclusion(final)}) and the checker's verdict (${final.check.verdict}) do not allow`);
   const expected = ctx.principles !== undefined ? principlesRecord(ctx.principles) : undefined;
@@ -269,15 +270,11 @@ export const questionsComplete: Validator = profiled((input, profile) => {
       `the necessity question N1 was asked first, with its three parts (the problem traced on the base, the design statements and changed lines, the simpler or existing way) and a conclusion of ${conclusion}; the answer checker supports it, and the skip is recorded in necessity.json, so no other question is required: only N1`,
     );
   }
-  const flow = questionerFlow(input.evidence, start.ctx);
-  if (flow.state === "supervise") return failed(flow.reason);
-  if (flow.state !== "done") return inconclusive(`the questions are not asked yet (${flow.state})`);
   const m = measurementsOf(input.evidence, start.ctx.analysis, profile);
   if (m.state !== "ready" && m.state !== "none") return inconclusive("the measurements are not recorded yet");
-  const set = questionSet(start.ctx, flow.output);
-  const { stated } = statedPurposes(flow.output, start.ctx.view, start.ctx.pinned);
+  const set = questionSet(start.ctx);
   const have = new Set(set.questions.map((q) => q.key));
-  const missing = requiredQuestions({ view: start.ctx.view, groundwork: start.ctx.groundwork }, stated).filter((r) => !have.has(r.key));
+  const missing = requiredQuestions({ view: start.ctx.view, groundwork: start.ctx.groundwork }).filter((r) => !have.has(r.key));
   if (missing.length > 0) return failed(`required question(s) not asked: ${missing.slice(0, 5).map((r) => r.key).join(", ")}`);
   const asked = set.questions.filter((q) => q.id !== NECESSITY_ID);
   const required = asked.filter((q) => q.origin === "required").length;
@@ -297,12 +294,10 @@ function answersState(input: ValidationInput, profile: Profile): AnswersState | 
   if (rec.state === "failed") return failed(rec.reason);
   if (!admissibleDecision(rec.record.final, rec.record.decision)) return failed(`necessity.json decides ${rec.record.decision.action}, which N1's conclusion and the checker's verdict do not allow`);
   if (rec.record.decision.action === "skip") {
-    const set = questionSet(start.ctx, undefined, true);
+    const set = questionSet(start.ctx, true);
     return { start, set, record: rec.record, final: [rec.record.final] };
   }
-  const qf = questionerFlow(input.evidence, start.ctx);
-  if (qf.state !== "done") return inconclusive(`the questions are not asked yet (${qf.state})`);
-  const set = questionSet(start.ctx, qf.output);
+  const set = questionSet(start.ctx);
   // Each answered batch is a record in the evidence (a validator sees only the newest review).
   const b = batchedAnswers(input.evidence, start.ctx, afterNecessity(set));
   if (b.state === "supervise") return { start, set, record: rec.record, failure: b.reason };

@@ -26,7 +26,7 @@ import type { MetricsRecord } from "./kit/metrics/record.js";
 import { crapRounded } from "./kit/metrics/crap.js";
 import { effectiveConclusion, NECESSITY_SCHEMA, NECESSITY_REVISION_SCHEMA_NAME, NECESSITY_SCHEMA_NAME, necessityAnswer, necessityProblems, statusOf, type Necessity, type PrincipleCheck } from "./necessity.js";
 import type { Principle } from "./kit/principles.js";
-import { FEATURE_TYPE, type PinnedText, type Question } from "./questions.js";
+import { FEATURE_TYPE, quoteInPinned, type PinnedText, type Question } from "./questions.js";
 import type { ReportView } from "./kit/reportview.js";
 import { MAX_RERUN_SEARCHES, readSearchReport, searchCommand, searchKey, searchProblems, searchWhere, SEARCH_SCHEMA, type MeasuredSearch, type Search } from "./kit/searches.js";
 import { packOf, type SymbolDef } from "./kit/symbols.js";
@@ -245,6 +245,12 @@ export interface AnswerContext {
   unchecked?: boolean;
 }
 
+/** Whether a double-quoted passage of the answer lies inside the pull request's own text (a stated purpose is answered by quoting it). */
+function quotesPinned(answer: string, pinned: readonly PinnedText[]): boolean {
+  const quoted = [...answer.matchAll(/"([^"]+)"|\u201c([^\u201d]+)\u201d/g)].map((m) => m[1] ?? m[2] ?? "");
+  return quoted.some((q) => (["title", "body", "commit"] as const).some((source) => quoteInPinned(q, source, pinned)));
+}
+
 const isRelative = (p: string): boolean => p !== "" && !p.startsWith("/") && !p.split("/").some((s) => s === ".." || s === "") && !/[\n\u0000|]/.test(p);
 
 /** The function a question is about: its file, language, name, directory and lines. */
@@ -328,7 +334,7 @@ function answerProblemsOf(a: Answer, q: Question, ctx: AnswerContext, dirs: read
       else out.push(...necessityProblems(a.necessity, ctx.pinned ?? [], ctx.principles ?? []));
       break;
     case "purpose":
-      if (a.status === "answered" && a.citations.length === 0) out.push(`${at}: a purpose is answered only from cited code, comments or documents; otherwise it needs the author`);
+      if (a.status === "answered" && a.citations.length === 0 && !quotesPinned(a.answer, ctx.pinned ?? [])) out.push(`${at}: a purpose is answered only from cited code, comments or documents, or by quoting in double quotes the exact words of the pull request's title, body or a commit message that state it; otherwise it needs the author`);
       break;
     case FEATURE_TYPE:
       if (a.none_found) {

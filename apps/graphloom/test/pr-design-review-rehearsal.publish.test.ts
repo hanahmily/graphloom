@@ -16,7 +16,7 @@ describe.skipIf(GO === undefined)(SUITE, () => {
     const stopped = await rehearseStopAt(env.taskPath, "publish", { scenario: "design-clean", offline: true, commands: "stub" });
     expect(stopped.ok, JSON.stringify(stopped)).toBe(true);
     const state = await loadRunState(stopped.stateDir);
-    expect([...new Set(state.receipts.filter((r) => r.valid).map((r) => r.stageId))].sort()).toEqual(["answers", "fetch", "publish", "questions", "report", "round1"]);
+    expect([...new Set(state.receipts.filter((r) => r.valid).map((r) => r.stageId))].sort()).toEqual(["answers", "fetch", "publish", "report"]);
     // Every stage is accepted: the graph's own last call ends the run complete, with the line that names the next command.
     const ended = await resumeRehearsal(stopped.stateDir);
     expect(ended.stopReason).toBe("complete");

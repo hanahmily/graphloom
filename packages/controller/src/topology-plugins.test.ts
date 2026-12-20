@@ -55,7 +55,7 @@ const SHIPPED: Record<string, string[]> = {
   hello: manifestStages("hello"),
   release: manifestStages("release"),
   "pr-review": ["fetch", "report", "review", "draft", "publish"],
-  "pr-design-review": ["fetch", "report", "questions", "answers", "round1", "publish"],
+  "pr-design-review": ["fetch", "report", "answers", "publish"],
 };
 
 /**

@@ -51,10 +51,10 @@ describe("a later head (design-pr-review-split §3.5): every question is asked a
   const config = BANYANDB;
   const state: { head1?: LedgerState; fixed?: Simulation; repo?: LedgerRepo } = {};
 
-  it("head 1: Q1 (existing-feature) is partially answered, so round 1 posts it; the ledger's design section holds the Q&A and N1's record", async () => {
-    const sim = end(incrementalRehearsal(config, { answer: partial("Q1") }));
+  it("head 1: Q2 (existing-feature) is partially answered, so round 1 posts it; the ledger's design section holds the Q&A and N1's record", async () => {
+    const sim = end(incrementalRehearsal(config, { answer: partial("Q2") }));
     expect(stopOf(sim)).toMatchObject({ reason: "complete", blocker: expect.stringMatching(/^design review: changes requested: 1 open/) });
-    expect(qaOf(sim).questions.map((q) => [q.id, q.type])).toEqual([["N1", "necessity"], ["Q1", "existing-feature"]]);
+    expect(qaOf(sim).questions.map((q) => [q.id, q.type])).toEqual([["N1", "necessity"], ["Q1", "purpose"], ["Q2", "existing-feature"]]);
     expect(qaOf(sim).incremental).toBeUndefined();
     state.repo = await new LedgerRepo().init(dirs);
     state.head1 = await state.repo.advance(sim, HEAD1);
@@ -62,20 +62,19 @@ describe("a later head (design-pr-review-split §3.5): every question is asked a
     expect(state.head1.review).toBeUndefined();
   });
 
-  it("head 2: N1 is carried (no N1 job), Q1 is asked again although its subject did not change, it is fixed by key, and nothing is posted", async () => {
+  it("head 2: N1 is carried (no N1 job), every question is asked again although its subject did not change, it is fixed by key, and nothing is posted", async () => {
     const sim = end(onLedger(incrementalRehearsal(config, { necessityCarried: true }), state.head1!));
     state.fixed = sim;
     expect(stopOf(sim)).toMatchObject({ reason: "complete", blocker: expect.stringMatching(/^design review clean at 0123456; nothing posted\. Next: graphloom task new pr-review /) });
-    expect(agentJobs(sim, "questions")).toEqual(["Ask the questions (ask only; never answer)"]);
     expect(agentJobs(sim, "answers")).toEqual(["Answer the questions from the whole codebase", "Check the answers against the trees"]);
-    expect(askedIds(sim)).toEqual(["Q1"]);
+    expect(askedIds(sim)).toEqual(["Q1", "Q2"]);
     const qa = qaOf(sim);
     expect(qa.questions.filter((q) => q.carried !== undefined).map((q) => [q.id, q.carried!.head])).toEqual([["N1", HEAD1]]);
     expect(qa.necessity?.carried).toEqual({ head: HEAD1 });
-    expect(qa.incremental).toEqual({ from: HEAD1, to: REHEARSAL_HEAD, asked: 1, rechecks: 1, carried: 1 });
+    expect(qa.incremental).toEqual({ from: HEAD1, to: REHEARSAL_HEAD, asked: 2, rechecks: 1, carried: 1 });
     const r1 = recordedRound1(sim.evidence);
     expect(r1.state === "read" && r1.value.issues).toEqual([]);
-    expect(r1.state === "read" && r1.value.prior).toEqual([{ id: "Q1", key: "existing-feature|item|pkg/quota/limit.go", status: "fixed", reason: "its question is now answered, with no open kind" }]);
+    expect(r1.state === "read" && r1.value.prior).toEqual([{ id: "Q2", key: "existing-feature|item|pkg/quota/limit.go", status: "fixed", reason: "its question is now answered, with no open kind" }]);
     expect(sim.github.creates).toEqual([]);
     // The ledger records the head clean and the earlier item fixed, with no review.
     const after = await state.repo!.advance(sim, "2".repeat(40));
@@ -91,18 +90,18 @@ describe("a later head (design-pr-review-split §3.5): every question is asked a
   });
 
   it("head 2 with the item still open: it is listed under Earlier items with a link, counted, and not posted again", () => {
-    const sim = end(onLedger(incrementalRehearsal(config, { necessityCarried: true, answer: partial("Q1") }), state.head1!));
+    const sim = end(onLedger(incrementalRehearsal(config, { necessityCarried: true, answer: partial("Q2") }), state.head1!));
     const r1 = recordedRound1(sim.evidence);
-    expect(r1.state === "read" && r1.value.prior).toEqual([{ id: "Q1", key: "existing-feature|item|pkg/quota/limit.go", status: "open", reason: "it is still an open item on this head" }]);
+    expect(r1.state === "read" && r1.value.prior).toEqual([{ id: "Q2", key: "existing-feature|item|pkg/quota/limit.go", status: "open", reason: "it is still an open item on this head" }]);
     const body = String(sim.github.creates[0]!.body);
     expect(body.split("\n")[0]).toBe("Changes requested: 1 open");
-    expect(body).toContain("- Q1: still open");
-    expect(body).not.toContain("<!-- graphloom-finding: Q1 -->");
+    expect(body).toContain("- Q2: still open");
+    expect(body).not.toContain("<!-- graphloom-finding: Q2 -->");
   });
 
   it("an update that changes a line N1 cites, or questions.incremental false, asks N1 again", () => {
     const changed = end(onLedger(incrementalRehearsal(config), state.head1!, deltaOf(hunkFile("pkg/quota/limit.go", "@@ -1 +1 @@"))), { questions: { ...(BANYANDB.questions as object), incremental: false } });
-    expect(agentJobs(changed, "questions")[0]).toBe("Answer the necessity question N1 from the whole codebase");
+    expect(agentJobs(changed, "answers")[0]).toBe("Answer the necessity question N1 from the whole codebase");
     expect(qaOf(changed).incremental).toMatchObject({ full: expect.stringContaining("questions.incremental is false") });
   });
 });

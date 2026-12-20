@@ -160,10 +160,6 @@
       "model": "opus",
       "effort": "high"
     },
-    "questioner": {
-      "harness": "codex",
-      "effort": "medium"
-    },
     "answerer": {
       "harness": "claude-code",
       "model": "opus",

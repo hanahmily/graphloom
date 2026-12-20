@@ -50,8 +50,6 @@ import {
   LEDGER_MOVED,
   NECESSITY_JSON,
   QUESTION_BATCH_SIZE,
-  QUESTIONER_JOB,
-  QUESTIONS_STAGE,
   REPORTER_JOB,
   REPORT_STAGE,
   REQUIREMENT_ANSWERS,
@@ -60,7 +58,6 @@ import {
   PUBLISH_STAGE,
   REQUIREMENT_PUBLISHED,
   REQUIREMENT_ROUND1,
-  ROUND1_STAGE,
   REQUIREMENT_CHECKED_OUT,
   REQUIREMENT_CLAIMS,
   REQUIREMENT_GROUNDED,
@@ -107,10 +104,10 @@ import { createInput, publishFlow, publishPlan, type ReviewPlan } from "./publis
 import { prepareTask } from "./prepare.js";
 import { diagramsOf, outputsOf, validatorById, writtenHtmlProblems } from "./validators.js";
 import { ANSWER_CHECK_REFERENCES, ANSWER_CHECK_SCHEMA, ANSWER_CHECK_SCHEMA_NAME, ANSWERS_REFERENCES, ANSWERS_REVISION_SCHEMA_NAME, ANSWERS_SCHEMA, ANSWERS_SCHEMA_NAME, answersFlow } from "./answers.js";
-import { ADDED_TYPE, DESIGN_SECTIONS, MAX_ADDED_QUESTIONS, otherItems, QUESTIONS_REFERENCES, QUESTIONS_SCHEMA, QUESTIONS_SCHEMA_NAME, requiredQuestions, type Question } from "./questions.js";
+import { type Question } from "./questions.js";
 import { necessityQuestion, NECESSITY_ID, NECESSITY_REFERENCES, NECESSITY_REVISION_SCHEMA_NAME, NECESSITY_SCHEMA, NECESSITY_SCHEMA_NAME, type NecessityRecord } from "./necessity.js";
-import { planAnswerChecker, planAnswerer, planNecessity, planNecessityChecker, planQuestioner } from "./qaprompts.js";
-import { afterNecessity, batchedAnswers, batchRecordId, batchRecordJson, answerWrites, necessityFlow, necessityRecordCommands, necessityRecordOf, qaContext, qaOutputs, questionSet, questionerFlow, recordedNecessity, type AnswerWrites, type QaContext } from "./qaflow.js";
+import { planAnswerChecker, planAnswerer, planNecessity, planNecessityChecker } from "./qaprompts.js";
+import { afterNecessity, batchedAnswers, batchRecordId, batchRecordJson, answerWrites, necessityFlow, necessityRecordCommands, necessityRecordOf, qaContext, qaOutputs, questionSet, recordedNecessity, type AnswerWrites, type QaContext } from "./qaflow.js";
 
 export { GRAPH_ID, GRAPH_VERSION };
 
@@ -192,22 +189,22 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_QUESTIONS,
-      statement: `The necessity question N1 was asked first, before every other question: is the problem real on the base (the claimed problem quoted from the pull request's text, the base behavior traced through the base code with path:line citations), does the fix fit the system's design (the repository's design and architecture documents${profile.questions.designDocs.length > 0 ? ` (${profile.questions.designDocs.join(", ")})` : ""} and code comments searched, the design statement and the changed lines cited, and whether the change preserves or breaks them said)${principlesText(profile)}, and is there a simpler or existing way; it concludes necessary, questionable, unnecessary or needs author, in one line. An independent ${harnessName(profile.roles["answer-checker"])} answer checker verified each cited design statement, each trace step${profile.questions.principles !== undefined ? ", each principle verdict" : ""} and the conclusion, with searches of its own, and N1's checked answer and the decision it led to are recorded in necessity.json. When N1 concludes unnecessary and the checker supports it, and the operator did not ask for every question, no other question is asked and the skip is recorded. On a later head N1 is carried when it concluded necessary, asked every question, none of its citations changed, the principles file is the same commit and the pull request's text still holds its quotes (then no N1 job runs); questions.incremental false asks it again. Otherwise every required question was asked, on every head: for every high-level change (a capability of the briefing's whatsNew, W1 to W5, or, when the claim check kept none, one of the report's coarsest change items standing in for it), in standard and large mode alike, purpose when the pull request's text does not state it (a stated purpose is recorded with a quote that matches that text instead), and existing-feature (does the codebase already have this feature or mechanism, or does a declared library do it; one question, one answer). The questioner may add at most ${MAX_ADDED_QUESTIONS} design-level questions: each of type ${ADDED_TYPE}, with an empty symbol, about a high-level change or a change item of the ${DESIGN_SECTIONS.join(", ")} sections; a violation goes back to the questioner as a correction. No question is required from a measurement, a test map or a symbol: missing-test, split-function, complexity-coverage, weak-test and per-symbol reuse are pr-review's. The groundwork behind them (the dependency inventory, the purpose lookup, symbols for the report's digest, the base export) was read by read-only commands.`,
-      evidenceSchema: QUESTIONS_SCHEMA_NAME,
+      statement: `The necessity question N1 was asked first, before every other question: is the problem real on the base (the claimed problem quoted from the pull request's text, the base behavior traced through the base code with path:line citations), does the fix fit the system's design (the repository's design and architecture documents${profile.questions.designDocs.length > 0 ? ` (${profile.questions.designDocs.join(", ")})` : ""} and code comments searched, the design statement and the changed lines cited, and whether the change preserves or breaks them said)${principlesText(profile)}, and is there a simpler or existing way; it concludes necessary, questionable, unnecessary or needs author, in one line. An independent ${harnessName(profile.roles["answer-checker"])} answer checker verified each cited design statement, each trace step${profile.questions.principles !== undefined ? ", each principle verdict" : ""} and the conclusion, with searches of its own, and N1's checked answer and the decision it led to are recorded in necessity.json. When N1 concludes unnecessary and the checker supports it, and the operator did not ask for every question, no other question is asked and the skip is recorded. On a later head N1 is carried when it concluded necessary, asked every question, none of its citations changed, the principles file is the same commit and the pull request's text still holds its quotes (then no N1 job runs); questions.incremental false asks it again. Otherwise every required question is asked, on every head, in the plugin's own wording (no model asks the questions): for every high-level change (a capability of the briefing's whatsNew, W1 to W5, or, when the claim check kept none, one of the report's coarsest change items standing in for it), in standard and large mode alike, purpose (answered from the pull request's text with a quote when it states one, else needs author) and existing-feature (does the codebase already have this feature or mechanism, or does a declared library do it; one question, one answer). No question is required from a measurement, a test map or a symbol: missing-test, split-function, complexity-coverage, weak-test and per-symbol reuse are pr-review's. The groundwork behind them (the dependency inventory, the purpose lookup, symbols for the report's digest, the base export) was read by read-only commands.`,
+      evidenceSchema: NECESSITY_SCHEMA_NAME,
     },
     {
       id: REQUIREMENT_ANSWERS,
-      statement: `N1 has its recorded answer first (when it is the only question, because it concluded unnecessary and the checker supports it, the Q&A says the remaining questions were skipped). Every other question has an answer from the ${harnessName(profile.roles.answerer)} answerer with evidence (citations that resolve in the tree they name, the searches run with their results, inventory entries) and a status of answered, partially answered or needs author. Every "none found" answer lists its whole-repository searches. The existing-feature answer is one statement with one status and its evidence. No answer proposes a split, a test outline or an assertion. ${QA_JSON}, ${REVIEW_MD}, ${REVIEW_HTML} and ${REVIEW_APPENDIX_HTML} (rendered from report.json, qa.json and necessity.json, with the same inert check) are written, each by one command or as a bounded multi-part write, and the ledger's design section was advanced by compare-and-swap from the value Fetch read with this head's report.json, qa.json and necessity.json (the review section carried as it was). In large mode the ${harnessName(profile.roles["batch-answerer"])} batch-answerer answers the questions in batches of at most ${QUESTION_BATCH_SIZE}, each batch passing the same checks and recorded as evidence (answers-record-<n>).`,
+      statement: `N1 has its recorded answer first (when it is the only question, because it concluded unnecessary and the checker supports it, the Q&A says the remaining questions were skipped). Every other question has an answer from the ${harnessName(profile.roles.answerer)} answerer with evidence (citations that resolve in the tree they name, the searches run with their results, inventory entries) and a status of answered, partially answered or needs author. Every "none found" answer lists its whole-repository searches. The existing-feature answer is one statement with one status and its evidence. No answer proposes a split, a test outline or an assertion. ${QA_JSON}, ${REVIEW_MD}, ${REVIEW_HTML} and ${REVIEW_APPENDIX_HTML} (rendered from report.json, qa.json and necessity.json, with the same inert check) are written, each by one command or as a bounded multi-part write, and the ledger's design section was advanced by compare-and-swap from the value Fetch read with this head's report.json, qa.json and necessity.json (the review section carried as it was). The answerer answers the questions in batches of at most ${QUESTION_BATCH_SIZE} in one continuing session, each batch passing the same checks and recorded as evidence (answers-record-<n>).`,
       evidenceSchema: ANSWERS_SCHEMA_NAME,
     },
     {
       id: REQUIREMENT_GROUNDED,
-      statement: `An independent ${harnessName(profile.roles["answer-checker"])} answer checker, on a harness other than the answerer's (and the batch-answerer's), re-checked N1, every cited equivalent, mechanism and library, and every "none found" claim with searches of its own, against the trees. Every answer left is supported or partial; an answer still unsupported after one correction is needs author, with both statements recorded (for N1, its conclusion becomes questionable and every question is asked). In large mode each batch of answers is checked by its own answer checker job in a fresh session, with the same correction and downgrade rules.`,
+      statement: `An independent ${harnessName(profile.roles["answer-checker"])} answer checker, on a harness other than the answerer's , re-checked N1, every cited equivalent, mechanism and library, and every "none found" claim with searches of its own, against the trees. Every answer left is supported or partial; an answer still unsupported after one correction is needs author, with both statements recorded (for N1, its conclusion becomes questionable and every question is asked). In large mode each batch of answers is checked by its own answer checker job in a fresh session, with the same correction and downgrade rules.`,
       evidenceSchema: ANSWER_CHECK_SCHEMA_NAME,
     },
     {
       id: REQUIREMENT_ROUND1,
-      statement: `Round 1 is decided by plugin code from necessity.json and qa.json, with no model and no human, and recorded in round1/round1.json (pr-design-review-round1-v1). Its open items are: N1's conclusion when it is not necessary (a design principle the checker supports as broken included); every question whose answer needs the author or is partially answered; and every existing-feature answer that names an equivalent outside the code the pull request changes (a citation in a base or head file the pull request does not add, modify, rename or delete, or a declared library): a "none found" answer or one that says nothing is reusable is noted, never an item, an equivalent inside changed files is noted, an outside equivalent the pull request already reuses (the answer's equivalent says reusedByPullRequest, its sites are added lines of the diff naming it, and the checker supports the claim) is noted, not an item, while the answer stays an item for any outside citation no such reused equivalent alone lists, and answers citing one outside equivalent merge into one item that covers the others. The kinds are necessity, needs-author, partial and existing; a missing test is not a round-1 item. An item is anchored where its answer's evidence lies in the diff: the first line inside a hunk at the head of the first head citation, in the answer's order, that has one; with no such citation, at the first head cite of the change it is about when that lies in a hunk, else it goes in the review body. Earlier open items are judged against this head by their stable key: fixed when no open item has that key, still open when one does. The record recomputes from the recorded Q&A and necessity files and must equal what was written.`,
+      statement: `The open-item gate, the last step of this stage, is decided by plugin code from necessity.json and qa.json, with no model and no human, and recorded in round1/round1.json (pr-design-review-round1-v1). Its open items are: N1's conclusion when it is not necessary (a design principle the checker supports as broken included); every question whose answer needs the author or is partially answered; and every existing-feature answer that names an equivalent outside the code the pull request changes (a citation in a base or head file the pull request does not add, modify, rename or delete, or a declared library): a "none found" answer or one that says nothing is reusable is noted, never an item, an equivalent inside changed files is noted, an outside equivalent the pull request already reuses (the answer's equivalent says reusedByPullRequest, its sites are added lines of the diff naming it, and the checker supports the claim) is noted, not an item, while the answer stays an item for any outside citation no such reused equivalent alone lists, and answers citing one outside equivalent merge into one item that covers the others. The kinds are necessity, needs-author, partial and existing; a missing test is not a round-1 item. An item is anchored where its answer's evidence lies in the diff: the first line inside a hunk at the head of the first head citation, in the answer's order, that has one; with no such citation, at the first head cite of the change it is about when that lies in a hunk, else it goes in the review body. Earlier open items are judged against this head by their stable key: fixed when no open item has that key, still open when one does. The record recomputes from the recorded Q&A and necessity files and must equal what was written.`,
       evidenceSchema: "round1-v1",
     },
     {
@@ -243,7 +240,6 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { name: DIAGRAMS_SCHEMA_NAME, schema: asSchema(DIAGRAMS_SCHEMA), evidenceKind: "other", references: [...DIAGRAMS_REFERENCES] },
       // Kind "review": claims-checked is judged by an independent reviewer, admitted only from a read-only review job's evidence.
       { name: CLAIM_CHECK_SCHEMA_NAME, schema: asSchema(CLAIM_CHECK_SCHEMA), evidenceKind: "review", references: [...CLAIM_CHECK_REFERENCES] },
-      { name: QUESTIONS_SCHEMA_NAME, schema: asSchema(QUESTIONS_SCHEMA), evidenceKind: "other", references: [...QUESTIONS_REFERENCES] },
       { name: ANSWERS_SCHEMA_NAME, schema: asSchema(ANSWERS_SCHEMA), evidenceKind: "other", references: [...ANSWERS_REFERENCES] },
       { name: ANSWERS_REVISION_SCHEMA_NAME, schema: asSchema(ANSWERS_SCHEMA), evidenceKind: "other", references: [...ANSWERS_REFERENCES] },
       { name: NECESSITY_SCHEMA_NAME, schema: asSchema(NECESSITY_SCHEMA), evidenceKind: "other", references: [...NECESSITY_REFERENCES] },
@@ -254,9 +250,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     stages: [
       { id: FETCH_STAGE, name: "Fetch", requirementIds: [REQUIREMENT_SNAPSHOT, REQUIREMENT_CHECKED_OUT, REQUIREMENT_LEDGER] },
       { id: REPORT_STAGE, name: "Report", requirementIds: [REQUIREMENT_REPORT, REQUIREMENT_MEASUREMENTS, REQUIREMENT_CLAIMS].filter((id) => !dropped.has(id)) },
-      { id: QUESTIONS_STAGE, name: "Questions", requirementIds: [REQUIREMENT_QUESTIONS] },
-      { id: ANSWERS_STAGE, name: "Answers", requirementIds: [REQUIREMENT_ANSWERS, REQUIREMENT_GROUNDED].filter((id) => !dropped.has(id)) },
-      { id: ROUND1_STAGE, name: "Round 1", requirementIds: [REQUIREMENT_ROUND1] },
+      { id: ANSWERS_STAGE, name: "Answers", requirementIds: [REQUIREMENT_QUESTIONS, REQUIREMENT_ANSWERS, REQUIREMENT_GROUNDED, REQUIREMENT_ROUND1].filter((id) => !dropped.has(id)) },
       { id: PUBLISH_STAGE, name: "Publish", requirementIds: [REQUIREMENT_PUBLISHED] },
     ],
     requirements: requirements.filter((r) => !dropped.has(r.id)).map((r) => (r.id === REQUIREMENT_REPORT && !reportChecked ? { ...r, statement: r.statement + UNCHECKED_REPORT } : (r.id === REQUIREMENT_QUESTIONS || r.id === REQUIREMENT_ANSWERS) && !answerChecked ? { ...r, statement: r.statement + UNCHECKED_ANSWERS } : r)),
@@ -273,7 +267,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
  * distinctness constraints. The reviewer and verifier roles are `pr-review`'s, accepted unread in a shared profile.
  */
 export function agentRoles(profile: Profile): AgentRoleDeclaration[] {
-  return DESIGN_ROLES.filter((role) => role !== "batch-answerer" && (role !== "report-checker" || profile.checkers.report) && (role !== "answer-checker" || profile.checkers.answer)).map((role) => {
+  return DESIGN_ROLES.filter((role) => role !== "batch-answerer" && role !== "questioner" && (role !== "report-checker" || profile.checkers.report) && (role !== "answer-checker" || profile.checkers.answer)).map((role) => {
     const distinctFrom = DISTINCT_PAIRS.filter(([checked, author]) => checked === role && DESIGN_ROLES.includes(author)).map(([, author]) => author);
     const setting =
       role === "diagrammer"
@@ -335,12 +329,8 @@ function advance(view: RunView): GraphDecision {
       return fetch(ctx, view);
     case REPORT_STAGE:
       return report(ctx, view);
-    case QUESTIONS_STAGE:
-      return questions(ctx, view);
     case ANSWERS_STAGE:
       return answers(ctx, view);
-    case ROUND1_STAGE:
-      return round1Stage(ctx, view);
     default:
       return publishStage(ctx, view);
   }
@@ -893,11 +883,12 @@ function groundworkDecision(step: Extract<ReturnType<typeof qaContext>, { state:
   }
 }
 
-function questions(ctx: Context, view: RunView): GraphDecision {
+/** N1, the necessity question: answered, checked and recorded before anything else (design §5.6). Undefined once its outcome is recorded. */
+function necessityPhase(ctx: Context, view: RunView): GraphDecision | undefined {
   const { profile, pr } = ctx;
   const c = qaContext(view.evidence, profile, pr, retryOf(view));
-  if (c.state === "pending") return supervise({ reason: `the Questions stage lost what it reads: ${c.reason}` }, "escalate a missing report or snapshot");
-  if (c.state === "groundwork") return groundworkDecision(c.step, QUESTIONS_STAGE);
+  if (c.state === "pending") return supervise({ reason: `the Answers stage lost what it reads: ${c.reason}` }, "escalate a missing report or snapshot");
+  if (c.state === "groundwork") return groundworkDecision(c.step, ANSWERS_STAGE);
   const files = c.ctx.analysis.snapshot.files;
   // N1, the necessity question, comes first (design §7.5): answered and checked before any other question is asked.
   const nf = necessityFlow(view.evidence, c.ctx, retryOf(view));
@@ -908,26 +899,26 @@ function questions(ctx: Context, view: RunView): GraphDecision {
       const baseDir = baseTreeDir(view, c.ctx.groundwork);
       const planned = planNecessity({ pr, snapshot: c.ctx.analysis.snapshot, view: c.ctx.view, designDocs: c.ctx.designDocs, context: c.ctx.context, kind: nf.kind, feedback: nf.feedback, ...(c.ctx.principles !== undefined ? { principles: c.ctx.principles } : {}), ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
       const assignment = planned.text;
-      const written = writeSpills(view, QUESTIONS_STAGE, planned.spills);
+      const written = writeSpills(view, ANSWERS_STAGE, planned.spills);
       if (written !== undefined) return written;
-      const from = nf.kind === "first" ? undefined : jobSession(view, QUESTIONS_STAGE, ANSWERER_JOB);
+      const from = nf.kind === "first" ? undefined : jobSession(view, ANSWERS_STAGE, ANSWERER_JOB);
       const references = principleRefs(NECESSITY_REFERENCES[0]!, c.ctx.principles?.applicable ?? []);
-      const job = agentJob(ctx, view, { jobId: ANSWERER_JOB, stageId: QUESTIONS_STAGE, purpose: "diagnostic", instruction: "Answer the necessity question N1 from the whole codebase", schema: nf.schema, harness: profile.roles.answerer, role: "answerer", assignment, references, ...(from !== undefined ? { continueFrom: from } : {}) }, files);
+      const job = agentJob(ctx, view, { jobId: ANSWERER_JOB, stageId: ANSWERS_STAGE, purpose: "diagnostic", instruction: "Answer the necessity question N1 from the whole codebase", schema: nf.schema, harness: profile.roles.answerer, role: "answerer", assignment, references, ...(from !== undefined ? { continueFrom: from } : {}) }, files);
       if ("problem" in job) return refused(job);
       const why = { first: "answer the necessity question N1 (read-only, confined): is the problem real, does the fix fit the design, is there a simpler way", correction: "correct the necessity answer: deterministic validation found problems", revision: "revise the necessity answer: the answer checker did not support it" }[nf.kind];
       return dispatchAgent(view, job, why);
     }
     case "verify":
-      return withPrivate(dispatch(commandJob(QUESTIONS_STAGE, "Check the necessity answer's citations against the trees", { commands: nf.commands.slice(0, 16), env: { ...GIT_ENV } }), "resolve each citation of the necessity answer in the tree it names"));
+      return withPrivate(dispatch(commandJob(ANSWERS_STAGE, "Check the necessity answer's citations against the trees", { commands: nf.commands.slice(0, 16), env: { ...GIT_ENV } }), "resolve each citation of the necessity answer in the tree it names"));
     case "checker": {
       const answer = nf.answers.get(NECESSITY_ID)!;
       const baseDir = baseTreeDir(view, c.ctx.groundwork);
       const planned = planNecessityChecker({ pr, snapshot: c.ctx.analysis.snapshot, question: necessityQuestion(), answer, replies: authorReplies(c.ctx.prior.items, c.ctx.analysis.snapshot.threads), designDocs: c.ctx.designDocs, context: c.ctx.context, retry: nf.retry, ...(c.ctx.principles !== undefined ? { principles: c.ctx.principles } : {}), ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
       const assignment = planned.text;
-      const written = writeSpills(view, QUESTIONS_STAGE, planned.spills);
+      const written = writeSpills(view, ANSWERS_STAGE, planned.spills);
       if (written !== undefined) return written;
       const references = idRefs({ ...questionRefs(ANSWER_CHECK_REFERENCES[0]!, [necessityQuestion()]), ...principleRefs(ANSWER_CHECK_REFERENCES[1]!, c.ctx.principles?.applicable ?? []) });
-      const job = agentJob(ctx, view, { stageId: QUESTIONS_STAGE, purpose: "review", instruction: "Check the necessity answer against the trees", schema: ANSWER_CHECK_SCHEMA_NAME, harness: profile.roles["answer-checker"], role: "answer-checker", assignment, references }, files);
+      const job = agentJob(ctx, view, { stageId: ANSWERS_STAGE, purpose: "review", instruction: "Check the necessity answer against the trees", schema: ANSWER_CHECK_SCHEMA_NAME, harness: profile.roles["answer-checker"], role: "answer-checker", assignment, references }, files);
       if ("problem" in job) return refused(job);
       return dispatchAgent(view, job, `check the necessity answer with a fresh read-only ${harnessName(profile.roles["answer-checker"])} session`);
     }
@@ -939,38 +930,18 @@ function questions(ctx: Context, view: RunView): GraphDecision {
   const necessityWrite = nextWrite(view, necessityRecordCommands(record), { failed: "recording the necessity answer failed", settle: "the recorded necessity answer keeps differing from the one the evidence recomputes" });
   if (necessityWrite !== undefined) {
     if ("decision" in necessityWrite) return necessityWrite.decision;
-    return withPrivate(dispatch(commandJob(QUESTIONS_STAGE, writeInstruction(necessityWrite.command, `Record N1's checked answer and its decision in ${NECESSITY_JSON}`), { commands: [necessityWrite.command] }), `record N1's outcome (${record.decision.action === "skip" ? "the other questions are skipped" : "every question is asked"}) as evidence`));
+    return withPrivate(dispatch(commandJob(ANSWERS_STAGE, writeInstruction(necessityWrite.command, `Record N1's checked answer and its decision in ${NECESSITY_JSON}`), { commands: [necessityWrite.command] }), `record N1's outcome (${record.decision.action === "skip" ? "the other questions are skipped" : "every question is asked"}) as evidence`));
   }
-  if (record.decision.action === "skip") return validateStage(ctx, view, QUESTIONS_STAGE);
-  const flow = questionerFlow(view.evidence, c.ctx);
-  switch (flow.state) {
-    case "supervise":
-      return supervise({ reason: flow.reason, evidenceRefs: flow.refs }, "hand the unresolved questions to the supervisor");
-    case "questioner": {
-      const required = requiredQuestions({ view: c.ctx.view, groundwork: c.ctx.groundwork }, new Map());
-      const baseDir = baseTreeDir(view, c.ctx.groundwork);
-      const planned = planQuestioner({ pr, snapshot: c.ctx.analysis.snapshot, view: c.ctx.view, groundwork: c.ctx.groundwork, required, feedback: flow.feedback, kind: flow.kind, large: isLarge(c.ctx.mode), ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
-      const assignment = planned.text;
-      const written = writeSpills(view, QUESTIONS_STAGE, planned.spills);
-      if (written !== undefined) return written;
-      const from = flow.kind === "first" ? undefined : jobSession(view, QUESTIONS_STAGE, QUESTIONER_JOB);
-      // The ids a question may name (design-pr-review-split §3.3): a purpose is about a high-level change, a required or added
-      // question about a high-level change or a design-level change item, and no question names a symbol.
-      const changeIds = (c.ctx.view.changes ?? []).map((i) => i.id);
-      const references = idRefs({ "purposes[].item": idSet(changeIds), "questions[].item": idSet(otherItems(c.ctx.view).map((i) => i.id)), "questions[].symbol": idSet([""]) });
-      const job = agentJob(ctx, view, { jobId: QUESTIONER_JOB, stageId: QUESTIONS_STAGE, purpose: "diagnostic", instruction: "Ask the questions (ask only; never answer)", schema: QUESTIONS_SCHEMA_NAME, harness: profile.roles.questioner, role: "questioner", assignment, references, ...(from !== undefined ? { continueFrom: from } : {}) }, files);
-      if ("problem" in job) return refused(job);
-      return dispatchAgent(view, job, flow.kind === "first" ? "ask the questions (read-only, confined)" : "correct the questions: deterministic validation found problems");
-    }
-    case "done":
-      return validateStage(ctx, view, QUESTIONS_STAGE);
-  }
+  return undefined;
 }
 
 const sameArgv = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 
 function answers(ctx: Context, view: RunView): GraphDecision {
   const { profile, pr } = ctx;
+  // One stage (design §4): N1 first, then the other questions in batches, then the open-item gate.
+  const n1 = necessityPhase(ctx, view);
+  if (n1 !== undefined) return n1;
   const c = qaContext(view.evidence, profile, pr, retryOf(view));
   if (c.state === "pending") return supervise({ reason: `the Answers stage lost what it reads: ${c.reason}` }, "escalate a missing report or snapshot");
   if (c.state === "groundwork") return supervise({ reason: `the Answers stage lost the groundwork the questions rest on (${c.step.state})` }, "escalate a missing groundwork");
@@ -978,13 +949,7 @@ function answers(ctx: Context, view: RunView): GraphDecision {
   const rec = recordedNecessity(view.evidence);
   if (rec.state !== "read") return supervise({ reason: `the Answers stage lost the necessity record (${rec.state === "failed" ? rec.reason : "none was written"})` }, "escalate a missing necessity record");
   const skipped = rec.record.decision.action === "skip";
-  let output: Parameters<typeof questionSet>[1];
-  if (!skipped) {
-    const qf = questionerFlow(view.evidence, c.ctx);
-    if (qf.state !== "done") return supervise({ reason: `the Answers stage lost the questions (${qf.state})` }, "escalate missing questions");
-    output = qf.output;
-  }
-  const set = questionSet(c.ctx, output, skipped);
+  const set = questionSet(c.ctx, skipped);
   // A confirmed unnecessary N1 is the only question: nothing else is answered or checked.
   if (skipped) return writeAnswers(ctx, view, c.ctx, set, [rec.record.final], rec.record);
   const rest = afterNecessity(set);
@@ -1095,7 +1060,7 @@ function recordLedger(ctx: Context, view: RunView, w: AnswerWrites): GraphDecisi
     return supervise({ reason: w.problem ?? "the prior ledger cannot be read", evidenceRefs: [w.prior.run.record.ref] }, "escalate a prior ledger that cannot be read: it is never overwritten");
   }
   if (w.ledger === undefined) return stop({ reason: "incompatible task", blocker: w.problem ?? "the ledger files cannot be written", retryable: false }, "stop: the ledger files do not fit one command");
-  if (lw.run !== undefined && !lw.failed && sameArgv(lw.run.command.argv, w.ledger.argv)) return validateStage(ctx, view, ANSWERS_STAGE);
+  if (lw.run !== undefined && !lw.failed && sameArgv(lw.run.command.argv, w.ledger.argv)) return round1Gate(ctx, view);
   if (commandRuns(view.evidence, COMMAND.ledgerWrite).length >= 6) return supervise({ reason: "the ledger write keeps differing from the one the evidence recomputes" }, "escalate a ledger write that does not settle");
   // The files the write reads are written first as part sets (design §6.6): the review section a migration of a v1 ledger builds (design-pr-review-split §5.4), and a design ledger.json or ledger.md too large for the write's one command.
   const parts = nextWrite(view, w.ledgerParts ?? [], { failed: "writing the ledger files failed", settle: "the written ledger files keep differing from the ones the evidence recomputes" });
@@ -1108,8 +1073,8 @@ function recordLedger(ctx: Context, view: RunView, w: AnswerWrites): GraphDecisi
 
 // ---- round 1 and publishing (design §9.4, §8.5) ----
 
-/** The Round 1 stage: the issues of the report and the Q&A, computed by plugin code and recorded once, then validated. */
-function round1Stage(ctx: Context, view: RunView): GraphDecision {
+/** The last step of Answers: the open items of the report and the Q&A, computed by plugin code (no model) and recorded once, then the stage is validated. */
+function round1Gate(ctx: Context, view: RunView): GraphDecision {
   const { profile, pr } = ctx;
   const a = analyze(view.evidence, profile, pr);
   if (a.state !== "ready") return supervise({ reason: a.state === "pending" ? `the round-1 stage lost the pull request snapshot: ${a.reason}` : a.problem }, "escalate a missing snapshot");
@@ -1117,9 +1082,9 @@ function round1Stage(ctx: Context, view: RunView): GraphDecision {
   if (computed.state === "pending") return supervise({ reason: `round 1 cannot be decided: ${computed.reason}` }, "escalate a missing Q&A artifact");
   const rec = recordedRound1(view.evidence);
   if (rec.state === "failed") return supervise({ reason: `the round-1 record does not read back: ${rec.reason}`, evidenceRefs: rec.refs }, "escalate an unreadable round-1 record");
-  if (rec.state === "read" && round1Json(rec.value) === round1Json(computed.record)) return validateStage(ctx, view, ROUND1_STAGE);
+  if (rec.state === "read" && round1Json(rec.value) === round1Json(computed.record)) return validateStage(ctx, view, ANSWERS_STAGE);
   const n = computed.record.issues.length;
-  return recordStep(view, ROUND1_STAGE, ROUND1_RECORD_ID, recordCommands(ROUND1_RECORD_ID, ROUND1_DIR, round1Json(computed.record)), `round 1 (${n} open item${n === 1 ? "" : "s"})`);
+  return recordStep(view, ANSWERS_STAGE, ROUND1_RECORD_ID, recordCommands(ROUND1_RECORD_ID, ROUND1_DIR, round1Json(computed.record)), `round 1 (${n} open item${n === 1 ? "" : "s"})`);
 }
 
 /** The stop reason of a review the run is not allowed to post. */

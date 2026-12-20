@@ -28,7 +28,7 @@ import { groundworkState, type Groundwork, type GroundworkState } from "./kit/gr
 import { effectivePacks } from "./kit/packs.js";
 import type { Profile } from "./kit/profile.js";
 import { briefingQa, qaJson, renderNecessity, renderQa, type QaInput } from "./qa.js";
-import { finalQuestions, highLevelChanges, itemOfSymbol, pinnedTexts, questionerProblems, questionsFlow, requiredQuestions, statedPurposes, type PinnedText, type PurposeRecord, type Question, type QuestionerOutput, type QuestionsFlow } from "./questions.js";
+import { finalQuestions, highLevelChanges, itemOfSymbol, pinnedTexts, requiredQuestions, type PinnedText, type PurposeRecord, type Question } from "./questions.js";
 import { reportView, type ReportView } from "./kit/reportview.js";
 import type { PullRequest } from "./kit/request.js";
 
@@ -100,18 +100,10 @@ export function qaContext(evidence: readonly EvidenceRecord[], profile: Profile,
   return { state: "ready", ctx: { analysis: a.analysis, mode, pr, base, view, groundwork, pinned: pinnedTexts(a.analysis.snapshot.pull, a.analysis.snapshot.commits), packs: effectivePacks(profile), refs: g.refs, prior: registry, incremental, designDocs: profile.questions.designDocs, context: profile.context, ...(profile.checkers.answer ? {} : { unchecked: true }), ...(principles !== undefined ? { principles } : {}) } };
 }
 
-/** The questioner's flow: its result checked by the deterministic rules. */
-export function questionerFlow(evidence: readonly EvidenceRecord[], ctx: QaContext): QuestionsFlow {
-  const required = requiredQuestions({ view: ctx.view, groundwork: ctx.groundwork }, new Map());
-  return questionsFlow(evidence, (output) => questionerProblems(output, ctx.view, required));
-}
-
 export interface QuestionSet {
-  /** N1 first, then (unless skipped) the required questions and the questioner's. */
+  /** N1 first, then (unless skipped) the required questions. */
   questions: Question[];
   purposes: PurposeRecord[];
-  /** Stated purposes the questioner gave whose quotes are not in the pull request's text. */
-  rejected: string[];
   /** N1 concluded unnecessary and the checker supports it: no other question is asked (design §7.5). */
   skipped: boolean;
   /** The earlier answers a later head carried instead of asking again (design §9.3), as they read at this head; N1's is in `necessity.json`. */
@@ -119,16 +111,15 @@ export interface QuestionSet {
 }
 
 /**
- * The questions the Q&A asks, from the questioner's result (none yet means the plugin's own wording throughout).
+ * The questions the Q&A asks, all in the plugin's own wording.
  * N1, the necessity question, is always first; when it is skipped past, it is the only one.
  */
-export function questionSet(ctx: QaContext, output: QuestionerOutput | undefined, skipped = false): QuestionSet {
-  if (skipped) return { questions: [{ ...necessityQuestion(), stable: "necessity|N1" }], purposes: [], rejected: [], skipped: true, carried: [] };
-  const { stated, rejected } = statedPurposes(output, ctx.view, ctx.pinned);
-  const required = requiredQuestions({ view: ctx.view, groundwork: ctx.groundwork }, stated);
-  const purposes: PurposeRecord[] = highLevelChanges(ctx.view).map((i) => stated.get(i.id) ?? { item: i.id, status: "asked" });
-  const { questions, carried } = withCarried(ctx, continued(ctx, [necessityQuestion(), ...finalQuestions(required, output)]));
-  return { questions, purposes, rejected, skipped: false, carried };
+export function questionSet(ctx: QaContext, skipped = false): QuestionSet {
+  if (skipped) return { questions: [{ ...necessityQuestion(), stable: "necessity|N1" }], purposes: [], skipped: true, carried: [] };
+  const required = requiredQuestions({ view: ctx.view, groundwork: ctx.groundwork });
+  const purposes: PurposeRecord[] = highLevelChanges(ctx.view).map((i) => ({ item: i.id, status: "asked" }));
+  const { questions, carried } = withCarried(ctx, continued(ctx, [necessityQuestion(), ...finalQuestions(required)]));
+  return { questions, purposes, skipped: false, carried };
 }
 
 /** What the carry rule reads of this head (design §9.3); undefined when round 1 is not incremental. */

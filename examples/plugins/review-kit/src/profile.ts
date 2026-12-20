@@ -747,15 +747,16 @@ function checkRoles(raw: unknown, graph: ProfileGraph = "pr-review"): { roles: R
     const v = verifierRole(a);
     if (h[v] === undefined) roles[v] = VERIFIER_PREFERENCE[a].find((x) => x !== roles[reviewerRole(a)])!;
   }
-  // The maintainer opens the answerer's session (design §13.1; in large mode the batch-answerer's), and a Pi session has no interactive restore.
+  // The maintainer opens the answerer's session (design §13.1), and a Pi session has no interactive restore.
   if (graph === "pr-design-review") {
     need(roles.answerer !== "pi", 'harnesses.answerer must be claude-code or codex: a Pi session cannot be opened by the maintainer, so the review layer could not continue from it');
-    need(roles["batch-answerer"] !== "pi", 'harnesses.batch-answerer must be claude-code or codex: a Pi session cannot be opened by the maintainer, so the review layer could not continue from it');
   }
   // The design review's two checkers are optional: absent, nothing is checked and no distinctness is owed.
   const checkers = graph === "pr-design-review" ? { report: h["report-checker"] !== undefined, answer: h["answer-checker"] !== undefined } : { report: true, answer: true };
   for (const [checked, author] of DISTINCT_PAIRS) {
     if (unread.has(checked) || unread.has(author)) continue;
+    // The questioner and the batch-answerer are gone from the design review (0.5.0, 0.6.0): a profile that names them keeps working, unread.
+    if (graph === "pr-design-review" && (["questioner", "batch-answerer"] as Role[]).some((r) => r === checked || r === author)) continue;
     if (graph === "pr-design-review" && ((checked === "report-checker" && !checkers.report) || (checked === "answer-checker" && !checkers.answer))) continue;
     need(roles[checked] !== roles[author], `harnesses.${checked} must differ from harnesses.${author} (both are ${roles[checked]}): an artifact is checked on a harness other than its author's`);
   }

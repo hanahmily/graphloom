@@ -271,7 +271,7 @@ crashes; filesystem and execution scopes require host enforcement.
   necessary (is its problem real on the base, does the fix fit the design, is
   there a simpler way); an unnecessary change, confirmed by a checker, skips the
   rest (the purpose of each high-level change, whether the codebase already has
-  it, and design-level questions the questioner adds). It posts its open items as
+  it). It posts its open items as
   one `COMMENT` review, posts nothing when clean, and then names the `pr-review`
   command. `pr-review`, round 2, runs alone or after it: three aspect reviewers
   with verified findings and deterministic leads (untested features, missing

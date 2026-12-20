@@ -1,6 +1,6 @@
 # PR design review graph (`pr-design-review`)
 
-Status: implemented, `pr-design-review` 0.3.0 (`examples/plugins/pr-design-review`).
+Status: implemented, `pr-design-review` 0.6.0 (`examples/plugins/pr-design-review`).
 This is round 1 of a pull request's review: the design-level review. Round 2, the
 detail review, is the [PR-review graph](design-pr-review-graph.md) (`pr-review`
 1.x). The two graphs are independent plugins that share the review kit
@@ -20,9 +20,9 @@ needs no Docker: it runs no contributor code.
 
 | Decision | Consequence |
 |---|---|
-| Round 1 is its own graph | Fetch → Report → Questions → Answers → Round 1 → Publish. A run of this graph is round 1; a run of `pr-review` is round 2. No run starts another ([§2](#2-the-run)) |
-| Design-level questions only | N1 (is the change necessary) first, then `purpose` and `existing-feature` per high-level change, and at most 5 design-level `other` questions. Detail questions (missing tests, splits, CRAP, surviving mutants, per-symbol reuse) are `pr-review`'s leads ([PR review §7.3](design-pr-review-graph.md#73-leads)) |
-| Reporter, questioner and answerer are three agents | Separate sessions, each checked by a session on another harness ([§10](#10-roles-budgets-and-sessions)) |
+| Round 1 is its own graph | Fetch → Report → Answers → Publish ([§2.1](#21-the-graph-at-a-glance)). A run of this graph is round 1; a run of `pr-review` is round 2. No run starts another ([§2](#2-the-run)) |
+| Design-level questions only | N1 (is the change necessary) first, then `purpose` and `existing-feature` per high-level change, all in the plugin's own wording: no model asks the questions, and there is no `other` question. Detail questions (missing tests, splits, CRAP, per-symbol reuse) are `pr-review`'s leads |
+| Reporter and answerer are two agents | Separate sessions; each is checked by a session on another harness only when the profile names a checker ([§10](#10-roles-budgets-and-sessions)) |
 | Plugin code decides what reaches the author | The gate is computed from `necessity.json` and `qa.json` ([§8](#8-the-gate)) |
 | A clean round 1 posts nothing | Unless the profile asks for a note. The run's result names the `pr-review` command; the operator, or the `graphloom-run` skill on the user's request, starts it ([§9](#9-publish-and-the-runs-result)) |
 | Static measurements only | Complexity and nesting, as facts; coverage, CRAP and mutation are `pr-review`'s ([§6](#6-measurements-in-round-1)) |
@@ -43,13 +43,13 @@ graphloom run reviews/skywalking-banyandb-1234-design/task.yaml --on-stop '…'
    It probes no Docker image.
 2. **Report** writes the change report and the static measurements and has the
    report checked ([PR review §6](design-pr-review-graph.md#6-the-change-report)).
-3. **Questions** asks and checks N1, then has the questioner phrase the required
-   questions and its additions ([§5](#5-questions-and-answers)).
-4. **Answers** answers and checks them, writes `qa.json`, `review.md` and the
-   HTML report, and advances the ledger's `design` section.
-5. **Round 1** computes the open items ([§8](#8-the-gate)).
-6. **Publish** posts them as one `COMMENT` review, or posts nothing when there
-   are none ([§9](#9-publish-and-the-runs-result)).
+3. **Answers** answers N1 first and has it checked, then answers the other
+   questions in batches of at most 15 ([§5](#5-questions-and-answers)), writes
+   `qa.json`, `review.md` and the HTML report, advances the ledger's `design`
+   section, and ends with the open-item gate, plugin code with no model
+   ([§8](#8-the-gate)), which writes `round1/round1.json`.
+4. **Publish** posts the open items as one `COMMENT` review, or posts nothing
+   when there are none ([§9](#9-publish-and-the-runs-result)).
 
 Nothing in a run waits for a person. The graph declares no approval
 ([PR review §11](design-pr-review-graph.md#11-approvals)).
@@ -61,6 +61,51 @@ the `pr-review` task only when the user asks for the PR review, never because a
 design review was clean. `pr-review` reads what this graph left in the ledger
 and nothing else, and runs the same way whether a design review ran a minute
 earlier, on another head, or never.
+
+### 2.1 The graph at a glance
+
+*Decided 2026-12-20 (0.6.0).* Four stages. `[agent]` is a model job (role,
+harness), `[code]` is plugin code or a command job, `[check]` an optional
+checker (off in the shipped profile, [§10.1](#101-running-without-the-checkers)).
+
+```
+Fetch ─────────────────────────────────────────────────────────────────────
+  [code] read the pull request, materialize the head, read the ledger
+         (a loop start: refresh_base on refs/pull/<N>/head, align, supersede)
+Report ────────────────────────────────────────────────────────────────────
+  [code]  measure functions (static tools, bwrap, no network)
+  [agent] reporter (claude-code opus) writes the change report
+  [agent] diagrammer (the reporter's harness) draws the data flows
+  [check] report-checker judges every item        [code] quote verification
+Answers ───────────────────────────────────────────────────────────────────
+  [code]  groundwork: base export, dependencies, symbols (read-only commands)
+  [agent] answerer (claude-code opus) answers N1
+  [check] answer-checker re-checks N1             [code] citation verification
+  [code]  record N1 in necessity.json; N1 unnecessary and supported -> stop here
+  per batch of at most 15 questions (purpose, existing-feature per change):
+    [agent] answerer, one continuing session      [code] citation verification
+    [check] answer-checker                        [code] record the batch
+  [code]  write qa.json, review.md, review.html, review-appendix.html
+  [code]  advance the ledger's design section (compare-and-swap)
+  [code]  the open-item gate: round1/round1.json (no model)
+Publish ───────────────────────────────────────────────────────────────────
+  [code] open items -> one COMMENT review (create-pull-review, idempotency
+         key design-<head12>), or nothing when clean
+  [code] with stageLabels.transition: gl:design-review ->
+         gl:code-review (clean) | gl:awaiting-author (open items) |
+         gl:needs-maintainer (N1 not necessary), bound to the head
+```
+
+Jobs of a run, before 0.4.0 and now (agent jobs on a clean first pass; command
+jobs are cheap and barely change): a typical pull request (one batch, such as
+apache/skywalking-banyandb#1552) went from 8 agent jobs (reporter, diagrammer,
+report checker, N1 answerer, N1 checker, questioner, answerer, answer checker)
+to **4** (reporter, diagrammer, N1 answerer, answerer); a large pull request
+with `b` batches from `6 + 2b` to **3 + b**, with N1's batch answers on one
+session. A trial of 0.2.2 on #1552 made 104 agent calls in 46 jobs, 19 minutes,
+mostly Opus; the checkers and the questioner were 5 to 6 of its 13 agent jobs.
+With a checker named, its jobs come back: +1 for the report, +1 for N1, +1
+per batch.
 
 ## 3. Inputs
 
@@ -131,10 +176,10 @@ It accepts `pr-review`'s keys unread and refuses `rounds` and
 | Report | `change-report` | As in PR review §5, with N1 and the Q&A pending until Answers | `change-report` |
 | Report | `measurements` | Complexity and nesting at the head and, for a modified function, at the base, by the pinned static tools under bwrap; no coverage, CRAP or mutation ([§6](#6-measurements-in-round-1)) | `measurements` |
 | Report | `claims-checked` | An independent report checker judged every item | `claims-checked` (`independence: separate-reviewer`) |
-| Questions | `questions-complete` | N1 was asked first and checked, and recorded in `necessity.json`; unless it skipped the rest, every required question of [§5.1](#51-questions) was asked, and each added one follows [§5.2](#52-the-other-question) | `questions-complete` (`independence: separate-reviewer`: N1's check is its latest review) |
+| Answers | `questions-complete` | N1 was asked first and checked, and recorded in `necessity.json`; unless it skipped the rest, every required question of [§5.1](#51-questions) was asked, in the plugin's wording | `questions-complete` (`independence: separate-reviewer` with an answer checker) |
 | Answers | `answers-complete` | Every question has an answer with evidence and a status; no answer proposes a split, a test outline or an assertion; `qa.json`, `review.md` and the HTML report are written; the ledger's `design` section was advanced by compare-and-swap (the check of the write is part of this validator) | `answers-complete` |
 | Answers | `answers-grounded` | An independent answer checker re-checked N1, every cited equivalent, mechanism and library, and every "none found" | `answers-grounded` (`independence: separate-reviewer`) |
-| Round 1 | `round1-gated` | The open items, computed by plugin code ([§8](#8-the-gate)) | `round1-gated` |
+| Answers | `round1-gated` | The open-item gate, the last step of the stage: the open items equal what plugin code computes from `necessity.json` and `qa.json`, and `round1/round1.json` holds them ([§8](#8-the-gate)); the validator replays the same function over the recorded evidence | `round1-gated` |
 | Publish | `review-published` | Open items posted as one `COMMENT` review, or nothing posted when clean (or the note); the `design` section records the head ([§9](#9-publish-and-the-runs-result)) | `review-published` |
 
 A reentered stage runs its own jobs again
@@ -144,12 +189,18 @@ unchanged accept the Report stage again.
 
 ## 5. Questions and answers
 
-Two agents divide the work after N1:
+One agent role, the **answerer**, answers every question from the report, the diff
+and the **whole base codebase**, its dependencies included. The questions are the
+plugin's own: no model asks or phrases them (0.6.0 removed the questioner).
 
-- The **questioner** only asks. It works from the checked report and the
-  groundwork, and never answers.
-- The **answerer** answers every question from the report, the diff and the
-  **whole base codebase**, its dependencies included.
+The Answers stage orders them: N1 first, answered and checked on its own; when
+N1 concludes unnecessary and the checker supports it, the other questions are
+skipped; otherwise the rest follow in batches ([§5.7](#57-answers-in-batches)),
+and the stage ends with the gate ([§8](#8-the-gate)). Because one stage holds
+all of it, its requirements are validated once, at the end; a validator sees only
+the newest review, which is then a batch's, so N1's recorded answer in
+`necessity.json` stands as written (the graph recomputed it from N1's own check
+before recording it).
 
 ### 5.1 Questions
 
@@ -159,41 +210,32 @@ coarsest change items stand in, at most five, the features section's first,
 numbered `W1`… with their text marked "(report item R<n>; the claim check kept no
 capability)". The required set is the same in standard and large mode.
 
-| Type | Required for |
+| Type | Asked for |
 |---|---|
-| `necessity` | Always, first, id `N1` ([§5.6](#56-the-necessity-question-n1)). It is the plugin's own wording; the questioner neither asks nor drops it |
-| `purpose` | Every high-level change whose purpose the pull request's text, linked issue and commit messages do not state. A stated purpose is recorded `stated` with its quote, matched after whitespace is collapsed, and no question is asked |
+| `necessity` | Always, first, id `N1` ([§5.6](#56-the-necessity-question-n1)) |
+| `purpose` | Every high-level change. The answerer answers from a cited code comment, design document or call site, or from the pull request's title, body or a commit message by quoting in double quotes the exact words that state it (the quote must lie in that text, whitespace collapsed); with neither it answers `needs author` |
 | `existing-feature` | Every high-level change: does the codebase already have this feature or mechanism, or does a declared library do it? One question, one answer |
-| `other` | Added by the questioner, at most 5, design-level only ([§5.2](#52-the-other-question)) |
 
-A pull request of any size therefore asks N1 and at most 15 more questions.
-Questions carry no severity or verdict; N1 is the one answer that concludes, on
-evidence. Missing tests, splits, CRAP, surviving mutants and per-symbol reuse are
-not asked: `pr-review` computes them as leads.
+A pull request therefore asks N1 and two questions per high-level change, at most
+ten more. Questions carry no severity or verdict; N1 is the one answer that
+concludes, on evidence. Missing tests, splits, CRAP, surviving mutants and
+per-symbol reuse are not asked: `pr-review` computes them as leads.
 
-### 5.2 The `other` question
+### 5.2 The `other` question (removed)
 
-`other` is restricted to design-level questions, in three places:
-
-- **The questioner's prompt** says what a design-level question is about: the
-  change's fit with the system's architecture, a data model or storage schema, an
-  interface, a protocol or a configuration surface, compatibility with existing
-  clients or data, where a mechanism belongs, and the change's interaction with
-  another subsystem. It says what it is not about: a function's body, naming,
-  tests, complexity, error handling inside a function, or anything `pr-review`'s
-  reviewers judge.
-- **Deterministic validation** of an added question: its `type` is `other`, its
-  `symbol` is empty, its `item` is a high-level change (`W<n>`) or a change item of
-  the `schema`, `interfaces`, `config`, `external` or `removed` sections, and at
-  most 5 are added. A violation goes back to the questioner as a correction (two
-  corrections, then the supervisor). No word list is applied to the text.
-- **The plugin drops** an addition whose type, item and empty symbol repeat a
-  required question.
+Until 0.5.x the questioner could add at most five design-level `other` questions
+and phrase the required ones, and a purpose the pull request's text states was
+recorded with a quote and not asked. Both are gone (0.6.0, decided 2026-12-20):
+the added questions cost a model job per run and, on #1552, were repeats of
+`existing-feature`; the stated-purpose shortcut moved into the answer, which
+quotes the text. A profile that still names `harnesses.questioner` keeps working:
+the key is accepted and not read, and the doctor lists no such role. A ledger of an
+earlier head holding `other` questions is read as before; they are not asked again.
 
 ### 5.3 Groundwork
 
 Plugin code and read-only command jobs over the pinned trees prepare what the
-questioner and the answerer receive: the dependency inventory, the purpose
+answerer receives: the dependency inventory, the purpose
 lookup and the symbol extraction of
 [PR review §7.2](design-pr-review-graph.md#72-deterministic-groundwork) (the
 symbols feed the report's digest). The per-symbol searches and the test map are
@@ -280,8 +322,7 @@ use, as before ([§8](#8-the-gate)).
 
 Every id field of a Q&A contract names one of the ids the job lists: the
 answerer's `answers[].question`, the checker's `verdicts[].question`, the claim
-checker's `verdicts[].item`, the questioner's `purposes[].item`, `questions[].item`
-and `questions[].symbol`. The contract declares each as a reference path
+checker's `verdicts[].item`. The contract declares each as a reference path
 (`ResultContract.references`), and the plugin passes the job's ids in
 `knownReferences`, so the harness narrows the field to a JSON-schema `enum` of
 exactly those ids and the controller records a result off it as an invalid
@@ -334,8 +375,8 @@ per run (a temporary index and `git checkout-index` with hooks and configuration
 off, never `git archive` or `git worktree add`), checks that every entry arrived,
 leaves out repository agent configuration (`CLAUDE.md`, `AGENTS.md`, `.claude`,
 `.codex`, `.agents`, `.pi`, `.mcp.json`, `.opencode`, at any depth), and records
-the base tree's object id as its evidence. The N1 answerer and its checker, the
-questioner, the answerer and the answer checker get its absolute path; a citation
+the base tree's object id as its evidence. The N1 answerer, the answerer and
+the checkers get its absolute path; a citation
 still names a repository-relative path and its tree.
 
 ### 5.5 Output: one file
@@ -394,8 +435,8 @@ conclusion becomes `questionable` (status `needs author`, both statements
 recorded).
 
 **The skip rule.** When N1 concludes `unnecessary` and the checker supports it
-(`partial` does not count), no further question is asked: the questioner and the
-answerer do not run, Questions and Answers complete with N1 alone, and
+(`partial` does not count), no further question is asked: the answerer does not
+run again, Answers completes with N1 alone, and
 `review.md` says "Remaining questions skipped: the change was judged unnecessary
 (see N1)." `questionable` and `needs author` never skip. `--all-questions`
 (request suffix `, asking every question`) overrides the skip; the record says so.
@@ -403,13 +444,13 @@ It is a request option, not an approval: the skip is decided mid-run from
 evidence, and the request is where the operator's intent is recorded before the
 run starts.
 
-**Where it runs.** N1 is answered and checked in the Questions stage, before the
-questioner, so a skipped run never pays for the rest. Its checked answer and the
+**Where it runs.** N1 is answered and checked first in the Answers stage, before the
+other questions, so a skipped run never pays for the rest. Its checked answer and the
 decision are written by a graph command as `necessity.json`, whose bytes are
 evidence; `questions-complete` is bound with `independence: separate-reviewer`, so
-the controller admits it only when N1's check is the latest review and comes from
-a read-only review job. After a skip, `graphloom session open <run> --stage
-questions` opens N1's answerer.
+the controller admits it only from a read-only review job (with an answer checker).
+`graphloom session open <run> --stage answers` opens the answerer's session
+(N1's, or the batches' continuing one).
 
 #### 5.6.1 Project design principles
 
@@ -519,7 +560,7 @@ never again.
 
 ## 8. The gate
 
-The Round 1 stage computes the open items from `necessity.json` and `qa.json`
+The last step of the Answers stage, after the ledger write, computes the open items from `necessity.json` and `qa.json`
 (`src/round1.ts`, plugin code, no model) and records `round1/round1.json`
 (`pr-design-review-round1-v1`). The kinds are `necessity`, `needs-author`,
 `partial` and `existing`; one question may carry several.
@@ -626,8 +667,7 @@ The line is data; no run is started by it ([§2](#2-the-run)).
 | `reporter` | `claude-code` | Writes the neutral report |
 | `diagrammer` | the reporter's | Optional; the diagram job only ([PR review §6.10](design-pr-review-graph.md#610-features-and-their-data-flow)) |
 | `report-checker` | none | Optional; `distinctFrom: ["reporter"]` when named. Absent in the shipped profile ([§10.1](#101-running-without-the-checkers)) |
-| `questioner` | `codex` | `distinctFrom: ["reporter"]`. Asks only |
-| `answerer` | `claude-code` | `distinctFrom: ["questioner"]`. Claude Code or Codex only, so its session can be opened. Answers N1, then the other questions in batches of at most 15 ([§5.7](#57-answers-in-batches)) |
+| `answerer` | `claude-code` | Claude Code or Codex only, so its session can be opened. Answers N1, then the other questions in batches of at most 15 ([§5.7](#57-answers-in-batches)) |
 | `answer-checker` | none | Optional; `distinctFrom: ["answerer"]` when named. Absent in the shipped profile ([§10.1](#101-running-without-the-checkers)) |
 
 ### 10.1 Running without the checkers
@@ -665,7 +705,7 @@ preference is Pi, then Claude Code, then Codex. The default budgets are
 `agentInvocations` 1,200, `jobs` 220, `decisions` 240, `corrections` 12,
 `activeMs` 4 h and `waitMs` 6 h.
 
-`graphloom session open <run> --stage answers` forks the answering session, `--stage questions` N1's answerer, and `--stage
+`graphloom session open <run> --stage answers` forks the answering session, and `--stage
 report` the reporter's, as in
 [PR review §17](design-pr-review-graph.md#17-discussing-a-run-graphloom-session-open).
 Nothing said there reaches the run.
@@ -680,8 +720,6 @@ and `large-artifacts` exercise the shared report. The design review's own:
 | Scenario | Expect |
 |---|---|
 | `design-clean` | Round 1 finds nothing: Publish posts nothing, records the head as clean, makes no GitHub call and needs no write grant; the run ends `complete` |
-| `added-other` | The questioner adds a design-level `other` question about `W1`; it is asked and answered like any other |
-| `other-corrected` | The questioner first adds a detail question of another type; it is refused and corrected |
 | `answer-finds-existing-feature` | The `existing-feature` answer cites `ParseDuration` outside the change: an `existing` item |
 | `answer-reuses-existing-feature` | The base's `schedule` does what the change needs and the line the pull request adds calls it: the answer claims the reuse at that line, the checker supports it, round 1 notes it and is clean |
 | `answer-no-library-with-whole-repo-search` | "None found", with the whole-repository searches and every go.mod entry with its source status |
@@ -787,7 +825,13 @@ and `large-artifacts` exercise the shared report. The design review's own:
   shipped profile: no claim-check or answer-check job, `claims-checked` and
   `answers-grounded` dropped, answers recorded `unchecked`, an unchecked N1 `unnecessary`
   kept `questionable` ([§10.1](#101-running-without-the-checkers)). Review kit: the
-  profile's `checkers` flags (pr-review 1.3.4, pr-maintain 0.8.6, issue-fix 0.37.2).
+  profile's `checkers` flags (pr-review 1.3.4, pr-maintain 0.8.6, issue-fix 0.37.2; 0.6.0: 1.3.5, 0.8.7, 0.37.3).
 - **0.5.0:** the `answerer` answers in batches of at most 15 in every mode, one continuing
   session; the `batch-answerer` role is gone, its profile key not read
   ([§5.7](#57-answers-in-batches)).
+- **0.6.0:** four stages, Fetch, Report, Answers and Publish: the questioner and the `other`
+  question type are removed (the questions are the plugin's own; `purpose` is answered, quoting
+  the pull request's text when it states one), Questions and Answers are one stage, and Round 1
+  is its last step, the open-item gate ([§2.1](#21-the-graph-at-a-glance)). `harnesses.questioner`
+  and `harnesses["batch-answerer"]` are accepted and not read. The topology tests list
+  `fetch, report, answers, publish`.
