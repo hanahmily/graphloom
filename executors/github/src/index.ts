@@ -13,11 +13,16 @@ export {
   githubMergeBinding,
   githubMergeExecutorPackage,
   GITHUB_PUSH_CREDENTIAL,
+  GITHUB_REPORT_CREDENTIAL,
+  GITHUB_REPORT_EXECUTOR_IDS,
+  githubReportBinding,
+  githubReportExecutorPackage,
   GITHUB_PUSH_EXECUTOR_IDS,
   githubPushBinding,
   githubPushExecutorPackage,
   type GitHubBindingOptions,
   type GitHubMergeBindingOptions,
+  type GitHubReportBindingOptions,
   type GitHubPushBindingOptions,
 } from "./package.js";
 export {

@@ -1,6 +1,6 @@
 # PR intake review graph (`pr-intake-review`)
 
-Status: implemented, `pr-intake-review` 0.7.0 (`examples/plugins/pr-intake-review`).
+Status: implemented, `pr-intake-review` 0.9.0 (`examples/plugins/pr-intake-review`).
 This is round 1 of a pull request's review: the design-level review. Round 2, the
 detail review, is the [PR-review graph](design-pr-review-graph.md) (`pr-review`
 1.x). The two graphs are independent plugins that share the review kit
@@ -159,7 +159,7 @@ serve both graphs. This graph reads `name`, `description`, `project`,
 `incremental`, `metrics.generated` and the languages' `files`, `context`,
 `privateRepos`, `harnesses` (its roles, [§10](#10-roles-budgets-and-sessions)),
 `supervisor`, `budgets`, `limits`, `agent.timeoutMs`, and `comments.footer` and
-`comments.designPassedNote` (default `false`, [§9](#9-publish-and-the-runs-result)),
+`comments.designPassedNote` (default `false`, [§9](#9-publish-and-the-runs-result)), `comments.reportPages` (off by default, §9),
 and the loop's two keys: `loop` (`author`, the maintainer, whose own pull requests the loop does
 not review unless `includeAuthor`; `documents`, path globs such as `docs/design/**`: a pull
 request every changed file of which matches is never reviewed) and `stageLabels.transition`
@@ -689,6 +689,13 @@ Publish uses the kit's post of one review
   did not finish (a stop, a failed post, posting not enabled); with the runner's write
   withheld the run stops `posting not enabled` naming the stage label. The profile key is
   off by default, so a manual `task new` run moves no label.
+- **The report page, by choice.** With `comments.reportPages` (`{ repo, branch?, keep?, baseUrl? }`),
+  a review that is posted first publishes `review.html` and its appendix to that
+  reports repository on GitHub Pages and carries one more line, `[Full report](<url>)`,
+  after its first section; the first three lines are unchanged. The runner config's
+  `github.reportTokenEnv` grants the write; without it, or when the publication
+  fails twice, the review is posted unlinked and the result says so. Nothing
+  blocks the review ([PR review §6.11.1](design-pr-review-graph.md#6111-publishing-the-report)).
 - **Ledger.** `ledger-published` advances the `design` section (from this run's
   Answers write) with the head's `round1` (`items` or `clean`), `open`, and any
   review and comment ids. The `review` section is never written.
@@ -697,7 +704,8 @@ Publish uses the kit's post of one review
 
 - with open items: `intake review: changes requested: <n> open on <owner>/<repo>#<N> at <sha7>; posted (<url>)`;
 - clean: `intake review clean at <sha7>; nothing posted. Next: graphloom task new pr-review <owner>/<repo>#<N> --profile <name>`, with the profile's `name`;
-- clean with the note: the same, saying the intake-review-passed note is posted, with its link.
+- clean with the note: the same, saying the intake-review-passed note is posted, with its link;
+- with `comments.reportPages` and a review posted: the line ends `; report <url>`, or `; the report was not published (<why>), and the review does not link it`.
 
 The line is data; no run is started by it ([§2](#2-the-run)).
 
@@ -878,3 +886,4 @@ and `large-artifacts` exercise the shared report. The intake review's own:
   `fetch, report, answers, publish`.
 - **0.7.0:** the question set depends on the kind of change ([§5.1.1](#511-the-question-set-depends-on-the-kind-of-change)): a fix asks `B1` (is the bug real: a reproduction run on the base) and `B2` (a design decision or compromise); a feature the feature questions; an unlabelled or both-labelled pull request both. New gate kinds `not-reproduced` and `by-design`; the answer's `finding`; the profile key `kind`. Review kit: `prkind.ts` and the profile key (pr-review 1.3.6, pr-maintain 0.8.8, issue-fix 0.37.4).
 - **0.8.0:** renamed from `pr-design-review` to `pr-intake-review` (user decision 2026-12-20): the plugin directory and package (`@graphloom/plugin-pr-intake-review`), graph id, ledger and ref names (`refs/graphloom/pr-intake-review/…`, `pr-intake-review-*-v1`), the loop file (`banyandb-intake-review.json`), the report titles ("Intake review"), the design document, and the stage label `gl:design-review` → `gl:intake-review` (executor-github 0.11.2, pr-maintain 0.8.9). Earlier history entries keep the old names. Nothing was deployed under the old name: no ledger or ref of `pr-design-review` exists on a live pull request.
+- **0.9.0:** `comments.reportPages`: the report page is published to a Pages repository (`graphloom.github/publish-report`, executor-github 0.12.0, the runner config's `github.reportTokenEnv`) and linked from the posted review ([PR review §6.11.1](design-pr-review-graph.md#6111-publishing-the-report)). The review kit gained the key and the publication plan (pr-review 1.3.8, pr-maintain 0.8.10, issue-fix 0.37.6).

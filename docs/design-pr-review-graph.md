@@ -209,7 +209,7 @@ its own keys only.
 | `projectReview` | The project's review rules and documents, shared with issue-fix: `context`, `designDocs`, `principles` and per-aspect `rules`, parsed by the kit's `projectreview.ts` ([issue-fix: one shared review profile](design-issue-fix-graph.md#b-one-shared-review-profile-0230)). Its documents join `context` and `questions.designDocs`, its principles stand for `questions.principles` (both at once are refused), and its rules come before `review.aspects.<aspect>.rules` (a `path` in both is refused) |
 | `issues` | Where linked issues live. `Fixes`/`Closes` references are read with `get-issue` |
 | `review` | `aspects.<aspect>.rules`, `[{ path, rule }]` entries that replace the shipped rule of the same `path` or add one ([§8.1](#81-review)); `repro`: `enabled` (**default true**), `perFindingMs` (3 min), `timeBudgetMs` (30 min per head), `maxTestBytes` (16 KiB) ([§8.2](#82-reproducing-tests)); `fork.maxParentTokens`, accepted and vestigial since reviewers start seeded |
-| `comments` | `footer`, appended to every posted review; `designPassedNote` (default `false`), the intake review's note on a clean round 1 |
+| `comments` | `footer`, appended to every posted review; `designPassedNote` (default `false`), the intake review's note on a clean round 1; `reportPages` (`{ repo, branch?, keep?, baseUrl? }`), the intake review's report page ([§6.11.1](#6111-publishing-the-report)) |
 | `privateRepos` | Never named in posted text |
 | `harnesses` | Each role takes a harness id or `{ harness, model?, effort? }` ([§13.1](#131-roles), [intake review §10](design-pr-intake-review.md#10-roles-budgets-and-sessions)) |
 | `supervisor`, `budgets`, `agent.timeoutMs` | As in issue-fix ([§13](#13-agent-roles-supervisor-budgets)) |
@@ -246,6 +246,7 @@ refuses any key neither reads.
 | `rules`, `checks` | accepts unread | refused (a later version's) |
 | `comments.footer` | reads | reads |
 | `comments.designPassedNote` | reads | accepts unread |
+| `comments.reportPages` | reads | accepts unread (checked) |
 | `comments.minSeverity`, `nits`, `maxComments`, `suggestions` | accepts unread | refused (a later version's) |
 | `harnesses.reporter`, `diagrammer`, `report-checker` | reads | reads (the prelude only) |
 | `harnesses.questioner`, `answerer`, `batch-answerer`, `answer-checker` | reads | accepts unread |
@@ -1497,6 +1498,55 @@ The stop message names the visual report first: "the report is
 `.graphloom/review/review.html`, with the appendix
 `.graphloom/review/review-appendix.html`; `review.md` beside them is the
 plain-text copy of both for agents and `graphloom session open`".
+
+### 6.11.1 Publishing the report
+
+`review.html` is a file in the run's worktree, which the people the review is for cannot open.
+With the profile's `comments.reportPages` the design review's Publish stage puts it, and its
+appendix, on a GitHub Pages site and links it from the review it posts. It is off unless the
+profile asks.
+
+```json
+"comments": { "reportPages": { "repo": "hanahmily/pr-reports", "keep": 2 } }
+```
+
+`repo` is the reports repository (`owner/name`), `branch` the branch Pages serves (default `main`),
+`keep` how many heads of one pull request stay (default 2, at most 10) and `baseUrl` the address
+of the site when it is not `https://<owner>.github.io/<name>`. `pr-review` accepts the key unread.
+
+- **One write, its own package.** The stage dispatches `graphloom.github/publish-report`
+  ([executors](design-executors.md)) on the runner config's `github.reportTokenEnv`, a token with
+  Contents read and write on the reports repository alone. The plugin never sees it, the review
+  token cannot publish and the report token cannot review.
+- **Layout.** `<repository>/<pull request>/<head12>/review.html` and `review-appendix.html`
+  (the repository name lower-cased, anything outside `a-z0-9._-` made `-`), so a link to a head is
+  stable and a later head has its own page. The publishing commit also deletes the heads of that pull
+  request beyond the newest `keep`: the reports repository holds a pull request's latest heads, not
+  its history.
+- **Before the post, never in its way.** The stage publishes after it has read the reviews and found
+  none of this head, and before it creates the review, which then has one more line,
+  `[Full report](<url>)`, after its first section (the verdict line, the head marker and the round
+  line stay the first three lines, so the marker reconcile and the verdict are unchanged). The
+  publication has its own idempotency key (`report-<head12>`); an interrupted one is settled by
+  reading the branch (`unchanged`). It is tried at most twice. When the profile names no
+  repository, the runner grants no report write, the report is too large for one executor input
+  (the appendix goes first, then the whole), it holds what looks like a credential, or both attempts
+  fail, the review is posted without the link and the run's result says why
+  (`; the report was not published (…), and the review does not link it`). With the link the result
+  ends `; report <url>`.
+- **What is published.** The two files exactly as Report and Answers wrote them: plugin code
+  rendered them from records with every value escaped, and a deterministic check on the written
+  bytes already refuses a script or an event handler. Nothing the pull request's author wrote is
+  added to a page here, and a link is only ever an `https` address from the executor's own evidence.
+- **Cleaning up and expiry.** GitHub Pages has no time to live, so expiry is the reports
+  repository's own: `examples/pr-reports-repo` is a scheduled GitHub Action that deletes a pull
+  request's directory once its newest page is older than a TTL (default 30 days) or the pull
+  request has been closed for a week, rewrites the index page, and squashes the repository's history
+  to one commit monthly so deleted reports leave it too. The publisher's `keep` bounds one pull request;
+  the Action bounds the repository.
+- **Visibility.** A Pages site of a public repository is public, whatever the reviewed repository is.
+  Publish only reports of public repositories, or keep the reports repository private on a plan that
+  serves private Pages.
 
 ## 7. The review's context and leads
 
@@ -3444,6 +3494,7 @@ graph over time.
   `questioner` or `batch-answerer` owes them no distinct harness there (pr-review's behavior is unchanged).
 - **1.3.6:** the review kit change of pr-design-review 0.7.0: the profile key `kind` (`prkind.ts`), accepted by both graphs; pr-review's behavior is unchanged.
 - **1.3.7:** the review kit change of pr-intake-review 0.8.0: the graph `pr-design-review` is renamed `pr-intake-review` and the stage label `gl:design-review` `gl:intake-review`; pr-review's behavior is unchanged.
+- **1.3.8:** the review kit change of pr-intake-review 0.9.0: the profile key `comments.reportPages` and the publication plan (`reportpages.ts`), checked by both graphs and read by pr-intake-review only (§6.11.1).
 
 **Where 1.0 differs from its design.** The split design (now
 [a pointer](design-pr-review-split.md)) planned a Checks stage when the profile has

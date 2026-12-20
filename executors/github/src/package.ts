@@ -154,3 +154,37 @@ export function githubMergeBinding(options: GitHubMergeBindingOptions = {}): Exe
     ...(options.baseUrl !== undefined ? { env: { [GITHUB_API_URL_ENV]: options.baseUrl } } : {}),
   };
 }
+
+/** The credential name of the report package: filled only by the runner config's `github.reportTokenEnv`. */
+export const GITHUB_REPORT_CREDENTIAL = "github-report";
+/** The report package's executors. */
+export const GITHUB_REPORT_EXECUTOR_IDS = ["graphloom.github/publish-report"] as const;
+
+/**
+ * The report package (`publish.ts`, docs/design-pr-review-graph.md §6.11.1): publishes a review's HTML report into the
+ * reports repository. GitHub API calls only, so it is sandboxed like the main package, but its own package with its own
+ * credential: the report token reaches no other package, and no other token reaches this one.
+ */
+export const githubReportExecutorPackage: ExecutorPackageManifest = {
+  name: "@graphloom/executor-github/report",
+  entryModule: fileURLToPath(new URL("./publish.js", import.meta.url)),
+  executorIds: GITHUB_REPORT_EXECUTOR_IDS,
+  credentials: [GITHUB_REPORT_CREDENTIAL],
+  configEnv: [GITHUB_API_URL_ENV],
+};
+
+export interface GitHubReportBindingOptions {
+  /** Token for the `github-report` credential; without one the binding grants only the read effect, so a publish is refused. */
+  token?: string;
+  /** GitHub API base URL (GitHub Enterprise or a test server). */
+  baseUrl?: string;
+}
+
+/** The report package's binding: writes only with a token. */
+export function githubReportBinding(options: GitHubReportBindingOptions = {}): ExecutorBinding {
+  return {
+    allowedEffects: options.token !== undefined && options.token !== "" ? ["read", "write"] : ["read"],
+    ...(options.token !== undefined && options.token !== "" ? { credentials: { [GITHUB_REPORT_CREDENTIAL]: options.token } } : {}),
+    ...(options.baseUrl !== undefined ? { env: { [GITHUB_API_URL_ENV]: options.baseUrl } } : {}),
+  };
+}

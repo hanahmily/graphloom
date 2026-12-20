@@ -1227,7 +1227,9 @@ serves read-only GitHub executors with the token from that variable;
 token only the push executor gets (pr-maintain force-pushes a pull request's
 own head branch with a lease); "mergeTokenEnv" names a variable whose token
 only the merge executor gets (pr-maintain squash-merges a pull request the
-maintainer approved); the graph never sees a token.
+maintainer approved); "reportTokenEnv" names a variable whose token only the
+report executor gets (a review's HTML report published to a Pages repository);
+the graph never sees a token.
 
 Supervisor: run and resume use a supervisor on Pi, Claude Code, or Codex when an
 operator config exists at $GRAPHLOOM_SUPERVISOR_CONFIG or

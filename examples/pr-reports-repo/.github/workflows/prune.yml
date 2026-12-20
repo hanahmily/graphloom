@@ -1,0 +1,61 @@
+# Expiry for a GraphLoom reports repository: copy this file to .github/workflows/ of the reports repository
+# together with scripts/prune.mjs (see README.md). Daily: delete the reports of pull requests whose newest page
+# is older than the TTL, or that were closed for more than a week, and rewrite index.html. Monthly: squash the
+# branch's history to one commit so deleted reports leave git history too.
+name: prune-reports
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      squash:
+        description: "Also squash the history to one commit"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: prune-reports
+  cancel-in-progress: false
+
+env:
+  # The pages expire after this many days since the newest page of the pull request was published.
+  TTL_DAYS: "30"
+  # A pull request closed or merged this long ago has its pages deleted even before the TTL.
+  CLOSED_DAYS: "7"
+  # Whose repositories the reports are of (the owner part of "owner/repo"); empty turns the closed-pull-request rule off.
+  SOURCE_OWNER: ${{ github.repository_owner }}
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Delete expired reports and rewrite the index
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/prune.mjs --ttl-days "$TTL_DAYS" --closed-days "$CLOSED_DAYS" --owner "$SOURCE_OWNER"
+      - name: Commit
+        run: |
+          git config user.name "reports-prune"
+          git config user.email "reports-prune@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "nothing to prune"; else git commit -m "prune: expired reports" && git push; fi
+      - name: Squash the history (first day of the month, or on request)
+        if: ${{ github.event_name == 'schedule' || inputs.squash == true }}
+        run: |
+          # Only on the 1st of the month for scheduled runs; a manual run with squash=true always squashes.
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$(date -u +%d)" != "01" ]; then echo "not the 1st: no squash"; exit 0; fi
+          branch="$(git rev-parse --abbrev-ref HEAD)"
+          git checkout --orphan squashed
+          git add -A
+          git commit -m "reports: history squashed"
+          git push --force origin "squashed:${branch}"

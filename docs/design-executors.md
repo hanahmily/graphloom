@@ -370,6 +370,24 @@ with `sha: expectedHead`, so GitHub itself refuses a head that moved (409, `supe
 otherwise one retry, then `ambiguous`. Without the grant it is served with the write effect
 withheld. pr-maintain's Merge node uses it ([pr-maintain §14](design-pr-maintain.md#14-merge)).
 
+The report package (0.12.0) is `graphloom.github/publish-report` (effect `write`), served on its
+own credential `github-report`, filled only by the runner config's `github.reportTokenEnv`; no
+other executor gets that token and it gets no other. It publishes a review's HTML report to a
+reports repository that GitHub Pages serves, in one commit through the Git Data API. Input
+`{ owner, repo, branch?, path, files: [{ name, contentBase64 }], keep?, pagesBaseUrl?, idempotencyKey }`:
+`path` is at most four lowercase segments (`^[a-z0-9._-]+(/[a-z0-9._-]+){0,3}$`, none starting with
+a dot), at most 8 files of `.html`, `.json`, `.svg`, `.png` or `.css` (1 MiB each, 4 MiB in all,
+`index.json` reserved). It reads the branch fresh, writes the files that differ and, in the same
+commit, deletes the oldest published heads of the same parent directory beyond `keep` (default 2,
+at most 10; the bookkeeping is `<parent>/index.json`, `{ heads: [{ name, publishedAt }] }`). The
+ref is updated without force; a 422 on it means the branch moved, so it reads again and rebuilds
+(three attempts). Outcomes: `published`, `unchanged` (every file already holds these bytes: also
+what settles an interrupted earlier write), `refused` (a path or file the executor will not take,
+401, 403, 404 or another 4xx), `ambiguous` (an unconfirmed failure) and `rate-limited`; the
+evidence carries the Pages URL of each file, `https://<owner>.github.io/<repo>/<path>/<name>`
+unless `pagesBaseUrl` names another. Without the grant it is served with the write effect
+withheld. The review graphs' Publish stage uses it ([PR review §6.11.1](design-pr-review-graph.md#6111-publishing-the-report)).
+
 
 `update-pull-branch` takes `{ owner, repo, number, expectedHead, method, idempotencyKey }`
 (`expectedHead` 40 hex, `method` `merge` or `rebase`), checked strictly:

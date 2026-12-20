@@ -347,6 +347,36 @@ export interface CommentsConfig {
   footer?: string;
   /** A clean round 1 posts one COMMENT review saying the intake review passed (default false: a clean round 1 posts nothing). */
   designPassedNote: boolean;
+  /**
+   * The intake review's `reportPages` (design-pr-review-graph.md §6.11.1): publish `review.html` to this reports repository and
+   * link it in the posted review. Off when absent. `pr-review` accepts it unread.
+   */
+  reportPages?: ReportPagesConfig;
+}
+
+/** Where a review's HTML report is published: a repository whose branch is served by GitHub Pages. */
+export interface ReportPagesConfig {
+  /** The reports repository, "owner/name". */
+  repo: string;
+  /** The branch Pages serves (default main). */
+  branch?: string;
+  /** How many heads of one pull request are kept (default 2, at most 10); older ones are pruned in the publishing commit. */
+  keep?: number;
+  /** The base of the page URLs when Pages is not at https://<owner>.github.io/<name> (a custom domain). */
+  baseUrl?: string;
+}
+
+/** The settings `comments.reportPages` takes. */
+export function checkReportPages(raw: unknown): ReportPagesConfig | undefined {
+  if (raw === undefined) return undefined;
+  need(isObject(raw), "comments.reportPages must be an object with a repo");
+  const o = raw as Record<string, unknown>;
+  onlyKeys(o, "comments.reportPages", ["repo", "branch", "keep", "baseUrl"]);
+  need(typeof o.repo === "string" && REPO_NAME.test(o.repo), 'comments.reportPages.repo is required, as "owner/name"');
+  need(o.branch === undefined || (typeof o.branch === "string" && BRANCH_NAME.test(o.branch) && !o.branch.includes("..") && !o.branch.endsWith("/")), "comments.reportPages.branch must be a branch name");
+  need(o.keep === undefined || (isCount(o.keep) && o.keep <= 10), "comments.reportPages.keep must be a whole number from 1 to 10");
+  need(o.baseUrl === undefined || (typeof o.baseUrl === "string" && /^https:\/\/[^\s"'<>]+$/.test(o.baseUrl) && o.baseUrl.length <= 200), "comments.reportPages.baseUrl must be an https URL");
+  return { repo: o.repo as string, ...(o.branch !== undefined ? { branch: o.branch as string } : {}), ...(o.keep !== undefined ? { keep: o.keep as number } : {}), ...(o.baseUrl !== undefined ? { baseUrl: (o.baseUrl as string).replace(/\/+$/, "") } : {}) };
 }
 
 /** The `comments` keys only `pr-review` reads, which the intake review accepts unread. */
@@ -364,10 +394,11 @@ function checkComments(raw: unknown, graph: ProfileGraph): CommentsConfig {
   need(isObject(raw), "comments must be an object");
   const c = raw as Record<string, unknown>;
   need(c.questions === undefined, "comments.questions is not a field: there is no draft, and round 1's open items are always posted");
-  onlyKeys(c, "comments", ["footer", "designPassedNote", ...REVIEW_COMMENT_KEYS]);
+  onlyKeys(c, "comments", ["footer", "designPassedNote", "reportPages", ...REVIEW_COMMENT_KEYS]);
   need(c.designPassedNote === undefined || typeof c.designPassedNote === "boolean", "comments.designPassedNote must be true or false");
   need(c.footer === undefined || (isString(c.footer) && (c.footer as string).length <= MAX_FOOTER_CHARS && !(c.footer as string).includes("<!--")), `comments.footer must be text of at most ${MAX_FOOTER_CHARS} characters, with no HTML comment`);
-  return { designPassedNote: (c.designPassedNote as boolean | undefined) ?? false, ...(c.footer !== undefined ? { footer: c.footer as string } : {}) };
+  const reportPages = checkReportPages(c.reportPages);
+  return { designPassedNote: (c.designPassedNote as boolean | undefined) ?? false, ...(c.footer !== undefined ? { footer: c.footer as string } : {}), ...(reportPages !== undefined ? { reportPages } : {}) };
 }
 
 /**
@@ -380,7 +411,9 @@ function checkReviewComments(raw: unknown): CommentsConfig {
   const c = raw as Record<string, unknown>;
   need(c.questions === undefined, "comments.questions is not a field: no Q&A item is drafted (the intake review, pr-intake-review, posts round 1's items)");
   for (const key of REVIEW_COMMENT_KEYS) need(c[key] === undefined, `comments.${key} is not supported in this version of pr-review`);
-  onlyKeys(c, "comments", ["footer", "designPassedNote"]);
+  onlyKeys(c, "comments", ["footer", "designPassedNote", "reportPages"]);
+  // `reportPages` is the intake review's: checked so a typo is caught, then left unread.
+  checkReportPages(c.reportPages);
   need(c.footer === undefined || (isString(c.footer) && (c.footer as string).length <= MAX_FOOTER_CHARS && !(c.footer as string).includes("<!--")), `comments.footer must be text of at most ${MAX_FOOTER_CHARS} characters, with no HTML comment`);
   return { designPassedNote: false, ...(c.footer !== undefined ? { footer: c.footer as string } : {}) };
 }

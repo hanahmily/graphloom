@@ -73,6 +73,10 @@ intake review's report, a report-only prelude, or, with `task new pr-review …
 first line is the verdict ([PR-review design](docs/design-pr-review-graph.md)). Both
 share one ledger per pull request, a section per graph. Their one write, the review,
 needs the runner config's `github.writeTokenEnv`; the plugins never see the token.
+With the profile's `comments.reportPages`, `pr-intake-review` first publishes its HTML report to a
+Pages repository (`graphloom.github/publish-report`, granted only by `github.reportTokenEnv`;
+[§6.11.1](docs/design-pr-review-graph.md#6111-publishing-the-report)) and links it in the review;
+`examples/pr-reports-repo` is that repository's expiry workflow.
 Both plugins vendor the third-party diagram-design agent skill
 (`examples/plugins/<plugin>/vendor/diagram-design`, MIT, unmodified, with its
 `LICENSE` and a `VENDORED.md` naming source and commit; design

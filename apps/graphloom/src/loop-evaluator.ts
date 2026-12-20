@@ -59,7 +59,7 @@ export class Semaphore {
 
 /**
  * The environment of the evaluator child: the hub's run environment (the runner config's path, and the read token that its
- * `github.tokenEnv` names, from the service environment) without the write, push and merge tokens (`github.writeTokenEnv`, `github.pushTokenEnv`, `github.mergeTokenEnv`: the evaluator never
+ * `github.tokenEnv` names, from the service environment) without the write, push, merge and report tokens (`github.writeTokenEnv`, `github.pushTokenEnv`, `github.mergeTokenEnv`, `github.reportTokenEnv`: the evaluator never
  * writes) and without the hub's own socket and state variables. A runner config that cannot be read is an error here: the
  * name of the write token variable is then unknown, so nothing is run with an environment that might hold it.
  */
@@ -70,7 +70,7 @@ export async function evaluatorEnvironment(environment: NodeJS.ProcessEnv, confi
   catch (error) { throw new Error(`the runner config cannot be read, so the write token variable is unknown: ${error instanceof Error ? error.message : String(error)}`); }
   const env: NodeJS.ProcessEnv = { ...base };
   // Neither the write token nor the push token: the evaluator only reads.
-  for (const name of [runner?.github?.writeTokenEnv, runner?.github?.pushTokenEnv, runner?.github?.mergeTokenEnv]) if (name !== undefined) delete env[name];
+  for (const name of [runner?.github?.writeTokenEnv, runner?.github?.pushTokenEnv, runner?.github?.mergeTokenEnv, runner?.github?.reportTokenEnv]) if (name !== undefined) delete env[name];
   delete env.GRAPHLOOM_HUB_SOCKET;
   delete env.GRAPHLOOM_HUB_STATE;
   return env;

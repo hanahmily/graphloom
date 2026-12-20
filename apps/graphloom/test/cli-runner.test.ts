@@ -349,6 +349,19 @@ describe("configured CLI runner", () => {
     expect(grant(mergeDescribed)).toMatchObject({ effectGranted: false });
     expect(push(mergeDescribed)).toMatchObject({ effectGranted: false });
     expect(JSON.stringify(mergeDescribed)).not.toContain("m3rge");
+
+    // The report executor likewise: only its own token grants it, and its token grants nothing else.
+    const report = (list: typeof described) => list.find((e) => e.id === "graphloom.github/publish-report");
+    expect(report(described)).toMatchObject({ effect: "write", effectGranted: false });
+    expect(report(await writable.describeExecutors!())).toMatchObject({ effectGranted: false });
+    expect(report(mergeDescribed)).toMatchObject({ effectGranted: false });
+    const reporting = createCliRunner(parseRunnerConfig({ ...base, github: { tokenEnv: "GL_TEST_GITHUB_TOKEN", reportTokenEnv: "GL_TEST_GITHUB_REPORT" } }), { GL_TEST_GITHUB_TOKEN: "t0ken", GL_TEST_GITHUB_REPORT: "r3port" });
+    const reportDescribed = await reporting.describeExecutors!();
+    expect(report(reportDescribed)).toMatchObject({ effect: "write", effectGranted: true });
+    expect(grant(reportDescribed)).toMatchObject({ effectGranted: false });
+    expect(merge(reportDescribed)).toMatchObject({ effectGranted: false });
+    expect(push(reportDescribed)).toMatchObject({ effectGranted: false });
+    expect(JSON.stringify(reportDescribed)).not.toContain("r3port");
   });
 
   it("tells command jobs where the enabled harnesses' agents and logins are", async () => {

@@ -76,9 +76,10 @@ export interface RunnerConfig {
    * `graphloom.github/update-pull-branch`, GitHub's own branch update); without it those executors are served with the
    * write effect withheld. `mergeTokenEnv` names a third variable whose token only the merge package gets
    * (`graphloom.github/merge-pull-request`, a squash merge: docs/design-pr-maintain.md §14); without it that executor is
-   * served with the write effect withheld. A graph asks for a write by name; it never sees any token.
+   * served with the write effect withheld. `reportTokenEnv` names a fourth variable whose token only the report package gets
+   * (`graphloom.github/publish-report`, one commit of review report pages to a Pages repository); likewise withheld without it. A graph asks for a write by name; it never sees any token.
    */
-  github?: { tokenEnv?: string; writeTokenEnv?: string; pushTokenEnv?: string; mergeTokenEnv?: string; baseUrl?: string };
+  github?: { tokenEnv?: string; writeTokenEnv?: string; pushTokenEnv?: string; mergeTokenEnv?: string; reportTokenEnv?: string; baseUrl?: string };
   /**
    * The hub-maintenance executor (a janitor graph that inspects the machine; not yet wired): `allowUnrestricted` lets it run with
    * the user's permissions, `allowWrites` additionally lets it change things (needs `allowUnrestricted`), `timeoutMs` bounds one run.
@@ -254,7 +255,7 @@ export function parseRunnerConfig(value: unknown, source = "runner config"): Run
   }
   if (obj.github !== undefined) {
     const nested = `${source}: github`;
-    const g = settings(obj.github, nested, ["tokenEnv", "writeTokenEnv", "pushTokenEnv", "mergeTokenEnv", "baseUrl"]);
+    const g = settings(obj.github, nested, ["tokenEnv", "writeTokenEnv", "pushTokenEnv", "mergeTokenEnv", "reportTokenEnv", "baseUrl"]);
     if (g.tokenEnv !== undefined && (typeof g.tokenEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(g.tokenEnv))) {
       throw new Error(`${source}: github.tokenEnv must name an environment variable`);
     }
@@ -267,11 +268,15 @@ export function parseRunnerConfig(value: unknown, source = "runner config"): Run
     if (g.mergeTokenEnv !== undefined && (typeof g.mergeTokenEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(g.mergeTokenEnv))) {
       throw new Error(`${source}: github.mergeTokenEnv must name an environment variable`);
     }
+    if (g.reportTokenEnv !== undefined && (typeof g.reportTokenEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(g.reportTokenEnv))) {
+      throw new Error(`${source}: github.reportTokenEnv must name an environment variable`);
+    }
     config.github = {
       ...(g.tokenEnv !== undefined ? { tokenEnv: g.tokenEnv } : {}),
       ...(g.writeTokenEnv !== undefined ? { writeTokenEnv: g.writeTokenEnv } : {}),
       ...(g.pushTokenEnv !== undefined ? { pushTokenEnv: g.pushTokenEnv } : {}),
       ...(g.mergeTokenEnv !== undefined ? { mergeTokenEnv: g.mergeTokenEnv } : {}),
+      ...(g.reportTokenEnv !== undefined ? { reportTokenEnv: g.reportTokenEnv } : {}),
       ...(g.baseUrl !== undefined ? { baseUrl: nonempty(g.baseUrl, `${nested}.baseUrl`) } : {}),
     };
   }

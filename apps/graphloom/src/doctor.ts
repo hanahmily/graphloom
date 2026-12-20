@@ -257,6 +257,15 @@ function configurationChecks(d: Discovery): DoctorCheck[] {
     );
   }
 
+  const reportTokenEnv = r.config?.github?.reportTokenEnv;
+  if (reportTokenEnv !== undefined) {
+    checks.push(
+      d.env[reportTokenEnv]
+        ? check("configuration", "github report token", "pass", `${reportTokenEnv} is set: review graphs may publish their HTML report to the reports repository`)
+        : check("configuration", "github report token", "warn", `github.reportTokenEnv names ${reportTokenEnv}, which is not set: a review's report is not published and the review is posted without the link`, `export ${reportTokenEnv}=<token>   (a token with "Contents: read and write" on the reports repository only)`),
+    );
+  }
+
   for (const l of d.sessionLaunchers ?? []) {
     const name = `session launcher ${l.harness}`;
     const where = l.setup.source === "environment" ? SESSION_LAUNCHER_ENV[l.harness] : `${l.harness === "claude-code" ? "claude" : "codex"}.sessionLauncher`;
