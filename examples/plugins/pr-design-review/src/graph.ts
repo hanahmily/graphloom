@@ -157,7 +157,7 @@ function generatedChecks(): EnvironmentCommand[] {
 export function definitionFor(profile: Profile): GraphDefinition {
   const checker = harnessName(profile.roles["report-checker"]);
   const { report: reportChecked, answer: answerChecked } = profile.checkers;
-  // The checkers are optional (design §7.8): without one its requirement is not in the graph, and nothing is called checked.
+  // The checkers are optional (design §10.1): without one its requirement is not in the graph, and nothing is called checked.
   const dropped = new Set<string>([...(reportChecked ? [] : [REQUIREMENT_CLAIMS]), ...(answerChecked ? [] : [REQUIREMENT_GROUNDED])]);
   const requirements: Requirement[] = [
     {

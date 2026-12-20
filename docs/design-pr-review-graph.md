@@ -3438,6 +3438,8 @@ graph over time.
 - **1.3.3:** the review kit change of pr-design-review 0.3.0: the head guard's exits for a
   loop start (`loopfetch.ts`), the stage-label transition (`stagelabels.ts`) and the profile keys
   `loop` and `stageLabels`, accepted unread. pr-review's behavior is unchanged.
+- **1.3.4:** the review kit change of pr-design-review 0.4.0: the profile's `checkers` flags
+  (pr-review names both checkers, so its behavior is unchanged).
 
 **Where 1.0 differs from its design.** The split design (now
 [a pointer](design-pr-review-split.md)) planned a Checks stage when the profile has

@@ -615,11 +615,39 @@ The line is data; no run is started by it ([§2](#2-the-run)).
 |---|---|---|
 | `reporter` | `claude-code` | Writes the neutral report |
 | `diagrammer` | the reporter's | Optional; the diagram job only ([PR review §6.10](design-pr-review-graph.md#610-features-and-their-data-flow)) |
-| `report-checker` | `codex` | `distinctFrom: ["reporter"]` |
+| `report-checker` | none | Optional; `distinctFrom: ["reporter"]` when named. Absent in the shipped profile ([§10.1](#101-running-without-the-checkers)) |
 | `questioner` | `codex` | `distinctFrom: ["reporter"]`. Asks only |
 | `answerer` | `claude-code` | `distinctFrom: ["questioner"]`. Claude Code or Codex only, so its session can be opened. Answers N1 in every mode, and the other questions in standard mode |
 | `batch-answerer` | the answerer's | Optional; large mode's answer batches only. Claude Code or Codex only |
-| `answer-checker` | `codex` | `distinctFrom: ["answerer", "batch-answerer"]` |
+| `answer-checker` | none | Optional; `distinctFrom: ["answerer", "batch-answerer"]` when named. Absent in the shipped profile ([§10.1](#101-running-without-the-checkers)) |
+
+### 10.1 Running without the checkers
+
+*Decided 2026-12-20 (0.4.0).* The claim checker and the answer checker are
+independent second-harness passes over the reporter's and answerer's output. On
+`apache/skywalking-banyandb#1552` they were 13 of the 46 jobs of a 19-minute run and a
+large share of its tokens, and they need a second harness that not every machine has.
+Both roles are now optional, like `diagrammer`; the shipped profile names neither.
+
+When a role is absent:
+
+- the job is skipped, with its requirement (`claims-checked`, `answers-grounded`)
+  and validator, and the "independent checker on another harness" distinctness
+  rule for it;
+- the plugin's own deterministic checks stay: quotes are located in the trees,
+  searches are re-run, and every citation is verified. What is lost is the second
+  model's judgment of whether a claim follows from its evidence;
+- nothing unchecked is called verified: `review.md`, `review.html` and the posted
+  review say "not checked (no answer checker ran)", and each answer's
+  `check.verdict` is `unchecked`;
+- **N1 stays questionable.** An answerer's `unnecessary` is its own word; without
+  a checker it is not relied on to skip the other questions, so the conclusion is
+  `questionable` and every question is asked (decision `ask-all`). Its `breaks`
+  statements count as the answerer's own, noted "as the answerer says; unchecked".
+
+A profile that still names a checker keeps today's behavior for that role. The
+trade-off is cost against a second opinion: the open items a clean-looking review
+posts are the answerer's reading, so the maintainer reads them as that.
 
 A `harnesses.<role>` entry is a harness id or `{ harness, model?, effort? }`
 ([PR review §13.1](design-pr-review-graph.md#131-roles)). The `reviewer-<aspect>`
@@ -747,3 +775,8 @@ and `large-artifacts` exercise the shared report. The design review's own:
   `superseded`); the profile keys `loop` and `stageLabels`; the stage-label transition at Publish;
   the shipped `loops/banyandb-design-review.json`. Review kit: `stagelabels.ts`, `loopfetch.ts`, the
   guard's new exits, the two profile keys (pr-review 1.3.3, pr-maintain 0.8.5, issue-fix 0.37.1).
+- **0.4.0:** `report-checker` and `answer-checker` are optional roles, absent from the
+  shipped profile: no claim-check or answer-check job, `claims-checked` and
+  `answers-grounded` dropped, answers recorded `unchecked`, an unchecked N1 `unnecessary`
+  kept `questionable` ([§10.1](#101-running-without-the-checkers)). Review kit: the
+  profile's `checkers` flags (pr-review 1.3.4, pr-maintain 0.8.6, issue-fix 0.37.2).

@@ -52,7 +52,7 @@ export interface QaContext {
   prior: PriorRegistry;
   /** Round 1 on a later head (design §9.3): no earlier ledger, a full round 1 with its reason, or the earlier Q&A and the delta to plan the carrying with. */
   incremental: Exclude<IncrementalReads, { state: "run" }>;
-  /** The profile names no answer checker: the answers stand unchecked (design §7.8). */
+  /** The profile names no answer checker: the answers stand unchecked (design §10.1). */
   unchecked?: boolean;
 }
 

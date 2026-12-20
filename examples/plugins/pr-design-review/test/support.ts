@@ -20,9 +20,9 @@ export const FAKE_LOGIN = "graphloom-bot";
 export const ANSWERED = "answers accepted";
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-/** The shipped profile as it is: no checker roles, so the claim and answer checkers do not run (§7.8). */
+/** The shipped profile as it is: no checker roles, so the claim and answer checkers do not run (§10.1). */
 export const SHIPPED: Record<string, unknown> = JSON.parse(readFileSync(path.join(root, "profiles", "banyandb.json"), "utf8"));
-/** The shipped profile with the two optional checker roles named: the claim and answer checkers run (§7.8). Most tests exercise the checked path. */
+/** The shipped profile with the two optional checker roles named: the claim and answer checkers run (§10.1). Most tests exercise the checked path. */
 export const BANYANDB: Record<string, unknown> = {
   ...SHIPPED,
   harnesses: { ...(SHIPPED.harnesses as object), "report-checker": { harness: "codex", effort: "medium" }, "answer-checker": { harness: "codex", effort: "medium" } },
