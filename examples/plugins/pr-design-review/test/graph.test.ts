@@ -27,7 +27,7 @@ describe("the design review's definition", () => {
   it("checks no Docker image and declares no reviewer or verifier role", () => {
     const d = createGraph().describe(BANYANDB);
     expect((d.environment?.checks ?? []).map((c) => c.id).filter((id) => id.startsWith("docker-") || id.startsWith("sandbox-"))).toEqual([]);
-    expect(agentRoles(parseProfile(BANYANDB, "pr-design-review")).map((r) => r.role)).toEqual(["reporter", "diagrammer", "report-checker", "questioner", "answerer", "batch-answerer", "answer-checker"]);
+    expect(agentRoles(parseProfile(BANYANDB, "pr-design-review")).map((r) => r.role)).toEqual(["reporter", "diagrammer", "report-checker", "questioner", "answerer", "answer-checker"]);
   });
 
   it("reads a profile that also holds pr-review's keys, unread", () => {

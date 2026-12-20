@@ -12,7 +12,7 @@ import { measurementState, STATIC_ONLY_NOTE, type MeasurementState } from "./kit
 import { reportJson, reviewMarkdown } from "./kit/output.js";
 import { parseProfile, ProfileError, type Profile } from "./kit/profile.js";
 import type { PullRequest } from "./kit/request.js";
-import { afterNecessity, answerContext, batchedAnswers, answerWrites, necessityFlow, qaContext, questionSet, questionerFlow, recordedNecessity, restFlow, type AnswerWrites, type QaContext } from "./qaflow.js";
+import { afterNecessity, answerContext, batchedAnswers, answerWrites, necessityFlow, qaContext, questionSet, questionerFlow, recordedNecessity, type AnswerWrites, type QaContext } from "./qaflow.js";
 import { answersFlow, type FinalAnswer } from "./answers.js";
 import { admissibleDecision, effectiveConclusion, necessityJson, NECESSITY_ID, type NecessityRecord } from "./necessity.js";
 import { describeReasons, isLarge } from "./kit/mode.js";
@@ -303,17 +303,11 @@ function answersState(input: ValidationInput, profile: Profile): AnswersState | 
   const qf = questionerFlow(input.evidence, start.ctx);
   if (qf.state !== "done") return inconclusive(`the questions are not asked yet (${qf.state})`);
   const set = questionSet(start.ctx, qf.output);
-  if (isLarge(start.ctx.mode)) {
-    // Large mode: each answered batch is a record in the evidence (a validator sees only the newest review).
-    const b = batchedAnswers(input.evidence, start.ctx, afterNecessity(set));
-    if (b.state === "supervise") return { start, set, record: rec.record, failure: b.reason };
-    if (b.state !== "done") return { start, set, record: rec.record, pending: b.state };
-    return { start, set, record: rec.record, final: [rec.record.final, ...b.final] };
-  }
-  const flow = restFlow(input.evidence, start.ctx, afterNecessity(set));
-  if (flow.state === "supervise") return { start, set, record: rec.record, failure: flow.reason };
-  if (flow.state !== "done") return { start, set, record: rec.record, pending: flow.state };
-  return { start, set, record: rec.record, final: [rec.record.final, ...set.carried, ...flow.final] };
+  // Each answered batch is a record in the evidence (a validator sees only the newest review).
+  const b = batchedAnswers(input.evidence, start.ctx, afterNecessity(set));
+  if (b.state === "supervise") return { start, set, record: rec.record, failure: b.reason };
+  if (b.state !== "done") return { start, set, record: rec.record, pending: b.state };
+  return { start, set, record: rec.record, final: [rec.record.final, ...b.final] };
 }
 
 export const answersComplete: Validator = profiled((input, profile) => {

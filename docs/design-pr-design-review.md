@@ -445,15 +445,25 @@ verdicts, the checker's judgments and the supported breaks.
 `pr-review`'s aspect reviewers get the same principles, with round 1's verdicts
 beside them ([PR review §8.1](design-pr-review-graph.md#81-review)).
 
-### 5.7 Questions in large mode
+### 5.7 Answers in batches
 
-In large mode ([PR review §6.9](design-pr-review-graph.md#69-large-pull-requests))
-the report is high level and the questions are the same set of [§5.1](#51-questions),
-per high-level change. The **batch-answerer** role (the answerer's harness, model
-and effort when the profile names none) answers the questions in batches of at
-most 15, continuing its own session from one batch to the next; N1 keeps the
-`answerer`. The answer checker checks each batch in a fresh session. `qa.json` and
-`review.md` are written once, after the last batch.
+*Decided 2026-12-20 (0.5.0).* The `answerer` role answers every question after N1
+in batches of at most 15 ([`QUESTION_BATCH_SIZE`]), in standard mode as in large
+mode, with one continuing session for the run: the first batch starts it, each
+later batch continues it. A typical pull request has one batch, a large one
+several (one per few high-level changes; consecutive questions of an item stay
+together). N1 keeps its own job on the same role. The answer checker, when the
+profile names one, checks each batch in a fresh session. Each answered batch is
+recorded as evidence, and `qa.json` and `review.md` are written once, after the
+last batch.
+
+There is no `batch-answerer` role. A profile that still names
+`harnesses["batch-answerer"]` keeps working: the parser accepts the key and the
+graph does not read it (the answerer's harness, model and effort answer every
+batch; no doctor note, since the profile parser cannot tell a named role from its
+fallback). Choosing a cheaper answerer for the batches is now the answerer's
+setting, which also answers N1; Sonnet at high effort is the cheaper option, at
+the cost of N1's judgment.
 
 ## 6. Measurements in round 1
 
@@ -617,9 +627,8 @@ The line is data; no run is started by it ([§2](#2-the-run)).
 | `diagrammer` | the reporter's | Optional; the diagram job only ([PR review §6.10](design-pr-review-graph.md#610-features-and-their-data-flow)) |
 | `report-checker` | none | Optional; `distinctFrom: ["reporter"]` when named. Absent in the shipped profile ([§10.1](#101-running-without-the-checkers)) |
 | `questioner` | `codex` | `distinctFrom: ["reporter"]`. Asks only |
-| `answerer` | `claude-code` | `distinctFrom: ["questioner"]`. Claude Code or Codex only, so its session can be opened. Answers N1 in every mode, and the other questions in standard mode |
-| `batch-answerer` | the answerer's | Optional; large mode's answer batches only. Claude Code or Codex only |
-| `answer-checker` | none | Optional; `distinctFrom: ["answerer", "batch-answerer"]` when named. Absent in the shipped profile ([§10.1](#101-running-without-the-checkers)) |
+| `answerer` | `claude-code` | `distinctFrom: ["questioner"]`. Claude Code or Codex only, so its session can be opened. Answers N1, then the other questions in batches of at most 15 ([§5.7](#57-answers-in-batches)) |
+| `answer-checker` | none | Optional; `distinctFrom: ["answerer"]` when named. Absent in the shipped profile ([§10.1](#101-running-without-the-checkers)) |
 
 ### 10.1 Running without the checkers
 
@@ -656,8 +665,7 @@ preference is Pi, then Claude Code, then Codex. The default budgets are
 `agentInvocations` 1,200, `jobs` 220, `decisions` 240, `corrections` 12,
 `activeMs` 4 h and `waitMs` 6 h.
 
-`graphloom session open <run> --stage answers` forks the answering session (the
-batch-answerer's in large mode), `--stage questions` N1's answerer, and `--stage
+`graphloom session open <run> --stage answers` forks the answering session, `--stage questions` N1's answerer, and `--stage
 report` the reporter's, as in
 [PR review §17](design-pr-review-graph.md#17-discussing-a-run-graphloom-session-open).
 Nothing said there reaches the run.
@@ -780,3 +788,6 @@ and `large-artifacts` exercise the shared report. The design review's own:
   `answers-grounded` dropped, answers recorded `unchecked`, an unchecked N1 `unnecessary`
   kept `questionable` ([§10.1](#101-running-without-the-checkers)). Review kit: the
   profile's `checkers` flags (pr-review 1.3.4, pr-maintain 0.8.6, issue-fix 0.37.2).
+- **0.5.0:** the `answerer` answers in batches of at most 15 in every mode, one continuing
+  session; the `batch-answerer` role is gone, its profile key not read
+  ([§5.7](#57-answers-in-batches)).

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { analyze, evidencePull, reportFlowOf } from "../src/kit/analysis.js";
 import { attemptEvidence, latestAttemptRuns, readAttempts } from "../src/kit/attempt.js";
 import type { Producer } from "../src/kit/evidence.js";
-import { afterNecessity, qaContext, questionerFlow, questionSet, restFlow } from "../src/qaflow.js";
+import { afterNecessity, qaContext, questionerFlow, questionSet, batchedAnswers } from "../src/qaflow.js";
 import { reportWriteCommands } from "../src/kit/parts.js";
 import { changeReport, diagramsOf, measurementsOf, outputsOf } from "../src/validators.js";
 import { ANSWERED, BANYANDB, candidateEvidence, profileOf, scenarioWith, simulate, type Reentry, type Simulation } from "./support.js";
@@ -27,7 +27,7 @@ describe("a reentry to fetch that left the candidate unchanged, after the answer
     // Every escalation is the answerer's (the second is the same attempt, which the reentry to fetch did not restart): none is the report's.
     const reasons = sim.decisions.flatMap((d) => (d.action.type === "supervise" ? [d.action.supervise.reason] : []));
     expect(reasons.length).toBeGreaterThan(0);
-    for (const r of reasons) expect(r).toMatch(/^the answers still fail deterministic validation/);
+    for (const r of reasons) expect(r).toMatch(/^(answer batch 1 of 1: )?the answers still fail deterministic validation/);
     expect(sim.jobs.filter((j) => j.stageId === "fetch" && j.purpose === "work")).toHaveLength(1);
     expect(sim.jobs.filter((j) => j.resultSchema === "change-report-v1")).toHaveLength(1);
     expect(sim.jobs.filter((j) => j.resultSchema === "claim-check-v1")).toHaveLength(1);
@@ -134,14 +134,17 @@ describe("the Answers stage reentered after its answers were revised", () => {
     const graphView = attemptEvidence(all, undefined, { v: 1, stages: { answers: { attempt: 2, generation: 2 } } });
     const validatorView = all.filter((e) => e.kind !== "review" || e.ref === "again-1");
     const profile = profileOf();
-    const where = (evidence: EvidenceRecord[]) => {
+    // A reentered attempt answers afresh: the earlier attempt's batch record is not part of what it starts from.
+    const where = (recorded: EvidenceRecord[]) => {
+      const evidence = recorded.filter((e) => !JSON.stringify(e).includes("answers-record-"));
       const pr = evidencePull(evidence, profile)!;
       const c = qaContext(evidence, profile, pr);
       if (c.state !== "ready") throw new Error(c.state);
       const q = questionerFlow(evidence, c.ctx);
       if (q.state !== "done") throw new Error(q.state);
-      const flow = restFlow(evidence, c.ctx, afterNecessity(questionSet(c.ctx, q.output)));
-      return flow.state === "answerer" ? `${flow.state} ${flow.kind}` : flow.state;
+      const b = batchedAnswers(evidence, c.ctx, afterNecessity(questionSet(c.ctx, q.output)));
+      const flow = b.state === "batch" ? b.flow : undefined;
+      return flow === undefined ? b.state : flow.state === "answerer" ? `${flow.state} ${flow.kind}` : flow.state;
     };
     expect(where(graphView)).toBe("answerer revision");
     expect(where(validatorView)).toBe(where(graphView));

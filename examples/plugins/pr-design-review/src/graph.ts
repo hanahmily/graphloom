@@ -110,7 +110,7 @@ import { ANSWER_CHECK_REFERENCES, ANSWER_CHECK_SCHEMA, ANSWER_CHECK_SCHEMA_NAME,
 import { ADDED_TYPE, DESIGN_SECTIONS, MAX_ADDED_QUESTIONS, otherItems, QUESTIONS_REFERENCES, QUESTIONS_SCHEMA, QUESTIONS_SCHEMA_NAME, requiredQuestions, type Question } from "./questions.js";
 import { necessityQuestion, NECESSITY_ID, NECESSITY_REFERENCES, NECESSITY_REVISION_SCHEMA_NAME, NECESSITY_SCHEMA, NECESSITY_SCHEMA_NAME, type NecessityRecord } from "./necessity.js";
 import { planAnswerChecker, planAnswerer, planNecessity, planNecessityChecker, planQuestioner } from "./qaprompts.js";
-import { afterNecessity, batchedAnswers, batchRecordId, batchRecordJson, answerWrites, necessityFlow, necessityRecordCommands, necessityRecordOf, qaContext, qaOutputs, questionSet, questionerFlow, recordedNecessity, restFlow, type AnswerWrites, type QaContext } from "./qaflow.js";
+import { afterNecessity, batchedAnswers, batchRecordId, batchRecordJson, answerWrites, necessityFlow, necessityRecordCommands, necessityRecordOf, qaContext, qaOutputs, questionSet, questionerFlow, recordedNecessity, type AnswerWrites, type QaContext } from "./qaflow.js";
 
 export { GRAPH_ID, GRAPH_VERSION };
 
@@ -273,13 +273,13 @@ export function definitionFor(profile: Profile): GraphDefinition {
  * distinctness constraints. The reviewer and verifier roles are `pr-review`'s, accepted unread in a shared profile.
  */
 export function agentRoles(profile: Profile): AgentRoleDeclaration[] {
-  return DESIGN_ROLES.filter((role) => (role !== "report-checker" || profile.checkers.report) && (role !== "answer-checker" || profile.checkers.answer)).map((role) => {
+  return DESIGN_ROLES.filter((role) => role !== "batch-answerer" && (role !== "report-checker" || profile.checkers.report) && (role !== "answer-checker" || profile.checkers.answer)).map((role) => {
     const distinctFrom = DISTINCT_PAIRS.filter(([checked, author]) => checked === role && DESIGN_ROLES.includes(author)).map(([, author]) => author);
     const setting =
       role === "diagrammer"
         ? `harnesses.${role} (optional; falls back to harnesses.reporter)`
-        : role === "batch-answerer"
-          ? `harnesses.${role} (optional; the answer batches of large mode; falls back to harnesses.answerer)`
+        : role === "answerer"
+          ? `harnesses.${role} (N1 and every batch of at most ${QUESTION_BATCH_SIZE} questions, one continuing session; a profile's batch-answerer is not read)`
           : role === "report-checker" || role === "answer-checker"
             ? `harnesses.${role} (optional; absent, nothing is checked and that stage's claims are marked unchecked)`
             : `harnesses.${role}`;
@@ -988,27 +988,21 @@ function answers(ctx: Context, view: RunView): GraphDecision {
   // A confirmed unnecessary N1 is the only question: nothing else is answered or checked.
   if (skipped) return writeAnswers(ctx, view, c.ctx, set, [rec.record.final], rec.record);
   const rest = afterNecessity(set);
-  // Large mode (design §7.6): the answerer takes the questions in batches, and each answered batch is recorded as evidence.
-  if (isLarge(c.ctx.mode)) {
-    const b = batchedAnswers(view.evidence, c.ctx, rest, retryOf(view));
-    switch (b.state) {
-      case "supervise":
-        return supervise({ reason: b.reason, evidenceRefs: b.refs }, "hand the unresolved answers to the supervisor");
-      case "record": {
-        const id = batchRecordId(b.index);
-        return recordStep(view, ANSWERS_STAGE, id, recordCommands(id, "answers", batchRecordJson(b.record)), `answer batch ${b.index + 1}`);
-      }
-      case "done":
-        return writeAnswers(ctx, view, c.ctx, set, [rec.record.final, ...b.final], rec.record);
-      case "batch":
-        // qa.json and review.md are written once, after the last batch.
-        return answerStep(ctx, view, c.ctx, b.questions, b.flow, { continueFirst: b.index > 0, batch: `batch ${b.index + 1} of ${b.total}` });
+  // The answerer takes the questions in batches of at most QUESTION_BATCH_SIZE, one continuing session for the run, and each answered batch is recorded as evidence (design §5.7).
+  const b = batchedAnswers(view.evidence, c.ctx, rest, retryOf(view));
+  switch (b.state) {
+    case "supervise":
+      return supervise({ reason: b.reason, evidenceRefs: b.refs }, "hand the unresolved answers to the supervisor");
+    case "record": {
+      const id = batchRecordId(b.index);
+      return recordStep(view, ANSWERS_STAGE, id, recordCommands(id, "answers", batchRecordJson(b.record)), `answer batch ${b.index + 1}`);
     }
+    case "done":
+      return writeAnswers(ctx, view, c.ctx, set, [rec.record.final, ...b.final], rec.record);
+    case "batch":
+      // qa.json and review.md are written once, after the last batch.
+      return answerStep(ctx, view, c.ctx, b.questions, b.flow, { continueFirst: b.index > 0, ...(b.total > 1 ? { batch: `batch ${b.index + 1} of ${b.total}` } : {}) });
   }
-  // Questions an earlier head answered and the update did not touch are carried (design §9.3): only the others are answered, and with none left no job runs.
-  const flow = restFlow(view.evidence, c.ctx, rest, retryOf(view));
-  if (flow.state === "done") return writeAnswers(ctx, view, c.ctx, set, [rec.record.final, ...set.carried, ...flow.final], rec.record);
-  return answerStep(ctx, view, c.ctx, rest, flow, { continueFirst: false });
 }
 
 /** The agent or command job an answers flow asks for: the answerer, the citation check, or the answer checker. In large mode `questions` is one batch. */
@@ -1016,8 +1010,8 @@ function answerStep(ctx: Context, view: RunView, c: QaContext, rest: readonly Qu
   const { profile, pr } = ctx;
   const files = c.analysis.snapshot.files;
   const of = opts.batch !== undefined ? ` (${opts.batch})` : "";
-  // Large mode's batches have their own answerer role (design §13.1), which falls back to the answerer; N1 and standard mode use the answerer.
-  const answerRole: Role = opts.batch !== undefined ? "batch-answerer" : "answerer";
+  // One answerer role for N1 and every batch (design §10); a profile's `batch-answerer` is not read.
+  const answerRole: Role = "answerer";
   switch (flow.state) {
     case "supervise":
       return supervise({ reason: flow.reason, evidenceRefs: flow.refs }, "hand the unresolved answers to the supervisor");

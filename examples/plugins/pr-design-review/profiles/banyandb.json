@@ -168,11 +168,6 @@
       "harness": "claude-code",
       "model": "opus",
       "effort": "high"
-    },
-    "batch-answerer": {
-      "harness": "claude-code",
-      "model": "sonnet",
-      "effort": "high"
     }
   },
   "supervisor": {

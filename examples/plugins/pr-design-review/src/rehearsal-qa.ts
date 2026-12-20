@@ -233,7 +233,9 @@ export function qaScenario(i: QaInput): QaScenario {
     });
   const rounds = revised.length > 0 || (spec.checks?.length ?? 0) > 1 ? [verdicts(0, first), verdicts(1, final)] : [verdicts(0, final)];
   // Large mode (design §7.6): the answerer takes the questions in batches, each checked in a fresh session; a scenario revises none.
-  const batches = large ? answerBatches(questions) : [];
+  const batches = answerBatches(questions);
+  // More than one batch: each is answered and checked on its own (a scenario revises none then); one batch is the usual run, with revisions.
+  const multi = batches.length > 1;
   const idsOf = (b: readonly Question[]): Set<string> => new Set(b.map((q) => q.id));
   const batchAnswers = (b: readonly Question[]): Answer[] => first.filter((a) => idsOf(b).has(a.question));
   const batchRounds = batches.map((b) => verdicts(0, final).filter((v) => idsOf(b).has(v.question)));
@@ -241,9 +243,9 @@ export function qaScenario(i: QaInput): QaScenario {
     "necessity-v1": [{ output: n1First }],
     ...(n1Revised !== undefined ? { "necessity-revision-v1": [{ output: n1Revised }] } : {}),
     "questions-v1": [...(spec.rejectedFirst !== undefined ? [{ output: { ...questionerOutput, questions: [...questionerOutput.questions, ...spec.rejectedFirst] } }] : []), { output: questionerOutput }],
-    "answers-v1": large ? batches.map((b) => ({ output: { answers: batchAnswers(b) } })) : [{ output: { answers: first } }],
+    "answers-v1": multi ? batches.map((b) => ({ output: { answers: batchAnswers(b) } })) : [{ output: { answers: first } }],
     // N1's rounds come first, then the other answers' (a run that skips them never asks for those).
-    "answer-check-v1": [...(spec.necessityCarried === true ? [] : n1Rounds), ...(large ? batchRounds : rounds)].map((verdict) => ({ output: { verdicts: verdict } })),
+    "answer-check-v1": [...(spec.necessityCarried === true ? [] : n1Rounds), ...(multi ? batchRounds : rounds)].map((verdict) => ({ output: { verdicts: verdict } })),
     ...(revised.length > 0 ? { "answers-revision-v1": [{ output: { answers: revised } }] } : {}),
   };
   // Canned outputs of the read-only commands, by id, for the commands the graph will run.
@@ -271,23 +273,24 @@ export function qaScenario(i: QaInput): QaScenario {
     const lines = item.entries.map((_, n) => (item.kind === "cite" ? `${n + 1} ok` : "")).filter((l) => l !== "");
     commands[item.command.id] = ok(`${lines.join("\n")}${lines.length > 0 ? "\n" : ""}checked ${item.entries.length}\n`);
   };
-  if (large) {
+  if (multi) {
     batches.forEach((b, k) => {
       for (const item of verificationPlan(batchAnswers(b), { ...ctx, questions: b }, i.mergeBase, batchCitePrefix(k))) canned(item);
       commands[batchRecordId(k)] = ok("written\n");
     });
   } else {
-    for (const set of [first, revised, final]) for (const item of verificationPlan(set, ctx, i.mergeBase)) canned(item);
+    for (const set of [first, revised, final]) for (const item of verificationPlan(set, ctx, i.mergeBase, batchCitePrefix(0))) canned(item);
+    if (batches.length === 1) commands[batchRecordId(0)] = ok("written\n");
   }
   const nctx = { questions: [necessityQuestion()], groundwork, view, packs };
   for (const n of [n1First, ...(n1Revised !== undefined ? [n1Revised] : [])]) for (const item of verificationPlan([necessityAnswer(n)], nctx, i.mergeBase, COMMAND.citeNecessity)) canned(item);
   // The searches the checker reports are re-run too.
-  if (large) {
+  if (multi) {
     batchRounds.forEach((round, k) => {
       for (const item of searchItems(round.flatMap((v) => v.searches.map((search) => ({ question: v.question, search }))), i.mergeBase, batchCitePrefix(k), [], true)) canned(item);
     });
   } else {
-    for (const round of rounds) for (const item of searchItems(round.flatMap((v) => v.searches.map((search) => ({ question: v.question, search }))), i.mergeBase, COMMAND.cite, [], true)) canned(item);
+    for (const round of rounds) for (const item of searchItems(round.flatMap((v) => v.searches.map((search) => ({ question: v.question, search }))), i.mergeBase, batchCitePrefix(0), [], true)) canned(item);
   }
   for (const round of n1Rounds) for (const item of searchItems(round.flatMap((v) => v.searches.map((search) => ({ question: v.question, search }))), i.mergeBase, COMMAND.citeNecessity, [], true)) canned(item);
   commands["necessity-write"] = ok("written\n");

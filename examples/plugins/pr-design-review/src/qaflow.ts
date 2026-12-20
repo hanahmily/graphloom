@@ -203,11 +203,6 @@ export const necessityRecordOf = (ctx: QaContext, final: FinalAnswer, askAll: bo
 /** The questions the answerer answers after N1: every one but N1, which has its own flow and its own answerer job. */
 export const afterNecessity = (set: QuestionSet): Question[] => set.questions.filter((q) => q.type !== "necessity" && q.carried === undefined);
 
-/** The answers flow over the questions this head asks; with none to ask (everything is carried) it is done, and no job runs. */
-export function restFlow(evidence: readonly EvidenceRecord[], ctx: QaContext, rest: readonly Question[], retryable?: (r: CommandRun) => boolean): AnswersFlow {
-  return rest.length === 0 ? { state: "done", final: [], refs: [] } : answersFlow(evidence, answerContext(ctx, rest), ctx.base, retryable);
-}
-
 /** N1's flow: its answerer, the verification of its citations, and the checker (design §7.5), over the necessity contract. */
 export function necessityFlow(evidence: readonly EvidenceRecord[], ctx: QaContext, retryable?: (r: CommandRun) => boolean): AnswersFlow {
   // A later head carries N1's earlier answer when the delta does not touch what it rests on (design §9.3): no job runs.
