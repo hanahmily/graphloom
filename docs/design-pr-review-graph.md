@@ -3442,6 +3442,7 @@ graph over time.
   (pr-review names both checkers, so its behavior is unchanged).
 - **1.3.5:** the review kit change of pr-design-review 0.6.0: a profile naming the design review's
   `questioner` or `batch-answerer` owes them no distinct harness there (pr-review's behavior is unchanged).
+- **1.3.6:** the review kit change of pr-design-review 0.7.0: the profile key `kind` (`prkind.ts`), accepted by both graphs; pr-review's behavior is unchanged.
 
 **Where 1.0 differs from its design.** The split design (now
 [a pointer](design-pr-review-split.md)) planned a Checks stage when the profile has

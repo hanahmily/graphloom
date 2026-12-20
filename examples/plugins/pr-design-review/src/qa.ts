@@ -122,6 +122,12 @@ function questionLines(q: Question, a: FinalAnswer | undefined): string[] {
   const lines = [`- **${q.id} [${q.type}]${mark}**${q.carried !== undefined ? ` (carried from ${q.carried.slice(0, 7)})` : ""} ${oneLine(q.text)}`];
   if (a === undefined) return [...lines, "  **A — not answered.**"];
   lines.push(`  **A — ${a.status}${a.proposal.kind === "split" && a.status === "answered" ? " (proposal)" : ""}.** ${oneLine(a.answer)}`, evidenceLine(a), ...proposalLines(a));
+  const f = a.finding;
+  if (q.type === "bug-real" && f !== undefined) {
+    lines.push(f.outcome === "not-run" ? `  Reproduction: not run — ${oneLine(f.observed)}` : `  Reproduction on the base (${f.outcome}): \`${oneLine(f.command)}\` printed "${short(oneLine(f.observed), 300)}"`);
+    if (f.case.trim() !== "") lines.push("  Case:", "  ```", ...f.case.split("\n").map((l) => `  ${l}`), "  ```");
+  }
+  if (q.type === "design-decision" && f !== undefined && f.outcome !== "none") lines.push(`  Finding: ${f.outcome}${f.statement !== "" ? ` — ${short(oneLine(f.statement), 300)}` : ""}`);
   if (a.notes.length > 0) lines.push(`  Note: ${a.notes.join("; ")}.`);
   if (a.history.length > 1) lines.push(`  Statements before the ${a.check.verdict === "downgraded" ? "downgrade" : "correction"}: ${a.history.map((h, n) => `${n === 0 ? "first" : "corrected"} (${h.status}): "${short(oneLine(h.answer), 160)}"`).join("; ")}.`);
   return lines;
@@ -187,7 +193,7 @@ export function renderQa(i: QaInput): string {
   }
   const orphans = asked.filter((q) => !itemById.has(q.item));
   if (orphans.length > 0) {
-    lines.push("### Other questions");
+    lines.push(orphans.every((q) => q.type === "bug-real" || q.type === "design-decision") ? "### Bug questions" : "### Other questions");
     for (const q of orphans) lines.push(...questionLines(q, answers.get(q.id)));
     lines.push("");
   }

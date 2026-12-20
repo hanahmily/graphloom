@@ -1,6 +1,6 @@
 # PR design review graph (`pr-design-review`)
 
-Status: implemented, `pr-design-review` 0.6.0 (`examples/plugins/pr-design-review`).
+Status: implemented, `pr-design-review` 0.7.0 (`examples/plugins/pr-design-review`).
 This is round 1 of a pull request's review: the design-level review. Round 2, the
 detail review, is the [PR-review graph](design-pr-review-graph.md) (`pr-review`
 1.x). The two graphs are independent plugins that share the review kit
@@ -104,7 +104,7 @@ to **4** (reporter, diagrammer, N1 answerer, answerer); a large pull request
 with `b` batches from `6 + 2b` to **3 + b**, with N1's batch answers on one
 session. A trial of 0.2.2 on #1552 made 104 agent calls in 46 jobs, 19 minutes,
 mostly Opus; the checkers and the questioner were 5 to 6 of its 13 agent jobs.
-With a checker named, its jobs come back: +1 for the report, +1 for N1, +1
+A fix asks no per-change questions, so its answer batch holds N1's companions `B1` and `B2` only: the same job count as a feature, with one longer answerer job for the reproduction. With a checker named, its jobs come back: +1 for the report, +1 for N1, +1
 per batch.
 
 ## 3. Inputs
@@ -215,11 +215,52 @@ capability)". The required set is the same in standard and large mode.
 | `necessity` | Always, first, id `N1` ([§5.6](#56-the-necessity-question-n1)) |
 | `purpose` | Every high-level change. The answerer answers from a cited code comment, design document or call site, or from the pull request's title, body or a commit message by quoting in double quotes the exact words that state it (the quote must lie in that text, whitespace collapsed); with neither it answers `needs author` |
 | `existing-feature` | Every high-level change: does the codebase already have this feature or mechanism, or does a declared library do it? One question, one answer |
+| `bug-real`, `design-decision` | A fix (or an unsure kind): `B1`, `B2`, below |
 
-A pull request therefore asks N1 and two questions per high-level change, at most
-ten more. Questions carry no severity or verdict; N1 is the one answer that
+A feature therefore asks N1 and two questions per high-level change, at most
+ten more; a fix asks N1, `B1` and `B2` ([§5.1.1](#511-the-question-set-depends-on-the-kind-of-change)). Questions carry no severity or verdict; N1 is the one answer that
 concludes, on evidence. Missing tests, splits, CRAP, surviving mutants and
 per-symbol reuse are not asked: `pr-review` computes them as leads.
+
+#### 5.1.1 The question set depends on the kind of change
+
+*Decided 2026-12-20 (0.7.0).* The feature questions above suit a new capability. A bug
+fix is judged by two others, asked after N1:
+
+| Id | Type | Asks | Open item |
+|---|---|---|---|
+| `B1` | `bug-real` | Is the bug real? The answerer writes a reproducing test case in the repository's own style and a command that runs only it, runs it on the **base** (a scratch copy of the base export, never the head) and records the case, the command and what it printed. | The finding is not `fails-on-base`: `passes-on-base` (the bug is not shown) or `not-run` (it could not be run, with why), kind `not-reproduced` |
+| `B2` | `design-decision` | Is the behavior it fixes a design decision or a compromise (documented, intentional, a trade-off)? The answerer searches the design documents, comments, history and issues and quotes any statement. | The finding is `design-decision` or `compromise`: the bug may not need fixing, kind `by-design`, like N1 |
+
+Both are PR-level (item empty, fixed ids `B1`, `B2`, stable keys `bug-real|B1`,
+`design-decision|B2`). Each answer carries a structured `finding` in `qa.json`
+(`outcome`, `case`, `command`, `observed`, `statement`; outcome `none` on every other
+answer), which the validators check: an answered B1 shows the failing run, a case that
+passes on the base is not "answered", a decision is quoted and cited, "not a decision"
+lists whole-repository searches. The kinds appear in the posted review as "the bug is not
+shown to fail on the base" and "the behavior may be a design decision or compromise",
+with the command and its output, or the quoted statement.
+
+**Which set.** The kind is read from the pull request's own labels against the profile's
+`kind` key, the shape of pr-maintain's `routing`:
+`"kind": { "feature": ["enhancement"], "fix": ["bug"] }` (the shipped banyandb profile).
+
+| Labels | Kind | Asked |
+|---|---|---|
+| only a `fix` label | fix | N1, `B1`, `B2` |
+| only a `feature` label | feature | N1, `purpose` and `existing-feature` per high-level change |
+| both, neither, or a profile with no `kind` lists | mixed | all of them: N1, `B1`, `B2`, then the feature questions |
+
+N1 is asked for every kind: its machinery (`necessity.json`, the skip rule, the carry on a
+later head, the gate) is the design review's first question everywhere, and for a fix it is
+the cheap check of the problem's trace and the design fit that B1 and B2 then test by
+running and by search. Documentation-only pull requests are not reviewed at all (the loop
+skips them). The `kind` list is the only place the graph learns the kind; the loop's
+earlier stage (pr-maintain's Describe) is what puts the label on.
+
+**Limit.** B1 needs the answerer to run a test on the base. The answerer's job is a confined
+agent session; where it has no writable scratch directory or no toolchain it reports `not-run`
+and why, which is an open item rather than a silent pass.
 
 ### 5.2 The `other` question (removed)
 
@@ -835,3 +876,4 @@ and `large-artifacts` exercise the shared report. The design review's own:
   is its last step, the open-item gate ([§2.1](#21-the-graph-at-a-glance)). `harnesses.questioner`
   and `harnesses["batch-answerer"]` are accepted and not read. The topology tests list
   `fetch, report, answers, publish`.
+- **0.7.0:** the question set depends on the kind of change ([§5.1.1](#511-the-question-set-depends-on-the-kind-of-change)): a fix asks `B1` (is the bug real: a reproduction run on the base) and `B2` (a design decision or compromise); a feature the feature questions; an unlabelled or both-labelled pull request both. New gate kinds `not-reproduced` and `by-design`; the answer's `finding`; the profile key `kind`. Review kit: `prkind.ts` and the profile key (pr-review 1.3.6, pr-maintain 0.8.8, issue-fix 0.37.4).

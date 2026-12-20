@@ -19,6 +19,7 @@ import { applies, parsePrinciples } from "./kit/principles.js";
 import type { Groundwork } from "./kit/groundwork.js";
 import { declaredDependencies, parseManifests, siteCommands } from "./kit/inventory.js";
 import type { MetricsRecord } from "./kit/metrics/record.js";
+import { prKindOf } from "./kit/prkind.js";
 import { effectivePacks } from "./kit/packs.js";
 import type { Profile } from "./kit/profile.js";
 import { FEATURE_TYPE, finalQuestions, itemOfSymbol, pinnedTexts, quoteInPinned, requiredQuestions, type Question } from "./questions.js";
@@ -103,6 +104,8 @@ export interface QaInput {
   good: ReporterOutput;
   records: readonly MetricsRecord[];
   pull: { title: string; body: string; commits: readonly string[] };
+  /** The pull request's labels, which decide the question set. */
+  labels?: readonly string[];
   mergeBase: string;
   spec: QaSpec;
   /** The mode the Report stage ran in; the questions run in large mode too when it was large or the new symbols pass the limit. */
@@ -112,12 +115,18 @@ export interface QaInput {
 const emptyProposal = { kind: "none" as const, splits: [], testFile: "", testName: "", cases: [], assertion: "" };
 
 
+const NO_FINDING = { outcome: "none" as const, case: "", command: "", observed: "", statement: "" };
+
 function defaultAnswer(q: Question, _sym: SymbolDef | undefined, _record: MetricsRecord | undefined, hasDeps: boolean): Answer {
   const searches = (names: string[]): Answer["searches"] => names.map((pattern) => ({ pattern, tree: "base", paths: [], ignoreCase: false as const, hits: 0 }));
-  const base: Answer = { question: q.id, answer: "", status: "answered", none_found: false, reusable: false, equivalents: [], citations: [], searches: [], inventory: [], metrics: [], proposal: { ...emptyProposal } };
+  const base: Answer = { question: q.id, answer: "", status: "answered", none_found: false, reusable: false, equivalents: [], citations: [], searches: [], inventory: [], metrics: [], proposal: { ...emptyProposal }, finding: { ...NO_FINDING } };
   switch (q.type) {
     case "purpose":
       return { ...base, answer: "Nothing the pull request's text, its commits or the code comments state why this change is made.", status: "needs author", searches: searches(["retention|purpose|why", "the pull request's title, body and commit messages (read)", "comments next to the change (read)"]) };
+    case "bug-real":
+      return { ...base, answer: "The reproducing case fails on the base with the reported symptom.", citations: [], finding: { outcome: "fails-on-base", case: "func TestReproducesTheBug(t *testing.T) {\n\tif got := Reported(); got != want {\n\t\tt.Fatalf(\"got %v\", got)\n\t}\n}", command: "go test ./pkg/... -run TestReproducesTheBug", observed: "--- FAIL: TestReproducesTheBug (0.00s)\n    repro_test.go:9: got 0", statement: "" } };
+    case "design-decision":
+      return { ...base, answer: "No design document, comment or history says this behavior is intended.", searches: searches(["intended|by design|trade-?off", "design|decision|compromise"]), finding: { outcome: "not-a-decision", case: "", command: "", observed: "", statement: "searched the design documents, comments and history for a statement that this is intended; none" } };
     case FEATURE_TYPE:
       return { ...base, answer: `The codebase has no feature or mechanism that does what ${q.item} adds (no declaration with its names or variants, its key types or its key tokens), and no declared library does it${hasDeps ? "; no dependency's source is available here to read, so that is only what the searches and the manifests show" : ""}.`, none_found: true, status: hasDeps ? "partially answered" : "answered", searches: searches([`\\b${q.item}\\b`, "func .*\\(.*\\).*", "key tokens of the change"]) };
     default:
@@ -183,7 +192,7 @@ export function qaScenario(i: QaInput): QaScenario {
     const item = p.item !== undefined ? changes.find((x) => x.id === p.item) : changes.find((c) => items.some((it) => it.section === p.section && it.text.slice(0, 220) === c.text));
     if (item !== undefined && quoteInPinned(p.quote, p.source, pinned)) stated.set(item.id, { source: p.source, quote: p.quote });
   }
-  const required = requiredQuestions({ view, groundwork });
+  const required = requiredQuestions({ view, groundwork, kind: prKindOf(i.labels ?? [], profile.kind).kind });
   // A later head asks only some of them (design §9.3); the others are carried from an earlier head and have no reply here.
   const questions = finalQuestions(required).filter((q) => spec.asked?.(q) ?? true);
   // The answerer and its checker.

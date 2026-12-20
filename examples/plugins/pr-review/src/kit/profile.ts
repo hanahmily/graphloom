@@ -7,6 +7,7 @@
  * controller passes it opaquely; only this module reads it. Unknown fields
  * are refused, as issue-fix's parser refuses them.
  */
+import { parsePrKind, type PrKindConfig } from "./prkind.js";
 import { confinementProblem, GRAPH_BUDGET_KEYS, MAX_JOB_TIMEOUT_MS, SUPERVISOR_HARNESSES, type EnvironmentCommand, type GraphBudgetDefaults, type SupervisorPreference } from "@graphloom/sdk";
 import { ASPECTS, isAspect, type Aspect, type RuleEntry } from "./aspects.js";
 import { RESERVED_CHECKS } from "./constants.js";
@@ -266,6 +267,8 @@ export interface Profile {
   /** The design review's loop settings (`loop`, docs/design-pr-triage-loop.md §2), and whether a finished run moves the stage label (`stageLabels`). */
   loop?: ReviewLoop;
   stageLabels: StageLabelsConfig;
+  /** The design review's kind labels (prkind.ts): which question set a pull request gets. */
+  kind: PrKindConfig;
   /**
    * The shared review profile as the profile states it (projectreview.ts). Its documents are also in `context` and, for the
    * design review, `questions.designDocs`; its principles are `questions.principles`; its rules are in `review.rules`.
@@ -830,7 +833,7 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
   for (const key of design ? [] : Object.keys(p)) {
     if (LATER_FIELDS[key] !== undefined) throw new ProfileError(`${key} is not supported in this version: it belongs to ${LATER_FIELDS[key]}`);
   }
-  const common = ["name", "description", "project", "baseBranch", "issues", "environment", "report", "symbols", "questions", "metrics", "context", "projectReview", "privateRepos", "harnesses", "supervisor", "budgets", "limits", "agent", "loop", "stageLabels"];
+  const common = ["name", "description", "project", "baseBranch", "issues", "environment", "report", "symbols", "questions", "metrics", "context", "projectReview", "privateRepos", "harnesses", "supervisor", "budgets", "limits", "agent", "loop", "stageLabels", "kind"];
   onlyKeys(p, "", design ? [...common, "comments", ...REVIEW_ONLY_KEYS] : [...common, "comments", "review"]);
   need(isString(p.name), "name is required");
   need(typeof p.description === "undefined" || isString(p.description), "description must be text");
@@ -888,6 +891,8 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
   need(loopParsed === undefined || !("problem" in loopParsed), loopParsed !== undefined && "problem" in loopParsed ? loopParsed.problem : "");
   const stageLabels = parseStageLabels(p.stageLabels);
   need(!("problem" in stageLabels), "problem" in stageLabels ? stageLabels.problem : "");
+  const kindParsed = parsePrKind(p.kind);
+  need(!("problem" in kindParsed), "problem" in kindParsed ? kindParsed.problem : "");
   const budgets = checkBudgets(p.budgets);
   const supervisorPreference = checkSupervisor(p.supervisor);
   let limits = { ...DEFAULT_LIMITS };
@@ -936,6 +941,7 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
     comments,
     ...(loopParsed !== undefined && !("problem" in loopParsed) ? { loop: loopParsed } : {}),
     stageLabels: stageLabels as StageLabelsConfig,
+    kind: kindParsed as PrKindConfig,
     projectReview: shared,
   };
 }

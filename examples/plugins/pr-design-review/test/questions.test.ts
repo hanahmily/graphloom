@@ -24,7 +24,7 @@ describe("the required questions (design-pr-review-split §3.2)", () => {
   it("are purpose and existing-feature per high-level change, and nothing per symbol, function or measurement", () => {
     const v = view([W(1, "pkg/a/a.go"), W(2, "cmd/flags.go")]);
     v.records = [{ function: "a.Parse", path: "pkg/a/a.go", startLine: 1, endLine: 40, change: "added", complexity: 25, nesting: 6, test: false } as never];
-    const req = requiredQuestions({ view: v, groundwork: GROUNDWORK });
+    const req = requiredQuestions({ view: v, groundwork: GROUNDWORK, kind: "feature" });
     expect(req.map((q) => [q.type, q.item])).toEqual([["purpose", "W1"], ["existing-feature", "W1"], ["purpose", "W2"], ["existing-feature", "W2"]]);
     expect(req.every((q) => q.symbol === undefined && q.fn === undefined)).toBe(true);
     expect(req.filter((q) => MOVED.includes(q.type))).toEqual([]);
@@ -32,15 +32,15 @@ describe("the required questions (design-pr-review-split §3.2)", () => {
 
   it("ask the purpose of every change: the answer quotes the text when it states one, and no model asks the questions", () => {
     const v = view([W(1, "pkg/a/a.go")]);
-    expect(requiredQuestions({ view: v, groundwork: GROUNDWORK }).map((q) => q.type)).toEqual(["purpose", "existing-feature"]);
-    expect(finalQuestions(requiredQuestions({ view: v, groundwork: GROUNDWORK })).map((q) => [q.id, q.origin])).toEqual([["Q1", "required"], ["Q2", "required"]]);
+    expect(requiredQuestions({ view: v, groundwork: GROUNDWORK, kind: "feature" }).map((q) => q.type)).toEqual(["purpose", "existing-feature"]);
+    expect(finalQuestions(requiredQuestions({ view: v, groundwork: GROUNDWORK, kind: "feature" })).map((q) => [q.id, q.origin])).toEqual([["Q1", "required"], ["Q2", "required"]]);
   });
 
   it("fall back to the report's coarsest change items when the briefing keeps no capability", () => {
     const changes = coarsestChanges(ITEMS);
     expect(changes.map((c) => c.id)).toEqual(["W1", "W2", "W3"]);
     expect(changes[0]!.text).toContain("(report item R1; the claim check kept no capability)");
-    const req = requiredQuestions({ view: view(changes), groundwork: GROUNDWORK });
+    const req = requiredQuestions({ view: view(changes), groundwork: GROUNDWORK, kind: "feature" });
     expect(req.map((q) => `${q.type}:${q.item}`)).toEqual(["purpose:W1", "existing-feature:W1", "purpose:W2", "existing-feature:W2", "purpose:W3", "existing-feature:W3"]);
   });
 

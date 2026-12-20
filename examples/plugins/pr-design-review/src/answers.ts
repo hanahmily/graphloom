@@ -26,7 +26,7 @@ import type { MetricsRecord } from "./kit/metrics/record.js";
 import { crapRounded } from "./kit/metrics/crap.js";
 import { effectiveConclusion, NECESSITY_SCHEMA, NECESSITY_REVISION_SCHEMA_NAME, NECESSITY_SCHEMA_NAME, necessityAnswer, necessityProblems, statusOf, type Necessity, type PrincipleCheck } from "./necessity.js";
 import type { Principle } from "./kit/principles.js";
-import { FEATURE_TYPE, quoteInPinned, type PinnedText, type Question } from "./questions.js";
+import { BUG_TYPE, DECISION_TYPE, FEATURE_TYPE, isBugQuestion, quoteInPinned, type PinnedText, type Question } from "./questions.js";
 import type { ReportView } from "./kit/reportview.js";
 import { MAX_RERUN_SEARCHES, readSearchReport, searchCommand, searchKey, searchProblems, searchWhere, SEARCH_SCHEMA, type MeasuredSearch, type Search } from "./kit/searches.js";
 import { packOf, type SymbolDef } from "./kit/symbols.js";
@@ -56,6 +56,23 @@ export type AnswerVerdict = (typeof VERDICTS)[number];
 export const ANSWERS_REFERENCES = ["answers[].question"];
 export const ANSWER_CHECK_REFERENCES = ["verdicts[].question", "verdicts[].principles[].id"];
 
+/** B1's outcomes (a reproduction that failed or passed on the base, or one that could not be run) and B2's (the behavior is, or is not, a design decision or compromise); `none` for every other question. */
+export const REPRODUCTION_OUTCOMES = ["fails-on-base", "passes-on-base", "not-run"] as const;
+export const DECISION_OUTCOMES = ["not-a-decision", "design-decision", "compromise", "unclear"] as const;
+export const FINDING_OUTCOMES = ["none", ...REPRODUCTION_OUTCOMES, ...DECISION_OUTCOMES];
+export type FindingOutcome = (typeof FINDING_OUTCOMES)[number];
+export interface Finding {
+  outcome: FindingOutcome;
+  /** B1: the reproducing test case, whole. */
+  case: string;
+  /** B1: the command that ran it on the base. */
+  command: string;
+  /** B1: what the run printed; why it could not run, for `not-run`. */
+  observed: string;
+  /** B2: the quoted statement of the design decision or compromise; what was searched, for `not-a-decision`. */
+  statement: string;
+}
+
 export const ANSWERS_SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -66,7 +83,7 @@ export const ANSWERS_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["question", "answer", "status", "none_found", "reusable", "equivalents", "citations", "searches", "inventory", "metrics", "proposal"],
+        required: ["question", "answer", "status", "none_found", "reusable", "equivalents", "citations", "searches", "inventory", "metrics", "proposal", "finding"],
         properties: {
           question: { type: "string" },
           answer: { type: "string" },
@@ -87,6 +104,20 @@ export const ANSWERS_SCHEMA = {
                 reusedByPullRequest: { type: "boolean" },
                 uses: { type: "array", items: { type: "object", additionalProperties: false, required: ["path", "start", "end", "quote"], properties: { path: { type: "string" }, start: { type: "integer" }, end: { type: "integer" }, quote: { type: "string" } } } },
               },
+            },
+          },
+          // The bug questions' structured finding (design §5.1.1): B1's reproduction run on the base, B2's design-decision verdict;
+          // outcome "none" for every other question.
+          finding: {
+            type: "object",
+            additionalProperties: false,
+            required: ["outcome", "case", "command", "observed", "statement"],
+            properties: {
+              outcome: { type: "string", enum: FINDING_OUTCOMES },
+              case: { type: "string" },
+              command: { type: "string" },
+              observed: { type: "string" },
+              statement: { type: "string" },
             },
           },
           citations: {
@@ -213,6 +244,8 @@ export interface Answer {
   proposal: Proposal;
   /** The structured necessity answer, on N1 alone (design §7.5). */
   necessity?: Necessity;
+  /** The bug questions' finding (B1, B2); `none` on every other answer. Absent in an answer recorded before 0.7.0. */
+  finding?: Finding;
 }
 export interface AnswersOutput {
   answers: Answer[];
@@ -305,7 +338,9 @@ function answerProblemsOf(a: Answer, q: Question, ctx: AnswerContext, dirs: read
   if (a.answer.length > maxChars) out.push(`${at}: the answer is ${a.answer.length} characters, more than ${maxChars}`);
   // The necessity answer has its own bounds (necessityProblems): its trace, design statements and changed lines are citations too.
   if (q.type !== "necessity" && (a.citations.length > MAX_LIST || a.searches.length > MAX_LIST || a.inventory.length > MAX_LIST * 4 || a.metrics.length > MAX_LIST)) out.push(`${at}: more than ${MAX_LIST} citations, searches or metrics (cite the ones that settle it)`);
-  if (a.citations.length + a.searches.length + a.inventory.length === 0) out.push(`${at}: it has no evidence: cite the code, list the searches run, or name the inventory entries read`);
+  // B1's evidence is its reproduction (the case, the command and what it printed on the base; or why it was not run).
+  const reproduced = q.type === BUG_TYPE && a.finding !== undefined && a.finding.observed.trim() !== "";
+  if (a.citations.length + a.searches.length + a.inventory.length === 0 && !reproduced) out.push(`${at}: it has no evidence: cite the code, list the searches run, or name the inventory entries read`);
   for (const s of a.searches) out.push(...searchProblems(s, at, dirs));
   a.citations.forEach((c, i) => {
     const where = `${at} citation ${i + 1} (${c.path})`;
@@ -346,12 +381,47 @@ function answerProblemsOf(a: Answer, q: Question, ctx: AnswerContext, dirs: read
       } else if (a.reusable !== false && a.citations.length === 0 && a.status !== "needs author") out.push(`${at}: an answer that names an existing feature, mechanism or library cites it`);
       out.push(...equivalentProblems(a, ctx));
       break;
+    case BUG_TYPE:
+      out.push(...reproductionProblems(a, at));
+      break;
+    case DECISION_TYPE:
+      out.push(...decisionProblems(a, at, baseSearches));
+      break;
     default:
       if ((a.equivalents ?? []).length > 0) out.push(`${at}: only an existing-feature answer lists equivalents: leave equivalents empty`);
       break;
   }
+  if (!isBugQuestion(q.type) && a.finding !== undefined && a.finding.outcome !== "none") out.push(`${at}: only B1 and B2 carry a finding: set finding.outcome to "none"`);
   // The design review asks no detail question (design-pr-review-split §3.1): no split, test outline or assertion is proposed.
   if (a.proposal.kind !== "none") out.push(`${at}: a design review proposes no ${a.proposal.kind} (that answered a detail question, which pr-review judges now): set proposal.kind to "none"`);
+  return out;
+}
+
+/** B1 (design §5.1.1): the reproduction is the case, the command that ran it on the base, and what it printed; an answered B1 shows the failing run. */
+function reproductionProblems(a: Answer, at: string): string[] {
+  const f = a.finding;
+  if (f === undefined || !(REPRODUCTION_OUTCOMES as readonly string[]).includes(f.outcome)) return [`${at}: B1's finding.outcome is one of ${REPRODUCTION_OUTCOMES.join(", ")}`];
+  const out: string[] = [];
+  if (f.outcome === "not-run") {
+    if (f.observed.trim() === "") out.push(`${at}: a reproduction that was not run says why in finding.observed`);
+    if (a.status === "answered") out.push(`${at}: B1 is answered only by a reproduction that failed on the base; a case that could not be run is partially answered or needs the author`);
+    return out;
+  }
+  if (f.case.trim() === "") out.push(`${at}: finding.case is the reproducing test case, whole`);
+  if (f.command.trim() === "") out.push(`${at}: finding.command is the command that ran the case on the base commit`);
+  if (f.observed.trim() === "") out.push(`${at}: finding.observed is what the run printed on the base`);
+  if (f.outcome === "passes-on-base" && a.status === "answered") out.push(`${at}: a case that passes on the base does not show the bug: B1 is partially answered or needs the author`);
+  return out;
+}
+
+/** B2 (design §5.1.1): a design decision or compromise is shown by a quoted statement and a citation; "not a decision" by searches that found none. */
+function decisionProblems(a: Answer, at: string, baseSearches: number): string[] {
+  const f = a.finding;
+  if (f === undefined || !(DECISION_OUTCOMES as readonly string[]).includes(f.outcome)) return [`${at}: B2's finding.outcome is one of ${DECISION_OUTCOMES.join(", ")}`];
+  const out: string[] = [];
+  if ((f.outcome === "design-decision" || f.outcome === "compromise") && (f.statement.trim() === "" || a.citations.length === 0)) out.push(`${at}: a design decision or compromise quotes the statement in finding.statement and cites where it is made`);
+  if (f.outcome === "not-a-decision" && baseSearches < 1) out.push(`${at}: "not a design decision" lists the whole-repository searches that found no such statement (design documents, comments, history; no paths)`);
+  if (f.outcome === "unclear" && a.status === "answered") out.push(`${at}: an unclear finding is partially answered or needs the author`);
   return out;
 }
 

@@ -190,5 +190,13 @@
     "hardMaxNewSymbols": 2000,
     "areaMaxBytes": 262144,
     "areaMinBytes": 16384
+  },
+  "kind": {
+    "feature": [
+      "enhancement"
+    ],
+    "fix": [
+      "bug"
+    ]
   }
 }
