@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+// SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The GraphLoom Authors
 import { describe, expect, it } from "vitest";
 import { parseProfile } from "../src/kit/profile.js";
