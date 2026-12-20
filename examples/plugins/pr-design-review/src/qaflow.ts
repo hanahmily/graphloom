@@ -52,6 +52,8 @@ export interface QaContext {
   prior: PriorRegistry;
   /** Round 1 on a later head (design §9.3): no earlier ledger, a full round 1 with its reason, or the earlier Q&A and the delta to plan the carrying with. */
   incremental: Exclude<IncrementalReads, { state: "run" }>;
+  /** The profile names no answer checker: the answers stand unchecked (design §7.8). */
+  unchecked?: boolean;
 }
 
 export type QaContextState =
@@ -95,7 +97,7 @@ export function qaContext(evidence: readonly EvidenceRecord[], profile: Profile,
       : reads.state === "run"
         ? { state: "full", reason: "the ledger moved after Fetch read it, and the earlier Q&A of its new latest commit was not read" }
       : reads;
-  return { state: "ready", ctx: { analysis: a.analysis, mode, pr, base, view, groundwork, pinned: pinnedTexts(a.analysis.snapshot.pull, a.analysis.snapshot.commits), packs: effectivePacks(profile), refs: g.refs, prior: registry, incremental, designDocs: profile.questions.designDocs, context: profile.context, ...(principles !== undefined ? { principles } : {}) } };
+  return { state: "ready", ctx: { analysis: a.analysis, mode, pr, base, view, groundwork, pinned: pinnedTexts(a.analysis.snapshot.pull, a.analysis.snapshot.commits), packs: effectivePacks(profile), refs: g.refs, prior: registry, incremental, designDocs: profile.questions.designDocs, context: profile.context, ...(profile.checkers.answer ? {} : { unchecked: true }), ...(principles !== undefined ? { principles } : {}) } };
 }
 
 /** The questioner's flow: its result checked by the deterministic rules. */
@@ -190,7 +192,7 @@ function continued(ctx: QaContext, questions: Question[]): Question[] {
   return questions.map((q) => ({ ...q, id: ids.get(q.id) ?? q.id, stable: keys.get(q.id) ?? "" }));
 }
 
-export const answerContext = (ctx: QaContext, questions: readonly Question[]): AnswerContext => ({ questions, groundwork: ctx.groundwork, view: ctx.view, packs: ctx.packs, pinned: ctx.pinned, files: ctx.analysis.snapshot.files });
+export const answerContext = (ctx: QaContext, questions: readonly Question[]): AnswerContext => ({ ...(ctx.unchecked ? { unchecked: true } : {}), questions, groundwork: ctx.groundwork, view: ctx.view, packs: ctx.packs, pinned: ctx.pinned, files: ctx.analysis.snapshot.files });
 
 /** N1's own answer context: the principles that apply to the change must each be judged once. */
 export const necessityContext = (ctx: QaContext): AnswerContext => ({ ...answerContext(ctx, [necessityQuestion()]), principles: ctx.principles?.applicable ?? [] });
@@ -353,7 +355,7 @@ function checkBatchRecord(evidence: readonly EvidenceRecord[], value: unknown, i
   if (verified.state === "failed") return { problem: verified.reason };
   if (verified.state === "missing") return { problem: "its citations were not checked against the trees" };
   if (verified.problems.length > 0) return { problem: `its citations fail the checks: ${verified.problems.slice(0, 3).join("; ")}` };
-  const bad = final.filter((a) => a.check.verdict !== "supported" && a.check.verdict !== "partial" && !(a.check.verdict === "downgraded" && a.status === "needs author"));
+  const bad = final.filter((a) => a.check.verdict !== "supported" && a.check.verdict !== "partial" && a.check.verdict !== "unchecked" && !(a.check.verdict === "downgraded" && a.status === "needs author"));
   if (bad.length > 0) return { problem: `answer(s) ${bad.map((a) => a.question).join(", ")} stand without a supported or partial verdict` };
   return final;
 }

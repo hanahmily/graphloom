@@ -170,6 +170,8 @@ export interface ReportContext {
   base?: string;
   /** Large mode: the ids of the areas, which the reporter labels (design §6.9). */
   areaIds?: readonly string[];
+  /** No report checker runs (the design review without `harnesses.report-checker`): every item stands as the reporter wrote it, unchecked. */
+  unchecked?: boolean;
 }
 
 /** What the deterministic rules judge: a reporter's output, or a final report in its shape (no summary check). */

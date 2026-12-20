@@ -190,7 +190,7 @@ function necessityHtml(n: NecessityRecord | undefined, g: Github, skipped?: QaDo
   const a = n.final;
   const nec = a.necessity!;
   const conclusion = effectiveConclusion(a);
-  const check = a.check.verdict === "downgraded" ? `downgraded to needs author${a.check.note !== "" ? ` (${a.check.note})` : ""}` : `${a.check.verdict}${a.check.note !== "" ? `: ${a.check.note}` : ""}`;
+  const check = a.check.verdict === "unchecked" ? "not checked (no answer checker ran)" : a.check.verdict === "downgraded" ? `downgraded to needs author${a.check.note !== "" ? ` (${a.check.note})` : ""}` : `${a.check.verdict}${a.check.note !== "" ? `: ${a.check.note}` : ""}`;
   const cite = (c: { path: string; tree: string; start: number; end: number; quote: string }): string => `${citeLink(g, c)} <q>${esc(clip(c.quote, 200))}</q>`;
   const principles = n.principles;
   const checks = new Map((a.check.principles ?? []).map((c) => [c.id, c] as const));
@@ -497,7 +497,7 @@ function answerHtml(a: QaAnswer, g: Github): string {
           ? `<p>Proposal: <code>${esc(p.testName ?? "")}</code> in ${esc(p.testFile ?? "")}${(p.cases ?? []).length > 0 ? `, cases ${(p.cases ?? []).map((c) => `${esc(c.input)} (${esc(c.branches)})`).join("; ")}` : ""}</p>`
           : `<p>Proposal: ${esc(p.assertion ?? "")}</p>`;
   const check = a.check;
-  const verdict = check === undefined ? "" : check.verdict === "downgraded" ? `downgraded to needs author${check.note !== "" ? ` (${check.note})` : ""}` : `${check.verdict}${check.note !== "" ? `: ${check.note}` : ""}`;
+  const verdict = check === undefined ? "" : check.verdict === "unchecked" ? "not checked (no answer checker ran)" : check.verdict === "downgraded" ? `downgraded to needs author${check.note !== "" ? ` (${check.note})` : ""}` : `${check.verdict}${check.note !== "" ? `: ${check.note}` : ""}`;
   return [
     `<p>${esc(a.answer)}</p>`,
     (a.citations ?? []).length > 0 ? `<p class="cites">Cites ${(a.citations ?? []).map((c) => `${citeLink(g, c)}${c.quote.trim() !== "" ? ` <q>${esc(clip(c.quote, 140))}</q>` : ""}`).join(" ")}</p>` : "",

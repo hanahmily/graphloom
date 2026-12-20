@@ -140,6 +140,8 @@ export interface StageSpec<T> {
   files: readonly PullFile[];
   /** The check of the supported claims' quotes against the trees their cites name (design §6.9). */
   quotes?(treeQuotes: ClaimReading["treeQuotes"]): TreeQuotePlan;
+  /** No checker runs: the valid reporter output stands, with no claim judged (`finished` carries an empty reading). */
+  unchecked?: boolean;
 }
 
 const sameArgv = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -255,6 +257,10 @@ export function stageStep<T>(rep: StageReplay<T>, spec: StageSpec<T>, names: Sta
     return { state: "reporter", kind: "correction", feedback: rep.pending.problems, schema: rep.pending.revision ? names.revision : names.first };
   }
   if (rep.output === undefined) return { state: "reporter", kind: "first", feedback: [], schema: names.first };
+  if (rep.reading === undefined && spec.unchecked === true) {
+    const reading: ClaimReading = { unchecked: [], supported: new Set(), weak: new Map(), notes: [], ignored: [], treeQuotes: [] };
+    return { state: "finished", output: rep.output, reading, revised: rep.revised, checked: undefined, refs: tail, treeWeak: {} };
+  }
   if (rep.reading === undefined) {
     if (rep.checkTries > MAX_CHECK_RETRIES) {
       return { state: "supervise", reason: `${scope}the report checker did not judge every item after ${rep.checkTries} tries${rep.ignored.length > 0 ? `; verdict ids that matched no claim: ${rep.ignored.slice(0, 4).join(", ")}` : ""}`, refs: tail };
@@ -286,6 +292,7 @@ export function reportSpec(ctx: ReportContext): StageSpec<ReporterOutput> {
     targets: (output) => claimTargets(output, ctx, ctx.large === true ? { treeQuotes: true } : {}),
     files: ctx.files,
     quotes: (treeQuotes) => treeQuotePlan(treeQuotes, ctx.base),
+    ...(ctx.unchecked === true ? { unchecked: true } : {}),
   };
 }
 

@@ -399,7 +399,7 @@ export const answersGrounded: Validator = profiled((input, profile) => {
   if (st.failure !== undefined) return failed(st.failure);
   if (st.final === undefined) return inconclusive(`the answer check is not finished (${st.pending ?? "pending"})`);
   const final = st.final;
-  const bad = final.filter((a) => a.check.verdict !== "supported" && a.check.verdict !== "partial" && !(a.check.verdict === "downgraded" && a.status === "needs author"));
+  const bad = final.filter((a) => a.check.verdict !== "supported" && a.check.verdict !== "partial" && a.check.verdict !== "unchecked" && !(a.check.verdict === "downgraded" && a.status === "needs author"));
   if (bad.length > 0) return failed(`answer(s) ${bad.map((a) => a.question).join(", ")} stand without a supported or partial verdict`);
   const downgraded = final.filter((a) => a.check.verdict === "downgraded");
   return passed(

@@ -156,6 +156,9 @@ function generatedChecks(): EnvironmentCommand[] {
 /** The graph definition for a profile. The stage list is fixed per plugin version, whatever the profile says. */
 export function definitionFor(profile: Profile): GraphDefinition {
   const checker = harnessName(profile.roles["report-checker"]);
+  const { report: reportChecked, answer: answerChecked } = profile.checkers;
+  // The checkers are optional (design §7.8): without one its requirement is not in the graph, and nothing is called checked.
+  const dropped = new Set<string>([...(reportChecked ? [] : [REQUIREMENT_CLAIMS]), ...(answerChecked ? [] : [REQUIREMENT_GROUNDED])]);
   const requirements: Requirement[] = [
     {
       id: REQUIREMENT_SNAPSHOT,
@@ -213,6 +216,8 @@ export function definitionFor(profile: Profile): GraphDefinition {
       evidenceSchema: "publish-v1",
     },
   ];
+  const UNCHECKED_ANSWERS = " No answer checker is configured (harnesses.answer-checker is absent): the answers stand as the answerer gave them, each marked unchecked after its citations were resolved against the trees, and an N1 that concludes unnecessary is shown as questionable, so every question is asked.";
+  const UNCHECKED_REPORT = " No report checker is configured (harnesses.report-checker is absent): the items stand as the reporter wrote them, unchecked.";
   const bindings: ValidatorBinding[] = [
     { requirementId: REQUIREMENT_SNAPSHOT, validatorId: "pr-snapshot", version: "1" },
     { requirementId: REQUIREMENT_CHECKED_OUT, validatorId: "head-tree", version: "1" },
@@ -248,14 +253,14 @@ export function definitionFor(profile: Profile): GraphDefinition {
     ],
     stages: [
       { id: FETCH_STAGE, name: "Fetch", requirementIds: [REQUIREMENT_SNAPSHOT, REQUIREMENT_CHECKED_OUT, REQUIREMENT_LEDGER] },
-      { id: REPORT_STAGE, name: "Report", requirementIds: [REQUIREMENT_REPORT, REQUIREMENT_MEASUREMENTS, REQUIREMENT_CLAIMS] },
+      { id: REPORT_STAGE, name: "Report", requirementIds: [REQUIREMENT_REPORT, REQUIREMENT_MEASUREMENTS, REQUIREMENT_CLAIMS].filter((id) => !dropped.has(id)) },
       { id: QUESTIONS_STAGE, name: "Questions", requirementIds: [REQUIREMENT_QUESTIONS] },
-      { id: ANSWERS_STAGE, name: "Answers", requirementIds: [REQUIREMENT_ANSWERS, REQUIREMENT_GROUNDED] },
+      { id: ANSWERS_STAGE, name: "Answers", requirementIds: [REQUIREMENT_ANSWERS, REQUIREMENT_GROUNDED].filter((id) => !dropped.has(id)) },
       { id: ROUND1_STAGE, name: "Round 1", requirementIds: [REQUIREMENT_ROUND1] },
       { id: PUBLISH_STAGE, name: "Publish", requirementIds: [REQUIREMENT_PUBLISHED] },
     ],
-    requirements,
-    defaultValidators: bindings,
+    requirements: requirements.filter((r) => !dropped.has(r.id)).map((r) => (r.id === REQUIREMENT_REPORT && !reportChecked ? { ...r, statement: r.statement + UNCHECKED_REPORT } : (r.id === REQUIREMENT_QUESTIONS || r.id === REQUIREMENT_ANSWERS) && !answerChecked ? { ...r, statement: r.statement + UNCHECKED_ANSWERS } : r)),
+    defaultValidators: bindings.filter((b) => !dropped.has(b.requirementId)).map((b) => (b.requirementId === REQUIREMENT_QUESTIONS && !answerChecked ? { requirementId: b.requirementId, validatorId: b.validatorId, version: b.version } : b)),
     environment: { checks: [...structuredClone(profile.environment.checks), ...generatedChecks()] },
     defaultBudgets: { ...DEFAULT_BUDGETS, ...(profile.budgets ?? {}) },
     agentRoles: agentRoles(profile),
@@ -268,14 +273,16 @@ export function definitionFor(profile: Profile): GraphDefinition {
  * distinctness constraints. The reviewer and verifier roles are `pr-review`'s, accepted unread in a shared profile.
  */
 export function agentRoles(profile: Profile): AgentRoleDeclaration[] {
-  return DESIGN_ROLES.map((role) => {
+  return DESIGN_ROLES.filter((role) => (role !== "report-checker" || profile.checkers.report) && (role !== "answer-checker" || profile.checkers.answer)).map((role) => {
     const distinctFrom = DISTINCT_PAIRS.filter(([checked, author]) => checked === role && DESIGN_ROLES.includes(author)).map(([, author]) => author);
     const setting =
       role === "diagrammer"
         ? `harnesses.${role} (optional; falls back to harnesses.reporter)`
         : role === "batch-answerer"
           ? `harnesses.${role} (optional; the answer batches of large mode; falls back to harnesses.answerer)`
-          : `harnesses.${role}`;
+          : role === "report-checker" || role === "answer-checker"
+            ? `harnesses.${role} (optional; absent, nothing is checked and that stage's claims are marked unchecked)`
+            : `harnesses.${role}`;
     return { role, harness: profile.roles[role], access: "read" as const, ...(distinctFrom.length > 0 ? { distinctFrom } : {}), setting };
   });
 }

@@ -160,10 +160,6 @@
       "model": "opus",
       "effort": "high"
     },
-    "report-checker": {
-      "harness": "codex",
-      "effort": "medium"
-    },
     "questioner": {
       "harness": "codex",
       "effort": "medium"
@@ -177,10 +173,6 @@
       "harness": "claude-code",
       "model": "sonnet",
       "effort": "high"
-    },
-    "answer-checker": {
-      "harness": "codex",
-      "effort": "medium"
     }
   },
   "supervisor": {

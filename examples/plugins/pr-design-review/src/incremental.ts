@@ -451,7 +451,7 @@ export function carryNecessity(env: CarryEnv): CarriedNecessity | { why: string 
   if (r.decision.action !== "ask-all") return { why: "N1 skipped the other questions" };
   if (effectiveConclusion(r.final) !== "necessary") return { why: "N1 was an issue" };
   if (env.openIds.has(NECESSITY_ID)) return { why: "an earlier open issue: re-checked" };
-  if (r.final.check.verdict !== "supported" && r.final.check.verdict !== "partial") return { why: "the checker did not support it" };
+  if (r.final.check.verdict !== "supported" && r.final.check.verdict !== "partial") return { why: r.final.check.verdict === "unchecked" ? "it was never checked" : "the checker did not support it" };
   if (JSON.stringify(r.principles ?? null) !== env.principles) return { why: "the design principles file differs" };
   if (!n.problem.quotes.every((x) => quoteInPinned(x.quote, x.source, env.pinned))) return { why: "the pull request's text no longer holds a quote it used" };
   if (necessityCitations(n).some((c) => citationChanged(c, p, env))) return { why: "a citation of its answer is changed" };

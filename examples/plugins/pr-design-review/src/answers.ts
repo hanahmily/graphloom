@@ -241,6 +241,8 @@ export interface AnswerContext {
    * the equivalent (design §5.4). A claim no file here shows is sent back.
    */
   files?: ReadonlyArray<Pick<PullFile, "path"> & Partial<Pick<PullFile, "patch" | "parsed">>>;
+  /** No answer checker runs (the profile names none): every answer stands as the answerer gave it, marked `unchecked`. */
+  unchecked?: boolean;
 }
 
 const isRelative = (p: string): boolean => p !== "" && !p.startsWith("/") && !p.split("/").some((s) => s === ".." || s === "") && !/[\n\u0000|]/.test(p);
@@ -670,6 +672,8 @@ export interface AnswerReading {
   notes: Map<string, string[]>;
   /** Verdict ids that matched no question (unknown or ambiguous), which stay unjudged. */
   ignored: string[];
+  /** No checker ran: nothing was judged, and every answer is `unchecked`. */
+  skipped?: boolean;
 }
 
 /** The 1-based numbers of the equivalents an answer says the pull request already uses: the claims the checker judges. */
@@ -734,7 +738,7 @@ export interface FinalAnswer extends Answer {
   /** The searches as the plugin re-ran them: its own count beside the agent's, or why it has none. */
   searches: MeasuredSearch[];
   check: {
-    verdict: AnswerVerdict | "downgraded";
+    verdict: AnswerVerdict | "downgraded" | "unchecked";
     note: string;
     searches: MeasuredSearch[];
     /** N1: the checker's judgment of each principle verdict. */
@@ -855,6 +859,8 @@ export function answersFlow(evidence: readonly EvidenceRecord[], ctx: AnswerCont
   const outcome = verificationOutcome(evidence, verificationPlan([...current.values()], ctx, base, idPrefix), retryable);
   if (outcome.state === "missing") return { state: "verify", commands: outcome.commands, answers: current };
   if (outcome.state === "failed") return { state: "supervise", reason: outcome.reason, refs: outcome.refs };
+  // Without an answer checker the answers stand as the answerer gave them (their citations were still resolved against the trees above), marked unchecked.
+  if (reading === undefined && ctx.unchecked === true) reading = { unchecked: [], supported: new Set(), partial: new Map(), unsupported: new Map(), searches: new Map(), principles: new Map(), reuse: new Map(), notes: new Map(), ignored: [], skipped: true };
   if (reading === undefined) {
     if (checkTries > MAX_ANSWER_CHECK_RETRIES) return { state: "supervise", reason: `the answer checker did not judge every answer after ${checkTries} tries${ignored.length > 0 ? `; verdict ids that matched no question: ${ignored.slice(0, 4).join(", ")}` : ""}`, refs: tail };
     return { state: "checker", answers: current, retry: checkTries > 0 };
@@ -919,6 +925,7 @@ export function assemble(questions: readonly Question[], current: ReadonlyMap<st
     if (reading.unsupported.has(q.id)) {
       out.push({ ...mine, status: "needs author", check: { ...checked("unsupported", reading.unsupported.get(q.id) ?? ""), verdict: "downgraded" }, history: history.length > 0 ? history : [{ answer: a.answer, status: a.status }] });
     } else if (reading.partial.has(q.id)) out.push(settle({ ...mine, check: checked("partial", reading.partial.get(q.id) ?? ""), history }));
+    else if (reading.skipped === true) out.push(settle({ ...mine, check: { verdict: "unchecked", note: "no answer checker ran", searches: [] }, history }));
     else out.push(settle({ ...mine, check: checked("supported", ""), history }));
   }
   return out;
