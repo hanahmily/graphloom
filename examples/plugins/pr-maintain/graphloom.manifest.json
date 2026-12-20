@@ -1,6 +1,6 @@
 {
   "graphId": "pr-maintain",
-  "version": "0.8.10",
+  "version": "0.8.11",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -22,17 +22,17 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "e3e6b2cf79fdfad74ce2183cf8b928e6a8d1ad4461d66a5d28f15464a068eb7a",
+    "sourceTree": "6d40f04f1d3503ffab44e99579cc8b7e9e8f93731d705c714713569b156828ca",
     "packageLock": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
     "files": {
-      "package.json": "312d456e20f3b66dc4c25622c78323eada2f9f643d3b6deac5e0b26ccb28ecd8",
+      "package.json": "7397f15a9f9a15366335fcad7607eff0cb9356cb0be5fc4be7f7d7bfa2e99c68",
       "package-lock.json": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/example.json": "dd6f902c2fe9a676daa00f5f2b1068c0a75dc6a99a58ef29d933877b2194665e",
       "scripts/generate-manifest.mjs": "3b79b5ae8cb332e4f50725d171cfad15ff21ab9ed76897a5b4258d63eaa33f4f",
       "src/classify.ts": "0a52f29cf6494d12799176990c06ac07b94f5bc797201ceaa801b03718d58f16",
       "src/commitmsg.ts": "e1a8f58c0bcb49a4a4c44613ae1fc4ca20b65c5f34b726d4d5d8f5442de2cc1a",
-      "src/constants.ts": "9a95f1a53ad9334786eb68a93dc80b7590b32ecaf9fd836e9092d670eb20702c",
+      "src/constants.ts": "ae2d8c889d75b82fda81055c7a7e06351820568e2d33058a7c605170a902d717",
       "src/contributor.ts": "b1dc2ed2b9ca1dd73657c6ebf3869c98e3fbf561868767357ba4df0da054300c",
       "src/evidence.ts": "ff92da93311010dd2ff23c836da7204e7d163cc558e30b718a5842827bad620b",
       "src/flow.ts": "d1b223c24e756aac04123b99f6572416ba9519c395b826d20bec7724020fc4a8",
@@ -45,7 +45,7 @@
       "src/kit/attempt.ts": "67c02d810e3e3b262aa7c0f38f89929720ced00dcbdb0beed78817fa324f040d",
       "src/kit/basetree.ts": "09f12dd8efb9acd20a48a62ae029f8c05b676c4eaa77bdfdabe18f283b425450",
       "src/kit/bounds.ts": "22951122d81178bbb988d2f45837e0f0408a11100aa7fa66273ff19a48e77abb",
-      "src/kit/briefing.ts": "50628794c7cf1a33975036ada92e80f76f99516f2f02ea1a4b8601ea22534d5f",
+      "src/kit/briefing.ts": "5f57ec24884a387634c74f432a0d0c46256e6011ae3ab4ddd1d217d852119997",
       "src/kit/cards.ts": "bd6c9eb38c9542d30ea6bfcc45985750316ec9c00cc62e65a4d5419cbe1921e3",
       "src/kit/changelog.ts": "92ebbc6358682cffc8e6c512e5d795d39d2b71e79a1d154bc04346cc09f8e902",
       "src/kit/cites.ts": "aac861a7321fb094c1e6a199b1c53c34dddb98df29bc2e9812ca4d4ad6f28725",

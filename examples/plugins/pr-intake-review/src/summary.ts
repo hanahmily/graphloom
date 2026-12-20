@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+/**
+ * The top of `review.html` (design §6.11): what a maintainer needs at a glance. A summary box (the kind of change, what it
+ * does, why, and the verdicts), the open items for the author with their evidence, and the questions and answers as one
+ * table. Plain words, not ids: each question is named by what it asks. Plugin code only, deterministic, no script; every
+ * text goes through `esc`.
+ */
+import type { HtmlInput, ReportDoc } from "./html.js";
+import { clip, esc } from "./kit/escape.js";
+import { effectiveConclusion, NECESSITY_ID } from "./necessity.js";
+import { OPEN_ITEMS_LABEL, ROUND1_LABEL, type Round1Issue, type Round1Kind } from "./round1.js";
+import { BUG_TYPE, DECISION_TYPE } from "./questions.js";
+
+type Tone = "ok" | "warn" | "bad" | "grey";
+
+/** What a verdict tile says: a label, the verdict in a word or two, its tone, and the sentence behind it. */
+export interface Verdict {
+  label: string;
+  value: string;
+  tone: Tone;
+  why: string;
+}
+
+export interface Finding {
+  outcome: string;
+  case: string;
+  command: string;
+  observed: string;
+  statement: string;
+}
+
+type QaQuestion = NonNullable<HtmlInput["qa"]>["questions"][number];
+
+/** The places the summary links to; `cite` writes a citation as a link to the file at the pinned commit. */
+export interface SummaryLinks {
+  appendix: string;
+  cite: (c: { path: string; side?: string; tree?: string; start: number; end: number }) => string;
+}
+
+export const KIND_NAMES: Record<string, string> = { feature: "New feature", fix: "Bug fix", mixed: "Feature or fix" };
+
+const CONCLUSION_WORDS: Record<string, { value: string; tone: Tone }> = {
+  necessary: { value: "needed", tone: "ok" },
+  questionable: { value: "questionable", tone: "warn" },
+  unnecessary: { value: "not needed", tone: "bad" },
+  "needs author": { value: "unclear", tone: "grey" },
+};
+
+const STATUS_WORDS: Record<string, { value: string; tone: Tone }> = {
+  answered: { value: "answered", tone: "ok" },
+  "partially answered": { value: "partly answered", tone: "warn" },
+  "needs author": { value: "needs the author", tone: "bad" },
+  unanswered: { value: "not answered", tone: "grey" },
+};
+
+const badge = (tone: Tone, text: string): string => `<span class="badge ${tone}">${esc(text)}</span>`;
+
+/** The finding of a B1 or B2 answer, or undefined when the question carries none. */
+export function findingOf(q: QaQuestion | undefined): Finding | undefined {
+  const f = (q?.answer as { finding?: Finding } | undefined)?.finding;
+  return f !== undefined && f.outcome !== "none" ? f : undefined;
+}
+
+const questionOf = (i: HtmlInput, type: string): QaQuestion | undefined => i.qa?.questions.find((q) => q.type === type);
+
+/** The verdict tiles of the summary: necessity always, then for a fix whether the bug is real and whether it is by design. */
+export function verdicts(i: HtmlInput): Verdict[] {
+  const out: Verdict[] = [];
+  const n = i.necessity;
+  const skipped = i.qa?.roundsSkipped;
+  if (n === undefined) out.push({ label: "Is it needed?", value: skipped !== undefined ? "skipped" : "pending", tone: "grey", why: skipped?.note ?? "the question is answered after the report" });
+  else {
+    const c = effectiveConclusion(n.final);
+    const w = CONCLUSION_WORDS[c] ?? { value: c, tone: "grey" as Tone };
+    out.push({ label: "Is it needed?", value: w.value, tone: w.tone, why: n.final.necessity?.rationale ?? "" });
+  }
+  const bug = questionOf(i, BUG_TYPE);
+  if (bug !== undefined) {
+    const f = findingOf(bug);
+    const o = f?.outcome;
+    out.push(
+      o === "fails-on-base"
+        ? { label: "Is the bug real?", value: "reproduced", tone: "ok", why: "A test written for the report fails on the base." }
+        : o === "passes-on-base"
+          ? { label: "Is the bug real?", value: "not reproduced", tone: "bad", why: "The test written for the report passes on the base." }
+          : { label: "Is the bug real?", value: o === "not-run" ? "not run" : "pending", tone: "warn", why: f?.observed ?? "The reproduction was not run." },
+    );
+  }
+  const dec = questionOf(i, DECISION_TYPE);
+  if (dec !== undefined) {
+    const o = findingOf(dec)?.outcome;
+    out.push(
+      o === "design-decision" || o === "compromise"
+        ? { label: "By design?", value: o === "compromise" ? "a compromise" : "a design decision", tone: "bad", why: findingOf(dec)?.statement ?? "" }
+        : o === "not-a-decision"
+          ? { label: "By design?", value: "no", tone: "ok", why: "Nothing in the base says this behavior is intended." }
+          : { label: "By design?", value: "unclear", tone: "warn", why: "" },
+    );
+  }
+  return out;
+}
+
+const tile = (v: Verdict): string => `<span class="tile ${v.tone} vt" title="${esc(v.why)}"><small>${esc(v.label)}</small><strong>${esc(v.value)}</strong></span>`;
+
+const sentences = (text: string, n: number): string => {
+  // A sentence ends at . ! or ? followed by a space and a capital (or a quote); a dot inside `validation.ts` ends nothing.
+  const flat = text.replace(/\s+/g, " ").trim();
+  const out: string[] = [];
+  let from = 0;
+  for (const m of flat.matchAll(/[.!?](?=\s+["'`(A-Z])/g)) {
+    out.push(flat.slice(from, m.index + 1));
+    from = m.index + 1;
+    if (out.length === n) break;
+  }
+  if (out.length < n && from < flat.length) out.push(flat.slice(from));
+  return out.join("").trim();
+};
+
+/** The summary box: the kind, what the change does and why in a few sentences, the verdicts, the open-item count and the size. */
+export function summarySection(i: HtmlInput, open: readonly Round1Issue[] | undefined, files: number, added: number, deleted: number, checks: { passed: number; failed: number; pending: number; total: number }): string {
+  const r = i.report;
+  const kind = i.qa?.kind;
+  const kindTile = kind === undefined ? "" : `<span class="tile grey vt" title="${esc(i.qa?.kindWhy ?? "")}"><small>Kind</small><strong>${esc(KIND_NAMES[kind] ?? kind)}</strong></span>`;
+  const openTile =
+    open === undefined
+      ? `<span class="tile grey vt"><small>${esc(OPEN_ITEMS_LABEL)}</small><strong>pending</strong></span>`
+      : `<a class="tile ${open.length > 0 ? "bad" : "ok"} vt" href="#open-items" title="${esc(open.length === 0 ? "Round 1 found nothing for the author to settle." : "Round 1 found these for the author to settle.")}"><small>${esc(OPEN_ITEMS_LABEL)}</small><strong>${open.length}</strong></a>`;
+  const overview = r.summary.overview;
+  const purpose = r.summary.purpose;
+  const checkTone: Tone = checks.total === 0 ? "grey" : checks.failed > 0 ? "bad" : checks.pending > 0 ? "warn" : "ok";
+  const size = [
+    `<span class="tile grey vt"><small>Size</small><strong>${files} file${files === 1 ? "" : "s"}</strong><span class="sz"><span class="plus">+${added}</span> <span class="minus">−${deleted}</span></span></span>`,
+    `<span class="tile ${checkTone} vt" title="${esc(`${checks.passed} of ${checks.total} GitHub checks passed`)}"><small>GitHub checks</small><strong>${checks.total === 0 ? "none" : `${checks.passed}/${checks.total}`}</strong>${checks.failed > 0 ? `<span class="sz">${checks.failed} failed</span>` : checks.pending > 0 ? `<span class="sz">${checks.pending} pending</span>` : ""}</span>`,
+  ].join("");
+  return [
+    `<section class="vis sum" id="summary"><h2>Summary</h2>`,
+    `<div class="tiles">${kindTile}${verdicts(i).map(tile).join("")}${openTile}${size}</div>`,
+    overview === null ? "" : `<p class="what"><strong>What it does.</strong> ${esc(sentences(overview, 3))}</p>`,
+    purpose === null ? "" : `<p class="why"><strong>Why.</strong> ${esc(clip(purpose.text, 400))}${purpose.source === "stated" ? ` <span class="muted">(stated by the author)</span>` : ` <span class="muted">(inferred from the change)</span>`}</p>`,
+    `</section>`,
+  ].join("");
+}
+
+// ---- naming the questions ----
+
+/** The title of the change a question is about, from the briefing's list of changes or the report's items. */
+export function itemTitle(r: ReportDoc, item: string): string {
+  const w = /^W(\d+)$/.exec(item);
+  if (w !== null) return r.briefing.whatsNew[Number(w[1]) - 1]?.title ?? item;
+  const it = r.sections.flatMap((s) => s.items).find((x) => x.id === item);
+  return it !== undefined ? clip(it.text, 90) : item;
+}
+
+/** A question as its asker would say it, for a reader who has not seen the ids. */
+export function questionName(r: ReportDoc, q: Pick<QaQuestion, "id" | "type" | "item" | "symbol" | "function">): string {
+  switch (q.type) {
+    case "necessity":
+      return "Is this change needed?";
+    case BUG_TYPE:
+      return "Is the bug real?";
+    case DECISION_TYPE:
+      return "Is the behavior a design decision or compromise?";
+    case "purpose":
+      return `Why: ${itemTitle(r, q.item)}`;
+    case "existing-feature":
+      return `Does the codebase already have: ${itemTitle(r, q.item)}`;
+    default:
+      return q.id;
+  }
+}
+
+// ---- evidence ----
+
+/** A B1 or B2 finding as evidence: the result, then for B1 the command and what it printed with the case folded, for B2 the quoted statement. */
+export function findingHtml(f: Finding, type: string): string {
+  if (type === BUG_TYPE) {
+    const tone: Tone = f.outcome === "fails-on-base" ? "ok" : f.outcome === "passes-on-base" ? "bad" : "warn";
+    const words = f.outcome === "fails-on-base" ? "fails on the base: the bug is real" : f.outcome === "passes-on-base" ? "passes on the base: the bug is not shown" : "could not be run";
+    return [
+      `<div class="evid"><p>${badge(tone, "Reproduction")} <strong>${esc(words)}</strong></p>`,
+      f.command !== "" ? `<p class="k">Command run on the base</p><pre class="cmd">${esc(f.command)}</pre>` : "",
+      f.observed !== "" ? `<p class="k">${f.outcome === "not-run" ? "Why it was not run" : "What it printed"}</p><pre class="out">${esc(clip(f.observed, 1500))}</pre>` : "",
+      f.case !== "" ? `<details class="fold"><summary>Reproducing test case</summary><pre class="case">${esc(f.case)}</pre></details>` : "",
+      `</div>`,
+    ].join("");
+  }
+  const tone: Tone = f.outcome === "design-decision" || f.outcome === "compromise" ? "bad" : f.outcome === "not-a-decision" ? "ok" : "warn";
+  const words = f.outcome === "design-decision" ? "a documented design decision" : f.outcome === "compromise" ? "a documented compromise" : f.outcome === "not-a-decision" ? "not a design decision: nothing in the base says it is intended" : "unclear";
+  return `<div class="evid"><p>${badge(tone, "Finding")} <strong>${esc(words)}</strong></p>${f.statement !== "" ? `<div class="quote">${esc(clip(f.statement, 900))}</div>` : ""}</div>`;
+}
+
+const citations = (q: QaQuestion | undefined, l: SummaryLinks, max = 4): string => {
+  const cs = (q?.answer?.citations ?? []).slice(0, max);
+  return cs.length === 0 ? "" : `<p class="cites"><span class="k">Evidence</span> ${cs.map((c) => `<span class="ev">${l.cite(c)}${c.quote.trim() !== "" ? ` <q>${esc(clip(c.quote, 110))}</q>` : ""}</span>`).join("")}</p>`;
+};
+
+// ---- the bug check ----
+
+/** For a fix: the reproduction on the base and the design-decision finding, as evidence, when they did not leave an open item (an open item shows its own). */
+export function bugCheckSection(i: HtmlInput, l: SummaryLinks, open: readonly Round1Issue[] | undefined): string {
+  const shown = new Set((open ?? []).map((x) => x.id));
+  // An open item already carries its evidence, so only the questions that left none are shown here.
+  const parts = [questionOf(i, BUG_TYPE), questionOf(i, DECISION_TYPE)].filter((q): q is QaQuestion => q !== undefined && !shown.has(q.id));
+  if (parts.length === 0) return "";
+  const r = i.report;
+  const body = parts.map((q) => {
+    const f = findingOf(q);
+    const a = q.answer?.answer ?? "";
+    return [
+      `<div class="bugq"><h3>${esc(questionName(r, q))}</h3>`,
+      a === "" ? `<p class="muted">Not answered.</p>` : `<p>${esc(clip(sentences(a, 3), 600))}</p>`,
+      f !== undefined ? findingHtml(f, q.type) : "",
+      citations(q, l, 3),
+      `<p class="muted"><a href="${esc(l.appendix)}#q-${esc(q.id)}">Full answer</a></p></div>`,
+    ].join("");
+  });
+  return `<section class="vis" id="bug-check"><h2>Bug check</h2>${body.join("")}</section>`;
+}
+
+// ---- open items ----
+
+const KIND_TITLE: Record<Round1Kind, string> = {
+  necessity: "Necessity is not shown",
+  "needs-author": "Needs the author",
+  partial: "Only partly answered",
+  existing: "The codebase may already do this",
+  "not-reproduced": "The bug is not shown to fail on the base",
+  "by-design": "The behavior may be intended",
+};
+
+/** What each kind asks of the author, one sentence. */
+const KIND_ASK: Record<Round1Kind, string> = {
+  necessity: "Say why this change is needed, or what in the system's design it follows.",
+  "needs-author": "The review could not answer this from the code; please answer it.",
+  partial: "Part of this could not be answered from the code; please fill in the rest.",
+  existing: "Say why the existing code or library does not already cover this, or reuse it.",
+  "not-reproduced": "Show a failing test on the base, or say why the bug cannot be reproduced.",
+  "by-design": "The behavior fixed here appears intended: say why it should change anyway.",
+};
+
+/** The open items for the author, each with its question, its answer and its evidence; or the sentence that there is none. */
+export function openItemsSection(i: HtmlInput, open: readonly Round1Issue[] | undefined, l: SummaryLinks): string {
+  const head = `<section class="vis" id="open-items"><h2>Open items for the author${open !== undefined ? ` <span class="count ${open.length > 0 ? "bad" : "ok"}">${open.length}</span>` : ""}</h2>`;
+  if (open === undefined) return `${head}<p class="muted">The questions are answered after the report.</p></section>`;
+  if (open.length === 0) return `${head}<p class="allclear">${badge("ok", "Nothing open")} The intake review found nothing the author has to settle.</p></section>`;
+  const r = i.report;
+  const cards = open.map((it) => {
+    const q = i.qa?.questions.find((x) => x.id === it.id);
+    const isN1 = it.id === NECESSITY_ID;
+    const name = q !== undefined ? questionName(r, q) : isN1 ? "Is this change needed?" : it.id;
+    const kinds = it.kinds.filter((k) => k !== "necessity" || isN1);
+    const title = kinds.map((k) => KIND_TITLE[k]).join("; ");
+    const ask = kinds.map((k) => KIND_ASK[k]).filter((s, n, a) => a.indexOf(s) === n).join(" ");
+    const finding = findingOf(q);
+    const nec = isN1 ? i.necessity?.final.necessity : undefined;
+    const answer = isN1 ? (nec?.rationale ?? "") : (q?.answer?.answer ?? "");
+    const more = answer.length > 700;
+    return [
+      `<details class="item" open><summary><span class="ititle">${esc(name)}</span> ${badge(it.status === "needs author" ? "bad" : "warn", title)}</summary><div class="body">`,
+      `<p class="ask"><strong>Asked of the author:</strong> ${esc(ask)}</p>`,
+      answer === "" ? "" : `<p class="k">What the review found</p><p>${esc(clip(answer, 700))}</p>`,
+      more ? `<details class="fold"><summary>Full answer</summary><p>${esc(answer)}</p></details>` : "",
+      finding !== undefined && q !== undefined ? findingHtml(finding, q.type) : "",
+      isN1 ? "" : citations(q, l),
+      `<p class="muted"><a href="${esc(l.appendix)}#q-${esc(it.id)}">Full question and answer</a></p>`,
+      `</div></details>`,
+    ].join("");
+  });
+  return `${head}${cards.join("")}</section>`;
+}
+
+// ---- questions and answers ----
+
+/** Every question as a row: what it asks, how it came out in a few words, and a link to the whole answer. */
+export function qaTableSection(i: HtmlInput, l: SummaryLinks): string {
+  const head = `<section class="vis" id="questions"><h2>Questions and answers</h2>`;
+  const qa = i.qa;
+  if (qa === undefined) return `${head}<p class="muted">The questions follow the report.</p></section>`;
+  if (qa.roundsSkipped !== undefined) return `${head}<p class="muted">${esc(qa.roundsSkipped.note)}</p></section>`;
+  const r = i.report;
+  const rows = qa.questions.map((q) => {
+    const isN1 = q.id === NECESSITY_ID;
+    const status = isN1 && i.necessity !== undefined ? (CONCLUSION_WORDS[effectiveConclusion(i.necessity.final)] ?? { value: "—", tone: "grey" as Tone }) : (STATUS_WORDS[q.answer?.status ?? "unanswered"] ?? { value: q.answer?.status ?? "—", tone: "grey" as Tone });
+    const f = findingOf(q);
+    const text = isN1 ? (i.necessity?.final.necessity?.rationale ?? "") : (q.answer?.answer ?? "");
+    return `<tr><td class="qn">${esc(questionName(r, q))}</td><td>${badge(status.tone, status.value)}</td><td class="qa-a">${esc(clip(sentences(text, 2), 220))}${f !== undefined && q.type === BUG_TYPE && f.command !== "" ? ` <span class="muted">Ran <code>${esc(clip(f.command, 80))}</code></span>` : ""}</td><td><a href="${esc(l.appendix)}#q-${esc(q.id)}">details</a></td></tr>`;
+  });
+  return `${head}<table class="qat"><thead><tr><th>Question</th><th>Result</th><th>Answer in brief</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table></section>`;
+}
+
+export const SUMMARY_CSS = `
+section.sum .what,section.sum .why{margin:8px 0 0;font-size:15px;line-height:1.5;max-width:70em}
+.tile.vt{min-width:96px;padding:6px 12px}.tile.vt small{font-size:11px;text-transform:none;letter-spacing:0;opacity:.85}.tile.vt strong{font-size:16px;text-transform:none}.tile.vt .sz{font-size:12px}
+.badge.ok{background:var(--okbg)}.badge.bad{background:var(--badbg)}.badge.warn{background:var(--warnbg)}
+.count{display:inline-block;min-width:24px;text-align:center;border-radius:12px;padding:0 8px;font-size:14px;border:1px solid var(--line)}.count.bad{background:var(--badbg);border-color:var(--bad)}.count.ok{background:var(--okbg);border-color:var(--ok)}
+.allclear{margin:4px 0}section.vis .bugq h3{margin:12px 0 4px;font-size:15px;text-transform:none;letter-spacing:0;color:inherit}
+details.item{border:1px solid var(--line);border-radius:8px;margin:8px 0;background:#fffdfb}details.item>summary{cursor:pointer;padding:8px 12px;font-weight:600}details.item>.body{padding:0 14px 12px}
+details.item .ititle{margin-right:8px}.ask{background:var(--greybg);border-radius:6px;padding:6px 10px}.k{margin:8px 0 2px;font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);font-weight:600}
+.evid{border-left:3px solid var(--line);padding:2px 0 2px 12px;margin:10px 0}.evid pre{margin:2px 0;padding:8px 10px;background:#0f1720;color:#e6edf3;border-radius:6px;font-size:12px;line-height:1.4;overflow:auto;white-space:pre-wrap;word-break:break-word;max-height:320px}
+.evid pre.out{background:#1b1b1b}.evid .quote{margin:6px 0;padding:6px 12px;border-left:3px solid #90a4ae;background:var(--greybg)}
+details.fold{margin:6px 0}details.fold>summary{cursor:pointer;color:var(--muted);font-size:13px}
+.cites .ev{display:inline-block;margin:2px 10px 2px 0}
+table.qat{width:100%;border-collapse:collapse;font-size:14px}table.qat th{text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);padding:4px 8px;border-bottom:1px solid var(--line)}
+table.qat td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}td.qn{font-weight:600;min-width:200px}td.qa-a{color:#33414f}
+details.vis-fold>summary{cursor:pointer;list-style:none}details.vis-fold>summary h2{display:inline}
+`;

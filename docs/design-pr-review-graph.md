@@ -1377,28 +1377,35 @@ allow-list for them. `review-appendix.html` uses
 an `overflow-x: auto` wrapper and scales to the container width. Light theme,
 readable on a laptop.
 
-**`review.html`, in this order, and nothing else.** It holds no prose paragraph and
-no list of text items, with one exception: **one sentence for each change card**
-(item 3). Everything else is short labels, numbers and badges; anything longer is a
-tooltip (an SVG `<title>`, an HTML `title` attribute; no script) and is in the
-appendix.
+**`review.html`, in this order.** *Changed in `pr-intake-review` 0.10.0 (decided
+2026-12-20): the report is the intake review's key product, so the page leads with
+what a maintainer must see at a glance, in plain words, and keeps the pictures for
+what they show best. It was diagrams and labels only; the pull request's kind, a
+summary sentence, the evidence of the open items and the answers in a table now
+have their place. `pr-review`'s page is unchanged.* Collapsible `<details>`, tables and
+short paragraphs; no id without its meaning (a question is named by what it asks).
 
-1. **Header strip:** the pull request's number and title on one line, the head and
-   base short SHAs (links to the commits) and a link to the appendix.
-2. **Verdict and scope tiles.** N1's conclusion as a large coloured tile
-   (necessary green, questionable amber, unnecessary red, needs author grey), a
-   **principle grid** (one small tile for each principle id the change touches,
-   coloured preserves green, breaks red, not applicable grey, pending grey; the
-   tooltip is the one-line explanation, [intake review §5.6.1](design-pr-intake-review.md#561-project-design-principles)); the
-   **scope bar**, one horizontal stacked bar of the lines added split into
-   production code, tests, docs and generated or other files, with the counts as
-   labels (the lines deleted are a thin second bar), counted by plugin code from
-   the file list (a generated file is one the profile's `questions.excludeRoots` or
-   its generated globs name; docs are `docs/**` and `*.md`; tests are the files the
-   plugin's own rule classifies as tests, `_test.go`, `*.test.ts`, `*.spec.ts`,
-   and any file in a `test`, `tests` or `__tests__` directory; production code is
-   the rest); and counts tiles for files, commits and checks.
-3. **Changes:** one card for each high-level change the claim check left (`W1`…, the
+1. **Header strip:** the pull request's number and title, the head and base short
+   SHAs (links to the commits) and a link to the appendix.
+2. **Summary box.** Tiles: the **kind** of change (`New feature`, `Bug fix`, or `Feature or
+   fix` when its labels do not say, [intake review §5.1.1](design-pr-intake-review.md#511-the-question-set-depends-on-the-kind-of-change)),
+   **Is it needed?** (N1: needed green, questionable amber, not needed red, unclear
+   grey), for a fix or an unsure kind **Is the bug real?** (reproduced green,
+   not reproduced red, not run amber) and **By design?** (a design decision or a compromise red, no green), the
+   **open items for the author** (a link to them), the size (files, lines added
+   and deleted) and the GitHub checks (passed of all, and how many failed). Under the
+   tiles, **What it does**, the first three sentences of the reporter's overview, and **Why**,
+   the purpose with whether the author stated it. A tile's tooltip is the sentence behind
+   it. The scope bar and the principle grid moved to the appendix's Necessity part.
+2a. **Open items for the author**, each a `<details>` open: the question named by what it asks,
+   the kind of item as a badge, what is asked of the author in one sentence, what the review found
+   (the answer, cut at 700 characters, whole in a fold), the **evidence** (for a reproduction:
+   the command run on the base, what it printed, the test case folded; for a design decision: the quoted
+   statement; the citations as links with their quotes) and a link to the whole answer. No open item:
+   one green line saying so.
+2b. **Bug check**, for a fix or an unsure kind, for the bug questions that left no open item: the answer
+   and the same evidence, so a clean pass shows its reproduction.
+3. **What changed:** one card for each high-level change the claim check left (`W1`…, the
    `whatsNew` entries, in both modes; the report's `R` items are not cards). A card
    has, in this order:
    - its id and **title** (the reporter's, "area, what was done, how the mechanism
@@ -1436,7 +1443,7 @@ appendix.
    A feature no change names keeps its own diagram after the cards, captioned with
    its name, as before. A report whose claim check left no change has no card, and
    shows the diagrams alone.
-4. **Risk map:** an SVG treemap of the areas (the areas of a large report; the
+4. **Risk by area** (folded under a heading, open on click): an SVG treemap of the areas (the areas of a large report; the
    report's sections otherwise), laid out by a squarified treemap implemented in
    plugin code (deterministic, no dependency). Each rectangle is sized by the lines
    changed in the area and coloured by what the briefing's `check` lists cite in its
@@ -1452,14 +1459,9 @@ appendix.
    its text and its cites as GitHub links, and the live review findings in its
    files as chips that link to the appendix; the area's rectangle links to its card
    (`#area-<id>`, highlighted with `:target`, no script).
-5. **Question status grid:** one tile for each question, N1 first, then grouped by
-   the high-level change the questions are about (`W1`…, or the report items that stand
-   in when the claim check kept no capability), coloured answered green, partially answered amber, needs author
-   red, unanswered grey, labelled with the question id and a type abbreviation
-   (NEC, WHY, HAS, ETC for `necessity`, `purpose`, `existing-feature` and `other`). The tooltip is the question in one line,
-   and each tile links to its answer in the appendix (`#q-<id>`). A legend gives
-   the counts. Pending (the Questions and Answers stages follow) at the Report
-   stage.
+5. **Questions and answers:** one table, one row for each question, N1 first: the question named by what it asks ("Is this change needed?", "Is the bug real?",
+   "Why: <change>", "Does the codebase already have: <change>"), its result as a coloured badge, the answer in brief (its first two sentences, 220 characters)
+   and a link to the whole answer (`#q-<id>`). The cards' links of one cite are shown once (a cite already a core file's chip is not repeated).
 6. **Review**, when the review layer ran ([§8](#8-the-review-layer)): the findings as
    a grid of tiles by aspect and final priority ([§8.4](#84-draft)) with counts, coloured by state
    (disputed when its verifier did not settle it, unproven when it is a
@@ -1467,12 +1469,11 @@ appendix.
    serious state, and dismissed findings are not shown), each linking to its
    finding in the appendix (`#f-<id>`).
 
-It holds no change item, no table, no list and no Q&A text, and no prose beyond the
-change cards' title and sentence. The text that used to
-be the briefing (the purpose, what is new with its `W` ids, titles, sentences, core and synced-along files, the scope table, the
-verdict panel, the data flow with its stages and cites, the five check lists, the
-hotspots, the areas with the dive-in command, the open questions) is the first part
-of the appendix, in the same words.
+The appendix repeats all of it in full: the open items' whole answers and evidence, the
+bug questions' `finding` under their question, the scope table and the verdict panel, the data flow with its stages and cites, the five check lists, the
+hotspots, the areas with the dive-in command and the open questions.
+`qa.json` carries the kind (`kind`, `kindWhy`), and the first lines of `review.md` say it
+(`Kind of change`, `Is it needed`, `Is the bug real`, `Design decision or compromise`).
 
 **`review-appendix.html`, in this order:** the briefing in text (see above);
 the **Summary** (the reporter's
@@ -3495,6 +3496,7 @@ graph over time.
 - **1.3.6:** the review kit change of pr-design-review 0.7.0: the profile key `kind` (`prkind.ts`), accepted by both graphs; pr-review's behavior is unchanged.
 - **1.3.7:** the review kit change of pr-intake-review 0.8.0: the graph `pr-design-review` is renamed `pr-intake-review` and the stage label `gl:design-review` `gl:intake-review`; pr-review's behavior is unchanged.
 - **1.3.8:** the review kit change of pr-intake-review 0.9.0: the profile key `comments.reportPages` and the publication plan (`reportpages.ts`), checked by both graphs and read by pr-intake-review only (§6.11.1).
+- **1.3.9:** the review kit change of pr-intake-review 0.10.0: the reporter's precision paragraph (`BRIEFING_PROMPT`): every sentence says only what the diff shows and names it exactly, the overview's first sentence says what the change does in one plain sentence, a what's-new bullet starts with a verb, no hedging; it is the same prompt for pr-review's reporter.
 
 **Where 1.0 differs from its design.** The split design (now
 [a pointer](design-pr-review-split.md)) planned a Checks stage when the profile has

@@ -1,6 +1,6 @@
 {
   "graphId": "issue-fix",
-  "version": "0.37.6",
+  "version": "0.37.7",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -23,10 +23,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "5cf34c20829a8ac9796ac2becac8fae3d6df972d75748682c69c302abec35011",
+    "sourceTree": "63f480931165f0d6d905ffe255d0cc810e7a8b3c1b87c468563831d7a78a3427",
     "packageLock": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
     "files": {
-      "package.json": "e325ffc908db88ed930bff0cb446291af4306f11a2abe022d25b8908ffbc651f",
+      "package.json": "25c0f18238f0a1ec36a499249d75081caa0306c98596c117dcf718e1f44aaa87",
       "package-lock.json": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
       "tsconfig.json": "3bafb75902b6084b621c996ae838dbfb87088cf095ce411be9809ce79bf3916b",
       "profiles/banyandb-ql.json": "04adc2de673a92724269946a40c78c4c4f3df068ef47a8e939ae88ed8e49bdde",
@@ -49,7 +49,7 @@
       "src/findings.ts": "0bd07bb30c8804495e46e2202f5e0d612d98b46a8a4eb4ae9f6216c2f28b91bf",
       "src/fit-assignment.ts": "3dbc253bcc3bda74ad143329e29aabab3e52fa4b7d583bb2cd0792d840c276c7",
       "src/format.ts": "8a8c0ad43536e36912dc9d458cc4788d60464a6953fdf5f00128ebc231a2e496",
-      "src/graph.ts": "bcf808ea13ed95ca89530e602c49a66b553e9b3be90c36e77dd109813f3f8a52",
+      "src/graph.ts": "b3e6a48dbf0198e076ffcf2862b1f8096cbdef4f5a59485b9f6e1fdd304bb02e",
       "src/index.ts": "a692b798860b827eb20584c39081e990016bcae19b24ae23f7e65e8095664582",
       "src/integrate.ts": "3c49d0177f998616f2d8ec796a2eb83ce5de731182afc11e24cad2e168d87a43",
       "src/issues.ts": "719afea3420dc0e3cc8e24fb37d4b9ec8fcd1fef65a26f8becb6cd205b8ffc00",
@@ -60,7 +60,7 @@
       "src/kit/attempt.ts": "67c02d810e3e3b262aa7c0f38f89929720ced00dcbdb0beed78817fa324f040d",
       "src/kit/basetree.ts": "09f12dd8efb9acd20a48a62ae029f8c05b676c4eaa77bdfdabe18f283b425450",
       "src/kit/bounds.ts": "22951122d81178bbb988d2f45837e0f0408a11100aa7fa66273ff19a48e77abb",
-      "src/kit/briefing.ts": "50628794c7cf1a33975036ada92e80f76f99516f2f02ea1a4b8601ea22534d5f",
+      "src/kit/briefing.ts": "5f57ec24884a387634c74f432a0d0c46256e6011ae3ab4ddd1d217d852119997",
       "src/kit/cards.ts": "bd6c9eb38c9542d30ea6bfcc45985750316ec9c00cc62e65a4d5419cbe1921e3",
       "src/kit/changelog.ts": "92ebbc6358682cffc8e6c512e5d795d39d2b71e79a1d154bc04346cc09f8e902",
       "src/kit/cites.ts": "aac861a7321fb094c1e6a199b1c53c34dddb98df29bc2e9812ca4d4ad6f28725",
