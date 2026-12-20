@@ -1,6 +1,6 @@
 {
   "graphId": "issue-fix",
-  "version": "0.37.1",
+  "version": "0.37.3",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -23,7 +23,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "3cbd8ebad18f383a31064982e32ecf26ec224add8430029e0a111bd8d8f0aafb",
+    "sourceTree": "931ccd4e6c8ae149d1d90c0153e6eabb9ed02ce754f2e91b70e65711b59c2dac",
     "packageLock": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
     "files": {
       "package.json": "94e1996323f2072b5b26b4ab2fbcd47f458276b1f917466532212d6ea81b0b47",
@@ -49,7 +49,7 @@
       "src/findings.ts": "0bd07bb30c8804495e46e2202f5e0d612d98b46a8a4eb4ae9f6216c2f28b91bf",
       "src/fit-assignment.ts": "3dbc253bcc3bda74ad143329e29aabab3e52fa4b7d583bb2cd0792d840c276c7",
       "src/format.ts": "8a8c0ad43536e36912dc9d458cc4788d60464a6953fdf5f00128ebc231a2e496",
-      "src/graph.ts": "07714b3bfa32f4fc324d719ec82fac95db1794dd41d2684936ce7c86e32ab3aa",
+      "src/graph.ts": "21a65dee15f58dec0bf5de682f187fa892303573bd69727315cd180abf6cdbba",
       "src/index.ts": "a692b798860b827eb20584c39081e990016bcae19b24ae23f7e65e8095664582",
       "src/integrate.ts": "3c49d0177f998616f2d8ec796a2eb83ce5de731182afc11e24cad2e168d87a43",
       "src/issues.ts": "719afea3420dc0e3cc8e24fb37d4b9ec8fcd1fef65a26f8becb6cd205b8ffc00",
