@@ -1502,7 +1502,7 @@ plain-text copy of both for agents and `graphloom session open`".
 ### 6.11.1 Publishing the report
 
 `review.html` is a file in the run's worktree, which the people the review is for cannot open.
-With the profile's `comments.reportPages` the design review's Publish stage puts it, and its
+With the profile's `comments.reportPages` the intake review's Publish stage puts it, and its
 appendix, on a GitHub Pages site and links it from the review it posts. It is off unless the
 profile asks.
 
