@@ -190,6 +190,15 @@
       "codex"
     ]
   },
+  "loop": {
+    "author": "hanahmily",
+    "documents": [
+      "docs/design/**"
+    ]
+  },
+  "stageLabels": {
+    "transition": false
+  },
   "limits": {
     "maxFiles": 150,
     "maxPatchBytes": 1048576,

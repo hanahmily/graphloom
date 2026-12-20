@@ -65,6 +65,7 @@ const manifest = {
   version: GRAPH_VERSION,
   sdkProtocol: 1,
   taskConfig: pkg.graphloom.taskConfig,
+  loop: pkg.graphloom.loop,
   entryPoints: {
     createGraph: "./dist/index.js",
     // docs/design-graph-rehearsal.md §4.4: declared only when the plugin ships one.

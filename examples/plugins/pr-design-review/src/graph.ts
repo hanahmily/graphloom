@@ -17,6 +17,7 @@ import {
   MAX_EXECUTOR_INPUT_BYTES,
   observe,
   stop,
+  refreshBase,
   supervise,
   validate,
   type AgentRoleDeclaration,
@@ -33,6 +34,8 @@ import {
   type ValidatorBinding,
 } from "@graphloom/sdk";
 import { attemptEvidence, noteAttempt, readAttempts } from "./kit/attempt.js";
+import { loopFetch } from "./kit/loopfetch.js";
+import { STAGE_AWAITING_AUTHOR, STAGE_LABELS, STAGE_NEEDS_MAINTAINER, STAGE_CODE_REVIEW, TRANSITION_STAGE_LABEL, transitionJob, transitionState } from "./kit/stagelabels.js";
 import { commandJobProblem, fitJob } from "./kit/bounds.js";
 import { analyze, reportFlowOf, type Analysis } from "./kit/analysis.js";
 import { checkoutCommand, GIT_ENV, GUARD_REFUSED, guardCommand, headTreeCommand, ledgerReadCommand, pinnedBase, reviewDirCommand } from "./kit/commands.js";
@@ -100,7 +103,7 @@ import { round1Computed, round1Json, recordedRound1, ROUND1_DIR, ROUND1_RECORD_I
 import { incrementalReads } from "./incremental.js";
 import { registryFromEvidence } from "./prior.js";
 import { authorReplies } from "./replies.js";
-import { createInput, publishFlow, publishPlan } from "./publish.js";
+import { createInput, publishFlow, publishPlan, type ReviewPlan } from "./publish.js";
 import { prepareTask } from "./prepare.js";
 import { diagramsOf, outputsOf, validatorById, writtenHtmlProblems } from "./validators.js";
 import { ANSWER_CHECK_REFERENCES, ANSWER_CHECK_SCHEMA, ANSWER_CHECK_SCHEMA_NAME, ANSWERS_REFERENCES, ANSWERS_REVISION_SCHEMA_NAME, ANSWERS_SCHEMA, ANSWERS_SCHEMA_NAME, answersFlow } from "./answers.js";
@@ -392,15 +395,35 @@ function fetch(ctx: Context, view: RunView): GraphDecision {
       return stop({ reason: "incompatible task", blocker: `the pull request touches .graphloom/, which holds this graph's own files and which a pull request may not change: ${outputTail(guard.run.command, 300).replace(/\s+/g, " ")}`, evidenceRefs: [guard.run.record.ref], retryable: false }, "stop: the pull request touches .graphloom/");
     }
   }
+  // A loop starts the run with no fetched head and at the default branch's head (design-pr-triage-loop §2): the guard says which, and Fetch does what `task new` would have.
+  let again = false;
+  if (guard.failed && !guard.retry && guard.run !== undefined && guard.run.command.exitCode !== GUARD_REFUSED) {
+    const lf = loopFetch(view.evidence, pr, guard.run);
+    switch (lf.state) {
+      case "refresh":
+        return withPrivate(refreshBase({ stageId: FETCH_STAGE, ref: lf.ref, rebase: false }, lf.why));
+      case "align":
+        return withPrivate(dispatch({ stageId: FETCH_STAGE, kind: "command", purpose: "work", writeScope: ["."], instruction: "Move HEAD to the pull request's merge base (no file changes, no hook)", input: { commands: [lf.command], env: { ...GIT_ENV } } }, lf.why));
+      case "superseded":
+        return withPrivate(stop({ reason: "complete", blocker: `design review superseded: ${lf.reason}; nothing was reviewed or posted`, evidenceRefs: lf.refs.slice(-3), retryable: false }, "end: the pull request moved on before its review began"));
+      case "failed":
+        return supervise({ reason: lf.reason, evidenceRefs: lf.refs.slice(-5) }, "escalate a head that cannot be fetched or aligned");
+      case "again":
+        again = true;
+        break;
+      case "none":
+        break;
+    }
+  }
   const checkout = commandState(view, COMMAND.checkout, checkoutCommand(pr.head));
   const tree = commandState(view, COMMAND.headTree, headTreeCommand(pr.head));
   const dir = commandState(view, COMMAND.reviewDir, reviewDirCommand());
   const checked = [guard, checkout, tree, dir];
-  const failed = checked.find((c) => c.failed && !c.retry);
+  const failed = checked.find((c) => c.failed && !c.retry && !(again && c === guard));
   if (failed?.run !== undefined) {
     return supervise({ reason: `the checkout of the head failed: ${describeCommand(failed.run.command)}: ${outputTail(failed.run.command)}`, evidenceRefs: [failed.run.record.ref] }, "escalate a failed checkout");
   }
-  if (checked.some((c) => c.run === undefined || c.retry)) {
+  if (again || checked.some((c) => c.run === undefined || c.retry)) {
     // One writer job with fixed argv: the only job of the run that changes the worktree's tracked files (design §4).
     const job: JobSpec = {
       stageId: FETCH_STAGE,
@@ -1171,7 +1194,39 @@ function publishStage(ctx: Context, view: RunView): GraphDecision {
       }
       return withPrivate(dispatch(commandJob(PUBLISH_STAGE, "Record this head's outcome in the ledger's design section by compare-and-swap (no repository code runs)", { commands: [flow.command], env: { ...GIT_ENV } }), flow.posted !== undefined ? `record review ${flow.posted.reviewId} and its comments' ids in the ledger` : "record this head as clean in the ledger: nothing is posted"));
     }
-    case "done":
+    case "done": {
+      // The loop's stage-label transition (design-pr-triage-loop §6): only once the review is on the pull request and recorded, never on a run that did not finish.
+      const move = profile.stageLabels.transition ? stageTransition(ctx, view, p.plan) : undefined;
+      if (move !== undefined) return move;
       return validateStage(ctx, view, PUBLISH_STAGE);
+    }
   }
+}
+
+/** The stage label a finished design review moves the pull request to (design-pr-triage-loop §6): clean, ready for the PR review; N1 open, the maintainer's; else the author's. */
+export function designTarget(plan: Pick<ReviewPlan, "open" | "items" | "priors">): string {
+  if (plan.open === 0) return STAGE_CODE_REVIEW;
+  const n1 = plan.items.some((i) => i.id === "N1") || plan.priors.some((l) => l.id === "N1" && l.status === "open");
+  return n1 ? STAGE_NEEDS_MAINTAINER : STAGE_AWAITING_AUTHOR;
+}
+
+/** The pull request's stage label as the run read it: the one `gl:` label, or none. */
+function currentStage(evidence: RunView["evidence"], pr: PullRequest, profile: Profile): string {
+  const a = analyze(evidence, profile, pr);
+  const labels = a.state === "ready" ? a.analysis.snapshot.pull.labels : [];
+  return labels.map((l) => l.toLowerCase()).find((l) => STAGE_LABELS.includes(l)) ?? "";
+}
+
+/** The write that moves the stage label, once, or `undefined` when it is settled and the stage may be validated. */
+function stageTransition(ctx: Context, view: RunView, plan: ReviewPlan): GraphDecision | undefined {
+  const { pr } = ctx;
+  const state = transitionState(view.evidence, PUBLISH_STAGE);
+  if (state.state === "moved" || state.state === "stale" || state.state === "changed") return undefined;
+  if (state.state === "failed") return supervise({ reason: state.reason, evidenceRefs: state.refs }, "escalate a stage label that cannot be moved");
+  if (view.executors?.find((e) => e.id === TRANSITION_STAGE_LABEL.id)?.effectGranted === false) {
+    return stop({ reason: POSTING_NOT_ENABLED, blocker: `the review is recorded, but the profile's stageLabels.transition asks the run to move the pull request's stage label and the runner does not grant the write (set the runner config's github.writeTokenEnv and resume)`, retryable: false }, "stop: the stage label's write is not granted");
+  }
+  const to = designTarget(plan);
+  const from = currentStage(view.evidence, pr, ctx.profile);
+  return withPrivate(dispatch(transitionJob(PUBLISH_STAGE, pr, "design", from, to), `move the stage label to ${to}: ${plan.open === 0 ? "nothing is open" : `${plan.open} open item${plan.open === 1 ? "" : "s"}`}`));
 }

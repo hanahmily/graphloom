@@ -88,7 +88,12 @@ the head, pin it, prepare the base) the graph's **Fetch node** does itself in a
 loop start, as `pr-maintain`'s Inspect does: it fetches `refs/pull/<N>/head`,
 checks it is still `<head>` (else the run ends `superseded`, a successful no-op),
 pins it under the graph's ref namespace and computes the merge base. That is a
-change in each review graph's Fetch, built in its own stage.
+change in each review graph's Fetch, built in its own stage. Built for the design review
+(0.3.0): the guard reports a missing head (exit 4) or a base that is not the merge base (exit 5);
+Fetch then fetches the ref with a read-only `refresh_base` and moves HEAD to the merge base with a
+soft reset ([design review §3.1](design-pr-design-review.md#31-task)). The hook's profile keys are
+`loop.author`, `loop.includeAuthor` and `loop.documents` (the design documents, never reviewed); it skips
+with a reason a draft, the maintainer's own, a documents-only one and one with more than one stage label.
 
 Limits are conservative at first (`maxLiveRuns: 1`, `maxStartsPerTick: 1`).
 
@@ -574,7 +579,7 @@ follow the repository's gate (the GitHub `test` check, squash).
 | 0b | `pr-maintain` 0.2.0 first slice (#442) | Built. The whole topology of [§4.6](#46-the-graphs-cut), the `holds` switch (default `stop`), deterministic Describe, documents-only, `hold`, `update` with `update-pull-branch`, the loop for other authors and the `list-pull-states` extension. **Deployed**: the `banyandb-prs` loop is live on BanyanDB (30 minutes, bundle 0.3.5), and its holds are visible on the real pull requests (`gl:needs-maintainer` with a hold comment per head and reason) |
 | 0c | `pr-maintain` later slices | Built: the changelog merge and its check (0.3.0, [§4.2](#42-branch-currency-and-changelog-conflicts)) and Approve with the trust policy (0.4.0, [§4.3](#43-approve-the-trust-policy)). Built in 0.5.0: `refresh_base { ref }` and fork integration (a fork's changelog-only conflict). **Not built**: the classifier. To deploy next: accept 0.4.0 on `banyandb-prs` (`loop add --replace`) with `ci.autoApprove` and `ci.trustedWorkflows` in the BanyanDB profile, after the token check on a scratch fork ([§4.7](#47-forks-pushing-and-untrusted-code)) |
 | 1 | Route in `pr-maintain` 0.8.0 (**built**, replaces the Route plugin) | Until the classifier lands, a pull request with no kind label waits (skipped, "waiting for pr-maintain") and the maintainer may label it by hand. The plugin, its hook and loop file, `transition-stage-label`, `list-commit-statuses`. The review loops stay off, so `gl:design-review` and `gl:code-review` only accumulate |
-| 2 | `pr-design-review` | Its hook, its loop-compatible Fetch and request ([§2](#2-the-four-loops)), the transition in its Publish (kit change, vendor, manifests), the stale sweep of [§6](#6-outcome-labels-and-transitions) in triage |
+| 2 | `pr-design-review` 0.3.0 (**built**) | Its hook (`loop.ts`, `loops/banyandb-design-review.json`), its loop-compatible Fetch and request ([§2](#2-the-four-loops); [design review §3.1](design-pr-design-review.md#31-task)), the transition in its Publish (`stageLabels.transition`, kit `stagelabels.ts`; vendored, manifests regenerated). **Not built:** the stale sweep of [§6](#6-outcome-labels-and-transitions) in triage |
 | 3 | `pr-review` | The same for `pr-review` (the kit's transition step is shared; edit the kit, run the vendor scripts and regenerate manifests, the drift tests check it) |
 | 4 | Re-review | The timeline extension, the round marker, the re-request trigger in triage's hook, the no-new-item contract in both review graphs |
 
