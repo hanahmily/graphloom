@@ -162,6 +162,17 @@ describe("Describe from deterministic sources", () => {
     expect(describing([...base, ...files(many)], p, withChangelog)).toMatchObject({ kind: "done", route: "hold", hold: { id: "conflict" } });
   });
 
+  it("a documents-only pull request the maintainer approved on its head goes on to Approve (or Update when behind), like any other; an unapproved one ends here", () => {
+    const docsFiles = files(["docs/design/a.md"]);
+    const tail = [...job("graphloom.github/add-labels", "describe", { outcome: "updated" })];
+    const reviewed = (commit: string) => [...job("graphloom.github/list-labels", "describe", { items: REPO_LABELS.map((name) => ({ name })), page: { complete: true } }), ...reviewsOf({ user: "maintainer", state: "approved", commitId: commit })];
+    const quiet = pull({ labels: ["documentation"], milestone: { number: 9, title: "1.0.0" }, mergeable: true, mergeableState: "blocked" });
+    expect(describing([...reviewed(HEAD), ...docsFiles, ...tail], quiet, profile)).toMatchObject({ kind: "done", documentsOnly: true, route: "approve" });
+    expect(describing([...reviewed(HEAD), ...docsFiles, ...tail], { ...quiet, mergeableState: "behind" }, profile)).toMatchObject({ kind: "done", documentsOnly: true, route: "update" });
+    expect(describing([...labels(...REPO_LABELS), ...docsFiles, ...tail], quiet, profile)).toMatchObject({ kind: "done", documentsOnly: true, route: "end" });
+    expect(describing([...reviewed("f".repeat(40)), ...docsFiles, ...tail], quiet, profile)).toMatchObject({ kind: "done", documentsOnly: true, route: "end" });
+  });
+
   it("never fails: failed reads and writes are recorded and the node goes on", () => {
     const p = pull({ closes: [] });
     const ev = [

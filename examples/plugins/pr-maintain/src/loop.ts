@@ -185,7 +185,10 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
     const skip = (key: string, reason: string): void => {
       if (skipped.length < MAX_CANDIDATES) skipped.push({ key, reason: reason.length <= REASON_CHARS ? reason : `${reason.slice(0, REASON_CHARS - 3)}...` });
     };
-    if (labels.includes(HOLD_LABEL)) { skip(head, `held for the maintainer (${HOLD_LABEL}): listed again once the label is removed`); continue; }
+    // The maintainer's approval of the head is the answer to a hold: such a pull request is kept current, its CI approved (under
+    // the trust policy, which still holds a protected change) and merged.
+    const approvedHead = p.reviews.some((r) => r.state === "approved" && r.commit === p.headSha && r.user.toLowerCase() === loop.author.toLowerCase());
+    if (labels.includes(HOLD_LABEL) && !approvedHead) { skip(head, `held for the maintainer (${HOLD_LABEL}): listed again once the label is removed or the maintainer approves its head`); continue; }
     // A rename's old path is not in the listing, so a listing with one never calls it documents-only (Describe judges both paths).
     const documentsOnly = documents.length > 0 && p.fileRenames === 0 && p.fileTotal !== null && p.fileTotal > 0 && p.fileTotal <= p.files.length && p.files.every((f) => documents.some((re) => re.test(f)));
     const conflicting = p.mergeable === "conflicting" || p.mergeState === "dirty";
@@ -200,13 +203,13 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
     const reasons = [
       ...(mergeReady ? [`approved by ${loop.author}, clean and every check passed: ready to merge`] : []),
       ...(branchWork ? [conflicting ? "conflicts with its base" : `behind its base and about to merge (${approved ? `approved by ${loop.author}` : REVIEW_PASSED_LABEL})`] : []),
-      ...(p.awaitingApproval && !documentsOnly ? ["runs await approval"] : []),
+      ...(p.awaitingApproval && (!documentsOnly || approved) ? ["runs await approval"] : []),
       ...(lacksKind ? ["no kind label"] : []),
       ...(lacksMilestone ? ["no milestone"] : []),
     ];
     // Routing (§15): a prepared pull request with no stage label (or one waiting on its author) whose CI has settled.
     const stages = labels.filter((l) => (STAGE_LABELS as readonly string[]).includes(l));
-    const routeWork = m.route?.enabled === true && !conflicting && !approved && p.mergeState !== "behind" && !p.awaitingApproval && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR)) && (documentsOnly || !lacksKind);
+    const routeWork = m.route?.enabled === true && !conflicting && !approved && (documentsOnly || (p.mergeState !== "behind" && !p.awaitingApproval)) && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR)) && (documentsOnly || !lacksKind);
     const routeCi = documentsOnly ? "docs" : p.ciState === "success" ? "ok" : p.ciState === "failure" || p.ciState === "error" ? "red" : undefined;
     const routeReady = routeWork && routeCi !== undefined;
     if (routeReady) reasons.push(documentsOnly ? "documents-only, ready to route to the maintainer" : `CI is ${routeCi === "ok" ? "green" : "red"}: ready to route`);
