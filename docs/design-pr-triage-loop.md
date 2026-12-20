@@ -20,7 +20,7 @@ without the maintainer starting a run, each in its own loop on the hub's
 |---|---|
 | [`pr-maintain`](design-pr-maintain.md) | Gets the pull request in good shape: its branch current, its CI approved and running, its kind labels and milestone set ([§4](#4-pr-maintain-the-pull-requests-housekeeping)) |
 | Route (a node of `pr-maintain`) | Decides which review graph runs next, and owns the stage labels ([§5](#5-route-the-handoff-built-as-pr-maintain-15); built as [pr-maintain §15](design-pr-maintain.md#15-route-the-stage-label-of-a-prepared-pull-request-decided-2026-12-18-built-in-080)) |
-| [`pr-design-review`](design-pr-design-review.md) | Round 1 of the review |
+| [`pr-intake-review`](design-pr-intake-review.md) | Round 1 of the review |
 | [`pr-review`](design-pr-review-graph.md) | Round 2 of the review |
 
 `pr-maintain` 0.2.0's first slice is on main (#440, #442), and 0.8.0 adds Route in place of a separate `pr-triage` graph;
@@ -56,7 +56,7 @@ checked with `loop enable --dry-run` and then enabled.
 |---|---|---|
 | `pr-maintain` | `pr-maintain` | open, not a draft, not the maintainer's, and any of: conflicting with its base (behind too, when it is about to merge); CI runs waiting for approval; no kind label; no milestone ([§4.1](#41-which-pull-requests)). Forks are described and approved from the start, integrated only once [§4.7](#47-forks-pushing-and-untrusted-code) lands |
 | (Route) | `pr-maintain` | the same loop as the first row: a prepared pull request, not a draft, with CI settled ([§5](#5-route-the-handoff-built-as-pr-maintain-15), pr-maintain §15.4), carrying no `gl:` label, or `gl:awaiting-author` in an exit state |
-| `pr-design-review` | `pr-design-review` | open, labelled `gl:design-review`, and only that stage label |
+| `pr-intake-review` | `pr-intake-review` | open, labelled `gl:intake-review`, and only that stage label |
 | `pr-review` | `pr-review` | open, labelled `gl:code-review`, and only that stage label |
 
 Each graph needs a `loopCandidates` hook and `"loop": { "protocol": 1, "reads": [...] }`
@@ -72,7 +72,7 @@ labels"` by every hook.
 one), so the four never collide. The hub holds a subject for a live submission
 and for a succeeded one until it is archived (a failed or canceled one releases
 it), so a review key that did not name its stage would let a succeeded triage run
-block the design review of the same head. With the stage in the key, one stage
+block the intake review of the same head. With the stage in the key, one stage
 runs once per head: a retry of the same stage on the same head is the same
 subject (reserved, never run twice), and a new head is a new subject. The
 200-character key limit holds for an owner and repository of up to 100 characters
@@ -81,17 +81,17 @@ together; a longer pair is refused by the hook with a reason.
 **Task requests.** The loop writes the request, with no `prepareTask` plan
 (`taskArgs` reach only `task.request`, design-loop §14.2), so the request names
 the head the hook saw: `Triage <owner>/<repo>#<N> at <head>.`,
-`Design review on <owner>/<repo>#<N> at <head>.` and
+`Intake review on <owner>/<repo>#<N> at <head>.` and
 `Review on <owner>/<repo>#<N> at <head>.` (the forms the review parsers already
 require, with the 40-hex head). What `task new` does for the review graphs (fetch
 the head, pin it, prepare the base) the graph's **Fetch node** does itself in a
 loop start, as `pr-maintain`'s Inspect does: it fetches `refs/pull/<N>/head`,
 checks it is still `<head>` (else the run ends `superseded`, a successful no-op),
 pins it under the graph's ref namespace and computes the merge base. That is a
-change in each review graph's Fetch, built in its own stage. Built for the design review
+change in each review graph's Fetch, built in its own stage. Built for the intake review
 (0.3.0): the guard reports a missing head (exit 4) or a base that is not the merge base (exit 5);
 Fetch then fetches the ref with a read-only `refresh_base` and moves HEAD to the merge base with a
-soft reset ([design review §3.1](design-pr-design-review.md#31-task)). The hook's profile keys are
+soft reset ([intake review §3.1](design-pr-intake-review.md#31-task)). The hook's profile keys are
 `loop.author`, `loop.includeAuthor` and `loop.documents` (the design documents, never reviewed); it skips
 with a reason a draft, the maintainer's own, a documents-only one and one with more than one stage label.
 
@@ -106,17 +106,17 @@ for holds, `pr-maintain`. The graphs create a missing label. (The content labels
 
 | Label | Meaning | Set by | Cleared by |
 |---|---|---|---|
-| `gl:design-review` | Triaged as a new feature: `pr-design-review` runs next | Route | `pr-design-review` when its result is final |
-| `gl:code-review` | `pr-review` runs next | Route (a bug or tiny improvement) or `pr-design-review` (nothing open) | `pr-review` when its result is final |
-| `gl:awaiting-author` | The contributor's turn: open questions or findings, red CI, or a head that changed after a pass | `pr-design-review`, `pr-review`, Route | a re-review request ([§7](#7-re-review)), a recovered CI or a new head ([§5.3](#53-red-ci-and-its-exit)), or the maintainer |
-| `gl:needs-maintainer` | The maintainer's decision: a documents-only pull request, a branch `pr-maintain` cannot bring current, protected paths or an untrusted CI configuration, an open N1 (is the change necessary), or three re-review rounds without convergence. No loop lists it | `pr-maintain`, Route, `pr-design-review`, a re-review | the maintainer |
+| `gl:intake-review` | Triaged as a new feature: `pr-intake-review` runs next | Route | `pr-intake-review` when its result is final |
+| `gl:code-review` | `pr-review` runs next | Route (a bug or tiny improvement) or `pr-intake-review` (nothing open) | `pr-review` when its result is final |
+| `gl:awaiting-author` | The contributor's turn: open questions or findings, red CI, or a head that changed after a pass | `pr-intake-review`, `pr-review`, Route | a re-review request ([§7](#7-re-review)), a recovered CI or a new head ([§5.3](#53-red-ci-and-its-exit)), or the maintainer |
+| `gl:needs-maintainer` | The maintainer's decision: a documents-only pull request, a branch `pr-maintain` cannot bring current, protected paths or an untrusted CI configuration, an open N1 (is the change necessary), or three re-review rounds without convergence. No loop lists it | `pr-maintain`, Route, `pr-intake-review`, a re-review | the maintainer |
 | `gl:review-passed` | `pr-review` found nothing open: only the maintainer's merge decision is left | `pr-review` | the maintainer, or [§6](#6-outcome-labels-and-transitions) when the head changes |
 
 The picture is [pr-triage-label-states.drawio](pr-triage-label-states.drawio).
 
 ```
- opened ─ pr-maintain (branch current, CI approved, kind labels, milestone) ─ Route ───┬─ feature ───▶ gl:design-review
-                                                                                          │      └─ pr-design-review ─┬─ clean ───────────▶ gl:code-review
+ opened ─ pr-maintain (branch current, CI approved, kind labels, milestone) ─ Route ───┬─ feature ───▶ gl:intake-review
+                                                                                          │      └─ pr-intake-review ─┬─ clean ───────────▶ gl:code-review
                                                                                           │                           ├─ open questions ──▶ gl:awaiting-author
                                                                                           │                           └─ N1 open ─────────▶ gl:needs-maintainer
                                                                                           ├─ bug / tiny ─▶ gl:code-review ─ pr-review ─┬─ clean ──▶ gl:review-passed
@@ -263,7 +263,7 @@ request's file list, which the GitHub files read gives for a fork without any fe
   reason. A new package, public API, CLI flag, wire or storage format, or a new
   capability is a feature; a regression fix, a behaviour correction, a test, a
   refactor, a docs or dependency change is a fix. An unclear answer is `feature`
-  (design review is the cautious path). It never sees the repository's tokens or
+  (intake review is the cautious path). It never sees the repository's tokens or
   the review ledger, its output is bounded by a result contract checked by plugin
   code, and it only picks labels.
   Built in pr-maintain 0.6.0 as `design-pr-maintain.md` §13.11: it picks one of the
@@ -432,7 +432,7 @@ required check that has not been created yet. The profile's `ci` section says:
 | Node | Does | Outcome |
 |---|---|---|
 | Inspect | Reads the pull request (`get-pull`: head, base, `mergeable_state`, author, head repository), its files, its labels and its CI. Ends `skipped` (a successful no-op; the key stays reserved) when the head is no longer the request's (`superseded`), the author is the maintainer, or the pull request is a draft or closed | continue, or `skipped` |
-| Route | Documents-only: transition to `gl:needs-maintainer`. Red CI: transition to `gl:awaiting-author` with a hold marker. Green: read the kind label and transition to `gl:design-review` (a feature label) or `gl:code-review` (a fix label); both present: feature wins | the transition |
+| Route | Documents-only: transition to `gl:needs-maintainer`. Red CI: transition to `gl:awaiting-author` with a hold marker. Green: read the kind label and transition to `gl:intake-review` (a feature label) or `gl:code-review` (a fix label); both present: feature wins | the transition |
 
 Triage can set `gl:awaiting-author` before any review has run, so the re-review path
 of [§7](#7-re-review) (which needs a previous review) does not apply. The hold records itself:
@@ -445,7 +445,7 @@ is now green (a rerun passed); the next Route replaces the label in one transiti
 
 ## 6. Outcome labels and transitions
 
-- **`pr-design-review`** after its result is final: `gl:code-review` when every
+- **`pr-intake-review`** after its result is final: `gl:code-review` when every
   question passed and no item is open (it posts nothing); `gl:needs-maintainer`
   when N1 (is the change necessary) is open, since that is a project decision;
   else `gl:awaiting-author`, since its open items are questions in the one
@@ -481,7 +481,7 @@ hook lists a pull request labelled `gl:review-passed` whose head differs from th
 head named in the latest review marker, and moves it to `gl:awaiting-author` with one
 comment ("the head changed after the review of <sha>: re-request review to run
 again"). No review runs on a push alone, as agreed ([§7](#7-re-review)); the label
-simply stops claiming what it no longer knows. The stage labels `gl:design-review`
+simply stops claiming what it no longer knows. The stage labels `gl:intake-review`
 and `gl:code-review` need no sweep: a loop consumes them under a key that names
 the head.
 
@@ -493,7 +493,7 @@ open items. When the author has fixed what a review raised, they use GitHub's
 
 **State comes from GitHub, not from the ledger.** The ledger is a local Git ref a
 confined hook cannot read. Each graph's posted review already carries a marker
-(`<!-- graphloom-review: <head> <nonce> -->`, `<!-- graphloom-design-review: … -->`)
+(`<!-- graphloom-review: <head> <nonce> -->`, `<!-- graphloom-intake-review: … -->`)
 in a review by the viewer, which names the graph and the reviewed head. The kit adds
 a second marker line, `<!-- graphloom-round: <N> items: <digest> -->`, so the round
 and the open item set are readable the same way. The hook reads the latest such
@@ -578,8 +578,8 @@ follow the repository's gate (the GitHub `test` check, squash).
 | 0 | `pr-maintain` 0.1.0 (#440) | Built and installed |
 | 0b | `pr-maintain` 0.2.0 first slice (#442) | Built. The whole topology of [§4.6](#46-the-graphs-cut), the `holds` switch (default `stop`), deterministic Describe, documents-only, `hold`, `update` with `update-pull-branch`, the loop for other authors and the `list-pull-states` extension. **Deployed**: the `banyandb-prs` loop is live on BanyanDB (30 minutes, bundle 0.3.5), and its holds are visible on the real pull requests (`gl:needs-maintainer` with a hold comment per head and reason) |
 | 0c | `pr-maintain` later slices | Built: the changelog merge and its check (0.3.0, [§4.2](#42-branch-currency-and-changelog-conflicts)) and Approve with the trust policy (0.4.0, [§4.3](#43-approve-the-trust-policy)). Built in 0.5.0: `refresh_base { ref }` and fork integration (a fork's changelog-only conflict). **Not built**: the classifier. To deploy next: accept 0.4.0 on `banyandb-prs` (`loop add --replace`) with `ci.autoApprove` and `ci.trustedWorkflows` in the BanyanDB profile, after the token check on a scratch fork ([§4.7](#47-forks-pushing-and-untrusted-code)) |
-| 1 | Route in `pr-maintain` 0.8.0 (**built**, replaces the Route plugin) | Until the classifier lands, a pull request with no kind label waits (skipped, "waiting for pr-maintain") and the maintainer may label it by hand. The plugin, its hook and loop file, `transition-stage-label`, `list-commit-statuses`. The review loops stay off, so `gl:design-review` and `gl:code-review` only accumulate |
-| 2 | `pr-design-review` 0.3.0 (**built**) | Its hook (`loop.ts`, `loops/banyandb-design-review.json`), its loop-compatible Fetch and request ([§2](#2-the-four-loops); [design review §3.1](design-pr-design-review.md#31-task)), the transition in its Publish (`stageLabels.transition`, kit `stagelabels.ts`; vendored, manifests regenerated). **Not built:** the stale sweep of [§6](#6-outcome-labels-and-transitions) in triage |
+| 1 | Route in `pr-maintain` 0.8.0 (**built**, replaces the Route plugin) | Until the classifier lands, a pull request with no kind label waits (skipped, "waiting for pr-maintain") and the maintainer may label it by hand. The plugin, its hook and loop file, `transition-stage-label`, `list-commit-statuses`. The review loops stay off, so `gl:intake-review` and `gl:code-review` only accumulate |
+| 2 | `pr-intake-review` 0.3.0 (**built**) | Its hook (`loop.ts`, `loops/banyandb-intake-review.json`), its loop-compatible Fetch and request ([§2](#2-the-four-loops); [intake review §3.1](design-pr-intake-review.md#31-task)), the transition in its Publish (`stageLabels.transition`, kit `stagelabels.ts`; vendored, manifests regenerated). **Not built:** the stale sweep of [§6](#6-outcome-labels-and-transitions) in triage |
 | 3 | `pr-review` | The same for `pr-review` (the kit's transition step is shared; edit the kit, run the vendor scripts and regenerate manifests, the drift tests check it) |
 | 4 | Re-review | The timeline extension, the round marker, the re-request trigger in triage's hook, the no-new-item contract in both review graphs |
 

@@ -96,14 +96,14 @@ export const SUITE = "graphloom check and rehearse on pr-review with the BanyanD
 
 /**
  * The context source each context scenario's rule picks (design-pr-review-split §4.2): the prelude (no ledger), the
- * design review of this head, of an earlier head with a usable delta, of an earlier head whose delta is not usable
+ * intake review of this head, of an earlier head with a usable delta, of an earlier head whose delta is not usable
  * (back to the prelude), and no report (--no-report).
  */
 export const CONTEXTS: Record<string, { source: string; reporter: boolean; request?: "no-report" }> = {
   prelude: { source: "prelude", reporter: true },
-  "design-review": { source: "design-review", reporter: false },
-  "design-review-earlier-head": { source: "design-review", reporter: false },
-  "design-review-unusable-delta": { source: "prelude", reporter: true },
+  "intake-review": { source: "intake-review", reporter: false },
+  "intake-review-earlier-head": { source: "intake-review", reporter: false },
+  "intake-review-unusable-delta": { source: "prelude", reporter: true },
   "no-report": { source: "none", reporter: false, request: "no-report" },
 };
 

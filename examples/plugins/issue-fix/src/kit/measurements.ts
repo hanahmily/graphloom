@@ -639,7 +639,7 @@ export function measurementState(
     ...overflowed.map((p) => ({ path: p, reason: `the static tool's output for ${p} did not fit one command report` })),
     ...unfit.map((p) => ({ path: p, reason: "its changed lines are too many to pass to the static tool in one command" })),
   ];
-  // A static-only graph (the design review, design-pr-review-split §3.4) records complexity and nesting alone: no coverage, CRAP or mutation, and no not-run reason for them.
+  // A static-only graph (the intake review, design-pr-review-split §3.4) records complexity and nesting alone: no coverage, CRAP or mutation, and no not-run reason for them.
   if (profile.metrics.staticOnly === true) return { state: "ready", records: measured, refs, excluded, coverage: { enabled: false, runs: [] } };
   const cov = coverageState({ evidence, records: measured, index, files: measuredFiles, profile, afterRef: anchor });
   switch (cov.state) {

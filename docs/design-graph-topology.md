@@ -70,7 +70,7 @@ What the shipped plugins rely on, which the engine must keep:
 | Reliance | Where |
 |---|---|
 | The graph reenters an earlier stage although the list declares no way back: hello Review → Write, release Review → Changelog, issue-fix Review → Fix (after a failed review and after failed final checks) | `examples/plugins/hello/src/graph.ts:325`, `release/src/graph.ts:212`, `issue-fix/src/graph.ts:732`, `810` |
-| Stage selection is "the first listed stage that is incomplete or open", so after a reentry of an early stage the graph may next act for a stage several places ahead whose receipts are still valid | `issue-fix/src/graph.ts:332-338`, `pr-review/src/graph.ts:312`, `pr-design-review/src/graph.ts:307` |
+| Stage selection is "the first listed stage that is incomplete or open", so after a reentry of an early stage the graph may next act for a stage several places ahead whose receipts are still valid | `issue-fix/src/graph.ts:332-338`, `pr-review/src/graph.ts:312`, `pr-intake-review/src/graph.ts:307` |
 | `view.current` is read: the review kit notes each stage's attempt from it, and issue-fix keys its private state on `current.attempt` | `review-kit/src/attempt.ts:39`, `issue-fix/src/graph.ts:1395-1403` |
 | No shipped plugin reenters a stage ahead of the one it is in | the four `reenter` calls above |
 
@@ -188,7 +188,7 @@ Two cases differ, and no shipped plugin reaches either:
   identity as before but no longer moves `current` to that node (§7.1).
 
 No plugin change ships with the engine. hello, release, pr-review,
-pr-design-review and issue-fix 0.16 run unchanged.
+pr-intake-review and issue-fix 0.16 run unchanged.
 
 ## 4. Traversal
 
@@ -336,7 +336,7 @@ This is the case of a reentry that kept the candidate's identity: the reentered
 node's validation is refused as already accepted and clears its open attempt
 (§4.2), the later nodes still hold valid receipts but left the
 live path with the reentry, and a graph that selects "the first incomplete
-stage" (`pr-review/src/graph.ts:312-314`, `pr-design-review/src/graph.ts:307`)
+stage" (`pr-review/src/graph.ts:312-314`, `pr-intake-review/src/graph.ts:307`)
 finds none and stops `complete`, as it does today. Then the stop makes the run
 `succeeded` when:
 
@@ -822,7 +822,7 @@ run a topology as a list. The bundle's manifest therefore states its level:
 
 ### 11.2 Existing plugins
 
-hello, release, pr-review, pr-design-review and issue-fix 0.16 declare no
+hello, release, pr-review, pr-intake-review and issue-fix 0.16 declare no
 edges, keep their `sdkProtocol: 1` manifests, and run on the engine as implicit
 chains (§3.3). They need no source change, rebuild or manifest regeneration. A
 plugin opts into a declared topology by declaring `edges` and writing

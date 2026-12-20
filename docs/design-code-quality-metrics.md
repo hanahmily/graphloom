@@ -14,7 +14,7 @@ Graphs differ only in what they do with a measurement:
 
 | Graph | Use |
 |---|---|
-| [pr-design-review](design-pr-design-review.md) | Complexity and nesting only, as facts in the change report's Measurements section. Never a question or a rejection |
+| [pr-intake-review](design-pr-intake-review.md) | Complexity and nesting only, as facts in the change report's Measurements section. Never a question or a rejection |
 | [pr-review](design-pr-review-graph.md) | Facts in the change report's Measurements section, and deterministic leads for its maintainability reviewer ([§7.3](design-pr-review-graph.md#73-leads)). Never a rejection |
 | [issue-fix](design-issue-fix-graph.md) | Gates on the graph's own change, designed in the issue-fix document |
 

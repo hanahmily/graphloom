@@ -1,6 +1,6 @@
 ---
 name: graphloom-run
-description: Start a GraphLoom run. Writes task.yaml (graph, repo, config profile, request), checks it with graphloom check, submits it to the run hub with graphloom hub submit when the hub is reachable (with --subject for an issue) and then listens with graphloom hub wait --submission until it needs the user, else starts graphloom run fully detached (setsid nohup) with an --on-stop hook that writes a marker file, captures the run id from the start line, and listens with graphloom watch. Listening is one blocking command (background in Claude Code, foreground and silently repeated in Codex, Cursor and opencode), never a polling loop. Use when the user wants to run a graph (for example issue-fix on an issue, or pr-design-review or pr-review on a pull request) on a repository; for issues a loop picks, see graphloom-loop.
+description: Start a GraphLoom run. Writes task.yaml (graph, repo, config profile, request), checks it with graphloom check, submits it to the run hub with graphloom hub submit when the hub is reachable (with --subject for an issue) and then listens with graphloom hub wait --submission until it needs the user, else starts graphloom run fully detached (setsid nohup) with an --on-stop hook that writes a marker file, captures the run id from the start line, and listens with graphloom watch. Listening is one blocking command (background in Claude Code, foreground and silently repeated in Codex, Cursor and opencode), never a polling loop. Use when the user wants to run a graph (for example issue-fix on an issue, or pr-intake-review or pr-review on a pull request) on a repository; for issues a loop picks, see graphloom-loop.
 ---
 
 # Start a GraphLoom run
@@ -138,29 +138,29 @@ graphloom task new pr-review apache/skywalking-banyandb#1234 --repo ./skywalking
 A pull request is reviewed by two graphs, each its own run and its own task
 directory. Ask the user which one they want; do not run both unasked.
 
-- **`pr-design-review`** (round 1, the design review): is the change necessary,
+- **`pr-intake-review`** (round 1, the intake review): is the change necessary,
   what is each high-level change for, does the codebase already have it. No
   Docker. Its task goes to `reviews/<repo>-<N>-design/task.yaml`. The graph
   argument `--all-questions` asks every question even when the change is
   judged unnecessary.
 - **`pr-review`** (round 2, the detail review): correctness, maintainability
   and security reviewers with verified findings; it runs whether or not a
-  design review ran. Its task goes to `reviews/<repo>-<N>/task.yaml`. The graph
+  intake review ran. Its task goes to `reviews/<repo>-<N>/task.yaml`. The graph
   argument `--no-report` reviews from the pull request's own text and diff
-  when no design review report is usable, instead of writing a report first;
+  when no intake review report is usable, instead of writing a report first;
   pass it only when the user asks for it.
 
 ```sh
-graphloom task new pr-design-review apache/skywalking-banyandb#1234 --repo ./skywalking-banyandb --profile banyandb
+graphloom task new pr-intake-review apache/skywalking-banyandb#1234 --repo ./skywalking-banyandb --profile banyandb
 graphloom task new pr-review apache/skywalking-banyandb#1234 --repo ./skywalking-banyandb --profile banyandb
 ```
 
 Each then goes through sections 2 to 5 like any task. When a
-`pr-design-review` run completes, relay its result line from `graphloom
-inspect` as it is. A clean design review posts nothing and its result names
+`pr-intake-review` run completes, relay its result line from `graphloom
+inspect` as it is. A clean intake review posts nothing and its result names
 the next command (`Next: graphloom task new pr-review …`); tell the user, and
 start that `pr-review` task only when the user asks for it, never by
-yourself. A design review with open items posted them on the pull request.
+yourself. An intake review with open items posted them on the pull request.
 
 ## 2. Check before spending
 
@@ -291,7 +291,7 @@ listen again until the submission ended. A later session catches up with
 
 A graph may declare decisions for you as data and stop, final, with a result for
 you to read before anything continues (`graphloom inspect` names them;
-pr-design-review and pr-review declare none: each posts its review, or nothing,
+pr-intake-review and pr-review declare none: each posts its review, or nothing,
 and ends without waiting). Read what the stop
 names, then decide:
 

@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "pr-maintain";
-export const GRAPH_VERSION = "0.8.8";
+export const GRAPH_VERSION = "0.8.9";
 export const PRIVATE_STATE_SCHEMA = "pr-maintain-private-v1";
 
 /**
@@ -61,10 +61,10 @@ export const HOLD_LABEL = "gl:needs-maintainer";
 /** The label pr-review sets when nothing is open: the pull request is about to merge, so a behind branch is due. */
 export const REVIEW_PASSED_LABEL = "gl:review-passed";
 /** The stage labels (docs/design-pr-triage-loop.md §3): whose turn it is, or which review graph runs next. */
-export const STAGE_DESIGN_REVIEW = "gl:design-review";
+export const STAGE_INTAKE_REVIEW = "gl:intake-review";
 export const STAGE_CODE_REVIEW = "gl:code-review";
 export const STAGE_AWAITING_AUTHOR = "gl:awaiting-author";
-export const STAGE_LABELS = [STAGE_DESIGN_REVIEW, STAGE_CODE_REVIEW, STAGE_AWAITING_AUTHOR, HOLD_LABEL, REVIEW_PASSED_LABEL] as const;
+export const STAGE_LABELS = [STAGE_INTAKE_REVIEW, STAGE_CODE_REVIEW, STAGE_AWAITING_AUTHOR, HOLD_LABEL, REVIEW_PASSED_LABEL] as const;
 /** The repository's label for a documents-only pull request. */
 export const DOCUMENTATION_LABEL = "documentation";
 /** Changed files GitHub's file read returns in one page; a pull request with more is never documents-only. */

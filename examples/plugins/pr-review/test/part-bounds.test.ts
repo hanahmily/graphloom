@@ -16,7 +16,7 @@ import type { PullRequest } from "../src/kit/request.js";
 import { root } from "./support.js";
 
 /**
- * Part-set writes (design §6.6) as the command executor takes them. A live pr-design-review on apache/skywalking-banyandb#1487
+ * Part-set writes (design §6.6) as the command executor takes them. A live pr-intake-review on apache/skywalking-banyandb#1487
  * (181 files, +30,736 lines; hub-bad193fb) planned report.json's first part at 250,050 bytes once serialized: the splitter
  * sized parts against a looser bound than the dispatch guard's, so the guard refused the write and the Report stage never
  * finished. Every write job the kit plans is checked here by the guard (`commandProblem`, `commandJobProblem`) and by the

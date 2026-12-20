@@ -106,12 +106,12 @@ describe("profile refusals", () => {
 
   it("says which later version a field belongs to, refuses rounds naming both graphs, and comments.questions", () => {
     for (const key of ["rules", "checks"]) expect(refused({ [key]: {} })).toMatch(new RegExp(`${key} is not supported in this version`));
-    expect(refused({ rounds: "review-only" })).toMatch(/rounds is gone: a run of pr-design-review is round 1.*pr-review is round 2/);
+    expect(refused({ rounds: "review-only" })).toMatch(/rounds is gone: a run of pr-intake-review is round 1.*pr-review is round 2/);
     expect(refused({ comments: { questions: true } })).toMatch(/comments.questions is not a field: no Q&A item is drafted/);
     for (const key of ["minSeverity", "nits", "maxComments", "suggestions"]) expect(refused({ comments: { [key]: 1 } })).toMatch(new RegExp(`comments.${key} is not supported in this version of pr-review`));
   });
 
-  it("accepts the design review's keys unread (design-pr-review-split 7.2) and reads comments.footer", () => {
+  it("accepts the intake review's keys unread (design-pr-review-split 7.2) and reads comments.footer", () => {
     const p = profileOf({ questions: { ...(BANYANDB.questions as object), designDocs: [42], incremental: "yes" }, comments: { designPassedNote: true, footer: "Reviewed by GraphLoom." }, harnesses: { ...(BANYANDB.harnesses as object), questioner: "claude-code", answerer: "pi", "batch-answerer": "pi", "answer-checker": "claude-code" } });
     expect(p.comments).toEqual({ designPassedNote: false, footer: "Reviewed by GraphLoom." });
     expect(p.questions.designDocs).toEqual([]);
@@ -190,7 +190,7 @@ describe("profile refusals", () => {
     expect(refused({ harnesses: { "report-checker": { harness: "claude-code", effort: "low" } } })).toMatch(/report-checker must differ from harnesses.reporter/);
   });
 
-  it("refuses two roles on one harness, naming the first unsatisfiable pair, and never a pair of the design review's unread roles", () => {
+  it("refuses two roles on one harness, naming the first unsatisfiable pair, and never a pair of the intake review's unread roles", () => {
     expect(refused({ harnesses: { "report-checker": "claude-code" } })).toMatch(/report-checker must differ from harnesses.reporter \(both are claude-code\)/);
     expect(refused({ harnesses: { reporter: "gpt" } })).toMatch(/must be one of/);
     expect(refused({ harnesses: { "reviewer-correctness": "codex", "verifier-correctness": "codex" } })).toMatch(/verifier-correctness must differ from harnesses.reviewer-correctness/);
@@ -380,10 +380,10 @@ describe("requestedPull", () => {
     expect(requestedPull(`Review on https://github.com/apache/skywalking-banyandb/pull/9 at ${head}`, profile)).toMatchObject({ number: 9 });
   });
 
-  it("refuses the 0.x Report on … form and asking every question, naming pr-design-review", () => {
+  it("refuses the 0.x Report on … form and asking every question, naming pr-intake-review", () => {
     const problem = (r: string) => (requestedPull(r, profile) as { problem: string }).problem;
-    expect(problem(`Report on apache/skywalking-banyandb#1 at ${head}.`)).toMatch(/pr-design-review/);
-    expect(problem(`Review on apache/skywalking-banyandb#1 at ${head}, asking every question.`)).toMatch(/pr-design-review/);
+    expect(problem(`Report on apache/skywalking-banyandb#1 at ${head}.`)).toMatch(/pr-intake-review/);
+    expect(problem(`Review on apache/skywalking-banyandb#1 at ${head}, asking every question.`)).toMatch(/pr-intake-review/);
   });
 
   it("refuses everything else, naming why", () => {

@@ -1745,7 +1745,7 @@ gets a fast answer and nothing is dropped:
 
 - **PR tier**, on every pull request: every test except the CLI suite's full-tier
   groups, plus each group whose paths the pull request touches. The slow rehearsal
-  groups (`hub-rehearsal`, `issue-fix`, `pr-review`, `pr-design-review`) and
+  groups (`hub-rehearsal`, `issue-fix`, `pr-review`, `pr-intake-review`) and
   `matrix-hello` have no paths and never run on a pull request; each graph's smoke
   set stays in the PR tier.
 - **Full tier**, everything: on every push to `main` (after the merge, so a
@@ -1759,12 +1759,12 @@ The groups live in one place, `apps/graphloom/test/tiers.ts`, which
 and the groups together are every test file, each exactly once. A group without
 paths runs only in the full tier: these are the groups that take minutes of CI
 time (on a main run, about 1000 s each for `hub-rehearsal` and `issue-fix`, 400 s
-for `pr-review`, 350 s for `pr-design-review`), and since nearly every pull request
+for `pr-review`, 350 s for `pr-intake-review`), and since nearly every pull request
 touches a plugin, path triggers put them on almost every pull request.
 
 | Group | Full-tier files | A pull request touching these runs it too |
 |---|---|---|
-| `pr-design-review` | `pr-design-review-rehearsal.{answers,necessity,publish,report}` | (none: full tier only) |
+| `pr-intake-review` | `pr-intake-review-rehearsal.{answers,necessity,publish,report}` | (none: full tier only) |
 | `pr-review` | `pr-review-rehearsal.{context,leads,robustness}` | (none: full tier only) |
 | `issue-fix` | `issue-fix-rehearsal.{arbitrate,boundaries,probe,triage}`, `matrix/issue-fix`, `matrix/issue-fix-supervisor` | (none: full tier only) |
 | `hub-rehearsal` | `hub-rehearsal-shipped.full.<graph>`, one file per shipped graph, so the shards share them (all in one file took about 20 minutes on a shard) | (none: full tier only) |
@@ -1779,7 +1779,7 @@ touches a plugin, path triggers put them on almost every pull request.
 Each rehearsal suite is split across `<graph>-rehearsal.<group>.test.ts` files
 sharing a fixture module (`<graph>-rehearsal.ts`), so vitest's workers run the
 scenarios in parallel. The smoke set stays in the PR tier, in
-`<graph>-rehearsal.smoke.test.ts`: pr-design-review's check and happy scenario,
+`<graph>-rehearsal.smoke.test.ts`: pr-intake-review's check and happy scenario,
 pr-review's check and prelude scenario, and issue-fix's happy scenario and L0
 check. `hub-rehearsal-shipped.smoke` (each shipped graph's `happy` scenario through
 the hub) is in the PR tier too.
@@ -2408,7 +2408,7 @@ only; `graphloom loop evaluate` reads the same bundle and accepts it.
 
 **Adoption.** A graph implements the hook when its task needs such
 preparation. The [PR review graphs](design-pr-review-graph.md#31-task),
-`pr-design-review` and `pr-review`, are the first. issue-fix may adopt it later (for example `graphloom task new
+`pr-intake-review` and `pr-review`, are the first. issue-fix may adopt it later (for example `graphloom task new
 issue-fix owner/repo#N`); that is not part of this design. The
 [`graphloom-run` skill](design-agent-skills.md#1-skills) uses `task new` for
 a graph whose bundle implements it. That skill change lands with the
@@ -2491,7 +2491,7 @@ lifts a final stop that waited for it. The controller never reads what an
 approval means; the graph's `advance` does
 ([pr-review §11](design-pr-review-graph.md#11-approvals): pr-review declared the
 `review-layer` approval below until 0.21, and neither pr-review nor
-pr-design-review declares one now; the mechanism is
+pr-intake-review declares one now; the mechanism is
 unchanged and these are its examples).
 
 **Inputs.** An approval may declare named values the operator gives with it:

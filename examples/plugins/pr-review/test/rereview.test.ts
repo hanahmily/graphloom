@@ -134,7 +134,7 @@ describe("a finding's place in the ledger across three heads", () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "pr-review-place-"));
     dirs.push(dir);
     await sh("git", ["init", "-q", "-b", "main", dir], { env });
-    await v2Ledger(dir, { design: { schema: "pr-design-review-ledger-v1", heads: [{ sha: hexOf("a") }, { sha: hexOf("b") }, { sha: hexOf("c") }], purposes: [], qa: [], items: [] } });
+    await v2Ledger(dir, { design: { schema: "pr-intake-review-ledger-v1", heads: [{ sha: hexOf("a") }, { sha: hexOf("b") }, { sha: hexOf("c") }], purposes: [], qa: [], items: [] } });
     const publish = async (head: string, p: ReturnType<typeof ledgerPatch>) => {
       const text = JSON.stringify({ ...p, head });
       for (const part of partCommands("publish-patch", ".graphloom/review/ledger/publish-patch.json", text)) await sh(part.argv[0]!, part.argv.slice(1), { cwd: dir, env });
@@ -186,7 +186,7 @@ describe("recording a published review keeps non-ASCII text whole in a ledger fa
       const findings = Array.from({ length: 120 }, (_, i) => ({ head: hexOf("a"), id: `F${i + 1}`, origin: "round2", state: "open", path: "pkg/a.go", line: 1, text: `${"漢字かな한글".repeat(60)} ${"😀🎉".repeat(60)} ${i}`, history: [] }));
       const review = { schema: "pr-review-ledger-v1", heads: [], findings };
       expect(Buffer.byteLength(JSON.stringify(review), "utf8")).toBeGreaterThan(150_000);
-      await v2Ledger(dir, { design: { schema: "pr-design-review-ledger-v1", heads: [{ sha: hexOf("a") }], purposes: [], qa: [], items: [] }, review });
+      await v2Ledger(dir, { design: { schema: "pr-intake-review-ledger-v1", heads: [{ sha: hexOf("a") }], purposes: [], qa: [], items: [] }, review });
       const empty = { comments: [], summary: "", context: { source: "prelude" }, leads: { given: 0, raised: 0 } } as unknown as Draft;
       const plan = planReview({ pull: { ...PULL }, head: hexOf("b"), nonce: "n", round1: null, draft: empty });
       const patch = JSON.stringify({ ...ledgerPatch({ ...PULL, head: hexOf("b") }, plan, empty, { reviewId: 1, url: null, how: "created" }, new Map()), head: hexOf("a") });

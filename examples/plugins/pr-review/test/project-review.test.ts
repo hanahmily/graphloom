@@ -20,7 +20,7 @@ const base = (): Record<string, unknown> => {
   const { principles: _drop, ...questions } = p.questions as Record<string, unknown>;
   return { ...p, questions };
 };
-const refused = (config: unknown, graph: "pr-review" | "pr-design-review" = "pr-review"): string => {
+const refused = (config: unknown, graph: "pr-review" | "pr-intake-review" = "pr-review"): string => {
   try {
     parseProfile(config, graph);
   } catch (err) {
@@ -78,7 +78,7 @@ describe("profile sets", () => {
   });
 
   it("lets a review graph without its own entry read the other review graph's", () => {
-    const p = parseProfile(set, "pr-design-review");
+    const p = parseProfile(set, "pr-intake-review");
     expect(p.questions.designDocs).toEqual(["docs/concept/**/*.md"]);
     expect(p.context).toEqual(SHARED.context);
     expect(p.questions.principles).toEqual({ path: "skills/design-principles/SKILL.md" });
@@ -86,7 +86,7 @@ describe("profile sets", () => {
 
   it("refuses a set without an entry, an entry with its own section, and a key the set does not have", () => {
     expect(refused({ graphs: { "issue-fix": {} } })).toMatch(/the profile set has no pr-review profile under graphs \(it has issue-fix\)/);
-    expect(refused({ graphs: { "issue-fix": {} } }, "pr-design-review")).toMatch(/^pr-design-review profile: the profile set has no pr-design-review profile/);
+    expect(refused({ graphs: { "issue-fix": {} } }, "pr-intake-review")).toMatch(/^pr-intake-review profile: the profile set has no pr-intake-review profile/);
     expect(refused({ ...set, graphs: { "pr-review": { ...base(), projectReview: SHARED } } })).toMatch(/graphs\.pr-review\.projectReview: the set's projectReview is every graph's/);
     expect(refused({ ...set, project: "a/b" })).toMatch(/project is not a profile set field/);
     expect(refused({ graphs: {} })).toMatch(/graphs must be an object of profiles by graph id/);

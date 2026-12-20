@@ -2029,7 +2029,7 @@ Every shipped graph's scenarios run offline (`--offline`) with no GitHub at
 all: each scenario records the reads its run makes, and the offline GitHub
 stand-in declares the write executors too, so the binding withholds a write
 exactly as online. A review graph's Publish therefore stops with `posting not
-enabled` where online it would post, and a clean design review succeeds
+enabled` where online it would post, and a clean intake review succeeds
 without a write. The issue-fix scenarios are meant for `--commands run`, on a
 task naming the issue they replay (`rehearsalRequest` of the plugin's
 rehearsal entry); quick mode cannot stand in for the command jobs whose output

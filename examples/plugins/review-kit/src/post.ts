@@ -5,7 +5,7 @@
  * Posting one review (design-pr-review-graph.md §8.5, design-pr-review-split §5.3), as both review graphs do it: the item and
  * head markers, the reconcile that finds a review this run already posted before anything is posted again, and the read-back
  * of the posted review's comment ids. Which head marker a post carries is the graph's (`<!-- graphloom-review: … -->` for the
- * PR review, `<!-- graphloom-design-review: … -->` for the design review), so a post of one graph is never taken for the
+ * PR review, `<!-- graphloom-intake-review: … -->` for the intake review), so a post of one graph is never taken for the
  * other's. What a review holds, and what the ledger records of it, stay with each graph.
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
@@ -39,8 +39,8 @@ export function unmarkedText(id: string, body: string): string {
 }
 /** The marker of a PR review (round 2) of `head`: the head and a nonce of the run (its viewer read's operation), which a stranger cannot know. */
 export const reviewMarker = (head: string, nonce: string): string => `<!-- graphloom-review: ${head} ${nonce} -->`;
-/** The same for a design review (round 1, design-pr-review-split §5.3): a post of either graph is told apart by its marker before its nonce. */
-export const designReviewMarker = (head: string, nonce: string): string => `<!-- graphloom-design-review: ${head} ${nonce} -->`;
+/** The same for an intake review (round 1, design-pr-review-split §5.3): a post of either graph is told apart by its marker before its nonce. */
+export const intakeReviewMarker = (head: string, nonce: string): string => `<!-- graphloom-intake-review: ${head} ${nonce} -->`;
 /** The marker publication appends: the last thing in a body. Marker-looking text in an item's content is neutralized and never matches. */
 const MARKER = /<!-- graphloom-finding: ([A-Z][0-9]+) -->$/;
 /** The same marker as the first thing in a body: an older read cut a body at 4,000 characters, so a longer body also leads with it. */

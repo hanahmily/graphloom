@@ -80,7 +80,7 @@ export interface Hotspot {
 
 /**
  * The records' top functions by CRAP, then complexity, then nesting; test files are not ranked (they have no CRAP). A static-only
- * report (the design review, design-pr-review-split §3.4) has no CRAP: its top functions are by complexity, then nesting.
+ * report (the intake review, design-pr-review-split §3.4) has no CRAP: its top functions are by complexity, then nesting.
  */
 export function hotspots(records: readonly MetricsRecord[], n = MAX_HOTSPOTS, staticOnly = false): Hotspot[] {
   const own = records.filter((r) => !r.test && !isTestPath(r.path));

@@ -58,7 +58,7 @@ describe("graphloom.manifest.json", () => {
   });
 
   it("has a rehearsal entry whose scenarios the graph can describe", () => {
-    expect(Object.keys(rehearsal(BANYANDB).scenarios)).toEqual(["happy", "report", "prelude", "design-review", "design-review-earlier-head", "design-review-unusable-delta", "no-report", "report-corrections", "injection", "large-pull-request", "complex-function", "sandbox-unavailable", "reuse-lead", "untested-feature", "coverage-measured", "crap-upper-bound", "state-lifecycle", "feature-data-flow", "diagram-corrected", "diagram-skill-check-fails", "diagram-fallback", "large-artifacts", "review-layer"]);
+    expect(Object.keys(rehearsal(BANYANDB).scenarios)).toEqual(["happy", "report", "prelude", "intake-review", "intake-review-earlier-head", "intake-review-unusable-delta", "no-report", "report-corrections", "injection", "large-pull-request", "complex-function", "sandbox-unavailable", "reuse-lead", "untested-feature", "coverage-measured", "crap-upper-bound", "state-lifecycle", "feature-data-flow", "diagram-corrected", "diagram-skill-check-fails", "diagram-fallback", "large-artifacts", "review-layer"]);
     expect(Object.keys(rehearsal({ not: "a profile" }).scenarios)).toEqual([]);
   });
 });

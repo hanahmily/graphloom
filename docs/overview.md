@@ -260,13 +260,13 @@ crashes; filesystem and execution scopes require host enforcement.
   repository, driven by a JSON profile the task names with `config:`; ships
   profiles for BanyanDB and for GraphLoom itself. It replaced the earlier
   BanyanDB-only fix graph.
-- [PR design review](design-pr-design-review.md) and
+- [PR intake review](design-pr-intake-review.md) and
   [PR-review graph](design-pr-review-graph.md) (implemented as the
-  `pr-design-review` 0.1 and `pr-review` 1.0 example plugins): two graphs, each
+  `pr-intake-review` 0.1 and `pr-review` 1.0 example plugins): two graphs, each
   its own run, with no human in a run and no run starting another. Both write a
   neutral, cited change report on an incoming pull request (schema, background
   work, features, dependencies, config, interfaces, deletions; no findings or
-  verdict). `pr-design-review`, round 1, adds design-level questions answered by
+  verdict). `pr-intake-review`, round 1, adds design-level questions answered by
   a separate agent from the whole codebase. The first is whether the change is
   necessary (is its problem real on the base, does the fix fit the design, is
   there a simpler way); an unnecessary change, confirmed by a checker, skips the
@@ -275,7 +275,7 @@ crashes; filesystem and execution scopes require host enforcement.
   one `COMMENT` review, posts nothing when clean, and then names the `pr-review`
   command. `pr-review`, round 2, runs alone or after it: three aspect reviewers
   with verified findings and deterministic leads (untested features, missing
-  tests, splits, CRAP, reuse), seeded with the design review's report when one
+  tests, splits, CRAP, reuse), seeded with the intake review's report when one
   is usable, and one `COMMENT` review whose first line is the verdict
   (`Review passed` or `Changes requested: <n> open`). Later pushes continue from
   a per-PR ledger ref with a section per graph: ids continue, each earlier item

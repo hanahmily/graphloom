@@ -57,7 +57,7 @@ describe("a finding has one priority, the final one, wherever it is shown or sto
 
   it("shows it in the HTML report and its appendix", () => {
     const sim = simulate({ scenarioName: "review-layer", request: REHEARSAL_REQUEST, through: "review", maxSteps: 400 });
-    const pages = htmlPagesFrom(sim.written!.json, undefined, undefined, draftJson(draft), { noDesign: "No design review in this run." })!;
+    const pages = htmlPagesFrom(sim.written!.json, undefined, undefined, draftJson(draft), { noDesign: "No intake review in this run." })!;
     expect(pages.review).toMatch(/href="review-appendix.html#f-F1" title="P0 maintainability\nF1 confirmed/);
     expect(pages.review).toMatch(/href="review-appendix.html#f-F2" title="P2 correctness\nF2 unproven/);
     for (const empty of ["no P3 finding of maintainability", "no P0 finding of correctness", "no P1 finding of maintainability"]) expect(pages.review).toContain(empty);

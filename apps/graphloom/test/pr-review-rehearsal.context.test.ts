@@ -5,4 +5,4 @@
 
 import { scenarios } from "./pr-review-rehearsal.js";
 
-scenarios({ contexts: ["design-review", "design-review-earlier-head", "design-review-unusable-delta", "no-report"] });
+scenarios({ contexts: ["intake-review", "intake-review-earlier-head", "intake-review-unusable-delta", "no-report"] });

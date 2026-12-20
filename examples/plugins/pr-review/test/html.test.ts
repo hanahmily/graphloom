@@ -11,7 +11,7 @@ import type { StateEntry } from "../src/kit/report.js";
 import { simulate, type Simulation } from "./support.js";
 
 const GITHUB = { owner: "apache", repo: "skywalking-banyandb", head: REHEARSAL_HEAD, base: REHEARSAL_MERGE_BASE };
-/** review.html as the Report stage wrote it (the prelude's report: no design review in this run). */
+/** review.html as the Report stage wrote it (the prelude's report: no intake review in this run). */
 const htmlOf = (sim: Simulation): string => {
   const h = recordedHtml(sim.evidence, false);
   if (h.state !== "read") throw new Error("no review.html was written whole");
@@ -22,7 +22,7 @@ const appendixOf = (sim: Simulation): string => {
   if (h.state !== "read") throw new Error("no review-appendix.html was written whole");
   return h.value;
 };
-/** The pages as the Draft stage wrote them, with the Review section: for a design-review context, rendered from the design review's records. */
+/** The pages as the Draft stage wrote them, with the Review section: for an intake-review context, rendered from the intake review's records. */
 const finalHtml = (sim: Simulation): string => {
   const h = readParts(sim.evidence, PART_BASE.finalHtml, REVIEW_HTML);
   if (h.state !== "read") throw new Error("no final review.html");
@@ -46,14 +46,14 @@ describe("review.html, the visual report of a standard report (design 6.11)", ()
   const html = htmlOf(sim);
   const appendix = appendixOf(sim);
 
-  it("is written at the Report stage saying there is no design review in this run, and again with the Review at the Draft stage", () => {
+  it("is written at the Report stage saying there is no intake review in this run, and again with the Review at the Draft stage", () => {
     expect(sim.final.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
-    expect(html).toContain("no design review in this run");
+    expect(html).toContain("no intake review in this run");
     expect(html).toContain("<strong>not in this run</strong>");
     expect(html).not.toContain(">pending<");
     const final = finalHtml(sim);
     expect(final).toContain("<h2>Review</h2>");
-    expect(final).toContain("no design review in this run");
+    expect(final).toContain("no intake review in this run");
     expect(sim.jobs.map((j) => j.instruction)).toEqual(expect.arrayContaining(["Write .graphloom/review/review.html", "Write .graphloom/review/review-appendix.html"]));
   });
 
@@ -144,7 +144,7 @@ describe("review.html, the visual report of a standard report (design 6.11)", ()
     const md = recordedReport(sim.evidence);
     expect(md.state).toBe("read");
     const text = (md as { value: { markdown: string } }).value.markdown;
-    const order = ["# Briefing", "## What's new", "## Scope that matters", "## Design review", "## Data flow per new feature", "## What you need to check", "## Hotspots", "## Areas", "# Appendix", "## Report", "## Measurements"];
+    const order = ["# Briefing", "## What's new", "## Scope that matters", "## Intake review", "## Data flow per new feature", "## What you need to check", "## Hotspots", "## Areas", "# Appendix", "## Report", "## Measurements"];
     order.forEach((h, i) => {
       expect(text, h).toContain(`\n${h}\n`);
       if (i > 0) expect(text.indexOf(`\n${h}\n`), h).toBeGreaterThan(text.indexOf(`\n${order[i - 1]}\n`));
@@ -152,7 +152,7 @@ describe("review.html, the visual report of a standard report (design 6.11)", ()
     expect(text).not.toContain("```mermaid");
     expect(text).toContain("### F1. Nightly retention sweep");
     expect(text).toContain("`F1.f2`");
-    expect(text).toContain("No design review in this run");
+    expect(text).toContain("No intake review in this run");
     expect(text).not.toContain("## Q&A");
     expect(text).not.toContain("## Open questions");
     expect(text).toMatch(/- \*\*W1\*\* /);
@@ -176,7 +176,7 @@ describe("review-appendix.html holds the briefing in text (design 6.11)", () => 
     for (const row of ["Production code", "Tests", "Docs", "Generated / other", "Total"]) expect(brief).toContain(`<th>${row}</th>`);
     expect(brief).toContain("<h3>Verdict</h3>");
     expect(brief).toContain('N1: is it necessary?</span> <span class="badge grey">not in this run</span>');
-    expect(brief).toContain("No design review in this run");
+    expect(brief).toContain("No intake review in this run");
   });
 
   it("lists what to check in five lists, with cites, and the hotspots, areas and open questions after", () => {
@@ -268,9 +268,9 @@ describe("review.html of a large report", () => {
   });
 });
 
-describe("review.html with the design review's records, and the Q&A rendering", () => {
-  it("renders the design review's N1 and Q&A from the ledger's records when they are the context, with the needs-author question open", () => {
-    const sim = simulate({ scenarioName: "design-review" });
+describe("review.html with the intake review's records, and the Q&A rendering", () => {
+  it("renders the intake review's N1 and Q&A from the ledger's records when they are the context, with the needs-author question open", () => {
+    const sim = simulate({ scenarioName: "intake-review" });
     const appendix = finalAppendix(sim);
     const necessity = appendix.slice(appendix.indexOf("<h2>Necessity</h2>"), appendix.indexOf("<h2>Change map</h2>"));
     expect(necessity).toContain("1. Is the problem real on the base?");

@@ -54,7 +54,7 @@ describe("CLI test tiers", () => {
 
   it("keeps each rehearsal's smoke set in the PR tier and every other rehearsal group in the full tier", () => {
     const pr = selected({ GRAPHLOOM_TEST_TIER: "pr" });
-    for (const graph of ["pr-design-review", "pr-review", "issue-fix"]) {
+    for (const graph of ["pr-intake-review", "pr-review", "issue-fix"]) {
       const files = allTestFiles().filter((f) => f.startsWith(`test/${graph}-rehearsal.`));
       expect(files, graph).toContain(`test/${graph}-rehearsal.smoke.test.ts`);
       for (const file of files) expect(pr.includes(file), file).toBe(file.endsWith(".smoke.test.ts"));
@@ -64,12 +64,12 @@ describe("CLI test tiers", () => {
   });
 
   it("never pulls the slow rehearsal groups into a pull request: they have no paths", () => {
-    for (const name of ["hub-rehearsal", "issue-fix", "pr-review", "pr-design-review", "matrix-hello"]) {
+    for (const name of ["hub-rehearsal", "issue-fix", "pr-review", "pr-intake-review", "matrix-hello"]) {
       expect(FULL_TIER_GROUPS[name]!.paths ?? [], name).toEqual([]);
     }
     // A change touching every plugin, the review kit and the rehearsal sources picks only the triggered groups.
     const everything = [
-      ...["hello", "release", "issue-fix", "pr-design-review", "pr-review", "hub-janitor", "pr-maintain"].flatMap((p) => [`examples/plugins/${p}/src/graph.ts`, `examples/plugins/${p}/src/rehearsal.ts`]),
+      ...["hello", "release", "issue-fix", "pr-intake-review", "pr-review", "hub-janitor", "pr-maintain"].flatMap((p) => [`examples/plugins/${p}/src/graph.ts`, `examples/plugins/${p}/src/rehearsal.ts`]),
       "examples/plugins/review-kit/src/ledger.ts",
       "executors/github/src/rehearsal/stand-in.ts",
       "apps/graphloom/src/hub-rehearsal.ts",
@@ -104,7 +104,7 @@ describe("CLI test tiers", () => {
   it("picks the groups a change touches", () => {
     expect(groupsFor(["examples/plugins/review-kit/src/ledger.ts"])).toEqual(["pr-review-coverage", "pr-maintain"]);
     expect(groupsFor(["executors/github/src/push.ts"])).toEqual(["pr-maintain"]);
-    expect(groupsFor(["examples/plugins/pr-design-review/src/graph.ts"])).toEqual([]);
+    expect(groupsFor(["examples/plugins/pr-intake-review/src/graph.ts"])).toEqual([]);
     expect(groupsFor(["examples/plugins/pr-review/src/graph.ts"])).toEqual(["pr-review-coverage"]);
     expect(groupsFor(["scripts/ci/warm-coverage-caches.sh"])).toEqual(["pr-review-coverage"]);
     expect(groupsFor(["examples/plugins/issue-fix/profiles/banyandb.json"])).toEqual([]);
@@ -122,7 +122,7 @@ describe("CLI test tiers", () => {
   it("prints the touched groups from scripts/ci/test-groups.mjs, leaving out groups with no paths", () => {
     const run = (paths: string[]) => execFileSync(process.execPath, ["scripts/ci/test-groups.mjs", "--stdin"], { cwd: repo, input: paths.join("\n"), encoding: "utf8" }).trim();
     expect(run(["examples/plugins/issue-fix/src/graph.ts", "examples/plugins/hub-janitor/src/graph.ts", "apps/graphloom/src/session.ts"])).toBe("hub-janitor,session");
-    expect(run(["examples/plugins/issue-fix/src/rehearsal.ts", "examples/plugins/pr-design-review/src/graph.ts"])).toBe("");
+    expect(run(["examples/plugins/issue-fix/src/rehearsal.ts", "examples/plugins/pr-intake-review/src/graph.ts"])).toBe("");
   });
 
   it("refuses an unknown tier, group or Docker setting", () => {

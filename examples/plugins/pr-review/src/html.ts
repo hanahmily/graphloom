@@ -76,7 +76,7 @@ export interface QaDoc {
   mode?: string;
   modeReasons?: ModeReason[];
   necessity?: { skipped?: boolean; note?: string };
-  /** No design review is the context of this run (design-pr-review-split §4.2: the prelude, or no report): the pages say so. */
+  /** No intake review is the context of this run (design-pr-review-split §4.2: the prelude, or no report): the pages say so. */
   noDesign?: { note: string };
   questions: Array<{ id: string; type: string; item: string; symbol?: string; function?: string; text: string; origin: string; carried?: { head: string }; answer?: QaAnswer }>;
 }
@@ -344,7 +344,7 @@ function verdictHtml(i: HtmlInput): string {
   const need = needAuthor(asked);
   const skipped = i.qa?.noDesign;
   if (skipped !== undefined) {
-    return [`<div class="verdict">`, `<div><span class="label">N1: is it necessary?</span> ${badge("grey", "not in this run")}</div>`, `<div><span class="label">Design review</span> ${badge("grey", "not in this run")} <span class="muted">${esc(skipped.note)}</span></div>`, `</div>`].join("");
+    return [`<div class="verdict">`, `<div><span class="label">N1: is it necessary?</span> ${badge("grey", "not in this run")}</div>`, `<div><span class="label">Intake review</span> ${badge("grey", "not in this run")} <span class="muted">${esc(skipped.note)}</span></div>`, `</div>`].join("");
   }
   return [
     `<div class="verdict">`,

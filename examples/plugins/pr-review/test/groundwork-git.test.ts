@@ -248,7 +248,7 @@ describe("the ledger compare-and-swap (design 9.1)", () => {
   };
   /** The design section is advanced from the subtree `old` holds (absent before the first write), as a run swaps from what it read. */
   const baselineAt = (dir: string, old: string): string => (old === "absent" ? "absent" : git(dir, ["rev-parse", `${old}:design`]));
-  const write1 = (dir: string, old: string, tag: string) => run(dir, ledgerWriteCommand(pr, old, baselineAt(dir, old), JSON.stringify({ schema: "pr-design-review-ledger-v1", tag }), `# ledger ${tag}\n`)!);
+  const write1 = (dir: string, old: string, tag: string) => run(dir, ledgerWriteCommand(pr, old, baselineAt(dir, old), JSON.stringify({ schema: "pr-intake-review-ledger-v1", tag }), `# ledger ${tag}\n`)!);
 
   it("creates the ref from absent with a v2 ledger.json and a design section holding ledger.json, ledger.md, necessity.json, qa.json and report.json", () => {
     const dir = setup();
@@ -280,7 +280,7 @@ describe("the ledger compare-and-swap (design 9.1)", () => {
     expect(JSON.parse(top.slice(top.indexOf("\n") + 1))).toEqual({ schema: "graphloom-pr-ledger-v2", qa: [], findings: [] });
     const one = run(dir, priorShowCommand(first, process.execPath, 0, "design")).report;
     expect(one).toMatch(/^graphloom-prior 0 1 [0-9a-f]{64}\n/);
-    expect(JSON.parse(one.slice(one.indexOf("\n") + 1))).toEqual({ schema: "pr-design-review-ledger-v1", qa: [], findings: [] });
+    expect(JSON.parse(one.slice(one.indexOf("\n") + 1))).toEqual({ schema: "pr-intake-review-ledger-v1", qa: [], findings: [] });
     // A section the commit does not have reads as absent.
     expect(run(dir, priorShowCommand(first, process.execPath, 0, "review")).report.trim()).toBe("graphloom-prior-absent");
   });
@@ -288,7 +288,7 @@ describe("the ledger compare-and-swap (design 9.1)", () => {
   it("reads the heads of a prior ledger far larger than a command report holds, and fails when git cannot read it", () => {
     const dir = setup();
     const heads = [{ sha: "a".repeat(40), base: "b".repeat(40), files: 207, commits: 5, facts: 300, reported: true, reviewed: false }];
-    const big = JSON.stringify({ schema: "pr-design-review-ledger-v1", heads, purposes: [], qa: Array.from({ length: 400 }, (_, i) => ({ id: `Q${i}`, answer: "x".repeat(600) })), findings: [] });
+    const big = JSON.stringify({ schema: "pr-intake-review-ledger-v1", heads, purposes: [], qa: Array.from({ length: 400 }, (_, i) => ({ id: `Q${i}`, answer: "x".repeat(600) })), findings: [] });
     expect(big.length).toBeGreaterThan(200_000);
     const writes = ledgerWriteCommands(pr, "absent", "absent", big, "# big\n");
     for (const c of [...writes.parts, writes.write]) expect(run(dir, c).code).toBe(0);
@@ -297,7 +297,7 @@ describe("the ledger compare-and-swap (design 9.1)", () => {
     expect(read.code, read.stderr).toBe(0);
     expect(read.report.length).toBeLessThan(65_536);
     const registry = JSON.parse(read.report.slice(read.report.indexOf("\n") + 1)) as unknown;
-    expect(registry).toMatchObject({ schema: "pr-design-review-ledger-v1", heads, findings: [] });
+    expect(registry).toMatchObject({ schema: "pr-intake-review-ledger-v1", heads, findings: [] });
     expect(run(dir, priorShowCommand("f".repeat(40), process.execPath)).code).not.toBe(0);
     expect(run(dir, priorShowCommand("f".repeat(40), process.execPath, 0, "design")).code).not.toBe(0);
   });
@@ -307,7 +307,7 @@ describe("the ledger compare-and-swap (design 9.1)", () => {
     // CJK (3 bytes each) and emoji (a surrogate pair, 4 bytes) in every finding: pipes, argv chunks and report parts all cut this text at many places.
     const mixed = (i: number): string => `finding ${i} ${"漢字かな한글".repeat(40)} ${"😀🎉".repeat(30)} ${"x".repeat(300)}`;
     const findings = Array.from({ length: 200 }, (_, i) => ({ head: "a".repeat(40), id: `Q${i + 1}`, origin: "round1", key: `k${i}`, state: "open", path: "pkg/a.go", line: i + 1, text: mixed(i), history: [{ head: "a".repeat(40), status: "open" }], github: { head: "a".repeat(40), reviewId: 1, commentId: i, inline: true } }));
-    const big = JSON.stringify({ schema: "pr-design-review-ledger-v1", heads: [{ sha: "a".repeat(40) }], purposes: [], qa: [], items: findings });
+    const big = JSON.stringify({ schema: "pr-intake-review-ledger-v1", heads: [{ sha: "a".repeat(40) }], purposes: [], qa: [], items: findings });
     expect(big.length).toBeGreaterThan(200_000);
     const writes = ledgerWriteCommands(pr, "absent", "absent", big, "# big\n");
     for (const c of [...writes.parts, writes.write]) expect(run(dir, c).code).toBe(0);

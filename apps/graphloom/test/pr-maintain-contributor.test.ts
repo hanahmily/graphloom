@@ -397,10 +397,10 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(writes(github).filter((r) => r.method === "PUT" && r.path.endsWith("/issues/7/labels"))).toHaveLength(1);
   }, 120_000);
 
-  it("routes a feature to gl:design-review, even with a fix label too", async () => {
+  it("routes a feature to gl:intake-review, even with a fix label too", async () => {
     const { report, github } = await run("prc-route-feature", { route: ROUTE, pull: { ...greenCi, labels: ["bug", "enhancement"] } });
     expect(report.outcome).toMatchObject({ label: "routed" });
-    expect(stageOf(github)).toEqual(["gl:design-review"]);
+    expect(stageOf(github)).toEqual(["gl:intake-review"]);
   }, 120_000);
 
   it("red CI moves it to gl:awaiting-author with one comment naming the marker; a second run adds no comment", async () => {

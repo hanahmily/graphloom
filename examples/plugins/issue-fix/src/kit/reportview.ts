@@ -44,7 +44,7 @@ export function reportView(evidence: readonly EvidenceRecord[]): ReportView | un
   return written.state !== "read" ? undefined : reportViewOf(written.value.json);
 }
 
-/** The view of a `report.json` text: this run's, or the one a ledger section keeps (pr-review reads the design review's). */
+/** The view of a `report.json` text: this run's, or the one a ledger section keeps (pr-review reads the intake review's). */
 export function reportViewOf(text: string): ReportView | undefined {
   let json: unknown;
   try {

@@ -28,7 +28,7 @@ describe("test-gap leads are about callable declarations only", () => {
 
 describe("a design report of an earlier head", () => {
   it("links this run's findings and leads at this head, and keeps the report's own citations at the design head", () => {
-    const sim = simulate({ scenarioName: "design-review-earlier-head" });
+    const sim = simulate({ scenarioName: "intake-review-earlier-head" });
     const appendix = writtenDraftFiles(sim.evidence).appendix;
     expect(appendix.state).toBe("read");
     const html = appendix.state === "read" ? appendix.value : "";

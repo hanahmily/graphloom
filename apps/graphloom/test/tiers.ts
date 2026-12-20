@@ -35,12 +35,12 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
   // issue-fix on a main run), and nearly every pull request touches a plugin, so path triggers put them on almost every
   // pull request. A pull request keeps each graph's smoke set (`<graph>-rehearsal.smoke`, `hub-rehearsal-shipped.smoke`);
   // the rest runs on main, daily and on demand.
-  "pr-design-review": {
+  "pr-intake-review": {
     files: [
-      "test/pr-design-review-rehearsal.answers.test.ts",
-      "test/pr-design-review-rehearsal.necessity.test.ts",
-      "test/pr-design-review-rehearsal.publish.test.ts",
-      "test/pr-design-review-rehearsal.report.test.ts",
+      "test/pr-intake-review-rehearsal.answers.test.ts",
+      "test/pr-intake-review-rehearsal.necessity.test.ts",
+      "test/pr-intake-review-rehearsal.publish.test.ts",
+      "test/pr-intake-review-rehearsal.report.test.ts",
     ],
   },
   "pr-review": {
@@ -58,7 +58,7 @@ export const FULL_TIER_GROUPS: Record<string, FullTierGroup> = {
   },
   "hub-rehearsal": {
     // One file per shipped graph (the shards split by file); `hub-rehearsal-shipped.ts` checks the list covers them all.
-    files: ["hello", "release", "issue-fix", "pr-design-review", "pr-review", "hub-janitor", "pr-maintain"].map((graph) => `test/hub-rehearsal-shipped.full.${graph}.test.ts`),
+    files: ["hello", "release", "issue-fix", "pr-intake-review", "pr-review", "hub-janitor", "pr-maintain"].map((graph) => `test/hub-rehearsal-shipped.full.${graph}.test.ts`),
   },
   "pr-review-coverage": {
     // pr-review's coverage sandbox, in the Docker job (about 80 s there, off the CLI shards).

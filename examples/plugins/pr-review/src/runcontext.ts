@@ -3,7 +3,7 @@
 
 /**
  * The run's context as the evidence holds it (design-pr-review-split §4.2): the design section Fetch read and what is usable of it,
- * the recorded `context.json`, the report the reviewers' scope and leads read (this run's prelude, the design review's with its cites
+ * the recorded `context.json`, the report the reviewers' scope and leads read (this run's prelude, the intake review's with its cites
  * on this head, or none), and round 1's status on the pull request. The graph and the validators read the context through these
  * functions only, so they decide the same.
  */
@@ -35,7 +35,7 @@ export function recordedContext(evidence: readonly EvidenceRecord[]): Recorded<C
   return value === undefined ? { state: "failed", reason: "context.json is not a context record of this review", refs: w.refs } : { state: "read", value, refs: w.refs };
 }
 
-/** The seed `review.md` the Report stage wrote for a `design-review` or `none` source. */
+/** The seed `review.md` the Report stage wrote for a `intake-review` or `none` source. */
 export const recordedSeed = (evidence: readonly EvidenceRecord[]): Written<string> => readParts(evidence, PART_BASE.seedMd, REVIEW_MD);
 
 /** The prior ledger Fetch read, when one was read whole. */
@@ -65,9 +65,9 @@ export function round1Of(evidence: readonly EvidenceRecord[], pr: Pick<PullReque
   return p === undefined || p.prior.state !== "read" ? null : round1Status(p.prior.value.design, pr, records !== undefined ? { head: records.head, qaJson: records.qaJson } : undefined);
 }
 
-/** The design head's records, when the context is `design-review` and they read back. */
+/** The design head's records, when the context is `intake-review` and they read back. */
 export function designRecordsOf(evidence: readonly EvidenceRecord[], pr: Pick<PullRequest, "head">, analysis: Pick<Analysis, "snapshot">, context: ContextRecord): DesignRecords | undefined {
-  if (context.source !== "design-review") return undefined;
+  if (context.source !== "intake-review") return undefined;
   const r = designState(evidence, pr, analysis);
   return r.state === "usable" && r.records.head === context.head ? r.records : undefined;
 }
@@ -84,7 +84,7 @@ export interface ContextReport {
   json?: string;
   view?: ReportView;
   check: Record<"risks" | "behavior" | "compatibility", Bullet[]>;
-  /** The design head's records, for the `design-review` source. */
+  /** The design head's records, for the `intake-review` source. */
   records?: DesignRecords;
 }
 
@@ -102,13 +102,13 @@ export function contextReport(evidence: readonly EvidenceRecord[], pr: Pick<Pull
     json = r.value.json;
   } else {
     records = designRecordsOf(evidence, pr, analysis, context);
-    if (records === undefined) return { pending: "the design review's report does not read back from the ledger" };
+    if (records === undefined) return { pending: "the intake review's report does not read back from the ledger" };
     // The design head's report, with this run's measurements (§4.2: coverage, CRAP and mutation included).
     let doc: Record<string, unknown>;
     try {
       doc = JSON.parse(records.reportJson) as Record<string, unknown>;
     } catch {
-      return { pending: "the design review's report.json is not JSON" };
+      return { pending: "the intake review's report.json is not JSON" };
     }
     json = JSON.stringify({ ...doc, measurements: measurementsJson(m, profile) });
   }
@@ -116,7 +116,7 @@ export function contextReport(evidence: readonly EvidenceRecord[], pr: Pick<Pull
   if (view === undefined) return { pending: "the context's report.json is not a change report" };
   const doc = JSON.parse(json) as { briefing?: { check?: Record<string, unknown> } };
   const check = Object.fromEntries((["risks", "behavior", "compatibility"] as const).map((k) => [k, (Array.isArray(doc.briefing?.check?.[k]) ? (doc.briefing!.check![k] as Bullet[]) : []).filter(isObject).map((b) => ({ ...b, cites: (b.cites ?? []).filter((c) => files.has(c.path)) }))])) as ContextReport["check"];
-  return { json, view: context.source === "design-review" ? onThisHead(view, files) : view, check, ...(records !== undefined ? { records } : {}) };
+  return { json, view: context.source === "intake-review" ? onThisHead(view, files) : view, check, ...(records !== undefined ? { records } : {}) };
 }
 
 /** The groundwork the leads rest on (design-pr-review-split §4.3): every symbol and its test map; the searches up to `limits.maxNewSymbols` new symbols. */

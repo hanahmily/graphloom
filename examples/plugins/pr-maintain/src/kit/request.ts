@@ -27,16 +27,16 @@ export const requestsNoReport = (request: string | undefined): boolean => reques
  * The pull request the task's request names (design-pr-review-split §7.1): for pr-review 1.x, `Review on <owner>/<repo>#<N> at
  * <40-hex>[, without a report].`, with the repository the profile's `project`, or the pull request's URL in place of `owner/repo#N`
  * (the request `graphloom task new pr-review` writes). The 0.x `Report on …` form and `, asking every question` are refused, naming
- * pr-design-review, which runs round 1 now. Anything else is an incompatible task with the reason returned.
+ * pr-intake-review, which runs round 1 now. Anything else is an incompatible task with the reason returned.
  */
 export function requestedPull(request: string, profile: Pick<Profile, "project">, graph: ProfileGraph = "pr-review"): PullRequest | { problem: string } {
   const text = request.trim();
-  if (graph === "pr-design-review") return designRequest(text, profile);
+  if (graph === "pr-intake-review") return designRequest(text, profile);
   if (/^Report on /.test(text)) {
-    return { problem: `a "Report on …" request is the two-round pr-review of 0.x; pr-review 1.x is round 2 only (the PR review) and round 1 is pr-design-review: write the task again with graphloom task new pr-review … (or graphloom task new pr-design-review … for the design review)` };
+    return { problem: `a "Report on …" request is the two-round pr-review of 0.x; pr-review 1.x is round 2 only (the PR review) and round 1 is pr-intake-review: write the task again with graphloom task new pr-review … (or graphloom task new pr-intake-review … for the intake review)` };
   }
   if (/, asking every question\.?$/.test(text)) {
-    return { problem: `"asking every question" is the design review's (graphloom task new pr-design-review … --all-questions); pr-review 1.x asks no question` };
+    return { problem: `"asking every question" is the intake review's (graphloom task new pr-intake-review … --all-questions); pr-review 1.x asks no question` };
   }
   const m = /^Review on (?:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#(\d+)|https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)) at ([0-9a-f]{40})(, without a report)?\.?$/.exec(text);
   if (m === null) {
@@ -53,13 +53,13 @@ export function requestedPull(request: string, profile: Pick<Profile, "project">
 }
 
 /**
- * The design review's request (design-pr-review-split §7.1): `Design review on <owner>/<repo>#<N> at <40-hex>[, asking every
- * question].`, or the pull request's URL in place of `owner/repo#N`, as `graphloom task new pr-design-review` writes it.
+ * The intake review's request (design-pr-review-split §7.1): `Intake review on <owner>/<repo>#<N> at <40-hex>[, asking every
+ * question].`, or the pull request's URL in place of `owner/repo#N`, as `graphloom task new pr-intake-review` writes it.
  */
 function designRequest(text: string, profile: Pick<Profile, "project">): PullRequest | { problem: string } {
-  const m = /^Design review on (?:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#(\d+)|https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)) at ([0-9a-f]{40})(, asking every question)?\.?$/.exec(text);
+  const m = /^Intake review on (?:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#(\d+)|https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)) at ([0-9a-f]{40})(, asking every question)?\.?$/.exec(text);
   if (m === null) {
-    return { problem: `the request must be "Design review on <owner>/<repo>#<N> at <40-hex head commit>[, asking every question]." (graphloom task new pr-design-review writes it), got ${JSON.stringify(text.slice(0, 200))}` };
+    return { problem: `the request must be "Intake review on <owner>/<repo>#<N> at <40-hex head commit>[, asking every question]." (graphloom task new pr-intake-review writes it), got ${JSON.stringify(text.slice(0, 200))}` };
   }
   const owner = (m[1] ?? m[4])!;
   const repo = (m[2] ?? m[5])!;

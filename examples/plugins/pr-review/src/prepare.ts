@@ -21,7 +21,7 @@ const SPEC: PullTaskSpec = {
   // Accepted and ignored since 0.21: every run reviews its head (design §2); earlier invocations keep working.
   ignored: ["--review"],
   refused: {
-    "--all-questions": "it is the design review's (graphloom task new pr-design-review … --all-questions): pr-review 1.x asks no question",
+    "--all-questions": "it is the intake review's (graphloom task new pr-intake-review … --all-questions): pr-review 1.x asks no question",
   },
   taskPath: ({ repo, number }) => `reviews/${repo}-${number}/task.yaml`,
   request: ({ owner, repo, number }, set) => `Review on ${owner}/${repo}#${number} at \${headSha}${set.has(NO_REPORT) ? NO_REPORT_SUFFIX : ""}.`,

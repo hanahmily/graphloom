@@ -117,10 +117,10 @@ export const reviewScope: Validator = profiled((input, profile) => {
     if (p.prior.state === "unreadable") return failed(`the prior ledger cannot be read: ${p.prior.reason}`);
   }
   const reads = designState(input.evidence, c.pr, c.analysis);
-  if (reads.state === "run") return inconclusive(`the design review's records are not read yet (${reads.why})`);
-  const sections = ledger.present ? `a prior ledger exists at ${ledger.sha.slice(0, 12)}; its review and design sections were read (a section absent is a graph that has not run)` : "no prior ledger: there is no earlier finding and no design review";
+  if (reads.state === "run") return inconclusive(`the intake review's records are not read yet (${reads.why})`);
+  const sections = ledger.present ? `a prior ledger exists at ${ledger.sha.slice(0, 12)}; its review and design sections were read (a section absent is a graph that has not run)` : "no prior ledger: there is no earlier finding and no intake review";
   if (reads.state === "unusable") return passed(`${sections}; no design report is usable as the context: ${reads.reason}`);
-  return passed(`${sections}; the design review's report, Q&A and necessity record of ${reads.records.head.slice(0, 12)} were read${reads.delta !== undefined ? `, with the delta to this head (${reads.delta.size} file(s) changed)` : " (this head)"}`);
+  return passed(`${sections}; the intake review's report, Q&A and necessity record of ${reads.records.head.slice(0, 12)} were read${reads.delta !== undefined ? `, with the delta to this head (${reads.delta.size} file(s) changed)` : " (this head)"}`);
 });
 
 /** `review-context` (design-pr-review-split §4.1, §4.2): the source recomputed from the ledger reads, the delta's usability and the task's request. */
@@ -128,7 +128,7 @@ export const reviewContext: Validator = profiled((input, profile) => {
   const c = context(input, profile);
   if (isResult(c)) return c;
   const reads = designState(input.evidence, c.pr, c.analysis);
-  if (reads.state === "run") return inconclusive(`the design review's records are not read yet (${reads.why})`);
+  if (reads.state === "run") return inconclusive(`the intake review's records are not read yet (${reads.why})`);
   const want = decideContext(reads, requestsNoReport(input.request));
   const rec = recordedContext(input.evidence);
   if (rec.state === "none") return inconclusive("context.json has not been written");
@@ -161,7 +161,7 @@ export function diagramsOf(evidence: readonly EvidenceRecord[], flow: Extract<Re
 
 /**
  * The files the prelude's report writes, recomputed from the evidence (design-pr-review-split §4.2 item 2): report.json, the report's
- * review.md with no design review in it, and the HTML pages saying so. The diagrams must be resolved (`diagramsOf`).
+ * review.md with no intake review in it, and the HTML pages saying so. The diagrams must be resolved (`diagramsOf`).
  */
 export function outputsOf(evidence: readonly EvidenceRecord[], profile: Profile, pr: PullRequest, analysis: Analysis, flow: Extract<ReportFlow, { state: "done" }>, measurements: MeasurementState): Outputs {
   const drawn = diagramsOf(evidence, flow);
@@ -171,12 +171,12 @@ export function outputsOf(evidence: readonly EvidenceRecord[], profile: Profile,
   return { json, markdown: preludeMarkdown(reviewMarkdown(input)), html: pages.review, appendix: pages.appendix };
 }
 
-/** The reviewers' seed review.md of a `design-review` or `none` source (design-pr-review-split §4.2), recomputed from the evidence. */
+/** The reviewers' seed review.md of a `intake-review` or `none` source (design-pr-review-split §4.2), recomputed from the evidence. */
 export function contextOutputs(evidence: readonly EvidenceRecord[], profile: Profile, pr: PullRequest, analysis: Analysis, ctx: ContextRecord, m: MeasurementState): { markdown: string } | { pending: string } {
   const base = pinnedBase(evidence);
-  if (ctx.source === "design-review") {
+  if (ctx.source === "intake-review") {
     const records = designRecordsOf(evidence, pr, analysis, ctx);
-    if (records === undefined) return { pending: "the design review's records do not read back from the ledger" };
+    if (records === undefined) return { pending: "the intake review's records do not read back from the ledger" };
     return { markdown: designSeedMarkdown({ pr, base, context: ctx, records, measurements: m, profile }) };
   }
   // No report: the scope is the whole pull request, or in large mode every readable area (there is no briefing to narrow it).
@@ -234,7 +234,7 @@ export const changeReport: Validator = profiled((input, profile) => {
   if (inertAppendix.length > 0) return failed(`review-appendix.html is not self-contained and inert: ${inertAppendix.slice(0, 3).join("; ")}`);
   const items = flow.final.sections.reduce((n, s) => n + s.items.length, 0);
   return passed(
-    `the report-only prelude: every template section is present (${flow.final.sections.length}), with ${items} cited item(s) or None; every citation lies in the pull request's diff; every changed file and detector fact is cited; ${flow.final.removed.length} item(s) removed by the claim check; ${REPORT_JSON} and ${REVIEW_MD} are written as recomputed, with no design review in this run`,
+    `the report-only prelude: every template section is present (${flow.final.sections.length}), with ${items} cited item(s) or None; every citation lies in the pull request's diff; every changed file and detector fact is cited; ${flow.final.removed.length} item(s) removed by the claim check; ${REPORT_JSON} and ${REVIEW_MD} are written as recomputed, with no intake review in this run`,
   );
 });
 

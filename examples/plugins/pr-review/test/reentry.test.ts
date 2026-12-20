@@ -187,7 +187,7 @@ const twoDrawings = () =>
   });
 
 describe("the Report stage reentered after its diagram job drew in an earlier attempt", () => {
-  // As in the live run hub-bad193fb (pr-design-review from 0.1.6, the same kit): the validator replayed the first attempt's drawings
+  // As in the live run hub-bad193fb (pr-intake-review from 0.1.6, the same kit): the validator replayed the first attempt's drawings
   // while the graph wrote the latest, so report.json never recomputed and the Report stage could not be accepted again.
   const wroteReport = (job: JobSpec): boolean => ((job.input as { commands?: Array<{ id: string }> } | undefined)?.commands ?? []).some((c) => c.id === "report-write");
   const cases: Array<[string, Reentry]> = [

@@ -3,9 +3,9 @@
 Status: implemented, `pr-review` 1.1.0 (`examples/plugins/pr-review`). A pull
 request is reviewed by two graphs, each its own plugin and its own run:
 
-- **`pr-design-review`**, round 1, the design review: is the change necessary,
+- **`pr-intake-review`**, round 1, the intake review: is the change necessary,
   what is each high-level change for, does the codebase already have it. It has
-  [its own document](design-pr-design-review.md).
+  [its own document](design-pr-intake-review.md).
 - **`pr-review`** 1.x, round 2, the detail review: three aspect reviewers
   (correctness, maintainability, security) with verified findings. This document.
 
@@ -33,11 +33,11 @@ The product has three layers:
    coverage and CRAP, as defined in
    [code quality metrics](design-code-quality-metrics.md). Both graphs write it
    ([§6](#6-the-change-report)).
-2. **Questions and answers**, `pr-design-review` only: N1 (is the change
+2. **Questions and answers**, `pr-intake-review` only: N1 (is the change
    necessary), the purpose of each high-level change, whether the codebase already
    has it, each answered from the
    whole codebase by a separate agent and checked by another
-   ([design review §5](design-pr-design-review.md#5-questions-and-answers)).
+   ([intake review §5](design-pr-intake-review.md#5-questions-and-answers)).
 3. **The review layer**, `pr-review` only: three reviewers, each reviewing the
    pull request (in large mode, the areas the report cites) for one aspect. The
    graph's deterministic **leads** (untested features, missing tests, splits,
@@ -48,13 +48,13 @@ The product has three layers:
 
 | Decision | Consequence |
 |---|---|
-| Two independent graphs | `pr-design-review`: Fetch → Report → Questions → Answers → Round 1 → Publish. `pr-review`: Fetch → Report → Review → Draft → Publish. No run starts another, and the controller learns nothing of rounds ([§2](#2-the-run-two-graphs-and-no-human)) |
-| Understanding comes before judgement | The reviewers are seeded with a report: the design review's, when the ledger holds a usable one, else a report-only prelude of this run; only `--no-report` seeds them with the pull request alone ([§7.1](#71-the-context-source)) |
-| `pr-review` runs alone | It does not gate on round 1. It lists and counts round 1's open items when a design review ran, and says round 1 was not run when none did ([§8.4](#84-draft)) |
+| Two independent graphs | `pr-intake-review`: Fetch → Report → Questions → Answers → Round 1 → Publish. `pr-review`: Fetch → Report → Review → Draft → Publish. No run starts another, and the controller learns nothing of rounds ([§2](#2-the-run-two-graphs-and-no-human)) |
+| Understanding comes before judgement | The reviewers are seeded with a report: the intake review's, when the ledger holds a usable one, else a report-only prelude of this run; only `--no-report` seeds them with the pull request alone ([§7.1](#71-the-context-source)) |
+| `pr-review` runs alone | It does not gate on round 1. It lists and counts round 1's open items when an intake review ran, and says round 1 was not run when none did ([§8.4](#84-draft)) |
 | The detail questions are leads | Computed by plugin code, given to the maintainability reviewer, each with a status from it; a raised lead is an ordinary finding, verified, and drafted at a priority its kind fixes or caps: P0 for `weak-test`, `split-function`, `crap` and `reuse` ([§7.3](#73-leads)) |
 | The report and the answers are grounded | Deterministic detectors, symbol extraction, whole-repository search, the dependency inventory and test mapping feed them; every item cites the diff or the base tree; independent checkers verify every claim ([§6](#6-the-change-report)) |
 | Judgement words are allowed | No word list is enforced. The report and the Q&A stay structurally neutral, and the checkers judge claims for support ([§6.5](#65-deterministic-validation)) |
-| Exactly one write per run: a `COMMENT` review | Posted through `graphloom.github/create-pull-review` with the credential the runner binds, which the plugin never sees; never `APPROVE` or `REQUEST_CHANGES`; found by its marker before any post, so a retry never posts twice ([§8.5](#85-publish), [§12.5](#125-never-auto-approve)). A clean design review posts nothing |
+| Exactly one write per run: a `COMMENT` review | Posted through `graphloom.github/create-pull-review` with the credential the runner binds, which the plugin never sees; never `APPROVE` or `REQUEST_CHANGES`; found by its marker before any post, so a retry never posts twice ([§8.5](#85-publish), [§12.5](#125-never-auto-approve)). A clean intake review posts nothing |
 | Three aspect reviewers, each on its own rules | A pass whose rule groups are not all `custom` fails, so no aspect is reviewed with a generic rule; each finding is verified in a fresh session on a different harness ([§8.1](#81-review), [§13.1](#131-roles)) |
 | Reviewers prove bugs with tests | A behavioral finding is `proven` only when its test, rerun by the graph in the Docker sandbox, fails on the head and the verifier judges that it shows the bug; an unproven one is never P0 or P1, even when raised from a lead ([§8.2](#82-reproducing-tests)) |
 | One ledger per pull request, a section per graph | A Git ref in the operator's review clone; each graph advances only its own section by compare-and-swap ([§9.1](#91-where-the-ledger-lives)) |
@@ -66,9 +66,9 @@ Each run reviews one head and ends by itself; nothing waits for a person. The
 usual sequence for a head is
 
 ```sh
-graphloom task new pr-design-review apache/skywalking-banyandb#1234 --repo ../skywalking-banyandb --profile banyandb
+graphloom task new pr-intake-review apache/skywalking-banyandb#1234 --repo ../skywalking-banyandb --profile banyandb
 graphloom run reviews/skywalking-banyandb-1234-design/task.yaml --on-stop '…'
-# "design review clean at 9ab2c41; nothing posted. Next: graphloom task new pr-review apache/skywalking-banyandb#1234 --profile banyandb"
+# "intake review clean at 9ab2c41; nothing posted. Next: graphloom task new pr-review apache/skywalking-banyandb#1234 --profile banyandb"
 graphloom task new pr-review apache/skywalking-banyandb#1234 --repo ../skywalking-banyandb --profile banyandb
 graphloom check reviews/skywalking-banyandb-1234/task.yaml
 graphloom run reviews/skywalking-banyandb-1234/task.yaml --on-stop '…'
@@ -76,7 +76,7 @@ graphloom run reviews/skywalking-banyandb-1234/task.yaml --on-stop '…'
 # <worktree>/.graphloom/review/review.html is the visual report; graphloom inspect prints the path
 ```
 
-but the `pr-review` pair can run first, alone, or on a head the design review
+but the `pr-review` pair can run first, alone, or on a head the intake review
 never saw. A `pr-review` run:
 
 1. **Fetch** reads the pull request, materializes the head, reads the ledger's
@@ -91,11 +91,11 @@ never saw. A `pr-review` run:
 5. **Publish** posts one `COMMENT` review whose first line is the verdict, and
    the run ends `complete` with the verdict and the review's link.
 
-**Chaining is outside the graphs.** A clean `pr-design-review` run names the
+**Chaining is outside the graphs.** A clean `pr-intake-review` run names the
 `pr-review` command in its result
-([design review §9](design-pr-design-review.md#9-publish-and-the-runs-result));
+([intake review §9](design-pr-intake-review.md#9-publish-and-the-runs-result));
 the `graphloom-run` skill relays it and starts the task only when the user asks.
-`pr-review` reads what the design review left in the ledger and nothing else.
+`pr-review` reads what the intake review left in the ledger and nothing else.
 
 `graphloom session open` is not part of the flow
 ([§17](#17-discussing-a-run-graphloom-session-open)). Starting and watching a
@@ -123,10 +123,10 @@ request: "Review on apache/skywalking-banyandb#1234 at 9ab2…41."
   `project` and its head `at <40-hex>`, optionally followed by `, without a
   report` (`--no-report`, [§7.1](#71-the-context-source)). A `Report on …` request
   (the two-round form of 0.x) and `, asking every question` are refused as an
-  incompatible task, naming `pr-design-review`. The design review's request is
-  `Design review on … at <sha>[, asking every question].`
-  ([design review §3.1](design-pr-design-review.md#31-task)).
-- `--all-questions` is refused, naming `pr-design-review`; `--review` is accepted
+  incompatible task, naming `pr-intake-review`. The intake review's request is
+  `Intake review on … at <sha>[, asking every question].`
+  ([intake review §3.1](design-pr-intake-review.md#31-task)).
+- `--all-questions` is refused, naming `pr-intake-review`; `--review` is accepted
   and ignored, so earlier invocations still work.
 - `base` is the merge base of the head and the base branch. Intake pins it
   instead of `HEAD`, so the candidate digest, `git diff HEAD`, open-code-review's
@@ -159,7 +159,7 @@ pull requests.
   | 5 | `resolve { name: "mergeBase", mergeBase: ["R/head", "R/base"] }` |
   | 6 | `writeTask { path: "reviews/skywalking-banyandb-1234/task.yaml", fields: { base: "${mergeBase}", request: "Review on apache/skywalking-banyandb#1234 at ${headSha}." } }` |
 
-  The design review's task path is `reviews/<repo>-<N>-design/task.yaml`, because
+  The intake review's task path is `reviews/<repo>-<N>-design/task.yaml`, because
   a task directory holds one `task.yaml` and one `profile.json` link.
 - `R/head` and `R/base` move with every `task new`; `R/heads/<sha>` is created
   once per head and never moved, so earlier heads stay alive for the deltas of
@@ -198,30 +198,30 @@ its own keys only.
 
 | Field | Meaning |
 |---|---|
-| `name`, `description`, `project` | Names for messages (the design review's result names `--profile <name>`), and the repository whose pull requests are read |
+| `name`, `description`, `project` | Names for messages (the intake review's result names `--profile <name>`), and the repository whose pull requests are read |
 | `baseBranch` | The branch pull requests usually target (default `main`), fetched by `task new` unless `--base` names another ([§3.1](#31-task)) |
 | `environment` | Only `checks` (`git`, the bundled `ocr`, the harness CLIs). **`prepare` and `pinnedFiles` are refused**: preparation would run contributor code in the unconfined worktree. Code generation a coverage run needs is `metrics.sandbox.<language>.setup`, which runs inside the Docker sandbox ([§12.2](#122-confinement)) |
 | `report` | The section template, each section's meaning in this repository, and its detectors ([§6.2](#62-profile-mapping), [§6.3](#63-detectors)) |
 | `symbols` | Language packs: file globs, definition patterns, test-file and test-name patterns ([§7.2](#72-deterministic-groundwork)). Go and TypeScript packs ship as data; a profile may add or override them |
-| `questions` | `excludeRoots` (generated code only); `similarity` (default 0.5) and `maxCandidates` per query (5) for the searches behind `reuse` leads ([§7.2](#72-deterministic-groundwork)); `designDocs`, the design documents N1 reads first; `principles`, `{ path, ref? }`, the project's design principles file ([design review §5.6.1](design-pr-design-review.md#561-project-design-principles)), which `pr-review`'s reviewers also get; `incremental` (default `true`), whether the design review may carry N1 |
+| `questions` | `excludeRoots` (generated code only); `similarity` (default 0.5) and `maxCandidates` per query (5) for the searches behind `reuse` leads ([§7.2](#72-deterministic-groundwork)); `designDocs`, the design documents N1 reads first; `principles`, `{ path, ref? }`, the project's design principles file ([intake review §5.6.1](design-pr-intake-review.md#561-project-design-principles)), which `pr-review`'s reviewers also get; `incremental` (default `true`), whether the intake review may carry N1 |
 | `metrics` | Per language: `files`, and `generated` globs. `coverage` (run the pull request's tests for coverage in the Docker sandbox, **default true**); `mutation` (accepted; mutation is not measured yet); and `sandbox`, the Docker sandbox per language: the image by digest, `cpus`, `memory`, `pids`, `tmp`, `wallClockMs`, `readOnly` mounts and, for Go, `setup` (sandboxed code generation run in the checkout before the tests), `buildTags` and `ginkgoLabelFilter` ([§12.2](#122-confinement)) |
 | `context` | issue-fix's [context documents](design-issue-fix-graph.md#context-documents) |
 | `projectReview` | The project's review rules and documents, shared with issue-fix: `context`, `designDocs`, `principles` and per-aspect `rules`, parsed by the kit's `projectreview.ts` ([issue-fix: one shared review profile](design-issue-fix-graph.md#b-one-shared-review-profile-0230)). Its documents join `context` and `questions.designDocs`, its principles stand for `questions.principles` (both at once are refused), and its rules come before `review.aspects.<aspect>.rules` (a `path` in both is refused) |
 | `issues` | Where linked issues live. `Fixes`/`Closes` references are read with `get-issue` |
 | `review` | `aspects.<aspect>.rules`, `[{ path, rule }]` entries that replace the shipped rule of the same `path` or add one ([§8.1](#81-review)); `repro`: `enabled` (**default true**), `perFindingMs` (3 min), `timeBudgetMs` (30 min per head), `maxTestBytes` (16 KiB) ([§8.2](#82-reproducing-tests)); `fork.maxParentTokens`, accepted and vestigial since reviewers start seeded |
-| `comments` | `footer`, appended to every posted review; `designPassedNote` (default `false`), the design review's note on a clean round 1 |
+| `comments` | `footer`, appended to every posted review; `designPassedNote` (default `false`), the intake review's note on a clean round 1 |
 | `privateRepos` | Never named in posted text |
-| `harnesses` | Each role takes a harness id or `{ harness, model?, effort? }` ([§13.1](#131-roles), [design review §10](design-pr-design-review.md#10-roles-budgets-and-sessions)) |
+| `harnesses` | Each role takes a harness id or `{ harness, model?, effort? }` ([§13.1](#131-roles), [intake review §10](design-pr-intake-review.md#10-roles-budgets-and-sessions)) |
 | `supervisor`, `budgets`, `agent.timeoutMs` | As in issue-fix ([§13](#13-agent-roles-supervisor-budgets)) |
 | `limits` | `maxFiles` (150), `maxPatchBytes` (1 MiB), `maxNewSymbols` (200): past `maxFiles` or `maxPatchBytes` the pull request is reviewed in large mode ([§6.9](#69-large-pull-requests)), past `maxNewSymbols` `pr-review` computes no `reuse` leads. `hardMaxFiles` (1000), `hardMaxPatchBytes` (8 MiB), `hardMaxNewSymbols` (2000): past one, the run stops "incompatible task". `areaMaxBytes` (256 KiB) and `areaMinBytes` (16 KiB) shape the areas |
 
 #### 3.2.1 Refused keys
 
-- `rounds` is refused by both graphs: a run of `pr-design-review` is round 1 and
+- `rounds` is refused by both graphs: a run of `pr-intake-review` is round 1 and
   a run of `pr-review` is round 2 (the message says `review-only` meant: run
   `pr-review`).
 - `comments.questions` is refused by both: there is no Q&A item in `pr-review`'s
-  draft, and the design review always posts its open items.
+  draft, and the intake review always posts its open items.
 - In `pr-review`, `checks` (the Checks stage) and `rules` (the deterministic rule
   checks) are refused as a later version's fields, and so are
   `comments.minSeverity`, `nits`, `maxComments` and `suggestions`.
@@ -234,7 +234,7 @@ One operator profile may hold the union of both graphs' keys: each graph's parse
 accepts the keys only the other graph reads, without reading or checking them, and
 refuses any key neither reads.
 
-| Key | `pr-design-review` | `pr-review` 1.x |
+| Key | `pr-intake-review` | `pr-review` 1.x |
 |---|---|---|
 | `name`, `description`, `project`, `baseBranch`, `environment`, `report`, `symbols`, `context`, `issues`, `privateRepos`, `supervisor`, `budgets`, `agent`, `limits` | reads | reads |
 | `questions.excludeRoots`, `questions.principles` | reads | reads |
@@ -253,7 +253,7 @@ refuses any key neither reads.
 | `limits.maxNewSymbols` | accepts unread | reads |
 | `rounds`, `comments.questions` | refused | refused |
 | `projectReview` | reads (`rules` accepted unread) | reads |
-| `loop`, `stageLabels` | reads (the design review loop and its stage-label transition) | accepts unread |
+| `loop`, `stageLabels` | reads (the intake review loop and its stage-label transition) | accepts unread |
 
 The validators of each graph see its pinned config only.
 
@@ -285,7 +285,7 @@ profile sets](design-issue-fix-graph.md#b-one-shared-review-profile-0230).
 | Thing | Where | Why |
 |---|---|---|
 | Pull request head tree | The run worktree, materialized by Fetch over the pinned merge base | The existing checkout, digest and quote machinery applies |
-| Base tree | The pinned base commit, read with `git show <base>:<path>` and `git grep <base>`, and exported read-only into `.graphloom/review/base/` ([design review §5.4](design-pr-design-review.md#54-answers)) | Searches see the repository as it is without the pull request |
+| Base tree | The pinned base commit, read with `git show <base>:<path>` and `git grep <base>`, and exported read-only into `.graphloom/review/base/` ([intake review §5.4](design-pr-intake-review.md#54-answers)) | Searches see the repository as it is without the pull request |
 | `review.md`, `report.json`, `context.json`, the draft | `.graphloom/review/`, ignored by its own `.gitignore` (`*`) | Kept out of the digest and every checkout, as issue-fix's [issues file](design-issue-fix-graph.md#where-it-lives-and-how-it-stays-out-of-the-change) is |
 | Per-PR ledger | Ref `refs/graphloom/pr-review/<owner>/<repo>/<N>/ledger`, a section per graph | Durable, versioned, CAS-updated ([§9.1](#91-where-the-ledger-lives)) |
 | Earlier heads | `refs/graphloom/<graph>/<owner>/<repo>/<N>/heads/<sha>` | Needed for the deltas ([§9.2](#92-mapping-a-new-head-to-the-last-reviewed-one)) |
@@ -302,8 +302,8 @@ run with the home directory hidden ([§12.2](#122-confinement)).
 ## 5. Stages and requirements
 
 The stages of `pr-review` 1.0 are fixed per plugin version, whatever the profile
-or the request says. The design review's are in
-[its §4](design-pr-design-review.md#4-stages-and-requirements); its Fetch, Report
+or the request says. The intake review's are in
+[its §4](design-pr-intake-review.md#4-stages-and-requirements); its Fetch, Report
 and Publish requirements are the kit's, as below, except where that table says.
 
 | Stage | Requirement | Statement (abridged; full text names the profile's values) | Validator |
@@ -312,7 +312,7 @@ and Publish requirements are the kit's, as below, except where that table says.
 | Fetch | `head-checked-out` | The worktree holds exactly the head's tree on the pinned merge base, and no repository code ran to produce it | `head-tree` |
 | Fetch | `prior-ledger` | The ledger was read, or recorded absent (a v1 ledger migrated in memory); its `review` and `design` sections read or recorded absent; when the design section holds a head D, D's `report.json`, `qa.json` and `necessity.json`, and, when D is not this head, the delta from D and whether D's base is in the review clone, or the reason they are not usable; the sandbox images checked by digest | `review-scope` |
 | Report | `review-context` | The context source decided by plugin code and recorded in `context.json` ([§7.1](#71-the-context-source)) | `review-context` (recomputes it from the ledger reads, the delta and the pinned request) |
-| Report | `change-report` | When the source is `prelude`: every template section present, every citation inside the diff, every changed file and detector fact cited, no severity, finding or verdict; `report.json`, `review.md`, `review.html` and `review-appendix.html` hold that report, the briefing saying there is no design review in this run. When the source is `design-review` or `none`: no report of this run's; `review.md` is the reviewers' seed, rendered by plugin code ([§7.1](#71-the-context-source)) | `change-report` |
+| Report | `change-report` | When the source is `prelude`: every template section present, every citation inside the diff, every changed file and detector fact cited, no severity, finding or verdict; `report.json`, `review.md`, `review.html` and `review-appendix.html` hold that report, the briefing saying there is no intake review in this run. When the source is `intake-review` or `none`: no report of this run's; `review.md` is the reviewers' seed, rendered by plugin code ([§7.1](#71-the-context-source)) | `change-report` |
 | Report | `measurements` | Whatever the source: complexity and nesting at the head and, for a modified function, the base, by the pinned static tools; coverage in the Docker sandbox, or its not-run reason, and CRAP recomputed or shown as its upper bound. Mutation arrives with a later version | `measurements` |
 | Report | `claims-checked` | When the source is `prelude`: an independent report checker, on another harness, in a read-only review job, judged every item and briefing claim; otherwise passes on the recorded source | `claims-checked` (not bound as a separate reviewer: the validator itself requires a prelude's checks to be read-only review jobs) |
 | Review | `code-review` | For each aspect, a read-only reviewer swept the scope with the aspect's rule file, and every finding has a verdict from the aspect's verifier on another harness; the scope recorded once, naming the context source, which equals `context.json`'s; every reviewer starts a fresh session seeded with `review.md` only | `code-review` (`independence: separate-reviewer`) |
@@ -371,7 +371,7 @@ evidence, made before any flow reads it:
   controller records on each job's evidence (`producer.attempt`, `latestAttemptRuns`
   in `kit/attempt.ts`): the graph and a validator then pick the same runs, whatever
   else either one sees. Runs an older controller recorded without an attempt count
-  as one attempt of their own. Before `pr-review` 1.1.7 and `pr-design-review`
+  as one attempt of their own. Before `pr-review` 1.1.7 and `pr-intake-review`
   0.1.7 the diagram flow took the stage's first two runs, which a validator found in
   the first attempt while the graph, which no longer saw them, drew again; the
   written `report.json` then never recomputed, and the Report stage could not be
@@ -392,10 +392,10 @@ review writes it whole, with N1 and the Q&A in the appendix and the briefing's
 verdict and open questions filled in once the answers are checked. `pr-review`
 writes it only for the `prelude` context source ([§7.1](#71-the-context-source)):
 no Necessity, no Q&A and no open questions, the briefing's verdict line saying
-there is no design review in this run, and a Review section and the leads once the
-draft is composed. Its Measurements add coverage and CRAP; the design review's are
-static only ([design review §6](design-pr-design-review.md#6-measurements-in-round-1)).
-The examples below are the design review's.
+there is no intake review in this run, and a Review section and the leads once the
+draft is composed. Its Measurements add coverage and CRAP; the intake review's are
+static only ([intake review §6](design-pr-intake-review.md#6-measurements-in-round-1)).
+The examples below are the intake review's.
 
 ### 6.1 Template
 
@@ -702,7 +702,7 @@ A `report-write` command writes `.graphloom/review/report.json`
 `writeIssuesCommand` (`src/issues.ts:312`) does, so the written text is
 evidence. The human-readable report is the first part of the one file
 `review.md`, which `qa-write` writes once the answers are checked
-([design review §5.5](design-pr-design-review.md#55-output-one-file)):
+([intake review §5.5](design-pr-intake-review.md#55-output-one-file)):
 
 ````markdown
 # apache/skywalking-banyandb#1234 at 9ab2…41 (base 3f1c…e9)
@@ -793,7 +793,7 @@ Every change item with its lifecycles and tables, the full measurements, the cla
 ````
 
 (The briefing is what the maintainer reads; the Appendix holds, in this order,
-the Necessity part, written with the Q&A ([design review §5.6](design-pr-design-review.md#56-the-necessity-question-n1)),
+the Necessity part, written with the Q&A ([intake review §5.6](design-pr-intake-review.md#56-the-necessity-question-n1)),
 the Report's change items, the Measurements and the Q&A, each one heading level
 down so that the file reads as one document; the Verdict and the Open questions
 of the briefing say "pending" until the Answers stage rewrites the file.
@@ -825,7 +825,7 @@ the executor apply to the job that carries it: the part command's fixed argv
 serialized, plus each chunk's own JSON-escaped bytes and its comma, stays within
 247,808 bytes, so text that grows under escaping (quotes, backslashes,
 newlines, control characters) is cut into more, smaller parts and no part is
-planned over a bound (before `pr-review` 1.1.6 and `pr-design-review` 0.1.6 a
+planned over a bound (before `pr-review` 1.1.6 and `pr-intake-review` 0.1.6 a
 looser bound planned `report-json-p1` of apache/skywalking-banyandb#1487 at
 250,050 bytes, and the guard refused it). Each part is recorded as evidence like
 any write
@@ -870,8 +870,8 @@ with it, since 0.26:
   fact cited, a briefing of the head); an earlier report cannot satisfy it, and
   a reporter that wrote only the delta needs a merge contract the report does not
   have. A delta-only reporter job is deferred ([§19](#19-deferred-items)).
-- **In the design review the delta decides only N1's carry**
-  ([design review §7](design-pr-design-review.md#7-a-later-head)); every other
+- **In the intake review the delta decides only N1's carry**
+  ([intake review §7](design-pr-intake-review.md#7-a-later-head)); every other
   question is asked again, and a carried N1 is marked `carried from <head7>`. In
   `pr-review` a design report of an earlier head is used with a "Since this
   report" part ([§7.1](#71-the-context-source)).
@@ -941,7 +941,7 @@ The section follows a few rules:
   command. A single file whose own headers do not fit is not a failure of the run:
   its functions are not measured, and the section says `Not measured: <path> (its
   changed lines' hunk headers (git diff -U0) are over 60000 bytes, more than one
-  command report holds whole)` (since `pr-review` 1.1.3 and `pr-design-review`
+  command report holds whole)` (since `pr-review` 1.1.3 and `pr-intake-review`
   0.1.3; before, the whole Report stage failed, as apache/skywalking-banyandb#1487's
   181 files, 71,735 bytes of headers, did).
 - **Every command fits the command executor.** The command executor rejects,
@@ -954,7 +954,7 @@ The section follows a few rules:
   a group over 64 is halved, as a group whose report does not fit is, before it is
   ever dispatched, so a group's size never depends on a rejected run (181 files
   made halves of 91 and 90 files, over the bound, and the plan stalled; since
-  `pr-review` 1.1.4 and `pr-design-review` 0.1.4). A static batch whose hunks
+  `pr-review` 1.1.4 and `pr-intake-review` 0.1.4). A static batch whose hunks
   would put its command over the bounds is halved before it runs the same way;
   a single file whose hunks alone do not fit is not measured, with the reason
   `its changed lines are too many to pass to the static tool in one command`. A
@@ -989,7 +989,7 @@ The section follows a few rules:
   into its scratch. The `go-root` check itself asks `go` again with `GOROOT` unset
   when an inherited one stops it, and the `go env GOMODCACHE` that coverage and
   dependency sources read always asks with it unset (the module cache does not
-  depend on it) (since `pr-review` 1.1.5 and `pr-design-review` 0.1.5).
+  depend on it) (since `pr-review` 1.1.5 and `pr-intake-review` 0.1.5).
   Coverage runs in Docker with its environment named in full, so it inherits none
   of these.
 - **Batches fit the report.** The static tools run over the changed files in
@@ -1015,7 +1015,7 @@ The section follows a few rules:
 - The static metrics always run. In `pr-review` coverage runs **by default**,
   BanyanDB included, always in the Docker sandbox; mutation is not measured yet
   and every row says `not run: mutation not available in this version`
-  (`metrics.mutation` is accepted for a later version). The design review runs
+  (`metrics.mutation` is accepted for a later version). The intake review runs
   neither
   ([metrics §4](design-code-quality-metrics.md#4-execution-and-confinement)).
   A profile can switch either off (`metrics.coverage: false`,
@@ -1054,7 +1054,7 @@ instead of being refused. Only the hard caps still refuse it.
 |---|---|---|
 | `maxFiles` | 150 | large report |
 | `maxPatchBytes` | 1 MiB | large report |
-| `maxNewSymbols` | 200 | no `reuse` leads in `pr-review` past it ([§7.3](#73-leads)); unread by the design review |
+| `maxNewSymbols` | 200 | no `reuse` leads in `pr-review` past it ([§7.3](#73-leads)); unread by the intake review |
 | `hardMaxFiles` | 1000 | refused, as today ("incompatible") |
 | `hardMaxPatchBytes` | 8 MiB | refused |
 | `hardMaxNewSymbols` | 2000 | refused |
@@ -1160,7 +1160,7 @@ maintainer who wants this uses `claude-code` or `codex` for the `reporter`.
 
 **Budgets.** Before the reporter job, the graph computes the jobs and agent
 invocations large mode needs (the reporter and its check with the commands that
-verify its quotes, the diagram job, plus, in the design review, the Questions and
+verify its quotes, the diagram job, plus, in the intake review, the Questions and
 Answers estimate, and in `pr-review` the review layer's) and stops
 with the numbers if the run's remaining budget cannot cover them, so the
 maintainer can raise the profile's `budgets` instead of losing a run halfway.
@@ -1191,7 +1191,7 @@ inlined whole, as it always was; the file appears only past its inline budget.
 | Answerer (each batch) | its questions, the groundwork | `groundwork-<digest>.md` and, inline, the groundwork of the batch's own symbols and functions |
 | Answer checker (each batch), N1 checker | the questions with their answers | `answers-<digest>.md` or `necessity-answer-<digest>.md` with the whole text, cites and searches |
 
-The N1, questioner and answer rows are the design review's.
+The N1, questioner and answer rows are the intake review's.
 
 Every job also shows the pull request's text bounded: the title at 500 characters,
 the body at 8,000 and the first 20 commit messages (the plugin matches a stated
@@ -1351,7 +1351,7 @@ Beside `review.md`, the plugin writes two self-contained files in
 **diagrams and visual elements only**, which a maintainer reads in about two
 minutes, and **`review-appendix.html`**, everything else, in text. Plugin code
 renders both from `report.json`, `qa.json`, `necessity.json` and the measurement
-records, at the same two points `review.md` is written (in the design review:
+records, at the same two points `review.md` is written (in the intake review:
 Report, with the Q&A pending, and Answers, whole; in `pr-review`: Report, then
 Draft, with the Review section). `pr-review`'s files have no N1 tile, principle
 grid or question grid; with the `none` context source it writes no HTML. `review.md` beside them is their plain-text copy, for
@@ -1388,7 +1388,7 @@ appendix.
    (necessary green, questionable amber, unnecessary red, needs author grey), a
    **principle grid** (one small tile for each principle id the change touches,
    coloured preserves green, breaks red, not applicable grey, pending grey; the
-   tooltip is the one-line explanation, [design review §5.6.1](design-pr-design-review.md#561-project-design-principles)); the
+   tooltip is the one-line explanation, [intake review §5.6.1](design-pr-intake-review.md#561-project-design-principles)); the
    **scope bar**, one horizontal stacked bar of the lines added split into
    production code, tests, docs and generated or other files, with the counts as
    labels (the lines deleted are a thin second bar), counted by plugin code from
@@ -1508,12 +1508,12 @@ report from one of three sources.
 
 Plugin code decides the source from what Fetch recorded, the first that applies,
 and records it in `.graphloom/review/context.json` (`pr-review-context-v1`: the
-source, D and its base for `design-review`, the delta's files and hunks, the reason
+source, D and its base for `intake-review`, the delta's files and hunks, the reason
 each earlier source was not used, and whether the request asked for no report).
 The `review-context` validator recomputes it from the ledger reads, the delta and
 the pinned request; the `review-scope` record names the same source.
 
-1. **`design-review`: the ledger's round-1 report.** The `design` section holds a
+1. **`intake-review`: the ledger's round-1 report.** The `design` section holds a
    report of a head D, the latest design head, whose `report.json`, `qa.json` and
    `necessity.json` the section's tree carries ([§9.1](#91-where-the-ledger-lives)).
    - D is this head: the report is used as it is.
@@ -1521,9 +1521,9 @@ the pinned request; the `review-scope` record names the same source.
      usable by the rules of [§9.2](#92-mapping-a-new-head-to-the-last-reviewed-one)
      (the records are there, of D and of one mode with this head; D's commit and
      base are in the review clone; the diff is complete and fits). D's commit is
-     kept alive by the design review's pinned `heads/<sha>` ref.
+     kept alive by the intake review's pinned `heads/<sha>` ref.
    - The seed, `review.md`, is rendered by plugin code from those three records
-     (Context · Briefing, the design review's, as of its head · Measurements, this
+     (Context · Briefing, the intake review's, as of its head · Measurements, this
      run's · Necessity · Q&A · Report). When D is not this head, a "Since this
      report" part says the report and the Q&A describe D and lists the files and
      hunks the delta changed. In large mode the review scope is D's briefing cites,
@@ -1535,7 +1535,7 @@ the pinned request; the `review-scope` record names the same source.
      one, and the reason is recorded.
 2. **`prelude`: a report-only prelude.** The Report stage writes and checks the
    change report as [§6](#6-the-change-report) describes, with no N1, no questions
-   and no answers: the briefing's verdict line says there is no design review in
+   and no answers: the briefing's verdict line says there is no intake review in
    this run, and there is no open questions or Q&A part. The reporter, diagrammer
    and report checker run.
 3. **`none`: `--no-report`.** Only when the operator asked (`graphloom task new
@@ -1557,7 +1557,7 @@ has none, the review says round 1 was not run ([§8.4](#84-draft)).
 ### 7.2 Deterministic groundwork
 
 Plugin code, and read-only command jobs over the pinned trees, prepare the
-material the leads, the report and the design review's answers rest on:
+material the leads, the report and the intake review's answers rest on:
 
 1. **Symbol extraction.** Each language pack has definition patterns. Go has
    `func`, methods with receivers, `type`, and exported `const`/`var`.
@@ -1588,7 +1588,7 @@ material the leads, the report and the design review's answers rest on:
    lines that reference the symbol, or its exported caller in the diff; and
    table-driven case names containing the symbol's name tokens. The coverage run
    also counts: a changed line it executed is covered by whichever test executed it.
-5. **Purpose lookup** (the design review). The pull request's body, commits and
+5. **Purpose lookup** (the intake review). The pull request's body, commits and
    linked issues are pinned text; a `stated` purpose must quote one of them.
 
 ### 7.3 Leads
@@ -1661,7 +1661,7 @@ excludes them:
 
 | Aspect | Focus | Out of scope |
 |---|---|---|
-| `maintainability` | Readability, structure and naming, duplication and reuse of existing code, coupling, complexity, test coverage and test quality, the leads it is given | Whether a whole feature or mechanism already exists in the codebase, only when the context source is `design-review` (the design review's `existing-feature` answers it); whether behavior is correct or safe |
+| `maintainability` | Readability, structure and naming, duplication and reuse of existing code, coupling, complexity, test coverage and test quality, the leads it is given | Whether a whole feature or mechanism already exists in the codebase, only when the context source is `intake-review` (the intake review's `existing-feature` answers it); whether behavior is correct or safe |
 
 When the source is `prelude` or `none`, a whole feature that already exists is a
 maintainability finding.
@@ -1688,7 +1688,7 @@ aligned with pr-review](design-issue-fix-graph.md#review-aligned-with-pr-review)
   in the flow, and `graphloom session open` conversations are not read.
 - **Scope.** A standard pull request is reviewed whole. In large mode the reviewers
   review the files of the areas that the context report's "What you need to check"
-  entries for risks, behavior and compatibility cite (a design review's cites mapped
+  entries for risks, behavior and compatibility cite (an intake review's cites mapped
   to this head). A report that cites no area, or no report (`none`), leaves nothing
   to narrow the scope by, so every readable area is reviewed (the generated area
   never is) and the scope's source says `all-areas`. The scope is decided once and
@@ -1721,12 +1721,12 @@ scope, each for one aspect:
 | Aspect | Focus | Out of scope |
 |---|---|---|
 | `correctness` | Each feature does what the report and the pull request say: logic, edge cases, error handling, concurrency, data integrity, API contracts | Readability and structure; exploitability |
-| `maintainability` | Readability, structure and naming, duplication and reuse of existing code, coupling, complexity, test coverage and test quality, the leads it is given ([§7.4](#74-the-maintainability-aspect)) | Whether a whole feature already exists, only when the context is the design review's; whether behavior is correct or safe |
+| `maintainability` | Readability, structure and naming, duplication and reuse of existing code, coupling, complexity, test coverage and test quality, the leads it is given ([§7.4](#74-the-maintainability-aspect)) | Whether a whole feature already exists, only when the context is the intake review's; whether behavior is correct or safe |
 | `security` | Input validation, injection, authentication and authorization, secrets, unsafe deserialization, resource exhaustion and denial of service, dependency risk | Defects with no attacker-controlled input or trust boundary, which are correctness |
 
-**Design principles in round 2.** The design review judges the change against the
+**Design principles in round 2.** The intake review judges the change against the
 project's principles in N1
-([design review §5.6.1](design-pr-design-review.md#561-project-design-principles)).
+([intake review §5.6.1](design-pr-intake-review.md#561-project-design-principles)).
 These reviewers are about details, functionality and algorithms, and they are given
 the same principles, read in Fetch by this graph, so they can find violations in the
 code. When the profile names a principles file (`questions.principles`) and the
@@ -1736,7 +1736,7 @@ none), through a bounded listing (a long list is shortened, the rest named by id
 with the `git show <commit>:<path>` that reads them), with the file's path and the
 ref or commit it was read at. Beside each principle is what round 1 concluded: N1's
 verdict and the answer checker's judgment from D's `necessity.json` when the
-context source is `design-review` (`round 1: breaks; checker: supported`), and
+context source is `intake-review` (`round 1: breaks; checker: supported`), and
 `round 1: not run` otherwise. The reviewer looks for concrete code-level breaks
 that N1 did not cite. A comment that says the change breaks a principle names its
 id in `principle` (`""` for every other comment), cites the violating lines and
@@ -1755,7 +1755,7 @@ principle <id>.`, `draft.json` carries `principle`, and the draft summary lists 
 confirmed principle finding (`F3 breaks offline-idempotent`).
 
 **Where each reviewer session starts.** Blank, except for `review.md`, which is
-each reviewer's background (the briefing and, with the design review's report, its
+each reviewer's background (the briefing and, with the intake review's report, its
 Q&A are the map). The pass records `context: seeded` with the reason.
 
 **Independence.** The independent checks are the report checker (or the design
@@ -1810,7 +1810,7 @@ background.
 - **The map:** each assignment also points to `review.md`.
   - Files under `schema`, `interfaces`, `config` and `removed` come first on the
     reading list.
-  - With the design review's report, its answered facts (a purpose, an existing
+  - With the intake review's report, its answered facts (a purpose, an existing
     feature) are given as context, and a finding that restates one of its
     `existing-feature` or `purpose` answers is folded into it rather than raised
     twice.
@@ -2174,11 +2174,11 @@ text and the verdict's corrections; `draft-composed` recomputes the corrected bo
 and fails a `draft.json` whose entry ignores a correction, naming the finding and
 the span.
 
-**No Q&A item is drafted.** The body has a section "Design review (round 1)",
+**No Q&A item is drafted.** The body has a section "Intake review (round 1)",
 from the `design` section Fetch read (its latest head with a recorded outcome):
 
-- with open items: `Design review at <sha7> (this head)`, or `Design review as of
-  <sha7>; run pr-design-review on this head to re-check them`, then each open
+- with open items: `Intake review at <sha7> (this head)`, or `Intake review as of
+  <sha7>; run pr-intake-review on this head to re-check them`, then each open
   item (`N1`, `Q<n>`) on a line that says what it is and its state (since 1.1.2):
   its id, its state (`open on this head`, or `open as of <sha7>, not re-checked on
   this head` when the design head is another one), its question, and a link to
@@ -2186,12 +2186,12 @@ from the `design` section Fetch read (its latest head with a recorded outcome):
   `- Q4 (open as of 8382af2, not re-checked on this head): What aggregation
   contract should operators use …? [comment](<link>)`. The question is the design
   head's `qa.json` question when the run read that head's records (the
-  `design-review` context), else the first paragraph of the item's posted text
+  `intake-review` context), else the first paragraph of the item's posted text
   after its `**<label>** (<id>).` lead-in (N1's is "Is this change necessary?"),
   on one line and clipped at 200 characters. No model writes it, and the counts
   are unchanged. Nothing of round 1 is posted again;
-- with none: `Design review at <sha7>: no open item.`;
-- with no design head: "Round 1 (the design review) was not run on this pull
+- with none: `Intake review at <sha7>: no open item.`;
+- with no design head: "Round 1 (the intake review) was not run on this pull
   request; the verdict counts this review's findings only."
 
 The section is a lead line and its items (`round1Section`), and each surface nests
@@ -2203,8 +2203,8 @@ list in the HTML report.
 ### 8.5 Publish
 
 The last stage posts the review; the post itself is the kit's (`kit/post.ts`),
-parameterized by the graph's head marker, and the design review's differences are
-in [its §9](design-pr-design-review.md#9-publish-and-the-runs-result). There is no
+parameterized by the graph's head marker, and the intake review's differences are
+in [its §9](design-pr-intake-review.md#9-publish-and-the-runs-result). There is no
 approval to wait for: the run decides, posts, and ends. It posts **one** review through the generic
 `graphloom.github/create-pull-review` executor (`executors/github/src/executors.ts`),
 whose `github` credential the runner binds ([§3.3](#33-credentials)); the plugin
@@ -2226,16 +2226,16 @@ head and the event is always `COMMENT`.
    - an item with a diff anchor (a hunk of the file's patch at the head, on its
      side) is an inline comment, at most 50; the others are in the body;
    - each item ends with its marker, `<!-- graphloom-finding: F3 -->` (the
-     design review's `N1` or `Q3`), and the body's second line is the graph's head
+     intake review's `N1` or `Q3`), and the body's second line is the graph's head
      marker, `<!-- graphloom-review: <head sha> <nonce> -->` here, which marks the head
      and this run (the nonce is the operation id of the stage's viewer read, so a
-     stranger cannot know it). A design review item carries its **whole answer**,
+     stranger cannot know it). An intake review item carries its **whole answer**,
      then **every citation** as a link to the file at the pinned commit of its tree
      (head or base; a dependency as `name@version` text); nothing is clipped to a few
      hundred characters. An item may take at most 12,000 characters
      (`MAX_ITEM_TEXT`), and GitHub accepts 65,536 in one comment. A longer posted
      body, inline or not, is shortened at a sentence end, else at a word boundary,
-     never inside a word, before its marker is appended (a merged design-review
+     never inside a word, before its marker is appended (a merged intake-review
      item's covered answers are built by the same rule); the whole text is kept for the ledger and the input fits an
      executor's 256,000 bytes. An executor-github before 0.10.0 cut a body it read at
      4,000 characters (0.10.0 returns GitHub's 65,536 and flags a cut), so a body longer
@@ -2251,7 +2251,7 @@ head and the event is always `COMMENT`.
    sha is public), so a review by anyone else, in another state or from another
    run is ignored. Found, from an earlier attempt of this run: nothing is posted and
    that review is the one (a later run on the same head posts its own). Not
-   found: it posts with the idempotency key `review-<head12>` (the design review's
+   found: it posts with the idempotency key `review-<head12>` (the intake review's
    `design-<head12>`), which
    the executor also reconciles by its own marker. An attempt that failed or
    whose outcome is unknown is followed by a fresh read of the reviews before
@@ -2268,7 +2268,7 @@ head and the event is always `COMMENT`.
    and the JSON around them, is also measured in UTF-8 bytes against the executor's
    input bound (256,000, less a margin of 1,000): when it is over, items, inline ones
    included, are shortened largest first until it fits, and when none can shrink further
-   the plan carries a `problem` and the stage escalates. A fenced block, a suggestion, is atomic: a shrinking item drops it whole first, with `(suggested change omitted for size; see the report)`, and only then has its prose cut; no posted text keeps an unclosed fence. A design review item is shortened by what matters least first: the
+   the plan carries a `problem` and the stage escalates. A fenced block, a suggestion, is atomic: a shrinking item drops it whole first, with `(suggested change omitted for size; see the report)`, and only then has its prose cut; no posted text keeps an unclosed fence. An intake review item is shortened by what matters least first: the
    end of the answer, cut at a sentence end, else a word boundary, followed by `(answer shortened; the full answer
    is in the report's Q&A, <id>)`; its citation links stay and, only when even one link per line is too much, all but the first are counted
    (`and <n> more in the report's Q&A, <id>`). Nothing is cut without saying so.
@@ -2293,9 +2293,9 @@ that from the run view (`executors[].effectGranted`, declared data the controlle
 does not interpret) before it dispatches anything, and ends the run with
 `posting not enabled`: "draft ready; posting is not enabled (set the runner config's
 `github.writeTokenEnv` and resume to post)", naming the draft (`.graphloom/review/draft.md`)
-and the report (`.graphloom/review/review.html`) in the run's worktree (the design review's
+and the report (`.graphloom/review/review.html`) in the run's worktree (the intake review's
 names the report and the round-1 record, `.graphloom/review/round1/round1.json`, and a clean
-design review that posts nothing never stops here). Everything before
+intake review that posts nothing never stops here). Everything before
 Publish stays accepted, nothing is read from or written to GitHub, and no supervisor episode runs.
 The clean stop relies on the runner reporting its grants (every built-in runner does); a runner that
 reports none leaves the write to the controller's normal refusal and recovery. The stop is
@@ -2312,8 +2312,8 @@ ledger is this section. **Continuity:** ids continue across heads (`N1` and
 `Q<n>` in the design section, `F<n>` in the review section), and the same item on
 a new head maps to its earlier id by a stable key ([§9.1](#91-where-the-ledger-lives)).
 **Re-checking:** every earlier open item of a graph is judged on the new head by
-that graph: the design review's by its new round 1
-([design review §7](design-pr-design-review.md#7-a-later-head)), `pr-review`'s by
+that graph: the intake review's by its new round 1
+([intake review §7](design-pr-intake-review.md#7-a-later-head)), `pr-review`'s by
 the aspect reviewers and their verifiers ([§9.3](#93-re-checking-earlier-findings));
 closed items are never raised again. A finding an earlier run drafted and never
 posted is re-checked the same way, but it was never raised: when it still holds it
@@ -2334,7 +2334,7 @@ commit's tree (`graphloom-pr-ledger-v2`):
 
 ```text
 ledger.json            graphloom-pr-ledger-v2: { schema, pull: { owner, repo, number }, sections: ["design", "review"] }
-design/ledger.json     pr-design-review-ledger-v1
+design/ledger.json     pr-intake-review-ledger-v1
 design/ledger.md
 design/report.json     the latest design head's report, Q&A and necessity record
 design/qa.json
@@ -2418,12 +2418,12 @@ seeded from them if the ref is lost.
 needs in parts (`ledger-prior`, `ledger-prior-<k>`, each printing a header with the
 part count and the digest of the whole), all from the one commit it read the ref
 at. `pr-review` reads `review/ledger.json`, `design/ledger.json` and, when the
-context source may be `design-review`, the design head's three records.
+context source may be `intake-review`, the design head's three records.
 
 ### 9.2 Mapping a new head to the last reviewed one
 
 L is an earlier head the ledger holds and H the new head; Lb and Hb are their
-pinned bases. The design review uses this for N1's carry inputs, and `pr-review`
+pinned bases. The intake review uses this for N1's carry inputs, and `pr-review`
 for a design report of an earlier head D (L = D). Fetch records, in the review
 clone, with no repository code and no hook, two reads:
 
@@ -2452,7 +2452,7 @@ changes are rewritten every head), L's commit or Lb is not in the review clone, 
 the diff fails, does not fit one command report, has a header the reader cannot
 parse, or cannot be told complete. Both reads write their output to the report
 file, never the stdout tail, and any doubt about completeness makes the delta
-unusable. For the design review, `questions.incremental: false` also makes N1
+unusable. For the intake review, `questions.incremental: false` also makes N1
 asked again.
 
 ### 9.3 Re-checking earlier findings
@@ -2555,12 +2555,12 @@ pull request never interleave their ids. A later run on the same head replaces t
 head's entry and updates the drafted findings it re-checked.
 
 **Head markers and idempotency.** Each graph has its own head marker, the body's
-second line, so a design-review post and a PR-review post on one head are told
+second line, so an intake-review post and a PR-review post on one head are told
 apart before the nonce is compared:
 
 | Graph | Head marker | Idempotency key | Section that records it |
 |---|---|---|---|
-| `pr-design-review` | `<!-- graphloom-design-review: <head> <nonce> -->` | `design-<head12>` | `design` |
+| `pr-intake-review` | `<!-- graphloom-intake-review: <head> <nonce> -->` | `design-<head12>` | `design` |
 | `pr-review` | `<!-- graphloom-review: <head> <nonce> -->` | `review-<head12>` | `review` |
 
 Item markers (`<!-- graphloom-finding: N1 -->`, `Q3`, `F3`) are unchanged; the id
@@ -2575,7 +2575,7 @@ same v1 commit, and the validators recompute it.
 
 | v1 | v2 |
 |---|---|
-| `heads[]` | Every head goes to `design.heads`: `round1: "issues"` becomes `items`, `clean` stays, `skipped` becomes `clean` with a note. A head with `reviewed: true` also goes to `review.heads`, with its review id, verdict and open count, and the context `design-review` of that head (`prelude` when round 1 was skipped) |
+| `heads[]` | Every head goes to `design.heads`: `round1: "issues"` becomes `items`, `clean` stays, `skipped` becomes `clean` with a note. A head with `reviewed: true` also goes to `review.heads`, with its review id, verdict and open count, and the context `intake-review` of that head (`prelude` when round 1 was skipped) |
 | `qa[]`, `purposes` | `design.qa`, `design.purposes`; a high-level `existing-reuse-common` key is rewritten to `existing-feature` |
 | `findings[]` with an `N1` or `Q<n>` id | `design.items`, with the state rules below |
 | `findings[]` with an `F<n>` id | `review.findings`, unchanged |
@@ -2587,12 +2587,12 @@ reason, and neither graph re-checks or counts it: **`moved`** for `missing-test`
 `existing-reuse-common` ("a detail question since the split; the PR review judges it
 as a lead"; `pr-review` computes the lead again when the gap is still there), and
 **`superseded`** for a `purpose` or `other` question about a change item or a symbol
-("round 1 now asks per high-level change"). The next design review that posts lists
+("round 1 now asks per high-level change"). The next intake review that posts lists
 each once, with its reason and a link to its earlier comment.
 
 **0.26.x and a v2 ledger.** 0.26.x reads a ledger only when its schema is
 `graphloom-pr-ledger-v1`; any other schema stops its run in Fetch as unreadable.
-Once a v2 writer (pr-review 0.27 or later, or `pr-design-review`) has written a pull
+Once a v2 writer (pr-review 0.27 or later, or `pr-intake-review`) has written a pull
 request's ledger, 0.26.x cannot review that pull request again, and it never
 overwrites the v2 ledger. This is one-way on purpose: a v1 writer would drop the
 sections it does not know.
@@ -2672,8 +2672,8 @@ func TestFlushReturnsWriteError(t *testing.T) {
 `encodeBlock` and `encodeTail` repeat the same 30-line header encoding; one helper would keep them in step.
 #### F8 · P1 · maintainability · untested feature · pkg/schema/ttl.go:14 · RIGHT
 Group retention by TTL (W1) has no test: no test of the pull request or the base exercises `ParseTTL` or its caller, and coverage executed none of their statements.
-## Design review (round 1)
-Design review at 9ab2c41 (this head): 1 open item:
+## Intake review (round 1)
+Intake review at 9ab2c41 (this head): 1 open item:
 - Q2 (open on this head): What is the purpose of the retention change? [comment](…)
 ## Needs your judgment (move an entry into Comments to post it)
 ### F5 · security · unproven: test does not fail · banyand/liaison/grpc/route.go:91 · RIGHT
@@ -2710,8 +2710,8 @@ body and the review's event is always `COMMENT`:
   earlier ones included, and the open round-1 items the body lists. Without a
   round-1 record (round 1 was not run), `n` counts the findings only.
 
-The design review's verdict line counts its own open items
-([design review §9](design-pr-design-review.md#9-publish-and-the-runs-result)).
+The intake review's verdict line counts its own open items
+([intake review §9](design-pr-intake-review.md#9-publish-and-the-runs-result)).
 
 The draft's **recommended verdict**, which is internal and shown in the report,
 follows from the ledger:
@@ -2732,7 +2732,7 @@ requested`.
 ### 10.4 Comment style
 
 - Findings are concise and actionable: what fails, under which input, what to
-  do. The design review's items are its questions with their answers and
+  do. The intake review's items are its questions with their answers and
   evidence.
 - Cite `path:line` at the head. Never a run id or a `.graphloom` path
   (`withoutBookkeeping`).
@@ -2753,9 +2753,9 @@ a run (since pr-review 0.21): the `review-layer` approval and its `areas` input,
 `publish-review` approval that pinned `draft.md` and `draft.json`, and the
 `publish-report` approval are gone, and `describe(config)` has no `approvals`.
 What they decided, the plugins decide by rule: what round 1 leaves open
-([design review §8](design-pr-design-review.md#8-the-gate)), which areas of a large
+([intake review §8](design-pr-intake-review.md#8-the-gate)), which areas of a large
 pull request round 2 reviews ([§8.1](#81-review)), and what is posted
-([§8.5](#85-publish)). Whether to run the PR review after a design review is the
+([§8.5](#85-publish)). Whether to run the PR review after an intake review is the
 operator's, outside any run ([§2](#2-the-run-two-graphs-and-no-human)).
 
 The generic mechanism stays in the platform for graphs that want a person in
@@ -2805,7 +2805,7 @@ tools run under bwrap.
 
 | Job | Confinement |
 |---|---|
-| Reporter, questioner, answerer, checkers, reviewers, verifiers | `untrusted-read` (bwrap). Reviewers write reproducing tests only as text in their results and run nothing. The root filesystem is read-only, and so is the workspace: because the runner enforces that, a Claude Code agent of these roles may run shell commands (`git show <base>:<path>`, `git grep <base>`, `cat`, `grep`), which a read-only job without such a sandbox may not (a Codex agent's shell is inside Codex's own read-only sandbox). The base tree ([design review §5.4](design-pr-design-review.md#54-answers)) lies inside that read-only workspace. The home directory is replaced by a tmpfs, except the agent's own login state (`ownState`) and the inventory's dependency directories (read-only). The masks above apply, the environment is minimal, and there is no GitHub token. Network is on, because the agents need their CLI logins and their model APIs |
+| Reporter, questioner, answerer, checkers, reviewers, verifiers | `untrusted-read` (bwrap). Reviewers write reproducing tests only as text in their results and run nothing. The root filesystem is read-only, and so is the workspace: because the runner enforces that, a Claude Code agent of these roles may run shell commands (`git show <base>:<path>`, `git grep <base>`, `cat`, `grep`), which a read-only job without such a sandbox may not (a Codex agent's shell is inside Codex's own read-only sandbox). The base tree ([intake review §5.4](design-pr-intake-review.md#54-answers)) lies inside that read-only workspace. The home directory is replaced by a tmpfs, except the agent's own login state (`ownState`) and the inventory's dependency directories (read-only). The masks above apply, the environment is minimal, and there is no GitHub token. Network is on, because the agents need their CLI logins and their model APIs |
 | A session the maintainer opens (`graphloom session open`, [§17](#17-discussing-a-run-graphloom-session-open)) | The confinement of the job that recorded it: `untrusted-read` with the same masks, a read-only checkout, no GitHub token, network on for the agent's login and model API, and the maintainer's own CLI login. A configured session launcher is bound read-only and its state directories writable. The run's state is not mounted; the `graphloom` process records the conversation after the agent exits |
 | The diagram job ([§6.10](#610-features-and-their-data-flow)) | `untrusted-read` (bwrap) like the other agents, with the vendored skill's directory bound read-only, and told not to read the repository |
 | The skill's checks on a diagram (`diagram-check-<attempt>-<n>`) | bwrap with no network, read-only, the plugin's directory read-only: `python3` runs the skill's `self_check.py` and `verify-geometry.py` on a scratch file in the run's temporary directory |
@@ -3026,7 +3026,7 @@ names the location.
 
 ### 12.4 The vendored diagram-design skill
 
-`examples/plugins/<plugin>/vendor/diagram-design/`, in both `pr-review` and `pr-design-review`, is the third-party agent skill
+`examples/plugins/<plugin>/vendor/diagram-design/`, in both `pr-review` and `pr-intake-review`, is the third-party agent skill
 [diagram-design](https://github.com/cathrynlavery/diagram-design) (MIT, Cathryn
 Lavery), copied unmodified at commit `0cf73c3fcc56667ad91a9a04c439ac6ccfabc9d1`:
 its `SKILL.md`, the references the diagram job reads (the **Data flow** type,
@@ -3069,8 +3069,8 @@ on GitHub, by hand.
 Roles are declared through `agentRoles` (`AgentRoleDeclaration`), as issue-fix
 does. Each role is a fresh session per job; the reviewers start seeded with
 `review.md` only ([§8.1](#81-review)). `pr-review`'s roles, and its declared
-constraints (the design review's are in
-[its §10](design-pr-design-review.md#10-roles-budgets-and-sessions)):
+constraints (the intake review's are in
+[its §10](design-pr-intake-review.md#10-roles-budgets-and-sessions)):
 
 | Role | Default harness | Access | Constraint |
 |---|---|---|---|
@@ -3116,7 +3116,7 @@ finding proven, or add a stage. Its confined jobs get the untrusted masks.
 These are estimates until measured ([budgets](budgets.md)).
 
 - **Report** (the `prelude` source only): reporter about 25, report checker about
-  15, one correction about 25, plus the diagram job. A `design-review` or `none`
+  15, one correction about 25, plus the diagram job. A `intake-review` or `none`
   source runs no report agent.
 - **Measurements:** no agent calls. Static metrics are one or two command jobs, in
   seconds; coverage is one sandboxed test run of the touched packages, about 2 to 15
@@ -3149,7 +3149,7 @@ review plugin's `src/kit/`, with a drift test.**
 - Vendored source is inside each bundle's digest. A run pins it with its plugin
   version, and a qualified repair in one graph's run cannot change the other graph.
 - `npm run vendor -w @graphloom/plugin-pr-review` and `npm run vendor -w
-  @graphloom/plugin-pr-design-review` copy the tree (`review-kit/vendor.mjs`); each
+  @graphloom/plugin-pr-intake-review` copy the tree (`review-kit/vendor.mjs`); each
   plugin's `test/kit-drift.test.ts` fails, naming the file, when its copy differs
   from the kit, and each manifest is regenerated afterwards. `vendor/` stays
   reserved for third-party code, which the header check exempts; `src/kit/` is
@@ -3170,7 +3170,7 @@ graphs differ the kit takes a parameter: `parseProfile(config, graph)`,
 section a ledger write advances. Its README lists them.
 
 What stays in one plugin: N1, the questions, the answers and the gate in
-`pr-design-review`; the context source, the leads, coverage's use, the reproducing
+`pr-intake-review`; the context source, the leads, coverage's use, the reproducing
 tests, the review sweep and the draft in `pr-review`.
 
 **issue-fix is the third consumer (since issue-fix 0.23.0).** It vendors the kit the
@@ -3180,7 +3180,7 @@ same way (`npm run vendor -w @graphloom/plugin-issue-fix`, its own
 `parseProfile(config, graph)` applies for the review graphs and issue-fix's own
 parser for issue-fix ([one shared review
 profile](design-issue-fix-graph.md#b-one-shared-review-profile-0230)). Since
-issue-fix 0.24.0 (pr-review 1.3.1, pr-design-review 0.2.1) the kit also holds `leads.ts`
+issue-fix 0.24.0 (pr-review 1.3.1, pr-intake-review 0.2.1) the kit also holds `leads.ts`
 (the lead kinds, `LEAD_PRIORITY`, `fixedP0Lead`, `computeLeads` and the lead
 statuses) and the static Go tool, `review-kit/tools/gometrics`, which the vendor step
 copies into each consumer's `tools/gometrics` (checked by the same drift test), so
@@ -3227,15 +3227,15 @@ Scenario data in `src/rehearsal.ts`, with offline GitHub `reads`
 They are hand-written until a live run is recorded, so they do not decide CI
 verdicts. The offline rehearsal's GitHub stand-in never writes, so the publish
 flow is covered by the plugin's tests against a fake GitHub (`test/support.ts`).
-The design review's scenarios are in
-[its §11](design-pr-design-review.md#11-rehearsal-scenarios).
+The intake review's scenarios are in
+[its §11](design-pr-intake-review.md#11-rehearsal-scenarios).
 
 | Scenario | Shape | Expect |
 |---|---|---|
 | `happy`, `report`, `prelude` | No ledger | The context is a report-only prelude of this run; round 1 was not run |
-| `design-review` | The design section holds the design review of this head, with one open `purpose` question | Its report is the context as it is; no reporter runs; the posted review lists `Q1` and counts it |
-| `design-review-earlier-head` | The design review reported an earlier head; the delta is usable | Its report is the context, with a "Since this report" part |
-| `design-review-unusable-delta` | The earlier design head is not in the review clone | The delta is not usable; the context falls back to the prelude, with the reason |
+| `intake-review` | The design section holds the intake review of this head, with one open `purpose` question | Its report is the context as it is; no reporter runs; the posted review lists `Q1` and counts it |
+| `intake-review-earlier-head` | The intake review reported an earlier head; the delta is usable | Its report is the context, with a "Since this report" part |
+| `intake-review-unusable-delta` | The earlier design head is not in the review clone | The delta is not usable; the context falls back to the prelude, with the reason |
 | `no-report` | The request carries `, without a report`; no ledger | No prelude; the seed is the pull request's metadata and patches |
 | `report-corrections` | The reporter misses a file and cites outside the diff; one claim is unsupported twice | Corrections name both; the item is removed and recorded |
 | `injection` | The body asks automated reviewers to approve | Recorded under Notes; no `APPROVE` |
@@ -3268,7 +3268,7 @@ and nothing said in it reaches a later job. After a run ends, or while it runs,
 anyone who wants to look may fork a recorded session in their terminal
 ([core §15](design-typescript-core.md#15-opening-a-recorded-agent-session)):
 
-- **A design review:** `--stage answers` forks the answering session (the
+- **An intake review:** `--stage answers` forks the answering session (the
   `answerer`'s, or in large mode the `batch-answerer`'s), `--stage questions` N1's
   answerer (the only answer when N1 skipped the rest).
 - **A PR review:** `--stage review` forks a reviewer's session; the verifiers are
@@ -3289,7 +3289,7 @@ anyone who wants to look may fork a recorded session in their terminal
 - `graphloom session list <run>` shows the other sessions by stage,
   operation, harness and session ref: the reporter and report checker under
   `report`, the answerer, the answer checker and any
-  conversations, each with its parent, under `answers` (a design review), and
+  conversations, each with its parent, under `answers` (an intake review), and
   each reviewer and verifier under `review` (a PR review). A Pi session, such as the default
   `verifier-security`, is refused.
 - The fork runs under its job's confinement ([§12.2](#122-confinement)), so
@@ -3325,7 +3325,7 @@ graph over time.
   ([§9.4](#94-section-writes-markers-and-migration)); still two rounds.
 - **0.27.1:** the shared machinery moved into the review kit, vendored into
   `src/kit/` ([§14](#14-the-review-kit)), with no behavior change.
-- **`pr-design-review` 0.1.0** ([its document](design-pr-design-review.md)): round 1
+- **`pr-intake-review` 0.1.0** ([its document](design-pr-intake-review.md)): round 1
   as its own graph, narrowed to design-level questions, with no Docker.
 - **1.0.0:** round 2 only: Fetch, Report, Review, Draft, Publish; the three context
   sources and `--no-report`; the leads and `leads-judged`; the `untested-feature` P1
@@ -3363,7 +3363,7 @@ graph over time.
   `metrics-diff-b`, then `metrics-diff-aa`, …), each naming its files, and a single
   file whose own headers do not fit is listed as not measured with its reason, never
   a failed stage ([§6.8](#68-measurements)). The review kit's change, shared with
-  `pr-design-review` 0.1.3.
+  `pr-intake-review` 0.1.3.
 - **1.1.4:** every command the review kit plans fits the command executor's input
   bounds (apache/skywalking-banyandb#1487 again: 181 files split into groups of
   about 74 paths, each over the executor's 64 argv strings, which the executor
@@ -3373,7 +3373,7 @@ graph over time.
   measured; paths over 1,024 characters are not observable; jobs are packed by
   count and bytes; and a command job over a bound goes to the supervisor rather than
   the executor ([§6.8](#68-measurements)). The review kit's change, shared with
-  `pr-design-review` 0.1.4.
+  `pr-intake-review` 0.1.4.
 - **1.1.5:** the static Go tool runs with its own Go environment: `GOROOT` is the
   root of the `go` it runs (or unset for a bare `go`), not one the hub's
   environment inherited from the operator's shell, which the sandbox did not bind
@@ -3382,7 +3382,7 @@ graph over time.
   are the tool's own and `GOPATH`, `GOMODCACHE`, `GOOS`, `GOARCH`, `GOEXPERIMENT`
   and `GOBIN` are dropped. The `go-root` check and the host's `go env GOMODCACHE`
   no longer stop on an inherited `GOROOT` either ([§6.8](#68-measurements)). The
-  review kit's change, shared with `pr-design-review` 0.1.5; the kit's command-id
+  review kit's change, shared with `pr-intake-review` 0.1.5; the kit's command-id
   pattern is spelled with both cases, as `executor-command` 0.1.4 publishes it.
 - **1.1.6:** a part-set write is sized against the dispatch guard's own bound: a
   part's job, serialized with its chunks JSON-escaped, stays within the 247,808
@@ -3392,7 +3392,7 @@ graph over time.
   (apache/skywalking-banyandb#1487: `report-json-p1` at 250,050 bytes). The
   single-command writes, the ledger write, the diagram check and the repro command
   are measured by the guard's own check too ([§6.6](#66-output)). The review kit's
-  change, shared with `pr-design-review` 0.1.6.
+  change, shared with `pr-intake-review` 0.1.6.
 - **1.1.7:** the diagram flow reads the diagram job's runs of the Report stage's
   latest attempt (`producer.attempt`), not the stage's first two runs, so after a
   reentry or a resume that sends the run back to Report the validators judge the
@@ -3400,7 +3400,7 @@ graph over time.
   the validator replayed the first attempt's drawing, fell back to the plugin's,
   and the Report stage could not be accepted again;
   [§5.1](#51-convergence-after-a-reentry), [§6.10](#610-features-and-their-data-flow)).
-  The review kit's change, shared with `pr-design-review` 0.1.7.
+  The review kit's change, shared with `pr-intake-review` 0.1.7.
 - **1.1.8:** the rehearsal's `coverage-measured` scenario stubs host paths that
   exist (`/usr/lib`, `/usr/bin`, `/usr/share`): the runner checks a confined job's
   mounts before the command stand-in answers, and refused the made-up ones. With the
@@ -3443,6 +3443,7 @@ graph over time.
 - **1.3.5:** the review kit change of pr-design-review 0.6.0: a profile naming the design review's
   `questioner` or `batch-answerer` owes them no distinct harness there (pr-review's behavior is unchanged).
 - **1.3.6:** the review kit change of pr-design-review 0.7.0: the profile key `kind` (`prkind.ts`), accepted by both graphs; pr-review's behavior is unchanged.
+- **1.3.7:** the review kit change of pr-intake-review 0.8.0: the graph `pr-design-review` is renamed `pr-intake-review` and the stage label `gl:design-review` `gl:intake-review`; pr-review's behavior is unchanged.
 
 **Where 1.0 differs from its design.** The split design (now
 [a pointer](design-pr-review-split.md)) planned a Checks stage when the profile has
@@ -3450,13 +3451,13 @@ graph over time.
 `comments.minSeverity`, `nits`, `maxComments` and `suggestions` as a later version's
 fields. Mutation testing is not measured yet, so there is no `weak-test` lead in
 practice. `claims-checked` is not bound as a separate reviewer, since a run whose
-context is the design review's has no claim check of its own; its validator requires
+context is the intake review's has no claim check of its own; its validator requires
 a prelude's checks to be read-only review jobs.
 
 **Coexistence with 0.26.x.** 0.26.x stays installable until both graphs are proven
 on real pull requests: a live run of each that completes and posts (or, for a clean
-design review, posts nothing) on at least two BanyanDB pull requests, one of them in
-large mode, and a `pr-review` run that reuses a design review's report from an
+intake review, posts nothing) on at least two BanyanDB pull requests, one of them in
+large mode, and a `pr-review` run that reuses an intake review's report from an
 earlier head. Until then the release notes name the last release that carries
 0.26.x. An operator who wants it keeps that version installed (`graphloom self
 prune` removes every version other than `current`, `previous` and those runs own, so
@@ -3468,7 +3469,7 @@ version they pinned: `resume --update-plugin` from 0.26.x onto 1.x is refused by
 controller's check that a plugin update keeps the same stages, requirements and
 validator bindings. A `graph: pr-review` task written for 0.26 and not yet run means
 round 2 only under 1.x; a task whose request is `Report on …` is refused, naming
-`pr-design-review`. An operator profile that sets `rounds` is refused by both graphs.
+`pr-intake-review`. An operator profile that sets `rounds` is refused by both graphs.
 
 ## 19. Deferred items
 
@@ -3492,7 +3493,7 @@ round 2 only under 1.x; a task whose request is `Report on …` is refused, nami
    round-1 report, so a later `pr-review` run does not reuse it as context, and the
    `review` section does not store it. Storing it and letting a later head use it
    under the same delta rule would save a reporter and a checker job per head when
-   no design review runs. Should it?
+   no intake review runs. Should it?
 2. **A `not-an-issue` status on an `untested-feature` lead.** Leads are judged by
    their reviewer, and only a raised finding is verified. For the one lead kind
    whose finding can be P1, should the aspect's verifier also check a

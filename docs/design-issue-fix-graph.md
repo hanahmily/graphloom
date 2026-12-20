@@ -42,7 +42,7 @@ Version 0.20.0, 2026-11-30, adds [Triage](#looping-listing-built-in-0190-triage-
 Version 0.21.0, 2026-12-01, makes design conflicts reach the arbiter: a design-conflict handover leads with its instruction (enter Arbitrate) and offers Arbitrate as required before a stop, Arbitrate is entered only on that offer ([topology §5.6](design-graph-topology.md#56-offers-when-a-node-may-be-entered-and-an-entry-required-before-a-stop)), and the verifier is given the plan's acceptance items and the pinned issue text ([the supervisor judges](#when-the-graph-hands-a-design-conflict-to-the-supervisor), [verifying findings](#verifying-findings)). The topology is unchanged, so a 0.20 run may move onto it with `--update-plugin`.
 Version 0.21.1, 2026-12-01, checks before a run that the profile's documents in the target repository (its `issues.context` files and a principles file read at the base) exist at the base commit: an environment check, `context-documents`, that `graphloom check`, `graphloom doctor --task` and the hub's preflight run, naming each missing document and the commit ([context documents](#context-documents)). The topology is unchanged.
 Version 0.22.0, 2026-12-02, adds the optional profile section [`toolchains`](#what-is-generic-and-what-the-profile-supplies): the exact Go, Node, Java, kind, Helm and kubectl versions the repository needs, which `describe` declares as `GraphDefinition.toolchains` and every run resolves through the operator's toolchains config and pins at intake ([per-run toolchains §2](design-toolchains.md#2-declaration-the-task-file-and-the-graph)). The graph is unchanged.
-Version 0.23.0, 2026-12-02, begins [aligning the review with pr-review](#review-aligned-with-pr-review): the shared review profile `projectReview`, which pr-review and pr-design-review read too, and profile sets that hold every graph's profile in one file ([B](#b-one-shared-review-profile-0230); issue-fix now vendors the review kit), and medium findings verified and fixed in the last discovery round instead of dropped ([C](#c-medium-findings-in-the-last-discovery-round-0230)). Nothing pinned changes, so a 0.22 run may move onto it with `--update-plugin`.
+Version 0.23.0, 2026-12-02, begins [aligning the review with pr-review](#review-aligned-with-pr-review): the shared review profile `projectReview`, which pr-review and pr-intake-review read too, and profile sets that hold every graph's profile in one file ([B](#b-one-shared-review-profile-0230); issue-fix now vendors the review kit), and medium findings verified and fixed in the last discovery round instead of dropped ([C](#c-medium-findings-in-the-last-discovery-round-0230)). Nothing pinned changes, so a 0.22 run may move onto it with `--update-plugin`.
 Version 0.24.0, 2026-12-02, completes [aligning the review with pr-review](#review-aligned-with-pr-review) ([A as built](#a-as-built-0240)): each discovery round reviews the correctness, maintainability and security aspects in turn with pr-review's rule files, each with its sweep and verifier, and the maintainability reviewer judges the leads the review kit computes from the change's static measurements, test map and whole-repository searches; a confirmed `reuse`, `split-function`, `crap` or `weak-test` finding is critical and blocks; a review round that passes is the last discovery round, so its medium findings are verified and fixed; the result contract is `code-review-v3`, so a 0.23 run keeps its version.
 Version 0.24.1, 2026-12-02, fixes the reverted RED for a change that adds files (hub run `hub-9b7f061d`, a new Go package whose test cannot build at the base): RED runs again when the implementer's decision record replaces its `revertPatch` on an unchanged candidate, instead of judging the earlier patch's run forever; and a patch written with only `---`/`+++` headers, which `git apply` takes, no longer fails as having "reverted no file". Nothing pinned changes. A hotfix 0.22.2, the same fix on 0.22.1, lets a run pinned to 0.22.1 on GraphLoom 0.2.22 take it with `--update-plugin`.
 Version 0.24.2, 2026-12-02, makes the graph's needs of the environment one check, `issue-fix` (the context documents at the base commit, then where the plugin and Go live), in place of 0.24.0's three (`context-documents`, `plugin-root`, `go-root`), which took a profile of 15 checks to 18 commands, over the SDK's bound of 16, so `graphloom check` refused it as `environment declares more than 16 commands`; a profile declares at most 15 commands, checks and preparation together, and the profile parser refuses a 16th by name ([why](#context-documents)). The topology is unchanged.
@@ -117,7 +117,7 @@ The profile supplies, as data:
 | `planning` | `reach` (the reach question for the plan), optional `e2e` (what `needsE2E` means) and optional `notes` (guidance the planner and implementer both get) | Go lifecycle wording, Kind tests, no notes | TypeScript lifecycle wording, live-provider tests, [enhancement issues](#enhancement-issues) |
 | `implementation` | `conventions`, optional `selfCheck` (cheap commands the implementer runs and reports in `selfChecks` before returning ready; the graph still runs its own checks), optional `checks` (what the implementer is told is checked; generated from the commands when absent) and `cleanCheckHint` | `run.Go`, `make format` | AGENTS.md rules; generated checks text |
 | `review` | `language`, `testFiles` and `rules`: the extra "what does the change break" rule | the Go rule | the same questions for TypeScript: resume, AbortSignal, rejected promises, locks, persisted state and wire formats, plugin notions in the controller |
-| `projectReview` | Optional shared review profile (since 0.23.0): `context` documents (pinned with `issues.context`), `designDocs` globs, the `principles` file (instead of `review.principles`) and per-aspect `rules`, which pr-review and pr-design-review read too; a config may also be a profile set ([one shared review profile](#b-one-shared-review-profile-0230)) | none | none |
+| `projectReview` | Optional shared review profile (since 0.23.0): `context` documents (pinned with `issues.context`), `designDocs` globs, the `principles` file (instead of `review.principles`) and per-aspect `rules`, which pr-review and pr-intake-review read too; a config may also be a profile set ([one shared review profile](#b-one-shared-review-profile-0230)) | none | none |
 | `pullRequest` | `checklist` after the title, `footer` (`{issue}` becomes the reference), optional `e2eNote`, and optional `reference` (`{ "style": "implements", "subject": "..." }`: the commit and the pull request say "Implements <subject> <issue title>" and carry no reference to the issues repository; the footer may not use `{issue}`) | BanyanDB's template | a short checklist and `Fixes {issue}.` |
 | `harnesses` | Optional `implementer`, `reviewer`, `verifier`; the verifier must differ from the reviewer | Claude Code, Codex, Claude Code | same |
 | `supervisor` | Optional supervisor preference: `harnesses` (an order of `pi`, `claude-code`, `codex`), optional `models` hints per harness, optional `required`. `describe` declares it as `GraphDefinition.supervisor`; the CLI resolves it against the operator's enabled harnesses and pins one at intake ([supervisor harnesses §7](design-supervisor-harnesses.md#7-selection-and-pinning); since 0.16.0). Independent of `harnesses` | `pi`, `claude-code`, `codex` | same |
@@ -2862,8 +2862,8 @@ undecidable: { question, implementation, review }   for "undecidable" only: the 
 
 The checks reuse what the review graphs already do:
 
-- **Design quotes** follow the necessity answer's rule in the PR design review
-  ([N1](design-pr-design-review.md#56-the-necessity-question-n1)): every quote
+- **Design quotes** follow the necessity answer's rule in the PR intake review
+  ([N1](design-pr-intake-review.md#56-the-necessity-question-n1)): every quote
   matches the pinned text it names. The texts are already evidence (the issue
   snapshot, the comments, the context documents and principles file pinned
   with their blob sha or SHA-256), so matching is a pure function in the
@@ -3623,7 +3623,7 @@ behavioral ones in a Docker sandbox, and drafts a confirmed `reuse`,
 `split-function`, `crap` or `weak-test` finding at P0 by the owner's rule
 ([pr-review §7.3](design-pr-review-graph.md#73-leads)). The two graphs also
 read separate profiles: different rules, and different context documents (in
-the case below issue-fix read 4 documents and the design review 10). And
+the case below issue-fix read 4 documents and the intake review 10). And
 issue-fix dropped every medium comment: never verified, never tracked.
 
 The evidence is a live pair of runs on a private repository: a pr-review run on
@@ -3673,7 +3673,7 @@ one parser:
 | Key | Meaning | Checked as |
 |---|---|---|
 | `context` | Documents every review of the project defers to: `{ repo?, path, ref? }`, a file of the target repository without `repo`, else one of another repository at `ref` | issue-fix's `issues.context` rules: repository-relative paths, `ref` only with `repo`, no document twice |
-| `designDocs` | Globs of the repository's design and architecture documents, read from the base by the agent that needs them | the design review's `questions.designDocs` rules (repository-relative, at most 3,000 characters together) |
+| `designDocs` | Globs of the repository's design and architecture documents, read from the base by the agent that needs them | the intake review's `questions.designDocs` rules (repository-relative, at most 3,000 characters together) |
 | `principles` | The project's design principles file, `{ path, ref? }` | the kit's `questions.principles` rules (a `.md` path, a ref name) |
 | `rules` | Per aspect, `[{ path, rule }]` entries over the shipped aspect rule files | `review.aspects.<aspect>.rules` rules (at most 16 per aspect, a glob, at most 2,000 characters of text) |
 
@@ -3696,7 +3696,7 @@ graphs (it would run contributor code unconfined), and the graphs' `budgets`,
 
 A config with a `graphs` key is a set. Each graph's parser takes its own
 entry (`graphs["issue-fix"]`, `graphs["pr-review"]`,
-`graphs["pr-design-review"]`); a review graph without its own entry takes the
+`graphs["pr-intake-review"]`); a review graph without its own entry takes the
 other review graph's, since one review profile may already hold both review
 graphs' keys ([pr-review §3.2.2](design-pr-review-graph.md#322-keys-per-graph)).
 The set's `projectReview` is given to that entry; an entry that has its own
@@ -3710,14 +3710,14 @@ stay per graph and unchanged.
 
 **How each graph reads it.**
 
-| | issue-fix | pr-review | pr-design-review |
+| | issue-fix | pr-review | pr-intake-review |
 |---|---|---|---|
 | `context` | pinned and handed over with `issues.context` (that list first, a document named in both once): planner, implementer, code reviewer, verifier, arbiter; a target-repository document is in the `context-documents` check | named in each aspect reviewer's assignment | named in N1's assignment, with the top-level `context` |
 | `designDocs` | named in the code reviewer's assignment, to read from the base | named in each aspect reviewer's assignment | N1 reads them, with `questions.designDocs` |
 | `principles` | the arbiter reads it, as `review.principles` | each reviewer gets the principles that apply to its scope | N1 judges the change against them |
 | `rules` | listed in the code reviewer's assignment per aspect and glob, beside the profile's own `review.rules` | the aspects' effective rule files, before `review.aspects.<aspect>.rules` | accepted, unread |
 
-pr-review and the design review name a document of another repository but do
+pr-review and the intake review name a document of another repository but do
 not fetch it: they have no GitHub file read, and their agents run confined.
 issue-fix pins its text as it pins `issues.context`.
 
@@ -3730,7 +3730,7 @@ same: `projectReview` and `graphs` are new and optional.
   file in both `review.principles` and `projectReview.principles` is refused
   (two files would be ambiguous); context documents from both places are
   read, `issues.context` first.
-- pr-review and pr-design-review: the top-level `context`,
+- pr-review and pr-intake-review: the top-level `context`,
   `questions.designDocs`, `questions.principles` and
   `review.aspects.<aspect>.rules` keep their meaning. Both principles places
   at once are refused; context and design documents from both are read; a
@@ -3806,7 +3806,7 @@ similarity score (`searches.ts`, `similarity.ts`), test mapping
 from pr-review into the kit so both graphs run the same code: `leads.ts` (the
 lead kinds, `LEAD_PRIORITY`, `computeLeads`, the lead statuses and their
 contract) and the lead P0 rule (`fixedP0Lead`); and `tools/gometrics`, which
-pr-review and pr-design-review already copy, becomes a kit tool the vendor
+pr-review and pr-intake-review already copy, becomes a kit tool the vendor
 step copies into each consumer's `tools/`. pr-review's reproducing tests
 (`repro.ts`, the Docker sandbox) stay in pr-review: issue-fix proves
 behavioral findings test-first (below).
@@ -3926,7 +3926,7 @@ above:
   into the review kit (`review-kit/src/leads.ts`), and `tools/gometrics` into
   `review-kit/tools/gometrics`, which the vendor step copies into each
   consumer's `tools/` (each plugin's `kit-drift.test.ts` checks it too).
-  pr-review's behavior is unchanged (1.3.1, pr-design-review 0.2.1: the kit
+  pr-review's behavior is unchanged (1.3.1, pr-intake-review 0.2.1: the kit
   changed). Two kit functions take an option issue-fix needs and the review
   graphs do not pass: `groundworkState({ inventory: false, baseExport: false })`
   reads no dependency inventory and exports no base tree, and

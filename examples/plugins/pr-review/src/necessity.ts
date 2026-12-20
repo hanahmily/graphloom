@@ -2,8 +2,8 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 /**
- * The design review's necessity record (`necessity.json`, `pr-necessity-v1`), as pr-review 1.x reads it: round 1 is
- * pr-design-review's (design-pr-review-split §3), and when its report is the context of round 2 (§4.2) the review renders N1's
+ * The intake review's necessity record (`necessity.json`, `pr-necessity-v1`), as pr-review 1.x reads it: round 1 is
+ * pr-intake-review's (design-pr-review-split §3), and when its report is the context of round 2 (§4.2) the review renders N1's
  * answer, its conclusion and the principles' verdicts from the record the ledger's design section keeps. Nothing here asks or
  * checks N1.
  */
@@ -64,7 +64,7 @@ export type NecessityDecision = { action: "skip"; reason: string } | { action: "
 export interface NecessityRecord {
   final: NecessityAnswer;
   decision: NecessityDecision;
-  /** The design principles file read for the design review's run (design §7.5.1), when its profile names one. */
+  /** The design principles file read for the intake review's run (design §7.5.1), when its profile names one. */
   principles?: PrinciplesRecord;
   /** Set when a later head carried this record from the head it was answered on (design-pr-review-split §3.5). */
   carried?: { head: string };

@@ -53,10 +53,10 @@ export function fitPrinciples(c: PrinciplesContext, line: (p: PrinciplesContext[
 /** What review.md is, by the context source it was made from (design-pr-review-split §4.2, §4.4). */
 export function backgroundLine(source: ContextSource, reviewDir: string | undefined, designHead: string | undefined, head: string): string {
   const md = reviewFile(reviewDir, "review.md");
-  if (source === "design-review") {
-    return `Background: ${md} is the design review's report (round 1, pr-design-review) of ${designHead === head ? "this head" : `head ${(designHead ?? "").slice(0, 12)}, an earlier head (its "Since this report" part lists what changed since)`}, with its necessity answer (N1) and its questions and answers, and this run's measurements. Read its briefing and Q&A first: what it states as the purpose, what each high-level change is, whether the codebase already has the feature. A finding that restates a Q&A item's existing-feature or purpose answer is folded into it, not raised twice. Files under the schema, interfaces, config and removed sections of the report come first in the reading order below.`;
+  if (source === "intake-review") {
+    return `Background: ${md} is the intake review's report (round 1, pr-intake-review) of ${designHead === head ? "this head" : `head ${(designHead ?? "").slice(0, 12)}, an earlier head (its "Since this report" part lists what changed since)`}, with its necessity answer (N1) and its questions and answers, and this run's measurements. Read its briefing and Q&A first: what it states as the purpose, what each high-level change is, whether the codebase already has the feature. A finding that restates a Q&A item's existing-feature or purpose answer is folded into it, not raised twice. Files under the schema, interfaces, config and removed sections of the report come first in the reading order below.`;
   }
-  if (source === "prelude") return `Background: ${md} is this run's report-only prelude on the pull request: a change report with no questions (no design review was usable). Read its briefing first. Files under the schema, interfaces, config and removed sections of the report come first in the reading order below.`;
+  if (source === "prelude") return `Background: ${md} is this run's report-only prelude on the pull request: a change report with no questions (no intake review was usable). Read its briefing first. Files under the schema, interfaces, config and removed sections of the report come first in the reading order below.`;
   return `Background: ${md} holds no report (the operator asked for none): the pull request's metadata, its file list and the patches of the files in scope, and this run's measurements. There is no map of the change: read the code around each change yourself.`;
 }
 
@@ -89,7 +89,7 @@ export interface PrincipleRound1 {
   checker?: string;
 }
 
-/** N1's verdict and the checker's judgment for each principle, from the design review's `necessity.json` text (nothing when it holds none). */
+/** N1's verdict and the checker's judgment for each principle, from the intake review's `necessity.json` text (nothing when it holds none). */
 export function round1Verdicts(necessityJson: string | undefined): Map<string, PrincipleRound1> {
   let v: { answer?: { necessity?: { principles?: Array<{ id: string; verdict: string }> }; check?: { principles?: Array<{ id: string; verdict: string }> } } } | undefined;
   try {
@@ -122,7 +122,7 @@ export interface ReviewerAssignment {
   principles?: PrinciplesContext | undefined;
   /** What round 1 (N1 and its checker) concluded of each principle; absent when round 1 is not the context (`round 1: not run`). */
   round1?: ReadonlyMap<string, PrincipleRound1> | undefined;
-  /** The context source review.md was made from, and the design head when it is the design review's (design-pr-review-split §4.2). */
+  /** The context source review.md was made from, and the design head when it is the intake review's (design-pr-review-split §4.2). */
   source: ContextSource;
   designHead?: string | undefined;
   /** The leads the maintainability reviewer's first pass gives a status (§4.3), and how many there are in all. */
@@ -221,7 +221,7 @@ export function planReviewer(a: ReviewerAssignment): Fitted {
       "",
       UNTRUSTED_PREAMBLE,
       "",
-      `Aspect ${a.aspect}. Focus: ${t.focus} Out of scope: ${a.aspect === "maintainability" && a.source !== "design-review" ? "Whether behavior is correct or safe. (No design review is the context here, so a whole feature or mechanism that already exists in the codebase is a maintainability finding.)" : t.out} A finding outside this aspect is left out; one you cannot leave out, because it is real and another aspect owns it, is raised with its own \`aspect\` and is verified with yours.`,
+      `Aspect ${a.aspect}. Focus: ${t.focus} Out of scope: ${a.aspect === "maintainability" && a.source !== "intake-review" ? "Whether behavior is correct or safe. (No intake review is the context here, so a whole feature or mechanism that already exists in the codebase is a maintainability finding.)" : t.out} A finding outside this aspect is left out; one you cannot leave out, because it is real and another aspect owns it, is raised with its own \`aspect\` and is verified with yours.`,
       "",
       howToRead(a.baseDir),
       "",

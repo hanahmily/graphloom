@@ -5,7 +5,7 @@
  * The stage-label transition a review graph makes when its result is final (docs/design-pr-triage-loop.md §6): one guarded write by
  * `graphloom.github/transition-stage-label`, bound to the head the run reviewed, which replaces the pull request's one `gl:` stage
  * label and leaves every other label alone. Off unless the profile's `stageLabels.transition` is true. The graph decides the target
- * from its own result (the design review: nothing open → `gl:code-review`, an open N1 → `gl:needs-maintainer`, else
+ * from its own result (the intake review: nothing open → `gl:code-review`, an open N1 → `gl:needs-maintainer`, else
  * `gl:awaiting-author`); this module owns what is shared: the profile key, the job, and reading its outcome from the evidence.
  * A label is touched only after the review the run posts is on the pull request and recorded, never when the run did not finish.
  */
@@ -14,7 +14,7 @@ import { isObject, producer } from "./evidence.js";
 
 export const TRANSITION_STAGE_LABEL: ExecutorPin = { id: "graphloom.github/transition-stage-label", version: "1" };
 
-export const STAGE_DESIGN_REVIEW = "gl:design-review";
+export const STAGE_INTAKE_REVIEW = "gl:intake-review";
 export const STAGE_CODE_REVIEW = "gl:code-review";
 export const STAGE_AWAITING_AUTHOR = "gl:awaiting-author";
 export const STAGE_NEEDS_MAINTAINER = "gl:needs-maintainer";
@@ -85,7 +85,7 @@ export function transitionState(evidence: readonly EvidenceRecord[], stageId: st
   return { state: "write", attempts: mine.length };
 }
 
-/** The profile's `loop` for the design review (docs/design-pr-triage-loop.md §2): whose pull requests the loop leaves alone, and which it never reviews. */
+/** The profile's `loop` for the intake review (docs/design-pr-triage-loop.md §2): whose pull requests the loop leaves alone, and which it never reviews. */
 export interface ReviewLoop {
   /** The maintainer's login: their own pull requests are not reviewed, unless `includeAuthor`. */
   author: string;
@@ -112,4 +112,4 @@ export function parseReviewLoop(raw: unknown): ReviewLoop | undefined | { proble
 }
 
 /** The stage labels, lower case. */
-export const STAGE_LABELS: readonly string[] = [STAGE_DESIGN_REVIEW, STAGE_CODE_REVIEW, STAGE_AWAITING_AUTHOR, STAGE_NEEDS_MAINTAINER, "gl:review-passed"];
+export const STAGE_LABELS: readonly string[] = [STAGE_INTAKE_REVIEW, STAGE_CODE_REVIEW, STAGE_AWAITING_AUTHOR, STAGE_NEEDS_MAINTAINER, "gl:review-passed"];

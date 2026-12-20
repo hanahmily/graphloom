@@ -3,7 +3,7 @@
 
 /**
  * The shared review profile (docs/design-issue-fix-graph.md, "B: one shared review profile"): a profile's
- * `projectReview` section, the project's review rules and documents that issue-fix, pr-review and pr-design-review all
+ * `projectReview` section, the project's review rules and documents that issue-fix, pr-review and pr-intake-review all
  * read through this one parser, and profile sets, one config file that holds every graph's profile with the section
  * said once. Every consumer of the kit (issue-fix included) calls `profileFor` before parsing its own keys, and
  * `parseProjectReview` for the section. Nothing here is read by the controller, the SDK or the CLI.
@@ -12,7 +12,7 @@ import { ASPECTS, isAspect, type Aspect, type RuleEntry } from "./aspects.js";
 import type { ContextRef } from "./profile.js";
 
 /** The graphs whose parsers read the shared review profile. */
-export type ProfileGraphId = "issue-fix" | "pr-review" | "pr-design-review";
+export type ProfileGraphId = "issue-fix" | "pr-review" | "pr-intake-review";
 
 export interface ProjectReview {
   /** Documents every review of the project defers to: a file of the target repository, or of `repo` at `ref`. */
@@ -167,7 +167,7 @@ export function parseProjectReview(raw: unknown): ProjectReview {
 const SET_KEYS: readonly string[] = ["description", "projectReview", "graphs"];
 
 /** The review graph whose profile another review graph may read: one review profile may hold both graphs' keys. */
-const PEER: Partial<Record<ProfileGraphId, ProfileGraphId>> = { "pr-review": "pr-design-review", "pr-design-review": "pr-review" };
+const PEER: Partial<Record<ProfileGraphId, ProfileGraphId>> = { "pr-review": "pr-intake-review", "pr-intake-review": "pr-review" };
 
 /**
  * The profile `graph` reads from a task config. A config without `graphs` is the graph's profile itself. A config with

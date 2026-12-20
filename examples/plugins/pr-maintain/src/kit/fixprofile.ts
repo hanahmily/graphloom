@@ -252,7 +252,7 @@ export interface ProfileData {
   toolchains?: Record<string, string>;
   /**
    * The shared review profile (the review kit's `projectreview.ts`), which
-   * pr-review and pr-design-review read too: context documents, design
+   * pr-review and pr-intake-review read too: context documents, design
    * document globs, the principles file and per-aspect review rules.
    */
   projectReview?: unknown;

@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 /**
- * What kind of change a pull request is, for the design review's question set (docs/design-pr-design-review.md §5.1): the
+ * What kind of change a pull request is, for the intake review's question set (docs/design-pr-intake-review.md §5.1): the
  * pull request's own labels against the profile's `kind` lists, the same shape as pr-maintain's `routing`
  * (`{ "feature": [...], "fix": [...] }`). A fix gets the bug questions, a feature the feature questions; one that is both,
  * neither, or a profile with no lists gets both sets, so the question set errs toward asking.
