@@ -370,13 +370,13 @@ with `sha: expectedHead`, so GitHub itself refuses a head that moved (409, `supe
 otherwise one retry, then `ambiguous`. Without the grant it is served with the write effect
 withheld. pr-maintain's Merge node uses it ([pr-maintain §14](design-pr-maintain.md#14-merge)).
 
-The report package (0.12.0) is `graphloom.github/publish-report` (effect `write`), served on its
+The report package (0.12.1) is `graphloom.github/publish-report` (effect `write`), served on its
 own credential `github-report`, filled only by the runner config's `github.reportTokenEnv`; no
 other executor gets that token and it gets no other. It publishes a review's HTML report to a
 reports repository that GitHub Pages serves, in one commit through the Git Data API. Input
-`{ owner, repo, branch?, path, files: [{ name, contentBase64 }], keep?, pagesBaseUrl?, idempotencyKey }`:
+`{ owner, repo, branch?, path, files: [{ name, contentBase64, encoding?: "gzip" }], keep?, pagesBaseUrl?, idempotencyKey }`:
 `path` is at most four lowercase segments (`^[a-z0-9._-]+(/[a-z0-9._-]+){0,3}$`, none starting with
-a dot), at most 8 files of `.html`, `.json`, `.svg`, `.png` or `.css` (1 MiB each, 4 MiB in all,
+a dot), at most 8 files of `.html`, `.json`, `.svg`, `.png` or `.css` (1 MiB each once unpacked, 4 MiB in all; a gzip file is unpacked first, never past the bound,
 `index.json` reserved). It reads the branch fresh, writes the files that differ and, in the same
 commit, deletes the oldest published heads of the same parent directory beyond `keep` (default 2,
 at most 10; the bookkeeping is `<parent>/index.json`, `{ heads: [{ name, publishedAt }] }`). The

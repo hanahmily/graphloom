@@ -2,11 +2,12 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import os from "node:os";
+import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ExecutorDefinition } from "@graphloom/sdk";
 import { GITHUB_API_URL_ENV } from "./client.js";
 import { GITHUB_REPORT_CREDENTIAL, GITHUB_REPORT_EXECUTOR_IDS, githubReportBinding, githubReportExecutorPackage } from "./package.js";
-import { blobSha, executors, publishProblem } from "./publish.js";
+import { blobSha, executors, MAX_REPORT_FILE_BYTES, publishProblem } from "./publish.js";
 import { startFakeGitHub, type FakeGitHub } from "./testing/fake-github.js";
 
 const TOKEN = "ghp_report_secret_token_value";
@@ -71,6 +72,25 @@ describe("publish-report", () => {
     expect(heads(server, "banyandb/7")).toEqual(["aaaaaaaaaaaa"]);
     const head = repoOf(server).branches.get("main")!;
     expect(repoOf(server).commits.get(head)!.parents).toEqual([before]);
+  });
+
+  it("a gzipped file is unpacked before it is written, so a page past one input is sent whole", async () => {
+    const server = await fake();
+    const page = `<h1>${"report ".repeat(60_000)}</h1>`;
+    const r = await run(server, { files: [{ name: "review.html", contentBase64: gzipSync(Buffer.from(page)).toString("base64"), encoding: "gzip" }] });
+    expect(github(r)).toMatchObject({ outcome: "published" });
+    expect(repoOf(server).files()["banyandb/7/aaaaaaaaaaaa/review.html"]).toBe(page);
+  });
+
+  it("refuses data that is not gzip, or that unpacks past the file bound: nothing is written", async () => {
+    const server = await fake();
+    const before = repoOf(server).branches.get("main");
+    const notGzip = await run(server, { files: [{ name: "review.html", contentBase64: b64("<h1>plain</h1>"), encoding: "gzip" }] });
+    expect(notGzip.summary).toContain("not gzip data");
+    const bomb = gzipSync(Buffer.alloc(MAX_REPORT_FILE_BYTES + 1, 97)).toString("base64");
+    const big = await run(server, { files: [{ name: "review.html", contentBase64: bomb, encoding: "gzip" }] });
+    expect(big.summary).toContain("unpacks to more than");
+    expect(repoOf(server).branches.get("main")).toBe(before);
   });
 
   it("the same call again writes nothing: unchanged (this also settles an ambiguous earlier attempt)", async () => {

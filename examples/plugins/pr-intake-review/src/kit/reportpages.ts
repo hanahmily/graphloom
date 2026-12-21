@@ -7,6 +7,7 @@
  * functions; the job and the review that links the page are the graph's. The page is the report exactly as the plugin rendered
  * it (every value escaped when it was rendered), so nothing the pull request's author wrote is injected here.
  */
+import { gzipSync } from "node:zlib";
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { MAX_EXECUTOR_INPUT_BYTES } from "@graphloom/sdk";
 import { PUBLISH_REPORT, PUBLISH_STAGE } from "./constants.js";
@@ -36,20 +37,36 @@ const b64 = (text: string): { contentBase64: string; bytes: number } => {
   const buf = Buffer.from(text, "utf8");
   return { contentBase64: buf.toString("base64"), bytes: buf.length };
 };
+/** The page gzipped (the executor unpacks it): an HTML report packs to a fraction of its size, so a page past one executor input is still sent whole. */
+const gz = (text: string): { contentBase64: string; bytes: number; encoding: "gzip" } => {
+  const raw = Buffer.from(text, "utf8");
+  return { contentBase64: gzipSync(raw, { level: 9 }).toString("base64"), bytes: raw.length, encoding: "gzip" };
+};
+
+/**
+ * The report's links to the appendix, removed: `<a href="review-appendix.html#q-Q2">Full answer</a>` becomes `Full answer`. A page
+ * published without its appendix carries no link that would not resolve.
+ */
+export function stripAppendixLinks(html: string): string {
+  return html.replace(new RegExp(`<a\\b[^>]*\\bhref="${APPENDIX_FILE.replace(".", "\\.")}[^"]*"[^>]*>([\\s\\S]*?)</a>`, "g"), "$1");
+}
 
 export type ReportPlan =
   | { state: "publish"; input: Record<string, unknown>; files: string[]; note?: string }
   | { state: "skip"; reason: string };
 
 /**
- * What to publish for `pr`: `review.html` and, when both fit one executor input, `review-appendix.html`. A report that holds
- * what looks like a credential, or is too large to send, is not published (the review is posted without the link).
+ * What to publish for `pr`: `review.html` and `review-appendix.html` in one job, each gzipped when the plain text would not fit one
+ * executor input. Only when the pair does not fit even gzipped is the appendix left out: then the page goes alone with its
+ * links to the appendix removed, and the plan's note says so. A report that holds what looks like a credential, or is too large to
+ * send, is not published (the review is posted without the link).
  */
 export function planReport(config: ReportPagesConfig, pr: Pick<PullRequest, "owner" | "repo" | "number" | "head">, html: string, appendix?: string): ReportPlan {
   const [owner, repo] = config.repo.split("/") as [string, string];
   const secrets = secretFindings(html + (appendix !== undefined ? `\n${appendix}` : ""));
   if (secrets.length > 0) return { state: "skip", reason: `the report holds what looks like a credential (${[...new Set(secrets)].slice(0, 3).join("; ")}); it was not published` };
-  const base = (files: Array<{ name: string; contentBase64: string }>): Record<string, unknown> => ({
+  type F = { name: string; contentBase64: string; encoding?: "gzip" };
+  const base = (files: F[]): Record<string, unknown> => ({
     owner,
     repo,
     ...(config.branch !== undefined ? { branch: config.branch } : {}),
@@ -59,14 +76,20 @@ export function planReport(config: ReportPagesConfig, pr: Pick<PullRequest, "own
     ...(config.baseUrl !== undefined ? { pagesBaseUrl: config.baseUrl } : {}),
     idempotencyKey: reportKey(pr.head),
   });
-  const page = b64(html);
-  const both = appendix !== undefined ? [{ name: REPORT_FILE, ...page }, { name: APPENDIX_FILE, ...b64(appendix) }] : undefined;
-  for (const [files, note] of [[both, undefined], [[{ name: REPORT_FILE, ...page }], appendix !== undefined ? "the appendix was left out: it does not fit with the report" : undefined]] as const) {
-    if (files === undefined) continue;
-    const input = base(files.map((f) => ({ name: f.name, contentBase64: f.contentBase64 })));
-    if (Buffer.byteLength(JSON.stringify(input), "utf8") <= MAX_REPORT_INPUT_BYTES) return { state: "publish", input, files: files.map((f) => f.name), ...(note !== undefined ? { note } : {}) };
+  const fits = (input: Record<string, unknown>): boolean => Buffer.byteLength(JSON.stringify(input), "utf8") <= MAX_REPORT_INPUT_BYTES;
+  const file = (name: string, text: string, packed: boolean): F => {
+    if (!packed) return { name, contentBase64: b64(text).contentBase64 };
+    return { name, contentBase64: gz(text).contentBase64, encoding: "gzip" };
+  };
+  const attempts: Array<{ pages: Array<[string, string]>; note?: string }> = [
+    ...(appendix !== undefined ? [{ pages: [[REPORT_FILE, html], [APPENDIX_FILE, appendix]] as Array<[string, string]> }] : []),
+    { pages: [[REPORT_FILE, appendix !== undefined ? stripAppendixLinks(html) : html]], ...(appendix !== undefined ? { note: "the appendix was left out: it does not fit with the report even packed, and the report's links to it were removed" } : {}) },
+  ];
+  for (const a of attempts) for (const packed of [false, true]) {
+    const input = base(a.pages.map(([name, text]) => file(name, text, packed)));
+    if (fits(input)) return { state: "publish", input, files: a.pages.map(([name]) => name), ...(a.note !== undefined ? { note: a.note } : {}) };
   }
-  return { state: "skip", reason: `the report is ${page.bytes} bytes, more than one publication carries (${MAX_REPORT_INPUT_BYTES} bytes of input)` };
+  return { state: "skip", reason: `the report is ${b64(html).bytes} bytes, more than one publication carries (${MAX_REPORT_INPUT_BYTES} bytes of input, packed too)` };
 }
 
 /** What the evidence says of publishing this head's report. */

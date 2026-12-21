@@ -1,6 +1,6 @@
 {
   "graphId": "pr-intake-review",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "sdkProtocol": 1,
   "taskConfig": "required",
   "loop": {
@@ -22,10 +22,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "c327d6ebb7b518de9f73de938c2b085b67485016abfbe755d50225cd100cd37d",
+    "sourceTree": "1a998461b6a2d292396e2007517a716eb315ff1f0e1e38f179096ba7b402a42f",
     "packageLock": "5b106a89ce0bdb04e89d142668e567502c302b13ad1da63df1a4a4add778002f",
     "files": {
-      "package.json": "abf5400da42ea329e92b5b2abff7b7993c595666817264541fcc13d16913150e",
+      "package.json": "2db71daacebc6492301aefc14dd191458cabe9066c9841b9fb831f063873951a",
       "package-lock.json": "5b106a89ce0bdb04e89d142668e567502c302b13ad1da63df1a4a4add778002f",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/banyandb.json": "1cf12ef29bd081b90589c2ac593c5bcbd86e1cbe45ce527323392d1e50752207",
@@ -61,7 +61,7 @@
       "src/designledger.ts": "7181463bab4d74381c21443d12f54d79fc66a3626ae3c0cd56d6c06f6a2decaf",
       "src/designvalidators.ts": "46c29be9fc7cb9ac4380160f946704da6497a79cabc6a6af2637bbea6153ba3b",
       "src/diagramplan.ts": "1c7df169c3e6d89358bcc35f928a43a4c062a24abd3eadcfcc55299ab59fcd82",
-      "src/graph.ts": "3c01226b0fc052999f1b58bfb90c7dd5f554b4d9f0545188da621fd0b8c22c22",
+      "src/graph.ts": "d79cfa88726aabd04a906dc9dd2e116415a34485ca0578a928078e5fa67c6890",
       "src/html.ts": "79d99a007a20bb03311cb120f644bd99e13839b71957052cfca8f0bba47edb3a",
       "src/incremental.ts": "49d8f344154a887a71cdb5b74eb61d15aba98da6ef050bdc059bd9b0042b9968",
       "src/index.ts": "574c04ece22f2717959c571ca86f518be1981a01f5b6bcaba8103ebbee098bff",
@@ -129,7 +129,7 @@
       "src/kit/queries.ts": "a2461667ff41d31774ef8f161594b2371478a1409b601e9ab908b818cdbf9313",
       "src/kit/repair.ts": "5bf40031b3334cd1b33cac390207db0c160f72015ccc44f462f716da6624c9d0",
       "src/kit/report.ts": "c31a637bb009393dc5f61871228fd6651c623952f452bf2391ac236881c99a5b",
-      "src/kit/reportpages.ts": "97315f84560e002f3da6441970d434148b6a452a256460be1a1a8c1c2ca6204a",
+      "src/kit/reportpages.ts": "d4e50d3dca6f1948890b32cc18eeccaee8a0455c29e843d9d64e547c769dd567",
       "src/kit/reportview.ts": "eab132662db1c741f029efe872a672383a1265a76acabe85673058ce357c2ac9",
       "src/kit/request.ts": "fb1990c2fadf9e99ca225a0f8823c4635d6d2e7c359eacea58bac266065e373a",
       "src/kit/runners/go-test.ts": "5bfa8f9234f6c39633b97f0d091f20bde2ba36bcebdac6189ce385d8b2ccc1c1",
@@ -175,7 +175,7 @@
       "src/searchview.ts": "1f213dde12e0d2fb888a1819e81f6e72e415482320166f41d895d30e69cc2c95",
       "src/summary.ts": "aaaccc57932dde1c5c450a4299988a726fe43bb759f2aa0fab9b9e41514c4e4c",
       "src/validators.ts": "b75a62a93edd7440163a58060430c3a60bbbb6d35c21fd0468b1e84040cd845a",
-      "src/version.ts": "770fb022f9c3b5ba87dedbdd5ad58e9cecadc4bbaff0ec8d61f5af9e85974edb",
+      "src/version.ts": "06b50b954ee260e8ff36b8b6ab622c57a289b65a022a9ba4cc0b0b3ff0fc0240",
       "src/visual.ts": "557d8becebb317ebf466e0b431172262b9f76d9f27e67f2846a4a4782256de51",
       "test/batches.test.ts": "4d9044f6b61519624c29c776beb5d651c000d2220ad8305a220af253fec2e329",
       "test/clean-review.test.ts": "401914521030d3ad282b415504e135503e9d95988050fa19b815d911c0b606c5",
@@ -200,7 +200,7 @@
       "test/reentry.test.ts": "0536dec1cc1a8e2ad2daab437c91165db71464ff00a578048fccf30ca421a8c3",
       "test/replies.test.ts": "d625ad1d52b8a0771434287724d663e94c2d88bd4b41963f01b15d0e760df605",
       "test/report-page.test.ts": "967112f0604c9f312a8e3f51c5c9307775298c5a15ff4f05c748bb1a5e9c99fa",
-      "test/report-pages.test.ts": "0fd8be5f509e13c28eb8d3db202100114cf5ea5d8357a41d4d9644554e547883",
+      "test/report-pages.test.ts": "45a0cc720fcff4cc931130548d27199b5d230db349ec2fb2d3907987060c0915",
       "test/reuse.test.ts": "14f6d61aa87f12c7cd7880dbd2c172be477b8d930080b81d5fbde4ad0d209df7",
       "test/round1.test.ts": "4ea0a6f0bbd684a328a38a5bb0eced305acaacb3f47b5c848f991536871878d9",
       "test/stagelabels.test.ts": "53f52fedf674c011f914d6d9e874ee30ab524b77c08de7e8819bd72a22b7b676",

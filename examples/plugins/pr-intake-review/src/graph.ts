@@ -366,20 +366,31 @@ function reportStep(ctx: Context, view: RunView): { state: "none" } | { state: "
   const status = reportStatus(view.evidence, ctx.pr.head);
   if (status.state === "published") return { state: "none" };
   if (status.state === "failed" && status.attempts >= MAX_PUBLISH_ATTEMPTS) return { state: "skip", reason: status.reason };
-  const html = recordedHtml(view.evidence, true);
-  if (html.state !== "read") return { state: "skip", reason: "the report was not recorded" };
-  const appendix = recordedAppendix(view.evidence, true);
-  const plan = planReport(config, ctx.pr, html.value, appendix.state === "read" ? appendix.value : undefined);
+  const plan = reportPlanOf(ctx, view);
+  if (plan === undefined) return { state: "skip", reason: "the report was not recorded" };
   if (plan.state === "skip") return plan;
   const job: JobSpec = { stageId: PUBLISH_STAGE, kind: "command", purpose: "diagnostic", effect: "write", instruction: `Publish the intake review's report (${plan.files.join(", ")}) to ${config.repo} for ${ctx.pr.owner}/${ctx.pr.repo}#${ctx.pr.number} at head ${ctx.pr.head.slice(0, 12)}`, executor: PUBLISH_REPORT, input: plan.input };
   return { state: "publish", job };
+}
+
+/** What one publication of the report carries, from the recorded pages; undefined when the report was not recorded. */
+function reportPlanOf(ctx: Context, view: RunView): ReturnType<typeof planReport> | undefined {
+  const config = ctx.profile.comments.reportPages;
+  if (config === undefined) return undefined;
+  const html = recordedHtml(view.evidence, true);
+  if (html.state !== "read") return undefined;
+  const appendix = recordedAppendix(view.evidence, true);
+  return planReport(config, ctx.pr, html.value, appendix.state === "read" ? appendix.value : undefined);
 }
 
 /** The clause the run's result adds about the report: where it is, or why it is not published. Empty when the profile publishes none. */
 function reportNote(ctx: Context, view: RunView): string {
   if (ctx.profile.comments.reportPages === undefined) return "";
   const status = reportStatus(view.evidence, ctx.pr.head);
-  if (status.state === "published") return `; report ${status.url}`;
+  if (status.state === "published") {
+    const plan = reportPlanOf(ctx, view);
+    return `; report ${status.url}${plan?.state === "publish" && plan.note !== undefined ? ` (${plan.note})` : ""}`;
+  }
   const step = reportStep(ctx, view);
   const why = status.state === "failed" ? status.reason : step.state === "skip" ? step.reason : "no publication was recorded";
   return `; the report was not published (${why}), and the review does not link it`;
