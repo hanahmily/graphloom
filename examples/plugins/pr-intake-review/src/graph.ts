@@ -212,7 +212,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_PUBLISHED,
-      statement: `When round 1 has open items, they were posted to the pull request as exactly one GitHub review of event COMMENT (never APPROVE or REQUEST_CHANGES), pinned to head <sha>, by the graphloom.github/create-pull-review executor, whose credential the plugin never sees, with the idempotency key design-<head12>, or a review of this head carrying this graph's head marker and this run's nonce was already there and was found by reading the pull request's reviews before any post (a review carrying graphloom-review is never this graph's). Its body's first line is "Changes requested: <n> open" (the open round-1 items, earlier ones included), its second the head marker <!-- graphloom-intake-review: <head> <nonce> -->, its third says it is the intake review (round 1) and that the PR review (pr-review) reviews the details; an item with a diff anchor is an inline comment (at most 50), the rest are in the body, each ending with its marker; on a later head the body lists what became of the items an earlier review posted. When round 1 is clean, nothing is posted${profile.comments.designPassedNote ? ", except the note this profile asks for (comments.designPassedNote): one COMMENT review with no item whose first line is \"Intake review passed\", then the head marker, then one line saying the PR review follows, posted, reconciled and recorded like any review of this graph" : " (comments.designPassedNote is off), and no write grant is needed"}. In every case the ledger's design section records the head, its result (items or clean), its open count and any review and comment ids, advanced by compare-and-swap from this run's Answers write; the review section is never written. The review and the ledger record recompute from the recorded round 1 and the ledger's earlier items.`,
+      statement: `Round 1's result was posted to the pull request as exactly one GitHub review of event COMMENT (never APPROVE or REQUEST_CHANGES), pinned to head <sha>, by the graphloom.github/create-pull-review executor, whose credential the plugin never sees, with the idempotency key design-<head12>, or a review of this head carrying this graph's head marker and this run's nonce was already there and was found by reading the pull request's reviews before any post (a review carrying graphloom-review is never this graph's). Its body's first line is "Changes requested: <n> open" (the open round-1 items, earlier ones included), its second the head marker <!-- graphloom-intake-review: <head> <nonce> -->, its third says it is the intake review (round 1) and that the PR review (pr-review) reviews the details; an item with a diff anchor is an inline comment (at most 50), the rest are in the body, each ending with its marker; on a later head the body lists what became of the items an earlier review posted. When round 1 is clean, one COMMENT review is posted all the same, with no item: its first line is \"Intake review: no open items\", then the head marker, then a three-to-five-line summary (kind, what the change does, why, whether it is needed, bug reproduced or by design, size and checks), the link to the published report when there is one, and one line saying the PR review follows; it is posted, reconciled and recorded like any review of this graph, once per head. In every case the ledger's design section records the head, its result (items or clean), its open count and any review and comment ids, advanced by compare-and-swap from this run's Answers write; the review section is never written. The review and the ledger record recompute from the recorded round 1 and the ledger's earlier items.`,
       evidenceSchema: "publish-v1",
     },
   ];
@@ -260,6 +260,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     defaultValidators: bindings.filter((b) => !dropped.has(b.requirementId)).map((b) => (b.requirementId === REQUIREMENT_QUESTIONS && !answerChecked ? { requirementId: b.requirementId, validatorId: b.validatorId, version: b.version } : b)),
     environment: { checks: [...structuredClone(profile.environment.checks), ...generatedChecks()] },
     defaultBudgets: { ...DEFAULT_BUDGETS, ...(profile.budgets ?? {}) },
+    ...(profile.toolchains !== undefined ? { toolchains: { ...profile.toolchains } } : {}),
     agentRoles: agentRoles(profile),
     supervisor: structuredClone(profile.supervisorPreference),
   };
@@ -346,7 +347,7 @@ function advance(view: RunView): GraphDecision {
 export function resultLine(pr: Pick<PullRequest, "owner" | "repo" | "number" | "head">, profileName: string, open: number, url: string | null | undefined, noted: boolean): string {
   const link = url !== null && url !== undefined ? ` (${url})` : "";
   if (open > 0) return `intake review: changes requested: ${open} open on ${pr.owner}/${pr.repo}#${pr.number} at ${pr.head.slice(0, 7)}; posted${link}`;
-  const posted = noted ? `the intake-review-passed note is posted${link}` : "nothing posted";
+  const posted = noted ? `the clean intake review is posted${link}` : "nothing posted";
   return `intake review clean at ${pr.head.slice(0, 7)}; ${posted}. Next: graphloom task new pr-review ${pr.owner}/${pr.repo}#${pr.number} --profile ${profileName}`;
 }
 
@@ -1128,10 +1129,10 @@ function round1Gate(ctx: Context, view: RunView): GraphDecision {
 /** The stop reason of a review the run is not allowed to post. */
 export const POSTING_NOT_ENABLED = "posting not enabled";
 
-/** What the stop says when round 1 has a review to post (open items, or the note) and the runner withholds the write. */
+/** What the stop says when round 1 has a review to post (open items, or the clean review) and the runner withholds the write. */
 function postingNotEnabled(open: number): string {
   const enable = "set the runner config's github.writeTokenEnv and resume to post";
-  const what = open > 0 ? `round 1 has ${open} open item${open === 1 ? "" : "s"}` : "round 1 is clean and the profile asks for the intake-review-passed note";
+  const what = open > 0 ? `round 1 has ${open} open item${open === 1 ? "" : "s"}` : "round 1 is clean and the clean intake review is still to be posted";
   return `${what}; posting is not enabled (${enable}). The report is ${REVIEW_HTML} and the round-1 record ${REVIEW_DIR}/${ROUND1_DIR}/${ROUND1_RECORD_ID}.json, in the run's worktree`;
 }
 
@@ -1146,7 +1147,7 @@ function writeWithheld(view: RunView): boolean {
 /**
  * The Publish stage (design-pr-review-split §3.7). With open items (or the profile's note): read the pull request's reviews, post
  * the one review unless this head already has it, read its comments back. Then, posted or not, record this head's outcome in the
- * ledger's design section. A clean round 1 with no note makes no GitHub call at all, so it needs no write grant.
+ * ledger's design section. Every head is posted, clean or not, so the write grant is needed.
  */
 function publishStage(ctx: Context, view: RunView): GraphDecision {
   const { profile, pr } = ctx;

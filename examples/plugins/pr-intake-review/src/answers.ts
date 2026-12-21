@@ -24,7 +24,7 @@ import { parsePatch } from "./kit/patch.js";
 import type { PullFile } from "./kit/snapshot.js";
 import type { MetricsRecord } from "./kit/metrics/record.js";
 import { crapRounded } from "./kit/metrics/crap.js";
-import { effectiveConclusion, NECESSITY_SCHEMA, NECESSITY_REVISION_SCHEMA_NAME, NECESSITY_SCHEMA_NAME, necessityAnswer, necessityProblems, statusOf, type Necessity, type PrincipleCheck } from "./necessity.js";
+import { capSearches, effectiveConclusion, NECESSITY_ID, NECESSITY_SCHEMA, NECESSITY_REVISION_SCHEMA_NAME, NECESSITY_SCHEMA_NAME, necessityAnswer, necessityProblems, statusOf, type Necessity, type PrincipleCheck } from "./necessity.js";
 import type { Principle } from "./kit/principles.js";
 import { BUG_TYPE, DECISION_TYPE, FEATURE_TYPE, isBugQuestion, quoteInPinned, type PinnedText, type Question } from "./questions.js";
 import type { ReportView } from "./kit/reportview.js";
@@ -519,7 +519,9 @@ export function parseAnswers(output: unknown, listed?: ReadonlySet<string>): Par
 /** The necessity result (`necessity-v1`) as the one answer N1, or what the contract refuses in it. */
 export function parseNecessity(output: unknown): ParsedAnswers | { problems: string[] } {
   const shape = validateResultShape(output, NECESSITY_SCHEMA as unknown as Record<string, unknown>);
-  return shape.length > 0 ? { problems: shape.slice(0, 20) } : { answers: [necessityAnswer(output as Necessity)], notes: new Map() };
+  if (shape.length > 0) return { problems: shape.slice(0, 20) };
+  const capped = capSearches(output as Necessity);
+  return { answers: [necessityAnswer(capped.value)], notes: new Map(capped.note !== undefined ? [[NECESSITY_ID, [`the plugin ${capped.note}`]]] : []) };
 }
 
 /** The answers a result holds, and what was normalized in reading their ids (by question id). */

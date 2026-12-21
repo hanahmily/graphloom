@@ -8,7 +8,7 @@
  * are refused, as issue-fix's parser refuses them.
  */
 import { parsePrKind, type PrKindConfig } from "./prkind.js";
-import { confinementProblem, GRAPH_BUDGET_KEYS, MAX_JOB_TIMEOUT_MS, SUPERVISOR_HARNESSES, type EnvironmentCommand, type GraphBudgetDefaults, type SupervisorPreference } from "@graphloom/sdk";
+import { confinementProblem, GRAPH_BUDGET_KEYS, isToolchainDeclaration, MAX_GRAPH_TOOLCHAINS, MAX_JOB_TIMEOUT_MS, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, type EnvironmentCommand, type GraphBudgetDefaults, type SupervisorPreference } from "@graphloom/sdk";
 import { ASPECTS, isAspect, type Aspect, type RuleEntry } from "./aspects.js";
 import { RESERVED_CHECKS } from "./constants.js";
 import { checkRuleEntries, mergeDocuments, mergeRules, parseProjectReview, profileFor, ProjectReviewError, type ProjectReview } from "./projectreview.js";
@@ -258,6 +258,12 @@ export interface Profile {
   checkers: { report: boolean; answer: boolean };
   supervisorPreference: SupervisorPreference;
   budgets?: GraphBudgetDefaults;
+  /**
+   * The toolchains the intake review's runs need first on `PATH` (docs/design-toolchains.md §2): name to exact version or `from:<file>`
+   * (`{ "go": "from:go.mod" }` reads the target repository's go.mod at the run's base). The graph declares them; the task's own
+   * `toolchains:` block overrides them name by name. Without it the bug check (B1) runs on the hub's own Go.
+   */
+  toolchains?: Record<string, string>;
   limits: Limits;
   agentTimeoutMs?: number;
   /** The review layer's settings (design §8.1). */
@@ -710,6 +716,19 @@ function checkContext(raw: unknown): ContextRef[] {
   });
 }
 
+/** Names and exact versions (or `from:<file>`) only: which names a machine can provide, and where, is the operator's toolchains config. */
+function checkToolchains(raw: unknown): Record<string, string> | undefined {
+  if (raw === undefined) return undefined;
+  need(isObject(raw), 'toolchains must be an object of toolchain name to exact version, such as { "go": "from:go.mod" }');
+  const entries = Object.entries(raw as Record<string, unknown>);
+  need(entries.length > 0 && entries.length <= MAX_GRAPH_TOOLCHAINS, `toolchains names 1 to ${MAX_GRAPH_TOOLCHAINS} toolchains`);
+  for (const [name, version] of entries) {
+    need(TOOLCHAIN_NAME.test(name), `toolchains: ${JSON.stringify(name)} is not a toolchain name (lower-case letters, digits and -)`);
+    need(isToolchainDeclaration(version), `toolchains.${name} must be an exact version such as "1.27.4", or "from:<file>" naming the repository file that holds it, such as "from:go.mod"`);
+  }
+  return Object.fromEntries(entries as Array<[string, string]>);
+}
+
 function checkBudgets(raw: unknown): GraphBudgetDefaults | undefined {
   if (raw === undefined) return undefined;
   need(isObject(raw), "budgets must be an object");
@@ -867,7 +886,8 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
     if (LATER_FIELDS[key] !== undefined) throw new ProfileError(`${key} is not supported in this version: it belongs to ${LATER_FIELDS[key]}`);
   }
   const common = ["name", "description", "project", "baseBranch", "issues", "environment", "report", "symbols", "questions", "metrics", "context", "projectReview", "privateRepos", "harnesses", "supervisor", "budgets", "limits", "agent", "loop", "stageLabels", "kind"];
-  onlyKeys(p, "", design ? [...common, "comments", ...REVIEW_ONLY_KEYS] : [...common, "comments", "review"]);
+  const toolchainsKey = design ? ["toolchains"] : [];
+  onlyKeys(p, "", design ? [...common, "comments", ...toolchainsKey, ...REVIEW_ONLY_KEYS] : [...common, "comments", "review"]);
   need(isString(p.name), "name is required");
   need(typeof p.description === "undefined" || isString(p.description), "description must be text");
   need(typeof p.project === "string" && REPO_NAME.test(p.project), 'project is required, as "owner/name"');
@@ -927,6 +947,7 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
   const kindParsed = parsePrKind(p.kind);
   need(!("problem" in kindParsed), "problem" in kindParsed ? kindParsed.problem : "");
   const budgets = checkBudgets(p.budgets);
+  const toolchains = checkToolchains(p.toolchains);
   const supervisorPreference = checkSupervisor(p.supervisor);
   let limits = { ...DEFAULT_LIMITS };
   if (p.limits !== undefined) {
@@ -968,6 +989,7 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
     checkers,
     supervisorPreference,
     ...(budgets !== undefined ? { budgets } : {}),
+    ...(toolchains !== undefined ? { toolchains } : {}),
     limits,
     ...(agentTimeoutMs !== undefined ? { agentTimeoutMs } : {}),
     review,

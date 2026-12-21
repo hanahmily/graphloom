@@ -157,7 +157,7 @@ graphloom task new pr-review apache/skywalking-banyandb#1234 --repo ./skywalking
 
 Each then goes through sections 2 to 5 like any task. When a
 `pr-intake-review` run completes, relay its result line from `graphloom
-inspect` as it is. A clean intake review posts nothing and its result names
+inspect` as it is. A clean intake review still posts its summary review and its result names
 the next command (`Next: graphloom task new pr-review …`); tell the user, and
 start that `pr-review` task only when the user asks for it, never by
 yourself. An intake review with open items posted them on the pull request.

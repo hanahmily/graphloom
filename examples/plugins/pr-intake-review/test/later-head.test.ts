@@ -62,10 +62,10 @@ describe("a later head (design-pr-review-split §3.5): every question is asked a
     expect(state.head1.review).toBeUndefined();
   });
 
-  it("head 2: N1 is carried (no N1 job), every question is asked again although its subject did not change, it is fixed by key, and nothing is posted", async () => {
+  it("head 2: N1 is carried (no N1 job), every question is asked again although its subject did not change, it is fixed by key, and the clean review is posted", async () => {
     const sim = end(onLedger(incrementalRehearsal(config, { necessityCarried: true }), state.head1!));
     state.fixed = sim;
-    expect(stopOf(sim)).toMatchObject({ reason: "complete", blocker: expect.stringMatching(/^intake review clean at 0123456; nothing posted\. Next: graphloom task new pr-review /) });
+    expect(stopOf(sim)).toMatchObject({ reason: "complete", blocker: expect.stringMatching(/^intake review clean at 0123456; the clean intake review is posted \(.*\)\. Next: graphloom task new pr-review /) });
     expect(agentJobs(sim, "answers")).toEqual(["Answer the questions from the whole codebase", "Check the answers against the trees"]);
     expect(askedIds(sim)).toEqual(["Q1", "Q2"]);
     const qa = qaOf(sim);
@@ -75,11 +75,12 @@ describe("a later head (design-pr-review-split §3.5): every question is asked a
     const r1 = recordedRound1(sim.evidence);
     expect(r1.state === "read" && r1.value.issues).toEqual([]);
     expect(r1.state === "read" && r1.value.prior).toEqual([{ id: "Q2", key: "existing-feature|item|pkg/quota/limit.go", status: "fixed", reason: "its question is now answered, with no open kind" }]);
-    expect(sim.github.creates).toEqual([]);
-    // The ledger records the head clean and the earlier item fixed, with no review.
+    expect(sim.github.creates).toHaveLength(1);
+    expect(String(sim.github.creates[0]!.body).split("\n")[0]).toBe("Intake review: no open items");
+    // The ledger records the head clean and the earlier item fixed, with its clean review.
     const after = await state.repo!.advance(sim, "2".repeat(40));
     expect(after.design.heads.at(-1)).toMatchObject({ sha: "2".repeat(40), round1: "clean", open: 0 });
-    expect(after.design.heads.at(-1)!.reviewId).toBeUndefined();
+    expect(after.design.heads.at(-1)!.reviewId).toBe(7001);
   });
 
   it("the validators recompute the carried N1 and the full set of questions", () => {

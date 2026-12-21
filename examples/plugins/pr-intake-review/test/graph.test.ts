@@ -37,20 +37,30 @@ describe("the intake review's definition", () => {
 });
 
 describe("a run of the intake review", () => {
-  it("a clean round 1 posts nothing, makes no GitHub call, needs no write grant, records the head clean and names the PR review", () => {
-    const sim = end("design-clean", { executors: NO_GRANT });
-    expect(stopOf(sim)).toEqual({ reason: "complete", blocker: `intake review clean at ${REHEARSAL_HEAD.slice(0, 7)}; nothing posted. Next: graphloom task new pr-review apache/skywalking-banyandb#7 --profile banyandb`, retryable: false });
+  it("a clean round 1 posts one COMMENT review with a summary, records the head clean and names the PR review", () => {
+    const sim = end("design-clean");
+    const posted = String(sim.github.creates[0]?.body);
+    expect(stopOf(sim)).toMatchObject({ reason: "complete", blocker: expect.stringMatching(new RegExp(`^intake review clean at ${REHEARSAL_HEAD.slice(0, 7)}; the clean intake review is posted \\(https://.*\\)\\. Next: graphloom task new pr-review apache/skywalking-banyandb#7 --profile banyandb`)) });
     const r1 = recordedRound1(sim.evidence);
     expect(r1.state === "read" && r1.value.issues).toEqual([]);
-    expect(sim.github.creates).toEqual([]);
-    expect(sim.jobs.filter((j) => j.executor?.id === GET_VIEWER.id || j.executor?.id === CREATE_PULL_REVIEW.id)).toEqual([]);
+    expect(sim.github.creates).toHaveLength(1);
+    expect(sim.github.creates[0]).toMatchObject({ event: "COMMENT", comments: [], idempotencyKey: `design-${REHEARSAL_HEAD.slice(0, 12)}` });
     expect(sim.receipts.filter((r) => r.valid).map((r) => r.stageId)).toContain("publish");
     expect(commandIds(sim)).toContain("ledger-published");
+    const lines = posted.split("\n");
+    expect(lines[0]).toBe(PASSED_LINE);
+    expect(lines[1]).toMatch(new RegExp(`^<!-- graphloom-intake-review: ${REHEARSAL_HEAD} \\S+ -->$`));
+    expect(posted).toMatch(/\*\*Kind:\*\*/);
+    expect(posted).toMatch(/\*\*What it does:\*\* /);
+    expect(posted).toMatch(/\*\*Size:\*\* \d+ files?, \+\d+ −\d+; GitHub checks /);
+    expect(posted).toContain(NOTE_LINE);
     const published = sim.jobs.find((j) => j.instruction.startsWith("Record this head's outcome"))!;
     const argv = (published.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv;
     // The design section only: the review section is never written by this graph.
     expect(argv[8]).toBe("design");
-    expect(argv[5]).toContain("clean, nothing posted");
+    // Without the grant the review is a write like any other: the run stops "posting not enabled".
+    const withheld = end("design-clean", { executors: NO_GRANT });
+    expect(stopOf(withheld)).toMatchObject({ reason: "posting not enabled", blocker: expect.stringContaining("the clean intake review is still to be posted") });
   });
 
   it("measures statically only: no Docker probe, no coverage job, no per-symbol search", () => {
@@ -63,20 +73,10 @@ describe("a run of the intake review", () => {
     expect(sim.written!.markdown).not.toContain("CRAP (threshold");
   });
 
-  it("with comments.designPassedNote, a clean round 1 posts the note: one COMMENT review with no item", () => {
-    const config = { comments: { designPassedNote: true } };
-    const sim = end("design-clean", { config });
+  it("comments.designPassedNote is accepted and changes nothing: a clean round 1 posts either way", () => {
+    const sim = end("design-clean", { config: { comments: { designPassedNote: false } } });
     expect(sim.github.creates).toHaveLength(1);
-    const input = sim.github.creates[0]!;
-    expect(input).toMatchObject({ event: "COMMENT", comments: [], idempotencyKey: `design-${REHEARSAL_HEAD.slice(0, 12)}` });
-    const lines = String(input.body).split("\n");
-    expect(lines[0]).toBe(PASSED_LINE);
-    expect(lines[1]).toMatch(new RegExp(`^<!-- graphloom-intake-review: ${REHEARSAL_HEAD} \\S+ -->$`));
-    expect(lines[2]).toBe(NOTE_LINE);
-    expect(stopOf(sim)!.blocker).toMatch(/^intake review clean at 0123456; the intake-review-passed note is posted \(https:\/\/github\.com\/o\/r\/pull\/1#pullrequestreview-\d+\)\. Next: graphloom task new pr-review apache\/skywalking-banyandb#7 --profile banyandb$/);
-    // Without the grant the note is a write like any other: the run stops "posting not enabled".
-    const withheld = end("design-clean", { config, executors: NO_GRANT });
-    expect(stopOf(withheld)).toMatchObject({ reason: "posting not enabled", blocker: expect.stringContaining("asks for the intake-review-passed note") });
+    expect(String(sim.github.creates[0]!.body).split("\n")[0]).toBe(PASSED_LINE);
   });
 
   it("round 1's open items are posted as one review with the design marker, and the result line counts them and names no next command", () => {
@@ -94,7 +94,7 @@ describe("a run of the intake review", () => {
   });
 
   it("the result line", () => {
-    expect(resultLine(PR, "banyandb", 0, undefined, false)).toBe("intake review clean at 0123456; nothing posted. Next: graphloom task new pr-review apache/skywalking-banyandb#7 --profile banyandb");
+    expect(resultLine(PR, "banyandb", 0, undefined, true)).toBe("intake review clean at 0123456; the clean intake review is posted. Next: graphloom task new pr-review apache/skywalking-banyandb#7 --profile banyandb");
     expect(resultLine(PR, "banyandb", 2, "https://x/1", false)).toBe("intake review: changes requested: 2 open on apache/skywalking-banyandb#7 at 0123456; posted (https://x/1)");
   });
 });

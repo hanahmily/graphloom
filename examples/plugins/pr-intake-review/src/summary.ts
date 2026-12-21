@@ -7,6 +7,7 @@
  * table. Plain words, not ids: each question is named by what it asks. Plugin code only, deterministic, no script; every
  * text goes through `esc`.
  */
+import { prose } from "./prose.js";
 import type { HtmlInput, ReportDoc } from "./html.js";
 import { clip, esc } from "./kit/escape.js";
 import { effectiveConclusion, NECESSITY_ID } from "./necessity.js";
@@ -104,7 +105,7 @@ export function verdicts(i: HtmlInput): Verdict[] {
 
 const tile = (v: Verdict): string => `<span class="tile ${v.tone} vt" title="${esc(v.why)}"><small>${esc(v.label)}</small><strong>${esc(v.value)}</strong></span>`;
 
-const sentences = (text: string, n: number): string => {
+export const sentences = (text: string, n: number): string => {
   // A sentence ends at . ! or ? followed by a space and a capital (or a quote); a dot inside `validation.ts` ends nothing.
   const flat = text.replace(/\s+/g, " ").trim();
   const out: string[] = [];
@@ -137,8 +138,8 @@ export function summarySection(i: HtmlInput, open: readonly Round1Issue[] | unde
   return [
     `<section class="vis sum" id="summary"><h2>Summary</h2>`,
     `<div class="tiles">${kindTile}${verdicts(i).map(tile).join("")}${openTile}${size}</div>`,
-    overview === null ? "" : `<p class="what"><strong>What it does.</strong> ${esc(sentences(overview, 3))}</p>`,
-    purpose === null ? "" : `<p class="why"><strong>Why.</strong> ${esc(clip(purpose.text, 400))}${purpose.source === "stated" ? ` <span class="muted">(stated by the author)</span>` : ` <span class="muted">(inferred from the change)</span>`}</p>`,
+    overview === null ? "" : `<p class="what"><strong>What it does.</strong> ${prose(sentences(overview, 3))}</p>`,
+    purpose === null ? "" : `<p class="why"><strong>Why.</strong> ${prose(clip(purpose.text, 400))}${purpose.source === "stated" ? ` <span class="muted">(stated by the author)</span>` : ` <span class="muted">(inferred from the change)</span>`}</p>`,
     `</section>`,
   ].join("");
 }
@@ -210,7 +211,7 @@ export function bugCheckSection(i: HtmlInput, l: SummaryLinks, open: readonly Ro
     const a = q.answer?.answer ?? "";
     return [
       `<div class="bugq"><h3>${esc(questionName(r, q))}</h3>`,
-      a === "" ? `<p class="muted">Not answered.</p>` : `<p>${esc(clip(sentences(a, 3), 600))}</p>`,
+      a === "" ? `<p class="muted">Not answered.</p>` : `<p>${prose(clip(sentences(a, 3), 600))}</p>`,
       f !== undefined ? findingHtml(f, q.type) : "",
       citations(q, l, 3),
       `<p class="muted"><a href="${esc(l.appendix)}#q-${esc(q.id)}">Full answer</a></p></div>`,
@@ -260,7 +261,7 @@ export function openItemsSection(i: HtmlInput, open: readonly Round1Issue[] | un
     return [
       `<details class="item" open><summary><span class="ititle">${esc(name)}</span> ${badge(it.status === "needs author" ? "bad" : "warn", title)}</summary><div class="body">`,
       `<p class="ask"><strong>Asked of the author:</strong> ${esc(ask)}</p>`,
-      answer === "" ? "" : `<p class="k">What the review found</p><p>${esc(clip(answer, 700))}</p>`,
+      answer === "" ? "" : `<p class="k">What the review found</p><p>${prose(clip(answer, 700))}</p>`,
       more ? `<details class="fold"><summary>Full answer</summary><p>${esc(answer)}</p></details>` : "",
       finding !== undefined && q !== undefined ? findingHtml(finding, q.type) : "",
       isN1 ? "" : citations(q, l),
@@ -285,7 +286,7 @@ export function qaTableSection(i: HtmlInput, l: SummaryLinks): string {
     const status = isN1 && i.necessity !== undefined ? (CONCLUSION_WORDS[effectiveConclusion(i.necessity.final)] ?? { value: "—", tone: "grey" as Tone }) : (STATUS_WORDS[q.answer?.status ?? "unanswered"] ?? { value: q.answer?.status ?? "—", tone: "grey" as Tone });
     const f = findingOf(q);
     const text = isN1 ? (i.necessity?.final.necessity?.rationale ?? "") : (q.answer?.answer ?? "");
-    return `<tr><td class="qn">${esc(questionName(r, q))}</td><td>${badge(status.tone, status.value)}</td><td class="qa-a">${esc(clip(sentences(text, 2), 220))}${f !== undefined && q.type === BUG_TYPE && f.command !== "" ? ` <span class="muted">Ran <code>${esc(clip(f.command, 80))}</code></span>` : ""}</td><td><a href="${esc(l.appendix)}#q-${esc(q.id)}">details</a></td></tr>`;
+    return `<tr><td class="qn">${esc(questionName(r, q))}</td><td>${badge(status.tone, status.value)}</td><td class="qa-a">${prose(clip(sentences(text, 2), 220))}${f !== undefined && q.type === BUG_TYPE && f.command !== "" ? ` <span class="muted">Ran <code>${esc(clip(f.command, 80))}</code></span>` : ""}</td><td><a href="${esc(l.appendix)}#q-${esc(q.id)}">details</a></td></tr>`;
   });
   return `${head}<table class="qat"><thead><tr><th>Question</th><th>Result</th><th>Answer in brief</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table></section>`;
 }
@@ -306,3 +307,21 @@ table.qat{width:100%;border-collapse:collapse;font-size:14px}table.qat th{text-a
 table.qat td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}td.qn{font-weight:600;min-width:200px}td.qa-a{color:#33414f}
 details.vis-fold>summary{cursor:pointer;list-style:none}details.vis-fold>summary h2{display:inline}
 `;
+
+/**
+ * The posted review's summary (design §9): three to five plain lines, from the report and the Q&A as written: the kind and the
+ * verdicts, what the change does, why, and its size and checks. Plugin code, deterministic; the text is the report's own, cut to a few sentences.
+ */
+export function reviewSummaryLines(i: HtmlInput, checks: { passed: number; total: number }): string[] {
+  const r = i.report;
+  const kind = i.qa?.kind;
+  const added = r.files.reduce((a, f) => a + f.additions, 0);
+  const deleted = r.files.reduce((a, f) => a + f.deletions, 0);
+  const flat = (t: string): string => t.replace(/\s+/g, " ").trim();
+  const head = [...(kind !== undefined ? [`**Kind:** ${KIND_NAMES[kind] ?? kind}`] : []), ...verdicts(i).map((v) => `**${v.label.replace(/\?$/, "")}:** ${v.value}`)];
+  const out = [head.join(" · ")];
+  if (r.summary.overview !== null) out.push(`**What it does:** ${sentences(flat(r.summary.overview), 2)}`);
+  if (r.summary.purpose !== null) out.push(`**Why:** ${clip(flat(r.summary.purpose.text), 300)}${r.summary.purpose.source === "inferred" ? " (inferred from the change)" : ""}`);
+  out.push(`**Size:** ${r.files.length} file${r.files.length === 1 ? "" : "s"}, +${added} −${deleted}; GitHub checks ${checks.total === 0 ? "none" : `${checks.passed}/${checks.total} passed`}.`);
+  return out;
+}

@@ -595,8 +595,8 @@ function diagramScenario(final: FinalReport, kind: PrKind, how: DiagramBehavior 
  * POSTING_NOT_ENABLED), offline or not.
  */
 const OPEN_ITEMS: RehearsalScenario["expect"] = { status: "stopped", stopReason: "posting not enabled", receipts: ["fetch", "report", "answers"] };
-/** Where a clean intake review ends: Publish posts nothing, needs no write, and the run succeeds complete. */
-const CLEAN: RehearsalScenario["expect"] = { status: "succeeded", stopReason: "complete", receipts: ["fetch", "report", "answers", "publish"] };
+/** Where a clean intake review ends: the clean review is a post like any, which a rehearsal never grants, so Publish stops `posting not enabled` as with open items. */
+const CLEAN: RehearsalScenario["expect"] = OPEN_ITEMS;
 
 function build(profile: Profile, pull: Pull, options: { body?: string; notes?: string[]; toolId?: string; corrections?: boolean; qa?: QaSpec; report?: (files: readonly PullFile[], sectionIds: readonly string[]) => Core; features?: (files: readonly PullFile[]) => Feature[]; unsupported?: string[]; diagrams?: DiagramBehavior; headFiles?: Readonly<Record<string, string>> }): Built {
   const files = pull.files.map((f) => pullFile(fileItem(f))!);

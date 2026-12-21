@@ -225,7 +225,7 @@ describe("a run whose existing-feature answer names an equivalent the pull reque
     const r1 = recordedRound1(sim.evidence);
     expect(r1.state === "read" && r1.value.issues).toEqual([]);
     expect(r1.state === "read" && r1.value.noted?.find((n) => n.id === feature.id)?.note).toBe("the pull request already reuses it: `schedule`");
-    expect(sim.github.creates).toEqual([]);
+    expect(sim.github.creates).toHaveLength(1);
     // The answerer is asked for the claim, and the checker is shown it to judge, numbered as its verdict's reuse names it.
     expect(assignmentOf(jobsOf(sim, "Answer the questions").find((j) => j.kind === "agent")!)).toContain("reusedByPullRequest");
     const check = assignmentOf(jobsOf(sim, "Check the answers").find((j) => j.kind === "agent")!);

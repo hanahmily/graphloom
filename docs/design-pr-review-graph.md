@@ -68,7 +68,7 @@ usual sequence for a head is
 ```sh
 graphloom task new pr-intake-review apache/skywalking-banyandb#1234 --repo ../skywalking-banyandb --profile banyandb
 graphloom run reviews/skywalking-banyandb-1234-design/task.yaml --on-stop '…'
-# "intake review clean at 9ab2c41; nothing posted. Next: graphloom task new pr-review apache/skywalking-banyandb#1234 --profile banyandb"
+# "intake review clean at 9ab2c41; the clean intake review is posted (https://github.com/…). Next: graphloom task new pr-review apache/skywalking-banyandb#1234 --profile banyandb"
 graphloom task new pr-review apache/skywalking-banyandb#1234 --repo ../skywalking-banyandb --profile banyandb
 graphloom check reviews/skywalking-banyandb-1234/task.yaml
 graphloom run reviews/skywalking-banyandb-1234/task.yaml --on-stop '…'
@@ -2353,7 +2353,7 @@ does not interpret) before it dispatches anything, and ends the run with
 `github.writeTokenEnv` and resume to post)", naming the draft (`.graphloom/review/draft.md`)
 and the report (`.graphloom/review/review.html`) in the run's worktree (the intake review's
 names the report and the round-1 record, `.graphloom/review/round1/round1.json`, and a clean
-intake review that posts nothing never stops here). Everything before
+intake review never stops here unless its post is withheld). Everything before
 Publish stays accepted, nothing is read from or written to GitHub, and no supervisor episode runs.
 The clean stop relies on the runner reporting its grants (every built-in runner does); a runner that
 reports none leaves the write to the controller's normal refusal and recovery. The stop is
@@ -3505,6 +3505,7 @@ graph over time.
 - **1.3.8:** the review kit change of pr-intake-review 0.9.0: the profile key `comments.reportPages` and the publication plan (`reportpages.ts`), checked by both graphs and read by pr-intake-review only (§6.11.1).
 - **1.3.9:** the review kit change of pr-intake-review 0.10.0: the reporter's precision paragraph (`BRIEFING_PROMPT`): every sentence says only what the diff shows and names it exactly, the overview's first sentence says what the change does in one plain sentence, a what's-new bullet starts with a verb, no hedging; it is the same prompt for pr-review's reporter.
 - **1.3.10:** the review kit change of pr-intake-review 0.11.0: `repair.ts` repairs a reporter's result before validation (the overview's sentence count, a change's two sentences, an unfound cite `symbol`, an over-long item, a repeated feature, an uncited core file), which pr-review's reporter gets as well; `diagramFlow` takes `acceptEmpty` (pr-intake-review sets it).
+- **1.3.11:** the review kit change of pr-intake-review 0.12.0: the profile's optional `toolchains` (the intake review's; the other graphs refuse the key).
 
 **Where 1.0 differs from its design.** The split design (now
 [a pointer](design-pr-review-split.md)) planned a Checks stage when the profile has

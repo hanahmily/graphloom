@@ -10,6 +10,7 @@
  * no script, no external stylesheet, image or font, and its only links are `href`s to the pull request, its commits
  * and its files on GitHub at the pinned head and base, and to the other of the two report files. `htmlProblems` enforces that on the written bytes.
  */
+import { prose } from "./prose.js";
 import { CHECK_LISTS, CHECK_TITLES, type Bullet, type FinalBriefing, type FinalFeature } from "./kit/briefing.js";
 import type { ChangeCard } from "./kit/cards.js";
 import { featureSvg } from "./kit/flowlayout.js";
@@ -167,7 +168,7 @@ function details(summary: string, body: string, open = false, cls = "", id = "")
   return `<details${id !== "" ? ` id="${esc(id)}"` : ""}${open ? " open" : ""}${cls !== "" ? ` class="${cls}"` : ""}><summary>${summary}</summary><div class="body">${body}</div></details>`;
 }
 
-const para = (text: string): string => `<p>${esc(text)}</p>`;
+const para = (text: string): string => `<p>${prose(text)}</p>`;
 
 // ---- header ----
 
@@ -251,12 +252,12 @@ function purposeHtml(r: ReportDoc): string {
   const p = r.summary.purpose;
   return p === null
     ? para(`Purpose: not given; the claim check could not support it (${why("purpose")}).`)
-    : `<p class="lead"><strong>Purpose</strong> ${badge(p.source === "stated" ? "ok" : "grey", p.source)} ${esc(p.text)}${p.source === "stated" ? ` <span class="muted">“${esc(clip(p.quote, 240))}”</span>` : ""}</p>`;
+    : `<p class="lead"><strong>Purpose</strong> ${badge(p.source === "stated" ? "ok" : "grey", p.source)} ${prose(p.text)}${p.source === "stated" ? ` <span class="muted">“${esc(clip(p.quote, 240))}”</span>` : ""}</p>`;
 }
 
 function overviewHtml(r: ReportDoc): string {
   const why = (id: string): string => clip(r.removedParts.find((p) => p.id === id)?.reason ?? "", 200);
-  return r.summary.overview === null ? para(`Overview: not given; the claim check could not support it (${why("overview")}).`) : `<p><strong>Overview</strong> ${esc(r.summary.overview)}</p>`;
+  return r.summary.overview === null ? para(`Overview: not given; the claim check could not support it (${why("overview")}).`) : `<p><strong>Overview</strong> ${prose(r.summary.overview)}</p>`;
 }
 
 function whatsNewHtml(b: FinalBriefing, g: Github): string {
@@ -428,7 +429,7 @@ function itemHtml(item: FinalItem, parts: readonly RemovedPart[], c: Ctx): strin
   const ids = stateIds(item.id, item.state);
   return [
     `<div class="item" id="${esc(item.id)}"><h4><span class="rid">${esc(item.id)}</span>${item.auto !== undefined ? ` ${badge("grey", `plugin-written (${item.auto})`)}` : ""}</h4>`,
-    `<p>${esc(item.text)}</p>`,
+    `<p>${prose(item.text)}</p>`,
     `<p class="cites">${item.cites.map((x) => citeLink(c.g, x)).join(" ")}${item.facts.length > 0 ? ` ${item.facts.map((f) => badge("grey", f)).join(" ")}` : ""}</p>`,
     ...item.state.map((e, i) => stateHtml(e, ids[i]!, c)),
     item.behavior.length > 0
@@ -505,7 +506,7 @@ function answerHtml(a: QaAnswer, g: Github, type = ""): string {
   const check = a.check;
   const verdict = check === undefined ? "" : check.verdict === "unchecked" ? "not checked (no answer checker ran)" : check.verdict === "downgraded" ? `downgraded to needs author${check.note !== "" ? ` (${check.note})` : ""}` : `${check.verdict}${check.note !== "" ? `: ${check.note}` : ""}`;
   return [
-    `<p>${esc(a.answer)}</p>`,
+    `<p>${prose(a.answer)}</p>`,
     a.finding !== undefined && a.finding.outcome !== "none" ? findingHtml(a.finding, type) : "",
     (a.citations ?? []).length > 0 ? `<p class="cites">Cites ${(a.citations ?? []).map((c) => `${citeLink(g, c)}${c.quote.trim() !== "" ? ` <q>${esc(clip(c.quote, 140))}</q>` : ""}`).join(" ")}</p>` : "",
     (a.searches ?? []).length > 0 ? `<details class="steps"><summary>Searches (${(a.searches ?? []).length})</summary><ul class="plain">${(a.searches ?? []).map(searchHtml).join("")}</ul></details>` : "",
@@ -689,7 +690,7 @@ export function htmlPagesFrom(reportJson: string, qaJson?: string, necessityJson
   return pages;
 }
 
-function htmlInputFrom(reportJson: string, qaJson?: string, necessityJson?: string): HtmlInput | undefined {
+export function htmlInputFrom(reportJson: string, qaJson?: string, necessityJson?: string): HtmlInput | undefined {
   const report = parseReportDoc(reportJson);
   if (report === undefined) return undefined;
   const qa = qaJson === undefined ? undefined : parseQaDoc(qaJson);

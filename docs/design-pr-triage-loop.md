@@ -446,7 +446,7 @@ is now green (a rerun passed); the next Route replaces the label in one transiti
 ## 6. Outcome labels and transitions
 
 - **`pr-intake-review`** after its result is final: `gl:code-review` when every
-  question passed and no item is open (it posts nothing); `gl:needs-maintainer`
+  question passed and no item is open (its clean review is posted); `gl:needs-maintainer`
   when N1 (is the change necessary) is open, since that is a project decision;
   else `gl:awaiting-author`, since its open items are questions in the one
   `COMMENT` review it posts to the contributor.

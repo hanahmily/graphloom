@@ -24,7 +24,7 @@ needs no Docker: it runs no contributor code.
 | Design-level questions only | N1 (is the change necessary) first, then `purpose` and `existing-feature` per high-level change, all in the plugin's own wording: no model asks the questions, and there is no `other` question. Detail questions (missing tests, splits, CRAP, per-symbol reuse) are `pr-review`'s leads |
 | Reporter and answerer are two agents | Separate sessions; each is checked by a session on another harness only when the profile names a checker ([§10](#10-roles-budgets-and-sessions)) |
 | Plugin code decides what reaches the author | The gate is computed from `necessity.json` and `qa.json` ([§8](#8-the-gate)) |
-| A clean round 1 posts nothing | Unless the profile asks for a note. The run's result names the `pr-review` command; the operator, or the `graphloom-run` skill on the user's request, starts it ([§9](#9-publish-and-the-runs-result)) |
+| Every head gets one review, clean or not | A clean round 1 posts one `COMMENT` review too: `Intake review: no open items`, a 3–5 line summary and the report link (0.12.0; `comments.designPassedNote` is accepted and ignored). The run's result names the `pr-review` command; the operator, or the `graphloom-run` skill on the user's request, starts it ([§9](#9-publish-and-the-runs-result)) |
 | Static measurements only | Complexity and nesting, as facts; coverage, CRAP and mutation are `pr-review`'s ([§6](#6-measurements-in-round-1)) |
 | One ledger per pull request | This graph advances the ledger's `design` section only ([PR review §9.1](design-pr-review-graph.md#91-where-the-ledger-lives)) |
 
@@ -35,7 +35,7 @@ graphloom task new pr-intake-review apache/skywalking-banyandb#1234 --repo ../sk
 graphloom check reviews/skywalking-banyandb-1234-design/task.yaml
 graphloom run reviews/skywalking-banyandb-1234-design/task.yaml --on-stop '…'
 # ends complete: "intake review: changes requested: 2 open on apache/skywalking-banyandb#1234 at 9ab2c41; posted (<url>)", or
-# "intake review clean at 9ab2c41; nothing posted. Next: graphloom task new pr-review apache/skywalking-banyandb#1234 --profile banyandb"
+# "intake review clean at 9ab2c41; the clean intake review is posted (https://github.com/…). Next: graphloom task new pr-review apache/skywalking-banyandb#1234 --profile banyandb"
 ```
 
 1. **Fetch** reads the pull request, materializes the head and reads the ledger's
@@ -48,8 +48,8 @@ graphloom run reviews/skywalking-banyandb-1234-design/task.yaml --on-stop '…'
    `qa.json`, `review.md` and the HTML report, advances the ledger's `design`
    section, and ends with the open-item gate, plugin code with no model
    ([§8](#8-the-gate)), which writes `round1/round1.json`.
-4. **Publish** posts the open items as one `COMMENT` review, or posts nothing
-   when there are none ([§9](#9-publish-and-the-runs-result)).
+4. **Publish** posts the review of this head as one `COMMENT` review: the open
+   items, or, when there are none, the verdict and the summary ([§9](#9-publish-and-the-runs-result)).
 
 Nothing in a run waits for a person. The graph declares no approval
 ([PR review §11](design-pr-review-graph.md#11-approvals)).
@@ -90,7 +90,7 @@ Answers ────────────────────────
   [code]  the open-item gate: round1/round1.json (no model)
 Publish ───────────────────────────────────────────────────────────────────
   [code] open items -> one COMMENT review (create-pull-review, idempotency
-         key design-<head12>), or nothing when clean
+         key design-<head12>), clean or not
   [code] with stageLabels.transition: gl:intake-review ->
          gl:code-review (clean) | gl:awaiting-author (open items) |
          gl:needs-maintainer (N1 not necessary), bound to the head
@@ -159,7 +159,7 @@ serve both graphs. This graph reads `name`, `description`, `project`,
 `incremental`, `metrics.generated` and the languages' `files`, `context`,
 `privateRepos`, `harnesses` (its roles, [§10](#10-roles-budgets-and-sessions)),
 `supervisor`, `budgets`, `limits`, `agent.timeoutMs`, and `comments.footer` and
-`comments.designPassedNote` (default `false`, [§9](#9-publish-and-the-runs-result)), `comments.reportPages` (off by default, §9),
+`comments.designPassedNote` (accepted and ignored since 0.12.0: a clean round 1 always posts, [§9](#9-publish-and-the-runs-result)), `toolchains` (name to exact version or `from:<file>`; `{ "go": "from:go.mod" }` gives the bug check the target repository's Go, [toolchains](design-toolchains.md#2-declaration-the-task-file-and-the-graph)), `comments.reportPages` (off by default, §9),
 and the loop's two keys: `loop` (`author`, the maintainer, whose own pull requests the loop does
 not review unless `includeAuthor`; `documents`, path globs such as `docs/design/**`: a pull
 request every changed file of which matches is never reviewed) and `stageLabels.transition`
@@ -180,7 +180,7 @@ It accepts `pr-review`'s keys unread and refuses `rounds` and
 | Answers | `answers-complete` | Every question has an answer with evidence and a status; no answer proposes a split, a test outline or an assertion; `qa.json`, `review.md` and the HTML report are written; the ledger's `design` section was advanced by compare-and-swap (the check of the write is part of this validator) | `answers-complete` |
 | Answers | `answers-grounded` | An independent answer checker re-checked N1, every cited equivalent, mechanism and library, and every "none found" | `answers-grounded` (`independence: separate-reviewer`) |
 | Answers | `round1-gated` | The open-item gate, the last step of the stage: the open items equal what plugin code computes from `necessity.json` and `qa.json`, and `round1/round1.json` holds them ([§8](#8-the-gate)); the validator replays the same function over the recorded evidence | `round1-gated` |
-| Publish | `review-published` | Open items posted as one `COMMENT` review, or nothing posted when clean (or the note); the `design` section records the head ([§9](#9-publish-and-the-runs-result)) | `review-published` |
+| Publish | `review-published` | One `COMMENT` review posted for the head (open items, or the clean verdict with its summary); the `design` section records the head ([§9](#9-publish-and-the-runs-result)) | `review-published` |
 
 A reentered stage runs its own jobs again
 ([PR review §5.1](design-pr-review-graph.md#51-convergence-after-a-reentry)); the
@@ -669,13 +669,18 @@ Publish uses the kit's post of one review
   key is `design-<head12>`; reconcile looks for a review of this head with this
   graph's marker and this run's nonce, and a review carrying `graphloom-review` is
   never this graph's.
-- **Clean: nothing posted.** The stage makes no GitHub call, records the head in
-  the `design` section as `clean` and passes, so a clean run needs no write grant.
-- **The note, by choice.** With `comments.designPassedNote: true`, a clean round 1
-  posts one `COMMENT` review with no item: `Intake review passed`, the head marker,
-  and a line saying the PR review follows. It is posted, reconciled and recorded
-  like any review of this graph.
-- **Posting not enabled.** With open items (or the note) and no
+- **Clean: one review all the same** (0.12.0; the review is how the report reaches the
+  pull request). A clean round 1 posts one `COMMENT` review with no item: first line
+  `Intake review: no open items`, the head marker, a summary of three to five lines
+  from the report and the Q&A (kind and verdicts: needed, bug reproduced, by design;
+  what the change does; why; size and GitHub checks), the `[Full report](<url>)` line
+  when the report is published, and a line saying the PR review follows. Open items,
+  when there are any, are listed below the same summary. It is posted, reconciled and
+  recorded like any review of this graph: one per head (the idempotency key and the head
+  marker stop a second post), and the ledger's `design` section records the head, so a
+  head is never reviewed again. A clean run therefore needs the write grant.
+  `comments.designPassedNote` is accepted and ignored.
+- **Posting not enabled.** With a review to post (every head has one) and no
   `github.writeTokenEnv`, the run stops final with `posting not enabled`, naming
   the report and the round-1 record; a resume after the grant posts.
 - **Stage label** (`stageLabels.transition: true`, for the loop of
@@ -703,8 +708,7 @@ Publish uses the kit's post of one review
 **The result.** The run ends `complete`, the line in its result:
 
 - with open items: `intake review: changes requested: <n> open on <owner>/<repo>#<N> at <sha7>; posted (<url>)`;
-- clean: `intake review clean at <sha7>; nothing posted. Next: graphloom task new pr-review <owner>/<repo>#<N> --profile <name>`, with the profile's `name`;
-- clean with the note: the same, saying the intake-review-passed note is posted, with its link;
+- clean: `intake review clean at <sha7>; the clean intake review is posted (<url>). Next: graphloom task new pr-review <owner>/<repo>#<N> --profile <name>`, with the profile's `name`;
 - with `comments.reportPages` and a review posted: the line ends `; report <url>`, or `; the report was not published (<why>), and the review does not link it`.
 
 The line is data; no run is started by it ([§2](#2-the-run)).
@@ -768,7 +772,7 @@ and `large-artifacts` exercise the shared report. The intake review's own:
 
 | Scenario | Expect |
 |---|---|
-| `design-clean` | Round 1 finds nothing: Publish posts nothing, records the head as clean, makes no GitHub call and needs no write grant; the run ends `complete` |
+| `design-clean` | Round 1 finds nothing: Publish posts the clean review with its summary and records the head as clean; the run ends `complete` |
 | `answer-finds-existing-feature` | The `existing-feature` answer cites `ParseDuration` outside the change: an `existing` item |
 | `answer-reuses-existing-feature` | The base's `schedule` does what the change needs and the line the pull request adds calls it: the answer claims the reuse at that line, the checker supports it, round 1 notes it and is clean |
 | `answer-no-library-with-whole-repo-search` | "None found", with the whole-repository searches and every go.mod entry with its source status |
@@ -783,7 +787,7 @@ and `large-artifacts` exercise the shared report. The intake review's own:
 - **0.1.0:** round 1 as its own graph, split out of the two-round `pr-review`
   0.26/0.27 ([PR review §18](design-pr-review-graph.md#18-version-history)): the
   narrowed questions, the `other` rules, static-only measurements, N1 carried on a
-  later head, the gate without a missing-test kind, nothing posted when clean and
+  later head, the gate without a missing-test kind, the clean review posted and
   the optional note, the result naming `pr-review`, and the ledger's `design`
   section.
 - **0.1.1:** the kit's record of the report's claim checks, so a reentry to Fetch
@@ -889,3 +893,4 @@ and `large-artifacts` exercise the shared report. The intake review's own:
 - **0.9.0:** `comments.reportPages`: the report page is published to a Pages repository (`graphloom.github/publish-report`, executor-github 0.12.0, the runner config's `github.reportTokenEnv`) and linked from the posted review ([PR review §6.11.1](design-pr-review-graph.md#6111-publishing-the-report)). The review kit gained the key and the publication plan (pr-review 1.3.8, pr-maintain 0.8.10, issue-fix 0.37.6).
 - **0.10.0:** the report page leads with a summary box (kind, the verdicts, what it does and why, open items, size), then the open items with their evidence (the reproduction run on the base: command, output, the case folded; a quoted design decision), then what changed, the risk folded, and the questions and answers as one table in plain words ([PR review §6.11](design-pr-review-graph.md#611-the-html-report)); `qa.json` gains `kind` and `kindWhy`; `review.md` starts with the kind and the verdicts; the reporter's prompt gains a precision paragraph (review kit: pr-review 1.3.9, pr-maintain 0.8.11, issue-fix 0.37.7).
 - **0.11.0:** a leaner Report stage. (1) The diagram job is decided by plugin code (`diagramplan.ts`): a fix draws no data flow, a feature or an unsure kind draws the features that have a path (two stages and a flow), and only a lifecycle with at least two transitions counts as a state machine; when nothing is worth drawing no job is dispatched, and a job that returns no diagram at all is not asked again (the plugin's own drawing stands). (2) The reporter's result is repaired in code before it is validated (review kit `repair.ts`): an overview over six sentences keeps its first four, a change's two sentences are joined into one, a cite's `symbol` hint the patch does not contain is cleared, an item over its bound is cut at a sentence, a feature named by two changes stays with the first, a core file no cite names is left out; before, each of these sent the reporter a correction (every run of #1551 and #1552 had one). What code cannot fix (a cite outside the hunks, no cite for the only core file) still goes back. (3) `areas` is already `[]` outside large mode and costs no work. Review kit: pr-review 1.3.10, pr-maintain 0.8.12, issue-fix 0.37.8.
+- **0.12.0:** A clean round 1 posts one `COMMENT` review too (`Intake review: no open items`, a 3–5 line summary, the report link); `comments.designPassedNote` is ignored. Backticks in the report's prose render as `<code>` in `review.html`. N1's search limit is repaired in code (the first 12 searches kept) so the answers stage does not run twice. The profile gains `toolchains` (the graph declares them; `{ "go": "from:go.mod" }` runs the bug check on the target repository's Go). Kit: profile `toolchains` (pr-review 1.3.11, pr-maintain 0.8.13, issue-fix 0.37.9 vendor it).

@@ -6,9 +6,10 @@
  * review through the `graphloom.github/create-pull-review` executor, whose credential binding the plugin never sees. Its body's
  * first line is `Changes requested: <n> open`, its second the head marker `<!-- graphloom-intake-review: <head> <nonce> -->`, its
  * third says it is the intake review (round 1) and that the PR review (`pr-review`) reviews the details; the idempotency key is
- * `design-<head12>`. A clean round 1 posts nothing: the stage records the head in the ledger's `design` section as `clean`, with
- * no GitHub write and no write grant. A profile that sets `comments.designPassedNote` has a clean round 1 post one review with no
- * item instead (`Intake review passed`, the marker, a line saying the PR review follows), posted, reconciled and recorded like any.
+ * `design-<head12>`. A clean round 1 posts one review too, with no item (since 0.12.0): `Intake review: no open items`, the marker,
+ * a three-to-five-line summary of the change and the link to the report, posted, reconciled and recorded like any; the ledger's
+ * `design` section records the head as `clean`. Each head gets one review and is never posted twice. (`comments.designPassedNote`
+ * is accepted and ignored.)
  * The post itself (the reconcile before posting, the read-back of the comment ids) is the review kit's (`kit/post.ts`).
  *
  * On a later head the body also says what became of the items an earlier head posted (fixed, or still open with a link to its
@@ -29,17 +30,21 @@ import type { CommentsConfig } from "./kit/profile.js";
 import { reportLine, reportStatus } from "./kit/reportpages.js";
 import type { PullRequest } from "./kit/request.js";
 import { registryFromEvidence, type PriorItem, type PriorRegistry } from "./prior.js";
+import { recordedNecessityJson, recordedQa, recordedReport } from "./kit/parts.js";
+import { htmlInputFrom } from "./html.js";
+import { checkCounts } from "./visual.js";
+import { reviewSummaryLines } from "./summary.js";
 import { MAX_ITEM_TEXT, recordedRound1, type Round1Covered, type Round1Record } from "./round1.js";
 
 export { commentIds, intakeReviewMarker, findingMarker, markedBody, MAX_INLINE_COMMENTS, MAX_REVIEW_BODY, neutralize, unmarkedText, verdictLine, viewerOf, type Posted } from "./kit/post.js";
 
 export const PUBLISH_SCHEMA = "pr-intake-review-publish-v1";
 /** The first line of a clean round 1's note (§3.7). */
-export const PASSED_LINE = "Intake review passed";
+export const PASSED_LINE = "Intake review: no open items";
 /** The third line of a post: which review this is, and who reviews the rest. */
 export const ROUND_LINE = "This is the intake review (round 1: is the change necessary, what each feature is for, does the codebase already have it). The PR review (`pr-review`) reviews the details: correctness, maintainability, security, tests and complexity.";
 /** The note's third line. */
-export const NOTE_LINE = "The intake review found no open item on this head. The PR review (`pr-review`) follows: it reviews the details.";
+export const NOTE_LINE = "The intake review found no open item on this head. The PR review (`pr-review`) reviews the details.";
 
 /** What one item may take before it is shortened. Far below the 65,536 characters GitHub accepts in a comment. */
 const MAX_ITEM_BODY = MAX_ITEM_TEXT + 2_000;
@@ -150,6 +155,8 @@ export function planReview(i: {
   prior?: readonly PriorLine[] | undefined;
   closed?: readonly ClosedLine[] | undefined;
   comments?: CommentsConfig | undefined;
+  /** The summary lines of the review (`reviewSummaryLines`), after the marker; absent when the report is not readable. */
+  summary?: readonly string[] | undefined;
   /** The published report page, when the review links it (design-pr-review-graph.md §6.11.1): one line after the verdict section. */
   reportUrl?: string | undefined;
   maxInputBytes?: number | undefined;
@@ -178,19 +185,21 @@ export function planReview(i: {
   for (const x of items) if (stillIds.has(x.id)) x.repost = true;
   const open = items.filter((x) => !stillIds.has(x.id)).length + stillOpen.length;
   const verdict = open === 0 ? "passed" : "changes-requested";
-  const note = open === 0 && i.comments?.designPassedNote === true;
-  const post = open > 0 || note;
+  // A clean round 1 posts too (since 0.12.0): the review is how the report reaches the pull request. `comments.designPassedNote` is accepted and ignored.
+  const note = open === 0;
+  const post = true;
   const closed = post && open > 0 ? [...(i.closed ?? [])] : [];
   const footer = i.comments?.footer !== undefined ? [neutralize(i.comments.footer)] : [];
   const link = i.reportUrl !== undefined ? [reportLine(i.reportUrl)] : [];
-  if (!post) return { verdict, open, post, note, body: "", comments: [], items: [], firstLine: verdictLine(0), priors, listed: [] };
+  const summary = (i.summary ?? []).map((l) => neutralize(oneLine(l)));
   if (note) {
     const marker = intakeReviewMarker(i.head, i.nonce);
-    return { verdict, open, post, note, body: [`${PASSED_LINE}\n${marker}\n${NOTE_LINE}`, ...link, ...footer].join("\n\n"), comments: [], items: [], firstLine: PASSED_LINE, priors, listed: [] };
+    return { verdict, open, post, note, body: [`${PASSED_LINE}\n${marker}`, ...(summary.length > 0 ? [summary.join("\n")] : []), ...link, NOTE_LINE, ...footer].join("\n\n"), comments: [], items: [], firstLine: PASSED_LINE, priors, listed: [] };
   }
   const firstLine = verdictLine(open);
   const sections = [
     `${firstLine}\n${intakeReviewMarker(i.head, i.nonce)}\n${ROUND_LINE}`,
+    ...(summary.length > 0 ? [summary.join("\n")] : []),
     ...link,
     ...(priors.length > 0 || closed.length > 0 ? [priorSection(priors, closed, i.head)] : []),
     ...(inline > 0 ? [`${inline} item${inline === 1 ? " is" : "s are"} commented on the diff.`] : []),
@@ -299,7 +308,7 @@ export function ledgerPatch(pr: Pick<PullRequest, "head"> & { base?: string | un
 }
 
 /** What the note records on its head. */
-export const NOTE_RECORDED = "the intake-review-passed note was posted (comments.designPassedNote)";
+export const NOTE_RECORDED = "the clean intake review was posted";
 
 /**
  * The design section's record of this head: round 1's outcome (`items` or `clean`, the open count, the review id when one was
@@ -413,6 +422,18 @@ export function closedLines(registry: PriorRegistry, pull: Pick<PullRequest, "ow
     });
 }
 
+/** The summary lines of the review, from the recorded report, Q&A and necessity; none when the report is not readable. */
+export function summaryOf(evidence: readonly EvidenceRecord[]): string[] {
+  const report = recordedReport(evidence);
+  if (report.state !== "read") return [];
+  const qa = recordedQa(evidence);
+  const necessity = recordedNecessityJson(evidence);
+  const input = htmlInputFrom(report.value.json, qa.state === "read" ? qa.value.json : undefined, necessity.state === "read" ? necessity.value : undefined);
+  if (input === undefined) return [];
+  const c = checkCounts(input.report.checks);
+  return reviewSummaryLines(input, { passed: c.passed, total: input.report.checks.length });
+}
+
 /** The review the run posts (or the head it records clean), recomputed from the recorded round 1 and the ledger's earlier items. */
 export function publishPlan(evidence: readonly EvidenceRecord[], analysis: Analysis, pr: PullRequest, comments: CommentsConfig): PublishPlan {
   const reported = comments.reportPages !== undefined ? reportStatus(evidence, pr.head) : undefined;
@@ -422,5 +443,5 @@ export function publishPlan(evidence: readonly EvidenceRecord[], analysis: Analy
   const nonce = viewerOf(evidence)?.nonce ?? "pending";
   const registry = registryFromEvidence(evidence);
   const prior = priorLines(registry, pr, round1.value, analysis.snapshot.threads);
-  return { state: "ready", round1: round1.value, plan: planReview({ pull: pr, head: pr.head, nonce, round1: round1.value, prior, closed: closedLines(registry, pr), comments, ...(reported?.state === "published" ? { reportUrl: reported.url } : {}) }) };
+  return { state: "ready", round1: round1.value, plan: planReview({ pull: pr, head: pr.head, nonce, round1: round1.value, prior, closed: closedLines(registry, pr), comments, summary: summaryOf(evidence), ...(reported?.state === "published" ? { reportUrl: reported.url } : {}) }) };
 }

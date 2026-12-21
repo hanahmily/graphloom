@@ -271,8 +271,8 @@ crashes; filesystem and execution scopes require host enforcement.
   necessary (is its problem real on the base, does the fix fit the design, is
   there a simpler way); an unnecessary change, confirmed by a checker, skips the
   rest (the purpose of each high-level change, whether the codebase already has
-  it). It posts its open items as
-  one `COMMENT` review, posts nothing when clean, and then names the `pr-review`
+  it). It posts one `COMMENT` review for every head (the verdict, a short summary, the report
+  link, and the open items when there are any), and then names the `pr-review`
   command. `pr-review`, round 2, runs alone or after it: three aspect reviewers
   with verified findings and deterministic leads (untested features, missing
   tests, splits, CRAP, reuse), seeded with the intake review's report when one

@@ -62,8 +62,8 @@ A pull request is reviewed by two graphs, each its own plugin and its own run, w
 no human in a run and no run starting another. `pr-intake-review`
 (`examples/plugins/pr-intake-review`, round 1) writes a neutral change report and
 asks design-level questions with their answers, the first being whether the change
-is necessary; it needs no Docker, posts its open items as one `COMMENT` review, posts
-nothing when clean, and its clean result names the `graphloom task new pr-review …`
+is necessary; it needs no Docker, posts one `COMMENT` review for every head (a clean one too: the verdict, a short
+summary and the report link; open items listed when there are any), and its clean result names the `graphloom task new pr-review …`
 command, which the `graphloom-run` skill starts only when the user asks
 ([intake review](docs/design-pr-intake-review.md)). `pr-review` 1.x
 (`examples/plugins/pr-review`, round 2) runs alone or after an intake review: three
