@@ -14,7 +14,7 @@ import type { Groundwork } from "./kit/groundwork.js";
 import { brokenNote, effectiveConclusion, NECESSITY_ID, necessityJson, SKIPPED_NOTE, supportedBreaks, type NecessityRecord } from "./necessity.js";
 import { incrementalLine, type IncrementalNote } from "./incremental.js";
 import { describeReasons, type ReviewMode } from "./kit/mode.js";
-import type { PurposeRecord, Question } from "./questions.js";
+import { BUG_TYPE, DECISION_TYPE, type PurposeRecord, type Question } from "./questions.js";
 import { itemIds, NO_OPEN_ITEMS, OPEN_ITEMS_LABEL, openItems, ROUND1_LABEL, type GateFile, type Round1Issue } from "./round1.js";
 import { searchLine, withMeasure } from "./searchview.js";
 import { questionItems, type ReportView } from "./kit/reportview.js";
@@ -41,6 +41,8 @@ export interface QaInput {
   skipped?: boolean;
   /** Standard or large (design §7.6); absent means standard. */
   mode?: ReviewMode;
+  /** The kind of change, which set of questions was asked (design §5.1.1); the report leads with it. */
+  kind?: { kind: string; why: string };
   /** Large mode: how many batches of questions the answerer worked through. */
   batches?: number;
   /** How this head's round 1 went when an earlier head's ledger exists: what was asked and carried, or why it was a full round (design §6.7). */
@@ -57,6 +59,7 @@ export function qaJson(i: QaInput): string {
   return JSON.stringify({
     schema: QA_FILE_SCHEMA,
     mode: (i.mode ?? { mode: "standard" }).mode,
+    ...(i.kind !== undefined ? { kind: i.kind.kind, kindWhy: i.kind.why } : {}),
     ...(i.incremental !== undefined ? { incremental: i.incremental } : {}),
     ...(i.mode?.mode === "large" ? { modeReasons: i.mode.reasons, ...(i.batches !== undefined ? { batches: i.batches } : {}) } : {}),
     pull: { owner: i.pr.owner, repo: i.pr.repo, number: i.pr.number, head: i.pr.head, ...(i.base !== undefined ? { base: i.base } : {}) },
@@ -282,8 +285,15 @@ export function briefingQa(i: QaInput): { verdict: string; open: string } {
   const byId = new Map(i.questions.map((q) => [q.id, q] as const));
   const answers = new Map(i.answers.map((a) => [a.question, a] as const));
   const inItems = new Set(items.flatMap(itemIds));
+  const bug = i.questions.find((q) => q.type === BUG_TYPE);
+  const dec = i.questions.find((q) => q.type === DECISION_TYPE);
+  const bugOutcome = answers.get(bug?.id ?? "")?.finding?.outcome;
+  const decOutcome = answers.get(dec?.id ?? "")?.finding?.outcome;
   const verdict = [
-    `- N1, is it necessary: ${conclusion ?? "pending"}${i.necessity !== undefined ? ` — ${short(oneLine(i.necessity.final.necessity?.rationale ?? ""), 200)}` : ""}`,
+    ...(i.kind !== undefined ? [`- Kind of change: ${i.kind.kind === "fix" ? "bug fix" : i.kind.kind === "feature" ? "new feature" : "feature or fix (the labels do not say; both question sets were asked)"}`] : []),
+    `- Is it needed: ${conclusion ?? "pending"}${i.necessity !== undefined ? ` — ${short(oneLine(i.necessity.final.necessity?.rationale ?? ""), 200)}` : ""}`,
+    ...(bug !== undefined ? [`- Is the bug real: ${bugOutcome === "fails-on-base" ? "reproduced (a test fails on the base)" : bugOutcome === "passes-on-base" ? "not reproduced (the test passes on the base)" : bugOutcome === "not-run" ? "not run (see the appendix for why)" : "pending"}`] : []),
+    ...(dec !== undefined ? [`- Design decision or compromise: ${decOutcome === "design-decision" ? "yes, a design decision" : decOutcome === "compromise" ? "yes, a compromise" : decOutcome === "not-a-decision" ? "no" : "unclear"}`] : []),
     `- Principles touched: ${i.necessity === undefined ? "pending" : principles.length === 0 ? "none" : principles.map((p) => `${p.id} ${p.verdict}`).join("; ")}`,
     `- ${OPEN_ITEMS_LABEL}: ${items.length}`,
     "",

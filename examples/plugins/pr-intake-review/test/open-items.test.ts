@@ -40,7 +40,8 @@ describe("the briefing counts round 1's open items, the gate's own (#1485)", () 
     const pages = htmlPagesFrom(sim.written!.json, sim.qa!.json, necessity.state === "read" ? necessity.value : undefined)!;
     expect(pages.appendix).toContain(`<span class="label">${OPEN_ITEMS_LABEL}</span> <span class="badge bad">2</span>`);
     expect(pages.appendix).toContain(`<h2>${OPEN_ITEMS_LABEL}</h2> <span class="muted">2 of`);
-    expect(pages.review).toContain(`<strong>2</strong><small>${OPEN_ITEMS_LABEL.toLowerCase()}</small>`);
+    expect(pages.review).toContain(`<small>${OPEN_ITEMS_LABEL}</small><strong>2</strong>`);
+    expect(pages.review).toContain('<span class="count bad">2</span>');
     const files = JSON.parse(sim.written!.json).files as Array<{ path: string; previousPath: string | null }>;
     const pull = JSON.parse(sim.written!.json).pull as { owner: string; repo: string; head: string; base?: string };
     expect(openItems({ qa: sim.qa!.json, necessity: necessity.state === "read" ? necessity.value : undefined, files, github: { owner: pull.owner, repo: pull.repo, head: pull.head, base: pull.base } })?.map((x) => x.id)).toEqual(issues.map((x) => x.id));

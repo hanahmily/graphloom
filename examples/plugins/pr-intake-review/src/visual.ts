@@ -2,11 +2,10 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 /**
- * The visual-only `review.html` (design §6.11): the report as diagrams and visual elements, nothing else. The sections
- * are the verdict and scope tiles, the data-flow diagrams, the risk map (a treemap of the areas), the question status
- * grid. Every visible text is a short label, a number or a badge;
- * anything longer is a tooltip (an SVG `<title>`, an HTML `title` attribute) and is in the appendix, which stays the
- * full detail. Plugin code only, deterministic, no script: every text goes through `esc`.
+ * `review.html` (design §6.11), the page a maintainer reads first. In order: the summary box (the kind of change, what it
+ * does, the verdicts, the open-item count, the size), the open items for the author with their evidence, what changed
+ * (cards with the data-flow diagrams), the risk by area (folded), and the questions and answers as one table.
+ * The appendix stays the full detail. Plugin code only, deterministic, no script: every text goes through `esc`.
  */
 import { CHECK_LISTS, type CheckList, type FinalFeature } from "./kit/briefing.js";
 import type { ChangeCard, Excerpt } from "./kit/cards.js";
@@ -18,6 +17,7 @@ import { effectiveConclusion, NECESSITY_ID, necessityJson } from "./necessity.js
 import { itemIds, OPEN_ITEMS_LABEL, openItems, type Round1Issue } from "./round1.js";
 import { hotspots, hotspotText, SCOPE_KINDS, SCOPE_TITLES, type ScopeKind } from "./kit/scope.js";
 import { squarify } from "./kit/treemap.js";
+import { bugCheckSection, openItemsSection, qaTableSection, summarySection, SUMMARY_CSS } from "./summary.js";
 
 /** The places the page links to: the pull request, its commits, and the other file of the report. */
 export interface VisualLinks {
@@ -175,6 +175,9 @@ function changeCard(r: ReportDoc, c: ChangeCard, n: number, l: VisualLinks): str
     return { path, side: removed ? "base" : "head", start: 0, end: 0 };
   };
   const core = c.core.map((p) => `<span class="corechip" title="core file: carries the change's logic">${l.cite(fileCite(p, true))}</span>`).join("");
+  // A cite already shown as a core file's chip is not shown twice.
+  const seen = new Set(c.core.map((p) => l.cite(fileCite(p, true))));
+  const extraCites = cites.filter((x) => !seen.has(l.cite(x)));
   const alsoCount = c.synced.length + c.syncedMore;
   const also =
     alsoCount === 0
@@ -188,11 +191,11 @@ function changeCard(r: ReportDoc, c: ChangeCard, n: number, l: VisualLinks): str
       : `<details class="code"><summary>cited code (${total} line${total === 1 ? "" : "s"})</summary>${c.excerpts.map((e) => excerptHtml(e, l)).join("")}${c.excerptsMore > 0 ? `<div class="muted">… ${c.excerptsMore} more lines of other cites, at their links</div>` : ""}</details>`;
   return [
     `<div class="chg" id="${esc(c.id)}"><div class="ch"><span class="rid">${esc(c.id)}</span> <span class="ct" title="${esc(c.title)}">${esc(clip(c.title, 120))}</span></div>`,
-    `<p class="co">${esc(clip(c.overview, 240))}</p>`,
+    `<p class="co">${esc(clip(c.overview, 420))}</p>`,
     feature === undefined ? "" : flowFigure(r, feature, r.briefing.features.indexOf(feature)),
     `<div class="chips">${core}</div>`,
     // Every cite of the change is a link, whether or not an excerpt of it is shown (an unchanged file of a large report, a cite past the excerpt budget).
-    cites.length === 0 ? "" : `<div class="chips cl">${cites.map((x) => `<span class="corechip sm" title="cited by this change">${l.cite(x)}</span>`).join("")}</div>`,
+    extraCites.length === 0 ? "" : `<div class="chips cl">${extraCites.map((x) => `<span class="corechip sm" title="cited by this change">${l.cite(x)}</span>`).join("")}</div>`,
     also,
     code,
     `</div>`,
@@ -210,8 +213,8 @@ function flowsSection(r: ReportDoc, l: VisualLinks): string {
   const drawn = new Set(cards.map((c) => c.feature).filter((x) => x !== ""));
   const loose = fs.map((f, k) => ({ f, k })).filter(({ f }) => !drawn.has(f.id) || cards.length === 0);
   const figures = loose.map(({ f, k }) => flowFigure(r, f, k));
-  if (cards.length === 0) return `<section class="vis" id="flows"><h2>Data flow</h2>${figures.length === 0 ? tile("grey", "no new feature", "the report names no new feature with a data path") : figures.join("")}</section>`;
-  return `<section class="vis" id="changes"><h2>Changes</h2>${cards.map((c, n) => changeCard(r, c, n, l)).join("")}${figures.length > 0 ? `<h3>Other data flows</h3>${figures.join("")}` : ""}</section>`;
+  if (cards.length === 0) return `<section class="vis" id="flows"><h2>What changed</h2>${figures.length === 0 ? tile("grey", "no new feature", "the report names no new feature with a data path") : figures.join("")}</section>`;
+  return `<section class="vis" id="changes"><h2>What changed</h2>${cards.map((c, n) => changeCard(r, c, n, l)).join("")}${figures.length > 0 ? `<h3>Other data flows</h3>${figures.join("")}` : ""}</section>`;
 }
 
 // ---- 4. the risk map ----
@@ -309,7 +312,7 @@ const CHAR_W = 6.4;
 
 function riskSection(r: ReportDoc, l: VisualLinks): string {
   const areas = riskAreas(r);
-  if (areas.length === 0) return `<section class="vis" id="risk"><h2>Risk map</h2>${tile("grey", "no changed lines", "no area has changed lines")}</section>`;
+  if (areas.length === 0) return `<section class="vis" id="risk"><h2>Risk by area</h2>${tile("grey", "no changed lines", "no area has changed lines")}</section>`;
   const rects = squarify(areas.map((a) => ({ id: a.id, value: a.lines })), 0, 0, MAP_W, MAP_H);
   const byId = new Map(areas.map((a) => [a.id, a] as const));
   const cells: string[] = [];
@@ -353,7 +356,7 @@ function riskSection(r: ReportDoc, l: VisualLinks): string {
   const legend = RISK_KINDS.map((k) => `<span class="key"><span class="sw" style="background:${RISK_FILL[k]}"></span>${esc(RISK_NAMES[k])} ${counts.get(k) ?? 0}</span>`).join("");
   const hot = `<span class="key"><span class="sw dot"></span>hotspot function</span>`;
   const cards = RISK_KINDS.flatMap((k) => areas.filter((a) => kinds.get(a.id) === k && k !== "none")).map((a) => areaCard(a, kinds.get(a.id)!, areaReasons(a, r.briefing.check), l));
-  return `<section class="vis" id="risk"><h2>Risk map</h2><div class="scroll">${svg}</div><div class="legend">${legend}${hot}</div>${cards.length > 0 ? `<div class="rcards">${cards.join("")}</div>` : ""}</section>`;
+  return `<section class="vis" id="risk"><details class="vis-fold"><summary><h2>Risk by area</h2> <span class="muted">what each part of the change puts at risk (click to open)</span></summary><div class="scroll">${svg}</div><div class="legend">${legend}${hot}</div>${cards.length > 0 ? `<div class="rcards">${cards.join("")}</div>` : ""}</details></section>`;
 }
 
 // ---- 5. the question status grid ----
@@ -416,12 +419,24 @@ function questionsSection(i: HtmlInput, l: VisualLinks): string {
   return `${head}${body}<div class="legend">${legend}</div></section>`;
 }
 
-/** The sections of `review.html` after the header strip, in order: verdict and scope, data flow, risk map and questions. */
+/** The sections of `review.html` after the header strip, in order: summary, open items, what changed, risk by area, questions and answers. */
 export function visualSections(i: HtmlInput, l: VisualLinks): string[] {
-  return [verdictSection(i, l), flowsSection(i.report, l), riskSection(i.report, l), questionsSection(i, l)].filter((x) => x !== "");
+  const r = i.report;
+  const added = r.files.reduce((a, f) => a + f.additions, 0);
+  const deleted = r.files.reduce((a, f) => a + f.deletions, 0);
+  const c = checkCounts(r.checks);
+  const open = htmlOpenItems(i);
+  return [
+    summarySection(i, open, r.files.length, added, deleted, { ...c, total: r.checks.length }),
+    openItemsSection(i, open, l),
+    bugCheckSection(i, l, open),
+    flowsSection(r, l),
+    riskSection(r, l),
+    qaTableSection(i, l),
+  ].filter((x) => x !== "");
 }
 
-export const VISUAL_CSS = `
+export const VISUAL_CSS = SUMMARY_CSS + `
 .chg{border:1px solid var(--line);border-radius:8px;padding:8px 12px 10px;margin:10px 0;background:#fcfdfe}.ch{font-weight:600}.ct{font-size:15px}.co{margin:4px 0 6px;font-size:14px}
 .chips{display:flex;flex-wrap:wrap;gap:4px 6px;margin:6px 0}.corechip{display:inline-block;border:1px solid #b0c4d8;background:#eef4fa;border-radius:4px;padding:0 6px;font-size:12px}.corechip.sm{background:var(--greybg);border-color:var(--line)}
 details.also,details.code{margin:4px 0}details.also>summary,details.code>summary{cursor:pointer;color:var(--muted);font-size:12px}

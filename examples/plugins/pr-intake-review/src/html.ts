@@ -28,6 +28,7 @@ import { describeReasons, type ModeReason } from "./kit/mode.js";
 import { exceeds, LIMITS, originOf, type Metric } from "./kit/metrics/crap.js";
 import type { MetricsRecord } from "./kit/metrics/record.js";
 import { searchWhere, type MeasuredSearch } from "./kit/searches.js";
+import { findingHtml, type Finding } from "./summary.js";
 import { htmlOpenItems, VISUAL_CSS, visualHeader, visualSections, type VisualLinks } from "./visual.js";
 
 // ---- the documents it renders ----
@@ -57,6 +58,8 @@ export interface ReportDoc {
 }
 
 interface QaAnswer {
+  /** A bug-real or design-decision answer's finding (design §5.1.1). */
+  finding?: Finding;
   answer: string;
   status: string;
   none_found?: boolean;
@@ -73,6 +76,9 @@ interface QaAnswer {
 
 export interface QaDoc {
   mode?: string;
+  /** `feature`, `fix` or `mixed`: which question set was asked (design §5.1.1), and why. */
+  kind?: string;
+  kindWhy?: string;
   modeReasons?: ModeReason[];
   necessity?: { skipped?: boolean; note?: string };
   /** The operator chose `rounds: review-only` (design §3.2): no question was asked or answered, and the pages say so. */
@@ -486,7 +492,7 @@ function searchHtml(s: MeasuredSearch): string {
   return `<li><code>${esc(clip(s.pattern, 120))}</code> <span class="muted">(${esc(searchWhere(s))}) → ${esc(result)}</span></li>`;
 }
 
-function answerHtml(a: QaAnswer, g: Github): string {
+function answerHtml(a: QaAnswer, g: Github, type = ""): string {
   const p = a.proposal;
   const proposal =
     p === undefined || p.kind === "none"
@@ -500,6 +506,7 @@ function answerHtml(a: QaAnswer, g: Github): string {
   const verdict = check === undefined ? "" : check.verdict === "unchecked" ? "not checked (no answer checker ran)" : check.verdict === "downgraded" ? `downgraded to needs author${check.note !== "" ? ` (${check.note})` : ""}` : `${check.verdict}${check.note !== "" ? `: ${check.note}` : ""}`;
   return [
     `<p>${esc(a.answer)}</p>`,
+    a.finding !== undefined && a.finding.outcome !== "none" ? findingHtml(a.finding, type) : "",
     (a.citations ?? []).length > 0 ? `<p class="cites">Cites ${(a.citations ?? []).map((c) => `${citeLink(g, c)}${c.quote.trim() !== "" ? ` <q>${esc(clip(c.quote, 140))}</q>` : ""}`).join(" ")}</p>` : "",
     (a.searches ?? []).length > 0 ? `<details class="steps"><summary>Searches (${(a.searches ?? []).length})</summary><ul class="plain">${(a.searches ?? []).map(searchHtml).join("")}</ul></details>` : "",
     (a.inventory ?? []).length > 0 ? `<p class="muted">Inventory: ${(a.inventory ?? []).map((d) => esc(`${d.name}@${d.version}`)).join(", ")}</p>` : "",
@@ -537,7 +544,7 @@ function qaHtml(r: ReportDoc, qa: QaDoc | undefined, g: Github): string {
           const status = q.answer?.status ?? "not answered";
           const open = status === "needs author";
           const where = q.symbol !== undefined ? ` <span class="muted">${esc(q.symbol)}</span>` : q.function !== undefined ? ` <span class="muted">${esc(q.function)}</span>` : "";
-          return details(`<strong>${esc(q.id)}</strong> <span class="muted">[${esc(q.type)}]</span> ${badge(STATUS_CLASS[status] ?? "grey", status)}${q.carried !== undefined ? ` <span class="muted">carried from ${esc(q.carried.head.slice(0, 7))}</span>` : ""}${where} ${esc(clip(q.text, 160))}`, `<p class="q">${esc(q.text)}</p>${q.answer !== undefined ? answerHtml(q.answer, g) : para("Not answered.")}`, open, "qa", `q-${q.id}`);
+          return details(`<strong>${esc(q.id)}</strong> <span class="muted">[${esc(q.type)}]</span> ${badge(STATUS_CLASS[status] ?? "grey", status)}${q.carried !== undefined ? ` <span class="muted">carried from ${esc(q.carried.head.slice(0, 7))}</span>` : ""}${where} ${esc(clip(q.text, 160))}`, `<p class="q">${esc(q.text)}</p>${q.answer !== undefined ? answerHtml(q.answer, g, q.type) : para("Not answered.")}`, open, "qa", `q-${q.id}`);
         })
         .join("");
       return `<div class="qgroup"><h4>${item === "" ? "Other questions" : `<span class="rid">${esc(item)}</span> ${esc(clip(it?.text ?? "", 140))}`}</h4>${inner}</div>`;
