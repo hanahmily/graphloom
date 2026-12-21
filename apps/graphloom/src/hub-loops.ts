@@ -7,6 +7,7 @@ import { copyFile, lstat, mkdir, readFile, readdir, readlink, realpath, rmdir, s
 import { userInfo } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { graphloomHome } from "./auto-update.js";
 import { IntakeError, isToolchainDeclaration, parseTaskYaml, TOOLCHAIN_NAME, toolchainFromFile } from "@graphloom/controller";
 import { atomicWrite, expandTaskRequest, hasControlCharacter, LoopDefinitionError, LoopStore, LoopStoreError, mapHubState, nextDue, nextTickAfter, parseLoopDefinition, runKey, scanOutcomes, TaskRequestError, tickDecisions, type Decision, type EvaluateOutcome, type KeyView, type LoopDefinition, type LoopHold, type LoopRelease, type LoopState, type TickResult } from "@graphloom/loop";
 import type { HubInput, HubKeyLookup, HubRehearsal, HubSubjectHolder } from "@graphloom/sdk";
@@ -98,7 +99,7 @@ export interface CapturedBundle {
   manifestDigest: string;
   version: string;
   versionlessDigest?: string;
-  previous?: { version: string; manifestDigest: string; acceptedAt: string };
+  previous?: { version: string; manifestDigest: string; acceptedAt: string; /** The installed release the move came from (a move that is not version-only); absent for a version-only move. */ release?: string };
 }
 
 /** Where a loop's task repository came from (docs/design-loop.md section 6). */
@@ -153,6 +154,8 @@ export interface LoopSummaryComplete {
   definitionDigest: string;
   /** Present while the loop is held (docs/design-loop.md section 8.1): it starts nothing until `graphloom loop release`. */
   held?: LoopHeld;
+  /** Present while an enabled loop's latest tick was blocked: it starts nothing until the reason is dealt with (docs/design-loop.md section 11.1). */
+  blocked?: { reason: string; at: string };
 }
 /**
  * A loop's hold as shown: the run that caused it. `recorded` is false for a bad outcome no tick has recorded yet (the loop is
@@ -163,7 +166,7 @@ export interface LoopSummaryIncomplete { name: string; complete: false; reason: 
 export type LoopSummary = LoopSummaryComplete | LoopSummaryIncomplete;
 
 /** `version-only`: the manifest differs from the captured one, but the bundle only in its version; the next tick accepts it. */
-export type LoopBundleState = "unchanged" | "version-only" | "changed" | "missing";
+export type LoopBundleState = "unchanged" | "version-only" | "release" | "changed" | "missing";
 
 export interface LoopStatus extends LoopSummaryComplete {
   definition: LoopDefinition;
@@ -222,6 +225,8 @@ export interface LoopRemoveReply { name: string; removed: true; stateKept: boole
 export interface HubLoopsOptions {
   /** The hub's directory; loops live under `<directory>/loops`. */
   directory: string;
+  /** GraphLoom's install home (`$GRAPHLOOM_HOME`): where `versions/<v>/release.json` vouch for the bundles a release installed (docs/design-loop.md section 11.1). Default: the install home of this process. */
+  installHome?: string;
   now?: () => Date;
   /** More reasons `loop rm` is refused for this loop (the host's own in-flight tick is always one). */
   busy?: (name: string) => boolean;
@@ -329,6 +334,8 @@ export interface TickReport {
   held?: { subject: string; outcome: string };
   /** The tick found a version-only bundle change and accepted it (docs/design-loop.md section 11): the versions it moved between. */
   versionOnly?: { from: string; to: string };
+  /** The tick found a bundle change that came from the installed release (docs/design-loop.md section 11.1) and accepted it. */
+  releaseAccepted?: { from: string; to: string; release: string };
 }
 export interface LiveSubmission { subject: string; key: string; submissionId: string; runId: string }
 /** What startup (or pre-tick) recovery decided for one unfinished intent. */
@@ -352,6 +359,8 @@ export interface LoopsHealth {
   next?: { loop: string; at: string };
   /** The loops that are held, with the run that holds each. */
   held?: Array<{ loop: string; subject: string; outcome: string; recorded: boolean }>;
+  /** The enabled loops whose latest tick was blocked, with the reason: `hub status` names each until a tick is not blocked. */
+  blocked?: Array<{ loop: string; reason: string; at: string }>;
 }
 export interface LoopReleaseReply {
   name: string;
@@ -515,8 +524,8 @@ function parseRecord(text: string): CaptureRecord {
   if (bundle.previous !== undefined) {
     const p = bundle.previous;
     if (!plain(p)) throw new Error("bundle.previous must be an object");
-    exact(p, ["version", "manifestDigest", "acceptedAt"], "bundle.previous");
-    previous = { version: str(p, "version", 256), manifestDigest: digest(p, "manifestDigest"), acceptedAt: str(p, "acceptedAt", 64) };
+    exact(p, ["version", "manifestDigest", "acceptedAt", "release"], "bundle.previous");
+    previous = { version: str(p, "version", 256), manifestDigest: digest(p, "manifestDigest"), acceptedAt: str(p, "acceptedAt", 64), ...(p.release !== undefined ? { release: str(p, "release", 64) } : {}) };
   }
   let repository: LoopRepository | undefined;
   if (value.repository !== undefined) {
@@ -800,9 +809,15 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     try { return heldOf(await LoopStore.peek(storeDirectory(name, mode === "rehearsal")), mode === "rehearsal"); } catch { return undefined; }
   };
 
+  /** An enabled loop whose latest tick was blocked: the reason, shown by `loop list`, `loop status` and `hub status` until a tick is not blocked. */
+  const blockedOf = (loaded: Extract<Loaded, { kind: "complete" }>): { blocked?: { reason: string; at: string } } => {
+    const t = loaded.control.lastTick;
+    return loaded.control.enabled && t !== undefined && t.result === "blocked" ? { blocked: { reason: t.reason ?? "blocked", at: t.at } } : {};
+  };
+
   const summary = (name: string, loaded: Loaded): LoopSummary => {
     if (loaded.kind === "complete") {
-      return { name, complete: true, graph: loaded.definition.graph, profile: loaded.definition.profile, every: loaded.definition.every, enabled: loaded.control.enabled, mode: loaded.control.mode, definitionDigest: loaded.record.definitionDigest };
+      return { name, complete: true, graph: loaded.definition.graph, profile: loaded.definition.profile, every: loaded.definition.every, enabled: loaded.control.enabled, mode: loaded.control.mode, definitionDigest: loaded.record.definitionDigest, ...blockedOf(loaded) };
     }
     return { name, complete: false, reason: loaded.kind === "incomplete" ? loaded.reason : "absent" };
   };
@@ -822,7 +837,8 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       }
       else {
         const versionless = captured.versionlessDigest === undefined ? undefined : await realpath(current.bundle).then((dir) => versionlessOf(dir, found.manifestDigest), () => undefined);
-        bundle = { state: versionOnlyMove(captured, versionless) ? "version-only" : "changed", captured, current: found };
+        const release = versionOnlyMove(captured, versionless) ? undefined : await realpath(current.bundle).then((dir) => releaseOf({ path: dir, manifestDigest: found.manifestDigest, version: found.version }, definition.graph), () => undefined);
+        bundle = { state: versionOnlyMove(captured, versionless) ? "version-only" : release !== undefined ? "release" : "changed", captured, current: found, ...(release !== undefined ? { reason: `installed with release ${release}; the next tick accepts it` } : {}) };
       }
     } catch (error) {
       bundle = { state: "missing", captured, reason: (error instanceof Error ? error.message : String(error)).slice(0, 1024) };
@@ -909,6 +925,26 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
 
   /** The plugin link resolved to a directory, with the manifest read from that directory (bounded, not through a link). */
   type PinnedBundle = { path: string; manifestDigest: string; version: string };
+  /**
+   * Whether a bundle was installed by a GraphLoom release (docs/design-loop.md section 11.1): its resolved directory is
+   * `<install home>/versions/<v>/examples/plugins/<graph>` and that release's own `release.json` lists the graph with the very
+   * manifest digest found. A bundle changed on disk by anything else (an edit in place, a link to another tree) is not vouched for.
+   */
+  async function releaseOf(bundle: PinnedBundle, graph: string): Promise<string | undefined> {
+    const home = path.resolve(options.installHome ?? graphloomHome());
+    const real = await realpath(home).catch(() => undefined);
+    if (real === undefined) return undefined;
+    const rel = path.relative(path.join(real, "versions"), bundle.path).split(path.sep);
+    if (rel.length !== 4 || rel[1] !== "examples" || rel[2] !== "plugins" || rel[3] !== graph || rel[0] === "" || rel[0] === ".." || rel[0] === ".") return undefined;
+    try {
+      const raw = (await readRegularFile(path.join(real, "versions", rel[0]!, "release.json"), 4 * 1024 * 1024, { follow: false, what: "release.json" })).toString("utf8");
+      const listed = (JSON.parse(raw) as { version?: unknown; plugins?: unknown }).plugins;
+      if (!Array.isArray(listed)) return undefined;
+      const hit = listed.find((x) => plain(x) && x.graphId === graph && x.manifestSha256 === bundle.manifestDigest);
+      return hit !== undefined ? rel[0] : undefined;
+    } catch { return undefined; }
+  }
+
   async function pinBundle(link: string, graph: string): Promise<PinnedBundle> {
     const resolved = await realpath(link).catch(() => { throw new Error(`no graph bundle ${graph}: ${link} does not resolve`); });
     let manifest: string;
@@ -1200,6 +1236,26 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     });
   }
 
+  /**
+   * Records a bundle change that came from an installed release (docs/design-loop.md section 11.1): the capture's bundle becomes
+   * the one the link resolves to now, with the release it came from, under the loop's lock. The loop's enabled state and mode are
+   * not touched. Refused when the capture changed since the tick read it.
+   */
+  async function acceptRelease(name: string, record: CaptureRecord, bundle: PinnedBundle, versionless: string | undefined, release: string, at: string): Promise<CaptureRecord> {
+    return withLock(name, async () => {
+      const loaded = await load(name);
+      if (loaded.kind !== "complete" || loaded.record.definitionDigest !== record.definitionDigest || loaded.record.bundle.manifestDigest !== record.bundle.manifestDigest) {
+        throw new Error("the loop's capture changed during the tick");
+      }
+      const next: CaptureRecord = {
+        ...loaded.record,
+        bundle: { manifestDigest: bundle.manifestDigest, version: bundle.version, ...(versionless !== undefined ? { versionlessDigest: versionless } : {}), previous: { version: record.bundle.version, manifestDigest: record.bundle.manifestDigest, acceptedAt: at, release } },
+      };
+      await atomicWrite(path.join(root, name, "definition.json"), `${JSON.stringify(next, null, 2)}\n`);
+      return next;
+    });
+  }
+
   async function runTick(name: string, complete: Extract<Loaded, { kind: "complete" }>, tickId: string, at: string, live: boolean, rehearsal: boolean): Promise<TickReport> {
     let loaded = complete;
     let record = loaded.record;
@@ -1238,6 +1294,22 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       if (await versionlessOf(bundle.path, bundle.manifestDigest) !== record.bundle.versionlessDigest) {
         filesChanged = true;
         detail = clip(`the bundle's files changed since its version-only change ${record.bundle.previous.version} -> ${record.bundle.version} was accepted`);
+      }
+    }
+    // A bundle that is not the captured one and is not a version-only move, but is one an installed release vouches for (its
+    // release.json lists this graph with this very manifest), is the user's own install: the capture moves to it and the loop keeps
+    // its enabled state. Anything else, an edit in place included, blocks below.
+    let releaseAccepted: { from: string; to: string; release: string } | undefined;
+    if (unsafe === undefined && bundle !== undefined && versionOnly === undefined && acceptFailed === undefined && bundle.manifestDigest !== record.bundle.manifestDigest) {
+      const release = await releaseOf(bundle, definition.graph);
+      if (release !== undefined) {
+        try {
+          const from = record.bundle.version;
+          const versionless = await versionlessOf(bundle.path, bundle.manifestDigest);
+          record = await acceptRelease(name, record, bundle, versionless, release, at);
+          loaded = { ...loaded, record };
+          releaseAccepted = { from, to: bundle.version, release };
+        } catch (error) { acceptFailed = clip(`a bundle change from release ${release} could not be recorded: ${error instanceof Error ? error.message : String(error)}`); }
       }
     }
     /** The bundle the link resolves to is the captured one: same manifest and, for an accepted capture, the same files. */
@@ -1361,6 +1433,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
       ...(held !== undefined ? { held: { subject: clip(held.subject, MAX_SUBJECT_CHARS), outcome: held.outcome } } : {}),
       ...(versionOnly !== undefined ? { versionOnly } : {}),
+      ...(releaseAccepted !== undefined ? { releaseAccepted } : {}),
     });
     while (kept.length > 0 && Buffer.byteLength(JSON.stringify(entry(kept))) + 1 > MAX_LOG_LINE_BYTES) kept = kept.slice(0, Math.floor(kept.length / 2));
     const line = entry(kept);
@@ -1377,6 +1450,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
       ...(held !== undefined ? { held } : {}),
       ...(versionOnly !== undefined ? { versionOnly } : {}),
+      ...(releaseAccepted !== undefined ? { releaseAccepted } : {}),
     };
     return report;
   }
@@ -1506,6 +1580,8 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       const held = await heldNow(name, loaded.control.mode);
       if (held !== undefined) (out.held ??= []).push({ loop: name, subject: held.subject, outcome: held.outcome, recorded: held.recorded });
       if (!loaded.control.enabled) continue;
+      const stuck = blockedOf(loaded).blocked;
+      if (stuck !== undefined) (out.blocked ??= []).push({ loop: name, ...stuck });
       out.enabled++;
       if (loaded.control.mode === "live") out.live++; else if (loaded.control.mode === "dry-run") out.dryRun++; else out.rehearsal++;
       const due = nextDue(loaded.definition, loaded.control, now(), () => 0);
@@ -1900,4 +1976,11 @@ export function composeLoopTask(input: { graph: string; request: string; config?
 
 function sorted(value: unknown): unknown {
   return value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1))) : value;
+}
+
+/** `hub doctor`'s check of the loops (docs/design-loop.md section 11.1): a warn for each enabled loop whose latest tick was blocked, else a pass when there are enabled loops. */
+export function loopChecks(health: LoopsHealth): Array<{ section: "host"; name: string; status: "pass" | "warn"; detail: string; fix?: string }> {
+  const blocked = (health.blocked ?? []).map((b) => ({ section: "host" as const, name: "loop blocked", status: "warn" as const, detail: `loop ${b.loop} has been blocked since ${b.at}: ${b.reason}`, fix: `graphloom loop status ${b.loop}; a bundle change is accepted with graphloom loop add <file> --replace, then graphloom loop enable ${b.loop}` }));
+  if (blocked.length > 0) return blocked;
+  return health.enabled > 0 ? [{ section: "host" as const, name: "loops", status: "pass" as const, detail: `${health.enabled} enabled loop${health.enabled === 1 ? "" : "s"}, none blocked` }] : [];
 }

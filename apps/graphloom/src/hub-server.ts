@@ -27,7 +27,7 @@ import { createCliRunner } from "./cli-runner.js";
 import type { Runner } from "@graphloom/runner";
 import { supervisorConfigPath } from "./supervisor-config.js";
 import { toolchainsConfigPath } from "./toolchains.js";
-import { createHubLoops, validLoopName, type HubLoopsOptions, type LoopReleaseReply, type LoopTickNotice } from "./hub-loops.js";
+import { createHubLoops, loopChecks, validLoopName, type HubLoopsOptions, type LoopReleaseReply, type LoopTickNotice } from "./hub-loops.js";
 import { createContainedEvaluator } from "./loop-evaluator.js";
 import { memoryChecks, summarizeHubMemory, withMemoryChecks } from "./hub-memory.js";
 
@@ -431,6 +431,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
           // The doctor's child cannot see the hub's cgroups as the hub does: the memory checks are the hub's own (§9.1).
           const status = scheduler.list();
           result.report.checks = withMemoryChecks(result.report.checks, memoryChecks(await summarizeHubMemory(config, status.maxConcurrentRuns, status.submissions)));
+          result.report.checks = withMemoryChecks(result.report.checks, await loops.health().then(loopChecks, () => []));
           return respond(response, 200, result);
         }
         finally { doctoring = false; }

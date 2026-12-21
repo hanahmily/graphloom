@@ -610,6 +610,8 @@ export interface HubLoopsSummary {
   next?: { loop: string; at: string };
   /** Loops held by a run that ended other than in success (docs/design-loop.md section 8.1), until `graphloom loop release`. */
   held?: Array<{ loop: string; subject: string; outcome: string; recorded: boolean }>;
+  /** Enabled loops whose latest tick was blocked, with the reason (docs/design-loop.md section 11.1): named by `hub status` until a tick is not blocked. */
+  blocked?: Array<{ loop: string; reason: string; at: string }>;
 }
 /**
  * Memory containment as the hub reads it from its cgroups (docs/design-run-hub.md

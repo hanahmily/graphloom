@@ -472,6 +472,12 @@ The release runs without a host Node. The host still needs the tools in §4.4.
   accepts that on its own instead of blocking until `loop add --replace`
   ([loop design §11](design-loop.md#11-versions-and-upgrades), "Version-only
   changes").
+  Any other change a release makes to a plugin is accepted by the loop too
+  when the installed release's `release.json` vouches for the bundle (loop
+  design §11, "Release-accepted changes"), so installing or upgrading never
+  leaves a loop blocked and `loop add --replace` is not part of an upgrade; a
+  loop that cannot continue anyway (its profile needs a change) is reported
+  by `loop status`, `hub status`, `doctor` and the inbox.
 - **Breaking changes.** Before 1.0, a breaking change needs a minor release;
   after 1.0, a major release. Breaking changes include the SDK protocol
   (`sdkProtocol`), CLI flags, configuration keys, and the support window for
