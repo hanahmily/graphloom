@@ -1,6 +1,6 @@
 {
   "graphId": "pr-maintain",
-  "version": "0.8.13",
+  "version": "0.8.14",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -22,17 +22,17 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "2b59b379f414d01a02b8892eac6c96a17c4694da352e5c0ac45530183cc978b1",
+    "sourceTree": "47c5a834ccb656eff81658d2deb3f513cf2ff1007ad9506b08cce7183bcb4747",
     "packageLock": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
     "files": {
-      "package.json": "bb8f19d67063f3c5facffedbf005a91e455d55f5bf9f7fdc149733355b4bf880",
+      "package.json": "b839e7b3468eead7f689cbdca54f80b42b3401d303782658f4eca528942c06bd",
       "package-lock.json": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/example.json": "dd6f902c2fe9a676daa00f5f2b1068c0a75dc6a99a58ef29d933877b2194665e",
       "scripts/generate-manifest.mjs": "3b79b5ae8cb332e4f50725d171cfad15ff21ab9ed76897a5b4258d63eaa33f4f",
       "src/classify.ts": "0a52f29cf6494d12799176990c06ac07b94f5bc797201ceaa801b03718d58f16",
       "src/commitmsg.ts": "e1a8f58c0bcb49a4a4c44613ae1fc4ca20b65c5f34b726d4d5d8f5442de2cc1a",
-      "src/constants.ts": "d5e08efad3c5e842298937f16fda3368430937903f331b6734a39bcf21e86249",
+      "src/constants.ts": "bbcc1dc55df6af96903e73117a6a35c24da6bf1e933210858f10d4ba30a6b5cf",
       "src/contributor.ts": "b1dc2ed2b9ca1dd73657c6ebf3869c98e3fbf561868767357ba4df0da054300c",
       "src/evidence.ts": "ff92da93311010dd2ff23c836da7204e7d163cc558e30b718a5842827bad620b",
       "src/flow.ts": "d1b223c24e756aac04123b99f6572416ba9519c395b826d20bec7724020fc4a8",
@@ -102,7 +102,7 @@
       "src/kit/queries.ts": "a2461667ff41d31774ef8f161594b2371478a1409b601e9ab908b818cdbf9313",
       "src/kit/repair.ts": "5bf40031b3334cd1b33cac390207db0c160f72015ccc44f462f716da6624c9d0",
       "src/kit/report.ts": "c31a637bb009393dc5f61871228fd6651c623952f452bf2391ac236881c99a5b",
-      "src/kit/reportpages.ts": "97315f84560e002f3da6441970d434148b6a452a256460be1a1a8c1c2ca6204a",
+      "src/kit/reportpages.ts": "d4e50d3dca6f1948890b32cc18eeccaee8a0455c29e843d9d64e547c769dd567",
       "src/kit/reportview.ts": "eab132662db1c741f029efe872a672383a1265a76acabe85673058ce357c2ac9",
       "src/kit/request.ts": "fb1990c2fadf9e99ca225a0f8823c4635d6d2e7c359eacea58bac266065e373a",
       "src/kit/runners/go-test.ts": "5bfa8f9234f6c39633b97f0d091f20bde2ba36bcebdac6189ce385d8b2ccc1c1",

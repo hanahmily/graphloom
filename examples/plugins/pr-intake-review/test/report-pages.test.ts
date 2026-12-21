@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import { randomBytes } from "node:crypto";
+import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { CREATE_PULL_REVIEW, PUBLISH_REPORT } from "../src/kit/constants.js";
 import { parseProfile } from "../src/kit/profile.js";
-import { MAX_REPORT_INPUT_BYTES, planReport, reportLine, reportPath, reportStatus } from "../src/kit/reportpages.js";
+import { MAX_REPORT_INPUT_BYTES, planReport, reportLine, reportPath, reportStatus, stripAppendixLinks } from "../src/kit/reportpages.js";
 import { REHEARSAL_HEAD } from "../src/rehearsal.js";
 import { BANYANDB, simulate, type Simulation } from "./support.js";
 
@@ -57,14 +59,32 @@ describe("what a publication carries", () => {
     });
   });
 
-  it("publishes the report alone, saying so, when both do not fit one input", () => {
-    const big = "x".repeat(Math.floor((MAX_REPORT_INPUT_BYTES * 3) / 4 / 2) + 1000);
-    const plan = planReport({ repo: "a/b" }, PR, big, big);
-    expect(plan).toMatchObject({ state: "publish", files: ["review.html"], note: expect.stringContaining("appendix") });
+  it("sends both gzipped, in one job, when the plain pair does not fit one input (a real report's appendix is far past it)", () => {
+    const big = `<p>${"<a href=\"review-appendix.html#q-Q1\">Full answer</a> ".repeat(8000)}</p>`;
+    const plan = planReport({ repo: "a/b" }, PR, "<html>a</html>", big);
+    expect(plan).toMatchObject({ state: "publish", files: ["review.html", "review-appendix.html"] });
+    expect(plan.state === "publish" && plan.note).toBeUndefined();
+    const files = (plan as unknown as { input: { files: Array<{ name: string; encoding?: string; contentBase64: string }> } }).input.files;
+    expect(files.map((f) => f.encoding)).toEqual(["gzip", "gzip"]);
+    expect(gunzipSync(Buffer.from(files[1]!.contentBase64, "base64")).toString("utf8")).toBe(big);
+  });
+
+  it("leaves the appendix out, removes the links to it and says so, only when the pair does not fit even gzipped", () => {
+    const noise = (n: number): string => randomBytes(n).toString("base64");
+    const page = `<p>${noise(1000)}</p><a class="x" href="review-appendix.html#q-Q2">Full answer</a> and <a href="review-appendix.html">appendix</a>`;
+    const plan = planReport({ repo: "a/b" }, PR, page, noise(400_000));
+    expect(plan).toMatchObject({ state: "publish", files: ["review.html"], note: expect.stringContaining("links to it were removed") });
+    const sent = Buffer.from((plan as unknown as { input: { files: Array<{ contentBase64: string }> } }).input.files[0]!.contentBase64, "base64").toString("utf8");
+    expect(sent).toContain("Full answer and appendix");
+    expect(sent).not.toContain("review-appendix.html");
+  });
+
+  it("removes only the links to the appendix", () => {
+    expect(stripAppendixLinks('<a href="https://x/y">keep</a> <a href="review-appendix.html#q-Q1">gone</a>')).toBe('<a href="https://x/y">keep</a> gone');
   });
 
   it("publishes nothing past one input, and nothing that holds a credential", () => {
-    expect(planReport({ repo: "a/b" }, PR, "x".repeat(MAX_REPORT_INPUT_BYTES))).toMatchObject({ state: "skip", reason: expect.stringContaining("more than one publication carries") });
+    expect(planReport({ repo: "a/b" }, PR, randomBytes(MAX_REPORT_INPUT_BYTES).toString("base64"))).toMatchObject({ state: "skip", reason: expect.stringContaining("more than one publication carries") });
     const token = `ghp_${"a".repeat(36)}`;
     expect(planReport({ repo: "a/b" }, PR, `<p>${token}</p>`)).toMatchObject({ state: "skip", reason: expect.stringContaining("credential") });
     expect(JSON.stringify(planReport({ repo: "a/b" }, PR, `<p>${token}</p>`))).not.toContain(token);

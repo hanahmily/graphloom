@@ -14,6 +14,7 @@
  * writes nothing (`unchanged`), which also settles an ambiguous earlier attempt; a branch that moved under it (not a
  * fast-forward) is read again and the commit rebuilt, up to three times.
  */
+import { gunzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { defineExecutor, jsonSchemaProblem } from "@graphloom/sdk";
@@ -36,7 +37,7 @@ export interface PublishInput {
   repo: string;
   branch?: string;
   path: string;
-  files: Array<{ name: string; contentBase64: string }>;
+  files: Array<{ name: string; contentBase64: string; encoding?: "gzip" }>;
   keep?: number;
   /** The Pages site's base, without a trailing slash; `https://<owner>.github.io/<repo>` when absent. */
   pagesBaseUrl?: string;
@@ -70,7 +71,11 @@ const SCHEMA = {
         type: "object",
         additionalProperties: false,
         required: ["name", "contentBase64"],
-        properties: { name: { type: "string", pattern: FILE_NAME.source }, contentBase64: { type: "string", maxLength: Math.ceil((MAX_REPORT_FILE_BYTES * 4) / 3) + 8 } },
+        properties: {
+          name: { type: "string", pattern: FILE_NAME.source },
+          contentBase64: { type: "string", maxLength: Math.ceil((MAX_REPORT_FILE_BYTES * 4) / 3) + 8 },
+          encoding: { type: "string", enum: ["gzip"], description: "gzip: the base64 holds the file gzipped, which the executor unpacks (up to the file bound) before it writes, so a page past one executor input is sent whole." },
+        },
       },
     },
     keep: { type: "integer", minimum: 1, maximum: MAX_REPORT_KEEP },
@@ -93,7 +98,7 @@ interface HeadsIndex {
 const packageIdentity = readPackageIdentity();
 
 /** The problem with a path or files that the schema cannot say, or undefined. */
-export function publishProblem(input: { path: string; files: Array<{ name: string; contentBase64: string }> }): string | undefined {
+export function publishProblem(input: { path: string; files: Array<{ name: string; contentBase64: string; encoding?: "gzip" }> }): string | undefined {
   if (!PATH.test(input.path) || input.path.split("/").some((s) => s.startsWith("."))) return `path ${JSON.stringify(input.path)} is not a report directory (lowercase segments of letters, digits, . _ -; at most four; none starting with a dot)`;
   const seen = new Set<string>();
   let total = 0;
@@ -104,12 +109,25 @@ export function publishProblem(input: { path: string; files: Array<{ name: strin
     if (seen.has(f.name)) return `file ${f.name} is listed twice`;
     seen.add(f.name);
     if (!/^[A-Za-z0-9+/]*={0,2}$/.test(f.contentBase64) || f.contentBase64.length % 4 !== 0) return `file ${f.name} is not base64`;
-    const size = Buffer.from(f.contentBase64, "base64").length;
+    const unpacked = unpack(f);
+    if (typeof unpacked === "string") return `file ${f.name}: ${unpacked}`;
+    const size = unpacked.length;
     if (size === 0 || size > MAX_REPORT_FILE_BYTES) return `file ${f.name} is ${size} bytes (1 to ${MAX_REPORT_FILE_BYTES})`;
     total += size;
   }
   if (total > MAX_REPORT_BYTES) return `the files total ${total} bytes (at most ${MAX_REPORT_BYTES})`;
   return undefined;
+}
+
+/** A file's bytes: the base64 as is, or unpacked when it is gzipped (never past the file bound); a string is the problem with it. */
+export function unpack(f: { contentBase64: string; encoding?: "gzip" }): Buffer | string {
+  const raw = Buffer.from(f.contentBase64, "base64");
+  if (f.encoding !== "gzip") return raw;
+  try {
+    return gunzipSync(raw, { maxOutputLength: MAX_REPORT_FILE_BYTES });
+  } catch {
+    return `it is not gzip data, or it unpacks to more than ${MAX_REPORT_FILE_BYTES} bytes`;
+  }
 }
 
 /** The git blob id of `content`, so a file already in the tree is recognised without sending it. */
@@ -147,7 +165,7 @@ export const publishReport = defineExecutor<PublishInput, PublishJobOutput>({
     const repoPath = `/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.repo)}`;
     const parent = input.path.includes("/") ? input.path.slice(0, input.path.lastIndexOf("/")) : "";
     const head = input.path.slice(input.path.lastIndexOf("/") + 1);
-    const contents = input.files.map((f) => ({ name: f.name, bytes: Buffer.from(f.contentBase64, "base64") }));
+    const contents = input.files.map((f) => ({ name: f.name, bytes: unpack(f) as Buffer }));
     const rateLimited = (err: GitHubRateLimitError): PublishJobOutput => ({ ...out("failed", `${err.message}; nothing was written`, "rate-limited"), ...(err.rateLimit.retryAfterMs !== undefined ? { retryAfterMs: err.rateLimit.retryAfterMs } : {}) });
 
     let lastError = "";

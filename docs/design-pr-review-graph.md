@@ -1538,10 +1538,16 @@ of the site when it is not `https://<owner>.github.io/<name>`. `pr-review` accep
   publication has its own idempotency key (`report-<head12>`); an interrupted one is settled by
   reading the branch (`unchanged`). It is tried at most twice. When the profile names no
   repository, the runner grants no report write, the report is too large for one executor input
-  (the appendix goes first, then the whole), it holds what looks like a credential, or both attempts
+  even packed, it holds what looks like a credential, or both attempts
   fail, the review is posted without the link and the run's result says why
   (`; the report was not published (…), and the review does not link it`). With the link the result
   ends `; report <url>`.
+- **Both files, in one job, packed.** A real appendix is past the 256,000 bytes one executor input carries, so the pages go
+  gzipped (`encoding: "gzip"` on a file; the executor unpacks it, never past its 1 MiB file bound) whenever the plain pair does not
+  fit, and `review.html` and `review-appendix.html` are published together under the head's directory (0.12.1; before it the
+  appendix was silently left out and the page's links to it were dead). Only a pair that does not fit even packed leaves the
+  appendix out: the page then goes alone with its links to the appendix removed, and the result says so (`; report <url> (the
+  appendix was left out: …, and the report's links to it were removed)`). The heads, `keep` and the prune are per head directory, as before.
 - **What is published.** The two files exactly as Report and Answers wrote them: plugin code
   rendered them from records with every value escaped, and a deterministic check on the written
   bytes already refuses a script or an event handler. Nothing the pull request's author wrote is
@@ -3506,6 +3512,7 @@ graph over time.
 - **1.3.9:** the review kit change of pr-intake-review 0.10.0: the reporter's precision paragraph (`BRIEFING_PROMPT`): every sentence says only what the diff shows and names it exactly, the overview's first sentence says what the change does in one plain sentence, a what's-new bullet starts with a verb, no hedging; it is the same prompt for pr-review's reporter.
 - **1.3.10:** the review kit change of pr-intake-review 0.11.0: `repair.ts` repairs a reporter's result before validation (the overview's sentence count, a change's two sentences, an unfound cite `symbol`, an over-long item, a repeated feature, an uncited core file), which pr-review's reporter gets as well; `diagramFlow` takes `acceptEmpty` (pr-intake-review sets it).
 - **1.3.11:** the review kit change of pr-intake-review 0.12.0: the profile's optional `toolchains` (the intake review's; the other graphs refuse the key).
+- **1.3.12:** the review kit change of pr-intake-review 0.12.1: the report publication packs a page past one executor input (§6.11.1).
 
 **Where 1.0 differs from its design.** The split design (now
 [a pointer](design-pr-review-split.md)) planned a Checks stage when the profile has
