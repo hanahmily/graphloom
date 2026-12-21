@@ -13,9 +13,9 @@ const stopOf = (s: Simulation) => (s.final.action.type === "stop" ? s.final.acti
 const TRANSITION_GRANTED = [{ id: TRANSITION_STAGE_LABEL.id, version: "1", effectGranted: true }];
 
 describe("the stage-label transition at Publish (design-pr-triage-loop §6)", () => {
-  it("a clean round 1 moves gl:code-review, bound to the head, with no review posted", () => {
+  it("a clean round 1 moves gl:code-review, bound to the head, after its clean review is posted", () => {
     const sim = end("design-clean");
-    expect(sim.github.creates).toEqual([]);
+    expect(sim.github.creates).toHaveLength(1);
     expect(sim.github.transitions).toEqual([{ owner: "apache", repo: "skywalking-banyandb", number: 7, from: "", to: "gl:code-review", expectedHead: REHEARSAL_HEAD, idempotencyKey: `design-${REHEARSAL_HEAD.slice(0, 12)}-code-review` }]);
     expect(stopOf(sim)?.reason).toBe("complete");
   });

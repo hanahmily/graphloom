@@ -94,7 +94,7 @@ describe("a run that publishes the report", () => {
     const lines = String(sim.github.creates[0]!.body).split("\n");
     expect(lines[0]).toMatch(/^Changes requested: \d+ open$/);
     expect(lines[1]).toMatch(/^<!-- graphloom-intake-review: /);
-    expect(lines.slice(2, 6).join("\n")).toContain(`[Full report](https://hanahmily.github.io/pr-reports/${String(report.path)}/review.html)`);
+    expect(lines.slice(2, 12).join("\n")).toContain(`[Full report](https://hanahmily.github.io/pr-reports/${String(report.path)}/review.html)`);
     expect(stopOf(sim)!.blocker).toContain(`; report https://hanahmily.github.io/pr-reports/${String(report.path)}/review.html`);
   });
 
@@ -136,10 +136,13 @@ describe("a run that publishes the report", () => {
     expect(String(sim.github.creates[0]!.body)).toContain("[Full report](https://hanahmily.github.io/pr-reports/");
   });
 
-  it("publishes nothing for a clean round 1 that posts nothing", () => {
+  it("a clean round 1 publishes the report and posts its review with the link", () => {
     const sim = simulate({ scenarioName: "design-clean", maxSteps: 900, through: "end", config: withPages(), executors: GRANTED });
-    expect(sim.github.reports).toEqual([]);
+    expect(sim.github.reports).toHaveLength(1);
     expect(stopOf(sim)!.reason).toBe("complete");
-    expect(stopOf(sim)!.blocker).not.toContain("report");
+    const body = String(sim.github.creates[0]!.body);
+    expect(body.split("\n")[0]).toBe("Intake review: no open items");
+    expect(body).toContain("[Full report](https://hanahmily.github.io/pr-reports/");
+    expect(stopOf(sim)!.blocker).toContain("; report https://hanahmily.github.io/pr-reports/");
   });
 });

@@ -56,7 +56,7 @@ const MAX_RATIONALE = 300;
 const MAX_TEXT = 800;
 const MAX_STEPS = 8;
 const MAX_CITES = 6;
-const MAX_SEARCHES = 12;
+export const MAX_SEARCHES = 12;
 const MAX_PATH_CHARS = 500;
 
 const CITATION = {
@@ -365,4 +365,16 @@ export function admissibleDecision(final: FinalAnswer, decision: NecessityDecisi
   const same = (a: NecessityDecision, b: NecessityDecision): boolean => JSON.stringify(a) === JSON.stringify(b);
   const rule = necessityDecision(final, false);
   return same(decision, rule) || (rule.action === "skip" && same(decision, necessityDecision(final, true)));
+}
+
+/**
+ * Keeps the first MAX_SEARCHES searches of N1's result (the design searches, then the others) and drops the rest, in code: a
+ * correction round for a count would cost the answers stage a second attempt. Returns the repaired result and a note, or the result as is.
+ */
+export function capSearches<T extends { design: { searches: Search[] }; searches: Search[] }>(n: T): { value: T; note?: string } {
+  const total = n.design.searches.length + n.searches.length;
+  if (total <= MAX_SEARCHES) return { value: n };
+  const design = n.design.searches.slice(0, MAX_SEARCHES);
+  const rest = n.searches.slice(0, MAX_SEARCHES - design.length);
+  return { value: { ...n, design: { ...n.design, searches: design }, searches: rest }, note: `kept the first ${MAX_SEARCHES} of ${total} searches` };
 }

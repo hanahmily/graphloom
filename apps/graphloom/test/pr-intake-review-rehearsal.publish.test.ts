@@ -5,33 +5,28 @@
 
 import { describe, expect, it } from "vitest";
 import { loadRunState } from "@graphloom/controller";
-import { rehearseStopAt, resumeRehearsal } from "../src/rehearsal.js";
+import { rehearseStopAt } from "../src/rehearsal.js";
 import { commandIds, GO, SUITE, useRehearsal } from "./pr-intake-review-rehearsal.js";
 
 const rehearsal = useRehearsal();
 
 describe.skipIf(GO === undefined)(SUITE, () => {
-  it("converges for a clean intake review: Publish posts nothing, needs no GitHub write, and the run ends complete naming the PR review", async () => {
+  it("a clean intake review is a post like any: the rehearsal never grants it, so Publish stops posting not enabled before any GitHub write", async () => {
     const env = await rehearsal.ready();
     const stopped = await rehearseStopAt(env.taskPath, "publish", { scenario: "design-clean", offline: true, commands: "stub" });
-    expect(stopped.ok, JSON.stringify(stopped)).toBe(true);
+    expect(stopped).toMatchObject({ stoppedAt: "Publish", status: "stopped", stopReason: "posting not enabled" });
+    expect(stopped.blocker).toContain("the clean intake review is still to be posted");
     const state = await loadRunState(stopped.stateDir);
-    expect([...new Set(state.receipts.filter((r) => r.valid).map((r) => r.stageId))].sort()).toEqual(["answers", "fetch", "publish", "report"]);
-    // Every stage is accepted: the graph's own last call ends the run complete, with the line that names the next command.
-    const ended = await resumeRehearsal(stopped.stateDir);
-    expect(ended.stopReason).toBe("complete");
-    expect(ended.blocker).toBe("intake review clean at 0123456; nothing posted. Next: graphloom task new pr-review apache/skywalking-banyandb#7 --profile banyandb");
+    expect([...new Set(state.receipts.filter((r) => r.valid).map((r) => r.stageId))].sort()).toEqual(["answers", "fetch", "report"]);
     const ids = await commandIds(stopped.stateDir);
-    expect(ids).toContain("ledger-published");
     expect(ids.filter((id) => id.startsWith("sandbox-") || id.startsWith("cover-"))).toEqual([]);
     expect(rehearsal.github().requests).toEqual([]);
   }, 180_000);
 
-  it("with stageLabels.transition on, a clean review's stage label is a write the rehearsal never grants: the run stops before any GitHub write and leaves the labels alone", async () => {
+  it("with stageLabels.transition on, a clean review is stopped before its stage label too: no GitHub write, the labels are left alone", async () => {
     const env = await rehearsal.ready({ stageLabels: { transition: true } });
     const stopped = await rehearseStopAt(env.taskPath, "publish", { scenario: "design-clean", offline: true, commands: "stub" });
     expect(stopped).toMatchObject({ stoppedAt: "Publish", status: "stopped", stopReason: "posting not enabled" });
-    expect(stopped.blocker).toContain("stage label");
-    expect(rehearsal.github().requests).toEqual([]);
+        expect(rehearsal.github().requests).toEqual([]);
   }, 180_000);
 });

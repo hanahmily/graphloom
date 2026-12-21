@@ -58,7 +58,7 @@ With reduced-motion enabled the recordings show their final frame.
    graphloom task new pr-review <owner/repo#N> --repo <your clone> --profile <profile.json>
    graphloom run reviews/<repo>-<N>/task.yaml
    ```
-   The intake review (`pr-intake-review`) posts its open items, or nothing when it is clean, and then names the `pr-review` command; the PR review (`pr-review`) also runs alone. `<profile.json>` is a path, or a name looked up in `profiles/` beside you and then in the bundle; only `banyandb` ships for each graph, and one profile file may serve both, so for another project copy it and adjust it.
+   The intake review (`pr-intake-review`) posts one `COMMENT` review for every head (a summary and the report link; its open items when there are any), and then names the `pr-review` command; the PR review (`pr-review`) also runs alone. `<profile.json>` is a path, or a name looked up in `profiles/` beside you and then in the bundle; only `banyandb` ships for each graph, and one profile file may serve both, so for another project copy it and adjust it.
    For an issue, write a `task.yaml` with `graph: issue-fix` and `request: "Fix <owner/repo#N>."` (see [`examples/issue-fix-graphloom-task.yaml`](examples/issue-fix-graphloom-task.yaml)) and a `config:` profile copied from `plugins/issue-fix/profiles/`.
 3. **See the result.** `graphloom watch <run>` follows it. The review is in the run's worktree under `.graphloom/review/` (`review.html`, and the draft in `draft.md`; `graphloom inspect <run>` prints the path); the fix is a local branch `fix/<issue>`.
 

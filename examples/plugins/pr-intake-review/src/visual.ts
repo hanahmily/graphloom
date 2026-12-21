@@ -7,6 +7,7 @@
  * (cards with the data-flow diagrams), the risk by area (folded), and the questions and answers as one table.
  * The appendix stays the full detail. Plugin code only, deterministic, no script: every text goes through `esc`.
  */
+import { prose } from "./prose.js";
 import { CHECK_LISTS, type CheckList, type FinalFeature } from "./kit/briefing.js";
 import type { ChangeCard, Excerpt } from "./kit/cards.js";
 import type { DrawnDiagram } from "./kit/diagrams.js";
@@ -191,7 +192,7 @@ function changeCard(r: ReportDoc, c: ChangeCard, n: number, l: VisualLinks): str
       : `<details class="code"><summary>cited code (${total} line${total === 1 ? "" : "s"})</summary>${c.excerpts.map((e) => excerptHtml(e, l)).join("")}${c.excerptsMore > 0 ? `<div class="muted">… ${c.excerptsMore} more lines of other cites, at their links</div>` : ""}</details>`;
   return [
     `<div class="chg" id="${esc(c.id)}"><div class="ch"><span class="rid">${esc(c.id)}</span> <span class="ct" title="${esc(c.title)}">${esc(clip(c.title, 120))}</span></div>`,
-    `<p class="co">${esc(clip(c.overview, 420))}</p>`,
+    `<p class="co">${prose(clip(c.overview, 420))}</p>`,
     feature === undefined ? "" : flowFigure(r, feature, r.briefing.features.indexOf(feature)),
     `<div class="chips">${core}</div>`,
     // Every cite of the change is a link, whether or not an excerpt of it is shown (an unchanged file of a large report, a cite past the excerpt budget).
