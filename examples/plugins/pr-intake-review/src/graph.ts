@@ -104,7 +104,8 @@ import { registryFromEvidence } from "./prior.js";
 import { authorReplies } from "./replies.js";
 import { createInput, publishFlow, publishPlan, type ReviewPlan } from "./publish.js";
 import { prepareTask } from "./prepare.js";
-import { diagramsOf, outputsOf, validatorById, writtenHtmlProblems } from "./validators.js";
+import { diagramInputFor } from "./diagramplan.js";
+import { diagramsOf, kindOfPull, outputsOf, validatorById, writtenHtmlProblems } from "./validators.js";
 import { ANSWER_CHECK_REFERENCES, ANSWER_CHECK_SCHEMA, ANSWER_CHECK_SCHEMA_NAME, ANSWERS_REFERENCES, ANSWERS_REVISION_SCHEMA_NAME, ANSWERS_SCHEMA, ANSWERS_SCHEMA_NAME, answersFlow } from "./answers.js";
 import { type Question } from "./questions.js";
 import { necessityQuestion, NECESSITY_ID, NECESSITY_REFERENCES, NECESSITY_REVISION_SCHEMA_NAME, NECESSITY_SCHEMA, NECESSITY_SCHEMA_NAME, type NecessityRecord } from "./necessity.js";
@@ -702,7 +703,8 @@ function report(ctx: Context, view: RunView): GraphDecision {
  */
 function diagramStep(ctx: Context, view: RunView, analysis: Analysis, flow: Extract<ReportFlow, { state: "done" }>): GraphDecision | undefined {
   const { profile, pr } = ctx;
-  const d = diagramsOf(view.evidence, flow);
+  const kind = kindOfPull(analysis, profile);
+  const d = diagramsOf(view.evidence, flow, kind);
   switch (d.state) {
     case "resolved":
       return undefined;
@@ -725,7 +727,7 @@ function diagramStep(ctx: Context, view: RunView, analysis: Analysis, flow: Extr
     case "agent": {
       const root = environmentOutput(view.evidence, ENV_PLUGIN_ROOT)!;
       const mount = skillMount(root);
-      const planned = planDiagrams({ owner: pr.owner, repo: pr.repo, number: pr.number, mount, input: diagramInputOf(flow.final), specs: d.specs, kind: d.kind, feedback: d.feedback, ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
+      const planned = planDiagrams({ owner: pr.owner, repo: pr.repo, number: pr.number, mount, input: diagramInputFor(diagramInputOf(flow.final), kind), specs: d.specs, kind: d.kind, feedback: d.feedback, ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
       const assignment = planned.text;
       const written = writeSpills(view, REPORT_STAGE, planned.spills);
       if (written !== undefined) return written;

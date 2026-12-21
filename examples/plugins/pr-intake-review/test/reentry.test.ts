@@ -8,7 +8,7 @@ import { attemptEvidence, latestAttemptRuns, readAttempts } from "../src/kit/att
 import type { Producer } from "../src/kit/evidence.js";
 import { afterNecessity, qaContext, questionSet, batchedAnswers } from "../src/qaflow.js";
 import { reportWriteCommands } from "../src/kit/parts.js";
-import { changeReport, diagramsOf, measurementsOf, outputsOf } from "../src/validators.js";
+import { changeReport, diagramsOf, kindOfPull, measurementsOf, outputsOf } from "../src/validators.js";
 import { ANSWERED, BANYANDB, candidateEvidence, profileOf, scenarioWith, simulate, type Reentry, type Simulation } from "./support.js";
 
 /** The default scenario with an answerer that returns no answer `times` times in a row, then its own answers. */
@@ -57,7 +57,7 @@ function recomputed(sim: Simulation) {
     if (a.state !== "ready") throw new Error(a.state);
     const flow = reportFlowOf(evidence, a.analysis);
     if (flow.state !== "done") throw new Error(flow.state);
-    return { drawn: diagramsOf(evidence, flow), json: outputsOf(evidence, profile, pr, a.analysis, flow, measurementsOf(evidence, a.analysis, profile)).json };
+    return { drawn: diagramsOf(evidence, flow, kindOfPull(a.analysis, profile)), json: outputsOf(evidence, profile, pr, a.analysis, flow, measurementsOf(evidence, a.analysis, profile)).json };
   };
   return { validator: of(candidateEvidence(sim.evidence, digest)), graph: of(attemptEvidence(sim.evidence, digest, readAttempts(lastState))) };
 }

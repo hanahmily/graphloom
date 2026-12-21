@@ -17,6 +17,7 @@ import { agentRuns, commandRuns, reportText, succeeded, type AgentRun, type Comm
 import type { PullFile } from "./snapshot.js";
 import type { LargeInfo } from "./large.js";
 import type { Cite } from "./cites.js";
+import { repairReporterOutput } from "./repair.js";
 import { assembleReport, asReporterOutput, numbered, parseReporterOutput, reportProblems, type BehaviorRow, type FinalReport, type ReportContext, type ReportItem, type ReporterOutput, type StateEntry } from "./report.js";
 
 export const REPORTER_SCHEMA_NAME = "change-report-v1";
@@ -105,8 +106,10 @@ export function reporterResult(run: AgentRun, ctx: ReportContext, check: (output
   }
   const parsed = parseReporterOutput(run.output);
   if ("problems" in parsed) return parsed;
-  const problems = check(parsed.output);
-  return problems.length > 0 ? { problems } : { output: parsed.output };
+  // What code can repair whole is repaired before the result is judged, so it is not sent back for a model call.
+  const output = repairReporterOutput(parsed.output, ctx).output;
+  const problems = check(output);
+  return problems.length > 0 ? { problems } : { output };
 }
 
 /** The items of a report with their `R<n>` ids, for the checker. */

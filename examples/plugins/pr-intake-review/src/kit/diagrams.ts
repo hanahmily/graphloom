@@ -348,7 +348,7 @@ const sameArgv = (a: readonly string[], b: readonly string[]): boolean => a.leng
  * each document, one correction goes back to the same session, and what still fails is drawn by the plugin. It never fails: a
  * diagram that cannot be drawn by the skill has its note, and the run goes on.
  */
-export function diagramFlow(evidence: readonly EvidenceRecord[], input: DiagramInput, pluginRoot?: string): DiagramFlow {
+export function diagramFlow(evidence: readonly EvidenceRecord[], input: DiagramInput, pluginRoot?: string, opts: { acceptEmpty?: boolean } = {}): DiagramFlow {
   const { drawn, overflow } = diagramSpecs(input);
   const doc: DiagramsDoc = noDiagrams();
   const set = (id: string, d: DrawnDiagram): void => {
@@ -404,7 +404,12 @@ export function diagramFlow(evidence: readonly EvidenceRecord[], input: DiagramI
   const last = outcomes.at(-1);
   if (last === undefined) return { state: "agent", kind: "first", specs: drawn, feedback: [] };
   const allOk = drawn.every((s) => "svg" in last.get(s.id)!);
-  if (!allOk && outcomes.length < MAX_DIAGRAM_ATTEMPTS) {
+  // `acceptEmpty`: a job that returned no diagram at all (its list empty, or no entry for any id) is not asked again; the plugin draws.
+  const returnedNothing = drawn.every((s) => {
+    const o = last.get(s.id)!;
+    return "problems" in o && o.problems.every((p) => p.startsWith("no diagram was returned") || p.startsWith("the result has no diagrams list"));
+  });
+  if (!allOk && outcomes.length < MAX_DIAGRAM_ATTEMPTS && !(opts.acceptEmpty === true && returnedNothing)) {
     const feedback = drawn.flatMap((s) => {
       const o = last.get(s.id)!;
       return "problems" in o ? [`${s.id}: ${o.problems.slice(0, 5).join("; ")}`] : [];

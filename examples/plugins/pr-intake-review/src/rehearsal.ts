@@ -17,6 +17,8 @@
  * The replies are built from the profile's own detectors, so a scenario's
  * reporter answers each detector fact of the profile it runs under.
  */
+import { diagramInputFor } from "./diagramplan.js";
+import { prKindOf, type PrKind } from "./kit/prkind.js";
 import type { GraphRehearsal, RehearsalReply, RehearsalScenario } from "@graphloom/sdk";
 import { detectFacts, type Fact } from "./kit/detectors.js";
 import { parseProfile, ProfileError, type Profile } from "./kit/profile.js";
@@ -577,8 +579,8 @@ const withScript = (html: string): string => html.replace("</svg>", "<script>ale
  * The diagram job's stand-in replies and the skill-check stubs for a report the claim check left (design §6.10), drawn
  * from the plugin's own `diagramInputOf` so a scenario cannot drift from the graph. Nothing for a report with nothing to draw.
  */
-function diagramScenario(final: FinalReport, how: DiagramBehavior = "good"): { results: NonNullable<RehearsalScenario["results"]>; commands: NonNullable<RehearsalScenario["commands"]> } {
-  const input = diagramInputOf(final);
+function diagramScenario(final: FinalReport, kind: PrKind, how: DiagramBehavior = "good"): { results: NonNullable<RehearsalScenario["results"]>; commands: NonNullable<RehearsalScenario["commands"]> } {
+  const input = diagramInputFor(diagramInputOf(final), kind);
   const good = fixtureDiagrams(input);
   if (good.diagrams.length === 0) return { results: {}, commands: {} };
   const first = (change: (html: string) => string): { diagrams: Array<{ id: string; html: string }> } => ({ diagrams: good.diagrams.map((d, i) => (i === 0 ? { ...d, html: change(d.html) } : d)) });
@@ -664,7 +666,7 @@ function build(profile: Profile, pull: Pull, options: { body?: string; notes?: s
   Object.assign(results, qa.results);
   const ctxStandard: ReportContext = { sections, files, facts, pinned: pinnedTexts({ title: pull.title, body: options.body ?? pull.body }, pull.commits.map((message) => ({ message }))), candidates: detectStateCandidates(files) };
   const ctxFinal = partition !== undefined ? largeContext(ctxStandard, partition) : ctxStandard;
-  const diagrams = diagramScenario(assembleReport(left.report, new Map([...left.removed].map((id) => [id, "not supported"] as const)), ctxFinal), options.diagrams);
+  const diagrams = diagramScenario(assembleReport(left.report, new Map([...left.removed].map((id) => [id, "not supported"] as const)), ctxFinal), prKindOf(pull.labels ?? ["enhancement"], profile.kind).kind, options.diagrams);
   Object.assign(results, diagrams.results);
   return {
     scenario: {

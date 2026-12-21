@@ -227,9 +227,9 @@ describe("the revision has corrections of its own", () => {
       const [bad, corrected] = s.results["change-report-v1"]!;
       // Both corrections are spent before the claim check: bad, bad, then valid.
       s.results["change-report-v1"] = [bad!, structuredClone(bad!), corrected!];
-      // The revision comes back one item too long, then within the limit.
-      const long = structuredClone(corrected!.output) as { sections: Array<{ items: Array<{ text: string }> }> };
-      long.sections.find((x) => x.items.length > 0)!.items[0]!.text = "x".repeat(601);
+      // The revision comes back with an item that cites nothing (code cannot repair that), then valid.
+      const long = structuredClone(corrected!.output) as { sections: Array<{ items: Array<{ text: string; cites: unknown[] }> }> };
+      long.sections.find((x) => x.items.length > 0)!.items[0]!.cites = [];
       s.results["change-report-revision-v1"] = [{ output: long }, corrected!];
     });
     const sim = simulate({ scenario: tight });
@@ -242,8 +242,8 @@ describe("the revision has corrections of its own", () => {
   it("still gives up after the revision's own two corrections", () => {
     const stubborn = scenarioWith("report-corrections", (s) => {
       const corrected = s.results["change-report-v1"]![1]!;
-      const long = structuredClone(corrected.output) as { sections: Array<{ items: Array<{ text: string }> }> };
-      long.sections.find((x) => x.items.length > 0)!.items[0]!.text = "x".repeat(601);
+      const long = structuredClone(corrected.output) as { sections: Array<{ items: Array<{ text: string; cites: unknown[] }> }> };
+      long.sections.find((x) => x.items.length > 0)!.items[0]!.cites = [];
       s.results["change-report-revision-v1"] = [{ output: long }];
     });
     const sim = simulate({ scenario: stubborn });

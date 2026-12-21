@@ -1210,6 +1210,13 @@ report draws one **data-flow diagram** for each, not a map of the modules the
 change touches (a diagram of the architecture was tried in 0.12 and dropped in
 0.16: it was long, and it did not say what the new code does).
 
+*Which diagrams are drawn at all (`pr-intake-review` 0.11.0).* A diagram job is a model session, so in the intake review plugin
+code decides, from the report and the kind of change ([intake review §5.1.1](design-pr-intake-review.md#511-the-question-set-depends-on-the-kind-of-change)),
+whether it runs: a fix draws no data flow; a feature or an unsure kind draws a feature that has a path (at least two stages and a
+flow); a lifecycle entry is drawn only with at least two transitions (a state machine; a flag set once is text). With nothing
+to draw there is no job, and a job that returns no diagram at all is not asked again: the plugin's own small drawing stands.
+`pr-review` draws as before.
+
 ```text
 features: [{ name, summary,
              stages: [{ id, label,
@@ -3497,6 +3504,7 @@ graph over time.
 - **1.3.7:** the review kit change of pr-intake-review 0.8.0: the graph `pr-design-review` is renamed `pr-intake-review` and the stage label `gl:design-review` `gl:intake-review`; pr-review's behavior is unchanged.
 - **1.3.8:** the review kit change of pr-intake-review 0.9.0: the profile key `comments.reportPages` and the publication plan (`reportpages.ts`), checked by both graphs and read by pr-intake-review only (§6.11.1).
 - **1.3.9:** the review kit change of pr-intake-review 0.10.0: the reporter's precision paragraph (`BRIEFING_PROMPT`): every sentence says only what the diff shows and names it exactly, the overview's first sentence says what the change does in one plain sentence, a what's-new bullet starts with a verb, no hedging; it is the same prompt for pr-review's reporter.
+- **1.3.10:** the review kit change of pr-intake-review 0.11.0: `repair.ts` repairs a reporter's result before validation (the overview's sentence count, a change's two sentences, an unfound cite `symbol`, an over-long item, a repeated feature, an uncited core file), which pr-review's reporter gets as well; `diagramFlow` takes `acceptEmpty` (pr-intake-review sets it).
 
 **Where 1.0 differs from its design.** The split design (now
 [a pointer](design-pr-review-split.md)) planned a Checks stage when the profile has
