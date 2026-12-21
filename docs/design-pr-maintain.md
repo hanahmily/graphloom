@@ -903,6 +903,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
 | 0.8.4 (built) | The stage label `gl:review-ready` is renamed `gl:code-review` (executor-github 0.11.1), parallel to `gl:design-review`: the stage whose graph runs next. Nothing had written the old label yet (Route is still dry-run) |
+| 0.8.12 (built) | Review kit change only (the reporter result repair); behavior unchanged |
 | 0.8.11 (built) | Review kit change only (the reporter's precision paragraph); behavior unchanged |
 | 0.8.10 (built) | Review kit change only (`comments.reportPages`); behavior unchanged |
 | 0.8.9 (built) | The stage label `gl:design-review` is renamed `gl:intake-review` (executor-github 0.11.2), with its graph `pr-design-review` → `pr-intake-review`. Route is still dry-run, so nothing had written the old label |
