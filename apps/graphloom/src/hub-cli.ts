@@ -512,6 +512,7 @@ export function formatHubStatus(health: HubHealth, socket: string): string {
     ...(health.retentionError ? [`Retention error: ${safeText(health.retentionError)}`] : []),
     ...(health.monitoringError ? [`Monitoring error: ${safeText(health.monitoringError)}`] : []),
     ...(health.archiveIndexError ? [`Archive index error: ${safeText(health.archiveIndexError)}`] : []),
+    ...(health.loops?.blocked ?? []).map((b) => `Loop blocked: ${b.loop} since ${b.at}: ${safeText(b.reason)}: it starts nothing; graphloom loop status ${b.loop}`),
     ...(health.loops?.held ?? []).map((h) => `Loop held: ${h.loop} by ${safeText(h.subject)} (${safeText(h.outcome)})${h.recorded ? "" : ", recorded at its next tick"}: it starts nothing until graphloom loop release ${h.loop}`),
     ...(health.restart ? [`Restart pending since ${health.restart.requestedAt} (${safeText(health.restart.reason)}): no new launch starts; the service restarts once the ${health.occupiedSlots} running launch${health.occupiedSlots === 1 ? " finishes" : "es finish"}`] : []),
     ...(health.environment ? environmentLines(health.environment) : []),

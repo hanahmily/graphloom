@@ -950,6 +950,35 @@ dry runs and rehearsals included (the capture is not the ledger). `loop add
 --replace` uses the same comparison (section 6.1). Each run pins the bundle it
 started on as before.
 
+**Release-accepted changes (11.1).** A hub that was installed from a GraphLoom
+release (`scripts/install.sh`, `versions/<V>/`) moves every loop's bundle with
+the release, so a tick also accepts a differing bundle when the installed
+release vouches for it: the link resolves to
+`<install home>/versions/<V>/examples/plugins/<graph>`, and
+`<install home>/versions/<V>/release.json` lists that plugin with a
+`manifestSha256` equal to the bundle's manifest digest. The tick then rewrites
+the capture exactly as for a version-only change (under the loop's lock, with
+`previous: { version, manifestDigest, acceptedAt, release }`), keeps the
+version-independent digest and leaves `loop.json` alone, so an enabled loop
+stays enabled in its mode; its decision log entry and report say
+`releaseAccepted: { from, to, release }` and `loop status` prints
+`bundle: accepted X -> Y from release R`. The release file is the user's own
+installed release, so the security property holds: a bundle changed on disk by
+anything else (edited in place, a link pointing elsewhere, a plugin the release
+does not list or lists with another digest, files changed after the acceptance)
+still blocks as `bundle changed since add`. The rule names no plugin or graph
+notion. A loop that needs a profile change after a release (the evaluator
+rejects the profile) still blocks, fail closed, and is never silent: see
+"Blocked loops are visible".
+
+**Blocked loops are visible (11.1).** An enabled loop whose last counted tick
+blocked appears in `loop list` (`BLOCKED: <reason>`), `loop status` (`BLOCKED
+since <time>`), `hub status` (`Loop blocked: ...`), the hub's loops summary
+(`blocked`) and `graphloom doctor` (a `loop blocked` warning per loop with the
+fix; a `loops` pass otherwise), beside the existing once-per-reason
+`loop.blocked` attention event in the inbox. The blocked loop starts nothing
+until the reason is fixed (the profile, or `loop add --replace`).
+
 *Migration.* A capture made before this release has no version-independent
 digest, so its first manifest change still blocks (`loop add --replace` to
 accept, which disables an enabled loop as before); that replace, or any add,

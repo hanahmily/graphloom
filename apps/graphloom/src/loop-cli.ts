@@ -358,7 +358,7 @@ function heldText(h: LoopHeld): string {
 function formatLoopList(loops: LoopSummary[]): string {
   if (loops.length === 0) return "no loops";
   return loops.map((l) => (l.complete
-    ? `${l.name}  ${l.graph}/${l.profile}  every ${l.every}  ${l.enabled ? `enabled (${l.mode})` : "disabled"}  ${l.definitionDigest.slice(0, 12)}${l.held !== undefined ? `  ${heldText(l.held)}` : ""}`
+    ? `${l.name}  ${l.graph}/${l.profile}  every ${l.every}  ${l.enabled ? `enabled (${l.mode})` : "disabled"}  ${l.definitionDigest.slice(0, 12)}${l.held !== undefined ? `  ${heldText(l.held)}` : ""}${l.blocked !== undefined ? `  BLOCKED: ${l.blocked.reason}` : ""}`
     : `${l.name}  incomplete: ${l.reason} (graphloom loop add <file> --replace repairs it, graphloom loop rm ${l.name} removes it)`)).join("\n");
 }
 
@@ -373,6 +373,7 @@ function formatOutcome(result: TickReport["result"], decisions: TickReport["deci
 function formatTick(name: string, t: TickReport): string {
   const lines = [`${t.dryRun ? "dry-run tick" : t.rehearsal === true ? "rehearsal tick" : "tick"} ${t.tickId} of loop ${name} at ${t.now}: ${formatOutcome(t.result, t.decisions)}`];
   if (t.held !== undefined) lines.push(`the loop is held by ${t.held.subject} (${t.held.outcome}): it starts nothing until graphloom loop release ${name}`);
+  if (t.releaseAccepted !== undefined) lines.push(`bundle: accepted ${t.releaseAccepted.from} → ${t.releaseAccepted.to} from release ${t.releaseAccepted.release}; the loop keeps its state`);
   if (t.versionOnly !== undefined) lines.push(`bundle: version-only change ${t.versionOnly.from} → ${t.versionOnly.to} (code unchanged); accepted automatically`);
   if (t.bundleDigest !== undefined) lines.push(`bundle version ${t.version}, manifest ${t.bundleDigest.slice(0, 12)}`);
   if (t.detail !== undefined) lines.push(`bundle: ${t.detail}`);
@@ -394,6 +395,7 @@ function formatLoopStatus(l: LoopStatusReply): string {
   if (!l.complete) return `loop ${l.name}: incomplete: ${l.reason}\nrepair it with graphloom loop add <file> --replace, or remove it with graphloom loop rm ${l.name}`;
   const lines = [
     `loop ${l.name}: ${l.enabled ? "enabled" : "disabled"} (${l.mode})`,
+    ...(l.blocked !== undefined ? [`BLOCKED since ${l.blocked.at}: ${l.blocked.reason}; it starts nothing until this is dealt with (graphloom loop decisions ${l.name}, graphloom hub inbox)`] : []),
     ...(l.held !== undefined ? [`${heldText(l.held)}: ${l.held.key}${l.held.submissionId !== undefined ? `, submission ${l.held.submissionId}` : ""}, run ${l.held.runId}${l.held.at !== undefined ? `, since ${l.held.at}` : ""}; it starts nothing until graphloom loop release ${l.name}`] : []),
     ...(l.lastRelease !== undefined ? [`last released by ${l.lastRelease.by} at ${l.lastRelease.at} (it was held by ${l.lastRelease.hold.subject} (${l.lastRelease.hold.outcome}))`] : []),
     `graph ${l.graph}, profile ${l.profile} (digest ${l.profileDigest.slice(0, 12)}), every ${l.every}`,
@@ -403,7 +405,10 @@ function formatLoopStatus(l: LoopStatusReply): string {
     ...(l.bundle.state === "version-only" && l.bundle.current !== undefined
       ? [`bundle: version-only change ${l.bundle.captured.version} → ${l.bundle.current.version} (code unchanged); the next tick accepts it`]
       : []),
-    ...(l.bundle.captured.previous !== undefined && l.bundle.state !== "version-only"
+    ...(l.bundle.captured.previous?.release !== undefined && l.bundle.state !== "release"
+      ? [`bundle: accepted ${l.bundle.captured.previous.version} → ${l.bundle.captured.version} from release ${l.bundle.captured.previous.release} at ${l.bundle.captured.previous.acceptedAt}`]
+      : []),
+    ...(l.bundle.captured.previous !== undefined && l.bundle.captured.previous.release === undefined && l.bundle.state !== "version-only"
       ? [`bundle: version-only change ${l.bundle.captured.previous.version} → ${l.bundle.captured.version} (code unchanged); accepted automatically at ${l.bundle.captured.previous.acceptedAt}`]
       : []),
     `bundle: ${l.bundle.state} (captured version ${l.bundle.captured.version}, manifest ${l.bundle.captured.manifestDigest.slice(0, 12)}${l.bundle.current ? `; now version ${l.bundle.current.version}, manifest ${l.bundle.current.manifestDigest.slice(0, 12)}` : ""}${l.bundle.reason ? `; ${l.bundle.reason}` : ""})`,
