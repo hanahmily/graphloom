@@ -71,6 +71,11 @@ aspect reviewers with verified findings and deterministic leads, seeded with the
 intake review's report, a report-only prelude, or, with `task new pr-review …
 --no-report`, the pull request alone; it always posts one `COMMENT` review whose
 first line is the verdict ([PR-review design](docs/design-pr-review-graph.md)). Both
+are **maintainer-triggered**: the maintainer's `gl:intake-review` or `gl:code-review` label starts one
+(each in its own loop, `pr-review`'s since 1.4.0), nothing sets those labels
+automatically (Route stays dry run for them, no review sets the next trigger), and the run
+removes its trigger label once its review is posted (`stageLabels.consume`)
+([triage loop](docs/design-pr-triage-loop.md)). Both
 share one ledger per pull request, a section per graph. Their one write, the review,
 needs the runner config's `github.writeTokenEnv`; the plugins never see the token.
 With the profile's `comments.reportPages`, `pr-intake-review` first publishes its HTML report to a

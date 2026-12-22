@@ -5,6 +5,7 @@ export * from "./kit/constants.js";
 export * from "./version.js";
 export { advancePullRequest, agentConfigMasks, agentRoles, createGraph, definitionFor } from "./graph.js";
 export { parsePullArgument, prepareTask } from "./prepare.js";
+export { loopCandidates, LIST_PULL_STATES } from "./loop.js";
 export { parseProfile, ProfileError, harnessName, DISTINCT_PAIRS, ROLES, type Profile, type ProfileData, type Role, type SectionConfig, type DetectorConfig } from "./kit/profile.js";
 export { requestedPull, type PullRequest } from "./kit/request.js";
 export { validatorById, validatorsFor } from "./validators.js";

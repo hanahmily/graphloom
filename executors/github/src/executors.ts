@@ -915,7 +915,7 @@ const TRANSITION_SCHEMA = {
     ...REPO_PROPERTIES,
     number: { type: "integer", minimum: 1 },
     from: { type: "string", enum: ["", ...STAGE_LABELS], description: "The stage label the pull request carries now, or empty when it carries none." },
-    to: { type: "string", enum: [...STAGE_LABELS] },
+    to: { type: "string", enum: ["", ...STAGE_LABELS], description: "The stage label to move to, or empty to remove the pull request's stage label (a run consuming the label that triggered it)." },
     expectedHead: { type: "string", pattern: "^[0-9a-f]{40}$", description: "The head the transition is about: a pull request at another head is left alone." },
     idempotencyKey: { type: "string", pattern: "^[A-Za-z0-9._:-]{1,100}$" },
   },
@@ -935,7 +935,8 @@ export const transitionStageLabel = defineExecutor<TransitionStageLabelInput, Jo
     isRepoInput(v) &&
     isPositiveInt(field(v, "number")) &&
     (field(v, "from") === "" || (STAGE_LABELS as readonly unknown[]).includes(field(v, "from"))) &&
-    (STAGE_LABELS as readonly unknown[]).includes(field(v, "to")) &&
+    (field(v, "to") === "" || (STAGE_LABELS as readonly unknown[]).includes(field(v, "to"))) &&
+    (field(v, "to") !== "" || field(v, "from") !== "") &&
     isSha(field(v, "expectedHead")) &&
     String(field(v, "expectedHead")).length === 40 &&
     isIdempotencyKey(field(v, "idempotencyKey")),
@@ -956,24 +957,24 @@ export const transitionStageLabel = defineExecutor<TransitionStageLabelInput, Jo
         const stages = stagesOf(labels);
         if (head !== input.expectedHead) {
           out = { status: "ok", summary: `#${input.number} is at ${head.slice(0, 12)}, not ${input.expectedHead.slice(0, 12)}: no label changed`, evidence: [evidence("write", { outcome: "stale", head, labels })] };
-        } else if (stages.length === 1 && stages[0] === input.to) {
-          out = reconciled(`#${input.number} already carries ${input.to}`, { labels });
+        } else if (input.to === "" ? stages.length === 0 : stages.length === 1 && stages[0] === input.to) {
+          out = reconciled(input.to === "" ? `#${input.number} carries no stage label` : `#${input.number} already carries ${input.to}`, { labels });
         } else if ((input.from === "" && stages.length === 0) || (stages.length === 1 && stages[0] === input.from)) {
-          if (!(await labelExists(client, input, input.to))) {
+          if (input.to !== "" && !(await labelExists(client, input, input.to))) {
             wrote = true;
             await createLabel(client, input, input.to);
           }
-          const next = [...labels.filter((l) => !isStage(l)), input.to];
+          const next = [...labels.filter((l) => !isStage(l)), ...(input.to === "" ? [] : [input.to])];
           try {
             const res = await githubRequest<RawLabel[]>(client, "PUT", `${issuePath}/labels`, { labels: next });
             wrote = true;
-            out = updated(`moved #${input.number} from ${input.from || "no stage label"} to ${input.to}`, { from: input.from, to: input.to, labels: res.data.map((l) => l.name), rateLimit: res.rateLimit });
+            out = updated(`${input.to === "" ? `removed ${input.from} from #${input.number}` : `moved #${input.number} from ${input.from || "no stage label"} to ${input.to}`}`, { from: input.from, to: input.to, labels: res.data.map((l) => l.name), rateLimit: res.rateLimit });
           } catch (err) {
             if (!refusedByGitHub(err)) wrote = true;
             if (!isAmbiguous(err)) throw err;
             const after = await githubRequest<RawIssue>(client, "GET", issuePath).catch(() => undefined);
             const now = after === undefined ? [] : stagesOf(labelNames(after.data));
-            if (now.length === 1 && now[0] === input.to) out = updated(`stage label write confirmed by re-read of #${input.number}`, { from: input.from, to: input.to, labels: labelNames(after!.data) });
+            if (input.to === "" ? now.length === 0 : now.length === 1 && now[0] === input.to) out = updated(`stage label write confirmed by re-read of #${input.number}`, { from: input.from, to: input.to, labels: labelNames(after!.data) });
             else out = ambiguous(`stage label outcome unknown: ${errorText(err)}; retry re-reads #${input.number} before writing`);
           }
         } else {

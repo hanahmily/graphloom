@@ -151,6 +151,15 @@
   "supervisor": {
     "harnesses": ["pi", "claude-code", "codex"]
   },
+  "loop": {
+    "author": "hanahmily",
+    "documents": [
+      "docs/design/**"
+    ]
+  },
+  "stageLabels": {
+    "consume": true
+  },
   "limits": {
     "maxFiles": 150,
     "maxPatchBytes": 1048576,

@@ -1,0 +1,10 @@
+{
+  "name": "banyandb-pr-review",
+  "every": "30m",
+  "graph": "pr-review",
+  "profile": "banyandb",
+  "sink": "hub",
+  "repo": "/mnt/d/banyandb-wt-14282",
+  "limits": { "maxStartsPerTick": 1, "maxLiveRuns": 1, "maxStartsPerDay": 4 },
+  "task": { "request": "Review on {args}." }
+}

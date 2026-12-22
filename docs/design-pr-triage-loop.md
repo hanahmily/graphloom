@@ -7,6 +7,22 @@
 > loops and re-review) are unchanged, and so are the labels and their transitions. Where §5 and §15 differ
 > (`ci.expected` and `ci.settleSeconds` are not built; the loop subject names the CI state), §15 wins.
 
+> **Update 2026-12-22: reviews are maintainer-triggered, with no chaining.** A review starts only when the
+> maintainer labels a pull request: `gl:intake-review` starts `pr-intake-review`, `gl:code-review` starts
+> `pr-review` (the maintainer may label a pull request `gl:code-review` directly, skipping the intake review).
+> Nothing sets either label automatically: Route in `pr-maintain` stays off or in dry run for the review stages
+> (`route.enabled: false`, or `route.dryRun: true`), and a finished review does not set the next trigger (the
+> intake review's clean result no longer sets `gl:code-review`, so §3's arrows from Route and from
+> `pr-intake-review` into a review stage are what the maintainer does by hand). Instead the run **consumes its
+> trigger label** once its review is posted and recorded: one guarded `transition-stage-label` with `from` the
+> trigger and `to` empty (the label removed), bound to the head, taken from the profile's
+> `stageLabels.consume: true` (off by default; exclusive with the older `stageLabels.transition`). A push or a
+> restart therefore never triggers a review again, and the next review needs a new label from the maintainer. The
+> `pr-review` loop (stage 3) is built on the same terms: `loops/banyandb-pr-review.json`, subject
+> `review:<owner>/<repo>#<N>@<head40>`, the hook shared with the intake review through the kit
+> (`kit/reviewloop.ts`), seeded from the intake report in the shared ledger when one exists, else a report-only
+> prelude. Where §3, §5 and §6 describe Route or a review graph setting a review label, this update wins.
+
 Status: proposal, revised after an independent review (§12). `pr-maintain` is built
 through 0.4.0: the first 0.2.0 slice ([#442](https://github.com/hanahmily/graphloom/pull/442)),
 the changelog merge (0.3.0, #446) and Approve under the trust policy (0.4.0, #456);
@@ -106,8 +122,8 @@ for holds, `pr-maintain`. The graphs create a missing label. (The content labels
 
 | Label | Meaning | Set by | Cleared by |
 |---|---|---|---|
-| `gl:intake-review` | Triaged as a new feature: `pr-intake-review` runs next | Route | `pr-intake-review` when its result is final |
-| `gl:code-review` | `pr-review` runs next | Route (a bug or tiny improvement) or `pr-intake-review` (nothing open) | `pr-review` when its result is final |
+| `gl:intake-review` | The maintainer asks for the intake review: `pr-intake-review` runs | the maintainer (Route only with its review stages enabled, which the live profile does not) | `pr-intake-review` consumes it once its review is posted (`stageLabels.consume`) |
+| `gl:code-review` | The maintainer asks for the PR review: `pr-review` runs | the maintainer (never `pr-intake-review`; Route only with its review stages enabled) | `pr-review` consumes it once its review is posted (`stageLabels.consume`) |
 | `gl:awaiting-author` | The contributor's turn: open questions or findings, red CI, or a head that changed after a pass | `pr-intake-review`, `pr-review`, Route | a re-review request ([§7](#7-re-review)), a recovered CI or a new head ([§5.3](#53-red-ci-and-its-exit)), or the maintainer |
 | `gl:needs-maintainer` | The maintainer's decision: a documents-only pull request, a branch `pr-maintain` cannot bring current, protected paths or an untrusted CI configuration, an open N1 (is the change necessary), or three re-review rounds without convergence. No loop lists it | `pr-maintain`, Route, `pr-intake-review`, a re-review | the maintainer |
 | `gl:review-passed` | `pr-review` found nothing open: only the maintainer's merge decision is left | `pr-review` | the maintainer, or [§6](#6-outcome-labels-and-transitions) when the head changes |
@@ -445,6 +461,9 @@ is now green (a rerun passed); the next Route replaces the label in one transiti
 
 ## 6. Outcome labels and transitions
 
+> Since 2026-12-22 (the update at the top) a review graph with `stageLabels.consume` sets no outcome label: it removes
+> the label that triggered it. The outcome transitions below apply only to a profile with `stageLabels.transition`.
+
 - **`pr-intake-review`** after its result is final: `gl:code-review` when every
   question passed and no item is open (its clean review is posted); `gl:needs-maintainer`
   when N1 (is the change necessary) is open, since that is a project decision;
@@ -456,7 +475,7 @@ is now green (a rerun passed); the next Route replaces the label in one transiti
 **One guarded transition.** Removing the old stage label and adding the next as two
 writes leaves a window with no label (triage reroutes the pull request) or with
 both. A stage change is therefore one write by one executor,
-`graphloom.github/transition-stage-label` (`number`, `from`, `to`, `expectedHead`),
+`graphloom.github/transition-stage-label` (`number`, `from`, `to`, `expectedHead`; since executor-github 0.12.3 `to` may be empty, which removes the stage label),
 which reads the pull request and then replaces the label set in one request
 (`PUT /issues/{n}/labels`: the non-`gl:` labels unchanged, the one stage label
 `to`). A pull request that has no stage label yet has `from` empty. It reconciles
@@ -580,7 +599,7 @@ follow the repository's gate (the GitHub `test` check, squash).
 | 0c | `pr-maintain` later slices | Built: the changelog merge and its check (0.3.0, [§4.2](#42-branch-currency-and-changelog-conflicts)) and Approve with the trust policy (0.4.0, [§4.3](#43-approve-the-trust-policy)). Built in 0.5.0: `refresh_base { ref }` and fork integration (a fork's changelog-only conflict). **Not built**: the classifier. To deploy next: accept 0.4.0 on `banyandb-prs` (`loop add --replace`) with `ci.autoApprove` and `ci.trustedWorkflows` in the BanyanDB profile, after the token check on a scratch fork ([§4.7](#47-forks-pushing-and-untrusted-code)) |
 | 1 | Route in `pr-maintain` 0.8.0 (**built**, replaces the Route plugin) | Until the classifier lands, a pull request with no kind label waits (skipped, "waiting for pr-maintain") and the maintainer may label it by hand. The plugin, its hook and loop file, `transition-stage-label`, `list-commit-statuses`. The review loops stay off, so `gl:intake-review` and `gl:code-review` only accumulate |
 | 2 | `pr-intake-review` 0.3.0 (**built**) | Its hook (`loop.ts`, `loops/banyandb-intake-review.json`), its loop-compatible Fetch and request ([§2](#2-the-four-loops); [intake review §3.1](design-pr-intake-review.md#31-task)), the transition in its Publish (`stageLabels.transition`, kit `stagelabels.ts`; vendored, manifests regenerated). **Not built:** the stale sweep of [§6](#6-outcome-labels-and-transitions) in triage |
-| 3 | `pr-review` | The same for `pr-review` (the kit's transition step is shared; edit the kit, run the vendor scripts and regenerate manifests, the drift tests check it) |
+| 3 | `pr-review` 1.4.0 (**built**) | The same for `pr-review`, on the maintainer-triggered terms of the update at the top: its hook and loop file (`loops/banyandb-pr-review.json`, `maxLiveRuns: 1`, `maxStartsPerDay: 4`), its loop-compatible Fetch, and `stageLabels.consume` in its Publish (the kit's hook and label steps are shared; edit the kit, run the vendor scripts and regenerate manifests, the drift tests check it). Deployed in dry run first |
 | 4 | Re-review | The timeline extension, the round marker, the re-request trigger in triage's hook, the no-new-item contract in both review graphs |
 
 **Gates for every stage** before the next:

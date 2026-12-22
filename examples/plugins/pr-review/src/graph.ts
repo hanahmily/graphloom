@@ -20,6 +20,7 @@ import {
   MAX_JOB_TIMEOUT_MS,
   observe,
   stop,
+  refreshBase,
   supervise,
   validate,
   type AgentRoleDeclaration,
@@ -38,6 +39,7 @@ import {
 import { attemptEvidence, noteAttempt, readAttempts } from "./kit/attempt.js";
 import { commandJobProblem, fitJob } from "./kit/bounds.js";
 import { analyze, reportFlowOf, type Analysis } from "./kit/analysis.js";
+import { STAGE_CODE_REVIEW, STAGE_LABELS, TRANSITION_STAGE_LABEL, transitionJob, transitionState } from "./kit/stagelabels.js";
 import { checkoutCommand, GIT_ENV, GUARD_REFUSED, guardCommand, headTreeCommand, ledgerReadCommand, pinnedBase, reviewDirCommand } from "./kit/commands.js";
 import {
   CODING_AGENT,
@@ -76,6 +78,8 @@ import {
   REVIEW_STAGE,
 } from "./kit/constants.js";
 import { claimRecordCommands } from "./kit/claimrecord.js";
+import { loopFetch } from "./kit/loopfetch.js";
+import { loopCandidates } from "./loop.js";
 import { GRAPH_ID, GRAPH_VERSION } from "./version.js";
 import { checkBatch, DIAGRAMMER_JOB, DIAGRAMS_REFERENCES, DIAGRAMS_SCHEMA, DIAGRAMS_SCHEMA_NAME, diagramInputOf, planDiagrams, MAX_DIAGRAM_BYTES, MAX_DIAGRAMS, SKILL_DIR, skillMount } from "./kit/diagrams.js";
 import { commandRuns, describeCommand, environmentOutput, outputTail, succeeded, validatorEvidence, type CommandRun } from "./kit/evidence.js";
@@ -288,6 +292,7 @@ export function createGraph(): GraphPlugin {
     describe: (config?: unknown) => definitionFor(parseProfile(config)),
     advance: advancePullRequest,
     prepareTask,
+    loopCandidates,
   };
 }
 
@@ -380,15 +385,35 @@ function fetch(ctx: Context, view: RunView): GraphDecision {
       return stop({ reason: "incompatible task", blocker: `the pull request touches .graphloom/, which holds this graph's own files and which a pull request may not change: ${outputTail(guard.run.command, 300).replace(/\s+/g, " ")}`, evidenceRefs: [guard.run.record.ref], retryable: false }, "stop: the pull request touches .graphloom/");
     }
   }
+  // A loop starts the run with no fetched head and at the default branch's head (design-pr-triage-loop §2): the guard says which, and Fetch does what `task new` would have.
+  let again = false;
+  if (guard.failed && !guard.retry && guard.run !== undefined && guard.run.command.exitCode !== GUARD_REFUSED) {
+    const lf = loopFetch(view.evidence, pr, guard.run);
+    switch (lf.state) {
+      case "refresh":
+        return withPrivate(refreshBase({ stageId: FETCH_STAGE, ref: lf.ref, rebase: false }, lf.why));
+      case "align":
+        return withPrivate(dispatch({ stageId: FETCH_STAGE, kind: "command", purpose: "work", writeScope: ["."], instruction: "Move HEAD to the pull request's merge base (no file changes, no hook)", input: { commands: [lf.command], env: { ...GIT_ENV } } }, lf.why));
+      case "superseded":
+        return withPrivate(stop({ reason: "complete", blocker: `review superseded: ${lf.reason}; nothing was reviewed or posted`, evidenceRefs: lf.refs.slice(-3), retryable: false }, "end: the pull request moved on before its review began"));
+      case "failed":
+        return supervise({ reason: lf.reason, evidenceRefs: lf.refs.slice(-5) }, "escalate a head that cannot be fetched or aligned");
+      case "again":
+        again = true;
+        break;
+      case "none":
+        break;
+    }
+  }
   const checkout = commandState(view, COMMAND.checkout, checkoutCommand(pr.head));
   const tree = commandState(view, COMMAND.headTree, headTreeCommand(pr.head));
   const dir = commandState(view, COMMAND.reviewDir, reviewDirCommand());
   const checked = [guard, checkout, tree, dir];
-  const failed = checked.find((c) => c.failed && !c.retry);
+  const failed = checked.find((c) => c.failed && !c.retry && !(again && c === guard));
   if (failed?.run !== undefined) {
     return supervise({ reason: `the checkout of the head failed: ${describeCommand(failed.run.command)}: ${outputTail(failed.run.command)}`, evidenceRefs: [failed.run.record.ref] }, "escalate a failed checkout");
   }
-  if (checked.some((c) => c.run === undefined || c.retry)) {
+  if (again || checked.some((c) => c.run === undefined || c.retry)) {
     // One writer job with fixed argv: the only job of the run that changes the worktree's tracked files (design §4).
     const job: JobSpec = {
       stageId: FETCH_STAGE,
@@ -1202,9 +1227,27 @@ function publishStage(ctx: Context, view: RunView): GraphDecision {
       }
       return withPrivate(dispatch(commandJob(PUBLISH_STAGE, "Record the published review in the ledger's review section by compare-and-swap (no repository code runs)", { commands: [flow.command], env: { ...GIT_ENV } }), `record review ${flow.posted.reviewId} and its comments' ids in the ledger`));
     }
-    case "done":
+    case "done": {
+      // The label that triggered the run is consumed once its review is posted and recorded (design-pr-triage-loop §6), never on a run that did not finish.
+      const consumed = profile.stageLabels.consume ? consumeTrigger(ctx, view, inputs.analysis) : undefined;
+      if (consumed !== undefined) return consumed;
       return validateStage(ctx, view, PUBLISH_STAGE);
+    }
   }
+}
+
+/** The one write that removes `gl:code-review`, the maintainer's trigger, after the review is posted; `undefined` when it is settled or there is nothing to remove. */
+function consumeTrigger(ctx: Context, view: RunView, analysis: Analysis): GraphDecision | undefined {
+  const { pr } = ctx;
+  const state = transitionState(view.evidence, PUBLISH_STAGE);
+  if (state.state === "moved" || state.state === "stale" || state.state === "changed") return undefined;
+  if (state.state === "failed") return supervise({ reason: state.reason, evidenceRefs: state.refs }, "escalate a stage label that cannot be removed");
+  const from = analysis.snapshot.pull.labels.map((l) => l.toLowerCase()).find((l) => STAGE_LABELS.includes(l)) ?? "";
+  if (from !== STAGE_CODE_REVIEW) return undefined;
+  if (view.executors?.find((e) => e.id === TRANSITION_STAGE_LABEL.id)?.effectGranted === false) {
+    return stop({ reason: POSTING_NOT_ENABLED, blocker: "the review is recorded, but the profile's stageLabels.consume asks the run to remove gl:code-review and the runner does not grant the write (set the runner config's github.writeTokenEnv and resume)", retryable: false }, "stop: the stage label's write is not granted");
+  }
+  return withPrivate(dispatch(transitionJob(PUBLISH_STAGE, pr, "review", from, ""), `consume ${from}: the review is posted, and a push or a restart must not start another`));
 }
 
 /** The leads of the review's scope (design-pr-review-split §4.3), from the measurements, the groundwork and the context's report. */
