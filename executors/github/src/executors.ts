@@ -175,6 +175,8 @@ interface RawLabel {
 
 interface RawReview {
   id: number;
+  /** The reviewer's relation to the repository (OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, ...). */
+  author_association?: string;
   body?: string | null;
   state?: string;
   commit_id?: string;
@@ -1637,6 +1639,7 @@ export const listPullReviews = defineExecutor<PullPageInput, JobOutput>({
           bodyTruncated: body.truncated,
           bodyLength: body.length,
           commitId: r.commit_id ?? null,
+          authorAssociation: typeof r.author_association === "string" ? r.author_association : null,
           submittedAt: r.submitted_at ?? null,
           url: r.html_url ?? null,
         };
@@ -2279,7 +2282,7 @@ interface RawPullState {
   milestone?: { number?: number; title?: string } | null;
   files?: { totalCount?: number; nodes?: ({ path?: string; changeType?: string } | null)[] } | null;
   commits?: { nodes?: ({ commit?: { checkSuites?: { nodes?: ({ status?: string | null; conclusion?: string | null } | null)[] } | null; statusCheckRollup?: { state?: string | null } | null } | null } | null)[] } | null;
-  latestReviews?: { nodes?: ({ state?: string | null; author?: { login?: string } | null; commit?: { oid?: string } | null } | null)[] } | null;
+  latestReviews?: { nodes?: ({ state?: string | null; authorAssociation?: string | null; author?: { login?: string } | null; commit?: { oid?: string } | null } | null)[] } | null;
 }
 
 interface RawPullStatesPage {
@@ -2300,7 +2303,7 @@ const PULL_STATES_QUERY = `query($owner: String!, $name: String!, $first: Int!, 
         mergeable mergeStateStatus maintainerCanModify
         files(first: 100) { totalCount nodes { path changeType } }
         commits(last: 1) { nodes { commit { checkSuites(first: 50) { nodes { status conclusion } } statusCheckRollup { state } } } }
-        latestReviews(first: 20) { nodes { state author { login } commit { oid } } }
+        latestReviews(first: 20) { nodes { state authorAssociation author { login } commit { oid } } }
       }
       pageInfo { hasNextPage endCursor }
     }
@@ -2335,7 +2338,7 @@ function pullStateItem(p: RawPullState) {
     // Each reviewer's latest review (GitHub's `latestReviews`: at most one per reviewer, dismissed ones left out): who, its
     // state (`approved`, `changes_requested`, `commented`) and the commit it was given on.
     reviews: (p.latestReviews?.nodes ?? []).flatMap((r) =>
-      r === null || r === undefined || typeof r.author?.login !== "string" ? [] : [{ user: r.author.login, state: typeof r.state === "string" ? r.state.toLowerCase() : null, commit: typeof r.commit?.oid === "string" ? r.commit.oid : null }],
+      r === null || r === undefined || typeof r.author?.login !== "string" ? [] : [{ user: r.author.login, state: typeof r.state === "string" ? r.state.toLowerCase() : null, commit: typeof r.commit?.oid === "string" ? r.commit.oid : null, association: typeof r.authorAssociation === "string" ? r.authorAssociation : null }],
     ),
     // The head commit's check suites; `action_required` is a workflow run waiting for a maintainer's approval.
     checkSuites: (p.commits?.nodes?.at(-1)?.commit?.checkSuites?.nodes ?? []).flatMap((c) =>

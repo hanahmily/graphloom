@@ -11,7 +11,7 @@ import type { EvidenceRecord } from "@graphloom/sdk";
 import { agentRuns } from "./kit/evidence.js";
 import { closingLines, coAuthorLines, composeCommit, parseCommitText, summarizeAssignment, COMMIT_MESSAGE_CONTRACT, type CommitText } from "./commitmsg.js";
 import { ADD_LABELS, CODING_AGENT, DESCRIBE_STAGE, GET_PULL, LIST_CHECK_SUITES, LIST_LABELS, LIST_PULL_COMMITS, LIST_PULL_FILES, LIST_PULL_REVIEWS, MERGE_PULL_REQUEST, MERGE_STAGE, REVIEW_PASSED_LABEL } from "./constants.js";
-import { maintainerApproves, type NextJob, type Stale } from "./contributor.js";
+import { headApproved, maintainerApproves, type NextJob, type Stale } from "./contributor.js";
 import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
 import type { Profile } from "./profile.js";
 
@@ -78,7 +78,7 @@ export function merging(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
   refs.push(reviewsRead.record.ref);
   const reviews = reviewsRead.failure === undefined && Array.isArray(reviewsRead.github?.items) ? (reviewsRead.github.items as unknown[]) : undefined;
   if (reviews === undefined) return waiting(`not merged: the reviews could not be read (${clipped(reviewsRead.failure ?? "no items")})`);
-  if (!maintainerApproves(reviews, maintainer, p.headSha)) return waiting(`not merged: ${maintainer} has not approved ${head12} (a later request for changes, or a push after the approval, withdraws it)`);
+  if (!headApproved(reviews, maintainer, p.author, p.headSha, config.selfApproval)) return waiting(`not merged: ${maintainer}${config.selfApproval === "committer" && p.author !== null && p.author.toLowerCase() === maintainer.toLowerCase() ? " (the author) and no other committer have" : " has"} not approved ${head12} (a later request for changes, or a push after the approval, withdraws it)`);
 
   // (3) Every check of the head completed and none failed.
   const suitesRead = latest(evidence, LIST_CHECK_SUITES.id, MERGE_STAGE, stale);

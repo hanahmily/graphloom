@@ -36,7 +36,7 @@ function job(executorId: string, stageId: string, github: Record<string, unknown
   if (failure !== undefined) out.push({ ref: `ev-${seq}-f`, kind: "other", payload: { producer, executorFailure: { operationId, stageId, attempt: 1, status: "failed", summary: failure } } });
   return out;
 }
-const reviewsOf = (...items: Array<{ user: string; state: string; commitId: string }>) => job("graphloom.github/list-pull-reviews", "describe", { items, page: { complete: true } });
+const reviewsOf = (...items: Array<{ user: string; state: string; commitId: string; authorAssociation?: string }>) => job("graphloom.github/list-pull-reviews", "describe", { items, page: { complete: true } });
 // The repository's labels, with no reviews on the pull request (Describe reads those only for a behind one).
 const labels = (...names: string[]) => [...job("graphloom.github/list-labels", "describe", { items: names.map((name) => ({ name })), page: { complete: true } }), ...reviewsOf()];
 const files = (paths: Array<string | { path: string; previousPath: string }>, complete = true) =>
@@ -206,6 +206,11 @@ describe("Describe from deterministic sources", () => {
     expect(route({ user: "maintainer", state: "APPROVED", commitId: "f".repeat(40) })).toMatchObject({ route: "approve" });
     expect(route({ user: "maintainer", state: "APPROVED", commitId: HEAD }, { user: "maintainer", state: "CHANGES_REQUESTED", commitId: HEAD })).toMatchObject({ route: "approve" });
     expect(route({ user: "someone", state: "APPROVED", commitId: HEAD })).toMatchObject({ route: "approve" });
+    // merge.selfApproval: the maintainer's own pull request counts as approved by another committer's approval of its head.
+    const own = (...items: Array<{ user: string; state: string; commitId: string; authorAssociation?: string }>) => describing([...base, ...reviewsOf(...items)], pull({ ...set, author: "maintainer" }), { ...profile, maintain: { ...profile.maintain, merge: { enabled: true, dryRun: false, blockLabels: [], selfApproval: "committer" } } });
+    expect(own({ user: "wankai", state: "APPROVED", commitId: HEAD, authorAssociation: "MEMBER" })).toMatchObject({ kind: "done", route: "update", reason: expect.stringContaining("by a committer other than its author") });
+    expect(own({ user: "wankai", state: "APPROVED", commitId: HEAD, authorAssociation: "CONTRIBUTOR" })).toMatchObject({ route: "approve" });
+    expect(describing([...base, ...reviewsOf({ user: "wankai", state: "APPROVED", commitId: HEAD, authorAssociation: "MEMBER" })], pull({ ...set, author: "maintainer" }), profile)).toMatchObject({ route: "approve" });
     // A failed read is recorded, nothing is updated and the node goes on.
     expect(describing([...base, ...job("graphloom.github/list-pull-reviews", "describe", undefined, "502")], pull(set), profile)).toMatchObject({ kind: "done", route: "approve", reason: expect.stringContaining("the reviews could not be read") });
   });

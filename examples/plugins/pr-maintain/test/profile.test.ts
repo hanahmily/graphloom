@@ -56,6 +56,9 @@ describe("the profile", () => {
     expect(() => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { summarizer: { harness: "gpt" } } }))).toThrow(/merge.summarizer.harness must be one of/);
     expect(() => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { auto: true } }))).toThrow(/merge.auto is not a field/);
     expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { enabled: true, blockLabels: ["do-not-merge"], summarizer: { harness: "claude-code", model: "haiku" } } })).maintain.merge).toEqual({ enabled: true, dryRun: false, blockLabels: ["do-not-merge"], summarizer: { harness: "claude-code", model: "haiku" } });
+    expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { enabled: true, selfApproval: "committer" } })).maintain.merge).toMatchObject({ selfApproval: "committer" });
+    expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { enabled: true } })).maintain.merge).not.toHaveProperty("selfApproval");
+    expect(() => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { selfApproval: "anyone" } }))).toThrow(/merge.selfApproval must be "committer"/);
     expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" } })).maintain.merge).toBeUndefined();
     const routed = (route: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "m" }, routing: { feature: ["enhancement"], fix: ["bug"] }, route });
     expect(parseMaintainProfile(routed({ enabled: true })).maintain.route).toEqual({ enabled: true, dryRun: false });

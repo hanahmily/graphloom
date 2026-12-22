@@ -903,6 +903,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
 | 0.8.4 (built) | The stage label `gl:review-ready` is renamed `gl:code-review` (executor-github 0.11.1), parallel to `gl:design-review`: the stage whose graph runs next. Nothing had written the old label yet (Route is still dry-run) |
+| 0.9.0 (built) | `merge.selfApproval: "committer"`: another committer's approval of the head counts for the maintainer's own pull request (§14.1); executor-github 0.12.2 returns the reviewer's association |
 | 0.8.15 (built) | Review kit change only (the concise report); behavior unchanged |
 | 0.8.14 (built) | Review kit change only (the report packing); behavior unchanged |
 | 0.8.13 (built) | Review kit change only (the intake profile's `toolchains`); behavior unchanged |
@@ -1057,6 +1058,19 @@ All of these hold on the head the run reads, each recorded in the evidence:
    state; **GraphLoom never submits an approving review**, so an `APPROVED` by the
    maintainer is the person's even though GraphLoom writes with the same account
    (its reviews are `COMMENT`s, `design-pr-review.md`).
+   **`merge.selfApproval: "committer"`** (0.9.0, default off) is the answer for the
+   maintainer's *own* pull request, which he cannot approve: for a pull request whose
+   author is `loop.author`, an `APPROVED` review on the current head by another
+   reviewer whose `author_association` is OWNER, MEMBER or COLLABORATOR counts in the
+   maintainer's place, provided no reviewer's latest decision is `CHANGES_REQUESTED`
+   (a dismissed review decides nothing). It applies wherever the maintainer's approval
+   does: Merge, the update trigger of a behind pull request, the answer to a hold and
+   the loop's selection (`list-pull-reviews` returns `authorAssociation`, and
+   `list-pull-states` `association`, since executor-github 0.12.2). Another
+   author's pull request keeps the maintainer's approval alone, and a pull request
+   so approved skips Route (Describe routes it straight to Merge or Update), so a
+   merge-ready pull request is never held for a missing kind label. Everything else
+   in §14.1 holds. A repository that wants this sets it in its profile.
 3. **CI is green and settled** on the head, by the contract of `design-pr-triage-loop.md`
    §5: every check suite completed, none failing, none awaiting approval or pending.
    The profile's `merge.requiredChecks` (default: whatever GitHub's branch protection

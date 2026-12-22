@@ -67,7 +67,7 @@ export interface MaintainSection {
    * "would merge" without writing; `blockLabels` are labels that stop a merge; `summarizer` is the agent that rewrites the
    * squash commit's message (without it the pull request's own title is used).
    */
-  merge?: { enabled: boolean; dryRun: boolean; blockLabels: string[]; summarizer?: { harness: string; model?: string; effort?: string; timeoutMs?: number } };
+  merge?: { enabled: boolean; dryRun: boolean; blockLabels: string[]; /** `"committer"`: a pull request the maintainer wrote counts as approved when another committer approved its head (0.9.0). */ selfApproval?: "committer"; summarizer?: { harness: string; model?: string; effort?: string; timeoutMs?: number } };
   /**
    * Routing a prepared pull request to the stage that acts next (docs/design-pr-maintain.md §15; it folds in pr-triage),
    * contributor loop only: absent or `enabled` false, the graph never routes. `dryRun` reads and decides and records
@@ -241,12 +241,13 @@ function describing(s: Record<string, unknown>, out: MaintainSection): void {
 function merging(s: Record<string, unknown>, out: MaintainSection): void {
   need(isObject(s.merge), `${where("merge")} must be { "enabled": true, "summarizer": { "harness": "claude-code", "model": "haiku" } }`);
   const m = s.merge as Record<string, unknown>;
-  onlyKeys(m, where("merge"), ["enabled", "dryRun", "blockLabels", "summarizer"]);
+  onlyKeys(m, where("merge"), ["enabled", "dryRun", "blockLabels", "selfApproval", "summarizer"]);
   need(m.enabled === undefined || typeof m.enabled === "boolean", `${where("merge.enabled")} must be true or false (false, the default: a merge-ready pull request is recorded, not merged)`);
   need(m.dryRun === undefined || typeof m.dryRun === "boolean", `${where("merge.dryRun")} must be true or false (true: compose the message and record "would merge", write nothing)`);
   const block = m.blockLabels ?? [];
   need(Array.isArray(block) && block.length <= 20 && block.every(isLabel), `${where("merge.blockLabels")} must list at most 20 label names`);
-  const merge: NonNullable<MaintainSection["merge"]> = { enabled: m.enabled === true, dryRun: m.dryRun === true, blockLabels: [...(block as string[])] };
+  need(m.selfApproval === undefined || m.selfApproval === "committer" || m.selfApproval === "none", `${where("merge.selfApproval")} must be "committer" (a pull request the maintainer wrote counts as approved when another committer approved its head) or "none" (the default: only the maintainer's approval counts)`);
+  const merge: NonNullable<MaintainSection["merge"]> = { enabled: m.enabled === true, dryRun: m.dryRun === true, blockLabels: [...(block as string[])], ...(m.selfApproval === "committer" ? { selfApproval: "committer" as const } : {}) };
   if (m.summarizer !== undefined) {
     need(isObject(m.summarizer), `${where("merge.summarizer")} must be { "harness": "claude-code", "model": "haiku" }`);
     const c = m.summarizer as Record<string, unknown>;

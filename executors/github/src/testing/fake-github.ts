@@ -73,7 +73,7 @@ export interface FakePull {
   /** The head commit's statuses (`GET .../commits/:sha/status`); the combined state is derived (failure/error > pending > success). */
   commitStatuses?: { context: string; state: "success" | "failure" | "error" | "pending" }[];
   /** Each reviewer's latest review, as list-pull-states returns them (GraphQL `latestReviews`). */
-  latestReviews?: { user: string; state: string; commit?: string }[];
+  latestReviews?: { user: string; state: string; commit?: string; association?: string }[];
   /** Commits of the base branch the head lacks (GitHub's compare `behind_by`); 0 when absent. */
   behindBy?: number;
   /**
@@ -154,6 +154,8 @@ export interface FakeCheckRun {
 export interface FakeReview {
   id: number;
   user?: string;
+  /** The reviewer's `author_association` (default CONTRIBUTOR). */
+  association?: string;
   body: string;
   state: "CHANGES_REQUESTED" | "COMMENTED" | "APPROVED";
   commitId: string;
@@ -1055,6 +1057,7 @@ function rawReview(owner: string, repo: string, pull: number, review: FakeReview
     body: review.body,
     state: review.state,
     commit_id: review.commitId,
+    author_association: review.association ?? "CONTRIBUTOR",
     html_url: `https://github.com/${owner}/${repo}/pull/${pull}#pullrequestreview-${review.id}`,
     user: { login: review.user ?? FAKE_VIEWER },
     submitted_at: "2026-09-04T00:00:00Z",
@@ -1224,7 +1227,7 @@ function graphql(
                   return m === undefined ? null : { number: m.number, title: m.title };
                 })(),
                 files: { totalCount: (pullFiles.get(p.number) ?? []).length, nodes: (pullFiles.get(p.number) ?? []).slice(0, 100).map((f) => ({ path: f.filename, changeType: (f.status ?? "modified").toUpperCase() })) },
-                latestReviews: { nodes: (p.latestReviews ?? []).map((r) => ({ state: r.state.toUpperCase(), author: { login: r.user }, commit: { oid: r.commit ?? p.headSha ?? "abc123" } })) },
+                latestReviews: { nodes: (p.latestReviews ?? []).map((r) => ({ state: r.state.toUpperCase(), author: { login: r.user }, ...(r.association !== undefined ? { authorAssociation: r.association } : {}), commit: { oid: r.commit ?? p.headSha ?? "abc123" } })) },
                 commits: { nodes: [{ commit: { checkSuites: { nodes: (p.checkSuites ?? []).map((c) => ({ status: c.status.toUpperCase(), conclusion: c.conclusion === null ? null : c.conclusion.toUpperCase() })) }, statusCheckRollup: rollupOf(p) } }] },
               };
             }),

@@ -3,6 +3,7 @@
 
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
+import { committerApproves } from "../src/contributor.js";
 import { closingLines, COMMIT_MESSAGE_CONTRACT, coAuthorLines, composeCommit, merging, parseCommitText, parseMaintainProfile } from "../src/index.js";
 import type { PullSnapshot } from "../src/evidence.js";
 import { profileSet } from "./fixture.js";
@@ -30,7 +31,7 @@ function job(executorId: string, stageId: string, github: Record<string, unknown
   return out;
 }
 const fresh = (item: Record<string, unknown> = {}) => job("graphloom.github/get-pull", "merge", { item: { state: "open", draft: false, merged: false, head: { sha: HEAD }, mergeableState: "clean", labels: ["bug"], ...item } });
-const reviews = (...items: Array<{ user: string; state: string; commitId: string }>) => job("graphloom.github/list-pull-reviews", "merge", { items, page: { complete: true } });
+const reviews = (...items: Array<{ user: string; state: string; commitId: string; authorAssociation?: string }>) => job("graphloom.github/list-pull-reviews", "merge", { items, page: { complete: true } });
 const approved = reviews({ user: "maintainer", state: "APPROVED", commitId: HEAD });
 const suites = (...items: Array<{ status: string; conclusion: string | null }>) => job("graphloom.github/list-check-suites", "merge", { items, page: { complete: true } });
 const green = suites({ status: "completed", conclusion: "success" }, { status: "completed", conclusion: "skipped" });
@@ -77,6 +78,44 @@ describe("Merge's conditions, read again at Merge time", () => {
     expect(merging(ready, pull(), config({ enabled: false }), undefined, true)).toMatchObject({ kind: "done", outcome: "merge-ready", reason: expect.stringContaining("merge.enabled is false") });
     const ev = [...ready, ...labelled, ...commits];
     expect(merging(ev, pull(), plain, undefined, false)).toMatchObject({ kind: "done", outcome: "merge-ready", reason: expect.stringContaining("github.mergeTokenEnv") });
+  });
+});
+
+describe("merge.selfApproval: a committer's approval of the maintainer's own pull request", () => {
+  const self = config({ enabled: true, selfApproval: "committer" });
+  const mine = pull({ author: "maintainer" });
+  const base = [...labels, ...fresh()];
+  const byCommitter = (over: Partial<{ user: string; state: string; commitId: string; authorAssociation: string }> = {}) => reviews({ user: "wankai", state: "APPROVED", commitId: HEAD, authorAssociation: "MEMBER", ...over });
+  const waiting = (ev: EvidenceRecord[], p = mine, c = self) => merging(ev, p, c, undefined, true);
+
+  it("is off by default: the maintainer's own pull request needs the maintainer's approval, which he cannot give", () => {
+    expect(merging([...base, ...byCommitter(), ...green], mine, on, undefined, true)).toMatchObject({ kind: "done", outcome: "merge-waiting", reason: expect.stringContaining("has not approved") });
+    expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, merge: { enabled: true, selfApproval: "none" } })).maintain.merge).not.toHaveProperty("selfApproval");
+  });
+
+  it("counts a MEMBER's, OWNER's or COLLABORATOR's approval on the current head", () => {
+    for (const authorAssociation of ["MEMBER", "OWNER", "COLLABORATOR"]) {
+      expect(waiting([...base, ...byCommitter({ authorAssociation }), ...green])).not.toMatchObject({ outcome: "merge-waiting" });
+    }
+  });
+
+  it("does not count a contributor's approval, an approval of an older head, a dismissal, or a request for changes", () => {
+    const stops = (ev: EvidenceRecord[]) => expect(waiting([...base, ...ev, ...green])).toMatchObject({ kind: "done", outcome: "merge-waiting", reason: expect.stringContaining("no other committer have") });
+    stops(byCommitter({ authorAssociation: "CONTRIBUTOR" }));
+    stops(byCommitter({ commitId: "f".repeat(40) }));
+    stops(byCommitter({ state: "DISMISSED" }));
+    stops(reviews({ user: "wankai", state: "APPROVED", commitId: HEAD, authorAssociation: "MEMBER" }, { user: "wankai", state: "CHANGES_REQUESTED", commitId: HEAD, authorAssociation: "MEMBER" }));
+    stops(reviews({ user: "wankai", state: "APPROVED", commitId: HEAD, authorAssociation: "MEMBER" }, { user: "other", state: "CHANGES_REQUESTED", commitId: HEAD, authorAssociation: "MEMBER" }));
+  });
+
+  it("never counts the author's own approval, and applies to the maintainer's pull requests only", () => {
+    expect(committerApproves([{ user: "maintainer", state: "APPROVED", commitId: HEAD, authorAssociation: "OWNER" }], "maintainer", HEAD)).toBe(false);
+    expect(waiting([...base, ...byCommitter(), ...green], pull({ author: "contributor" }))).toMatchObject({ outcome: "merge-waiting", reason: expect.stringContaining("has not approved") });
+  });
+
+  it("keeps every other Merge rule: a red or missing check still stops it", () => {
+    expect(waiting([...base, ...byCommitter(), ...suites({ status: "completed", conclusion: "failure" })])).toMatchObject({ outcome: "merge-waiting", reason: expect.stringContaining("did not pass") });
+    expect(waiting([...labels, ...fresh({ mergeableState: "behind" }), ...byCommitter(), ...green])).toMatchObject({ outcome: "merge-waiting", reason: expect.stringContaining("behind") });
   });
 });
 
