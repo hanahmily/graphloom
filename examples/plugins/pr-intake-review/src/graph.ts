@@ -103,6 +103,7 @@ import { incrementalReads } from "./incremental.js";
 import { registryFromEvidence } from "./prior.js";
 import { authorReplies } from "./replies.js";
 import { createInput, publishFlow, publishPlan, type ReviewPlan } from "./publish.js";
+import { loopCandidates } from "./loop.js";
 import { prepareTask } from "./prepare.js";
 import { diagramInputFor } from "./diagramplan.js";
 import { diagramsOf, kindOfPull, outputsOf, validatorById, writtenHtmlProblems } from "./validators.js";
@@ -291,6 +292,7 @@ export function createGraph(): GraphPlugin {
     describe: (config?: unknown) => definitionFor(profileOf(config)),
     advance: advancePullRequest,
     prepareTask,
+    loopCandidates,
   };
 }
 

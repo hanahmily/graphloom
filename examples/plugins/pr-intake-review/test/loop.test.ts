@@ -3,7 +3,7 @@
 
 import { validateLoopReply, type LoopCandidatesInput } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
-import { loopCandidates } from "../src/index.js";
+import { createGraph, loopCandidates } from "../src/index.js";
 import { requestedPull } from "../src/kit/request.js";
 import { parseProfile } from "../src/kit/profile.js";
 import { BANYANDB } from "./support.js";
@@ -19,6 +19,11 @@ function pull(number: number, fields: Record<string, unknown> = {}): Record<stri
 const round1 = (profile: unknown, items: unknown[], complete = true): LoopCandidatesInput => ({ protocol: 1, profile, now: NOW, round: 1, results: [{ id: "pulls", ok: true, output: { github: { items, page: { complete } } } }] });
 
 describe("the intake review loop's selection", () => {
+  it("is registered on the plugin the host loads, which is how a hub loop finds it", () => {
+    expect(createGraph().loopCandidates).toBe(loopCandidates);
+  });
+
+
   it("reads the open pull requests of the profile's project in one read", () => {
     expect(loopCandidates({ protocol: 1, profile: PROFILE, now: NOW, round: 0, results: [] })).toEqual({ reads: [{ id: "pulls", executor: "graphloom.github/list-pull-states", input: { owner: "apache", repo: "skywalking-banyandb", perPage: 100, maxPages: 3 } }] });
   });
