@@ -334,6 +334,7 @@ and when `none_found` is true or `reusable` false):
 | `cites` | The 1-based numbers of the answer's citations that show it: its definition and the code under or around it |
 | `reusedByPullRequest` | True only when the pull request's own added code already calls or imports it, instead of adding its own |
 | `uses` | When true: the head lines the pull request adds that call or import it (`path`, `start`, `end`, `quote`); empty when false |
+| `justification` | When `reusedByPullRequest` is false: why the pull request keeping its own is fine, when the code or the change shows a reason (it behaves differently in a way the answer names, or a comment or the description says why), at most 400 characters; empty when the pull request duplicates it with no reason the answer can show, and empty when it uses the equivalent (0.12.3) |
 
 A reuse claim is verified twice, and holds only when both agree:
 
@@ -623,20 +624,38 @@ The last step of the Answers stage, after the ledger write, computes the open it
 - **Reuse is not an `existing` item.** An equivalent is **reused** when its entry
   in the answer's `equivalents` says `reusedByPullRequest` (whose uses passed the
   deterministic diff check, [§5.4](#54-answers)) and the checker's `check.reuse`
-  judgment of it is `supported`; nothing else counts, and the answer's words never
-  do. An outside citation is set aside only when a reused equivalent lists it in
-  its `cites` and no equivalent that is not reused also lists it; an outside
-  citation that no equivalent lists stays an equivalent the pull request does not
-  use. When every outside citation is set aside, the answer is not an item and is
-  recorded under `noted` as `the pull request already reuses it: <names>`. When
-  some remain (an answer naming several equivalents, only some reused), it is an
-  `existing` item for those that remain: its text names the reused ones and says
-  the item is about the others, and only the remaining citations merge it with
-  other answers. On apache/skywalking-banyandb#1496, Q1 answered that the base's
+  judgment of it is `supported` (without a checker the deterministic check alone
+  stands, as `check.reuse` records); nothing else counts, and the answer's words
+  never do. Since 0.12.3 an `existing` item asks the author about **duplication**
+  only: an outside citation stays open when an equivalent that is not reused and
+  has no `justification` lists it. An equivalent the pull request does not use but
+  whose `justification` gives a reason (it behaves differently, or the change says
+  why) is set aside and recorded under `noted` as `the answer shows a reason the
+  pull request keeps its own: <names>`; a citation that no equivalent lists is
+  related code the answer read, not something to reuse, and raises nothing (an
+  answer recorded before 0.1.9, with no `equivalents`, keeps every outside citation
+  open, and one before 0.12.3, whose equivalents carry no `justification`, counts
+  every equivalent it does not use as a duplicate). When nothing remains the answer
+  is not an item and is recorded under `noted` as `the pull request already reuses
+  it: <names>`; when some remain it is an `existing` item for those, its text naming
+  the reused ones, and only the remaining citations merge it with other answers. On
+  apache/skywalking-banyandb#1496, Q1 answered that the base's
   `setup.PauseDataNodeWatch`, `setup.ResumeDataNodeWatch` and the cluster setup
   helpers already existed and that the new suite calls them, and was still an
   `existing` item, because the gate never asked whether the pull request used the
-  equivalent it found.
+  equivalent it found; on #1555 the answers of Q2, Q4 and Q8 said the pull request
+  reuses and extends the trace machinery and were published as open items because
+  of the citations no equivalent listed.
+- **An answered question is not an item.** Only what needs the author is published
+  on the pull request, in the body or inline: `needs-author`, `partial`, N1's
+  `questionable`/`unnecessary`, a fix's B1 `passes-on-base` (`not-reproduced`) and
+  B2 `design-decision`/`compromise` (`by-design`), and an `existing` duplicate.
+  Every other answered question stays in the report. A B1 reproduction that was
+  **not run** (`finding.outcome` `not-run`, whose answer is always partial or needs
+  the author because of that) is the environment's to settle: it is recorded under
+  `noted`, raises no item, and the review's summary says `Not verified: the bug
+  reproduction was not run (B1)`. The summary also says `Answered in the report: N
+  questions`, so a review with no open item still points at the report.
 
 A missing test is not a round-1 item. Each item has its id (`N1`, `Q<n>`), kinds,
 status, text and, when its place lies inside a hunk at the head, its anchor. The
@@ -895,4 +914,6 @@ and `large-artifacts` exercise the shared report. The intake review's own:
 - **0.11.0:** a leaner Report stage. (1) The diagram job is decided by plugin code (`diagramplan.ts`): a fix draws no data flow, a feature or an unsure kind draws the features that have a path (two stages and a flow), and only a lifecycle with at least two transitions counts as a state machine; when nothing is worth drawing no job is dispatched, and a job that returns no diagram at all is not asked again (the plugin's own drawing stands). (2) The reporter's result is repaired in code before it is validated (review kit `repair.ts`): an overview over six sentences keeps its first four, a change's two sentences are joined into one, a cite's `symbol` hint the patch does not contain is cleared, an item over its bound is cut at a sentence, a feature named by two changes stays with the first, a core file no cite names is left out; before, each of these sent the reporter a correction (every run of #1551 and #1552 had one). What code cannot fix (a cite outside the hunks, no cite for the only core file) still goes back. (3) `areas` is already `[]` outside large mode and costs no work. Review kit: pr-review 1.3.10, pr-maintain 0.8.12, issue-fix 0.37.8.
 - **0.12.0:** A clean round 1 posts one `COMMENT` review too (`Intake review: no open items`, a 3–5 line summary, the report link); `comments.designPassedNote` is ignored. Backticks in the report's prose render as `<code>` in `review.html`. N1's search limit is repaired in code (the first 12 searches kept) so the answers stage does not run twice. The profile gains `toolchains` (the graph declares them; `{ "go": "from:go.mod" }` runs the bug check on the target repository's Go). Kit: profile `toolchains` (pr-review 1.3.11, pr-maintain 0.8.13, issue-fix 0.37.9 vendor it).
 - **0.12.1:** The published report carries its appendix: the pages are sent gzipped when the plain pair does not fit one executor input (executor-github 0.12.1 unpacks them), so `review-appendix.html` is published next to `review.html` and the page's links resolve; a pair that does not fit even packed leaves the appendix out, removes the links to it and says so in the result line. Kit: pr-review 1.3.12, pr-maintain 0.8.14, issue-fix 0.37.10.
+- **0.12.3:** An answered question is not published. The gate asks the author about duplication only: an equivalent the pull request does not use is an item unless the answer gives a `justification` (the new equivalent field, validated: at most 400 characters, empty for a reused one); a citation no equivalent lists is context; a B1 reproduction that was not run is the environment's (noted, not an item, with a `Not verified` line in the summary); the review summary says `Answered in the report: N questions`. Earlier answers keep their recorded behaviour: with no `justification` an unused equivalent is a duplicate. The review kit is unchanged.
 - **0.12.2:** The graph registers its `loopCandidates` hook. 0.11.x and 0.12.x exported it from the package but `createGraph()` did not return it, so a hub loop on this graph stopped at `the plugin has no loopCandidates hook`; a test now reads the hook from the plugin the host loads. No change to the review itself; the review kit is unchanged.
+- **0.12.3:** An answered question is not published. The gate asks the author about duplication only: an equivalent the pull request does not use is an item unless the answer gives a `justification` (the new equivalent field, validated: at most 400 characters, empty for a reused one); a citation no equivalent lists is context; a B1 reproduction that was not run is the environment's (noted, not an item, with a `Not verified` line in the summary); the review summary says `Answered in the report: N questions`. Earlier answers keep their recorded behaviour: with no `justification` an unused equivalent is a duplicate. The review kit is unchanged.

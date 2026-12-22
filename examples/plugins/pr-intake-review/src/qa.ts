@@ -93,7 +93,7 @@ export function reuseText(a: Pick<FinalAnswer, "equivalents" | "check">): string
   const checks = new Map((a.check.reuse ?? []).map((c) => [c.equivalent, c] as const));
   return (a.equivalents ?? [])
     .map((e, i) => {
-      if (!e.reusedByPullRequest) return `\`${oneLine(e.name)}\` (not used by the pull request)`;
+      if (!e.reusedByPullRequest) return `\`${oneLine(e.name)}\` (not used by the pull request${(e.justification ?? "").trim() !== "" ? `; the answer gives a reason: ${short(oneLine(e.justification ?? ""), 160)}` : ""})`;
       const c = checks.get(i + 1);
       const sites = e.uses.map((u) => `\`${u.path}:${u.start === u.end ? u.start : `${u.start}-${u.end}`}\``).join(", ");
       return `\`${oneLine(e.name)}\` (used by the pull request at ${sites}; checker: ${c === undefined ? "not judged" : `${c.verdict}${c.note !== "" ? `: ${short(oneLine(c.note), 120)}` : ""}`})`;

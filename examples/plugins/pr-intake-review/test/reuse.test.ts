@@ -35,9 +35,9 @@ const Q1_CITATIONS = [
 ];
 /** The equivalents the answer names, every outside citation under the one it is about, each reused at the head lines that call it. */
 const Q1_EQUIVALENTS: Equivalent[] = [
-  { name: "setup.PauseDataNodeWatch", cites: [1, 3, 4, 5, 7], reusedByPullRequest: true, uses: [{ path: STREAM, start: 69, end: 72, quote: "Expect(setup.PauseDataNodeWatch(addr)).To(Succeed())" }] },
-  { name: "setup.ResumeDataNodeWatch", cites: [2], reusedByPullRequest: true, uses: [{ path: STREAM, start: 96, end: 96, quote: "Expect(setup.ResumeDataNodeWatch(addr)).To(Succeed())" }] },
-  { name: "setup.DataNodeWithAddrAndDir", cites: [6], reusedByPullRequest: true, uses: [{ path: SUITE, start: 58, end: 58, quote: "addr, _, _, closeFn := setup.DataNodeWithAddrAndDir(config)" }] },
+  { name: "setup.PauseDataNodeWatch", cites: [1, 3, 4, 5, 7], reusedByPullRequest: true, justification: "", uses: [{ path: STREAM, start: 69, end: 72, quote: "Expect(setup.PauseDataNodeWatch(addr)).To(Succeed())" }] },
+  { name: "setup.ResumeDataNodeWatch", cites: [2], reusedByPullRequest: true, justification: "", uses: [{ path: STREAM, start: 96, end: 96, quote: "Expect(setup.ResumeDataNodeWatch(addr)).To(Succeed())" }] },
+  { name: "setup.DataNodeWithAddrAndDir", cites: [6], reusedByPullRequest: true, justification: "", uses: [{ path: SUITE, start: 58, end: 58, quote: "addr, _, _, closeFn := setup.DataNodeWithAddrAndDir(config)" }] },
 ];
 const supported = (n: number) => ({ equivalent: n, verdict: "supported", note: "" });
 
@@ -104,7 +104,7 @@ describe("the gate on an equivalent the pull request already reuses (#1496)", ()
   });
 
   it("stays an item for the equivalents the pull request does not reuse, saying which it reuses", () => {
-    const partly = Q1_EQUIVALENTS.map((e, i) => (i === 2 ? { ...e, reusedByPullRequest: false, uses: [] } : e));
+    const partly = Q1_EQUIVALENTS.map((e, i) => (i === 2 ? { ...e, reusedByPullRequest: false, justification: "", uses: [] } : e));
     const r = gate(qa1496({ equivalents: partly, reuse: [supported(1), supported(2)] }));
     expect(r.issues.map((x) => [x.id, x.kinds])).toEqual([["Q1", ["existing"]]]);
     expect(r.issues[0]!.body).toContain("The pull request already reuses `setup.PauseDataNodeWatch`, `setup.ResumeDataNodeWatch`; this item is about the other equivalents the answer names.");
@@ -123,16 +123,26 @@ describe("the gate on an equivalent the pull request already reuses (#1496)", ()
     expect(unjudged.issues[0]!.body).not.toContain("already reuses");
   });
 
-  it("keeps an outside citation open when an equivalent the pull request does not reuse also lists it, or no equivalent lists it", () => {
-    const shared = [...Q1_EQUIVALENTS, { name: "setup.LiaisonNode", cites: [6], reusedByPullRequest: false, uses: [] }];
+  it("keeps an outside citation open when an equivalent the pull request does not reuse also lists it; one no equivalent lists is related code, not an item", () => {
+    const shared = [...Q1_EQUIVALENTS, { name: "setup.LiaisonNode", cites: [6], reusedByPullRequest: false, justification: "", uses: [] }];
     expect(gate(qa1496({ equivalents: shared })).issues.map((x) => x.id)).toEqual(["Q1"]);
+    // Citation 7 is read by the answer but no equivalent names it: the answer lists every equivalent, so it is context.
     const unlisted = Q1_EQUIVALENTS.map((e, i) => (i === 0 ? { ...e, cites: [1, 3, 4] } : e));
-    expect(gate(qa1496({ equivalents: unlisted })).issues.map((x) => x.id)).toEqual(["Q1"]);
+    expect(gate(qa1496({ equivalents: unlisted })).issues.map((x) => x.id)).toEqual([]);
+  });
+
+  it("sets aside an equivalent the pull request does not use when the answer gives a reason, and keeps one with no reason as an item", () => {
+    const own = (why: string) => [...Q1_EQUIVALENTS.slice(0, 2), { ...Q1_EQUIVALENTS[2]!, reusedByPullRequest: false, justification: why, uses: [] }];
+    const justified = gate(qa1496({ equivalents: own("the pull request counts per group; the base's helper counts per call, and its own comment says so"), reuse: [supported(1), supported(2)] }));
+    expect(justified.issues).toEqual([]);
+    expect(justified.noted?.find((n) => n.id === "Q1")?.note).toContain("the answer shows a reason the pull request keeps its own: `setup.DataNodeWithAddrAndDir`");
+    const unjustified = gate(qa1496({ equivalents: own(""), reuse: [supported(1), supported(2)] }));
+    expect(unjustified.issues.map((x) => [x.id, x.kinds])).toEqual([["Q1", ["existing"]]]);
   });
 
   it("decides from the structured claim alone, never from the answer's words", () => {
     // The recorded answer says "the PR uses them", but no equivalent claims reuse: an item.
-    const unclaimed = Q1_EQUIVALENTS.map((e) => ({ ...e, reusedByPullRequest: false, uses: [] }));
+    const unclaimed = Q1_EQUIVALENTS.map((e) => ({ ...e, reusedByPullRequest: false, justification: "", uses: [] }));
     expect(gate(qa1496({ equivalents: unclaimed, reuse: [] })).issues.map((x) => x.id)).toEqual(["Q1"]);
   });
 });
@@ -159,7 +169,7 @@ const answer = (equivalents: Equivalent[], over: Partial<Answer> = {}): Answer =
   proposal,
   ...over,
 });
-const pause = (uses: Equivalent["uses"], cites = [1]): Equivalent => ({ name: "setup.PauseDataNodeWatch", cites, reusedByPullRequest: true, uses });
+const pause = (uses: Equivalent["uses"], cites = [1]): Equivalent => ({ name: "setup.PauseDataNodeWatch", cites, reusedByPullRequest: true, justification: "", uses });
 const site = (start: number, end = start) => ({ path: STREAM, start, end, quote: "" });
 
 describe("the existing-feature answer's equivalents (design §5.4)", () => {
@@ -194,11 +204,12 @@ describe("the existing-feature answer's equivalents (design §5.4)", () => {
     expect(answerProblems([answer([pause([site(4)], [2])])], CTX).join("\n")).toContain("citation number 2 is not one of the answer's 1 citations");
     expect(answerProblems([answer([], {})], CTX).join("\n")).toContain("list each equivalent the answer names in equivalents");
     expect(answerProblems([answer([pause([site(4)])], { reusable: false })], CTX).join("\n")).toContain("lists no equivalents");
-    expect(answerProblems([answer([{ ...pause([]), reusedByPullRequest: false, uses: [site(4)] }])], CTX).join("\n")).toContain("an equivalent the pull request does not use has no uses");
+    expect(answerProblems([answer([{ ...pause([]), reusedByPullRequest: false, justification: "", uses: [site(4)] }])], CTX).join("\n")).toContain("an equivalent the pull request does not use has no uses");
+    expect(answerProblems([answer([{ ...pause([site(4)]), justification: "it is a copy" }])], CTX).join("\n")).toContain("an equivalent the pull request uses has no justification");
   });
 
   it("leave a reuse claim the checker did not judge unchecked, and read its judgment by the equivalent's number", () => {
-    const a = answer([pause([site(4)]), { name: "setup.ResumeDataNodeWatch", cites: [1], reusedByPullRequest: false, uses: [] }]);
+    const a = answer([pause([site(4)]), { name: "setup.ResumeDataNodeWatch", cites: [1], reusedByPullRequest: false, justification: "", uses: [] }]);
     expect(reuseClaims(a)).toEqual([1]);
     const answers = new Map([["Q1", a]]);
     const verdict = (reuse: unknown[]) => ({ verdicts: [{ question: "Q1", verdict: "supported", note: "", searches: [], principles: [], reuse }] });
@@ -220,7 +231,7 @@ describe("a run whose existing-feature answer names an equivalent the pull reque
     expect(stop?.blocker).toMatch(/^intake review clean at /);
     const feature = qaOf(sim).questions.find((q) => q.type === "existing-feature" && (q.answer as { equivalents?: unknown[] } | undefined)?.equivalents?.length === 1)!;
     const a = feature.answer as unknown as { equivalents: Equivalent[]; check: { reuse: unknown[] } };
-    expect(a.equivalents[0]).toMatchObject({ name: "schedule", reusedByPullRequest: true, uses: [{ path: "banyand/cmd/server/flags.go", start: 16, end: 16 }] });
+    expect(a.equivalents[0]).toMatchObject({ name: "schedule", reusedByPullRequest: true, justification: "", uses: [{ path: "banyand/cmd/server/flags.go", start: 16, end: 16 }] });
     expect(a.check.reuse).toEqual([{ equivalent: 1, verdict: "supported", note: "" }]);
     const r1 = recordedRound1(sim.evidence);
     expect(r1.state === "read" && r1.value.issues).toEqual([]);

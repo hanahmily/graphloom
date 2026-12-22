@@ -323,5 +323,11 @@ export function reviewSummaryLines(i: HtmlInput, checks: { passed: number; total
   if (r.summary.overview !== null) out.push(`**What it does:** ${sentences(flat(r.summary.overview), 2)}`);
   if (r.summary.purpose !== null) out.push(`**Why:** ${clip(flat(r.summary.purpose.text), 300)}${r.summary.purpose.source === "inferred" ? " (inferred from the change)" : ""}`);
   out.push(`**Size:** ${r.files.length} file${r.files.length === 1 ? "" : "s"}, +${added} −${deleted}; GitHub checks ${checks.total === 0 ? "none" : `${checks.passed}/${checks.total} passed`}.`);
+  // What the report answered that asks nothing of the author, and what was not verified here (design §round-1 gate): the review lists only what needs the author.
+  const asked = (i.qa?.questions ?? []).filter((q) => q.type !== "necessity" && q.answer !== undefined);
+  const answered = asked.filter((q) => q.answer?.status === "answered").length;
+  if (answered > 0) out.push(`**Answered in the report:** ${answered} question${answered === 1 ? "" : "s"}.`);
+  const notRun = asked.filter((q) => findingOf(q)?.outcome === "not-run").map((q) => q.id);
+  if (notRun.length > 0) out.push(`**Not verified:** the bug reproduction was not run (${notRun.join(", ")}); that is the environment's to settle, and the report has what was tried.`);
   return out;
 }

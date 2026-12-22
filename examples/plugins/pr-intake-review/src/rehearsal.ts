@@ -739,7 +739,7 @@ const RETENTION_PULL: Pull = {
               { path: "pkg/timestamp/duration.go", tree: "base", start: 30, end: 42, quote: "func ParseDuration" },
               { path: "banyand/measure/flusher.go", tree: "base", start: 52, end: 52, quote: "timestamp.ParseDuration" },
             ],
-            equivalents: [{ name: "timestamp.ParseDuration", cites: [1, 2], reusedByPullRequest: false, uses: [] }],
+            equivalents: [{ name: "timestamp.ParseDuration", cites: [1, 2], reusedByPullRequest: false, justification: "", uses: [] }],
             searches: [{ pattern: "func .*\\(.*string.*\\).*int.*error", tree: "base", paths: [], ignoreCase: false, hits: 3 }],
           }
         : dflt,
@@ -823,7 +823,7 @@ const JITTER_PULL: Pull = {
       reusable: true,
       status: "answered",
       citations: [{ path: "vendor/github.com/foo/jitter/jitter.go", tree: "base", start: 12, end: 18, quote: "func Jitter" }],
-      equivalents: [{ name: "jitter.Jitter", cites: [1], reusedByPullRequest: false, uses: [] }],
+      equivalents: [{ name: "jitter.Jitter", cites: [1], reusedByPullRequest: false, justification: "", uses: [] }],
       searches: [{ pattern: "func Jitter", tree: "base", paths: [], ignoreCase: false, hits: 1 }],
       question: q.id,
     }),
@@ -1067,7 +1067,7 @@ const REUSE_DESIGN: QaSpec = {
           status: "answered",
           citations: [{ path: "banyand/cmd/server/schedule.go", tree: "base", start: 9, end: 14, quote: "func schedule(spec string) {" }],
           searches: [{ pattern: "func schedule", tree: "base", paths: [], ignoreCase: false, hits: 1 }],
-          equivalents: [{ name: "schedule", cites: [1], reusedByPullRequest: true, uses: [{ path: "banyand/cmd/server/flags.go", start: 16, end: 16, quote: 'schedule("0 3 * * *")' }] }],
+          equivalents: [{ name: "schedule", cites: [1], reusedByPullRequest: true, justification: "", uses: [{ path: "banyand/cmd/server/flags.go", start: 16, end: 16, quote: 'schedule("0 3 * * *")' }] }],
         }
       : dflt,
 };
