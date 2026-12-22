@@ -11,6 +11,7 @@ import { prose } from "./prose.js";
 import type { HtmlInput, ReportDoc } from "./html.js";
 import type { Example, ReadFirst } from "./kit/concise.js";
 import { clip, esc } from "./kit/escape.js";
+import { clipSentences, clipWords, LIMITS, type Limits } from "./budget.js";
 import { effectiveConclusion, NECESSITY_ID } from "./necessity.js";
 import { OPEN_ITEMS_LABEL, ROUND1_LABEL, type Round1Issue, type Round1Kind } from "./round1.js";
 import { BUG_TYPE, DECISION_TYPE } from "./questions.js";
@@ -121,30 +122,31 @@ export const sentences = (text: string, n: number): string => {
 };
 
 /** The line naming the pull request this one is stacked on, so a reader knows what is inherited. */
-function stackHtml(r: ReportDoc): string {
+function stackHtml(r: ReportDoc, lim: Limits): string {
   const st = r.stack;
   if (st === undefined) return "";
-  return `<p class="stack"><strong>Stacked on #${st.number}.</strong> <span class="muted">${esc(clip(st.title, 100))}: ${st.inherited} commit${st.inherited === 1 ? "" : "s"} are inherited, ${st.own} new in this pull request; the inherited changes are folded below.</span></p>`;
+  const title = lim.stack === 0 ? "" : `${esc(clipWords(st.title, lim.stack))}: `;
+  return `<p class="stack"><strong>Stacked on #${st.number}.</strong> <span class="muted">${title}${st.inherited} inherited commit${st.inherited === 1 ? "" : "s"}, ${st.own} new; the inherited changes are folded.</span></p>`;
 }
 
-/** The one concrete example: a failing input or sample request and what it gives before and now, quoted from the change. */
-function exampleHtml(e: Example | undefined, i: HtmlInput): string {
-  void i;
+/** The one concrete example, in plain words: what a user does and what they get, before and now; the quoted evidence is folded. */
+function exampleHtml(e: Example | undefined, lim: Limits): string {
   if (e === undefined || e.kind === "none") return "";
   const label = e.kind === "fix" ? "Before and after" : "Example";
-  const cell = (name: string, text: string): string => (text === "" ? "" : `<div class="exc"><small>${name}</small><pre>${esc(text)}</pre></div>`);
-  return `<div class="exm"><strong>${label}.</strong> ${esc(e.label)}<div class="exg">${cell("Input", e.input)}${cell("Before", e.before)}${cell(e.kind === "fix" ? "After" : "Returns", e.after)}</div></div>`;
+  if (lim.example === 0 || !e.request || !e.result) return `<p class="exm"><strong>${label}.</strong> ${esc(clipWords(e.label, 14))}</p>`;
+  const row = (name: string, text: string): string => (text === "" ? "" : `<div class="exc"><small>${name}</small><p>${esc(clipWords(text, lim.example))}</p></div>`);
+  const evidence = `<details class="also"><summary>from the code</summary><pre>${esc([`input: ${e.input}`, ...(e.before !== "" ? [`before: ${e.before}`] : []), `after: ${e.after}`].join("\n"))}</pre><div class="muted">${esc(`${e.cite.path}:${e.cite.start}${e.cite.end > e.cite.start ? `-${e.cite.end}` : ""}`)}</div></details>`;
+  return `<div class="exm"><strong>${label}.</strong> ${esc(clipWords(e.label, 14))}<div class="exg">${row("You do", e.request)}${row("Before", e.beforeResult)}${row(e.kind === "fix" ? "Now" : "You get", e.result)}</div>${evidence}</div>`;
 }
 
 /** The files to read first, one line each. */
-function readFirstHtml(list: readonly ReadFirst[] | undefined, i: HtmlInput): string {
+function readFirstHtml(list: readonly ReadFirst[] | undefined, lim: Limits): string {
   if (list === undefined || list.length === 0) return "";
-  void i;
-  return `<div class="rf"><strong>Read these first.</strong><ol>${list.map((x) => `<li><code>${esc(x.path)}</code> <span class="muted">${esc(x.why)}</span></li>`).join("")}</ol></div>`;
+  return `<div class="rf"><strong>Read these first.</strong><ol>${list.map((x) => `<li><code>${esc(x.path)}</code> ${lim.readFirst === 0 ? "" : `<span class="muted">${esc(clipWords(x.why, lim.readFirst))}</span>`}</li>`).join("")}</ol></div>`;
 }
 
 /** The summary box: the kind, what the change does and why in a few sentences, the verdicts, the open-item count and the size. */
-export function summarySection(i: HtmlInput, open: readonly Round1Issue[] | undefined, files: number, added: number, deleted: number, checks: { passed: number; failed: number; pending: number; total: number }): string {
+export function summarySection(i: HtmlInput, open: readonly Round1Issue[] | undefined, files: number, added: number, deleted: number, checks: { passed: number; failed: number; pending: number; total: number }, lim: Limits = LIMITS[0]!): string {
   const r = i.report;
   const kind = i.qa?.kind;
   const kindTile = kind === undefined ? "" : `<span class="tile grey vt" title="${esc(i.qa?.kindWhy ?? "")}"><small>Kind</small><strong>${esc(KIND_NAMES[kind] ?? kind)}</strong></span>`;
@@ -162,11 +164,11 @@ export function summarySection(i: HtmlInput, open: readonly Round1Issue[] | unde
   return [
     `<section class="vis sum" id="summary"><h2>Summary</h2>`,
     `<div class="tiles">${kindTile}${verdicts(i).map(tile).join("")}${openTile}${size}</div>`,
-    overview === null ? "" : `<p class="what"><strong>What it does.</strong> ${prose(overview)}</p>`,
-    stackHtml(r),
-    exampleHtml(r.summary.example, i),
-    readFirstHtml(r.readFirst, i),
-    purpose === null ? "" : `<p class="why"><strong>Why.</strong> ${prose(clip(purpose.text, 400))}${purpose.source === "stated" ? ` <span class="muted">(stated by the author)</span>` : ` <span class="muted">(inferred from the change)</span>`}</p>`,
+    overview === null ? "" : `<p class="what"><strong>What it does.</strong> ${prose(clipSentences(overview, lim.overview))}</p>`,
+    purpose === null ? "" : `<p class="why"><strong>Why.</strong> ${prose(clipWords(purpose.text, lim.purpose))}${purpose.source === "stated" ? ` <span class="muted">(stated by the author)</span>` : ` <span class="muted">(inferred from the change)</span>`}</p>`,
+    stackHtml(r, lim),
+    exampleHtml(r.summary.example, lim),
+    readFirstHtml(r.readFirst, lim),
     `</section>`,
   ].join("");
 }
@@ -269,12 +271,15 @@ const KIND_ASK: Record<Round1Kind, string> = {
 };
 
 /** The open items for the author, each with its question, its answer and its evidence; or the sentence that there is none. */
-export function openItemsSection(i: HtmlInput, open: readonly Round1Issue[] | undefined, l: SummaryLinks): string {
+export function openItemsSection(i: HtmlInput, open: readonly Round1Issue[] | undefined, l: SummaryLinks, lim: Limits = LIMITS[0]!): string {
   const head = `<section class="vis" id="open-items"><h2>Open items for the author${open !== undefined ? ` <span class="count ${open.length > 0 ? "bad" : "ok"}">${open.length}</span>` : ""}</h2>`;
   if (open === undefined) return `${head}<p class="muted">The questions are answered after the report.</p></section>`;
   if (open.length === 0) return `${head}<p class="allclear">${badge("ok", "Nothing open")} The intake review found nothing the author has to settle.</p></section>`;
   const r = i.report;
-  const cards = open.map((it) => {
+  // The words of the answers above the fold are shared by the items listed (the budget of the page); the rest is folded.
+  const shown = open.slice(0, lim.openItems);
+  const perItem = shown.length === 0 ? 0 : Math.floor(lim.openAnswers / shown.length);
+  const card = (it: Round1Issue, above: boolean): string => {
     const q = i.qa?.questions.find((x) => x.id === it.id);
     const isN1 = it.id === NECESSITY_ID;
     const name = q !== undefined ? questionName(r, q) : isN1 ? "Is this change needed?" : it.id;
@@ -284,19 +289,20 @@ export function openItemsSection(i: HtmlInput, open: readonly Round1Issue[] | un
     const finding = findingOf(q);
     const nec = isN1 ? i.necessity?.final.necessity : undefined;
     const answer = isN1 ? (nec?.rationale ?? "") : (q?.answer?.answer ?? "");
-    const more = answer.length > 700;
+    const brief = above && perItem >= 8 ? clipSentences(answer, perItem) : "";
     return [
-      `<details class="item" open><summary><span class="ititle">${esc(name)}</span> ${badge(it.status === "needs author" ? "bad" : "warn", title)}</summary><div class="body">`,
-      `<p class="ask"><strong>Asked of the author:</strong> ${esc(ask)}</p>`,
-      answer === "" ? "" : `<p class="k">What the review found</p><p>${prose(clip(answer, 700))}</p>`,
-      more ? `<details class="fold"><summary>Full answer</summary><p>${esc(answer)}</p></details>` : "",
+      `<details class="item"${above ? " open" : ""}><summary><span class="ititle">${esc(name)}</span> ${badge(it.status === "needs author" ? "bad" : "warn", title)}</summary>${brief === "" ? "" : `<p class="found">${prose(brief)}</p>`}<div class="body">`,
+      `<details class="fold"><summary>What was asked of the author</summary><p class="ask">${esc(ask)}</p></details>`,
+      answer === "" ? "" : `<details class="fold"><summary>What the review found</summary><p>${prose(clip(answer, 2000))}</p></details>`,
       finding !== undefined && q !== undefined ? findingHtml(finding, q.type) : "",
       isN1 ? "" : citations(q, l),
       `<p class="muted"><a href="${esc(l.appendix)}#q-${esc(it.id)}">Full question and answer</a></p>`,
       `</div></details>`,
     ].join("");
-  });
-  return `${head}${cards.join("")}</section>`;
+  };
+  const rest = open.slice(lim.openItems);
+  return `${head}${shown.map((it) => card(it, true)).join("")}${rest.length === 0 ? "" : `<details class="fold"><summary>${rest.length} more open item${rest.length === 1 ? "" : "s"}</summary>${rest.map((it) => card(it, false)).join("")}</details>`}</section>`;
+
 }
 
 // ---- questions and answers ----
@@ -315,7 +321,9 @@ export function qaTableSection(i: HtmlInput, l: SummaryLinks): string {
     const text = isN1 ? (i.necessity?.final.necessity?.rationale ?? "") : (q.answer?.answer ?? "");
     return `<tr><td class="qn">${esc(questionName(r, q))}</td><td>${badge(status.tone, status.value)}</td><td class="qa-a">${prose(clip(sentences(text, 2), 220))}${f !== undefined && q.type === BUG_TYPE && f.command !== "" ? ` <span class="muted">Ran <code>${esc(clip(f.command, 80))}</code></span>` : ""}</td><td><a href="${esc(l.appendix)}#q-${esc(q.id)}">details</a></td></tr>`;
   });
-  return `${head}<table class="qat"><thead><tr><th>Question</th><th>Result</th><th>Answer in brief</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table></section>`;
+  // Folded: the table is reference, the open items above it are what a reader acts on (the visible budget, design §6.12).
+  const settled = qa.questions.filter((q) => (q.answer?.status ?? "unanswered") === "answered").length;
+  return `<section class="vis" id="questions"><details class="vis-fold"><summary><h2>Questions and answers</h2> <span class="muted">${qa.questions.length} questions, ${settled} answered (click to open)</span></summary><table class="qat"><thead><tr><th>Question</th><th>Result</th><th>Answer in brief</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table></details></section>`;
 }
 
 export const SUMMARY_CSS = `

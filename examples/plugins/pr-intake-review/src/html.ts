@@ -32,6 +32,7 @@ import { searchWhere, type MeasuredSearch } from "./kit/searches.js";
 import type { Example, ReadFirst } from "./kit/concise.js";
 import type { StackInfo } from "./kit/stack.js";
 import { findingHtml, type Finding } from "./summary.js";
+import { LIMITS as PAGE_LIMITS, VISIBLE_WORDS_BUDGET, visibleWords } from "./budget.js";
 import { htmlOpenItems, VISUAL_CSS, visualHeader, visualSections, type VisualLinks } from "./visual.js";
 
 // ---- the documents it renders ----
@@ -643,7 +644,13 @@ export function renderReviewHtml(i: HtmlInput): string {
   const r = i.report;
   const g = githubOf(r);
   const l = visualLinks(r, g);
-  return page(i, g, "", visualSections(i, l), visualHeader(r, l));
+  // The lightest level of limits whose page fits the visible budget (budget.ts); the tightest is the last resort.
+  let html = "";
+  for (const lim of PAGE_LIMITS) {
+    html = page(i, g, "", visualSections(i, l, lim), visualHeader(r, l));
+    if (visibleWords(html) <= VISIBLE_WORDS_BUDGET) break;
+  }
+  return html;
 }
 
 /** The whole `review-appendix.html` (design §6.11): everything `review.html` shows as a picture, in text, and the rest. */

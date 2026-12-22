@@ -18,6 +18,7 @@ import { effectiveConclusion, NECESSITY_ID, necessityJson } from "./necessity.js
 import { itemIds, OPEN_ITEMS_LABEL, openItems, type Round1Issue } from "./round1.js";
 import { hotspots, hotspotText, SCOPE_KINDS, SCOPE_TITLES, type ScopeKind } from "./kit/scope.js";
 import { squarify } from "./kit/treemap.js";
+import { clipWords, LIMITS, type Limits } from "./budget.js";
 import { bugCheckSection, openItemsSection, qaTableSection, summarySection, SUMMARY_CSS } from "./summary.js";
 
 /** The places the page links to: the pull request, its commits, and the other file of the report. */
@@ -166,7 +167,7 @@ function excerptHtml(e: Excerpt, l: VisualLinks): string {
 }
 
 /** A change's card (design §6.11): id and title, its one sentence, its diagram, core files, the files synced along, and the cited code. */
-function changeCard(r: ReportDoc, c: ChangeCard, n: number, l: VisualLinks): string {
+function changeCard(r: ReportDoc, c: ChangeCard, n: number, l: VisualLinks, lim: Limits): string {
   const cites = r.briefing.whatsNew[n]?.cites ?? [];
   const feature = c.feature === "" ? undefined : r.briefing.features.find((f) => f.id === c.feature);
   const fileCite = (path: string, lines: boolean): { path: string; side: "head" | "base"; start: number; end: number } => {
@@ -193,8 +194,8 @@ function changeCard(r: ReportDoc, c: ChangeCard, n: number, l: VisualLinks): str
   const capability = r.briefing.whatsNew[n]?.text ?? "";
   const inner = [capability === "" ? "" : `<p class="co">${prose(clip(capability, 600))}</p>`, `<div class="chips">${core}</div>`, extraCites.length === 0 ? "" : `<div class="chips cl">${extraCites.map((x) => `<span class="corechip sm" title="cited by this change">${l.cite(x)}</span>`).join("")}</div>`, also, code].join("");
   return [
-    `<div class="chg" id="${esc(c.id)}"><div class="ch"><span class="rid">${esc(c.id)}</span> <span class="ct" title="${esc(c.title)}">${esc(clip(c.title, 120))}</span></div>`,
-    `<p class="co">${prose(clip(c.overview, 160))}</p>`,
+    `<div class="chg" id="${esc(c.id)}"><div class="ch"><span class="rid">${esc(c.id)}</span> <span class="ct" title="${esc(c.title)}">${esc(clipWords(c.title, lim.title))}</span></div>`,
+    lim.card === 0 ? "" : `<p class="co" title="${esc(c.overview)}">${prose(clipWords(c.overview, lim.card))}</p>`,
     `<details class="also"><summary>details, files and cited code</summary>${inner}</details>`,
     `</div>`,
   ].join("");
@@ -205,14 +206,14 @@ function changeCard(r: ReportDoc, c: ChangeCard, n: number, l: VisualLinks): str
  * the feature it names. A feature no change names keeps its diagram after the cards; a report with no card (the claim
  * check left no change, or one written before 0.25) shows the diagrams alone, under the old heading.
  */
-function flowsSection(r: ReportDoc, l: VisualLinks): string {
+function flowsSection(r: ReportDoc, l: VisualLinks, lim: Limits): string {
   const cards = r.cards ?? [];
   if (cards.length === 0) return `<section class="vis" id="changes"><h2>What changed</h2>${tile("grey", "no change card", "the claim check left no high-level change")}</section>`;
   const inherited = (n: number): boolean => r.briefing.whatsNew[n]?.inherited === true;
   const own = cards.map((c, n) => ({ c, n })).filter(({ n }) => !inherited(n));
   const old = cards.map((c, n) => ({ c, n })).filter(({ n }) => inherited(n));
   const from = r.stack === undefined ? "the base" : `#${r.stack.number}`;
-  return `<section class="vis" id="changes"><h2>What changed</h2>${own.map(({ c, n }) => changeCard(r, c, n, l)).join("")}${old.length === 0 ? "" : `<details class="also"><summary>carried from ${esc(from)} (${old.length})</summary>${old.map(({ c, n }) => changeCard(r, c, n, l)).join("")}</details>`}</section>`;
+  return `<section class="vis" id="changes"><h2>What changed</h2>${own.map(({ c, n }) => changeCard(r, c, n, l, lim)).join("")}${old.length === 0 ? "" : `<details class="also"><summary>carried from ${esc(from)} (${old.length})</summary>${old.map(({ c, n }) => changeCard(r, c, n, l, lim)).join("")}</details>`}</section>`;
 }
 
 /** The data-flow diagrams, right under the summary: one for each feature that has a data path. */
@@ -316,7 +317,7 @@ const MAP_H = 400;
 const CHAR_W = 6.4;
 
 /** The three riskiest spots, each a file and a reason of at most 140 characters; the full map stays folded below. */
-function topSpots(areas: readonly RiskArea[], check: ReportDoc["briefing"]["check"], l: VisualLinks): string {
+function topSpots(areas: readonly RiskArea[], check: ReportDoc["briefing"]["check"], l: VisualLinks, lim: Limits): string {
   const spots: Array<{ kind: RiskKind; text: string; cite: AreaReason["cites"][number] }> = [];
   for (const k of RISK_KINDS) {
     for (const a of areas) for (const x of areaReasons(a, check)) if (x.kind === k && k !== "none") spots.push({ kind: k, text: x.text, cite: x.cites[0]! });
@@ -324,10 +325,10 @@ function topSpots(areas: readonly RiskArea[], check: ReportDoc["briefing"]["chec
   const seen = new Set<string>();
   const top = spots.filter((x) => (seen.has(`${x.cite.path}|${x.text}`) ? false : (seen.add(`${x.cite.path}|${x.text}`), true))).slice(0, 3);
   if (top.length === 0) return "";
-  return `<h2>Where to look first</h2><ol class="spots">${top.map((x) => `<li><span class="rk ${x.kind}">${esc(RISK_NAMES[x.kind])}</span> ${l.cite(x.cite)} <span class="muted">${esc(clip(x.text, 140))}</span></li>`).join("")}</ol>`;
+  return `<h2>Where to look first</h2><ol class="spots">${top.map((x) => `<li><span class="rk ${x.kind}">${esc(RISK_NAMES[x.kind])}</span> ${l.cite(x.cite)} ${lim.spot === 0 ? "" : `<span class="muted" title="${esc(x.text)}">${esc(clipWords(x.text, lim.spot))}</span>`}</li>`).join("")}</ol>`;
 }
 
-function riskSection(r: ReportDoc, l: VisualLinks): string {
+function riskSection(r: ReportDoc, l: VisualLinks, lim: Limits): string {
   const areas = riskAreas(r);
   if (areas.length === 0) return `<section class="vis" id="risk"><h2>Risk by area</h2>${tile("grey", "no changed lines", "no area has changed lines")}</section>`;
   const rects = squarify(areas.map((a) => ({ id: a.id, value: a.lines })), 0, 0, MAP_W, MAP_H);
@@ -373,7 +374,7 @@ function riskSection(r: ReportDoc, l: VisualLinks): string {
   const legend = RISK_KINDS.map((k) => `<span class="key"><span class="sw" style="background:${RISK_FILL[k]}"></span>${esc(RISK_NAMES[k])} ${counts.get(k) ?? 0}</span>`).join("");
   const hot = `<span class="key"><span class="sw dot"></span>hotspot function</span>`;
   const cards = RISK_KINDS.flatMap((k) => areas.filter((a) => kinds.get(a.id) === k && k !== "none")).map((a) => areaCard(a, kinds.get(a.id)!, areaReasons(a, r.briefing.check), l));
-  const top = topSpots(areas, r.briefing.check, l);
+  const top = topSpots(areas, r.briefing.check, l, lim);
   return `<section class="vis" id="risk">${top}<details class="vis-fold"><summary><h2>Risk by area</h2> <span class="muted">what each part of the change puts at risk (click to open)</span></summary><div class="scroll">${svg}</div><div class="legend">${legend}${hot}</div>${cards.length > 0 ? `<div class="rcards">${cards.join("")}</div>` : ""}</details></section>`;
 }
 
@@ -438,19 +439,19 @@ function questionsSection(i: HtmlInput, l: VisualLinks): string {
 }
 
 /** The sections of `review.html` after the header strip, in order: summary, open items, what changed, risk by area, questions and answers. */
-export function visualSections(i: HtmlInput, l: VisualLinks): string[] {
+export function visualSections(i: HtmlInput, l: VisualLinks, lim: Limits = LIMITS[0]!): string[] {
   const r = i.report;
   const added = r.files.reduce((a, f) => a + f.additions, 0);
   const deleted = r.files.reduce((a, f) => a + f.deletions, 0);
   const c = checkCounts(r.checks);
   const open = htmlOpenItems(i);
   return [
-    summarySection(i, open, r.files.length, added, deleted, { ...c, total: r.checks.length }),
+    summarySection(i, open, r.files.length, added, deleted, { ...c, total: r.checks.length }, lim),
     diagramsSection(r),
-    openItemsSection(i, open, l),
+    openItemsSection(i, open, l, lim),
     bugCheckSection(i, l, open),
-    flowsSection(r, l),
-    riskSection(r, l),
+    flowsSection(r, l, lim),
+    riskSection(r, l, lim),
     qaTableSection(i, l),
   ].filter((x) => x !== "");
 }

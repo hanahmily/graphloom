@@ -14,7 +14,14 @@ import { CITE_SCHEMA, citeProblem, findFile, type Cite } from "./cites.js";
 import type { PullFile } from "./snapshot.js";
 
 /** The words of the summary text (the purpose and the overview together). */
-export const MAX_SUMMARY_WORDS = 120;
+export const MAX_SUMMARY_WORDS = 100;
+/** The visible words of the whole first page (`review.html` outside every fold, diagram and header), enforced by the page writer. */
+export const VISIBLE_WORDS_BUDGET = 600;
+/** The words of the example's plain-language request and results. */
+export const MAX_EXAMPLE_PLAIN_WORDS = 30;
+/** The words of a change card's one line, of a risk spot, of an open item's visible answer. */
+export const MAX_CARD_WORDS = 24;
+export const MAX_SPOT_WORDS = 16;
 export const MAX_EXAMPLE_LABEL_CHARS = 80;
 export const MAX_EXAMPLE_INPUT_CHARS = 400;
 export const MAX_EXAMPLE_OUTPUT_CHARS = 300;
@@ -28,6 +35,10 @@ export const TOP_RISK_SPOTS = 3;
 /** Every budget of the first page, by section, as the page and the validators read them. */
 export const SECTION_BUDGETS = {
   summaryWords: MAX_SUMMARY_WORDS,
+  visibleWords: VISIBLE_WORDS_BUDGET,
+  examplePlainWords: MAX_EXAMPLE_PLAIN_WORDS,
+  cardWords: MAX_CARD_WORDS,
+  spotWords: MAX_SPOT_WORDS,
   exampleLabel: MAX_EXAMPLE_LABEL_CHARS,
   exampleInput: MAX_EXAMPLE_INPUT_CHARS,
   exampleOutput: MAX_EXAMPLE_OUTPUT_CHARS,
@@ -41,7 +52,9 @@ export const EXAMPLE_KINDS = ["none", "fix", "feature"] as const;
 export type ExampleKind = (typeof EXAMPLE_KINDS)[number];
 
 /**
- * One before/after example of the change, quoted from the diff. A fix: `input` is the failing input (a test's case, a command, a
+ * One before/after example of the change. It is told twice. In plain words, shown on the first page: `request` (what a user
+ * sends or does), `beforeResult` (a fix: what happened before) and `result` (what happens now, or what a feature returns or
+ * streams). And as evidence, quoted from the diff, shown folded: A fix: `input` is the failing input (a test's case, a command, a
  * query), `before` what the old code did with it (the old expectation or output), `after` what the new code does. A feature:
  * `input` is a sample request, `before` is empty, `after` what it now returns or streams. `cite` holds `input` and `after`
  * (head side); `beforeCite` holds `before` (base or head side). `none` when the pull request shows no such example (a
@@ -50,6 +63,9 @@ export type ExampleKind = (typeof EXAMPLE_KINDS)[number];
 export interface Example {
   kind: ExampleKind;
   label: string;
+  request: string;
+  beforeResult: string;
+  result: string;
   input: string;
   before: string;
   after: string;
@@ -64,16 +80,19 @@ export interface ReadFirst {
 }
 
 export const emptyCite = (): Cite => ({ path: "", side: "head", start: 0, end: 0, symbol: "" });
-export const emptyExample = (): Example => ({ kind: "none", label: "", input: "", before: "", after: "", cite: emptyCite(), beforeCite: emptyCite() });
+export const emptyExample = (): Example => ({ kind: "none", label: "", request: "", beforeResult: "", result: "", input: "", before: "", after: "", cite: emptyCite(), beforeCite: emptyCite() });
 
 const text = { type: "string" };
 const strict = (required: string[], properties: Record<string, unknown>): Record<string, unknown> => ({ type: "object", additionalProperties: false, required, properties });
 
 /** The properties the concise report adds to `change-report-v1`. */
 export const CONCISE_PROPERTIES: Record<string, unknown> = {
-  example: strict(["kind", "label", "input", "before", "after", "cite", "beforeCite"], {
+  example: strict(["kind", "label", "request", "beforeResult", "result", "input", "before", "after", "cite", "beforeCite"], {
     kind: { type: "string", enum: [...EXAMPLE_KINDS] },
     label: text,
+    request: text,
+    beforeResult: text,
+    result: text,
     input: text,
     before: text,
     after: text,
@@ -103,10 +122,40 @@ export function citedText(c: Cite, files: readonly PullFile[]): string | undefin
 /** Whether `quote` is in `haystack`, with whitespace of any kind alike (a quote may join lines the diff breaks). */
 export const quoted = (quote: string, haystack: string): boolean => collapse(haystack).includes(collapse(quote));
 
-/** Why a summary's words are too many, or undefined. */
+/** Product and protocol names that are written with inner capitals and are not code identifiers. */
+const PLAIN_NAMES = /\b(gRPC|GitHub|BanyanDB|SkyWalking|OpenTelemetry|JavaScript|TypeScript|PostgreSQL|MySQL|NoSQL|iOS|macOS|YAML|JSON)\b/g;
+
+/**
+ * What in a text reads as code rather than plain words: backticks, calls, camel-case or snake-case names, dotted names, paths and
+ * routes, URLs, operators and brackets. Undefined when the text is plain.
+ */
+export function identifierIn(text: string): string | undefined {
+  const t = text.replace(PLAIN_NAMES, "").replace(/\b(e\.g|i\.e|etc|vs)\./gi, "");
+  const found =
+    t.match(/`[^`]*`/) ??
+    t.match(/\b\w+\(/) ??
+    t.match(/\b[a-z]+[A-Z]\w*/) ??
+    t.match(/\b[A-Z][a-z0-9]+[A-Z]\w*/) ??
+    t.match(/\b[A-Za-z0-9]+_[A-Za-z0-9_]+/) ??
+    t.match(/\b[A-Za-z]\w*\.[A-Za-z]\w*/) ??
+    t.match(/https?:\/\/\S+/) ??
+    t.match(/(?:^|\s)\/[\w.-]+(?:\/[\w.-]+)*/) ??
+    t.match(/\b[\w.-]+\/[\w.-]+\/[\w.-]+/) ??
+    t.match(/->|=>|::|[=<>{}\[\]|]/);
+  return found?.[0].trim();
+}
+
+/** Why a text for a reader is not in plain words, or undefined. */
+export const plainProblem = (what: string, text: string): string | undefined => {
+  const id = identifierIn(text);
+  return id === undefined ? undefined : `${what} has a code identifier, ${JSON.stringify(id.slice(0, 40))}: say it in plain words, as a user would (what they do, what they see), never a name from the code`;
+};
+
+/** Why a summary's words are too many or not plain, or undefined. */
 export function summaryWordProblem(purpose: string | undefined, overview: string | undefined): string | undefined {
   const words = wordCount(purpose ?? "") + wordCount(overview ?? "");
-  return words > MAX_SUMMARY_WORDS ? `the summary text (purpose and overview together) is ${words} words, more than ${MAX_SUMMARY_WORDS}: say what the change does for a user in plain words, with fewer identifiers` : undefined;
+  if (words > MAX_SUMMARY_WORDS) return `the summary text (purpose and overview together) is ${words} words, more than ${MAX_SUMMARY_WORDS}: say what the change does for a user in plain words, with fewer identifiers`;
+  return plainProblem("the summary text (the purpose or the overview)", `${purpose ?? ""}\n${overview ?? ""}`);
 }
 
 /** What is wrong with the example: bounds, a kind that needs a part, and each quote against the lines it cites. */
@@ -118,11 +167,21 @@ export function exampleProblems(e: Example, files: readonly PullFile[], problems
   }
   const fields: Array<[string, string, number]> = [["label", e.label, MAX_EXAMPLE_LABEL_CHARS], ["input", e.input, MAX_EXAMPLE_INPUT_CHARS], ["before", e.before, MAX_EXAMPLE_OUTPUT_CHARS], ["after", e.after, MAX_EXAMPLE_OUTPUT_CHARS]];
   for (const [name, value, max] of fields) if (value.length > max) problems.push(`${at}: ${name} is ${value.length} characters, more than ${max}`);
+  const plain: Array<[string, string]> = [["request", e.request], ["beforeResult", e.beforeResult], ["result", e.result]];
+  for (const [name, value] of plain) if (wordCount(value) > MAX_EXAMPLE_PLAIN_WORDS) problems.push(`${at}: ${name} is ${wordCount(value)} words, more than ${MAX_EXAMPLE_PLAIN_WORDS}`);
   if (e.kind === "none") {
-    if (fields.some(([, v]) => v.trim() !== "") || e.cite.path !== "" || e.beforeCite.path !== "") problems.push(`${at}: kind none has no text and no cite: leave every field empty (cites with an empty path and 0 and 0)`);
+    if (fields.some(([, v]) => v.trim() !== "") || plain.some(([, v]) => v.trim() !== "") || e.cite.path !== "" || e.beforeCite.path !== "") problems.push(`${at}: kind none has no text and no cite: leave every field empty (cites with an empty path and 0 and 0)`);
     return;
   }
   if (e.label.trim() === "") problems.push(`${at}: the label is empty (say in a few words what the example shows)`);
+  if (e.request.trim() === "") problems.push(`${at}: request is empty (what a user sends or does, in plain words)`);
+  if (e.result.trim() === "") problems.push(`${at}: result is empty (what happens now, in plain words)`);
+  if (e.kind === "fix" && e.beforeResult.trim() === "") problems.push(`${at}: a fix example needs beforeResult, what happened before, in plain words`);
+  if (e.kind === "feature" && e.beforeResult.trim() !== "") problems.push(`${at}: a feature example has no beforeResult: leave it empty`);
+  for (const [name, value] of [["label", e.label], ...plain] as Array<[string, string]>) {
+    const p = plainProblem(`${at}: ${name}`, value);
+    if (p !== undefined) problems.push(p);
+  }
   if (e.input.trim() === "") problems.push(`${at}: the input is empty`);
   if (e.after.trim() === "") problems.push(`${at}: after is empty`);
   if (e.kind === "fix" && e.before.trim() === "") problems.push(`${at}: a fix example needs before, what the old code did with the input`);
@@ -161,8 +220,8 @@ export function readFirstProblems(list: readonly ReadFirst[], files: readonly Pu
 /** What the reporter is told of the concise report. */
 export const CONCISE_PROMPT = [
   `The first page of the report is read in two minutes, so it is short and concrete. Its budgets are enforced; a result over one is sent back.`,
-  `- "purpose" and "overview" together are at most ${MAX_SUMMARY_WORDS} words. The overview opens with what a user or operator sees differently, in plain words ("Clients can now stream measure query results as they are produced"), then, in a sentence or two, how. Few identifiers: one or two in backticks, not a list.`,
-  `- "example": ONE concrete before/after taken from the pull request's own tests, documents, protos or commands, copied exactly from the cited lines (the plugin checks every quote against them; an invented or reworded one is sent back). kind "fix": input is the failing input (a test's case, a command, a query), before what the old code did with it (the old expectation or output, cited in beforeCite, a base-side line of a changed test or the old doc), after what the new code does (the new expectation, in cite). kind "feature": input is a sample request, before is empty, after what it now returns or streams (cite holds both). label says in a few words what the example shows (at most ${MAX_EXAMPLE_LABEL_CHARS} characters). input is at most ${MAX_EXAMPLE_INPUT_CHARS} characters, before and after at most ${MAX_EXAMPLE_OUTPUT_CHARS}. When the diff has no such example (a refactor, a document, a change whose tests show no input), set kind "none", every text empty, and both cites with path "" and 0 and 0.`,
+  `- "purpose" and "overview" together are at most ${MAX_SUMMARY_WORDS} words, in plain words a user would say, with NO code identifier at all (no backticks, function, type, field, flag or file names, paths, routes or camel-case names): ("Clients can now receive the results of a measure query as they are produced, instead of waiting for all of them"). The overview opens with what a user or operator sees differently, then, in a sentence, how. The identifiers belong in the cites, the changes and the appendix.`,
+  `- "example": ONE concrete before/after for the pull request, told as a user would: "request" (what a user sends or does, at most ${MAX_EXAMPLE_PLAIN_WORDS} words, e.g. "Ask for a measure query and set the chunk size to 4 rows"), "result" (what they get now, e.g. "A 10-row answer arrives as three chunks, then a closing message") and, for kind "fix", "beforeResult" (what happened before, e.g. "The whole answer came back at once"). These three and "label" are plain words with no code identifier, and never a test assertion or a line of code. For a fix the example is a failing input and its wrong result; for a feature a sample request and what it returns or streams. The plugin also wants the evidence, copied exactly from the cited lines of the diff (a test's case, a command, a query, a proto message; it checks every quote, an invented or reworded one is sent back): "input" is the request as the code shows it, "after" the new expectation or output, "before" (fix only, otherwise empty) the old one, cited in beforeCite (a base-side line of a changed test or the old doc); cite holds input and after. label says in a few words what the example shows (at most ${MAX_EXAMPLE_LABEL_CHARS} characters). input is at most ${MAX_EXAMPLE_INPUT_CHARS} characters, before and after at most ${MAX_EXAMPLE_OUTPUT_CHARS}. When the diff has no such example (a refactor, a document, a change whose tests show no input), set kind "none", every text empty, and both cites with path "" and 0 and 0.`,
   `- "readFirst": the ${MAX_READ_FIRST} files a reader should open first (fewer only when the pull request changes fewer), each with one line of at most ${MAX_READ_FIRST_CHARS} characters on why; changed files only, the core of the change before tests and docs.`,
 ].join("\n");
 

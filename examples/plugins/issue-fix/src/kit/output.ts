@@ -185,11 +185,21 @@ export function stackLines(stack: StackInfo | undefined): string[] {
   return stack === undefined ? [] : [`**Stacked on #${stack.number}** (${oneLine(stack.title)}): ${stack.inherited} commit${stack.inherited === 1 ? "" : "s"} are carried from it, ${stack.own} ${stack.own === 1 ? "is" : "are"} this pull request's own; the changes marked inherited are not new here.`, ""];
 }
 
-/** The example of the briefing: one quoted before/after, or nothing when the pull request shows none. */
+/** The example of the briefing: one before/after in plain words, its evidence quoted under it; nothing when the pull request shows none. */
 export function exampleLines(e: Example): string[] {
   if (e.kind === "none") return [];
-  const block = (label: string, text: string, c: { path: string; start: number; end: number }): string[] => [`- ${label} (${c.path}:${c.start}${c.end > c.start ? `-${c.end}` : ""}):`, "", "  ```", ...text.split("\n").map((l) => `  ${l}`), "  ```"];
-  return [`**Example: ${oneLine(e.label)}**`, "", ...block("Input", e.input, e.cite), ...(e.before !== "" ? block("Before", e.before, e.beforeCite) : []), ...block("After", e.after, e.cite), ""];
+  const quote = (label: string, text: string, c: { path: string; start: number; end: number }): string => `  - ${label} (${c.path}:${c.start}${c.end > c.start ? `-${c.end}` : ""}): \`${oneLine(text).slice(0, 160)}\``;
+  return [
+    `**Example: ${oneLine(e.label)}**`,
+    `- Request: ${oneLine(e.request)}`,
+    ...(e.beforeResult !== "" ? [`- Before: ${oneLine(e.beforeResult)}`] : []),
+    `- ${e.kind === "fix" ? "Now" : "Result"}: ${oneLine(e.result)}`,
+    "- Evidence in the code:",
+    quote("input", e.input, e.cite),
+    ...(e.before !== "" ? [quote("before", e.before, e.beforeCite)] : []),
+    quote("after", e.after, e.cite),
+    "",
+  ];
 }
 
 /** The files to read first, each with its line. */
