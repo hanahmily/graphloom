@@ -97,11 +97,12 @@ export const ANSWERS_SCHEMA = {
             items: {
               type: "object",
               additionalProperties: false,
-              required: ["name", "cites", "reusedByPullRequest", "uses"],
+              required: ["name", "cites", "reusedByPullRequest", "justification", "uses"],
               properties: {
                 name: { type: "string" },
                 cites: { type: "array", items: { type: "integer" } },
                 reusedByPullRequest: { type: "boolean" },
+                justification: { type: "string" },
                 uses: { type: "array", items: { type: "object", additionalProperties: false, required: ["path", "start", "end", "quote"], properties: { path: { type: "string" }, start: { type: "integer" }, end: { type: "integer" }, quote: { type: "string" } } } },
               },
             },
@@ -209,6 +210,12 @@ export interface Equivalent {
   name: string;
   cites: number[];
   reusedByPullRequest: boolean;
+  /**
+   * When the pull request does not use it: the reason the answer shows for the pull request keeping its own (it behaves differently, or the
+   * change says why), at most MAX_JUSTIFICATION characters; empty when the pull request uses it, or when it duplicates it with no reason (an item
+   * for the author). Absent in an answer recorded before 0.12.3, which counts as empty.
+   */
+  justification?: string;
   uses: ReuseSite[];
 }
 /** The checker's judgment of one reuse claim, by the equivalent's 1-based number in the answer. */
@@ -425,6 +432,7 @@ function decisionProblems(a: Answer, at: string, baseSearches: number): string[]
   return out;
 }
 
+const MAX_JUSTIFICATION = 400;
 const MAX_NAME_CHARS = 200;
 /** The lines one reuse site may span: a call or an import, not a whole function. */
 const MAX_SITE_LINES = 20;
@@ -479,6 +487,9 @@ function equivalentProblems(a: Answer, ctx: Pick<AnswerContext, "files">): strin
     if (e.name.length > MAX_NAME_CHARS) out.push(`${where}: its name is longer than ${MAX_NAME_CHARS} characters (name one symbol or library)`);
     if (e.cites.length === 0) out.push(`${where}: it lists no citation: give the numbers (1-based) of the citations that show it`);
     for (const n of e.cites) if (!Number.isInteger(n) || n < 1 || n > a.citations.length) out.push(`${where}: citation number ${n} is not one of the answer's ${a.citations.length} citations (1-based)`);
+    const why = (e.justification ?? "").trim();
+    if (why.length > MAX_JUSTIFICATION) out.push(`${where}: its justification is longer than ${MAX_JUSTIFICATION} characters`);
+    if (e.reusedByPullRequest && why !== "") out.push(`${where}: an equivalent the pull request uses has no justification: leave it empty`);
     if (!e.reusedByPullRequest) {
       if (e.uses.length > 0) out.push(`${where}: an equivalent the pull request does not use has no uses: leave uses empty, or set reusedByPullRequest true`);
       return;

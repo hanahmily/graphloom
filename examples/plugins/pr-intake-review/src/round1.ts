@@ -177,11 +177,13 @@ interface QaEquivalent {
   name: string;
   cites: number[];
   reusedByPullRequest: boolean;
+  /** Why the pull request keeps its own; empty for a duplicate with no reason (an item), absent before 0.12.3. */
+  justification: string;
 }
 
 function equivalentsOf(v: unknown): QaEquivalent[] | undefined {
   if (!Array.isArray(v)) return undefined;
-  return v.filter(isObj).map((e) => ({ name: str(e.name), cites: Array.isArray(e.cites) ? e.cites.filter((n): n is number => Number.isInteger(n)) : [], reusedByPullRequest: e.reusedByPullRequest === true }));
+  return v.filter(isObj).map((e) => ({ name: str(e.name), cites: Array.isArray(e.cites) ? e.cites.filter((n): n is number => Number.isInteger(n)) : [], reusedByPullRequest: e.reusedByPullRequest === true, justification: str(e.justification).trim() }));
 }
 
 /** The checker's verdict on each reuse claim, by the equivalent's 1-based number. */
@@ -223,7 +225,9 @@ function findingText(type: string, f: { outcome: string; command: string; observ
 }
 
 const NOTED_REASON = "the equivalent it names is the code this pull request changes";
+export const NOTED_NOT_RUN = "the reproduction was not run here, which is the environment's to settle, not the author's; the report has what was tried";
 const NOTED_NONE = "the answer found no existing feature, mechanism or library the change could use";
+const NOTED_SEPARATE = "the answer shows a reason the pull request keeps its own";
 const NOTED_REUSED = "the pull request already reuses it";
 
 const nameList = (names: readonly string[]): string => names.map((n) => `\`${oneLine(n).replace(/`/g, "")}\``).join(", ");
@@ -253,14 +257,22 @@ function outsideEquivalents(citations: readonly CitedAt[], changed: ReadonlySet<
  * `open`. `reused` names the reused equivalents that set one aside. An answer without `equivalents` (recorded before 0.1.9)
  * reuses nothing.
  */
-export function reuseSplit(a: { citations: readonly CitedAt[]; equivalents?: readonly QaEquivalent[]; reuseChecks: ReadonlyMap<number, string> }, changed: ReadonlySet<string>): { open: string[]; reused: string[] } {
+export function reuseSplit(a: { citations: readonly CitedAt[]; equivalents?: readonly QaEquivalent[]; reuseChecks: ReadonlyMap<number, string> }, changed: ReadonlySet<string>): { open: string[]; reused: string[]; separate: string[] } {
   const all = outsideEquivalents(a.citations, changed);
   const list = (a.equivalents ?? []).map((e, i) => ({ e, verified: e.reusedByPullRequest && a.reuseChecks.get(i + 1) === "supported" }));
   const keysOf = (e: QaEquivalent): string[] => e.cites.flatMap((n) => (n >= 1 && n <= a.citations.length ? (outsideKey(a.citations[n - 1]!, changed) ?? []) : []));
-  const held = new Set(list.filter((x) => !x.verified).flatMap((x) => keysOf(x.e)));
+  // An equivalent the pull request does not use stays an item only when the answer shows no reason for it (design §8: a duplicate); one with a
+  // justification is the answer's finding that the pull request keeps its own on purpose, and is noted. An unverified reuse claim stays an item.
+  const justified = (x: { e: QaEquivalent; verified: boolean }): boolean => !x.e.reusedByPullRequest && x.e.justification !== "";
+  const held = new Set(list.filter((x) => !x.verified && !justified(x)).flatMap((x) => keysOf(x.e)));
   const covered = new Set(list.filter((x) => x.verified).flatMap((x) => keysOf(x.e).filter((k) => !held.has(k))));
   const reused = [...new Set(list.filter((x) => x.verified && keysOf(x.e).some((k) => covered.has(k))).map((x) => x.e.name.trim()).filter((n) => n !== ""))];
-  return { open: all.filter((k) => !covered.has(k)), reused };
+  const separate = [...new Set(list.filter((x) => justified(x) && keysOf(x.e).some((k) => !held.has(k))).map((x) => x.e.name.trim()).filter((n) => n !== ""))];
+  // An answer that lists its equivalents (every one it names, design §5.4) is open only for the ones the pull request does not verifiably use
+  // and has no reason to keep: a citation no equivalent lists is related code the answer read, not something the change should have reused.
+  // An answer that lists none (recorded before 0.1.9, or one that names nothing) keeps every outside citation open.
+  if (list.length > 0) return { open: all.filter((k) => held.has(k)), reused, separate };
+  return { open: all.filter((k) => !covered.has(k)), reused, separate };
 }
 
 /**
@@ -414,13 +426,17 @@ export function round1Record(i: Round1Input): Round1Record | undefined {
     if (q.type === "necessity" || q.answer === undefined) continue;
     const a = q.answer;
     const kinds: Round1Kind[] = [];
-    if (a.status === "needs author") kinds.push("needs-author");
-    if (a.status === "partially answered") kinds.push("partial");
+    // A reproduction that was not run is the environment's, not the author's (its answer is always partial or needs the author because of
+    // that): it stays in the report, is noted here, and the review's summary says it was not verified.
+    const notRun = q.type === BUG_TYPE && a.finding?.outcome === "not-run";
+    if (notRun) noted.push({ id: q.id, key: q.stable, note: NOTED_NOT_RUN });
+    else if (a.status === "needs author") kinds.push("needs-author");
+    else if (a.status === "partially answered") kinds.push("partial");
     let outside: string[] = [];
     let reused: string[] = [];
     // A fix's B1 and B2 (design §5.1.1): a bug that does not fail on the base is not shown, and one that is a design decision or a
     // compromise may not need fixing; either is an item for the author, like N1.
-    if (q.type === BUG_TYPE && a.finding?.outcome !== "fails-on-base" && !kinds.includes("needs-author")) kinds.push("not-reproduced");
+    if (notRun) { /* noted above */ } else if (q.type === BUG_TYPE && a.finding?.outcome !== "fails-on-base" && !kinds.includes("needs-author")) kinds.push("not-reproduced");
     if (q.type === DECISION_TYPE && (a.finding?.outcome === "design-decision" || a.finding?.outcome === "compromise")) kinds.push("by-design");
     if (q.type === FEATURE_TYPE && !a.none_found && a.reusable === false) {
       // The answer says it found nothing the change could use (what it cites is related code), so it is noted, never an item.
@@ -431,7 +447,7 @@ export function round1Record(i: Round1Input): Round1Record | undefined {
       reused = split.reused;
       // No citation at all cannot show the equivalent is the changed code, so it stays an item.
       if (outside.length > 0 || a.citations.every((c) => c.path === "")) kinds.push("existing");
-      else if (reused.length > 0) noted.push({ id: q.id, key: q.stable, note: `${NOTED_REUSED}: ${nameList(reused)}` });
+      else if (reused.length > 0 || split.separate.length > 0) noted.push({ id: q.id, key: q.stable, note: [reused.length > 0 ? `${NOTED_REUSED}: ${nameList(reused)}` : "", split.separate.length > 0 ? `${NOTED_SEPARATE}: ${nameList(split.separate)}` : ""].filter((t) => t !== "").join("; ") });
       else noted.push({ id: q.id, key: q.stable, note: NOTED_REASON });
     }
     if (kinds.length === 0) continue;
