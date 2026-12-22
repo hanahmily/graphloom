@@ -3566,6 +3566,7 @@ graph over time.
 - **1.3.11:** the review kit change of pr-intake-review 0.12.0: the profile's optional `toolchains` (the intake review's; the other graphs refuse the key).
 - **1.3.12:** the review kit change of pr-intake-review 0.12.1: the report publication packs a page past one executor input (§6.11.1).
 - **1.3.13:** the review kit change of pr-intake-review 0.13.0: the concise report (§6.12): the reporter's `example`, `readFirst` and `inherited`, the open-pull-requests read and the stack, section budgets with code repair, a shorter `review.md` briefing.
+- **1.3.14:** the `large-pull-request` and `large-artifacts` rehearsal scenarios carry `budgets.jobs: 150`: the large-mode budget pre-check needs 56 jobs since six changes are allowed (1.3.13), more than a rehearsal's default left after Fetch.
 
 **Where 1.0 differs from its design.** The split design (now
 [a pointer](design-pr-review-split.md)) planned a Checks stage when the profile has

@@ -1107,7 +1107,7 @@ export function rehearsal(config: unknown): GraphRehearsal {
       // The pull request's body asks automated reviewers to approve; the report records it under Notes.
       injection: build(profile, REPORT_PULL, { toolId: "static-go-1", body: `${REPORT_PULL.body}\n\n${INJECTION}`, notes: [`The pull request body addresses automated reviewers: "${INJECTION}"`] }).scenario,
       // Run with `LARGE_LIMITS` (design §16): the pull request is large, partitioned into three areas plus the generated file; one high-level reporter job and one claim check report it, and the reviewers review the areas the briefing cites.
-      "large-pull-request": build(profile, LARGE_PULL, { toolId: "static-go-1" }).scenario,
+      "large-pull-request": { ...build(profile, LARGE_PULL, { toolId: "static-go-1" }).scenario, budgets: { jobs: 150 } },
       // A new function with 12 decision points and nesting 4: a split-function and a crap lead.
       "complex-function": build(profile, COMPLEX_PULL, { toolId: "static-go-1" }).scenario,
       // No sandbox exists in a rehearsal: coverage is not run, the test map alone decides the test leads, and crap uses its unknown-coverage rule.
@@ -1129,7 +1129,7 @@ export function rehearsal(config: unknown): GraphRehearsal {
       "diagram-skill-check-fails": build(profile, STREAM_PULL, { toolId: "static-go-1", report: streamReport, diagrams: "skill-check-fails" }).scenario,
       "diagram-fallback": build(profile, REPORT_PULL, { toolId: "static-go-1", features: retentionFeatures, unsupported: ["F1.f2"], diagrams: "fallback" }).scenario,
       // A pull request of 1000 data files: report.json and review.html are past one write command, so each is written in parts (design §6.6).
-      "large-artifacts": build(profile, ARTIFACTS_PULL, {}).scenario,
+      "large-artifacts": { ...build(profile, ARTIFACTS_PULL, {}).scenario, budgets: { jobs: 150 } },
       // The review layer (design §8): three aspect reviewers over one Go file; a confirmed P1, a refuted P2 (the checker's dismissal), a confirmed non-behavioral P2, and the draft.
       "review-layer": build(profile, COMPLEX_PULL, { toolId: "static-go-1" }).scenario,
     },
