@@ -17,6 +17,7 @@
  */
 import type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopReadResult, LoopSkipped } from "@graphloom/sdk";
 import { LIST_PULL_STATES } from "./constants.js";
+import { headApproved } from "./contributor.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
 import { HOLD_LABEL, REVIEW_PASSED_LABEL, STAGE_AWAITING_AUTHOR, STAGE_LABELS } from "./constants.js";
 import { kindLabels, parseMaintainProfile, ProfileError, type Profile } from "./profile.js";
@@ -53,7 +54,7 @@ interface PullState {
   /** GitHub's rollup of the head's checks and commit statuses: success, failure, error, pending or expected; null when it has none. */
   ciState: string | null;
   /** Each reviewer's latest review: who, its state (lower-case) and the commit it was given on. */
-  reviews: { user: string; state: string | null; commit: string | null }[];
+  reviews: { user: string; state: string | null; commit: string | null; association: string | null }[];
 }
 
 const clean = (text: string): string => text.replace(/[\r\n\0]+/g, " ").slice(0, 300);
@@ -104,7 +105,7 @@ function listing(results: LoopReadResult[]): { items: PullState[]; complete: boo
       fileTotal: typeof raw.fileTotal === "number" ? raw.fileTotal : null,
       // Unknown counts as a rename: the listing cannot then call the pull request documents-only.
       fileRenames: typeof raw.fileRenames === "number" ? raw.fileRenames : 1,
-      reviews: Array.isArray(raw.reviews) ? raw.reviews.flatMap((r) => (r !== null && typeof r === "object" && typeof (r as { user?: unknown }).user === "string" ? [{ user: (r as { user: string }).user, state: typeof (r as { state?: unknown }).state === "string" ? (r as { state: string }).state : null, commit: typeof (r as { commit?: unknown }).commit === "string" ? (r as { commit: string }).commit : null }] : [])) : [],
+      reviews: Array.isArray(raw.reviews) ? raw.reviews.flatMap((r) => (r !== null && typeof r === "object" && typeof (r as { user?: unknown }).user === "string" ? [{ user: (r as { user: string }).user, state: typeof (r as { state?: unknown }).state === "string" ? (r as { state: string }).state : null, commit: typeof (r as { commit?: unknown }).commit === "string" ? (r as { commit: string }).commit : null, association: typeof (r as { association?: unknown }).association === "string" ? (r as { association: string }).association : null }] : [])) : [],
       ciState: typeof raw.ciState === "string" ? raw.ciState.toLowerCase() : null,
       suitesPassed: Array.isArray(raw.checkSuites) && raw.checkSuites.length > 0 && raw.checkSuites.every((c) => c !== null && typeof c === "object" && (c as { status?: unknown }).status === "completed" && ["success", "neutral", "skipped"].includes(String((c as { conclusion?: unknown }).conclusion))),
       awaitingApproval: Array.isArray(raw.checkSuites) && raw.checkSuites.some((c) => c !== null && typeof c === "object" && typeof (c as { conclusion?: unknown }).conclusion === "string" && (c as { conclusion: string }).conclusion.toLowerCase() === "action_required"),
@@ -187,12 +188,12 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
     };
     // The maintainer's approval of the head is the answer to a hold: such a pull request is kept current, its CI approved (under
     // the trust policy, which still holds a protected change) and merged.
-    const approvedHead = p.reviews.some((r) => r.state === "approved" && r.commit === p.headSha && r.user.toLowerCase() === loop.author.toLowerCase());
+    const approvedHead = headApproved(p.reviews, loop.author, p.author, p.headSha, m.merge?.selfApproval);
     if (labels.includes(HOLD_LABEL) && !approvedHead) { skip(head, `held for the maintainer (${HOLD_LABEL}): listed again once the label is removed or the maintainer approves its head`); continue; }
     // A rename's old path is not in the listing, so a listing with one never calls it documents-only (Describe judges both paths).
     const documentsOnly = documents.length > 0 && p.fileRenames === 0 && p.fileTotal !== null && p.fileTotal > 0 && p.fileTotal <= p.files.length && p.files.every((f) => documents.some((re) => re.test(f)));
     const conflicting = p.mergeable === "conflicting" || p.mergeState === "dirty";
-    const approved = p.reviews.some((r) => r.state === "approved" && r.commit === p.headSha && r.user.toLowerCase() === loop.author.toLowerCase());
+    const approved = headApproved(p.reviews, loop.author, p.author, p.headSha, m.merge?.selfApproval);
     const behindDue = !conflicting && p.mergeState === "behind" && (labels.includes(REVIEW_PASSED_LABEL) || approved);
     // A documents-only pull request has branch work only to be brought up to date once approved (Describe ends the rest).
     const branchWork = documentsOnly ? behindDue : conflicting || behindDue;

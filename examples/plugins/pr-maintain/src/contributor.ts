@@ -154,12 +154,51 @@ export function maintainerApproves(reviews: readonly unknown[], maintainer: stri
   let decision: { state: string; commit: string | null } | undefined;
   for (const r of reviews) {
     if (r === null || typeof r !== "object") continue;
-    const x = r as { user?: unknown; state?: unknown; commitId?: unknown };
+    const x = r as { user?: unknown; state?: unknown; commitId?: unknown; commit?: unknown };
     if (typeof x.user !== "string" || lower(x.user) !== lower(maintainer) || typeof x.state !== "string") continue;
     const state = lower(x.state);
-    if (state === "approved" || state === "changes_requested" || state === "dismissed") decision = { state, commit: typeof x.commitId === "string" ? x.commitId : null };
+    // `list-pull-reviews` names the commit `commitId`, `list-pull-states` `commit`.
+    if (state === "approved" || state === "changes_requested" || state === "dismissed") decision = { state, commit: typeof x.commitId === "string" ? x.commitId : typeof x.commit === "string" ? x.commit : null };
   }
   return decision?.state === "approved" && decision.commit === head;
+}
+
+/** The associations of a repository's committers: GitHub's `author_association` of a reviewer who may approve a merge. */
+const COMMITTER_ASSOCIATIONS = ["owner", "member", "collaborator"];
+
+/**
+ * Whether the pull request's head is approved by a committer other than its author (`merge.selfApproval: "committer"`, for a
+ * pull request the maintainer wrote and so cannot approve): the latest decision of one such reviewer on it is an approval given
+ * on `head`, and no reviewer's latest decision is a request for changes. A review lists its reviewer's association as
+ * `authorAssociation` (`list-pull-reviews`) or `association` (`list-pull-states`).
+ */
+export function committerApproves(reviews: readonly unknown[], author: string, head: string): boolean {
+  const latest = new Map<string, { state: string; commit: string | null; committer: boolean }>();
+  for (const r of reviews) {
+    if (r === null || typeof r !== "object") continue;
+    const x = r as { user?: unknown; state?: unknown; commitId?: unknown; commit?: unknown; authorAssociation?: unknown; association?: unknown };
+    if (typeof x.user !== "string" || typeof x.state !== "string") continue;
+    const state = lower(x.state);
+    if (state !== "approved" && state !== "changes_requested" && state !== "dismissed") continue;
+    const assoc = typeof x.authorAssociation === "string" ? x.authorAssociation : typeof x.association === "string" ? x.association : "";
+    const commit = typeof x.commitId === "string" ? x.commitId : typeof x.commit === "string" ? x.commit : null;
+    latest.set(lower(x.user), { state, commit, committer: COMMITTER_ASSOCIATIONS.includes(lower(assoc)) });
+  }
+  let approved = false;
+  for (const [user, d] of latest) {
+    if (d.state === "changes_requested") return false;
+    if (d.state === "approved" && d.commit === head && d.committer && user !== lower(author)) approved = true;
+  }
+  return approved;
+}
+
+/**
+ * Whether the head counts as approved for updating and merging: the maintainer approved it, or, with `selfApproval:
+ * "committer"` and a pull request the maintainer wrote, a committer other than the author did.
+ */
+export function headApproved(reviews: readonly unknown[], maintainer: string, author: string | null, head: string, selfApproval: "committer" | undefined): boolean {
+  if (maintainerApproves(reviews, maintainer, head)) return true;
+  return selfApproval === "committer" && author !== null && lower(author) === lower(maintainer) && committerApproves(reviews, author, head);
 }
 
 /** The closing issue of the pull request's own repository, the first its text names. */
@@ -302,8 +341,8 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
     const items = reviewsRead.failure === undefined && Array.isArray(reviewsRead.github?.items) ? (reviewsRead.github.items as unknown[]) : undefined;
     if (items === undefined) choices.push(`not updated: the reviews could not be read (${reviewsRead.failure ?? "no items"})`);
     else {
-      approvedByMaintainer = maintainerApproves(items, maintainer, p.headSha);
-      choices.push(approvedByMaintainer ? `approved by ${maintainer} at this head` : `not approved by ${maintainer} at this head`);
+      approvedByMaintainer = headApproved(items, maintainer, p.author, p.headSha, m.merge?.selfApproval);
+      choices.push(approvedByMaintainer ? (maintainerApproves(items, maintainer, p.headSha) ? `approved by ${maintainer} at this head` : `approved at this head by a committer other than its author (merge.selfApproval)`) : `not approved by ${maintainer} at this head`);
     }
   }
 

@@ -137,6 +137,21 @@ describe("the contributor loop's selection (holds: label)", () => {
     expect(loopCandidates(round1(set({ enabled: false }), items))).toMatchObject({ candidates: [{ key: `${key(1)}-merge` }] });
   });
 
+  it("merge.selfApproval: a committer's approval of the maintainer's own pull request makes it merge-ready, and keeps it current when behind", () => {
+    const set = (merge: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] }, merge });
+    const byMember = (n: number) => ({ reviews: [{ user: "wankai", state: "approved", commit: sha(String(n)), association: "MEMBER" }] });
+    const clean = (n: number) => pull(n, { ...ok, author: "maintainer", mergeState: "clean", labels: ["bug"], ...byMember(n), checkSuites: [{ status: "completed", conclusion: "success" }] });
+    const behind = (n: number) => pull(n, { ...ok, author: "maintainer", mergeState: "behind", labels: ["bug"], ...byMember(n), checkSuites: [{ status: "completed", conclusion: "success" }] });
+    const items = [clean(1), behind(2)];
+    // Off (the default): nobody can approve for the maintainer, so neither is prepared.
+    expect(loopCandidates(round1(set({ enabled: true, dryRun: true }), items))).toMatchObject({ candidates: [] });
+    const on = loopCandidates(round1(set({ enabled: true, dryRun: true, selfApproval: "committer" }), items)) as { candidates: { key: string }[] };
+    expect(on.candidates.map((c) => c.key)).toEqual([`${key(1)}-merge`, expect.stringContaining(key(2))]);
+    // A contributor-association approval, or a request for changes by anyone, does not count.
+    const weak = pull(3, { ...ok, author: "maintainer", mergeState: "clean", labels: ["bug"], reviews: [{ user: "x", state: "approved", commit: sha("3"), association: "CONTRIBUTOR" }], checkSuites: [{ status: "completed", conclusion: "success" }] });
+    expect(loopCandidates(round1(set({ enabled: true, dryRun: true, selfApproval: "committer" }), [weak]))).toMatchObject({ candidates: [] });
+  });
+
   it("a documents-only pull request: routed even when behind; once the maintainer approved its head its CI is approved and it is updated; an approval also answers a gl:needs-maintainer hold", () => {
     const set = profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug", "documentation"] }, documents: ["docs/design/**"], route: { enabled: true } });
     const docs = { ...ok, labels: ["documentation"], files: ["docs/design/x.md"], fileTotal: 1, fileRenames: 0, mergeState: "behind" };
