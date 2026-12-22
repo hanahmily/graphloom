@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { validateResultShape, type EvidenceRecord, type GraphDecision, type JobSpec, type Receipt, type RehearsalScenario, type RunView } from "@graphloom/sdk";
 import { advancePullRequest, definitionFor } from "../src/graph.js";
+import { TRANSITION_STAGE_LABEL } from "../src/kit/stagelabels.js";
 import { CODING_AGENT, CREATE_PULL_REVIEW, GET_VIEWER, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, PUBLISH_STAGE } from "../src/kit/constants.js";
 import { parseProfile, type Profile } from "../src/kit/profile.js";
 import { REHEARSAL_HEAD_FILES, REHEARSAL_REQUEST, rehearsal } from "../src/rehearsal.js";
@@ -38,6 +39,8 @@ export interface FakeReview {
 export interface FakeGithub {
   /** Every input a `create-pull-review` job carried, in order. */
   creates: Array<Record<string, unknown>>;
+  /** Every input a `transition-stage-label` job carried, in order. */
+  transitions: Array<Record<string, unknown>>;
   /** The reviews the pull request holds: seeded ones, and the ones the creates posted. */
   reviews: FakeReview[];
 }
@@ -158,7 +161,7 @@ function* simulationSteps(options: Options = {}): Generator<undefined, Simulatio
     cursors.set(`${kind}:${key}`, i + 1);
     return list[i];
   };
-  const github: FakeGithub = { creates: [], reviews: [...(options.reviews ?? [])] };
+  const github: FakeGithub = { creates: [], transitions: [], reviews: [...(options.reviews ?? [])] };
   let nextReviewId = 7000;
   let commentReads = 0;
   let nextCommentId = 9000;
@@ -284,6 +287,10 @@ function* simulationSteps(options: Options = {}): Generator<undefined, Simulatio
       } else if (job.executor.id === LIST_PULL_REVIEW_COMMENTS.id) {
         commentReads += 1;
         out = { items: commentReads <= (options.hideComments ?? 0) ? [] : github.reviews.flatMap((r) => r.comments.map((c) => ({ id: c.id, reviewId: r.id, path: c.path, line: c.line, side: "RIGHT", body: c.body.slice(0, 4000), bodyTruncated: false }))), page };
+      } else if (job.executor.id === TRANSITION_STAGE_LABEL.id) {
+        const input = job.input as Record<string, unknown>;
+        github.transitions.push(input);
+        out = { outcome: "updated", from: input.from, to: input.to };
       } else if (job.executor.id === CREATE_PULL_REVIEW.id) {
         const input = job.input as Record<string, unknown>;
         github.creates.push(input);

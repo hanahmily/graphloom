@@ -35,7 +35,7 @@ import {
 } from "@graphloom/sdk";
 import { attemptEvidence, noteAttempt, readAttempts } from "./kit/attempt.js";
 import { loopFetch } from "./kit/loopfetch.js";
-import { STAGE_AWAITING_AUTHOR, STAGE_LABELS, STAGE_NEEDS_MAINTAINER, STAGE_CODE_REVIEW, TRANSITION_STAGE_LABEL, transitionJob, transitionState } from "./kit/stagelabels.js";
+import { STAGE_AWAITING_AUTHOR, STAGE_INTAKE_REVIEW, STAGE_LABELS, STAGE_NEEDS_MAINTAINER, STAGE_CODE_REVIEW, TRANSITION_STAGE_LABEL, transitionJob, transitionState } from "./kit/stagelabels.js";
 import { commandJobProblem, fitJob } from "./kit/bounds.js";
 import { analyze, reportFlowOf, type Analysis } from "./kit/analysis.js";
 import { checkoutCommand, GIT_ENV, GUARD_REFUSED, guardCommand, headTreeCommand, ledgerReadCommand, pinnedBase, reviewDirCommand } from "./kit/commands.js";
@@ -1216,7 +1216,7 @@ function publishStage(ctx: Context, view: RunView): GraphDecision {
     }
     case "done": {
       // The loop's stage-label transition (design-pr-triage-loop §6): only once the review is on the pull request and recorded, never on a run that did not finish.
-      const move = profile.stageLabels.transition ? stageTransition(ctx, view, p.plan) : undefined;
+      const move = profile.stageLabels.transition || profile.stageLabels.consume ? stageTransition(ctx, view, p.plan) : undefined;
       if (move !== undefined) return move;
       return validateStage(ctx, view, PUBLISH_STAGE);
     }
@@ -1246,7 +1246,12 @@ function stageTransition(ctx: Context, view: RunView, plan: ReviewPlan): GraphDe
   if (view.executors?.find((e) => e.id === TRANSITION_STAGE_LABEL.id)?.effectGranted === false) {
     return stop({ reason: POSTING_NOT_ENABLED, blocker: `the review is recorded, but the profile's stageLabels.transition asks the run to move the pull request's stage label and the runner does not grant the write (set the runner config's github.writeTokenEnv and resume)`, retryable: false }, "stop: the stage label's write is not granted");
   }
-  const to = designTarget(plan);
   const from = currentStage(view.evidence, pr, ctx.profile);
+  // Consuming (stageLabels.consume): the maintainer's label triggered this run; remove it, once, and chain to nothing. A run with another label (or none) leaves labels alone.
+  if (ctx.profile.stageLabels.consume) {
+    if (from !== STAGE_INTAKE_REVIEW) return undefined;
+    return withPrivate(dispatch(transitionJob(PUBLISH_STAGE, pr, "design", from, ""), `consume ${from}: the review is posted, and a push or a restart must not start another`));
+  }
+  const to = designTarget(plan);
   return withPrivate(dispatch(transitionJob(PUBLISH_STAGE, pr, "design", from, to), `move the stage label to ${to}: ${plan.open === 0 ? "nothing is open" : `${plan.open} open item${plan.open === 1 ? "" : "s"}`}`));
 }

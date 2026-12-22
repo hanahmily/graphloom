@@ -65,6 +65,29 @@ describe("transition-stage-label", () => {
     expect(server.requests.filter((r) => r.method === "PUT" && r.path.endsWith("/labels"))).toHaveLength(1);
   });
 
+  it("removes the stage label when `to` is empty (a run consuming the label that triggered it), once, bound to the head", async () => {
+    const server = await fake({ labels: ["bug", "gl:code-review"] });
+    const out = await transition(server, "gl:code-review", "");
+    expect(out.status).toBe("ok");
+    expect(github(out)).toMatchObject({ outcome: "updated", to: "" });
+    expect(labelsOf(server)).toEqual(["bug"]);
+    // A retry finds no stage label: reconciled, nothing written.
+    const again = await transition(server, "gl:code-review", "", { idempotencyKey: "route-8" });
+    expect(github(again)).toMatchObject({ outcome: "reconciled" });
+    const puts = server.requests.filter((r) => r.method === "PUT" && r.path.endsWith("/labels"));
+    expect(puts).toHaveLength(1);
+  });
+
+  it("does not remove a label someone else moved, or at another head, and needs a from to remove", async () => {
+    const moved = await fake({ labels: ["gl:needs-maintainer"] });
+    expect(github(await transition(moved, "gl:code-review", ""))).toMatchObject({ outcome: "moved" });
+    expect(labelsOf(moved)).toEqual(["gl:needs-maintainer"]);
+    const stale = await fake({ labels: ["gl:code-review"] });
+    expect(github(await transition(stale, "gl:code-review", "", { expectedHead: "f".repeat(40) }))).toMatchObject({ outcome: "stale" });
+    expect(labelsOf(stale)).toEqual(["gl:code-review"]);
+    expect((await transition(stale, "", "")).status).toBe("failed");
+  });
+
   it("replaces the one stage label with the next in a single write: never none, never two", async () => {
     const server = await fake({ labels: ["bug", "gl:awaiting-author"] });
     const out = await transition(server, "gl:awaiting-author", "gl:code-review");

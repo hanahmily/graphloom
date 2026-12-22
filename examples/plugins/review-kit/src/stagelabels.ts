@@ -22,6 +22,12 @@ export const STAGE_NEEDS_MAINTAINER = "gl:needs-maintainer";
 /** The profile's `stageLabels`: whether a finished run moves the pull request's stage label (default off). */
 export interface StageLabelsConfig {
   transition: boolean;
+  /**
+   * Whether a finished run removes the label that triggered it (`gl:intake-review`, `gl:code-review`): reviews start only when the
+   * maintainer labels a pull request, and the run consumes the label once its review is posted, so a push or a restart never
+   * triggers it again and no review chains into the next. Exclusive with `transition`.
+   */
+  consume: boolean;
 }
 
 /** The longest a transition is tried again after a failed attempt before the supervisor is asked. */
@@ -29,24 +35,26 @@ export const MAX_TRANSITION_ATTEMPTS = 3;
 
 /** `stageLabels` as the profile states it, or `undefined` with the problem. */
 export function parseStageLabels(raw: unknown): StageLabelsConfig | { problem: string } {
-  if (raw === undefined) return { transition: false };
-  if (!isObject(raw)) return { problem: "stageLabels must be an object, such as { \"transition\": true }" };
-  for (const key of Object.keys(raw)) if (key !== "transition") return { problem: `stageLabels.${key} is not a field; the only key is transition` };
+  if (raw === undefined) return { transition: false, consume: false };
+  if (!isObject(raw)) return { problem: "stageLabels must be an object, such as { \"consume\": true }" };
+  for (const key of Object.keys(raw)) if (key !== "transition" && key !== "consume") return { problem: `stageLabels.${key} is not a field; the keys are transition and consume` };
   if (raw.transition !== undefined && typeof raw.transition !== "boolean") return { problem: "stageLabels.transition must be true or false" };
-  return { transition: raw.transition === true };
+  if (raw.consume !== undefined && typeof raw.consume !== "boolean") return { problem: "stageLabels.consume must be true or false" };
+  if (raw.transition === true && raw.consume === true) return { problem: "stageLabels.transition and stageLabels.consume are exclusive: a run either moves the label to the next stage or removes the label that triggered it" };
+  return { transition: raw.transition === true, consume: raw.consume === true };
 }
 
 /** The key the executor reconciles a transition by: the head and the target, so a retry is the same write. */
-export const transitionKey = (graph: string, head: string, to: string): string => `${graph}-${head.slice(0, 12)}-${to.replace(/^gl:/, "")}`;
+export const transitionKey = (graph: string, head: string, to: string): string => `${graph}-${head.slice(0, 12)}-${to === "" ? "consumed" : to.replace(/^gl:/, "")}`;
 
-/** The one write: move `from` (the label the loop consumed) to `to`, bound to `head`. */
+/** The one write: move `from` (the label the loop consumed) to `to`, bound to `head`; an empty `to` removes `from` (the consumed trigger label). */
 export function transitionJob(stageId: string, pr: { owner: string; repo: string; number: number; head: string }, graph: string, from: string, to: string): JobSpec {
   return {
     stageId,
     kind: "command",
     purpose: "diagnostic",
     effect: "write",
-    instruction: `Move pull request #${pr.number} from ${from || "no stage label"} to ${to}, bound to head ${pr.head.slice(0, 12)}`,
+    instruction: to === "" ? `Remove ${from} from pull request #${pr.number}, bound to head ${pr.head.slice(0, 12)}` : `Move pull request #${pr.number} from ${from || "no stage label"} to ${to}, bound to head ${pr.head.slice(0, 12)}`,
     executor: TRANSITION_STAGE_LABEL,
     input: { owner: pr.owner, repo: pr.repo, number: pr.number, from, to, expectedHead: pr.head, idempotencyKey: transitionKey(graph, pr.head, to) },
     onFailure: "return",
