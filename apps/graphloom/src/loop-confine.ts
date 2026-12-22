@@ -75,7 +75,8 @@ export function confinedHookLauncher(options: { bundle: string; env: NodeJS.Proc
       else system.push("--ro-bind", tree, tree);
     }
     for (const file of SYSTEM_FILES) if (existsSync(file)) system.push("--ro-bind", file, file);
-    const readable = [node, workerModule, entryModule, bundle, ...packageClosure([workerModule])];
+    // The plugin's own dependencies too: a hub started on one version may load a bundle of a newer one (the `current` link moved on install), whose packages the hub's closure does not hold.
+    const readable = [node, workerModule, entryModule, bundle, ...packageClosure([workerModule]), ...packageClosure([entryModule])];
     const env = Object.entries(options.env).flatMap(([k, v]) => (v === undefined ? [] : ["--setenv", k, v]));
     return {
       command: "bwrap",

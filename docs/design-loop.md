@@ -1335,6 +1335,12 @@ with the same memory limit and containment is false and stays so**: they are pla
 launch's bootstrap, which is spawned and then moved, safe because it too waits for
 its grant) is contained this way.
 
+The hook's confinement binds the bundle, node, the worker and **two package closures**: the
+worker's (the hub's own version) and the plugin entry's (its resolved dependencies). A hub still
+running version N while an install has moved `current` to N+1 loads the N+1 bundle, whose
+`@graphloom/sdk` lives only in the N+1 tree; without the entry's closure the tick would be
+`blocked: ... Cannot find package '@graphloom/sdk'` until the hub restarts.
+
 A hub that is killed (SIGKILL, a crash) cannot kill its evaluator child. The child polls its parent process id once a second
 after its start line and exits when it changes (`watchParent`), so it does not run beside the evaluator of the restarted hub. The
 child's cgroup directory is left empty and is not removed by a restart.
