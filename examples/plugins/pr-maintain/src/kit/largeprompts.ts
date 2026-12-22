@@ -9,6 +9,8 @@
 import { MAX_EXECUTOR_INPUT_BYTES } from "@graphloom/sdk";
 import { ASSIGNMENT_BUDGET_CHARS, MAX_ASSIGNMENT_CHARS, type Fitted } from "./fit.js";
 import { BRIEFING_AREAS_PROMPT, BRIEFING_PROMPT } from "./briefing.js";
+import { CONCISE_PROMPT, MAX_SUMMARY_WORDS } from "./concise.js";
+import { stackPrompt } from "./stack.js";
 import type { Partition } from "./areas.js";
 import type { Fact } from "./detectors.js";
 import { buildDigest, INTERFACE_PATCH_BYTES, type Digest } from "./digest.js";
@@ -29,7 +31,7 @@ export { MAX_ASSIGNMENT_CHARS };
 
 export interface LargeReporterAssignment {
   pr: PullRequest;
-  snapshot: Pick<Snapshot, "pull" | "files" | "commits">;
+  snapshot: Pick<Snapshot, "pull" | "files" | "commits" | "stack">;
   partition: Partition;
   sections: readonly Section[];
   facts: readonly Fact[];
@@ -108,10 +110,12 @@ export function planLargeReporter(a: LargeReporterAssignment): Fitted {
       "Describe the pull request at a high level. The first fields of your result are a briefing, and the maintainer reads it first.",
       BRIEFING_PROMPT,
       BRIEFING_AREAS_PROMPT,
+      `${CONCISE_PROMPT}\nIn this large report you are given only the interface patches, so "example" is kind "none" unless an interface patch shows one.`,
+      ...(a.snapshot.stack !== undefined ? [stackPrompt(a.snapshot.stack)] : []),
       "In this report the cites of the briefing (what is new, the stages and flows of the features, the check entries) may name any file of the head or of the base, also one the pull request does not change (a hop of the data's path that the change only feeds into), and lines you read in the tree: each claim's quote is verified against the file its cite names, in the tree it names. Give such a cite by repository-relative path, side and lines.",
       "",
       "After the briefing, the rest of the report is in two parts, the appendix the maintainer opens afterwards.",
-      `1. The summary. "purpose" is why the pull request exists: set source to "stated" and quote an excerpt (at least 12 characters, copied exactly) of the title, the body or a commit message, when the pull request's own text says it; otherwise set source to "inferred" with an empty quote and say what the change implies (at most ${MAX_PURPOSE_CHARS} characters). "overview" is two to four sentences on how the whole change is organised (at most ${MAX_OVERVIEW_CHARS} characters).`,
+      `1. The summary. "purpose" is why the pull request exists: set source to "stated" and quote an excerpt (at least 12 characters, copied exactly) of the title, the body or a commit message, when the pull request's own text says it; otherwise set source to "inferred" with an empty quote and say what the change implies (at most ${MAX_PURPOSE_CHARS} characters). "overview" is two to four sentences on how the whole change is organised, opening with what a user sees differently (at most ${MAX_OVERVIEW_CHARS} characters; with the purpose at most ${MAX_SUMMARY_WORDS} words).`,
       `2. One item per conceptual change, usually one per area or per subsystem: what it adds or alters and the mechanism, in the template section it belongs to. Its cites are the files and lines it rests on, and an item may cite several files. Aim for few, coarse items. State and behavior are not required in this report: give empty arrays for "state" and "behavior" unless an interface patch above shows a change that a reader would expect a row for.`,
       "",
       "The template. Every section below must appear exactly once in the sections of your result, with its id, either with items or with none set to true. Each item is one conceptual change.",

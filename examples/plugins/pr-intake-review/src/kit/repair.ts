@@ -9,7 +9,9 @@
  * text is cut at a sentence or a word. What is not repairable (a cite outside the hunks, a missing core file cite) still goes back.
  */
 import { findFile } from "./cites.js";
-import { MAX_ITEM_CHARS, type ReportContext, type ReporterOutput } from "./report.js";
+import { MAX_EXAMPLE_INPUT_CHARS, MAX_EXAMPLE_LABEL_CHARS, MAX_EXAMPLE_OUTPUT_CHARS, MAX_READ_FIRST, MAX_READ_FIRST_CHARS, MAX_SUMMARY_WORDS, wordCount } from "./concise.js";
+import { MAX_CHANGE_SENTENCE_CHARS } from "./briefing.js";
+import { MAX_ITEM_CHARS, MAX_OVERVIEW_CHARS, MAX_PURPOSE_CHARS, type ReportContext, type ReporterOutput } from "./report.js";
 
 /** The sentences of a text: a sentence end followed by a space and a capital, backtick, quote or bracket ends one. */
 export function splitSentences(text: string): string[] {
@@ -52,7 +54,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typ
  * `output` with the repairable problems repaired, and what was repaired in words. The input is not changed; a result that is
  * not shaped as a report is returned as it came.
  */
-export function repairReporterOutput(output: ReporterOutput, ctx: Pick<ReportContext, "files">): { output: ReporterOutput; repairs: string[] } {
+export function repairReporterOutput(output: ReporterOutput, ctx: Pick<ReportContext, "files"> & { stacked?: boolean }): { output: ReporterOutput; repairs: string[] } {
   const repairs: string[] = [];
   const o = structuredClone(output);
   // The overview of the whole change: two to four sentences are asked, more than six fail; keep the first four.
@@ -63,12 +65,74 @@ export function repairReporterOutput(output: ReporterOutput, ctx: Pick<ReportCon
       repairs.push(`the overview had ${s.length} sentences; the first four are kept`);
     }
   }
+  // The summary's budgets (design §6.12): the purpose and the overview together are at most MAX_SUMMARY_WORDS words. Sentences of the
+  // overview go from the end while at least one remains; one long sentence is cut at a word. Nothing is added.
+  if (typeof o.overview === "string" && o.purpose !== undefined && typeof o.purpose.text === "string") {
+    if (o.purpose.text.length > MAX_PURPOSE_CHARS) {
+      o.purpose.text = cutText(o.purpose.text, MAX_PURPOSE_CHARS);
+      repairs.push(`the purpose text was cut to ${MAX_PURPOSE_CHARS} characters`);
+    }
+    if (o.overview.length > MAX_OVERVIEW_CHARS) {
+      o.overview = cutText(o.overview, MAX_OVERVIEW_CHARS);
+      repairs.push(`the overview was cut to ${MAX_OVERVIEW_CHARS} characters`);
+    }
+    const room = (): number => MAX_SUMMARY_WORDS - wordCount(o.purpose.text);
+    if (wordCount(o.overview) > room()) {
+      const sentences = splitSentences(o.overview);
+      while (sentences.length > 1 && wordCount(sentences.join(" ")) > room()) sentences.pop();
+      let cut = sentences.join(" ");
+      if (wordCount(cut) > room() && room() >= 12) cut = `${cut.split(/\s+/).slice(0, room() - 1).join(" ").replace(/[\s,;:]+$/, "")}…`;
+      if (cut !== o.overview) {
+        o.overview = cut;
+        repairs.push(`the summary text was over ${MAX_SUMMARY_WORDS} words; the overview was cut to fit`);
+      }
+    }
+  }
+  // The example's texts are quotes, so a text over its bound is cut at the end with no mark (the rest is still a quote of the same lines).
+  if (o.example !== undefined && typeof o.example === "object") {
+    const e = o.example;
+    const fit = (name: "input" | "before" | "after", max: number): void => {
+      if (typeof e[name] === "string" && e[name].length > max) {
+        e[name] = e[name].slice(0, max).trimEnd();
+        repairs.push(`the example's ${name} was cut to ${max} characters`);
+      }
+    };
+    fit("input", MAX_EXAMPLE_INPUT_CHARS);
+    fit("before", MAX_EXAMPLE_OUTPUT_CHARS);
+    fit("after", MAX_EXAMPLE_OUTPUT_CHARS);
+    if (typeof e.label === "string" && e.label.length > MAX_EXAMPLE_LABEL_CHARS) {
+      e.label = cutText(e.label, MAX_EXAMPLE_LABEL_CHARS);
+      repairs.push(`the example's label was cut to ${MAX_EXAMPLE_LABEL_CHARS} characters`);
+    }
+  }
+  // At most MAX_READ_FIRST files to read first, each with one line.
+  if (Array.isArray(o.readFirst)) {
+    if (o.readFirst.length > MAX_READ_FIRST) {
+      repairs.push(`readFirst had ${o.readFirst.length} files; the first ${MAX_READ_FIRST} are kept`);
+      o.readFirst = o.readFirst.slice(0, MAX_READ_FIRST);
+    }
+    for (const r of o.readFirst) {
+      if (typeof r.why === "string" && (r.why.length > MAX_READ_FIRST_CHARS || /[\r\n]/.test(r.why))) {
+        r.why = cutText(r.why.replace(/\s+/g, " ").trim(), MAX_READ_FIRST_CHARS);
+        repairs.push(`a readFirst line was cut to one line of at most ${MAX_READ_FIRST_CHARS} characters`);
+      }
+    }
+  }
   // A change's overview is one sentence on one line.
   const seenFeature = new Set<string>();
   (o.whatsNew ?? []).forEach((w, n) => {
     if (typeof w.overview === "string" && (/[\r\n]/.test(w.overview) || splitSentences(w.overview).length > 1)) {
       w.overview = joinSentences(w.overview);
       repairs.push(`what's new ${n + 1}: its overview was more than one sentence; they are joined`);
+    }
+    if (typeof w.overview === "string" && w.overview.length > MAX_CHANGE_SENTENCE_CHARS) {
+      w.overview = cutText(w.overview, MAX_CHANGE_SENTENCE_CHARS);
+      repairs.push(`what's new ${n + 1}: its overview was cut to ${MAX_CHANGE_SENTENCE_CHARS} characters`);
+    }
+    // A change is inherited only from a pull request this one is stacked on.
+    if (w.inherited === true && ctx.stacked !== true) {
+      w.inherited = false;
+      repairs.push(`what's new ${n + 1}: marked inherited with no stack found; cleared`);
     }
     // A feature's diagram belongs to one change.
     if (typeof w.feature === "string" && w.feature !== "") {

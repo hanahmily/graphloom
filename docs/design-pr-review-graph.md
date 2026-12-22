@@ -1562,6 +1562,58 @@ of the site when it is not `https://<owner>.github.io/<name>`. `pr-review` accep
   Publish only reports of public repositories, or keep the reports repository private on a plan that
   serves private Pages.
 
+### 6.12 The concise report
+
+The first page of a report is read in two minutes, so it is short, concrete and
+example-driven, and its budgets are enforced by plugin code, not left to the
+reporter's care. The reporter result (`change-report-v1`; the id is unchanged, the
+new properties are required of a reporter and optional for a reader of `report.json`)
+gains `example`, `readFirst` and, on each `whatsNew` entry, `inherited`:
+
+- **Example.** One concrete before/after taken from the pull request: `kind`
+  `none`, `fix` (a failing input, what the old code did with it, `before`, and what
+  the new code does, `after`) or `feature` (a sample request and what it now returns
+  or streams; no `before`). `input` and `after` are quoted from the lines of `cite`,
+  and `before` from the lines of `beforeCite` (the base side), and each quote is
+  checked deterministically against the pull request's patch: an example the model
+  wrote itself is refused. A pull request with no such example is `none`, with every
+  field empty; large mode is usually `none`.
+- **Summary words.** The purpose and the overview together are at most 120 words,
+  the overview opening with what a user sees differently; the purpose is at most 240
+  characters and the overview at most 640.
+- **What changed.** At most six entries (a reporter merges small changes), each a
+  title and a one-line overview of at most 160 characters; the capability, the
+  cites and the code are behind a fold.
+- **Read these first.** `readFirst`: `min(3, files)` distinct files of the pull
+  request, each with one line (at most 120 characters).
+- **Where to look first.** The three riskiest entries of the briefing's check lists
+  (risks, then compatibility, behavior, surfaces), each a file and at most 140
+  characters; the full risk map is folded below.
+- **Stacked pull requests.** Fetch reads the repository's open pull requests
+  (`graphloom.github/list-pulls`, a read) and plugin code decides the stack with no
+  model: another open pull request whose head commit is among this pull request's
+  commits, strictly below its own head (the deepest, when several), is the one it is
+  stacked on, and the commits up to that head are `inherited`, the rest `own`.
+  `report.json` carries `stack`, the reporter is told, and marks the changes those
+  commits deliver `inherited` (cleared by code repair when there is no stack); the
+  page names the stack in the summary and folds the inherited changes.
+- **Budgets.** The reporter's result is validated (`reportProblems`,
+  `summaryProblems`, `briefingProblems`) and first repaired by code (`repair.ts`:
+  cutting the overview and the example to their bounds, three files, one-line
+  reasons), like the overview before it. A result over a budget that code cannot
+  cut safely goes back to the reporter with the problem named.
+- **`review.md`** keeps the same briefing short: header, purpose, stack, example,
+  files to read first, the short what's-new list, the three spots, the pending
+  verdict; the scope, each change in detail, the data flow, the check lists,
+  hotspots and areas moved under the appendix.
+- **`review.html`** shows, in order: the summary (with the example and the files
+  to read), the data-flow diagrams, the open items, what changed, where to look
+  first and the folded risk map, the Q&A table.
+
+The kit change ships in pr-intake-review 0.13.0, pr-review 1.3.13, issue-fix 0.37.11
+and pr-maintain 0.8.15.
+
+
 ## 7. The review's context and leads
 
 `pr-review` asks no question. What round 1 of 0.26 asked about details became
@@ -3513,6 +3565,7 @@ graph over time.
 - **1.3.10:** the review kit change of pr-intake-review 0.11.0: `repair.ts` repairs a reporter's result before validation (the overview's sentence count, a change's two sentences, an unfound cite `symbol`, an over-long item, a repeated feature, an uncited core file), which pr-review's reporter gets as well; `diagramFlow` takes `acceptEmpty` (pr-intake-review sets it).
 - **1.3.11:** the review kit change of pr-intake-review 0.12.0: the profile's optional `toolchains` (the intake review's; the other graphs refuse the key).
 - **1.3.12:** the review kit change of pr-intake-review 0.12.1: the report publication packs a page past one executor input (§6.11.1).
+- **1.3.13:** the review kit change of pr-intake-review 0.13.0: the concise report (§6.12): the reporter's `example`, `readFirst` and `inherited`, the open-pull-requests read and the stack, section budgets with code repair, a shorter `review.md` briefing.
 
 **Where 1.0 differs from its design.** The split design (now
 [a pointer](design-pr-review-split.md)) planned a Checks stage when the profile has

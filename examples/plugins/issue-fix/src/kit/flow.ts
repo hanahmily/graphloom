@@ -17,6 +17,7 @@ import { agentRuns, commandRuns, reportText, succeeded, type AgentRun, type Comm
 import type { PullFile } from "./snapshot.js";
 import type { LargeInfo } from "./large.js";
 import type { Cite } from "./cites.js";
+import { emptyCite, EXAMPLE_KINDS, type Example } from "./concise.js";
 import { repairReporterOutput } from "./repair.js";
 import { assembleReport, asReporterOutput, numbered, parseReporterOutput, reportProblems, type BehaviorRow, type FinalReport, type ReportContext, type ReportItem, type ReporterOutput, type StateEntry } from "./report.js";
 
@@ -82,16 +83,23 @@ function salvage(output: unknown): ReporterOutput | undefined {
   const check: Check = emptyCheck();
   const rawCheck = isObject(output.check) ? output.check : {};
   for (const l of CHECK_LISTS) check[l] = bullets(rawCheck[l]);
+  const exampleKind = (v: unknown): Example["kind"] => ((EXAMPLE_KINDS as readonly string[]).includes(v as string) ? (v as Example["kind"]) : "none");
+  const example = (v: unknown): Example => {
+    const e = isObject(v) ? v : {};
+    return { kind: exampleKind(e.kind), label: string(e.label), input: string(e.input), before: string(e.before), after: string(e.after), cite: cite(e.cite)[0] ?? emptyCite(), beforeCite: cite(e.beforeCite)[0] ?? emptyCite() };
+  };
   const areas = list(output.areas).flatMap((a) => (isObject(a) && typeof a.id === "string" ? [{ id: a.id, label: string(a.label) }] : []));
   return {
     whatsNew: list(output.whatsNew).flatMap((b) =>
-      isObject(b) && typeof b.text === "string" && Array.isArray(b.cites) ? [{ text: b.text, cites: b.cites.flatMap(cite), title: string(b.title), overview: string(b.overview), coreFiles: strings(b.coreFiles), feature: string(b.feature) }] : [],
+      isObject(b) && typeof b.text === "string" && Array.isArray(b.cites) ? [{ text: b.text, cites: b.cites.flatMap(cite), title: string(b.title), overview: string(b.overview), inherited: b.inherited === true, coreFiles: strings(b.coreFiles), feature: string(b.feature) }] : [],
     ),
     features,
     check,
     areas,
     purpose: { text: string(p.text), source: p.source === "stated" ? "stated" : "inferred", quote: string(p.quote) },
     overview: string(output.overview),
+    example: example(output.example),
+    readFirst: list(output.readFirst).flatMap((r) => (isObject(r) && typeof r.path === "string" ? [{ path: r.path, why: string(r.why) }] : [])),
     sections: output.sections.flatMap((s) => (isObject(s) && typeof s.id === "string" && Array.isArray(s.items) ? [{ id: s.id, none: s.none === true, items: s.items.flatMap(item) }] : [])),
     notes: strings(output.notes),
   };

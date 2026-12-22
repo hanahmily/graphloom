@@ -144,7 +144,7 @@ describe("review.html, the visual report of a standard report (design 6.11)", ()
     const md = recordedReport(sim.evidence);
     expect(md.state).toBe("read");
     const text = (md as { value: { markdown: string } }).value.markdown;
-    const order = ["# Briefing", "## What's new", "## Scope that matters", "## Intake review", "## Data flow per new feature", "## What you need to check", "## Hotspots", "## Areas", "# Appendix", "## Report", "## Measurements"];
+    const order = ["# Briefing", "## What's new", "## Intake review", "# Appendix", "## Scope that matters", "## What's new, in detail", "## Data flow per new feature", "## What you need to check", "## Hotspots", "## Areas", "## Report", "## Measurements"];
     order.forEach((h, i) => {
       expect(text, h).toContain(`\n${h}\n`);
       if (i > 0) expect(text.indexOf(`\n${h}\n`), h).toBeGreaterThan(text.indexOf(`\n${order[i - 1]}\n`));

@@ -14,6 +14,7 @@
 import { validateResultShape } from "@graphloom/sdk";
 import { assembleBriefing, BRIEFING_PROPERTIES, BRIEFING_REQUIRED, briefingProblems, emptyBriefing, type AreaLabel, type Briefing, type FinalBriefing } from "./briefing.js";
 import { CITE_SCHEMA, citeProblem, findFile, type Cite } from "./cites.js";
+import { CONCISE_PROPERTIES, CONCISE_REQUIRED, emptyExample, exampleProblems, readFirstProblems, summaryWordProblem, type Example, type ReadFirst } from "./concise.js";
 import type { Fact } from "./detectors.js";
 import type { Side } from "./patch.js";
 import { quoteInPinned, type PinnedText } from "./pinned.js";
@@ -30,8 +31,8 @@ export const MAX_ITEMS_PER_SECTION = 40;
 export const MAX_LARGE_REPORTER_ITEMS = MAX_ITEMS_PER_SECTION - 2;
 export const MAX_ITEM_CHARS = 600;
 export const MAX_REPORT_BYTES = 256 * 1024;
-export const MAX_PURPOSE_CHARS = 400;
-export const MAX_OVERVIEW_CHARS = 900;
+export const MAX_PURPOSE_CHARS = 240;
+export const MAX_OVERVIEW_CHARS = 640;
 export const MAX_STATE_PER_ITEM = 6;
 export const MAX_STEPS_PER_ENTRY = 8;
 export const MAX_BEHAVIOR_PER_ITEM = 8;
@@ -110,14 +111,19 @@ export interface ReporterOutput {
   check: Briefing["check"];
   /** A short label for each area id of a large report. */
   areas: AreaLabel[];
+  /** One concrete before/after taken from the pull request, its quotes checked against the diff (design §6.12). */
+  example: Example;
+  /** The files a reader opens first, at most three, each with a line. */
+  readFirst: ReadFirst[];
 }
 
 const text = { type: "string" };
 const strict = (required: string[], properties: Record<string, unknown>): Record<string, unknown> => ({ type: "object", additionalProperties: false, required, properties });
 
 /** The reporter's result (`change-report-v1`): every property required, none extra, and no field for a severity, finding or verdict. */
-export const CHANGE_REPORT_SCHEMA = strict(["purpose", "overview", ...BRIEFING_REQUIRED, "sections", "notes"], {
+export const CHANGE_REPORT_SCHEMA = strict(["purpose", "overview", ...BRIEFING_REQUIRED, ...CONCISE_REQUIRED, "sections", "notes"], {
   ...BRIEFING_PROPERTIES,
+  ...CONCISE_PROPERTIES,
   purpose: strict(["text", "source", "quote"], { text, source: { type: "string", enum: ["stated", "inferred"] }, quote: text }),
   overview: text,
   sections: {
@@ -172,10 +178,12 @@ export interface ReportContext {
   areaIds?: readonly string[];
   /** No report checker runs (the intake review without `harnesses.report-checker`): every item stands as the reporter wrote it, unchecked. */
   unchecked?: boolean;
+  /** The pull request is stacked on another open one (design §6.12): a change may be marked inherited. */
+  stacked?: boolean;
 }
 
 /** What the deterministic rules judge: a reporter's output, or a final report in its shape (no summary check). */
-export type ReportLike = Pick<ReporterOutput, "sections" | "notes"> & Partial<Pick<ReporterOutput, "purpose" | "overview" | keyof Briefing>>;
+export type ReportLike = Pick<ReporterOutput, "sections" | "notes"> & Partial<Pick<ReporterOutput, "purpose" | "overview" | "example" | "readFirst" | keyof Briefing>>;
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
@@ -196,10 +204,15 @@ export function reportProblems(report: ReportLike, ctx: ReportContext, opts: { f
   const maxBytes = MAX_REPORT_BYTES;
   const maxItemChars = MAX_ITEM_CHARS;
   // `summary: false` skips the summary rules (the final report has none of its own to check).
-  if (!final && opts.summary !== false) summaryProblems(report, ctx, problems);
+  if (!final && opts.summary !== false) {
+    summaryProblems(report, ctx, problems);
+    // The concise report (design §6.12): the example's quotes against the diff, and the files to read first.
+    if (report.example !== undefined) exampleProblems(report.example, ctx.files, problems);
+    if (report.readFirst !== undefined) readFirstProblems(report.readFirst, ctx.files, problems);
+  }
   // The briefing fields (design §6.1): bounds, stage and flow ids, citations.
   if (report.whatsNew !== undefined && report.features !== undefined && report.check !== undefined && report.areas !== undefined) {
-    problems.push(...briefingProblems({ whatsNew: report.whatsNew, features: report.features, check: report.check, areas: report.areas }, { files: ctx.files, large: ctx.large, areaIds: ctx.areaIds }, final));
+    problems.push(...briefingProblems({ whatsNew: report.whatsNew, features: report.features, check: report.check, areas: report.areas }, { files: ctx.files, large: ctx.large, areaIds: ctx.areaIds, stacked: ctx.stacked }, final));
   }
   const known = new Map(ctx.sections.map((s) => [s.id, s]));
   const seen = new Set<string>();
@@ -288,6 +301,8 @@ export function summaryProblems(report: Partial<Pick<ReporterOutput, "purpose" |
     const sentences = o.split(SENTENCE_SPLIT).filter((x) => x.trim() !== "").length;
     if (sentences > 6) problems.push(`the overview has ${sentences} sentences; two to four describe the mechanism of the whole change`);
   }
+  const words = summaryWordProblem(p?.text, o);
+  if (words !== undefined) problems.push(words);
 }
 
 const bounded = (value: string, max: number, at: string, what: string, problems: string[]): void => {
@@ -368,6 +383,8 @@ export interface FinalSummary {
   /** Null when the claim check removed it. */
   purpose: Purpose | null;
   overview: string | null;
+  /** The example, as the reporter wrote it and the diff confirmed; `kind: "none"` when there is none (a report written before the concise report has none). */
+  example: Example;
 }
 
 export interface FinalReport {
@@ -378,6 +395,8 @@ export interface FinalReport {
   removedParts: RemovedPart[];
   /** The briefing fields the claim check left standing (design §6.1). */
   briefing: FinalBriefing;
+  /** The files to read first (design §6.12). */
+  readFirst: ReadFirst[];
 }
 
 /** The ids the report's items carry: `R1…` over the sections in template order. */
@@ -410,7 +429,7 @@ export const behaviorId = (item: string, row: number): string => `${item}.b${row
  * detector fact left without an item gets a plugin-written one, so coverage
  * holds without trusting a model (§6.4).
  */
-export function assembleReport(report: Pick<ReporterOutput, "sections" | "notes"> & Partial<Pick<ReporterOutput, "purpose" | "overview" | keyof Briefing>>, removed: ReadonlyMap<string, string>, ctx: ReportContext): FinalReport {
+export function assembleReport(report: Pick<ReporterOutput, "sections" | "notes"> & Partial<Pick<ReporterOutput, "purpose" | "overview" | "example" | "readFirst" | keyof Briefing>>, removed: ReadonlyMap<string, string>, ctx: ReportContext): FinalReport {
   const items = numbered(report, ctx);
   const gone: RemovedItem[] = [];
   const parts: RemovedPart[] = [];
@@ -515,12 +534,13 @@ export function assembleReport(report: Pick<ReporterOutput, "sections" | "notes"
     place("other", uncovered, "Changed, not summarised");
   }
   return {
-    summary: { purpose: purposeReason === undefined ? (report.purpose ?? null) : null, overview: overviewReason === undefined ? (report.overview ?? null) : null },
+    summary: { purpose: purposeReason === undefined ? (report.purpose ?? null) : null, overview: overviewReason === undefined ? (report.overview ?? null) : null, example: report.example ?? emptyExample() },
     sections: ctx.sections.map((s) => ({ id: s.id, title: s.title, none: bySection.get(s.id)!.length === 0, items: bySection.get(s.id)! })),
     notes: report.notes,
     removed: gone,
     removedParts: parts,
     briefing: brief.briefing,
+    readFirst: report.readFirst ?? [],
   };
 }
 

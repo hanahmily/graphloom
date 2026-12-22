@@ -190,15 +190,12 @@ function changeCard(r: ReportDoc, c: ChangeCard, n: number, l: VisualLinks): str
     c.excerpts.length === 0
       ? ""
       : `<details class="code"><summary>cited code (${total} line${total === 1 ? "" : "s"})</summary>${c.excerpts.map((e) => excerptHtml(e, l)).join("")}${c.excerptsMore > 0 ? `<div class="muted">… ${c.excerptsMore} more lines of other cites, at their links</div>` : ""}</details>`;
+  const capability = r.briefing.whatsNew[n]?.text ?? "";
+  const inner = [capability === "" ? "" : `<p class="co">${prose(clip(capability, 600))}</p>`, `<div class="chips">${core}</div>`, extraCites.length === 0 ? "" : `<div class="chips cl">${extraCites.map((x) => `<span class="corechip sm" title="cited by this change">${l.cite(x)}</span>`).join("")}</div>`, also, code].join("");
   return [
     `<div class="chg" id="${esc(c.id)}"><div class="ch"><span class="rid">${esc(c.id)}</span> <span class="ct" title="${esc(c.title)}">${esc(clip(c.title, 120))}</span></div>`,
-    `<p class="co">${prose(clip(c.overview, 420))}</p>`,
-    feature === undefined ? "" : flowFigure(r, feature, r.briefing.features.indexOf(feature)),
-    `<div class="chips">${core}</div>`,
-    // Every cite of the change is a link, whether or not an excerpt of it is shown (an unchanged file of a large report, a cite past the excerpt budget).
-    extraCites.length === 0 ? "" : `<div class="chips cl">${extraCites.map((x) => `<span class="corechip sm" title="cited by this change">${l.cite(x)}</span>`).join("")}</div>`,
-    also,
-    code,
+    `<p class="co">${prose(clip(c.overview, 160))}</p>`,
+    `<details class="also"><summary>details, files and cited code</summary>${inner}</details>`,
     `</div>`,
   ].join("");
 }
@@ -209,13 +206,20 @@ function changeCard(r: ReportDoc, c: ChangeCard, n: number, l: VisualLinks): str
  * check left no change, or one written before 0.25) shows the diagrams alone, under the old heading.
  */
 function flowsSection(r: ReportDoc, l: VisualLinks): string {
-  const fs = r.briefing.features;
   const cards = r.cards ?? [];
-  const drawn = new Set(cards.map((c) => c.feature).filter((x) => x !== ""));
-  const loose = fs.map((f, k) => ({ f, k })).filter(({ f }) => !drawn.has(f.id) || cards.length === 0);
-  const figures = loose.map(({ f, k }) => flowFigure(r, f, k));
-  if (cards.length === 0) return `<section class="vis" id="flows"><h2>What changed</h2>${figures.length === 0 ? tile("grey", "no new feature", "the report names no new feature with a data path") : figures.join("")}</section>`;
-  return `<section class="vis" id="changes"><h2>What changed</h2>${cards.map((c, n) => changeCard(r, c, n, l)).join("")}${figures.length > 0 ? `<h3>Other data flows</h3>${figures.join("")}` : ""}</section>`;
+  if (cards.length === 0) return `<section class="vis" id="changes"><h2>What changed</h2>${tile("grey", "no change card", "the claim check left no high-level change")}</section>`;
+  const inherited = (n: number): boolean => r.briefing.whatsNew[n]?.inherited === true;
+  const own = cards.map((c, n) => ({ c, n })).filter(({ n }) => !inherited(n));
+  const old = cards.map((c, n) => ({ c, n })).filter(({ n }) => inherited(n));
+  const from = r.stack === undefined ? "the base" : `#${r.stack.number}`;
+  return `<section class="vis" id="changes"><h2>What changed</h2>${own.map(({ c, n }) => changeCard(r, c, n, l)).join("")}${old.length === 0 ? "" : `<details class="also"><summary>carried from ${esc(from)} (${old.length})</summary>${old.map(({ c, n }) => changeCard(r, c, n, l)).join("")}</details>`}</section>`;
+}
+
+/** The data-flow diagrams, right under the summary: one for each feature that has a data path. */
+function diagramsSection(r: ReportDoc): string {
+  const fs = r.briefing.features;
+  if (fs.length === 0) return "";
+  return `<section class="vis" id="flows"><h2>Data flow</h2>${fs.map((f, k) => flowFigure(r, f, k)).join("")}</section>`;
 }
 
 // ---- 4. the risk map ----
@@ -311,6 +315,18 @@ const MAP_W = 960;
 const MAP_H = 400;
 const CHAR_W = 6.4;
 
+/** The three riskiest spots, each a file and a reason of at most 140 characters; the full map stays folded below. */
+function topSpots(areas: readonly RiskArea[], check: ReportDoc["briefing"]["check"], l: VisualLinks): string {
+  const spots: Array<{ kind: RiskKind; text: string; cite: AreaReason["cites"][number] }> = [];
+  for (const k of RISK_KINDS) {
+    for (const a of areas) for (const x of areaReasons(a, check)) if (x.kind === k && k !== "none") spots.push({ kind: k, text: x.text, cite: x.cites[0]! });
+  }
+  const seen = new Set<string>();
+  const top = spots.filter((x) => (seen.has(`${x.cite.path}|${x.text}`) ? false : (seen.add(`${x.cite.path}|${x.text}`), true))).slice(0, 3);
+  if (top.length === 0) return "";
+  return `<h2>Where to look first</h2><ol class="spots">${top.map((x) => `<li><span class="rk ${x.kind}">${esc(RISK_NAMES[x.kind])}</span> ${l.cite(x.cite)} <span class="muted">${esc(clip(x.text, 140))}</span></li>`).join("")}</ol>`;
+}
+
 function riskSection(r: ReportDoc, l: VisualLinks): string {
   const areas = riskAreas(r);
   if (areas.length === 0) return `<section class="vis" id="risk"><h2>Risk by area</h2>${tile("grey", "no changed lines", "no area has changed lines")}</section>`;
@@ -357,7 +373,8 @@ function riskSection(r: ReportDoc, l: VisualLinks): string {
   const legend = RISK_KINDS.map((k) => `<span class="key"><span class="sw" style="background:${RISK_FILL[k]}"></span>${esc(RISK_NAMES[k])} ${counts.get(k) ?? 0}</span>`).join("");
   const hot = `<span class="key"><span class="sw dot"></span>hotspot function</span>`;
   const cards = RISK_KINDS.flatMap((k) => areas.filter((a) => kinds.get(a.id) === k && k !== "none")).map((a) => areaCard(a, kinds.get(a.id)!, areaReasons(a, r.briefing.check), l));
-  return `<section class="vis" id="risk"><details class="vis-fold"><summary><h2>Risk by area</h2> <span class="muted">what each part of the change puts at risk (click to open)</span></summary><div class="scroll">${svg}</div><div class="legend">${legend}${hot}</div>${cards.length > 0 ? `<div class="rcards">${cards.join("")}</div>` : ""}</details></section>`;
+  const top = topSpots(areas, r.briefing.check, l);
+  return `<section class="vis" id="risk">${top}<details class="vis-fold"><summary><h2>Risk by area</h2> <span class="muted">what each part of the change puts at risk (click to open)</span></summary><div class="scroll">${svg}</div><div class="legend">${legend}${hot}</div>${cards.length > 0 ? `<div class="rcards">${cards.join("")}</div>` : ""}</details></section>`;
 }
 
 // ---- 5. the question status grid ----
@@ -429,6 +446,7 @@ export function visualSections(i: HtmlInput, l: VisualLinks): string[] {
   const open = htmlOpenItems(i);
   return [
     summarySection(i, open, r.files.length, added, deleted, { ...c, total: r.checks.length }),
+    diagramsSection(r),
     openItemsSection(i, open, l),
     bugCheckSection(i, l, open),
     flowsSection(r, l),

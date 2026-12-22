@@ -2,6 +2,8 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { BRIEFING_NO_AREAS_PROMPT, BRIEFING_PROMPT } from "./briefing.js";
+import { CONCISE_PROMPT, MAX_SUMMARY_WORDS } from "./concise.js";
+import { stackPrompt } from "./stack.js";
 import { citeLabel, MAX_BEHAVIOR_PER_ITEM, MAX_ITEM_CHARS, MAX_ITEMS_PER_SECTION, MAX_OVERVIEW_CHARS, MAX_PART_CHARS, MAX_STATE_PER_ITEM, type ReporterOutput } from "./report.js";
 import type { StateCandidate } from "./statecandidates.js";
 import type { Fact } from "./detectors.js";
@@ -63,7 +65,7 @@ export function factText(f: Fact): string {
 
 export interface ReporterAssignment {
   pr: PullRequest;
-  snapshot: Pick<Snapshot, "pull" | "files" | "commits">;
+  snapshot: Pick<Snapshot, "pull" | "files" | "commits" | "stack">;
   sections: readonly Section[];
   facts: readonly Fact[];
   /** State the patches introduce, which the report must give a lifecycle entry. */
@@ -125,10 +127,12 @@ export function planReporter(a: ReporterAssignment): Fitted {
     "",
     BRIEFING_PROMPT,
     BRIEFING_NO_AREAS_PROMPT,
+    CONCISE_PROMPT,
+    ...(a.snapshot.stack !== undefined ? [stackPrompt(a.snapshot.stack)] : []),
     "A cite of the briefing, like every cite below, names a changed file, the side (head or base) and lines inside the file's hunks.",
     "",
     "Analyse the change, do not narrate the diff. The maintainer reads your report to learn what the pull request is for and how each change works, not what each hunk says. After the briefing, the report has three layers; they are the appendix the maintainer opens afterwards.",
-    `1. The summary. "purpose" is why the pull request exists: set source to "stated" and quote an excerpt (at least 12 characters, copied exactly) of the title, the body or a commit message, when the pull request's own text says it; otherwise set source to "inferred" with an empty quote and say what the diff implies. "overview" is two to four sentences on the mechanism of the whole change (at most ${MAX_OVERVIEW_CHARS} characters).`,
+    `1. The summary. "purpose" is why the pull request exists: set source to "stated" and quote an excerpt (at least 12 characters, copied exactly) of the title, the body or a commit message, when the pull request's own text says it; otherwise set source to "inferred" with an empty quote and say what the diff implies. "overview" is two to four sentences on the mechanism of the whole change, opening with what a user sees differently (at most ${MAX_OVERVIEW_CHARS} characters; with the purpose at most ${MAX_SUMMARY_WORDS} words).`,
     "2. Conceptual change items. One item per conceptual change: one behavioral change, however many places in however many files implement it. Its cites list every diff location that implements it, and may span several places and files. Do not split one mechanism across items: a new variable, the places that set it and the place that reads it are one item, not three. Put tests of a change, its changelog entry and its docs in the item they belong to, or in \"other\" when they stand alone. Aim for fewer, coarser items that explain the change, never one item per hunk.",
     `3. Lifecycle and behavior, inside the item. For every new or changed piece of state (a field, counter, flag, cached value or accumulator) give a "state" entry: name; scope ("per call", "per request/batch", "per instance", "global", or other text); initial (its starting value); transitions, each with when (the condition), effect and cite (the line that does it); reads, each with where, decision (what the code decides from the value) and cite. Every transition and every read the diff shows belongs in the entry, in the order they happen; do not leave one out and do not invent one. Where the change alters behavior, give "behavior" rows {case, before, after}: one row per case that differs, plus a row for a case that deliberately stays as it was, when a reader would expect it to change. Use empty arrays for state and behavior when the item has neither. Each text in state and behavior is at most ${MAX_PART_CHARS} characters; at most ${MAX_STATE_PER_ITEM} state entries and ${MAX_BEHAVIOR_PER_ITEM} behavior rows per item.`,
     ...(a.candidates.length > 0

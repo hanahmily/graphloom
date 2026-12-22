@@ -535,9 +535,9 @@ describe("the diagram job in the graph", () => {
 
   it("counts the diagram job in large mode's budget pre-check", () => {
     // The questions are asked per high-level change (at most five), so the estimate does not grow with the areas.
-    expect(largeNeeds(10)).toMatchObject({ agentInvocations: 9, jobs: 51 });
+    expect(largeNeeds(10)).toMatchObject({ agentInvocations: 11, jobs: 56 });
     // One area: 7 agent invocations before the diagrams (the reporter and its checker, questioner, N1's two, one batch's two), 2 more for them; 46 jobs before (the files the agents read among them), 4 more.
-    expect(largeNeeds(1)).toMatchObject({ agentInvocations: 9, jobs: 51 });
+    expect(largeNeeds(1)).toMatchObject({ agentInvocations: 11, jobs: 56 });
   });
 
   it("draws nothing when the report has no feature and no lifecycle entry, and says nothing of it", () => {

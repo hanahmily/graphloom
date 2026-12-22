@@ -14,7 +14,7 @@ import { CITE_SCHEMA, citeProblem, findFile, type Cite } from "./cites.js";
 import type { RemovedPart } from "./report.js";
 import type { PullFile } from "./snapshot.js";
 
-export const MAX_WHATS_NEW = 5;
+export const MAX_WHATS_NEW = 6;
 export const MAX_FEATURES = 3;
 export const MAX_STAGES = 8;
 export const MAX_FLOWS = 12;
@@ -24,7 +24,7 @@ export const MAX_BULLET_CITES = 4;
 export const MAX_AREA_LABELS = 40;
 /** A change card (design §6.1, §6.11): the title's and the one sentence's bounds, and how many core files a change names. */
 export const MAX_CHANGE_TITLE_CHARS = 80;
-export const MAX_CHANGE_SENTENCE_CHARS = 240;
+export const MAX_CHANGE_SENTENCE_CHARS = 160;
 export const MAX_CORE_FILES = 4;
 const MAX_NAME_CHARS = 80;
 const MAX_SUMMARY_CHARS = 300;
@@ -63,6 +63,8 @@ export interface Change extends Bullet {
   overview: string;
   coreFiles: string[];
   feature: string;
+  /** True when the commits this pull request carries from the pull request it is stacked on deliver the change (design §6.12); absent in a report written before 0.13. */
+  inherited?: boolean;
 }
 
 export interface Stage {
@@ -110,7 +112,7 @@ export const emptyBriefing = (): Briefing => ({ whatsNew: [], features: [], chec
 const text = { type: "string" };
 const strict = (required: string[], properties: Record<string, unknown>): Record<string, unknown> => ({ type: "object", additionalProperties: false, required, properties });
 const BULLET_SCHEMA = strict(["text", "cites"], { text, cites: { type: "array", items: CITE_SCHEMA } });
-const CHANGE_SCHEMA = strict(["text", "cites", "title", "overview", "coreFiles", "feature"], { text, cites: { type: "array", items: CITE_SCHEMA }, title: text, overview: text, coreFiles: { type: "array", items: text }, feature: text });
+const CHANGE_SCHEMA = strict(["text", "cites", "title", "overview", "coreFiles", "feature", "inherited"], { text, cites: { type: "array", items: CITE_SCHEMA }, title: text, overview: text, coreFiles: { type: "array", items: text }, feature: text, inherited: { type: "boolean" } });
 
 /** The properties the briefing adds to `change-report-v1`. */
 export const BRIEFING_PROPERTIES: Record<string, unknown> = {
@@ -132,7 +134,7 @@ export const BRIEFING_REQUIRED: string[] = ["whatsNew", "features", "check", "ar
 /** What the reporter is told of the briefing fields: what each is for, and its bounds. */
 export const BRIEFING_PROMPT = [
   `The first fields of your result are a briefing. A maintainer must grasp what this pull request does, and what to check in it, in two minutes. Write them first and for that reader; sections, items and lifecycles are the appendix they open afterwards, and they are not a substitute for the briefing. Be short and concrete: say what the code does, never how large the diff is.`,
-  `- "whatsNew" (3 to ${MAX_WHATS_NEW} bullets, at most ${MAX_BULLET_CHARS} characters each): one bullet for each new capability, in the words a maintainer uses for it ("adds a retention policy for stream groups"), never one for each file or refactor. Each cites (1 to ${MAX_BULLET_CITES} places) the code that provides it. Each entry is also the card of that high-level change on the maintainer's first page, so it has: "title" (at most ${MAX_CHANGE_TITLE_CHARS} characters, in the shape "module or area, what was done, how the mechanism changed", for example "stream writes: report the first error when a batch stores nothing"); "overview" (ONE sentence, at most ${MAX_CHANGE_SENTENCE_CHARS} characters: what the situation was before and how it works now; for a purely new capability, what it adds and where it hooks in; the claim check judges it against the code, so say only what the cited code shows); "coreFiles" (1 to ${MAX_CORE_FILES} paths of changed files that carry the change's logic, the files a reviewer must read; every one must also be named by one of this entry's cites; leave out tests, docs, generated and mechanical files that merely follow the change); and "feature" (the id, "F1" for the first entry of "features" and so on, of the feature whose data-flow diagram belongs to this change, each feature to at most one change; "" when none).`,
+  `- "whatsNew" (3 to ${MAX_WHATS_NEW} bullets, at most ${MAX_BULLET_CHARS} characters each; merge small changes into one entry, so a reader sees at most ${MAX_WHATS_NEW} cards): one bullet for each new capability, in the words a maintainer uses for it ("adds a retention policy for stream groups"), never one for each file or refactor. Each cites (1 to ${MAX_BULLET_CITES} places) the code that provides it. Each entry is also the card of that high-level change on the maintainer's first page, which shows only its title and its one-line overview (the bullet text, the cites and the code are behind a fold), so it has: "title" (at most ${MAX_CHANGE_TITLE_CHARS} characters, in the shape "module or area, what was done, how the mechanism changed", for example "stream writes: report the first error when a batch stores nothing"); "overview" (ONE sentence, at most ${MAX_CHANGE_SENTENCE_CHARS} characters: what the situation was before and how it works now; for a purely new capability, what it adds and where it hooks in; the claim check judges it against the code, so say only what the cited code shows); "coreFiles" (1 to ${MAX_CORE_FILES} paths of changed files that carry the change's logic, the files a reviewer must read; every one must also be named by one of this entry's cites; leave out tests, docs, generated and mechanical files that merely follow the change); "feature" (the id, "F1" for the first entry of "features" and so on, of the feature whose data-flow diagram belongs to this change, each feature to at most one change; "" when none); and "inherited" (false, unless the stack note below says this pull request carries another one's commits and these deliver this change).`,
   `- "features" (at most ${MAX_FEATURES}, the most important new capabilities; [] when the pull request adds none, for example a pure fix or refactor): the path the data takes through the feature, end to end, for a data-flow diagram. name (at most ${MAX_NAME_CHARS} characters), summary (one or two sentences, at most ${MAX_SUMMARY_CHARS}), stages (2 to ${MAX_STAGES}: id, a short name unique in the feature (letters, digits, "_" and "-", starting with a letter), label (at most ${MAX_STAGE_LABEL_CHARS} characters; what a maintainer calls it), kind ("source": where the data enters, "process": code that transforms or routes it, "transport": a hop over a wire or a queue, "store": where it is kept, "external": a system outside the repository, "sink": where it leaves or is consumed), and cite: a place that shows the stage) and flows (1 to ${MAX_FLOWS}: from and to (stage ids), label (what moves, a few words, at most ${MAX_FLOW_LABEL_CHARS} characters), cite: where the code moves it). Follow the data from where it enters to where it is stored or leaves; do not list components that only sit beside the path. Every stage and every flow is checked against the code as a claim of its own, and one that is not supported is dropped.`,
   `- "check" (five lists, at most ${MAX_CHECK_PER_LIST} entries each, one line of at most ${MAX_BULLET_CHARS} characters with its cites, each entry checked as a claim; [] for a list with nothing to say): "surfaces" (new public APIs, RPCs, proto messages, CLI commands and flags, configuration), "behavior" (changes to the behavior of EXISTING code paths, not new code), "compatibility" (wire format, on-disk or schema format, mixed-version operation), "risks" (concurrency, retries, rate limiting, unbounded memory or resources, error handling that drops data) and "tests" (the tests and end-to-end tests added, and what they cover). Say what the code does and where; leave verdicts to the maintainer.`,
   "Precision, for every sentence of the briefing and the summary: say only what the diff shows, and name it exactly: a function, field, flag or message in backticks, not \"the logic\" or \"the handler\". The overview's first sentence says in one plain sentence what the change does (who now does what), with no file names; the next sentences say how, in the order the code runs. A what's-new bullet starts with a verb and names the behavior that changes, not the file. Do not restate the title, do not write \"this pull request\" or \"the PR\", and do not hedge (\"may\", \"seems\"): if the diff does not show it, leave it out. A before-and-after is one sentence of each.",
@@ -202,6 +204,8 @@ export interface BriefingContext {
   large?: boolean | undefined;
   /** The area ids of a large report, which `areas` labels; undefined when the report has no areas. */
   areaIds?: readonly string[] | undefined;
+  /** The pull request is stacked on another open one (design §6.12), so a change may be marked inherited. */
+  stacked?: boolean | undefined;
 }
 
 /**
@@ -212,11 +216,12 @@ export function briefingProblems(b: Briefing, ctx: BriefingContext, final = fals
   const problems: string[] = [];
   const tree = ctx.large === true;
   if (b.whatsNew.length > MAX_WHATS_NEW) problems.push(`whatsNew has ${b.whatsNew.length} bullets, more than ${MAX_WHATS_NEW}`);
-  if (!final && b.whatsNew.length === 0) problems.push("whatsNew is empty: give one bullet for each new capability (3 to 5), or one for the change itself");
+  if (!final && b.whatsNew.length === 0) problems.push(`whatsNew is empty: give one bullet for each new capability (3 to ${MAX_WHATS_NEW}), or one for the change itself`);
   const featureUse = { count: b.features.length, used: new Set<string>(), final };
   b.whatsNew.forEach((w, i) => {
     bulletProblems(w, ctx.files, `whatsNew ${i + 1}`, problems, tree);
     changeProblems(w, ctx.files, `whatsNew ${i + 1}`, problems, featureUse);
+    if (w.inherited === true && ctx.stacked !== true) problems.push(`whatsNew ${i + 1}: inherited is true, but no pull request this one is stacked on was found: set it false`);
   });
   if (b.features.length > MAX_FEATURES) problems.push(`features has ${b.features.length} entries, more than ${MAX_FEATURES}`);
   b.features.forEach((f, i) => {
@@ -389,17 +394,28 @@ export function briefingCite(c: Cite): string {
 const bulletLine = (b: Bullet): string => `- ${oneLine(b.text)} — ${b.cites.map(briefingCite).join(", ")}`;
 
 /** "What's new" for `review.md`: one bullet for each new capability. */
-export function whatsNewLines(b: FinalBriefing, cards: ReadonlyArray<{ core: readonly string[]; synced: readonly string[]; syncedMore: number }> = []): string[] {
+export function whatsNewLines(b: FinalBriefing, cards: ReadonlyArray<{ core: readonly string[]; synced: readonly string[]; syncedMore: number }> = [], stack?: { number: number }): string[] {
   const files = (n: number): string => {
     const c = cards[n];
     if (c === undefined) return `(core: ${b.whatsNew[n]!.coreFiles.join(", ")})`;
     return `(core: ${c.core.join(", ")}${c.synced.length > 0 ? `; also changed: ${c.synced.join(", ")}${c.syncedMore > 0 ? `, and ${c.syncedMore} more` : ""}` : ""})`;
   };
+  const mark = (w: { inherited?: boolean }): string => (w.inherited === true && stack !== undefined ? ` (inherited from #${stack.number})` : "");
   return [
     "## What's new",
-    ...(b.whatsNew.length === 0 ? ["- None stated."] : b.whatsNew.map((w, n) => `- **W${n + 1}** ${oneLine(w.title)}: ${oneLine(w.overview)} Capability: ${oneLine(w.text)} — ${w.cites.map(briefingCite).join(", ")} ${files(n)}`)),
+    ...(b.whatsNew.length === 0 ? ["- None stated."] : b.whatsNew.map((w, n) => `- **W${n + 1}** ${oneLine(w.title)}: ${oneLine(w.overview)}${mark(w)}`)),
+    "",
+    "## What's new, in detail",
+    ...(b.whatsNew.length === 0 ? ["- None stated."] : b.whatsNew.map((w, n) => `- **W${n + 1}** Capability: ${oneLine(w.text)} — ${w.cites.map(briefingCite).join(", ")} ${files(n)}`)),
     "",
   ];
+}
+
+/** The whole "What's new" block split in two: the compact list the briefing shows, and the detail the appendix keeps. */
+export function whatsNewParts(b: FinalBriefing, cards: ReadonlyArray<{ core: readonly string[]; synced: readonly string[]; syncedMore: number }> = [], stack?: { number: number }): { brief: string[]; detail: string[] } {
+  const all = whatsNewLines(b, cards, stack);
+  const at = all.indexOf("## What's new, in detail");
+  return { brief: all.slice(0, at), detail: all.slice(at) };
 }
 
 /** The data flow of each new feature as text: its stages, then its flows, each with its cite. */
