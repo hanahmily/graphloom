@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { describe, expect, it } from "vitest";
-import { emptyCite, emptyExample, exampleProblems, readFirstProblems, summaryWordProblem, wordCount, MAX_SUMMARY_WORDS, MAX_READ_FIRST, MAX_EXAMPLE_INPUT_CHARS, type Example } from "../src/kit/concise.js";
+import { emptyCite, emptyExample, exampleProblems, identifierIn, readFirstProblems, summaryWordProblem, wordCount, MAX_SUMMARY_WORDS, MAX_READ_FIRST, MAX_EXAMPLE_INPUT_CHARS, type Example } from "../src/kit/concise.js";
 import { repairReporterOutput } from "../src/kit/repair.js";
 import { detectStack, openPullsOf } from "../src/kit/stack.js";
 import { emptyBriefing } from "../src/kit/briefing.js";
@@ -14,7 +14,7 @@ const file = (path: string, patch: string): PullFile => pullFile({ path, status:
 const PATCH = "@@ -10,3 +10,4 @@\n a\n-return nil\n+return firstErr\n+// kept\n b";
 const files = [file("pkg/a.go", PATCH), file("pkg/b.go", PATCH), file("docs/x.md", "@@ -1 +1,2 @@\n x\n+y")];
 const cite = (path: string, start: number, end = start, side: "head" | "base" = "head") => ({ path, side, start, end, symbol: "" });
-const fix = (over: Partial<Example> = {}): Example => ({ kind: "fix", label: "A batch that stores nothing", input: "return firstErr", before: "return nil", after: "return firstErr", cite: cite("pkg/a.go", 11), beforeCite: cite("pkg/a.go", 11, 11, "base"), ...over });
+const fix = (over: Partial<Example> = {}): Example => ({ kind: "fix", label: "A batch that stores nothing", request: "Send a batch that every event fails", beforeResult: "The sender got a success reply", result: "The sender gets the first error", input: "return firstErr", before: "return nil", after: "return firstErr", cite: cite("pkg/a.go", 11), beforeCite: cite("pkg/a.go", 11, 11, "base"), ...over });
 const problemsOf = (e: Example): string[] => {
   const p: string[] = [];
   exampleProblems(e, files, p);
@@ -37,6 +37,22 @@ describe("the example of the summary", () => {
     expect(problemsOf(fix({ before: "" })).join(" ")).toMatch(/needs before/);
     expect(problemsOf(fix({ kind: "feature" })).join(" ")).toMatch(/a feature example has no before/);
     expect(problemsOf({ ...emptyExample(), label: "x" }).join(" ")).toMatch(/kind none has no text/);
+  });
+
+  it("wants the request and the results in plain words: no identifier, no assertion, no code", () => {
+    expect(problemsOf(fix({ request: "Call `Write()` with a batch" })).join(" ")).toMatch(/request has a code identifier/);
+    expect(problemsOf(fix({ result: "require.Equal(t, 3, got.chunks)" })).join(" ")).toMatch(/result has a code identifier/);
+    expect(problemsOf(fix({ beforeResult: "returned firstErr_value" })).join(" ")).toMatch(/beforeResult has a code identifier/);
+    expect(problemsOf(fix({ request: "" })).join(" ")).toMatch(/request is empty/);
+    expect(problemsOf(fix({ beforeResult: "" })).join(" ")).toMatch(/needs beforeResult/);
+    expect(problemsOf(fix({ kind: "feature", before: "", beforeResult: "x" })).join(" ")).toMatch(/a feature example has no beforeResult/);
+    expect(problemsOf(fix({ request: Array.from({ length: 31 }, () => "w").join(" ") })).join(" ")).toMatch(/request is 31 words, more than 30/);
+    expect(problemsOf({ ...emptyExample(), request: "x" }).join(" ")).toMatch(/kind none has no text/);
+  });
+
+  it("knows plain words from code", () => {
+    for (const plain of ["Clients can now stream results as they are produced.", "A 10-row answer arrives as three chunks, then a closing message.", "Works over gRPC and on GitHub.", "e.g. a user sets 4.5 seconds."]) expect(identifierIn(plain), plain).toBeUndefined();
+    for (const code of ["POST /api/v1/measure/data/stream", "call `foo`", "MeasureService.StreamQuery", "getRows()", "max_chunk_rows", "maxChunkRows", "https://x.y/z", "a -> b", "x = 3"]) expect(identifierIn(code), code).toBeDefined();
   });
 
   it("bounds each part", () => {
@@ -68,8 +84,9 @@ describe("the word budget of the summary", () => {
   it("counts the purpose and the overview together", () => {
     const words = (n: number): string => Array.from({ length: n }, () => "w").join(" ");
     expect(wordCount(words(5))).toBe(5);
-    expect(summaryWordProblem(words(40), words(80))).toBeUndefined();
-    expect(summaryWordProblem(words(40), words(81))).toMatch(new RegExp(`more than ${MAX_SUMMARY_WORDS}`));
+    expect(summaryWordProblem(words(40), words(60))).toBeUndefined();
+    expect(summaryWordProblem("Clients stream results.", "It now uses `StreamQuery`.")).toMatch(/code identifier/);
+    expect(summaryWordProblem(words(40), words(61))).toMatch(new RegExp(`more than ${MAX_SUMMARY_WORDS}`));
   });
 });
 

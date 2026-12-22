@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { Change } from "../src/kit/briefing.js";
-import { buildCards, citedHunk, MAX_CARD_EXCERPT_LINES, MAX_EXCERPT_LINE_CHARS, MAX_EXCERPT_LINES, MAX_SYNCED_LISTED } from "../src/kit/cards.js";
+import { buildCards, citedHunk, MAX_CARD_EXCERPT_LINES, MAX_EXCERPT_LINE_CHARS, MAX_EXCERPT_LINES, MAX_PAGE_EXCERPT_LINES, MAX_SYNCED_LISTED } from "../src/kit/cards.js";
 import type { Cite } from "../src/kit/cites.js";
 import { htmlProblems, renderReviewHtml, type ReportDoc } from "../src/html.js";
 import { REHEARSAL_HEAD, REHEARSAL_MERGE_BASE } from "../src/rehearsal.js";
@@ -88,11 +88,14 @@ describe("buildCards: core and synced-along files, and the bounded excerpts", ()
     const f = [file("pkg/big.go", big)];
     const cites = [at("pkg/big.go", 1, 40), at("pkg/big.go", 1, 40), at("pkg/big.go", 1, 40), at("pkg/big.go", 1, 40)];
     const [card] = buildCards({ whatsNew: [change(cites)] }, f, []);
-    expect(card!.excerpts.map((e) => e.lines.length)).toEqual([MAX_EXCERPT_LINES, MAX_EXCERPT_LINES, MAX_EXCERPT_LINES]);
-    expect(card!.excerpts.map((e) => e.more)).toEqual([28, 28, 28]);
+    expect(card!.excerpts.map((e) => e.lines.length)).toEqual([MAX_EXCERPT_LINES, MAX_EXCERPT_LINES]);
+    expect(card!.excerpts.map((e) => e.more)).toEqual([32, 32]);
     expect(card!.excerpts.reduce((n, e) => n + e.lines.length, 0)).toBe(MAX_CARD_EXCERPT_LINES);
-    // The fourth cite's lines are left out whole.
-    expect(card!.excerptsMore).toBe(40);
+    // The third and fourth cites' lines are left out whole.
+    expect(card!.excerptsMore).toBe(80);
+    // The folded code of all the cards together has its own budget (design §6.12).
+    const cards = buildCards({ whatsNew: Array.from({ length: 6 }, () => change([at("pkg/big.go", 1, 40), at("pkg/big.go", 1, 40)])) }, f, []);
+    expect(cards.flatMap((c) => c.excerpts).reduce((n, e) => n + e.lines.length, 0)).toBe(MAX_PAGE_EXCERPT_LINES);
   });
 
   it("gives a cite with no lines in a hunk no excerpt (its link still shows on the page)", () => {

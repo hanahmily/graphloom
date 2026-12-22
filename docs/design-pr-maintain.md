@@ -903,6 +903,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
 | 0.8.4 (built) | The stage label `gl:review-ready` is renamed `gl:code-review` (executor-github 0.11.1), parallel to `gl:design-review`: the stage whose graph runs next. Nothing had written the old label yet (Route is still dry-run) |
+| 0.9.1 (built) | Review kit change only (the concise report's visible budget); behavior unchanged |
 | 0.9.0 (built) | `merge.selfApproval: "committer"`: another committer's approval of the head counts for the maintainer's own pull request (§14.1); executor-github 0.12.2 returns the reviewer's association |
 | 0.8.15 (built) | Review kit change only (the concise report); behavior unchanged |
 | 0.8.14 (built) | Review kit change only (the report packing); behavior unchanged |

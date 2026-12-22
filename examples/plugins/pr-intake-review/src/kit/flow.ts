@@ -86,7 +86,7 @@ function salvage(output: unknown): ReporterOutput | undefined {
   const exampleKind = (v: unknown): Example["kind"] => ((EXAMPLE_KINDS as readonly string[]).includes(v as string) ? (v as Example["kind"]) : "none");
   const example = (v: unknown): Example => {
     const e = isObject(v) ? v : {};
-    return { kind: exampleKind(e.kind), label: string(e.label), input: string(e.input), before: string(e.before), after: string(e.after), cite: cite(e.cite)[0] ?? emptyCite(), beforeCite: cite(e.beforeCite)[0] ?? emptyCite() };
+    return { kind: exampleKind(e.kind), label: string(e.label), request: string(e.request), beforeResult: string(e.beforeResult), result: string(e.result), input: string(e.input), before: string(e.before), after: string(e.after), cite: cite(e.cite)[0] ?? emptyCite(), beforeCite: cite(e.beforeCite)[0] ?? emptyCite() };
   };
   const areas = list(output.areas).flatMap((a) => (isObject(a) && typeof a.id === "string" ? [{ id: a.id, label: string(a.label) }] : []));
   return {

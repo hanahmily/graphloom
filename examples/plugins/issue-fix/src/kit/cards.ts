@@ -14,8 +14,10 @@ import type { FinalItem } from "./report.js";
 import type { PullFile } from "./snapshot.js";
 
 /** The most lines shown for one cite, for one card, and the longest line (design §6.11). */
-export const MAX_EXCERPT_LINES = 12;
-export const MAX_CARD_EXCERPT_LINES = 36;
+export const MAX_EXCERPT_LINES = 8;
+export const MAX_CARD_EXCERPT_LINES = 16;
+/** The cited code lines of all the cards together: the folded detail counts against the page (design §6.12). */
+export const MAX_PAGE_EXCERPT_LINES = 60;
 export const MAX_EXCERPT_LINE_CHARS = 160;
 /** The most synced-along files a card lists; the rest are counted. */
 export const MAX_SYNCED_LISTED = 30;
@@ -95,6 +97,7 @@ export function citedHunk(c: Cite, files: readonly PullFile[]): ExcerptLine[] | 
  */
 export function buildCards(briefing: Pick<FinalBriefing, "whatsNew">, files: readonly PullFile[], items: readonly Pick<FinalItem, "cites" | "auto">[]): ChangeCard[] {
   const order = new Map(files.map((f, i) => [f.path, i] as const));
+  let page = MAX_PAGE_EXCERPT_LINES;
   return briefing.whatsNew.map((w, n) => {
     const core = new Set(w.coreFiles.flatMap((p) => findFile(files, p)?.path ?? []));
     const touched = new Set<string>();
@@ -110,7 +113,7 @@ export function buildCards(briefing: Pick<FinalBriefing, "whatsNew">, files: rea
       if (item.cites.some((c) => core.has(findFile(files, c.path)?.path ?? ""))) note(item.cites);
     }
     const synced = [...touched].filter((p) => !core.has(p)).sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
-    let budget = MAX_CARD_EXCERPT_LINES;
+    let budget = Math.min(MAX_CARD_EXCERPT_LINES, page);
     let left = 0;
     const excerpts: Excerpt[] = [];
     for (const cite of w.cites) {
@@ -122,6 +125,7 @@ export function buildCards(briefing: Pick<FinalBriefing, "whatsNew">, files: rea
         continue;
       }
       budget -= take;
+      page -= take;
       excerpts.push({ cite, lines: hunk.slice(0, take), more: hunk.length - take });
     }
     return {

@@ -9,7 +9,7 @@
  * text is cut at a sentence or a word. What is not repairable (a cite outside the hunks, a missing core file cite) still goes back.
  */
 import { findFile } from "./cites.js";
-import { MAX_EXAMPLE_INPUT_CHARS, MAX_EXAMPLE_LABEL_CHARS, MAX_EXAMPLE_OUTPUT_CHARS, MAX_READ_FIRST, MAX_READ_FIRST_CHARS, MAX_SUMMARY_WORDS, wordCount } from "./concise.js";
+import { MAX_EXAMPLE_INPUT_CHARS, MAX_EXAMPLE_PLAIN_WORDS, MAX_EXAMPLE_LABEL_CHARS, MAX_EXAMPLE_OUTPUT_CHARS, MAX_READ_FIRST, MAX_READ_FIRST_CHARS, MAX_SUMMARY_WORDS, wordCount } from "./concise.js";
 import { MAX_CHANGE_SENTENCE_CHARS } from "./briefing.js";
 import { MAX_ITEM_CHARS, MAX_OVERVIEW_CHARS, MAX_PURPOSE_CHARS, type ReportContext, type ReporterOutput } from "./report.js";
 
@@ -97,6 +97,12 @@ export function repairReporterOutput(output: ReporterOutput, ctx: Pick<ReportCon
         repairs.push(`the example's ${name} was cut to ${max} characters`);
       }
     };
+    for (const name of ["request", "beforeResult", "result"] as const) {
+      if (typeof e[name] === "string" && wordCount(e[name]) > MAX_EXAMPLE_PLAIN_WORDS) {
+        e[name] = `${e[name].trim().split(/\s+/).slice(0, MAX_EXAMPLE_PLAIN_WORDS - 1).join(" ").replace(/[\s,;:]+$/, "")}…`;
+        repairs.push(`the example's ${name} was cut to ${MAX_EXAMPLE_PLAIN_WORDS} words`);
+      }
+    }
     fit("input", MAX_EXAMPLE_INPUT_CHARS);
     fit("before", MAX_EXAMPLE_OUTPUT_CHARS);
     fit("after", MAX_EXAMPLE_OUTPUT_CHARS);

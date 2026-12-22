@@ -1613,6 +1613,30 @@ gains `example`, `readFirst` and, on each `whatsNew` entry, `inherited`:
 The kit change ships in pr-intake-review 0.13.0, pr-review 1.3.13, issue-fix 0.37.11
 and pr-maintain 0.8.15.
 
+**A hard visible budget (0.14.0).** `review.html` shows about 600 words without
+opening a fold, and the plugin guarantees it (`pr-intake-review/src/budget.ts`):
+
+- *Plain words.* The summary text (purpose and overview, 100 words together; 200 and
+  480 characters) and the example's `request`, `beforeResult`, `result` and `label` have
+  no code identifier: no backticks, calls, camel-case or snake-case names, dotted names,
+  paths, routes or URLs (`identifierIn`; product names such as gRPC and GitHub are
+  allowed). A result that has one goes back to the reporter. The example is told in
+  plain words (at most 30 each: what a user does, what they got before, what they get
+  now), never as a test assertion; the quoted evidence (`input`, `before`, `after`,
+  still checked against the cited lines) is shown folded under "from the code".
+- *Levels.* The page is rendered at the lightest of four limit levels whose visible
+  words fit 600; each level clips harder (overview, example, a card's line, a risk
+  spot's reason, the open items' answers) and the last drops the optional lines.
+  `htmlBudgetProblems` checks the written bytes of the briefing page too (tolerance 40).
+- *Folded.* The questions-and-answers table, the risk map and each card's detail are
+  folded; open items above the fold are at most six, with their answers sharing a word
+  budget and the rest folded.
+- *Bytes.* The cited code of the cards counts against the page: at most 8 lines per cite,
+  16 per card and 60 for all cards, so the folded detail does not grow the page.
+
+The kit change of this budget ships in pr-intake-review 0.14.0, pr-review 1.3.15,
+issue-fix 0.37.12 and pr-maintain 0.9.1.
+
 
 ## 7. The review's context and leads
 
@@ -3567,6 +3591,7 @@ graph over time.
 - **1.3.12:** the review kit change of pr-intake-review 0.12.1: the report publication packs a page past one executor input (§6.11.1).
 - **1.3.13:** the review kit change of pr-intake-review 0.13.0: the concise report (§6.12): the reporter's `example`, `readFirst` and `inherited`, the open-pull-requests read and the stack, section budgets with code repair, a shorter `review.md` briefing.
 - **1.3.14:** the `large-pull-request` and `large-artifacts` rehearsal scenarios carry `budgets.jobs: 150`: the large-mode budget pre-check needs 56 jobs since six changes are allowed (1.3.13), more than a rehearsal's default left after Fetch.
+- **1.3.15:** the review kit change of pr-intake-review 0.14.0: the plain-words example and summary, the cards' cited-code budget (§6.12).
 
 **Where 1.0 differs from its design.** The split design (now
 [a pointer](design-pr-review-split.md)) planned a Checks stage when the profile has

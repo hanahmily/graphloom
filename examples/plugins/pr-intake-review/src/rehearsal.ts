@@ -445,8 +445,8 @@ function goodReport(files: readonly PullFile[], facts: readonly Fact[], sectionI
   }
   for (const s of sections) s.none = s.items.length === 0;
   return {
-    purpose: { text: `The pull request is titled "${pull.title}".`, source: "stated", quote: pull.title },
-    overview: files.length > 8 ? `This pull request changes ${files.length} files, described below by the conceptual change they belong to.` : `This pull request changes ${files.length} file${files.length === 1 ? "" : "s"}: ${files.map((f) => f.path).join(", ")}. Each change is described below.`,
+    purpose: { text: "The author states the purpose in the pull request title.", source: "stated", quote: pull.title },
+    overview: files.length > 8 ? `This pull request changes ${files.length} files, described below by the conceptual change they belong to.` : `This pull request changes ${files.length} file${files.length === 1 ? "" : "s"}. Each change is described below.`,
     sections,
     notes,
   };
@@ -506,7 +506,7 @@ function conciseFor(files: readonly PullFile[], large: boolean): { example: Exam
     const a = added[0];
     const b = added.find((l) => a !== undefined && l.line === a.line + 1);
     if (a === undefined || b === undefined || a.text.trim() === "" || b.text.trim() === "" || a.text.length > 120 || b.text.length > 120) continue;
-    return { example: { kind: "feature", label: "The first added lines", input: a.text.trim(), before: "", after: b.text.trim(), cite: { path: f.path, side: "head", start: a.line, end: b.line, symbol: "" }, beforeCite: emptyCite() }, readFirst };
+    return { example: { kind: "feature", label: "The first added lines", request: "A user opens the file after the change", beforeResult: "", result: "The file now holds the two added lines", input: a.text.trim(), before: "", after: b.text.trim(), cite: { path: f.path, side: "head", start: a.line, end: b.line, symbol: "" }, beforeCite: emptyCite() }, readFirst };
   }
   return { example: emptyExample(), readFirst };
 }
@@ -986,7 +986,7 @@ function streamReport(files: readonly PullFile[], sectionIds: readonly string[])
   const changelog = item("Adds a changelog entry for the fix.", [{ path: "CHANGES.md", side: "head", start: entry, end: entry, symbol: "" }]);
   return {
     purpose: { text: "A write batch whose events all fail was acknowledged as a success, which hid the failure from the sender; the callback now replies with the first error in that case.", source: "stated", quote: "replies with the first error when nothing was stored" },
-    overview: "Rev counts the events it stores and remembers the first failure among its three failure paths. After the batch is flushed, a batch that stored nothing and failed at least once is answered with an INTERNAL_ERROR carrying that error and the original message ID. A batch that stored anything keeps the success reply.",
+    overview: "Rev counts the events it stores and remembers the first failure among its three failure paths. After the batch is flushed, a batch that stored nothing and failed at least once is answered with an internal error carrying that error and the original message identifier. A batch that stored anything keeps the success reply.",
     sections: sectionIds.map((id) => {
       const items = id === "features" ? [change] : id === "other" ? [changelog] : [];
       return { id, none: items.length === 0, items };

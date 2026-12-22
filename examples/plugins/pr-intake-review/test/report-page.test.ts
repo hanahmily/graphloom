@@ -76,7 +76,7 @@ describe("the concise first page (design-pr-review-graph §6.12)", () => {
     const necessity = recordedNecessityJson(sim.evidence);
     return htmlPagesFrom(JSON.stringify(doc), sim.qa!.json, necessity.state === "read" ? necessity.value : undefined)!.review;
   };
-  const example = { kind: "feature", label: "A sample request", input: "SELECT * FROM stream", before: "", after: "streams rows", cite: { path: "a.go", side: "head", start: 1, end: 1, symbol: "" }, beforeCite: { path: "", side: "head", start: 0, end: 0, symbol: "" } };
+  const example = { kind: "feature", label: "A sample request", request: "Ask for all rows of a stream", beforeResult: "", result: "Rows arrive one chunk at a time", input: "SELECT * FROM stream", before: "", after: "streams rows", cite: { path: "a.go", side: "head", start: 1, end: 1, symbol: "" }, beforeCite: { path: "", side: "head", start: 0, end: 0, symbol: "" } };
 
   it("shows the example and the files to read first in the summary, and the diagrams right under it", () => {
     const html = render((d) => {
@@ -84,7 +84,10 @@ describe("the concise first page (design-pr-review-graph §6.12)", () => {
       d.readFirst = [{ path: "pkg/a.go", why: "the logic" }, { path: "pkg/b.go", why: "its caller" }, { path: "docs/x.md", why: "the doc" }];
     });
     expect(html).toContain("<strong>Example.</strong> A sample request");
-    expect(html).toContain("SELECT * FROM stream");
+    expect(html).toContain("<small>You do</small><p>Ask for all rows of a stream</p>");
+    expect(html).toContain("<small>You get</small><p>Rows arrive one chunk at a time</p>");
+    // The quoted evidence is folded.
+    expect(html).toMatch(/<details class="also"><summary>from the code<\/summary><pre>input: SELECT \* FROM stream/);
     expect(html).toContain("<strong>Read these first.</strong>");
     expect(html).toContain("<code>pkg/a.go</code> <span class=\"muted\">the logic</span>");
     const o = order(html, ["summary", "flows", "open-items", "changes", "risk"]).filter((x) => x > 0);
@@ -103,7 +106,7 @@ describe("the concise first page (design-pr-review-graph §6.12)", () => {
       d.briefing.whatsNew.forEach((w: Record<string, unknown>) => (w.inherited = true));
     });
     expect(html).toContain("<strong>Stacked on #1555.</strong>");
-    expect(html).toContain("3 commits are inherited, 1 new in this pull request");
+    expect(html).toContain("3 inherited commits, 1 new");
     expect(html).toMatch(/<summary>carried from #1555 \(\d+\)<\/summary>/);
   });
 
