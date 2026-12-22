@@ -188,6 +188,43 @@ describe.skipIf(unsupported !== undefined)(`the hook child's confinement${unsupp
     expect(seen.cwd).toBe("/tmp");
   });
 
+  it("loads a bundle whose package dependency lives in its own tree, outside the hub's (an install moved `current` on)", async () => {
+    const out = await mkdtemp(path.join(os.tmpdir(), "graphloom-loop-confine-dep-"));
+    cleanups.push(() => rm(out, { recursive: true, force: true }));
+    const dep = path.join(out, "node_modules", "spy-dep");
+    await mkdir(dep, { recursive: true });
+    await writeFile(path.join(dep, "package.json"), JSON.stringify({ name: "spy-dep", version: "1.0.0", type: "module", exports: "./index.js" }));
+    await writeFile(path.join(dep, "index.js"), "export const VALUE = 'from-dep';\n");
+    const bundleDir = path.join(out, "plugins", "dep-spy");
+    await mkdir(bundleDir, { recursive: true });
+    await writeFile(path.join(bundleDir, "package.json"), JSON.stringify({ name: "dep-spy", version: "1.0.0", type: "module", dependencies: { "spy-dep": "1.0.0" } }));
+    await writeFile(
+      path.join(bundleDir, "index.mjs"),
+      `import { VALUE } from "spy-dep";
+export function createGraph() {
+  return {
+    describe() { return { graphId: "dep-spy", version: "1", stages: [], requirements: [], defaultValidators: [] }; },
+    advance() { throw new Error("unused"); },
+    async loopCandidates() { return { refused: VALUE }; },
+  };
+}
+`,
+    );
+    const host: PluginHost = await createChildPluginHost({
+      entryModule: path.join(bundleDir, "index.mjs"),
+      activeVersion: "dep-spy@1",
+      generation: 1,
+      cwd: bundleDir,
+      callbackTimeoutMs: 10_000,
+      env: { PATH: process.env.PATH },
+      launcher: confinedHookLauncher({ bundle: bundleDir, env: { PATH: process.env.PATH } }),
+    });
+    cleanups.push(() => host.close());
+    const result = await host.loopCandidates!({ runId: "r", operationId: "op-1", expectedStateRevision: 0 }, { protocol: 1, profile: {}, now: "2026-03-04T05:06:07.000Z", round: 0, results: [] });
+    if (!result.ok) throw new Error(result.observation.message);
+    expect((result.value as { refused: string }).refused).toBe("from-dep");
+  });
+
   it("the evaluator's CLI runs the hook confined, with the token in its own environment", async () => {
     const a = await arena();
     const run = spawnSync(process.execPath, [cli, "loop", "evaluate", "spy", "--out", a.out, "--profile", a.profilePath, "--json"], {
