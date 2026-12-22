@@ -4,6 +4,7 @@
 import { validateResultShape } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
 import { emptyBriefing } from "../src/kit/briefing.js";
+import { emptyConcise } from "../src/kit/concise.js";
 import { detectFacts } from "../src/kit/detectors.js";
 import { pinnedTexts } from "../src/kit/pinned.js";
 import { assembleReport, asReporterOutput, CHANGE_REPORT_SCHEMA, MAX_ITEM_CHARS, MAX_ITEMS_PER_SECTION, MAX_LARGE_REPORTER_ITEMS, numbered, parseReporterOutput, renderReport, reportProblems, type Cite, type ReportContext, type ReportItem, type ReporterOutput } from "../src/kit/report.js";
@@ -36,7 +37,7 @@ function valid(extra: ReportItem[] = []): ReporterOutput {
     ...extra,
   );
   for (const s of secs) s.none = s.items.length === 0;
-  return { purpose: { text: "Lets writers keep the first error of a batch.", source: "stated", quote: "keep the first error of a batch" }, overview: "The change keeps the first error of a batch. It renames a file.", sections: secs, notes: [], ...emptyBriefing(), whatsNew: [{ text: "Edits pkg/a.go.", cites: [cite("pkg/a.go", "head", 11, 12, "new")], title: "Package a: edits it", overview: "It was as before; now it is edited.", coreFiles: ["pkg/a.go"], feature: "" }] };
+  return { purpose: { text: "Lets writers keep the first error of a batch.", source: "stated", quote: "keep the first error of a batch" }, overview: "The change keeps the first error of a batch. It renames a file.", sections: secs, notes: [], ...emptyBriefing(), ...emptyConcise(), readFirst: files.slice(0, 3).map((x) => ({ path: x.path, why: "changes it" })), whatsNew: [{ text: "Edits pkg/a.go.", cites: [cite("pkg/a.go", "head", 11, 12, "new")], title: "Package a: edits it", overview: "It was as before; now it is edited.", coreFiles: ["pkg/a.go"], feature: "", inherited: false }] };
 }
 
 const problems = (r: ReporterOutput): string[] => reportProblems(r, ctx);
@@ -236,7 +237,7 @@ describe("the assembled report (design 6.4)", () => {
     const big: ReportContext = { ...ctx, files: many, facts: [] };
     const secs = sections.map((s) => ({ id: s.id, none: s.id !== "other", items: [] as ReportItem[] }));
     secs.find((s) => s.id === "other")!.items = [item("All the docs.", many.map((f) => cite(f.path, "head", 1, 1)))];
-    const r: ReporterOutput = { ...valid(), whatsNew: [{ text: "Adds the docs.", cites: [cite("docs/f0.md", "head", 1, 1)], title: "Docs: adds them", overview: "There were no docs; now there are.", coreFiles: ["docs/f0.md"], feature: "" }], sections: secs };
+    const r: ReporterOutput = { ...valid(), whatsNew: [{ text: "Adds the docs.", cites: [cite("docs/f0.md", "head", 1, 1)], title: "Docs: adds them", overview: "There were no docs; now there are.", coreFiles: ["docs/f0.md"], feature: "", inherited: false }], readFirst: many.slice(0, 3).map((f) => ({ path: f.path, why: "adds docs" })), sections: secs };
     expect(reportProblems(r, big)).toEqual([]);
     const final = assembleReport(r, new Map([["R1", "unsupported"]]), big);
     expect(final.sections.find((s) => s.id === "other")!.items.length).toBeLessThanOrEqual(MAX_ITEMS_PER_SECTION);

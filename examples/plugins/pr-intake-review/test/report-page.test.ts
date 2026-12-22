@@ -67,3 +67,58 @@ describe("review.html leads with what a maintainer needs (design §6.11)", () =>
     expect(review).toContain("Does the codebase already have:");
   });
 });
+
+describe("the concise first page (design-pr-review-graph §6.12)", () => {
+  const render = (edit: (doc: Record<string, any>) => void) => {
+    const { sim } = pagesOf("design-clean");
+    const doc = JSON.parse(sim.written!.json) as Record<string, any>;
+    edit(doc);
+    const necessity = recordedNecessityJson(sim.evidence);
+    return htmlPagesFrom(JSON.stringify(doc), sim.qa!.json, necessity.state === "read" ? necessity.value : undefined)!.review;
+  };
+  const example = { kind: "feature", label: "A sample request", input: "SELECT * FROM stream", before: "", after: "streams rows", cite: { path: "a.go", side: "head", start: 1, end: 1, symbol: "" }, beforeCite: { path: "", side: "head", start: 0, end: 0, symbol: "" } };
+
+  it("shows the example and the files to read first in the summary, and the diagrams right under it", () => {
+    const html = render((d) => {
+      d.summary.example = example;
+      d.readFirst = [{ path: "pkg/a.go", why: "the logic" }, { path: "pkg/b.go", why: "its caller" }, { path: "docs/x.md", why: "the doc" }];
+    });
+    expect(html).toContain("<strong>Example.</strong> A sample request");
+    expect(html).toContain("SELECT * FROM stream");
+    expect(html).toContain("<strong>Read these first.</strong>");
+    expect(html).toContain("<code>pkg/a.go</code> <span class=\"muted\">the logic</span>");
+    const o = order(html, ["summary", "flows", "open-items", "changes", "risk"]).filter((x) => x > 0);
+    expect(o).toEqual([...o].sort((a, b) => a - b));
+  });
+
+  it("shows no example block for kind none", () => {
+    const html = render(() => undefined);
+    expect(html).not.toContain("<strong>Example.</strong>");
+    expect(html).not.toContain("<strong>Before and after.</strong>");
+  });
+
+  it("says a pull request is stacked, and folds the changes it inherits", () => {
+    const html = render((d) => {
+      d.stack = { number: 1555, title: "the design", headSha: "a".repeat(40), inherited: 3, own: 1 };
+      d.briefing.whatsNew.forEach((w: Record<string, unknown>) => (w.inherited = true));
+    });
+    expect(html).toContain("<strong>Stacked on #1555.</strong>");
+    expect(html).toContain("3 commits are inherited, 1 new in this pull request");
+    expect(html).toMatch(/<summary>carried from #1555 \(\d+\)<\/summary>/);
+  });
+
+  it("keeps a change card to its title and one line, the rest behind a fold", () => {
+    const html = render(() => undefined);
+    expect(html).toContain("<summary>details, files and cited code</summary>");
+  });
+
+  it("lists at most three spots to look first, above the folded risk map", () => {
+    const html = render((d) => {
+      const at = (n: number) => ({ path: d.files[0].path, side: "head", start: 1, end: 1, symbol: "" }) as const;
+      d.briefing.check.risks = ["one", "two", "three", "four"].map((t, n) => ({ text: `risk ${t}`, cites: [at(n)] }));
+    });
+    const spots = html.match(/<ol class="spots">[\s\S]*?<\/ol>/)?.[0] ?? "";
+    expect((spots.match(/<li>/g) ?? []).length).toBe(3);
+    expect(html.indexOf('class="spots"')).toBeLessThan(html.indexOf('<details class="vis-fold">'));
+  });
+});

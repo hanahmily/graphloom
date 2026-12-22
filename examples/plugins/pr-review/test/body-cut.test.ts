@@ -3,7 +3,7 @@
 
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
-import { GET_PULL, LIST_CHECK_RUNS, LIST_PULL_COMMITS, LIST_PULL_FILES, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, LIST_REVIEW_THREADS } from "../src/kit/constants.js";
+import { GET_PULL, LIST_CHECK_RUNS, LIST_PULLS, LIST_PULL_COMMITS, LIST_PULL_FILES, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, LIST_REVIEW_THREADS } from "../src/kit/constants.js";
 import { pullText } from "../src/kit/prompts.js";
 import { snapshotState, type Snapshot } from "../src/kit/snapshot.js";
 import { describeCut, textCut } from "../src/kit/textcut.js";
@@ -22,7 +22,7 @@ const pullRecord = (fields: Record<string, unknown>): EvidenceRecord => ({
   payload: { producer: producer(GET_PULL.id), github: { item: { number: 7, title: "t", state: "open", url: "u", author: "a", labels: [], head: { ref: "h", sha: REHEARSAL_HEAD }, base: { ref: "main", sha: "b".repeat(40) }, ...fields } } },
 });
 const pr = { mode: "report" as const, owner: "apache", repo: "skywalking-banyandb", number: 7, head: REHEARSAL_HEAD };
-const lists = [LIST_PULL_FILES, LIST_PULL_COMMITS, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, LIST_REVIEW_THREADS, LIST_CHECK_RUNS].map(empty);
+const lists = [LIST_PULL_FILES, LIST_PULL_COMMITS, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, LIST_REVIEW_THREADS, LIST_CHECK_RUNS, LIST_PULLS].map(empty);
 const snapshot = (fields: Record<string, unknown>): Snapshot => {
   const s = snapshotState([...lists, pullRecord(fields)], pr, profileOf().limits);
   if (s.state !== "ready") throw new Error(`not ready: ${JSON.stringify(s)}`);
@@ -57,5 +57,23 @@ describe("a pull request's body in the review", () => {
   it("reads a commit message's flag the same way and describes a cut in words", () => {
     expect(textCut({ message: `${"m".repeat(65_536)}…`, messageTruncated: true, messageLength: 66_000 }, "message")).toEqual({ shown: 65_536, length: 66_000 });
     expect(describeCut({ shown: 4_000, length: null })).toBe("cut at 4,000 characters of an unknown length (an executor-github before 0.10.0 cut it silently)");
+  });
+});
+
+describe("the open pull requests read (design §6.12)", () => {
+  const sha = (c: string): string => c.repeat(40);
+  const withItems = (pin: { id: string }, items: unknown[]): EvidenceRecord => ({ ref: `r-${pin.id}`, kind: "other", payload: { producer: producer(pin.id), github: { items, page: { startCursor: "1", nextCursor: null, complete: true } } } });
+  const state = (open: unknown[]) => {
+    const commits = ["1", "2", "3"].map((c) => ({ sha: sha(c), parents: [], message: `m${c}`, messageTruncated: false }));
+    const records = lists.map((r) => (r.ref === `r-${LIST_PULL_COMMITS.id}` ? withItems(LIST_PULL_COMMITS, commits) : r.ref === `r-${LIST_PULLS.id}` ? withItems(LIST_PULLS, open) : r));
+    return snapshotState([...records, pullRecord({ head: { ref: "h", sha: sha("3") } })], { ...pr, head: sha("3") }, profileOf().limits);
+  };
+  it("marks a pull request stacked on another open one whose head its commits carry", () => {
+    const s = state([{ number: 5, title: "base work", head: { sha: sha("2") } }]);
+    expect(s.state === "ready" && s.snapshot.stack).toEqual({ number: 5, title: "base work", headSha: sha("2"), inherited: 2, own: 1 });
+  });
+  it("is not stacked when no open pull request's head is among its commits", () => {
+    const s = state([{ number: 5, title: "other", head: { sha: sha("9") } }]);
+    expect(s.state === "ready" && s.snapshot.stack).toBeUndefined();
   });
 });

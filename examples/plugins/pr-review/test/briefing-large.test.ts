@@ -18,7 +18,7 @@ describe("the briefing in large mode (design 6.1, 6.9, 6.10)", () => {
     expect(reporters).toHaveLength(1);
     const a = assignmentOf(reporters[0]!);
     expect(a).toContain("The first fields of your result are a briefing");
-    expect(a).toContain('"whatsNew" (3 to 5 bullets');
+    expect(a).toContain('"whatsNew" (3 to 6 bullets');
     for (const field of ['"title"', '"overview"', '"coreFiles"', '"feature"']) expect(a).toContain(field);
     // The checker judges each change's title and sentence as part of its W claim.
     const checkers = sim.jobs.filter((j) => j.resultSchema === "claim-check-v1");

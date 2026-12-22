@@ -29,6 +29,8 @@ import { describeReasons, type ModeReason } from "./kit/mode.js";
 import { exceeds, LIMITS, originOf, type Metric } from "./kit/metrics/crap.js";
 import type { MetricsRecord } from "./kit/metrics/record.js";
 import { searchWhere, type MeasuredSearch } from "./kit/searches.js";
+import type { Example, ReadFirst } from "./kit/concise.js";
+import type { StackInfo } from "./kit/stack.js";
 import { findingHtml, type Finding } from "./summary.js";
 import { htmlOpenItems, VISUAL_CSS, visualHeader, visualSections, type VisualLinks } from "./visual.js";
 
@@ -42,7 +44,11 @@ export interface ReportDoc {
   mode: "standard" | "large";
   modeReasons?: ModeReason[];
   areas?: Array<{ id: string; name: string; kind: "read" | "generated"; paths: string[]; bytes?: number; additions?: number; deletions?: number; items?: number; removed?: number }>;
-  summary: { purpose: { text: string; source: "stated" | "inferred"; quote: string } | null; overview: string | null };
+  summary: { purpose: { text: string; source: "stated" | "inferred"; quote: string } | null; overview: string | null; /** The one before/after example (0.13); absent in an older report. */ example?: Example };
+  /** The three files to read first, one line each (0.13); absent in an older report. */
+  readFirst?: ReadFirst[];
+  /** The open pull request this one is stacked on (0.13), when the head carries its commits. */
+  stack?: StackInfo;
   sections: Array<{ id: string; title: string; none: boolean; items: FinalItem[] }>;
   notes: string[];
   removed: RemovedItem[];

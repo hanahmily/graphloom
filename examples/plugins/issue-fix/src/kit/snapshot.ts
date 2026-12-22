@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import type { EvidenceRecord, ExecutorPin } from "@graphloom/sdk";
-import { GET_PULL, PUBLISH_STAGE, LIST_CHECK_RUNS, LIST_PULL_COMMITS, LIST_PULL_FILES, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, LIST_REVIEW_THREADS } from "./constants.js";
+import { GET_PULL, PUBLISH_STAGE, LIST_CHECK_RUNS, LIST_PULLS, LIST_PULL_COMMITS, LIST_PULL_FILES, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, LIST_REVIEW_THREADS } from "./constants.js";
 import { partitionAreas, type Partition } from "./areas.js";
 import { isObject, producer } from "./evidence.js";
 import { hardCapProblem, reportMode, type ReviewMode } from "./mode.js";
@@ -10,6 +10,7 @@ import { parsePatch, type ParsedPatch } from "./patch.js";
 import type { Limits } from "./profile.js";
 import type { PullRequest } from "./request.js";
 import { textCut, type TextCut } from "./textcut.js";
+import { detectStack, openPullsOf, type StackInfo } from "./stack.js";
 
 export interface PullFile {
   path: string;
@@ -45,6 +46,8 @@ export interface PullCommit {
 
 export interface Snapshot {
   pull: PullMeta;
+  /** The open pull request this one is stacked on, when its commits carry that one's head (design §6.12). */
+  stack?: StackInfo;
   files: PullFile[];
   commits: PullCommit[];
   reviews: unknown[];
@@ -61,7 +64,7 @@ export interface Snapshot {
 
 /** One paginated read being assembled from the evidence. */
 export interface ReadSpec {
-  key: "pull" | "files" | "commits" | "reviews" | "reviewComments" | "threads" | "checks";
+  key: "pull" | "files" | "commits" | "reviews" | "reviewComments" | "threads" | "checks" | "openPulls";
   pin: ExecutorPin;
   label: string;
   paged: boolean;
@@ -79,6 +82,7 @@ export const READS: readonly ReadSpec[] = [
   { key: "reviewComments", pin: LIST_PULL_REVIEW_COMMENTS, label: "review comments", paged: true },
   { key: "threads", pin: LIST_REVIEW_THREADS, label: "review threads", paged: true },
   { key: "checks", pin: LIST_CHECK_RUNS, label: "check runs of the head", paged: true },
+  { key: "openPulls", pin: LIST_PULLS, label: "open pull requests", paged: true },
   { key: "pull", pin: GET_PULL, label: "pull request metadata", paged: false },
 ];
 
@@ -188,12 +192,15 @@ export function snapshotState(allEvidence: readonly EvidenceRecord[], pr: PullRe
   if (graphloom !== undefined) {
     return { state: "incompatible", problem: `the pull request touches ${graphloom.path}: .graphloom/ holds this graph's own files and a pull request may not change it`, refs };
   }
+  const commits = results.get("commits")!.items.flatMap((c) => (isObject(c) && typeof c.sha === "string" ? [{ sha: c.sha, message: str(c.message) ?? "" }] : []));
+  const stack = detectStack({ number: pull.number, head: pr.head }, commits, openPullsOf(results.get("openPulls")!.items));
   return {
     state: "ready",
     snapshot: {
       pull,
+      ...(stack !== undefined ? { stack } : {}),
       files,
-      commits: results.get("commits")!.items.flatMap((c) => (isObject(c) && typeof c.sha === "string" ? [{ sha: c.sha, message: str(c.message) ?? "" }] : [])),
+      commits,
       reviews: results.get("reviews")!.items,
       reviewComments: results.get("reviewComments")!.items,
       threads: results.get("threads")!.items,
@@ -209,6 +216,7 @@ export function snapshotState(allEvidence: readonly EvidenceRecord[], pr: PullRe
 export function readInput(spec: ReadSpec, pr: PullRequest, cursor?: string): Record<string, unknown> {
   const base = { owner: pr.owner, repo: pr.repo };
   if (spec.key === "pull") return { ...base, number: pr.number };
+  if (spec.key === "openPulls") return { ...base, state: "open", perPage: 100, maxPages: 10, ...(cursor !== undefined ? { cursor } : {}) };
   if (spec.key === "checks") return { ...base, sha: pr.head, perPage: 100, maxPages: 10, ...(cursor !== undefined ? { cursor } : {}) };
   return { ...base, number: pr.number, perPage: 100, maxPages: 10, ...(cursor !== undefined ? { cursor } : {}) };
 }

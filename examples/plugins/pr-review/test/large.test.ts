@@ -8,7 +8,7 @@ import path from "node:path";
 import type { EvidenceRecord, JobSpec } from "@graphloom/sdk";
 import { afterAll, describe, expect, it } from "vitest";
 import { analyze, evidencePull } from "../src/kit/analysis.js";
-import { LIST_CHECK_RUNS, GET_PULL, LIST_PULL_COMMITS, LIST_PULL_FILES, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, LIST_REVIEW_THREADS } from "../src/kit/constants.js";
+import { LIST_CHECK_RUNS, LIST_PULLS, GET_PULL, LIST_PULL_COMMITS, LIST_PULL_FILES, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, LIST_REVIEW_THREADS } from "../src/kit/constants.js";
 import { definitionFor } from "../src/graph.js";
 import { assembleReport, asReporterOutput, reportProblems } from "../src/kit/report.js";
 import { pullFile } from "../src/kit/snapshot.js";
@@ -20,6 +20,7 @@ import { reporterInstruction } from "../src/kit/prompts.js";
 import { partitionAreas } from "../src/kit/areas.js";
 import { claimTargets, readClaimCheck } from "../src/kit/claims.js";
 import { emptyBriefing } from "../src/kit/briefing.js";
+import { emptyConcise } from "../src/kit/concise.js";
 import { readTreeQuotes, treeQuotePlan } from "../src/kit/treequotes.js";
 import { ProfileError, parseProfile } from "../src/kit/profile.js";
 import { LARGE_LIMITS, REHEARSAL_HEAD } from "../src/rehearsal.js";
@@ -146,9 +147,8 @@ describe("a large pull request, reported at a high level (design §6.9)", () => 
     expect(md).toContain("already has the pull request's digest and can read any file");
     expect(md).toMatch(/\| Area \| What it is \| Files \| Lines \|\n\|---\|---\|---\|---\|\n\| A1 \| changes under docs \| 1 \|/);
     expect(md).toContain("| generated | generated code (generated) | 1 |");
-    // It is part of the briefing: before the open questions and the appendix.
-    expect(md.indexOf("## Areas")).toBeGreaterThan(md.indexOf("## What you need to check"));
-    expect(md.indexOf("## Areas")).toBeLessThan(md.indexOf("# Appendix"));
+    // It is reference material: in the appendix, after the short briefing (design §6.12).
+    expect(md.indexOf("## Areas")).toBeGreaterThan(md.indexOf("# Appendix"));
     // The areas are text, so they are in the appendix; review.html shows them as the risk map.
     const html = appendixHtmlFrom(sim.written!.json)!;
     expect(html).toContain("<h2>Areas</h2>");
@@ -211,7 +211,7 @@ describe("the large report is validated and checked like a report, with the high
     const files = ["pkg/a.go", "docs/guide.md"].map((path) => pullFile({ path, status: "added", previousPath: null, additions: 1, deletions: 0, sha: null, patch: "@@ -0,0 +1 @@\n+x := 1", patchOmitted: false })!);
     const fact = { id: "D1", section: "other", path: "docs/guide.md", side: "head" as const, line: 1, text: "File routed to this section: docs/guide.md added" };
     const cite = { path: "pkg/a.go", side: "head" as const, start: 1, end: 1, symbol: "" };
-    const report = { purpose: { text: "t", source: "inferred" as const, quote: "" }, overview: "One.", sections: sections.map((s, i) => ({ id: s.id, none: i !== 0, items: i === 0 ? [{ text: "adds a", cites: [cite], facts: [], state: [], behavior: [] }] : [] })), notes: [], ...emptyBriefing(), whatsNew: [{ text: "Adds a.", cites: [cite], title: "Package a: adds a", overview: "There was no a; now there is.", coreFiles: ["pkg/a.go"], feature: "" }] };
+    const report = { purpose: { text: "t", source: "inferred" as const, quote: "" }, overview: "One.", sections: sections.map((s, i) => ({ id: s.id, none: i !== 0, items: i === 0 ? [{ text: "adds a", cites: [cite], facts: [], state: [], behavior: [] }] : [] })), notes: [], ...emptyBriefing(), ...emptyConcise(), readFirst: files.map((f) => ({ path: f.path, why: "changes it" })), whatsNew: [{ text: "Adds a.", cites: [cite], title: "Package a: adds a", overview: "There was no a; now there is.", coreFiles: ["pkg/a.go"], feature: "", inherited: false }] };
     const ctx = { sections, files, facts: [fact] };
     expect(reportProblems(report, ctx).join("|")).toMatch(/changed file\(s\) no item cites: docs\/guide.md/);
     expect(reportProblems(report, ctx).join("|")).toMatch(/detector fact\(s\) no item of their section lists/);
@@ -259,7 +259,7 @@ describe("the quotes of a large report are verified against the trees its cites 
     overview: "One.",
     sections: sections.map((s, i) => ({ id: s.id, none: i !== 0, items: i === 0 ? [{ text: "adds b", cites: [cite], facts: [], state: [], behavior: [] }] : [] })),
     notes: [],
-    ...emptyBriefing(),
+    ...emptyBriefing(), ...emptyConcise(),
   };
   const reply = (verdicts: unknown[]) => ({ verdicts });
   const supported = (item: string, quotes: unknown[]) => ({ item, verdict: "supported", note: "", quotes });
@@ -341,9 +341,9 @@ describe("the budget pre-check before the reporter job (design §6.9)", () => {
   it("counts one reporter, one check and the quote commands, not an area's jobs, and is covered by the default budgets for a ten-area pull request", () => {
     const defaults = definitionFor(profileOf()).defaultBudgets!;
     const ten = largeNeeds(10);
-    // Three questions per high-level change (purpose, existing-reuse-common, missing-test), at most five changes: 15 questions in one batch,
-    // whatever the number of areas. 2 (reporter, check) + 1 questioner + 2 N1 + 1 batch of 2 + 2 diagrams = 9 agent invocations.
-    expect(ten).toMatchObject({ areas: 10, questions: 15, batches: 1, agentInvocations: 9, jobs: 51, decisions: 63 });
+    // Three questions per high-level change (purpose, existing-reuse-common, missing-test), at most six changes: 18 questions in two batches,
+    // whatever the number of areas. 2 (reporter, check) + 1 questioner + 2 N1 + 2 batches of 2 + 2 diagrams = 11 agent invocations.
+    expect(ten).toMatchObject({ areas: 10, questions: 18, batches: 2, agentInvocations: 11, jobs: 56, decisions: 68 });
     expect(largeNeeds(1)).toEqual({ ...ten, areas: 1 });
     expect(budgetShortfall(ten, { agentInvocations: defaults.agentInvocations!, jobs: defaults.jobs!, decisions: defaults.decisions! })).toBeUndefined();
     expect(budgetShortfall(ten, { agentInvocations: 1, jobs: 1, decisions: 1 })).toContain("budgets.jobs");
@@ -422,7 +422,7 @@ const pullRecord: EvidenceRecord = {
 
 describe("Fetch reads every file of a large pull request", () => {
   const pr = { mode: "report" as const, owner: "apache", repo: "skywalking-banyandb", number: 7, head: REHEARSAL_HEAD };
-  const others = [LIST_PULL_COMMITS, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, LIST_REVIEW_THREADS, LIST_CHECK_RUNS].map(emptyList);
+  const others = [LIST_PULL_COMMITS, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, LIST_REVIEW_THREADS, LIST_CHECK_RUNS, LIST_PULLS].map(emptyList);
   const files = (from: number, n: number): unknown[] => Array.from({ length: n }, (_, i) => fileItem(`pkg/d${(from + i) % 9}/f${from + i}.go`));
   const limits = profileOf().limits;
 
@@ -565,7 +565,7 @@ describe("quotes of a file cited on both sides, and of before/after rows (design
     overview: "One.",
     sections: sections.map((s, i) => ({ id: s.id, none: i !== 0, items: i === 0 ? [{ text: "changes a", cites: [head], facts: [], state: [], behavior: [], ...item }] : [] })),
     notes: [],
-    ...emptyBriefing(),
+    ...emptyBriefing(), ...emptyConcise(),
   });
   const read = (r: ReturnType<typeof reportWith>, text: string, claim = "R1") => {
     const targets = claimTargets(r, { sections }, { treeQuotes: true });

@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { checkLines, featureLines, whatsNewLines } from "./briefing.js";
+import { briefingCite, checkLines, featureLines, whatsNewParts } from "./briefing.js";
+import type { Example, ReadFirst } from "./concise.js";
+import type { StackInfo } from "./stack.js";
+import type { FinalBriefing } from "./briefing.js";
+
+const oneLine = (s: string): string => s.replace(/\s*\n\s*/g, " ").trim();
 import { buildCards } from "./cards.js";
 import type { Fact } from "./detectors.js";
 import type { DiagramsDoc } from "./diagrams.js";
@@ -51,6 +56,8 @@ export function reportJson(i: OutputInput): string {
     ...(i.mode.mode === "large" ? { modeReasons: i.mode.reasons, ...(i.large !== undefined ? { areas: i.large.areas, omitted: i.large.omitted } : {}) } : {}),
     facts: i.facts,
     summary: i.final.summary,
+    readFirst: i.final.readFirst,
+    ...(i.snapshot.stack !== undefined ? { stack: i.snapshot.stack } : {}),
     scope: scopeFor(i),
     briefing: i.final.briefing,
     cards: buildCards(i.final.briefing, i.snapshot.files, i.final.sections.flatMap((s) => s.items)),
@@ -134,6 +141,7 @@ export function reviewMarkdown(i: OutputInput): string {
   const deleted = i.snapshot.files.reduce((n, f) => n + f.deletions, 0);
   const b = i.final.briefing;
   const cards = buildCards(b, i.snapshot.files, i.final.sections.flatMap((s) => s.items));
+  const whats = whatsNewParts(b, cards, i.snapshot.stack);
   return [
     `# ${i.pr.owner}/${i.pr.repo}#${i.pr.number} at ${head}${i.base !== undefined ? ` (base ${i.base.slice(0, 12)})` : ""}`,
     "Contents: Briefing · Appendix (Report · Measurements · Q&A)",
@@ -144,27 +152,55 @@ export function reviewMarkdown(i: OutputInput): string {
     "",
     purposeLine(i.final.summary, i.final.removedParts),
     "",
-    ...whatsNewLines(b, cards),
-    "## Scope that matters",
-    ...SCOPE_KINDS.map((k) => `- ${SCOPE_TITLES[k]}: ${scopeText(scope[k])}`),
-    "",
+    ...stackLines(i.snapshot.stack),
+    ...exampleLines(i.final.summary.example),
+    ...readFirstLines(i.final.readFirst),
+    ...whats.brief,
+    ...lookFirstLines(b),
     "## Necessity and principles",
     VERDICT_PENDING,
     "",
-    ...featureLines(b),
-    ...checkLines(b),
-    ...hotspotsMarkdown(i.measurements, i.profile.metrics.staticOnly === true),
-    ...areasMarkdown(i.final, i.large),
     "## Open questions",
     OPEN_PENDING,
     "",
     "# Appendix",
-    "Every change item with its lifecycles and tables, the full measurements, the claim check's removals and the whole Q&A.",
+    "The scope, each change in detail, the data flow, what to check, the hotspots, the areas, every change item with its lifecycles and tables, the full measurements, the claim check's removals and the whole Q&A.",
     "",
+    "## Scope that matters",
+    ...SCOPE_KINDS.map((k) => `- ${SCOPE_TITLES[k]}: ${scopeText(scope[k])}`),
+    "",
+    ...whats.detail,
+    ...featureLines(b),
+    ...checkLines(b),
+    ...hotspotsMarkdown(i.measurements, i.profile.metrics.staticOnly === true),
+    ...areasMarkdown(i.final, i.large),
     demote(renderReport(i.final, header)),
     demote(renderMeasurements(i.measurements, i.profile)),
     QA_PENDING,
   ].join("\n");
+}
+
+/** The stack line of the briefing: which pull request this one carries commits of, and the split. */
+export function stackLines(stack: StackInfo | undefined): string[] {
+  return stack === undefined ? [] : [`**Stacked on #${stack.number}** (${oneLine(stack.title)}): ${stack.inherited} commit${stack.inherited === 1 ? "" : "s"} are carried from it, ${stack.own} ${stack.own === 1 ? "is" : "are"} this pull request's own; the changes marked inherited are not new here.`, ""];
+}
+
+/** The example of the briefing: one quoted before/after, or nothing when the pull request shows none. */
+export function exampleLines(e: Example): string[] {
+  if (e.kind === "none") return [];
+  const block = (label: string, text: string, c: { path: string; start: number; end: number }): string[] => [`- ${label} (${c.path}:${c.start}${c.end > c.start ? `-${c.end}` : ""}):`, "", "  ```", ...text.split("\n").map((l) => `  ${l}`), "  ```"];
+  return [`**Example: ${oneLine(e.label)}**`, "", ...block("Input", e.input, e.cite), ...(e.before !== "" ? block("Before", e.before, e.beforeCite) : []), ...block("After", e.after, e.cite), ""];
+}
+
+/** The files to read first, each with its line. */
+export function readFirstLines(list: readonly ReadFirst[]): string[] {
+  return list.length === 0 ? [] : ["## Read these first", ...list.map((r) => `- \`${r.path}\`: ${oneLine(r.why)}`), ""];
+}
+
+/** The top risks of the check lists, three at most; the rest are in the appendix. */
+export function lookFirstLines(b: FinalBriefing): string[] {
+  const top = [...b.check.risks, ...b.check.compatibility].slice(0, 3);
+  return top.length === 0 ? [] : ["## Look first", ...top.map((x) => `- ${oneLine(x.text)} — ${x.cites.map(briefingCite).join(", ")}`), ""];
 }
 
 /** The header line of a large review: the mode, the limits passed, and how the report was made (design §6.9). */

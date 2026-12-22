@@ -9,6 +9,7 @@
  */
 import { prose } from "./prose.js";
 import type { HtmlInput, ReportDoc } from "./html.js";
+import type { Example, ReadFirst } from "./kit/concise.js";
 import { clip, esc } from "./kit/escape.js";
 import { effectiveConclusion, NECESSITY_ID } from "./necessity.js";
 import { OPEN_ITEMS_LABEL, ROUND1_LABEL, type Round1Issue, type Round1Kind } from "./round1.js";
@@ -119,6 +120,29 @@ export const sentences = (text: string, n: number): string => {
   return out.join("").trim();
 };
 
+/** The line naming the pull request this one is stacked on, so a reader knows what is inherited. */
+function stackHtml(r: ReportDoc): string {
+  const st = r.stack;
+  if (st === undefined) return "";
+  return `<p class="stack"><strong>Stacked on #${st.number}.</strong> <span class="muted">${esc(clip(st.title, 100))}: ${st.inherited} commit${st.inherited === 1 ? "" : "s"} are inherited, ${st.own} new in this pull request; the inherited changes are folded below.</span></p>`;
+}
+
+/** The one concrete example: a failing input or sample request and what it gives before and now, quoted from the change. */
+function exampleHtml(e: Example | undefined, i: HtmlInput): string {
+  void i;
+  if (e === undefined || e.kind === "none") return "";
+  const label = e.kind === "fix" ? "Before and after" : "Example";
+  const cell = (name: string, text: string): string => (text === "" ? "" : `<div class="exc"><small>${name}</small><pre>${esc(text)}</pre></div>`);
+  return `<div class="exm"><strong>${label}.</strong> ${esc(e.label)}<div class="exg">${cell("Input", e.input)}${cell("Before", e.before)}${cell(e.kind === "fix" ? "After" : "Returns", e.after)}</div></div>`;
+}
+
+/** The files to read first, one line each. */
+function readFirstHtml(list: readonly ReadFirst[] | undefined, i: HtmlInput): string {
+  if (list === undefined || list.length === 0) return "";
+  void i;
+  return `<div class="rf"><strong>Read these first.</strong><ol>${list.map((x) => `<li><code>${esc(x.path)}</code> <span class="muted">${esc(x.why)}</span></li>`).join("")}</ol></div>`;
+}
+
 /** The summary box: the kind, what the change does and why in a few sentences, the verdicts, the open-item count and the size. */
 export function summarySection(i: HtmlInput, open: readonly Round1Issue[] | undefined, files: number, added: number, deleted: number, checks: { passed: number; failed: number; pending: number; total: number }): string {
   const r = i.report;
@@ -138,7 +162,10 @@ export function summarySection(i: HtmlInput, open: readonly Round1Issue[] | unde
   return [
     `<section class="vis sum" id="summary"><h2>Summary</h2>`,
     `<div class="tiles">${kindTile}${verdicts(i).map(tile).join("")}${openTile}${size}</div>`,
-    overview === null ? "" : `<p class="what"><strong>What it does.</strong> ${prose(sentences(overview, 3))}</p>`,
+    overview === null ? "" : `<p class="what"><strong>What it does.</strong> ${prose(overview)}</p>`,
+    stackHtml(r),
+    exampleHtml(r.summary.example, i),
+    readFirstHtml(r.readFirst, i),
     purpose === null ? "" : `<p class="why"><strong>Why.</strong> ${prose(clip(purpose.text, 400))}${purpose.source === "stated" ? ` <span class="muted">(stated by the author)</span>` : ` <span class="muted">(inferred from the change)</span>`}</p>`,
     `</section>`,
   ].join("");
@@ -292,6 +319,8 @@ export function qaTableSection(i: HtmlInput, l: SummaryLinks): string {
 }
 
 export const SUMMARY_CSS = `
+.stack{margin:6px 0}.exm{margin:8px 0}.exg{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}.exc{flex:1 1 220px;min-width:0}.exc small{color:var(--muted)}.exc pre{margin:2px 0;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f8fa;border:1px solid var(--line);border-radius:4px;padding:4px 6px}
+.rf{margin:8px 0}.rf ol{margin:2px 0 0 18px;padding:0}.rf li{margin:2px 0}
 section.sum .what,section.sum .why{margin:8px 0 0;font-size:15px;line-height:1.5;max-width:70em}
 .tile.vt{min-width:96px;padding:6px 12px}.tile.vt small{font-size:11px;text-transform:none;letter-spacing:0;opacity:.85}.tile.vt strong{font-size:16px;text-transform:none}.tile.vt .sz{font-size:12px}
 .badge.ok{background:var(--okbg)}.badge.bad{background:var(--badbg)}.badge.warn{background:var(--warnbg)}

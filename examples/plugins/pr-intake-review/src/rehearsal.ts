@@ -26,6 +26,7 @@ import { baseTargets } from "./kit/measurements.js";
 import type { MetricsRecord } from "./kit/metrics/record.js";
 import { largeContext } from "./kit/large.js";
 import type { Bullet, Briefing, Change, Feature } from "./kit/briefing.js";
+import { emptyCite, emptyExample, type Example, type ReadFirst } from "./kit/concise.js";
 import { treeQuotePlan } from "./kit/treequotes.js";
 import { isTestFile } from "./kit/scope.js";
 import { partitionAreas, type Partition } from "./kit/areas.js";
@@ -278,6 +279,7 @@ function reads(p: Pull): NonNullable<RehearsalScenario["reads"]> {
     "graphloom.github/list-check-runs": [
       { items: [{ id: 1, name: "ci", status: "completed", conclusion: "success", detailsUrl: null, url: null, startedAt: null, completedAt: null, app: "github-actions" }, { id: 2, name: "lint", status: "in_progress", conclusion: null, detailsUrl: null, url: null, startedAt: null, completedAt: null, app: "github-actions" }], totalCount: 2, page, rateLimit: {} },
     ],
+    "graphloom.github/list-pulls": [{ items: [], page, rateLimit: {} }],
   };
 }
 
@@ -403,7 +405,7 @@ function candidateEntry(c: ReturnType<typeof detectStateCandidates>[number]): St
 }
 
 /** The reporter's output without its briefing: the purpose, the overview, the sections and the notes. */
-type Core = Omit<ReporterOutput, keyof Briefing>;
+type Core = Omit<ReporterOutput, keyof Briefing | "example" | "readFirst">;
 
 /** A valid report for these files and facts: one item per file with facts, a narrative item for the others, a lifecycle entry for each piece of state the scan finds. */
 function goodReport(files: readonly PullFile[], facts: readonly Fact[], sectionIds: readonly string[], notes: string[], pull: { title: string }): Core {
@@ -495,6 +497,20 @@ function retentionFeatures(files: readonly PullFile[]): Feature[] {
   ];
 }
 
+/** The concise report a reporter would give (design §6.12): the first two added lines of a file as the example (quoted from its patch), and the three largest files to read first. */
+function conciseFor(files: readonly PullFile[], large: boolean): { example: Example; readFirst: ReadFirst[] } {
+  const readFirst = [...files].sort((a, b) => b.additions + b.deletions - (a.additions + a.deletions)).slice(0, 3).map((f) => ({ path: f.path, why: `changes ${f.additions + f.deletions} lines` }));
+  if (large) return { example: emptyExample(), readFirst };
+  for (const f of files) {
+    const added = f.parsed.lines.filter((l) => l.kind === "add");
+    const a = added[0];
+    const b = added.find((l) => a !== undefined && l.line === a.line + 1);
+    if (a === undefined || b === undefined || a.text.trim() === "" || b.text.trim() === "" || a.text.length > 120 || b.text.length > 120) continue;
+    return { example: { kind: "feature", label: "The first added lines", input: a.text.trim(), before: "", after: b.text.trim(), cite: { path: f.path, side: "head", start: a.line, end: b.line, symbol: "" }, beforeCite: emptyCite() }, readFirst };
+  }
+  return { example: emptyExample(), readFirst };
+}
+
 /** The briefing a reporter would give for a report's items: what is new and what to check from the items, the features, and a label for each area. */
 function briefingFor(core: Core, features: Feature[], partition: Partition | undefined): Briefing {
   const items = core.sections.flatMap((s) => s.items.map((item) => ({ section: s.id, item })));
@@ -502,7 +518,7 @@ function briefingFor(core: Core, features: Feature[], partition: Partition | und
   // The one sentence of a card: the item's first sentence (the second starts at a capital letter after a full stop), cut to the bound.
   const sentence = (t: string): string => {
     const first = t.split(/(?<=[.!?])\s+(?=[A-Z`"'(])/)[0]!.replace(/\s+/g, " ").trim();
-    return first.length <= 240 ? first : `${first.slice(0, 239)}…`;
+    return first.length <= 160 ? first : `${first.slice(0, 159)}…`;
   };
   const change = (i: ReportItem, n: number): Change => ({
     ...bullet(i),
@@ -511,6 +527,7 @@ function briefingFor(core: Core, features: Feature[], partition: Partition | und
     coreFiles: [...new Set(i.cites.slice(0, 2).map((c) => c.path))].slice(0, 1),
     // The first feature's diagram belongs to the first change.
     feature: n === 0 && features.length > 0 ? "F1" : "",
+    inherited: false,
   });
   const pick = (ids: readonly string[], n: number): Bullet[] => items.filter((x) => ids.includes(x.section)).slice(0, n).map((x) => bullet(x.item));
   const news = items.filter((x) => x.section !== "other" && x.section !== "claims").slice(0, 3);
@@ -614,7 +631,7 @@ function build(profile: Profile, pull: Pull, options: { body?: string; notes?: s
   const reportableFacts = facts.filter((f) => !unread.has(f.path));
   const drawn = options.report !== undefined ? options.report(files, sectionIds) : goodReport(reportable, reportableFacts, sectionIds, notes, pull);
   const features = options.features !== undefined ? options.features(files) : large && options.report === undefined ? largeFeatures(files) : [];
-  const good: ReporterOutput = { ...drawn, ...briefingFor(drawn, features, partition) };
+  const good: ReporterOutput = { ...drawn, ...briefingFor(drawn, features, partition), ...conciseFor(files, partition !== undefined) };
   const results: RehearsalScenario["results"] = {};
   /** The report the claim check leaves, and the ids it removed: what the diagrams are drawn from. */
   let left: { report: ReporterOutput; removed: ReadonlySet<string> } = { report: good, removed: new Set(options.unsupported ?? []) };

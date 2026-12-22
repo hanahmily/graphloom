@@ -25,6 +25,7 @@ import {
   type Feature,
 } from "../src/kit/briefing.js";
 import type { Cite } from "../src/kit/cites.js";
+import { emptyExample } from "../src/kit/concise.js";
 import { CHANGE_REPORT_SCHEMA } from "../src/kit/report.js";
 import { pullFile, type PullFile } from "../src/kit/snapshot.js";
 
@@ -62,12 +63,14 @@ describe("the briefing fields of the reporter's contract", () => {
   const output = (over: Record<string, unknown> = {}) => ({
     purpose: { text: "t", source: "inferred", quote: "" },
     overview: "One.",
-    whatsNew: [{ text: "Adds a thing.", cites: [{ path: "pkg/a.go", side: "head", start: 11, end: 11, symbol: "" }], title: "Things: adds one", overview: "There was no thing; now there is one.", coreFiles: ["pkg/a.go"], feature: "" }],
+    whatsNew: [{ text: "Adds a thing.", cites: [{ path: "pkg/a.go", side: "head", start: 11, end: 11, symbol: "" }], title: "Things: adds one", overview: "There was no thing; now there is one.", coreFiles: ["pkg/a.go"], feature: "", inherited: false }],
     features: [],
     check: { surfaces: [], behavior: [], compatibility: [], risks: [], tests: [] },
     areas: [],
     sections: [],
     notes: [],
+    example: emptyExample(),
+    readFirst: [],
     ...over,
   });
   const shape = (o: unknown): string[] => validateResultShape(o, CHANGE_REPORT_SCHEMA as unknown as Record<string, unknown>);
@@ -103,7 +106,7 @@ describe("deterministic validation of the briefing", () => {
     expect(problems(valid({ whatsNew: [] })).join(" ")).toMatch(/whatsNew is empty/);
     expect(problems(valid({ whatsNew: [] }), {}, true)).toEqual([]);
     const six = Array.from({ length: MAX_WHATS_NEW + 1 }, (_, i) => chg(`Adds ${i}.`, [at("pkg/a.go", 11)]));
-    expect(problems(valid({ whatsNew: six })).join(" ")).toMatch(/6 bullets, more than 5/);
+    expect(problems(valid({ whatsNew: six })).join(" ")).toMatch(/7 bullets, more than 6/);
     expect(problems(valid({ whatsNew: [chg("x".repeat(241), [at("pkg/a.go", 11)]), chg("No cite.", [])] })).join(" ")).toMatch(/241 characters[\s\S]*cites nothing/);
   });
 
@@ -232,7 +235,7 @@ describe("the briefing as text", () => {
   const r = assembleBriefing(valid({ check: { ...emptyBriefing().check, surfaces: [{ text: "Adds the retention_days flag.", cites: [at("pkg/a.go", 11, 12)] }] } }), new Map()).briefing;
 
   it("lists what is new, one bullet each with its cites", () => {
-    expect(whatsNewLines(r)).toEqual(["## What's new", "- **W1** Retention: adds a policy per group: Groups kept data forever before; now a policy decides how long. Capability: Adds a retention policy. — pkg/a.go:11-12 (core: pkg/a.go)", ""]);
+    expect(whatsNewLines(r)).toEqual(["## What's new", "- **W1** Retention: adds a policy per group: Groups kept data forever before; now a policy decides how long.", "", "## What's new, in detail", "- **W1** Capability: Adds a retention policy. — pkg/a.go:11-12 (core: pkg/a.go)", ""]);
   });
 
   it("lists each feature's stages and flows with their cites", () => {
@@ -256,11 +259,13 @@ describe("the card fields of a high-level change (0.25)", () => {
   const output = (w: Record<string, unknown>) => ({
     purpose: { text: "t", source: "inferred", quote: "" },
     overview: "One.",
-    whatsNew: [{ text: "Adds a thing.", cites: [{ path: "pkg/a.go", side: "head", start: 11, end: 11, symbol: "" }], title: "Things: adds one", overview: "There was none; now there is one.", coreFiles: ["pkg/a.go"], feature: "", ...w }],
+    whatsNew: [{ text: "Adds a thing.", cites: [{ path: "pkg/a.go", side: "head", start: 11, end: 11, symbol: "" }], title: "Things: adds one", overview: "There was none; now there is one.", coreFiles: ["pkg/a.go"], feature: "", inherited: false, ...w }],
     features: [],
     check: { surfaces: [], behavior: [], compatibility: [], risks: [], tests: [] },
     areas: [],
     sections: [],
+    example: emptyExample(),
+    readFirst: [],
     notes: [],
   });
   const one = (over: Partial<Change>, ctx: { large?: boolean } = {}, final = false): string[] => problems(valid({ whatsNew: [chg("Adds a retention policy.", [at("pkg/a.go", 11, 12)], over)] }), ctx, final);
@@ -292,7 +297,7 @@ describe("the card fields of a high-level change (0.25)", () => {
 
   it("wants the overview to be one bounded sentence", () => {
     expect(one({ overview: "" }).join(" ")).toMatch(/overview is empty/);
-    expect(one({ overview: `${"x".repeat(MAX_CHANGE_SENTENCE_CHARS)}y` }).join(" ")).toMatch(/241 characters, more than 240/);
+    expect(one({ overview: `${"x".repeat(MAX_CHANGE_SENTENCE_CHARS)}y` }).join(" ")).toMatch(/161 characters, more than 160/);
     expect(one({ overview: "It did one thing. Now it does another." }).join(" ")).toMatch(/ONE sentence/);
     expect(one({ overview: "It did one thing\nand now another." }).join(" ")).toMatch(/ONE sentence/);
     // A version number, a path and a lower-case continuation are not a second sentence.
@@ -337,9 +342,11 @@ describe("the card fields of a high-level change (0.25)", () => {
 
   it("shows the title, the sentence and the files in the plain-text what's new", () => {
     const r = assembleBriefing(valid(), new Map()).briefing;
-    const [heading, line] = whatsNewLines(r, [{ core: ["pkg/a.go"], synced: ["pkg/b.go"], syncedMore: 2 }]);
-    expect(heading).toBe("## What's new");
-    expect(line).toContain("**W1** Retention: adds a policy per group: Groups kept data forever before; now a policy decides how long.");
-    expect(line).toContain("(core: pkg/a.go; also changed: pkg/b.go, and 2 more)");
+    const lines = whatsNewLines(r, [{ core: ["pkg/a.go"], synced: ["pkg/b.go"], syncedMore: 2 }]);
+    expect(lines[0]).toBe("## What's new");
+    expect(lines[1]).toContain("**W1** Retention: adds a policy per group: Groups kept data forever before; now a policy decides how long.");
+    // The files and the capability sentence are in the detail block, not in the short list.
+    expect(lines[1]).not.toContain("core:");
+    expect(lines.join("\n")).toContain("(core: pkg/a.go; also changed: pkg/b.go, and 2 more)");
   });
 });

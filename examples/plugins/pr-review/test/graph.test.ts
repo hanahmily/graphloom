@@ -35,14 +35,14 @@ describe("the report scenario, end to end through the graph", () => {
     ]);
   });
 
-  it("runs the jobs of Fetch and Report in order: the checkout first, then seven reads, the ledger, the design principles file, the sandbox probe, the context record, the reporter, its checker, the diff, the tools, the base files, the base tools, the write", () => {
+  it("runs the jobs of Fetch and Report in order: the checkout first, then eight reads, the ledger, the design principles file, the sandbox probe, the context record, the reporter, its checker, the diff, the tools, the base files, the base tools, the write", () => {
     expect(sim.jobs.filter((j) => j.stageId === "fetch" || j.stageId === "report").map((j) => j.instruction.split(" ").slice(0, 3).join(" "))).toEqual([
       "Materialize the pull",
-      "Read the changed", "Read the commits", "Read the reviews", "Read the review", "Read the review", "Read the check", "Read the pull",
+      "Read the changed", "Read the commits", "Read the reviews", "Read the review", "Read the review", "Read the check", "Read the open", "Read the pull",
       "Read the pull", "Read the design", "Check the Docker", "Write .graphloom/review/context.json", "Write the change", "Check the report's", "Record the claim", "List the changed", "Measure the changed", "Read the base", "Measure the modified", "Write .graphloom/review/review.md and", "Write .graphloom/review/review.html", "Write .graphloom/review/review-appendix.html",
     ]);
-    expect(sim.jobs.slice(1, 8).map((j) => j.executor!.id)).toEqual([
-      "graphloom.github/list-pull-files", "graphloom.github/list-pull-commits", "graphloom.github/list-pull-reviews", "graphloom.github/list-pull-review-comments", "graphloom.github/list-review-threads", "graphloom.github/list-check-runs", "graphloom.github/get-pull",
+    expect(sim.jobs.slice(1, 9).map((j) => j.executor!.id)).toEqual([
+      "graphloom.github/list-pull-files", "graphloom.github/list-pull-commits", "graphloom.github/list-pull-reviews", "graphloom.github/list-pull-review-comments", "graphloom.github/list-review-threads", "graphloom.github/list-check-runs", "graphloom.github/list-pulls", "graphloom.github/get-pull",
     ]);
   });
 
@@ -55,7 +55,8 @@ describe("the report scenario, end to end through the graph", () => {
   });
 
   it("asks for each GitHub read with the request's repository, pull request number and head", () => {
-    expect(sim.jobs[7]!.input).toEqual({ owner: "apache", repo: "skywalking-banyandb", number: 7 });
+    expect(sim.jobs[8]!.input).toEqual({ owner: "apache", repo: "skywalking-banyandb", number: 7 });
+    expect(sim.jobs[7]!.input).toEqual({ owner: "apache", repo: "skywalking-banyandb", state: "open", perPage: 100, maxPages: 10 });
     expect(sim.jobs[1]!.input).toEqual({ owner: "apache", repo: "skywalking-banyandb", number: 7, perPage: 100, maxPages: 10 });
     expect(sim.jobs[6]!.input).toEqual({ owner: "apache", repo: "skywalking-banyandb", sha: REHEARSAL_HEAD, perPage: 100, maxPages: 10 });
   });
@@ -144,7 +145,7 @@ describe("the report scenario, end to end through the graph", () => {
     const written = sim.written!;
     const json = JSON.parse(written.json) as Record<string, unknown>;
     expect(json.schema).toBe("pr-change-report-v1");
-    expect(Object.keys(json).sort()).toEqual(["briefing", "cards", "checks", "commits", "facts", "files", "measurements", "mode", "notes", "pull", "removed", "removedParts", "schema", "scope", "sections", "summary"]);
+    expect(Object.keys(json).sort()).toEqual(["briefing", "cards", "checks", "commits", "facts", "files", "measurements", "mode", "notes", "pull", "readFirst", "removed", "removedParts", "schema", "scope", "sections", "summary"]);
     expect(written.markdown).toMatch(/^# apache\/skywalking-banyandb#7 at 0123456789ab \(base fedcba987654\)\nContents: Briefing · Appendix \(Report · Measurements\)/);
     expect(written.markdown).toMatch(/\n# Briefing\n[\s\S]*\n## Intake review\nNo intake review in this run[\s\S]*\n# Appendix\n[\s\S]*\n## Report\n[\s\S]*\n## Measurements\n/);
     expect(written.markdown).not.toMatch(/## Q&A|## Open questions|Pending: N1/);

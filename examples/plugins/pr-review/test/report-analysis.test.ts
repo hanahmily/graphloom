@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { emptyBriefing } from "../src/kit/briefing.js";
+import { emptyConcise } from "../src/kit/concise.js";
 import { claimTargets, readClaimCheck } from "../src/kit/claims.js";
 import { detectFacts } from "../src/kit/detectors.js";
 import { pinnedTexts } from "../src/kit/pinned.js";
@@ -77,8 +78,8 @@ const report = (over: Partial<ReporterOutput> = {}, item: ReportItem = change())
     return { id: s.id, none: items.length === 0, items };
   }),
   notes: [],
-  ...emptyBriefing(),
-  whatsNew: [{ text: "Reports a failed batch.", cites: [at("CHANGES.md", 4)], title: "Changelog: notes the failed-batch reply", overview: "The changelog did not mention it; now it does.", coreFiles: ["CHANGES.md"], feature: "" }],
+  ...emptyBriefing(), ...emptyConcise(), readFirst: files.slice(0, 3).map((x) => ({ path: x.path, why: "changes it" })),
+  whatsNew: [{ text: "Reports a failed batch.", cites: [at("CHANGES.md", 4)], title: "Changelog: notes the failed-batch reply", overview: "The changelog did not mention it; now it does.", coreFiles: ["CHANGES.md"], feature: "", inherited: false }],
   ...over,
 });
 const problems = (r: ReporterOutput, c: ReportContext = ctx): string[] => reportProblems(r, c);
@@ -265,7 +266,7 @@ describe("what the claim check removes: the item stays, the entry or row goes, a
 
   it("states when the purpose or the overview could not be supported, instead of showing it", () => {
     const final = assembleReport(report(), new Map([["purpose", "unsupported: the title says otherwise"], ["overview", "partial: names a mechanism no item has"]]), ctx);
-    expect(final.summary).toEqual({ purpose: null, overview: null });
+    expect(final.summary).toMatchObject({ purpose: null, overview: null });
     expect(final.removedParts.map((p) => [p.id, p.kind])).toEqual([["purpose", "purpose"], ["overview", "overview"]]);
     const text = renderReport(final, header);
     expect(purposeLine(final.summary, final.removedParts)).toContain("**Purpose:** not given: the claim check could not support it (unsupported: the title says otherwise).");

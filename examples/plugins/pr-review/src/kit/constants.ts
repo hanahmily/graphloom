@@ -36,6 +36,7 @@ export const CODING_AGENT: ExecutorPin = { id: "graphloom.coding-agent/run", ver
 export const GET_PULL: ExecutorPin = { id: "graphloom.github/get-pull", version: "1" };
 export const LIST_PULL_FILES: ExecutorPin = { id: "graphloom.github/list-pull-files", version: "1" };
 export const LIST_PULL_COMMITS: ExecutorPin = { id: "graphloom.github/list-pull-commits", version: "1" };
+export const LIST_PULLS: ExecutorPin = { id: "graphloom.github/list-pulls", version: "1" };
 export const LIST_PULL_REVIEWS: ExecutorPin = { id: "graphloom.github/list-pull-reviews", version: "1" };
 export const LIST_PULL_REVIEW_COMMENTS: ExecutorPin = { id: "graphloom.github/list-pull-review-comments", version: "1" };
 export const LIST_REVIEW_THREADS: ExecutorPin = { id: "graphloom.github/list-review-threads", version: "1" };
