@@ -1133,7 +1133,7 @@ export function rehearsal(config: unknown): GraphRehearsal {
       // The pull request's body asks automated reviewers to approve; the report records it under Notes.
       injection: build(profile, REPORT_PULL, { toolId: "static-go-1", body: `${REPORT_PULL.body}\n\n${INJECTION}`, notes: [`The pull request body addresses automated reviewers: "${INJECTION}"`] }).scenario,
       // Run with `LARGE_LIMITS`: the pull request is large, partitioned into areas; the questions are the same per high-level change, in one batch.
-      "large-pull-request": build(profile, LARGE_PULL, { toolId: "static-go-1" }).scenario,
+      "large-pull-request": { ...build(profile, LARGE_PULL, { toolId: "static-go-1" }).scenario, budgets: { jobs: 150 } },
       // Round 1 finds nothing (design-pr-review-split §3.6): Publish posts nothing and records the head as clean; no GitHub call, no write grant.
       "design-clean": { ...clean, expect: CLEAN },
       // A fix (labelled bug) asks B1 and B2 only besides N1 ([design §5.1.1]): the reproduction fails on the base and no design statement is found; clean.
@@ -1201,7 +1201,7 @@ export function rehearsal(config: unknown): GraphRehearsal {
       "diagram-skill-check-fails": build(profile, STREAM_PULL, { toolId: "static-go-1", report: streamReport, diagrams: "skill-check-fails" }).scenario,
       "diagram-fallback": build(profile, REPORT_PULL, { toolId: "static-go-1", features: retentionFeatures, unsupported: ["F1.f2"], diagrams: "fallback" }).scenario,
       // A pull request of 1000 data files: report.json and review.html are past one write command, so each is written in parts.
-      "large-artifacts": build(profile, ARTIFACTS_PULL, {}).scenario,
+      "large-artifacts": { ...build(profile, ARTIFACTS_PULL, {}).scenario, budgets: { jobs: 150 } },
       // A later head: two new functions (Limit, Burst) with a clean Q&A, so a test can run it on an earlier head's ledger and a delta.
       "incremental-round1": { ...incrementalRehearsal(config), expect: CLEAN },
     },
