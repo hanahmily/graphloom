@@ -16,8 +16,8 @@ describe("the shipped intake-review loop", () => {
     expect((json("package.json") as { files: string[] }).files).toContain("loops");
   });
 
-  it("declares the hook's one read in the manifest, and the shipped profile names the maintainer and keeps transitions off until enabled", () => {
+  it("declares the hook's one read in the manifest, and the shipped profile names the maintainer and consumes its trigger label, with no chained transition", () => {
     expect(json("graphloom.manifest.json").loop).toEqual({ protocol: 1, reads: ["graphloom.github/list-pull-states"] });
-    expect(json("profiles/banyandb.json")).toMatchObject({ loop: { author: "hanahmily", documents: ["docs/design/**"] }, stageLabels: { transition: false } });
+    expect(json("profiles/banyandb.json")).toMatchObject({ loop: { author: "hanahmily", documents: ["docs/design/**"] }, stageLabels: { consume: true } });
   });
 });

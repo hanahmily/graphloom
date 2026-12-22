@@ -3,6 +3,12 @@
   "version": "1.4.0",
   "sdkProtocol": 1,
   "taskConfig": "required",
+  "loop": {
+    "protocol": 1,
+    "reads": [
+      "graphloom.github/list-pull-states"
+    ]
+  },
   "entryPoints": {
     "createGraph": "./dist/index.js",
     "rehearsal": "./dist/rehearsal.js"
