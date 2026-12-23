@@ -22,7 +22,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "477e1c78cf1330a1424b912fab287e26b182019a4c02b2794ce2392c682bcdf9",
+    "sourceTree": "e81b42b931ad6331cf445592b562935ad5732305ae0b01d158aa89610bb15cbb",
     "packageLock": "1123e4e7d6011e4d012ec8a7d176b90952dd9efc98c832e27e3c856aad263108",
     "files": {
       "package.json": "e5aee84107a5392fbbf70f9dd8f04ccc4bf488ae7cb21d26c29eedd46ab445ac",
@@ -205,7 +205,7 @@
       "test/concise.test.ts": "a6bca33a8e52b875198be63e74c6e8f8446008102f22f3f4fa97ec069c582a83",
       "test/consume.test.ts": "4ca52a1f191ece2dfeb8cd6ac4a2011291cb80d26c3791d5ff07899c260c0871",
       "test/context-leads.test.ts": "cb14a62857e7845cfed27f04e3666a4e5d6b94cba24abcc19a8b4cd99bb9c77d",
-      "test/coverage.test.ts": "6e89ef537debb061217d3c42d78b1659ae4c302df242e6c4c92c066fd4735550",
+      "test/coverage.test.ts": "c16f96935108dd7a227888b4167136ee3abf46f5d21096d13792dd2b03d9e30d",
       "test/crap.test.ts": "82db56db32013b6079b5001195ef025379b7e74b0b1ad4973d88de720a4b3c98",
       "test/detectors.test.ts": "83b8192ea9854cb9188ca55f4850bacc7aad1a27f030035f9d7aea0e75790b60",
       "test/diagrams.test.ts": "7021b49ec307a07d7c3541b181065872928db2cdef138386f0927b5c0d1992a2",
@@ -231,7 +231,7 @@
       "test/parts.test.ts": "ed0a9a073b6e7be78e6931284c63369a7ea8bf9014e54c5d4882368a3210e0b5",
       "test/prepare.test.ts": "4581cab14a2053029cbf69cbd412ff39f822300aef71cbb40b723b896267be25",
       "test/principles.test.ts": "56e2c28696dcc8f2c14bbd07127a7041ffe30e41d001052e0359ab61c6ccc379",
-      "test/profile.test.ts": "b5b3a60df21c02cfd005a72eb21b08a12c3d3c4d5c4b019ae053e26ee10ab42b",
+      "test/profile.test.ts": "8e58648ab08f131e958bb359c488f09c606a89d2afe208eab4f1d66f5455a77c",
       "test/project-review.test.ts": "d6722ecc960604960bcd9da2addd6ffb9bad30ad866c6c4c30ca31cd44816294",
       "test/publish.test.ts": "4ccf1c7d2130ae9c80e3f9cba19142afa14c2472681edf4b1b0eb444e22847f6",
       "test/reentry.test.ts": "8b211f7ecee1021795ac0de7d173fca95f1cd97134af62d55b95f59987e5d9e6",
