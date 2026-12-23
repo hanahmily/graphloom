@@ -1924,21 +1924,29 @@ export const listWorkflowRuns = defineExecutor<WorkflowRunsInput, JobOutput>({
         );
         return { pages, totalCount };
       };
+      const started = Date.now();
       let read = await list();
       let reads = 1;
       // Wait for the head's first run: one read more after it shows, so runs GitHub creates one by one are mostly all there.
       const pollMs = input.pollMs ?? DEFAULT_RUNS_POLL_MS;
-      const deadline = Date.now() + Math.min(input.waitMs ?? 0, ctx.timeoutMs !== undefined ? Math.floor((ctx.timeoutMs * 3) / 4) : MAX_RUNS_WAIT_MS);
+      const hardDeadline = ctx.timeoutMs !== undefined ? started + Math.floor((ctx.timeoutMs * 7) / 8) - 500 : Number.POSITIVE_INFINITY;
+      const deadline = started + Math.min(input.waitMs ?? 0, ctx.timeoutMs !== undefined ? Math.floor((ctx.timeoutMs * 3) / 4) : MAX_RUNS_WAIT_MS);
       if (input.waitMs !== undefined) {
         while (read.pages.items.length === 0 && Date.now() < deadline && ctx.signal?.aborted !== true) {
           await pause(Math.min(pollMs, Math.max(0, deadline - Date.now())), ctx.signal);
           read = await list();
           reads += 1;
         }
-        if (reads > 1 && read.pages.items.length > 0 && ctx.signal?.aborted !== true) {
-          await pause(Math.min(pollMs, SETTLE_MS), ctx.signal);
-          read = await list();
-          reads += 1;
+        // The settling read is a bonus: only with time left inside the job's timeout, and a failure of it keeps the runs found.
+        const settle = Math.min(pollMs, SETTLE_MS);
+        if (reads > 1 && read.pages.items.length > 0 && ctx.signal?.aborted !== true && Date.now() + settle < hardDeadline) {
+          await pause(settle, ctx.signal);
+          try {
+            read = await list();
+            reads += 1;
+          } catch {
+            // keep the read that found the runs
+          }
         }
       }
       const { pages, totalCount } = read;
