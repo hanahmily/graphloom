@@ -151,6 +151,13 @@
   "supervisor": {
     "harnesses": ["pi", "claude-code", "codex"]
   },
+  "comments": {
+    "floor": {
+      "correctness": "P2",
+      "security": "P2",
+      "maintainability": "P1"
+    }
+  },
   "loop": {
     "author": "hanahmily",
     "documents": [

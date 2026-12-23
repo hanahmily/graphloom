@@ -86,7 +86,7 @@ export function contextPages(json: string | undefined, context: ContextRecord, r
 export type DraftState = { state: "ready"; writes: DraftWrites } | { state: "pending"; reason: string } | { state: "failed"; reason: string; refs: string[] };
 
 /** The draft and what the Draft stage writes, recomputed from the recorded review, the context and its report. */
-export function draftWrites(evidence: readonly EvidenceRecord[], analysis: Analysis, pr: PullRequest, base: string | undefined, context: ContextRecord, m: MeasurementState, profile: Pick<Profile, "metrics">): DraftState {
+export function draftWrites(evidence: readonly EvidenceRecord[], analysis: Analysis, pr: PullRequest, base: string | undefined, context: ContextRecord, m: MeasurementState, profile: Pick<Profile, "metrics" | "comments">): DraftState {
   const scope = recordedScope(evidence);
   if (scope.state === "none") return { state: "pending", reason: "the review's scope was not recorded" };
   if (scope.state === "failed") return { state: "failed", reason: scope.reason, refs: scope.refs };
@@ -112,6 +112,7 @@ export function draftWrites(evidence: readonly EvidenceRecord[], analysis: Analy
     records,
     context: { source: context.source, ...(context.head !== undefined ? { head: context.head } : {}) },
     round1: round1Of(evidence, pr, report.records),
+    ...(profile.comments.floor !== undefined ? { floor: profile.comments.floor } : {}),
   });
   const dj = draftJson(draft);
   const dm = draftMarkdown(draft);

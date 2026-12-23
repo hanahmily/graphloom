@@ -148,6 +148,8 @@ export interface Draft {
   /** How many leads the maintainability reviewer was given, and how many it raised (§4.3). */
   leads: { given: number; raised: number };
   comments: DraftEntry[];
+  /** Confirmed findings below the profile's posting floor (`comments.floor`): verified, kept in the report, never posted. Absent when none, and in a draft of an earlier version. */
+  held?: DraftEntry[];
   judgment: DraftEntry[];
   /** Existing human threads shown as already raised: not read in this version. */
   earlier: never[];
@@ -248,8 +250,8 @@ export function finalPriorities(entries: readonly DraftEntry[]): Map<string, Sev
 export function priorityMismatch(written: unknown, want: Draft): string | undefined {
   if (!isObj(written)) return undefined;
   const sev = (v: unknown): string => (isObj(v) && typeof v.severity === "string" ? v.severity : "none");
-  const wantEntries = new Map([...want.comments, ...want.judgment].map((e) => [e.id, e.severity ?? "none"] as const));
-  for (const e of [...(Array.isArray(written.comments) ? written.comments : []), ...(Array.isArray(written.judgment) ? written.judgment : [])]) {
+  const wantEntries = new Map([...want.comments, ...(want.held ?? []), ...want.judgment].map((e) => [e.id, e.severity ?? "none"] as const));
+  for (const e of [...(Array.isArray(written.comments) ? written.comments : []), ...(Array.isArray(written.held) ? written.held : []), ...(Array.isArray(written.judgment) ? written.judgment : [])]) {
     if (!isObj(e) || typeof e.id !== "string" || !wantEntries.has(e.id)) continue;
     if (sev(e) !== wantEntries.get(e.id)) return `${e.id} is drafted at ${sev(e)}, but the draft rules give ${wantEntries.get(e.id)}`;
   }
@@ -286,8 +288,8 @@ export const correctionsNote = (v: Pick<FindingVerdict, "verdict" | "corrections
 export function correctionMismatch(written: unknown, want: Draft): string | undefined {
   if (!isObj(written)) return undefined;
   const byId = new Map(want.review.findings.map((f) => [f.id, f] as const));
-  const wantBody = new Map([...want.comments, ...want.judgment].map((e) => [e.id, e.body] as const));
-  for (const e of [...(Array.isArray(written.comments) ? written.comments : []), ...(Array.isArray(written.judgment) ? written.judgment : [])]) {
+  const wantBody = new Map([...want.comments, ...(want.held ?? []), ...want.judgment].map((e) => [e.id, e.body] as const));
+  for (const e of [...(Array.isArray(written.comments) ? written.comments : []), ...(Array.isArray(written.held) ? written.held : []), ...(Array.isArray(written.judgment) ? written.judgment : [])]) {
     if (!isObj(e) || typeof e.id !== "string" || typeof e.body !== "string") continue;
     const f = byId.get(e.id);
     const body = wantBody.get(e.id);
@@ -318,6 +320,8 @@ export interface DraftInput {
   records: readonly AspectRecord[];
   context: { source: ContextSource; head?: string | undefined };
   round1: Round1Status | null;
+  /** `comments.floor`: the lowest severity posted for each aspect (default P2: nothing is held back). */
+  floor?: Partial<Record<Aspect, Severity>> | undefined;
 }
 
 const SEV_LABEL: Record<Severity, string> = { P0: "critical", P1: "major", P2: "minor", P3: "nit" };
@@ -339,6 +343,11 @@ export function composeDraft(i: DraftInput): Draft {
   const byAspect = (a: DraftEntry, b: DraftEntry): number => aspectIndex(a.aspects[0]!) - aspectIndex(b.aspects[0]!) || Number(a.id.slice(1)) - Number(b.id.slice(1));
   comments.sort(byAspect);
   judgment.sort(byAspect);
+  // The posting floor: an entry whose severity is below the floor of every aspect that raised it stays in the report, never posted.
+  const floorOf = (a: Aspect): Severity => i.floor?.[a] ?? "P2";
+  const postable = (e: DraftEntry): boolean => e.aspects.some((a) => sevIndex(e.severity ?? "P3") <= sevIndex(floorOf(a)));
+  const held = comments.filter((e) => !postable(e));
+  if (held.length > 0) comments.splice(0, comments.length, ...comments.filter(postable));
   const dismissed = findings.filter((f) => f.state === "dismissed");
   const carried = findings.filter((f) => f.carried !== undefined);
   const nits = i.records.reduce((n, r) => n + r.passes.reduce((m, p) => m + p.nits, 0), 0);
@@ -380,7 +389,7 @@ export function composeDraft(i: DraftInput): Draft {
     dismissed: [...r.findings, ...(r.carried ?? [])].filter((f) => f.state === "dismissed").length,
   }));
   // Every surface shows a finding's final priority (its entry's), or none; the proposed one stays in the aspect record (design §8.4).
-  const final = finalPriorities([...comments, ...judgment]);
+  const final = finalPriorities([...comments, ...held, ...judgment]);
   const review: ReviewDoc = {
     scope: { mode: i.scope.mode, source: i.scope.source, areas: i.scope.areas, files: i.scope.files.length },
     context: i.scope.context,
@@ -388,7 +397,7 @@ export function composeDraft(i: DraftInput): Draft {
     findings: findings.map((f) => shownFinding(f, final)),
     leads,
   };
-  const summary = summaryText(i.scope, confirmed.filter((f) => f.principle !== undefined), views, comments, judgment, dismissed.length, recommended);
+  const summary = summaryText(i.scope, confirmed.filter((f) => f.principle !== undefined), views, comments, judgment, dismissed.length, recommended, held.length);
   return {
     schema: DRAFT_SCHEMA,
     pull: i.pull,
@@ -401,6 +410,7 @@ export function composeDraft(i: DraftInput): Draft {
     round1: i.round1,
     leads: { given: given.length, raised: raisedLeads },
     comments,
+    ...(held.length > 0 ? { held } : {}),
     judgment,
     earlier: [],
     maintainer,
@@ -419,13 +429,14 @@ export function scopeLine(s: { source: ScopeRecord["source"]; areas: ScopeRecord
   return `${sourceText[s.source]}${areas}, ${s.files.length} file${s.files.length === 1 ? "" : "s"}`;
 }
 
-function summaryText(scope: ScopeRecord, principled: readonly Finding[], aspects: readonly AspectView[], comments: readonly DraftEntry[], judgment: readonly DraftEntry[], dismissed: number, recommended: Verdict): string {
+function summaryText(scope: ScopeRecord, principled: readonly Finding[], aspects: readonly AspectView[], comments: readonly DraftEntry[], judgment: readonly DraftEntry[], dismissed: number, recommended: Verdict, held: number): string {
   const confirmed = aspects.reduce((n, a) => n + a.confirmed, 0);
   const text = [
     `Reviewed ${scopeLine(scope)} for ${ASPECTS.join(", ")}, with every finding verified by an independent reader.`,
     `${confirmed} finding${confirmed === 1 ? "" : "s"} confirmed: ${comments.filter((c) => c.kind === "finding").length} drafted as comments, ${comments.filter((c) => c.proof?.state === "proven").length} of them proven by a failing test the graph ran, ${judgment.filter((j) => j.proof?.state === "unproven").length} confirmed but unproven (each says why).`,
     ...(principled.length > 0 ? [`Confirmed breaks of the project's design principles: ${principled.map((f) => `${f.id} breaks ${f.principle}`).join(", ")}.`] : []),
     `${judgment.filter((j) => j.reason?.startsWith("disputed")).length} disputed, ${dismissed} dismissed.`,
+    ...(held > 0 ? [`${held} further finding${held === 1 ? "" : "s"} (below the posting floor) ${held === 1 ? "is" : "are"} in the report, not posted.`] : []),
     `Recommended verdict: ${recommended}${recommended === "approve" ? " (drafted as comment)" : ""}.`,
   ].join(" ");
   return clip(text, MAX_SUMMARY_CHARS);
@@ -481,6 +492,10 @@ export function draftMarkdown(d: Draft): string {
     out.push(`### ${aspectTitle(a)}`, ...mine.flatMap((e) => entryMarkdown(e, "####")));
   }
   if (findings.length === 0) out.push("No finding is drafted as a comment.");
+  if ((d.held ?? []).length > 0) {
+    out.push("", "## Below the posting floor (in the report, not posted; move an entry into Comments to post it)");
+    for (const e of d.held ?? []) out.push(...entryMarkdown(e, "###"));
+  }
   out.push("", "## Needs your judgment (move an entry into Comments to post it)");
   if (d.judgment.length === 0) out.push("None.");
   for (const e of d.judgment) out.push(...entryMarkdown(e, "###"));

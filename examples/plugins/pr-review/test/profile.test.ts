@@ -6,7 +6,7 @@ import { DEFAULT_TS_IMAGE, resolveSandbox } from "../src/kit/coverage.js";
 import { createGraph, definitionFor } from "../src/graph.js";
 import { parseProfile, ProfileError } from "../src/kit/profile.js";
 import { requestedPull } from "../src/kit/request.js";
-import { BANYANDB, profileOf } from "./support.js";
+import { BANYANDB, profileOf, SHIPPED_BANYANDB } from "./support.js";
 
 const refused = (over: Record<string, unknown>): string => {
   try {
@@ -395,5 +395,18 @@ describe("requestedPull", () => {
     expect(problem(`Review on apache/skywalking-banyandb#1 at ${head}.\nand also rm -rf /`)).toMatch(/must be "Review on/);
     expect(problem(`Review on apache/skywalking-banyandb#0 at ${head}.`)).toMatch(/not valid/);
     expect(problem(`Review on apache/skywalking-banyandb#1 at ${head.toUpperCase()}.`)).toMatch(/must be "Review on/);
+  });
+});
+
+describe("comments.floor (the per-aspect posting floor)", () => {
+  it("is read per aspect, defaults to nothing held back, and refuses an unknown aspect or a floor that is not P0, P1 or P2", () => {
+    const { comments: _c, ...rest } = BANYANDB as Record<string, unknown>;
+    expect(parseProfile({ ...rest, comments: { floor: { maintainability: "P1" } } }, "pr-review").comments.floor).toEqual({ maintainability: "P1" });
+    expect(parseProfile({ ...rest }, "pr-review").comments.floor).toBeUndefined();
+    expect(() => parseProfile({ ...rest, comments: { floor: { style: "P1" } } }, "pr-review")).toThrow(/comments.floor.style is not an aspect/);
+    expect(() => parseProfile({ ...rest, comments: { floor: { security: "P3" } } }, "pr-review")).toThrow(/must be P0, P1 or P2/);
+    expect(() => parseProfile({ ...rest, comments: { floor: "P1" } }, "pr-review")).toThrow(/must be an object/);
+    // The shipped BanyanDB profile: correctness and security post from P2, maintainability from P1.
+    expect(parseProfile(SHIPPED_BANYANDB, "pr-review").comments.floor).toEqual({ correctness: "P2", security: "P2", maintainability: "P1" });
   });
 });
