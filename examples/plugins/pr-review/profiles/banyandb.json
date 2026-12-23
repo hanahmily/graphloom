@@ -1,6 +1,6 @@
 {
   "name": "banyandb",
-  "description": "PR review profile for incoming pull requests to apache/skywalking-banyandb. metrics.sandbox.go.buildTags is querymetrics, as the repository's own CI passes (.github/workflows/test-integration-standalone.yml runs the integration tests with --tags querymetrics; QLB-T02 asserts it). metrics.sandbox.go.ginkgoLabelFilter is !slow, the --label-filter that workflow passes to ginkgo (a 60-minute job); go.sh gives it, as -ginkgo.label-filter, only to touched packages whose tests import Ginkgo. The go test timeout follows metrics.sandbox.go.wallClockMs (30 minutes) less 2 minutes, not go test's default 10. metrics.sandbox.go.image is golang:1.26.11 (go.mod needs go 1.26.11), pinned by digest; refresh it with docker pull and docker image inspect when go.mod moves. The report.sections routing globs follow the repository's layout as the design maps it (design-pr-review-graph.md 6.2) and are TO CONFIRM against the repository before a live run; a glob that matches nothing only means less routing, the generic detectors still run. This is the PR review (pr-review 1.x, round 2) profile: the intake review (pr-intake-review) ships its own, with questions.designDocs and the questioner and answerer harnesses; one operator profile may hold both, each graph reading its own keys.",
+  "description": "PR review profile for incoming pull requests to apache/skywalking-banyandb. metrics.sandbox.go.buildTags is querymetrics, as the repository's own CI passes (.github/workflows/test-integration-standalone.yml runs the integration tests with --tags querymetrics; QLB-T02 asserts it). metrics.sandbox.go.ginkgoLabelFilter is !slow, the --label-filter that workflow passes to ginkgo (a 60-minute job); go.sh gives it, as -ginkgo.label-filter, only to touched packages whose tests import Ginkgo. The go test timeout follows metrics.sandbox.go.wallClockMs (30 minutes) less 2 minutes, not go test's default 10. metrics.sandbox.go.image is golang:1.27.5 (go.mod needs go 1.27.5), pinned by digest; refresh it with docker pull and docker image inspect when go.mod moves. The report.sections routing globs follow the repository's layout as the design maps it (design-pr-review-graph.md 6.2) and were checked against the repository on 2026-12-23 (the UI and Docker files now live under canopy/, mcp/, fodc/ and banyand/, so the external section routes any package.json and Dockerfile*); a glob that matches nothing only means less routing, the generic detectors still run. This is the PR review (pr-review 1.x, round 2) profile: the intake review (pr-intake-review) ships its own, with questions.designDocs and the questioner and answerer harnesses; one operator profile may hold both, each graph reading its own keys.",
   "project": "apache/skywalking-banyandb",
   "issues": {
     "owner": "apache",
@@ -76,7 +76,7 @@
       {
         "id": "external",
         "meaning": "Go modules, the UI's npm packages, Docker images.",
-        "routing": ["go.mod", "ui/package.json", "**/Dockerfile", "docker/**"]
+        "routing": ["go.mod", "go.sum", "**/package.json", "**/Dockerfile*"]
       }
     ]
   },
@@ -104,7 +104,7 @@
     "generated": ["**/*.pb.go", "**/*.pb.validate.go", "**/*_mock.go", "**/mock_*.go"],
     "sandbox": {
       "go": {
-        "image": "golang@sha256:957952ae74dc010608717144399a59a2c6e82ea03d63be1c7ff6577c5a135f93",
+        "image": "golang@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a",
         "cpus": 4,
         "memory": "8g",
         "pids": 512,
