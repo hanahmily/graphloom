@@ -270,6 +270,11 @@ describe("hub submit --subject and loop release over the socket", () => {
 describe("retick: a run that ends with a declared outcome brings the next tick forward (docs/design-loop.md section 6.2)", () => {
   const T0 = Date.parse("2026-11-30T10:00:00Z");
   const retick = { retick: { on: ["merged"], after: "1m" } };
+  /** Waits for a tick the scheduler started in the background to finish, and fails the test if it does not. */
+  async function settled(w: Awaited<ReturnType<typeof world>>, tickId: string): Promise<void> {
+    for (let i = 0; i < 500 && (await w.loops.tickStatus("nightly", tickId)).status === "running"; i++) await new Promise((r) => setTimeout(r, 10));
+    expect((await w.loops.tickStatus("nightly", tickId)).status).not.toBe("running");
+  }
 
   it("moves the next tick to `after` past the last tick, once per ended run, and the tick that follows records it", async () => {
     const clock = { t: T0 };
@@ -289,7 +294,7 @@ describe("retick: a run that ends with a declared outcome brings the next tick f
     w.state.next = cands("a", "b");
     const second = await w.loops.pollSchedule();
     expect(second.started).toHaveLength(1);
-    for (let i = 0; i < 200 && (await w.loops.tickStatus("nightly", second.started[0]!.tickId)).status === "running"; i++) await new Promise((r) => setTimeout(r, 10));
+    await settled(w, second.started[0]!.tickId);
     expect((await w.peek()).submissions["loop:nightly:a:0"]!.settled).toMatchObject({ outcome: "succeeded (merged)", bad: false });
     // Back on the interval: no further extra tick for that run, however long the loop waits.
     clock.t = T0 + 3_600_000;
@@ -306,6 +311,8 @@ describe("retick: a run that ends with a declared outcome brings the next tick f
     const report = await w.loops.pollSchedule();
     expect(report.reticked).toEqual([{ loop: "nightly", at: new Date(T0 + 3_600_000).toISOString(), keys: ["loop:nightly:a:0"] }]);
     expect(report.started).toHaveLength(1);
+    // The tick runs in the background: let it finish before cleanup removes the loop's directory under it.
+    await settled(w, report.started[0]!.tickId);
   });
 
   it("an outcome the loop did not name, a run that failed, and a loop with no retick ask for nothing", async () => {
