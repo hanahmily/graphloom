@@ -94,6 +94,8 @@ interface Case {
   reviews?: FakeReview[];
   /** Files of the base branch (workflow files). */
   baseFiles?: FakeFile[];
+  /** The GitHub executors' default job timeout (ms): a wait for the updated head's runs lasts three quarters of it. */
+  githubTimeoutMs?: number;
 }
 
 async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ report: Awaited<ReturnType<ReturnType<typeof createController>["run"]>>; github: FakeGitHub; runner: Runner; agentJobs: JobSpec[] }> {
@@ -126,7 +128,7 @@ async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ r
   const runner: Runner = createBuiltinExecutorRunner({
     packages: [
       { manifest: commandExecutorPackage, ...commandBinding({ timeoutMs: 60_000 }) },
-      { manifest: githubExecutorPackage, ...githubBinding({ baseUrl: github.baseUrl, token: "write-token", allowWrites: true }) },
+      { manifest: githubExecutorPackage, ...githubBinding({ baseUrl: github.baseUrl, token: "write-token", allowWrites: true }), timeoutMs: c.githubTimeoutMs ?? 20_000 },
       { manifest: githubPushExecutorPackage, ...githubPushBinding({ ...(c.push === false ? {} : { token: "push-token" }), baseUrl: github.baseUrl }) },
       { manifest: githubMergeExecutorPackage, ...githubMergeBinding({ ...(c.mergeToken === true ? { token: "merge-token" } : {}), baseUrl: github.baseUrl }) },
     ],
@@ -259,17 +261,75 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
   }, 180_000);
 
   it("has GitHub update a behind pull request about to merge (gl:review-passed) by merge: 202, then the new head", async () => {
-    const { report, github } = await run("prc-update", { pull: { labels: ["bug", "gl:review-passed"], milestone: 1, mergeState: "BEHIND", updateDelayReads: 1 } });
+    // No workflow run of the new head appears within the (here short) wait: the run ends `updated`, as before, and nothing is approved.
+    const { report, github } = await run("prc-update", { githubTimeoutMs: 1_000, pull: { labels: ["bug", "gl:review-passed"], milestone: 1, mergeState: "BEHIND", updateDelayReads: 1 } });
     expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
     expect(report.outcome?.label).toBe("updated");
+    expect(writes(github).some((r) => r.path.endsWith("/approve"))).toBe(false);
     expect(pr(github).headSha).not.toBe(HEAD);
     const put = github.requests.filter((r) => r.method === "PUT");
     expect(put.map((r) => r.path)).toEqual(["/repos/acme/widget/pulls/7/update-branch"]);
     // The push package's token, never the write token.
     expect(put[0]!.authorization).toBe("Bearer push-token");
     const state = await loadRunState(report.stateDir);
-    expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "update"]);
+    expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "update", "approve"]);
   }, 120_000);
+
+  describe("an update goes on to Approve in the same run (docs/design-pr-maintain.md §13.7)", () => {
+    const due = { labels: ["bug", "gl:review-passed"], milestone: 1, mergeState: "BEHIND", updateDelayReads: 1 };
+    const trusted = {
+      ci: { autoApprove: true, trustedWorkflows: [CI_WORKFLOW] },
+      baseFiles: [{ path: CI_WORKFLOW, ref: "main", content: "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: go test ./...\n" }],
+    };
+    const ci = (id: number, more: Record<string, unknown> = {}) => ({ id, name: "CI", path: CI_WORKFLOW, ...more });
+    const approvalsOf = (g: FakeGitHub) => writes(g).filter((r) => r.path.endsWith("/approve")).map((r) => r.path);
+
+    it("approves the runs the new head starts, which appear after one poll, bound to the new head, with the write token", async () => {
+      const { report, github } = await run("prc-update-approve", { ...trusted, pull: { ...due, updateRuns: [ci(601), ci(602)], updateRunsDelayReads: 1 }, workflowRuns: [{ id: 501, name: "CI", path: CI_WORKFLOW, headSha: HEAD }] });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome).toMatchObject({ label: "approved", nothingToDeliver: true });
+      expect(pr(github).headSha).not.toBe(HEAD);
+      expect(approvalsOf(github)).toEqual(["/repos/acme/widget/actions/runs/601/approve", "/repos/acme/widget/actions/runs/602/approve"]);
+      // The old head's run is left alone; the update used the push token, the approvals the write token.
+      expect(github.workflowRuns.find((r) => r.id === 501)!.status).toBeUndefined();
+      expect(github.requests.filter((r) => r.method === "PUT").map((r) => r.authorization)).toEqual(["Bearer push-token"]);
+      expect(writes(github).filter((r) => r.path.endsWith("/approve")).map((r) => r.authorization)).toEqual(["Bearer write-token", "Bearer write-token"]);
+      expect(github.requests.filter((r) => r.method === "PUT")).toHaveLength(1);
+      const state = await loadRunState(report.stateDir);
+      expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "update", "approve"]);
+      expect(comments(github)).toEqual([]);
+    }, 120_000);
+
+    it("runs that start on their own (not waiting) are not approved: the run ends nothing-to-approve", async () => {
+      const { report, github } = await run("prc-update-running", { ...trusted, pull: { ...due, updateRuns: [ci(601, { status: "in_progress", conclusion: null })] } });
+      expect(report.outcome?.label).toBe("nothing-to-approve");
+      expect(approvalsOf(github)).toEqual([]);
+    }, 120_000);
+
+    it("a pull request that moved again after the update ends superseded, approving nothing", async () => {
+      const { report, github } = await run("prc-update-moved-again", { ...trusted, pull: { ...due, updateRuns: [ci(601)], updateRunsThenPush: true } });
+      expect(report.outcome?.label).toBe("superseded");
+      expect(approvalsOf(github)).toEqual([]);
+      expect(comments(github)).toEqual([]);
+    }, 120_000);
+
+    it("holds, naming the condition, when the trust policy refuses the new head's runs, and approves nothing", async () => {
+      const { report, github } = await run("prc-update-untrusted", { ...trusted, pull: { ...due, updateRuns: [ci(601), ci(602, { event: "pull_request_target" })] } });
+      expect(report.outcome?.label).toBe("held");
+      expect(comments(github)[0]!.body).toContain("triggered by pull_request_target");
+      expect(comments(github)[0]!.body).toContain(pr(github).headSha!.slice(0, 12));
+      expect(approvalsOf(github)).toEqual([]);
+      const state = await loadRunState(report.stateDir);
+      expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "update", "approve", "hold"]);
+    }, 120_000);
+
+    it("holds when the profile does not enable approving: the new head's waiting runs are the maintainer's", async () => {
+      const { report, github } = await run("prc-update-autoapprove-off", { pull: { ...due, updateRuns: [ci(601)] } });
+      expect(report.outcome?.label).toBe("held");
+      expect(comments(github)[0]!.body).toContain("ci.autoApprove is off");
+      expect(approvalsOf(github)).toEqual([]);
+    }, 120_000);
+  });
 
   it("holds when GitHub's update reports a conflict, ends superseded when the head moved just before it, and never retries either", async () => {
     const due = { labels: ["bug", "gl:review-passed"], milestone: 1, mergeState: "BEHIND" };

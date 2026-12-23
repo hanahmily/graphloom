@@ -7,7 +7,7 @@
  */
 import type { EvidenceRecord, ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
 import { pullSnapshot } from "./evidence.js";
-import { approving, describing, holding, updating, type HoldReason } from "./contributor.js";
+import { approving, describing, holding, updatedPull, updating, type HoldReason } from "./contributor.js";
 import { checking, inspection, integration, pushHold, pushing } from "./flow.js";
 import { routing } from "./route.js";
 import { merging } from "./merge.js";
@@ -155,30 +155,41 @@ export const approvedValidator: Validator = {
     if (!("all" in t)) return t;
     const c = contributorPull(t);
     if (!("pull" in c)) return c;
-    const s = approving(t.all, c.pull, t.profile);
+    // Behind Update, Approve goes on with the head Update made (§13.7), waiting for its runs.
+    const d = describing(t.all, c.pull, t.profile);
+    const after = d.kind === "done" && d.route === "update" ? updatedPull(t.all, c.pull, t.profile) : undefined;
+    const s = approving(t.all, after ?? c.pull, t.profile, undefined, false, after !== undefined);
     if (s.kind === "done" || s.kind === "hold") return passed(s.reason, s.refs);
     if (s.kind === "failed") return failed(s.reason, s.refs);
     return inconclusive(`Approve has not finished: it still needs to ${s.job.summary}`);
   },
 };
 
-/** Why the run holds, as the node before Hold decided it: Describe's conflict, Update's or Approve's hold. */
-export function holdReason(all: EvidenceRecord[], pull: NonNullable<ReturnType<typeof pullSnapshot>>["pull"], profile: Profile, digest?: string): HoldReason | undefined {
+/**
+ * Why the run holds, as the node before Hold decided it: Describe's conflict, Update's or Approve's hold, and the pull
+ * request Hold writes about (the head Update made, when Approve held after an update).
+ */
+export function holdReason(all: EvidenceRecord[], pull: NonNullable<ReturnType<typeof pullSnapshot>>["pull"], profile: Profile, digest?: string): (HoldReason & { pull: typeof pull }) | undefined {
   const d = describing(all, pull, profile);
   if (d.kind !== "done") return undefined;
-  if (d.route === "hold") return d.hold;
+  const of = (hold: HoldReason | undefined, at: typeof pull = pull) => (hold === undefined ? undefined : { ...hold, pull: at });
+  if (d.route === "hold") return of(d.hold);
   if (d.route === "integrate") {
     const i = integration(all, pull, profile, digest);
-    if (i.kind === "held") return i.hold;
-    return i.kind === "done" ? pushHold(pushing(all, pull, digest), pull) : undefined;
+    if (i.kind === "held") return of(i.hold);
+    return i.kind === "done" ? of(pushHold(pushing(all, pull, digest), pull)) : undefined;
   }
   if (d.route === "update") {
     const u = updating(all, pull, profile);
-    return u.kind === "hold" ? u.hold : undefined;
+    if (u.kind === "hold") return of(u.hold);
+    const after = updatedPull(all, pull, profile);
+    if (after === undefined) return undefined;
+    const a = approving(all, after, profile, undefined, false, true);
+    return a.kind === "hold" ? of(a.hold, after) : undefined;
   }
   if (d.route === "approve") {
     const a = approving(all, pull, profile);
-    return a.kind === "hold" ? a.hold : undefined;
+    return of(a.kind === "hold" ? a.hold : undefined);
   }
   return undefined;
 }
@@ -191,7 +202,7 @@ export const heldValidator: Validator = {
     if (!("pull" in c)) return c;
     const reason = holdReason(t.all, c.pull, t.profile, input.candidateDigest);
     if (reason === undefined) return failed("nothing before Hold decided to hold this pull request");
-    const s = holding(t.all, c.pull, t.profile, reason);
+    const s = holding(t.all, reason.pull, t.profile, reason);
     if (s.kind === "done") return passed(s.reason, s.refs);
     if (s.kind === "failed") return failed(s.reason, s.refs);
     return inconclusive(`Hold has not finished: it still needs to ${s.job.summary}`);

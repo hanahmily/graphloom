@@ -1831,8 +1831,19 @@ export const listCommitStatuses = defineExecutor<CheckRunsInput, JobOutput>({
   },
 });
 
+/** The longest `list-workflow-runs` may wait for a head's first run, and the bounds of the pause between its reads. */
+export const MAX_RUNS_WAIT_MS = 120_000;
+const MAX_RUNS_POLL_MS = 30_000;
+const DEFAULT_RUNS_POLL_MS = 5_000;
+/** The pause before the one read more after a waited-for run showed. */
+const SETTLE_MS = 3_000;
+
 interface WorkflowRunsInput extends RepoInput {
   headSha: string;
+  /** Wait up to this long (at most 120 s, and three quarters of the job's timeout) for the head's first run to appear. */
+  waitMs?: number;
+  /** The pause between two reads while waiting (default 5 s). */
+  pollMs?: number;
   perPage?: number;
   cursor?: string;
   maxPages?: number;
@@ -1886,30 +1897,56 @@ export const listWorkflowRuns = defineExecutor<WorkflowRunsInput, JobOutput>({
   capabilities: ["network:github"],
   ...readShape(
     ["headSha"],
-    { headSha: { type: "string", pattern: "^[0-9a-f]{40}$", description: "The head commit whose workflow runs are listed." }, ...PAGE_PROPERTIES },
+    {
+      headSha: { type: "string", pattern: "^[0-9a-f]{40}$", description: "The head commit whose workflow runs are listed." },
+      waitMs: { type: "integer", minimum: 1, maximum: MAX_RUNS_WAIT_MS, description: "When the head has no run yet (GitHub creates them a little after a push), read again until one appears or this long has passed (clamped to three quarters of the job's timeout); a head with none then answers an empty, complete list." },
+      pollMs: { type: "integer", minimum: 1, maximum: MAX_RUNS_POLL_MS, description: "The pause between two reads while waiting (default 5000)." },
+      ...PAGE_PROPERTIES,
+    },
     { headSha: "0123456789abcdef0123456789abcdef01234567", perPage: SNAPSHOT_PER_PAGE, maxPages: MAX_PAGES_PER_CALL },
   ),
-  inputSchema: (v): v is WorkflowRunsInput => isRepoInput(v) && typeof field(v, "headSha") === "string" && /^[0-9a-f]{40}$/.test(field(v, "headSha") as string) && isPageInput(v),
+  inputSchema: (v): v is WorkflowRunsInput => isRepoInput(v) && typeof field(v, "headSha") === "string" && /^[0-9a-f]{40}$/.test(field(v, "headSha") as string) && isPageInput(v) && isWaitInput(v),
   async execute(input, ctx) {
     const query = { owner: input.owner, repo: input.repo, headSha: input.headSha, perPage: input.perPage ?? SNAPSHOT_PER_PAGE };
     return runRead(ctx, "list-workflow-runs", query, async (client) => {
       const params = new URLSearchParams({ head_sha: input.headSha, per_page: String(query.perPage) });
-      let totalCount: number | null = null;
-      const pages = await fetchPages<RawWorkflowRun, { total_count?: number; workflow_runs?: RawWorkflowRun[] }>(
-        client,
-        `/repos/${repoPath(input)}/actions/runs`,
-        params,
-        { ...input, perPage: query.perPage },
-        (data) => {
-          totalCount = data.total_count ?? totalCount;
-          return data.workflow_runs ?? [];
-        },
-      );
+      const list = async () => {
+        let totalCount: number | null = null;
+        const pages = await fetchPages<RawWorkflowRun, { total_count?: number; workflow_runs?: RawWorkflowRun[] }>(
+          client,
+          `/repos/${repoPath(input)}/actions/runs`,
+          params,
+          { ...input, perPage: query.perPage },
+          (data) => {
+            totalCount = data.total_count ?? totalCount;
+            return data.workflow_runs ?? [];
+          },
+        );
+        return { pages, totalCount };
+      };
+      let read = await list();
+      let reads = 1;
+      // Wait for the head's first run: one read more after it shows, so runs GitHub creates one by one are mostly all there.
+      const pollMs = input.pollMs ?? DEFAULT_RUNS_POLL_MS;
+      const deadline = Date.now() + Math.min(input.waitMs ?? 0, ctx.timeoutMs !== undefined ? Math.floor((ctx.timeoutMs * 3) / 4) : MAX_RUNS_WAIT_MS);
+      if (input.waitMs !== undefined) {
+        while (read.pages.items.length === 0 && Date.now() < deadline && ctx.signal?.aborted !== true) {
+          await pause(Math.min(pollMs, Math.max(0, deadline - Date.now())), ctx.signal);
+          read = await list();
+          reads += 1;
+        }
+        if (reads > 1 && read.pages.items.length > 0 && ctx.signal?.aborted !== true) {
+          await pause(Math.min(pollMs, SETTLE_MS), ctx.signal);
+          read = await list();
+          reads += 1;
+        }
+      }
+      const { pages, totalCount } = read;
       const items = pages.items.map(workflowRunItem);
       const waiting = items.filter(awaitsApproval).length;
       return {
-        summary: `listed ${items.length} workflow runs of ${input.headSha.slice(0, 12)}, ${waiting} awaiting approval; ${describeComplete(pages.page)}`,
-        github: { items, totalCount, page: pages.page, rateLimit: pages.rateLimit },
+        summary: `listed ${items.length} workflow runs of ${input.headSha.slice(0, 12)}, ${waiting} awaiting approval; ${describeComplete(pages.page)}${input.waitMs !== undefined ? ` (${reads} read${reads === 1 ? "" : "s"}, waiting up to ${Math.round(input.waitMs / 1000)} s for the first run)` : ""}`,
+        github: { items, totalCount, page: pages.page, rateLimit: pages.rateLimit, ...(input.waitMs !== undefined ? { waited: { reads, appeared: items.length > 0 } } : {}) },
       };
     });
   },
@@ -2860,6 +2897,20 @@ function isRepoInput(v: unknown): v is RepoInput {
     typeof field(v, "repo") === "string" &&
     NAME.test(field(v, "repo") as string)
   );
+}
+
+function isWaitInput(v: unknown): boolean {
+  const waitMs = field(v, "waitMs");
+  const pollMs = field(v, "pollMs");
+  return (waitMs === undefined || (isPositiveInt(waitMs) && waitMs <= MAX_RUNS_WAIT_MS)) && (pollMs === undefined || (isPositiveInt(pollMs) && pollMs <= MAX_RUNS_POLL_MS));
+}
+
+function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    if (ms <= 0 || signal?.aborted === true) return resolve();
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+  });
 }
 
 function isPageInput(v: unknown): boolean {

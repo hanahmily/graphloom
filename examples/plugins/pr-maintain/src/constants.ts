@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "pr-maintain";
-export const GRAPH_VERSION = "0.9.2";
+export const GRAPH_VERSION = "0.10.0";
 export const PRIVATE_STATE_SCHEMA = "pr-maintain-private-v1";
 
 /**
@@ -107,6 +107,17 @@ export const OUTCOME = {
   routeDryRun: "route-dry-run",
   routeMoved: "route-moved",
 } as const;
+
+/**
+ * After Update has a new head (docs/design-pr-maintain.md §13.4, §13.7): how long the one `list-workflow-runs` read waits for
+ * the new head's workflow runs to appear (GitHub creates them a little after the push), reading again every
+ * `APPROVE_RUNS_POLL_MS` until one shows. No run within the wait ends the run `updated`; the next tick approves.
+ * The executor clamps the wait to three quarters of its job timeout, which is `APPROVE_RUNS_JOB_TIMEOUT_MS` unless the
+ * operator's ceiling for the executor (`maxTimeoutMs`) is lower.
+ */
+export const APPROVE_RUNS_WAIT_MS = 120_000;
+export const APPROVE_RUNS_POLL_MS = 5_000;
+export const APPROVE_RUNS_JOB_TIMEOUT_MS = 180_000;
 
 /** Moves of the base in one run (issue-fix's Integrate has the same bound). */
 export const MAX_BASE_MOVES = 3;

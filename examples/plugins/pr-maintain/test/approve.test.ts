@@ -84,12 +84,12 @@ function record(executorId: string, github: Record<string, unknown> | undefined,
 }
 
 /** Answer each job Approve asks for from the world, until it decides; the jobs it sent and the decision. */
-function drive(w: World, profile = profileWith(), granted = true, p = pull()) {
+function drive(w: World, profile = profileWith(), granted = true, p = pull(), afterUpdate = false) {
   let evidence: EvidenceRecord[] = [];
   const jobs: NextJob[] = [];
   const tries = new Map<number, number>();
   for (let i = 0; i < 60; i += 1) {
-    const state = approving(evidence, p, profile, undefined, granted);
+    const state = approving(evidence, p, profile, undefined, granted, afterUpdate);
     if (state.kind !== "job") return { state, jobs, evidence };
     const job = state.job;
     jobs.push(job);
@@ -360,5 +360,59 @@ describe("Approve: the approvals' outcomes", () => {
     expect(drive(world({ failRead: "list-workflow-runs" })).state).toMatchObject({ kind: "hold", hold: { id: "approval-unread" } });
     expect(drive(world({ failRead: "list-pull-files" })).state).toMatchObject({ kind: "hold", reason: expect.stringContaining("approval condition 4 fails") });
     expect(drive(world({ failRead: "get-pull" })).state).toMatchObject({ kind: "hold", reason: expect.stringContaining("approval condition 5 fails") });
+  });
+});
+
+describe("Approve after Update (§13.7): the new head's runs, waited for", () => {
+  const NEW = "d".repeat(40);
+  const after = (w: Partial<World>, profile = profileWith()) => drive(world({ head: NEW, ...w }), profile, true, pull({ headSha: NEW }), true);
+
+  it("asks for the new head's runs in one read that waits (named constants), then approves its waiting runs bound to the new head", () => {
+    const { state, jobs } = after({ runs: [{ id: 21, headSha: NEW }, { id: 22, headSha: NEW }, { id: 11, headSha: HEAD }] });
+    expect(jobs[0]).toMatchObject({ executorId: "graphloom.github/list-workflow-runs", input: { headSha: NEW, waitMs: 120_000, pollMs: 5_000 }, timeoutMs: 180_000 });
+    expect(state).toMatchObject({ kind: "done", outcome: "approved" });
+    expect(approvals(jobs).map((j) => [j.input.runId, j.input.expectedHead])).toEqual([[21, NEW], [22, NEW]]);
+  });
+
+  it("the plain read of a head that was not just updated does not wait", () => {
+    const { jobs } = drive(world());
+    expect(jobs[0]!.input).not.toHaveProperty("waitMs");
+    expect(jobs[0]!).not.toHaveProperty("timeoutMs");
+  });
+
+  it("no run of the new head within the wait ends no-runs, with nothing approved", () => {
+    const { state, jobs } = after({ runs: [{ id: 11, headSha: HEAD }] });
+    expect(state).toMatchObject({ kind: "done", outcome: "no-runs" });
+    expect(approvals(jobs)).toEqual([]);
+    expect(jobs).toHaveLength(1);
+  });
+
+  it("runs that are not waiting (CI started on its own) end nothing-to-approve, with nothing approved", () => {
+    const { state, jobs } = after({ runs: [{ id: 21, headSha: NEW, conclusion: null, status: "in_progress" }] });
+    expect(state).toMatchObject({ kind: "done", outcome: "nothing-to-approve" });
+    expect(approvals(jobs)).toEqual([]);
+  });
+
+  it("a pull request that moved again after the update ends superseded, with nothing approved", () => {
+    const { state, jobs } = after({ runs: [{ id: 21, headSha: NEW }], head: "e".repeat(40) });
+    expect(state).toMatchObject({ kind: "done", outcome: "superseded" });
+    expect(approvals(jobs)).toEqual([]);
+  });
+
+  it("every trust condition still holds on the new head: a run of an untrusted workflow or event, a protected change, holds naming it", () => {
+    const untrusted = after({ runs: [{ id: 21, headSha: NEW, path: ".github/workflows/other.yml" }] });
+    expect(untrusted.state).toMatchObject({ kind: "hold", hold: { id: "approval-workflow", reason: expect.stringContaining(NEW.slice(0, 12)) } });
+    const event = after({ runs: [{ id: 21, headSha: NEW, event: "pull_request_target" }] });
+    expect(event.state).toMatchObject({ kind: "hold", hold: { id: "approval-event" } });
+    const protectedChange = after({ runs: [{ id: 21, headSha: NEW }], files: ["server/widget.go", "go.mod"] });
+    expect(protectedChange.state).toMatchObject({ kind: "hold", hold: { id: "approval-diff" } });
+    const off = drive(world({ head: NEW, runs: [{ id: 21, headSha: NEW }] }), profileWith(null), true, pull({ headSha: NEW }), true);
+    expect(off.state).toMatchObject({ kind: "hold", hold: { id: "approval" } });
+    for (const r of [untrusted, event, protectedChange, off]) expect(approvals(r.jobs)).toEqual([]);
+  });
+
+  it("a refused approval holds, as before", () => {
+    const { state } = after({ runs: [{ id: 21, headSha: NEW }], approve: { 21: [{ outcome: "refused", error: "403" }] } });
+    expect(state).toMatchObject({ kind: "hold", hold: { id: "approval-refused" } });
   });
 });

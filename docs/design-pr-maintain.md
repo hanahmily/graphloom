@@ -484,7 +484,7 @@ node's; the evidence lists every step's result.
 | `integrate` | no | |
 | `check` | no | |
 | `push` | yes | `pushed`, `superseded` (lease lost) |
-| `update` | yes | `updated`, `superseded` |
+| `update` | yes | `updated` (also when no new head was seen or no run of it appeared in time, §13.7), `superseded` |
 | `approve` | yes | `approved`, `nothing-to-approve`, `superseded` (the head moved before approving) |
 | `hold` | yes | `held` |
 
@@ -506,6 +506,10 @@ Edges:
 - `describe → hold`: contributor loop, a conflict that is not changelog-only.
 - `integrate → check → push` (author loop) and `integrate → push` (contributor
   loop: the changelog merge, then the push, with no local check).
+- `update → approve` (0.10.0): the update made a new head GitHub reported (outcome
+  `updated` with a `newHead`); Approve goes on with that head in the same run (§13.7).
+  Every other end of `update` (`superseded`, `requested` and `reconciled`, which name no
+  new head, a hold) stays terminal or goes to `hold` as before.
 - `integrate`, `check`, `push`, `update`, `approve` `→ hold`.
 
 Rules the cut encodes:
@@ -513,13 +517,17 @@ Rules the cut encodes:
 - **Describe comes first**, so labels and milestone land even when the branch work
   holds. It needs only the pull request's file list, which the GitHub files read
   gives for a fork without a fetch.
-- **Approve only on a path with no branch write.** Approval is per workflow run, and
-  a run is per head. Approving and then pushing or updating wastes it, since the
-  write replaces the head. Writing and then approving finds nothing, since the new
-  head's runs are created after the push event. A run therefore moves the branch or
-  approves, never both. After a write the run ends `pushed` or `updated`, the next
-  tick sees a new head (a new key, §13.6), and if its runs await approval that run
-  goes `describe → approve`. Being behind does not make approving pointless: a
+- **Approve follows the head it approves.** Approval is per workflow run, and a run is
+  per head. Approving and then pushing or updating wastes it, since the write replaces
+  the head, so Approve never comes before a branch write. After a push the run ends
+  `pushed`, the next tick sees a new head (a new key, §13.6), and if its runs await
+  approval that run goes `describe → approve`. After an **update** (0.10.0) the run goes
+  on to Approve itself, with the head the update made: the new head's runs are created a
+  little after GitHub moves the branch, so Approve waits for them (§13.7). Under
+  "branches must be up to date" protection, each cycle (update, approve, CI, merge) then
+  takes one tick and one start fewer; with main moving several times a day the extra
+  tick and the loop's daily start cap had kept a pull request from ever merging
+  (apache/skywalking-banyandb#1527). Being behind does not make approving pointless: a
   `pull_request` run tests the merge ref with the current base.
 - **`hold` is a node, not a stop**, so it can write the label and the loop is not
   held. In the author loop it is never reached.
@@ -574,7 +582,9 @@ The node, in order, ends:
    `maintainerCanModify` is false and the head is in a fork. Nothing is written.
 2. Otherwise it calls `graphloom.github/update-pull-branch` and ends by the
    executor's outcome: `updated`, `superseded`, or `hold` for `conflict` and
-   `refused`.
+   `refused`. An `updated` with a `newHead` (not `reconciled`, nothing to update, nor
+   `requested`, no head seen) goes on to Approve with that head in the same run
+   (0.10.0, §13.7); with no new head the run ends `updated` as before.
 
 **`graphloom.github/update-pull-branch`** (write, new):
 
@@ -775,8 +785,39 @@ first condition that failed and the run or workflow it failed on:
 
 When condition 1 is off, every pending first-time-contributor run is the maintainer's to
 approve in the GitHub UI, and the pull request waits under `gl:needs-maintainer`.
-Approving makes no new head; it only lets CI start. Approve happens only on a path with
-no branch write (§13.2).
+Approving makes no new head; it only lets CI start. Approve comes after no branch write
+of its own head, except the update below (§13.2).
+
+**After an update (0.10.0).** Under "branches must be up to date" protection and
+first-time-contributor CI, a cycle used to be: run A updates the branch (GitHub merges the
+base, a new head) and ends `updated`; the next tick's run B describes the new head and
+approves its runs; CI runs; merge. The `update → approve` edge folds run B's approval
+into run A:
+
+- Approve takes the head the update made (`newHead` of the executor's `updated`
+  outcome) as the inspected head, so every condition above applies to it, read at Approve
+  time, and each approval is bound to it (`expectedHead`). The pull request is read
+  again as for any approval: if it is no longer open at that head (the author pushed
+  again), the run ends `superseded` and writes nothing.
+- The new head's workflow runs appear after the push, not with it. The first
+  `list-workflow-runs` read therefore carries `waitMs` and `pollMs` (executor-github
+  0.13.0): it reads again every `APPROVE_RUNS_POLL_MS` (5 s) until a run of the head
+  shows, for at most `APPROVE_RUNS_WAIT_MS` (120 s, in `constants.ts`; the executor
+  clamps it to three quarters of the job's timeout, which the job asks as
+  `APPROVE_RUNS_JOB_TIMEOUT_MS`, 180 s, up to the runner's `maxTimeoutMs` for the
+  GitHub package, `GITHUB_MAX_JOB_TIMEOUT_MS`), and once more a few seconds after the
+  first run showed, so runs created one by one are mostly all there. That read is the
+  only one that waits; the later reads of Approve are plain.
+- **No run of the new head within the wait**: the run ends `updated`, nothing
+  approved; the next tick treats the new head like any other (`describe → approve`).
+  **Runs appear, none waiting** (CI started on its own): the run ends
+  `nothing-to-approve`, with no Route after an update. **Waiting runs the policy
+  refuses, or an approval GitHub refuses**: the hold rules above, naming the
+  condition, written about the new head. An approval whose outcome stays unknown is
+  retried once, then stops the run `retryable` as before.
+- Nothing else changes: the author loop has no Update, a run that does not update
+  goes `describe → approve` as before, and Merge still reads everything again at its
+  own time (if it needs a tick after the approval, it takes one).
 
 **How 0.4.0 checks each condition**, where the list above leaves a choice:
 
@@ -903,6 +944,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
 | 0.8.4 (built) | The stage label `gl:review-ready` is renamed `gl:code-review` (executor-github 0.11.1), parallel to `gl:design-review`: the stage whose graph runs next. Nothing had written the old label yet (Route is still dry-run) |
+| 0.10.0 (built) | The `update → approve` edge (§13.7): after an update that made a new head, the same run waits (at most `APPROVE_RUNS_WAIT_MS`, 120 s) for the head's workflow runs and approves them under the trust policy, bound to the new head; executor-github 0.13.0 adds `waitMs`/`pollMs` to `list-workflow-runs` and the runner config's GitHub package may ask 180 s per job. Topology change: a run in flight on 0.9.x keeps its topology |
 | 0.9.2 (built) | Review kit change only (`stageLabels.consume`, the shared review loop hook); behavior unchanged. Route stays dry run for the review stages: reviews are maintainer-triggered ([triage loop update 2026-12-22](design-pr-triage-loop.md)) |
 | 0.9.1 (built) | Review kit change only (the concise report's visible budget); behavior unchanged |
 | 0.9.0 (built) | `merge.selfApproval: "committer"`: another committer's approval of the head counts for the maintainer's own pull request (§14.1); executor-github 0.12.2 returns the reviewer's association |

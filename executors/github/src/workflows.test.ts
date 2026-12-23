@@ -73,6 +73,35 @@ describe("graphloom.github/list-workflow-runs", () => {
     expect(github(partial).page).toMatchObject({ complete: false, nextCursor: "2" });
   });
 
+  it("waitMs: reads again until the head's first run appears, then once more, and answers with the runs", async () => {
+    const server = await fake([]);
+    setTimeout(() => server.workflowRuns.push(ci(7)), 40);
+    setTimeout(() => server.workflowRuns.push(ci(8)), 60);
+    const r = await run(server, "list-workflow-runs", { owner: "acme", repo: "app", headSha: HEAD, waitMs: 5_000, pollMs: 25 });
+    expect(r.status).toBe("ok");
+    expect(github(r).items.map((i: { id: number }) => i.id)).toEqual([7, 8]);
+    expect(github(r).waited).toMatchObject({ appeared: true });
+    expect(github(r).waited.reads).toBeGreaterThan(2);
+  });
+
+  it("waitMs: a head with no run within the wait answers an empty complete list, and without waitMs it reads once", async () => {
+    const server = await fake([ci(3, { headSha: OTHER })]);
+    const started = Date.now();
+    const r = await run(server, "list-workflow-runs", { owner: "acme", repo: "app", headSha: HEAD, waitMs: 120, pollMs: 20 });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(100);
+    expect(github(r)).toMatchObject({ items: [], page: { complete: true }, waited: { appeared: false } });
+    const before = server.requests.length;
+    const plain = await run(server, "list-workflow-runs", { owner: "acme", repo: "app", headSha: HEAD });
+    expect(github(plain).waited).toBeUndefined();
+    expect(server.requests.length - before).toBe(1);
+  });
+
+  it("refuses a wait beyond its bounds", async () => {
+    const server = await fake([]);
+    expect((await run(server, "list-workflow-runs", { owner: "acme", repo: "app", headSha: HEAD, waitMs: 120_001 })).summary).toMatch(/schema validation/);
+    expect((await run(server, "list-workflow-runs", { owner: "acme", repo: "app", headSha: HEAD, waitMs: 1000, pollMs: 0 })).summary).toMatch(/schema validation/);
+  });
+
   it("refuses a short sha, and a rate limit is a definite failure with its retry time", async () => {
     const server = await fake([ci(1)]);
     expect((await run(server, "list-workflow-runs", { owner: "acme", repo: "app", headSha: "abc123" })).summary).toMatch(/schema validation/);

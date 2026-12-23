@@ -23,6 +23,9 @@ import type { EvidenceRecord } from "@graphloom/sdk";
 import {
   CODING_AGENT,
   ADD_LABELS,
+  APPROVE_RUNS_JOB_TIMEOUT_MS,
+  APPROVE_RUNS_POLL_MS,
+  APPROVE_RUNS_WAIT_MS,
   APPROVE_STAGE,
   CREATE_ISSUE_COMMENT,
   DESCRIBE_STAGE,
@@ -70,6 +73,8 @@ export interface NextJob {
    * as the job's result, which Describe records and goes on from, instead of starting recovery (JobSpec `onFailure`).
    */
   onFailure?: "return";
+  /** The job's own wall clock (JobSpec `timeoutMs`), for a job that waits. */
+  timeoutMs?: number;
 }
 
 /** Why the graph holds a pull request: a short id (the comment marker's) and the reason, in words a contributor reads. */
@@ -413,8 +418,18 @@ export const MAX_UPDATE_ATTEMPTS = 2;
 export type Updating =
   | { kind: "job"; job: NextJob; attempt: number }
   | { kind: "hold"; hold: HoldReason; refs: string[]; reason: string }
-  | { kind: "done"; outcome: "updated" | "superseded"; reason: string; refs: string[] }
+  | { kind: "done"; outcome: "updated" | "superseded"; reason: string; refs: string[]; newHead?: string }
   | { kind: "failed"; reason: string; refs: string[] };
+
+/**
+ * The pull request as its branch update left it, for Approve to go on with (§13.7): Describe routed it to Update, and
+ * Update settled `updated` with a new head GitHub made (not `reconciled`, nothing to update, nor `requested`, no head seen).
+ * Everything but the head is what Inspect read; Approve reads what it needs again.
+ */
+export function updatedPull(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: Profile): PullSnapshot | undefined {
+  const u = updating(evidence, p, profile);
+  return u.kind === "done" && u.newHead !== undefined ? { ...p, headSha: u.newHead } : undefined;
+}
 
 /**
  * Update: a fork whose author does not allow maintainers' edits holds before anything is written; otherwise GitHub's
@@ -446,6 +461,7 @@ export function updating(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
         kind: "done",
         outcome: "updated",
         refs,
+        ...(outcome === "updated" && newHead !== undefined && /^[0-9a-f]{40}$/.test(newHead) && newHead !== p.headSha ? { newHead } : {}),
         reason: outcome === "requested" ? `GitHub accepted the update of pull request #${p.number} by ${method}; its new head was not seen yet` : outcome === "reconciled" ? `pull request #${p.number} at ${short(p.headSha)} already contains ${p.baseRef}'s head: nothing to update` : `GitHub updated pull request #${p.number} with ${p.baseRef} by ${method}: ${short(p.headSha)} → ${short(newHead ?? "")}`,
       };
     case "superseded":
@@ -469,7 +485,7 @@ export function updating(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
 export type Approving =
   | { kind: "job"; job: NextJob }
   | { kind: "hold"; hold: HoldReason; refs: string[]; reason: string }
-  | { kind: "done"; outcome: "approved" | "nothing-to-approve" | "superseded"; reason: string; refs: string[] }
+  | { kind: "done"; outcome: "approved" | "nothing-to-approve" | "no-runs" | "superseded"; reason: string; refs: string[] }
   | { kind: "failed"; reason: string; refs: string[] };
 
 /** A workflow run as `list-workflow-runs` reads it. */
@@ -514,10 +530,10 @@ const named = (r: WorkflowRun): string => `workflow run ${r.id} (${r.name || "un
  * head are left alone. Every job carries `onFailure: "return"`: a read that failed or an approval GitHub refused holds
  * the pull request; an approval whose outcome stayed unknown goes to recovery and is tried again once.
  */
-export function approving(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: Pick<Profile, "owner" | "repo" | "maintain" | "fix">, stale: Stale = never, granted = false): Approving {
+export function approving(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: Pick<Profile, "owner" | "repo" | "maintain" | "fix">, stale: Stale = never, granted = false, afterUpdate = false): Approving {
   const { owner, repo } = profile;
   const head12 = short(p.headSha);
-  const read = (executorId: string, input: Record<string, unknown>, summary: string): Approving => ({ kind: "job", job: { stageId: APPROVE_STAGE, executorId, effect: "read", input: { owner, repo, ...input }, summary, onFailure: "return" } });
+  const read = (executorId: string, input: Record<string, unknown>, summary: string, timeoutMs?: number): Approving => ({ kind: "job", job: { stageId: APPROVE_STAGE, executorId, effect: "read", input: { owner, repo, ...input }, summary, onFailure: "return", ...(timeoutMs !== undefined ? { timeoutMs } : {}) } });
   const refs: string[] = [];
   const hold = (id: string, condition: number | undefined, reason: string): Approving => ({
     kind: "hold",
@@ -527,7 +543,12 @@ export function approving(evidence: readonly EvidenceRecord[], p: PullSnapshot, 
   });
 
   const runsRead = latest(evidence, LIST_WORKFLOW_RUNS.id, APPROVE_STAGE, stale);
-  if (runsRead === undefined) return read(LIST_WORKFLOW_RUNS.id, { headSha: p.headSha, perPage: 100, maxPages: 10 }, `read the workflow runs of ${head12}: are runs waiting for approval?`);
+  // After Update the head is new and its runs appear a little later: that one read waits for the first (§13.7).
+  if (runsRead === undefined) {
+    return afterUpdate
+      ? read(LIST_WORKFLOW_RUNS.id, { headSha: p.headSha, perPage: 100, maxPages: 10, waitMs: APPROVE_RUNS_WAIT_MS, pollMs: APPROVE_RUNS_POLL_MS }, `read the workflow runs of ${head12}, waiting up to ${APPROVE_RUNS_WAIT_MS / 1000} s for the first: are runs waiting for approval?`, APPROVE_RUNS_JOB_TIMEOUT_MS)
+      : read(LIST_WORKFLOW_RUNS.id, { headSha: p.headSha, perPage: 100, maxPages: 10 }, `read the workflow runs of ${head12}: are runs waiting for approval?`);
+  }
   refs.push(runsRead.record.ref);
   if (runsRead.failure !== undefined || !Array.isArray(runsRead.github?.items)) return hold("approval-unread", undefined, `its workflow runs could not be read (${clipped(runsRead.failure ?? "no items")})`);
   const runItems = runsRead.github.items as Array<Record<string, unknown>>;
@@ -537,6 +558,8 @@ export function approving(evidence: readonly EvidenceRecord[], p: PullSnapshot, 
     return hold("approval-unread", 5, "it has more workflow runs than one read returns, so not every run can be bound to its head");
   }
   const runs = runItems.flatMap((r) => runOf(r) ?? []);
+  // No run of the new head within the wait: nothing was started or is waiting yet; the run ends as the update did, and the next tick decides.
+  if (afterUpdate && !runs.some((r) => r.headSha === p.headSha)) return { kind: "done", outcome: "no-runs", refs, reason: `no workflow run of ${head12} appeared within ${APPROVE_RUNS_WAIT_MS / 1000} s of the update: nothing was approved; a later tick decides` };
   const pending = runs.filter((r) => r.waiting && r.headSha === p.headSha).sort((a, b) => a.id - b.id);
   const elsewhere = runs.filter((r) => r.waiting && r.headSha !== p.headSha).length;
   const leftAlone = elsewhere > 0 ? `; ${elsewhere} waiting run(s) of another head left alone` : "";

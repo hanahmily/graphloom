@@ -174,7 +174,11 @@ described below, but not effects elsewhere on the machine.
   each with `id`, `name`, `event`, `status`, `conclusion` (`action_required` while it
   waits for a maintainer), workflow `path`, `headSha`, `headBranch`, `runAttempt`,
   `workflowId`, `headRepository` and `createdAt`; paged, with `complete` and GitHub's
-  `totalCount`, which a caller compares since GitHub caps a filtered list),
+  `totalCount`, which a caller compares since GitHub caps a filtered list; 0.13.0: an
+  optional `waitMs` (at most 120 s, and three quarters of the job's timeout) with `pollMs`
+  (default 5 s) waits for a head's first run, GitHub creating them a little after a push:
+  it reads again until one shows, then once more, and a head with none answers an empty
+  complete list, `waited: { reads, appeared }`),
   `list-commits` (0.7.0: a ref's commits, `GET /commits?sha=`, optionally only those
   touching a `path` and `since` a time, each with its sha, committer date and subject;
   paged), and

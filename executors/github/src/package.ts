@@ -66,7 +66,15 @@ export interface GitHubBindingOptions {
   allowWrites?: boolean;
   /** GitHub API base URL (GitHub Enterprise or a test server). */
   baseUrl?: string;
+  /** The most wall clock (ms) a job may ask for (`JobSpec.timeoutMs`; the default stays 30 s). */
+  maxTimeoutMs?: number;
 }
+
+/**
+ * What a read that waits may ask for: `list-workflow-runs` with `waitMs` (docs/design-pr-maintain.md §13.7) asks for 180 s,
+ * and waits at most three quarters of it.
+ */
+export const GITHUB_MAX_JOB_TIMEOUT_MS = 180_000;
 
 /** Translate GitHub-specific operator settings into a generic executor binding. */
 export function githubBinding(options: GitHubBindingOptions = {}): ExecutorBinding {
@@ -74,6 +82,7 @@ export function githubBinding(options: GitHubBindingOptions = {}): ExecutorBindi
     allowedEffects: options.allowWrites === true ? ["read", "write"] : ["read"],
     ...(options.token !== undefined ? { credentials: { [GITHUB_CREDENTIAL]: options.token } } : {}),
     ...(options.baseUrl !== undefined ? { env: { [GITHUB_API_URL_ENV]: options.baseUrl } } : {}),
+    ...(options.maxTimeoutMs !== undefined ? { maxTimeoutMs: options.maxTimeoutMs } : {}),
   };
 }
 
