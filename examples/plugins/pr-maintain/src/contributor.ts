@@ -53,7 +53,8 @@ import { agentRuns } from "./kit/evidence.js";
 import { classifyAssignment, CLASSIFY_CONTRACT, diffText, parseClassification, type DiffFile } from "./classify.js";
 import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
-import { kindLabels, type Profile } from "./profile.js";
+import { kindLabels, titleLabels, type MaintainSection, type Profile } from "./profile.js";
+import { parseTitlePrefix, titleTypeTarget } from "./titlekind.js";
 import { diffProblem, judgeWorkflow, MAX_WORKFLOW_DEPTH, MAX_WORKFLOW_FILES, parseWorkflow, type ParsedWorkflow } from "./trust.js";
 import type { YamlMap } from "./yaml.js";
 
@@ -206,6 +207,24 @@ export function headApproved(reviews: readonly unknown[], maintainer: string, au
   return selfApproval === "committer" && author !== null && lower(author) === lower(maintainer) && committerApproves(reviews, author, head);
 }
 
+/**
+ * The kind the title's conventional-commit type states (§13.3): the label to add, or why none (an unknown type, or a label
+ * the repository lacks, which leaves the decision to the classifier). `feature` and `fix` resolve to the first label of that
+ * routing list the repository has; any other target is a label name. A `!` is noted, never a different kind.
+ */
+function titleKind(title: string, m: MaintainSection, existing: (label: string) => string | undefined): { label?: string; rule: string; note: string } | undefined {
+  const prefix = parseTitlePrefix(title);
+  if (prefix === undefined) return undefined;
+  const target = titleTypeTarget(prefix.type, m.routing?.titleTypes);
+  const breaking = prefix.breaking ? " (marked breaking with !, which does not change the kind)" : "";
+  if (target === undefined) return { rule: "", note: `the title's type ${prefix.type} maps to no kind` };
+  const label = target.kind === undefined ? target.target : (m.routing?.[target.kind] ?? []).find((l) => existing(l) !== undefined);
+  if (label === undefined || existing(label) === undefined) {
+    return { rule: "", note: `the title's type ${prefix.type} maps to ${target.kind ?? target.target}, which the repository has no label for${breaking}` };
+  }
+  return { label, rule: `the title's conventional-commit type ${prefix.type}${breaking}`, note: "" };
+}
+
 /** The closing issue of the pull request's own repository, the first its text names. */
 export function closingIssue(p: PullSnapshot, profile: Pick<Profile, "owner" | "repo">): number | undefined {
   const own = `${lower(profile.owner)}/${lower(profile.repo)}#`;
@@ -253,7 +272,7 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   if (m.documents !== undefined && files !== undefined && !files.complete) choices.push(`not documents-only: more than the ${MAX_DESCRIBE_FILES} files one read returns`);
 
   // Kind: one already present; else the closing issue's labels the profile's routing lists name.
-  const kinds = kindLabels(m);
+  const kinds = [...new Set([...kindLabels(m), ...titleLabels(m)])];
   const kindPresent = p.labels.find((l) => kinds.includes(lower(l)));
   if (kindPresent !== undefined) choices.push(`kind ${kindPresent}: already set, kept`);
   const issueNumber = closingIssue(p, profile);
@@ -275,8 +294,12 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   }
   if (kindPresent === undefined && kinds.length > 0) {
     const fromIssue = issue?.labels.filter((l) => kinds.includes(lower(l))) ?? [];
+    // The title's conventional-commit type (§13.3) comes after the closing issue and before the classifier.
+    const fromTitle = fromIssue.length > 0 ? undefined : titleKind(p.title, m, existing);
     if (fromIssue.length > 0) for (const l of fromIssue) add(l, `the kind of issue #${issueNumber}, which it closes (routing)`);
+    else if (fromTitle?.label !== undefined) add(fromTitle.label, fromTitle.rule);
     else {
+      if (fromTitle !== undefined) choices.push(fromTitle.note);
       const why = issueNumber === undefined ? "it closes no issue of this repository" : `issue #${issueNumber} carries none of the routing lists' labels`;
       // The classifier (§13.3) picks among the routing lists' labels the repository has, when the profile turns it on.
       const classify = m.classify;

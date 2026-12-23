@@ -114,7 +114,10 @@
         "fix": [
           "bug",
           "documentation"
-        ]
+        ],
+        "titleTypes": {
+          "docs": "documentation"
+        }
       },
       "areas": {
         "server/**": "area/server",

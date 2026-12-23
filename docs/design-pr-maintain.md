@@ -546,9 +546,32 @@ current state first, so a correction is not undone. Each choice is recorded in t
 evidence with its rule.
 
 - **Kind**, first match: a kind label already present; the labels of the issue the
-  pull request closes, mapped through the profile's `routing` lists; the classifier
+  pull request closes, mapped through the profile's `routing` lists; the title's
+  conventional-commit type (0.11.0, below); the classifier
   (0.6.0, §13.11, when the profile turns it on). **Area** labels from the profile's `areas` path globs over the
   changed files.
+- **The title rule** (0.11.0). A title of the form `type(scope)!: subject` or
+  `type: subject` states its kind, so a pull request the closing issue gave no kind
+  is labelled from it without asking the classifier (a title such as
+  `feat(query): stream groups incrementally` was left unlabelled when the classifier
+  was only medium-confident). The parse is strict: the type is letters only and read
+  case-insensitively (`Feat:` is `feat`), the optional scope is non-empty
+  parentheses, the optional `!` follows, then `:`, a space and a subject; leading
+  whitespace is allowed. `WIP feat: x`, `Revert "feat: x"`, `feat:x`, `feat(): x` are
+  not prefixes. The built-in map is `feat` to the feature kind and `fix`, `perf`,
+  `refactor`, `test`, `build`, `ci`, `chore`, `docs`, `style`, `revert` to the fix
+  kind. A kind resolves to the first label of the profile's `routing.feature` or
+  `routing.fix` the repository has (`list-labels`), so with `enhancement` and `bug`
+  listed `feat` gives `enhancement` and `docs` gives `bug`. The optional
+  `routing.titleTypes` maps a lower-case type to `"feature"`, `"fix"` or a label name
+  (for example `{ "docs": "documentation", "deps": "dependencies" }`, which also adds
+  types); its entries win over the built-in map type by type and the other types keep
+  theirs. A label name is used as written, if the repository has it. A type that maps
+  to nothing, or to a label the repository lacks, is recorded and Describe goes on to
+  the classifier. A `!` is noted in the evidence and does not change the kind. The
+  rule needs `routing` (or a `titleTypes` naming labels) and, like every source,
+  never replaces a kind label that is there. Evidence line:
+  `enhancement: the title's conventional-commit type feat`.
 - **Milestone**, first match: one already set; the closing issue's;
   `milestone.default`; the classifier's pick among open milestones (later slice).
   Otherwise none, recorded as "no milestone: none fits".
@@ -944,6 +967,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
 | 0.8.4 (built) | The stage label `gl:review-ready` is renamed `gl:code-review` (executor-github 0.11.1), parallel to `gl:design-review`: the stage whose graph runs next. Nothing had written the old label yet (Route is still dry-run) |
+| 0.11.0 (built) | Describe's title rule (§13.3): a conventional-commit title prefix sets the kind label after a present label and the closing issue's, before the classifier; optional `routing.titleTypes` |
 | 0.10.1 (built) | Review kit change only (`comments.floor` parsing); behavior unchanged |
 | 0.10.0 (built) | The `update → approve` edge (§13.7): after an update that made a new head, the same run waits (at most `APPROVE_RUNS_WAIT_MS`, 120 s) for the head's workflow runs and approves them under the trust policy, bound to the new head; executor-github 0.13.0 adds `waitMs`/`pollMs` to `list-workflow-runs` and the runner config's GitHub package may ask 180 s per job. Topology change: a run in flight on 0.9.x keeps its topology |
 | 0.9.2 (built) | Review kit change only (`stageLabels.consume`, the shared review loop hook); behavior unchanged. Route stays dry run for the review stages: reviews are maintainer-triggered ([triage loop update 2026-12-22](design-pr-triage-loop.md)) |
@@ -1182,7 +1206,8 @@ Decided 2026-12-17: a model picks the kind label a pull request lacks.
 - **When.** Only in the contributor loop, with `graphs["pr-maintain"].classify` set
   (`harness`, optional `model`, `effort`, `timeoutMs`, `maxPatchBytes` default 24000; it
   needs `routing`, and only the contributor loop reads it), for a pull request with no kind label whose
-  closing issue named none (or that closes none). Existing labels and issue labels win;
+  closing issue named none (or that closes none), and whose title states no kind (§13.3).
+  Existing labels, issue labels and the title win;
   a person's label is never replaced. Once per head: the run's evidence holds the answer.
 - **The job.** One agent job in Describe (`purpose: diagnostic`, `readOnly`), the coding
   agent executor, bwrap confinement with the home hidden, network for the model only, no

@@ -40,8 +40,12 @@ export interface MaintainSection {
   when: MaintainWhen;
   holds: Holds;
   loop?: MaintainLoop;
-  /** Kind labels by kind (`feature`, `fix`): a closing issue's labels in these lists are the pull request's kind labels. */
-  routing?: { feature?: string[]; fix?: string[] };
+  /**
+   * Kind labels by kind (`feature`, `fix`): a closing issue's labels in these lists are the pull request's kind labels.
+   * `titleTypes` maps a conventional-commit type of the title to `"feature"`, `"fix"` (then the first label of that routing
+   * list the repository has) or a label name; its entries override the built-in map type by type (§13.3).
+   */
+  routing?: { feature?: string[]; fix?: string[]; titleTypes?: Record<string, string> };
   /** Area labels: a path glob (`**` crosses directories) over the changed files, and the label it gives. */
   areas?: Array<{ glob: string; label: string }>;
   /** Path globs of document files: a pull request every changed file of which matches is documents-only. */
@@ -165,15 +169,26 @@ const isGlob = (g: unknown): g is string =>
 /** Describe's deterministic sources (§13.3) and the update method (§13.4), checked, into `out`. */
 function describing(s: Record<string, unknown>, out: MaintainSection): void {
   if (s.routing !== undefined) {
-    need(isObject(s.routing), `${where("routing")} must be { "feature": [<label>...], "fix": [<label>...] }`);
+    need(isObject(s.routing), `${where("routing")} must be { "feature": [<label>...], "fix": [<label>...], "titleTypes": { <type>: "feature" | "fix" | <label> } }`);
     const r = s.routing as Record<string, unknown>;
-    onlyKeys(r, where("routing"), ["feature", "fix"]);
+    onlyKeys(r, where("routing"), ["feature", "fix", "titleTypes"]);
     const routing: NonNullable<MaintainSection["routing"]> = {};
     for (const key of ["feature", "fix"] as const) {
       const list = r[key];
       if (list === undefined) continue;
       need(Array.isArray(list) && list.length > 0 && list.length <= 20 && list.every(isLabel), `${where(`routing.${key}`)} must list 1 to 20 label names (no comma or line break)`);
       routing[key] = [...(list as string[])];
+    }
+    if (r.titleTypes !== undefined) {
+      const t = r.titleTypes;
+      need(isObject(t) && Object.keys(t).length > 0 && Object.keys(t).length <= 32, `${where("routing.titleTypes")} must map 1 to 32 conventional-commit types to "feature", "fix" or a label name, such as { "docs": "documentation" }`);
+      const titleTypes: Record<string, string> = {};
+      for (const [type, target] of Object.entries(t as Record<string, unknown>)) {
+        need(/^[a-z]+$/.test(type), `${where("routing.titleTypes")} key ${JSON.stringify(type)} must be lower-case letters`);
+        need(isLabel(target), `${where(`routing.titleTypes.${type}`)} must be "feature", "fix" or a label name (no comma or line break)`);
+        titleTypes[type] = target as string;
+      }
+      routing.titleTypes = titleTypes;
     }
     out.routing = routing;
   }
@@ -280,6 +295,11 @@ const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
 /** The kind labels the profile's `routing` names, lower-cased: a pull request carrying one has its kind. */
 export function kindLabels(maintain: MaintainSection): string[] {
   return [...new Set([...(maintain.routing?.feature ?? []), ...(maintain.routing?.fix ?? [])].map((l) => l.toLowerCase()))];
+}
+
+/** The label names `routing.titleTypes` maps a type to directly (not `feature` or `fix`), lower-cased: a title may give such a kind. */
+export function titleLabels(maintain: MaintainSection): string[] {
+  return [...new Set(Object.values(maintain.routing?.titleTypes ?? {}).filter((t) => !["feature", "fix"].includes(t.toLowerCase())).map((l) => l.toLowerCase()))];
 }
 
 /** The profile the task's config holds, checked, or a ProfileError naming the first problem (the issue-fix profile's own with its prefix). */
