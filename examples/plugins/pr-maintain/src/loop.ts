@@ -17,7 +17,7 @@
  */
 import type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopReadResult, LoopSkipped } from "@graphloom/sdk";
 import { LIST_PULL_STATES } from "./constants.js";
-import { headApproved } from "./contributor.js";
+import { approvalInForce, headApproved } from "./contributor.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
 import { HOLD_LABEL, REVIEW_PASSED_LABEL, STAGE_AWAITING_AUTHOR, STAGE_LABELS } from "./constants.js";
 import { kindLabels, parseMaintainProfile, ProfileError, type Profile } from "./profile.js";
@@ -155,8 +155,9 @@ function select(profile: Profile, items: PullState[]): LoopCandidatesReply {
 /**
  * The contributor loop's selection (docs/design-pr-maintain.md §13.6): every other author's open pull request, forks
  * included, never the maintainer's (`loop.author`, unless `loop.includeAuthor`), a draft or one labelled `gl:needs-maintainer`, when any of these
- * holds: it conflicts with its base; it is behind and about to merge (`gl:review-passed`; behind alone is not enough,
- * since every merge puts every open pull request behind); its runs await approval; it lacks a kind label of the
+ * holds: it conflicts with its base; it is behind and about to merge (`gl:review-passed`, or approved by the maintainer; behind
+ * alone is not enough, since every merge puts every open pull request behind) or, with `update.scope: "all"`, simply behind; its
+ * runs await approval (with `update.scope: "all"`, only where the maintainer's approval is in force); it lacks a kind label of the
  * profile's `routing` or a milestone. A documents-only one (every listed file matches `documents`) is listed only for
  * Describe's work, since it never gets branch work.
  *
@@ -194,7 +195,10 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
     const documentsOnly = documents.length > 0 && p.fileRenames === 0 && p.fileTotal !== null && p.fileTotal > 0 && p.fileTotal <= p.files.length && p.files.every((f) => documents.some((re) => re.test(f)));
     const conflicting = p.mergeable === "conflicting" || p.mergeState === "dirty";
     const approved = headApproved(p.reviews, loop.author, p.author, p.headSha, m.merge?.selfApproval);
-    const behindDue = !conflicting && p.mergeState === "behind" && (labels.includes(REVIEW_PASSED_LABEL) || approved);
+    // `update.scope: "all"` keeps every behind pull request current, approved or not; CI is approved only where the maintainer's approval is in force (§13.4).
+    const scopeAll = m.update?.scope === "all";
+    const inForce = approvalInForce(p.reviews, loop.author, p.author, m.merge?.selfApproval);
+    const behindDue = !conflicting && p.mergeState === "behind" && (scopeAll || labels.includes(REVIEW_PASSED_LABEL) || approved);
     // A documents-only pull request has branch work only to be brought up to date once approved (Describe ends the rest).
     const branchWork = documentsOnly ? behindDue : conflicting || behindDue;
     // Merge-ready (§14): approved by the maintainer on this head, GitHub says clean, every check passed.
@@ -203,8 +207,8 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
     const lacksMilestone = p.milestone === null;
     const reasons = [
       ...(mergeReady ? [`approved by ${loop.author}, clean and every check passed: ready to merge`] : []),
-      ...(branchWork ? [conflicting ? "conflicts with its base" : `behind its base and about to merge (${approved ? `approved by ${loop.author}` : REVIEW_PASSED_LABEL})`] : []),
-      ...(p.awaitingApproval && (!documentsOnly || approved) ? ["runs await approval"] : []),
+      ...(branchWork ? [conflicting ? "conflicts with its base" : scopeAll && !approved && !labels.includes(REVIEW_PASSED_LABEL) ? `behind its base (update.scope: all${inForce ? `, approved by ${loop.author}` : ", CI not approved without the maintainer's approval"})` : `behind its base and about to merge (${approved ? `approved by ${loop.author}` : REVIEW_PASSED_LABEL})`] : []),
+      ...(p.awaitingApproval && (!documentsOnly || approved) && (!scopeAll || inForce) ? ["runs await approval"] : []),
       ...(lacksKind ? ["no kind label"] : []),
       ...(lacksMilestone ? ["no milestone"] : []),
     ];

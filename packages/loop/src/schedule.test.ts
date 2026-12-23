@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { describe, expect, it } from "vitest";
-import { jitterMs, nextDue, nextTickAfter } from "./schedule.js";
+import { jitterMs, nextDue, nextTickAfter, retickPlan } from "./schedule.js";
 
 const every = (everyMs: number) => ({ everyMs });
 const HOUR = 3_600_000;
@@ -72,5 +72,30 @@ describe("nextDue", () => {
     expect(nextDue(every(HOUR), { enabled: true, lastTickStartedAt: at(10 * HOUR).toISOString() }, at(0), () => 0).due).toBe(true);
     const near = { enabled: true, lastTickStartedAt: T0, nextTickAt: at(HOUR + 60_000).toISOString() };
     expect(nextDue(every(HOUR), near, at(0), never).due).toBe(false);
+  });
+});
+
+describe("retickPlan", () => {
+  const definition = { retick: { on: ["merged"], after: "1m", afterMs: 60_000 } };
+  const merged = (key: string) => ({ key, outcome: "succeeded (merged)", bad: false });
+  const next = new Date(Date.parse(T0) + HOUR).toISOString();
+
+  it("moves the next tick to `after` past the last tick's start, never before now", () => {
+    expect(retickPlan(definition, [merged("a")], new Set(), { lastTickStartedAt: T0 }, next, at(10_000))).toEqual({ keys: ["a"], at: at(60_000).toISOString() });
+    expect(retickPlan(definition, [merged("a")], new Set(), { lastTickStartedAt: T0 }, next, at(600_000))).toEqual({ keys: ["a"], at: at(600_000).toISOString() });
+    expect(retickPlan(definition, [merged("a")], new Set(), {}, next, at(5_000))).toEqual({ keys: ["a"], at: at(5_000).toISOString() });
+  });
+  it("matches an archived run, and answers each ended run once", () => {
+    expect(retickPlan(definition, [{ key: "a", outcome: "succeeded (merged) (archived)", bad: false }], new Set(), { lastTickStartedAt: T0 }, next, at(0))?.keys).toEqual(["a"]);
+    expect(retickPlan(definition, [merged("a")], new Set(["a"]), { lastTickStartedAt: T0 }, next, at(0))).toBeUndefined();
+    expect(retickPlan(definition, [merged("a"), merged("b")], new Set(["a"]), { lastTickStartedAt: T0 }, next, at(0))?.keys).toEqual(["b"]);
+  });
+  it("does nothing for another outcome, a bad one, a loop without retick, or a next tick already sooner", () => {
+    for (const outcome of ["succeeded", "succeeded (skipped)", "failed", "blocked", "archived"]) {
+      expect(retickPlan(definition, [{ key: "a", outcome, bad: outcome === "failed" || outcome === "blocked" }], new Set(), {}, next, at(0))).toBeUndefined();
+    }
+    expect(retickPlan({}, [merged("a")], new Set(), {}, next, at(0))).toBeUndefined();
+    // Already due sooner than the extra tick: the keys are remembered, the time is left alone.
+    expect(retickPlan(definition, [merged("a")], new Set(), { lastTickStartedAt: T0 }, at(30_000).toISOString(), at(10_000))).toEqual({ keys: ["a"], at: undefined });
   });
 });

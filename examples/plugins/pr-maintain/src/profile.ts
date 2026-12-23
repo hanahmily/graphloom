@@ -52,8 +52,12 @@ export interface MaintainSection {
   documents?: string[];
   /** The open milestone's title a pull request gets when it has none and its closing issue none either. */
   milestone?: { default?: string };
-  /** How GitHub updates a contributor's behind branch: a merge commit (the default) or a rebase. */
-  update?: { method: "merge" | "rebase" };
+  /**
+   * How GitHub updates a contributor's behind branch: a merge commit (the default) or a rebase; and which behind branches are
+   * kept current (§13.4): `approved` (the default) only one the maintainer approved or `gl:review-passed` marks as about to
+   * merge, `all` every behind one, with CI approved only for a pull request the maintainer's approval is in force on.
+   */
+  update?: { method: "merge" | "rebase"; scope: "approved" | "all" };
   /**
    * Approving contributors' workflow runs (docs/design-pr-maintain.md §13.7): off unless `autoApprove` is true, the
    * operator's statement that the repository's CI is safe to run on untrusted code; then only runs of the workflow files
@@ -215,11 +219,12 @@ function describing(s: Record<string, unknown>, out: MaintainSection): void {
     out.milestone = m.default !== undefined ? { default: m.default as string } : {};
   }
   if (s.update !== undefined) {
-    need(isObject(s.update), `${where("update")} must be { "method": "merge" } or { "method": "rebase" }`);
+    need(isObject(s.update), `${where("update")} must be { "method": "merge" | "rebase", "scope": "approved" | "all" }`);
     const u = s.update as Record<string, unknown>;
-    onlyKeys(u, where("update"), ["method"]);
-    need(u.method === "merge" || u.method === "rebase", `${where("update.method")} must be "merge" (GitHub merges the base into the head, the default) or "rebase" (GitHub rebases the head onto the base)`);
-    out.update = { method: u.method as "merge" | "rebase" };
+    onlyKeys(u, where("update"), ["method", "scope"]);
+    need(u.method === undefined || u.method === "merge" || u.method === "rebase", `${where("update.method")} must be "merge" (GitHub merges the base into the head, the default) or "rebase" (GitHub rebases the head onto the base)`);
+    need(u.scope === undefined || u.scope === "approved" || u.scope === "all", `${where("update.scope")} must be "approved" (a behind pull request is updated once the maintainer approved it or it is review-passed, the default) or "all" (every behind pull request is kept current; CI is approved only where the maintainer's approval is in force)`);
+    out.update = { method: (u.method as "merge" | "rebase" | undefined) ?? "merge", scope: (u.scope as "approved" | "all" | undefined) ?? "approved" };
   }
   if (s.ci !== undefined) {
     need(isObject(s.ci), `${where("ci")} must be { "autoApprove": true, "trustedWorkflows": [".github/workflows/<file>.yml", ...] }`);

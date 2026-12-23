@@ -107,6 +107,18 @@ export function branchState(p: PullSnapshot): { conflict: boolean; behind: boole
 
 export type Route = "end" | "hold" | "update" | "approve" | "integrate" | "merge";
 
+/** Pages of 100 reviews one read returns; a pull request with more has no approval taken as in force. */
+const REVIEW_PAGES = 3;
+
+/** What Describe found of the maintainer's approval (§13.4): whether CI may be approved after the branch work, and why not. */
+export interface ApprovalState {
+  inForce: boolean;
+  /** Whether the reviews were read at all (`update.scope: "all"` or a changelog conflict reads them). */
+  read: boolean;
+  /** In words, for the outcome's evidence. */
+  text: string;
+}
+
 export interface DescribeChoice {
   /** What was chosen (a label, a milestone) or left alone, and by which rule. */
   text: string;
@@ -125,7 +137,7 @@ export interface ClassifyRequest {
 export type Describing =
   | { kind: "job"; job: NextJob }
   | { kind: "classify"; request: ClassifyRequest }
-  | { kind: "done"; documentsOnly: boolean; added: string[]; milestone: string | undefined; choices: string[]; route: Route; hold?: HoldReason; reason: string; refs: string[] };
+  | { kind: "done"; documentsOnly: boolean; added: string[]; milestone: string | undefined; choices: string[]; route: Route; hold?: HoldReason; reason: string; refs: string[]; approval: ApprovalState; changelogConflict: boolean };
 
 /** The repository's label names, as `list-labels` read them; undefined when the read failed. */
 function repositoryLabels(r: JobResult | undefined): string[] | undefined {
@@ -169,6 +181,24 @@ export function maintainerApproves(reviews: readonly unknown[], maintainer: stri
   return decision?.state === "approved" && decision.commit === head;
 }
 
+/**
+ * Whether the maintainer's approval is in force on the pull request, whatever commit it was given on: GitHub's own state, in which
+ * the latest decision (an approval, a request for changes or a dismissal; a plain comment decides nothing) of the maintainer is an
+ * approval. A push does not withdraw it unless the repository dismisses stale approvals, which GitHub then records as a dismissal.
+ * This is what keeps a pull request current and its CI approved (§13.4); merging still needs the head's own approval (`headApproved`).
+ */
+export function maintainerApprovalInForce(reviews: readonly unknown[], maintainer: string): { inForce: boolean; decision: string | undefined; commit: string | null } {
+  let decision: { state: string; commit: string | null } | undefined;
+  for (const r of reviews) {
+    if (r === null || typeof r !== "object") continue;
+    const x = r as { user?: unknown; state?: unknown; commitId?: unknown; commit?: unknown };
+    if (typeof x.user !== "string" || lower(x.user) !== lower(maintainer) || typeof x.state !== "string") continue;
+    const state = lower(x.state);
+    if (state === "approved" || state === "changes_requested" || state === "dismissed") decision = { state, commit: typeof x.commitId === "string" ? x.commitId : typeof x.commit === "string" ? x.commit : null };
+  }
+  return { inForce: decision?.state === "approved", decision: decision?.state, commit: decision?.commit ?? null };
+}
+
 /** The associations of a repository's committers: GitHub's `author_association` of a reviewer who may approve a merge. */
 const COMMITTER_ASSOCIATIONS = ["owner", "member", "collaborator"];
 
@@ -178,7 +208,7 @@ const COMMITTER_ASSOCIATIONS = ["owner", "member", "collaborator"];
  * on `head`, and no reviewer's latest decision is a request for changes. A review lists its reviewer's association as
  * `authorAssociation` (`list-pull-reviews`) or `association` (`list-pull-states`).
  */
-export function committerApproves(reviews: readonly unknown[], author: string, head: string): boolean {
+export function committerApproves(reviews: readonly unknown[], author: string, head: string | undefined): boolean {
   const latest = new Map<string, { state: string; commit: string | null; committer: boolean }>();
   for (const r of reviews) {
     if (r === null || typeof r !== "object") continue;
@@ -193,7 +223,7 @@ export function committerApproves(reviews: readonly unknown[], author: string, h
   let approved = false;
   for (const [user, d] of latest) {
     if (d.state === "changes_requested") return false;
-    if (d.state === "approved" && d.commit === head && d.committer && user !== lower(author)) approved = true;
+    if (d.state === "approved" && (head === undefined || d.commit === head) && d.committer && user !== lower(author)) approved = true;
   }
   return approved;
 }
@@ -205,6 +235,16 @@ export function committerApproves(reviews: readonly unknown[], author: string, h
 export function headApproved(reviews: readonly unknown[], maintainer: string, author: string | null, head: string, selfApproval: "committer" | undefined): boolean {
   if (maintainerApproves(reviews, maintainer, head)) return true;
   return selfApproval === "committer" && author !== null && lower(author) === lower(maintainer) && committerApproves(reviews, author, head);
+}
+
+/**
+ * Whether the pull request's approval is in force for keeping it current and approving its CI (§13.4): the maintainer's latest
+ * decision is an approval on any commit (`maintainerApprovalInForce`), or, with `selfApproval: "committer"` and a pull request the
+ * maintainer wrote, another committer's approval (and nobody's request for changes) is.
+ */
+export function approvalInForce(reviews: readonly unknown[], maintainer: string, author: string | null, selfApproval: "committer" | undefined): boolean {
+  if (maintainerApprovalInForce(reviews, maintainer).inForce) return true;
+  return selfApproval === "committer" && author !== null && lower(author) === lower(maintainer) && committerApproves(reviews, author, undefined);
 }
 
 /**
@@ -362,13 +402,38 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   const maintainer = m.loop?.author;
   // The same read serves Merge (§14): a clean pull request, with merging configured, is merge-ready only if approved.
   const mergeCandidate = m.merge !== undefined && !early.conflict && p.mergeableState === "clean";
-  if (!early.conflict && ((early.behind && !has(p.labels, REVIEW_PASSED_LABEL)) || mergeCandidate || documentsOnly) && maintainer !== undefined) {
+  // A conflict that may be the changelog's alone (§13.5): the profile names a changelog, the pull request changes it (its whole
+  // file list read), and GraphLoom may push to its head (a branch of this repository, or a fork that allows maintainers' edits).
+  const changelogPath = profile.fix.changelog?.path;
+  const touchesChangelog = changelogPath !== undefined && files !== undefined && files.complete && files.paths.includes(changelogPath);
+  const changelogConflict = touchesChangelog && !(isFork(p) && !p.maintainerCanModify);
+  const scopeAll = m.update?.scope === "all";
+  // The maintainer's approval in force (§13.4) decides whether CI is approved after the branch work (and, with `update.scope:
+  // "all"`, at all): the reviews are read for it when a run may update or push, or approves under that scope.
+  let approval: ApprovalState = { inForce: false, read: false, text: maintainer === undefined ? "the profile names no maintainer (loop.author)" : "the maintainer's reviews were not read" };
+  const wantsReviews = (!early.conflict && ((early.behind && !has(p.labels, REVIEW_PASSED_LABEL)) || mergeCandidate || documentsOnly)) || (early.conflict && changelogConflict) || scopeAll;
+  if (wantsReviews && maintainer !== undefined) {
     const reviewsRead = latest(evidence, LIST_PULL_REVIEWS.id, DESCRIBE_STAGE, stale);
-    if (reviewsRead === undefined) return read(LIST_PULL_REVIEWS.id, { number: p.number, perPage: 100, maxPages: 1 }, `read the reviews of pull request #${p.number}: is its head approved by ${maintainer}?`);
+    if (reviewsRead === undefined) return read(LIST_PULL_REVIEWS.id, { number: p.number, perPage: 100, maxPages: REVIEW_PAGES }, `read the reviews of pull request #${p.number}: is its head approved by ${maintainer}?`);
     refs.push(reviewsRead.record.ref);
     const items = reviewsRead.failure === undefined && Array.isArray(reviewsRead.github?.items) ? (reviewsRead.github.items as unknown[]) : undefined;
-    if (items === undefined) choices.push(`not updated: the reviews could not be read (${reviewsRead.failure ?? "no items"})`);
-    else {
+    if (items === undefined) {
+      choices.push(`not updated: the reviews could not be read (${reviewsRead.failure ?? "no items"})`);
+      approval = { inForce: false, read: false, text: `the reviews could not be read (${clipped(reviewsRead.failure ?? "no items")})` };
+    } else {
+      const inForce = maintainerApprovalInForce(items, maintainer);
+      const byCommitter = !inForce.inForce && approvalInForce(items, maintainer, p.author, m.merge?.selfApproval);
+      // An approval is in force only when every review was read: a later request for changes may sit on a page not read.
+      const complete = (reviewsRead.github?.page as { complete?: unknown } | undefined)?.complete === true;
+      approval = {
+        inForce: complete && (inForce.inForce || byCommitter),
+        read: true,
+        text: !complete ? `the reviews were not all read (more than ${REVIEW_PAGES * 100}), so no approval can be taken as in force`
+          : inForce.inForce
+          ? `${maintainer}'s approval is in force${inForce.commit === p.headSha ? ", given on this head" : inForce.commit !== null ? `, given on the older head ${short(inForce.commit)}, which GitHub keeps unless it dismisses it` : ""}`
+          : byCommitter ? "a committer other than its author approved it (merge.selfApproval), and the approval is in force"
+          : inForce.decision === undefined ? `${maintainer} has not approved it` : `${maintainer}'s latest decision is ${inForce.decision.replace("_", " ")}, not an approval`,
+      };
       approvedByMaintainer = headApproved(items, maintainer, p.author, p.headSha, m.merge?.selfApproval);
       choices.push(approvedByMaintainer ? (maintainerApproves(items, maintainer, p.headSha) ? `approved by ${maintainer} at this head` : `approved at this head by a committer other than its author (merge.selfApproval)`) : `not approved by ${maintainer} at this head`);
     }
@@ -397,15 +462,14 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
   // A documents-only pull request ends here, unless the maintainer approved its head (or it is behind and review-passed): it
   // is then kept current like any other, its CI approved and, when clean and green, merged (§14, whoever wrote it).
   if (mergeable) route = "merge";
-  else if (documentsOnly && !(!state.conflict && (approvedByMaintainer || (state.behind && has(p.labels, REVIEW_PASSED_LABEL))))) route = "end";
+  else if (documentsOnly && !(!state.conflict && (approvedByMaintainer || (state.behind && (has(p.labels, REVIEW_PASSED_LABEL) || scopeAll))))) route = "end";
   else if (state.conflict) {
     // A conflict that may be the changelog's alone goes to Integrate (docs/design-pr-maintain.md §13.5): the profile names
     // a changelog, the pull request changes it (its whole file list read), and its head is a branch of this repository,
     // which the run fetches by branch name, or, for a fork, by the ref GitHub serves its head under. The merge is pushed to
     // the head branch, so a fork whose author does not allow maintainers' edits holds before anything is fetched.
     // Integrate holds any other conflict it finds.
-    const changelog = profile.fix.changelog?.path;
-    const touches = changelog !== undefined && files !== undefined && files.complete && files.paths.includes(changelog);
+    const touches = touchesChangelog;
     if (touches && isFork(p) && !p.maintainerCanModify) {
       route = "hold";
       hold = { id: "maintainer-edits", reason: `it conflicts with its base branch ${p.baseRef}, and its head is in a fork whose author does not allow edits from maintainers, so GraphLoom cannot push the merge of its changelog` };
@@ -414,9 +478,9 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
       route = "hold";
       hold = { id: "conflict", reason: `it conflicts with its base branch ${p.baseRef}, and GraphLoom's maintenance does not resolve conflicts in contributors' pull requests` };
     }
-  } else if (state.behind && (has(p.labels, REVIEW_PASSED_LABEL) || approvedByMaintainer)) route = "update";
+  } else if (state.behind && (has(p.labels, REVIEW_PASSED_LABEL) || approvedByMaintainer || scopeAll)) route = "update";
   else route = "approve";
-  const where = route === "end" ? "documents-only: nothing else to do" : route === "hold" ? "it conflicts with its base: hold" : route === "integrate" ? `it conflicts with its base and changes the changelog ${profile.fix.changelog!.path}: on to Integrate, which merges a changelog-only conflict` : route === "merge" ? `clean and approved by ${maintainer}: on to Merge` : route === "update" ? `behind ${p.baseRef} and about to merge (${approvedByMaintainer ? `approved by ${maintainer}` : REVIEW_PASSED_LABEL}): update its branch` : "no branch work due: on to Approve";
+  const where = route === "end" ? "documents-only: nothing else to do" : route === "hold" ? "it conflicts with its base: hold" : route === "integrate" ? `it conflicts with its base and changes the changelog ${profile.fix.changelog!.path}: on to Integrate, which merges a changelog-only conflict` : route === "merge" ? `clean and approved by ${maintainer}: on to Merge` : route === "update" ? `behind ${p.baseRef}${scopeAll && !approvedByMaintainer && !has(p.labels, REVIEW_PASSED_LABEL) ? " (update.scope: all keeps every pull request current)" : ` and about to merge (${approvedByMaintainer ? `approved by ${maintainer}` : REVIEW_PASSED_LABEL})`}: update its branch` : "no branch work due: on to Approve";
   return {
     kind: "done",
     documentsOnly,
@@ -425,8 +489,10 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
     choices,
     route,
     ...(hold !== undefined ? { hold } : {}),
-    reason: `described pull request #${p.number}: ${choices.join("; ") || "nothing to set"}; ${where}`,
+    reason: `described pull request #${p.number}: ${choices.join("; ") || "nothing to set"}; ${where}${approval.read ? `; CI approval: ${approval.text}` : ""}`,
     refs,
+    approval,
+    changelogConflict,
   };
 }
 
@@ -500,6 +566,44 @@ export function updating(evidence: readonly EvidenceRecord[], p: PullSnapshot, p
   // A failure, or an outcome that stayed unknown: the executor re-reads the head first, so another attempt cannot apply twice.
   if (stale(last.record) || all.length < MAX_UPDATE_ATTEMPTS) return job(all.length + 1);
   return { kind: "failed", refs, reason: `updating pull request #${p.number}'s branch failed or its outcome stayed unknown ${all.length} times: ${(last.failure ?? summary).slice(0, 600)}` };
+}
+
+// ---------------------------------------------------------------------------
+// The approval gate (§13.4)
+
+/** Where Approve is reached from: Describe's own route, an update that made a new head, or a push of the changelog merge. */
+export type ApprovePath = "plain" | "update" | "push";
+
+export type Gate =
+  | { kind: "open" }
+  | { kind: "job"; job: NextJob }
+  | { kind: "closed"; text: string; refs: string[] };
+
+/**
+ * Whether CI may be approved on this path (§13.4). By default only a push is gated (the maintainer's approval is in force); an
+ * update goes on to Approve as it always did (it ran because the pull request was about to merge) and a plain Approve is the trust
+ * policy's alone. With `update.scope: "all"` every path needs the maintainer's approval in force. An update or a push replaces the
+ * head, which a repository's setting may answer by dismissing approvals, so after one the reviews are read again at Approve time
+ * (`pull` is the pull request as that write left it) and GitHub's state then decides; a failed or partial read is no approval.
+ */
+export function approvalGate(evidence: readonly EvidenceRecord[], pull: PullSnapshot, profile: Pick<Profile, "owner" | "repo" | "maintain">, path: ApprovePath, before: ApprovalState, stale: Stale = never): Gate {
+  const m = profile.maintain;
+  const scopeAll = m.update?.scope === "all";
+  if (!scopeAll && path !== "push") return { kind: "open" };
+  const closed = (text: string, refs: string[] = []): Gate => ({ kind: "closed", text, refs });
+  if (!before.inForce) return closed(before.text);
+  if (path === "plain") return { kind: "open" };
+  const maintainer = m.loop?.author;
+  if (maintainer === undefined) return closed("the profile names no maintainer (loop.author)");
+  const again = latest(evidence, LIST_PULL_REVIEWS.id, APPROVE_STAGE, stale);
+  if (again === undefined) return { kind: "job", job: { stageId: APPROVE_STAGE, executorId: LIST_PULL_REVIEWS.id, effect: "read", input: { owner: profile.owner, repo: profile.repo, number: pull.number, perPage: 100, maxPages: REVIEW_PAGES }, summary: `read the reviews of pull request #${pull.number} again after the branch write: is ${maintainer}'s approval still in force?`, onFailure: "return" } };
+  const refs = [again.record.ref];
+  const items = again.failure === undefined && Array.isArray(again.github?.items) ? (again.github.items as unknown[]) : undefined;
+  if (items === undefined) return closed(`the reviews could not be read again after the branch write (${clipped(again.failure ?? "no items")})`, refs);
+  if ((again.github?.page as { complete?: unknown } | undefined)?.complete !== true) return closed("the reviews were not all read again after the branch write", refs);
+  const now = maintainerApprovalInForce(items, maintainer);
+  if (now.inForce || approvalInForce(items, maintainer, pull.author, m.merge?.selfApproval)) return { kind: "open" };
+  return closed(now.decision === undefined ? `${maintainer}'s approval is gone after the branch write` : `${maintainer}'s latest decision is ${now.decision.replace("_", " ")} after the branch write`, refs);
 }
 
 // ---------------------------------------------------------------------------

@@ -7,8 +7,8 @@
  */
 import type { EvidenceRecord, ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
 import { pullSnapshot } from "./evidence.js";
-import { approving, describing, holding, updatedPull, updating, type HoldReason } from "./contributor.js";
-import { checking, inspection, integration, pushHold, pushing } from "./flow.js";
+import { approvalGate, approving, describing, holding, updatedPull, updating, type ApprovePath, type HoldReason } from "./contributor.js";
+import { checking, inspection, integration, pushedPull, pushHold, pushing } from "./flow.js";
 import { routing } from "./route.js";
 import { merging } from "./merge.js";
 import { loadProfile, type Profile } from "./profile.js";
@@ -157,7 +157,16 @@ export const approvedValidator: Validator = {
     if (!("pull" in c)) return c;
     // Behind Update, Approve goes on with the head Update made (§13.7), waiting for its runs.
     const d = describing(t.all, c.pull, t.profile);
-    const after = d.kind === "done" && d.route === "update" ? updatedPull(t.all, c.pull, t.profile) : undefined;
+    const updated = d.kind === "done" && (d.route === "update" || d.route === "integrate") ? updatedPull(t.all, c.pull, t.profile) : undefined;
+    const pushed = d.kind === "done" && (d.route === "update" || d.route === "integrate") && updated === undefined ? pushedPull(t.all, c.pull, input.candidateDigest) : undefined;
+    const after = updated ?? pushed;
+    // The same gate the graph applies (§13.4): CI is never approved where the maintainer's approval is not in force.
+    if (d.kind === "done") {
+      const path: ApprovePath = updated !== undefined ? "update" : pushed !== undefined ? "push" : "plain";
+      const gate = approvalGate(t.all, after ?? c.pull, t.profile, path, d.approval);
+      if (gate.kind === "closed") return failed(`CI may not be approved: no maintainer approval (${gate.text})`, gate.refs);
+      if (gate.kind === "job") return failed("the maintainer's approval was not read again after the branch write, so CI may not be approved");
+    }
     const s = approving(t.all, after ?? c.pull, t.profile, undefined, false, after !== undefined);
     if (s.kind === "done" || s.kind === "hold") return passed(s.reason, s.refs);
     if (s.kind === "failed") return failed(s.reason, s.refs);
@@ -174,14 +183,22 @@ export function holdReason(all: EvidenceRecord[], pull: NonNullable<ReturnType<t
   if (d.kind !== "done") return undefined;
   const of = (hold: HoldReason | undefined, at: typeof pull = pull) => (hold === undefined ? undefined : { ...hold, pull: at });
   if (d.route === "hold") return of(d.hold);
-  if (d.route === "integrate") {
+  // A changelog-only conflict, whether Describe saw it or GitHub's branch update reported it: Integrate, Push, then Approve for the pushed head.
+  const integrate = (): (HoldReason & { pull: typeof pull }) | undefined => {
     const i = integration(all, pull, profile, digest);
     if (i.kind === "held") return of(i.hold);
-    return i.kind === "done" ? of(pushHold(pushing(all, pull, digest), pull)) : undefined;
-  }
+    if (i.kind !== "done") return undefined;
+    const held = pushHold(pushing(all, pull, digest), pull);
+    if (held !== undefined) return of(held);
+    const after = pushedPull(all, pull, digest);
+    if (after === undefined) return undefined;
+    const a = approving(all, after, profile, undefined, false, true);
+    return a.kind === "hold" ? of(a.hold, after) : undefined;
+  };
+  if (d.route === "integrate") return integrate();
   if (d.route === "update") {
     const u = updating(all, pull, profile);
-    if (u.kind === "hold") return of(u.hold);
+    if (u.kind === "hold") return u.hold.id === "update-conflict" && d.changelogConflict ? integrate() : of(u.hold);
     const after = updatedPull(all, pull, profile);
     if (after === undefined) return undefined;
     const a = approving(all, after, profile, undefined, false, true);

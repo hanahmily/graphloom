@@ -117,7 +117,7 @@ for the operator only on an unresolvable conflict (`integration-conflict`), a fa
 check, or a push it may not make. Its config is the issue-fix profile (a set may add
 `graphs["pr-maintain"]`: `when`, `loop`); `graphloom task new pr-maintain <owner/repo>
 <N>` starts the run at the pull request's head, and its loop picks the author's behind
-or conflicting pull requests, one subject per head (`github:<owner>/<repo>#<N>@<12-hex>`).
+or conflicting pull requests, one subject per head (`github:<owner>/<repo>#<N>@<12-hex>`). The contributor loop's `update.scope: "all"` (0.12.0) keeps every behind pull request current in one run (update or changelog merge, then CI approved only where the maintainer's approval is in force), and the loop definition's `retick` brings the next tick forward after a `merged` run ([design](docs/design-pr-maintain.md#134-update-githubs-branch-update-for-a-contributor), [loop §6.2](docs/design-loop.md)).
 The push is `graphloom.github/push-branch`, an unrestricted package of
 `executors/github` granted only by the runner config's `github.pushTokenEnv` (separate
 from `writeTokenEnv`; without it the run stops `pushing not enabled`, leaving the

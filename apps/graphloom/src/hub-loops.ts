@@ -9,7 +9,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { graphloomHome } from "./auto-update.js";
 import { IntakeError, isToolchainDeclaration, parseTaskYaml, TOOLCHAIN_NAME, toolchainFromFile } from "@graphloom/controller";
-import { atomicWrite, expandTaskRequest, hasControlCharacter, LoopDefinitionError, LoopStore, LoopStoreError, mapHubState, nextDue, nextTickAfter, parseLoopDefinition, runKey, scanOutcomes, TaskRequestError, tickDecisions, type Decision, type EvaluateOutcome, type KeyView, type LoopDefinition, type LoopHold, type LoopRelease, type LoopState, type TickResult } from "@graphloom/loop";
+import { atomicWrite, expandTaskRequest, hasControlCharacter, LoopDefinitionError, LoopStore, LoopStoreError, mapHubState, nextDue, nextTickAfter, parseLoopDefinition, retickPlan, runKey, scanOutcomes, TaskRequestError, tickDecisions, type Decision, type EvaluateOutcome, type KeyView, type LoopDefinition, type LoopHold, type LoopRelease, type LoopState, type TickResult } from "@graphloom/loop";
 import type { HubInput, HubKeyLookup, HubRehearsal, HubSubjectHolder } from "@graphloom/sdk";
 import { HubSubjectHeldError } from "@graphloom/hub";
 import { HubHttpError } from "./hub-client.js";
@@ -343,7 +343,7 @@ export interface RecoveryEntry { loop: string; key: string; action: "started" | 
 export interface RecoveryReport { recovered: RecoveryEntry[]; errors: Array<{ loop: string; error: string }> }
 export type TickStatusReply = ({ status: "running"; tickId: string; startedAt: string }) | ({ status: "done" } & TickReport) | { status: "failed"; tickId: string; error: string };
 /** One scheduler pass: the loops it started a tick for (with the tick's mode), and why a loop's tick could not start. */
-export interface ScheduleReport { started: Array<{ loop: string; tickId: string; dryRun: boolean }>; failed: Array<{ loop: string; error: string }> }
+export interface ScheduleReport { started: Array<{ loop: string; tickId: string; dryRun: boolean }>; failed: Array<{ loop: string; error: string }>; /** Loops whose next tick moved up because a run of them ended with a `retick` outcome (design-loop.md section 6.2). */ reticked?: Array<{ loop: string; at: string; keys: string[] }> }
 export interface DisableAllReply { disabled: string[]; alreadyDisabled: string[]; pending: string[]; incomplete: string[] }
 export interface LoopsHealth {
   total: number;
@@ -602,11 +602,12 @@ function replaceChanges(old: { record: CaptureRecord; definition: LoopDefinition
   if (old.record.repository?.path !== next.record.repository?.path || old.record.repository?.source !== next.record.repository?.source || a.repo !== b.repo) widened("the task repository");
   // Anything else the definition holds, apart from the schedule and the limits, is a change of what the loop does.
   const rest = (d: LoopDefinition) => {
-    const { every: _e, everyMs: _m, limits: _l, ...others } = d;
-    void _e; void _m; void _l;
+    const { every: _e, everyMs: _m, limits: _l, retick: _r, ...others } = d;
+    void _e; void _m; void _l; void _r;
     return JSON.stringify(sorted(others), (_key, value: unknown) => (value !== null && typeof value === "object" && !Array.isArray(value) ? sorted(value) : value));
   };
   if (changes.length === 0 && rest(a) !== rest(b)) widened("the definition");
+  if (JSON.stringify(a.retick?.on) !== JSON.stringify(b.retick?.on) || a.retick?.afterMs !== b.retick?.afterMs) changes.push({ what: `retick ${a.retick === undefined ? "none" : `${a.retick.on.join(",")} after ${a.retick.after}`} -> ${b.retick === undefined ? "none" : `${b.retick.on.join(",")} after ${b.retick.after}`}`, keepsEnabled: true });
   if (a.everyMs !== b.everyMs) changes.push({ what: `every ${a.every} -> ${b.every}`, keepsEnabled: true });
   for (const limit of ["maxStartsPerTick", "maxLiveRuns", "maxStartsPerDay"] as const) {
     if (b.limits[limit] !== a.limits[limit]) changes.push({ what: `${limit} ${a.limits[limit]} -> ${b.limits[limit]}`, keepsEnabled: true });
@@ -1506,6 +1507,8 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
   let stopTimer: (() => void) | undefined;
   let stopped = false;
   let polling = false;
+  /** Per loop, the keys of ended runs whose outcome already asked for an extra tick (`retick`), until a tick records them. */
+  const retickSeen = new Map<string, Set<string>>();
   const canTick = options.canTick ?? (() => true);
   const loopNames = async (): Promise<string[]> => (await ensureRoot(false) ? (await readdir(root)).filter((entry) => NAME.test(entry)).sort() : []);
 
@@ -1535,7 +1538,25 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           const loaded = await withLock(name, () => load(name));
           if (loaded.kind !== "complete" || !loaded.control.enabled) continue;
           const dryRun = loaded.control.mode === "dry-run";
-          const due = nextDue(loaded.definition, loaded.control, now(), jitter);
+          let due = nextDue(loaded.definition, loaded.control, now(), jitter);
+          // A loop that asks for it (retick) ticks again soon after a run of it ended with one of its outcomes: the next tick moves up,
+          // never before `after` past the last tick, and one ended run asks once (the tick records it); a dry-run loop records nothing, so asks never.
+          if (!due.due && loaded.definition.retick !== undefined && loaded.control.mode !== "dry-run") {
+            const rehearsal = loaded.control.mode === "rehearsal";
+            const state = await LoopStore.peek(storeDirectory(name, rehearsal)).catch(() => undefined);
+            if (state !== undefined) {
+              const settled = scan(state, rehearsal).settled;
+              const seen = retickSeen.get(name) ?? new Set<string>();
+              const plan = retickPlan(loaded.definition, settled, seen, loaded.control, due.at, now());
+              // Only keys still unrecorded are kept, so the memory is as large as the runs ended since the last tick.
+              retickSeen.set(name, new Set([...seen, ...(plan?.keys ?? [])].filter((key) => settled.some((o) => o.key === key))));
+              if (plan?.at !== undefined) {
+                await updateControl(name, (c) => ({ ...c, nextTickAt: plan.at! }));
+                (report.reticked ??= []).push({ loop: name, at: plan.at, keys: plan.keys });
+                due = nextDue(loaded.definition, { ...loaded.control, nextTickAt: plan.at }, now(), jitter);
+              }
+            }
+          }
           if (!due.due) continue;
           if (stopped || !canTick() || inflight.has(name) || pendingDisable.has(name)) continue;
           try {

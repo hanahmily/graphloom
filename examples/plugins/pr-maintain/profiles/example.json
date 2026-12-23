@@ -1,5 +1,5 @@
 {
-  "description": "An example profile set: the issue-fix profile the pull requests were made with, and pr-maintain's own settings. Replace the project, the checks and the loop's author with your own. holds: \"stop\" is the author loop (loop.author's pull requests); holds: \"label\" is the contributor loop (every other author's pull requests), which reads routing, areas, documents, milestone, update and ci (ci.autoApprove true lets it approve a contributor's waiting pull_request runs of the trustedWorkflows under the trust policy; off by default).",
+  "description": "An example profile set: the issue-fix profile the pull requests were made with, and pr-maintain's own settings. Replace the project, the checks and the loop's author with your own. holds: \"stop\" is the author loop (loop.author's pull requests); holds: \"label\" is the contributor loop (every other author's pull requests), which reads routing, areas, documents, milestone, update and ci (update.scope \"approved\", the default, updates a behind pull request only once the maintainer approved it or it is review-passed; \"all\" keeps every behind pull request current and approves CI only where the maintainer's approval is in force; ci.autoApprove true lets it approve a contributor's waiting pull_request runs of the trustedWorkflows under the trust policy; off by default).",
   "graphs": {
     "issue-fix": {
       "name": "example",
@@ -130,7 +130,8 @@
         "default": "0.1.0"
       },
       "update": {
-        "method": "merge"
+        "method": "merge",
+        "scope": "approved"
       },
       "ci": {
         "autoApprove": false,

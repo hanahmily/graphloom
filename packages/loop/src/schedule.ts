@@ -2,6 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import type { LoopDefinition } from "./definition.js";
+import { succeededLabel } from "./tick.js";
 
 /** The most a tick's start is spread past its interval: 10% of the interval, at most five minutes. */
 export const MAX_JITTER_MS = 5 * 60_000;
@@ -62,4 +63,32 @@ export function nextDue(definition: Pick<LoopDefinition, "everyMs">, control: Sc
   const deferred = instant(control.deferredUntil);
   if (deferred !== undefined && deferred > at) at = deferred;
   return { due: t >= at, at: new Date(at).toISOString() };
+}
+
+/**
+ * Pure: whether a loop that ended runs with a `retick` outcome ticks again before its schedule says (docs/design-loop.md section
+ * 6.2). `settled` are the outcomes the loop's runs reached that no tick has recorded yet (the outcome scan's); `seen` the keys an
+ * earlier call already answered, so one ended run asks for at most one extra tick; `currentAt` the loop's next due time. The
+ * extra tick is `after` past the last tick's start at the earliest (the minimum spacing), never before `now`, and only when it
+ * is sooner than `currentAt`. Returns the new keys to remember and the time to move the next tick to.
+ */
+export function retickPlan(
+  definition: Pick<LoopDefinition, "retick">,
+  settled: ReadonlyArray<{ key: string; outcome: string; bad: boolean }>,
+  seen: ReadonlySet<string>,
+  control: Pick<ScheduleControl, "lastTickStartedAt">,
+  currentAt: string | undefined,
+  now: Date,
+): { keys: string[]; at: string | undefined } | undefined {
+  const retick = definition.retick;
+  if (retick === undefined) return undefined;
+  const keys = settled.filter((o) => {
+    const label = o.bad ? undefined : succeededLabel(o.outcome);
+    return label !== undefined && retick.on.includes(label) && !seen.has(o.key);
+  }).map((o) => o.key);
+  if (keys.length === 0) return undefined;
+  const last = instant(control.lastTickStartedAt);
+  const earliest = Math.max(now.getTime(), last === undefined ? 0 : last + retick.afterMs);
+  const current = instant(currentAt);
+  return { keys, at: current === undefined || earliest < current ? new Date(earliest).toISOString() : undefined };
 }

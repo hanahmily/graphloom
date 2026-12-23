@@ -126,6 +126,52 @@ describe("the contributor loop's selection (holds: label)", () => {
     expect((reply as { skipped: { key: string }[] }).skipped.map((s) => s.key)).toEqual([key(2), key(3), key(4), key(6), key(7)]);
   });
 
+  describe("update.scope (docs/design-pr-maintain.md §13.4)", () => {
+    const behind = { ...ok, mergeState: "behind", labels: ["bug"] };
+    const review = (user: string, state: string, commit: string) => ({ reviews: [{ user, state, commit }] });
+    const scoped = (scope?: string) => profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, ...(scope !== undefined ? { update: { scope } } : {}) });
+
+    it("lists an unapproved behind pull request under \"all\", never under \"approved\" (the default); the key is head and base, so each base move lists it once more", () => {
+      const items = [pull(1, behind)];
+      for (const profile of [scoped(), scoped("approved")]) expect(loopCandidates(round1(profile, items))).toMatchObject({ candidates: [], skipped: [{ key: key(1) }] });
+      expect(loopCandidates(round1(scoped("all"), items))).toMatchObject({ candidates: [{ key: key(1, "b") }] });
+      // The base moved: the same head is a new subject.
+      expect(loopCandidates(round1(scoped("all"), [pull(1, { ...behind, baseSha: sha("c") })]))).toMatchObject({ candidates: [{ key: key(1, "c") }] });
+    });
+
+    it("keeps a held pull request out, and a clean one, a draft and the maintainer's own", () => {
+      const reply = loopCandidates(round1(scoped("all"), [
+        pull(1, { ...behind, labels: ["bug", "gl:needs-maintainer"] }),
+        pull(2, { ...ok, mergeState: "clean" }),
+        pull(3, { ...behind, draft: true }),
+        pull(4, { ...behind, author: "maintainer" }),
+        pull(5, behind),
+      ]));
+      expect(reply).toMatchObject({ candidates: [{ key: key(5, "b") }] });
+      expect((reply as { skipped: { key: string }[] }).skipped.map((x) => x.key)).toEqual([key(1), key(2)]);
+    });
+
+    it("lists a conflicting one as before, and says whether CI is approved for a behind one", () => {
+      const reply = loopCandidates(round1(scoped("all"), [
+        pull(1, { ...behind, ...review("maintainer", "approved", sha("9")) }),
+        pull(2, behind),
+      ])) as { candidates: unknown[] };
+      expect(reply.candidates).toHaveLength(2);
+    });
+
+    it("runs awaiting approval list a pull request under \"all\" only where the maintainer's approval is in force", () => {
+      const waiting = { ...ok, mergeState: "clean", checkSuites: [{ status: "completed", conclusion: "action_required" }] };
+      const sets = [
+        pull(1, waiting),
+        pull(2, { ...waiting, ...review("maintainer", "approved", sha("9")) }),
+        pull(3, { ...waiting, ...review("maintainer", "changes_requested", sha("3")) }),
+      ];
+      expect(loopCandidates(round1(scoped(), sets))).toMatchObject({ candidates: [{ key: key(1) }, { key: key(2) }, { key: key(3) }] });
+      const all = loopCandidates(round1(scoped("all"), sets)) as { candidates: { key: string }[] };
+      expect(all.candidates.map((c) => c.key)).toEqual([key(2)]);
+    });
+  });
+
   it("a clean, approved pull request whose checks passed is merge-ready: its own subject, `-merge` for a dry run and `-merge-live` once merging is real; one with a failing check says why it waits", () => {
     const set = (merge: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] }, merge });
     const ready = { ...ok, mergeState: "clean", labels: ["bug"], reviews: [{ user: "maintainer", state: "approved", commit: sha("1") }], checkSuites: [{ status: "completed", conclusion: "success" }] };

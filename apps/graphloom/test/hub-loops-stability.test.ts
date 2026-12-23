@@ -24,7 +24,7 @@ const refusal = async (promise: Promise<unknown>) => promise.then(() => undefine
 const reasons = (decisions: Array<{ subject: string; action: string; reason?: string }>) => decisions.map((d) => [d.subject, d.action === "start" ? "start" : d.reason]);
 
 /** A hub (one slot, the test driver) with loops `nightly` (and, on request, `other`) over a synthetic bundle; ticks see `state.next`. */
-async function world(names: string[] = ["nightly"]) {
+async function world(names: string[] = ["nightly"], over: Record<string, unknown> = {}, clock?: { t: number }) {
   const base = await mkdtemp(path.join(os.tmpdir(), "gl-loop-stability-"));
   cleanups.push(() => rm(base, { recursive: true, force: true }));
   const hubDir = path.join(base, "hub");
@@ -41,7 +41,7 @@ async function world(names: string[] = ["nightly"]) {
   const hub = env.service.hub;
   const state = { next: cands("a", "b"), afterIntent: undefined as undefined | ((key: string) => Promise<void>) };
   const options = (): HubLoopsOptions => ({
-    directory: hubDir, now: (() => { let t = Date.parse("2026-11-30T10:00:00Z"); return () => new Date(t += 1000); })(), hub,
+    directory: hubDir, now: clock !== undefined ? () => new Date(clock.t) : (() => { let t = Date.parse("2026-11-30T10:00:00Z"); return () => new Date(t += 1000); })(), hub,
     evaluate: async () => state.next,
     captureInput: async (taskFile) => { const task = await readFile(taskFile, "utf8"); return { ...fakeInput(taskFile), task, taskDigest: sha(task) }; },
     preflight: async () => ({ ok: true, note: "preflight: passed" }),
@@ -54,13 +54,13 @@ async function world(names: string[] = ["nightly"]) {
   let loops: HubLoops = createHubLoops(options());
   for (const name of names) {
     const file = path.join(work, `${name}.json`);
-    await writeFile(file, JSON.stringify({ name, every: "1d", graph: "g", profile: "p", sink: "hub", limits: { maxStartsPerTick: 1, maxLiveRuns: 5, maxStartsPerDay: 20 }, task: { request: "Handle {key}." } }));
+    await writeFile(file, JSON.stringify({ name, every: "1d", graph: "g", profile: "p", sink: "hub", limits: { maxStartsPerTick: 1, maxLiveRuns: 5, maxStartsPerDay: 20 }, task: { request: "Handle {key}." }, ...over }));
     await loops.addLoop(file);
     await loops.enableLoop(name, { dryRun: false });
   }
   const id = (key: string) => hub.lookupKey(key, false)!.id;
   /** Drive the hub until the submission's launch is granted, then end it as `how` and settle it. */
-  async function end(key: string, how: "failed" | "blocked" | "oom" | "succeeded" | "skipped" | "canceled"): Promise<HubSubmission> {
+  async function end(key: string, how: "failed" | "blocked" | "oom" | "succeeded" | "skipped" | "merged" | "canceled"): Promise<HubSubmission> {
     const sid = id(key);
     for (let i = 0; i < 100 && hub.inspect(sid).launch?.phase !== "granted"; i++) { await hub.tick(); await new Promise((r) => setTimeout(r, 5)); }
     if (how === "canceled") await hub.cancel(sid);
@@ -69,7 +69,7 @@ async function world(names: string[] = ["nightly"]) {
       const operator = { kind: "operator", cause: "question", evidenceRefs: [] } as HubObservation["continuation"];
       const seen = how === "failed" ? observation("failed", { kind: "terminal", cause: "failed" })
         : how === "blocked" || how === "oom" ? observation("stopped", operator)
-          : observation("succeeded", { kind: "complete" }, how === "skipped" ? { label: "skipped", summary: "a pull request closes it" } : undefined);
+          : observation("succeeded", { kind: "complete" }, how === "skipped" ? { label: "skipped", summary: "a pull request closes it" } : how === "merged" ? { label: "merged", summary: "squash-merged" } : undefined);
       env.driver.executions.set(hub.inspect(sid).launch!.id, { execution: "drained", ownerGone: true, externalStopped: true, observation: seen, ...(how === "oom" ? { memory: { oom: 1, oomKill: 1, oomGroupKill: 1, maxBytes: 1 << 30 } } : {}) });
     }
     for (let i = 0; i < 100 && hub.inspect(sid).launch !== undefined; i++) { await hub.tick(); await new Promise((r) => setTimeout(r, 5)); }
@@ -264,5 +264,65 @@ describe("hub submit --subject and loop release over the socket", () => {
   it("hub status names a held loop", () => {
     const text = formatHubStatus({ hubId: "h-1", maxConcurrentRuns: 1, occupiedSlots: 0, submissions: [], loops: { total: 1, incomplete: 0, enabled: 1, live: 1, dryRun: 0, rehearsal: 0, ticking: 0, scheduler: "running", held: [{ loop: "nightly", subject: "github:o/r#1", outcome: "failed", recorded: true }] } } as HubHealth, "/s");
     expect(text).toContain("Loop held: nightly by github:o/r#1 (failed): it starts nothing until graphloom loop release nightly");
+  });
+});
+
+describe("retick: a run that ends with a declared outcome brings the next tick forward (docs/design-loop.md section 6.2)", () => {
+  const T0 = Date.parse("2026-11-30T10:00:00Z");
+  const retick = { retick: { on: ["merged"], after: "1m" } };
+
+  it("moves the next tick to `after` past the last tick, once per ended run, and the tick that follows records it", async () => {
+    const clock = { t: T0 };
+    const w = await world(["nightly"], retick, clock);
+    w.state.next = cands("a");
+    await w.tick();
+    expect((await w.end("loop:nightly:a:0", "merged")).state).toBe("succeeded");
+    // 10 s after the last tick: asks for a tick at T0 + 1m (the minimum spacing), starts nothing yet.
+    clock.t = T0 + 10_000;
+    const first = await w.loops.pollSchedule();
+    expect(first.started).toEqual([]);
+    expect(first.reticked).toEqual([{ loop: "nightly", at: new Date(T0 + 60_000).toISOString(), keys: ["loop:nightly:a:0"] }]);
+    // Asking again does not ask twice for the same ended run.
+    clock.t = T0 + 59_000;
+    expect(await w.loops.pollSchedule()).toEqual({ started: [], failed: [] });
+    clock.t = T0 + 61_000;
+    w.state.next = cands("a", "b");
+    const second = await w.loops.pollSchedule();
+    expect(second.started).toHaveLength(1);
+    for (let i = 0; i < 200 && (await w.loops.tickStatus("nightly", second.started[0]!.tickId)).status === "running"; i++) await new Promise((r) => setTimeout(r, 10));
+    expect((await w.peek()).submissions["loop:nightly:a:0"]!.settled).toMatchObject({ outcome: "succeeded (merged)", bad: false });
+    // Back on the interval: no further extra tick for that run, however long the loop waits.
+    clock.t = T0 + 3_600_000;
+    expect(await w.loops.pollSchedule()).toEqual({ started: [], failed: [] });
+  });
+
+  it("ticks at once when the last tick is older than `after`", async () => {
+    const clock = { t: T0 };
+    const w = await world(["nightly"], retick, clock);
+    w.state.next = cands("a");
+    await w.tick();
+    await w.end("loop:nightly:a:0", "merged");
+    clock.t = T0 + 3_600_000;
+    const report = await w.loops.pollSchedule();
+    expect(report.reticked).toEqual([{ loop: "nightly", at: new Date(T0 + 3_600_000).toISOString(), keys: ["loop:nightly:a:0"] }]);
+    expect(report.started).toHaveLength(1);
+  });
+
+  it("an outcome the loop did not name, a run that failed, and a loop with no retick ask for nothing", async () => {
+    const clock = { t: T0 };
+    const w = await world(["nightly"], retick, clock);
+    w.state.next = cands("a", "b");
+    await w.tick();
+    await w.tick();
+    await w.end("loop:nightly:a:0", "skipped");
+    await w.end("loop:nightly:b:0", "failed");
+    clock.t = T0 + 3_600_000;
+    expect(await w.loops.pollSchedule()).toEqual({ started: [], failed: [] });
+    const plain = await world(["nightly"], {}, clock);
+    plain.state.next = cands("a");
+    await plain.tick();
+    await plain.end("loop:nightly:a:0", "merged");
+    clock.t = T0 + 3_600_000;
+    expect(await plain.loops.pollSchedule()).toEqual({ started: [], failed: [] });
   });
 });
