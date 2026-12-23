@@ -2772,6 +2772,25 @@ security, maintainability; a finding linked across aspects sits under the
 first and lists them all. `draft.md` is a rendering; nobody edits it, and the
 Publish stage posts from the records ([§8.5](#85-publish)):
 
+**The posting floor (`comments.floor`, 1.5.0).** The profile may name, per aspect,
+the lowest severity worth a comment on the pull request: `"comments": { "floor": {
+"maintainability": "P1" } }` (`P0`, `P1` or `P2`; an aspect that names none has the
+floor P2, so a profile without `floor` posts exactly what it did). A confirmed
+finding whose severity is below the floor of every aspect that raised it moves from
+`comments` to `held` in `draft.json` (and a "Below the posting floor" section in
+`draft.md`): it is verified as always, shown in `review.html`, the appendix and the
+ledger (as drafted, so a later head re-checks it), and never posted. The draft's
+summary, which the posted review carries in its round-2 line, says `N further findings
+(below the posting floor) are in the report, not posted`, never listing them. Held
+findings open nothing: with only held findings the recommendation is `approve`, drafted
+as `comment`, and the posted review's first line is the clean `Review passed`, as it is
+for a draft with nothing at all (a finding under "Needs your judgment" behaves the same).
+A non-behavioral finding is drafted at most as P2 (§8.2), so
+`maintainability: P1` holds every maintainability finding except a confirmed
+untested-feature one. The review posts no link to the report in this version
+(`pr-review` publishes no report pages); `pr-intake-review` accepts `comments.floor`
+unread.
+
 ````markdown
 # Review of apache/skywalking-banyandb#1234 at 9ab2…41
 Verdict: request-changes        <!-- recommended: request-changes -->
@@ -3591,6 +3610,7 @@ graph over time.
 - **1.3.12:** the review kit change of pr-intake-review 0.12.1: the report publication packs a page past one executor input (§6.11.1).
 - **1.3.13:** the review kit change of pr-intake-review 0.13.0: the concise report (§6.12): the reporter's `example`, `readFirst` and `inherited`, the open-pull-requests read and the stack, section budgets with code repair, a shorter `review.md` briefing.
 - **1.3.14:** the `large-pull-request` and `large-artifacts` rehearsal scenarios carry `budgets.jobs: 150`: the large-mode budget pre-check needs 56 jobs since six changes are allowed (1.3.13), more than a rehearsal's default left after Fetch.
+- **1.5.0:** `comments.floor`, the per-aspect posting floor (§10.1): findings below the floor of their aspect stay in the report (`held` in `draft.json`) and are never posted; the review's summary counts them. The shipped `banyandb` profile sets correctness P2, security P2, maintainability P1. The review kit parses the key (pr-intake-review 0.15.1 accepts it unread, issue-fix 0.37.15, pr-maintain 0.10.1: kit change only).
 - **1.4.1:** The shipped `banyandb` profile follows the repository as of 2026-12-23: `metrics.sandbox.go.image` is `golang:1.27.5` (go.mod needs 1.27.5), pinned by digest, and the `external` section routes `go.mod`, `go.sum`, any `package.json` and any `Dockerfile*` (the UI and Docker files moved under `canopy/`, `mcp/`, `fodc/` and `banyand/`). The build tags and ginkgo label filter still match the repository's CI.
 - **1.4.0:** The PR-review loop (stage 3 of the triage loop): `loopCandidates` over the kit's shared hook lists the open, non-draft pull requests the maintainer labelled `gl:code-review` and no other `gl:` stage label (not documents-only, not the maintainer's own), subject `review:<owner>/<repo>#<N>@<head40>`, request `Review on <owner>/<repo>#<N> at <head>.`; Fetch fetches the head and moves HEAD to the merge base itself in a loop start (as the intake review does); `stageLabels.consume` removes `gl:code-review` once the review is posted and recorded. `loops/banyandb-pr-review.json` ships (`maxLiveRuns` 1, `maxStartsPerDay` 4). Context source as always: the intake report in the ledger when present, else the report-only prelude.
 - **1.3.15:** the review kit change of pr-intake-review 0.14.0: the plain-words example and summary, the cards' cited-code budget (§6.12).

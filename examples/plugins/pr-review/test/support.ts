@@ -20,7 +20,10 @@ export const FAKE_LOGIN = "graphloom-bot";
 export const REVIEWED = "review accepted";
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const BANYANDB: Record<string, unknown> = JSON.parse(readFileSync(path.join(root, "profiles", "banyandb.json"), "utf8"));
+/** The shipped profile as the tests run it: without its posting floor (`comments.floor`), so a test sees every confirmed finding posted unless it sets one. */
+export const SHIPPED_BANYANDB: Record<string, unknown> = JSON.parse(readFileSync(path.join(root, "profiles", "banyandb.json"), "utf8"));
+const { comments: _floor, ...WITHOUT_FLOOR } = SHIPPED_BANYANDB;
+export const BANYANDB: Record<string, unknown> = WITHOUT_FLOOR;
 export const profileOf = (over: Record<string, unknown> = {}): Profile => parseProfile({ ...BANYANDB, ...over });
 
 /** One review the fake GitHub holds: what `list-pull-reviews` shows of it, and the comments it carries. */

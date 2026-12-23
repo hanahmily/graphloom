@@ -1,6 +1,6 @@
 {
   "graphId": "pr-maintain",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -22,17 +22,17 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "4fa380008478d62d7365eecdc20ccdcb77a8387b48f44cd9f9b778aa8df7e92b",
+    "sourceTree": "454d72fabfb427ab2f4524044df85bc3e1c70fe109e464624b94a7267ff12aee",
     "packageLock": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
     "files": {
-      "package.json": "a8c0728fb86e636e8b4c9afc5d06142dec229bde0ebae238b5eea7e94648c705",
+      "package.json": "c2ca5fb68164a27abf5fdd53766c419c19f12b7e216efe94275ea186f19cb9fe",
       "package-lock.json": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/example.json": "dd6f902c2fe9a676daa00f5f2b1068c0a75dc6a99a58ef29d933877b2194665e",
       "scripts/generate-manifest.mjs": "3b79b5ae8cb332e4f50725d171cfad15ff21ab9ed76897a5b4258d63eaa33f4f",
       "src/classify.ts": "0a52f29cf6494d12799176990c06ac07b94f5bc797201ceaa801b03718d58f16",
       "src/commitmsg.ts": "e1a8f58c0bcb49a4a4c44613ae1fc4ca20b65c5f34b726d4d5d8f5442de2cc1a",
-      "src/constants.ts": "b810676a0b911397138c3395bf8a944c6f4cc71a2fbd28a9fe5dc0b65e97f464",
+      "src/constants.ts": "5a029e18a1209e4cc3f23ba1ad7adeafb6f873fe853844c1b2979a874568b69d",
       "src/contributor.ts": "66f4546e186d2da99c0cfd8e817a6a5cf8f7516c1ad3bbacdf8dfea187a9b70a",
       "src/evidence.ts": "ff92da93311010dd2ff23c836da7204e7d163cc558e30b718a5842827bad620b",
       "src/flow.ts": "d1b223c24e756aac04123b99f6572416ba9519c395b826d20bec7724020fc4a8",
@@ -97,7 +97,7 @@
       "src/kit/post.ts": "b4761adb82fbbf927157b64806e53fcf9eebf18006ee532adcae16301fc6edd1",
       "src/kit/principles.ts": "0edbbcc0008172d378364587e5091190f2498a490ab525552aa20b5a10475969",
       "src/kit/prkind.ts": "87d3e4d2d16db3f00f76e64ad0133ad1e518739bd2cd841e163fbbacbcefd3c1",
-      "src/kit/profile.ts": "bbaf68d46b1bbcfc2080fcb4fee8c85ce821fd6bf44ee3cc28322fcedf0c3d98",
+      "src/kit/profile.ts": "1090fb45605c98f19f376900d7dc647fbbc79cb8623999957efa33c90185217c",
       "src/kit/projectreview.ts": "995bfa98a806d7a80cc1b7e92430ac695b757eca8420e3aa6904c85fb33ae250",
       "src/kit/prompts.ts": "201ee05bd584d5a33e366dfbb7b260978995df498f8cc79f28fe6e3e6b8cc87c",
       "src/kit/queries.ts": "a2461667ff41d31774ef8f161594b2371478a1409b601e9ab908b818cdbf9313",

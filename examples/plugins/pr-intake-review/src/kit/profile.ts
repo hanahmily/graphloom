@@ -358,6 +358,12 @@ export interface CommentsConfig {
    * link it in the posted review. Off when absent. `pr-review` accepts it unread.
    */
   reportPages?: ReportPagesConfig;
+  /**
+   * `pr-review`'s per-aspect posting floor (`comments.floor`, design-pr-review-graph §9.4): a finding is posted on the pull request only
+   * when its severity is at or above the floor of its aspect (P0 is the highest; an aspect that names none has the floor P2, so nothing is
+   * held back). Below-floor findings are verified as always and stay in the report; the review says how many. `pr-intake-review` accepts it unread.
+   */
+  floor?: Partial<Record<"correctness" | "maintainability" | "security", "P0" | "P1" | "P2">>;
 }
 
 /** Where a review's HTML report is published: a repository whose branch is served by GitHub Pages. */
@@ -388,6 +394,20 @@ export function checkReportPages(raw: unknown): ReportPagesConfig | undefined {
 /** The `comments` keys only `pr-review` reads, which the intake review accepts unread. */
 const REVIEW_COMMENT_KEYS: readonly string[] = ["minSeverity", "nits", "maxComments", "suggestions"];
 const MAX_FOOTER_CHARS = 1_000;
+const FLOOR_ASPECTS: readonly string[] = ["correctness", "maintainability", "security"];
+const FLOOR_SEVERITIES: readonly string[] = ["P0", "P1", "P2"];
+
+/** `comments.floor` as the profile states it, or a thrown problem. */
+function checkFloor(raw: unknown): CommentsConfig["floor"] {
+  if (raw === undefined) return undefined;
+  need(isObject(raw), 'comments.floor must be an object such as { "maintainability": "P1" }');
+  const f = raw as Record<string, unknown>;
+  for (const [aspect, severity] of Object.entries(f)) {
+    need(FLOOR_ASPECTS.includes(aspect), `comments.floor.${aspect} is not an aspect; the aspects are ${FLOOR_ASPECTS.join(", ")}`);
+    need(typeof severity === "string" && FLOOR_SEVERITIES.includes(severity), `comments.floor.${aspect} must be P0, P1 or P2 (P2 is the default: nothing is held back)`);
+  }
+  return f as CommentsConfig["floor"];
+}
 /** The top-level keys only `pr-review` reads, which the intake review accepts unread. */
 const REVIEW_ONLY_KEYS: readonly string[] = ["review", "rules", "checks"];
 /** What both graphs say of `rounds`, which neither reads after the split (design-pr-review-split §7.2, §8). */
@@ -400,7 +420,8 @@ function checkComments(raw: unknown, graph: ProfileGraph): CommentsConfig {
   need(isObject(raw), "comments must be an object");
   const c = raw as Record<string, unknown>;
   need(c.questions === undefined, "comments.questions is not a field: there is no draft, and round 1's open items are always posted");
-  onlyKeys(c, "comments", ["footer", "designPassedNote", "reportPages", ...REVIEW_COMMENT_KEYS]);
+  onlyKeys(c, "comments", ["footer", "designPassedNote", "reportPages", "floor", ...REVIEW_COMMENT_KEYS]);
+  checkFloor(c.floor);
   need(c.designPassedNote === undefined || typeof c.designPassedNote === "boolean", "comments.designPassedNote must be true or false");
   need(c.footer === undefined || (isString(c.footer) && (c.footer as string).length <= MAX_FOOTER_CHARS && !(c.footer as string).includes("<!--")), `comments.footer must be text of at most ${MAX_FOOTER_CHARS} characters, with no HTML comment`);
   const reportPages = checkReportPages(c.reportPages);
@@ -417,11 +438,12 @@ function checkReviewComments(raw: unknown): CommentsConfig {
   const c = raw as Record<string, unknown>;
   need(c.questions === undefined, "comments.questions is not a field: no Q&A item is drafted (the intake review, pr-intake-review, posts round 1's items)");
   for (const key of REVIEW_COMMENT_KEYS) need(c[key] === undefined, `comments.${key} is not supported in this version of pr-review`);
-  onlyKeys(c, "comments", ["footer", "designPassedNote", "reportPages"]);
+  onlyKeys(c, "comments", ["footer", "designPassedNote", "reportPages", "floor"]);
+  const floor = checkFloor(c.floor);
   // `reportPages` is the intake review's: checked so a typo is caught, then left unread.
   checkReportPages(c.reportPages);
   need(c.footer === undefined || (isString(c.footer) && (c.footer as string).length <= MAX_FOOTER_CHARS && !(c.footer as string).includes("<!--")), `comments.footer must be text of at most ${MAX_FOOTER_CHARS} characters, with no HTML comment`);
-  return { designPassedNote: false, ...(c.footer !== undefined ? { footer: c.footer as string } : {}) };
+  return { designPassedNote: false, ...(c.footer !== undefined ? { footer: c.footer as string } : {}), ...(floor !== undefined ? { floor } : {}) };
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);

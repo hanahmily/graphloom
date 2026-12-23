@@ -91,11 +91,11 @@ export interface DraftedFinding {
 }
 
 /** Every finding of the draft as the ledger records it, in id order: confirmed and disputed ones drafted, dismissed ones withdrawn. */
-export function draftedFindings(draft: Pick<Draft, "head" | "comments" | "judgment" | "review">, files: readonly PullFile[]): DraftedFinding[] {
+export function draftedFindings(draft: Pick<Draft, "head" | "comments" | "judgment" | "review"> & { held?: Draft["held"] }, files: readonly PullFile[]): DraftedFinding[] {
   const { meta, closed } = draftLedgerMeta(draft, files);
-  const entries = new Map([...draft.comments, ...draft.judgment].map((e) => [e.id, e] as const));
+  const entries = new Map([...draft.comments, ...(draft.held ?? []), ...draft.judgment].map((e) => [e.id, e] as const));
   const inComments = new Set(draft.comments.flatMap((e) => [e.id, ...(e.linked ?? [])]));
-  const linkedTo = new Map([...draft.comments, ...draft.judgment].flatMap((e) => (e.linked ?? []).map((id) => [id, e.id] as const)));
+  const linkedTo = new Map([...draft.comments, ...(draft.held ?? []), ...draft.judgment].flatMap((e) => (e.linked ?? []).map((id) => [id, e.id] as const)));
   const out: DraftedFinding[] = [];
   for (const f of draft.review.findings) {
     if (f.state === "dismissed") {

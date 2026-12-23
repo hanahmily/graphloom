@@ -944,6 +944,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
 | 0.8.4 (built) | The stage label `gl:review-ready` is renamed `gl:code-review` (executor-github 0.11.1), parallel to `gl:design-review`: the stage whose graph runs next. Nothing had written the old label yet (Route is still dry-run) |
+| 0.10.1 (built) | Review kit change only (`comments.floor` parsing); behavior unchanged |
 | 0.10.0 (built) | The `update → approve` edge (§13.7): after an update that made a new head, the same run waits (at most `APPROVE_RUNS_WAIT_MS`, 120 s) for the head's workflow runs and approves them under the trust policy, bound to the new head; executor-github 0.13.0 adds `waitMs`/`pollMs` to `list-workflow-runs` and the runner config's GitHub package may ask 180 s per job. Topology change: a run in flight on 0.9.x keeps its topology |
 | 0.9.2 (built) | Review kit change only (`stageLabels.consume`, the shared review loop hook); behavior unchanged. Route stays dry run for the review stages: reviews are maintainer-triggered ([triage loop update 2026-12-22](design-pr-triage-loop.md)) |
 | 0.9.1 (built) | Review kit change only (the concise report's visible budget); behavior unchanged |

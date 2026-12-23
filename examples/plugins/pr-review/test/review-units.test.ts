@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { effectiveRules, ruleFileText, ruleGroups, shippedRules } from "../src/kit/aspects.js";
 import { anchored, clusters, composeDraft, draftMarkdown, scrub, type DraftInput } from "../src/draft.js";
+import { planReview } from "../src/publish.js";
 import { chooseScope } from "../src/reviewscope.js";
 import { keptSuggestion, parsePass, parseVerification, type AspectRecord, type Finding } from "../src/review.js";
 import { proofOf } from "../src/proof.js";
@@ -153,6 +154,37 @@ describe("the draft", () => {
     expect(d.judgment.map((e) => [e.id, e.reason])).toEqual([["F2", "unproven: no test"], ["F3", "disputed: the verifier could not decide"]]);
     expect(d.judgment[0]!.severity).toBe("P2");
     expect(d.recommended).toBe("comment");
+  });
+
+  it("holds a finding below its aspect's posting floor in the report: verified as always, never a comment, never counted open (comments.floor)", () => {
+    const nb = finding({ id: "F1", severity: "P2", kind: "non-behavioral", aspect: "maintainability", raisedBy: "maintainability" });
+    const cr = finding({ id: "F2", severity: "P2", kind: "non-behavioral", aspect: "correctness", raisedBy: "correctness", startLine: 5, endLine: 6 });
+    const floor = { maintainability: "P1" as const };
+    const d = composeDraft(input([record("correctness", [cr]), record("maintainability", [nb])], { floor }));
+    // Correctness keeps the default floor (P2); maintainability's P2 is held back.
+    expect(d.comments.map((e) => e.id)).toEqual(["F2"]);
+    expect(d.held?.map((e) => [e.id, e.severity])).toEqual([["F1", "P2"]]);
+    expect(d.summary).toContain("1 further finding (below the posting floor) is in the report, not posted.");
+    // The report still shows it, at its final priority.
+    expect(d.review.findings.find((f) => f.id === "F1")).toMatchObject({ state: "confirmed", severity: "P2" });
+    expect(draftMarkdown(d)).toContain("## Below the posting floor");
+    // Held findings alone open nothing: the recommendation is approve (posted as a clean `Review passed`), and without a floor nothing is held.
+    const only = composeDraft(input([record("correctness", []), record("maintainability", [nb])], { floor }));
+    expect(only.comments).toEqual([]);
+    expect(only.recommended).toBe("approve");
+    const plan = planReview({ pull: { owner: "o", repo: "r", number: 7 }, head: "a".repeat(40), nonce: "n", draft: only, round1: null });
+    expect(plan.verdict).toBe("passed");
+    expect(plan.firstLine).toMatch(/^Review passed/);
+    expect(plan.comments).toEqual([]);
+    expect(plan.body).toContain("1 further finding (below the posting floor) is in the report, not posted.");
+    expect(plan.body).not.toContain(nb.content.slice(0, 20));
+    const none = composeDraft(input([record("correctness", []), record("maintainability", [nb])]));
+    expect(none.held).toBeUndefined();
+    expect(none.comments.map((e) => e.id)).toEqual(["F1"]);
+    // A finding that two aspects raised is posted when any of them would post it.
+    const both = finding({ id: "F3", severity: "P2", kind: "non-behavioral", aspect: "maintainability", raisedBy: "maintainability", startLine: 2, endLine: 4 });
+    const alsoC = finding({ id: "F4", severity: "P2", kind: "non-behavioral", aspect: "correctness", raisedBy: "correctness", startLine: 3, endLine: 5 });
+    expect(composeDraft(input([record("correctness", [alsoC]), record("maintainability", [both])], { floor })).comments).toHaveLength(1);
   });
 
   it("recommends approve when nothing is open and drafts it as comment", () => {
