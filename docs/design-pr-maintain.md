@@ -797,7 +797,9 @@ when any of these holds:
   and commit; a push after it, a later request for changes, or someone else's approval does
   not count), or it carries `gl:review-passed`. A documents-only pull request is listed for
   that too, so an approved design document is brought up to date like any other (it never
-  gets other branch work). It is not listed
+  gets other branch work), and under `update.scope: "all"` when simply behind; with that
+  update due it is listed under the branch-work key `…@<head12>-<base12>`, not routing's
+  `-route-docs` (0.12.1). It is not listed
   for being behind alone: under strict status checks every merge puts every open
   pull request behind, and updating all of them would rewrite contributors' branches
   and rerun their CI after every merge;
@@ -1029,6 +1031,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
 | 0.8.4 (built) | The stage label `gl:review-ready` is renamed `gl:code-review` (executor-github 0.11.1), parallel to `gl:design-review`: the stage whose graph runs next. Nothing had written the old label yet (Route is still dry-run) |
+| 0.12.1 (built) | The contributor loop lists a behind documents-only pull request whose update is due (`update.scope: "all"`, or approved) under the branch-work key `…@<head12>-<base12>`, not routing's `-route-docs`, which never names the base: once one routing run succeeded for the head, every later tick skipped it as already succeeded and it was never brought up to date (found on apache/skywalking-banyandb #1524, #1563, #1566) |
 | 0.12.0 (built) | `update.scope: "all"` (§13.4): every behind pull request is kept current, approved or not; the `update → integrate` edge (a changelog-only conflict GitHub's update reports on its 422) and the `push → approve` edge (a pushed changelog merge goes on to Approve); CI is approved after an update or push, and at all under `scope: "all"`, only where the maintainer's approval is in force (the latest decision of `loop.author` is an approval on any commit). The hub's loop engine gains `retick` (loop design §6.2) so a `merged` run brings the next tick forward. Topology change: a run in flight on 0.11.x keeps its topology |
 | 0.11.0 (built) | Describe's title rule (§13.3): a conventional-commit title prefix sets the kind label after a present label and the closing issue's, before the classifier; optional `routing.titleTypes` |
 | 0.10.1 (built) | Review kit change only (`comments.floor` parsing); behavior unchanged |
@@ -1356,7 +1359,9 @@ mode are in the key, so a head that was waiting and then settled is a new subjec
 run's success never stands for the real routing (the lesson of #1541's merge key). A
 pull request with CI still pending is skipped with the reason "ready to route, waiting for
 CI". The hook does not list one the maintainer approved, one with another stage label, a
-conflicting or behind one, or one with runs awaiting approval. If the rollup says settled and
+conflicting or behind one, or one with runs awaiting approval; a documents-only one is listed
+for routing even when behind or awaiting approval, unless an update is due (§13.6), since the
+route key never names the base and one routing run would stand for every later update (0.12.1). If the rollup says settled and
 Route's own reading says pending, the run ends `route-waiting` and the key is consumed until
 the state changes.
 
