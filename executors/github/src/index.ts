@@ -8,6 +8,7 @@ export {
   githubExecutorPackage,
   githubRehearsalModule,
   GITHUB_GIT_URL_ENV,
+  GITHUB_MAX_JOB_TIMEOUT_MS,
   GITHUB_MERGE_CREDENTIAL,
   GITHUB_MERGE_EXECUTOR_IDS,
   githubMergeBinding,

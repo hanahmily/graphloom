@@ -6,7 +6,7 @@
  * stands; Describe sets its labels and milestone from deterministic sources (the contributor loop; a pass-through in the
  * author loop); Integrate carries its change onto the base branch's head and has what conflicts resolved as its
  * implementer would; Check runs the issue-fix profile's checks again there; Push force-pushes the result with a lease.
- * In the contributor loop (`holds: "label"`, §13) Update has GitHub bring a behind branch up to date, Approve approves
+ * In the contributor loop (`holds: "label"`, §13) Update has GitHub bring a behind branch up to date (and goes on to Approve with the new head), Approve approves
  * runs awaiting approval under the trust policy (§13.7), and Hold labels what the graph cannot do `gl:needs-maintainer` with a comment, so the loop
  * goes on. It never merges. The author loop stops for the operator only on a conflict it cannot resolve, a failing
  * check, or a push it may not make.
@@ -74,7 +74,7 @@ import {
   UPDATE_PULL_BRANCH,
   UPDATE_STAGE,
 } from "./constants.js";
-import { approving, describing, holding, updating, type ClassifyRequest, type HoldReason, type NextJob } from "./contributor.js";
+import { approving, describing, holding, updatedPull, updating, type ClassifyRequest, type HoldReason, type NextJob } from "./contributor.js";
 import { clip, describedBody, observedFile, short, type PullSnapshot } from "./evidence.js";
 import { checking, headFetch, headName, inspection, integration, pushHold, pushing, type Carry, type CheckJob } from "./flow.js";
 import { loopCandidates } from "./loop.js";
@@ -127,12 +127,12 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_UPDATED,
-      statement: "GitHub brought the pull request's branch up to date with its base (graphloom.github/update-pull-branch on the push grant, with the head Inspect read as the expected head), or found it moved on, or the update may not be made (a fork that does not allow maintainers' edits, no push grant, a conflict, a refusal) and the pull request goes to Hold.",
+      statement: "GitHub brought the pull request's branch up to date with its base (graphloom.github/update-pull-branch on the push grant, with the head Inspect read as the expected head), or found it moved on, or the update may not be made (a fork that does not allow maintainers' edits, no push grant, a conflict, a refusal) and the pull request goes to Hold. An update that made a new head goes on to Approve with it (docs/design-pr-maintain.md §13.7).",
       evidenceSchema: "github-write-v1",
     },
     {
       id: REQUIREMENT_APPROVED,
-      statement: "The head's workflow runs were read at Approve time: with none of this head awaiting approval there is nothing to approve. Runs awaiting approval were approved, each bound to the inspected head, only when every condition of the trust policy held: the profile's ci.autoApprove; every waiting run a pull_request run; every waiting run's workflow listed in ci.trustedWorkflows and, read from the base branch with the reusable workflows of this repository it calls, running every job on a literal GitHub-hosted runner label; no changed file under .github/, a protected path, a local action those workflows use or a file their scripts name; and the pull request still open at the inspected head (else superseded). Otherwise the first condition that failed, or a refused approval, goes to Hold, named.",
+      statement: "The head's workflow runs (after an update, the new head the update made, waiting up to 120 s for its first run to appear: none within the wait ends the run as the update did) were read at Approve time: with none of this head awaiting approval there is nothing to approve. Runs awaiting approval were approved, each bound to the inspected head, only when every condition of the trust policy held: the profile's ci.autoApprove; every waiting run a pull_request run; every waiting run's workflow listed in ci.trustedWorkflows and, read from the base branch with the reusable workflows of this repository it calls, running every job on a literal GitHub-hosted runner label; no changed file under .github/, a protected path, a local action those workflows use or a file their scripts name; and the pull request still open at the inspected head (else superseded). Otherwise the first condition that failed, or a refused approval, goes to Hold, named.",
       evidenceSchema: "github-write-v1",
     },
     {
@@ -191,11 +191,13 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { from: INTEGRATE_STAGE, to: HOLD_STAGE },
       { from: CHECK_STAGE, to: HOLD_STAGE },
       { from: PUSH_STAGE, to: HOLD_STAGE },
+      { from: UPDATE_STAGE, to: APPROVE_STAGE },
       { from: UPDATE_STAGE, to: HOLD_STAGE },
       { from: APPROVE_STAGE, to: HOLD_STAGE },
     ],
     start: INSPECT_STAGE,
-    // Inspect ends a run with nothing to do; Describe a documents-only one; Push, Update and Approve one whose work is done; Hold one held for the maintainer.
+    // Inspect ends a run with nothing to do; Describe a documents-only one; Push, Update and Approve one whose work is done
+    // (Update when no new head is known or the pull request moved on; otherwise it goes on to Approve); Hold one held for the maintainer.
     terminal: [INSPECT_STAGE, DESCRIBE_STAGE, PUSH_STAGE, UPDATE_STAGE, APPROVE_STAGE, MERGE_STAGE, ROUTE_STAGE, HOLD_STAGE],
     requirements,
     defaultValidators: [
@@ -575,7 +577,7 @@ function push(ctx: Context, pull: PullSnapshot): GraphDecision {
 function sendJob(view: RunView, job: NextJob): GraphDecision {
   return send(
     view,
-    { stageId: job.stageId, kind: "command", purpose: "diagnostic", readOnly: job.effect === "read", effect: job.effect, instruction: job.summary.charAt(0).toUpperCase() + job.summary.slice(1), executor: { id: job.executorId, version: "1" }, input: job.input, ...(job.onFailure !== undefined ? { onFailure: job.onFailure } : {}) },
+    { stageId: job.stageId, kind: "command", purpose: "diagnostic", readOnly: job.effect === "read", effect: job.effect, instruction: job.summary.charAt(0).toUpperCase() + job.summary.slice(1), executor: { id: job.executorId, version: "1" }, input: job.input, ...(job.onFailure !== undefined ? { onFailure: job.onFailure } : {}), ...(job.timeoutMs !== undefined ? { timeoutMs: job.timeoutMs } : {}) },
     job.summary,
   );
 }
@@ -630,6 +632,10 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
         if (state.kind === "failed") return stop({ reason: "update outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the head first, so an update that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: the branch update's outcome is unknown");
         return validate({ stageId: UPDATE_STAGE }, `validate Update: ${state.reason}`);
       }
+      if (state.kind === "done" && state.outcome === "updated" && state.newHead !== undefined) {
+        // GitHub made a new head: Approve goes on with it in this run (§13.7), so the new head's runs do not wait for another tick.
+        return approve(ctx, { ...pull, headSha: state.newHead }, (summary) => told(`${state.reason}. ${summary}`), staleUnless, true, state.refs);
+      }
       if (state.kind === "done") return complete(state.outcome === "updated" ? OUTCOME.updated : OUTCOME.superseded, told(state.reason), state.refs);
       if (state.kind === "hold") return hold(ctx, pull, state.hold, told);
       return supervise({ reason: "Update is accepted, but its evidence no longer reads back" }, "escalate an Update that does not read back");
@@ -663,22 +669,30 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
       if (state.kind === "done") return complete(state.outcome === "merged" ? OUTCOME.merged : state.outcome === "merge-ready" ? OUTCOME.mergeReady : state.outcome === "merge-dry-run" ? OUTCOME.mergeDryRun : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.mergeWaiting, told(state.reason), state.refs);
       return supervise({ reason: "Merge is accepted, but its evidence no longer reads back" }, "escalate a Merge that does not read back");
     }
-    case "approve": {
-      // The trust policy (docs/design-pr-maintain.md §13.7): approve the head's waiting runs only when every condition
-      // holds; the first that fails holds the pull request, named.
-      const state = approving(view.evidence, pull, profile, staleUnless(APPROVE_STAGE), executorGranted(view, APPROVE_WORKFLOW_RUN.id) !== false);
-      if (!accepted(view, APPROVE_STAGE)) {
-        if (state.kind === "job") return sendJob(view, state.job);
-        if (state.kind === "failed") return stop({ reason: "approval outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the run first, so an approval that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: an approval's outcome is unknown");
-        return validate({ stageId: APPROVE_STAGE }, `validate Approve: ${state.reason}`);
-      }
-      // Nothing waits for approval: the pull request is prepared, so it goes on to Route (§15) when routing is on.
-      if (state.kind === "done" && state.outcome === "nothing-to-approve" && profile.maintain.route?.enabled === true) return route(ctx, pull, false, told, staleUnless(ROUTE_STAGE));
-      if (state.kind === "done") return complete(state.outcome === "approved" ? OUTCOME.approved : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.nothingToApprove, told(state.reason), state.refs);
-      if (state.kind === "hold") return hold(ctx, pull, state.hold, told);
-      return supervise({ reason: "Approve is accepted, but its evidence no longer reads back" }, "escalate an Approve that does not read back");
-    }
+    case "approve":
+      return approve(ctx, pull, told, staleUnless, false);
   }
+}
+
+/**
+ * Approve (docs/design-pr-maintain.md §13.7): approve the head's waiting runs only when every condition of the trust
+ * policy holds; the first that fails holds the pull request, named. `afterUpdate`: the head is the one Update just made,
+ * its runs are waited for, and a run with none of them waiting ends as the update did (no Route).
+ */
+function approve(ctx: Context, pull: PullSnapshot, told: (summary: string) => string, staleUnless: (stageId: string) => (record: EvidenceRecord) => boolean, afterUpdate: boolean, before: string[] = []): GraphDecision {
+  const { view, profile } = ctx;
+  const state = approving(view.evidence, pull, profile, staleUnless(APPROVE_STAGE), executorGranted(view, APPROVE_WORKFLOW_RUN.id) !== false, afterUpdate);
+  if (!accepted(view, APPROVE_STAGE)) {
+    if (state.kind === "job") return sendJob(view, state.job);
+    if (state.kind === "failed") return stop({ reason: "approval outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the run first, so an approval that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: an approval's outcome is unknown");
+    return validate({ stageId: APPROVE_STAGE }, `validate Approve: ${state.reason}`);
+  }
+  // Nothing waits for approval: the pull request is prepared, so it goes on to Route (§15) when routing is on.
+  if (!afterUpdate && state.kind === "done" && state.outcome === "nothing-to-approve" && profile.maintain.route?.enabled === true) return route(ctx, pull, false, told, staleUnless(ROUTE_STAGE));
+  if (state.kind === "done" && state.outcome === "no-runs") return complete(OUTCOME.updated, told(state.reason), [...before, ...state.refs]);
+  if (state.kind === "done") return complete(state.outcome === "approved" ? OUTCOME.approved : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.nothingToApprove, told(state.reason), [...before, ...state.refs]);
+  if (state.kind === "hold") return hold(ctx, pull, state.hold, told);
+  return supervise({ reason: "Approve is accepted, but its evidence no longer reads back" }, "escalate an Approve that does not read back");
 }
 
 /**

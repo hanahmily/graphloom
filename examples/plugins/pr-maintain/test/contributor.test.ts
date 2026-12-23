@@ -3,7 +3,7 @@
 
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
-import { approving, describing, holding, holdMarker, parseMaintainProfile, updating } from "../src/index.js";
+import { approving, describing, holding, holdMarker, parseMaintainProfile, updatedPull, updating } from "../src/index.js";
 import type { PullSnapshot } from "../src/evidence.js";
 import { CLASSIFY_CONTRACT } from "../src/classify.js";
 import { fixProfile, profileSet } from "./fixture.js";
@@ -256,7 +256,13 @@ describe("Update, Approve and Hold", () => {
     const rebase = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, update: { method: "rebase" } }));
     expect(updating([], due, rebase, undefined, true)).toMatchObject({ job: { input: { method: "rebase" } } });
     const result = (outcome: string, failure?: string) => job("graphloom.github/update-pull-branch", "update", { operation: "update-pull-branch", outcome, newHead: "b".repeat(40) }, failure);
-    expect(updating(result("updated"), due, profile)).toMatchObject({ kind: "done", outcome: "updated" });
+    expect(updating(result("updated"), due, profile)).toMatchObject({ kind: "done", outcome: "updated", newHead: "b".repeat(40) });
+    // Only an update that made a head GitHub reported goes on to Approve: not "requested" (no head seen), "reconciled" (nothing updated).
+    expect(updating(result("requested"), due, profile)).not.toHaveProperty("newHead");
+    expect(updating(result("reconciled"), due, profile)).not.toHaveProperty("newHead");
+    expect(updatedPull(result("updated"), due, profile)).toMatchObject({ headSha: "b".repeat(40), number: 7 });
+    expect(updatedPull(result("requested"), due, profile)).toBeUndefined();
+    expect(updatedPull(result("superseded"), due, profile)).toBeUndefined();
     expect(updating(result("requested"), due, profile)).toMatchObject({ kind: "done", outcome: "updated", reason: expect.stringContaining("not seen yet") });
     expect(updating(result("superseded"), due, profile)).toMatchObject({ kind: "done", outcome: "superseded" });
     expect(updating(result("conflict"), due, profile)).toMatchObject({ kind: "hold", hold: { id: "update-conflict" } });

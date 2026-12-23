@@ -18,7 +18,7 @@ import {
   piHarnessModule,
 } from "@graphloom/executor-coding-agent";
 import { commandBinding, commandExecutorPackage, type CommandBindingOptions } from "@graphloom/executor-command";
-import { githubBinding, githubExecutorPackage, githubMergeBinding, githubMergeExecutorPackage, githubReportBinding, githubReportExecutorPackage, githubPushBinding, githubPushExecutorPackage } from "@graphloom/executor-github";
+import { GITHUB_MAX_JOB_TIMEOUT_MS, githubBinding, githubExecutorPackage, githubMergeBinding, githubMergeExecutorPackage, githubReportBinding, githubReportExecutorPackage, githubPushBinding, githubPushExecutorPackage } from "@graphloom/executor-github";
 import { HUB_MAINTENANCE_READ_EXECUTOR_IDS, HUB_MAINTENANCE_WRITE_EXECUTOR_IDS, hubMaintenanceBinding, hubMaintenanceExecutorPackage } from "@graphloom/executor-hub-maintenance";
 import { enabledHarnesses, withoutLauncher, WRITING_HARNESSES, type HarnessName, type RunnerConfig } from "./runner-config.js";
 import { appliedToolchainDirs } from "./toolchains.js";
@@ -142,6 +142,7 @@ export function createCliRunner(
           ? { ...githubExecutorPackage, entryModule: githubModule, isolation: "unrestricted" as const }
           : githubExecutorPackage,
         ...githubBinding({
+          maxTimeoutMs: GITHUB_MAX_JOB_TIMEOUT_MS,
           ...(token !== undefined && token !== "" ? { token } : {}),
           ...(allowWrites ? { allowWrites: true } : {}),
           ...(config.github.baseUrl !== undefined ? { baseUrl: config.github.baseUrl } : {}),

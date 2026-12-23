@@ -96,7 +96,10 @@ describe("the profile", () => {
     const d = createGraph().describe(fixProfile());
     expect(d.stages.map((s) => s.id)).toEqual(["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "route", "hold"]);
     expect(d.terminal).toEqual(["inspect", "describe", "push", "update", "approve", "merge", "route", "hold"]);
-    expect(d.edges).toHaveLength(16);
+    expect(d.edges).toHaveLength(17);
+    // 0.10.0: an update that made a new head goes on to Approve in the same run (docs/design-pr-maintain.md §13.2); every other edge stays.
+    expect(d.edges).toContainEqual({ from: "update", to: "approve" });
+    expect(d.edges).toContainEqual({ from: "update", to: "hold" });
     const contributor = createGraph().describe(profileSet({ holds: "label", loop: { author: "maintainer" } }));
     expect({ stages: contributor.stages, edges: contributor.edges, terminal: contributor.terminal, start: contributor.start }).toEqual({ stages: d.stages, edges: d.edges, terminal: d.terminal, start: d.start });
     expect(d.environment?.checks?.map((c) => c.id)).toEqual(["git"]);

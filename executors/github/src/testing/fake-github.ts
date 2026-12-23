@@ -86,6 +86,14 @@ export interface FakePull {
   /** Reads of the pull request that still show the old head after an accepted update; 0 when absent. */
   updateDelayReads?: number;
   /**
+   * Workflow runs GitHub starts for the head an accepted update makes (their `headSha` is that head): each is listed by
+   * `GET .../actions/runs?head_sha=` only after `updateRunsDelayReads` such listings (0 when absent) have found none.
+   */
+  updateRuns?: Omit<FakeWorkflowRun, "headSha">[];
+  updateRunsDelayReads?: number;
+  /** The author pushes again just as those runs start: the pull request's head moves on from the update's head. */
+  updateRunsThenPush?: boolean;
+  /**
    * How `PUT .../merge` answers: `merge` (the default) squash-merges (200, sets `merged`, records the request in
    * `FakeGitHub.merges`); `notmergeable` is a 405; `moved` a 409 (the head moved after the read); `forbidden` a 403.
    */
@@ -304,6 +312,7 @@ export async function startFakeGitHub(
 ): Promise<FakeGitHub> {
   const branchCommits = [...(seed.branchCommits ?? [])];
   const workflowRuns = [...(seed.workflowRuns ?? [])];
+  const pendingRuns: Array<{ head: string; runs: FakeWorkflowRun[]; reads: number; pull: FakePull }> = [];
   const repositories = [...(seed.repositories ?? [])];
   const issues = [...(seed.issues ?? [])];
   const pulls = [...(seed.pulls ?? [])];
@@ -469,6 +478,7 @@ export async function startFakeGitHub(
     const head = createHash("sha1").update(`update ${old} ${pull.base}`).digest("hex");
     ancestors.set(head, new Set([old, ...(ancestors.get(old) ?? [])]));
     const delay = pull.updateDelayReads ?? 0;
+    if (pull.updateRuns !== undefined) pendingRuns.push({ head, runs: pull.updateRuns.map((r) => ({ ...r, headSha: head })), reads: pull.updateRunsDelayReads ?? 0, pull });
     if (delay > 0) pendingUpdates.set(pull.number, { head, reads: delay });
     else { pull.headSha = head; pull.behindBy = 0; }
     pull.updatedAt = touch();
@@ -851,6 +861,11 @@ export async function startFakeGitHub(
       });
       if (sub === undefined && method === "GET") {
         const head = url.searchParams.get("head_sha");
+        for (const started of pendingRuns.filter((p) => p.head === head && p.runs.length > 0)) {
+          if (started.reads > 0) { started.reads -= 1; continue; }
+          workflowRuns.push(...started.runs.splice(0));
+          if (started.pull.updateRunsThenPush === true) started.pull.headSha = createHash("sha1").update(`pushed again ${started.head}`).digest("hex");
+        }
         const matching = workflowRuns.filter((r) => head === null || r.headSha === head);
         paginate(res, url, matching.map(rawRun), (slice) => ({ total_count: matching.length, workflow_runs: slice }));
         return;
