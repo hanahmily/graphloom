@@ -217,6 +217,19 @@ describe("the contributor loop's selection (holds: label)", () => {
     expect(keys.some((k) => k.includes("#5@"))).toBe(false);
   });
 
+  it("a behind documents-only pull request under update.scope \"all\" is listed for its update under the head-and-base key, not routed (found on apache/skywalking-banyandb #1524); one not behind is still routed", () => {
+    const set = profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug", "documentation"] }, documents: ["docs/design/**"], route: { enabled: true }, update: { scope: "all" } });
+    const docs = { ...ok, labels: ["documentation"], files: ["docs/design/x.md"], fileTotal: 1, fileRenames: 0 };
+    const reply = loopCandidates(round1(set, [
+      pull(1, { ...docs, mergeState: "behind" }),
+      pull(2, { ...docs, mergeState: "blocked" }),
+    ])) as { candidates: { key: string }[] };
+    expect(reply.candidates.map((c) => c.key)).toEqual([key(1, "b"), `${key(2)}-route-docs-live`]);
+    // A moved base lists the behind one again.
+    const moved = loopCandidates(round1(set, [pull(1, { ...docs, mergeState: "behind", baseSha: sha("c") })])) as { candidates: { key: string }[] };
+    expect(moved.candidates.map((c) => c.key)).toEqual([key(1, "c")]);
+  });
+
   it("lists a prepared pull request for routing once its CI has settled, under a subject that names the CI state and the mode; one with CI pending waits with the reason", () => {
     const set = (route: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, documents: ["docs/design/**"], route });
     const ready = { ...ok, mergeState: "blocked" };

@@ -158,8 +158,8 @@ function select(profile: Profile, items: PullState[]): LoopCandidatesReply {
  * holds: it conflicts with its base; it is behind and about to merge (`gl:review-passed`, or approved by the maintainer; behind
  * alone is not enough, since every merge puts every open pull request behind) or, with `update.scope: "all"`, simply behind; its
  * runs await approval (with `update.scope: "all"`, only where the maintainer's approval is in force); it lacks a kind label of the
- * profile's `routing` or a milestone. A documents-only one (every listed file matches `documents`) is listed only for
- * Describe's work, since it never gets branch work.
+ * profile's `routing` or a milestone. A documents-only one (every listed file matches `documents`) gets no branch work but
+ * being brought up to date when behind (approved, or under `update.scope: "all"`); then it is not listed for routing.
  *
  * Subject keys: Describe or Approve work only is `…@<head12>`, looked at once per head; branch work due is
  * `…@<head12>-<base12>`, so a moved base lists it again.
@@ -213,8 +213,10 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
       ...(lacksMilestone ? ["no milestone"] : []),
     ];
     // Routing (§15): a prepared pull request with no stage label (or one waiting on its author) whose CI has settled.
+    // A documents-only one with branch work due (behind, under `update.scope: "all"`) is not routed: the route key never names the
+    // base, so one routing run would stand for every later update; it is listed under the branch-work key instead.
     const stages = labels.filter((l) => (STAGE_LABELS as readonly string[]).includes(l));
-    const routeWork = m.route?.enabled === true && !conflicting && !approved && (documentsOnly || (p.mergeState !== "behind" && !p.awaitingApproval)) && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR)) && (documentsOnly || !lacksKind);
+    const routeWork = m.route?.enabled === true && !conflicting && !approved && (documentsOnly ? !branchWork : (p.mergeState !== "behind" && !p.awaitingApproval)) && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR)) && (documentsOnly || !lacksKind);
     const routeCi = documentsOnly ? "docs" : p.ciState === "success" ? "ok" : p.ciState === "failure" || p.ciState === "error" ? "red" : undefined;
     const routeReady = routeWork && routeCi !== undefined;
     if (routeReady) reasons.push(documentsOnly ? "documents-only, ready to route to the maintainer" : `CI is ${routeCi === "ok" ? "green" : "red"}: ready to route`);
