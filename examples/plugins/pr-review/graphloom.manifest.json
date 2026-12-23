@@ -1,6 +1,6 @@
 {
   "graphId": "pr-review",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "sdkProtocol": 1,
   "taskConfig": "required",
   "loop": {
@@ -22,13 +22,13 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "1d3a7faab1381187db9acbdc398ec96623219fdba9a094e6952cb214e61d1292",
+    "sourceTree": "477e1c78cf1330a1424b912fab287e26b182019a4c02b2794ce2392c682bcdf9",
     "packageLock": "1123e4e7d6011e4d012ec8a7d176b90952dd9efc98c832e27e3c856aad263108",
     "files": {
-      "package.json": "3c94eb36218f9c96ad97e39c3f3c836ed9d24f6a2401f6cd1e9fd76368eed82e",
+      "package.json": "e5aee84107a5392fbbf70f9dd8f04ccc4bf488ae7cb21d26c29eedd46ab445ac",
       "package-lock.json": "1123e4e7d6011e4d012ec8a7d176b90952dd9efc98c832e27e3c856aad263108",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
-      "profiles/banyandb.json": "0e03c261ee1253df646a2eb737169f0a7e77e28985c9f1639d746740ded83bd6",
+      "profiles/banyandb.json": "52d235961ec9aa17d3ea150870a7b0d7043899d85a76770b69512b324e664685",
       "scripts/compare-drafts.mjs": "da4873c49094736af465e725c3fc6e7faf8ef9a5a61f8f56db45fa4d470d4232",
       "tools/README.md": "fde7f8b83c3bfb53dd0e8f63ad93b100c8d48a8331e0bc58609b116bb6371ad4",
       "tools/cover/go.sh": "04791b01dff142d023233ed29719d34c86578e11122074e86d200d44bc317515",
@@ -189,7 +189,7 @@
       "src/reviewvalidators.ts": "8149fd2dc9bec89cde31611a00d3eb84fa2926baac5a18455a80a6dea2083f23",
       "src/runcontext.ts": "69b35efcd5486be5020e34b92522d7fc206f0d9a33680d4e576290f56f14b299",
       "src/validators.ts": "cb356ae60796772451c079fdb7ac76a18298c961bbd9370b79b2be05f153c6f4",
-      "src/version.ts": "221bdaead61702336885f5ab22457d2813c6e6485157101c56f99557025c3413",
+      "src/version.ts": "c9c79e72104c1b9b829d9c3561ba673fa7e588b6b5da6593ab7f49bf4c1391ca",
       "src/visual.ts": "87f457d28c01a6d80b3e2c3b641a3d97461890ced25dbe15cead84d92e0c07d4",
       "test/areas.test.ts": "b1e12094b42cbc5016d464374d60b1ff032e046801217b7f2ab7bbbe0726a4e9",
       "test/assignments-fit.test.ts": "26b634ce186149a71565ed6feecc4df65d6a901a0ddbbcf6e89c538d4a41db9d",

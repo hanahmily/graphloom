@@ -31,10 +31,11 @@ describe("the BanyanDB profile", () => {
     expect(p.supervisorPreference.harnesses).toEqual(["pi", "claude-code", "codex"]);
   });
 
-  it("maps the design's sections, with their routing marked to confirm", () => {
+  it("maps the design's sections, with their routing checked against the repository", () => {
     const p = profileOf();
     expect(p.sections.map((s) => s.id)).toEqual(["schema", "background", "config", "interfaces", "external"]);
-    expect(p.description).toMatch(/TO CONFIRM/);
+    expect(p.description).toMatch(/checked against the repository on 2026-12-23/);
+    expect(p.sections.find((s) => s.id === "external")!.routing).toEqual(["go.mod", "go.sum", "**/package.json", "**/Dockerfile*"]);
     expect(p.sections.find((s) => s.id === "schema")!.routing).toContain("api/proto/**");
   });
 
