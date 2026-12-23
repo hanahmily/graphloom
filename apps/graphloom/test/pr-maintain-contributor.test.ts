@@ -403,13 +403,27 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
   it("classifies a pull request that closes no issue: the scripted classifier's high-confidence kind label is added, read only and confined", async () => {
     const { report, github, agentJobs } = await run("prc-classify", {
       classify: { harness: "claude-code", model: "haiku" },
-      pull: { body: "Copies the value before projecting it.", title: "fix(widget): do not mutate the shared value" },
+      pull: { body: "Copies the value before projecting it.", title: "Do not mutate the shared value" },
       classifier: { label: "bug", confidence: "high", reason: "it corrects a mutation" },
     });
     expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
     expect(agentJobs).toHaveLength(1);
     expect(agentJobs[0]).toMatchObject({ kind: "agent", readOnly: true, resultSchema: "pr-classification-v1", confinement: { kind: "bwrap", mask: [], binds: [] }, input: { harness: "claude-code", harnessOptions: { model: "haiku" } } });
     expect(pr(github).labels).toContain("bug");
+  }, 120_000);
+
+  it("labels a feat(query): pull request enhancement from its title: the classifier is never called", async () => {
+    const { report, github, agentJobs } = await run("prc-title-kind", {
+      classify: { harness: "claude-code", model: "haiku" },
+      pull: { body: "Streams groups.", title: "feat(query): stream multi-group merge incrementally" },
+      issues: [],
+      classifier: { label: "bug", confidence: "high", reason: "must not be asked" },
+    });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(agentJobs).toHaveLength(0);
+    expect(pr(github).labels).toContain("enhancement");
+    expect(pr(github).labels ?? []).not.toContain("bug");
+    expect(report.blocker).toContain("enhancement: the title's conventional-commit type feat");
   }, 120_000);
 
   const MERGE = { enabled: true, summarizer: { harness: "claude-code", model: "haiku" } };
@@ -497,7 +511,7 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
   it("a failed classifier adds nothing, and the run still succeeds", async () => {
     const { report, github, agentJobs } = await run("prc-classify-fails", {
       classify: { harness: "claude-code" },
-      pull: { body: "x", title: "fix: x" },
+      pull: { body: "x", title: "x" },
       classifier: "fail",
     });
     expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
