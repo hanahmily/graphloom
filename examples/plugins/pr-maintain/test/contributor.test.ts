@@ -4,7 +4,7 @@
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
 import { parseTitlePrefix } from "../src/titlekind.js";
-import { approving, describing, holding, holdMarker, parseMaintainProfile, updatedPull, updating } from "../src/index.js";
+import { approvalGate, approving, describing, holding, holdMarker, parseMaintainProfile, updatedPull, updating } from "../src/index.js";
 import type { PullSnapshot } from "../src/evidence.js";
 import { CLASSIFY_CONTRACT } from "../src/classify.js";
 import { fixProfile, profileSet } from "./fixture.js";
@@ -381,5 +381,111 @@ describe("Update, Approve and Hold", () => {
     const already = [...labelled, ...job("graphloom.github/list-issue-comments", "hold", { items: [{ body: `${holdMarker(HEAD, "conflict")}\nheld` }] })];
     expect(holding(already, p, profile, reason)).toMatchObject({ kind: "done", reason: expect.stringContaining("already there") });
     expect(holding(job("graphloom.github/add-labels", "hold", undefined, "403"), p, profile, reason)).toMatchObject({ kind: "failed" });
+  });
+});
+
+describe("update.scope: all (docs/design-pr-maintain.md §13.4)", () => {
+  const all = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, update: { scope: "all" } }, fixProfile({ changelog: { path: "CHANGES.md", rule: "first-release-section-entry" } })));
+  const approvedOnly = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] } }, fixProfile({ changelog: { path: "CHANGES.md", rule: "first-release-section-entry" } })));
+  const set = { labels: ["bug"], milestone: { number: 9, title: "1.0.0" }, mergeableState: "behind" };
+  const base = [...job("graphloom.github/list-labels", "describe", { items: REPO_LABELS.map((name) => ({ name })), page: { complete: true } }), ...files(["server/widget.go"])];
+  const OLD = "e".repeat(40);
+  const review = (state: string, commitId = HEAD, user = "maintainer") => reviewsOf({ user, state, commitId });
+
+  it("updates every behind pull request, approved or not, and reads the reviews to say whether CI may be approved", () => {
+    expect(describing(base, pull(set), all)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-pull-reviews" } });
+    const unapproved = describing([...base, ...reviewsOf()], pull(set), all);
+    expect(unapproved).toMatchObject({ kind: "done", route: "update", approval: { inForce: false, read: true, text: "maintainer has not approved it" } });
+    expect((unapproved as { reason: string }).reason).toContain("update.scope: all");
+    expect(describing([...base, ...review("approved")], pull(set), all)).toMatchObject({ kind: "done", route: "update", approval: { inForce: true, text: expect.stringContaining("given on this head") } });
+    // The default scope updates only an approved (or review-passed) one and sends the rest to Approve, as before.
+    expect(describing([...base, ...reviewsOf()], pull(set), approvedOnly)).toMatchObject({ kind: "done", route: "approve" });
+    expect(describing([...base, ...review("approved")], pull(set), approvedOnly)).toMatchObject({ kind: "done", route: "update" });
+  });
+
+  it("follows GitHub's state: an approval given on an older head is in force until the maintainer's latest decision says otherwise", () => {
+    expect(describing([...base, ...review("approved", OLD)], pull(set), all)).toMatchObject({ kind: "done", route: "update", approval: { inForce: true, text: expect.stringContaining(`older head ${OLD.slice(0, 12)}`) } });
+    // A later request for changes or a dismissal (what a repository that dismisses stale approvals records) ends it; a comment does not.
+    for (const state of ["changes_requested", "dismissed"]) {
+      expect(describing([...base, ...reviewsOf({ user: "maintainer", state: "approved", commitId: OLD }, { user: "maintainer", state, commitId: OLD })], pull(set), all)).toMatchObject({ kind: "done", approval: { inForce: false } });
+    }
+    expect(describing([...base, ...reviewsOf({ user: "maintainer", state: "approved", commitId: OLD }, { user: "maintainer", state: "commented", commitId: HEAD })], pull(set), all)).toMatchObject({ kind: "done", approval: { inForce: true } });
+    // Someone else's approval is not the maintainer's.
+    expect(describing([...base, ...review("approved", HEAD, "someone")], pull(set), all)).toMatchObject({ kind: "done", approval: { inForce: false } });
+    // An approval on an older head never merges: the head's own approval stays Merge's rule.
+    expect(describing([...base, ...review("approved", OLD)], pull({ ...set, mergeableState: "clean" }), parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, merge: { enabled: true }, update: { scope: "all" } })))).toMatchObject({ kind: "done", route: "approve", approval: { inForce: true } });
+  });
+
+  it("a read of the reviews that failed leaves CI not approved, and the update still goes ahead", () => {
+    expect(describing([...base, ...job("graphloom.github/list-pull-reviews", "describe", undefined, "502")], pull(set), all)).toMatchObject({ kind: "done", route: "update", approval: { inForce: false, read: false, text: expect.stringContaining("could not be read") } });
+  });
+
+  it("a conflict only in the changelog goes to Integrate with the approval it found (either scope); any other conflict holds", () => {
+    const dirty = { ...set, mergeable: false, mergeableState: "dirty", headRepository: "acme/widget" };
+    const touching = [...base.slice(0, 1), ...files(["server/widget.go", "CHANGES.md"])];
+    for (const profile of [all, approvedOnly]) {
+      expect(describing([...touching, ...review("approved", OLD)], pull(dirty), profile)).toMatchObject({ kind: "done", route: "integrate", changelogConflict: true, approval: { inForce: true } });
+      expect(describing([...touching, ...reviewsOf()], pull(dirty), profile)).toMatchObject({ kind: "done", route: "integrate", approval: { inForce: false } });
+      expect(describing([...base, ...reviewsOf()], pull(dirty), profile)).toMatchObject({ kind: "done", route: "hold", changelogConflict: false, hold: { id: "conflict" } });
+    }
+  });
+
+  it("a behind pull request that changes the changelog is marked, so a conflict GitHub's update reports goes on to Integrate; a fork without edit rights is not", () => {
+    const touching = [...base.slice(0, 1), ...files(["server/widget.go", "CHANGES.md"]), ...reviewsOf()];
+    expect(describing(touching, pull({ ...set, headRepository: "acme/widget" }), all)).toMatchObject({ kind: "done", route: "update", changelogConflict: true });
+    expect(describing(touching, pull({ ...set, maintainerCanModify: false }), all)).toMatchObject({ kind: "done", route: "update", changelogConflict: false });
+    expect(describing([...base, ...reviewsOf()], pull(set), all)).toMatchObject({ kind: "done", route: "update", changelogConflict: false });
+  });
+
+  it("a clean pull request is read for the approval too, since CI is approved only where it is in force", () => {
+    const clean = pull({ ...set, mergeableState: "blocked" });
+    expect(describing(base, clean, all)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-pull-reviews" } });
+    expect(describing([...base, ...reviewsOf()], clean, all)).toMatchObject({ kind: "done", route: "approve", approval: { inForce: false } });
+    // The default scope reads nothing for it, as before.
+    expect(describing(base, clean, approvedOnly)).toMatchObject({ kind: "done", route: "approve", approval: { read: false } });
+  });
+
+  it("with selfApproval a committer's approval of the maintainer's own pull request is in force on any head", () => {
+    const own = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, merge: { enabled: true, selfApproval: "committer" }, update: { scope: "all" } }));
+    const approved = reviewsOf({ user: "wankai", state: "APPROVED", commitId: OLD, authorAssociation: "MEMBER" });
+    expect(describing([...base, ...approved], pull({ ...set, author: "maintainer" }), own)).toMatchObject({ kind: "done", route: "update", approval: { inForce: true, text: expect.stringContaining("committer") } });
+  });
+
+  it("an approval is in force only when every review was read: a later request for changes may be on a page not read", () => {
+    const partial = job("graphloom.github/list-pull-reviews", "describe", { items: [{ user: "maintainer", state: "APPROVED", commitId: HEAD }], page: { complete: false } });
+    expect(describing([...base, ...partial], pull(set), all)).toMatchObject({ kind: "done", route: "update", approval: { inForce: false, text: expect.stringContaining("not all read") } });
+  });
+
+  describe("the approval gate after a branch write", () => {
+    const NEW = "c".repeat(40);
+    const after = pull({ headSha: NEW });
+    const inForce = { inForce: true, read: true, text: "maintainer's approval is in force" };
+    const none = { inForce: false, read: true, text: "maintainer has not approved it" };
+    const again = (...items: Array<{ user: string; state: string; commitId: string }>) => job("graphloom.github/list-pull-reviews", "approve", { items, page: { complete: true } });
+
+    it("reads the reviews again at Approve time after an update or a push, and follows GitHub's state then", () => {
+      for (const path of ["update", "push"] as const) {
+        expect(approvalGate([], after, all, path, inForce)).toMatchObject({ kind: "job", job: { stageId: "approve", executorId: "graphloom.github/list-pull-reviews" } });
+        expect(approvalGate(again({ user: "maintainer", state: "APPROVED", commitId: OLD }), after, all, path, inForce)).toEqual({ kind: "open" });
+        // A repository that dismisses stale approvals on a push records a dismissal: the approval is gone.
+        const dismissed = approvalGate(again({ user: "maintainer", state: "APPROVED", commitId: OLD }, { user: "maintainer", state: "DISMISSED", commitId: OLD }), after, all, path, inForce);
+        expect(dismissed).toMatchObject({ kind: "closed", text: expect.stringContaining("dismissed after the branch write") });
+        expect(approvalGate(again({ user: "maintainer", state: "CHANGES_REQUESTED", commitId: NEW }), after, all, path, inForce)).toMatchObject({ kind: "closed" });
+        // Not in force when Describe read: nothing is read again.
+        expect(approvalGate([], after, all, path, none)).toMatchObject({ kind: "closed", text: "maintainer has not approved it" });
+      }
+    });
+    it("fails closed on a failed or partial re-read", () => {
+      expect(approvalGate(job("graphloom.github/list-pull-reviews", "approve", undefined, "502"), after, all, "update", inForce)).toMatchObject({ kind: "closed", text: expect.stringContaining("could not be read again") });
+      expect(approvalGate(job("graphloom.github/list-pull-reviews", "approve", { items: [], page: { complete: false } }), after, all, "push", inForce)).toMatchObject({ kind: "closed", text: expect.stringContaining("not all read") });
+    });
+    it("by default (scope approved) an update is not gated, a push is, and a plain Approve is the trust policy's alone", () => {
+      expect(approvalGate([], after, approvedOnly, "update", none)).toEqual({ kind: "open" });
+      expect(approvalGate([], after, approvedOnly, "plain", none)).toEqual({ kind: "open" });
+      expect(approvalGate([], after, approvedOnly, "push", none)).toMatchObject({ kind: "closed" });
+      expect(approvalGate([], after, approvedOnly, "push", inForce)).toMatchObject({ kind: "job" });
+      expect(approvalGate([], after, all, "plain", none)).toMatchObject({ kind: "closed" });
+      expect(approvalGate([], after, all, "plain", inForce)).toEqual({ kind: "open" });
+    });
   });
 });

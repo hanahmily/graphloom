@@ -36,6 +36,11 @@ export function runOutcome(view: KeyView): { outcome: string; bad: boolean } | u
   return undefined;
 }
 
+/** The plugin's outcome label of a succeeded run as `runOutcome` words it (`succeeded (merged)`), or undefined for any other outcome. */
+export function succeededLabel(outcome: string): string | undefined {
+  return /^succeeded \(([^()]*)\)(?: \(archived\))?$/.exec(outcome)?.[1];
+}
+
 /** A loop's run records as the outcome scan needs them (the loop store's `LoopState`). */
 export interface ScanState {
   generations: Readonly<Record<string, number>>;

@@ -5,7 +5,7 @@ export {
   APPROVE_STAGE, CHECK_STAGE, COMMAND, DESCRIBE_STAGE, GRAPH_ID, GRAPH_VERSION, HOLD_LABEL, HOLD_STAGE, INSPECT_STAGE, INTEGRATE_STAGE, MERGE_STAGE, OUTCOME, PUSH_STAGE, ROUTE_STAGE, STAGE_AWAITING_AUTHOR, STAGE_INTAKE_REVIEW, STAGE_LABELS, STAGE_CODE_REVIEW, REVIEW_PASSED_LABEL, UPDATE_STAGE,
   REQUIREMENT_APPROVED, REQUIREMENT_CHECKED, REQUIREMENT_DESCRIBED, REQUIREMENT_HELD, REQUIREMENT_INSPECTED, REQUIREMENT_INTEGRATED, REQUIREMENT_MERGED, REQUIREMENT_PUSHED, REQUIREMENT_UPDATED,
 } from "./constants.js";
-export { approving, branchState, closingIssue, describing, holdComment, holding, holdMarker, updatedPull, updating, type Approving, type NextJob } from "./contributor.js";
+export { approvalGate, approving, branchState, closingIssue, describing, holdComment, holding, holdMarker, updatedPull, updating, type Approving, type NextJob } from "./contributor.js";
 export { ciState, routing, routeHoldComment, routeHoldMarker, type Routing, type RouteOutcome } from "./route.js";
 export { merging, type Merging, type MergeOutcome, type SummarizeRequest } from "./merge.js";
 export { closingLines, coAuthorLines, COMMIT_MESSAGE_CONTRACT, composeCommit, parseCommitText, summarizeAssignment } from "./commitmsg.js";

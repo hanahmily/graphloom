@@ -74,9 +74,9 @@ import {
   UPDATE_PULL_BRANCH,
   UPDATE_STAGE,
 } from "./constants.js";
-import { approving, describing, holding, updatedPull, updating, type ClassifyRequest, type HoldReason, type NextJob } from "./contributor.js";
+import { approvalGate, approving, describing, holding, updatedPull, updating, type ApprovalState, type ApprovePath, type ClassifyRequest, type HoldReason, type NextJob } from "./contributor.js";
 import { clip, describedBody, observedFile, short, type PullSnapshot } from "./evidence.js";
-import { checking, headFetch, headName, inspection, integration, pushHold, pushing, type Carry, type CheckJob } from "./flow.js";
+import { checking, headFetch, headName, inspection, integration, pushHold, pushing, pushedPull, type Carry, type CheckJob } from "./flow.js";
 import { loopCandidates } from "./loop.js";
 import { loadProfile, parseMaintainProfile, type Profile } from "./profile.js";
 import { requestedPull, type PullRef } from "./request.js";
@@ -192,7 +192,9 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { from: CHECK_STAGE, to: HOLD_STAGE },
       { from: PUSH_STAGE, to: HOLD_STAGE },
       { from: UPDATE_STAGE, to: APPROVE_STAGE },
+      { from: UPDATE_STAGE, to: INTEGRATE_STAGE },
       { from: UPDATE_STAGE, to: HOLD_STAGE },
+      { from: PUSH_STAGE, to: APPROVE_STAGE },
       { from: APPROVE_STAGE, to: HOLD_STAGE },
     ],
     start: INSPECT_STAGE,
@@ -633,30 +635,19 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
         return validate({ stageId: UPDATE_STAGE }, `validate Update: ${state.reason}`);
       }
       if (state.kind === "done" && state.outcome === "updated" && state.newHead !== undefined) {
-        // GitHub made a new head: Approve goes on with it in this run (§13.7), so the new head's runs do not wait for another tick.
-        return approve(ctx, { ...pull, headSha: state.newHead }, (summary) => told(`${state.reason}. ${summary}`), staleUnless, true, state.refs);
+        // GitHub made a new head: Approve goes on with it in this run (§13.7), so the new head's runs do not wait for another tick,
+        // but under `update.scope: "all"` only where the maintainer's approval is in force (§13.4).
+        return approve(ctx, { ...pull, headSha: state.newHead }, (summary) => told(`${state.reason}. ${summary}`), staleUnless, true, state.refs, OUTCOME.updated, { path: "update", approval: described.approval });
       }
       if (state.kind === "done") return complete(state.outcome === "updated" ? OUTCOME.updated : OUTCOME.superseded, told(state.reason), state.refs);
+      // GitHub's branch update reports a conflict (its merge state was not yet computed when the pull request was read): when the
+      // conflict can only be the changelog's, the run goes on to Integrate, as for a conflict Inspect already saw (§13.5).
+      if (state.kind === "hold" && state.hold.id === "update-conflict" && described.changelogConflict) return integrateAndPush(ctx, pull, described.approval, told, staleUnless);
       if (state.kind === "hold") return hold(ctx, pull, state.hold, told);
       return supervise({ reason: "Update is accepted, but its evidence no longer reads back" }, "escalate an Update that does not read back");
     }
-    case "integrate": {
-      // A changelog-only conflict (docs/design-pr-maintain.md §13.5): Integrate merges it deterministically and checks
-      // it, then Push; no local check, no resolver. Anything else holds.
-      const state = integration(view.evidence, pull, profile, view.candidateDigest, staleUnless(INTEGRATE_STAGE), !ctx.rehearsal);
-      if (!accepted(view, INTEGRATE_STAGE)) return integrate(ctx, pull);
-      if (state.kind === "held") return hold(ctx, pull, state.hold, told);
-      if (state.kind !== "done") return supervise({ reason: "Integrate is accepted, but its evidence no longer reads back" }, "escalate an Integrate that does not read back");
-      const pushed = pushing(view.evidence, pull, view.candidateDigest, staleUnless(PUSH_STAGE));
-      const held = pushHold(pushed, pull, pushGranted(view) !== false);
-      if (!accepted(view, PUSH_STAGE)) {
-        if (held !== undefined) return validate({ stageId: PUSH_STAGE }, `validate Push: ${held.reason}; it holds`);
-        return push(ctx, pull);
-      }
-      if (held !== undefined) return hold(ctx, pull, held, told);
-      if (pushed.kind !== "done") return supervise({ reason: "Push is accepted, but its evidence no longer shows the push" }, "escalate a Push that does not read back");
-      return complete(pushed.outcome === "pushed" ? OUTCOME.pushed : OUTCOME.superseded, told(`${pushed.reason}; rebased onto ${pull.baseRef}, its changelog's conflict merged deterministically${state.changelog !== undefined ? ` (${state.changelog})` : ""}`), [pushed.result.record.ref]);
-    }
+    case "integrate":
+      return integrateAndPush(ctx, pull, described.approval, told, staleUnless);
     case "merge": {
       // Merge (docs/design-pr-maintain.md §14): every condition read again, the message composed, the squash merge bound to the head.
       const state = merging(view.evidence, pull, profile, staleUnless(MERGE_STAGE), executorGranted(view, MERGE_PULL_REQUEST.id) !== false);
@@ -669,18 +660,58 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
       if (state.kind === "done") return complete(state.outcome === "merged" ? OUTCOME.merged : state.outcome === "merge-ready" ? OUTCOME.mergeReady : state.outcome === "merge-dry-run" ? OUTCOME.mergeDryRun : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.mergeWaiting, told(state.reason), state.refs);
       return supervise({ reason: "Merge is accepted, but its evidence no longer reads back" }, "escalate a Merge that does not read back");
     }
-    case "approve":
+    case "approve": {
+      // `update.scope: "all"` is the maintainer's rule: CI is approved only for a pull request the maintainer approved (§13.4).
+      const gate = approvalGate(view.evidence, pull, profile, "plain", described.approval);
+      if (gate.kind === "closed") {
+        const why = `CI not approved: no maintainer approval (${gate.text})`;
+        if (profile.maintain.route?.enabled === true) return route(ctx, pull, false, (summary) => told(`${why}. ${summary}`), staleUnless(ROUTE_STAGE));
+        return complete(OUTCOME.nothingToApprove, told(why), described.refs);
+      }
       return approve(ctx, pull, told, staleUnless, false);
+    }
   }
 }
 
 /**
- * Approve (docs/design-pr-maintain.md §13.7): approve the head's waiting runs only when every condition of the trust
- * policy holds; the first that fails holds the pull request, named. `afterUpdate`: the head is the one Update just made,
- * its runs are waited for, and a run with none of them waiting ends as the update did (no Route).
+ * A changelog-only conflict (docs/design-pr-maintain.md §13.5): Integrate merges it deterministically and checks it, then
+ * Push; no local check, no resolver. Anything else holds. A pushed head goes on to Approve in this run (§13.7) when the
+ * maintainer's approval is in force (§13.4); without it the run ends `pushed`, CI not approved.
  */
-function approve(ctx: Context, pull: PullSnapshot, told: (summary: string) => string, staleUnless: (stageId: string) => (record: EvidenceRecord) => boolean, afterUpdate: boolean, before: string[] = []): GraphDecision {
+function integrateAndPush(ctx: Context, pull: PullSnapshot, approval: ApprovalState, told: (summary: string) => string, staleUnless: (stageId: string) => (record: EvidenceRecord) => boolean): GraphDecision {
   const { view, profile } = ctx;
+  const state = integration(view.evidence, pull, profile, view.candidateDigest, staleUnless(INTEGRATE_STAGE), !ctx.rehearsal);
+  if (!accepted(view, INTEGRATE_STAGE)) return integrate(ctx, pull);
+  if (state.kind === "held") return hold(ctx, pull, state.hold, told);
+  if (state.kind !== "done") return supervise({ reason: "Integrate is accepted, but its evidence no longer reads back" }, "escalate an Integrate that does not read back");
+  const pushed = pushing(view.evidence, pull, view.candidateDigest, staleUnless(PUSH_STAGE));
+  const held = pushHold(pushed, pull, pushGranted(view) !== false);
+  if (!accepted(view, PUSH_STAGE)) {
+    if (held !== undefined) return validate({ stageId: PUSH_STAGE }, `validate Push: ${held.reason}; it holds`);
+    return push(ctx, pull);
+  }
+  if (held !== undefined) return hold(ctx, pull, held, told);
+  if (pushed.kind !== "done") return supervise({ reason: "Push is accepted, but its evidence no longer shows the push" }, "escalate a Push that does not read back");
+  const summary = told(`${pushed.reason}; rebased onto ${pull.baseRef}, its changelog's conflict merged deterministically${state.changelog !== undefined ? ` (${state.changelog})` : ""}`);
+  if (pushed.outcome !== "pushed") return complete(OUTCOME.superseded, summary, [pushed.result.record.ref]);
+  const after = pushedPull(view.evidence, pull, view.candidateDigest);
+  if (after === undefined) return supervise({ reason: "Push is accepted, but its evidence no longer shows the pushed head" }, "escalate a Push that does not read back");
+  return approve(ctx, after, (text) => `${summary}. ${text}`, staleUnless, true, [pushed.result.record.ref], OUTCOME.pushed, { path: "push", approval });
+}
+
+/**
+ * Approve (docs/design-pr-maintain.md §13.7): approve the head's waiting runs only when every condition of the trust
+ * policy holds; the first that fails holds the pull request, named. `afterUpdate`: the head is the one Update (or Push) just
+ * made, its runs are waited for, and a run with none of them waiting ends as the update or push did, `noRuns` (no Route).
+ */
+function approve(ctx: Context, pull: PullSnapshot, told: (summary: string) => string, staleUnless: (stageId: string) => (record: EvidenceRecord) => boolean, afterUpdate: boolean, before: string[] = [], noRuns: string = OUTCOME.updated, gate?: { path: ApprovePath; approval: ApprovalState }): GraphDecision {
+  const { view, profile } = ctx;
+  // After a branch write, CI is approved only where the maintainer's approval is in force (§13.4), read again at Approve time.
+  if (gate !== undefined) {
+    const g = approvalGate(view.evidence, pull, profile, gate.path, gate.approval, staleUnless(APPROVE_STAGE));
+    if (g.kind === "job") return sendJob(view, g.job);
+    if (g.kind === "closed") return complete(noRuns, told(`CI not approved: no maintainer approval (${g.text})`), [...before, ...g.refs]);
+  }
   const state = approving(view.evidence, pull, profile, staleUnless(APPROVE_STAGE), executorGranted(view, APPROVE_WORKFLOW_RUN.id) !== false, afterUpdate);
   if (!accepted(view, APPROVE_STAGE)) {
     if (state.kind === "job") return sendJob(view, state.job);
@@ -689,7 +720,7 @@ function approve(ctx: Context, pull: PullSnapshot, told: (summary: string) => st
   }
   // Nothing waits for approval: the pull request is prepared, so it goes on to Route (§15) when routing is on.
   if (!afterUpdate && state.kind === "done" && state.outcome === "nothing-to-approve" && profile.maintain.route?.enabled === true) return route(ctx, pull, false, told, staleUnless(ROUTE_STAGE));
-  if (state.kind === "done" && state.outcome === "no-runs") return complete(OUTCOME.updated, told(state.reason), [...before, ...state.refs]);
+  if (state.kind === "done" && state.outcome === "no-runs") return complete(noRuns, told(state.reason), [...before, ...state.refs]);
   if (state.kind === "done") return complete(state.outcome === "approved" ? OUTCOME.approved : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.nothingToApprove, told(state.reason), [...before, ...state.refs]);
   if (state.kind === "hold") return hold(ctx, pull, state.hold, told);
   return supervise({ reason: "Approve is accepted, but its evidence no longer reads back" }, "escalate an Approve that does not read back");

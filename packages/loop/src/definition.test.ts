@@ -113,4 +113,28 @@ describe("parseLoopDefinition", () => {
     expect(() => parseLoopDefinition(value)).toThrow(LoopDefinitionError);
     expect(() => parseLoopDefinition(value)).toThrow(rule);
   });
+
+  describe("retick", () => {
+    it("keeps the outcome labels, `after` defaulting to 1m", () => {
+      expect(parseLoopDefinition({ ...good, retick: { on: ["merged", "merged", "pushed"] } }).retick).toEqual({ on: ["merged", "pushed"], after: "1m", afterMs: 60_000 });
+      expect(parseLoopDefinition({ ...good, retick: { on: ["merged"], after: "5m" } }).retick).toMatchObject({ after: "5m", afterMs: 300_000 });
+      expect(parseLoopDefinition(good).retick).toBeUndefined();
+    });
+    it.each([
+      [{}, /retick.on must list 1 to 8/],
+      [{ on: [] }, /retick.on must list 1 to 8/],
+      [{ on: ["a", "b", "c", "d", "e", "f", "g", "h", "i"] }, /retick.on must list 1 to 8/],
+      [{ on: ["no spaces"] }, /each outcome label/],
+      [{ on: [3] }, /each outcome label/],
+      [{ on: ["merged"], after: "30s" }, /at least 1m/],
+      [{ on: ["merged"], after: "1d" }, /at most the loop's interval/],
+      [{ on: ["merged"], after: "soon" }, /retick.after must be/],
+      [{ on: ["merged"], then: 1 }, /unknown retick property/],
+    ])("refuses %j", (retick, message) => {
+      expect(() => parseLoopDefinition({ ...good, retick })).toThrow(message);
+    });
+    it("refuses a non-object", () => {
+      expect(() => parseLoopDefinition({ ...good, retick: "merged" })).toThrow(/retick must be an object/);
+    });
+  });
 });

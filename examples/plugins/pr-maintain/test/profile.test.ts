@@ -32,7 +32,7 @@ describe("the profile", () => {
       areas: [{ glob: "server/**", label: "area/server" }, { glob: "*.md", label: "area/docs" }],
       documents: ["docs/design/**"],
       milestone: { default: "0.9.0" },
-      update: { method: "rebase" },
+      update: { method: "rebase", scope: "approved" },
     });
     expect(kindLabels(set.maintain)).toEqual(["enhancement", "bug", "documentation"]);
   });
@@ -77,6 +77,8 @@ describe("the profile", () => {
     expect(() => parseMaintainProfile(profileSet({ milestone: { next: "x" } }))).toThrow(/milestone.next is not a field/);
     expect(() => parseMaintainProfile(profileSet({ milestone: { default: " " } }))).toThrow(/milestone.default must be an open milestone's title/);
     expect(() => parseMaintainProfile(profileSet({ update: { method: "squash" } }))).toThrow(/update.method must be "merge"/);
+    expect(() => parseMaintainProfile(profileSet({ update: { scope: "some" } }))).toThrow(/update.scope must be "approved"/);
+    expect(parseMaintainProfile(profileSet({ update: { scope: "all" } })).maintain.update).toEqual({ method: "merge", scope: "all" });
     expect(() => parseMaintainProfile(profileSet({ ci: { autoApprove: "yes" } }))).toThrow(/ci.autoApprove must be true or false/);
     expect(() => parseMaintainProfile(profileSet({ ci: { trustedWorkflows: ["ci.yml"] } }))).toThrow(/ci.trustedWorkflows must list at most 64 workflow files as .github\/workflows/);
     expect(() => parseMaintainProfile(profileSet({ ci: { approve: true } }))).toThrow(/ci.approve is not a field; the fields are autoApprove, trustedWorkflows/);
@@ -96,10 +98,13 @@ describe("the profile", () => {
     const d = createGraph().describe(fixProfile());
     expect(d.stages.map((s) => s.id)).toEqual(["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "route", "hold"]);
     expect(d.terminal).toEqual(["inspect", "describe", "push", "update", "approve", "merge", "route", "hold"]);
-    expect(d.edges).toHaveLength(17);
+    expect(d.edges).toHaveLength(19);
     // 0.10.0: an update that made a new head goes on to Approve in the same run (docs/design-pr-maintain.md §13.2); every other edge stays.
     expect(d.edges).toContainEqual({ from: "update", to: "approve" });
     expect(d.edges).toContainEqual({ from: "update", to: "hold" });
+    // 0.12.0: a branch update GitHub reports conflicting may go on to Integrate (a changelog-only conflict), and a pushed head to Approve.
+    expect(d.edges).toContainEqual({ from: "update", to: "integrate" });
+    expect(d.edges).toContainEqual({ from: "push", to: "approve" });
     const contributor = createGraph().describe(profileSet({ holds: "label", loop: { author: "maintainer" } }));
     expect({ stages: contributor.stages, edges: contributor.edges, terminal: contributor.terminal, start: contributor.start }).toEqual({ stages: d.stages, edges: d.edges, terminal: d.terminal, start: d.start });
     expect(d.environment?.checks?.map((c) => c.id)).toEqual(["git"]);

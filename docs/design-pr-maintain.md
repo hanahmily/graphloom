@@ -351,7 +351,7 @@ sees any token.
 
 Every success is `complete` with an outcome label and `nothingToDeliver: true`:
 `pushed`, `superseded`, `up-to-date`, `mergeable` or `closed`; in the contributor loop
-(§13) also `not-listed`, `documents-only`, `updated`, `approved`, `nothing-to-approve` and `held`. The hub shows
+(§13) also `not-listed`, `documents-only`, `updated`, `approved`, `nothing-to-approve` and `held` (and `pushed` after a changelog merge, §13.5; `update.scope: "all"`, §13.4, ends `updated`, `pushed` or `nothing-to-approve` with "CI not approved: no maintainer approval" when the maintainer's approval is not in force). The hub shows
 `succeeded (<label>)` with the result as an info event, "nothing to deliver",
 without a `git log` of the run's branch. The stops are `rebase needs the
 maintainer` (with the question `integration-conflict`), `checks fail on the rebased
@@ -446,7 +446,7 @@ The profile's `holds` switch picks the rules:
 | Whose pull requests | `loop.author`'s, as in 0.1.0 | every other author's, forks included; never the maintainer's or a draft |
 | A conflict | the resolver agent; one it cannot resolve is the hub stop `integration-conflict` (0.1.0) | **the resolver agent never runs.** Only the deterministic changelog merge (§13.5), when the changelog is the only conflicting file; any other conflict ends the run `held` |
 | Local checks (`check`) | run, as in 0.1.0 | **never run**: the contributor's own CI is the check |
-| Behind and clean | rebase, check, push (0.1.0) | `update` through GitHub (§13.4), only when the pull request is about to merge: the maintainer approved its head, or it carries `gl:review-passed` (0.5.2) |
+| Behind and clean | rebase, check, push (0.1.0) | `update` through GitHub (§13.4): by default only when the pull request is about to merge (the maintainer approved its head, or it carries `gl:review-passed`, 0.5.2); with `update.scope: "all"` (0.12.0) every behind one |
 | Something it cannot do | a hub stop, which holds the loop until the operator releases it | the `hold` node: `gl:needs-maintainer` and one comment naming the reason, then success `held`; the loop goes on |
 
 The author loop behaves exactly as 0.1.0 does; `hold` and `update` are never
@@ -483,8 +483,8 @@ node's; the evidence lists every step's result.
 | `describe` | yes | `described`, `documents-only` |
 | `integrate` | no | |
 | `check` | no | |
-| `push` | yes | `pushed`, `superseded` (lease lost) |
-| `update` | yes | `updated` (also when no new head was seen or no run of it appeared in time, §13.7), `superseded` |
+| `push` | yes | `pushed` (also when CI is not approved, §13.4, or no run of the pushed head appeared in time), `superseded` (lease lost) |
+| `update` | yes | `updated` (also when no new head was seen or no run of it appeared in time, §13.7, or CI is not approved for want of the maintainer's approval, §13.4), `superseded` |
 | `approve` | yes | `approved`, `nothing-to-approve`, `superseded` (the head moved before approving) |
 | `hold` | yes | `held` |
 
@@ -499,8 +499,9 @@ Edges:
   `describe → hold` without touching the worktree; Integrate holds a conflict it
   finds is not the changelog's alone.
 - `describe → update`: contributor loop, behind, no conflict, and due (it carries
-  `gl:review-passed`, or the maintainer, `loop.author`, approved its head, §13.6; Describe
-  reads the reviews only for a behind pull request).
+  `gl:review-passed`, or the maintainer, `loop.author`, approved its head, §13.6; with
+  `update.scope: "all"` (0.12.0) every behind pull request is due, §13.4; Describe
+  reads the reviews for a behind pull request, a changelog conflict, and under `scope: "all"` every one).
 - `describe → approve`: no branch work is due or possible, and the pull request is
   not documents-only.
 - `describe → hold`: contributor loop, a conflict that is not changelog-only.
@@ -509,7 +510,19 @@ Edges:
 - `update → approve` (0.10.0): the update made a new head GitHub reported (outcome
   `updated` with a `newHead`); Approve goes on with that head in the same run (§13.7).
   Every other end of `update` (`superseded`, `requested` and `reconciled`, which name no
-  new head, a hold) stays terminal or goes to `hold` as before.
+  new head, a hold) stays terminal or goes to `hold` as before, except one:
+- `update → integrate` (0.12.0): GitHub's branch update answers a 422 conflict
+  (`update-conflict`) for a pull request Inspect read as merely behind (GitHub computes
+  `mergeable` lazily, so a base that just moved often hides the conflict until then). When the
+  conflict can only be the changelog's (the pull request changes the changelog, its head
+  allows the push, as for `describe → integrate`), the same run goes on to Integrate and
+  Push (§13.5); any other conflict holds as before. A conflicting pull request is never sent
+  to the update at all: Describe routes on GitHub's merge state, so `describe → integrate`
+  or `→ hold` comes first.
+- `push → approve` (0.12.0): after a changelog merge pushed (outcome `pushed`, not `superseded`),
+  Approve goes on with the commit the push put on the head branch, as after an update, with
+  the same bounded wait for its runs and the same head binding (§13.7), when the
+  maintainer's approval is in force (§13.4); without it the run ends `pushed`.
 - `integrate`, `check`, `push`, `update`, `approve` `→ hold`.
 
 Rules the cut encodes:
@@ -644,6 +657,47 @@ The node, in order, ends:
   through the maintainer's access) is checked with the real token on the scratch
   fork before the contributor loop is enabled.
 
+**Keeping every pull request current (0.12.0).** With `update: { "scope": "all" }` the contributor
+loop keeps every open pull request current all the time and approves CI only for those the
+maintainer approved, the maintainer's rule: "update each PR all the time, but only approve the PR with
+my review approved". The default, `update: { "scope": "approved" }`, is the behavior above (update only
+a pull request about to merge). Under `all`:
+
+- **Listing (§13.6).** A behind pull request is due whether or not it is approved or
+  `gl:review-passed`; a held one (`gl:needs-maintainer`) stays out unless the maintainer approved
+  its head; the subject key stays `…@<head12>-<base12>`, so each move of the base lists every
+  behind pull request once more.
+- **One run does what the pull request needs, in order.** Clean and behind: GitHub's update (this
+  section). Conflicting where only the changelog conflicts: the changelog merge (§13.5), fetched by
+  the head's branch or `refs/pull/N/head`, merged by plain code, checked for each entry exactly
+  once, pushed with the lease; any other conflict holds. A pull request GitHub only reports
+  conflicting on the update's 422 takes the same path (`update → integrate`, §13.2). Then Approve for
+  the new head (the `update → approve` and `push → approve` edges), only where the maintainer's
+  approval is in force. Merge stays its own run, after CI (§14).
+- **The approval rule (decided 2026-12-23).** The maintainer is `loop.author`, the login Merge and
+  `merge.selfApproval` already use. His approval is in force when his latest decision on the pull
+  request (an approval, a request for changes or a dismissal; a plain comment decides nothing) is an
+  approval, **on any commit**. An update or a push replaces the head, and GitHub keeps an approval
+  across a push unless the repository dismisses stale approvals, in which case it records a
+  dismissal and the approval is no longer in force: the rule follows GitHub's state. The review of the
+  head is still what Merge requires (§14): an approval of an older head keeps the pull request
+  current and its CI approved, never merges it. With `merge.selfApproval: "committer"`, for the
+  maintainer's own pull request, another committer's approval counts the same way. The trust
+  policy (§13.7) applies on top: an approved pull request whose runs it refuses is held, naming the
+  condition.
+- **Without the approval, update or push only.** The run ends `updated` (or `pushed`) and its result
+  says `CI not approved: no maintainer approval (…why…)`; no approve write is made, and the next tick
+  does not approve the new head's runs either: under `scope: "all"` a pull request whose runs await
+  approval is listed, and Approve reached, only where the approval is in force (a clean, unapproved one
+  ends `nothing-to-approve` with the same words, or goes on to Route when routing is on).
+- Describe reads the reviews (`list-pull-reviews`, up to 300) to decide this; a read that fails or
+  does not return every review counts as no approval, never as one. After an update or a push
+  replaced the head, Approve reads them **again** before approving (a repository that dismisses
+  stale approvals records the dismissal then; a request for changes may have come meanwhile), and
+  GitHub's state at that moment decides: `approvalGate` in `contributor.ts`, one function the graph
+  and the Approve validator share. By default (`scope: "approved"`) an update is not gated (it ran
+  because the pull request was about to merge) and a push is.
+
 ### 13.5 The changelog (built in 0.3.0)
 
 Two pull requests that each add a changelog line conflict on every merge, and a
@@ -737,7 +791,8 @@ The contributor loop lists a pull request, never one labelled `gl:needs-maintain
 when any of these holds:
 
 - it conflicts with its base;
-- it is behind and about to merge: the maintainer's latest review is an approval given on
+- it is behind and about to merge (with `update.scope: "all"`, 0.12.0, simply behind: see §13.4; its
+  runs then also await approval only where the maintainer's approval is in force): the maintainer's latest review is an approval given on
   the current head (`list-pull-states` returns each reviewer's `latestReviews`: user, state
   and commit; a push after it, a later request for changes, or someone else's approval does
   not count), or it carries `gl:review-passed`. A documents-only pull request is listed for
@@ -810,6 +865,13 @@ When condition 1 is off, every pending first-time-contributor run is the maintai
 approve in the GitHub UI, and the pull request waits under `gl:needs-maintainer`.
 Approving makes no new head; it only lets CI start. Approve comes after no branch write
 of its own head, except the update below (§13.2).
+
+**After a push (0.12.0).** A changelog merge pushed by Integrate and Push (§13.5) goes on to
+Approve in the same way: the head is the composed commit the push put on the branch (`pushed`, or
+`reconciled` when it was already there), the first `list-workflow-runs` read waits for its runs, every
+condition above applies to it, and an approval is bound to it. It is made only where the maintainer's
+approval is in force (§13.4); without it the run ends `pushed`. No run of the pushed head within the
+wait ends the run `pushed` too, and the next tick decides.
 
 **After an update (0.10.0).** Under "branches must be up to date" protection and
 first-time-contributor CI, a cycle used to be: run A updates the branch (GitHub merges the
@@ -967,6 +1029,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.1 (built) | `loop.includeAuthor`: the contributor loop treats the maintainer's pull requests like any author's (selection and Inspect no longer skip them) |
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
 | 0.8.4 (built) | The stage label `gl:review-ready` is renamed `gl:code-review` (executor-github 0.11.1), parallel to `gl:design-review`: the stage whose graph runs next. Nothing had written the old label yet (Route is still dry-run) |
+| 0.12.0 (built) | `update.scope: "all"` (§13.4): every behind pull request is kept current, approved or not; the `update → integrate` edge (a changelog-only conflict GitHub's update reports on its 422) and the `push → approve` edge (a pushed changelog merge goes on to Approve); CI is approved after an update or push, and at all under `scope: "all"`, only where the maintainer's approval is in force (the latest decision of `loop.author` is an approval on any commit). The hub's loop engine gains `retick` (loop design §6.2) so a `merged` run brings the next tick forward. Topology change: a run in flight on 0.11.x keeps its topology |
 | 0.11.0 (built) | Describe's title rule (§13.3): a conventional-commit title prefix sets the kind label after a present label and the closing issue's, before the classifier; optional `routing.titleTypes` |
 | 0.10.1 (built) | Review kit change only (`comments.floor` parsing); behavior unchanged |
 | 0.10.0 (built) | The `update → approve` edge (§13.7): after an update that made a new head, the same run waits (at most `APPROVE_RUNS_WAIT_MS`, 120 s) for the head's workflow runs and approves them under the trust policy, bound to the new head; executor-github 0.13.0 adds `waitMs`/`pollMs` to `list-workflow-runs` and the runner config's GitHub package may ask 180 s per job. Topology change: a run in flight on 0.9.x keeps its topology |
@@ -1010,7 +1073,7 @@ Where §13.1–§13.8 leave a choice, pr-maintain 0.2.0 does this (0.2.1 makes D
   requests the contributor loop leaves to the author loop); `routing`
   (`{ "feature": [...], "fix": [...] }`, the kind labels); `areas` (path glob → area
   label); `documents` (path globs); `milestone.default` (an open milestone's title); and
-  `update.method` (`merge`, the default, or `rebase`); since 0.4.0 also `ci` (§13.7). Globs are repository-relative, and
+  `update.method` (`merge`, the default, or `rebase`) and, since 0.12.0, `update.scope` (`approved`, the default, or `all`, §13.4); since 0.4.0 also `ci` (§13.7). Globs are repository-relative, and
   `**` crosses directories. Each field's problem is refused with its name.
 - **Inspect in the contributor loop fetches nothing.** It reads the pull request
   (`get-pull`, which now carries `mergeable`, `mergeableState`, `maintainerCanModify` and

@@ -417,6 +417,12 @@ export function pushing(evidence: readonly EvidenceRecord[], pull: PullSnapshot,
   return { kind: "push", compose: composed, attempts: results.length, ...(last !== undefined ? { last } : {}) };
 }
 
+/** The pull request as a push left it, for Approve to go on with (§13.7): the head is the commit the push put there. */
+export function pushedPull(evidence: readonly EvidenceRecord[], pull: PullSnapshot, digest: string | undefined): PullSnapshot | undefined {
+  const pushed = pushing(evidence, pull, digest);
+  return pushed.kind === "done" && pushed.outcome === "pushed" ? { ...pull, headSha: pushed.compose.commit } : undefined;
+}
+
 /** A push failure that says pushing may not happen here: no push token, or the push package not served. */
 const PUSH_NOT_ENABLED = /is not granted|github\.pushTokenEnv|does not serve executor|github-push credential|no executor/i;
 

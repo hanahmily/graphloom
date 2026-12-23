@@ -24,6 +24,19 @@ export interface LoopTask {
   baseSource?: "remote" | "local";
 }
 
+/**
+ * Run again soon after a run of the loop ends with one of these outcomes (docs/design-loop.md section 6.2): the plugin's outcome
+ * label of a succeeded run (`merged`), `after` apart from the loop's last tick at the earliest. The loop's own limits and its
+ * outcome scan still bound it: one extra tick per batch of ended runs, since the tick records what it saw.
+ */
+export interface LoopRetick {
+  /** Outcome labels (1 to 8, each 1 to 64 characters from [A-Za-z0-9._-]) of a succeeded run. */
+  on: string[];
+  /** The least time between the last tick's start and the extra tick, as written ("1m") and in milliseconds. */
+  after: string;
+  afterMs: number;
+}
+
 export interface LoopDefinition {
   name: string;
   /** The interval as written ("15m") and in milliseconds. */
@@ -36,6 +49,7 @@ export interface LoopDefinition {
   version?: string;
   repo?: string;
   task?: LoopTask;
+  retick?: LoopRetick;
 }
 
 export class LoopDefinitionError extends Error {
@@ -52,7 +66,10 @@ const UNIT_MS = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
 /** setTimeout's largest delay is 2^31-1 ms (about 24.8 days); an interval must stay below it. */
 const MIN_EVERY_MS = 60_000;
 const MAX_EVERY_MS = 2_147_483_647;
-const TOP = ["name", "every", "graph", "profile", "sink", "limits", "version", "repo", "task"];
+const TOP = ["name", "every", "graph", "profile", "sink", "limits", "version", "repo", "task", "retick"];
+const RETICK = ["on", "after"];
+const OUTCOME_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const MAX_RETICK_OUTCOMES = 8;
 const TASK = ["request", "grants", "toolchains", "baseSource"];
 /** The same name and version rules as a task file's toolchains block (the controller's TOOLCHAIN_NAME and TOOLCHAIN_VERSION; a test keeps them equal). */
 export const TOOLCHAIN_NAME = /^[a-z][a-z0-9-]{0,31}$/;
@@ -129,6 +146,25 @@ function parseTask(value: unknown): LoopTask {
   return task;
 }
 
+function parseRetick(value: unknown, everyMs: number): LoopRetick {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) fail("retick must be an object");
+  const r = value as Record<string, unknown>;
+  for (const key of Object.keys(r)) if (!RETICK.includes(key)) fail(`unknown retick property ${JSON.stringify(key)}`);
+  const on = r.on;
+  if (!Array.isArray(on) || on.length < 1 || on.length > MAX_RETICK_OUTCOMES) fail(`retick.on must list 1 to ${MAX_RETICK_OUTCOMES} outcome labels`);
+  const labels: string[] = [];
+  for (const label of on as unknown[]) {
+    if (typeof label !== "string" || !OUTCOME_LABEL.test(label)) fail("retick.on: each outcome label is 1 to 64 characters from [A-Za-z0-9._-], starting alphanumeric");
+    if (!labels.includes(label as string)) labels.push(label as string);
+  }
+  const after = r.after === undefined ? "1m" : r.after;
+  const match = typeof after === "string" ? EVERY.exec(after) : null;
+  if (!match) fail('retick.after must be a positive count and a unit s, m, h or d, such as "1m"');
+  const afterMs = Number(match![1]) * UNIT_MS[match![2] as keyof typeof UNIT_MS];
+  if (afterMs < MIN_EVERY_MS || afterMs > everyMs) fail("retick.after must be at least 1m and at most the loop's interval");
+  return { on: labels, after: after as string, afterMs };
+}
+
 /** Validate a parsed loop definition (from YAML or JSON); pure. */
 export function parseLoopDefinition(value: unknown): LoopDefinition {
   if (value === null || typeof value !== "object" || Array.isArray(value)) fail("must be an object");
@@ -166,5 +202,6 @@ export function parseLoopDefinition(value: unknown): LoopDefinition {
   if (o.version !== undefined) definition.version = text(o, "version");
   if (o.repo !== undefined) definition.repo = text(o, "repo");
   if (o.task !== undefined) definition.task = parseTask(o.task);
+  if (o.retick !== undefined) definition.retick = parseRetick(o.retick, everyMs);
   return definition;
 }

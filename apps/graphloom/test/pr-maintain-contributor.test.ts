@@ -30,7 +30,7 @@ afterAll(() => fileScope.dispose());
 const HEAD = "a".repeat(40);
 const CI_WORKFLOW = ".github/workflows/ci.yml";
 
-function profile(ci?: Record<string, unknown>, classify?: Record<string, unknown>, merge?: Record<string, unknown>, route?: Record<string, unknown>): Record<string, unknown> {
+function profile(ci?: Record<string, unknown>, classify?: Record<string, unknown>, merge?: Record<string, unknown>, route?: Record<string, unknown>, extra?: Record<string, unknown>): Record<string, unknown> {
   return {
     graphs: {
       "issue-fix": {
@@ -67,6 +67,7 @@ function profile(ci?: Record<string, unknown>, classify?: Record<string, unknown
         ...(classify !== undefined ? { classify } : {}),
         ...(merge !== undefined ? { merge } : {}),
         ...(route !== undefined ? { route } : {}),
+        ...(extra ?? {}),
       },
     },
   };
@@ -91,6 +92,8 @@ interface Case {
   mergeToken?: boolean;
   /** The profile's route section (§15). */
   route?: Record<string, unknown>;
+  /** More of the profile's pr-maintain section, such as `update: { scope: "all" }` (§13.4). */
+  maintain?: Record<string, unknown>;
   reviews?: FakeReview[];
   /** Files of the base branch (workflow files). */
   baseFiles?: FakeFile[];
@@ -102,7 +105,7 @@ async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ r
   const ws = await createTaskWorkspace(scope, {
     graph: "pr-maintain",
     request: `Keep acme/widget#7 at ${HEAD} current.`,
-    config: { name: "profile.json", value: profile(c.ci, c.classify, c.merge, c.route) },
+    config: { name: "profile.json", value: profile(c.ci, c.classify, c.merge, c.route, c.maintain) },
     files: { "go.mod": "module example.com/widget\n" },
     budgets: { jobs: 32, agentInvocations: 4 },
   });
@@ -519,6 +522,69 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(pr(github).labels ?? []).not.toContain("bug");
   }, 120_000);
 
+  describe("update.scope: all keeps every pull request current, approving CI only with the maintainer's approval (docs/design-pr-maintain.md §13.4)", () => {
+    const behind = { labels: ["bug"], milestone: 1, mergeState: "BEHIND", updateDelayReads: 1 };
+    const trusted = {
+      ci: { autoApprove: true, trustedWorkflows: [CI_WORKFLOW] },
+      baseFiles: [{ path: CI_WORKFLOW, ref: "main", content: "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: go test ./...\n" }],
+      maintain: { update: { scope: "all" } },
+    };
+    const ci = (id: number, more: Record<string, unknown> = {}) => ({ id, name: "CI", path: CI_WORKFLOW, ...more });
+    const approvalsOf = (g: FakeGitHub) => writes(g).filter((r) => r.path.endsWith("/approve")).map((r) => r.path);
+    // The maintainer approved an older head: GitHub keeps the approval, so it is in force.
+    const approved = (state: FakeReview["state"] = "APPROVED"): FakeReview[] => [{ id: 1, user: "maintainer", body: "", state, commitId: "d".repeat(40), comments: [] }];
+
+    it("a behind pull request the maintainer approved is updated and its new head's CI approved, in one run", async () => {
+      const { report, github } = await run("prc-all-approved", { ...trusted, reviews: approved(), pull: { ...behind, updateRuns: [ci(601)], updateRunsDelayReads: 1 } });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome).toMatchObject({ label: "approved", nothingToDeliver: true });
+      expect(pr(github).headSha).not.toBe(HEAD);
+      expect(approvalsOf(github)).toEqual(["/repos/acme/widget/actions/runs/601/approve"]);
+      const state = await loadRunState(report.stateDir);
+      expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "update", "approve"]);
+    }, 120_000);
+
+    it("a behind pull request the maintainer has not approved is updated and nothing more: no approval write, and the outcome says so", async () => {
+      const { report, github } = await run("prc-all-unapproved", { ...trusted, pull: { ...behind, updateRuns: [ci(601)] } });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome?.label).toBe("updated");
+      expect(report.blocker).toContain("CI not approved: no maintainer approval (maintainer has not approved it)");
+      expect(pr(github).headSha).not.toBe(HEAD);
+      expect(approvalsOf(github)).toEqual([]);
+      expect(github.requests.filter((r) => r.method === "PUT")).toHaveLength(1);
+      const state = await loadRunState(report.stateDir);
+      expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "update"]);
+    }, 120_000);
+
+    it("a later request for changes ends the approval: updated, CI not approved; the default scope would not have updated it at all", async () => {
+      const dropped = await run("prc-all-changes", { ...trusted, reviews: approved("CHANGES_REQUESTED"), pull: { ...behind, updateRuns: [ci(601)] } });
+      expect(dropped.report.outcome?.label).toBe("updated");
+      expect(approvalsOf(dropped.github)).toEqual([]);
+      const approvedScope = await run("prc-approved-scope", { ...trusted, maintain: { update: { scope: "approved" } }, pull: { ...behind, updateRuns: [ci(601)] } });
+      expect(approvedScope.report.outcome?.label).not.toBe("updated");
+      expect(approvedScope.github.requests.some((r) => r.method === "PUT")).toBe(false);
+    }, 180_000);
+
+    it("a clean pull request whose runs await approval is not approved without the maintainer's approval, and is with it", async () => {
+      const waiting = { labels: ["bug"], milestone: 1, mergeState: "CLEAN", checkSuites: [{ status: "completed", conclusion: "action_required" }] };
+      const runs = [{ id: 501, name: "CI", path: CI_WORKFLOW, headSha: HEAD }];
+      const without = await run("prc-all-clean-unapproved", { ...trusted, pull: waiting, workflowRuns: runs });
+      expect(without.report.outcome?.label).toBe("nothing-to-approve");
+      expect(without.report.blocker).toContain("CI not approved: no maintainer approval");
+      expect(approvalsOf(without.github)).toEqual([]);
+      const withReview = await run("prc-all-clean-approved", { ...trusted, reviews: approved(), pull: waiting, workflowRuns: runs });
+      expect(withReview.report.outcome?.label).toBe("approved");
+      expect(approvalsOf(withReview.github)).toEqual(["/repos/acme/widget/actions/runs/501/approve"]);
+    }, 180_000);
+
+    it("the trust policy still holds an approved pull request's new head whose runs are not pull_request", async () => {
+      const { report, github } = await run("prc-all-untrusted", { ...trusted, reviews: approved(), pull: { ...behind, updateRuns: [ci(601), ci(602, { event: "pull_request_target" })] } });
+      expect(report.outcome?.label).toBe("held");
+      expect(comments(github)[0]!.body).toContain("triggered by pull_request_target");
+      expect(approvalsOf(github)).toEqual([]);
+    }, 120_000);
+  });
+
   it("leaves the maintainer's own pull request alone: not-listed at Inspect", async () => {
     const { report, github } = await run("prc-maintainer", { pull: { author: "maintainer", mergeable: "CONFLICTING", mergeState: "DIRTY" } });
     expect(report.outcome?.label).toBe("not-listed");
@@ -530,11 +596,11 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
  * A same-repository pull request #7 (`fix` off the root, one commit of `pr`) on a clone whose `origin` is a local bare
  * repository, `main` moved on by `upstream` since, and the fake GitHub naming #7 at its head as conflicting.
  */
-async function branchRun(id: string, pr: Record<string, string>, upstream: Record<string, string>, options: { push?: boolean; fork?: boolean } = {}) {
+async function branchRun(id: string, pr: Record<string, string>, upstream: Record<string, string>, options: { push?: boolean; fork?: boolean; maintain?: Record<string, unknown>; ci?: Record<string, unknown>; pull?: Partial<FakePull>; reviews?: FakeReview[]; githubTimeoutMs?: number; baseFiles?: FakeFile[] } = {}) {
   const ws = await createTaskWorkspace(scope, {
     graph: "pr-maintain",
     request: "Keep acme/widget#7 current.",
-    config: { name: "profile.json", value: profile() },
+    config: { name: "profile.json", value: profile(options.ci, undefined, undefined, undefined, options.maintain) },
     files: { "go.mod": "module example.com/widget\n", "widget.go": WIDGET, "CHANGES.md": CHANGES },
     budgets: { jobs: 32, agentInvocations: 4 },
   });
@@ -579,14 +645,16 @@ async function branchRun(id: string, pr: Record<string, string>, upstream: Recor
     labels: ["bug", "area/server"],
     milestones: [{ number: 1, title: "0.9.0", state: "open" }],
     issues: [],
-    pulls: [{ number: 7, title: "Greet the widget", state: "open", head: "fix", base: "main", body: "Adds Greet.", author: "contributor", headRepository: options.fork === true ? "contributor/widget" : "acme/widget", headSha: head, mergeable: "CONFLICTING", mergeState: "DIRTY", maintainerCanModify: true, labels: ["bug"], milestone: 1 }],
+    files: options.baseFiles ?? [],
+    pulls: [{ number: 7, title: "Greet the widget", state: "open", head: "fix", base: "main", body: "Adds Greet.", author: "contributor", headRepository: options.fork === true ? "contributor/widget" : "acme/widget", headSha: head, mergeable: "CONFLICTING", mergeState: "DIRTY", maintainerCanModify: true, labels: ["bug"], milestone: 1, ...(options.pull ?? {}) }],
   });
   scope.defer(() => github.close());
   github.pullFiles.set(7, Object.keys(pr).map((filename) => ({ filename, additions: 1, deletions: 0 })));
+  if (options.reviews !== undefined) github.reviews.set(7, options.reviews);
   const runner: Runner = createBuiltinExecutorRunner({
     packages: [
       { manifest: commandExecutorPackage, ...commandBinding({ timeoutMs: 60_000 }) },
-      { manifest: githubExecutorPackage, ...githubBinding({ baseUrl: github.baseUrl, token: "write-token", allowWrites: true }) },
+      { manifest: githubExecutorPackage, ...githubBinding({ baseUrl: github.baseUrl, token: "write-token", allowWrites: true }), timeoutMs: options.githubTimeoutMs ?? 20_000 },
       { manifest: githubPushExecutorPackage, ...githubPushBinding({ ...(options.push === false ? {} : { token: "push-token" }), baseUrl: github.baseUrl, gitUrl: `file://${gitRoot}` }) },
     ],
     fallback: noAgents,
@@ -663,4 +731,63 @@ describe("pr-maintain's contributor loop: a changelog-only conflict (docs/design
     expect(comments(github)[0]!.body).toContain("pushing is not enabled");
     expect(remote("rev-parse", "fix")).toBe(head);
   }, 180_000);
+  describe("keeping a changelog-conflicting pull request current, then approving its CI (docs/design-pr-maintain.md §13.4, §13.5)", () => {
+    const entries = [{ "greet.go": "package widget\n", "CHANGES.md": withEntry("- Greet the widget.") }, { "CHANGES.md": withEntry("- Bye parts.") }] as const;
+    const trusted = {
+      ci: { autoApprove: true, trustedWorkflows: [CI_WORKFLOW] },
+      baseFiles: [{ path: CI_WORKFLOW, ref: "main", content: "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: go test ./...\n" }],
+      githubTimeoutMs: 1_000,
+    };
+    const approved: FakeReview[] = [{ id: 1, user: "maintainer", body: "", state: "APPROVED", commitId: "d".repeat(40), comments: [] }];
+    const stages = async (report: { stateDir: string }) => (await loadRunState(report.stateDir)).receipts.filter((r) => r.valid).map((r) => r.stageId);
+
+    it("approved by the maintainer: merges the changelog, pushes it, and goes on to Approve for the pushed head in the same run", async () => {
+      const { report, remote, head } = await branchRun("prc-cl-approved", ...entries, { ...trusted, reviews: approved, maintain: { update: { scope: "all" } } });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      // No run of the pushed commit appears in the fake GitHub (it does not see the git push): the run ends as the push did, after Approve waited.
+      expect(report.outcome?.label).toBe("pushed");
+      expect(remote("rev-parse", "fix")).not.toBe(head);
+      expect(await stages(report)).toEqual(["inspect", "describe", "integrate", "push", "approve"]);
+    }, 180_000);
+
+    it("not approved by the maintainer: pushes the merge and approves no CI", async () => {
+      const { report, remote, head } = await branchRun("prc-cl-unapproved", ...entries, { ...trusted, maintain: { update: { scope: "all" } } });
+      expect(report.outcome?.label).toBe("pushed");
+      expect(report.blocker).toContain("CI not approved: no maintainer approval");
+      expect(remote("rev-parse", "fix")).not.toBe(head);
+      expect(await stages(report)).toEqual(["inspect", "describe", "integrate", "push"]);
+    }, 180_000);
+
+    it("a behind pull request GitHub's update reports conflicting only on the 422 goes to the changelog merge in the same run when the conflict is the changelog's", async () => {
+      const behind = { mergeable: "MERGEABLE" as const, mergeState: "BEHIND", behindBy: 1, updateBranch: "conflict" as const };
+      const { report, github, remote, head } = await branchRun("prc-cl-update-422", ...entries, { ...trusted, reviews: approved, maintain: { update: { scope: "all" } }, pull: behind });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome?.label).toBe("pushed");
+      expect(github.requests.filter((r) => r.method === "PUT" && r.path.endsWith("/update-branch"))).toHaveLength(1);
+      expect(remote("rev-parse", "fix")).not.toBe(head);
+      expect(remote("show", `${remote("rev-parse", "fix")}:CHANGES.md`)).toBe(withEntry("- Bye parts.\n- Greet the widget.").trimEnd());
+      expect(await stages(report)).toEqual(["inspect", "describe", "update", "integrate", "push", "approve"]);
+    }, 180_000);
+
+    it("a conflicting pull request is never sent to GitHub's branch update", async () => {
+      const { report, github } = await branchRun("prc-cl-no-update", ...entries, { ...trusted, maintain: { update: { scope: "all" } } });
+      expect(report.outcome?.label).toBe("pushed");
+      expect(github.requests.some((r) => r.method === "PUT" && r.path.endsWith("/update-branch"))).toBe(false);
+      expect(await stages(report)).not.toContain("update");
+    }, 180_000);
+
+    it("a 422 conflict that is not only the changelog holds, writing nothing to the branch", async () => {
+      const behind = { mergeable: "MERGEABLE" as const, mergeState: "BEHIND", behindBy: 1, updateBranch: "conflict" as const };
+      const { report, github, remote, head } = await branchRun(
+        "prc-cl-update-422-code",
+        { "widget.go": WIDGET.replace("\"hello\"", "\"hello, fix\""), "CHANGES.md": withEntry("- Greet the widget.") },
+        { "widget.go": WIDGET.replace("\"hello\"", "\"hello, main\""), "CHANGES.md": withEntry("- Bye parts.") },
+        { ...trusted, reviews: approved, maintain: { update: { scope: "all" } }, pull: behind },
+      );
+      expect(report.outcome?.label).toBe("held");
+      expect(comments(github)[0]!.body).toContain("in widget.go");
+      expect(remote("rev-parse", "fix")).toBe(head);
+      expect(await stages(report)).toEqual(["inspect", "describe", "update", "integrate", "hold"]);
+    }, 180_000);
+  });
 });

@@ -178,6 +178,7 @@ task:                           # how a tick builds a submission's task
   grants: { sourceRepair: true } # optional: sourceRepair, validatorSubstitution
   toolchains: { go: "1.27.4", node: "24.22.3" } # optional: exact versions (or "from:go.mod"), as a task file's toolchains block
   baseSource: local              # optional: remote (the default: fetched at each start) or local (the clone's HEAD)
+retick: { on: [merged], after: 1m }  # optional: tick again soon after a run ends `merged` (section 6.2)
 ```
 
 `loop add` reads the definition as JSON in this release (the YAML above shows the
@@ -259,7 +260,7 @@ profile cannot be looped.
 
 | Field | Owner |
 |---|---|
-| `name`, `every`, `graph`, `profile`, `sink`, `limits.*`; optional `repo` override | loop |
+| `name`, `every`, `graph`, `profile`, `sink`, `limits.*`, `retick`; optional `repo` override | loop |
 | `issues.*`, `loop.*` (assignee, labels, state), PR check | issue-fix profile and graph |
 
 **A loop is not bound to a repository**, because a graph is not (the janitor
@@ -671,6 +672,39 @@ A name that is not a plain directory name (a path, a `.`-leading name, more than
 64 characters) is 400, and a loop directory that is a symbolic link or a file is
 409. A hub holds at most 256 loops; the count and the directory it raises are one
 step under a short hub-wide lock, so concurrent adds cannot pass the cap.
+
+### 6.2 Run again soon: `retick`
+
+A loop ticks every `every`. Some graphs change what the next tick would do: when a pull request
+merges, the base has moved, so every other open pull request is behind and the loop's next tick
+(pr-maintain's contributor loop, with `update.scope: "all"`) updates each of them. Waiting up to a
+whole interval for that is the cost this option removes. It is generic: the engine knows nothing of
+pull requests, only that a run of the loop ended with an outcome label the definition names.
+
+```json
+"retick": { "on": ["merged"], "after": "1m" }
+```
+
+- `on` (1 to 8 labels, each 1 to 64 characters of `[A-Za-z0-9._-]`) names outcome labels a
+  succeeded run ends with, the plugin's `StopSpec.outcome` the hub shows as `succeeded (<label>)`.
+  A failed, blocked or canceled run never asks for an extra tick (it holds the loop, section 8.1),
+  nor does a succeeded run with another label or none.
+- `after` (default `1m`, at least `1m`, at most `every`) is the **minimum spacing**: the extra tick
+  starts no sooner than `after` past the start of the loop's last tick.
+- **Mechanism.** The scheduler already polls every 30 s. On a poll that finds an enabled loop with
+  `retick` not yet due, it reads the loop's outcome scan (the runs ended that no tick has recorded,
+  section 8.1). If one matches, the next tick moves up to `max(now, lastTickStartedAt + after)`
+  (written to `loop.json`'s `nextTickAt`, so `loop status` shows it), and the poll reports it
+  (`reticked`). The tick that follows is an ordinary scheduled tick: it records the outcomes it saw
+  (`store.observe`), so those runs never ask again, and it moves `nextTickAt` back to `every` after
+  its own start.
+- **Bounded.** One ended run asks at most once (the scheduler remembers the keys it already
+  answered until a tick records them), and a tick is at least `after` apart, so extra ticks
+  come no oftener than runs end and never faster than once per `after`. A tick that ends no run
+  with a named outcome asks for nothing. A dry-run loop records no outcomes, so it never reticks. The loop's own limits (`maxStartsPerTick`, `maxLiveRuns`, `maxStartsPerDay`), the
+  hold and the subject lock apply to the extra tick as to any other; a deferral (`deferred until`)
+  still holds it back.
+- **Changing it** with `loop add --replace` keeps an enabled loop enabled, like `every`.
 
 ## 7. Dedup and idempotency
 
