@@ -520,6 +520,7 @@ export function formatHubStatus(health: HubHealth, socket: string): string {
     `Submissions: ${health.submissions.length}${states.length ? ` (${states.join(", ")})` : ""}${health.archivedEntries !== undefined ? ` · archive index ${health.archivedEntries}` : ""}`,
     ...rehearsalCountLine(health.rehearsalCounts),
     ...health.submissions.flatMap((item) => { const note = submissionExiting(item); return note !== undefined ? [`Exiting: ${item.id} ${item.runId}: ${note}`] : []; }),
+    ...health.submissions.filter((item) => item.state === "queued" && item.diskHold !== undefined).map((item) => `Held for disk: ${item.id} ${item.runId}: ${safeText(item.blocker ?? "")} (since ${item.diskHold!.since})`),
     ...(health.fault ? [`Fault: ${safeText(health.fault)}`] : []),
     ...(health.retentionError ? [`Retention error: ${safeText(health.retentionError)}`] : []),
     ...(health.monitoringError ? [`Monitoring error: ${safeText(health.monitoringError)}`] : []),

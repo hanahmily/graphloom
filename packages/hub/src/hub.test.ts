@@ -1573,3 +1573,135 @@ describe("the subject lock (docs/design-run-hub.md §3.4)", () => {
     expect(hub.inspect(s.id)).toMatchObject({ state: "succeeded", observation: { outcome: { nothingToDeliver: true }, runBase: "b".repeat(40) } });
   });
 });
+
+describe("launch gate on free disk (docs/design-run-hub.md §6.4)", () => {
+  const GIB = 1024 ** 3;
+  /** A free-space reader per directory prefix, changed by the test. */
+  function disk(free: Record<string, number>) {
+    const reads: string[] = [];
+    return { free, reads, read: async (dir: string): Promise<number | undefined> => { reads.push(dir); return (Object.entries(free).find(([prefix]) => dir.startsWith(prefix))?.[1] ?? 100) * GIB; } };
+  }
+  async function gated(limit: number, stub: ReturnType<typeof disk>, minFreeDiskGiB = 10, diskGateExemptLoops?: string[]) {
+    const f = await fixture(limit);
+    await f.hub.close({ graceMs: 0 });
+    const hub = await openHub({ ...f.options, freeDiskBytes: stub.read, config: { ...f.options.config, minFreeDiskGiB, ...(diskGateExemptLoops !== undefined ? { diskGateExemptLoops } : {}) } });
+    hubs.push(hub);
+    return { ...f, hub };
+  }
+
+  it("holds a queued launch below the threshold, names the volume and both numbers, and starts it when space is back", async () => {
+    const stub = disk({ "/repos": 3.25 });
+    const { hub, driver } = await gated(1, stub);
+    const s = await accepted(hub);
+    await hub.tick();
+    expect(driver.launches).toHaveLength(0);
+    expect(hub.inspect(s.id)).toMatchObject({ state: "queued", generation: 0, diskHold: { path: "/repos/example", freeGiB: 3.2, minFreeGiB: 10 } });
+    expect(hub.inspect(s.id).blocker).toBe("free disk on /repos/example is 3.2 GiB, below minFreeDiskGiB 10; the launch waits and starts when space is back (free space or lower minFreeDiskGiB in hub.json)");
+    expect(submissionBlocker(hub.inspect(s.id))).toContain("below minFreeDiskGiB 10");
+    stub.free["/repos"] = 40;
+    await hub.tick();
+    expect(driver.launches).toHaveLength(1);
+    expect(hub.inspect(s.id)).toMatchObject({ state: "running" });
+    expect(hub.inspect(s.id).diskHold).toBeUndefined();
+    expect(hub.inspect(s.id).blocker).toBeUndefined();
+  });
+
+  it("checks the hub's state directory and the temp directory as well as the repository", async () => {
+    const stub = disk({});
+    const { hub, driver, directory } = await gated(1, stub);
+    stub.free[directory] = 1;
+    const s = await accepted(hub);
+    await hub.tick();
+    expect(driver.launches).toHaveLength(0);
+    expect(hub.inspect(s.id).diskHold?.path).toBe(directory);
+    stub.free[directory] = 50;
+    stub.free[path.resolve(tmpdir())] = 2;
+    await hub.tick();
+    expect(hub.inspect(s.id).diskHold?.path).toBe(path.resolve(tmpdir()));
+    stub.free[path.resolve(tmpdir())] = 50;
+    await hub.tick();
+    expect(stub.reads).toEqual(expect.arrayContaining([directory, "/repos/example", path.resolve(tmpdir())]));
+    expect(driver.launches).toHaveLength(1);
+  });
+
+  it("holds only the launch whose volume is low: a later submission on another volume still starts", async () => {
+    const stub = disk({ "/repos/low": 1 });
+    const { hub, driver } = await gated(2, stub);
+    const lowRequest = request("a"); lowRequest.input = { ...lowRequest.input, repoPath: "/repos/low" };
+    const low = await hub.submit(lowRequest) as HubSubmission;
+    const fine = await accepted(hub, "b");
+    await hub.tick();
+    expect(hub.inspect(low.id).state).toBe("queued");
+    expect(hub.inspect(fine.id).state).toBe("running");
+    expect(driver.launches).toHaveLength(1);
+  });
+
+  it("does not rewrite the hold for small changes in free space and keeps the hold's start", async () => {
+    const stub = disk({ "/repos": 3.25 });
+    const { hub } = await gated(1, stub);
+    const s = await accepted(hub);
+    await hub.tick();
+    const first = hub.inspect(s.id).diskHold!;
+    stub.free["/repos"] = 3.6;
+    await hub.tick();
+    expect(hub.inspect(s.id).diskHold).toEqual(first);
+    stub.free["/repos"] = 5.1;
+    await hub.tick();
+    expect(hub.inspect(s.id).diskHold).toMatchObject({ freeGiB: 5.1, since: first.since });
+  });
+
+  it("is off with minFreeDiskGiB 0 and when the reader cannot tell", async () => {
+    const off = await gated(1, disk({ "/": 0 }), 0);
+    await accepted(off.hub);
+    await off.hub.tick();
+    expect(off.driver.launches).toHaveLength(1);
+    const unknown = await gated(1, { free: {}, reads: [], read: async () => undefined });
+    await accepted(unknown.hub);
+    await unknown.hub.tick();
+    expect(unknown.driver.launches).toHaveLength(1);
+  });
+
+  it("never holds a loop the operator exempted: the housekeeping that frees space must be able to start", async () => {
+    const stub = disk({ "/": 1 });
+    const { hub, driver } = await gated(2, stub, 10, ["hub-housekeeping"]);
+    const janitor = await hub.submit(request("loop:hub-housekeeping:2026-12-24:1")) as HubSubmission;
+    const other = await hub.submit(request("loop:other:x:1")) as HubSubmission;
+    await hub.tick();
+    expect(hub.inspect(janitor.id).state).toBe("running");
+    expect(hub.inspect(other.id)).toMatchObject({ state: "queued", diskHold: { minFreeGiB: 10 } });
+    expect(driver.launches).toHaveLength(1);
+  });
+
+  it("does not count the time a retrying submission is held against its retry window", async () => {
+    const stub = disk({});
+    const { hub, driver, advance } = await gated(1, stub);
+    const s = await accepted(hub);
+    await hub.tick();
+    driver.finish(hub.inspect(s.id), retry());
+    await hub.tick();
+    expect(hub.inspect(s.id)).toMatchObject({ state: "waiting", automaticResumes: 0 });
+    advance(60_000);
+    stub.free["/"] = 1;
+    await hub.tick();
+    expect(hub.inspect(s.id)).toMatchObject({ state: "queued", diskHold: expect.anything() });
+    // Held for longer than the whole retry window (maxElapsedMs 100000): space returns, and it starts instead of being blocked.
+    advance(300_000);
+    await hub.tick();
+    expect(hub.inspect(s.id).state).toBe("queued");
+    stub.free["/"] = 50;
+    await hub.tick();
+    expect(hub.inspect(s.id)).toMatchObject({ state: "running", generation: 2 });
+    expect(hub.inspect(s.id).blocker).toBeUndefined();
+  });
+
+  it("drops the hold of a submission that is cancelled while held", async () => {
+    const stub = disk({ "/repos": 1 });
+    const { hub } = await gated(1, stub);
+    const s = await accepted(hub);
+    await hub.tick();
+    expect(hub.inspect(s.id).diskHold).toBeDefined();
+    await hub.cancel(s.id);
+    await hub.tick();
+    expect(hub.inspect(s.id).diskHold).toBeUndefined();
+  });
+});

@@ -172,6 +172,8 @@ Example configuration:
   },
   "pollIntervalMs": 5000,
   "shutdownGraceMs": 60000,
+  "minFreeDiskGiB": 10,
+  "diskGateExemptLoops": ["hub-housekeeping"],
   "watchdog": {
     "ownerExitGraceMs": 120000,
     "memoryPressureMs": 600000,
@@ -192,6 +194,7 @@ Two more `hub.json` settings belong to the loop evaluator child (§6.2, [loop de
 limit; default `512M`), its cgroup's `memory.max`, and `loopEvaluators` (1 to 8, default
 1), how many evaluator children run at once across all loops, the rest waiting in order.
 `watchdog` holds the launch watchdog's thresholds ([§6.3](#63-the-launch-watchdog)).
+`minFreeDiskGiB` (default 10, `0` off) is the free-disk gate on a launch, and `diskGateExemptLoops` (default none) the loops it never holds ([§6.4](#64-the-free-disk-gate)).
 
 ### 3.1 Status and history search
 
@@ -1193,6 +1196,49 @@ it is `blocked` until the cleanup is (§6). Settling then reads the run's state:
 off. Jobs whose processes are killed when they settle (§6) make both conditions rarer;
 the watchdog covers what job cleanup cannot, a controller stuck outside any job.
 
+### 6.4 The free-disk gate
+
+A build that meets `no space left on device` halfway fails a run, and a hub that meets it
+exits (issue #508: a large run stopped for 40 minutes on a full root volume; the janitor's
+`health.minFreeDiskGiB` was only a finding, nothing acted on it before a run started).
+So the hub looks before it grants. In the admission step that picks the next queued
+submission (the same one for an initial launch and a resume), it reads the free space
+(`statfs`, what an unprivileged process can use) of the volumes the launch will write: the
+hub's state directory (run state, evidence, artifacts), the submission's repository (its
+checkouts) and the temp directory. A volume with fewer than `minFreeDiskGiB` GiB free
+(`hub.json`, default 10, aligned with the janitor's `health.minFreeDiskGiB`; `0` turns the
+gate off) holds the launch.
+
+A held submission stays `queued`: it takes no slot and burns no retry allowance, and
+it is not `blocked`, since nothing is asked of the operator beyond freeing space. The hub
+records the hold on the submission (`diskHold`: the path, the free GiB with one decimal, the
+threshold, the time the hold began) and sets its `blocker` to `free disk on <path> is <X> GiB,
+below minFreeDiskGiB <Y>; the launch waits and starts when space is back (free space or lower
+minFreeDiskGiB in hub.json)`. Every poll looks again, so the launch starts on the first poll
+after space is back, with the hold and its blocker cleared. The record is rewritten only when
+the hold begins, the volume changes or the free space moves by a GiB, so a long hold neither
+rewrites the snapshot every poll nor raises an event each time. A submission on another volume
+is not held by this one: the gate decides per submission. An unreadable volume never holds.
+Cancelling or pausing a held submission clears the hold. The gate is checked before the automatic-retry allowance, and when a hold ends the time it lasted is added to the submission's `retryStartedAt`, so a retrying submission held longer than its retry window starts when space returns instead of finding the window spent.
+
+The gate must not stop the run that frees the space. `hub.json`'s `diskGateExemptLoops` lists loops (by name, matched on the
+submission's `loop:<name>:` key) whose submissions it never holds: list the housekeeping loop (the shipped
+`hub-housekeeping` of the [hub janitor](design-hub-janitor.md)) there. The default is none, since the hub names no plugin's loop;
+without the entry a janitor run waits behind the same low disk it exists to relieve, and `hub purge` / `hub archive` by hand
+are the way out.
+
+The operator sees it in three places. The inbox gets one `submission.disk-low` attention event when the
+hold begins (§8.1). `hub status` lists each held launch as `Held for disk: <submission> <run>: <reason> (since
+<time>)`. `hub doctor` has a `hub free disk` check in the host section: a warn naming each low volume with the
+reason, the count of launches held and the fix (free space, with `hub archive`/`hub purge`, the hub-janitor graph
+or `docker system prune`, or lower `minFreeDiskGiB`), and a pass naming the threshold otherwise. It is a warn, never a fail,
+since the hub itself is healthy and recovers alone.
+
+The gate decides only at admission. A run already running that fills its volume still fails its
+job with the operating system's error; reporting that as an environment blocker naming the volume is a separate change.
+The threshold is the operator's, not a prediction of what a run needs: a large build can still exhaust 10 GiB.
+Tests stub the free-space reader (`OpenHubOptions.freeDiskBytes`, `HubServiceOptions.freeDiskBytes`).
+
 ## 7. Automatic continuation
 
 The controller currently exposes stop retryability, quota/retry timing, and
@@ -1556,6 +1602,7 @@ controller revision when present. The hub records:
 | `submission.succeeded` | info | A success that leaves nothing to deliver: its outcome is `skipped` (`outcome: "skipped"`), its completing stop said so (`StopSpec.nothingToDeliver`, carried as the outcome's `nothingToDeliver`, such as pr-maintain's `pushed`; the message ends "nothing to deliver"), its graph has no repository (such as the hub-janitor loop's), or it is a rehearsal. Failed, canceled and blocked stay attention for every graph | `hub inspect`, `hub archive` |
 | `submission.failed`, `submission.canceled` | attention | The submission ended so | `hub inspect`, `hub logs`, `hub archive` |
 | `submission.memory-killed` | attention | Its latest launch was OOM-killed (§6.2), whatever the hub does next (an automatic retry is `waiting`) | `hub inspect`, `hub status`, and `hub resume` when blocked |
+| `submission.disk-low` | attention | A queued launch is held because a volume it writes has less than `minFreeDiskGiB` free (§6.4); raised once per hold, not per poll, and the launch starts by itself when space is back | `hub status`, `hub doctor`, `hub inspect` |
 | `submission.moved` | info | Any other observed change: queued, starting, running, a new progress or controller revision, waiting, paused | none |
 | `hub.capacity` | info | The limit, the occupied slots or the fault changed | none |
 | `loop.started`, `loop.blocked`, `loop.held`, `loop.released` | info, attention, attention, info | A loop's live tick and the operator's release ([loop design §8.2](design-loop.md#82-events-a-loop-emits)) | as there |

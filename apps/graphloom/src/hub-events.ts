@@ -14,7 +14,7 @@ export type HubEventSeverity = "attention" | "info";
  * a live tick's result and the operator's release. `submission.moved` and `hub.capacity` are every other observed change.
  */
 export const HUB_EVENT_TYPES = [
-  "hub.capacity", "submission.moved", "submission.blocked", "submission.plugin-defect", "submission.succeeded", "submission.failed", "submission.canceled", "submission.memory-killed",
+  "hub.capacity", "submission.moved", "submission.blocked", "submission.plugin-defect", "submission.succeeded", "submission.failed", "submission.canceled", "submission.memory-killed", "submission.disk-low",
   "loop.started", "loop.blocked", "loop.held", "loop.released",
 ] as const;
 export type HubEventType = typeof HUB_EVENT_TYPES[number];
@@ -77,7 +77,7 @@ export const HUB_ATTENTION_WINDOW_MS = 30 * 24 * 3_600_000;
 const REPLY_EVENTS = 100;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
-interface Seen { state: string; blocker?: string; oom?: string }
+interface Seen { state: string; blocker?: string; oom?: string; disk?: string }
 interface LoopMarks { blocked?: string; held?: string }
 interface State {
   version: 2; hubId: string; sequence: number;
@@ -234,6 +234,8 @@ export class HubEvents {
         const previous = copy.seen[item.id];
         const memory = item.lastLaunchMemory;
         const current: Seen = { state: item.state, ...(item.state === "blocked" ? { blocker: stableHash(item.blocker ?? "") } : {}), ...((memory?.oomKills ?? 0) > 0 ? { oom: memory!.launchId } : previous?.oom !== undefined ? { oom: previous.oom } : {}) };
+        // A launch held for low disk (docs/design-run-hub.md §6.4): one attention event when the hold begins, none while it lasts.
+        if (item.state === "queued" && item.diskHold !== undefined) current.disk = item.diskHold.since;
         seen[item.id] = current;
         if (copy.seeded && current.oom !== undefined && current.oom !== previous?.oom) {
           add({ kind: "memory-killed", type: "submission.memory-killed", severity: "attention", submissionId: item.id, runId: item.runId,
@@ -244,6 +246,13 @@ export class HubEvents {
         const summary = { state: item.state, desired: item.desiredAction, progress: item.progressRevision, controllerRevision: item.observation?.stateRevision, blocker: item.blocker, eligibleAt: item.eligibleAt, generation: item.generation };
         marks[item.id] = stableHash(summary);
         if (marks[item.id] === copy.marks[item.id]) continue;
+        if (copy.seeded && current.disk !== undefined && current.disk !== previous?.disk) {
+          add({ kind: "disk-low", type: "submission.disk-low", severity: "attention", submissionId: item.id, runId: item.runId,
+            ...(loopOfKey(item.key) !== undefined ? { loop: loopOfKey(item.key)! } : {}), ...(item.subject !== undefined ? { subject: item.subject } : {}),
+            message: clip(`${item.id} · ${item.runId} · launch held: ${item.blocker ?? "free disk is below minFreeDiskGiB"}`, 1500),
+            next: [`graphloom hub status`, `graphloom hub doctor`, `graphloom hub inspect ${item.id}`] });
+          continue;
+        }
         add(submissionEvent(item, previous, current, copy.seeded, hints));
       }
       copy.marks = marks;

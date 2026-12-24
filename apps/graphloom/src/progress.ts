@@ -132,6 +132,23 @@ function budgetLines(state: DurableRunState): Array<{ budget: string; used?: num
   }));
 }
 
+/** The fewest stage visits a jobs-per-visit average is quoted from. */
+const MIN_VISITS_FOR_RATE = 3;
+
+/**
+ * What the jobs spent so far says about the rest of the budget, or undefined when it says nothing sound: the average is the jobs used
+ * per stage visit entered so far (the visit in progress counts, with what it has spent: the ledger does not split jobs by visit), and
+ * the remainder is how many more visits the jobs left cover at that average. It is a rate, not a forecast: how many visits the run
+ * still needs (review rounds, repairs) is not known, so no total is invented.
+ */
+export function jobsProjection(visitsEntered: number, used: number | undefined, granted: number | undefined): string | undefined {
+  if (used === undefined || granted === undefined || visitsEntered < MIN_VISITS_FOR_RATE || used <= 0) return undefined;
+  const perVisit = used / visitsEntered;
+  const left = Math.max(0, granted - used);
+  const more = Math.floor(left / perVisit);
+  return `${visitsEntered} stage visits so far (the latest still running) used about ${Math.round(perVisit * 10) / 10} jobs each; at this rate the ${left} jobs left cover about ${more} more visit${more === 1 ? "" : "s"}`;
+}
+
 function hotBudgets(state: DurableRunState): string[] {
   return budgetLines(state)
     .filter((b) => b.used !== undefined && b.granted !== undefined && b.granted > 0 && b.used / b.granted >= BUDGET_THRESHOLD)
@@ -341,7 +358,8 @@ export function progressSince(mark: ProgressMark, state: DurableRunState): { eve
   for (const budget of next.hot) {
     if (mark.hot.includes(budget)) continue;
     const line = lines.find((b) => b.budget === budget)!;
-    events.push({ kind: "budget_threshold", budget, used: line.used, granted: line.granted, percent: line.percent, detail: `${budget} at ${line.percent}% (${line.used} of ${line.granted})` });
+    const projection = budget === "jobs" ? jobsProjection(recordedVisits(state).length, line.used, line.granted) : undefined;
+    events.push({ kind: "budget_threshold", budget, used: line.used, granted: line.granted, percent: line.percent, detail: `${budget} at ${line.percent}% (${line.used} of ${line.granted})${projection !== undefined ? `; ${projection}` : ""}` });
   }
 
   if (state.status !== "running" && next.st !== mark.st) {

@@ -18,6 +18,16 @@ export interface HubConfig {
   shutdownGraceMs: number;
   /** The launch watchdog's thresholds (docs/design-run-hub.md §6.3); absent: the defaults. */
   watchdog?: HubWatchdogConfig;
+  /**
+   * The hub starts no launch while the volume holding the run's state, checkout or temp directory has fewer GiB free
+   * (docs/design-run-hub.md §6.4). 0 turns the check off; absent: off here, and hub.json's loader sets 10.
+   */
+  minFreeDiskGiB?: number;
+  /**
+   * Names of loops whose submissions the free-disk gate never holds (docs/design-run-hub.md §6.4): the housekeeping loop that
+   * reclaims the space must be able to start when space is short. Default none.
+   */
+  diskGateExemptLoops?: string[];
 }
 /**
  * When the hub stops a launch on its own (docs/design-run-hub.md §6.3). A duration
@@ -483,6 +493,11 @@ export interface HubSubmission {
   pendingCommand?: HubCommand;
   observation?: HubObservation;
   blocker?: string;
+  /**
+   * Set while the hub holds this queued submission's launch for low free disk (docs/design-run-hub.md §6.4); `blocker` carries
+   * the same reason. `since` is when the hold began; `freeGiB` is refreshed only when it moves by a GiB or the volume changes.
+   */
+  diskHold?: { path: string; freeGiB: number; minFreeGiB: number; since: string };
   /** The latest operator resume and what became of it. */
   lastResume?: HubResumeOutcome;
   /** The last failure an automatic retry answered: its cause and, when known, what the launch reported. */

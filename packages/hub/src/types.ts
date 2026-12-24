@@ -114,6 +114,8 @@ export interface OpenHubOptions {
   monotonic?: () => number;
   random?: () => number;
   autoPoll?: boolean;
+  /** Tests supply the free-space reader the launch gate asks (docs/design-run-hub.md §6.4); production reads the volume with statfs. */
+  freeDiskBytes?: (dir: string) => Promise<number | undefined>;
   /**
    * What an archive index entry records beyond the queue record: the task's graph and
    * request, read by the caller from the captured task, and the run's state directory.

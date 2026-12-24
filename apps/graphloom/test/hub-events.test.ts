@@ -44,3 +44,26 @@ it("volatile monitoring resumes with an explicit history gap after durable histo
   await events.capture(status(4));
   expect(events.read(cursor)).toMatchObject({ gap: false, events: [expect.objectContaining({ kind: "capacity" })] });
 });
+
+it("raises one attention event when a launch is held for low disk, not one per poll, and none when it starts", async () => {
+  const events = await HubEvents.open(await directory(), status().hubId);
+  const item = (over: Record<string, unknown>) => ({
+    id: "s-disk", runId: "r-disk", hubId: "h", acceptedAt: "2026-12-24T00:00:00.000Z", updatedAt: "2026-12-24T00:00:00.000Z", requestDigest: "a".repeat(64), contentDigest: "b".repeat(64),
+    input: { repoPath: "/repos/x" }, desiredAction: "execute", state: "queued", queueSequence: 1, generation: 0, automaticResumes: 0, failureRepeats: 0, progressRevision: 0, journalBytes: 0,
+    retry: {}, ...over,
+  }) as unknown as HubStatus["submissions"][number];
+  const held = (freeGiB: number, blocker: string) => ({ ...status(), submissions: [item({ blocker, diskHold: { path: "/repos/x", freeGiB, minFreeGiB: 10, since: "2026-12-24T00:00:01.000Z" } })] });
+  await events.capture({ ...status(), submissions: [item({})] });
+  const start = events.read().cursor;
+  await events.capture(held(3.2, "free disk on /repos/x is 3.2 GiB, below minFreeDiskGiB 10"));
+  const raised = events.read(start).events;
+  expect(raised).toEqual([expect.objectContaining({ type: "submission.disk-low", severity: "attention", submissionId: "s-disk", message: expect.stringContaining("3.2 GiB, below minFreeDiskGiB 10"), next: expect.arrayContaining(["graphloom hub status", "graphloom hub doctor"]) })]);
+  // The hold persists, polls go on, free space moves by a GiB: the same hold raises no second attention event.
+  const cursor = events.read().cursor;
+  await events.capture(held(3.2, "free disk on /repos/x is 3.2 GiB, below minFreeDiskGiB 10"));
+  await events.capture(held(5.4, "free disk on /repos/x is 5.4 GiB, below minFreeDiskGiB 10"));
+  expect(events.read(cursor).events.filter((event) => event.type === "submission.disk-low")).toEqual([]);
+  // It starts when space is back.
+  await events.capture({ ...status(), submissions: [item({ state: "running" })] });
+  expect(events.read(cursor).events.filter((event) => event.severity === "attention")).toEqual([]);
+});

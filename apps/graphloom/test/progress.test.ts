@@ -13,7 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadRunState, saveRunState, type DurableRunState } from "@graphloom/controller";
-import { decodeCursor, encodeCursor, markOf, progressSince, progressSummary, waitForProgress, type ProgressEvent, type ProgressResult } from "../src/progress.js";
+import { decodeCursor, encodeCursor, jobsProjection, markOf, progressSince, progressSummary, waitForProgress, type ProgressEvent, type ProgressResult } from "../src/progress.js";
 import { makeCliEnv, type CliEnv } from "./cli-env.js";
 
 const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/stats/395ec998-6e4");
@@ -154,6 +154,32 @@ describe("progress events from durable state", () => {
     expect(raised.events).toEqual([]);
     expect(raised.mark.hot).toEqual([]);
     expect(kinds(progressSince(raised.mark, spent).events)).toEqual(["budget_threshold"]);
+  });
+
+  it("budget_threshold for the jobs budget quotes the rate per finished stage visit, and only what that rate can honestly say", async () => {
+    const s = await running();
+    const spent = { ...s, budgets: { ...s.budgets, jobs: 100_000 } };
+    // The recorded fixture has two visits: too few for an average, so the message stays as it was.
+    const plain = (progressSince(markOf(s), spent).events[0] as { detail: string }).detail;
+    expect(plain).toBe("jobs at 90% (900000 of 1000000)");
+    // Seven visits entered (the seventh in progress), 900000 jobs used, 100000 left.
+    const visits = Array.from({ length: 7 }, (_, i) => ({ seq: i + 1, stageId: "fix", attempt: i + 1, entered: "dispatch" as const, generation: 1, operation: "dispatch" }));
+    const many = { ...spent, visits, path: visits.map((v) => v.seq) } as unknown as DurableRunState;
+    const detail = (progressSince(markOf({ ...many, budgets: s.budgets } as DurableRunState), many).events.find((e) => e.kind === "budget_threshold") as { detail: string }).detail;
+    expect(detail).toBe("jobs at 90% (900000 of 1000000); 7 stage visits so far (the latest still running) used about 128571.4 jobs each; at this rate the 100000 jobs left cover about 0 more visits");
+    // Other budgets get no projection: nothing says how they scale with stage visits.
+    const calls = progressSince(markOf(s), { ...many, budgets: { ...s.budgets, agentInvocations: 1 } }).events.filter((e) => e.kind === "budget_threshold" && (e as unknown as { budget: string }).budget === "agentInvocations");
+    for (const e of calls) expect((e as unknown as { detail: string }).detail).not.toContain("at this rate");
+  });
+
+  it("jobsProjection: the average is jobs per stage visit entered, the one in progress included; too few visits or no use gives none", () => {
+    expect(jobsProjection(5, 200, 250)).toBe("5 stage visits so far (the latest still running) used about 40 jobs each; at this rate the 50 jobs left cover about 1 more visit");
+    expect(jobsProjection(10, 200, 250)).toBe("10 stage visits so far (the latest still running) used about 20 jobs each; at this rate the 50 jobs left cover about 2 more visits");
+    expect(jobsProjection(3, 200, 250)).toBe("3 stage visits so far (the latest still running) used about 66.7 jobs each; at this rate the 50 jobs left cover about 0 more visits");
+    expect(jobsProjection(2, 200, 250)).toBeUndefined();
+    expect(jobsProjection(9, 0, 250)).toBeUndefined();
+    expect(jobsProjection(9, undefined, 250)).toBeUndefined();
+    expect(jobsProjection(9, 300, 250)).toContain("the 0 jobs left cover about 0 more visits");
   });
 
   it("run_stopped with its reason and class, once; run_resumed when it runs again", async () => {
