@@ -32,7 +32,7 @@ export interface MaintainLoop {
  * Who the graph keeps current and how it handles what it cannot do (docs/design-pr-maintain.md §13.1): `stop` (the
  * default) is the author loop, `loop.author`'s pull requests, a stop for the operator on anything the graph cannot do;
  * `label` is the contributor loop, every other author's pull requests, which ends what it cannot do with the `hold`
- * node (`gl:needs-maintainer` and a comment) and never runs a resolver or a local check.
+ * node (one comment, no label; the name `label` is historical) and never runs a resolver or a local check.
  */
 export type Holds = "stop" | "label";
 
@@ -123,7 +123,7 @@ function section(config: Record<string, unknown>): MaintainSection {
   const s = raw as Record<string, unknown>;
   onlyKeys(s, 'graphs["pr-maintain"]', ["when", "holds", "loop", "routing", "areas", "documents", "milestone", "update", "ci", "classify", "merge", "route"]);
   need(s.when === undefined || s.when === "behind" || s.when === "conflicting", 'graphs["pr-maintain"].when must be "behind" (strict status checks) or "conflicting" (a merge queue)');
-  need(s.holds === undefined || s.holds === "stop" || s.holds === "label", 'graphs["pr-maintain"].holds must be "stop" (the author loop: loop.author\'s pull requests, a stop for the operator) or "label" (the contributor loop: every other author\'s pull requests, held with gl:needs-maintainer)');
+  need(s.holds === undefined || s.holds === "stop" || s.holds === "label", 'graphs["pr-maintain"].holds must be "stop" (the author loop: loop.author\'s pull requests, a stop for the operator) or "label" (the contributor loop: every other author\'s pull requests, held with one comment, no label)');
   const out: MaintainSection = { when: (s.when as MaintainWhen | undefined) ?? "behind", holds: (s.holds as Holds | undefined) ?? "stop" };
   describing(s, out);
   if (s.merge !== undefined) merging(s, out);

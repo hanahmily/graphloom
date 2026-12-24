@@ -362,25 +362,28 @@ describe("Update, Approve and Hold", () => {
     expect(approving(runs(null), p, profile)).toMatchObject({ kind: "done", outcome: "nothing-to-approve" });
   });
 
-  it("Hold adds gl:needs-maintainer (created when missing), then one comment per head and reason, found again by its marker", () => {
+  it("Hold applies no label: it reads the comments, then posts one comment per head and reason, found again by its marker", () => {
     const p = pull();
     const reason = { id: "conflict", reason: "it conflicts" };
-    expect(holding([], p, profile, reason)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/add-labels", input: { labels: ["gl:needs-maintainer"], createMissing: true } } });
-    // The hold is not best-effort: its writes keep the default failure path (§13.9).
-    expect((holding([], p, profile, reason) as { job: { onFailure?: string } }).job.onFailure).toBeUndefined();
-    const labelled = job("graphloom.github/add-labels", "hold", { outcome: "updated" });
-    expect(holding(labelled, p, profile, reason)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-issue-comments" } });
-    const none = [...labelled, ...job("graphloom.github/list-issue-comments", "hold", { items: [{ body: holdMarker(HEAD, "approval") }] })];
+    expect(holding([], p, profile, reason)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-issue-comments" } });
+    // The hold is not best-effort: its write keeps the default failure path (§13.9).
+    const none = job("graphloom.github/list-issue-comments", "hold", { items: [{ body: holdMarker(HEAD, "approval") }] });
     const post = holding(none, p, profile, reason);
     expect(post).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/create-issue-comment", input: { issueNumber: 7, idempotencyKey: `hold-conflict-${HEAD.slice(0, 12)}` } } });
-    if (post.kind === "job") expect(post.job.input.body).toContain(holdMarker(HEAD, "conflict"));
+    if (post.kind === "job") {
+      expect(post.job.input.body).toContain(holdMarker(HEAD, "conflict"));
+      expect(post.job.onFailure).toBeUndefined();
+    }
+    // Never a label write, at any step.
+    for (const ev of [[], none]) expect(holding(ev, p, profile, reason)).not.toMatchObject({ job: { executorId: "graphloom.github/add-labels" } });
     // A long thread: the next page is read before deciding, and the marker found there.
-    const firstPage = [...labelled, ...job("graphloom.github/list-issue-comments", "hold", { items: [{ body: "chatter" }], page: { complete: false, nextCursor: "11" } })];
+    const firstPage = job("graphloom.github/list-issue-comments", "hold", { items: [{ body: "chatter" }], page: { complete: false, nextCursor: "11" } });
     expect(holding(firstPage, p, profile, reason)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-issue-comments", input: { cursor: "11" } } });
     expect(holding([...firstPage, ...job("graphloom.github/list-issue-comments", "hold", { items: [{ body: holdMarker(HEAD, "conflict") }], page: { complete: true } })], p, profile, reason)).toMatchObject({ kind: "done" });
-    const already = [...labelled, ...job("graphloom.github/list-issue-comments", "hold", { items: [{ body: `${holdMarker(HEAD, "conflict")}\nheld` }] })];
+    const already = job("graphloom.github/list-issue-comments", "hold", { items: [{ body: `${holdMarker(HEAD, "conflict")}\nheld` }] });
     expect(holding(already, p, profile, reason)).toMatchObject({ kind: "done", reason: expect.stringContaining("already there") });
-    expect(holding(job("graphloom.github/add-labels", "hold", undefined, "403"), p, profile, reason)).toMatchObject({ kind: "failed" });
+    // The comment is the hold's one write: when it fails, the hold fails (nothing else was written).
+    expect(holding([...none, ...job("graphloom.github/create-issue-comment", "hold", undefined, "403")], p, profile, reason)).toMatchObject({ kind: "failed" });
   });
 });
 

@@ -19,7 +19,7 @@ import type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopReadR
 import { LIST_PULL_STATES } from "./constants.js";
 import { approvalInForce, headApproved } from "./contributor.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
-import { HOLD_LABEL, REVIEW_PASSED_LABEL, STAGE_AWAITING_AUTHOR, STAGE_LABELS } from "./constants.js";
+import { REVIEW_PASSED_LABEL, STAGE_AWAITING_AUTHOR, STAGE_LABELS } from "./constants.js";
 import { kindLabels, parseMaintainProfile, ProfileError, type Profile } from "./profile.js";
 
 const PER_PAGE = 100;
@@ -154,7 +154,7 @@ function select(profile: Profile, items: PullState[]): LoopCandidatesReply {
 
 /**
  * The contributor loop's selection (docs/design-pr-maintain.md §13.6): every other author's open pull request, forks
- * included, never the maintainer's (`loop.author`, unless `loop.includeAuthor`), a draft or one labelled `gl:needs-maintainer`, when any of these
+ * included, never the maintainer's (`loop.author`, unless `loop.includeAuthor`) or a draft, when any of these
  * holds: it conflicts with its base; it is behind and about to merge (`gl:review-passed`, or approved by the maintainer; behind
  * alone is not enough, since every merge puts every open pull request behind) or, with `update.scope: "all"`, simply behind; its
  * runs await approval (with `update.scope: "all"`, only where the maintainer's approval is in force); it lacks a kind label of the
@@ -187,10 +187,8 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
     const skip = (key: string, reason: string): void => {
       if (skipped.length < MAX_CANDIDATES) skipped.push({ key, reason: reason.length <= REASON_CHARS ? reason : `${reason.slice(0, REASON_CHARS - 3)}...` });
     };
-    // The maintainer's approval of the head is the answer to a hold: such a pull request is kept current, its CI approved (under
-    // the trust policy, which still holds a protected change) and merged.
-    const approvedHead = headApproved(p.reviews, loop.author, p.author, p.headSha, m.merge?.selfApproval);
-    if (labels.includes(HOLD_LABEL) && !approvedHead) { skip(head, `held for the maintainer (${HOLD_LABEL}): listed again once the label is removed or the maintainer approves its head`); continue; }
+    // A hold applies no label (docs/design-pr-maintain.md §13.9): the next head or base is a new subject and is judged afresh, and
+    // the hold's comment is one per head and reason. A label the maintainer sets by hand is theirs; `loop.labels.none` names one the loop must skip.
     // A rename's old path is not in the listing, so a listing with one never calls it documents-only (Describe judges both paths).
     const documentsOnly = documents.length > 0 && p.fileRenames === 0 && p.fileTotal !== null && p.fileTotal > 0 && p.fileTotal <= p.files.length && p.files.every((f) => documents.some((re) => re.test(f)));
     const conflicting = p.mergeable === "conflicting" || p.mergeState === "dirty";

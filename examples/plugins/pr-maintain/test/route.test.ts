@@ -65,8 +65,10 @@ describe("Route's reads", () => {
     expect(routing([...fresh(), ...suites({ status: "completed", conclusion: "success" })], pull(), live, false)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-commit-statuses" } });
   });
 
-  it("is a documents-only pull request's route with no CI read at all", () => {
-    expect(routing(fresh(), pull(), live, true)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/transition-stage-label", effect: "write", input: { from: "", to: "gl:needs-maintainer", expectedHead: HEAD, number: 7 } } });
+  it("a documents-only pull request is not routed and nothing is written: no label, no CI read", () => {
+    const step = routing(fresh(), pull(), live, true);
+    expect(step).toMatchObject({ kind: "done", outcome: "route-waiting", reason: expect.stringContaining("documents only") });
+    expect(step).toMatchObject({ reason: expect.stringContaining("no label is applied") });
   });
 });
 
@@ -139,6 +141,7 @@ describe("Route's decisions", () => {
   it("route.dryRun decides and records what it would do, writing nothing", () => {
     expect(routing([...fresh(), ...green], pull(), dry, false)).toMatchObject({ kind: "done", outcome: "route-dry-run", reason: expect.stringContaining("would move pull request #7") });
     expect(routing([...fresh(), ...green], pull(), dry, false)).toMatchObject({ reason: expect.stringContaining("to gl:code-review") });
-    expect(routing(fresh(), pull(), dry, true)).toMatchObject({ outcome: "route-dry-run", reason: expect.stringContaining("gl:needs-maintainer") });
+    // A documents-only pull request is never routed, dry run or not.
+    expect(routing(fresh(), pull(), dry, true)).toMatchObject({ outcome: "route-waiting" });
   });
 });

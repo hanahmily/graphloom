@@ -54,7 +54,7 @@ prepared and routed automatically, and a person only where a person is needed.
 | `pr-maintain` prepares, Route routes | The graph that pushes branches and approves CI also sets the kind labels and the milestone; triage reads and sets only `gl:` stage labels. Triage runs no model and no contributor code ([§4](#4-pr-maintain-the-pull-requests-housekeeping), [§5](#5-route-the-handoff-built-as-pr-maintain-15)) |
 | A stage label says whose turn it is or which stage runs next | The same rule for every graph; there is no label for "a review happened" ([§3](#3-stage-labels-the-state-machine)) |
 | The maintainer's own pull requests and drafts are never listed | Skipped with a recorded reason, so `loop decisions` shows why |
-| A documents-only pull request is never reviewed by a graph | Its files are all documents: it is labelled `documentation` and `gl:needs-maintainer`, and no review loop lists it. A design document needs the maintainer, and its content has no uniform policy a graph could check ([§4.5](#45-documents-only-pull-requests)) |
+| A documents-only pull request is never reviewed by a graph | Its files are all documents: it is labelled `documentation` and left to the maintainer (pr-maintain 0.13.0 applies no `gl:needs-maintainer`), and no review loop lists it. A design document needs the maintainer, and its content has no uniform policy a graph could check ([§4.5](#45-documents-only-pull-requests)) |
 | A subject key names its stage and the full head | `triage:…`, `design:…`, `review:…`, each `@<40-hex head>`; `pr-maintain` keeps its own key form. One stage's success never holds another stage's subject ([§2](#2-the-four-loops)) |
 | Hooks read GitHub, never the ledger | The state a hook needs (last reviewed head, graph and round) is in the posted review's markers; CI state is in check runs and statuses ([§7](#7-re-review)) |
 | Every stage-label change is one guarded transition | One compare-and-set write, bound to the head the result is about ([§6](#6-outcome-labels-and-transitions)) |
@@ -125,7 +125,7 @@ for holds, `pr-maintain`. The graphs create a missing label. (The content labels
 | `gl:intake-review` | The maintainer asks for the intake review: `pr-intake-review` runs | the maintainer (Route only with its review stages enabled, which the live profile does not) | `pr-intake-review` consumes it once its review is posted (`stageLabels.consume`) |
 | `gl:code-review` | The maintainer asks for the PR review: `pr-review` runs | the maintainer (never `pr-intake-review`; Route only with its review stages enabled) | `pr-review` consumes it once its review is posted (`stageLabels.consume`) |
 | `gl:awaiting-author` | The contributor's turn: open questions or findings, red CI, or a head that changed after a pass | `pr-intake-review`, `pr-review`, Route | a re-review request ([§7](#7-re-review)), a recovered CI or a new head ([§5.3](#53-red-ci-and-its-exit)), or the maintainer |
-| `gl:needs-maintainer` | The maintainer's decision: a documents-only pull request, a branch `pr-maintain` cannot bring current, protected paths or an untrusted CI configuration, an open N1 (is the change necessary), or three re-review rounds without convergence. No loop lists it | `pr-maintain`, Route, `pr-intake-review`, a re-review | the maintainer |
+| `gl:needs-maintainer` | The maintainer's decision. Since pr-maintain 0.13.0 pr-maintain applies it nowhere (a documents-only pull request, a branch it cannot bring current, protected paths or an untrusted CI configuration get one hold comment and no label, and its loop no longer skips a pull request for carrying it); `pr-intake-review` still sets it for an open N1 (is the change necessary), or three re-review rounds without convergence. No loop lists it | `pr-maintain`, Route, `pr-intake-review`, a re-review | the maintainer |
 | `gl:review-passed` | `pr-review` found nothing open: only the maintainer's merge decision is left | `pr-review` | the maintainer, or [§6](#6-outcome-labels-and-transitions) when the head changes |
 
 The picture is [pr-triage-label-states.drawio](pr-triage-label-states.drawio).
@@ -177,9 +177,9 @@ head commit's check suites (`conclusion: ACTION_REQUIRED` marks runs awaiting
 approval) and `files(first: 100)` (a pull request with more files is refused for
 documents-only, never cut). The hook lists a pull request when it is behind or
 conflicting (see "Behind or conflicting" below), has runs awaiting approval, has no kind label, or
-has no milestone. The loop never lists a pull request labelled `gl:needs-maintainer`,
-so a held pull request does not come back with each tick or each base move; the
-maintainer clears the label after acting.
+has no milestone. Since 0.13.0 the loop does not skip a pull request for a label: a hold is one comment
+per head and reason (idempotent by its marker), and a later head or base move is a new
+subject, evaluated afresh. `loop.labels.none` excludes a label the operator wants out.
 
 **Subject keys.** The loop engine already runs one key once: a run key is
 `loop:<name>:<subject>:<generation>` and the loop never resubmits a key whose
@@ -227,8 +227,7 @@ conflict. The changelog merge is its own slice after 0.2.0 ([§9](#9-stages-one-
 
 Any other conflict is the agent's, under 0.1.0's rules, **in the author loop only**.
 In the contributor loop the resolver agent never runs: any conflict the deterministic
-changelog merge does not settle ends the run `held` at once (labelling the pull
-request `gl:needs-maintainer` with the conflicting files as the reason). In the author
+changelog merge does not settle ends the run `held` at once (one hold comment naming the conflicting files as the reason, no label since 0.13.0). In the author
 loop it stays the hub stop `integration-conflict` ([§4.6](#46-the-graphs-cut)).
 
 ### 4.3 Approve: the trust policy
@@ -238,8 +237,8 @@ Built in `pr-maintain` 0.4.0; the conditions and how each is checked are
 approving a first-time contributor's workflow run executes their code with the
 repository's CI, and a path exclusion is not a boundary (a change to an ordinary test
 or source file runs under unchanged CI), so Approve approves only when **all** hold,
-each checked by plugin code, and otherwise ends `held` (`gl:needs-maintainer` and one
-comment naming the first failed condition):
+each checked by plugin code, and otherwise ends `held` (one
+comment, no label since 0.13.0, naming the first failed condition):
 
 1. the profile enables it (`ci.autoApprove`, off by default, on for BanyanDB);
 2. every pending run is a `pull_request` run (never `pull_request_target` or
@@ -253,7 +252,7 @@ comment naming the first failed condition):
    head are approved.
 
 With condition 1 off, every pending first-time-contributor run is the maintainer's to
-approve in the GitHub UI, and the pull request waits under `gl:needs-maintainer`.
+approve in the GitHub UI, and the pull request waits for the maintainer (a hold comment, no label since 0.13.0).
 Approving makes no new head; it only lets CI start.
 
 ### 4.4 Describe: kind labels, area labels and milestone
@@ -312,7 +311,7 @@ file counts by both its paths), the pull request is not routed to a review graph
 `pr-maintain` labels it `documentation` (the repository's own label) and skips
 Integrate, Check, Update and Approve, even when the pull request conflicts: there is no code
 to test and no CI to approve, and the maintainer handles the rest. Route reads
-the same file list and sets `gl:needs-maintainer`: a design document always needs the
+the same file list and, since 0.13.0, applies no label and routes nothing: a design document always needs the
 maintainer, and what it argues has no uniform policy for a graph to apply. This is
 plugin code over the file list, with no classifier and no judgement of the text. A
 pull request that changes any other file, even one line of code or CI configuration
@@ -359,7 +358,7 @@ and `approve` `→ hold`.
 - **Approval stays useful while a pull request is behind**: `pull_request` CI runs on
   the merge ref with the current base, so being behind affects only strict branch
   protection.
-- **`hold` is a node, not a stop.** It writes `gl:needs-maintainer` and one comment
+- **`hold` is a node, not a stop.** It writes one comment (no label since 0.13.0)
   naming the reason, then succeeds `held`.
 - **A profile switch keeps 0.1.0 as it is.** `holds: "stop"` (the default) keeps
   today's hub stops, including the `integration-conflict` question the operator
@@ -448,7 +447,7 @@ required check that has not been created yet. The profile's `ci` section says:
 | Node | Does | Outcome |
 |---|---|---|
 | Inspect | Reads the pull request (`get-pull`: head, base, `mergeable_state`, author, head repository), its files, its labels and its CI. Ends `skipped` (a successful no-op; the key stays reserved) when the head is no longer the request's (`superseded`), the author is the maintainer, or the pull request is a draft or closed | continue, or `skipped` |
-| Route | Documents-only: transition to `gl:needs-maintainer`. Red CI: transition to `gl:awaiting-author` with a hold marker. Green: read the kind label and transition to `gl:intake-review` (a feature label) or `gl:code-review` (a fix label); both present: feature wins | the transition |
+| Route | Documents-only: not routed (0.13.0; no label). Red CI: transition to `gl:awaiting-author` with a hold marker. Green: read the kind label and transition to `gl:intake-review` (a feature label) or `gl:code-review` (a fix label); both present: feature wins | the transition |
 
 Triage can set `gl:awaiting-author` before any review has run, so the re-review path
 of [§7](#7-re-review) (which needs a previous review) does not apply. The hold records itself:

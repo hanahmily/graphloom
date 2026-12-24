@@ -210,16 +210,16 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
   }, 120_000);
 
   it("keeps an accepted Describe's recorded failure across a resume: a later stop in Hold resumes into Hold, not into Describe again", async () => {
-    // Describe's labels are refused (returned, recorded); Hold's label write is refused too, which stops the run (no supervisor).
-    const { report, github, runner } = await run("prc-resume", { pull: { mergeable: "CONFLICTING", mergeState: "DIRTY" }, refuse: [["POST", "/repos/acme/widget/issues/7/labels", 403], ["POST", "/repos/acme/widget/issues/7/labels", 403]] });
+    // Describe's labels are refused (returned, recorded); Hold's comment is refused too, which stops the run (no supervisor).
+    const { report, github, runner } = await run("prc-resume", { pull: { mergeable: "CONFLICTING", mergeState: "DIRTY" }, refuse: [["POST", "/repos/acme/widget/issues/7/labels", 403], ["POST", "/repos/acme/widget/issues/7/comments", 403]] });
     expect(report.status).toBe("stopped");
     expect((await loadRunState(report.stateDir)).receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe"]);
     const resumed = await createController().resume({ runRef: report.stateDir, runner });
     expect(resumed, `${resumed.stopReason}: ${resumed.blocker}`).toMatchObject({ status: "succeeded" });
     expect(resumed.outcome?.label).toBe("held");
     expect(resumed.blocker).toContain("could not be added");
-    // Describe's refused write was not tried again; Hold's was.
-    expect(pr(github).labels).toEqual(["gl:needs-maintainer"]);
+    // Describe's refused write was not tried again; Hold's comment was, and no label was ever written.
+    expect(pr(github).labels ?? []).toEqual([]);
     expect(comments(github)).toHaveLength(1);
   }, 180_000);
 
@@ -248,12 +248,13 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(pr(github).labels).not.toContain("gl:needs-maintainer");
   }, 120_000);
 
-  it("holds a conflicting pull request with gl:needs-maintainer (created) and one comment; the run succeeds, so the loop is not held; a second run comments no more", async () => {
+  it("holds a conflicting pull request with one comment and no label; the run succeeds, so the loop is not held; a second run comments no more", async () => {
     const { report, github } = await run("prc-conflict", { pull: { mergeable: "CONFLICTING", mergeState: "DIRTY" } });
     expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
     expect(report.outcome?.label).toBe("held");
-    expect(github.labels).toContain("gl:needs-maintainer");
-    expect(pr(github).labels).toEqual(expect.arrayContaining(["bug", "area/server", "gl:needs-maintainer"]));
+    expect(github.labels).not.toContain("gl:needs-maintainer");
+    expect(pr(github).labels).toEqual(expect.arrayContaining(["bug", "area/server"]));
+    expect(pr(github).labels).not.toContain("gl:needs-maintainer");
     expect(comments(github)).toHaveLength(1);
     expect(comments(github)[0]!.body).toContain("conflicts with its base branch main");
     expect(comments(github)[0]!.body).toContain(`graphloom-pr-maintain-hold: ${HEAD.slice(0, 12)} conflict`);
@@ -493,10 +494,10 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(comments(first.github).filter((c) => c.body.includes("graphloom-triage-hold"))).toHaveLength(1);
   }, 240_000);
 
-  it("documents-only goes to gl:needs-maintainer without reading CI", async () => {
+  it("documents-only is not routed and gets no label, without reading CI", async () => {
     const { report, github } = await run("prc-route-docs", { route: ROUTE, files: ["docs/design/x.md"], pull: { labels: [] } });
-    expect(report.outcome).toMatchObject({ label: "routed" });
-    expect(stageOf(github)).toEqual(["gl:needs-maintainer"]);
+    expect(report.outcome).toMatchObject({ label: "route-waiting" });
+    expect(stageOf(github)).toEqual([]);
     expect(github.requests.some((r) => r.path.includes("/check-suites"))).toBe(false);
   }, 120_000);
 

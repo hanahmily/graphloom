@@ -17,7 +17,7 @@
  * - **Approve** (§13.7) approves the head's workflow runs waiting for a maintainer only under the trust policy
  *   (`ci.autoApprove`, `pull_request` runs, trusted workflows provably on GitHub-hosted runners, no protected change,
  *   bound to the head); the first condition that fails holds the pull request, named.
- * - **Hold** writes `gl:needs-maintainer` and one comment naming the reason (one per head and reason, by a marker).
+ * - **Hold** writes one comment naming the reason (one per head and reason, by a marker) and no label.
  */
 import type { EvidenceRecord } from "@graphloom/sdk";
 import {
@@ -31,7 +31,6 @@ import {
   DESCRIBE_STAGE,
   DOCUMENTATION_LABEL,
   GET_ISSUE,
-  HOLD_LABEL,
   HOLD_STAGE,
   APPROVE_WORKFLOW_RUN,
   GET_FILE,
@@ -836,7 +835,7 @@ export function holdComment(p: PullSnapshot, hold: HoldReason): string {
     holdMarker(p.headSha, hold.id),
     `GraphLoom's pull request maintenance stopped at ${short(p.headSha)}: ${hold.reason}.`,
     "",
-    `It labelled this pull request \`${HOLD_LABEL}\` for a maintainer, and leaves it alone until the label is removed.`,
+    "It applied no label. It looks at this pull request again when its head or its base branch moves; a maintainer may also resolve it by hand.",
   ].join("\n");
 }
 
@@ -848,13 +847,10 @@ export type Holding =
   | { kind: "done"; reason: string; refs: string[] }
   | { kind: "failed"; reason: string; refs: string[] };
 
-/** Hold: add `gl:needs-maintainer` (created when the repository lacks it), then one comment naming the reason, unless this head's comment for it is there. */
+/** Hold: one comment naming the reason (no label), unless this head's comment for it is there. */
 export function holding(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: Pick<Profile, "owner" | "repo">, hold: HoldReason, stale: Stale = never): Holding {
   const { owner, repo } = profile;
-  const label = latest(evidence, ADD_LABELS.id, HOLD_STAGE, stale);
-  if (label === undefined) return { kind: "job", job: { stageId: HOLD_STAGE, executorId: ADD_LABELS.id, effect: "write", input: { owner, repo, number: p.number, labels: [HOLD_LABEL], createMissing: true, idempotencyKey: `hold-label-${short(p.headSha)}` }, summary: `label pull request #${p.number} ${HOLD_LABEL}` } };
-  if (label.failure !== undefined) return { kind: "failed", refs: [label.record.ref], reason: `${HOLD_LABEL} could not be added to pull request #${p.number}: ${label.failure}` };
-  const refs = [label.record.ref];
+  const refs: string[] = [];
   const marker = holdMarker(p.headSha, hold.id);
   // Every comment, page by page (a later run's marker may be far down), up to MAX_COMMENT_READS reads.
   const reads = jobResults(evidence, LIST_ISSUE_COMMENTS.id, HOLD_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record)));
@@ -863,12 +859,12 @@ export function holding(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
   if (lastRead === undefined) return readComments();
   refs.push(...reads.map((r) => r.record.ref));
   const bodies = reads.flatMap((r) => (r.failure === undefined && Array.isArray(r.github?.items) ? (r.github.items as Array<{ body?: unknown }>) : []));
-  if (bodies.some((c) => typeof c.body === "string" && c.body.includes(marker))) return { kind: "done", refs, reason: `held pull request #${p.number} (${HOLD_LABEL}; its comment for this head and reason was already there): ${hold.reason}` };
+  if (bodies.some((c) => typeof c.body === "string" && c.body.includes(marker))) return { kind: "done", refs, reason: `held pull request #${p.number} (its comment for this head and reason was already there; no label): ${hold.reason}` };
   const page = lastRead.failure === undefined ? (lastRead.github?.page as { complete?: unknown; nextCursor?: unknown } | undefined) : undefined;
   if (page?.complete === false && typeof page.nextCursor === "string" && reads.length < MAX_COMMENT_READS) return readComments(page.nextCursor);
   const comment = latest(evidence, CREATE_ISSUE_COMMENT.id, HOLD_STAGE, stale);
   if (comment === undefined) return { kind: "job", job: { stageId: HOLD_STAGE, executorId: CREATE_ISSUE_COMMENT.id, effect: "write", input: { owner, repo, issueNumber: p.number, body: holdComment(p, hold), idempotencyKey: `hold-${hold.id}-${short(p.headSha)}` }, summary: `comment on pull request #${p.number} why it is held` } };
   refs.push(comment.record.ref);
   if (comment.failure !== undefined) return { kind: "failed", refs, reason: `the hold's comment could not be posted on pull request #${p.number}: ${comment.failure}` };
-  return { kind: "done", refs, reason: `held pull request #${p.number} (${HOLD_LABEL} and a comment): ${hold.reason}` };
+  return { kind: "done", refs, reason: `held pull request #${p.number} (a comment, no label): ${hold.reason}` };
 }
