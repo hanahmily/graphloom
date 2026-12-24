@@ -6,6 +6,8 @@ import { parseProfile } from "../src/kit/profile.js";
 import { rehearsal, REHEARSAL_HEAD } from "../src/rehearsal.js";
 import { BANYANDB, simulate, type Simulation } from "./support.js";
 
+const MERGED = "b".repeat(40);
+
 const { stageLabels: _on, ...PLAIN } = BANYANDB;
 const CONFIG = { ...PLAIN, stageLabels: { consume: true } };
 
@@ -42,5 +44,24 @@ describe("stageLabels.consume: the run removes the label that triggered it", () 
     expect(parseProfile({ ...PLAIN, stageLabels: { consume: true } }, "pr-intake-review")).toMatchObject({ stageLabels: { consume: true, transition: false } });
     expect(() => parseProfile({ ...PLAIN, stageLabels: { consume: true, transition: true } }, "pr-intake-review")).toThrow(/exclusive/);
     expect(() => parseProfile({ ...PLAIN, stageLabels: { consume: "yes" } }, "pr-intake-review")).toThrow(/stageLabels.consume/);
+  });
+});
+
+describe("the trigger label is consumed when the head moved only by a merge of the base (kit/samechange.ts)", () => {
+  const runLive = (live: NonNullable<NonNullable<Parameters<typeof simulate>[0]>["live"]>): Simulation => simulate({ scenario: labelled("design-clean", ["enhancement", "gl:intake-review"]), maxSteps: 900, through: "end", config: CONFIG, live });
+  const bound = (s: Simulation) => s.github.transitions.map((t) => t.expectedHead);
+
+  it("binds the write to the new head when the change is the reviewed one, under the reviewed head's idempotency key", () => {
+    const sim = runLive({ heads: [MERGED] });
+    expect(sim.github.transitions).toMatchObject([{ from: "gl:intake-review", to: "", expectedHead: MERGED, idempotencyKey: `design-${REHEARSAL_HEAD.slice(0, 12)}-consumed` }]);
+  });
+  it("keeps the reviewed head (the write finds the pull request stale) when a line changed, a read failed, or the head moved again", () => {
+    const own = rehearsal(CONFIG).scenarios["design-clean"]!.reads!["graphloom.github/list-pull-files"]![0] as { items: Array<{ patch: string }> };
+    const changed = structuredClone(own.items);
+    changed[0]!.patch = `${changed[0]!.patch}\n+// pushed`;
+    expect(bound(runLive({ heads: [MERGED], files: changed }))).toEqual([REHEARSAL_HEAD]);
+    expect(bound(runLive({ heads: [MERGED], fail: "files" }))).toEqual([REHEARSAL_HEAD]);
+    expect(bound(runLive({ heads: [MERGED], fail: "pull" }))).toEqual([REHEARSAL_HEAD]);
+    expect(bound(runLive({ heads: [MERGED, "c".repeat(40)] }))).toEqual([REHEARSAL_HEAD]);
   });
 });
