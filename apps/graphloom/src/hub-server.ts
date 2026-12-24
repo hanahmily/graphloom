@@ -306,7 +306,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     const holder = held === undefined ? undefined : scheduler.list().submissions.filter((item) => item.subject === held.subject && loopOfKey(item.key) === name).at(-1);
     await events.loopMark(name, "held", held === undefined ? undefined : `${held.subject}\n${held.outcome}`, held === undefined ? undefined : {
       ...common, type: "loop.held", severity: "attention", subject: held.subject, ...(holder !== undefined ? { submissionId: holder.id, runId: holder.runId } : {}),
-      message: `loop ${name} is held (stop the line): ${held.subject} ended ${held.outcome}; it starts nothing until it is released`.slice(0, 1500),
+      message: `loop ${name} is held (stop the line): ${held.subject} ended ${held.outcome}${holder?.blocker ? `: ${holder.blocker}` : ""}; it starts nothing until it is released, or the run succeeds or is canceled (the next tick lifts the hold)`.slice(0, 1500),
       next: [`graphloom loop status ${name}`, ...(holder !== undefined ? [`graphloom hub inspect ${holder.id}`] : []), `graphloom loop release ${name}`],
     });
   };

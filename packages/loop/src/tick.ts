@@ -36,6 +36,24 @@ export function runOutcome(view: KeyView): { outcome: string; bad: boolean } | u
   return undefined;
 }
 
+/**
+ * Whether the hold on the loop has outlived its cause (docs/design-loop.md section 8.1). Only a hold from a run that was
+ * `blocked` can: that run waits for the operator, and when it later succeeded (the operator resumed it and it finished), was
+ * canceled or was archived, the operator has acted on it. A hold from a run that ended `failed` or `canceled` is the operator's
+ * to look at and stays until `loop release`, as does a run still live or still blocked, and a key the hub does not know.
+ * Undefined when the hold stays, else why it may be lifted.
+ */
+export function holdReleasable(heldOutcome: string, view: KeyView | undefined): string | undefined {
+  if (view === undefined || !heldOutcome.startsWith("blocked")) return undefined;
+  if (view.archived) {
+    if (view.state === "failed") return undefined;
+    return view.state === "succeeded" ? "succeeded (archived)" : view.state === "canceled" ? "canceled (archived)" : "archived";
+  }
+  if (view.state === "succeeded") return `succeeded${view.outcome !== undefined ? ` (${view.outcome})` : ""}`;
+  if (view.state === "canceled") return "canceled";
+  return undefined;
+}
+
 /** The plugin's outcome label of a succeeded run as `runOutcome` words it (`succeeded (merged)`), or undefined for any other outcome. */
 export function succeededLabel(outcome: string): string | undefined {
   return /^succeeded \(([^()]*)\)(?: \(archived\))?$/.exec(outcome)?.[1];

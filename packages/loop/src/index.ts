@@ -12,6 +12,6 @@ export { DEFAULT_EVALUATE_LIMITS, deepEqual, evaluate, replay } from "./evaluate
 export { validInstant } from "./instant.js";
 export { checkTaskRequestTemplate, expandTaskRequest, hasControlCharacter, MAX_EXPANDED_REQUEST_CHARS, TaskRequestError } from "./task-request.js";
 export type { KeyView, ScanState, SubjectView, TickDecisionsInput, TickOutcome, TickResult } from "./tick.js";
-export { mapHubState, MAX_RUN_KEY_BYTES, runOutcome, scanOutcomes, succeededLabel, tickDecisions } from "./tick.js";
+export { holdReleasable, mapHubState, MAX_RUN_KEY_BYTES, runOutcome, scanOutcomes, succeededLabel, tickDecisions } from "./tick.js";
 export type { Due, ScheduleControl } from "./schedule.js";
 export { jitterMs, MAX_JITTER_MS, nextDue, nextTickAfter, retickPlan } from "./schedule.js";

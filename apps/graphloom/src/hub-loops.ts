@@ -9,7 +9,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { graphloomHome } from "./auto-update.js";
 import { IntakeError, isToolchainDeclaration, parseTaskYaml, TOOLCHAIN_NAME, toolchainFromFile } from "@graphloom/controller";
-import { atomicWrite, expandTaskRequest, hasControlCharacter, LoopDefinitionError, LoopStore, LoopStoreError, mapHubState, nextDue, nextTickAfter, parseLoopDefinition, retickPlan, runKey, scanOutcomes, TaskRequestError, tickDecisions, type Decision, type EvaluateOutcome, type KeyView, type LoopDefinition, type LoopHold, type LoopRelease, type LoopState, type TickResult } from "@graphloom/loop";
+import { atomicWrite, expandTaskRequest, hasControlCharacter, LoopDefinitionError, LoopStore, LoopStoreError, holdReleasable, mapHubState, nextDue, nextTickAfter, parseLoopDefinition, retickPlan, runKey, scanOutcomes, TaskRequestError, tickDecisions, type Decision, type EvaluateOutcome, type KeyView, type LoopDefinition, type LoopHold, type LoopRelease, type LoopState, type TickResult } from "@graphloom/loop";
 import type { HubInput, HubKeyLookup, HubRehearsal, HubSubjectHolder } from "@graphloom/sdk";
 import { HubSubjectHeldError } from "@graphloom/hub";
 import { HubHttpError } from "./hub-client.js";
@@ -336,6 +336,8 @@ export interface TickReport {
   detail?: string;
   /** The loop was held when the tick decided (docs/design-loop.md section 8.1): every candidate that would have started was skipped. */
   held?: { subject: string; outcome: string };
+  /** This tick lifted the loop's hold by itself: the run that held it had since succeeded, or the operator canceled or archived it (docs/design-loop.md section 8.1). */
+  autoReleased?: { subject: string; outcome: string; submissionId?: string; why: string };
   /** The tick found a version-only bundle change and accepted it (docs/design-loop.md section 11): the versions it moved between. */
   versionOnly?: { from: string; to: string };
   /** The tick found a bundle change that came from the installed release (docs/design-loop.md section 11.1) and accepted it. */
@@ -1328,6 +1330,8 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     let candidates = 0;
     /** The loop's hold when the tick decided (docs/design-loop.md section 8.1). */
     let held: { subject: string; outcome: string } | undefined;
+    let autoReleased: TickReport["autoReleased"];
+    let pendingRelease: LoopReleaseReply | undefined;
     // A live tick starts from a recovered loop: unfinished intents of an earlier tick are settled before anything is looked up.
     let recoveryFailed: string | undefined;
     if (live && unsafe === undefined && captured) {
@@ -1392,6 +1396,20 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
               try {
                 const hold = await store.observe(found.settled, at, found.first);
                 if (hold !== undefined) held = { subject: hold.subject, outcome: hold.outcome };
+                // The hold outlives neither its cause nor the operator's look: lift it when its run has since succeeded, or was canceled or archived.
+                if (hold !== undefined && found.first === undefined) {
+                  const why = holdReleasable(hold.outcome, ((view) => (view === undefined ? undefined : keyView(view)))(hub.lookupKey(hold.key, rehearsal)));
+                  const state = store.snapshot();
+                  // Another run that ended badly during the hold is one the operator has not seen: the hold stays.
+                  const another = Object.values(state.submissions).some((r) => r.settled?.bad === true && r.settled.at >= hold.at && r.key !== hold.key);
+                  if (why !== undefined && !another) {
+                    const by = `hub (auto: held submission ${hold.submissionId ?? hold.runId} ${why})`.slice(0, 128);
+                    const released = await store.release(by, at, [], undefined);
+                    autoReleased = { subject: hold.subject, outcome: hold.outcome, ...(hold.submissionId !== undefined ? { submissionId: hold.submissionId } : {}), why };
+                    held = undefined;
+                    pendingRelease = { name, released: released.hold, by: released.by, at: released.at, acknowledged: [] };
+                  }
+                }
               } catch (error) { holdError = clip(`state.json: recording what the loop's runs became failed: ${error instanceof Error ? error.message : String(error)}`); }
             } else {
               const found = heldOf(read.state, rehearsal);
@@ -1439,6 +1457,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       decisions: shown, droppedDecisions: all.length - shown.length, ...(live ? { submissions: submissions.slice(0, 100) } : {}),
       ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
       ...(held !== undefined ? { held: { subject: clip(held.subject, MAX_SUBJECT_CHARS), outcome: held.outcome } } : {}),
+      ...(autoReleased !== undefined ? { autoReleased: { subject: clip(autoReleased.subject, MAX_SUBJECT_CHARS), outcome: autoReleased.outcome, why: autoReleased.why, ...(autoReleased.submissionId !== undefined ? { submissionId: autoReleased.submissionId } : {}) } } : {}),
       ...(versionOnly !== undefined ? { versionOnly } : {}),
       ...(releaseAccepted !== undefined ? { releaseAccepted } : {}),
     });
@@ -1456,9 +1475,12 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       tickId, dryRun: !live, ...(rehearsal ? { rehearsal: true } : {}), now: at, result, decisions: kept, droppedDecisions: all.length - kept.length, ...(live ? { submissions } : {}),
       ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
       ...(held !== undefined ? { held } : {}),
+      ...(autoReleased !== undefined ? { autoReleased } : {}),
       ...(versionOnly !== undefined ? { versionOnly } : {}),
       ...(releaseAccepted !== undefined ? { releaseAccepted } : {}),
     };
+    // Told once the lift is durable and the tick's record is written, as an operator's release is.
+    if (pendingRelease !== undefined) await Promise.resolve().then(() => options.onRelease?.(pendingRelease!)).catch(() => undefined);
     return report;
   }
 
@@ -2008,6 +2030,8 @@ function sorted(value: unknown): unknown {
 /** `hub doctor`'s check of the loops (docs/design-loop.md section 11.1): a warn for each enabled loop whose latest tick was blocked, else a pass when there are enabled loops. */
 export function loopChecks(health: LoopsHealth): Array<{ section: "host"; name: string; status: "pass" | "warn"; detail: string; fix?: string }> {
   const blocked = (health.blocked ?? []).map((b) => ({ section: "host" as const, name: "loop blocked", status: "warn" as const, detail: `loop ${b.loop} has been blocked since ${b.at}: ${b.reason}`, fix: `graphloom loop status ${b.loop}; a bundle change is accepted with graphloom loop add <file> --replace, then graphloom loop enable ${b.loop}` }));
-  if (blocked.length > 0) return blocked;
+  // A held loop starts nothing: loud in the doctor as in `hub status`, until its run succeeds or is canceled (the next tick lifts it) or the operator releases it.
+  const held = (health.held ?? []).map((h) => ({ section: "host" as const, name: "loop held", status: "warn" as const, detail: `loop ${h.loop} is held by ${h.subject} (${h.outcome}) and starts nothing`, fix: `graphloom loop status ${h.loop}; graphloom hub inspect <submission>; once the run is dealt with: graphloom loop release ${h.loop}` }));
+  if (blocked.length > 0 || held.length > 0) return [...blocked, ...held];
   return health.enabled > 0 ? [{ section: "host" as const, name: "loops", status: "pass" as const, detail: `${health.enabled} enabled loop${health.enabled === 1 ? "" : "s"}, none blocked` }] : [];
 }

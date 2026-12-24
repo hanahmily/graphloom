@@ -373,6 +373,7 @@ function formatOutcome(result: TickReport["result"], decisions: TickReport["deci
 function formatTick(name: string, t: TickReport): string {
   const lines = [`${t.dryRun ? "dry-run tick" : t.rehearsal === true ? "rehearsal tick" : "tick"} ${t.tickId} of loop ${name} at ${t.now}: ${formatOutcome(t.result, t.decisions)}`];
   if (t.held !== undefined) lines.push(`the loop is held by ${t.held.subject} (${t.held.outcome}): it starts nothing until graphloom loop release ${name}`);
+  if (t.autoReleased !== undefined) lines.push(`released: held submission ${t.autoReleased.submissionId ?? "?"} ${t.autoReleased.why}; the hold of ${t.autoReleased.subject} (${t.autoReleased.outcome}) is lifted by the tick`);
   if (t.releaseAccepted !== undefined) lines.push(`bundle: accepted ${t.releaseAccepted.from} → ${t.releaseAccepted.to} from release ${t.releaseAccepted.release}; the loop keeps its state`);
   if (t.versionOnly !== undefined) lines.push(`bundle: version-only change ${t.versionOnly.from} → ${t.versionOnly.to} (code unchanged); accepted automatically`);
   if (t.bundleDigest !== undefined) lines.push(`bundle version ${t.version}, manifest ${t.bundleDigest.slice(0, 12)}`);
@@ -387,7 +388,7 @@ function formatTick(name: string, t: TickReport): string {
 
 function formatLogEntry(e: Partial<TickReport> & { at?: string; candidates?: number }): string {
   const decisions = e.decisions ?? [];
-  const head = `${e.at ?? "?"} ${e.tickId ?? "?"}${e.dryRun === true ? " (dry run)" : e.rehearsal === true ? " (rehearsal)" : ""}: ${e.result !== undefined ? formatOutcome(e.result, decisions) : "unreadable entry"}${e.held !== undefined ? `; held by ${e.held.subject} (${e.held.outcome})` : ""}`;
+  const head = `${e.at ?? "?"} ${e.tickId ?? "?"}${e.dryRun === true ? " (dry run)" : e.rehearsal === true ? " (rehearsal)" : ""}: ${e.result !== undefined ? formatOutcome(e.result, decisions) : "unreadable entry"}${e.held !== undefined ? `; held by ${e.held.subject} (${e.held.outcome})` : ""}${e.autoReleased !== undefined ? `; released: held submission ${e.autoReleased.submissionId ?? "?"} ${e.autoReleased.why}` : ""}`;
   return [head, ...decisions.map((d) => `    ${d.action} ${d.subject}${d.reason !== undefined ? `: ${d.reason}` : ""}`)].join("\n");
 }
 

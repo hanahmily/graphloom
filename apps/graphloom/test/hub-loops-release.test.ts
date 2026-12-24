@@ -120,3 +120,10 @@ describe("a blocked loop is never silent", () => {
     expect(loopChecks(await w.loops.health())).toEqual([expect.objectContaining({ name: "loops", status: "pass" })]);
   });
 });
+
+describe("hub doctor and a held loop", () => {
+  it("warns for a held loop, naming the run that holds it and how to lift the hold, beside any blocked loop", () => {
+    const health = { total: 1, incomplete: 0, enabled: 1, live: 1, dryRun: 0, rehearsal: 0, ticking: 0, scheduler: "running" as const, held: [{ loop: "nightly", subject: "github:o/r#1", outcome: "blocked", recorded: true }] };
+    expect(loopChecks(health)).toEqual([expect.objectContaining({ name: "loop held", status: "warn", detail: expect.stringContaining("loop nightly is held by github:o/r#1 (blocked)"), fix: expect.stringContaining("graphloom loop release nightly") })]);
+  });
+});

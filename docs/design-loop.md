@@ -822,6 +822,17 @@ ended badly by then as acknowledged, listing them in the reply, so the next tick
 is not held again by a failure the operator was just shown. A run that ends badly
 after the release holds the loop again.
 
+**A hold that outlived its cause.** Release was manual only, and a hold from a run that was `blocked` stayed after the operator
+resumed it and it succeeded (apache/skywalking-banyandb: `banyandb-prs` held ~90 minutes by #1564, `banyandb-intake-review` by #1573), silently
+stopping a whole loop. The rule behind "until a human has looked" is that the operator has dealt with the run, so the live tick lifts the
+hold itself when that is plain: the held run was **blocked** (its recorded outcome starts `blocked`) and the hub now says it `succeeded`
+(any label), `canceled`, or archived with its final state succeeded, canceled or unknown. The lift is recorded as `lastRelease` with `by` =
+`hub (auto: held submission <s> <why>)`, written to the tick's log line and report (`autoReleased`, printed `released: held submission …`),
+raised as the `loop.released` event, and the same tick then starts what it would have started. The hold stays for: a run still blocked or
+live; a hold from a run that ended `failed` or `canceled` (terminal when held, the operator's to look at); an archived `failed` run; a key the
+hub does not know; and any hold while another run ended badly after the hold (the operator has not been shown that one), so that a loop
+is never freed by one run's success over another's failure. `loop release` is unchanged and still the way out for those.
+
 **Shown.** `loop status` prints `HELD by <subject> (<outcome>)` with the key,
 submission, run and time, and the last release; `loop list` marks a held loop;
 `loop decisions` prints `held by ...` on each tick's line and each skip's reason;
@@ -849,8 +860,8 @@ each with a severity and the exact commands the operator runs next:
 | --- | --- | --- | --- |
 | `loop.started` | info | A tick submitted a run: one per start, with the loop, the subject, the submission and the run | `graphloom hub wait --submission <s>`, `graphloom hub inspect <s>` |
 | `loop.blocked` | attention | A tick was blocked (preflight failed, bundle changed (not a version-only change, section 11) or missing, the repository or a toolchain no longer resolves, recovery, the evaluator or `state.json` failed) or the tick itself failed. Raised once per reason: a loop blocked again for the same reason raises nothing until a tick that is not blocked | `graphloom loop status <name>`, then `graphloom hub doctor` (a preflight) or `graphloom loop add <definition> --replace` (a bundle change), then `graphloom loop tick <name>` |
-| `loop.held` | attention | A tick found the loop held (section 8.1). Raised once per hold: a tick still held by the same run raises nothing | `graphloom loop status <name>`, `graphloom hub inspect <s>`, `graphloom loop release <name>` |
-| `loop.released` | info | The operator released the hold | `graphloom loop status <name>` |
+| `loop.held` | attention | A tick found the loop held (section 8.1), naming the loop, the subject, the held submission and its blocker. Raised once per hold: a tick still held by the same run raises nothing. `hub status` prints `Loop held:` and `hub doctor` warns `loop held` for every held loop | `graphloom loop status <name>`, `graphloom hub inspect <s>`, `graphloom loop release <name>` |
+| `loop.released` | info | The operator released the hold, or a tick lifted it because the blocked run that held it succeeded or was canceled or archived (`by` is `hub (auto: …)`) | `graphloom loop status <name>` |
 
 A skip whose reason did not change raises nothing; skips are in `loop decisions`.
 The submissions a loop started carry its name (their key is
