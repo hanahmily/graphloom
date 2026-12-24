@@ -86,6 +86,11 @@ export interface FakePull {
   /** Reads of the pull request that still show the old head after an accepted update; 0 when absent. */
   updateDelayReads?: number;
   /**
+   * GitHub computes the merge state lazily: after `afterReads` reads of the pull request (REST), it shows `state` (such
+   * as BEHIND) instead of `mergeState`, and keeps showing it.
+   */
+  mergeStateLater?: { afterReads: number; state: string } | undefined;
+  /**
    * Workflow runs GitHub starts for the head an accepted update makes (their `headSha` is that head): each is listed by
    * `GET .../actions/runs?head_sha=` only after `updateRunsDelayReads` such listings (0 when absent) have found none.
    */
@@ -487,6 +492,11 @@ export async function startFakeGitHub(
 
   /** A read of the pull request: an accepted update shows once its reads are spent. */
   function readPull(pull: FakePull): void {
+    const later = pull.mergeStateLater;
+    if (later !== undefined) {
+      if (later.afterReads > 0) later.afterReads -= 1;
+      else { pull.mergeState = later.state; pull.mergeStateLater = undefined; }
+    }
     const pending = pendingUpdates.get(pull.number);
     if (pending === undefined) return;
     if (pending.reads > 0) { pending.reads -= 1; return; }
