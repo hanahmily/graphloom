@@ -13,7 +13,8 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { JobSpec } from "@graphloom/sdk";
 import { createBuiltinExecutorRunner, type Runner } from "@graphloom/runner";
-import { createController, loadRunState } from "@graphloom/controller";
+import { createController, loadRunState, runTopology } from "@graphloom/controller";
+import { successors } from "@graphloom/sdk";
 import { commandBinding, commandExecutorPackage } from "@graphloom/executor-command";
 import { githubBinding, githubExecutorPackage, githubMergeBinding, githubMergeExecutorPackage, githubPushBinding, githubPushExecutorPackage } from "@graphloom/executor-github";
 import { startFakeGitHub, type FakeFile, type FakeGitHub, type FakeIssue, type FakePull, type FakeReview, type FakeWorkflowRun } from "@graphloom/executor-github/testing";
@@ -790,4 +791,62 @@ describe("pr-maintain's contributor loop: a changelog-only conflict (docs/design
       expect(await stages(report)).toEqual(["inspect", "describe", "update", "integrate", "hold"]);
     }, 180_000);
   });
+});
+
+/**
+ * Every shape of contributor run through the real controller, which holds the graph to its declared edges with its own
+ * traversal predicate (`forwardRefusal`, packages/controller/src/traversal.ts): a decision for a node the tail's edges do
+ * not reach stops the run `undeclared edge`. So a run of every shape that ends `succeeded`, with its receipts on declared
+ * edges, is the test and the runtime agreeing. Found live on apache/skywalking-banyandb #1564 (0.12.0): Route's second read of
+ * the pull request, made once GitHub had computed `behind`, turned Describe's route to Update from a tail Route.
+ */
+/** Every visit a run made that came from another by an edge the graph does not declare (the controller's own topology, `runTopology`). */
+function forwardRefusalsOf(state: Awaited<ReturnType<typeof loadRunState>>): string[] {
+  const topology = runTopology(state.definition);
+  const visits = state.visits ?? [];
+  const bySeq = new Map(visits.map((v) => [v.seq, v]));
+  return visits.flatMap((v) => {
+    const from = v.from === undefined ? undefined : bySeq.get(v.from);
+    return from !== undefined && !successors(topology, from.stageId).includes(v.stageId) ? [`${from.stageId} → ${v.stageId}`] : [];
+  });
+}
+
+describe("pr-maintain's contributor loop: every shape of run decides only nodes its edges reach", () => {
+  const trusted = {
+    ci: { autoApprove: true, trustedWorkflows: [CI_WORKFLOW] },
+    baseFiles: [{ path: CI_WORKFLOW, ref: "main", content: "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: go test ./...\n" }],
+  };
+  const approvedBy: FakeReview[] = [{ id: 1, user: "maintainer", body: "", state: "APPROVED", commitId: "d".repeat(40), comments: [] }];
+  const states = {
+    blocked: { mergeState: "BLOCKED", mergeable: "MERGEABLE" as const },
+    behind: { mergeState: "BEHIND", mergeable: "MERGEABLE" as const, updateDelayReads: 1 },
+    conflicting: { mergeState: "DIRTY", mergeable: "CONFLICTING" as const },
+    // The #1564 shape: Inspect reads `blocked`, a later read (Approve's, Route's, ...) says `behind`.
+    "blocked, behind on a later read": { mergeState: "BLOCKED", mergeable: "MERGEABLE" as const, mergeStateLater: { afterReads: 1, state: "BEHIND" } },
+  };
+  type Shape = [approved: boolean, state: keyof typeof states, scope: "default" | "all", route: boolean, kind: "code" | "docs", waiting: boolean];
+  const shapes: Shape[] = [];
+  const names = Object.keys(states) as Array<keyof typeof states>;
+  for (const approved of [false, true]) for (const state of names) for (const scope of ["default", "all"] as const) for (const route of [false, true]) {
+    // A code change with runs waiting for approval or none (the #1564 path ends in Route only when nothing waits); a documents-only one needs no runs.
+    for (const waiting of [false, true]) shapes.push([approved, state, scope, route, "code", waiting]);
+    if (state !== "conflicting") shapes.push([approved, state, scope, route, "docs", false]);
+  }
+
+  it.each(shapes)("approved %s, %s, update.scope %s, route %s, %s change, runs waiting %s: succeeds on declared edges", async (approved, state, scope, route, kind, waiting) => {
+    const id = `prc-sweep-${[approved, state, scope, route, kind, waiting].join("-").replace(/[^a-z0-9-]/g, "")}`;
+    const { report } = await run(id, {
+      ...trusted,
+      ...(approved ? { reviews: approvedBy } : {}),
+      ...(route ? { route: { enabled: true } } : {}),
+      ...(scope === "all" ? { maintain: { update: { scope: "all" } } } : {}),
+      files: kind === "docs" ? ["docs/design/x.md"] : ["server/widget.go"],
+      workflowRuns: waiting ? [{ id: 501, name: "CI", path: CI_WORKFLOW, headSha: HEAD }] : [],
+      pull: { labels: kind === "docs" ? ["documentation"] : ["bug"], milestone: 1, ...states[state], updateRuns: [{ id: 601, name: "CI", path: CI_WORKFLOW }], checkSuites: [{ status: "completed", conclusion: "success" }], commitStatuses: [{ context: "ci/legacy", state: "success" }] },
+    });
+    expect(`${report.stopReason ?? ""} ${report.blocker ?? ""}`).not.toMatch(/undeclared edge|no route of declared edges/);
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    const st = await loadRunState(report.stateDir);
+    expect(forwardRefusalsOf(st)).toEqual([]);
+  }, 180_000);
 });
