@@ -250,6 +250,8 @@ interface Scenario {
   refreshes?: Array<{ moved?: boolean; conflicts?: string[]; error?: string; incoming?: number; files?: Record<string, string>; diffs?: Record<string, { ours: string; theirs: string }> }>;
   /** What each implement pass (by index) writes into `files`, the bytes the graph observes. */
   fixerFiles?: Array<Record<string, string> | undefined>;
+  /** What each implement pass (by index) leaves in the worktree's .graphloom/revert.patch: text, null to remove it, undefined to leave it. */
+  revertPatchFiles?: Array<string | null | undefined>;
   /** The operator answers this many graph questions; the supervisor then reenters Fix with the answer. */
   answerQuestions?: number;
   /** The operator's answer text for each answered question, in order (the last repeats), recorded as the controller's `operator-answer` evidence. */
@@ -329,6 +331,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
   let reentries = scenario.reenter ?? 0;
   let reenterDecisions = 0;
   let issuesFile: string | undefined;
+  let revertPatchFile: string | undefined;
   let issuesMarkdown: string | undefined;
   let failedReads = 0;
   let failedDeliveries = 0;
@@ -449,6 +452,8 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         output = scenario.implement?.[implemented] ?? nth(scenario.plans, planned - 1) ?? PLAN;
         for (const [p, text] of Object.entries(scenario.fixerFiles?.[implemented] ?? {})) files[p] = text;
         const edit = scenario.fixerEdits?.[implemented];
+        const revertText = scenario.revertPatchFiles?.[implemented];
+        if (revertText !== undefined) revertPatchFile = revertText ?? undefined;
         if (edit !== undefined) issuesFile = edit(issuesFile);
         for (const [p, text] of Object.entries(scenario.worktree?.[implemented] ?? {})) {
           const at = path.join(scenario.repo!, p);
@@ -568,6 +573,8 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         record("command", commandPayload(c.id, { stdout: "written\n" }, c.argv), job, op);
       } else if (c.id.startsWith("context-write-")) {
         record("command", commandPayload(c.id, scenario.failContextWrites === true ? { exitCode: 1, stderr: "chmod: denied\n" } : { stdout: "written\n" }, c.argv), job, op);
+      } else if (c.id === "revert-patch-read") {
+        record("command", commandPayload(c.id, revertPatchFile === undefined ? { stdout: "missing\n" } : { stdout: "present\n", report: revertPatchFile }, c.argv), job, op);
       } else if (c.id === "issues-read") {
         record("command", commandPayload(c.id, issuesFile === undefined ? { stdout: "missing\n" } : { stdout: "present\n", report: issuesFile }, c.argv), job, op);
       } else if (scenario.repo !== undefined && GROUNDWORK.test(c.id)) {
@@ -1768,6 +1775,76 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(ask).toContain("Your earlier revertPatch cannot be used");
     expect(ask).toContain("does not apply");
     expect(receipts.some((r) => r.stageId === "fix" && r.requirementId === "reproduces" && r.valid)).toBe(true);
+  });
+
+  describe("a revert patch written to a file, not retyped into the record (hub run hub-11943f77)", () => {
+    // The implementer checked `checked` with git apply -R --check; the record's hand-typed copy changed one word of the trailing context.
+    const hunk = (word: string) => `@@ -1,3 +1,3 @@\n func readGroup() {\n-\tbuffer()\n+\tsend()\n }\n // sendSpanBatch: the frame is reserved before it is ${word}\n`;
+    const checked = `--- a/banyand/query/processor_trace_span.go\n+++ b/banyand/query/processor_trace_span.go\n${hunk("built")}`;
+    const retyped = checked.replace("built", "allocated");
+    const buildFailed = { exitCode: 2, report: events({ ImportPath: "p [p.test]", Action: "build-fail" }) };
+    const revertJobs = (jobs: JobSpec[]) => jobs.map((j) => (j.checkout as { revertPatch?: string } | undefined)?.revertPatch).filter((p) => p !== undefined);
+    const reads = (jobs: JobSpec[]) => jobs.filter((j) => (j.input as { commands?: Array<{ id: string }> } | undefined)?.commands?.[0]?.id === "revert-patch-read");
+
+    it("a retyped copy of the checked patch does not apply, and costs a correction (the failure this replaces)", () => {
+      const { jobs } = simulate({
+        red: buildFailed,
+        implement: [undefined, { ...PLAN, revertPatch: retyped }, { ...PLAN, revertPatch: checked }],
+        unchangedWork: [3],
+        revertApplies: (p) => p === checked,
+      });
+      expect(revertJobs(jobs)).toEqual([retyped, checked]);
+      expect(jobs.filter((j) => j.purpose === "work")).toHaveLength(3);
+    });
+
+    it("asks for the patch as a file, reads the file back, and runs RED on exactly its bytes", () => {
+      const { decision, jobs, receipts } = simulate({
+        red: buildFailed,
+        implement: [undefined, { ...PLAN, revertPatch: ".graphloom/revert.patch" }],
+        revertPatchFiles: [undefined, checked],
+        revertApplies: (p) => p === checked,
+        redReverted: { exitCode: 1, report: FAILED },
+      });
+      expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      const ask = (jobs.filter((j) => j.purpose === "work")[1]!.input as { assignment: string }).assignment;
+      expect(ask).toContain("git apply -R --check .graphloom/revert.patch");
+      expect(ask).toContain('set "revertPatch" to exactly ".graphloom/revert.patch"');
+      // One read after the implementer's run; RED applied the file's bytes, once, and no correction was spent on the patch.
+      expect(reads(jobs)).toHaveLength(1);
+      expect(revertJobs(jobs)).toEqual([checked]);
+      expect(jobs.filter((j) => j.purpose === "work")).toHaveLength(2);
+      expect(receipts.some((r) => r.stageId === "fix" && r.requirementId === "reproduces" && r.valid)).toBe(true);
+    });
+
+    it("asks again, saying why, when the record names the file but the worktree has none", () => {
+      const { decision, jobs, receipts } = simulate({
+        red: buildFailed,
+        implement: [undefined, { ...PLAN, revertPatch: ".graphloom/revert.patch" }, { ...PLAN, revertPatch: ".graphloom/revert.patch" }],
+        unchangedWork: [3],
+        revertPatchFiles: [undefined, undefined, checked],
+        redReverted: { exitCode: 1, report: FAILED },
+      });
+      expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      const again = (jobs.filter((j) => j.purpose === "work")[2]!.input as { assignment: string }).assignment;
+      expect(again).toContain("names .graphloom/revert.patch as its revertPatch, but that file is missing or empty");
+      expect(reads(jobs)).toHaveLength(2);
+      expect(revertJobs(jobs)).toEqual([checked]);
+      expect(receipts.some((r) => r.stageId === "fix" && r.requirementId === "reproduces" && r.valid)).toBe(true);
+    });
+
+    it("runs RED again when the implementer rewrites the file on an unchanged candidate", () => {
+      const first = checked.replace("send()", "sendAll()");
+      const { decision, jobs } = simulate({
+        red: buildFailed,
+        implement: [undefined, { ...PLAN, revertPatch: ".graphloom/revert.patch" }, { ...PLAN, revertPatch: ".graphloom/revert.patch" }],
+        unchangedWork: [3],
+        revertPatchFiles: [undefined, first, checked],
+        // The first patch leaves the test passing: RED is not shown, and the implementer is asked again.
+        revertedReds: [{ exitCode: 0, report: PASSED }, { exitCode: 1, report: FAILED }],
+      });
+      expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(revertJobs(jobs)).toEqual([first, checked]);
+    });
   });
 
   describe("a change that adds a package, reproduced with a revert patch (hub run hub-9b7f061d)", () => {

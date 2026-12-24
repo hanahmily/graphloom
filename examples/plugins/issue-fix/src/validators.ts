@@ -30,6 +30,7 @@ import { recordedLeads } from "./review-aspects.js";
 import { triageOf, triageOverride } from "./triage.js";
 import { commandsFor, finalCommands, isTestPath, issueRef, parseProfile, requestedIssue, ProfileError, type Profile, type ProfileCommand } from "./profile.js";
 import { changelogSettledStep, integratedBase, refreshes } from "./integrate.js";
+import { namesRevertPatchFile, REVERT_PATCH_FILE, revertPatchState } from "./revert-patch.js";
 
 const passed = (reason: string): ValidationResult => ({ status: "passed", reason });
 const failed = (reason: string): ValidationResult => ({ status: "failed", reason });
@@ -72,25 +73,15 @@ export function implementerRecord(evidence: EvidenceRecord[]): { record?: Decisi
 
 /**
  * The implementer run whose decision record first gave the current
- * `revertPatch`: the earliest of the latest records that all carry that same
- * patch. A reverted RED counts only when it ran after it, since a record may
- * replace its patch without changing the candidate, and so its digest.
- * Undefined when the latest record has no patch.
+ * `revertPatch` (inline, or the bytes the graph read back from the file it
+ * names): the earliest of the latest records that all carry that same patch.
+ * A reverted RED counts only when it ran after it, since a record may replace
+ * its patch without changing the candidate, and so its digest. Undefined when
+ * the latest record has no patch, or the graph has not read the file it names.
  */
 export function revertPatchSince(evidence: EvidenceRecord[]): EvidenceRecord | undefined {
-  let patch: string | undefined;
-  let since: EvidenceRecord | undefined;
-  for (const run of [...agentRuns(evidence, FIX_STAGE, "work")].reverse()) {
-    const parsed = parseDecisionRecord(run.output);
-    if (!("record" in parsed)) continue;
-    const current = parsed.record.revertPatch;
-    if (since === undefined) {
-      if (current === undefined) return undefined;
-      patch = current;
-    } else if (current !== patch) break;
-    since = run.record;
-  }
-  return since;
+  const state = revertPatchState(evidence);
+  return state.kind === "patch" ? state.since : undefined;
 }
 
 /** The latest valid decision record from any work run, however later runs answered: what later stages may rely on. */
@@ -171,10 +162,19 @@ export const reproduces: Validator = profiled((input, profile) => {
   const argv = profile.runner.argv(record.test);
   // Only a reverted RED of the record's current patch counts: one that ran
   // before the record replaced its patch tested other bytes.
-  const since = revertPatchSince(input.evidence);
-  const revertedRed = latestRevertedCheckoutRun(input.evidence, COMMAND.regression, input.candidateDigest, argv, since);
-  if (revertedRed === undefined && since !== undefined && latestRevertedCheckoutRun(input.evidence, COMMAND.regression, input.candidateDigest, argv) !== undefined) {
-    return inconclusive("RED has not run with the decision record's current revertPatch");
+  // A record naming the revert patch file counts no reverted RED until the graph read the file's bytes back.
+  const revert = revertPatchState(input.evidence);
+  const since = revert.kind === "patch" ? revert.since : undefined;
+  const revertedRed =
+    revert.kind === "patch" || revert.kind === "none" ? latestRevertedCheckoutRun(input.evidence, COMMAND.regression, input.candidateDigest, argv, since) : undefined;
+  if (revertedRed === undefined && revert.kind !== "none" && latestRevertedCheckoutRun(input.evidence, COMMAND.regression, input.candidateDigest, argv) !== undefined) {
+    return inconclusive(
+      revert.kind === "patch"
+        ? "RED has not run with the decision record's current revertPatch"
+        : revert.kind === "unread"
+        ? `the graph has not read back ${REVERT_PATCH_FILE}, which the decision record names as its revertPatch`
+        : revert.reason,
+    );
   }
   const red = revertedRed ?? latestCheckoutRun(input.evidence, COMMAND.regression, "base", input.candidateDigest, argv);
   if (red === undefined) {
@@ -190,7 +190,7 @@ export const reproduces: Validator = profiled((input, profile) => {
     // them (bare `---`/`+++` headers, which git apply also takes) names its
     // files in those, and this run used the record's current patch.
     const listed = red.checkout!.revertedPaths ?? [];
-    const touched = listed.length > 0 ? listed : record.revertPatch !== undefined ? patchPaths(record.revertPatch) : [];
+    const touched = listed.length > 0 ? listed : revert.kind === "patch" ? patchPaths(revert.patch) : record.revertPatch !== undefined && !namesRevertPatchFile(record.revertPatch) ? patchPaths(record.revertPatch) : [];
     if (touched.length === 0) return failed("the RED checkout's revert patch reverted no file");
     if (touched.some(testPath)) return failed("the RED checkout's revert patch must not touch test files");
   } else if (red.checkout!.paths.length === 0 || !red.checkout!.paths.every(testPath)) {
