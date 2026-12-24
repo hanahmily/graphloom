@@ -26,6 +26,17 @@ describe("hub configuration", () => {
   ])("rejects invalid settings %j", async value => {
     const { file } = await config(value); await expect(loadHubConfig(file)).rejects.toThrow();
   });
+  it("holds launches below minFreeDiskGiB free disk: 10 by default, any number from hub.json, 0 turns it off", async () => {
+    expect(await loadHubConfig((await config({ cgroupRoot: "delegated" })).file)).toMatchObject({ minFreeDiskGiB: 10 });
+    expect(await loadHubConfig((await config({ cgroupRoot: "delegated", minFreeDiskGiB: 25.5 })).file)).toMatchObject({ minFreeDiskGiB: 25.5 });
+    expect(await loadHubConfig((await config({ cgroupRoot: "delegated", minFreeDiskGiB: 0 })).file)).toMatchObject({ minFreeDiskGiB: 0 });
+    for (const minFreeDiskGiB of [-1, "10", 1e9]) await expect(loadHubConfig((await config({ cgroupRoot: "delegated", minFreeDiskGiB })).file)).rejects.toThrow(/minFreeDiskGiB/);
+  });
+  it("exempts the named loops from the free-disk gate; none by default", async () => {
+    expect(await loadHubConfig((await config({ cgroupRoot: "delegated" })).file)).toMatchObject({ diskGateExemptLoops: [] });
+    expect(await loadHubConfig((await config({ cgroupRoot: "delegated", diskGateExemptLoops: ["hub-housekeeping", "hub-housekeeping"] })).file)).toMatchObject({ diskGateExemptLoops: ["hub-housekeeping"] });
+    for (const diskGateExemptLoops of ["hub-housekeeping", [1], ["bad name"]]) await expect(loadHubConfig((await config({ cgroupRoot: "delegated", diskGateExemptLoops })).file)).rejects.toThrow(/diskGateExemptLoops/);
+  });
   it("watches launches with the default thresholds; hub.json sets them, 0 turns a check off", async () => {
     expect(await loadHubConfig((await config({ cgroupRoot: "delegated" })).file)).toMatchObject({ watchdog: { ownerExitGraceMs: 120_000, memoryPressureMs: 600_000, memoryPressureFullPercent: 50 } });
     expect(await loadHubConfig((await config({ cgroupRoot: "delegated", watchdog: { ownerExitGraceMs: 0, memoryPressureFullPercent: 80 } })).file)).toMatchObject({ watchdog: { ownerExitGraceMs: 0, memoryPressureMs: 600_000, memoryPressureFullPercent: 80 } });

@@ -181,7 +181,7 @@ controller notions, never plugin ones.
 | `episode_ended` | The reported open episode is no longer open, or an episode started and ended between two looks; detail is its last proposal's action and one-line reason, or its outcome |
 | `quota_pause` | A new remedy record whose condition is a quota or usage limit; `resetAt` from `quotaHold.until`, `executorRetryAt`, or the remedy text |
 | `recheck` | A new remedy record of a recheck (`validate` with `rerun`, `resume --recheck`): the requirement, who asked, the job run again and what validating its stage found ([core §6](design-typescript-core.md#re-running-a-check)) |
-| `budget_threshold` | A metered budget whose use reached 80% of the run's budget (operator raises included); it fires again only after a raise takes it below 80% and use crosses again |
+| `budget_threshold` | A metered budget whose use reached 80% of the run's budget (operator raises included); it fires again only after a raise takes it below 80% and use crosses again. For `jobs`, once the run has entered at least three stage visits, its detail adds the average and what it implies: `jobs at 84% (210 of 250); 7 stage visits so far (the latest still running) used about 30 jobs each; at this rate the 40 jobs left cover about 1 more visit`. It is a rate, not a forecast of the total: the ledger does not split jobs by visit (the running visit counts with what it has spent), and the visits a run still needs are unknown, so no total is quoted |
 | `run_resumed` | The mark saw the run stopped and it is running again |
 | `run_stopped` | The run left `running` (any status), with its stop reason and class |
 

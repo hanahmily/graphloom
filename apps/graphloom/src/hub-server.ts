@@ -29,6 +29,7 @@ import { supervisorConfigPath } from "./supervisor-config.js";
 import { toolchainsConfigPath } from "./toolchains.js";
 import { createHubLoops, loopChecks, validLoopName, type HubLoopsOptions, type LoopReleaseReply, type LoopTickNotice } from "./hub-loops.js";
 import { createContainedEvaluator } from "./loop-evaluator.js";
+import { diskChecks } from "./hub-disk.js";
 import { memoryChecks, summarizeHubMemory, withMemoryChecks } from "./hub-memory.js";
 import { systemdCheck } from "./hub-systemd.js";
 import type { DoctorCheck } from "./doctor.js";
@@ -41,6 +42,8 @@ export interface HubService {
 }
 export interface HubServiceOptions {
   config: HubServiceConfig;
+  /** Tests replace the free-space reader of the launch gate and `hub doctor` (docs/design-run-hub.md §6.4). */
+  freeDiskBytes?: (dir: string) => Promise<number | undefined>;
   /** Tests replace effects at the driver seam, never through a production CLI flag. */
   driver?: HubDriver;
   cache?: Map<string, HubMonitorCache>;
@@ -127,7 +130,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     }
     return Object.keys(rehearsals).length > 0 ? { ...status, rehearsals } : status;
   };
-  try { hub = await openHub({ directory: config.directory, config, driver: options.driver ?? runtime!.driver, describeArchive }); }
+  try { hub = await openHub({ directory: config.directory, config, driver: options.driver ?? runtime!.driver, describeArchive, ...(options.freeDiskBytes !== undefined ? { freeDiskBytes: options.freeDiskBytes } : {}) }); }
   catch (error) { await retention?.close().catch(() => undefined); throw error; }
   const scheduler = hub;
   let events: HubEvents;
@@ -434,6 +437,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
           result.report.checks = withMemoryChecks(result.report.checks, [systemd]);
           if (systemd.status === "fail") { result.exitCode = 1; result.report.ok = false; }
           result.report.checks = withMemoryChecks(result.report.checks, await loops.health().then(loopChecks, () => []));
+          result.report.checks = withMemoryChecks(result.report.checks, await diskChecks(config, status.submissions, options.freeDiskBytes));
           return respond(response, 200, result);
         }
         finally { doctoring = false; }

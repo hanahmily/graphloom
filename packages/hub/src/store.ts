@@ -157,6 +157,8 @@ export function validateConfig(value: unknown): asserts value is HubConfig {
     if (!Number.isSafeInteger(value.retry[key]) || Number(value.retry[key]) < 0 || Number(value.retry[key]) > 365 * 86400000) throw new Error(`invalid retry ${key}`);
   }
   if (Number(value.retry.baseDelayMs) > Number(value.retry.maxDelayMs)) throw new Error("retry base delay exceeds maximum delay");
+  if (value.minFreeDiskGiB !== undefined && (typeof value.minFreeDiskGiB !== "number" || !Number.isFinite(value.minFreeDiskGiB) || value.minFreeDiskGiB < 0 || value.minFreeDiskGiB > 1_000_000)) throw new Error("invalid hub minFreeDiskGiB");
+  if (value.diskGateExemptLoops !== undefined && (!Array.isArray(value.diskGateExemptLoops) || value.diskGateExemptLoops.some((name) => typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)))) throw new Error("invalid hub diskGateExemptLoops");
   if (value.watchdog !== undefined) {
     if (!object(value.watchdog)) throw new Error("invalid hub watchdog");
     for (const [key, max] of [["ownerExitGraceMs", 7 * 86400000], ["memoryPressureMs", 7 * 86400000], ["memoryPressureFullPercent", 100]] as const) {

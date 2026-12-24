@@ -106,6 +106,7 @@ Each event prints as `[attention] <id> <time> <type>: <message>`, then one
 | `submission.succeeded`, attention | graphloom-deliver for its branch |
 | `submission.succeeded`, info (`[info]`: skipped, no repository, rehearsal) | Nothing to act on: quote its result in one line; at most offer `hub archive` |
 | `submission.failed`, `canceled`, `memory-killed` | graphloom-triage |
+| `submission.disk-low` | A launch is held on low free disk: name the volume and the numbers in one line; the hub starts it by itself when space is back, and freeing space is the user's to do; offer `graphloom hub doctor` |
 | `loop.held`, `loop.blocked` | graphloom-loop section 6 |
 
 ## 4. Catch up

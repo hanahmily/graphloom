@@ -2,6 +2,8 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 export { assertHubGrant, DEFAULT_HUB_CONFIG, DEFAULT_HUB_WATCHDOG, Hub, openHub, submissionBlocker, submissionExiting, submissionOutcome } from "./hub.js";
+export { DEFAULT_MIN_FREE_DISK_GIB, diskHoldReason, freeDiskBytes, launchDiskPaths, lowFreeDisk } from "./disk.js";
+export type { FreeDiskReader } from "./disk.js";
 export { createLinuxHubDriver, launchCgroup } from "./linux.js";
 export { CONTROL_LIMIT, CONTROL_PROTOCOL, connectLaunch, serveLaunchControl } from "./control.js";
 export type { LaunchChannel, LaunchControlMessage, LaunchControlServer, LaunchStatusMessage } from "./control.js";

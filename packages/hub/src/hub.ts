@@ -7,6 +7,7 @@ import { mkdir, readFile, rm } from "node:fs/promises";
 import { HUB_OBSERVATION_BYTES, HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT, STOP_OUTCOME, hubStopBlocker } from "@graphloom/sdk";
 import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubLaunchWatchdog, HubWatchdogConfig, HubContinuation, HubKeyLookup, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubStatus, HubSubjectHolder, HubSubmission, RunOutcome } from "@graphloom/sdk";
 import { acquireHubLock } from "./lock.js";
+import { diskHoldReason, freeDiskBytes, launchDiskPaths, lowFreeDisk } from "./disk.js";
 import { formatBytes, latestLaunchMemoryRecord, launchMemoryEnd, launchMemoryRecord, validLaunchMemory, type HubLaunchMemory } from "./memory.js";
 import { HubArchiveIndex } from "./archive.js";
 import { newLaunchUnit } from "./unit.js";
@@ -525,15 +526,57 @@ export class Hub {
     if (this.closing || this.fault) return;
     await this.promoteReady();
     // Checked before each admission: a hold that lands while a launch prepares stops the next one.
+    const lowDisk = new Set<string>();
     while (this.held === undefined && this.occupied() < this.snapshot.config.maxConcurrentRuns) {
-      const candidate = Object.values(this.snapshot.submissions).filter((s) => s.state === "queued" && s.desiredAction === "execute" && !s.launch && this.ready(s)).sort((a, b) => a.queueSequence - b.queueSequence)[0];
+      const candidate = Object.values(this.snapshot.submissions).filter((s) => s.state === "queued" && s.desiredAction === "execute" && !s.launch && this.ready(s) && !lowDisk.has(s.id)).sort((a, b) => a.queueSequence - b.queueSequence)[0];
       if (!candidate) break;
-      if (candidate.automaticPending && !this.retryAllowed(candidate)) {
+      // Free disk is checked where this launch writes; a held submission stays queued and is looked at again on the next poll (§6.4).
+      // It comes before the retry allowance: time spent held does not count against an automatic retry's window.
+      if (await this.holdForDisk(candidate)) { lowDisk.add(candidate.id); continue; }
+      const current = this.get(candidate.id);
+      if (current.automaticPending && !this.retryAllowed(current)) {
         await this.commit((next) => { const s = next.submissions[candidate.id]!; s.state = "blocked"; s.blocker = this.exhausted(s); });
         continue;
       }
       await this.launch(candidate.id);
     }
+    const stale = Object.values(this.snapshot.submissions).filter((s) => s.diskHold !== undefined && (s.state !== "queued" || s.desiredAction !== "execute"));
+    if (stale.length > 0) await this.commit((next) => { for (const item of stale) { const s = next.submissions[item.id]!; delete s.diskHold; if (s.state === "queued") delete s.blocker; } });
+  }
+  /**
+   * Whether `candidate`'s launch is held for low free disk (docs/design-run-hub.md §6.4). The hold is recorded on the
+   * submission (its blocker and `diskHold`) when it begins, when the volume changes and when the free space moves by a GiB,
+   * so a long hold does not rewrite the snapshot on every poll or raise an event for every change.
+   */
+  private async holdForDisk(candidate: HubSubmission): Promise<boolean> {
+    const min = this.snapshot.config.minFreeDiskGiB ?? 0;
+    if (!(min > 0)) return this.releaseDiskHold(candidate);
+    // A loop's key is `loop:<name>:<subject>:<generation>`; a loop the operator listed is never held (it may be what frees the space).
+    const loop = /^loop:([A-Za-z0-9][A-Za-z0-9._-]{0,63}):/.exec(candidate.key ?? "")?.[1];
+    if (loop !== undefined && this.snapshot.config.diskGateExemptLoops?.includes(loop) === true) return this.releaseDiskHold(candidate);
+    const low = await lowFreeDisk(launchDiskPaths(this.options.directory, candidate), min, this.options.freeDiskBytes ?? freeDiskBytes);
+    if (low === undefined) return this.releaseDiskHold(candidate);
+    const prior = candidate.diskHold;
+    if (prior === undefined || candidate.blocker === undefined || prior.path !== low.path || prior.minFreeGiB !== low.minFreeGiB || Math.abs(prior.freeGiB - low.freeGiB) >= 1) {
+      await this.commit((next) => {
+        const s = next.submissions[candidate.id]!;
+        s.diskHold = { ...low, since: prior?.since ?? this.stamp() };
+        s.blocker = diskHoldReason(low);
+      });
+    }
+    return true;
+  }
+  /** Ends a hold: the held time is not counted against an automatic retry's elapsed window. Never holds, so false. */
+  private async releaseDiskHold(candidate: HubSubmission): Promise<false> {
+    const hold = candidate.diskHold;
+    if (hold === undefined) return false;
+    const held = Math.max(0, this.now() - Date.parse(hold.since));
+    await this.commit((next) => {
+      const s = next.submissions[candidate.id]!;
+      delete s.diskHold; delete s.blocker;
+      if (s.retryStartedAt !== undefined) s.retryStartedAt = new Date(Date.parse(s.retryStartedAt) + held).toISOString();
+    });
+    return false;
   }
   /**
    * Stops a launch that will not end by itself (docs/design-run-hub.md §6.3): its run's
@@ -866,6 +909,7 @@ export class Hub {
       };
       if (failureDriven) s.automaticResumes++;
       if (s.pendingCommand?.kind === "resume" && s.lastResume?.commandId === s.pendingCommand.id) s.lastResume = { commandId: s.pendingCommand.id, status: "launched", at: this.stamp() };
+      if (s.diskHold !== undefined) { delete s.diskHold; delete s.blocker; }
       delete s.pendingCommand; delete s.automaticPending; delete s.reconciliationPending; delete s.eligibleAt;
       s.state = "starting";
     });
