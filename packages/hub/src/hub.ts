@@ -95,6 +95,8 @@ export class Hub {
   private closed = false;
   /** Why no new launch starts (docs/design-run-hub.md §9.2): a restart waits for the running launches to finish. */
   private held: string | undefined;
+  /** The grace a `hub drain` asked for, which also bounds the stop-request kill in polling. */
+  private drainGraceMs: number | undefined;
   private readonly now: () => number;
   private readonly monotonic: () => number;
   private readonly random: () => number;
@@ -513,7 +515,7 @@ export class Hub {
         if (current.launch?.stopRequestedAt) {
           await this.signalStop(s.id);
           // A launch whose run is final and whose controller outlived the grace has nothing left to save: killed now (§6.3).
-          if (current.launch.watchdog?.kind === "owner-outlived-run" || this.now() - Date.parse(current.launch.stopRequestedAt) >= this.snapshot.config.shutdownGraceMs) {
+          if (current.launch.watchdog?.kind === "owner-outlived-run" || this.now() - Date.parse(current.launch.stopRequestedAt) >= (this.drainGraceMs ?? this.snapshot.config.shutdownGraceMs)) {
             try { await this.driver.kill(copy(current.launch), copy(current)); }
             catch (error) { await this.blockLaunch(s.id, `forced cleanup failed: ${message(error)}`); }
           }
@@ -924,9 +926,11 @@ export class Hub {
         await this.signalStop(item.id);
       }
     });
+    this.drainGraceMs = graceMs;
     const until = performance.now() + (graceMs ?? this.snapshot.config.shutdownGraceMs);
     while (this.occupied() && performance.now() < until && !this.fault) { await this.tick(); await new Promise((resolve) => setTimeout(resolve, Math.min(100, Math.max(0, until - performance.now())))); }
-    for (const s of Object.values(this.snapshot.submissions)) if (s.launch) {
+    // After a lost lock another hub owns the launches: nothing is killed (design-hub-run-separation §4).
+    if (!this.fault) for (const s of Object.values(this.snapshot.submissions)) if (s.launch) {
       try { await this.driver.kill(copy(s.launch), copy(s)); } catch { /* Reservation persists for restart reconciliation. */ }
     }
     if (!this.fault) await this.tick();

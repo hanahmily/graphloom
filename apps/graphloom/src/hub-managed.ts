@@ -128,7 +128,9 @@ export async function managedMain(args: string[], run: (argv: string[], context:
   }, Number(process.env.GRAPHLOOM_LAUNCH_STOP_POLL_MS) || STOP_POLL_MS);
   const grantTimer = setTimeout(() => rejectGrant(new Error("no hub granted this launch in time")), Number(process.env.GRAPHLOOM_LAUNCH_GRANT_WAIT_MS) || GRANT_WAIT_MS);
   const signal = () => {
-    if (!grant) rejectGrant(new Error("managed launch was stopped before its start grant"));
+    if (!grantReceived) rejectGrant(new Error("managed launch was stopped before its start grant"));
+    // Between the grant message and the grant being built: the stop is kept, and the grant's first verify refuses.
+    else if (!grant) pendingStop ??= { disconnected: true };
     else void recoverStop();
   };
   process.on("SIGTERM", signal);

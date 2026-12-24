@@ -148,15 +148,19 @@ export function createLinuxHubDriver(options: LinuxHubDriverOptions): HubDriver 
       let observed = await options.observe(launch, submission);
       if (active && observed.ownerGone && !await mainAlive(launch)) { await killUnit(unit.name).catch(() => undefined); active = (await showUnit(unit.name)).active; }
       if (!active && observed.ownerGone) observed = await options.cleanup(launch, submission, observed);
-      if (active && !observed.ownerGone) {
+      if (active) {
         // Re-attach (§3.6): the control socket, the secret and a status. A launch that cannot be reached keeps its slot.
+        // A launch still waiting for a grant has no controller owner yet, so it is attached whatever the owner claim says;
+        // one whose run ended is only finishing, and an unreachable socket there is not a fault.
         try {
           const channel = await attach(launch, options.connectWaitMs ?? 2000);
           if (!channel.status.granted && !grantsInFlight.has(launch.id)) await send(channel, grantFrame(launch, submission));
         } catch (error) {
-          const why = String(error instanceof Error ? error.message : error).slice(0, 300);
-          attachErrors.set(launch.id, why);
-          return { ...observed, execution: "uncertain", reason: `launch ${launch.id} is running but cannot be re-attached: ${why}` };
+          if (!observed.ownerGone) {
+            const why = String(error instanceof Error ? error.message : error).slice(0, 300);
+            attachErrors.set(launch.id, why);
+            return { ...observed, execution: "uncertain", reason: `launch ${launch.id} is running but cannot be re-attached: ${why}` };
+          }
         }
       }
       if (active) {
