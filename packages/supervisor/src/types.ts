@@ -25,6 +25,8 @@ export interface RecoveryTrigger {
     | "plugin_crash"
     | "plugin_timeout"
     | "plugin_malformed"
+    /** The graph acted for a node no declared edge reaches and the task grants source repair (docs/design-graph-topology.md §4.3.1). */
+    | "plugin_inadmissible"
     | "executor_failed"
     | "stalled"
     | "correction_limit"

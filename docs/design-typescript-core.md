@@ -1375,6 +1375,7 @@ names `hub inspect`. On resume:
 | final, waiting for an answer | a stop that asks the operator a question (`StopSpec.question`, the supervisor's or the graph's; [§19](#19-questions-a-supervisor-stop-asks-the-operator)), or any final supervisor stop, answered as question `stop` | supervisor, or plugin | same blocker until answered (`--answer <id> --text …`) or another change; `--decline <id>` leaves it final |
 | final | budget exhausted (`budgets exhausted`, `<budget> budget exhausted`) | controller, or plugin (`retryable: false`) | same blocker until a budget is raised (or another change) |
 | final | `unsupported action in …` (a plugin defect) | controller | same blocker until the plugin changes |
+| final, or recovery | `undeclared edge` (a plugin defect: the graph acted for a node no declared edge reaches) | controller | final with the same blocker until the plugin changes; when the task grants `sourceRepair` (repairable bundle, repair hooks, a supervisor) it enters recovery with trigger `plugin_inadmissible` instead, where the supervisor may re-decide along the declared edges, end the run `needs-repair`, or qualify a code repair ([graph topology §4.3.1](design-graph-topology.md#431-an-undeclared-edge-in-normal-mode-final-stop-or-recovery-under-the-repair-grant-decided)) |
 | final | operator stop | controller | the resume is the operator's answer: the run runs again |
 
 ### The outcome of a success

@@ -274,13 +274,25 @@ visit, nor an admissible forward move is inadmissible with precondition
 `undeclared edge` and a detail naming the tail, the node and the tail's
 out-edges. In normal mode that stops the run
 (`packages/controller/src/inadmissible.ts:42-49`); the stop is final, classified
-in `stop-class.ts` beside `unsupported action in …` as a plugin defect. In
+in `stop-class.ts` beside `unsupported action in …` as a plugin defect, unless the task grants source repair
+([§4.3.1](#431-an-undeclared-edge-in-normal-mode-final-stop-or-recovery-under-the-repair-grant-decided): then the run enters recovery). In
 recovery it is an in-turn rejection.
 
-#### 4.3.1 Open decision: an undeclared edge in normal mode, final stop or recovery?
+#### 4.3.1 An undeclared edge in normal mode: final stop, or recovery under the repair grant (decided)
 
-*Status: a design note, not built. It needs the maintainer's decision (below); the alert that makes the stop visible is built independently
-(`submission.plugin-defect`, [run hub §8.1](design-run-hub.md)).*
+*Status: **decided and built** (the maintainer chose option 2 below). Without the grant the stop is as it was and is made visible by
+`submission.plugin-defect` ([run hub §8.1](design-run-hub.md)).*
+
+**Rule.** A graph-authored `undeclared edge` refusal in normal mode enters recovery, with trigger `plugin_inadmissible`, only when all of these
+hold: the task grants `sourceRepair`, the bundle's manifest declares `repairContract: "source-repairable"` (not opaque), the controller has repair
+hooks, a supervisor is configured and a correction is left (`escalateUndeclaredEdge` in `loop.ts`, `sourceRepairable` in `inadmissible.ts`).
+Otherwise nothing changes: the run stops final, class `plugin defect`, no supervisor episode, no model call. Only `undeclared edge` is escalated;
+the other plugin-defect stops (`supervisor-only node`, `unsupported action`, `enter` by a graph) keep the final stop. The episode's message is
+the refusal and its detail (the tail, the node, the declared out-edges). In it the supervisor may (a) re-decide along the declared out-edges
+(`reenter` of a path node, `return`; a plain `return` gives the graph the same state, so after inadmissible proposals the safe default is a stop),
+(b) end the run with `stop` reason `needs-repair`, final, with a blocker citing the node, the tail, the out-edges and the evidence, which writes
+nothing to the pull request, or (c) qualify a code repair of the plugin under the grant. The topology stays fixed: no edge, node, start,
+terminal or required outcome can be added, and a candidate whose definition changes any of them is refused at qualification (§7.3).
 
 **Incident.** pr-maintain 0.12.0 on apache/skywalking-banyandb#1564: Inspect's snapshot was replaced by Route's later read, Describe's
 route flipped from Approve to Update, and the graph acted for `update` while the tail was `route`. The controller refused the action
@@ -313,7 +325,7 @@ inside the fixed graph.
   move the final stop forecloses and the one the principle "make the graph advance" asks for. issue-fix tasks carry the grant; pr-maintain and
   the review loops do not.
 
-**Smallest implementation, if approved.** In `inadmissible()`, for a graph-authored refusal whose precondition is a plugin defect
+**Implementation (as built).** In `inadmissible()`, for a graph-authored refusal whose precondition is a plugin defect
 (`undeclared edge`, `supervisor-only node`, `unsupported action in …`, `enter` decided by a graph) and a supervisor configured, enter recovery
 with a new trigger `plugin_inadmissible` (message: the precondition, the detail, the tail, the out-edges), the way `plugin_malformed` does; with no
 supervisor the stop stays as it is. `TRIGGER_GUIDANCE` for it says: a repair of the plugin may fix it when `canQualify`; otherwise `stop` final with
@@ -326,9 +338,9 @@ source-repairable bundle, repair hooks, corrections left). Without the grant the
 final stop with the alert, so a loop of haiku-supervised pr-maintain runs does not spend a model call on every plugin bug. With the grant the
 run follows the principle: the supervisor repairs the plugin or ends the run with the evidence.
 
-**Decision needed from the maintainer** (it reverses the documented final stop of §4.3 for a subset of runs, and spends model calls):
+**The decision** (it reverses the documented final stop of §4.3 for a subset of runs, and spends model calls); the maintainer chose 2:
 1. keep the final stop plus alert (built, no change), or
-2. enter recovery gated on the repair grant (recommended), or
+2. enter recovery gated on the repair grant (chosen), or
 3. enter recovery always (the supervisor may then only stop, which the alert already covers).
 
 ### 4.4 Reentry over a graph
@@ -1039,4 +1051,3 @@ Ordered pull requests. Each is reviewed and merged before the next starts.
    carries `enter` and the settle trigger to an attached host acting as
    supervisor. Its host protocol lists the supervisor's operations; this
    design adds one, and the host design has to say how a host proposes it.
-2. Whether an undeclared edge in normal mode enters recovery instead of stopping final ([§4.3.1](#431-open-decision-an-undeclared-edge-in-normal-mode-final-stop-or-recovery)).

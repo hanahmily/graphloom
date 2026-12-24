@@ -96,7 +96,7 @@ import { createChildPort, reconcileChildOperations } from "./children.js";
 import { agentSessionViews, continuationRefusal, recordAgentSession, sessionForDispatch, wipeAgentSessions } from "./agent-sessions.js";
 import { citedEvidence, loadRunState, nextStageAttempt, type ProbeRecord, NO_PROGRESS_STOP_REASON, MAX_HOST_CHANGE_RECORDS, recordRemedy, type DurableRunState, saveRunState } from "./state.js";
 import { stopMarkOf } from "./stop-class.js";
-import { carryToTerminal, completionProblem, forwardRefusal, latestAttempt, moveTo, pathIndex, reenterPath, reentryRefusal, sideVisitOf, startPath, topologyView } from "./traversal.js";
+import { carryToTerminal, completionProblem, forwardRefusal, latestAttempt, moveTo, pathIndex, reenterPath, reentryRefusal, sideVisitOf, startPath, topologyView, UNDECLARED_EDGE } from "./traversal.js";
 import { closeSideVisit, enterNode, enterRefusal, recordSettlement, requiredEntryRefusal, settledSideVisit, settledTrigger, sideVisitRefusal, supervisorNodes, SUPERVISOR_NODE_SETTLED } from "./supervisor-node.js";
 import { bumpGeneration } from "./generation.js";
 import { boundStopBlocker, MAX_QUESTION_BLOCKER_CHARS, MAX_STOP_BLOCKER_CHARS, questionRefusal, recordQuestion } from "./questions.js";
@@ -140,6 +140,7 @@ import {
   repeatRefusal,
   returnRefusal,
   safeDefault,
+  sourceRepairable,
   type Inadmissible,
 } from "./inadmissible.js";
 import { citedRefs, needsReview, runReview, type OpenReviewInspection, type ProposalReviewer, type ReviewOutcome } from "./proposal-review.js";
@@ -1236,6 +1237,7 @@ async function runNormalLoopSteps(
 
       if (decision.action.type === "dispatch") {
         const prepared = await prepareDispatch(state, decision, deps, retryFlags, recheckFlags);
+        prepared.state = escalateUndeclaredEdge(prepared.state, deps);
         // A recheck the budgets stopped before it ran is recorded as not run.
         if (recheckFlags !== undefined && prepared.pending === undefined) {
           prepared.state = recordRecheck(
@@ -1269,7 +1271,7 @@ async function runNormalLoopSteps(
       const applyWatch =
         decision.action.type === "qualify_repair" ? watchForStop(state.stateDir, deps, applyAbort) : undefined;
       try {
-        state = await applyDecision(state, decision, deps, applyAbort.signal);
+        state = escalateUndeclaredEdge(await applyDecision(state, decision, deps, applyAbort.signal), deps);
       } catch (err) {
         if (err instanceof HostObservationError) {
           // The decision never took effect, so proposing it again is not a repeat.
@@ -1864,6 +1866,22 @@ async function reloadRunState(state: DurableRunState): Promise<DurableRunState> 
     }
     throw err;
   }
+}
+
+/**
+ * docs/design-graph-topology.md §4.3.1 (decided): a graph that acts for a node no declared edge reaches stops the run final as a
+ * plugin defect, unless the task grants source repair (a repairable bundle, repair hooks, corrections left) and a supervisor is
+ * configured: then the run enters recovery with the cause (trigger `plugin_inadmissible`) instead. The supervisor may re-decide along
+ * the declared edges, end the run `needs-repair` with its evidence, or qualify a code repair; nodes, edges and outcomes stay fixed.
+ * Without the grant nothing changes and no model is called.
+ */
+function escalateUndeclaredEdge(next: DurableRunState, deps: LoopDeps): DurableRunState {
+  if (next.status !== "stopped" || next.mode === "recovery" || next.stopReason !== UNDECLARED_EDGE) return next;
+  if (deps.supervisor === undefined || deps.repair === undefined || !sourceRepairable(next) || next.budgets.corrections <= 0) return next;
+  const { stopReason: _r, blocker, stopEvidenceRefs, stopClass: _c, ...rest } = next;
+  void _r;
+  void _c;
+  return enterRecovery({ ...rest, status: "running" }, "plugin_inadmissible", `${UNDECLARED_EDGE}: ${blocker ?? "the graph named a node no declared edge reaches"}`, stopEvidenceRefs ?? []);
 }
 
 function enterRecovery(

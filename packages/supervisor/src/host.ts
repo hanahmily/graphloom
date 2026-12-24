@@ -1063,6 +1063,8 @@ const TRIGGER_GUIDANCE: Partial<Record<string, string>> = {
     "This episode's trigger is plugin_crash: the graph plugin itself failed while deciding. A plugin repair (qualify_repair target plugin) may fix it when the bundle is source-repairable; otherwise stop, citing the failure.",
   plugin_timeout:
     "This episode's trigger is plugin_timeout: the graph plugin did not respond in time. Reentering rarely helps if the plugin itself is hanging; prefer a plugin repair when the bundle is source-repairable, or stop.",
+  plugin_inadmissible:
+    "This episode's trigger is plugin_inadmissible: the graph acted for a node that no declared edge reaches from the tail, which is a defect of the plugin's code; nodes, edges, start and terminal are fixed for the run and you cannot add one. The message names the tail, the node and the declared out-edges. Read the plugin's own records for why it chose that node. A plugin repair (qualify_repair target plugin) is the remedy: change the code that decides, never the graph's declared edges. A reenter or return only gives the graph the same state and the same refusal, so use it only to leave a node along a declared out-edge when the records show that fits. If a repair is not possible or does not qualify, stop with reason needs-repair, retryable false, and a blocker citing the node, the tail, the out-edges and the evidence; open nothing on the pull request.",
   plugin_malformed:
     "This episode's trigger is plugin_malformed: the graph returned a decision the controller could not validate. A plugin repair (qualify_repair target plugin) may fix it when the bundle is source-repairable; otherwise stop, citing what was malformed.",
   quota_partial:
