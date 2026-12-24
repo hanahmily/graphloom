@@ -2,9 +2,10 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { randomUUID } from "node:crypto";
-import { Socket } from "node:net";
+import { readFile, stat } from "node:fs/promises";
+import { fstatSync } from "node:fs";
 import path from "node:path";
-import { assertHubGrant } from "@graphloom/hub";
+import { assertHubGrant, CONTROL_PROTOCOL, serveLaunchControl } from "@graphloom/hub";
 import { createController, managedCommandApplied, readManagedBinding, resolveStateDir, type ManagedRunGrant } from "@graphloom/controller";
 import type { HubLaunch, HubLaunchReport, HubResumeRemedy, HubSubmission, RunBase } from "@graphloom/sdk";
 import { refusalOf, writeLaunchReport } from "./hub-launch-report.js";
@@ -22,17 +23,53 @@ export interface ManagedExecution {
   created(run: { runId: string; stateDir: string }): Promise<void>;
 }
 
-/** No graph or runner is opened until fd 3 grants this exact durable launch. */
+/** The most a launch's stdout or stderr log holds (docs/design-hub-run-separation.md §3.3). */
+export const LAUNCH_LOG_BYTES = 1024 * 1024;
+
+/**
+ * The unit's stdout and stderr append straight to the launch's log files, so the bound lives here: a stream stops appending
+ * at `maximum` bytes (noting once that it cut the log), and a write to a closed or full stream never throws (EPIPE).
+ */
+export function boundLaunchLogs(maximum = LAUNCH_LOG_BYTES, streams: { stream: NodeJS.WriteStream; fd: number }[] = [{ stream: process.stdout, fd: 1 }, { stream: process.stderr, fd: 2 }]): void {
+  for (const { stream, fd } of streams) {
+    let bytes = 0;
+    try { bytes = fstatSync(fd).size; } catch { /* not a file: counted from zero */ }
+    let cut = false;
+    const write = stream.write.bind(stream) as (chunk: unknown, ...rest: unknown[]) => boolean;
+    stream.on("error", () => { /* EPIPE and the like: stop writing rather than throw */ });
+    stream.write = ((chunk: string | Uint8Array, encoding?: unknown, callback?: unknown): boolean => {
+      const done = (typeof encoding === "function" ? encoding : callback) as (() => void) | undefined;
+      const data = typeof chunk === "string" ? Buffer.from(chunk, typeof encoding === "string" ? encoding as BufferEncoding : "utf8") : Buffer.from(chunk);
+      try {
+        if (bytes >= maximum) {
+          if (!cut) { cut = true; write(`\ngraphloom: log cut at ${maximum} bytes\n`); }
+          done?.();
+          return true;
+        }
+        const kept = data.subarray(0, maximum - bytes);
+        bytes += kept.length;
+        return write(kept, done);
+      } catch { done?.(); return true; }
+    }) as typeof stream.write;
+  }
+}
+
+/** How long a launch waits for its grant before it gives up: no hub has granted it, and none will find it. */
+const GRANT_WAIT_MS = 15 * 60_000;
+/** How often a granted launch reads `scheduler.json` for a stop request no hub channel carried (§3.2). */
+const STOP_POLL_MS = 1000;
+
+/** No graph or runner is opened until the control socket grants this exact durable launch. */
 export async function managedMain(args: string[], run: (argv: string[], context: ManagedExecution) => Promise<void>): Promise<void> {
   const [directory, id] = args;
   if (directory === undefined || id === undefined || args.length !== 2 || !path.isAbsolute(directory) || !/^s-[a-f0-9-]{36}$/.test(id)) throw new Error("invalid managed bootstrap arguments");
-  const channel = new Socket({ fd: 3, readable: true, writable: true });
-  channel.setEncoding("utf8");
-  let buffer = "";
-  let closed = false;
+  boundLaunchLogs();
+  const reserved = (await readStoredSubmission(directory, id)).launch;
+  if (!reserved?.unit || (process.env.GRAPHLOOM_LAUNCH_ID !== undefined && process.env.GRAPHLOOM_LAUNCH_ID !== reserved.id)) throw new Error("this launch is not the submission's current launch record");
   let stopping = false;
   let created = false;
   let grantReceived = false;
+  let settled = false;
   let pendingStop: { commandId?: string; reason?: string; disconnected?: boolean } | undefined;
   let grant: ManagedRunGrant | undefined;
   const stateDirFor = (runId: string) => path.join(directory, "runs", runId);
@@ -52,43 +89,48 @@ export async function managedMain(args: string[], run: (argv: string[], context:
     } catch (error) { console.error(`managed stop: ${error instanceof Error ? error.message : String(error)}`); }
     finally { stopping = false; }
   };
-  const recoverStop = async () => {
+  /** The durable stop request, if the hub recorded one for this launch. */
+  const storedStop = async (): Promise<{ reason: string; commandId: string } | undefined> => {
     try {
       const stored = await readStoredSubmission(directory, id);
-      if (stored.launch?.id === grant?.launchId && stored.launch?.stopReason && stored.launch.stopCommandId) {
-        pendingStop = { reason: stored.launch.stopReason, commandId: stored.launch.stopCommandId };
-      }
-    } catch { /* A missing/corrupt scheduler keeps the conservative disconnected stop. */ }
-    pendingStop ??= { disconnected: true };
+      if (stored.launch?.id === reserved.id && stored.launch.stopReason && stored.launch.stopCommandId) return { reason: stored.launch.stopReason, commandId: stored.launch.stopCommandId };
+    } catch { /* A missing or corrupt scheduler.json is read again at the next poll. */ }
+    return undefined;
+  };
+  const recoverStop = async () => {
+    pendingStop ??= (await storedStop()) ?? { disconnected: true };
     await stop();
   };
-  const disconnected = () => {
-    closed = true;
-    rejectGrant(new Error("managed control channel closed before start grant"));
-    void recoverStop();
-  };
-  channel.on("data", (chunk: string) => {
-    buffer += chunk;
-    let newline: number;
-    while ((newline = buffer.indexOf("\n")) >= 0) {
-      if (Buffer.byteLength(buffer.slice(0, newline)) > 16_384) { channel.destroy(new Error("oversized managed control message")); return; }
-      const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
-      try {
-        const message = JSON.parse(line) as Record<string, unknown>;
-        if (message.protocolVersion !== 1) throw new Error("unsupported managed protocol");
-        if (message.type === "grant" && !grantReceived) { grantReceived = true; receiveGrant(message); }
-        else if (message.type === "stop") {
-          if (!["pause", "cancel", "service-interruption"].includes(String(message.reason)) || typeof message.commandId !== "string") throw new Error("invalid managed stop");
-          pendingStop = { reason: String(message.reason), commandId: message.commandId }; void stop();
-        } else throw new Error("unexpected managed control message");
-      } catch (error) { channel.destroy(error instanceof Error ? error : new Error(String(error))); return; }
-    }
-    if (Buffer.byteLength(buffer) > 16_384) channel.destroy(new Error("oversized managed control message"));
+  const server = await serveLaunchControl({
+    socket: reserved.unit.socket, launchId: reserved.id, secret: reserved.unit.secret,
+    status: () => ({ granted: grantReceived, created, settled }),
+    onMessage(message) {
+      if (message.type === "grant" && !grantReceived) { grantReceived = true; receiveGrant(message); }
+      else if (message.type === "stop") {
+        if (!["pause", "cancel", "service-interruption"].includes(String(message.reason)) || typeof message.commandId !== "string") return;
+        pendingStop = { reason: String(message.reason), commandId: message.commandId }; void stop();
+      }
+    },
   });
-  channel.on("end", disconnected);
-  channel.on("error", disconnected);
+  // Losing a hub never stops a run (§3.2): a stop that no channel carried is read from the durable record.
+  // scheduler.json can be large: it is parsed only when its identity changed since the last poll.
+  let seen = "";
+  const poll = setInterval(() => {
+    if (!grant || !created || pendingStop) return;
+    void (async () => {
+      const info = await stat(path.join(directory, "scheduler.json"), { bigint: true }).catch(() => undefined);
+      const identity = info === undefined ? "" : `${info.ino}:${info.size}:${info.mtimeNs}`;
+      if (identity === seen) return;
+      const request = await storedStop();
+      if (request === undefined) { seen = identity; return; }
+      if (!pendingStop) { pendingStop = request; void stop(); }
+    })();
+  }, Number(process.env.GRAPHLOOM_LAUNCH_STOP_POLL_MS) || STOP_POLL_MS);
+  const grantTimer = setTimeout(() => rejectGrant(new Error("no hub granted this launch in time")), Number(process.env.GRAPHLOOM_LAUNCH_GRANT_WAIT_MS) || GRANT_WAIT_MS);
   const signal = () => {
-    if (!grant) { disconnected(); channel.destroy(); }
+    if (!grantReceived) rejectGrant(new Error("managed launch was stopped before its start grant"));
+    // Between the grant message and the grant being built: the stop is kept, and the grant's first verify refuses.
+    else if (!grant) pendingStop ??= { disconnected: true };
     else void recoverStop();
   };
   process.on("SIGTERM", signal);
@@ -109,7 +151,7 @@ export async function managedMain(args: string[], run: (argv: string[], context:
         ...(launch.continuationFingerprint !== undefined ? { continuationFingerprint: launch.continuationFingerprint } : {}),
         ...(launch.command !== undefined ? { commandId: launch.command.id, ...(launch.command.kind === "service-interruption" ? { interruptionCommandId: launch.command.id } : {}) } : {}),
         verify: async () => {
-          if (closed || pendingStop) throw new Error("managed execution grant was withdrawn");
+          if (pendingStop) throw new Error("managed execution grant was withdrawn");
           await assertHubGrant(directory, grant!);
         },
       };
@@ -117,6 +159,11 @@ export async function managedMain(args: string[], run: (argv: string[], context:
       await verifyHubExecutionInput(submission, {
         initial: launch.mode === "initial", upgrade: launch.command?.remedy?.upgrade === true, requireCurrent: true,
       });
+      // The runner starts each job in a child cgroup of the launch's own: this unit's (a delegated cgroup).
+      if (process.env.GRAPHLOOM_LAUNCH_CGROUP === undefined && process.env.INVOCATION_ID !== undefined) {
+        const own = (await readFile("/proc/self/cgroup", "utf8").catch(() => "")).split("\n").find((line) => line.startsWith("0::"));
+        if (own !== undefined) process.env.GRAPHLOOM_LAUNCH_CGROUP = path.join("/sys/fs/cgroup", own.slice(3));
+      }
       const pinned = submission.input.runtimeConfig;
       if (pinned?.runner) process.env.GRAPHLOOM_RUNNER_CONFIG = pinned.runner.path;
       if (pinned?.supervisor) process.env.GRAPHLOOM_SUPERVISOR_CONFIG = pinned.supervisor.path;
@@ -144,7 +191,7 @@ export async function managedMain(args: string[], run: (argv: string[], context:
         ...(launch.mode === "initial" && submission.input.base !== undefined ? { base: submission.input.base } : {}),
         async created(value) {
           created = true;
-          if (!closed) channel.write(`${JSON.stringify({ protocolVersion: 1, type: "created", ...value, launchId: launch.id, generation: launch.generation })}\n`);
+          server.broadcast({ protocolVersion: CONTROL_PROTOCOL, type: "created", ...value, launchId: launch.id, generation: launch.generation });
           await stop();
         },
       });
@@ -164,10 +211,12 @@ export async function managedMain(args: string[], run: (argv: string[], context:
         ...(commandId !== undefined ? { command: { id: commandId, applied: applied === true } } : {}), endedAt: new Date().toISOString(),
       }).catch((error: unknown) => console.error(`managed launch report: ${error instanceof Error ? error.message : String(error)}`));
     }
-    if (!closed) channel.write(`${JSON.stringify({ protocolVersion: 1, type: "settled", runId: submission.runId, launchId: launch.id, generation: launch.generation })}\n`);
+    settled = true;
+    server.broadcast({ protocolVersion: CONTROL_PROTOCOL, type: "settled", runId: submission.runId, launchId: launch.id, generation: launch.generation });
   } finally {
+    clearInterval(poll); clearTimeout(grantTimer);
     process.off("SIGTERM", signal); process.off("SIGINT", signal);
-    channel.removeAllListeners(); channel.destroy();
+    await server.close();
   }
 }
 

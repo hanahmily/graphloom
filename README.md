@@ -99,8 +99,8 @@ graphloom hub resume <submission>
 ```
 
 The unit starts the hub through `~/.local/share/graphloom/current/bin/graphloom`, so
-`graphloom upgrade` needs no new unit: it restarts the hub on the new version, at
-once when idle, else once the running launches finish, and keeps your captured
+`graphloom upgrade` needs no new unit: it restarts the hub on the new version at
+once (running runs keep running and the new hub re-attaches to them), and keeps your captured
 environment ([run hub §9.2](docs/design-run-hub.md#92-upgrades-the-launcher-and-restarts)).
 After upgrading from a version without this, run `graphloom hub service --refresh` once.
 

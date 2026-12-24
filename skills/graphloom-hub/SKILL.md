@@ -18,6 +18,7 @@ Every `graphloom hub` command talks to it over a Unix socket
 - **Never start, stop or restart the hub.** No `graphloom hub serve`, no
   `systemctl --user start|stop|restart`: it is the operator's service; when
   unreachable, say so and give the operator the command (section 1).
+  Nor `graphloom hub drain` (stops every run, then the hub).
 - **Control only on a yes.** `hub submit`, `hub pause`, `hub cancel`,
   `hub resume`, `hub limit`, `hub policy`, `hub archive`, `hub purge`,
   `hub inbox --ack` and the loop commands other than `status`, `decisions`
@@ -217,8 +218,7 @@ the run lock:
 - `--update-plugin` takes the plugin the task's `plugins/<graph>` link names
   when the hub accepts it, as `graphloom resume --update-plugin` does. To move
   a blocked run to a newer plugin, on the user's yes: install the newer
-  GraphLoom (`graphloom upgrade` restarts the hub on it, at once or when
-  idle); repoint the link if it names the old `versions/<old>/...`; then
+  GraphLoom (`graphloom upgrade` restarts the hub on it; runs keep running); repoint the link if it names the old `versions/<old>/...`; then
   `graphloom hub resume <submission> --update-plugin` (`--upgrade` moves the
   run's GraphLoom too); a loop's run follows the loop's link. A `notice`
   says when nothing is newer. A refused update keeps the pinned plugin.

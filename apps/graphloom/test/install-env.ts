@@ -72,8 +72,7 @@ exit 1
 
 /**
  * Stub systemctl, on every sandbox's PATH so no test can reach the operator's user manager: it logs each call to
- * $FAKE_SYSTEMCTL_LOG; with FAKE_SYSTEMCTL=up it answers as a user manager with graphloom-hub.service active (its
- * RestartForceExitStatus read from the unit file) and a restart touches $FAKE_SYSTEMCTL_RESTARTED; else no user bus.
+ * $FAKE_SYSTEMCTL_LOG; with FAKE_SYSTEMCTL=up it answers as a user manager with graphloom-hub.service active and a restart touches $FAKE_SYSTEMCTL_RESTARTED; else no user bus.
  */
 const SYSTEMCTL_STUB = `#!/bin/sh
 printf '%s\\n' "$*" >>"$FAKE_SYSTEMCTL_LOG"
@@ -82,8 +81,7 @@ printf '%s\\n' "$*" >>"$FAKE_SYSTEMCTL_LOG"
 shift
 case "$1" in
   show)
-    echo "ActiveState=\${FAKE_SYSTEMCTL_ACTIVE:-active}"
-    echo "RestartForceExitStatus=$(sed -n 's/^RestartForceExitStatus=//p' "\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/graphloom-hub.service" 2>/dev/null)" ;;
+    echo "ActiveState=\${FAKE_SYSTEMCTL_ACTIVE:-active}" ;;
   daemon-reload) ;;
   restart) touch "$FAKE_SYSTEMCTL_RESTARTED" ;;
   *) echo "stub systemctl: unsupported: $*" >&2; exit 1 ;;

@@ -14,9 +14,9 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Duplex } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
-import { openHub, type Hub, type HubDriver, type HubGrantMessage } from "@graphloom/hub";
+import { openHub, type Hub, type HubDriver } from "@graphloom/hub";
+import { connectToLaunch, grantFrame, shortTmp } from "./launch-control.js";
 import type { HubHealth, HubStatus, HubSubmission, MonitorSnapshot } from "@graphloom/sdk";
 import { REHEARSAL_HOME_ENV, REHEARSAL_SCENARIO_ENV, REHEARSAL_SYNTHESIZED_ENV } from "@graphloom/sdk";
 import { digestExecutorSource } from "@graphloom/runner";
@@ -162,7 +162,7 @@ describe("rehearsal settings on the CLI", () => {
 describe("stand-in variables in managed launches", () => {
   /** A hub with one submission and a bootstrap that runs the real managedMain, recording the run command and its environment. */
   async function launchEnvironment(rehearsal: boolean): Promise<{ argv: string[]; env: Record<string, string | undefined> }> {
-    const directory = await mkdtemp(path.join(os.tmpdir(), "gl-hub-rh-env-")); folders.push(directory);
+    const directory = await mkdtemp(path.join(shortTmp(), "gl-hub-rh-env-")); folders.push(directory);
     const repo = path.join(directory, "repo"); await mkdir(repo);
     await execFileAsync("git", ["init", "-q"], { cwd: repo });
     await execFileAsync("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
@@ -190,13 +190,12 @@ describe("stand-in variables in managed launches", () => {
     await writeFile(script, `import { writeFile } from 'node:fs/promises';\nimport { managedMain } from ${JSON.stringify(pathToFileURL(path.join(repoRoot, "apps/graphloom/dist/hub-managed.js")).href)};\nprocess.stdout.write('ready\\n');\ntry { await managedMain(${JSON.stringify([hubDirectory, submission.id])}, async (argv) => {\nawait writeFile(${JSON.stringify(marker)}, JSON.stringify({ argv, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('GRAPHLOOM_REHEARSAL_'))) }));\n}); } catch (error) { process.stderr.write(error.message + '\\n'); process.exitCode = 1; }`);
     // The hub's environment carries planted stand-in variables: the launch must not keep them.
     const env = childEnvironment(directory, { [REHEARSAL_SCENARIO_ENV]: "/planted/scenario.json", [REHEARSAL_HOME_ENV]: "/planted/home", [REHEARSAL_SYNTHESIZED_ENV]: "1" });
-    const child = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "pipe", "pipe"], env }); children.push(child);
+    const child = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "pipe"], env }); children.push(child);
     let stderr = "";
     child.stderr!.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
     await new Promise<void>((resolve) => child.stdout!.once("data", () => resolve()));
-    const control = child.stdio[3] as Duplex; control.on("error", () => undefined); control.resume();
-    const grant: HubGrantMessage = { protocolVersion: 1, type: "grant", hubId: submission.hubId, submissionId: submission.id, runId: submission.runId, launchId: submission.launch!.id, generation: submission.generation, automatic: false };
-    control.write(`${JSON.stringify(grant)}\n`);
+    const control = await connectToLaunch(hubDirectory, submission.id);
+    await control.send(grantFrame(submission, submission.launch!));
     const code = await new Promise<number | null>((resolve) => child.once("close", resolve));
     expect(code, stderr).toBe(0);
     return JSON.parse(await readFile(marker, "utf8")) as { argv: string[]; env: Record<string, string | undefined> };

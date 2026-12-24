@@ -23,7 +23,7 @@ import type { HubEventPage } from "./hub-events.js";
 import { parseRemedy } from "./hub-managed.js";
 import { HubHttpError } from "./hub-client.js";
 import { HubStateFormatError } from "@graphloom/hub";
-import { currentVersion, HUB_RESTART_EXIT, HUB_STATE_FORMAT_EXIT, hubServiceUnit, refreshHubService } from "./hub-service.js";
+import { currentVersion, HUB_STATE_FORMAT_EXIT, hubServiceUnit, refreshHubService } from "./hub-service.js";
 import { preflightVerdict, preflightNote, preflightRefusal } from "./hub-preflight.js";
 import { hubAcknowledge, hubInbox, hubWait, parseUntil, parseWaitDuration } from "./hub-wait.js";
 
@@ -34,6 +34,7 @@ export const HUB_USAGE = [
   "graphloom hub service [--config <file>] [--capture-env] [--token-env-file <file> [--write-token]] [--limits] [--write] | --refresh",
   "graphloom hub status [--json] [--socket <path>]",
   "graphloom hub doctor [--task <task.yaml>] [--json] [--socket <path>]",
+  "graphloom hub drain [--timeout <ms>] [--socket <path>]",
   "graphloom hub submit <task.yaml> [--key <id>] [--subject <subject> [--force-subject]] [--no-preflight] [--rehearsal [--scenario <name>] [--commands <stub|run>] [--offline] [--stop-at <stage>]] [--socket <path>]",
   "graphloom hub list [--state <state> ...] [--graph <id>] [--repo <path|text>] [--key <text>] [--since <iso|duration>] [--until <iso|duration>] [--grep <text>] [--limit <n>] [--archived] [--json] [--socket <path>]",
   "graphloom hub inspect <submission> [--panel <overview|topology|stages|jobs|activity|job|usage|output>] [--format <text|ansi|markdown|json>] [--chat-renderer <auto|plain|katex>] [--job <operation-id>|--follow-current] [--attempt <n>] [--stage <stage>] [--width <columns>] [--cursor <cursor>] [--page-size <n>]",
@@ -52,7 +53,8 @@ export const HUB_USAGE = [
 /** One paragraph per command for `graphloom hub <command> --help`. */
 const HUB_HELP: Record<string, string> = {
   serve: "Runs the hub in the foreground (normally under the systemd user service).",
-  service: "Prints a systemd user unit for the hub; installs nothing. Its ExecStart is the install's launcher\n(<home>/current/bin/graphloom hub serve), so a hub start runs the installed current version.\n--refresh (graphloom upgrade runs it when a hub unit is installed) migrates a unit pinned to versions/<v>/\nto the launcher, reloads systemd and restarts the hub on this version: now when no launch runs, else once\nthe running ones finish (it starts no new launch meanwhile); it prints the command when systemd is not\nreachable, then the new version's hub doctor. It never captures the environment again.\n--capture-env prints the drop-in graphloom-hub.service.d/environment.conf instead: PATH, Go's variables,\nCLAUDE_CONFIG_DIR, CODEX_HOME, LANG, LC_ALL, the proxies and GraphLoom's own non-secret settings\n(GRAPHLOOM_DISABLE_AUTOUPDATE, the harness CLIs and models, ...) from a clean login shell of $SHELL.\n--token-env-file <file> prints the drop-in tokens.conf (EnvironmentFile=-<file>); the file holds the runner\nconfig's github.tokenEnv, from that variable or gh auth token, owner-only (0600); --write-token adds\ngithub.writeTokenEnv, --push-token github.pushTokenEnv, --merge-token github.mergeTokenEnv, --report-token github.reportTokenEnv.\n--limits prints the drop-in 10-limits.conf: the service's MemoryHigh/MemoryMax, from\nhub.json serviceMemoryHigh/serviceMemoryMax, else launchMemoryHigh/launchMemoryMax x maxConcurrentRuns + 1 GiB;\na systemctl --user set-property value (user.control) takes precedence over it.\n--write writes the drop-ins (and the token file) instead; nothing is written without it.\nOnly names are printed, never a token. Re-run after a shell profile, toolchain or gh auth change.",
+  service: "Prints a systemd user unit for the hub; installs nothing. Its ExecStart is the install's launcher\n(<home>/current/bin/graphloom hub serve), so a hub start runs the installed current version.\n--refresh (graphloom upgrade runs it when a hub unit is installed) migrates a unit pinned to versions/<v>/\nto the launcher, reloads systemd and restarts the hub on this version at once (running runs keep running:\neach launch is a unit of its own and the new hub re-attaches); it prints the command when systemd is not\nreachable, then the new version's hub doctor. It never captures the environment again.\n--capture-env prints the drop-in graphloom-hub.service.d/environment.conf instead: PATH, Go's variables,\nCLAUDE_CONFIG_DIR, CODEX_HOME, LANG, LC_ALL, the proxies and GraphLoom's own non-secret settings\n(GRAPHLOOM_DISABLE_AUTOUPDATE, the harness CLIs and models, ...) from a clean login shell of $SHELL.\n--token-env-file <file> prints the drop-in tokens.conf (EnvironmentFile=-<file>); the file holds the runner\nconfig's github.tokenEnv, from that variable or gh auth token, owner-only (0600); --write-token adds\ngithub.writeTokenEnv, --push-token github.pushTokenEnv, --merge-token github.mergeTokenEnv, --report-token github.reportTokenEnv.\n--limits prints the drop-in 10-limits.conf: the service's MemoryHigh/MemoryMax, from\nhub.json serviceMemoryHigh/serviceMemoryMax, else launchMemoryHigh/launchMemoryMax x maxConcurrentRuns + 1 GiB;\na systemctl --user set-property value (user.control) takes precedence over it.\n--write writes the drop-ins (and the token file) instead; nothing is written without it.\nOnly names are printed, never a token. Re-run after a shell profile, toolchain or gh auth change.",
+  drain: "Stops the runs on purpose, before host maintenance for example (docs/design-hub-run-separation.md section 3.4).\nA plain systemctl --user stop/restart of the hub, an upgrade or a crash leaves every run running: each launch is its own\nsystemd user unit and the next hub re-attaches to it. drain asks every launch to yield at its next safe point (each run\nrecords service-interruption), waits up to --timeout ms (default the hub's shutdownGraceMs), kills what has not yielded,\nand then the hub exits. Start the hub again and it resumes the drained runs without spending their retry allowance.",
   doctor: "Runs graphloom doctor's checks (with --task, the task's too) inside the running hub's environment:\nwhat its runs find, not what your shell has. Exit 0 no check failed, 1 one did or the hub is unreachable.",
   status: "Reports whether the hub is reachable and healthy: id, socket, version, limit, slot and state counts, faults,\nand its environment (PATH head, where the agent CLIs resolve, which token variables are set; names only).\nExit 0 healthy, 1 unreachable, 3 faulted or shutting down.",
   submit: "Submits a task to the queue; the same --key and task return the same submission.\nFirst the hub runs the doctor for the task in its own environment (preflight): a failing check refuses\nthe submission with its fix, warnings do not; a rehearsal needs only the host checks, the plugin and,\nwith --commands run, the task's environment checks. A pass is reused for 5 minutes. --no-preflight skips it.\n--rehearsal makes a rehearsal submission: queued, launched, contained, continued and stopped like any other,\nbut its run runs on graphloom rehearse's stand-ins (scripted agents and supervisor, stubbed commands,\nno provider calls). --scenario names the bundle's scenario (default happy), --commands stub|run,\n--offline and --stop-at <stage> are rehearse's (under --stop-at the verdict is the stop's); all need\n--rehearsal. Its key is scoped apart from real submissions';\nhub resume continues it as a rehearsal, and hub list/inspect show its verdict once recorded.\n--subject names what the run works on, as an opaque string (a loop uses its candidate's key, such as\ngithub:owner/repo#12; at most 256 bytes, no control character): the hub refuses a second submission of a\nsubject while one is live (queued, starting, running, exiting, stopping, waiting, paused or blocked) or\nsucceeded and not archived, naming it; a failed, canceled or archived one releases it. --force-subject\nsubmits anyway. Without --subject nothing is inferred and no lock applies.\nThe run starts from the repository remote's default branch, fetched now (a failed fetch refuses the\nsubmission, naming the remote); baseSource: local in the task keeps the clone's checked-out HEAD, base: <commit>\npins that commit, and a rehearsal starts from HEAD unless its task says baseSource: remote.",
@@ -96,7 +98,7 @@ export async function hubCommand(args: string[]): Promise<number> {
     return command || yes("help") ? 0 : 2;
   }
   const allowed: Record<string, string[]> = {
-    serve: ["config", "socket"], service: ["config", "capture-env", "token-env-file", "write-token", "push-token", "merge-token", "report-token", "limits", "write", "refresh"], doctor: ["task", "json", "socket"], submit: ["key", "subject", "force-subject", "socket", "no-preflight", "rehearsal", "scenario", "commands", "offline", "stop-at"], status: ["json", "socket"], limit: ["socket"],
+    serve: ["config", "socket"], drain: ["socket", "timeout"], service: ["config", "capture-env", "token-env-file", "write-token", "push-token", "merge-token", "report-token", "limits", "write", "refresh"], doctor: ["task", "json", "socket"], submit: ["key", "subject", "force-subject", "socket", "no-preflight", "rehearsal", "scenario", "commands", "offline", "stop-at"], status: ["json", "socket"], limit: ["socket"],
     list: ["json", "socket", "state", "graph", "repo", "key", "since", "until", "grep", "limit", "archived"],
     pause: ["command-id", "socket"], cancel: ["command-id", "socket"], archive: ["command-id", "socket"],
     purge: ["socket", "json", "archived", "before", "state", "graph", "repo", "key", "since", "until", "grep", "rehearsal", "force", "dry-run"],
@@ -126,8 +128,8 @@ export async function hubCommand(args: string[]): Promise<number> {
     let stop: (code: number) => void = () => undefined;
     let service: Awaited<ReturnType<typeof serveHub>>;
     try {
-      // Under its systemd unit (INVOCATION_ID) the hub can restart itself when idle: it exits 75, which the unit restarts.
-      service = await serveHub({ config, ...(process.env.INVOCATION_ID ? { onIdleRestart: () => stop(HUB_RESTART_EXIT) } : {}) });
+      // The launches are units of their own: the hub's SIGTERM leaves them running, and `hub drain` stops them on purpose.
+      service = await serveHub({ config, onDrained: () => stop(0) });
     } catch (error) {
       if (!(error instanceof HubStateFormatError)) throw error;
       console.error(`graphloom hub serve: ${error.message}`);
@@ -140,11 +142,18 @@ export async function hubCommand(args: string[]): Promise<number> {
       stop = (code: number) => {
         if (shutting) return;
         shutting = true;
-        if (code === HUB_RESTART_EXIT) console.log(JSON.stringify({ event: "hub-restart", reason: "a restart when idle was requested; the service starts the installed version" }));
         void service.close().then(() => resolve(code), reject).finally(() => { process.off("SIGINT", onSignal); process.off("SIGTERM", onSignal); });
       };
       process.on("SIGINT", onSignal); process.on("SIGTERM", onSignal);
     });
+  }
+  if (command === "drain") {
+    const timeout = flag("timeout") === undefined ? undefined : integer(Number(flag("timeout")), "timeout", 0, 3_600_000);
+    let result: { interrupted: number; remaining: number };
+    try { result = await hubRequest<{ interrupted: number; remaining: number }>("POST", "/v1/drain", timeout !== undefined ? { timeoutMs: timeout } : {}, socket, (timeout ?? 3_600_000) + 60_000); }
+    catch (error) { console.error(error instanceof Error ? error.message : String(error)); return 1; }
+    console.log(`hub drained: ${result.interrupted} launch${result.interrupted === 1 ? "" : "es"} asked to yield${result.remaining > 0 ? `, ${result.remaining} still holding a slot (killed past the timeout; the next hub settles them)` : ""}; the hub is stopping. Each run records service-interruption; start the hub again to resume them.`);
+    return result.remaining > 0 ? 3 : 0;
   }
   if (command === "service") {
     if (yes("refresh")) {
@@ -517,7 +526,7 @@ export function formatHubStatus(health: HubHealth, socket: string): string {
     ...(health.archiveIndexError ? [`Archive index error: ${safeText(health.archiveIndexError)}`] : []),
     ...(health.loops?.blocked ?? []).map((b) => `Loop blocked: ${b.loop} since ${b.at}: ${safeText(b.reason)}: it starts nothing; graphloom loop status ${b.loop}`),
     ...(health.loops?.held ?? []).map((h) => `Loop held: ${h.loop} by ${safeText(h.subject)} (${safeText(h.outcome)})${h.recorded ? "" : ", recorded at its next tick"}: it starts nothing until graphloom loop release ${h.loop}`),
-    ...(health.restart ? [`Restart pending since ${health.restart.requestedAt} (${safeText(health.restart.reason)}): no new launch starts; the service restarts once the ${health.occupiedSlots} running launch${health.occupiedSlots === 1 ? " finishes" : "es finish"}`] : []),
+    ...(health.draining ? ["Draining: every launch is asked to yield; the hub exits afterwards (graphloom hub drain)"] : []),
     ...(health.environment ? environmentLines(health.environment) : []),
     ...(health.memory ? memoryLines(health.memory) : []),
   ].join("\n");

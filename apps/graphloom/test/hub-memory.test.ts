@@ -28,7 +28,7 @@ async function temp(prefix: string): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), prefix)); folders.push(dir); return dir;
 }
 const LAUNCH = "l-11111111-2222-3333-4444-555555555555";
-const submission = { id: "s-11111111-2222-3333-4444-555555555555", runId: "run-1", launch: { id: LAUNCH } } as unknown as HubSubmission;
+const submission = { id: "s-11111111-2222-3333-4444-555555555555", runId: "run-1", launch: { id: LAUNCH, unit: { name: "u", socket: "/s", secret: "x", cgroup: `/${LAUNCH}` } } } as unknown as HubSubmission;
 
 /** A delegated service cgroup with one launch cgroup, as files. */
 async function cgroupFixture(service: { high: string; max: string }) {
@@ -92,7 +92,7 @@ describe("service memory limits: hub service --limits", () => {
 describe("hub status and hub doctor: limits, use and warnings", () => {
   it("reads the service's and each launch's limits and use, and says nothing is wrong when they fit", async () => {
     const root = await cgroupFixture({ high: String(9 * GiB), max: String(13 * GiB) });
-    const summary = await summarizeHubMemory({ cgroupRoot: root, launchMemoryHigh: 4 * GiB, launchMemoryMax: 6 * GiB }, 2, [submission]);
+    const summary = await summarizeHubMemory({ cgroupRoot: root, launchMemoryHigh: 4 * GiB, launchMemoryMax: 6 * GiB }, 2, [submission], [], root);
     expect(summary).toEqual({
       service: { cgroup: root, high: 9 * GiB, max: 13 * GiB, current: 3 * GiB, peak: 7 * GiB },
       launch: { high: 4 * GiB, max: 6 * GiB }, maxConcurrentRuns: 2,
@@ -139,7 +139,7 @@ describe("hub inspect's usage panel: the launch's peak against its limit", () =>
     await writeFile(path.join(root, LAUNCH, "cpu.stat"), "usage_usec 100\n");
     await writeFile(path.join(root, LAUNCH, "memory.events"), "oom 1\noom_kill 2\noom_group_kill 1\n");
     const frame: MonitorSnapshot = { schemaVersion: 1, frameId: LAUNCH, observedAt: new Date(0).toISOString(), run: { id: "run-1", status: "unknown" }, sources: [] };
-    await addProcessMetrics(frame, { id: LAUNCH } as HubLaunch, new Map(), root);
+    await addProcessMetrics(frame, { id: LAUNCH, unit: { name: "u", socket: "/s", secret: "x", cgroup: `/${LAUNCH}` } } as HubLaunch, new Map(), root);
     const metrics = Object.fromEntries(frame.usage!.metrics.map((metric) => [metric.id, metric]));
     expect(metrics.rss).toMatchObject({ value: 2 * GiB });
     expect(metrics["memory-peak"]).toMatchObject({ label: "Launch memory peak (limit 6 GiB, throttled above 4 GiB)", value: 5 * GiB, unit: "bytes" });

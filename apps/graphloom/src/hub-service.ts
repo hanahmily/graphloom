@@ -13,11 +13,11 @@
  * - **The refresh** (`hub service --refresh`, which `graphloom upgrade` runs
  *   when a hub unit is installed): migrates a unit whose `ExecStart` is pinned
  *   to `versions/<v>/` of this home to the launcher, once; reloads systemd;
- *   then asks the hub to restart when idle (it holds new launches and, once
- *   none runs, at once if none does now, exits 75, which the unit restarts).
- *   An idle hub that cannot take the request is restarted with systemctl; a
- *   busy one, or any hub when systemd is not reachable, gets the command
- *   printed instead. It never captures the environment again: the drop-ins are the
+ *   then restarts the hub on this version at once. Running runs are not touched:
+ *   every launch is a systemd user unit of its own, and the new hub re-attaches
+ *   to it (docs/design-hub-run-separation.md §3.8), so the restart never waits
+ *   for the hub to be idle. When systemd is not reachable the command is printed
+ *   instead. It never captures the environment again: the drop-ins are the
  *   operator's.
  */
 import { execFile } from "node:child_process";
@@ -26,15 +26,13 @@ import { chmod, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { HubHealth } from "@graphloom/sdk";
-import { HubHttpError, hubRequest } from "./hub-client.js";
+import { hubRequest } from "./hub-client.js";
 import { hubPaths, loadHubConfig } from "./hub-config.js";
 import type { HubDoctorResult } from "./hub-environment.js";
 import { selfInstall, type SelfInstall } from "./ownership.js";
 import { installRoot } from "./version.js";
 
 export const HUB_UNIT = "graphloom-hub.service";
-/** `hub serve`'s exit status for a requested restart when idle; the unit restarts on it (RestartForceExitStatus). */
-export const HUB_RESTART_EXIT = 75;
 /** `hub serve`'s exit status when the hub state's format is newer than it reads; the unit does not restart (RestartPreventExitStatus). */
 export const HUB_STATE_FORMAT_EXIT = 78;
 
@@ -65,9 +63,7 @@ export function hubExecStart(config: string, self: SelfInstall = selfInstall()):
 }
 
 const RESTART_LINES = [
-  `# ${HUB_RESTART_EXIT}: the hub restarts itself when idle after an upgrade; ${HUB_STATE_FORMAT_EXIT}: its state is newer than the installed GraphLoom reads.`,
-  `SuccessExitStatus=${HUB_RESTART_EXIT}`,
-  `RestartForceExitStatus=${HUB_RESTART_EXIT}`,
+  `# ${HUB_STATE_FORMAT_EXIT}: the hub's state is newer than the installed GraphLoom reads.`,
   `RestartPreventExitStatus=${HUB_STATE_FORMAT_EXIT}`,
 ];
 
@@ -78,7 +74,8 @@ export function hubServiceUnit(config: string, execStart: string[] = hubExecStar
     "[Service]", "Type=exec",
     `ExecStart=${execStart.map(quote).join(" ")}`,
     "Restart=on-failure", "RestartSec=5", ...RESTART_LINES,
-    "Delegate=yes", "KillMode=mixed", "TimeoutStopSec=90", "UMask=0077", "",
+    // Each launch is a unit of its own, outside this one's kill scope: stopping the hub never stops a run.
+    "Delegate=yes", "KillMode=mixed", "TimeoutStopSec=15", "UMask=0077", "",
     "[Install]", "WantedBy=default.target", "",
   ].join("\n");
 }
@@ -114,8 +111,6 @@ export interface UnitInspection {
   args: string[];
   /** The version an old-style unit is pinned to. */
   pinned?: string;
-  /** Whether the unit restarts on the hub's idle-restart exit status. */
-  restartsOnIdleExit: boolean;
 }
 
 /**
@@ -126,21 +121,20 @@ export interface UnitInspection {
 export function inspectUnit(text: string, home: string): UnitInspection {
   const line = text.split("\n").map((l) => l.trim()).find((l) => /^ExecStart\s*=/.test(l));
   const words = line === undefined ? [] : execWords(line.replace(/^ExecStart\s*=\s*[-@:+!]*/, ""));
-  const restartsOnIdleExit = text.split("\n").some((l) => /^RestartForceExitStatus\s*=.*\b75\b/.test(l.trim()));
   const versions = `${path.join(home, "versions")}/`;
-  if (words[0] === hubLauncher(home)) return { kind: "launcher", words, args: words.slice(1), restartsOnIdleExit };
+  if (words[0] === hubLauncher(home)) return { kind: "launcher", words, args: words.slice(1) };
   const pinnedOf = (word: string | undefined) => word?.startsWith(versions) ? word.slice(versions.length).split("/")[0] : undefined;
   const node = pinnedOf(words[0]);
   if (node !== undefined && words[0] === path.join(versions, node, "node", "bin", "node") && words[1] === path.join(versions, node, "apps", "graphloom", "dist", "main.js")) {
-    return { kind: "pinned", words, args: words.slice(2), pinned: node, restartsOnIdleExit };
+    return { kind: "pinned", words, args: words.slice(2), pinned: node };
   }
-  if (node !== undefined && words[0] === path.join(versions, node, "bin", "graphloom")) return { kind: "pinned", words, args: words.slice(1), pinned: node, restartsOnIdleExit };
-  return { kind: "other", words, args: words.slice(1), restartsOnIdleExit };
+  if (node !== undefined && words[0] === path.join(versions, node, "bin", "graphloom")) return { kind: "pinned", words, args: words.slice(1), pinned: node };
+  return { kind: "other", words, args: words.slice(1) };
 }
 
 /**
- * The unit with the launcher's `ExecStart` (the same arguments) and the restart
- * exit statuses, every other line the operator's. Unchanged text when nothing is missing.
+ * The unit with the launcher's `ExecStart` (the same arguments), every other line the operator's.
+ * Unchanged text when the unit is not pinned.
  */
 export function migrateUnit(text: string, home: string): string {
   const unit = inspectUnit(text, home);
@@ -148,14 +142,6 @@ export function migrateUnit(text: string, home: string): string {
   if (unit.kind === "pinned") {
     const at = lines.findIndex((l) => /^\s*ExecStart\s*=/.test(l));
     lines[at] = `ExecStart=${[hubLauncher(home), ...unit.args].map(quote).join(" ")}`;
-  }
-  if (!unit.restartsOnIdleExit) {
-    const own = new Set(RESTART_LINES.slice(1).map((l) => l.split("=")[0]));
-    const kept = lines.filter((l) => !own.has(l.trim().split("=")[0]!.trim()));
-    const at = kept.findIndex((l) => /^\s*ExecStart\s*=/.test(l));
-    const after = kept.findIndex((l, i) => i > at && /^\s*RestartSec\s*=/.test(l));
-    kept.splice((after >= 0 ? after : at) + 1, 0, ...RESTART_LINES);
-    return kept.join("\n");
   }
   return lines.join("\n");
 }
@@ -183,7 +169,7 @@ export interface RefreshOptions {
 
 export interface RefreshResult {
   unit: "absent" | "migrated" | "current" | "other";
-  restart: "none" | "already" | "now" | "when-idle" | "manual" | "not-running";
+  restart: "none" | "already" | "now" | "manual" | "not-running";
   doctor?: "pass" | "fail" | "pending";
 }
 
@@ -219,20 +205,19 @@ export async function refreshHubService(options: RefreshOptions = {}): Promise<R
     await writeUnit(file, migrated);
     note(unit.kind === "pinned"
       ? `hub: ${file}: ExecStart pinned to GraphLoom ${unit.pinned} now runs the launcher ${hubLauncher(self.home)}, which follows current (one-time migration; your drop-ins and other lines are kept)`
-      : `hub: ${file}: added the restart-when-idle exit statuses`);
+      : `hub: ${file}: updated`);
   }
   const socket = await unitSocket(unit.args, env);
   const manual = (why: string): RefreshResult => {
-    note(`hub: ${why}; when the hub is idle, run: systemctl --user daemon-reload && ${MANUAL_RESTART} (a restart while runs are active stops them cooperatively and continues them afterwards), then graphloom hub doctor`);
+    note(`hub: ${why}; run: systemctl --user daemon-reload && ${MANUAL_RESTART} (running runs keep running: the new hub re-attaches to them), then graphloom hub doctor`);
     return { unit: changed ? "migrated" : "current", restart: "manual", doctor: "pending" };
   };
-  const show = await systemctl(["show", "--property=ActiveState", "--property=RestartForceExitStatus", HUB_UNIT]);
+  const show = await systemctl(["show", "--property=ActiveState", HUB_UNIT]);
   const active = /^ActiveState=(.*)$/m.exec(show.stdout)?.[1]?.trim();
   if (show.code !== 0 || active === undefined) return manual(`systemd's user manager is not reachable (${(show.stderr.trim().split("\n")[0] || `exit ${show.code}`).slice(0, 200)})`);
   // Always: an earlier refresh may have edited the unit and been interrupted before its reload.
   const reload = await systemctl(["daemon-reload"]);
   if (reload.code !== 0) return manual(`systemctl --user daemon-reload failed (${reload.stderr.trim().split("\n")[0]?.slice(0, 200) ?? reload.code})`);
-  const restartsOnIdleExit = /^RestartForceExitStatus=.*\b75\b/m.test((await systemctl(["show", "--property=RestartForceExitStatus", HUB_UNIT])).stdout);
   const result = (restart: RefreshResult["restart"], doctor?: RefreshResult["doctor"]): RefreshResult => ({ unit: changed ? "migrated" : "current", restart, ...(doctor !== undefined ? { doctor } : {}) });
   if (active !== "active") {
     note(`hub: ${HUB_UNIT} is ${active}; it runs GraphLoom ${version} when it starts (systemctl --user start ${HUB_UNIT})`);
@@ -246,31 +231,12 @@ export async function refreshHubService(options: RefreshOptions = {}): Promise<R
     return result("already", await reportDoctor(socket, version, note));
   }
   const from = health.version ?? "unknown";
-  // The hub restarts itself once idle, holding new launches from the request on, so nothing it admits
-  // after this health reply is interrupted; the loaded unit must restart on that exit.
-  let request: { occupiedSlots: number } | undefined;
-  let refusal: string | undefined;
-  if (!restartsOnIdleExit) refusal = `the loaded unit does not restart on exit ${HUB_RESTART_EXIT}`;
-  else {
-    try { request = await hubRequest<{ occupiedSlots: number }>("POST", "/v1/restart", { when: "idle", reason: `GraphLoom ${version} is installed (the hub runs ${from})` }, socket, 10_000); }
-    catch (error) { refusal = error instanceof HubHttpError && error.status === 404 ? `the hub (GraphLoom ${from}) does not take a restart request` : error instanceof Error ? error.message : String(error); }
-  }
-  if (request !== undefined && request.occupiedSlots === 0) {
-    note(`hub: restarting on GraphLoom ${version} now (it was idle; it was running ${from})`);
-    return result("now", await afterRestart(socket, version, note, options.readyTimeoutMs));
-  }
-  const running = request?.occupiedSlots ?? health.occupiedSlots;
-  if (request === undefined && running === 0) {
-    // A hub that cannot restart itself, idle: systemd restarts it (a launch admitted meanwhile is stopped cooperatively and continued).
-    const restarted = await systemctl(["restart", HUB_UNIT]);
-    if (restarted.code !== 0) return manual(`${MANUAL_RESTART} failed (${restarted.stderr.trim().split("\n")[0]?.slice(0, 200) ?? restarted.code})`);
-    note(`hub: restarted (it was idle): GraphLoom ${from} -> ${version}`);
-    return result("now", await afterRestart(socket, version, note, options.readyTimeoutMs));
-  }
-  if (request === undefined) return manual(`${running} launch${running === 1 ? "" : "es"} running; ${refusal}`);
-  note(`hub: ${running} launch${running === 1 ? "" : "es"} running on GraphLoom ${health.version ?? "unknown"}: the hub restarts on ${version} once ${running === 1 ? "it finishes" : "they finish"}, and starts no new launch until then (graphloom hub status shows it; ${MANUAL_RESTART} restarts it now, stopping them cooperatively)`);
-  note("hub doctor: runs on the new version after the restart: graphloom hub doctor");
-  return result("when-idle", "pending");
+  // No waiting for idle (§3.8): the launches are units of their own, and the restarted hub re-attaches to each.
+  const running = health.occupiedSlots;
+  const restarted = await systemctl(["restart", HUB_UNIT]);
+  if (restarted.code !== 0) return manual(`${MANUAL_RESTART} failed (${restarted.stderr.trim().split("\n")[0]?.slice(0, 200) ?? restarted.code})`);
+  note(`hub: restarted: GraphLoom ${from} -> ${version}${running > 0 ? ` (${running} launch${running === 1 ? "" : "es"} kept running; the new hub re-attaches)` : ""}`);
+  return result("now", await afterRestart(socket, version, note, options.readyTimeoutMs));
 }
 
 /** The socket of the hub the unit starts, as `hub serve` resolves it: its `--socket`, else its `--config`'s, else the default. */

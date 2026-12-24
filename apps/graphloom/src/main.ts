@@ -57,7 +57,7 @@ async function main(args = process.argv.slice(2), launch?: ManagedExecution): Pr
   if (cmd === "hub") { process.exitCode = await hubCommand(args.slice(1)); return; }
   // Internal, not in --help: the hub runs it contained in its own cgroup (docs/design-loop.md section 14.9).
   if (cmd === "__loop-evaluate") { process.exitCode = await loopEvaluateChild(args.slice(1)); return; }
-  if (cmd === "__hub-capabilities") { console.log(JSON.stringify({ managedProtocol: 1, executionObservation: 1, monitorSchema: 1, runtime: selfInstall().record })); return; }
+  if (cmd === "__hub-capabilities") { console.log(JSON.stringify({ managedProtocol: 2, executionObservation: 1, monitorSchema: 1, runtime: selfInstall().record })); return; }
   if (cmd === "__hub-managed") { await managedMain(args.slice(1), main); return; }
   if (cmd === "__hub-observe") {
     if ((args.length !== 2 && !(args.length === 3 && args[2] === "--execution-only")) || !path.isAbsolute(args[1]!)) throw new Error("invalid owning-runtime observation request");

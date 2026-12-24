@@ -8,7 +8,7 @@
  */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { formatBytes, launchCgroupPath, parseCgroupLimit, parseMemoryEvents, systemdSize } from "@graphloom/hub";
+import { formatBytes, launchCgroup, parseCgroupLimit, parseMemoryEvents, systemdSize } from "@graphloom/hub";
 import type { HubLaunchMemoryRecord, HubMemorySummary, HubRecordedMemory, HubSubmission, MonitorMetric, MonitorSnapshot } from "@graphloom/sdk";
 import type { DoctorCheck } from "./doctor.js";
 import type { HubServiceConfig } from "./hub-config.js";
@@ -58,7 +58,7 @@ async function readLimit(file: string): Promise<number | null | undefined> {
 }
 
 /** The service's and each live launch's memory, read from the hub's cgroups, with what is wrong with them. */
-export async function summarizeHubMemory(config: Pick<HubServiceConfig, "cgroupRoot" | "launchMemoryHigh" | "launchMemoryMax">, maxConcurrentRuns: number, submissions: readonly HubSubmission[], archived: ReadonlyArray<{ id: string; lastLaunchMemory?: HubLaunchMemoryRecord }> = []): Promise<HubMemorySummary> {
+export async function summarizeHubMemory(config: Pick<HubServiceConfig, "cgroupRoot" | "launchMemoryHigh" | "launchMemoryMax">, maxConcurrentRuns: number, submissions: readonly HubSubmission[], archived: ReadonlyArray<{ id: string; lastLaunchMemory?: HubLaunchMemoryRecord }> = [], mount?: string): Promise<HubMemorySummary> {
   const root = config.cgroupRoot;
   const service: HubMemorySummary["service"] = { cgroup: root };
   const [high, max, current, peak] = await Promise.all(["memory.high", "memory.max", "memory.current", "memory.peak"].map((name) => readLimit(path.join(root, name))));
@@ -71,8 +71,8 @@ export async function summarizeHubMemory(config: Pick<HubServiceConfig, "cgroupR
   for (const submission of submissions) {
     const launch = submission.launch;
     if (!launch) continue;
-    let directory: string;
-    try { directory = launchCgroupPath(root, launch.id); } catch { continue; }
+    const directory = launchCgroup(launch, mount);
+    if (directory === undefined) continue;
     const [launchMax, launchCurrent, launchPeak] = await Promise.all(["memory.max", "memory.current", "memory.peak"].map((name) => readLimit(path.join(directory, name))));
     let oomKills: number | undefined;
     try { oomKills = parseMemoryEvents(await readFile(path.join(directory, "memory.events"), "utf8")).oomKill; } catch { oomKills = undefined; }

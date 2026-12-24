@@ -30,11 +30,14 @@ import { toolchainsConfigPath } from "./toolchains.js";
 import { createHubLoops, loopChecks, validLoopName, type HubLoopsOptions, type LoopReleaseReply, type LoopTickNotice } from "./hub-loops.js";
 import { createContainedEvaluator } from "./loop-evaluator.js";
 import { memoryChecks, summarizeHubMemory, withMemoryChecks } from "./hub-memory.js";
+import { systemdCheck } from "./hub-systemd.js";
+import type { DoctorCheck } from "./doctor.js";
 
 export interface HubService {
   hub: Hub;
   socket: string;
-  close(): Promise<void>;
+  /** Stops the hub only: its launches are separate units and keep running. `drain: true` interrupts them first (tests; `hub drain`). */
+  close(options?: { drain?: boolean; graceMs?: number }): Promise<void>;
 }
 export interface HubServiceOptions {
   config: HubServiceConfig;
@@ -50,11 +53,12 @@ export interface HubServiceOptions {
   /** Tests replace the doctor the hub runs (`hub doctor`, the submit preflight); production runs this installation's. */
   doctor?: (taskPath: string | undefined, baseSource?: "remote" | "local") => Promise<HubDoctorResult>;
   /**
-   * Called once when a requested restart finds the hub idle (docs/design-run-hub.md §9.2):
-   * `hub serve` under its systemd unit exits so systemd starts the installed version.
-   * Absent, the hub refuses a restart request (it cannot restart itself).
+   * Called once after `hub drain` has interrupted every launch (docs/design-hub-run-separation.md §3.4):
+   * `hub serve` exits, so the drained runs are not resumed until the operator starts a hub again.
    */
-  onIdleRestart?: () => void;
+  onDrained?: () => void;
+  /** Tests replace the hub doctor's `systemd user units` check; production probes `systemd-run` and the user manager. */
+  systemdCheck?: () => Promise<DoctorCheck>;
   /**
    * Install homes whose run ownership records `hub purge` removes (besides the one a run's
    * state names). Production: this installation's home; a test hub with a synthetic driver: none.
@@ -147,7 +151,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     finally { capturing = false; }
   };
   await capture();
-  const timer = setInterval(() => { void capture().then(restartIfIdle); }, Math.min(config.pollIntervalMs, 1000));
+  const timer = setInterval(() => { void capture(); }, Math.min(config.pollIntervalMs, 1000));
   timer.unref();
   const refreshes = new Map<string, Promise<void>>();
   const monitor = async (submission: HubSubmission): Promise<MonitorSnapshot> => {
@@ -213,14 +217,8 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     if (!checked.ok) throw new HubHttpError(checked.message, 422);
     return checked.note;
   };
-  // A restart when idle (§9.2): no new launch starts; once nothing runs, the hub hands over to systemd.
-  let restart: { requestedAt: string; reason: string } | undefined;
-  let restarting = false;
-  const restartIfIdle = () => {
-    if (restart === undefined || restarting || closing || scheduler.list().occupiedSlots > 0) return;
-    restarting = true;
-    options.onIdleRestart?.();
-  };
+  // `hub drain` (§3.4): the launches are asked to yield, and the hub takes no more work.
+  let draining = false;
   // Purges in progress, by submission: a second purge of the same one is refused, not raced.
   const purging = new Set<string>();
   const installHomes = options.installHomes ?? (options.driver === undefined ? [installHome(selfInstall())] : []);
@@ -369,11 +367,11 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
           ...(scheduler.archiveIndexError ? { archiveIndexError: scheduler.archiveIndexError } : {}),
           ...((monitoringError || historyError) ? { monitoringError: (monitoringError ?? historyError)! } : {}), ...(retentionError ? { retentionError } : {}), closing,
           ...(await loops.health().then((summary) => ({ loops: summary }), () => ({}))),
-          ...(restart !== undefined ? { restart } : {}),
+          ...(draining ? { draining } : {}),
         };
         return respond(response, 200, health);
       }
-      if (closing) throw new HubHttpError("hub is shutting down", 503);
+      if (closing || draining) throw new HubHttpError(draining ? "hub is draining" : "hub is shutting down", 503);
       if (url.pathname === "/v1/submissions") {
         if (request.method === "GET") {
           const filter = parseListQuery(url.searchParams);
@@ -431,22 +429,27 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
           // The doctor's child cannot see the hub's cgroups as the hub does: the memory checks are the hub's own (§9.1).
           const status = scheduler.list();
           result.report.checks = withMemoryChecks(result.report.checks, memoryChecks(await summarizeHubMemory(config, status.maxConcurrentRuns, status.submissions)));
+          // Each launch is a systemd user unit (design-hub-run-separation §3.1): the hub's own host check, not the doctor child's.
+          const systemd = await (options.systemdCheck ?? (() => systemdCheck(options.environment ?? process.env)))();
+          result.report.checks = withMemoryChecks(result.report.checks, [systemd]);
+          if (systemd.status === "fail") { result.exitCode = 1; result.report.ok = false; }
           result.report.checks = withMemoryChecks(result.report.checks, await loops.health().then(loopChecks, () => []));
           return respond(response, 200, result);
         }
         finally { doctoring = false; }
       }
-      if (url.pathname === "/v1/restart" && request.method === "POST") {
-        // A restart when idle (§9.2), asked for after an upgrade: hold new launches, restart once none runs.
-        const body = await payload(request, ["when", "reason"]);
-        if (body.when !== "idle") throw new HubHttpError("when must be \"idle\"", 400);
-        const reason = body.reason === undefined ? "a restart was requested" : text(body.reason, "reason", 512);
-        if (options.onIdleRestart === undefined) throw new HubHttpError("this hub cannot restart itself (it is not running under its systemd unit); restart it yourself when it is idle", 409);
-        restart ??= { requestedAt: new Date().toISOString(), reason };
-        scheduler.holdNewLaunches(`restart when idle: ${restart.reason}`);
-        const occupied = scheduler.list().occupiedSlots;
-        restartIfIdle();
-        return respond(response, 202, { restart, occupiedSlots: occupied, ...(occupied === 0 ? { now: true } : {}) });
+      if (url.pathname === "/v1/drain" && request.method === "POST") {
+        // Today's service-interruption stop, on purpose (design-hub-run-separation §3.4): every launch yields at its next safe
+        // point and records service-interruption; the hub then exits, and the next hub resumes the runs without spending retries.
+        const body = await payload(request, ["timeoutMs"]);
+        const timeoutMs = body.timeoutMs === undefined ? config.shutdownGraceMs : integer(body.timeoutMs, "timeoutMs", 0, 3_600_000);
+        if (draining) throw new HubHttpError("the hub is already draining", 409);
+        draining = true; scheduler.holdNewLaunches("hub drain"); loops.stopScheduler();
+        const interrupted = scheduler.list().occupiedSlots;
+        await scheduler.close({ graceMs: timeoutMs });
+        respond(response, 200, { interrupted, remaining: scheduler.list().occupiedSlots });
+        setImmediate(() => options.onDrained?.());
+        return;
       }
       if (url.pathname === "/v1/limit" && request.method === "POST") {
         const body = await payload(request, ["limit"]);
@@ -641,17 +644,17 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     // Recovery is done and the socket is up: enabled loops may now tick on their schedule.
     loops.startScheduler();
   } catch (error) {
-    clearInterval(timer); loops.stopScheduler(); server.close(); await scheduler.close({ graceMs: 0 }); await retention?.close().catch(() => undefined); throw error;
+    clearInterval(timer); loops.stopScheduler(); server.close(); await scheduler.close({ detach: true }); await retention?.close().catch(() => undefined); throw error;
   }
   return {
     hub: scheduler, socket: config.socket,
-    async close() {
+    async close(closeOptions: { drain?: boolean; graceMs?: number } = {}) {
       if (closing) return;
       closing = true; clearInterval(timer); loops.stopScheduler(); shutdown.abort();
       const stopped = new Promise<void>((resolve) => server.close(() => resolve()));
       server.closeIdleConnections();
       let failure: unknown;
-      try { await scheduler.close(); } catch (error) { failure = error; }
+      try { await scheduler.close({ detach: !closeOptions.drain, ...(closeOptions.graceMs !== undefined ? { graceMs: closeOptions.graceMs } : {}) }); } catch (error) { failure = error; }
       try { await retention?.close(); } catch (error) { failure ??= error; }
       await stopped;
       await unlink(config.socket).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });

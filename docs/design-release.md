@@ -1222,8 +1222,8 @@ of `current`, falling back to that of `previous` when `current` is missing.
    --refresh` ([run hub §9.2](design-run-hub.md#92-upgrades-the-launcher-and-restarts)):
    a unit still pinned to `versions/<old>/` gets the version-independent
    launcher `current/bin/graphloom` once; systemd is reloaded; the hub
-   restarts on the new version at once when no launch runs, else once its
-   running launches finish (it starts no new one meanwhile); when systemd's
+   restarts on the new version at once (running launches are units of
+   their own and keep running; the new hub re-attaches); when systemd's
    user manager is not reachable, nothing restarts and the commands are
    printed. The service's captured environment and token file are left as
    they are; the new version's `hub doctor` result is printed instead. A plain
