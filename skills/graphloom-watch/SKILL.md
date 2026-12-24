@@ -101,6 +101,7 @@ Each event prints as `[attention] <id> <time> <type>: <message>`, then one
 | Event | Propose |
 |---|---|
 | `submission.blocked`, a question or approval | The `next` answer, approve or decline command, worded by the user |
+| `submission.plugin-defect` | A final stop the plugin must fix; say so in one line, no resume helps until a fixed plugin version is installed; graphloom-triage |
 | `submission.blocked`, anything else | graphloom-triage, then the resume it finds |
 | `submission.succeeded`, attention | graphloom-deliver for its branch |
 | `submission.succeeded`, info (`[info]`: skipped, no repository, rehearsal) | Nothing to act on: quote its result in one line; at most offer `hub archive` |

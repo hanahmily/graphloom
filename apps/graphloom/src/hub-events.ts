@@ -14,7 +14,7 @@ export type HubEventSeverity = "attention" | "info";
  * a live tick's result and the operator's release. `submission.moved` and `hub.capacity` are every other observed change.
  */
 export const HUB_EVENT_TYPES = [
-  "hub.capacity", "submission.moved", "submission.blocked", "submission.succeeded", "submission.failed", "submission.canceled", "submission.memory-killed",
+  "hub.capacity", "submission.moved", "submission.blocked", "submission.plugin-defect", "submission.succeeded", "submission.failed", "submission.canceled", "submission.memory-killed",
   "loop.started", "loop.blocked", "loop.held", "loop.released",
 ] as const;
 export type HubEventType = typeof HUB_EVENT_TYPES[number];
@@ -156,6 +156,13 @@ function submissionEvent(item: HubSubmission, previous: Seen | undefined, curren
   const changed = previous === undefined || previous.state !== item.state || (item.state === "blocked" && previous.blocker !== current.blocker);
   if (!seeded || !changed) return moved;
   const inspect = `graphloom hub inspect ${item.id}`;
+  if (item.state === "blocked" && item.observation?.continuation?.kind === "operator" && item.observation.continuation.cause === "plugin-defect") {
+    // A final stop the controller classes as the plugin's defect: nothing the operator resumes with changes it until the plugin does.
+    // The next commands: read the stop, then, once a fixed plugin version is installed, resume onto it; else cancel it.
+    return { ...base, type: "submission.plugin-defect", severity: "attention",
+      message: clipAtLine(`${line}: plugin defect: the graph acted outside what its plugin declares, the stop is final, and a resume stops the same way until the plugin is fixed${item.blocker ? `: ${item.blocker}` : ""}`, 3000, item.id),
+      next: [inspect, `graphloom hub logs ${item.id}`, `graphloom hub resume ${item.id} --update-plugin`, `graphloom hub cancel ${item.id}`] };
+  }
   if (item.state === "blocked") {
     // The run's pending approvals, as data: their commands are built from the declarations, never cut from the blocker's text.
     const approvals = item.observation?.approvals ?? [];

@@ -19,6 +19,7 @@ import { assertAutomaticContinuation, authorizeManagedRun, beginManagedCommand, 
 import { createRunWorktree } from "./worktree.js";
 import { withDirectoryLock } from "./lock.js";
 import { stopMarkOf } from "./stop-class.js";
+import { SUPERVISOR_ONLY_NODE, UNDECLARED_EDGE } from "./traversal.js";
 import * as durableState from "./state.js";
 
 const exec = promisify(execFile);
@@ -76,6 +77,17 @@ describe("managed controller", () => {
     expect(await readManagedBinding(env.stateDir)).not.toHaveProperty("resumeCommand");
     await env.controller.resume({ runRef: env.stateDir, managed: { ...env.managed, generation: 3, launchId: "resume-3", commandId: "remedy-2" }, runner: runner([]), plugin: plugin(), validators: {} });
     expect(seen).toEqual(["graphloom hub resume submission", "graphloom resume managed"]);
+  });
+
+  it("names a final stop the controller classes as the plugin's defect, by the class alone (undeclared edge, supervisor-only node, unsupported action)", async () => {
+    const env = await stoppedRun();
+    for (const reason of [UNDECLARED_EDGE, SUPERVISOR_ONLY_NODE, "unsupported action in route"]) {
+      const stopped = { ...env.state, status: "stopped" as const, stopReason: reason, blocker: `${reason}: the graph acted outside its declared edges` };
+      expect(observeContinuation(stopped)).toMatchObject({ kind: "operator", cause: "plugin-defect" });
+    }
+    // A stop that is not a defect keeps its cause: a budget, an operator stop, or an unclassed reason.
+    expect(observeContinuation({ ...env.state, status: "stopped" as const, stopReason: "operator stop" })).toMatchObject({ cause: "operator-stop" });
+    expect(observeContinuation({ ...env.state, status: "stopped" as const, stopReason: "something else" })).toMatchObject({ cause: "unknown" });
   });
 
   it("applies a hub resume's answer once under its command ID, and refuses a wrong question id without journaling (core §19)", async () => {

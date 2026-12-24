@@ -191,6 +191,8 @@ export interface LoopStatus extends LoopSummaryComplete {
   stateError?: string;
   /** Live hub submissions whose key starts with `loop:<name>:`; null when this host has no hub to ask. */
   liveRuns: number | null;
+  /** Submissions of this loop blocked on a plugin defect (a final stop no resume changes until the plugin is fixed); absent when none. */
+  pluginDefects?: string[];
   /** The newest decision per subject, from the tail of the decision log (at most 100 subjects, newest first). */
   latest: Record<string, LatestDecision>;
   schedule: LoopSchedule;
@@ -233,6 +235,8 @@ export interface HubLoopsOptions {
   /** The hub's key view: what a run key is in the hub, and how many of a loop's submissions are live. Without it a tick is refused. */
   hub?: {
     lookupKey(key: string, rehearsal: boolean): HubKeyLookup | undefined; countLive(prefix: string, rehearsal?: boolean): number;
+    /** The loop's blocked submissions that stopped final as their plugin's defect. */
+    pluginDefects?(prefix: string, rehearsal?: boolean): string[];
     /** The hub's subject lock (docs/design-run-hub.md §3.4): a candidate whose subject another submission holds is skipped. Absent: no lock is consulted. */
     lookupSubject?(subject: string, rehearsal: boolean): HubSubjectHolder | undefined;
   };
@@ -859,6 +863,8 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     } catch (error) { stateError = (error instanceof Error ? error.message : String(error)).slice(0, 1024); }
     let liveRuns: number | null = null;
     try { liveRuns = options.hub?.countLive(`loop:${name}:`, control.mode === "rehearsal") ?? null; } catch { liveRuns = null; }
+    let pluginDefects: string[] = [];
+    try { pluginDefects = options.hub?.pluginDefects?.(`loop:${name}:`, control.mode === "rehearsal") ?? []; } catch { pluginDefects = []; }
     const due = nextDue(definition, control, now(), () => 0);
     const schedule: LoopSchedule = {
       ...(due.at !== undefined ? { nextTickAt: due.at } : {}),
@@ -870,7 +876,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     return {
       ...(summary(name, loaded) as LoopSummaryComplete), ...(held !== undefined ? { held } : {}), ...(lastRelease !== undefined ? { lastRelease } : {}), definition, source: record.source, loopDir: record.loopDir, pluginLink: record.pluginLink,
       profileDigest: record.profile.digest, profileSource: record.profile.source, capturedAt: record.capturedAt, ...(record.repository !== undefined ? { repository: record.repository } : {}), bundle, startsToday, generations,
-      ...(stateError !== undefined ? { stateError } : {}), liveRuns, latest: await latestDecisions(path.join(root, name), control.mode === "rehearsal"), schedule,
+      ...(stateError !== undefined ? { stateError } : {}), liveRuns, ...(pluginDefects.length > 0 ? { pluginDefects } : {}), latest: await latestDecisions(path.join(root, name), control.mode === "rehearsal"), schedule,
     };
   }
 
