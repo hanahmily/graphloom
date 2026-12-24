@@ -450,6 +450,28 @@ job can re-expose it (hub-launched runs are killed on a hub restart). And the su
 and `session open` launches are masked with no opt-out: a supervisor cannot run `docker logs`.
 The CLI tests import the built `dist/`; run `npm run build` before them.
 
+**Shared build caches (#507).** A confined job's `GOCACHE` and module cache otherwise live in the
+run's scratch directory, so every checkout starts cold (a lint or build of a large Go repository
+costs minutes that a warm cache turns into seconds). The runner therefore gives the confined jobs of
+one repository a shared cache directory: `<dir>/<name>-<12 hex of sha256(repository path)>/` holding
+`go-build` (`GOCACHE`), `go-mod` (`GOMODCACHE`) and `golangci-lint` (`GOLANGCI_LINT_CACHE`). The
+repository is the source repository the controller names in the job's scope
+(`JobConfinement.repository`, the run's intake repository path), so every checkout and every run of
+one repository shares, and two repositories never do. The directory is created and kept mode 0700,
+is bound read-write like the scratch directory (a link in its place is refused), and the module cache
+still reads through the operator's cache over the `file://` proxy and keeps `-modcacherw`; a
+private-module operator (`GOPRIVATE`) keeps today's unredirected, read-only module cache. These caches are
+content-addressed and lock themselves, so concurrent jobs are safe. A cache variable the job's own
+environment already sets, naming a path the job can write, is kept; one naming an unwritable path
+(the operator's `~/.cache/go-build`) cannot work under confinement and is replaced. Runner config:
+`confinement.sharedCaches` is on by default; `false` turns it off (caches stay in the run's
+scratch), `{ "dir": "<absolute or ~/ path>" }` moves it. The default directory is
+`$GRAPHLOOM_HUB_STATE/caches` for a hub-launched run (beside `runs/`, on the volume that holds the
+runs) and `$XDG_STATE_HOME/graphloom/caches` otherwise. The tradeoff is isolation: a job that
+poisons the cache can affect a later job of the same repository (a job already runs that
+repository's code, and the cache is never shared across repositories). Docker-confined command jobs
+are not affected. The directory grows without bound; delete it to reset it.
+
 A job may also ask for confinement beyond the run's scope with `JobSpec.confinement`, as data
 the SDK validates when the job is pinned. The runner enforces it, and refuses the job, in-turn and
 again at run time, where the machine cannot (no bubblewrap, no Docker, an executor it does not

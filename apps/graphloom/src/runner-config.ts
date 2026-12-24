@@ -106,7 +106,7 @@ export interface RunnerConfig {
    * purge or cancel runs as the operator), `bus` the D-Bus buses and systemd's private sockets (a job can then start a
    * unit under the user's systemd manager, outside the sandbox: a full escape).
    */
-  confinement?: { exposeHostSockets?: HostSocketGroup[] };
+  confinement?: { exposeHostSockets?: HostSocketGroup[]; sharedCaches?: false | { dir?: string } };
   /**
    * Local checkouts by project slug (the profile's top-level `project`, e.g. `apache/skywalking-banyandb`), absolute paths or `~/`
    * paths: the per-machine place a hub loop for a graph that needs a repository finds its task repository (docs/design-loop.md section 6).
@@ -310,7 +310,7 @@ export function parseRunnerConfig(value: unknown, source = "runner config"): Run
   }
   if (obj.confinement !== undefined) {
     const nested = `${source}: confinement`;
-    const c = settings(obj.confinement, nested, ["exposeHostSockets"]);
+    const c = settings(obj.confinement, nested, ["exposeHostSockets", "sharedCaches"]);
     const allowed = `expected a list of ${HOST_SOCKET_GROUPS.join(", ")}`;
     if (c.exposeHostSockets !== undefined) {
       if (!Array.isArray(c.exposeHostSockets)) throw new Error(`${nested}.exposeHostSockets: ${allowed}`);
@@ -319,6 +319,16 @@ export function parseRunnerConfig(value: unknown, source = "runner config"): Run
       }
     }
     config.confinement = c.exposeHostSockets !== undefined ? { exposeHostSockets: [...new Set(c.exposeHostSockets as HostSocketGroup[])] } : {};
+    if (c.sharedCaches !== undefined) {
+      if (c.sharedCaches === false) config.confinement.sharedCaches = false;
+      else {
+        const sc = settings(c.sharedCaches, `${nested}.sharedCaches`, ["dir"]);
+        if (sc.dir !== undefined && (typeof sc.dir !== "string" || !(path.isAbsolute(sc.dir) || sc.dir.startsWith("~/")))) {
+          throw new Error(`${nested}.sharedCaches.dir must be an absolute path or start with ~/`);
+        }
+        config.confinement.sharedCaches = sc.dir !== undefined ? { dir: sc.dir as string } : {};
+      }
+    }
   }
   if (obj.notify !== undefined) {
     const n = settings(obj.notify, `${source}: notify`, ["onStop", "timeoutMs"]);
