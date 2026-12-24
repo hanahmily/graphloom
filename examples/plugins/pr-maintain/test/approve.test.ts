@@ -285,6 +285,23 @@ describe("Approve: each condition failing alone holds, naming it, and approves n
     expect(drive(world({ files: ["scripts/test.sh.orig"] })).state).toMatchObject({ kind: "done", outcome: "approved" });
   });
 
+  it("(4) ci.protectedPaths replaces fix.protectedPaths for this check only (0.13.1); .github and what the workflows run hold whatever it says", () => {
+    const trusted = [CI, ".github/workflows/lint.yml"];
+    const withList = (protectedPaths?: string[]) => profileWith({ autoApprove: true, trustedWorkflows: trusted, ...(protectedPaths !== undefined ? { protectedPaths } : {}) });
+    const protoOnly = world({ files: ["server/widget.go", "api/proto/v1/x.proto"] });
+    // Unset: the fix profile's list applies, as before.
+    expect(held(protoOnly, withList()).reason).toMatch(/protected path api\/proto/);
+    // Set without api/proto: an api/proto-only change is approved.
+    expect(drive(protoOnly, withList(["go.mod", "go.sum", ".github"])).state).toMatchObject({ kind: "done", outcome: "approved" });
+    // Set with go.mod: still held; and a list that omits go.mod does not hold it (the fix list no longer applies).
+    expect(held(world({ files: ["go.mod"] }), withList(["go.mod"])).reason).toMatch(/protected path go\.mod/);
+    expect(drive(world({ files: ["go.mod"] }), withList(["api/proto"])).state).toMatchObject({ kind: "done", outcome: "approved" });
+    // .github, a local action and a named script hold even with an empty list.
+    for (const [file, why] of [[".github/workflows/ci.yml", /under \.github\//], ["tools/setup/action.yml", /local action/], ["scripts/test.sh", /run: script names/]] as const) {
+      expect(held(world({ files: [file] }), withList([])).reason).toMatch(why);
+    }
+  });
+
   it("(5) the pull request moved past the inspected head: superseded, nothing written", () => {
     const r = drive(world({ head: OTHER }));
     expect(r.state).toMatchObject({ kind: "done", outcome: "superseded", reason: expect.stringContaining("nothing was approved") });

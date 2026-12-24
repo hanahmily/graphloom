@@ -447,7 +447,7 @@ The profile's `holds` switch picks the rules:
 | A conflict | the resolver agent; one it cannot resolve is the hub stop `integration-conflict` (0.1.0) | **the resolver agent never runs.** Only the deterministic changelog merge (§13.5), when the changelog is the only conflicting file; any other conflict ends the run `held` |
 | Local checks (`check`) | run, as in 0.1.0 | **never run**: the contributor's own CI is the check |
 | Behind and clean | rebase, check, push (0.1.0) | `update` through GitHub (§13.4): by default only when the pull request is about to merge (the maintainer approved its head, or it carries `gl:review-passed`, 0.5.2); with `update.scope: "all"` (0.12.0) every behind one |
-| Something it cannot do | a hub stop, which holds the loop until the operator releases it | the `hold` node: `gl:needs-maintainer` and one comment naming the reason, then success `held`; the loop goes on |
+| Something it cannot do | a hub stop, which holds the loop until the operator releases it | the `hold` node: one comment naming the reason (0.13.0: no label), then success `held`; the loop goes on |
 
 The author loop behaves exactly as 0.1.0 does; `hold` and `update` are never
 reached there. A contributor-loop run never executes the contributor's code in a
@@ -664,8 +664,7 @@ my review approved". The default, `update: { "scope": "approved" }`, is the beha
 a pull request about to merge). Under `all`:
 
 - **Listing (§13.6).** A behind pull request is due whether or not it is approved or
-  `gl:review-passed`; a held one (`gl:needs-maintainer`) stays out unless the maintainer approved
-  its head; the subject key stays `…@<head12>-<base12>`, so each move of the base lists every
+  `gl:review-passed`; a held one is listed again when its head or base moves (0.13.0: a hold applies no label, so nothing keeps it out); the subject key stays `…@<head12>-<base12>`, so each move of the base lists every
   behind pull request once more.
 - **One run does what the pull request needs, in order.** Clean and behind: GitHub's update (this
   section). Conflicting where only the changelog conflicts: the changelog merge (§13.5), fetched by
@@ -787,8 +786,9 @@ labels, milestone, `isCrossRepository`, `maintainerCanModify`, author, draft sta
 the head commit's check suites (`conclusion: ACTION_REQUIRED` marks runs awaiting
 approval), and `files(first: 100)`.
 
-The contributor loop lists a pull request, never one labelled `gl:needs-maintainer`,
-when any of these holds:
+The contributor loop lists a pull request when any of these holds (0.13.0: it no longer
+skips one for carrying `gl:needs-maintainer`; a hold applies no label, and a person's
+leftover label is excluded, if wanted, through `loop.labels.none`):
 
 - it conflicts with its base;
 - it is behind and about to merge (with `update.scope: "all"`, 0.12.0, simply behind: see §13.4; its
@@ -832,7 +832,7 @@ this section differ, this section is what is built.
 with the repository's CI. A path exclusion (`.github/**` and the like) is not a
 boundary: a change to an ordinary test or source file runs under unchanged CI. Approve
 therefore approves only when **all** of these hold, each checked by plugin code;
-otherwise the run goes to Hold (`gl:needs-maintainer` and one comment) naming the
+otherwise the run goes to Hold (one comment, no label) naming the
 first condition that failed and the run or workflow it failed on:
 
 1. **The profile enables it**: `ci.autoApprove: true` (off by default). It is the
@@ -857,14 +857,14 @@ first condition that failed and the run or workflow it failed on:
    GitHub actually runs the workflow from the merge ref, not the base branch: the two
    are the same only because condition 4 bans `.github/**`.
 4. **No protected change.** The diff, read whole, touches no path under `.github/`,
-   none under the issue-fix profile's `protectedPaths`, and no file the trusted
-   workflows read as a script.
+   none under the protected paths (`ci.protectedPaths` when set, 0.13.1, else the issue-fix
+   profile's `protectedPaths`), and no file the trusted workflows read as a script.
 5. **Bound to the head.** The run ids and their `head_sha` are read at Approve time (not
    at Inspect), and only runs whose head equals the inspected head are approved; a run
    for another head is left alone.
 
 When condition 1 is off, every pending first-time-contributor run is the maintainer's to
-approve in the GitHub UI, and the pull request waits under `gl:needs-maintainer`.
+approve in the GitHub UI, and the pull request waits for the maintainer (the run's Hold comment says so; no label, 0.13.0).
 Approving makes no new head; it only lets CI start. Approve comes after no branch write
 of its own head, except the update below (§13.2).
 
@@ -990,15 +990,21 @@ into run A:
 ```json
 "ci": {
   "autoApprove": true,
-  "trustedWorkflows": [".github/workflows/ci.yml", ".github/workflows/dependency-review.yml"]
+  "trustedWorkflows": [".github/workflows/ci.yml", ".github/workflows/dependency-review.yml"],
+  "protectedPaths": ["go.mod", "go.sum", ".github"]
 }
 ```
 
 `autoApprove` is a boolean, false when absent; `trustedWorkflows` lists at most 64 paths
 of the form `.github/workflows/<file>.yml` (or `.yaml`), exactly as GitHub's workflow runs
 name them. A workflow a trusted one calls (`uses: ./.github/workflows/...`) need not be
-listed; it is judged with its caller. Condition 4 reads the issue-fix profile's
-`protectedPaths` (a path and everything under it, or a glob).
+listed; it is judged with its caller. Condition 4 reads `ci.protectedPaths` when it is set
+(0.13.1; at most 256 paths, a path and everything under it; an empty list is allowed) and the
+issue-fix profile's `protectedPaths` otherwise. The issue-fix list also keeps the implementer
+agent out, so a path that only the agent needs kept out (BanyanDB's `api/proto`, whose generated
+code a maintainer reviews) stays there and is left out of `ci.protectedPaths`. The list only
+replaces the profile's: a change under `.github/`, in a local action a trusted workflow uses, or
+named by one of their `run:` scripts holds the pull request whatever it says.
 
 **Tests.** `test/approve.test.ts` in the plugin drives Approve through each condition
 failing alone (a `pull_request_target` or other event, an untrusted workflow, a
@@ -1032,6 +1038,8 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
 | 0.8.4 (built) | The stage label `gl:review-ready` is renamed `gl:code-review` (executor-github 0.11.1), parallel to `gl:design-review`: the stage whose graph runs next. Nothing had written the old label yet (Route is still dry-run) |
 | 0.12.2 (built) | The run's own pull request snapshot is Inspect's read only: Route's (and Merge's) read again no longer takes its place. Route's read, made after GitHub had computed the merge state as `behind`, turned Describe's route from Approve to Update, and the graph asked for the Update node from a tail Route, an edge it does not declare (apache/skywalking-banyandb #1564 blocked) |
+| 0.13.1 (built) | Optional `ci.protectedPaths` (§13.7): replaces the issue-fix profile's `protectedPaths` for the CI-approval diff check (condition 4) only; unset, behaviour is unchanged. `.github/`, local actions and scripts the trusted workflows run hold regardless. No kit change |
+| 0.13.0 (built) | pr-maintain applies no `gl:needs-maintainer` label any more (decided 2026-12-24; the label stayed after its cause was gone, kept the pull request out of the loop, and with a second stage label made the loops skip it as ambiguous, found on #1575). **Hold** posts its one comment per head and reason (idempotent by its marker) and nothing else; the run still ends `held`. **Route** does not route a documents-only pull request (`route-waiting`, no write). The contributor loop no longer skips a pull request for carrying the label: a later head or base is a new subject and is re-evaluated; `loop.labels.none` excludes a label the operator wants out. The label stays in `STAGE_LABELS` (a maintainer may still set it by hand; the other graphs still count it as a stage label) and the profile value `holds: "label"` keeps its name |
 | 0.12.3 (built) | Kit change only: the review kit gained `samechange.ts` (a head that moved by a merge of the base alone is the same change; [triage loop §6.1](design-pr-triage-loop.md#61-a-head-that-moved-only-by-a-merge-of-the-base-is-the-same-change)) and `transitionJob` a `reviewedHead` argument; pr-maintain uses neither |
 | (tests) | `pr-maintain-contributor.test.ts` sweeps every shape of contributor run (approved or not, up to date, behind, conflicting, or behind only on a later read; `update.scope` default or all; route on or off; code or documents-only; runs waiting or none) through the real controller, whose own traversal (`forwardRefusal`, `runTopology`) refuses a node the tail's edges do not reach: every shape must end `succeeded` with every visit on a declared edge. The fake GitHub's `mergeStateLater` makes a later read of the pull request say `behind`, the shape of 0.12.2's bug |
 | 0.12.1 (built) | The contributor loop lists a behind documents-only pull request whose update is due (`update.scope: "all"`, or approved) under the branch-work key `…@<head12>-<base12>`, not routing's `-route-docs`, which never names the base: once one routing run succeeded for the head, every later tick skipped it as already succeeded and it was never brought up to date (found on apache/skywalking-banyandb #1524, #1563, #1566) |
@@ -1123,16 +1131,16 @@ Where §13.1–§13.8 leave a choice, pr-maintain 0.2.0 does this (0.2.1 makes D
   whose conclusion was `action_required` held, else the run ended `nothing-to-approve`.
   Since 0.4.0 it reads the head's workflow runs and approves under the trust policy
   (§13.7).
-- **Hold** adds `gl:needs-maintainer` (`createMissing`), reads the comments (page by page,
-  up to 5,000), and posts one
-  comment unless one carries the marker `<!-- graphloom-pr-maintain-hold: <head12>
-  <reason> -->` for this head and reason. A hold write that fails stops the run
-  (`pull request cannot be held`, retryable). Hold's jobs are deliberately not
-  best-effort (no `onFailure: "return"`): the label and the comment are the hold. A run
-  that ended `held` without them would tell the loop the maintainer has the pull request
-  when nobody was told, and without the label the contributor listing would not stop
-  taking it; stopping keeps the failure in front of the operator, and a resume tries
-  again. Update and Approve keep the default too: their failures are not settled answers.
+- **Hold** (0.13.0: it applies no label) reads the comments (page by page, up to 5,000) and
+  posts one comment unless one carries the marker `<!-- graphloom-pr-maintain-hold: <head12>
+  <reason> -->` for this head and reason, so a second tick on the same head posts nothing. A
+  hold write that fails stops the run (`pull request cannot be held`, retryable). Hold's
+  jobs are deliberately not best-effort (no `onFailure: "return"`): the comment is the hold.
+  A run that ended `held` without it would tell the loop the maintainer has the pull request
+  when nobody was told; stopping keeps the failure in front of the operator, and a resume
+  tries again. There is no label to remove: the subject key is per head (and base), so a
+  later head or a moved base is a new subject and is evaluated afresh. Update and Approve keep
+  the default too: their failures are not settled answers.
 - **The loop**: a documents-only pull request (every listed file matches `documents`, the
   listing holds all of them, and none is a rename, whose old path the listing does not
   name) is listed only for Describe's work, never for branch work; one with nothing to
@@ -1329,8 +1337,8 @@ behind pull request (Integrate, Update and Hold come first), for one the maintai
    `gl:awaiting-author` is routed again, and only when routing's own hold put it there (a
    comment with the marker below); one a review graph set waits for a re-review request.
 3. The target:
-   - documents-only: `gl:needs-maintainer`, with no CI read (a design document needs the
-     maintainer, not a review graph);
+   - documents-only: not routed (0.13.0; before, `gl:needs-maintainer`), with no CI read and
+     no write (a design document needs the maintainer, not a review graph);
    - otherwise a kind label from the profile's `routing` is needed (none: not routed); with
      CI **green**: `gl:intake-review` for a feature, `gl:code-review` for a fix (both kind
      labels: feature wins); with CI **red**: `gl:awaiting-author` and one comment; CI

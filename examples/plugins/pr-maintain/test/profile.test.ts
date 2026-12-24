@@ -81,7 +81,9 @@ describe("the profile", () => {
     expect(parseMaintainProfile(profileSet({ update: { scope: "all" } })).maintain.update).toEqual({ method: "merge", scope: "all" });
     expect(() => parseMaintainProfile(profileSet({ ci: { autoApprove: "yes" } }))).toThrow(/ci.autoApprove must be true or false/);
     expect(() => parseMaintainProfile(profileSet({ ci: { trustedWorkflows: ["ci.yml"] } }))).toThrow(/ci.trustedWorkflows must list at most 64 workflow files as .github\/workflows/);
-    expect(() => parseMaintainProfile(profileSet({ ci: { approve: true } }))).toThrow(/ci.approve is not a field; the fields are autoApprove, trustedWorkflows/);
+    expect(parseMaintainProfile(profileSet({ ci: { autoApprove: true, trustedWorkflows: [".github/workflows/ci.yml"], protectedPaths: ["go.mod", "go.mod", ".github"] } })).maintain.ci).toEqual({ autoApprove: true, trustedWorkflows: [".github/workflows/ci.yml"], protectedPaths: ["go.mod", ".github"] });
+    for (const bad of [["/go.mod"], ["!go.mod"], [""], "go.mod", [3]]) expect(() => parseMaintainProfile(profileSet({ ci: { protectedPaths: bad } }))).toThrow(/ci.protectedPaths must list at most 256 repository paths/);
+    expect(() => parseMaintainProfile(profileSet({ ci: { approve: true } }))).toThrow(/ci.approve is not a field; the fields are autoApprove, trustedWorkflows, protectedPaths/);
   });
 
   it("refuses what it cannot use, naming the field: issue-fix's own problems with their prefix, and its own", () => {

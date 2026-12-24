@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "pr-maintain";
-export const GRAPH_VERSION = "0.12.3";
+export const GRAPH_VERSION = "0.13.1";
 export const PRIVATE_STATE_SCHEMA = "pr-maintain-private-v1";
 
 /**
@@ -56,7 +56,7 @@ export const ADD_LABELS: ExecutorPin = { id: "graphloom.github/add-labels", vers
 export const UPDATE_ISSUE: ExecutorPin = { id: "graphloom.github/update-issue", version: "1" };
 export const CREATE_ISSUE_COMMENT: ExecutorPin = { id: "graphloom.github/create-issue-comment", version: "1" };
 
-/** The label a hold writes: the maintainer's decision; no contributor-loop listing takes a pull request carrying it. */
+/** A stage label the maintainer may still set by hand; pr-maintain applies it nowhere and the other graphs treat it as a stage label (ambiguity check). */
 export const HOLD_LABEL = "gl:needs-maintainer";
 /** The label pr-review sets when nothing is open: the pull request is about to merge, so a behind branch is due. */
 export const REVIEW_PASSED_LABEL = "gl:review-passed";

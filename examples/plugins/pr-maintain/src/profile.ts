@@ -32,7 +32,7 @@ export interface MaintainLoop {
  * Who the graph keeps current and how it handles what it cannot do (docs/design-pr-maintain.md §13.1): `stop` (the
  * default) is the author loop, `loop.author`'s pull requests, a stop for the operator on anything the graph cannot do;
  * `label` is the contributor loop, every other author's pull requests, which ends what it cannot do with the `hold`
- * node (`gl:needs-maintainer` and a comment) and never runs a resolver or a local check.
+ * node (one comment, no label; the name `label` is historical) and never runs a resolver or a local check.
  */
 export type Holds = "stop" | "label";
 
@@ -61,9 +61,11 @@ export interface MaintainSection {
   /**
    * Approving contributors' workflow runs (docs/design-pr-maintain.md §13.7): off unless `autoApprove` is true, the
    * operator's statement that the repository's CI is safe to run on untrusted code; then only runs of the workflow files
-   * `trustedWorkflows` lists, and only under every other condition of the trust policy.
+   * `trustedWorkflows` lists, and only under every other condition of the trust policy. `protectedPaths` (0.13.1,
+   * optional) replaces the fix profile's `protectedPaths` for condition 4 (the diff check) only; unset, that list is
+   * used. `.github/` and what the trusted workflows run hold the pull request whatever it says.
    */
-  ci?: { autoApprove: boolean; trustedWorkflows: string[] };
+  ci?: { autoApprove: boolean; trustedWorkflows: string[]; protectedPaths?: string[] };
   /**
    * Describe's classifier (§13.3): a read-only agent job that picks the kind label a pull request lacks, among the labels
    * `routing` names, from its title, description and a bounded diff. Off unless this section is present.
@@ -123,7 +125,7 @@ function section(config: Record<string, unknown>): MaintainSection {
   const s = raw as Record<string, unknown>;
   onlyKeys(s, 'graphs["pr-maintain"]', ["when", "holds", "loop", "routing", "areas", "documents", "milestone", "update", "ci", "classify", "merge", "route"]);
   need(s.when === undefined || s.when === "behind" || s.when === "conflicting", 'graphs["pr-maintain"].when must be "behind" (strict status checks) or "conflicting" (a merge queue)');
-  need(s.holds === undefined || s.holds === "stop" || s.holds === "label", 'graphs["pr-maintain"].holds must be "stop" (the author loop: loop.author\'s pull requests, a stop for the operator) or "label" (the contributor loop: every other author\'s pull requests, held with gl:needs-maintainer)');
+  need(s.holds === undefined || s.holds === "stop" || s.holds === "label", 'graphs["pr-maintain"].holds must be "stop" (the author loop: loop.author\'s pull requests, a stop for the operator) or "label" (the contributor loop: every other author\'s pull requests, held with one comment, no label)');
   const out: MaintainSection = { when: (s.when as MaintainWhen | undefined) ?? "behind", holds: (s.holds as Holds | undefined) ?? "stop" };
   describing(s, out);
   if (s.merge !== undefined) merging(s, out);
@@ -229,7 +231,7 @@ function describing(s: Record<string, unknown>, out: MaintainSection): void {
   if (s.ci !== undefined) {
     need(isObject(s.ci), `${where("ci")} must be { "autoApprove": true, "trustedWorkflows": [".github/workflows/<file>.yml", ...] }`);
     const c = s.ci as Record<string, unknown>;
-    onlyKeys(c, where("ci"), ["autoApprove", "trustedWorkflows"]);
+    onlyKeys(c, where("ci"), ["autoApprove", "trustedWorkflows", "protectedPaths"]);
     need(c.autoApprove === undefined || typeof c.autoApprove === "boolean", `${where("ci.autoApprove")} must be true or false (false, the default: the maintainer approves contributors' workflow runs)`);
     const list = c.trustedWorkflows ?? [];
     need(
@@ -237,6 +239,14 @@ function describing(s: Record<string, unknown>, out: MaintainSection): void {
       `${where("ci.trustedWorkflows")} must list at most 64 workflow files as .github/workflows/<file>.yml (or .yaml)`,
     );
     out.ci = { autoApprove: c.autoApprove === true, trustedWorkflows: [...new Set(list as string[])] };
+    if (c.protectedPaths !== undefined) {
+      const pp = c.protectedPaths;
+      need(
+        Array.isArray(pp) && pp.length <= 256 && pp.every((x) => typeof x === "string" && x.trim() !== "" && !x.startsWith("!") && !x.startsWith("/")),
+        `${where("ci.protectedPaths")} must list at most 256 repository paths (no leading "/" or "!"); it replaces the fix profile's protectedPaths for the CI-approval diff check only`,
+      );
+      out.ci.protectedPaths = [...new Set(pp as string[])];
+    }
   }
   if (s.classify !== undefined) {
     need(isObject(s.classify), `${where("classify")} must be { "harness": "claude-code", "model": "haiku" }`);

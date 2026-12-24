@@ -7,7 +7,7 @@
  * author loop); Integrate carries its change onto the base branch's head and has what conflicts resolved as its
  * implementer would; Check runs the issue-fix profile's checks again there; Push force-pushes the result with a lease.
  * In the contributor loop (`holds: "label"`, §13) Update has GitHub bring a behind branch up to date (and goes on to Approve with the new head), Approve approves
- * runs awaiting approval under the trust policy (§13.7), and Hold labels what the graph cannot do `gl:needs-maintainer` with a comment, so the loop
+ * runs awaiting approval under the trust policy (§13.7), and Hold comments on what the graph cannot do (no label), so the loop
  * goes on. It never merges. The author loop stops for the operator only on a conflict it cannot resolve, a failing
  * check, or a push it may not make.
  */
@@ -47,7 +47,6 @@ import {
   GET_PULL,
   GRAPH_ID,
   GRAPH_VERSION,
-  HOLD_LABEL,
   HOLD_STAGE,
   INSPECT_STAGE,
   INTEGRATE_STAGE,
@@ -142,12 +141,12 @@ export function definitionFor(profile: Profile): GraphDefinition {
     },
     {
       id: REQUIREMENT_ROUTED,
-      statement: "Pull request routing (docs/design-pr-maintain.md §15): read again at Route time, the pull request is open, not a draft, at the head Describe judged and carries no stage label (or only gl:awaiting-author from routing's own CI hold). A documents-only one moved to gl:needs-maintainer; otherwise, with its kind label and its head's check suites and commit statuses all read and settled, red CI moved it to gl:awaiting-author with one comment and green CI to gl:intake-review (a feature) or gl:code-review (a fix), each by one guarded graphloom.github/transition-stage-label bound to the head. CI not yet settled records route-waiting and writes nothing; with route.dryRun it records what it would do.",
+      statement: "Pull request routing (docs/design-pr-maintain.md §15): read again at Route time, the pull request is open, not a draft, at the head Describe judged and carries no stage label (or only gl:awaiting-author from routing's own CI hold). A documents-only one is not routed and nothing is written; otherwise, with its kind label and its head's check suites and commit statuses all read and settled, red CI moved it to gl:awaiting-author with one comment and green CI to gl:intake-review (a feature) or gl:code-review (a fix), each by one guarded graphloom.github/transition-stage-label bound to the head. CI not yet settled records route-waiting and writes nothing; with route.dryRun it records what it would do.",
       evidenceSchema: "github-write-v1",
     },
     {
       id: REQUIREMENT_HELD,
-      statement: `The pull request carries ${HOLD_LABEL} and one comment for this head naming why the graph cannot go on.`,
+      statement: "The pull request carries one comment for this head naming why the graph cannot go on (no label is applied; the next head or base starts a new subject).",
       evidenceSchema: "github-write-v1",
     },
   ];
@@ -742,13 +741,13 @@ function route(ctx: Context, pull: PullSnapshot, documentsOnly: boolean, told: (
   return supervise({ reason: "Route is accepted, but its evidence no longer reads back" }, "escalate a Route that does not read back");
 }
 
-/** Hold: `gl:needs-maintainer` and one comment naming the reason, then success `held`; the loop goes on. */
+/** Hold: one comment naming the reason (no label), then success `held`; the loop goes on and looks again at a new head or base. */
 function hold(ctx: Context, pull: PullSnapshot, reason: HoldReason, told: (summary: string) => string): GraphDecision {
   const { view, profile } = ctx;
   const state = holding(view.evidence, pull, profile, reason, (record) => !accepted(view, HOLD_STAGE) && isStaleFailure(record, view));
   if (!accepted(view, HOLD_STAGE)) {
     if (state.kind === "job") return sendJob(view, state.job);
-    if (state.kind === "failed") return stop({ reason: "pull request cannot be held", blocker: `${state.reason}. The pull request should carry ${HOLD_LABEL} because ${reason.reason}. A resume tries again.`, evidenceRefs: state.refs, retryable: true }, "stop: the hold cannot be written");
+    if (state.kind === "failed") return stop({ reason: "pull request cannot be held", blocker: `${state.reason}. The pull request should have a comment because ${reason.reason}. A resume tries again.`, evidenceRefs: state.refs, retryable: true }, "stop: the hold cannot be written");
     return validate({ stageId: HOLD_STAGE }, `validate Hold: ${state.reason}`);
   }
   if (state.kind !== "done") return supervise({ reason: "Hold is accepted, but its evidence no longer reads back" }, "escalate a Hold that does not read back");

@@ -97,6 +97,7 @@ describe("the contributor loop's selection (holds: label)", () => {
         { key: key(4), taskArgs: [`acme/widget#4 at ${sha("4")}`] },
         { key: key(5), taskArgs: [`acme/widget#5 at ${sha("5")}`] },
         { key: key(6), taskArgs: [`acme/widget#6 at ${sha("6")}`] },
+        { key: key(9, "b"), taskArgs: [`acme/widget#9 at ${sha("9")}`] },
         // Documents-only: listed for Describe (no kind label), never for branch work.
         { key: key(10), taskArgs: [`acme/widget#10 at ${sha("0")}`] },
         { key: key(12, "b"), taskArgs: [`acme/widget#12 at ${sha("2")}`] },
@@ -104,7 +105,6 @@ describe("the contributor loop's selection (holds: label)", () => {
       ],
       skipped: [
         { key: key(3), reason: "nothing to prepare: labelled, with a milestone, no branch work due and no run awaiting approval" },
-        { key: key(9), reason: "held for the maintainer (gl:needs-maintainer): listed again once the label is removed or the maintainer approves its head" },
       ],
     });
   });
@@ -139,7 +139,7 @@ describe("the contributor loop's selection (holds: label)", () => {
       expect(loopCandidates(round1(scoped("all"), [pull(1, { ...behind, baseSha: sha("c") })]))).toMatchObject({ candidates: [{ key: key(1, "c") }] });
     });
 
-    it("keeps a held pull request out, and a clean one, a draft and the maintainer's own", () => {
+    it("no longer keeps a pull request out for a gl:needs-maintainer label (a hold applies none now), and still not a clean one, a draft or the maintainer's own", () => {
       const reply = loopCandidates(round1(scoped("all"), [
         pull(1, { ...behind, labels: ["bug", "gl:needs-maintainer"] }),
         pull(2, { ...ok, mergeState: "clean" }),
@@ -147,8 +147,8 @@ describe("the contributor loop's selection (holds: label)", () => {
         pull(4, { ...behind, author: "maintainer" }),
         pull(5, behind),
       ]));
-      expect(reply).toMatchObject({ candidates: [{ key: key(5, "b") }] });
-      expect((reply as { skipped: { key: string }[] }).skipped.map((x) => x.key)).toEqual([key(1), key(2)]);
+      expect(reply).toMatchObject({ candidates: [{ key: key(1, "b") }, { key: key(5, "b") }] });
+      expect((reply as { skipped: { key: string }[] }).skipped.map((x) => x.key)).toEqual([key(2)]);
     });
 
     it("lists a conflicting one as before, and says whether CI is approved for a behind one", () => {
@@ -198,7 +198,7 @@ describe("the contributor loop's selection (holds: label)", () => {
     expect(loopCandidates(round1(set({ enabled: true, dryRun: true, selfApproval: "committer" }), [weak]))).toMatchObject({ candidates: [] });
   });
 
-  it("a documents-only pull request: routed even when behind; once the maintainer approved its head its CI is approved and it is updated; an approval also answers a gl:needs-maintainer hold", () => {
+  it("a documents-only pull request: routed even when behind; once the maintainer approved its head its CI is approved and it is updated; a leftover gl:needs-maintainer label holds nothing", () => {
     const set = profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug", "documentation"] }, documents: ["docs/design/**"], route: { enabled: true } });
     const docs = { ...ok, labels: ["documentation"], files: ["docs/design/x.md"], fileTotal: 1, fileRenames: 0, mergeState: "behind" };
     const approval = (n: number) => ({ reviews: [{ user: "maintainer", state: "approved", commit: sha(String(n % 10)) }] });
@@ -214,6 +214,7 @@ describe("the contributor loop's selection (holds: label)", () => {
     expect(keys.some((k) => k.includes("#2@"))).toBe(true);
     expect(keys.some((k) => k.includes("#3@") && k.includes("-route-docs"))).toBe(true);
     expect(keys.some((k) => k.includes("#4@"))).toBe(true);
+    // Already carrying a stage label and unapproved: nothing to prepare (not a hold; the approved #4 above is listed).
     expect(keys.some((k) => k.includes("#5@"))).toBe(false);
   });
 
