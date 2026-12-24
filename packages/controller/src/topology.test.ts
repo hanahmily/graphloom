@@ -31,7 +31,7 @@ import {
 } from "@graphloom/sdk";
 import { createScriptedRunner, type Runner } from "@graphloom/runner";
 import { createScriptedSupervisor } from "@graphloom/supervisor";
-import { createController, intakeTask, loadRunState, SDK_PROTOCOLS, sdkProtocolProblem, TOPOLOGY_SDK_PROTOCOL } from "./index.js";
+import { createController, intakeTask, type RepairDeps, loadRunState, SDK_PROTOCOLS, sdkProtocolProblem, TOPOLOGY_SDK_PROTOCOL } from "./index.js";
 import { admitValidation } from "./admit.js";
 import { classifyStop } from "./stop-class.js";
 import type { DurableRunState } from "./state.js";
@@ -302,7 +302,7 @@ async function git(cwd: string, ...args: string[]): Promise<void> {
 }
 
 /** A task directory with a one-commit repository and a `topo` bundle at `sdkProtocol` whose graph runs in process. */
-async function makeEnv(sdkProtocol = 1): Promise<{ taskPath: string; stateRoot: string }> {
+async function makeEnv(sdkProtocol = 1, repair: { contract?: "source-repairable"; grant?: boolean } = {}): Promise<{ taskPath: string; stateRoot: string }> {
   const taskDir = await realpath(await mkdtemp(path.join(os.tmpdir(), "gl-topology-")));
   temps.push(taskDir);
   const repoPath = path.join(taskDir, "repo");
@@ -314,10 +314,10 @@ async function makeEnv(sdkProtocol = 1): Promise<{ taskPath: string; stateRoot: 
   await git(repoPath, "commit", "-q", "-m", "init");
   const bundle = path.join(taskDir, "plugins", "topo");
   await mkdir(path.join(bundle, "dist"), { recursive: true });
-  await writeFile(path.join(bundle, "graphloom.manifest.json"), JSON.stringify({ graphId: "topo", version: "1.0.0", sdkProtocol, entryPoints: { createGraph: "./dist/index.js" } }), "utf8");
+  await writeFile(path.join(bundle, "graphloom.manifest.json"), JSON.stringify({ graphId: "topo", version: "1.0.0", sdkProtocol, entryPoints: { createGraph: "./dist/index.js" }, ...(repair.contract !== undefined ? { repairContract: repair.contract } : {}) }), "utf8");
   await writeFile(path.join(bundle, "dist", "index.js"), "export {};\n", "utf8");
   const taskPath = path.join(taskDir, "task.yaml");
-  await writeFile(taskPath, "graph: topo\nrepo: ./repo\nrequest: |\n  Walk the graph.\n", "utf8");
+  await writeFile(taskPath, `graph: topo\nrepo: ./repo\nrequest: |\n  Walk the graph.\n${repair.grant === true ? "grants:\n  sourceRepair: true\n" : ""}`, "utf8");
   return { taskPath, stateRoot: path.join(taskDir, "state") };
 }
 
@@ -345,8 +345,8 @@ const work = (stageId: string): GraphDecision =>
 const check = (stageId: string): GraphDecision => validate({ stageId }, `validate ${stageId}`);
 const done = stop({ reason: "complete", blocker: "none" }, "done");
 
-async function runGraph(definition: GraphDefinition, advances: ScriptedAdvance[], options: { sdkProtocol?: number; runId?: string; supervisor?: ReturnType<typeof createScriptedSupervisor>; budgets?: string; world?: ReturnType<typeof nodeWorld>; runner?: Runner } = {}) {
-  const env = await makeEnv(options.sdkProtocol ?? (definition.edges !== undefined ? 2 : 1));
+async function runGraph(definition: GraphDefinition, advances: ScriptedAdvance[], options: { sdkProtocol?: number; runId?: string; supervisor?: ReturnType<typeof createScriptedSupervisor>; budgets?: string; world?: ReturnType<typeof nodeWorld>; runner?: Runner; repairContract?: "source-repairable"; sourceRepair?: boolean; repair?: RepairDeps } = {}) {
+  const env = await makeEnv(options.sdkProtocol ?? (definition.edges !== undefined ? 2 : 1), { ...(options.repairContract !== undefined ? { contract: options.repairContract } : {}), grant: options.sourceRepair === true });
   if (options.budgets !== undefined) await writeFile(env.taskPath, `graph: topo\nrepo: ./repo\nrequest: |\n  Walk the graph.\n${options.budgets}`, "utf8");
   const world = options.world ?? nodeWorld();
   const report = await createController().run({
@@ -357,6 +357,7 @@ async function runGraph(definition: GraphDefinition, advances: ScriptedAdvance[]
     stateRoot: env.stateRoot,
     runId: options.runId ?? "topo-run",
     ...(options.supervisor !== undefined ? { supervisor: options.supervisor } : {}),
+    ...(options.repair !== undefined ? { repair: options.repair } : {}),
   });
   return { report, state: await loadRunState(report.stateDir) };
 }
@@ -382,6 +383,50 @@ describe("the engine in a run", () => {
     expect(report.blocker).toContain("tail a, node c");
     expect(classifyStop(state)).toMatchObject({ retryable: false, kind: "plugin defect" });
     expect(pathOf(state)).toEqual(["a#1"]);
+  });
+
+  describe("an undeclared edge and the repair grant (docs/design-graph-topology.md §4.3.1, decided)", () => {
+    const repair: RepairDeps = {
+      patchAuthor: { sessionId: "sup", async patch() { return { summary: "unused" }; } },
+      reviewer: { sessionId: "rev", async review() { return { approved: true, reason: "unused" }; } },
+      async preflight() { return { ok: true, summary: "ok" }; },
+      materializeValidators: () => ({}),
+    };
+    const triggers: string[] = [];
+    const supervisor = () => createScriptedSupervisor({ decisions: [(input) => { triggers.push(input.trigger.code); return stop({ reason: "needs-repair", blocker: `the plugin names a node no declared edge reaches: ${input.trigger.message}`, retryable: false }, "end with evidence"); }] });
+    const advances = [work("a"), work("c")];
+
+    it("without the grant stays the final stop: no supervisor episode, no model call", async () => {
+      triggers.length = 0;
+      const { report, state } = await runGraph(chain, advances, { supervisor: supervisor(), repair, repairContract: "source-repairable" });
+      expect(report).toMatchObject({ status: "stopped", stopReason: UNDECLARED_EDGE });
+      expect(classifyStop(state)).toMatchObject({ retryable: false, kind: "plugin defect" });
+      expect(triggers).toEqual([]);
+      expect(state.recoveryEpisodeId).toBeUndefined();
+    });
+
+    it("with the grant but an opaque bundle, no repair hooks or no supervisor stays the final stop too", async () => {
+      triggers.length = 0;
+      for (const options of [{ supervisor: supervisor(), repair }, { supervisor: supervisor(), repairContract: "source-repairable" as const }, { repair, repairContract: "source-repairable" as const }]) {
+        const { report } = await runGraph(chain, advances, { sourceRepair: true, ...options });
+        expect(report).toMatchObject({ status: "stopped", stopReason: UNDECLARED_EDGE });
+      }
+      expect(triggers).toEqual([]);
+    });
+
+    it("with the grant, a repairable bundle, repair hooks and a supervisor enters recovery with the cause; the supervisor ends the run needs-repair, and the topology is as declared", async () => {
+      triggers.length = 0;
+      const { report, state } = await runGraph(chain, advances, { sourceRepair: true, supervisor: supervisor(), repair, repairContract: "source-repairable" });
+      expect(triggers).toEqual(["plugin_inadmissible"]);
+      expect(report).toMatchObject({ status: "stopped", stopReason: "needs-repair" });
+      expect(report.blocker).toContain("undeclared edge");
+      expect(report.blocker).toContain("tail a, node c");
+      // Nothing about the graph changed: the same stages and edges, the live path as the graph left it, and no new visit.
+      expect(state.definition.stages.map((st) => st.id)).toEqual(["a", "b", "c"]);
+      expect(state.definition.edges).toEqual(chain.edges);
+      expect(pathOf(state)).toEqual(["a#1"]);
+      expect(state.visits?.map((v) => v.stageId)).toEqual(["a"]);
+    });
   });
 
   it("stops a graph that validates a node no forward move reaches", async () => {

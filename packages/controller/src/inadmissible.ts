@@ -83,6 +83,11 @@ function environmentRepinnable(state: DurableRunState): boolean {
   return state.environmentBlock !== undefined && state.intake.grants.sourceRepair;
 }
 
+/** The task grants source repair and the bundle's source is repairable: the one condition under which an undeclared edge enters recovery (graph topology §4.3.1). */
+export function sourceRepairable(state: DurableRunState): boolean {
+  return state.intake.grants.sourceRepair && manifestRepairContract(state.intake.bundle.manifestRaw) !== "opaque";
+}
+
 /** Some repair target the operator granted and the bundle permits. */
 function repairGranted(state: DurableRunState): boolean {
   const { grants } = state.intake;
@@ -231,6 +236,8 @@ const RETURN_REPRODUCES_TRIGGER = new Set([
   "plugin_crash",
   "plugin_timeout",
   "plugin_malformed",
+  // A plain return gives the graph the same state and the same undeclared node.
+  "plugin_inadmissible",
   "environment_changed",
   "correction_limit",
   "stalled",
