@@ -4,8 +4,9 @@
 /**
  * Route (docs/design-pr-maintain.md §15; it folds in pr-triage): a pull request the graph has prepared (branch current,
  * its CI runs approved, its kind label and milestone set) is moved to the stage that acts next with one guarded
- * transition of its stage label: documents-only to `gl:needs-maintainer`; red CI to `gl:awaiting-author` with one hold
- * comment; green CI to `gl:intake-review` (a feature) or `gl:code-review` (a fix). Every condition is read again here.
+ * transition of its stage label: red CI to `gl:awaiting-author` with one hold
+ * comment; green CI to `gl:intake-review` (a feature) or `gl:code-review` (a fix). A documents-only pull request is not routed and
+ * gets no label: no review graph reads it, and the maintainer decides. Every condition is read again here.
  * The state machine reads the run's evidence and says what is next, with no state of its own, so the graph and its
  * validator replay it alike. It writes only `gl:` stage labels and the hold comment; it runs no model and no code.
  */
@@ -21,7 +22,6 @@ import {
   STAGE_INTAKE_REVIEW,
   STAGE_LABELS,
   STAGE_CODE_REVIEW,
-  HOLD_LABEL,
   TRANSITION_STAGE_LABEL,
 } from "./constants.js";
 import type { NextJob, Stale } from "./contributor.js";
@@ -132,8 +132,7 @@ export function routing(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
   let why: string;
   let red: string | undefined;
   if (documentsOnly) {
-    to = HOLD_LABEL;
-    why = "it changes documents only, which needs the maintainer, not a review graph";
+    return waiting("not routed: it changes documents only, which no review graph reads; the maintainer decides (no label is applied)");
   } else {
     const feature = has(profile.maintain.routing?.feature);
     const fix = has(profile.maintain.routing?.fix);
