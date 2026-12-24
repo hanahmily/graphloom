@@ -2681,10 +2681,34 @@ describe("the issues file", () => {
     const latest = assignment(work[2]);
     expect(latest).toMatch(/- I1 \[reopened\] Reviewer, latest pass on the current candidate \(ev-\d+\): still present — Close bounds its wait, but trigger still blocks/);
     expect(latest).toContain(REOPEN_NOTE);
+    // One reopening keeps the wording: the whole-class request is for the second.
+    expect(latest).not.toContain("whole class");
     const i1 = parse(issuesFile).issues[0]!;
     expect(i1.status).toBe("done");
     expect(i1.history.map((h) => `${h.actor}:${h.from}->${h.to}`)).toEqual(["verifier:null->open", "fixer:open->fixed", "reviewer:fixed->reopened", "fixer:reopened->fixed", "reviewer:fixed->done"]);
     expect(i1.history[2]!.note).toBe(REOPEN_NOTE);
+  });
+
+  it("asks for a fix of the whole class when an issue is reopened a second time", () => {
+    const { decision, jobs, issuesFile } = simulate({
+      reenter: 3,
+      codeReviews: [reviewed([HANG]), priorPass({ I1: "still_present" }), notedPass("I1", "still_present", REOPEN_NOTE), notedPass("I1", "still_present", REOPEN_NOTE), notedPass("I1", "resolved", "trigger no longer blocks.")],
+      fixerEdits: [undefined, markFixed("I1", "Bounded Close's wait."), markFixed("I1", "trigger runs the action in its own goroutine."), markFixed("I1", "Every wait goes through one bounded helper.")],
+    });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const work = jobs.filter((j) => j.purpose === "work");
+    expect(work.length).toBeGreaterThanOrEqual(4);
+    const first = assignment(work[1]);
+    const second = assignment(work[2]);
+    const third = assignment(work[3]);
+    expect(first).not.toContain("whole class");
+    expect(second).not.toContain("whole class");
+    expect(third).toContain("I1 has been reopened 2 times");
+    expect(third).toContain("the rule it enforces");
+    expect(third).toContain("fix the whole class");
+    expect(third).toContain("make the other paths impossible");
+    expect(third).toContain("a test that covers the class");
+    expect(parse(issuesFile).issues[0]!.history.filter((h) => h.to === "reopened")).toHaveLength(2);
   });
 
   it("rejects the fixer marking an issue done, restores the file, tells the fixer, and still lets only the reviewer close it", () => {

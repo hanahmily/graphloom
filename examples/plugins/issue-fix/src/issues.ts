@@ -127,6 +127,9 @@ export function isUnsettled(i: Issue): boolean {
   return i.severity !== "P3" && (i.status === "open" || i.status === "reopened" || i.status === "fixed" || i.status === "design-conflict");
 }
 
+/** How many times the issue has been reopened: the reviewer found a fix still present, or the verifier confirmed it again. */
+export const reopenCount = (i: Issue): number => i.history.filter((h) => h.to === "reopened").length;
+
 /** The fixer's argument on an issue it contests, when its last move was that. */
 export function conflictNote(issue: Issue): IssueEvent | undefined {
   const last = issue.history.at(-1);

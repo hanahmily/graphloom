@@ -21,6 +21,7 @@ import {
   createGraph,
   decisionProblems,
   definitionFor,
+  classFixNote,
   implementInstruction,
   isTestPath,
   isTiered,
@@ -912,6 +913,16 @@ describe("generated artifacts a check regenerates (issue 181)", () => {
     expect(outOfScope(["generated/licenses/foo.txt", "generated/licenses/deep/bar.txt"], undefined, nested)).toEqual([]);
     expect(outOfScope(["generated/other.txt", "generated/licenses.txt"], undefined, nested)).toEqual(["generated/other.txt", "generated/licenses.txt"]);
     expect(writeScopeFor(undefined, nested)).toEqual([".", "!generated", "+generated/licenses"]);
+  });
+
+  it("asks for a class fix only from an issue's second reopening", () => {
+    expect(classFixNote("I1", 0)).toBeUndefined();
+    expect(classFixNote("I1", 1)).toBeUndefined();
+    const text = classFixNote("I5", 3)!;
+    expect(text).toContain("I5 has been reopened 3 times");
+    expect(text).toContain("the rule it enforces");
+    expect(text).toContain("fix the whole class");
+    expect(text).toContain("a test that covers the class");
   });
 
   it("tells the implementer to run targeted tests only, in the foreground, and never sleep-poll", () => {

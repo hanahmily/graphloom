@@ -160,6 +160,19 @@ function selfCheckNote(profile: Profile, plan: DecisionRecord): string[] {
   ]
 }
 
+/** From this many reopenings an issue is fixed as a class, not as the reviewer's example. */
+export const CLASS_FIX_REOPENS = 2;
+
+/**
+ * What the implementer is asked for an issue that came back after `reopens`
+ * fixes: the rule behind it, fixed for every path, and a test of the class.
+ * Nothing below `CLASS_FIX_REOPENS`.
+ */
+export function classFixNote(id: string, reopens: number): string | undefined {
+  if (reopens < CLASS_FIX_REOPENS) return undefined;
+  return `${id} has been reopened ${reopens} times: fixing the path in the report was not enough. First state, in your record's summary, the rule it enforces (for example "every retained byte is reserved before allocation"). Then fix the whole class: route every path that can break the rule through one helper that enforces it, and make the other paths impossible, instead of patching the reported one. Add a test that covers the class (every path, or a property-style or exhaustive test), not only the reported example.`;
+}
+
 /**
  * How the implementer runs tests: only the targeted ones, in the foreground.
  * The graph's command tiers run lint, race and full suites on every candidate
