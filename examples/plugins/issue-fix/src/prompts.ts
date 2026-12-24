@@ -161,6 +161,18 @@ function selfCheckNote(profile: Profile, plan: DecisionRecord): string[] {
 }
 
 /**
+ * How the implementer runs tests: only the targeted ones, in the foreground.
+ * The graph's command tiers run lint, race and full suites on every candidate
+ * and feed failures back, so the implementer's own runs would only repeat them.
+ */
+export const RUN_DISCIPLINE = "- Run only targeted tests for what you changed (your regression test and the tests the findings name), in the foreground. Do not run lint, race or full-suite runs: the graph's command tiers run them on every candidate and send you the failures. Never start a command in the background and then sleep or poll it; wait for it to finish.";
+
+function runDisciplineNote(profile: Profile): string[] {
+  const own = (profile.implementation.selfCheck ?? []).length > 0 ? " The self-check commands above are the exception: run those." : "";
+  return [`${RUN_DISCIPLINE}${own}`];
+}
+
+/**
  * What the implementer owes for the plan's acceptance list: finish every item
  * and map it to code and tests. Nothing for a plan without a list.
  */
@@ -240,6 +252,7 @@ export function implementInstruction(
     `- ${excluded.length > 0 ? `Do not change ${excluded.join(", ")}${granted.length > 0 ? `, except ${granted.join(", ")}, which the decision record's scope exceptions open` : ""}${exceptions.length > 0 ? `${granted.length > 0 ? ", and" : ", except"} ${exceptions.join(", ")}, which a check regenerates` : ""}. ` : ""}${regenerated === "" ? "Do not commit, push, create branches or edit generated files." : `Do not commit, push or create branches. Do not edit generated files by hand${regenerated}.`}`,
     checksNote(profile),
     ...selfCheckNote(profile, plan),
+    ...runDisciplineNote(profile),
     ...coverageNote(plan),
     ...(args.issues === true ? [issuesProtocol()] : []),
     ...rulingsNote(args.rulings, args.rulingsMore),

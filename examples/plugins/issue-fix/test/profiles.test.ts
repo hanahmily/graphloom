@@ -914,6 +914,16 @@ describe("generated artifacts a check regenerates (issue 181)", () => {
     expect(writeScopeFor(undefined, nested)).toEqual([".", "!generated", "+generated/licenses"]);
   });
 
+  it("tells the implementer to run targeted tests only, in the foreground, and never sleep-poll", () => {
+    const text = implementInstruction(graphloom, { issue: 7, plan: TS_PLAN, feedback: ["I1: a finding"] });
+    expect(text).toContain("Run only targeted tests for what you changed (your regression test and the tests the findings name), in the foreground.");
+    expect(text).toContain("Do not run lint, race or full-suite runs: the graph's command tiers run them on every candidate and send you the failures.");
+    expect(text).toContain("Never start a command in the background and then sleep or poll it");
+    expect(text).not.toContain("The self-check commands above are the exception");
+    const withSelfCheck = { ...graphloom, implementation: { ...graphloom.implementation, selfCheck: ["npm run lint:quick"] } };
+    expect(implementInstruction(withSelfCheck, { issue: 7, plan: TS_PLAN })).toContain("The self-check commands above are the exception");
+  });
+
   it("tells the implementer which generated paths it may write, and how", () => {
     const text = implementInstruction(canopy, { issue: 7, plan: TS_PLAN });
     expect(text).toContain("Do not change canopy/package-lock.json, canopy/e2e/tests/query.spec.ts-snapshots, .github, api/proto, go.mod, go.sum.");
