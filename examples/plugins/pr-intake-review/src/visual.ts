@@ -449,7 +449,7 @@ export function visualSections(i: HtmlInput, l: VisualLinks, lim: Limits = LIMIT
     summarySection(i, open, r.files.length, added, deleted, { ...c, total: r.checks.length }, lim),
     diagramsSection(r),
     openItemsSection(i, open, l, lim),
-    bugCheckSection(i, l, open),
+    bugCheckSection(i, l, open, lim),
     flowsSection(r, l, lim),
     riskSection(r, l, lim),
     qaTableSection(i, l),

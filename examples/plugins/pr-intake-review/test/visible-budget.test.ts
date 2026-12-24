@@ -2,7 +2,8 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { describe, expect, it } from "vitest";
-import { clipSentences, clipWords, htmlBudgetProblems, LIMITS, VISIBLE_WORDS_BUDGET, visibleText, visibleWords } from "../src/budget.js";
+import { clipSentences, clipWords, htmlBudgetProblems, LIMITS, overBudgetNote, VISIBLE_WORDS_BUDGET, visibleText, visibleWords } from "../src/budget.js";
+import { writtenHtmlProblems } from "../src/validators.js";
 import { htmlPagesFrom } from "../src/html.js";
 import { recordedNecessityJson } from "../src/kit/parts.js";
 import { BANYANDB, simulate } from "./support.js";
@@ -22,6 +23,12 @@ describe("what a reader sees without opening a fold", () => {
     expect(clipWords(undefined, 3)).toBe("");
     expect(clipSentences("One two. Three four five. Six.", 4)).toBe("One two.");
     expect(clipSentences("One two three four five six.", 3)).toBe("One two three…");
+  });
+
+  it("says nothing of a page that fits, and names the breach of one that does not", () => {
+    expect(overBudgetNote(VISIBLE_WORDS_BUDGET, "a.html")).toBe("");
+    expect(overBudgetNote(VISIBLE_WORDS_BUDGET + 1, "a.html")).toContain(`${VISIBLE_WORDS_BUDGET + 1} words`);
+    expect(overBudgetNote(VISIBLE_WORDS_BUDGET + 1, "a.html")).toContain('href="a.html"');
   });
 
   it("has levels that only ever say less", () => {
@@ -58,5 +65,42 @@ describe("review.html answers to its visible budget (design §6.12)", () => {
       d.cards = d.cards?.map((c: Record<string, unknown>) => ({ ...c, title: words(30), overview: words(40) }));
     });
     expect(visibleWords(pages.review)).toBeLessThanOrEqual(VISIBLE_WORDS_BUDGET);
+  });
+
+  // apache/skywalking-banyandb#1573 (a fix with an open reproduction item): the evidence of an open item (a reproduction's output, a
+  // quoted statement) and its citations were never counted against the budget, so the page showed 711 words and the run stopped.
+  const bloat = (qa: Record<string, any>, doc: Record<string, any>): void => {
+    const cite = (n: number) => ({ path: doc.files[0].path, side: "head", start: 1, end: 2, symbol: "", quote: words(n) });
+    for (const q of qa.questions) {
+      if (q.answer === undefined) continue;
+      q.answer.answer = words(300);
+      q.answer.citations = [cite(30), cite(30), cite(30), cite(30), cite(30)];
+      if (q.answer.finding !== undefined) Object.assign(q.answer.finding, { observed: words(400, "observed"), command: words(50), statement: words(200) });
+    }
+  };
+  const renderBloated = () => {
+    const sim = simulate({ config: BANYANDB, scenarioName: "bug-fix-not-reproduced", maxSteps: 900, through: "end" });
+    const doc = JSON.parse(sim.written!.json) as Record<string, any>;
+    const qa = JSON.parse(sim.qa!.json) as Record<string, any>;
+    bloat(qa, doc);
+    const necessity = recordedNecessityJson(sim.evidence);
+    return { doc, pages: htmlPagesFrom(JSON.stringify(doc), JSON.stringify(qa), necessity.state === "read" ? necessity.value : undefined)! };
+  };
+
+  it("holds when an open item carries long evidence and citations: they are folded, not counted away", () => {
+    const { pages } = renderBloated();
+    expect(visibleWords(pages.review)).toBeLessThanOrEqual(VISIBLE_WORDS_BUDGET);
+    // Nothing is dropped: what the page clips above the fold is in the appendix (the output up to its own cap of 1,500 characters).
+    expect(visibleText(pages.review)).not.toContain(words(100, "observed"));
+    expect(pages.appendix).toContain(words(100, "observed"));
+  });
+
+  it("never makes a breach a problem of the run: the written page is checked for what it is, not for its words", () => {
+    const { doc, pages } = renderBloated();
+    const over = pages.review.replace("</main>", `<p>${words(900)}</p></main>`);
+    expect(visibleWords(over)).toBeGreaterThan(VISIBLE_WORDS_BUDGET + 40);
+    expect(htmlBudgetProblems(over)).not.toEqual([]);
+    const pr = { owner: doc.pull.owner, repo: doc.pull.repo, head: doc.pull.head } as Parameters<typeof writtenHtmlProblems>[1];
+    expect(writtenHtmlProblems(over, pr, doc.pull.base).filter((p) => /words|budget/.test(p))).toEqual([]);
   });
 });

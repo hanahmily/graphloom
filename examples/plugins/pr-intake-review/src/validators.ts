@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { htmlBudgetProblems } from "./budget.js";
 import { diagramInputFor } from "./diagramplan.js";
 import { prKindOf, type PrKind } from "./kit/prkind.js";
 import type { EvidenceRecord, ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
@@ -151,8 +150,9 @@ export function outputsOf(evidence: readonly EvidenceRecord[], profile: Profile,
 
 /** The deterministic check of the written bytes of `review.html` and `review-appendix.html` (design §6.11): self-contained and inert. */
 export function writtenHtmlProblems(html: string, pr: PullRequest, base: string | undefined): string[] {
-  // The briefing page (the one with the summary box) also answers to its visible-words budget (design §6.12).
-  return [...htmlProblems(html, { owner: pr.owner, repo: pr.repo, head: pr.head, base }), ...(html.includes('<section class="vis sum" id="summary">') ? htmlBudgetProblems(html) : [])];
+  // The visible-words budget of the briefing page (design §6.12) is held by the page writer (budget.ts) and is not checked here: a breach is not a problem
+  // of the run, so it never sends the report back to the reporter and never stops the run.
+  return htmlProblems(html, { owner: pr.owner, repo: pr.repo, head: pr.head, base });
 }
 
 export const changeReport: Validator = profiled((input, profile) => {

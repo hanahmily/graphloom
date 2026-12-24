@@ -1,6 +1,6 @@
 {
   "graphId": "pr-intake-review",
-  "version": "0.15.1",
+  "version": "0.15.2",
   "sdkProtocol": 1,
   "taskConfig": "required",
   "loop": {
@@ -22,10 +22,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "5dc4e8d30b0fbcc4deec0e44ae2d908e8aa14bf76cd9c82d7d19dd4d5f1fd217",
+    "sourceTree": "d50b1a4505ab75f733915e3de195234fd0e6d3ab10f5d7583a7c44c50c26f2f1",
     "packageLock": "5b106a89ce0bdb04e89d142668e567502c302b13ad1da63df1a4a4add778002f",
     "files": {
-      "package.json": "61ef4f7f64f7925010aa26c4cbbfc2a565999f44ff23959fd6ef54f609425f08",
+      "package.json": "332f51796fc85ea752f7efa280d86d4d06bcc6edb64560dda5f81a607a72aa47",
       "package-lock.json": "5b106a89ce0bdb04e89d142668e567502c302b13ad1da63df1a4a4add778002f",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/banyandb.json": "cae4219e9e10dc1a8f2ea741d814730be285797080474071110b68143cecd057",
@@ -58,12 +58,12 @@
       "vendor/diagram-design/scripts/self_check.py": "444851f6e53f83d50920381df17cdd5f1b7a23cfba9c0ddda27786d78e53e2de",
       "vendor/diagram-design/scripts/verify-geometry.py": "33fb89edbdc8b9cf625a388ba47147bf46ec9e8ae84b7110e240de165732001f",
       "src/answers.ts": "8df336f3eaa4e126133a466706f8c9e986d5d3eefcf81bcd0c4ad2592cb38870",
-      "src/budget.ts": "d044deced757640b2643610a8c7d1add2d94f99510b00cfbdbcfbc207bb75842",
+      "src/budget.ts": "545bbe449b9959beb02e3b88f6cb64936439b423cc6ff4dc17ca2c14d612fead",
       "src/designledger.ts": "7181463bab4d74381c21443d12f54d79fc66a3626ae3c0cd56d6c06f6a2decaf",
       "src/designvalidators.ts": "46c29be9fc7cb9ac4380160f946704da6497a79cabc6a6af2637bbea6153ba3b",
       "src/diagramplan.ts": "1c7df169c3e6d89358bcc35f928a43a4c062a24abd3eadcfcc55299ab59fcd82",
       "src/graph.ts": "f366204482b4bec2cef3f233b0ee5ab4c01bb3796133e198573005d62d79f73a",
-      "src/html.ts": "8a7f9ac5023254b6e78e1895b70f36260d45fc1d51a4b6941bf6d86c94ca0aee",
+      "src/html.ts": "f9b530542dfb8afd668405ee9398dc9c012c65759d4336938f0343a9654a19a2",
       "src/incremental.ts": "49d8f344154a887a71cdb5b74eb61d15aba98da6ef050bdc059bd9b0042b9968",
       "src/index.ts": "574c04ece22f2717959c571ca86f518be1981a01f5b6bcaba8103ebbee098bff",
       "src/kit/analysis.ts": "f31f0fe8370a0d674c9e3de1d8e0904be50141aa24d55f1603c999e9e229cf4f",
@@ -177,10 +177,10 @@
       "src/replies.ts": "94b2f1dea49b60ec764ff3de51514117c2a748a1111f851bed43d278be0b64d8",
       "src/round1.ts": "83ad6f5b86cd39f07e31397f1120c836b5bc6fe6cae2e35e202bf7e356576bc3",
       "src/searchview.ts": "1f213dde12e0d2fb888a1819e81f6e72e415482320166f41d895d30e69cc2c95",
-      "src/summary.ts": "6ce60ebd09c6aff736991b8f27c103b4bb4b0e5d72cf4af680563355529d3a6b",
-      "src/validators.ts": "31223df64129e56a9f4c0b665701d00a81d0df679f4a40c77b46bf677c818ac1",
-      "src/version.ts": "df4c1a4657e98bee07a1b7ebdc1790389aad02a55669655d3e0608c240c857cb",
-      "src/visual.ts": "55737e2b157655287582076f9ee2e769953795a353129a9e4c2a239e56816217",
+      "src/summary.ts": "7b47c0222a1f2f6670c4690e13bb84fb47ccb2ded08552b009ce04552726ca46",
+      "src/validators.ts": "4a8c773f54e4f3271ed3ccca45c39e9c77ce72db13389d4c6162504110e09188",
+      "src/version.ts": "62039d7ce22ba39d928b20bf373e4cbe5f605631cd1785a59ea93c1e1aaf57ee",
+      "src/visual.ts": "a32078a33bd9976ea004b1998414a9ddae68a19c90e1a4f4754d613d9b70142d",
       "test/answered-gate.test.ts": "9e2b9e9116a11e40817419174798fba422458b138a251305fa5b6619b9c6b609",
       "test/batches.test.ts": "4d9044f6b61519624c29c776beb5d651c000d2220ad8305a220af253fec2e329",
       "test/clean-review.test.ts": "401914521030d3ad282b415504e135503e9d95988050fa19b815d911c0b606c5",
@@ -212,7 +212,7 @@
       "test/stagelabels.test.ts": "53f52fedf674c011f914d6d9e874ee30ab524b77c08de7e8819bd72a22b7b676",
       "test/support.ts": "0390021daf9617ad1f16c45df346c117829a69a3c4fafaaadba84881469b2aa2",
       "test/unchecked.test.ts": "61d28c06245a180f8ca673b327e363d387ed10d1c06643a0f5db4610aeab70a1",
-      "test/visible-budget.test.ts": "66045b2a1cd54d9b6438c94b161f8c728202aedec3aa3000a2a12df548e98417"
+      "test/visible-budget.test.ts": "05c1ce81874759e022ba87d6b3c3022504a051dcc156a2b676077ac39e261a35"
     }
   }
 }

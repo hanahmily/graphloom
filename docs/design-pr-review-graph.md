@@ -1624,10 +1624,25 @@ opening a fold, and the plugin guarantees it (`pr-intake-review/src/budget.ts`):
   plain words (at most 30 each: what a user does, what they got before, what they get
   now), never as a test assertion; the quoted evidence (`input`, `before`, `after`,
   still checked against the cited lines) is shown folded under "from the code".
+- *Counting rule (0.15.2).* The words of `review.html` are counted as `visibleText`
+  reads the page: the body text outside `<head>`, `<style>`, `<svg>` and the bodies of
+  closed `<details>` (their summaries count), split on white space. A fold the reader
+  has to open is not counted; an open `<details>` is.
 - *Levels.* The page is rendered at the lightest of four limit levels whose visible
   words fit 600; each level clips harder (overview, example, a card's line, a risk
-  spot's reason, the open items' answers) and the last drops the optional lines.
-  `htmlBudgetProblems` checks the written bytes of the briefing page too (tolerance 40).
+  spot's reason, the open items' answers) and the last drops the optional lines. Since
+  0.15.2 the levels also bound what an open item or a bug check shows above its fold:
+  the evidence (a reproduction's output, a quoted statement) in words, the number of
+  citations and their quotes, and the bug check's answer; the two tightest levels fold
+  all of it (a closed "Evidence" fold), so no report can overshoot by its evidence
+  (apache/skywalking-banyandb#1573 showed 711 words because that evidence was never
+  counted). The appendix keeps everything whole.
+- *A breach is not a problem of the run (0.15.2).* `htmlBudgetProblems` only measures:
+  no validator turns the word count into a problem, so a breach neither sends the
+  report back to the reporter (it was retried three times and then asked the operator
+  which counting rule applies) nor stops the run. The budget holds by construction;
+  if a page is still over after the tightest level, it says so in one line (words
+  shown, the budget, a link to the appendix) and the run goes on.
 - *Folded.* The questions-and-answers table, the risk map and each card's detail are
   folded; open items above the fold are at most six, with their answers sharing a word
   budget and the rest folded.
@@ -1635,7 +1650,8 @@ opening a fold, and the plugin guarantees it (`pr-intake-review/src/budget.ts`):
   16 per card and 60 for all cards, so the folded detail does not grow the page.
 
 The kit change of this budget ships in pr-intake-review 0.14.0, pr-review 1.3.15,
-issue-fix 0.37.12 and pr-maintain 0.9.1.
+issue-fix 0.37.12 and pr-maintain 0.9.1. The non-blocking budget (0.15.2) is plugin
+code only: no kit change.
 
 
 ## 7. The review's context and leads

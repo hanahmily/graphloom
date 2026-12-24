@@ -32,7 +32,7 @@ import { searchWhere, type MeasuredSearch } from "./kit/searches.js";
 import type { Example, ReadFirst } from "./kit/concise.js";
 import type { StackInfo } from "./kit/stack.js";
 import { findingHtml, type Finding } from "./summary.js";
-import { LIMITS as PAGE_LIMITS, VISIBLE_WORDS_BUDGET, visibleWords } from "./budget.js";
+import { LIMITS as PAGE_LIMITS, overBudgetNote, VISIBLE_WORDS_BUDGET, visibleWords } from "./budget.js";
 import { htmlOpenItems, VISUAL_CSS, visualHeader, visualSections, type VisualLinks } from "./visual.js";
 
 // ---- the documents it renders ----
@@ -644,12 +644,17 @@ export function renderReviewHtml(i: HtmlInput): string {
   const r = i.report;
   const g = githubOf(r);
   const l = visualLinks(r, g);
-  // The lightest level of limits whose page fits the visible budget (budget.ts); the tightest is the last resort.
+  // The lightest level of limits whose page fits the visible budget (budget.ts); the tightest is the last resort. A breach that
+  // even the tightest level cannot avoid (a header or a title no level clips) is not a problem of the run: the page says so.
   let html = "";
+  let sections: string[] = [];
   for (const lim of PAGE_LIMITS) {
-    html = page(i, g, "", visualSections(i, l, lim), visualHeader(r, l));
+    sections = visualSections(i, l, lim);
+    html = page(i, g, "", sections, visualHeader(r, l));
     if (visibleWords(html) <= VISIBLE_WORDS_BUDGET) break;
   }
+  const note = overBudgetNote(visibleWords(html), APPENDIX_HREF);
+  if (note !== "") html = page(i, g, "", [...sections, note], visualHeader(r, l));
   return html;
 }
 
