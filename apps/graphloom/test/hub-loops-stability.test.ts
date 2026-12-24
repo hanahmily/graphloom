@@ -165,6 +165,48 @@ describe("stop the line (docs/design-loop.md section 8.1)", () => {
     expect(w.hub.lookupKey("loop:nightly:a:1", false)).toBeDefined();
   });
 
+  it("a hold from a blocked run is lifted by the next tick once that run succeeded, with the lift recorded; a held failed run stays held", async () => {
+    const w = await world();
+    w.state.next = cands("a");
+    await w.tick();
+    await w.end("loop:nightly:a:0", "blocked");
+    w.state.next = cands("a", "b");
+    expect((await w.tick()).held).toEqual({ subject: "a", outcome: "blocked" });
+    // Still blocked: still held. The operator resumes it and it finishes.
+    expect((await w.tick()).held).toEqual({ subject: "a", outcome: "blocked" });
+    await w.hub.resume(w.id("loop:nightly:a:0"));
+    await w.end("loop:nightly:a:0", "succeeded");
+    const lifted = await w.tick();
+    expect(lifted.held).toBeUndefined();
+    expect(lifted.autoReleased).toMatchObject({ subject: "a", outcome: "blocked", why: "succeeded", submissionId: w.id("loop:nightly:a:0") });
+    expect(reasons(lifted.decisions)).toEqual([["a", expect.any(String)], ["b", "start"]]);
+    const status = await w.status();
+    expect(status.held).toBeUndefined();
+    expect(status.lastRelease).toMatchObject({ by: expect.stringMatching(/^hub \(auto: held submission s-.* succeeded\)$/), hold: { subject: "a", outcome: "blocked" } });
+    expect((await w.loops.decisions("nightly", 1)).entries[0]).toMatchObject({ autoReleased: { subject: "a", why: "succeeded" } });
+    // A run that ended failed keeps its hold whatever happens to it later, and a release by hand is still how it is lifted.
+    await w.end("loop:nightly:b:0", "failed");
+    w.state.next = cands("c");
+    expect((await w.tick()).held).toEqual({ subject: "b", outcome: "failed" });
+    expect((await w.tick()).held).toEqual({ subject: "b", outcome: "failed" });
+  });
+
+  it("does not lift the hold of a blocked run that succeeded while another run ended badly after the hold: the operator has not seen it", async () => {
+    const w = await world();
+    w.state.next = cands("a");
+    await w.tick();
+    w.state.next = cands("b");
+    await w.tick();
+    await w.end("loop:nightly:a:0", "blocked");
+    w.state.next = cands("x");
+    expect((await w.tick()).held).toEqual({ subject: "a", outcome: "blocked" });
+    await w.end("loop:nightly:b:0", "failed");
+    await w.tick();
+    await w.hub.resume(w.id("loop:nightly:a:0"));
+    await w.end("loop:nightly:a:0", "succeeded");
+    expect((await w.tick()).held).toEqual({ subject: "a", outcome: "blocked" });
+  });
+
   it("release acknowledges every run that had ended badly, so the next tick is not held by another", async () => {
     const w = await world();
     w.state.next = cands("a");

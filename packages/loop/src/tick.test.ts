@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { describe, expect, it } from "vitest";
-import { MAX_RUN_KEY_BYTES, mapHubState, parseLoopDefinition, tickDecisions, type KeyView, type TickDecisionsInput } from "./index.js";
+import { holdReleasable, MAX_RUN_KEY_BYTES, mapHubState, parseLoopDefinition, tickDecisions, type KeyView, type TickDecisionsInput } from "./index.js";
 
 const loop = (limits: object = {}, name = "L") => parseLoopDefinition({ name, every: "1m", graph: "g", profile: "p", sink: "hub", limits: { maxStartsPerTick: 10, maxLiveRuns: 10, maxStartsPerDay: 10, ...limits } });
 const cand = (key: string) => ({ key, taskArgs: [`arg-${key}`] });
@@ -21,6 +21,22 @@ describe("mapHubState", () => {
     ["something-new", false, "running"], [undefined, false, "running"],
   ])("%s (archived %s) is %s", (hub, archived, expected) => {
     expect(mapHubState(hub, { archived })).toBe(expected);
+  });
+});
+
+describe("holdReleasable", () => {
+  const view = (state: string | undefined, archived = false, outcome?: string): KeyView => ({ ...(state !== undefined ? { state } : {}), archived, ...(outcome !== undefined ? { outcome } : {}) });
+  it("lifts the hold of a run that was blocked and has since succeeded, been canceled or been archived", () => {
+    expect(holdReleasable("blocked", view("succeeded"))).toBe("succeeded");
+    expect(holdReleasable("blocked (killed for memory)", view("succeeded", false, "merged"))).toBe("succeeded (merged)");
+    expect(holdReleasable("blocked", view("canceled"))).toBe("canceled");
+    expect(holdReleasable("blocked", view("succeeded", true))).toBe("succeeded (archived)");
+    expect(holdReleasable("blocked", view(undefined, true))).toBe("archived");
+  });
+  it("keeps it for a run still blocked, live or failed (archived too), a key the hub does not know, and a hold from a failed or canceled run", () => {
+    for (const v of [view("blocked"), view("running"), view("waiting"), view("queued"), view("failed"), view("failed", true), undefined]) expect(holdReleasable("blocked", v)).toBeUndefined();
+    expect(holdReleasable("failed", view("succeeded"))).toBeUndefined();
+    expect(holdReleasable("canceled", view("succeeded"))).toBeUndefined();
   });
 });
 
