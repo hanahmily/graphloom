@@ -25,7 +25,7 @@ describe("mapHubState", () => {
 });
 
 describe("holdReleasable", () => {
-  const view = (state: string | undefined, archived = false, outcome?: string): KeyView => ({ state, archived, ...(outcome !== undefined ? { outcome } : {}) });
+  const view = (state: string | undefined, archived = false, outcome?: string): KeyView => ({ ...(state !== undefined ? { state } : {}), archived, ...(outcome !== undefined ? { outcome } : {}) });
   it("lifts the hold of a run that was blocked and has since succeeded, been canceled or been archived", () => {
     expect(holdReleasable("blocked", view("succeeded"))).toBe("succeeded");
     expect(holdReleasable("blocked (killed for memory)", view("succeeded", false, "merged"))).toBe("succeeded (merged)");
