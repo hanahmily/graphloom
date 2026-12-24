@@ -2,12 +2,16 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, readdir, writeFile, rm, mkdir } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, writeFile, rm, mkdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HubLaunch, HubSubmission } from "@graphloom/sdk";
-import { createLinuxHubDriver, launchCgroupPath } from "./linux.js";
+import { createLinuxHubDriver } from "./linux.js";
+import { installFakeSystemd, type FakeSystemd } from "./fake-systemd.js";
+import { newLaunchUnit } from "./unit.js";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import type { HubDriver } from "./types.js";
 
 const cgroups = vi.hoisted(() => ({ root: "", enabled: true, memoryFiles: true, members: new Map<string, Set<number>>(), killed: [] as string[] }));
@@ -54,190 +58,182 @@ vi.mock("node:fs/promises", async (original) => {
   };
 });
 const folders: string[] = [];
+const fakes: FakeSystemd[] = [];
+let restorePath: string | undefined;
 const drivers: HubDriver[] = [];
 afterEach(async () => {
+  for (const fake of fakes.splice(0)) await fake.cleanup();
+  if (restorePath !== undefined) { process.env.PATH = restorePath; restorePath = undefined; }
   for (const members of cgroups.members.values()) for (const pid of members) if (pid !== process.pid) { try { process.kill(pid, "SIGKILL"); } catch { /* Already exited. */ } }
   for (const driver of drivers.splice(0)) await driver.close?.();
   await new Promise((resolve) => setTimeout(resolve, 20));
   for (const folder of folders.splice(0)) await rm(folder, { recursive: true, force: true });
   cgroups.members.clear(); cgroups.killed = []; cgroups.enabled = true; cgroups.memoryFiles = true; cgroups.root = "";
 });
-async function fixture(script?: string, memory?: { high: number | null; max: number | null }) {
+async function fixture(_script?: string, memory?: { high: number | null; max: number | null }) {
   const directory = await mkdtemp(path.join(tmpdir(), "graphloom-cgroup-fixture-")); folders.push(directory);
   cgroups.root = path.join(directory, "delegated");
   await mkdir(cgroups.root);
   await Promise.all(["cgroup.controllers", "cgroup.procs"].map((name) => writeFile(path.join(cgroups.root, name), name === "cgroup.controllers" ? "cpu memory\n" : "")));
-  const marker = path.join(directory, "executed");
-  const bootstrap = path.join(directory, "bootstrap.cjs");
-  await writeFile(bootstrap, script ?? `const fs=require('node:fs'); const net=require('node:net'); const control=new net.Socket({fd:3}); let pending=''; control.on('data',chunk=>{pending+=chunk; const n=pending.indexOf('\\n');if(n<0)return;const message=JSON.parse(pending.slice(0,n));pending=pending.slice(n+1);if(message.type==='grant'){fs.writeFileSync(${JSON.stringify(marker)},JSON.stringify(message));process.stdout.write('x'.repeat(3000));}if(message.type==='stop')process.exit(0);});control.on('end',()=>process.exit(0));`);
   let ownerGone = false;
   let externalStopped = true;
-  const driver = createLinuxHubDriver({ cgroupRoot: cgroups.root, directory, maxLogBytes: 1024, ...(memory ? { memory } : {}), command: async () => ({ executable: process.execPath, args: [bootstrap] }), observe: async () => ({ ownerGone, externalStopped }), cleanup: async () => ({ ownerGone, externalStopped }) });
+  const driver = createLinuxHubDriver({ cgroupRoot: cgroups.root, directory, ...(memory ? { memory } : {}), command: async () => { throw new Error("unused"); }, observe: async () => ({ ownerGone, externalStopped }), cleanup: async () => ({ ownerGone, externalStopped }) });
   drivers.push(driver);
   const launch: HubLaunch = { id: `l-${randomUUID()}`, generation: 1, mode: "initial", phase: "reserved", reservedAt: new Date().toISOString(), automatic: false };
   const submission: HubSubmission = { id: `s-${randomUUID()}`, runId: "run-1", hubId: "hub-1", acceptedAt: launch.reservedAt, updatedAt: launch.reservedAt, requestDigest: "a".repeat(64), contentDigest: "b".repeat(64), input: { taskFile: "/task.yaml", taskPath: "/task.yaml", repoPath: "/repo", baseCommit: "base", bundlePath: "/bundle", bundleDigest: "digest", runtimePath: process.execPath, runtimeDigest: "runtime" }, desiredAction: "execute", state: "starting", queueSequence: 1, generation: 1, automaticResumes: 0, retry: { automatic: true, maxAutomaticResumes: 5, maxElapsedMs: 10000, baseDelayMs: 10, maxDelayMs: 100 }, failureRepeats: 0, progressRevision: 0, journalBytes: 0, launch };
-  return { driver, launch, submission, marker, directory, owner: () => { ownerGone = true; }, external: (value: boolean) => { externalStopped = value; } };
+  return { driver, launch, submission, directory, owner: () => { ownerGone = true; }, external: (value: boolean) => { externalStopped = value; } };
 }
 async function eventually(check: () => Promise<void>): Promise<void> {
   let failure: unknown;
   for (let i = 0; i < 100; i++) { try { await check(); return; } catch (error) { failure = error; await new Promise((resolve) => setTimeout(resolve, 10)); } }
   throw failure;
 }
-describe("Linux managed launch adapter with an emulated cgroup filesystem", () => {
-  it("refuses ordinary filesystems instead of falling back to PID containment", async () => {
-    const f = await fixture(); cgroups.enabled = false;
-    await expect(f.driver.probe()).rejects.toThrow(/cgroup v2/);
-  });
-  it("contains a gated bootstrap before grant, forwards identity, and bounds child logs", async () => {
-    const f = await fixture(); await f.driver.probe();
-    expect(await readFile(path.join(cgroups.root, "cgroup.subtree_control"), "utf8")).toBe("+cpu +memory");
-    f.launch.identity = await f.driver.prepare(f.launch, f.submission);
-    await expect(readFile(f.marker)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(cgroups.members.get(launchCgroupPath(cgroups.root, f.launch.id))?.has(f.launch.identity.pid)).toBe(true);
-    await expect(f.driver.grant(f.launch, f.submission)).rejects.toThrow(/grant/);
-    f.launch.phase = "granted"; await f.driver.grant(f.launch, f.submission);
-    await eventually(async () => expect(JSON.parse(await readFile(f.marker, "utf8"))).toMatchObject({ type: "grant", launchId: f.launch.id, runId: f.submission.runId, generation: 1 }));
-    const log = path.join(f.directory, "submissions", f.submission.id, "logs", `${f.launch.id}.stdout.log`);
-    await eventually(async () => expect((await readFile(log)).length).toBe(1024));
-    expect((await f.driver.inspect(f.launch, f.submission)).execution).toBe("live");
-    await f.driver.stop(f.launch, f.submission, "pause", "stop-1");
-    f.owner();
-    await eventually(async () => expect((await f.driver.inspect(f.launch, f.submission)).execution).toBe("drained"));
-    await expect(readFile(path.join(launchCgroupPath(cgroups.root, f.launch.id), "cgroup.procs"))).rejects.toMatchObject({ code: "ENOENT" });
-  });
-  it("reports a live launch's memory pressure, and removes the job cgroups its runner left when the launch drains", async () => {
-    const f = await fixture(); await f.driver.probe();
-    f.launch.identity = await f.driver.prepare(f.launch, f.submission);
-    f.launch.phase = "granted"; await f.driver.grant(f.launch, f.submission);
-    await eventually(async () => expect(await readFile(f.marker, "utf8")).toContain("grant"));
-    const directory = launchCgroupPath(cgroups.root, f.launch.id);
-    await writeFile(path.join(directory, "memory.events"), "low 0\nhigh 812\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n");
-    await writeFile(path.join(directory, "memory.current"), "3930000000\n");
-    await writeFile(path.join(directory, "memory.high"), "2500000000\n");
-    await writeFile(path.join(directory, "memory.pressure"), "some avg10=97.00 avg60=96.10 avg300=90.00 total=1\nfull avg10=95.00 avg60=94.25 avg300=88.00 total=1\n");
-    expect(await f.driver.inspect(f.launch, f.submission)).toMatchObject({ execution: "live", pressure: { current: 3930000000, high: 2500000000, highEvents: 812, fullAvg60: 94.25 } });
-    // An empty job cgroup the runner could not remove (and one nested in it).
-    await mkdir(path.join(directory, `j-${randomUUID()}`, "inner"), { recursive: true });
-    await f.driver.stop(f.launch, f.submission, "pause", "stop-1");
-    f.owner();
-    await eventually(async () => expect((await f.driver.inspect(f.launch, f.submission)).execution).toBe("drained"));
-    await expect(readdir(directory)).rejects.toMatchObject({ code: "ENOENT" });
-  });
-  it("appends the hub's closing line to a launch's stderr log as one line", async () => {
-    const f = await fixture();
-    const logs = path.join(f.directory, "submissions", f.submission.id, "logs"); await mkdir(logs, { recursive: true });
-    const file = path.join(logs, `${f.launch.id}.stderr.log`); await writeFile(file, "graphloom: run run-1 started\n");
-    await f.driver.appendLog!(f.launch, f.submission, "graphloom: run run-1 waiting: the launch ended\nwithout reporting its end");
-    expect(await readFile(file, "utf8")).toBe("graphloom: run run-1 started\ngraphloom: run run-1 waiting: the launch ended without reporting its end\n");
-  });
-  it("passes the existing execution observation to cleanup without a second observation", async () => {
-    const f = await fixture();
-    const observation = { ownerGone: true, externalStopped: false };
-    const observe = vi.fn(async () => observation);
-    const cleanup = vi.fn(async (_launch: HubLaunch, _submission: HubSubmission, observed?: { ownerGone: boolean; externalStopped: boolean }) => ({ ownerGone: observed?.ownerGone ?? false, externalStopped: true }));
-    const driver = createLinuxHubDriver({ cgroupRoot: cgroups.root, directory: f.directory,
-      command: async () => { throw new Error("unused"); }, observe, cleanup });
-    drivers.push(driver); f.launch.phase = "granted";
-    expect(await driver.inspect(f.launch, f.submission)).toMatchObject({ execution: "drained", ownerGone: true, externalStopped: true });
-    expect(observe).toHaveBeenCalledTimes(1);
-    expect(cleanup).toHaveBeenCalledWith(f.launch, f.submission, observation);
-  });
-  it("EOF after grant stops the child, while external work keeps drainage uncertain", async () => {
-    const f = await fixture(); await f.driver.probe();
-    f.launch.identity = await f.driver.prepare(f.launch, f.submission);
-    f.launch.phase = "granted"; await f.driver.grant(f.launch, f.submission);
-    await eventually(async () => expect(await readFile(f.marker, "utf8")).toContain("grant"));
-    await f.driver.close?.(); f.owner(); f.external(false);
-    await eventually(async () => expect((await f.driver.inspect(f.launch, f.submission)).execution).toBe("uncertain"));
-    f.external(true);
-    expect((await f.driver.inspect(f.launch, f.submission)).execution).toBe("drained");
-  });
-  it("settles an empty never-granted launch even when its pinned runtime is unavailable", async () => {
-    const f = await fixture();
-    const unavailable = createLinuxHubDriver({ cgroupRoot: cgroups.root, directory: f.directory,
-      command: async () => { throw new Error("pinned runtime vanished"); },
-      observe: async () => { throw new Error("pinned runtime cannot inspect"); },
-      cleanup: async () => { throw new Error("pinned runtime cannot clean up"); },
-    });
-    drivers.push(unavailable); await unavailable.probe();
-    await expect(unavailable.prepare(f.launch, f.submission)).rejects.toThrow(/vanished/);
-    expect(await unavailable.inspect(f.launch, f.submission)).toMatchObject({ execution: "drained", ownerGone: true, externalStopped: true });
-    f.launch.phase = "granted";
-    expect(await unavailable.inspect(f.launch, f.submission)).toMatchObject({ execution: "uncertain", externalStopped: false });
-  });
-  it("kills the launch cgroup and verifies emptiness rather than trusting the immediate PID", async () => {
-    const f = await fixture(); await f.driver.probe();
-    f.launch.identity = await f.driver.prepare(f.launch, f.submission); f.launch.phase = "granted";
-    await f.driver.grant(f.launch, f.submission);
-    await f.driver.kill(f.launch, f.submission); f.owner();
-    expect(cgroups.killed).toContain(launchCgroupPath(cgroups.root, f.launch.id));
-    await eventually(async () => expect((await f.driver.inspect(f.launch, f.submission)).execution).toBe("drained"));
-  });
-  it("blocks malformed control streams without allocating an unbounded buffer", async () => {
-    const f = await fixture(`const net=require('node:net');const c=new net.Socket({fd:3});c.on('data',()=>c.write('x'.repeat(20000)));c.on('end',()=>process.exit(0));`);
-    await f.driver.probe(); f.launch.identity = await f.driver.prepare(f.launch, f.submission); f.launch.phase = "granted";
-    await f.driver.grant(f.launch, f.submission);
-    await eventually(async () => {
-      const state = await f.driver.inspect(f.launch, f.submission);
-      expect(state.execution).toBe("uncertain");
-    });
-    f.owner();
-    await eventually(async () => expect((await f.driver.inspect(f.launch, f.submission)).execution).toBe("drained"));
-  });
-});
+/**
+ * A launch's side of the control socket, as a script: it serves the socket, records the grant, exits on a stop, and ends
+ * when `<marker>.end` appears. Run by the fake systemd-run as a detached process.
+ */
+const LAUNCH_SCRIPT = `const fs=require('node:fs');
+(async()=>{
+const control=await import(process.argv[2]);
+const [,, , socket, secret, launchId, marker]=process.argv;
+let granted=false;
+const server=await control.serveLaunchControl({socket,launchId,secret,status:()=>({granted,created:false,settled:false}),onMessage:(m)=>{
+  if(m.type==='grant'){granted=true;fs.appendFileSync(marker+'.grants',JSON.stringify(m)+'\\n');}
+  if(m.type==='stop'){fs.writeFileSync(marker+'.stop',JSON.stringify(m));server.close().then(()=>process.exit(0));}
+}});
+fs.writeFileSync(marker+'.up','1');
+setInterval(()=>{if(fs.existsSync(marker+'.end'))server.close().then(()=>process.exit(0));},20);
+console.log('launch up');
+})();`;
 
-describe("launch memory limits (docs/design-run-hub.md §6.2)", () => {
-  const GiB = 1024 ** 3;
-  it("writes memory.high, memory.max and memory.oom.group on the launch cgroup before the launch starts", async () => {
-    const f = await fixture(undefined, { high: 4 * GiB, max: 6 * GiB });
-    await f.driver.probe();
-    const directory = launchCgroupPath(cgroups.root, f.launch.id);
-    // The command is asked for only after the limits are in place: nothing of the launch runs unlimited.
-    let seen: Record<string, string> | undefined;
-    const driver = createLinuxHubDriver({ cgroupRoot: cgroups.root, directory: f.directory, memory: { high: 4 * GiB, max: 6 * GiB },
-      command: async () => {
-        seen = Object.fromEntries(await Promise.all(["memory.high", "memory.max", "memory.oom.group"].map(async (name) => [name, await readFile(path.join(directory, name), "utf8")])));
-        return { executable: process.execPath, args: ["-e", "setTimeout(()=>{},10000)"] };
-      },
-      observe: async () => ({ ownerGone: true, externalStopped: true }), cleanup: async () => ({ ownerGone: true, externalStopped: true }) });
-    drivers.push(driver); await driver.probe();
-    f.launch.identity = await driver.prepare(f.launch, f.submission);
-    expect(seen).toEqual({ "memory.high": String(4 * GiB), "memory.max": String(6 * GiB), "memory.oom.group": "1" });
+describe("launch units (docs/design-hub-run-separation.md)", () => {
+  async function unitFixture(memory?: { high: number | null; max: number | null }) {
+    const directory = await mkdtemp(path.join(tmpdir(), "gl-unit-")); folders.push(directory);
+    const fake = await installFakeSystemd(path.join(directory, "fake")); fakes.push(fake);
+    const previous = process.env.PATH; process.env.PATH = fake.path(previous); restorePath = previous;
+    const script = path.join(directory, "launch.cjs"); await writeFile(script, LAUNCH_SCRIPT);
+    const controlModule = pathToFileURL(path.join(import.meta.dirname, "..", "dist", "control.js")).href;
+    const hubDirectory = path.join(directory, "hub");
+    const marker = path.join(directory, "m");
+    let ownerGone = false;
+    const make = () => { const d = createLinuxHubDriver({ cgroupRoot: path.join(directory, "cg"), directory: hubDirectory, ...(memory ? { memory } : {}), connectWaitMs: 1500,
+      command: async (launch) => ({ executable: process.execPath, args: [script, controlModule, launch.unit!.socket, launch.unit!.secret, launch.id, marker], env: { PATH: previous ?? "" } }),
+      observe: async () => ({ ownerGone, externalStopped: true }), cleanup: async () => ({ ownerGone, externalStopped: true }) }); drivers.push(d); return d; };
+    const launchId = `l-${randomUUID()}`;
+    const hubId = `h-${randomUUID()}`;
+    const launch: HubLaunch = { id: launchId, unit: newLaunchUnit(hubHome(hubDirectory), hubId, launchId), generation: 1, mode: "initial", phase: "reserved", reservedAt: new Date().toISOString(), automatic: false };
+    const submission = { id: `s-${randomUUID()}`, runId: "run-1", hubId, input: {}, launch } as unknown as HubSubmission;
+    return { directory, fake, make, launch, submission, hubId, marker, hubDirectory, end: () => { ownerGone = true; return writeFile(`${marker}.end`, ""); } };
+  }
+  const hubHome = (d: string) => d;
+  async function started(f: Awaited<ReturnType<typeof unitFixture>>, driver: HubDriver) {
+    const prepared = await driver.prepare(f.launch, f.submission);
+    const { unit, ...identity } = prepared;
+    f.launch.identity = identity; f.launch.unit!.invocationId = unit!.invocationId; if (unit!.cgroup !== undefined) f.launch.unit!.cgroup = unit!.cgroup; f.launch.phase = "granted";
+    await driver.grant(f.launch, f.submission);
+    await eventually(async () => expect(await readFile(`${f.marker}.grants`, "utf8")).toContain("grant"));
+  }
+
+  it("starts each launch as its own transient unit with limits as properties, and grants over its socket", async () => {
+    const f = await unitFixture({ high: 2 * 1024 ** 3, max: 3 * 1024 ** 3 });
+    const driver = f.make();
+    await started(f, driver);
+    const record = await f.fake.unit(f.launch.unit!.name);
+    expect(f.launch.unit!.name).toMatch(/^graphloom-launch-[a-f0-9]{8}-l-/);
+    expect(record!.properties).toEqual(expect.arrayContaining(["Delegate=yes", "MemoryMax=3221225472", "MemoryHigh=2147483648", "OOMPolicy=kill", "KillMode=control-group"]));
+    expect((await f.fake.calls()).join("\n")).not.toMatch(/GRAPHLOOM_LAUNCH_ID=|secret/);
+    expect(JSON.parse((await readFile(`${f.marker}.grants`, "utf8")).trim())).toMatchObject({ protocolVersion: 2, type: "grant", launchId: f.launch.id });
+    expect((await driver.inspect(f.launch, f.submission)).execution).toBe("live");
+    expect((await stat(f.launch.unit!.socket)).mode & 0o777).toBe(0o600);
   });
-  it("refuses to start when limits are configured and the memory controller is not delegated", async () => {
-    const f = await fixture(undefined, { high: 4 * GiB, max: 6 * GiB });
-    await writeFile(path.join(cgroups.root, "cgroup.controllers"), "cpu\n");
-    await expect(f.driver.probe()).rejects.toThrow(/launch memory limits are configured \(launchMemoryHigh 4 GiB, launchMemoryMax 6 GiB in hub\.json\) but the memory controller is not delegated/);
-    // Without limits the same subtree is accepted: nothing needs the controller.
-    const open = createLinuxHubDriver({ cgroupRoot: cgroups.root, directory: f.directory, memory: { high: null, max: null },
-      command: async () => { throw new Error("unused"); }, observe: async () => ({ ownerGone: true, externalStopped: true }), cleanup: async () => ({ ownerGone: true, externalStopped: true }) });
-    drivers.push(open);
-    await expect(open.probe()).resolves.toBeUndefined();
+
+  it("a new driver re-attaches to a running launch: same launch, one grant, and a stop reaches it", async () => {
+    const f = await unitFixture();
+    const first = f.make();
+    await started(f, first);
+    await first.close!(); // the hub is gone: the unit is not touched
+    expect(await f.fake.unitNames()).toEqual([f.launch.unit!.name]);
+    const second = f.make();
+    expect((await second.inspect(f.launch, f.submission)).execution).toBe("live");
+    await second.stop(f.launch, f.submission, "pause", "c1");
+    await eventually(async () => expect(JSON.parse(await readFile(`${f.marker}.stop`, "utf8"))).toMatchObject({ type: "stop", reason: "pause", commandId: "c1" }));
+    expect((await readFile(`${f.marker}.grants`, "utf8")).trim().split("\n")).toHaveLength(1);
   });
-  it("refuses a launch whose limits cannot be written, before anything of it runs", async () => {
-    const f = await fixture(undefined, { high: null, max: 6 * GiB });
-    await f.driver.probe();
-    cgroups.memoryFiles = false;
-    await expect(f.driver.prepare(f.launch, f.submission)).rejects.toThrow(/cannot set the launch cgroup's memory.max/);
-    await expect(readFile(f.marker)).rejects.toMatchObject({ code: "ENOENT" });
+
+  it("a hub restarted between its durable grant and the grant message sends it on re-attach", async () => {
+    const f = await unitFixture();
+    const first = f.make();
+    const prepared = await first.prepare(f.launch, f.submission);
+    f.launch.identity = { bootId: prepared.bootId, pid: prepared.pid, startTime: prepared.startTime }; f.launch.unit!.invocationId = prepared.unit!.invocationId; f.launch.phase = "granted";
+    await first.close!();
+    const second = f.make();
+    expect((await second.inspect(f.launch, f.submission)).execution).toBe("live");
+    await eventually(async () => expect(await readFile(`${f.marker}.grants`, "utf8")).toContain("grant"));
   });
-  it("reports the cgroup's OOM record and peak when the launch drains, before the cgroup is removed", async () => {
-    const f = await fixture(undefined, { high: 4 * GiB, max: 6 * GiB }); await f.driver.probe();
-    f.launch.identity = await f.driver.prepare(f.launch, f.submission); f.launch.phase = "granted";
-    await f.driver.grant(f.launch, f.submission);
-    const directory = launchCgroupPath(cgroups.root, f.launch.id);
-    await writeFile(path.join(directory, "memory.events"), "low 0\nhigh 12\nmax 3\noom 1\noom_kill 4\noom_group_kill 1\n");
-    await writeFile(path.join(directory, "memory.peak"), `${6 * GiB}\n`);
-    await f.driver.kill(f.launch, f.submission); f.owner();
-    let drained: Awaited<ReturnType<HubDriver["inspect"]>> | undefined;
-    await eventually(async () => { drained = await f.driver.inspect(f.launch, f.submission); expect(drained.execution).toBe("drained"); });
-    expect(drained!.memory).toEqual({ oom: 1, oomKill: 4, oomGroupKill: 1, maxBytes: 6 * GiB, highBytes: 4 * GiB, peakBytes: 6 * GiB });
-    await expect(readFile(path.join(directory, "memory.events"))).rejects.toMatchObject({ code: "ENOENT" });
-    // A hub that stopped before settling reads the durable record: the cgroup is gone.
-    const restarted = createLinuxHubDriver({ cgroupRoot: cgroups.root, directory: f.directory, memory: { high: 4 * GiB, max: 6 * GiB },
-      command: async () => { throw new Error("unused"); }, observe: async () => ({ ownerGone: true, externalStopped: true }), cleanup: async () => ({ ownerGone: true, externalStopped: true }) });
-    drivers.push(restarted);
-    expect((await restarted.inspect(f.launch, f.submission)).memory).toEqual(drained!.memory);
+
+  it("refuses to re-attach to a different invocation, or with a wrong secret, and keeps the slot", async () => {
+    const f = await unitFixture();
+    const driver = f.make();
+    await started(f, driver);
+    const real = f.launch.unit!.invocationId;
+    f.launch.unit!.invocationId = "0".repeat(32);
+    expect(await f.make().inspect(f.launch, f.submission)).toMatchObject({ execution: "uncertain", reason: expect.stringMatching(/not this launch's invocation/) });
+    f.launch.unit!.invocationId = real!; f.launch.unit!.secret = "wrong";
+    expect(await f.make().inspect(f.launch, f.submission)).toMatchObject({ execution: "uncertain", reason: expect.stringMatching(/cannot be re-attached/) });
+    expect(await f.fake.unitNames()).toEqual([f.launch.unit!.name]);
+  });
+
+  it("settles a launch that ended while the hub was away as drained", async () => {
+    const f = await unitFixture();
+    const first = f.make();
+    await started(f, first); await first.close!();
+    await f.end();
+    await eventually(async () => expect(await f.fake.unit(f.launch.unit!.name) === undefined || (await f.make().inspect(f.launch, f.submission)).execution === "drained").toBe(true));
+    expect((await f.make().inspect(f.launch, f.submission)).execution).toBe("drained");
+  });
+
+  it("at start stops units with no record or never granted, and leaves granted ones and other hubs' units", async () => {
+    const f = await unitFixture();
+    const driver = f.make();
+    await started(f, driver);
+    const spawnUnit = async (name: string) => { const { execFileAsync } = await import("node:child_process").then((m) => ({ execFileAsync: promisify(m.execFile) })); await execFileAsync("systemd-run", ["--user", `--unit=${name}`, "--collect", "--", process.execPath, "-e", "setInterval(()=>{},1000)"]); };
+    const orphan = `graphloom-launch-${f.hubId.slice(2, 10)}-l-${randomUUID()}`;
+    const foreign = `graphloom-launch-ffffffff-l-${randomUUID()}`;
+    await spawnUnit(orphan); await spawnUnit(foreign);
+    const starting = { ...f.launch, id: `l-${randomUUID()}`, phase: "reserved" as const, unit: { ...f.launch.unit!, name: `graphloom-launch-${f.hubId.slice(2, 10)}-l-${randomUUID()}` } };
+    await spawnUnit(starting.unit.name);
+    await f.make().reconcile!(f.hubId, [{ launch: f.launch, submission: f.submission }, { launch: starting, submission: f.submission }]);
+    expect((await f.fake.unitNames()).sort()).toEqual([f.launch.unit!.name, foreign].sort());
+  });
+
+  it("a launch found running with a record that never reached a grant is stopped, then drains and requeues", async () => {
+    const f = await unitFixture();
+    const first = f.make();
+    await first.prepare(f.launch, f.submission); // record stays `reserved`: the hub crashed before its grant commit
+    await first.close!();
+    const second = f.make();
+    expect((await second.inspect(f.launch, f.submission)).execution).toBe("live");
+    await eventually(async () => expect((await second.inspect(f.launch, f.submission)).execution).toBe("drained"));
+  });
+
+  it("probe names what is missing without a user manager or systemd-run", async () => {
+    const f = await unitFixture();
+    await f.fake.noManager();
+    await expect(f.make().probe()).rejects.toThrow(/systemd user manager/);
+    process.env.PATH = "/nonexistent";
+    await expect(f.make().probe()).rejects.toThrow(/systemd-run is not on PATH/);
+  });
+
+  it("falls back to a short runtime-directory socket path when the hub directory is deep", () => {
+    const deep = newLaunchUnit(path.join(tmpdir(), "d".repeat(120)), `h-${randomUUID()}`, `l-${randomUUID()}`);
+    expect(Buffer.byteLength(deep.socket)).toBeLessThan(104);
+    expect(deep.socket).toMatch(/graphloom\/launch\/[a-f0-9]{8}-[a-f0-9]{12}\.sock$/);
+    expect(newLaunchUnit("/tmp/h", `h-${randomUUID()}`, `l-${randomUUID()}`).socket).toMatch(/\/launches\/l-.*\/control\.sock$/);
+  });
+  it("rejects a control socket path past the Unix socket limit", async () => {
+    const f = await unitFixture();
+    f.launch.unit!.socket = path.join(f.directory, "x".repeat(120), "control.sock");
+    await expect(f.make().prepare(f.launch, f.submission)).rejects.toThrow(/104-byte/);
   });
 });
 

@@ -6,13 +6,13 @@ import { access, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describeTeardownFailure, isClaimStale, readOwnerClaim, releaseManagedRun, teardownEndedRun } from "@graphloom/controller";
-import { createLinuxHubDriver, formatBytes, launchCgroupPath, parseCgroupLimit, parseMemoryEvents, type HubDriver } from "@graphloom/hub";
+import { createLinuxHubDriver, formatBytes, launchCgroup, parseCgroupLimit, parseMemoryEvents, type HubDriver } from "@graphloom/hub";
 import type { HubLaunch, HubSubmission, HubObservation, MonitorSnapshot, MonitorSeries, TeardownTrigger } from "@graphloom/sdk";
 import type { HubServiceConfig } from "./hub-config.js";
 import { hubLaunchEnvironment } from "./hub-environment.js";
 import { boundedText, verifyHubInput, verifyHubTaskInput } from "./hub-input.js";
 import { createCliRunner } from "./cli-runner.js";
-import { LAUNCH_CGROUP_ENV, type Runner } from "@graphloom/runner";
+import type { Runner } from "@graphloom/runner";
 import { loadRunnerConfig } from "./runner-config.js";
 import type { OwnedMonitorResult } from "./hub-observe.js";
 import { observeInitialization } from "./hub-initialization.js";
@@ -53,7 +53,7 @@ export function createHubRuntime(config: HubServiceConfig, wake: () => void): { 
     }
     // Resource samples use tiny cgroup counters; panel projection is only on demand.
     const frame: MonitorSnapshot = { schemaVersion: 1, frameId: launch.id, observedAt: new Date().toISOString(), run: { id: submission.runId, status: "unknown" }, sources: [] };
-    await addProcessMetrics(frame, launch, samples, config.cgroupRoot);
+    await addProcessMetrics(frame, launch, samples);
     processFrames.set(submission.id, frame);
     // A launch that ended reports how (§6.1); the hub reads it only once the controller is gone.
     const report = ownerGone ? await readLaunchReport(config.directory, submission.id, launch) : undefined;
@@ -85,15 +85,14 @@ export function createHubRuntime(config: HubServiceConfig, wake: () => void): { 
       if (!capabilities.has(key)) {
         const { stdout } = await exec(command.executable, [...command.args, "__hub-capabilities"], { timeout: 15_000, maxBuffer: 4096 });
         const value = JSON.parse(stdout) as { managedProtocol?: number; runtime?: { root?: string; version?: string } };
-        if (value.managedProtocol !== 1) throw new Error("pinned runtime does not support managed launch protocol 1");
+        if (value.managedProtocol !== 2) throw new Error(`the run's pinned GraphLoom ${command.version} speaks managed launch protocol ${value.managedProtocol ?? "none"}, but launches are systemd units on protocol 2 (docs/design-hub-run-separation.md): resume it with --upgrade to move the run to this GraphLoom`);
         if (value.runtime?.root !== command.root || value.runtime.version !== command.version) throw new Error("selected executable does not match the run's runtime identity");
         capabilities.add(key);
       }
       // Before the child starts: an accepted --update-plugin moves the run's private plugin link.
       await preparePluginLink(launch, submission);
-      return { ...command, args: [...command.args, "__hub-managed", config.directory, submission.id], cwd: config.directory,
-        // The launch's own cgroup: the runner starts each job in a child cgroup of it and kills that when the job settles.
-        env: { ...hubLaunchEnvironment(process.env, config), [LAUNCH_CGROUP_ENV]: launchCgroupPath(config.cgroupRoot, launch.id) } };
+      // The launch's cgroup is its unit's own (Delegate=yes); the bootstrap names it to the runner, which starts each job in a child of it.
+      return { ...command, args: [...command.args, "__hub-managed", config.directory, submission.id], cwd: config.directory, env: hubLaunchEnvironment(process.env, config) };
     },
   });
   return { driver, cache, async monitor(submission) {
@@ -263,16 +262,18 @@ async function readLaunchLimits(directory: string): Promise<{ max?: number | nul
   return { ...(max !== undefined ? { max } : {}), ...(high !== undefined ? { high } : {}), ...(peak !== undefined && peak !== null ? { peak } : {}), ...(oomKill !== undefined ? { oomKill } : {}) };
 }
 
-export async function addProcessMetrics(snapshot: MonitorSnapshot, launch: HubLaunch, samples: Map<string, { launch: string; cpu?: number; at?: number; memory: MonitorSeries["samples"]; cpuSeries: MonitorSeries["samples"] }>, root: string): Promise<void> {
+export async function addProcessMetrics(snapshot: MonitorSnapshot, launch: HubLaunch, samples: Map<string, { launch: string; cpu?: number; at?: number; memory: MonitorSeries["samples"]; cpuSeries: MonitorSeries["samples"] }>, mount?: string): Promise<void> {
   const observedAt = new Date().toISOString();
   const now = Date.now();
   let state = samples.get(snapshot.run.id);
   if (!state || state.launch !== launch.id) state = { launch: launch.id, memory: [], cpuSeries: [] };
   let memory: number | null = null;
   let cpuPercent: number | null = null;
-  const limits = await readLaunchLimits(launchCgroupPath(root, launch.id));
+  // The launch's cgroup is its systemd unit's own, as the unit reported it when the launch started.
+  const directory = launchCgroup(launch, mount) ?? path.join("/nonexistent-launch-cgroup", launch.id);
+  const limits = await readLaunchLimits(directory);
   try {
-    const [memoryText, cpuText] = await Promise.all([readFile(path.join(launchCgroupPath(root, launch.id), "memory.current"), "utf8"), readFile(path.join(launchCgroupPath(root, launch.id), "cpu.stat"), "utf8")]);
+    const [memoryText, cpuText] = await Promise.all([readFile(path.join(directory, "memory.current"), "utf8"), readFile(path.join(directory, "cpu.stat"), "utf8")]);
     const bytes = Number(memoryText.trim());
     if (Number.isSafeInteger(bytes) && bytes >= 0) memory = bytes;
     const cpu = Number(/^usage_usec (\d+)$/m.exec(cpuText)?.[1]);

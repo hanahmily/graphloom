@@ -1377,9 +1377,9 @@ evaluator's memory counts against the service's `MemoryMax`, which `hub service
 raises `loopEvaluators` or `loopEvaluatorMemory` should set `serviceMemoryMax`.
 **The statement that the hub's other CLI children (the doctor, observe, cleanup) run
 with the same memory limit and containment is false and stays so**: they are plain
-`execFile` calls inside the hub's own leaf cgroup. Only the evaluator child (and a
-launch's bootstrap, which is spawned and then moved, safe because it too waits for
-its grant) is contained this way.
+`execFile` calls inside the hub's own leaf cgroup. Only the evaluator child is contained this
+way; a launch's bootstrap is no longer a hub child at all but a systemd unit of its own
+([run hub §6](design-run-hub.md#6-launch-containment-and-restart)).
 
 The hook's confinement binds the bundle, node, the worker and **two package closures**: the
 worker's (the hub's own version) and the plugin entry's (its resolved dependencies). A hub still

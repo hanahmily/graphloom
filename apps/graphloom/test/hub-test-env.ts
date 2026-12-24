@@ -78,7 +78,7 @@ export async function socketEnvironment(cleanups: Array<() => Promise<void>>, li
   await setup?.(directory);
   // The hub's own environment: a temporary HOME, never the operator's configs.
   // A hub with its own environment runs the real doctor; others a passing stand-in.
-  const service = await serveHub({ config, driver, ...(environment === undefined ? { doctor: passingDoctor } : {}), ...extra, environment: environment ?? { HOME: directory, PATH: process.env.PATH }, captureInput: async file => input(file), observe: observe ?? (async submission => ({
+  const service = await serveHub({ config, driver, systemdCheck: async () => ({ section: "host", name: "systemd user units", status: "pass", detail: "stand-in" }), ...(environment === undefined ? { doctor: passingDoctor } : {}), ...extra, environment: environment ?? { HOME: directory, PATH: process.env.PATH }, captureInput: async file => input(file), observe: observe ?? (async submission => ({
     schemaVersion: 1, frameId: `${submission.runId}:fixture`, observedAt: "2026-11-20T12:00:00Z",
     run: { id: submission.runId, status: "running", graph: "hello", currentStage: "Write", currentAttempt: 1 },
     sources: [{ id: "fixture-controller", status: "available", observedAt: "2026-11-20T12:00:00Z" }],

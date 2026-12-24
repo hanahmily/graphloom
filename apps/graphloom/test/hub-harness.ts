@@ -10,15 +10,16 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { Duplex } from "node:stream";
 import { afterEach } from "vitest";
-import type { HubDriver, HubExecutionObservation, HubGrantMessage } from "@graphloom/hub";
+import { CONTROL_PROTOCOL } from "@graphloom/hub";
+import type { HubDriver, HubExecutionObservation, HubPrepared } from "@graphloom/hub";
 import type { HubLaunch, HubRehearsalVerdict, HubSubmission } from "@graphloom/sdk";
 import type { HubServiceConfig } from "../src/hub-config.js";
 import { hubRequest } from "../src/hub-client.js";
 import { observeOwnedRun } from "../src/hub-observe.js";
 import { serveHub, type HubService } from "../src/hub-server.js";
 import { repoRoot } from "./cli-env.js";
+import { connectToLaunch, grantFrame, shortTmp, type LaunchControl } from "./launch-control.js";
 
 const main = path.join(repoRoot, "apps/graphloom/dist/main.js");
 
@@ -38,31 +39,34 @@ export interface TestHub {
 }
 
 /**
- * A hub driver that starts the compiled CLI's real managed bootstrap as a plain child, grants it over fd 3, and
- * reads the run's observation once it exits.
+ * A hub driver that starts the compiled CLI's real managed bootstrap as a plain child (a test driver: no systemd), grants
+ * it over the launch's control socket, and reads the run's observation once it exits.
  */
 export class ManagedChildDriver implements HubDriver {
   readonly logs = new Map<string, string>();
-  private readonly launches = new Map<string, { child: ChildProcess; control: Duplex; exited: boolean }>();
+  private readonly launches = new Map<string, { child: ChildProcess; control?: LaunchControl; exited: boolean }>();
   constructor(private readonly directory: string, private readonly env: NodeJS.ProcessEnv, private readonly children: ChildProcess[]) {}
   async probe(): Promise<void> {}
-  async prepare(launch: HubLaunch, submission: HubSubmission) {
-    const child = spawn(process.execPath, [main, "__hub-managed", this.directory, submission.id], { cwd: this.directory, env: this.env, stdio: ["ignore", "pipe", "pipe", "pipe"] });
+  async prepare(launch: HubLaunch, submission: HubSubmission): Promise<HubPrepared> {
+    const child = spawn(process.execPath, [main, "__hub-managed", this.directory, submission.id], { cwd: this.directory, env: { ...this.env, GRAPHLOOM_LAUNCH_ID: launch.id }, stdio: ["ignore", "pipe", "pipe"] });
     this.children.push(child);
-    const control = child.stdio[3] as Duplex;
-    control.on("error", () => undefined); control.resume();
-    const entry = { child, control, exited: false };
+    const entry: { child: ChildProcess; control?: LaunchControl; exited: boolean } = { child, exited: false };
     this.launches.set(launch.id, entry);
     this.logs.set(launch.id, "");
     child.stdout!.resume();
     child.stderr!.on("data", (chunk: Buffer) => { this.logs.set(launch.id, `${this.logs.get(launch.id)}${chunk.toString()}`); });
-    child.once("close", () => { entry.exited = true; });
+    child.once("close", () => { entry.exited = true; entry.control?.close(); });
     await new Promise<void>((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
     return { bootId: "test-boot", pid: child.pid!, startTime: "1" };
   }
+  /** The hub's connection to the launch, made once the bootstrap has bound its socket. */
+  private async control(launch: HubLaunch, submission: HubSubmission): Promise<LaunchControl> {
+    const entry = this.launches.get(launch.id)!;
+    if (entry.control === undefined || entry.control.channel.closed) entry.control = await connectToLaunch(this.directory, submission.id);
+    return entry.control;
+  }
   async grant(launch: HubLaunch, submission: HubSubmission): Promise<void> {
-    const message: HubGrantMessage = { protocolVersion: 1, type: "grant", hubId: submission.hubId, submissionId: submission.id, runId: submission.runId, launchId: launch.id, generation: launch.generation, automatic: launch.automatic };
-    this.launches.get(launch.id)!.control.write(`${JSON.stringify(message)}\n`);
+    await (await this.control(launch, submission)).send(grantFrame(submission, launch));
   }
   async inspect(launch: HubLaunch, submission: HubSubmission): Promise<HubExecutionObservation> {
     const entry = this.launches.get(launch.id);
@@ -72,8 +76,9 @@ export class ManagedChildDriver implements HubDriver {
       return { execution: "drained", ownerGone: true, externalStopped: true, observation };
     } catch { return { execution: "drained", ownerGone: true, externalStopped: true }; }
   }
-  async stop(launch: HubLaunch, _submission: HubSubmission, reason: "pause" | "cancel" | "service-interruption", commandId: string): Promise<void> {
-    this.launches.get(launch.id)?.control.write(`${JSON.stringify({ protocolVersion: 1, type: "stop", reason, commandId })}\n`);
+  async stop(launch: HubLaunch, submission: HubSubmission, reason: "pause" | "cancel" | "service-interruption", commandId: string): Promise<void> {
+    if (this.launches.get(launch.id) === undefined) return;
+    await (await this.control(launch, submission)).send({ protocolVersion: CONTROL_PROTOCOL, type: "stop", reason, commandId }).catch(() => undefined);
   }
   async kill(launch: HubLaunch): Promise<void> { this.launches.get(launch.id)?.child.kill("SIGKILL"); }
   log(): string { return [...this.logs.values()].join("\n---\n"); }
@@ -96,7 +101,7 @@ export function useTestHubs(): {
   });
   return {
     async startHub(runnerConfig, options = {}) {
-      const directory = await mkdtemp(path.join(os.tmpdir(), "gl-hub-rh-")); folders.push(directory);
+      const directory = await mkdtemp(path.join(shortTmp(), "gl-hub-rh-")); folders.push(directory);
       const config: HubServiceConfig = {
         directory, socket: path.join(directory, "hub.sock"), cgroupRoot: "/not-used", maxConcurrentRuns: options.maxConcurrentRuns ?? 2, runnerConfig,
         retry: { automatic: true, maxAutomaticResumes: 2, maxElapsedMs: 600_000, baseDelayMs: 1000, maxDelayMs: 2000 }, pollIntervalMs: 250, shutdownGraceMs: 0,

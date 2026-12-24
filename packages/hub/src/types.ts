@@ -60,11 +60,21 @@ export class HubContainmentUnavailable extends Error {
   constructor(message: string) { super(`containment unavailable: ${message}`); this.name = "HubContainmentUnavailable"; }
 }
 
+/**
+ * What starting a launch returns: the bootstrap's process identity, and, for a systemd unit, the `InvocationID` and cgroup
+ * systemd reported (docs/design-hub-run-separation.md §3.5), which the hub records before it grants.
+ */
+export interface HubPrepared extends HubProcessIdentity { unit?: { invocationId: string; cgroup?: string }; }
 export interface HubDriver {
   /** Fail closed when managed execution cannot be contained and verified. */
   probe(context?: { lockPid: number }): Promise<void>;
   /** Start a gated bootstrap in the deterministic launch containment. No graph work yet. */
-  prepare(launch: HubLaunch, submission: HubSubmission): Promise<HubProcessIdentity>;
+  prepare(launch: HubLaunch, submission: HubSubmission): Promise<HubPrepared>;
+  /**
+   * Called once at start, after `probe`, with every launch record the hub holds: units this hub started that have no record,
+   * or whose record never reached a grant, are stopped (docs/design-hub-run-separation.md §3.5).
+   */
+  reconcile?(hubId: string, launches: { launch: HubLaunch; submission: HubSubmission }[]): Promise<void>;
   /** Called only after durable identity and grant intent have been synced. */
   grant(launch: HubLaunch, submission: HubSubmission): Promise<void>;
   inspect(launch: HubLaunch, submission: HubSubmission): Promise<HubExecutionObservation>;

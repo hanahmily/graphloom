@@ -19,7 +19,7 @@ of implementation. Unknown chat hosts use plain output.
 ## 1. Outcome and scope
 
 An operator starts one daemon and sets `maxConcurrentRuns`. Users submit tasks;
-the hub queues them, starts GraphLoom CLI child processes when slots are available,
+the hub queues them, starts each as a GraphLoom CLI process in a systemd user unit of its own when slots are available,
 reports progress and resource use, and schedules eligible resumptions. A submission
 keeps the same run ID across every resume. The queue survives daemon and machine
 restarts.
@@ -781,31 +781,100 @@ run capacity does not make those writes safe to overlap.
 
 ## 6. Launch, containment and restart
 
-Use direct child processes with fixed executable and argv, no shell expansion,
-noninteractive stdin, and separate bounded logs and machine control descriptors.
-A launch inherits the hub process's environment, which under systemd is the
-unit's, not the operator's shell profile ([§9.1](#91-the-services-environment));
-`hub status` summarizes it and `hub doctor` checks it.
-Pin the executable for initial launch. Resume resolves the owning installed
-version, retaining its existing dispatch rules. A missing version or an unsupported
-managed-launch protocol blocks the submission; it never silently upgrades a run.
+Each launch is a transient systemd user unit of its own, started with a fixed
+executable and argv, no shell expansion, noninteractive stdin, and log files the
+unit appends to itself. A launch inherits the hub process's environment, which
+under systemd is the unit's, not the operator's shell profile
+([§9.1](#91-the-services-environment)); `hub status` summarizes it and `hub
+doctor` checks it. Pin the executable for initial launch. Resume resolves the
+owning installed version, retaining its existing dispatch rules. A missing version
+or an unsupported managed-launch protocol blocks the submission; it never silently
+upgrades a run. A run pinned to an older GraphLoom (managed protocol 1, which
+speaks the descriptor protocol of fd-3 children) cannot launch under a hub on
+protocol 2: the refusal names the pinned version and says to resume it with
+`--upgrade`.
 
-Add a versioned managed-launch protocol to the CLI (`run` with a preassigned run
-ID, and `resume` with a launch identity and control descriptor). A trusted bootstrap
-waits for a start grant before loading graph code or creating the worktree. The
-hub puts it in the launch's cgroup, persists its Linux boot ID/PID/start time and
-launch generation, then grants execution. EOF before the grant exits without work.
-The child reports run creation, observation revisions, scheduling yields and exit;
-logs are never parsed as acknowledgements. Lost messages are recovered from the
-launch journal and run state. Version dispatch must preserve the managed protocol
-and control descriptor to the actual controller; the hub's immediate child PID
-need not be the controller PID. Worker, plugin and executor processes do not
-inherit the control descriptor. After a grant, control-channel loss requests a
-cooperative scheduling stop at the next safe point; the reservation remains held
-while any work drains.
+**Runs outlive the hub.** Stopping, restarting, upgrading or crashing the hub
+service does not stop, pause or slow a running run; the next hub re-attaches to
+every launch still live. A host reboot still ends every process and follows the
+durable recovery below, Docker containers already live outside the hub, and the
+hub's own short children (observe, cleanup, teardown, loop evaluators) stay hub
+children, idempotent and tried again after a restart. The decision record is
+[the run-separation design](design-hub-run-separation.md).
 
-If preparation fails after spawning a bootstrap, persist the failure on the launch
-record. Live process observations, cleanup messages and daemon restart cannot
+**A launch is a unit.** The hub starts it as
+
+```text
+systemd-run --user --unit=graphloom-launch-<hub id 8>-<launch id> --collect --quiet \
+  --property=Type=exec --property=Delegate=yes --property=KillMode=control-group \
+  --property=TimeoutStopSec=60 --property=OOMPolicy=kill --property=UMask=0077 \
+  --property=MemoryMax=<launchMemoryMax> --property=MemoryHigh=<launchMemoryHigh> \
+  --property=StandardOutput=append:<log dir>/<launch>.stdout.log \
+  --property=StandardError=append:<log dir>/<launch>.stderr.log \
+  --setenv=<names only> -- <graphloom executable> __hub-managed <hub dir> <submission id>
+```
+
+The launch's cgroup is the unit's own, a sibling of the hub's unit rather than a
+child of it, so stopping the hub touches neither the launch nor its jobs. The hub ID's
+first 8 hex digits are in the unit name, so two hubs of one user never share
+one. The environment goes by name, the values from `systemd-run`'s own environment,
+so no secret is in argv. Every launch is a unit: there is no child-process mode. The
+hub needs a systemd user manager, which the service already runs under; `graphloom
+hub serve` from a terminal uses it too. The start probe refuses to start the hub
+without `systemd-run` on `PATH` or a reachable user manager, naming what is missing
+(log in with a user session or enable lingering), and a running hub, which `hub
+doctor` talks to, has therefore passed it.
+
+A trusted bootstrap (`__hub-managed`) serves the launch's control socket, then waits
+for a start grant before loading graph code or creating the worktree. The hub
+writes the launch record as `starting` (the unit name, socket path, per-launch
+secret), runs `systemd-run`, reads the unit's `InvocationID`, main PID and cgroup
+(`systemctl --user show`), writes them into the record with the process's Linux boot
+ID, PID and start time and the launch generation, and only then grants execution.
+A launch is the same launch only when the boot ID and the unit's `InvocationID` both
+match. A unit with no record, or whose record never reached a grant (a crash between
+`systemd-run` and the record), never loaded graph code, so at start the hub stops it
+and requeues the submission; a unit of another hub ID is left alone. A bootstrap
+that gets no grant within 15 minutes exits without work.
+
+**The control channel.** The bootstrap listens on a Unix socket,
+`<hub dir>/launches/<launch id>/control.sock` (directory 0700, socket 0600), and any
+hub can connect. A hello carries the launch ID and the per-launch secret, which the
+hub wrote to the launch record (0600) before the start; the launch closes a
+connection with a wrong secret without answering. Messages are newline-delimited JSON
+under `protocolVersion: 2`, each at most 16 KiB: `grant` and `stop` from the hub,
+`created` and `settled` from the launch. On every connect the launch first sends
+`status` (granted, created, settled), so a hub that missed messages while away
+catches up from one message, besides the launch report and run state it already
+reads. Logs are never parsed as acknowledgements. Worker, plugin and executor
+processes do not hold the socket. The socket path must be at most 104 bytes (the
+Unix socket limit): `prepare` refuses a longer one with an error naming the path, and
+the fix is a shorter hub directory.
+
+**Losing the channel is not a stop.** The launch carries on and accepts the next
+connection; `recoverStop` remains only for a durable stop request. Pause, cancel and
+an operator's drain must still arrive when no hub is connected, so a stop reaches the
+controller by two routes: the channel's `stop`, and the durable request in
+`scheduler.json`, which the launch bootstrap polls every second, parsing the file only
+when its identity (inode, size, mtime) changed, and which the controller's grant
+verify also reads at its safe points (between decisions, while it waits on a job). A
+stop request thus yields the run at its next safe point either way. A SIGTERM to the
+launch (the unit's own stop) is a cooperative stop of the same kind once granted. If
+a stop goes unanswered past its grace, the hub stops the unit with `systemctl --user
+stop`, and kills its control group when that does not empty it.
+
+**Logs.** The unit's stdout and stderr append straight to the launch's log files, so no
+pipe passes through the hub and a missing hub cannot cause EPIPE. The 1 MiB per-stream
+bound is enforced in the bootstrap by wrapping `process.stdout` and `process.stderr`
+writes (the file descriptors stay the unit's): a stream stops appending at the bound,
+writes one `graphloom: log cut at 1048576 bytes` line, and a write to a closed stream
+is dropped, never thrown. Output a child process writes to the inherited descriptor
+directly, bypassing the wrapper, is not counted.
+
+If preparation fails after starting a bootstrap, the unit is stopped (nothing was
+granted, so nothing of the run exists) and the failure is persisted on the launch
+record.
+ Live process observations, cleanup messages and daemon restart cannot
 clear that failure. Keep the reservation until drainage is verified, then block
 the submission; an unsuccessful preparation is never silently requeued.
 
@@ -830,22 +899,25 @@ after complete drainage. A plain manual retry is allowed; resume remedies requir
 initialized run state and are rejected before initialization.
 
 For the supported Linux daemon deployment, require a delegated cgroup v2 subtree
-and create one cgroup per launch. Put the hub itself in a separate leaf. Ordinary
-descendants inherit membership even when they change process group. Use the
-cgroup's populated state to verify drainage, and its kill facility when graceful
+and one cgroup per launch, which is the launch unit's own (`Delegate=yes`). The hub
+itself sits in a separate leaf of its `cgroupRoot`, which now holds only the hub and
+its contained one-shot children (§6.2). Ordinary descendants inherit membership even
+when they change process group. Use the unit's cgroup populated state to verify
+drainage, and `systemctl --user kill` of the unit (its `cgroup.kill`) when graceful
 termination expires. Probe these capabilities before accepting runnable work;
 PID polling alone is not a supported substitute.
 
 Inside a launch, each executor job runs in a child cgroup of the launch's own,
 `<launch cgroup>/j-<uuid>`. The hub names the launch cgroup to the launch in
-`GRAPHLOOM_LAUNCH_CGROUP`; the runner uses it only when its own process is in
+`GRAPHLOOM_LAUNCH_CGROUP` (the bootstrap derives it from its own `/proc/self/cgroup`
+when the unit starts it); the runner uses it only when its own process is in
 that cgroup and may write its children's control files. The job's worker moves
 itself into its cgroup before it executes, so everything the job starts is in it,
 a background shell that started its own session (`setsid`, `nohup … &`) included,
 and when the job settles (success, failure, timeout, cancellation) the runner
 writes `cgroup.kill`, waits up to 5 s for the cgroup to empty, and removes it. A
 cgroup that does not empty in time stays until the launch drains, when the hub
-kills and removes the launch cgroup with any job cgroups left in it. Job cgroups
+kills the launch's unit and systemd removes its cgroup with any job cgroups left in it. Job cgroups
 get no controllers of their own: their memory counts against the launch's limits.
 Without a usable launch cgroup (a plain `graphloom run`) the runner falls back to
 an environment marker ([core design, "A job's processes end with
@@ -871,13 +943,16 @@ Uncertainty about a completed external effect can block resume even after all
 execution has drained and its slot has been released.
 
 On daemon start, acquire the hub lock, then reconcile **all** unsettled launches
-before admitting anything. For each launch:
+before admitting anything. The hub's own durable launch records are the authority;
+`systemctl --user list-units 'graphloom-launch-<hub id 8>-*'` is a cross-check that
+finds units with no record or never granted (above). For each launch:
 
 | Observation | Action |
 | --- | --- |
 | Reserved, no child ever granted, no execution/artifacts | Return to ready queue |
-| Child alive with matching identity | Keep its slot; observe it, or stop/drain it before replacement |
-| Controller gone, descendants/container still active | Drain and verify; retain slot |
+| Unit active, same boot ID and `InvocationID` | Re-attach (below): keep its slot; observe it, or stop/drain it before replacement |
+| Unit active, but the socket refuses or the secret does not match, or another invocation | Keep its slot, report `launch <id> is running but cannot be re-attached: <why>`, and stop it only on the operator's `hub cancel` |
+| Controller gone, descendants/container still active, or unit inactive with its cleanup unconfirmed | Drain and verify; retain slot |
 | State exists, execution drained | Read terminal result or evaluate continuation of the same run |
 | Partial intake with matching protocol-bound journal and no execution marker | Retry initial intake with bounded backoff through the owning CLI inside a new slot |
 | Failed launch preparation, now drained | Preserve its recorded failure and block until an explicit retry |
@@ -887,6 +962,20 @@ The same rules apply after reboot; old PIDs are not identities. A missing startu
 acknowledgement never justifies spawning another independent run. Control-channel
 reconnection does not itself create a launch generation. Old-generation messages
 cannot release a slot, overwrite a result, or authorize a retry.
+
+**Re-attach.** A hub that stops or crashes leaves its launches running: its SIGTERM
+(§9) closes only its control connections, never a launch, and losing the kernel hub
+lock does not kill them either: the hub that holds the lock re-attaches. A crash and
+an orderly stop therefore re-attach the same way, and a crash no longer becomes
+`controller-crash`, because the controller never noticed. For a live unit the new hub
+connects to the control socket, reads `status`, puts the launch back among its
+observed launches, and slot, watchdog, pause and cancel work again. A launch that
+ended while the hub was away has written its launch report and exited; its unit is
+inactive and the next hub settles it from the report and the run's state. While the hub
+is away the kernel keeps enforcing the unit's memory limits, but the
+memory-pressure and owner-outlived-run watchdogs (§6.3), settling, cleanup and
+admissions wait for the next hub; pressure counters start from zero on re-attach, as
+they do on every hub start.
 
 Persist a managed-run binding at intake. Ordinary `graphloom resume` for such a
 run routes through its hub, and direct controller entry requires a current hub
@@ -934,22 +1023,24 @@ outcome, not a crash.
 
 **Launch limits.** `hub.json`'s `launchMemoryHigh` and `launchMemoryMax`
 (bytes, or a systemd-style size: `512M`, `4G`, `1.5G`; `max` for none) are
-written to each launch cgroup's `memory.high` and `memory.max` before its
-bootstrap starts, with `memory.oom.group=1`: an OOM inside a launch (at its
+unit properties of each launch (`MemoryHigh=`, `MemoryMax=`, with
+`OOMPolicy=kill`), so the kernel enforces them whether or not the hub is up and the
+hub writes no cgroup file for them. An OOM inside a launch (at its
 own limit, or a global one that chose one of its processes) kills the launch's
-whole group, controller included, never one random process of it, so the run
-resumes from its last accepted state instead of continuing with a job's
+whole group (`OOMPolicy=kill` sets `memory.oom.group`), controller included,
+never one random process of it, so the run resumes from its last accepted state instead of continuing with a job's
 process missing. The defaults are 6 GiB for the max and two thirds of the max
 (4 GiB) for the high, where the kernel throttles and reclaims before it kills.
 A launch holds its controller and plugin worker (a few hundred MiB), the agent
 CLIs of its parallel jobs (each several hundred MiB), and command jobs' builds
 and tests run on the host (a Go or Node test suite takes a few GiB); 6 GiB
 holds that with room, and two default slots (12 GiB) leave most of a 32 GiB
-host to everything else on it. A limit needs the delegated memory controller:
-with a limit configured, the probe refuses to start the hub (naming the
-cgroup and its controllers) when `memory` is not delegated, and a launch whose
-limits cannot be written fails before anything of it runs. With both set to
-`max` the hub writes no limit and needs no memory controller.
+host to everything else on it. A limit needs the memory
+controller delegated to the user manager: with a limit configured, the probe
+refuses to start the hub (naming the cgroup and its controllers) when `memory` is
+not delegated to `cgroupRoot`, and a launch whose unit cannot start with its limits
+fails before anything of it runs and is never granted. With both set to `max` the
+unit gets `infinity` and needs no memory controller.
 
 **Contained one-shot children.** The loop evaluator ([loop design
 §14.9](design-loop.md#149-where-it-runs)) is not a launch and holds no run slot: the
@@ -963,10 +1054,16 @@ no memory controller when a limit is asked) runs nothing: containment is not opt
 once. The hub's other CLI children (the doctor, observe, cleanup) are not contained
 this way; they run as plain children in the hub's own leaf cgroup.
 
-**An OOM-killed launch.** When a launch drains, the hub reads its cgroup's
-`memory.events` and `memory.peak` and records them durably
-(`<hub>/submissions/<s>/launches/<launchId>.memory.json`) before removing it,
-so a hub that stops before the launch settles reads the record on restart. A granted launch that
+**An OOM-killed launch.** A `--collect` unit's cgroup is gone once the unit
+ends, so there is nothing to read when the launch drains. Instead the hub reads the
+launch cgroup's `memory.events` and `memory.peak` on each poll while the launch
+runs (5 s) and records the latest durably
+(`<hub>/submissions/<s>/launches/<launchId>.memory.json`); the drained launch
+settles from that record, and a hub that was away reads it at its next start. An
+OOM kill between two polls, or a peak reached since the last one, can therefore be
+missed: the record is as fresh as the last poll, and a kill it did not see reads as
+the second row below, an out-of-memory kill outside the launch's own limit, or as an
+ordinary crash. A granted launch that
 wrote no report of its end (§6.1) and whose cgroup records an OOM kill
 (`oom_kill` or `oom_group_kill`) ended on memory:
 
@@ -989,7 +1086,7 @@ that recorded an operator stop keeps that stop, with the memory cause before
 it. The launch's log gets the cause as its closing line (§8). `hub inspect
 --panel usage` shows the launch's peak against its limit, its high, and any
 OOM-killed processes, read from the launch cgroup while it runs; a launch that
-reported its own end is settled by its report, whatever its cgroup recorded.
+reported its own end is settled by its report, whatever its record holds.
 
 **The recorded peak.** The hub also keeps the record (peak, `memory.high`,
 `memory.max`, `oom`, OOM-killed processes, the launch id and when it settled)
@@ -1043,8 +1140,7 @@ infers nothing.
 
 ### 6.3 The launch watchdog
 
-A launch the hub cannot settle holds its run slot, and blocks an idle restart onto a
-newer version, until something ends it.
+A launch the hub cannot settle holds its run slot until something ends it.
 
 **A run that ended before its launch.** The first poll of a granted launch that reads
 its run's state as final (`stopped`, `succeeded`, `failed`) while the launch has not
@@ -1068,9 +1164,10 @@ requested yet:
 | The launch cgroup is under memory pressure on every poll: at or above its `memory.high` with its `memory.events` `high` count rising, or its `memory.pressure` `full avg60` at least `memoryPressureFullPercent` | `memoryPressureMs`, 10 minutes; 50 % | `memory-pressure`: a launch thrashing at its throttle, where nothing it runs makes progress |
 
 The owner-exit time runs on the wall clock from the launch's durable `runEndedAt`, so a
-hub restart (a crash; an orderly stop drains every launch) does not start it over. The
+hub restart does not start it over. The
 pressure time runs from the first poll that saw the condition and restarts when a poll does
-not, when a poll could not read the cgroup's pressure, and when the hub restarts. Past it, the hub records `watchdog` on the launch
+not, when a poll could not read the cgroup's pressure, and when the hub restarts (the
+watchdogs do not run while the hub is away, §6). Past it, the hub records `watchdog` on the launch
 (`kind`, `detectedAt`, `detail`), shows the detail in `hub list`, as the submission's
 blocker and on the `hub` source while the launch drains, appends `graphloom: hub
 watchdog: <detail>` to the launch's log, and requests the stop through the ordinary
@@ -1180,7 +1277,8 @@ and remaining wait charge survive resume; yielded time follows existing wait
 budget rules and consumes no active execution time. If the wait budget cannot
 cover it, emit a budget blocker. Ordinary standalone execution keeps its current
 wait behavior. The hub never frees a slot by simply observing a sleeping process.
-For a planned service shutdown, persist a `service-interruption` command before
+For a planned interruption (`graphloom hub drain`; a plain hub stop or restart
+interrupts nothing, §9), persist a `service-interruption` command before
 signalling children. Unlike a wait yield, it may request cancellation of an active
 operation: the controller stops admission, cancels/drains execution and preserves
 any pending dispatch for its normal reconciliation path. The durable controller
@@ -1565,13 +1663,11 @@ Type=exec
 ExecStart=/home/me/.local/share/graphloom/current/bin/graphloom hub serve --config /home/me/.config/graphloom/hub.json
 Restart=on-failure
 RestartSec=5
-# 75: the hub restarts itself when idle after an upgrade; 78: its state is newer than the installed GraphLoom reads.
-SuccessExitStatus=75
-RestartForceExitStatus=75
+# 78: the hub's state is newer than the installed GraphLoom reads.
 RestartPreventExitStatus=78
 Delegate=yes
 KillMode=mixed
-TimeoutStopSec=90
+TimeoutStopSec=15
 UMask=0077
 
 [Install]
@@ -1584,15 +1680,36 @@ checkout) are the exception: they are created with umask 022, the modes of a dev
 clone, so an image built from them can run as another user (core design
 [§9](design-typescript-core.md#9-worktree-communication-and-durable-state)).
 
-On SIGTERM the hub stops admissions, persists its shutdown intent, asks active
-controllers to yield/stop, and drains them within its 60-second grace period.
-Service shutdown preserves `execute` intent for restart; user pause remains held.
-Systemd's mixed kill mode first signals the main process and ultimately kills
-remaining unit processes, giving the hub a chance to coordinate shutdown. See
-[systemd's termination rules](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html).
-External execution still requires runner reconciliation after restart. A host
-reboot follows the same durable queue recovery. Enabling lingering for startup
-without a login is an operator deployment choice.
+On SIGTERM the hub stops admitting work and stops its timers and loop scheduler,
+records `shutdown` in its own state, closes its control connections and exits. It
+does not ask runs to yield: every launch is a unit of its own outside this unit's
+kill scope (§6), so a `systemctl --user stop` or `restart` of the hub, a crash or a
+`hub.env` change leaves every run running, its `desiredAction` stays `execute`, its
+slot stays occupied (slots are persisted), and the next hub re-attaches to it. Only
+the hub's own children (the observe, cleanup and loop-evaluator one-shots) go with
+it, and are tried again. `TimeoutStopSec=15` bounds that. `KillMode=mixed` is kept
+for those children; it never reaches a launch. See [systemd's termination
+rules](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html).
+User pause remains held. External execution still requires runner reconciliation
+after a launch ends while the hub is away. A host reboot ends every process and
+follows the durable queue recovery of §6. Enabling lingering for startup without a
+login is an operator deployment choice, and a user manager is required: the hub
+refuses to start without one (§6).
+
+**`graphloom hub drain [--timeout <ms>]`** is the stop that does ask for yielding,
+before host maintenance for example. The hub stops admitting, asks every launch to
+yield at its next safe point (each run records `service-interruption`), waits up to
+`--timeout` (default `shutdownGraceMs`, 60 s), kills what has not yielded, and then
+the hub exits: it does not restart, so start it again to resume the drained runs,
+which continue without spending their retry allowance (§7). `drain` answers once
+the launches have yielded and exits 3 when some still hold a slot after the
+timeout (the next hub settles them). `hub status` shows `Draining` meanwhile and the
+hub answers new requests `503`. `POST /v1/drain` (body `{timeoutMs?}`) is the route.
+
+**Closing the hub in the process** (`hub.close()`, tests and `hub serve`'s own
+shutdown) detaches by default: it stops the timers, writes `shutdown.json` and
+releases the lock, leaving launches exactly as they are; `close({ drain: true })`
+is `hub drain`'s interrupt-and-kill.
 
 ### 9.1 The service's environment
 
@@ -1666,8 +1783,9 @@ names it in its task (`toolchains:`), and gets it first on its own processes'
 
 Re-run it after changing the shell profile or a toolchain, and after `gh auth
 login` or a token rotation (the token file is a copy), then reload and restart
-the service; a restart stops active runs cooperatively and continues them. The
-drop-ins are independent: refreshing the tokens leaves the captured
+the service; running runs keep running across the restart and the new hub
+re-attaches to them, but a launch keeps the environment it started with, so the
+change applies to launches started afterwards. The drop-ins are independent: refreshing the tokens leaves the captured
 environment and the limits alone, and the reverse.
 
 **Memory limits.** `--limits` adds a third drop-in, `10-limits.conf`, with
@@ -1744,8 +1862,9 @@ remove stale markers after its last submission in a home is archived.
 Before the launcher, `hub service` pinned `ExecStart` to one version's Node and
 CLI (`versions/<v>/node/bin/node versions/<v>/apps/graphloom/dist/main.js`), so
 after every upgrade the operator regenerated the unit, reloaded systemd and
-restarted the hub when idle, and a forgotten step left the hub on the old
-version. Three pieces remove those steps.
+restarted the hub, and a forgotten step left the hub on the old
+version. Three pieces remove those steps; and since a restart no longer touches
+running runs, none of them waits for the hub to be idle.
 
 **The launcher.** For an installed GraphLoom, `ExecStart` is
 `<home>/current/bin/graphloom hub serve --config <file>`: the release's own
@@ -1771,9 +1890,9 @@ install that switches `current` (not with `--no-switch`), when
 
 1. A unit whose `ExecStart` is pinned to one of this home's
    `versions/<v>/` (that version's Node and CLI, or its `bin/graphloom`) gets
-   the launcher's `ExecStart` with the same arguments, once; a unit without
-   the restart exit statuses gets them. Every other line, and every drop-in,
-   stays. A unit that starts anything else (a clone, another home) is the
+   the launcher's `ExecStart` with the same arguments, once. Every other line,
+   and every drop-in, stays (a unit written by an earlier version keeps its
+   exit-75 lines, which nothing uses any more). A unit that starts anything else (a clone, another home) is the
    operator's own: left alone and not restarted.
 2. The environment is not captured again: `environment.conf`, `tokens.conf`
    and the token file (§9.1) are the operator's deliberate choice, and an
@@ -1783,42 +1902,35 @@ install that switches `current` (not with `--no-switch`), when
 3. `systemctl --user show` decides reachability. When systemd's user manager
    does not answer (no user bus, a container, `ssh` without lingering), the
    refresh restarts nothing and prints the commands: `systemctl --user
-   daemon-reload && systemctl --user restart graphloom-hub.service` when the
-   hub is idle. Otherwise it always runs `systemctl --user daemon-reload` (so
-   a retry also applies an edit an interrupted refresh made), reads whether
-   the loaded unit restarts on exit 75, and asks the hub (`GET /v1/health`,
-   on the unit's `--socket`, else its `--config`'s socket) which version it
-   runs and how many launches hold slots:
+   daemon-reload && systemctl --user restart graphloom-hub.service`. Otherwise
+   it always runs `systemctl --user daemon-reload` (so a retry also applies an
+   edit an interrupted refresh made), asks the hub (`GET /v1/health`, on the
+   unit's `--socket`, else its `--config`'s socket) which version it runs and how
+   many launches hold slots, and restarts it:
 
 | The hub | The refresh |
 | --- | --- |
 | Not active | Restarts nothing; the next start runs the new version |
 | Already on this version | Reports its doctor |
-| Idle (no occupied slot) | `POST /v1/restart {"when": "idle"}`: the hub holds admissions and, still idle, restarts at once, so nothing it admitted after the health reply is interrupted; the refresh waits up to 90 s for it to answer on the new version and reports its doctor |
-| Idle, and the hub (older than this) or the loaded unit cannot take the request | `systemctl --user restart graphloom-hub.service` at once (a launch admitted in between is stopped cooperatively and continued), then as above |
-| Busy | `POST /v1/restart {"when": "idle"}`: the hub restarts once its running launches finish |
-| Busy, and the hub or the loaded unit cannot take the request | Prints the restart command for when it is idle |
+| Active, idle or busy | `systemctl --user restart graphloom-hub.service` at once; the refresh waits up to 90 s for the new hub to answer on the new version and reports its doctor; with launches running it says how many kept running and that the new hub re-attaches |
 | Active but not answering on its socket | Prints the restart command |
 
-**Restart when idle.** A hub asked to restart when idle stops starting new
-launches (submissions are still accepted and queued, waiting ones still become
-ready), lets the running launches drain and settle as usual, and when no slot
-is occupied it closes like a service stop and exits 75; the unit's
-`RestartForceExitStatus=75` makes systemd start it again, through the launcher,
-on the installed version (`SuccessExitStatus=75` keeps it from being logged as a
-failure). The request lives only in the hub process: a crash or any other
-restart starts the new version anyway and clears it. `hub status` shows
-`Restart pending since <time> (<reason>): no new launch starts; ...` and the
-health object carries `restart` and `launchesHeld`. The hub accepts the
-request only under its unit (systemd's `INVOCATION_ID` is set); elsewhere it
-answers `409`, and the refresh checks that the loaded unit restarts on 75
-before asking. Holding new launches is the simplest safe choice: it bounds the
-wait by the launches already running, where waiting for a natural idle moment
-could wait forever on a busy queue, and it interrupts nothing; queued work
-loses only the time the running launches take, and starts on the new version.
-An operator who wants the new version at once runs `systemctl --user restart
-graphloom-hub.service`, which stops active runs cooperatively and continues
-them afterwards (§9).
+**Restarts are immediate.** Running runs are not touched by the restart: each
+launch is a unit of its own (§6), the new hub re-attaches to every one still live,
+and a run keeps its pinned version as before. So the former restart-when-idle (a
+`POST /v1/restart {"when": "idle"}` that held new launches until none ran, then
+exited 75) is removed, with the 75 exit status, the `restart` health
+field and `hub status`'s `Restart pending` line. The new hub must
+speak the control protocol of every launch still live (version 2): it refuses one it
+cannot, reporting `cannot be re-attached` and keeping its slot (§6). A queued
+submission loses nothing and starts on the new version. Runs pinned to an older
+GraphLoom (managed protocol 1) cannot launch under the new hub and are resumed with
+`--upgrade` (§6).
+
+**Migration.** Launches started by a hub before this change are fd-3 children inside
+the hub unit, with no unit of their own. The first restart onto the new version drains
+them as before (a cooperative stop, then continuation under the same run ID without
+spending retries): the last time a restart stops runs.
 
 **Automatic updates.** The daily update check ([release design
 §5.4](design-release.md#54-automatic-updates)) installs and switches `current`
@@ -1827,8 +1939,8 @@ version until restarted` to `update/log`, and the update notice says the hub
 keeps its version until `graphloom hub service --refresh`. No surprise
 restarts come from the daily trigger. An operator who wants them sets
 `GRAPHLOOM_HUB_RESTART_ON_AUTO_UPDATE=1` in the shell the shim runs from;
-`install.sh --auto` then runs the refresh as `graphloom upgrade` does (an
-idle hub restarts, a busy one restarts when idle). `GRAPHLOOM_DISABLE_AUTOUPDATE=1`
+`install.sh --auto` then runs the refresh as `graphloom upgrade` does (the hub
+restarts at once and re-attaches to its running runs). `GRAPHLOOM_DISABLE_AUTOUPDATE=1`
 starts no check at all, so it installs and restarts nothing. Because `current`
 moved, any later restart of the hub (a reboot, a crash) runs the new version.
 
@@ -1853,7 +1965,7 @@ gap meanwhile: `Installed: GraphLoom <current> is current, the hub runs
 without the refresh (an older one) prints that the hub restarts by hand.
 `graphloom self use` and `self rollback` switch `current` without a refresh;
 the hub moves at its next restart (`systemctl --user restart
-graphloom-hub.service` when it is idle).
+graphloom-hub.service`).
 
 ## 10. Implementation and verification
 
@@ -1905,7 +2017,8 @@ Test observable admission and process behavior, not just queue implementation.
 | Missing runtime version, cgroup delegation or cleanup capability | Refuse managed launch with an actionable explanation |
 | Service environment lacks a tool or variable the operator's shell has | `hub status` warns for an enabled harness's missing CLI; `hub doctor` fails the check runs would fail; `hub service --capture-env` prints only allowlisted names, tokens only into the 0600 file |
 | Submit a task whose check fails in the hub's environment | Refused before capture with each failing check and its fix; warnings pass; a rehearsal needs only the host checks, the plugin and, with `--commands run`, its environment checks; `--no-preflight` skips |
-| Upgrade with a pinned unit, an idle hub, a busy hub, or no reachable systemd | Unit migrated once to the launcher, drop-ins untouched; idle restarted at once; busy restarts when idle with new launches held; unreachable restarts nothing and prints the commands |
+| Upgrade with a pinned unit, an idle or busy hub, or no reachable systemd | Unit migrated once to the launcher, drop-ins untouched; the hub restarted at once and its running launches re-attached; unreachable restarts nothing and prints the commands |
+| Hub SIGTERM or SIGKILL with a launch running | The launch keeps running; the next hub re-attaches (same launch ID, no resume, slot held) with no `controller-crash`; a pause, cancel or `hub drain` sent while no hub is connected arrives through `scheduler.json`; a launch that ended meanwhile settles from its report; a stale `InvocationID` or wrong secret keeps the slot and refuses re-attach; a unit with no record or never granted is stopped and requeued; a host without a user manager refuses to start |
 | Hub state written in a newer format | Refused at start with exit 78, nothing written |
 | Same run in terminal and chat | Same snapshot facts and controller revision; no client-owned scheduling |
 | Single panel or several panels requested | Independent rendering or shared observation frame; same facts and stable job selection |

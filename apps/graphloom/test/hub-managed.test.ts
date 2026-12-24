@@ -8,16 +8,17 @@ import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import type { Duplex } from "node:stream";
+import net from "node:net";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { openHub } from "@graphloom/hub";
+import { CONTROL_PROTOCOL, openHub } from "@graphloom/hub";
 import type { Hub, HubDriver, HubGrantMessage } from "@graphloom/hub";
 import type { HubLaunch, HubSubmission } from "@graphloom/sdk";
 import { digestExecutorSource } from "@graphloom/runner";
 import { runtimeDigest } from "../src/hub-input.js";
 import { selfInstall } from "../src/ownership.js";
-import { launchEndLine, parseRemedy, remedyArgs } from "../src/hub-managed.js";
+import { boundLaunchLogs, launchEndLine, parseRemedy, remedyArgs } from "../src/hub-managed.js";
+import { connectToLaunch, shortTmp, type LaunchControl } from "./launch-control.js";
 import { observeInitialization } from "../src/hub-initialization.js";
 import { readLaunchReport, refusalOf } from "../src/hub-launch-report.js";
 import { IntakeError, PRIVATE_REPOSITORY_COMMIT, UpgradeRefusedError } from "@graphloom/controller";
@@ -35,8 +36,8 @@ afterEach(async () => {
   await Promise.all(folders.splice(0).map((folder) => rm(folder, { recursive: true, force: true })));
 });
 /** `noRepository`: the zero-agent graph declares `repository: "none"`, so its task names no repo and the run makes a private one in its state directory. */
-async function fixture(mode: HubLaunch["mode"] = "initial", actualRun = false, actualMain = false, failInitialStateWrite = false, body = "await context.grant.verify();", command?: HubLaunch["command"], noRepository = false) {
-  const directory = await mkdtemp(path.join(tmpdir(), "graphloom-bootstrap-")); folders.push(directory);
+async function fixture(mode: HubLaunch["mode"] = "initial", actualRun = false, actualMain = false, failInitialStateWrite = false, body = "await context.grant.verify();", command?: HubLaunch["command"], noRepository = false, extraEnv: NodeJS.ProcessEnv = {}) {
+  const directory = await mkdtemp(path.join(shortTmp(), "gl-bs-")); folders.push(directory);
   const repo = path.join(directory, "repo"); await mkdir(repo);
   for (const args of [["init", "-q"], ["config", "user.name", "Test"], ["config", "user.email", "test@example.com"], ["config", "commit.gpgsign", "false"]]) await exec("git", args, { cwd: repo });
   await writeFile(path.join(repo, "README.md"), "fixture\n"); await exec("git", ["add", "."], { cwd: repo }); await exec("git", ["commit", "-qm", "initial"], { cwd: repo });
@@ -84,32 +85,42 @@ fs.promises.open = (file, ...args) => /^state\.\d+\.[a-f0-9-]{36}\.tmp$/.test(pa
   ? Promise.reject(new Error('fixture initial state persistence failure')) : original(file, ...args);
 syncBuiltinESMExports();
 `);
-  const env = { ...process.env, HOME: directory };
-  const processFixture = await startBootstrap(failInitialStateWrite ? ["--import", failpoint, ...argv] : argv, env, actualMain);
-  const grant: HubGrantMessage = { protocolVersion: 1, type: "grant", hubId: submission.hubId, submissionId: submission.id, runId: submission.runId, launchId: submission.launch!.id, generation: submission.generation, automatic: false };
-  return { ...processFixture, driver, directory, grant, marker, active, hub, hubDirectory, submission, snapshotFile, startAgain: () => startBootstrap(argv, env, actualMain) };
+  const env = { ...process.env, HOME: directory, ...extraEnv };
+  const processFixture = await startBootstrap(failInitialStateWrite ? ["--import", failpoint, ...argv] : argv, env, actualMain, hubDirectory, submission.id);
+  const grant: HubGrantMessage = { protocolVersion: CONTROL_PROTOCOL, type: "grant", hubId: submission.hubId, submissionId: submission.id, runId: submission.runId, launchId: submission.launch!.id, generation: submission.generation, automatic: false };
+  return { ...processFixture, driver, directory, grant, marker, active, hub, hubDirectory, submission, snapshotFile, startAgain: () => startBootstrap(argv, env, actualMain, hubDirectory, submission.id) };
 }
-async function startBootstrap(argv: string[], env: NodeJS.ProcessEnv, actualMain: boolean) {
-  const child = spawn(process.execPath, argv, { stdio: ["ignore", "pipe", "pipe", "pipe"], env }); children.push(child);
+async function startBootstrap(argv: string[], env: NodeJS.ProcessEnv, actualMain: boolean, hubDirectory: string, submissionId: string) {
+  const child = spawn(process.execPath, argv, { stdio: ["ignore", "pipe", "pipe"], env }); children.push(child);
   let stdout = ""; let stderr = "";
   child.stdout!.on("data", (chunk: Buffer) => { stdout += chunk.toString(); }); child.stderr!.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
-  const control = child.stdio[3] as Duplex; control.on("error", () => undefined); control.resume();
   const done = new Promise<{ code: number | null; stderr: string }>((resolve) => child.once("close", (code) => resolve({ code, stderr })));
   if (actualMain) await new Promise<void>((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
   else await eventually(async () => expect(stdout, stderr).toContain("ready"));
-  return { child, control, done, send: (value: unknown) => control.write(`${JSON.stringify(value)}\n`) };
+  const connections: LaunchControl[] = [];
+  /** A hub's connection to the launch's control socket, retried until the bootstrap has bound it. */
+  const connect = async (options: { secret?: string; retry?: boolean } = {}) => { const control = await connectToLaunch(hubDirectory, submissionId, options); connections.push(control); return control; };
+  let current: LaunchControl | undefined;
+  const send = async (value: unknown) => { if (current === undefined || current.channel.closed) current = await connect(); await current.send(value as Record<string, unknown>); };
+  const disconnect = () => { for (const control of connections.splice(0)) control.close(); current = undefined; };
+  return { child, done, send, connect, disconnect, stdout: () => stdout, stderr: () => stderr };
+}
+async function eventuallyValue<T>(fn: () => Promise<T>): Promise<T> {
+  let failure: unknown;
+  for (let i = 0; i < 200; i++) { try { return await fn(); } catch (error) { failure = error; await new Promise((resolve) => setTimeout(resolve, 25)); } }
+  throw failure;
 }
 async function eventually(fn: () => Promise<void>): Promise<void> {
   let failure: unknown;
   for (let i = 0; i < 200; i++) { try { await fn(); return; } catch (error) { failure = error; await new Promise((resolve) => setTimeout(resolve, 10)); } }
   throw failure;
 }
-describe("managed CLI fd3 bootstrap", () => {
+describe("managed CLI control-socket bootstrap", () => {
   it("waits for its durable grant before materializing a task or invoking graph execution", async () => {
     const f = await fixture();
     await expect(readFile(f.marker)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(readFile(path.join(path.dirname(f.submission.input.taskFile), "launch-task.yaml"))).rejects.toMatchObject({ code: "ENOENT" });
-    f.send(f.grant); const result = await f.done; expect(result.code, result.stderr).toBe(0);
+    await f.send(f.grant); const result = await f.done; expect(result.code, result.stderr).toBe(0);
     const called = JSON.parse(await readFile(f.marker, "utf8"));
     expect(called.argv[0]).toBe("run"); expect(called.argv[1]).toMatch(/launch-task.yaml$/);
     expect(called.grant).toMatchObject({ launchId: f.grant.launchId, runId: f.grant.runId, generation: 1 });
@@ -117,7 +128,7 @@ describe("managed CLI fd3 bootstrap", () => {
   it("runs the compiled main entry through managed intake with a zero-agent graph", async () => {
     const f = await fixture("initial", false, true);
     await expect(readFile(path.join(f.hubDirectory, "runs", f.submission.runId, "state.json"))).rejects.toMatchObject({ code: "ENOENT" });
-    f.send(f.grant);
+    await f.send(f.grant);
     const result = await f.done; expect(result.code, result.stderr).toBe(0);
     // The launch's stderr (hub logs) ends with how the run ended.
     expect(result.stderr.trim().split("\n").at(-1)).toBe(`graphloom: run ${f.submission.runId} succeeded`);
@@ -128,7 +139,7 @@ describe("managed CLI fd3 bootstrap", () => {
     expect(binding).toMatchObject({ submissionId: f.submission.id, runId: f.submission.runId, generation: f.submission.generation });
   });
   it("retries a failed initial state write through compiled main while retaining the run and worktree", async () => {
-    const f = await fixture("initial", false, true, true); f.send(f.grant);
+    const f = await fixture("initial", false, true, true); await f.send(f.grant);
     const first = await f.done; expect(first).toMatchObject({ code: 1, stderr: expect.stringContaining("fixture initial state persistence failure") });
     const stateDir = path.join(f.hubDirectory, "runs", f.submission.runId);
     await expect(readFile(path.join(stateDir, "state.json"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -140,7 +151,7 @@ describe("managed CLI fd3 bootstrap", () => {
     await f.hub.tick();
     const next = f.hub.inspect(f.submission.id);
     expect(next).toMatchObject({ runId: f.submission.runId, automaticResumes: 1, launch: { mode: "initial", generation: 2, automatic: true } });
-    const child = await f.startAgain(); child.send({ ...f.grant, launchId: next.launch!.id, generation: next.generation, automatic: true });
+    const child = await f.startAgain(); await child.send({ ...f.grant, launchId: next.launch!.id, generation: next.generation, automatic: true });
     const second = await child.done; expect(second.code, second.stderr).toBe(0);
     const state = JSON.parse(await readFile(path.join(stateDir, "state.json"), "utf8"));
     expect(state).toMatchObject({ runId: f.submission.runId, status: "succeeded", worktreePath: worktree });
@@ -151,7 +162,7 @@ describe("managed CLI fd3 bootstrap", () => {
     await f.hub.tick(); expect(f.hub.inspect(next.id).state).toBe("succeeded");
   });
   it("runs a graph that works without a repository in a private repository inside the run's state directory", async () => {
-    const f = await fixture("initial", false, true, false, undefined, undefined, true); f.send(f.grant);
+    const f = await fixture("initial", false, true, false, undefined, undefined, true); await f.send(f.grant);
     const result = await f.done; expect(result.code, result.stderr).toBe(0);
     const stateDir = path.join(f.hubDirectory, "runs", f.submission.runId);
     const state = JSON.parse(await readFile(path.join(stateDir, "state.json"), "utf8"));
@@ -164,7 +175,7 @@ describe("managed CLI fd3 bootstrap", () => {
     await expect(lstat(path.join(f.directory, "graphloom"))).rejects.toMatchObject({ code: "ENOENT" });
   });
   it("retries a failed initial state write of a graph without a repository, keeping its private repository and worktree", async () => {
-    const f = await fixture("initial", false, true, true, undefined, undefined, true); f.send(f.grant);
+    const f = await fixture("initial", false, true, true, undefined, undefined, true); await f.send(f.grant);
     const first = await f.done; expect(first).toMatchObject({ code: 1, stderr: expect.stringContaining("fixture initial state persistence failure") });
     const stateDir = path.join(f.hubDirectory, "runs", f.submission.runId);
     await expect(readFile(path.join(stateDir, "state.json"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -176,39 +187,76 @@ describe("managed CLI fd3 bootstrap", () => {
     await f.hub.tick();
     const next = f.hub.inspect(f.submission.id);
     expect(next).toMatchObject({ automaticResumes: 1, launch: { mode: "initial", generation: 2, automatic: true } });
-    const child = await f.startAgain(); child.send({ ...f.grant, launchId: next.launch!.id, generation: next.generation, automatic: true });
+    const child = await f.startAgain(); await child.send({ ...f.grant, launchId: next.launch!.id, generation: next.generation, automatic: true });
     const second = await child.done; expect(second.code, second.stderr).toBe(0);
     const state = JSON.parse(await readFile(path.join(stateDir, "state.json"), "utf8"));
     expect(state).toMatchObject({ status: "succeeded", worktreePath: worktree, intake: { pinnedHead: PRIVATE_REPOSITORY_COMMIT } });
     expect((await lstat(worktree)).ino).toBe(before.ino);
   });
   it("rejects a mismatched generation without invoking execution", async () => {
-    const f = await fixture(); f.send({ ...f.grant, generation: 2 });
+    const f = await fixture(); await f.send({ ...f.grant, generation: 2 });
     expect(await f.done).toMatchObject({ code: 1, stderr: expect.stringMatching(/does not match/) });
     await expect(readFile(f.marker)).rejects.toMatchObject({ code: "ENOENT" });
   });
   it("refuses a matching wire grant whose durable reservation is withdrawn", async () => {
-    const f = await fixture(); await f.hub.pause(f.submission.id); f.send(f.grant);
+    const f = await fixture(); await f.hub.pause(f.submission.id); await f.send(f.grant);
     expect(await f.done).toMatchObject({ code: 1, stderr: expect.stringMatching(/withdrawn/) });
     await expect(readFile(f.marker)).rejects.toMatchObject({ code: "ENOENT" });
   });
-  it("exits on EOF or SIGTERM before grant without work", async () => {
-    for (const kind of ["eof", "signal"]) {
-      const f = await fixture(); if (kind === "eof") f.control.end(); else f.child.kill("SIGTERM");
-      expect(await f.done).toMatchObject({ code: 1, stderr: expect.stringMatching(/before start grant/) });
-      await expect(readFile(f.marker)).rejects.toMatchObject({ code: "ENOENT" });
-    }
+  it("exits on SIGTERM before grant without work, and a lost channel before grant only waits", async () => {
+    const f = await fixture(); (await f.connect()).close(); await new Promise((resolve) => setTimeout(resolve, 100)); f.child.kill("SIGTERM");
+    expect(await f.done).toMatchObject({ code: 1, stderr: expect.stringMatching(/before its start grant/) });
+    await expect(readFile(f.marker)).rejects.toMatchObject({ code: "ENOENT" });
+    // A hub that connects and goes away before it grants leaves the launch waiting; the next hub grants it.
+    const g = await fixture(); const first = await g.connect(); first.close();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(g.child.exitCode).toBeNull(); await expect(readFile(g.marker)).rejects.toMatchObject({ code: "ENOENT" });
+    await g.send(g.grant); const result = await g.done; expect(result.code, result.stderr).toBe(0);
   });
-  it("refuses duplicate and oversized control grants before work", async () => {
-    for (const oversized of [false, true]) {
-      const f = await fixture();
-      if (oversized) f.control.write("x".repeat(20000)); else f.control.write(`${JSON.stringify(f.grant)}\n${JSON.stringify(f.grant)}\n`);
-      expect((await f.done).code).toBe(1);
-      await expect(readFile(f.marker)).rejects.toMatchObject({ code: "ENOENT" });
-    }
+  it("ignores a duplicate grant, and drops a connection that sends an oversized or unauthenticated frame, without work", async () => {
+    const f = await fixture(); const socket = (await connectToLaunch(f.hubDirectory, f.submission.id)).channel; socket.close();
+    const launch = JSON.parse(await readFile(f.snapshotFile, "utf8")).submissions[f.submission.id].launch;
+    // Oversized frame after a valid hello: that connection is dropped; the launch still waits.
+    const raw = net.createConnection(launch.unit.socket);
+    await new Promise<void>((resolve) => raw.once("connect", resolve));
+    raw.write(`${JSON.stringify({ protocolVersion: CONTROL_PROTOCOL, type: "hello", launchId: launch.id, secret: launch.unit.secret })}\n`);
+    raw.write("x".repeat(20000));
+    raw.resume();
+    await new Promise<void>((resolve) => raw.once("close", () => resolve()));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(f.child.exitCode).toBeNull(); await expect(readFile(f.marker)).rejects.toMatchObject({ code: "ENOENT" });
+    const control = await f.connect();
+    await control.send(f.grant); await control.send(f.grant).catch(() => undefined);
+    const result = await f.done; expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(await readFile(f.marker, "utf8")).grant).toMatchObject({ launchId: f.grant.launchId });
+  });
+  it("refuses a hello with the wrong secret or launch, and gives a second hub connection a status frame", async () => {
+    const f = await fixture();
+    await expect(f.connect({ secret: "0".repeat(64), retry: false })).rejects.toThrow(/refused|secret|ENOENT|ECONNREFUSED/);
+    const first = await f.connect();
+    expect(first.channel.status).toMatchObject({ type: "status", protocolVersion: 2, launchId: f.grant.launchId, granted: false, created: false, settled: false });
+    // A second hub connects while the first is still attached: it is told where the launch stands.
+    const second = await f.connect();
+    expect(second.channel.status).toMatchObject({ type: "status", launchId: f.grant.launchId, granted: false });
+    await first.send(f.grant);
+    const third = await eventuallyValue(async () => { const c = await f.connect({ retry: false }); if (!(c.channel.status as unknown as { granted: boolean }).granted) { c.close(); throw new Error("not granted yet"); } return c; });
+    expect(third.channel.status).toMatchObject({ granted: true });
+    const result = await f.done; expect(result.code, result.stderr).toBe(0);
+  });
+  it("sends created and settled frames to every connected hub, and a grant needs no deadline of the hub's", async () => {
+    const f = await fixture("initial", true);
+    const control = await f.connect();
+    // The bootstrap waits for its grant; one that comes late is still honoured.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(f.child.exitCode).toBeNull();
+    await control.send(f.grant);
+    const created = await control.receive("created"); expect(created).toMatchObject({ runId: f.grant.runId, launchId: f.grant.launchId });
+    await eventually(async () => expect(await readFile(f.active, "utf8")).toBe("active"));
+    f.child.kill("SIGTERM");
+    await f.done;
   });
   it("maps a reconciliation reservation to the reconciliation-only CLI path", async () => {
-    const f = await fixture("reconcile"); f.send(f.grant); const result = await f.done;
+    const f = await fixture("reconcile"); await f.send(f.grant); const result = await f.done;
     expect(result.code, result.stderr).toBe(0);
     expect(JSON.parse(await readFile(f.marker, "utf8")).argv).toEqual(["__hub-reconcile", path.join(f.hubDirectory, "runs", f.submission.runId)]);
   });
@@ -216,23 +264,72 @@ describe("managed CLI fd3 bootstrap", () => {
     const f = await fixture("resume"); const snapshot = JSON.parse(await readFile(f.snapshotFile, "utf8"));
     snapshot.submissions[f.submission.id].launch.automatic = true;
     snapshot.submissions[f.submission.id].launch.command = { id: "unsafe", kind: "resume", acceptedAt: new Date().toISOString(), remedy: { reconciled: true } };
-    await writeFile(f.snapshotFile, JSON.stringify(snapshot)); f.send({ ...f.grant, automatic: true });
+    await writeFile(f.snapshotFile, JSON.stringify(snapshot)); await f.send({ ...f.grant, automatic: true });
     expect(await f.done).toMatchObject({ code: 1, stderr: expect.stringMatching(/operator remedies/) });
     await expect(readFile(f.marker)).rejects.toMatchObject({ code: "ENOENT" });
   });
-  it("preserves a planned interruption when the control channel closes or SIGTERM is delivered", async () => {
-    for (const kind of ["eof", "signal"]) {
-      const f = await fixture("initial", true); f.send(f.grant);
+  it("preserves a planned interruption when SIGTERM is delivered, or when only the durable record carries the stop", async () => {
+    for (const kind of ["signal", "poll"]) {
+      const f = await fixture("initial", true, false, false, undefined, undefined, false, { GRAPHLOOM_LAUNCH_STOP_POLL_MS: "50" }); await f.send(f.grant);
       await eventually(async () => expect(await readFile(f.active, "utf8")).toBe("active"));
+      // No hub is connected when the stop is recorded.
+      f.disconnect();
       await f.hub.close({ graceMs: 0 });
       const stored = JSON.parse(await readFile(f.snapshotFile, "utf8")) as { submissions: Record<string, HubSubmission> };
       const stopId = stored.submissions[f.submission.id]!.launch!.stopCommandId;
-      if (kind === "eof") f.control.end(); else f.child.kill("SIGTERM");
+      expect(stopId).toBeDefined();
+      if (kind === "signal") f.child.kill("SIGTERM");
       const result = await f.done; expect(result.code, result.stderr).toBe(0);
       const state = JSON.parse(await readFile(path.join(f.hubDirectory, "runs", f.submission.runId, "state.json"), "utf8"));
       expect(state.managedContinuation).toMatchObject({ cause: "service-interruption", interruptionCommandId: stopId });
       expect(state.status).toBe("stopped");
     }
+  });
+  it("keeps running when the control channel closes: losing a hub never stops a run", async () => {
+    const f = await fixture("initial", true); await f.send(f.grant);
+    await eventually(async () => expect(await readFile(f.active, "utf8")).toBe("active"));
+    f.disconnect();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(f.child.exitCode).toBeNull(); expect(f.child.signalCode).toBeNull();
+    // The next hub connects and is told the launch is granted and created.
+    const next = await f.connect();
+    expect(next.channel.status).toMatchObject({ granted: true, created: true, settled: false });
+  });
+});
+
+describe("a launch's log bound (docs/design-hub-run-separation.md §3.3)", () => {
+  it("stops appending at 1 MiB, notes the cut once, and a write to a broken pipe never throws", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "graphloom-logbound-")); folders.push(directory);
+    const script = path.join(directory, "log.mjs");
+    await writeFile(script, `import { boundLaunchLogs } from ${JSON.stringify(pathToFileURL(path.join(root, "apps/graphloom/dist/hub-managed.js")).href)};\nboundLaunchLogs();\nconst chunk = 'x'.repeat(64 * 1024) + '\\n';\nfor (let i = 0; i < 24; i++) process.stderr.write(chunk);\nprocess.stderr.write('after the cut\\n');\nprocess.stdout.write('stdout line\\n');\n`);
+    const out = path.join(directory, "out.log"); const err = path.join(directory, "err.log");
+    const { open } = await import("node:fs/promises");
+    const [outFile, errFile] = [await open(out, "a"), await open(err, "a")];
+    const child = spawn(process.execPath, [script], { stdio: ["ignore", outFile.fd, errFile.fd] });
+    const code = await new Promise<number | null>((resolve) => child.once("close", resolve));
+    await outFile.close(); await errFile.close();
+    expect(code).toBe(0);
+    const text = await readFile(err, "utf8");
+    expect(Buffer.byteLength(text)).toBeLessThan(1024 * 1024 + 200);
+    expect(text).toContain(`graphloom: log cut at ${1024 * 1024} bytes`);
+    expect(text.match(/log cut at/g)).toHaveLength(1);
+    expect(text).not.toContain("after the cut");
+    expect(await readFile(out, "utf8")).toBe("stdout line\n");
+    // EPIPE tolerance: the reader of a pipe goes away; the writer neither throws nor exits non-zero.
+    const epipe = path.join(directory, "epipe.mjs");
+    await writeFile(epipe, `import { boundLaunchLogs } from ${JSON.stringify(pathToFileURL(path.join(root, "apps/graphloom/dist/hub-managed.js")).href)};\nboundLaunchLogs();\nawait new Promise(r => setTimeout(r, 300));\nfor (let i = 0; i < 50; i++) { process.stderr.write('line ' + i + '\\n'); await new Promise(r => setTimeout(r, 5)); }\nprocess.stdout.write('survived\\n');\n`);
+    const writer = spawn(process.execPath, [epipe], { stdio: ["ignore", "pipe", "pipe"] });
+    writer.stderr!.destroy();
+    let survived = ""; writer.stdout!.on("data", (chunk: Buffer) => { survived += chunk.toString(); });
+    const writerCode = await new Promise<number | null>((resolve) => writer.once("close", resolve));
+    expect(writerCode).toBe(0); expect(survived).toBe("survived\n");
+  });
+  it("is exported with a configurable bound for fake streams", () => {
+    const written: string[] = [];
+    const stream = { write: (chunk: unknown) => { written.push(Buffer.from(chunk as Buffer).toString()); return true; }, on: () => stream } as unknown as NodeJS.WriteStream;
+    boundLaunchLogs(10, [{ stream, fd: -1 }]);
+    stream.write("123456\n"); stream.write("abcdefgh\n"); stream.write("more\n");
+    expect(written.join("")).toBe("123456\nabc\ngraphloom: log cut at 10 bytes\n");
   });
 });
 
@@ -241,7 +338,7 @@ describe("a managed launch's report of its own end (docs/design-run-hub.md §6.1
   it("reports a refused remedy with its structured cause, and the hub blocks on it with the reason", async () => {
     const reason = 'graph hello declares no approval "not-an-approval"; it declares ruling';
     const f = await fixture("resume", false, false, false, `throw new RequestRefusedError(${JSON.stringify(reason)}, "invalid-remedy");`, approve("cmd-wrong"));
-    f.send(f.grant);
+    await f.send(f.grant);
     const result = await f.done; expect(result.code).toBe(1);
     // The log starts with what the launch runs and ends with how it ended.
     const lines = result.stderr.trim().split("\n");
@@ -257,7 +354,7 @@ describe("a managed launch's report of its own end (docs/design-run-hub.md §6.1
     const f = await fixture("resume", false, false, false, "await context.grant.verify();", approve("cmd-held"));
     // The pause lands as the launch starts (written beside the live hub, which keeps the fixture's command on the launch).
     const stored = JSON.parse(await readFile(f.snapshotFile, "utf8")); stored.submissions[f.submission.id].desiredAction = "hold"; await writeFile(f.snapshotFile, JSON.stringify(stored));
-    f.send(f.grant);
+    await f.send(f.grant);
     const result = await f.done; expect(result).toMatchObject({ code: 1, stderr: expect.stringContaining(`graphloom: run ${f.submission.runId} error: managed launch grant is absent, stale, or withdrawn`) });
     const report = await readLaunchReport(f.hubDirectory, f.submission.id, { id: f.grant.launchId, generation: 1 });
     expect(report).toMatchObject({ outcome: "error", error: "managed launch grant is absent, stale, or withdrawn", command: { id: "cmd-held", applied: false } });

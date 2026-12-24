@@ -378,9 +378,27 @@ export interface HubResumeOutcome {
   reason?: string;
   at: string;
 }
+/**
+ * The systemd user unit a launch runs in (docs/design-hub-run-separation.md §3.1, §3.5): the hub writes the name, socket and
+ * secret into the launch record before it starts the unit, and the unit's `InvocationID` once it has. A unit is the same
+ * launch only when the boot ID of `identity` and the `InvocationID` both match.
+ */
+export interface HubLaunchUnit {
+  /** `graphloom-launch-<hub id 8>-<launch id>`. */
+  name: string;
+  /** The launch's control socket, `<hub dir>/launches/<launch id>/control.sock`. */
+  socket: string;
+  /** The per-launch secret a hub's hello must carry; the record is mode 0600. */
+  secret: string;
+  /** Read after `systemd-run`, before the grant: absent means the unit was never confirmed started. */
+  invocationId?: string;
+  /** The unit's cgroup directory, as systemd reported it. */
+  cgroup?: string;
+}
 export interface HubLaunch {
   id: string;
   generation: number;
+  unit?: HubLaunchUnit;
   mode: "initial" | "resume" | "reconcile";
   phase: "reserved" | "prepared" | "granted";
   reservedAt: string;
@@ -591,8 +609,8 @@ export interface HubHealth extends HubStatus {
   environment?: HubEnvironmentSummary;
   /** The service's and each launch's memory limits and use (docs/design-run-hub.md §9.1). */
   memory?: HubMemorySummary;
-  /** A requested restart when idle (docs/design-run-hub.md §9.2): when, why, and which version is installed now. */
-  restart?: { requestedAt: string; reason: string };
+  /** Set while `hub drain` is interrupting the launches (docs/design-hub-run-separation.md §3.4). */
+  draining?: boolean;
   /** The hub's loops (docs/design-loop.md section 6.1): how many, in which mode, and the earliest next scheduled tick. */
   loops?: HubLoopsSummary;
 }

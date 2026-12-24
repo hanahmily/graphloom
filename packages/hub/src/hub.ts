@@ -3,12 +3,13 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { HUB_OBSERVATION_BYTES, HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT, STOP_OUTCOME, hubStopBlocker } from "@graphloom/sdk";
 import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubLaunchWatchdog, HubWatchdogConfig, HubContinuation, HubKeyLookup, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubStatus, HubSubjectHolder, HubSubmission, RunOutcome } from "@graphloom/sdk";
 import { acquireHubLock } from "./lock.js";
 import { formatBytes, latestLaunchMemoryRecord, launchMemoryEnd, launchMemoryRecord, validLaunchMemory, type HubLaunchMemory } from "./memory.js";
 import { HubArchiveIndex } from "./archive.js";
+import { newLaunchUnit } from "./unit.js";
 import { assertCapacity, durableWrite, HubStore, RECORD_LIMIT, syncDirectory, validateConfig } from "./store.js";
 import type { HubSnapshot } from "./store.js";
 import { HUB_SUBJECT_MAX_BYTES, HubSubjectHeldError, validSubject, type HubDriver, type HubSubmitRequest, type OpenHubOptions } from "./types.js";
@@ -71,6 +72,9 @@ export async function openHub(options: OpenHubOptions): Promise<Hub> {
     }
     await options.driver.probe({ lockPid: lock.pid });
     if (lockLost) throw new Error("kernel hub lock lost during startup");
+    // §3.5: units this hub started with no record, or whose record never reached a grant, are stopped before anything is admitted.
+    await options.driver.reconcile?.(snapshot.hubId, Object.values(snapshot.submissions).filter((s) => s.launch !== undefined).map((s) => ({ launch: copy(s.launch!), submission: copy(s) })));
+    await rm(path.join(path.resolve(options.directory), "shutdown.json"), { force: true });
     const archiveIndex = await HubArchiveIndex.open(path.resolve(options.directory), snapshot.hubId, options.archiveIndexBounds);
     const hub = new Hub(store, snapshot, options, release, archiveIndex);
     handleLoss = () => hub.lockLost();
@@ -109,10 +113,10 @@ export class Hub {
     for (const submission of Object.values(snapshot.submissions)) this.rememberDeadline(submission);
   }
   lockLost(): void {
-    this.fault = "kernel hub lock lost; execution stopped and admission disabled";
+    // The launches are separate units that outlive the hub: the hub that holds the lock re-attaches to them (design-hub-run-separation §4).
+    this.fault = "kernel hub lock lost; admission disabled and the launches left running for the hub that holds the lock";
     this.closing = true;
     if (this.timer) clearInterval(this.timer);
-    for (const s of Object.values(this.snapshot.submissions)) if (s.launch) void this.driver.kill(copy(s.launch), copy(s)).catch(() => undefined);
     void this.driver.close?.();
   }
   private enqueue<T>(fn: () => Promise<T>): Promise<T> {
@@ -848,9 +852,10 @@ export class Hub {
       // The controller still reconciles existing effects before applying that remedy.
       const mode = incompleteInitialization(s) ? "initial" : s.reconciliationPending ? s.pendingCommand?.kind === "resume" ? "resume" : "reconcile" : s.observation ? "resume" : "initial";
       s.generation++;
+      const launchId = `l-${randomUUID()}`;
       const priorBlocker = s.observation?.status !== "succeeded" ? s.observation?.blocker : undefined;
       s.launch = {
-        id: `l-${randomUUID()}`, generation: s.generation, mode,
+        id: launchId, unit: newLaunchUnit(this.options.directory, s.hubId, launchId), generation: s.generation, mode,
         phase: "reserved", reservedAt: this.stamp(), automatic,
         ...(s.observation !== undefined ? { priorStateRevision: s.observation.stateRevision } : {}),
         ...(s.pendingCommand ? { command: s.pendingCommand } : {}),
@@ -865,9 +870,9 @@ export class Hub {
     this.deadlines.delete(id);
     try {
       let s = this.get(id);
-      const identity = await this.driver.prepare(copy(s.launch!), copy(s));
+      const { unit: started, ...identity } = await this.driver.prepare(copy(s.launch!), copy(s));
       if (!identity.bootId || !Number.isSafeInteger(identity.pid) || identity.pid < 1 || !/^\d+$/.test(identity.startTime)) throw new Error("driver returned invalid Linux process identity");
-      await this.commit((next) => { const launch = next.submissions[id]!.launch!; launch.identity = identity; launch.phase = "prepared"; });
+      await this.commit((next) => { const launch = next.submissions[id]!.launch!; launch.identity = identity; launch.phase = "prepared"; if (started !== undefined && launch.unit !== undefined) { launch.unit.invocationId = started.invocationId; if (started.cgroup !== undefined) launch.unit.cgroup = started.cgroup; } });
       await this.commit((next) => { const launch = next.submissions[id]!.launch!; launch.phase = "granted"; launch.grantedAt = this.stamp(); });
       s = this.get(id);
       await this.driver.grant(copy(s.launch!), copy(s));
@@ -883,33 +888,48 @@ export class Hub {
       });
     }
   }
-  async close(options: { graceMs?: number } = {}): Promise<void> {
+  /**
+   * Closes the hub. By default (`detach` false) every launch is asked to yield (`service-interruption`) and drained, then
+   * killed past the grace: today's service-interruption stop, which `graphloom hub drain` asks for. With `detach` the hub only
+   * stops its timers and releases its lock: launches are separate units that keep running, and the next hub re-attaches
+   * (docs/design-hub-run-separation.md §3.4).
+   */
+  async close(options: { graceMs?: number; detach?: boolean } = {}): Promise<void> {
     if (this.closed) return;
     if (this.timer) clearInterval(this.timer);
     this.closing = true;
     try {
-      await this.enqueue(async () => {
-        for (const item of Object.values(this.snapshot.submissions)) {
-          if (!item.launch || item.launch.stopReason) continue;
-          const commandId = randomUUID();
-          await this.commit((next) => {
-            const s = next.submissions[item.id]!;
-            s.launch!.stopReason = "service-interruption"; s.launch!.stopCommandId = commandId; s.launch!.stopRequestedAt = this.stamp(); s.state = "stopping";
-          });
-          await this.signalStop(item.id);
-        }
-      });
-      const until = performance.now() + (options.graceMs ?? this.snapshot.config.shutdownGraceMs);
-      while (this.occupied() && performance.now() < until && !this.fault) { await this.tick(); await new Promise((resolve) => setTimeout(resolve, Math.min(100, Math.max(0, until - performance.now())))); }
-      for (const s of Object.values(this.snapshot.submissions)) if (s.launch) {
-        try { await this.driver.kill(copy(s.launch), copy(s)); } catch { /* Reservation persists for restart reconciliation. */ }
+      if (options.detach) {
+        // Let a write in progress finish, then leave every launch exactly as it is.
+        await this.serial.catch(() => undefined);
+        await durableWrite(path.join(path.resolve(this.options.directory), "shutdown.json"), JSON.stringify({ at: this.stamp(), reason: "hub stopped; launches left running" })).catch(() => undefined);
+        return;
       }
-      if (!this.fault) await this.tick();
+      await this.drainLaunches(options.graceMs);
     } finally {
       await this.driver.close?.();
       this.closed = true;
       await this.release();
     }
+  }
+  private async drainLaunches(graceMs?: number): Promise<void> {
+    await this.enqueue(async () => {
+      for (const item of Object.values(this.snapshot.submissions)) {
+        if (!item.launch || item.launch.stopReason) continue;
+        const commandId = randomUUID();
+        await this.commit((next) => {
+          const s = next.submissions[item.id]!;
+          s.launch!.stopReason = "service-interruption"; s.launch!.stopCommandId = commandId; s.launch!.stopRequestedAt = this.stamp(); s.state = "stopping";
+        });
+        await this.signalStop(item.id);
+      }
+    });
+    const until = performance.now() + (graceMs ?? this.snapshot.config.shutdownGraceMs);
+    while (this.occupied() && performance.now() < until && !this.fault) { await this.tick(); await new Promise((resolve) => setTimeout(resolve, Math.min(100, Math.max(0, until - performance.now())))); }
+    for (const s of Object.values(this.snapshot.submissions)) if (s.launch) {
+      try { await this.driver.kill(copy(s.launch), copy(s)); } catch { /* Reservation persists for restart reconciliation. */ }
+    }
+    if (!this.fault) await this.tick();
   }
 }
 

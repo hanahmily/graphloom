@@ -4,8 +4,9 @@
 /**
  * The hub across upgrades (docs/design-run-hub.md §9.2) and the submit
  * preflight (§3.3): the version-independent launcher in the unit, the one-time
- * migration of a pinned unit, the restart after an upgrade (idle, busy,
- * systemd unreachable), the restart when idle the hub honours, the refused
+ * migration of a pinned unit, the restart after an upgrade (at once, idle or busy:
+ * running runs are units of their own; systemd unreachable), a hub stop that leaves
+ * the launches running and `hub drain` that interrupts them, the refused
  * newer state format, and the preflight's rules. Every systemctl is a stub and
  * every hub a test hub or a stub socket in a temporary directory: never the
  * operator's service, socket or install.
@@ -45,8 +46,8 @@ async function invoke(args: string[]) {
   } finally { log.mockRestore(); error.mockRestore(); }
 }
 
-/** A stub hub on a Unix socket: health with a version and running launches, the restart request, the doctor. */
-async function stubHub(socket: string, state: { version: string; occupied: number; restart?: 202 | 404; doctorFails?: boolean; upgradedWhen?: () => boolean; upgradedTo?: string; upgraded?: boolean }) {
+/** A stub hub on a Unix socket: health with a version and running launches, the doctor. It answers no restart request: there is none. */
+async function stubHub(socket: string, state: { version: string; occupied: number; doctorFails?: boolean; upgradedWhen?: () => boolean; upgradedTo?: string; upgraded?: boolean }) {
   const calls: string[] = [];
   const server: Server = createServer((request, response) => {
     calls.push(`${request.method} ${request.url}`);
@@ -54,13 +55,7 @@ async function stubHub(socket: string, state: { version: string; occupied: numbe
     request.on("end", () => {
       const reply = (status: number, value: unknown) => { response.writeHead(status, { "content-type": "application/json" }); response.end(JSON.stringify(value)); };
       const version = state.upgraded === true || state.upgradedWhen?.() === true ? state.upgradedTo! : state.version;
-      if (request.url === "/v1/health") return reply(200, { hubId: "h-stub", maxConcurrentRuns: 2, occupiedSlots: version === state.version ? state.occupied : 0, submissions: [], version } satisfies HubHealth);
-      if (request.url === "/v1/restart") {
-        if (state.restart === 404) return reply(404, { error: "unknown hub endpoint" });
-        // Idle: the hub exits 75 and its unit starts the new version.
-        if (state.occupied === 0) state.upgraded = true;
-        return reply(202, { restart: { requestedAt: "now", reason: "test" }, occupiedSlots: state.occupied });
-      }
+      if (request.url === "/v1/health") return reply(200, { hubId: "h-stub", maxConcurrentRuns: 2, occupiedSlots: state.occupied, submissions: [], version } satisfies HubHealth);
       if (request.url === "/v1/doctor") {
         const checks: DoctorCheck[] = [{ section: "host", name: "git", status: "pass", detail: "git" }, ...(state.doctorFails ? [{ section: "task" as const, name: "environment go", status: "fail" as const, detail: "go version: not found", fix: "put go on the service's PATH" }] : [])];
         return reply(200, { exitCode: state.doctorFails ? 1 : 0, report: { ok: !state.doctorFails, checks, available: [], viable: { defaultHarness: [], enable: [], supervisors: [] } } });
@@ -94,28 +89,33 @@ const pinnedUnit = (version: string) => (home: string, config: string) =>
   `[Unit]\nDescription=GraphLoom run hub\n\n[Service]\nType=exec\nExecStart="${home}/versions/${version}/node/bin/node" "${home}/versions/${version}/apps/graphloom/dist/main.js" hub serve --config "${config}"\nRestart=on-failure\nRestartSec=5\nDelegate=yes\nKillMode=mixed\nTimeoutStopSec=90\nUMask=0077\nNice=5\n\n[Install]\nWantedBy=default.target\n`;
 
 /** A systemctl stand-in: answers `show` from the unit file (as loaded after daemon-reload), logs every call. */
-function fakeSystemctl(unitFile: string, options: { reachable?: boolean; active?: string; onRestart?: () => void } = {}) {
+function fakeSystemctl(unitFile: string, options: { reachable?: boolean; active?: string; onRestart?: () => void; restartFails?: boolean } = {}) {
   const calls: string[] = [];
   let loaded = readFileSync(unitFile, "utf8");
   const systemctl = async (args: string[]): Promise<SystemctlResult> => {
     calls.push(args.join(" "));
     if (options.reachable === false) return { code: 1, stdout: "", stderr: "Failed to connect to bus: No medium found" };
-    if (args[0] === "show") return { code: 0, stdout: `ActiveState=${options.active ?? "active"}\nRestartForceExitStatus=${/^RestartForceExitStatus=(.*)$/m.exec(loaded)?.[1] ?? ""}\n`, stderr: "" };
+    if (args[0] === "show") return { code: 0, stdout: `ActiveState=${options.active ?? "active"}\n`, stderr: "" };
     if (args[0] === "daemon-reload") { loaded = readFileSync(unitFile, "utf8"); return { code: 0, stdout: "", stderr: "" }; }
-    if (args[0] === "restart") { options.onRestart?.(); return { code: 0, stdout: "", stderr: "" }; }
+    if (args[0] === "restart") { if (options.restartFails) return { code: 1, stdout: "", stderr: "Failed to restart graphloom-hub.service" }; options.onRestart?.(); return { code: 0, stdout: "", stderr: "" }; }
     return { code: 1, stdout: "", stderr: `unsupported ${args.join(" ")}` };
   };
   return { calls, systemctl };
 }
 
 describe("the hub unit's launcher (§9.2)", () => {
-  it("starts an installed hub through <home>/current/bin/graphloom, a clone through its own Node, and keeps the restart exit statuses", () => {
+  it("starts an installed hub through <home>/current/bin/graphloom, a clone through its own Node, and keeps no idle-restart exit status", () => {
     const self: SelfInstall = { record: { version: "0.3.0", root: "/h/share/graphloom/versions/0.3.0" }, home: "/h/share/graphloom" };
     const unit = hubServiceUnit("/h/.config/graphloom/hub.json", hubExecStart("/h/.config/graphloom/hub.json", self));
     expect(unit).toContain("ExecStart=/h/share/graphloom/current/bin/graphloom hub serve --config /h/.config/graphloom/hub.json\n");
     expect(unit).not.toContain("versions/0.3.0");
-    for (const line of ["SuccessExitStatus=75", "RestartForceExitStatus=75", "RestartPreventExitStatus=78", "Restart=on-failure", "Delegate=yes"]) expect(unit).toContain(`${line}\n`);
-    expect(inspectUnit(unit, self.home!)).toMatchObject({ kind: "launcher", args: ["hub", "serve", "--config", "/h/.config/graphloom/hub.json"], restartsOnIdleExit: true });
+    for (const line of ["RestartPreventExitStatus=78", "Restart=on-failure", "Delegate=yes", "TimeoutStopSec=15"]) expect(unit).toContain(`${line}\n`);
+    // A hub stop leaves the runs running (each launch is a unit of its own): no 75 restart-when-idle statuses, and no 90 s stop.
+    expect(unit).not.toMatch(/\b75\b/);
+    expect(unit).not.toContain("RestartForceExitStatus");
+    expect(unit).not.toContain("SuccessExitStatus");
+    expect(unit).not.toContain("TimeoutStopSec=90");
+    expect(inspectUnit(unit, self.home!)).toMatchObject({ kind: "launcher", args: ["hub", "serve", "--config", "/h/.config/graphloom/hub.json"] });
     const clone = hubExecStart("/c.json", { record: { version: "0.3.0-dev", root: repoRoot } });
     expect(clone[0]).toBe(process.execPath);
     expect(clone[1]).toBe(path.join(repoRoot, "apps", "graphloom", "dist", "main.js"));
@@ -124,12 +124,14 @@ describe("the hub unit's launcher (§9.2)", () => {
   it("migrates a pinned ExecStart once, keeping its arguments and every other line, and leaves another unit alone", () => {
     const home = "/h/share/graphloom";
     const pinned = pinnedUnit("0.2.5")(home, "/h/cfg with space%.json");
-    expect(inspectUnit(pinned, home)).toMatchObject({ kind: "pinned", pinned: "0.2.5", restartsOnIdleExit: false, args: ["hub", "serve", "--config", "/h/cfg with space%.json"] });
+    expect(inspectUnit(pinned, home)).toMatchObject({ kind: "pinned", pinned: "0.2.5", args: ["hub", "serve", "--config", "/h/cfg with space%.json"] });
     const migrated = migrateUnit(pinned, home);
     expect(migrated).toContain(`ExecStart=${hubLauncher(home)} hub serve --config "/h/cfg with space%%.json"\n`);
     expect(migrated).toContain("Nice=5\n");
-    expect(migrated.indexOf("RestartForceExitStatus=75")).toBeGreaterThan(migrated.indexOf("RestartSec=5"));
-    expect(inspectUnit(migrated, home)).toMatchObject({ kind: "launcher", restartsOnIdleExit: true, args: ["hub", "serve", "--config", "/h/cfg with space%.json"] });
+    // The operator's own lines stay as they were; no restart exit status is added.
+    expect(migrated).toContain("TimeoutStopSec=90\n");
+    expect(migrated).not.toMatch(/\b75\b/);
+    expect(inspectUnit(migrated, home)).toMatchObject({ kind: "launcher", args: ["hub", "serve", "--config", "/h/cfg with space%.json"] });
     expect(migrateUnit(migrated, home)).toBe(migrated);
     const other = pinned.replace(`"${home}/versions/0.2.5/node/bin/node" "${home}/versions/0.2.5/apps/graphloom/dist/main.js"`, "/opt/clone/node /opt/clone/main.js");
     expect(inspectUnit(other, home).kind).toBe("other");
@@ -137,24 +139,23 @@ describe("the hub unit's launcher (§9.2)", () => {
   });
 });
 
-describe("hub service --refresh after an upgrade (§9.2)", () => {
+describe("hub service --refresh after an upgrade (§9.2, run separation §3.8)", () => {
   it("migrates a pinned unit, reloads systemd, restarts an idle hub at once, and reports the new version's doctor; the drop-ins are untouched", async () => {
     const socket = path.join(await temp("gl-hubsock-"), "hub.sock");
     const h = await installHome(pinnedUnit("0.2.5"), socket);
     let restarted = false;
-    // A hub older than the restart request: systemd restarts it.
-    const hub = await stubHub(socket, { version: "0.2.5", occupied: 0, restart: 404, doctorFails: true, upgradedWhen: () => restarted, upgradedTo: "0.3.0" });
+    const hub = await stubHub(socket, { version: "0.2.5", occupied: 0, doctorFails: true, upgradedWhen: () => restarted, upgradedTo: "0.3.0" });
     const dropIn = await readFile(h.dropIn, "utf8");
     const { calls, systemctl } = fakeSystemctl(h.unitFile, { onRestart: () => { restarted = true; } });
     const notes: string[] = [];
     const result = await refreshHubService({ env: h.env, self: h.self, systemctl, note: (line) => notes.push(line), readyTimeoutMs: 5_000 });
     expect(result).toEqual({ unit: "migrated", restart: "now", doctor: "fail" });
-    expect(inspectUnit(await readFile(h.unitFile, "utf8"), h.home)).toMatchObject({ kind: "launcher", restartsOnIdleExit: true });
-    expect(calls).toEqual(["show --property=ActiveState --property=RestartForceExitStatus graphloom-hub.service", "daemon-reload", "show --property=RestartForceExitStatus graphloom-hub.service", "restart graphloom-hub.service"]);
-    expect(hub.calls).toContain("POST /v1/restart");
+    expect(inspectUnit(await readFile(h.unitFile, "utf8"), h.home)).toMatchObject({ kind: "launcher" });
+    expect(calls).toEqual(["show --property=ActiveState graphloom-hub.service", "daemon-reload", "restart graphloom-hub.service"]);
+    expect(hub.calls.filter((call) => call.includes("restart"))).toEqual([]);
     const text = notes.join("\n");
     expect(text).toContain("ExecStart pinned to GraphLoom 0.2.5 now runs the launcher");
-    expect(text).toContain("restarted (it was idle): GraphLoom 0.2.5 -> 0.3.0");
+    expect(text).toContain("restarted: GraphLoom 0.2.5 -> 0.3.0");
     expect(text).toMatch(/hub doctor \(GraphLoom 0\.3\.0, the hub's environment\): 1 failed: environment go \(fix: put go on the service's PATH\)/);
     // No environment is captured again: the drop-in is the operator's, and no new one appears.
     expect(await readFile(h.dropIn, "utf8")).toBe(dropIn);
@@ -164,48 +165,56 @@ describe("hub service --refresh after an upgrade (§9.2)", () => {
     expect(again).toEqual({ unit: "current", restart: "already", doctor: "fail" });
   });
 
-  it("asks an idle hub that can to restart itself (holding admissions first), and honours the unit's --socket", async () => {
+  it("restarts with systemctl and honours the unit's --socket", async () => {
     const dir = await temp("gl-hubsock-");
     const socket = path.join(dir, "own.sock");
     const h = await installHome((home, config) => pinnedUnit("0.2.5")(home, config).replace(`--config "${config}"`, `--config "${config}" --socket ${socket}`), path.join(dir, "config.sock"));
-    const hub = await stubHub(socket, { version: "0.2.5", occupied: 0, upgradedTo: "0.3.0" });
-    const { calls, systemctl } = fakeSystemctl(h.unitFile);
-    const notes: string[] = [];
-    expect(await refreshHubService({ env: h.env, self: h.self, systemctl, note: (line) => notes.push(line), readyTimeoutMs: 5_000 })).toEqual({ unit: "migrated", restart: "now", doctor: "pass" });
-    expect(calls).not.toContain("restart graphloom-hub.service");
-    expect(hub.calls).toContain("POST /v1/restart");
-    expect(notes.join("\n")).toContain("restarting on GraphLoom 0.3.0 now (it was idle; it was running 0.2.5)");
+    let restarted = false;
+    const hub = await stubHub(socket, { version: "0.2.5", occupied: 0, upgradedWhen: () => restarted, upgradedTo: "0.3.0" });
+    const { calls, systemctl } = fakeSystemctl(h.unitFile, { onRestart: () => { restarted = true; } });
+    expect(await refreshHubService({ env: h.env, self: h.self, systemctl, note: () => undefined, readyTimeoutMs: 5_000 })).toEqual({ unit: "migrated", restart: "now", doctor: "pass" });
+    expect(calls).toContain("restart graphloom-hub.service");
+    expect(hub.calls).toContain("GET /v1/health");
     expect(inspectUnit(await readFile(h.unitFile, "utf8"), h.home).args).toContain(socket);
   });
 
   it("reloads systemd on every refresh, so a retry after an interrupted reload still applies the migrated unit", async () => {
     const socket = path.join(await temp("gl-hubsock-"), "hub.sock");
     const h = await installHome(pinnedUnit("0.2.5"), socket);
-    await stubHub(socket, { version: "0.2.5", occupied: 1 });
+    let restarted = false;
+    await stubHub(socket, { version: "0.2.5", occupied: 1, upgradedWhen: () => restarted, upgradedTo: "0.3.0" });
     const failing = fakeSystemctl(h.unitFile);
     const broken = async (args: string[]) => args[0] === "daemon-reload" ? { code: 1, stdout: "", stderr: "Failed to reload daemon" } : failing.systemctl(args);
     expect(await refreshHubService({ env: h.env, self: h.self, systemctl: broken, note: () => undefined })).toMatchObject({ unit: "migrated", restart: "manual" });
-    const retry = fakeSystemctl(h.unitFile);
-    expect(await refreshHubService({ env: h.env, self: h.self, systemctl: retry.systemctl, note: () => undefined })).toEqual({ unit: "current", restart: "when-idle", doctor: "pending" });
+    expect(failing.calls).not.toContain("restart graphloom-hub.service");
+    const retry = fakeSystemctl(h.unitFile, { onRestart: () => { restarted = true; } });
+    expect(await refreshHubService({ env: h.env, self: h.self, systemctl: retry.systemctl, note: () => undefined, readyTimeoutMs: 5_000 })).toEqual({ unit: "current", restart: "now", doctor: "pass" });
     expect(retry.calls).toContain("daemon-reload");
   });
 
-  it("asks a busy hub to restart when idle, and prints the command when the hub cannot take the request", async () => {
+  it("restarts a busy hub at once: no waiting for idle, no restart request to the hub, the running launches kept", async () => {
     const socket = path.join(await temp("gl-hubsock-"), "hub.sock");
     const h = await installHome(pinnedUnit("0.2.5"), socket);
-    const hub = await stubHub(socket, { version: "0.2.5", occupied: 2 });
-    const { calls, systemctl } = fakeSystemctl(h.unitFile);
+    let restarted = false;
+    const hub = await stubHub(socket, { version: "0.2.5", occupied: 2, upgradedWhen: () => restarted, upgradedTo: "0.3.0" });
+    const { calls, systemctl } = fakeSystemctl(h.unitFile, { onRestart: () => { restarted = true; } });
     const notes: string[] = [];
-    expect(await refreshHubService({ env: h.env, self: h.self, systemctl, note: (line) => notes.push(line) })).toEqual({ unit: "migrated", restart: "when-idle", doctor: "pending" });
-    expect(hub.calls).toContain("POST /v1/restart");
-    expect(calls).not.toContain("restart graphloom-hub.service");
-    expect(notes.join("\n")).toContain("2 launches running on GraphLoom 0.2.5: the hub restarts on 0.3.0 once they finish, and starts no new launch until then");
+    expect(await refreshHubService({ env: h.env, self: h.self, systemctl, note: (line) => notes.push(line), readyTimeoutMs: 5_000 })).toEqual({ unit: "migrated", restart: "now", doctor: "pass" });
+    expect(calls).toContain("restart graphloom-hub.service");
+    expect(hub.calls).not.toContain("POST /v1/restart");
+    const text = notes.join("\n");
+    expect(text).toContain("restarted: GraphLoom 0.2.5 -> 0.3.0 (2 launches kept running; the new hub re-attaches)");
+    expect(text).not.toMatch(/once they finish|when-idle|when the hub is idle/);
+  });
 
-    await hub.close();
-    await stubHub(socket, { version: "0.2.5", occupied: 1, restart: 404 });
-    const older: string[] = [];
-    expect(await refreshHubService({ env: h.env, self: h.self, systemctl, note: (line) => older.push(line) })).toMatchObject({ unit: "current", restart: "manual" });
-    expect(older.join("\n")).toMatch(/1 launch running; the hub \(GraphLoom 0\.2\.5\) does not take a restart request; when the hub is idle, run: systemctl --user daemon-reload && systemctl --user restart graphloom-hub\.service/);
+  it("prints the command when systemctl restart fails", async () => {
+    const socket = path.join(await temp("gl-hubsock-"), "hub.sock");
+    const h = await installHome(pinnedUnit("0.2.5"), socket);
+    await stubHub(socket, { version: "0.2.5", occupied: 1 });
+    const { systemctl } = fakeSystemctl(h.unitFile, { restartFails: true });
+    const notes: string[] = [];
+    expect(await refreshHubService({ env: h.env, self: h.self, systemctl, note: (line) => notes.push(line) })).toMatchObject({ restart: "manual" });
+    expect(notes.join("\n")).toContain("systemctl --user restart graphloom-hub.service failed (Failed to restart graphloom-hub.service); run: systemctl --user daemon-reload && systemctl --user restart graphloom-hub.service (running runs keep running");
   });
 
   it("never restarts when systemd's user manager is unreachable: it migrates the unit and prints the commands", async () => {
@@ -215,10 +224,10 @@ describe("hub service --refresh after an upgrade (§9.2)", () => {
     const { calls, systemctl } = fakeSystemctl(h.unitFile, { reachable: false });
     const notes: string[] = [];
     expect(await refreshHubService({ env: h.env, self: h.self, systemctl, note: (line) => notes.push(line) })).toEqual({ unit: "migrated", restart: "manual", doctor: "pending" });
-    expect(calls).toEqual(["show --property=ActiveState --property=RestartForceExitStatus graphloom-hub.service"]);
+    expect(calls).toEqual(["show --property=ActiveState graphloom-hub.service"]);
     expect(hub.calls).toEqual([]);
 
-    expect(notes.join("\n")).toContain("systemd's user manager is not reachable (Failed to connect to bus: No medium found); when the hub is idle, run: systemctl --user daemon-reload && systemctl --user restart graphloom-hub.service");
+    expect(notes.join("\n")).toContain("systemd's user manager is not reachable (Failed to connect to bus: No medium found); run: systemctl --user daemon-reload && systemctl --user restart graphloom-hub.service");
   });
 
   it("leaves a unit it did not write alone, and does nothing without a unit or with a stopped service", async () => {
@@ -234,7 +243,7 @@ describe("hub service --refresh after an upgrade (§9.2)", () => {
     await writeFile(h.unitFile, hubServiceUnit(h.config, hubExecStart(h.config, h.self)));
     const stopped = fakeSystemctl(h.unitFile, { active: "inactive" });
     expect(await refreshHubService({ env: h.env, self: h.self, systemctl: stopped.systemctl, note: () => undefined })).toEqual({ unit: "current", restart: "not-running" });
-    expect(stopped.calls).toHaveLength(3);
+    expect(stopped.calls).toHaveLength(2);
     expect(stopped.calls).not.toContain("restart graphloom-hub.service");
   });
 
@@ -245,36 +254,66 @@ describe("hub service --refresh after an upgrade (§9.2)", () => {
   });
 });
 
-describe("a restart when idle, honoured by the hub (§9.2)", () => {
-  it("holds new launches, lets the running one finish, then restarts once; a hub that cannot restart itself refuses", async () => {
-    let restarts = 0;
-    const { socket, service, driver } = await socketEnvironment(cleanups, 2, undefined, undefined, undefined, undefined, { onIdleRestart: () => { restarts++; } });
+describe("a hub stop leaves the runs running, and hub drain stops them on purpose (run separation §3.4)", () => {
+  const stored = async (directory: string, id: string) => (JSON.parse(await readFile(path.join(directory, "scheduler.json"), "utf8")) as { submissions: Record<string, HubSubmission> }).submissions[id]!;
+
+  it("a plain close (hub serve's SIGTERM) leaves launches running and asks none to yield; close({ drain: true }) interrupts them", async () => {
+    const a = await socketEnvironment(cleanups, 2);
+    const first = await hubRequest<HubSubmission>("POST", "/v1/submissions", { taskPath: "/tasks/a.yaml" }, a.socket);
+    await a.service.hub.tick();
+    const launch = a.service.hub.inspect(first.id).launch!;
+    expect(launch).toBeDefined();
+    await a.service.close();
+    expect(a.driver.executions.get(launch.id)).toMatchObject({ execution: "live" });
+    const left = await stored(a.directory, first.id);
+    expect(left.launch).toMatchObject({ id: launch.id });
+    expect(left.launch?.stopReason).toBeUndefined();
+    expect(left.desiredAction).toBe("execute");
+
+    const b = await socketEnvironment(cleanups, 2);
+    const second = await hubRequest<HubSubmission>("POST", "/v1/submissions", { taskPath: "/tasks/b.yaml" }, b.socket);
+    await b.service.hub.tick();
+    const running = b.service.hub.inspect(second.id).launch!;
+    const stops: unknown[] = [];
+    const stop = b.driver.stop.bind(b.driver);
+    b.driver.stop = async (launch, ...rest: unknown[]) => { if (rest[1] !== undefined) stops.push([launch.id, rest[1]]); await stop(launch); };
+    await b.service.close({ drain: true, graceMs: 0 });
+    expect(b.driver.executions.get(running.id)).toMatchObject({ execution: "drained" });
+    expect(stops).toEqual([[running.id, "service-interruption"]]);
+  });
+
+  it("hub drain interrupts every launch with service-interruption, then calls onDrained once; the hub takes no more work", async () => {
+    let drained = 0;
+    const { socket, service, driver } = await socketEnvironment(cleanups, 2, undefined, undefined, undefined, undefined, { onDrained: () => { drained++; } });
     const a = await hubRequest<HubSubmission>("POST", "/v1/submissions", { taskPath: "/tasks/a.yaml" }, socket);
-    await service.hub.tick();
-    expect(service.hub.inspect(a.id).state).toBe("running");
-    const reply = await hubRequest<{ occupiedSlots: number; now?: boolean }>("POST", "/v1/restart", { when: "idle", reason: "GraphLoom 0.3.0 is installed" }, socket);
-    expect(reply).toMatchObject({ occupiedSlots: 1 });
-    expect(reply.now).toBeUndefined();
     const b = await hubRequest<HubSubmission>("POST", "/v1/submissions", { taskPath: "/tasks/b.yaml" }, socket);
     await service.hub.tick();
-    expect(service.hub.inspect(b.id)).toMatchObject({ state: "queued" });
-    const health = await hubRequest<HubHealth>("GET", "/v1/health", undefined, socket);
-    expect(health).toMatchObject({ restart: { reason: "GraphLoom 0.3.0 is installed" }, launchesHeld: "restart when idle: GraphLoom 0.3.0 is installed" });
-    const status = await invoke(["status", "--socket", socket]);
-    expect(status.out).toContain("Restart pending since");
-    expect(status.out).toContain("no new launch starts; the service restarts once the 1 running launch finishes");
-    expect(restarts).toBe(0);
-    driver.complete(service.hub.inspect(a.id));
-    await service.hub.tick();
-    for (let i = 0; i < 40 && restarts === 0; i++) await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(restarts).toBe(1);
-    expect(service.hub.inspect(b.id).launch).toBeUndefined();
-    await hubRequest("POST", "/v1/restart", { when: "idle" }, socket);
-    expect(restarts).toBe(1);
+    const launches = [a, b].map((submission) => service.hub.inspect(submission.id).launch!.id);
+    const stops: unknown[] = [];
+    const stop = driver.stop.bind(driver);
+    driver.stop = async (launch, ...rest: unknown[]) => { if (rest[1] !== undefined) stops.push([launch.id, rest[1]]); await stop(launch); };
+    expect(drained).toBe(0);
+    const result = await hubRequest<{ interrupted: number; remaining: number }>("POST", "/v1/drain", { timeoutMs: 0 }, socket);
+    expect(result.interrupted).toBe(2);
+    for (const id of launches) expect(driver.executions.get(id)).toMatchObject({ execution: "drained" });
+    expect(stops.sort()).toEqual(launches.map((id) => [id, "service-interruption"]).sort());
+    for (let i = 0; i < 50 && drained === 0; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(drained).toBe(1);
+    await expect(hubRequest("POST", "/v1/submissions", { taskPath: "/tasks/c.yaml" }, socket)).rejects.toMatchObject({ status: 503, message: expect.stringContaining("draining") });
+    await expect(hubRequest("POST", "/v1/drain", {}, socket)).rejects.toMatchObject({ status: 503, message: expect.stringContaining("draining") });
+  });
 
-    const plain = await socketEnvironment(cleanups, 1);
-    await expect(hubRequest("POST", "/v1/restart", { when: "idle" }, plain.socket)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("cannot restart itself") });
-    await expect(hubRequest("POST", "/v1/restart", { when: "now" }, plain.socket)).rejects.toMatchObject({ status: 400 });
+  it("graphloom hub drain reports the launches it interrupted and the exit code", async () => {
+    const { socket, service } = await socketEnvironment(cleanups, 1, undefined, undefined, undefined, undefined, { onDrained: () => undefined });
+    await hubRequest<HubSubmission>("POST", "/v1/submissions", { taskPath: "/tasks/a.yaml" }, socket);
+    await service.hub.tick();
+    const drain = await invoke(["drain", "--timeout", "0", "--socket", socket]);
+    expect(drain.out).toContain("hub drained: 1 launch asked to yield");
+    expect(drain.out).toContain("the hub is stopping. Each run records service-interruption; start the hub again to resume them.");
+    expect(drain.code).toBe(0);
+    // No hub there: the command fails with the reason instead.
+    const none = await invoke(["drain", "--socket", path.join(os.tmpdir(), "gl-no-hub.sock")]);
+    expect(none.code).toBe(1);
   });
 
   it("refuses to serve a hub state written in a newer format, before writing anything (exit 78)", async () => {
@@ -399,7 +438,7 @@ describe("upgrade and the hub unit, in a temporary HOME (§9.2; release design �
     expect(await start()).toMatchObject({ version: "0.1.1", root: path.join(sb.ghome, "versions", "0.1.1") });
   });
 
-  it("graphloom upgrade migrates a pinned unit and restarts the idle hub with the new version's CLI; hub service then prints the launcher", async () => {
+  it("graphloom upgrade migrates a pinned unit and restarts the hub at once with the new version's CLI; hub service then prints the launcher", async () => {
     const sb = await makeSandbox(base);
     expect(sb.installer(["--from", (await sb.build("0.1.0")).tarball], { GRAPHLOOM_DISABLE_AUTOUPDATE: "1" }).status).toBe(0);
     const socket = path.join(sb.root, "hub.sock");
@@ -418,13 +457,13 @@ describe("upgrade and the hub unit, in a temporary HOME (§9.2; release design �
     const output = up.stdout + up.stderr;
     expect(output).toContain("current -> 0.2.0 (was 0.1.0)");
     expect(output).toContain("ExecStart pinned to GraphLoom 0.1.0 now runs the launcher");
-    expect(output).toContain("restarting on GraphLoom 0.2.0 now (it was idle; it was running 0.1.0)");
+    expect(output).toContain("restarted: GraphLoom 0.1.0 -> 0.2.0");
     expect(output).toContain("hub doctor (GraphLoom 0.2.0, the hub's environment): ok");
     expect(inspectUnit(await readFile(unitFile, "utf8"), sb.ghome)).toMatchObject({ kind: "launcher", args: ["hub", "serve", "--config", config] });
     expect(readFileSync(path.join(sb.root, "systemctl.log"), "utf8").split("\n").filter(Boolean)).toEqual([
-      "--user show --property=ActiveState --property=RestartForceExitStatus graphloom-hub.service", "--user daemon-reload", "--user show --property=RestartForceExitStatus graphloom-hub.service",
+      "--user show --property=ActiveState graphloom-hub.service", "--user daemon-reload", "--user restart graphloom-hub.service",
     ]);
-    expect(hub.calls.filter((call) => call !== "GET /v1/health")).toEqual(["POST /v1/restart", "POST /v1/doctor"]);
+    expect(hub.calls.filter((call) => call !== "GET /v1/health")).toEqual(["POST /v1/doctor"]);
     expect(existsSync(path.join(path.dirname(unitFile), "graphloom-hub.service.d"))).toBe(false);
 
     const printed = await startDetached(sb.shim, ["hub", "service"], { ...sb.env, GRAPHLOOM_DISABLE_AUTOUPDATE: "1" }).done;
