@@ -71,6 +71,8 @@ Version 0.36.0, 2026-12-16, makes [a maintainer's answer bind the run](#a-mainta
 
 Version 0.37.0, 2026-12-18, never plans from [a cut requirement](#a-cut-requirement-stops-the-run-0370) (an issue-fix run on apache/skywalking#14296, a 5,640-character issue whose last section, from character 4,728, assigned required scope: executor-github cut every body at 4,000 characters with no flag, the run recorded that the issue did not mention the scope, left it out and delivered "Fixes #14296"). executor-github 0.10.0 returns a body whole up to GitHub's 65,536 characters and flags a cut; Triage (the body) and Fix (the comments) stop with the formal question `issue-text-cut` on a text a read cut, flagged or cut silently by an older executor, and go on once the operator answers. The code reviewer's background says where it cuts the issue. A long, complete issue reaches the agents whole through the [assignment fitting](#every-assignment-fits-the-executors-bound-0290) of 0.29.0.
 
+Version 0.37.19, 2026-12-24, takes the reverted RED's patch from a file (hub run `hub-11943f77`, an enhancement whose test cannot build at the base: the implementer checked its revert patch with `git apply -R --check`, then retyped it into its decision record with one word of a trailing context line changed, so RED's `git apply -R` failed and a correction went on writing the patch again): the graph asks for the patch in `.graphloom/revert.patch`, which Git ignores, with the record's `revertPatch` naming that file; it reads the file back after the implementer's run and RED applies exactly its bytes, and a record naming a file that is missing or empty is asked again, saying so. An inline diff is still taken as before. The topology is unchanged.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -361,7 +363,11 @@ the implementer that:
   candidate's digest as it was, so RED runs again for the new patch. The files
   the patch reverts are read from its `diff --git` headers, or from its
   `---`/`+++` headers when it has none, as `git apply` reads them (since
-  0.24.1);
+  0.24.1). The graph asks for the patch as a file, `.graphloom/revert.patch`,
+  that the implementer saves from a diff tool and checks with
+  `git apply -R --check`, naming it as the record's `revertPatch`; the graph
+  reads the file back and RED applies its bytes, so a hand-typed copy that
+  differs from the checked diff never reaches RED (since 0.37.19);
 - `cannot_reproduce` is only for an issue that does not say what the new
   behaviour must be.
 

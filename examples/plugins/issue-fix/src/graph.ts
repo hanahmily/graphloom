@@ -149,6 +149,7 @@ import {
   readIssuesCommand,
   writeIssuesCommand,
   writtenJson,
+  ISSUES_DIR,
   type IssueTable,
   type Rejection,
 } from "./issues.js";
@@ -235,7 +236,8 @@ import {
   type FindingTest,
 } from "./test-first.js";
 import { describeReuse, inputsComputed, inputsJob } from "./final-reuse.js";
-import { cleanRun, codeReview, finalRun, implementerRecord, latestImplementerRecord, plannerRecord, reportText, resolvedFinalRun, revertPatchSince, validatorById, verifiedChecks } from "./validators.js";
+import { cleanRun, codeReview, finalRun, implementerRecord, latestImplementerRecord, plannerRecord, reportText, resolvedFinalRun, validatorById, verifiedChecks } from "./validators.js";
+import { MAX_FAILED_REVERT_READS, REVERT_PATCH_FILE, revertPatchReadJob, revertPatchState, type RevertPatchState } from "./revert-patch.js";
 import { loopCandidates } from "./loop.js";
 import {
   baseMoves,
@@ -259,7 +261,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.37.16";
+export const GRAPH_VERSION = "0.37.19";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -830,6 +832,14 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
   if (implemented !== undefined) {
     const read = issuesReadStep(view, FIX_STAGE, state);
     if (read !== undefined) return read;
+    // A record naming the revert patch file: RED applies the bytes in the file, read back before anything judges them.
+    const revert = revertPatchState(view.evidence);
+    if (revert.kind === "unread" && revert.failedReads < MAX_FAILED_REVERT_READS) {
+      return withPrivate(
+        dispatch(revertPatchReadJob(), revert.failedReads > 0 ? `retry reading back the implementer's revert patch (${REVERT_PATCH_FILE})` : `read back the implementer's revert patch (${REVERT_PATCH_FILE})`),
+        state,
+      );
+    }
   }
   // Every implementer job starts from the file as the graph last accepted it.
   const restore = issuesRestore(view, ledgerOf(view, profile), FIX_STAGE, state);
@@ -924,8 +934,9 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
         // A patch is only good for the candidate it was written against: the
         // implementer's record names a digest, and a patch the controller
         // already reported as not applying is dead until replaced.
-        const stalePatch = staleRevertPatch(record, implemented.record.candidateDigest, digest, current);
-        if (record.revertPatch === undefined || stalePatch !== undefined) {
+        const revert = revertPatchState(view.evidence);
+        const stalePatch = staleRevertPatch(revert, implemented.record.candidateDigest, digest, current);
+        if (revert.kind !== "patch" || stalePatch !== undefined) {
           // Bounded exactly like a generic correction, so an implementer that
           // never supplies a working patch still lands on the supervisor
           // instead of looping forever: once exhausted, fall through below.
@@ -941,12 +952,12 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
         } else {
           // A record that replaced its patch leaves the candidate, and so its
           // digest, unchanged: only a RED run since the current patch counts.
-          const reverted = latestRevertedCheckoutRun(current, COMMAND.regression, digest, argv, revertPatchSince(view.evidence));
+          const reverted = latestRevertedCheckoutRun(current, COMMAND.regression, digest, argv, revert.since);
           if (reverted === undefined || blockedBeforeResume(profile, reverted, test, view)) {
             const replaced = reverted === undefined && latestRevertedCheckoutRun(current, COMMAND.regression, digest, argv) !== undefined;
             return withPrivate(
               dispatch(
-                checkJob("RED check (reverted)", { from: "candidate", revertPatch: record.revertPatch }, redCommands(profile, test), false),
+                checkJob("RED check (reverted)", { from: "candidate", revertPatch: revert.patch }, redCommands(profile, test), false),
                 reverted === undefined
                   ? replaced
                     ? "run RED against the candidate with the decision record's new revert patch reverted"
@@ -2629,12 +2640,14 @@ function failedBeforeResume(evidence: EvidenceRecord[], green: CommandRun, comma
   return [green, ...commands.map((c) => sameCheckoutJob(evidence, green, c.id))].some((run) => run !== undefined && !succeeded(run.command) && isStaleFailure(run.record, view));
 }
 
-/** Why the record's revertPatch cannot be used for the candidate at `digest`, or undefined when it can. */
-function staleRevertPatch(record: DecisionRecord, recordedDigest: string | undefined, digest: string, current: EvidenceRecord[]): string | undefined {
-  if (record.revertPatch === undefined) return undefined;
+/** Why the record's revertPatch cannot be used for the candidate at `digest`, or undefined when it can (or there is none). */
+function staleRevertPatch(revert: RevertPatchState, recordedDigest: string | undefined, digest: string, current: EvidenceRecord[]): string | undefined {
+  if (revert.kind === "none") return undefined;
+  if (revert.kind === "missing") return revert.reason;
+  if (revert.kind === "unread") return `the graph could not read ${REVERT_PATCH_FILE} back (${revert.failedReads} failed reads)`;
   if (recordedDigest !== undefined && recordedDigest !== digest) return "it was written against an earlier version of the candidate, which has changed since";
   const failure = latestRevertFailure(current, digest);
-  if (failure !== undefined && failure.patch === record.revertPatch) {
+  if (failure !== undefined && failure.patch === revert.patch) {
     return `it does not apply (in reverse) to the current candidate: ${failure.error.slice(0, 300)}`;
   }
   return undefined;
@@ -2646,6 +2659,7 @@ function revertPatchAsk(test: NonNullable<DecisionRecord["test"]>, stale?: strin
     ...(stale !== undefined ? [`Your earlier revertPatch cannot be used: ${stale}. Write a new one against the current candidate (the files as they are now) and include it in your decision record.`] : []),
     `RED could not build ${test.name} on the base commit with only the test file(s) applied: the test depends on something this change added to the production code (e.g. a new parameter, type or helper), which a bare test-file checkout does not have.`,
     'Add a "revertPatch" field to your decision record: a unified diff (`git diff` format, applying cleanly in reverse to the full candidate) that undoes only this round\'s specific behavioral change in the production code, keeping everything else — including anything the test itself depends on. Do not revert the test file; RED will apply this patch in reverse on the full candidate and expect the named test to then fail by assertion.',
+    `Write the diff to a file rather than typing it into the record: run \`mkdir -p ${ISSUES_DIR} && printf '*\\n' > ${ISSUES_DIR}/.gitignore\`, save the diff a tool produced (\`git diff\`, \`git diff --no-index\` or \`diff -u\`, never retyped) as ${REVERT_PATCH_FILE}, check that \`git apply -R --check ${REVERT_PATCH_FILE}\` succeeds on the worktree as you leave it, and set "revertPatch" to exactly "${REVERT_PATCH_FILE}". GraphLoom reads the file back and RED applies its bytes, so a copy that differs from the diff you checked cannot reach RED.`,
   ];
 }
 
