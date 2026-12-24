@@ -204,32 +204,37 @@ export function questionName(r: ReportDoc, q: Pick<QaQuestion, "id" | "type" | "
 // ---- evidence ----
 
 /** A B1 or B2 finding as evidence: the result, then for B1 the command and what it printed with the case folded, for B2 the quoted statement. */
-export function findingHtml(f: Finding, type: string): string {
+export function findingHtml(f: Finding, type: string, cap?: number): string {
+  // `cap` (words) limits what the page shows of the free texts above a fold; the appendix passes none and shows them whole.
+  const capped = (text: string, chars: number): string => (cap === undefined ? clip(text, chars) : clipWords(clip(text, chars), cap));
   if (type === BUG_TYPE) {
     const tone: Tone = f.outcome === "fails-on-base" ? "ok" : f.outcome === "passes-on-base" ? "bad" : "warn";
     const words = f.outcome === "fails-on-base" ? "fails on the base: the bug is real" : f.outcome === "passes-on-base" ? "passes on the base: the bug is not shown" : "could not be run";
     return [
       `<div class="evid"><p>${badge(tone, "Reproduction")} <strong>${esc(words)}</strong></p>`,
-      f.command !== "" ? `<p class="k">Command run on the base</p><pre class="cmd">${esc(f.command)}</pre>` : "",
-      f.observed !== "" ? `<p class="k">${f.outcome === "not-run" ? "Why it was not run" : "What it printed"}</p><pre class="out">${esc(clip(f.observed, 1500))}</pre>` : "",
+      f.command !== "" ? `<p class="k">Command run on the base</p><pre class="cmd">${esc(cap === undefined ? f.command : clipWords(f.command, Math.max(cap, 12)))}</pre>` : "",
+      f.observed !== "" ? `<p class="k">${f.outcome === "not-run" ? "Why it was not run" : "What it printed"}</p><pre class="out">${esc(capped(f.observed, 1500))}</pre>` : "",
       f.case !== "" ? `<details class="fold"><summary>Reproducing test case</summary><pre class="case">${esc(f.case)}</pre></details>` : "",
       `</div>`,
     ].join("");
   }
   const tone: Tone = f.outcome === "design-decision" || f.outcome === "compromise" ? "bad" : f.outcome === "not-a-decision" ? "ok" : "warn";
   const words = f.outcome === "design-decision" ? "a documented design decision" : f.outcome === "compromise" ? "a documented compromise" : f.outcome === "not-a-decision" ? "not a design decision: nothing in the base says it is intended" : "unclear";
-  return `<div class="evid"><p>${badge(tone, "Finding")} <strong>${esc(words)}</strong></p>${f.statement !== "" ? `<div class="quote">${esc(clip(f.statement, 900))}</div>` : ""}</div>`;
+  return `<div class="evid"><p>${badge(tone, "Finding")} <strong>${esc(words)}</strong></p>${f.statement !== "" ? `<div class="quote">${esc(capped(f.statement, 900))}</div>` : ""}</div>`;
 }
 
-const citations = (q: QaQuestion | undefined, l: SummaryLinks, max = 4): string => {
+const citations = (q: QaQuestion | undefined, l: SummaryLinks, max = 4, quoteWords = 18): string => {
   const cs = (q?.answer?.citations ?? []).slice(0, max);
-  return cs.length === 0 ? "" : `<p class="cites"><span class="k">Evidence</span> ${cs.map((c) => `<span class="ev">${l.cite(c)}${c.quote.trim() !== "" ? ` <q>${esc(clip(c.quote, 110))}</q>` : ""}</span>`).join("")}</p>`;
+  return cs.length === 0 ? "" : `<p class="cites"><span class="k">Evidence</span> ${cs.map((c) => `<span class="ev">${l.cite(c)}${c.quote.trim() !== "" ? ` <q>${esc(clipWords(clip(c.quote, 110), quoteWords))}</q>` : ""}</span>`).join("")}</p>`;
 };
+
+/** `html` as it is, or in a closed fold named `name` when the level of the page leaves no room for it above the fold. */
+const foldedUnless = (room: boolean, name: string, html: string): string => (html === "" || room ? html : `<details class="fold"><summary>${esc(name)}</summary>${html}</details>`);
 
 // ---- the bug check ----
 
 /** For a fix: the reproduction on the base and the design-decision finding, as evidence, when they did not leave an open item (an open item shows its own). */
-export function bugCheckSection(i: HtmlInput, l: SummaryLinks, open: readonly Round1Issue[] | undefined): string {
+export function bugCheckSection(i: HtmlInput, l: SummaryLinks, open: readonly Round1Issue[] | undefined, lim: Limits = LIMITS[0]!): string {
   const shown = new Set((open ?? []).map((x) => x.id));
   // An open item already carries its evidence, so only the questions that left none are shown here.
   const parts = [questionOf(i, BUG_TYPE), questionOf(i, DECISION_TYPE)].filter((q): q is QaQuestion => q !== undefined && !shown.has(q.id));
@@ -240,9 +245,9 @@ export function bugCheckSection(i: HtmlInput, l: SummaryLinks, open: readonly Ro
     const a = q.answer?.answer ?? "";
     return [
       `<div class="bugq"><h3>${esc(questionName(r, q))}</h3>`,
-      a === "" ? `<p class="muted">Not answered.</p>` : `<p>${prose(clip(sentences(a, 3), 600))}</p>`,
-      f !== undefined ? findingHtml(f, q.type) : "",
-      citations(q, l, 3),
+      a === "" ? `<p class="muted">Not answered.</p>` : `<p>${prose(clipWords(clip(sentences(a, 3), 600), Math.max(lim.bugAnswer, 12)))}</p>`,
+      // At the levels with no room, the evidence (the reproduction's output, the quoted statement) and the citations are folded.
+      foldedUnless(lim.bugAnswer > 0, "Evidence", [f !== undefined ? findingHtml(f, q.type, Math.max(lim.bugAnswer, 12)) : "", citations(q, l, Math.max(lim.cites, 3), lim.bugAnswer > 0 ? 12 : 18)].join("")),
       `<p class="muted"><a href="${esc(l.appendix)}#q-${esc(q.id)}">Full answer</a></p></div>`,
     ].join("");
   });
@@ -294,8 +299,8 @@ export function openItemsSection(i: HtmlInput, open: readonly Round1Issue[] | un
       `<details class="item"${above ? " open" : ""}><summary><span class="ititle">${esc(name)}</span> ${badge(it.status === "needs author" ? "bad" : "warn", title)}</summary>${brief === "" ? "" : `<p class="found">${prose(brief)}</p>`}<div class="body">`,
       `<details class="fold"><summary>What was asked of the author</summary><p class="ask">${esc(ask)}</p></details>`,
       answer === "" ? "" : `<details class="fold"><summary>What the review found</summary><p>${prose(clip(answer, 2000))}</p></details>`,
-      finding !== undefined && q !== undefined ? findingHtml(finding, q.type) : "",
-      isN1 ? "" : citations(q, l),
+      // The evidence and the citations of an item above the fold answer to the level's room; with none they are folded whole.
+      foldedUnless(above && lim.evidence > 0, "Evidence", [finding !== undefined && q !== undefined ? findingHtml(finding, q.type, lim.evidence > 0 ? lim.evidence : undefined) : "", isN1 ? "" : citations(q, l, lim.cites > 0 ? lim.cites : 4, lim.evidence > 0 ? 12 : 18)].join("")),
       `<p class="muted"><a href="${esc(l.appendix)}#q-${esc(it.id)}">Full question and answer</a></p>`,
       `</div></details>`,
     ].join("");

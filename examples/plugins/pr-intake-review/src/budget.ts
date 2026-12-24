@@ -3,9 +3,12 @@
 
 /**
  * The visible-words budget of `review.html` (design-pr-review-graph.md §6.12): what a reader sees without opening a fold,
- * about {@link VISIBLE_WORDS_BUDGET} words. The page is rendered at the lightest {@link LIMITS} level that fits; each level
- * clips the free texts harder and drops what a reader can do without, so the budget holds for any report, as plugin code
- * guarantees and `htmlBudgetProblems` checks on the written bytes.
+ * about {@link VISIBLE_WORDS_BUDGET} words. The counting rule is {@link visibleText}: the body text of the page outside
+ * `<head>`, `<style>`, `<svg>` and the bodies of closed `<details>` (their summaries count), split on white space. The page is
+ * rendered at the lightest {@link LIMITS} level that fits; each level clips the free texts harder and moves what a reader can
+ * do without into closed folds (the evidence of an open item, its citations, the answer of a bug check), so the budget holds
+ * for any report by construction. A breach is never a problem of the run: it neither sends the report back to the reporter nor
+ * stops the run (`htmlBudgetProblems` only measures; the page writer notes a breach it could not avoid on the page itself).
  */
 import { VISIBLE_WORDS_BUDGET } from "./kit/concise.js";
 
@@ -32,13 +35,19 @@ export interface Limits {
   openItems: number;
   /** The stack line's title of the pull request it is stacked on. */
   stack: number;
+  /** An open item's evidence above its fold (a reproduction's output, a quoted statement), in words each; 0 folds all of it. */
+  evidence: number;
+  /** How many citations an open item or a bug check shows above the fold; 0 folds them. */
+  cites: number;
+  /** The words of the answer a bug check shows above the fold; 0 folds the answer and its evidence. */
+  bugAnswer: number;
 }
 
 export const LIMITS: readonly Limits[] = [
-  { overview: 70, purpose: 25, example: 30, readFirst: 14, card: 24, title: 14, spot: 16, openAnswers: 90, openItems: 6, stack: 12 },
-  { overview: 50, purpose: 20, example: 20, readFirst: 8, card: 14, title: 10, spot: 10, openAnswers: 36, openItems: 6, stack: 8 },
-  { overview: 30, purpose: 16, example: 12, readFirst: 0, card: 0, title: 10, spot: 0, openAnswers: 0, openItems: 6, stack: 6 },
-  { overview: 20, purpose: 12, example: 0, readFirst: 0, card: 0, title: 8, spot: 0, openAnswers: 0, openItems: 4, stack: 0 },
+  { overview: 70, purpose: 25, example: 30, readFirst: 14, card: 24, title: 14, spot: 16, openAnswers: 90, openItems: 6, stack: 12, evidence: 60, cites: 3, bugAnswer: 40 },
+  { overview: 50, purpose: 20, example: 20, readFirst: 8, card: 14, title: 10, spot: 10, openAnswers: 36, openItems: 6, stack: 8, evidence: 30, cites: 2, bugAnswer: 24 },
+  { overview: 30, purpose: 16, example: 12, readFirst: 0, card: 0, title: 10, spot: 0, openAnswers: 0, openItems: 6, stack: 6, evidence: 0, cites: 0, bugAnswer: 0 },
+  { overview: 20, purpose: 12, example: 0, readFirst: 0, card: 0, title: 8, spot: 0, openAnswers: 0, openItems: 4, stack: 0, evidence: 0, cites: 0, bugAnswer: 0 },
 ];
 
 /** The text a reader sees in a page: outside `<head>`, `<style>`, `<svg>` and the bodies of closed `<details>` (their summaries stay). */
@@ -63,10 +72,15 @@ export const visibleWords = (html: string): number => {
   return t === "" ? 0 : t.split(" ").length;
 };
 
-/** Why a written `review.html` is over the visible budget, when it is (a tolerance of a few words for the header). */
+/** Why a written `review.html` is over the visible budget, when it is (a tolerance of a few words for the header). A measure for tests and notes: no validator turns it into a problem of the run. */
 export function htmlBudgetProblems(html: string): string[] {
   const words = visibleWords(html);
   return words > VISIBLE_WORDS_BUDGET + 40 ? [`review.html shows ${words} words without opening a fold, over the budget of ${VISIBLE_WORDS_BUDGET}`] : [];
+}
+
+/** What the page says of a breach that no level could avoid, when `words` is over the budget; empty when it is not. */
+export function overBudgetNote(words: number, appendixHref: string): string {
+  return words <= VISIBLE_WORDS_BUDGET ? "" : `<p class="muted budget-note">This page shows ${words} words without opening a fold, over its budget of ${VISIBLE_WORDS_BUDGET}; the detail is in the <a href="${appendixHref}">appendix</a>.</p>`;
 }
 
 /** The first `n` words of a text, with an ellipsis when it was cut; the text itself when it fits. */
