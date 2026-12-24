@@ -14,6 +14,7 @@ import { withDirectoryLock } from "./lock.js";
 import { reconcileChildOperations } from "./children.js";
 import { isUnsettled, reconcilePendingDispatch } from "./reconcile.js";
 import { openQuestion } from "./questions.js";
+import { classifyStop } from "./stop-class.js";
 import { pendingApprovals } from "./approvals.js";
 
 /** The hub binding is deliberately separate from mutable execution state. */
@@ -168,7 +169,7 @@ export async function releaseManagedRun(runner: Runner, runId: string, stateDir?
 export function observeContinuation(state: DurableRunState): HubContinuation {
   if (state.status === "succeeded") return { kind: "complete" };
   if (state.status === "failed") return { kind: "terminal", cause: "failed" };
-  const operator = (cause: "reconciliation" | "budget" | "operator-stop" | "pin-drift" | "approval" | "question" | "unknown"): HubContinuation =>
+  const operator = (cause: "reconciliation" | "budget" | "operator-stop" | "pin-drift" | "approval" | "question" | "plugin-defect" | "unknown"): HubContinuation =>
     ({ kind: "operator", cause, evidenceRefs: state.stopEvidenceRefs ?? [] });
   if (state.reconciliationRequired !== undefined || (state.childOperations ?? []).some((child) => ["pending", "ambiguous"].includes(child.status))) return operator("reconciliation");
   const pending = state.pendingDispatch;
@@ -189,6 +190,9 @@ export function observeContinuation(state: DurableRunState): HubContinuation {
   if (state.stopReason === "reconcile required") return operator("reconciliation");
   // A supervisor stop that waits for the operator's answer (docs/design-typescript-core.md §19).
   if (openQuestion(state) !== undefined) return operator("question");
+  // A final stop the controller classes as the plugin's own defect (an undeclared edge, an unsupported action, ...): no resume changes it
+  // until the plugin does, so it is named for the operator (the hub raises `submission.plugin-defect`), by class only, never by plugin notion.
+  if (classifyStop(state)?.kind === "plugin defect") return operator("plugin-defect");
   return operator("unknown");
 }
 

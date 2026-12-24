@@ -786,6 +786,19 @@ describe("rehearsal submissions", () => {
     const resumed = await f.hub.resume(created.id, { remedy: { approve: "ruling", inputs: { ruling: "stands" } } });
     expect(resumed).toMatchObject({ state: "queued", pendingCommand: { remedy: { approve: "ruling" } } });
   });
+  it("lists the blocked submissions that stopped final on a plugin defect, by key prefix, and no other blocked one", async () => {
+    const f = await fixture(2);
+    const defect = await f.hub.submit(rehearsalRequest("defect"));
+    const asked = await f.hub.submit(rehearsalRequest("asked"));
+    if ("archived" in defect || "archived" in asked) throw new Error("unexpected tombstone");
+    await f.hub.tick();
+    f.driver.finish(f.hub.inspect(defect.id), { kind: "operator", cause: "plugin-defect", evidenceRefs: [] });
+    f.driver.finish(f.hub.inspect(asked.id), { kind: "operator", cause: "approval", evidenceRefs: [] });
+    await f.hub.tick();
+    expect(f.hub.pluginDefects("", true)).toEqual([defect.id]);
+    expect(f.hub.pluginDefects("asked", true)).toEqual([]);
+    expect(f.hub.pluginDefects("loop:", false)).toEqual([]);
+  });
   it("records a rehearsal's settings in its archive entry", async () => {
     const f = await fixture(0);
     const created = await f.hub.submit(rehearsalRequest("arch"));

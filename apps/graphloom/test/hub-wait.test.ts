@@ -82,6 +82,19 @@ describe("the event log", () => {
     expect(reopened.read(0).events.map((event) => event.id)).toEqual(events.read(0).events.map((event) => event.id));
   });
 
+  it("raises submission.plugin-defect (attention, with the next commands) for a run blocked on a final plugin defect, not submission.blocked", async () => {
+    const events = await HubEvents.open(await temporary("gl-hub-events-"), "hub-wait-test");
+    await events.capture(status());
+    const blocker = "undeclared edge: the graph acted for update but the tail is route; out-edges of route: route → hold";
+    const defect = submission({ id: "s-d", runId: "r-d", state: "blocked", blocker, key: "loop:banyandb-prs:github:o/r#9@abc:0", subject: "github:o/r#9", observation: observation("stopped", { blocker, continuation: { kind: "operator", cause: "plugin-defect", evidenceRefs: [] } }) });
+    await events.capture(status(defect));
+    const raised = typed(events.read(0).events);
+    expect(raised).toEqual([expect.objectContaining({ type: "submission.plugin-defect", severity: "attention", loop: "banyandb-prs", subject: "github:o/r#9", message: expect.stringContaining("undeclared edge"), next: ["graphloom hub inspect s-d", "graphloom hub logs s-d", "graphloom hub resume s-d --update-plugin", "graphloom hub cancel s-d"] })]);
+    // An operator stop that is not a defect stays a plain blocked event.
+    await events.capture(status(defect, submission({ id: "s-u", runId: "r-u", state: "blocked", blocker: "needs you", observation: observation("stopped", { continuation: { kind: "operator", cause: "unknown", evidenceRefs: [] } }) })));
+    expect(typed(events.read(0).events).map((e) => `${e.submissionId}:${e.type}`)).toEqual(["s-d:submission.plugin-defect", "s-u:submission.blocked"]);
+  });
+
   it("builds a blocked approval's commands from its declared inputs, not from the blocker's text, and keeps a long blocker's lines whole", async () => {
     const events = await HubEvents.open(await temporary("gl-hub-events-"), "hub-wait-test");
     await events.capture(status());

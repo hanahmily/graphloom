@@ -339,6 +339,7 @@ request.
 `loop` commands: `loop add|list|status|rm|enable|disable|tick [--dry-run]|decisions|unpark|release`
 (section 6.1; `release` lifts a hold, section 8.1). `loop status` prints the
 capture and, per subject, its latest decision and reason.
+It also names the loop's blocked submissions that stopped final on a plugin defect (a line `plugin defect: <submission>…`, from the hub's `pluginDefects(prefix)`), the same runs `submission.plugin-defect` raised in the inbox ([run hub §8.1](design-run-hub.md)).
 
 A manifest that declares `"optional"` is refused by the manifest check itself
 (only `required` and `none` exist), so `loop add` accepts exactly the graphs whose

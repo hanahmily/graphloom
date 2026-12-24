@@ -175,6 +175,8 @@ graphloom hub inbox --ack <event-id>
   words, and run it on their yes. Never answer it. A recheck or any other
   blocker: quote it, offer graphloom-triage. A blocked run also holds the
   loop (below).
+- `submission.plugin-defect`: the run stopped final on a defect of its plugin (the graph acted outside its declared edges). Quote the
+  blocker, say a resume stops the same way until a fixed plugin version is installed, offer graphloom-triage; the loop is held by it as by any blocked run.
 - `submission.succeeded`: offer graphloom-deliver for its branch. A success
   with nothing to deliver (`succeeded (skipped)`, a graph with no repository,
   a rehearsal) is only `info` and never wakes this wait; nothing to act on.
