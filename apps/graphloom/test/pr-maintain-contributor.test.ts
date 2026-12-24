@@ -834,7 +834,8 @@ describe("pr-maintain's contributor loop: every shape of run decides only nodes 
   }
 
   it.each(shapes)("approved %s, %s, update.scope %s, route %s, %s change, runs waiting %s: succeeds on declared edges", async (approved, state, scope, route, kind, waiting) => {
-    const id = `prc-sweep-${[approved, state, scope, route, kind, waiting].join("-").replace(/[^a-z0-9-]/g, "")}`;
+    // A run id is at most 64 characters: the shape's index names the run.
+    const id = `prc-sweep-${shapes.findIndex((x) => x[0] === approved && x[1] === state && x[2] === scope && x[3] === route && x[4] === kind && x[5] === waiting)}`;
     const { report } = await run(id, {
       ...trusted,
       ...(approved ? { reviews: approvedBy } : {}),
@@ -842,7 +843,7 @@ describe("pr-maintain's contributor loop: every shape of run decides only nodes 
       ...(scope === "all" ? { maintain: { update: { scope: "all" } } } : {}),
       files: kind === "docs" ? ["docs/design/x.md"] : ["server/widget.go"],
       workflowRuns: waiting ? [{ id: 501, name: "CI", path: CI_WORKFLOW, headSha: HEAD }] : [],
-      pull: { labels: kind === "docs" ? ["documentation"] : ["bug"], milestone: 1, ...states[state], updateRuns: [{ id: 601, name: "CI", path: CI_WORKFLOW }], checkSuites: [{ status: "completed", conclusion: "success" }], commitStatuses: [{ context: "ci/legacy", state: "success" }] },
+      pull: { labels: kind === "docs" ? ["documentation"] : ["bug"], milestone: 1, ...structuredClone(states[state]), updateRuns: [{ id: 601, name: "CI", path: CI_WORKFLOW }], checkSuites: [{ status: "completed", conclusion: "success" }], commitStatuses: [{ context: "ci/legacy", state: "success" }] },
     });
     expect(`${report.stopReason ?? ""} ${report.blocker ?? ""}`).not.toMatch(/undeclared edge|no route of declared edges/);
     expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
