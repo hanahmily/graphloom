@@ -134,6 +134,7 @@ import {
 } from "./findings.js";
 import {
   issueById,
+  reopenCount,
   issueCommand,
   issueFileJson,
   issueIdOf,
@@ -194,6 +195,7 @@ import {
   commitMessage,
   deliverCommands,
   finalJobCommands,
+  classFixNote,
   implementInstruction,
   planInstruction,
   planRevisionInstruction,
@@ -261,7 +263,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.37.20";
+export const GRAPH_VERSION = "0.37.21";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -2346,7 +2348,10 @@ function reentryFeedback(ctx: Context, view: RunView): FeedbackItem[] {
   const line = (f: Finding): FeedbackItem => {
     const s = status(f);
     const label = s === "fixed" ? "fixed by you, not yet verified by the reviewer" : s;
-    const text = tracked ? describeFinding(f, current).replace(/^(I\d+) /, `$1 [${label}] `) : describeFinding(f, current);
+    const described = tracked ? describeFinding(f, current).replace(/^(I\d+) /, `$1 [${label}] `) : describeFinding(f, current);
+    const issue = issueById(ledger.issues, issueIdOf(f.id));
+    const classFix = issue !== undefined ? classFixNote(issue.id, reopenCount(issue)) : undefined;
+    const text = classFix !== undefined ? `${described} ${classFix}` : described;
     const awaiting = tracked && s === "fixed" ? { awaiting: true } : {};
     if (f.reproduction === undefined) return { text, ...awaiting };
     const note = testFirstNote(ctx.profile, f.reproduction.test, f.reproduction.by);

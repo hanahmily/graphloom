@@ -131,6 +131,7 @@ export {
   commitMessage,
   deliverCommands,
   deliverableFollowUp,
+  classFixNote,
   implementInstruction,
   issuesProtocol,
   planInstruction,
