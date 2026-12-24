@@ -722,7 +722,7 @@ export function approving(evidence: readonly EvidenceRecord[], p: PullSnapshot, 
   const files = changedFiles(filesRead);
   if (files === undefined) return hold("approval-unread", 4, `its changed files could not be read (${clipped(filesRead.failure ?? "no items")})`);
   if ((filesRead.github?.page as { complete?: unknown } | undefined)?.complete !== true) return hold("approval-diff", 4, "it changes more files than one read returns, so its diff cannot be checked whole");
-  const changed = diffProblem(files.paths, profile.fix.protectedPaths, walked.scripts, walked.localActions);
+  const changed = diffProblem(files.paths, ci?.protectedPaths ?? profile.fix.protectedPaths, walked.scripts, walked.localActions);
   if (changed !== undefined) return hold("approval-diff", 4, changed);
 
   // (5) Bound to the inspected head: the pull request, read again now, and each run, read again by its approval.

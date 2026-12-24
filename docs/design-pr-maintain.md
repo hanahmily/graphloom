@@ -857,8 +857,8 @@ first condition that failed and the run or workflow it failed on:
    GitHub actually runs the workflow from the merge ref, not the base branch: the two
    are the same only because condition 4 bans `.github/**`.
 4. **No protected change.** The diff, read whole, touches no path under `.github/`,
-   none under the issue-fix profile's `protectedPaths`, and no file the trusted
-   workflows read as a script.
+   none under the protected paths (`ci.protectedPaths` when set, 0.13.1, else the issue-fix
+   profile's `protectedPaths`), and no file the trusted workflows read as a script.
 5. **Bound to the head.** The run ids and their `head_sha` are read at Approve time (not
    at Inspect), and only runs whose head equals the inspected head are approved; a run
    for another head is left alone.
@@ -990,15 +990,21 @@ into run A:
 ```json
 "ci": {
   "autoApprove": true,
-  "trustedWorkflows": [".github/workflows/ci.yml", ".github/workflows/dependency-review.yml"]
+  "trustedWorkflows": [".github/workflows/ci.yml", ".github/workflows/dependency-review.yml"],
+  "protectedPaths": ["go.mod", "go.sum", ".github"]
 }
 ```
 
 `autoApprove` is a boolean, false when absent; `trustedWorkflows` lists at most 64 paths
 of the form `.github/workflows/<file>.yml` (or `.yaml`), exactly as GitHub's workflow runs
 name them. A workflow a trusted one calls (`uses: ./.github/workflows/...`) need not be
-listed; it is judged with its caller. Condition 4 reads the issue-fix profile's
-`protectedPaths` (a path and everything under it, or a glob).
+listed; it is judged with its caller. Condition 4 reads `ci.protectedPaths` when it is set
+(0.13.1; at most 256 paths, a path and everything under it; an empty list is allowed) and the
+issue-fix profile's `protectedPaths` otherwise. The issue-fix list also keeps the implementer
+agent out, so a path that only the agent needs kept out (BanyanDB's `api/proto`, whose generated
+code a maintainer reviews) stays there and is left out of `ci.protectedPaths`. The list only
+replaces the profile's: a change under `.github/`, in a local action a trusted workflow uses, or
+named by one of their `run:` scripts holds the pull request whatever it says.
 
 **Tests.** `test/approve.test.ts` in the plugin drives Approve through each condition
 failing alone (a `pull_request_target` or other event, an untrusted workflow, a
@@ -1032,6 +1038,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
 | 0.8.4 (built) | The stage label `gl:review-ready` is renamed `gl:code-review` (executor-github 0.11.1), parallel to `gl:design-review`: the stage whose graph runs next. Nothing had written the old label yet (Route is still dry-run) |
 | 0.12.2 (built) | The run's own pull request snapshot is Inspect's read only: Route's (and Merge's) read again no longer takes its place. Route's read, made after GitHub had computed the merge state as `behind`, turned Describe's route from Approve to Update, and the graph asked for the Update node from a tail Route, an edge it does not declare (apache/skywalking-banyandb #1564 blocked) |
+| 0.13.1 (built) | Optional `ci.protectedPaths` (§13.7): replaces the issue-fix profile's `protectedPaths` for the CI-approval diff check (condition 4) only; unset, behaviour is unchanged. `.github/`, local actions and scripts the trusted workflows run hold regardless. No kit change |
 | 0.13.0 (built) | pr-maintain applies no `gl:needs-maintainer` label any more (decided 2026-12-24; the label stayed after its cause was gone, kept the pull request out of the loop, and with a second stage label made the loops skip it as ambiguous, found on #1575). **Hold** posts its one comment per head and reason (idempotent by its marker) and nothing else; the run still ends `held`. **Route** does not route a documents-only pull request (`route-waiting`, no write). The contributor loop no longer skips a pull request for carrying the label: a later head or base is a new subject and is re-evaluated; `loop.labels.none` excludes a label the operator wants out. The label stays in `STAGE_LABELS` (a maintainer may still set it by hand; the other graphs still count it as a stage label) and the profile value `holds: "label"` keeps its name |
 | 0.12.3 (built) | Kit change only: the review kit gained `samechange.ts` (a head that moved by a merge of the base alone is the same change; [triage loop §6.1](design-pr-triage-loop.md#61-a-head-that-moved-only-by-a-merge-of-the-base-is-the-same-change)) and `transitionJob` a `reviewedHead` argument; pr-maintain uses neither |
 | (tests) | `pr-maintain-contributor.test.ts` sweeps every shape of contributor run (approved or not, up to date, behind, conflicting, or behind only on a later read; `update.scope` default or all; route on or off; code or documents-only; runs waiting or none) through the real controller, whose own traversal (`forwardRefusal`, `runTopology`) refuses a node the tail's edges do not reach: every shape must end `succeeded` with every visit on a declared edge. The fake GitHub's `mergeStateLater` makes a later read of the pull request say `behind`, the shape of 0.12.2's bug |
