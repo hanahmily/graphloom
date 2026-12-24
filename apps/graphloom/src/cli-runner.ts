@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import os from "node:os";
 import path from "node:path";
 import { BUILTIN_AGENT_EXECUTOR_ID, BUILTIN_DIAGNOSE_EXECUTOR_ID, pinJobExecutor, type JobSpec } from "@graphloom/sdk";
 import { createBuiltinExecutorRunner, createTrustedInProcessRunner, type ExecutorDescriptor, type JobResult, type Runner } from "@graphloom/runner";
@@ -92,10 +93,12 @@ export function createCliRunner(
   const reportTokenName = config.github?.reportTokenEnv;
   const notPush = [pushTokenName, mergeTokenName, reportTokenName].filter((n): n is string => n !== undefined);
   const notOthers = [config.github?.tokenEnv, config.github?.writeTokenEnv, "GITHUB_TOKEN", "GH_TOKEN"].filter((n): n is string => n !== undefined && !notPush.includes(n));
+  const sharedCaches = sharedCachesOf(config, env);
   // The host sockets bwrap-confined jobs and agents may still reach; none unless the operator listed them.
   const hostSocketOptions = {
     ...(config.confinement?.exposeHostSockets !== undefined ? { exposeHostSockets: config.confinement.exposeHostSockets } : {}),
     ...(toolchainDirs.length > 0 ? { toolchainDirs } : {}),
+    ...(sharedCaches !== undefined ? { sharedCaches } : {}),
   };
   const agents = new Map<HarnessName, Runner>(
     enabledHarnesses(config).map((harness) => [
@@ -409,4 +412,19 @@ export function commandOptions(config: RunnerConfig): CommandBindingOptions {
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+/**
+ * Where the confined jobs of one repository share Go's build and module caches and golangci-lint's cache
+ * (docs/design-typescript-core.md, shared build caches): on unless `confinement.sharedCaches` is `false`, in
+ * `confinement.sharedCaches.dir`, else beside the hub's runs (`$GRAPHLOOM_HUB_STATE/caches`, so on the volume
+ * that holds them), else `$XDG_STATE_HOME/graphloom/caches`.
+ */
+export function sharedCachesOf(config: RunnerConfig, env: NodeJS.ProcessEnv): { dir: string } | undefined {
+  const setting = config.confinement?.sharedCaches;
+  if (setting === false) return undefined;
+  const home = env.HOME ?? os.homedir();
+  if (setting?.dir !== undefined) return { dir: setting.dir.startsWith("~/") ? path.join(home, setting.dir.slice(2)) : setting.dir };
+  if (env.GRAPHLOOM_HUB_STATE) return { dir: path.join(path.resolve(env.GRAPHLOOM_HUB_STATE), "caches") };
+  return { dir: path.join(env.XDG_STATE_HOME || path.join(home, ".local", "state"), "graphloom", "caches") };
 }

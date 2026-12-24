@@ -34,6 +34,7 @@ import {
   hasPrivateTmp,
   operatorGoSettings,
   rehearsalWritable,
+  sharedCacheDirFor,
   SANDBOX_SETUP_ATTEMPTS,
   sandboxSetupBackoffMs,
   sandboxSetupHitTransientMount,
@@ -128,6 +129,12 @@ export interface ChildExecutorRunnerOptions {
   docker?: DockerSandboxOptions;
   /** Host control socket groups a bwrap-confined job may reach (runner config `confinement.exposeHostSockets`); default none. */
   exposeHostSockets?: readonly HostSocketGroup[];
+  /**
+   * Share the Go build and module caches and golangci-lint's cache between the confined jobs of one repository
+   * (runner config `confinement.sharedCaches`): `dir` holds one private directory per repository, bound
+   * read-write. Off by default here; the CLI turns it on.
+   */
+  sharedCaches?: { dir: string };
   /**
    * The run's toolchain directories (docs/design-toolchains.md): a confined job reads them, read-only, even
    * under a sandbox that hides the home directory, and they keep /tmp shared when they live under it.
@@ -751,6 +758,10 @@ export function createChildExecutorRunner(
             if (!(await lstat(dir).catch(() => undefined))) await mkdir(dir, { recursive: true });
           }
           const goSettings = operatorGoSettings(launch.env);
+          const sharedCacheDir =
+            options.sharedCaches !== undefined && ctx.confinement.repository !== undefined
+              ? sharedCacheDirFor(options.sharedCaches.dir, ctx.confinement.repository)
+              : undefined;
           // A read-only job under its own sandbox writes nothing of the run's but its artifacts and session.
           const readOnlySandbox = own?.kind === "bwrap" && pinned.readOnly === true;
           launch = confineWorker({
@@ -776,6 +787,7 @@ export function createChildExecutorRunner(
             ...(own?.kind === "bwrap" ? { sandbox: own } : {}),
             keepUserState: options.ownState !== undefined,
             ...(goSettings !== undefined ? { operatorGo: goSettings } : {}),
+            ...(sharedCacheDir !== undefined ? { sharedCacheDir } : {}),
             ...(options.exposeHostSockets !== undefined ? { exposeHostSockets: options.exposeHostSockets } : {}),
           });
           // Set only here, where the workspace really was mounted read-only under the job's own bwrap sandbox, and

@@ -34,6 +34,8 @@ export interface BuiltinExecutorRunnerOptions {
   docker?: DockerSandboxOptions;
   /** Host control socket groups bwrap-confined jobs may reach (runner config `confinement.exposeHostSockets`); default none. */
   exposeHostSockets?: readonly HostSocketGroup[];
+  /** Share build caches between a repository's confined jobs (runner config `confinement.sharedCaches`); default none. */
+  sharedCaches?: { dir: string };
   /** The run's toolchain directories, which confined jobs read (docs/design-toolchains.md); default none. */
   toolchainDirs?: readonly string[];
 }
@@ -104,6 +106,7 @@ export function createBuiltinExecutorRunner(options: BuiltinExecutorRunnerOption
       ...(options.workerModule !== undefined ? { workerModule: options.workerModule } : {}),
       ...(options.docker !== undefined ? { docker: options.docker } : {}),
       ...(options.exposeHostSockets !== undefined ? { exposeHostSockets: options.exposeHostSockets } : {}),
+      ...(options.sharedCaches !== undefined ? { sharedCaches: options.sharedCaches } : {}),
       ...(options.toolchainDirs !== undefined && options.toolchainDirs.length > 0 ? { toolchainDirs: options.toolchainDirs } : {}),
     });
   }, options.fallback);

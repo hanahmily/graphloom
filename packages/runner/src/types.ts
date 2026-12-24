@@ -39,6 +39,11 @@ export interface JobConfinement {
   writablePaths: readonly string[];
   /** Paths outside `writablePaths` the job still reads, such as a worktree's shared repository directory. */
   readPaths?: readonly string[];
+  /**
+   * The source repository the run works on (its absolute path): the identity that decides which jobs share
+   * the runner's build caches (`sharedCaches`). Absent, a job shares none.
+   */
+  repository?: string;
 }
 
 export interface JobContext {

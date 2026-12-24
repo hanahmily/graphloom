@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createCliRunner } from "../src/cli-runner.js";
+import { createCliRunner, sharedCachesOf } from "../src/cli-runner.js";
 import { loadRunnerConfig, parseRunnerConfig, requireRunnerConfig } from "../src/runner-config.js";
 
 const dirs: string[] = [];
@@ -59,6 +59,19 @@ describe("operator runner configuration", () => {
     expect(() => parseRunnerConfig({ ...base, confinement: { exposeHostSockets: "docker" } })).toThrow(/expected a list of docker, hub, bus/);
     expect(() => parseRunnerConfig({ ...base, confinement: { exposeHostSockets: [1] } })).toThrow(/exposeHostSockets/);
     expect(() => parseRunnerConfig({ ...base, confinement: { exposeSockets: ["docker"] } })).toThrow();
+  });
+
+  it("accepts confinement.sharedCaches (false or a directory) and defaults the directory beside the hub's runs", () => {
+    const base = { harness: "claude-code", allowUnrestricted: true } as const;
+    expect(parseRunnerConfig({ ...base, confinement: { sharedCaches: false } }).confinement).toEqual({ sharedCaches: false });
+    expect(parseRunnerConfig({ ...base, confinement: { sharedCaches: { dir: "/data/caches" } } }).confinement).toEqual({ sharedCaches: { dir: "/data/caches" } });
+    expect(() => parseRunnerConfig({ ...base, confinement: { sharedCaches: { dir: "relative" } } })).toThrow(/sharedCaches\.dir/);
+    expect(() => parseRunnerConfig({ ...base, confinement: { sharedCaches: { path: "/x" } } })).toThrow();
+    const home = { HOME: "/home/op" };
+    expect(sharedCachesOf(parseRunnerConfig(base), { ...home, GRAPHLOOM_HUB_STATE: "/data/hub" })).toEqual({ dir: "/data/hub/caches" });
+    expect(sharedCachesOf(parseRunnerConfig(base), home)).toEqual({ dir: "/home/op/.local/state/graphloom/caches" });
+    expect(sharedCachesOf(parseRunnerConfig({ ...base, confinement: { sharedCaches: { dir: "~/c" } } }), { ...home, GRAPHLOOM_HUB_STATE: "/data/hub" })).toEqual({ dir: "/home/op/c" });
+    expect(sharedCachesOf(parseRunnerConfig({ ...base, confinement: { sharedCaches: false } }), home)).toBeUndefined();
   });
 
   it("accepts docker.maxMemory, the ceiling on each docker-confined container's memory", () => {

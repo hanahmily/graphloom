@@ -3268,7 +3268,7 @@ async function jobConfinement(state: DurableRunState): Promise<JobConfinement> {
   const writablePaths = [state.worktreePath];
   const dirs = await worktreeGitDirs(state.intake.repoPath, state.worktreePath);
   if (dirs !== undefined) writablePaths.push(dirs.admin);
-  return { scratchDir: scratchDirOf(state), writablePaths, ...(dirs !== undefined ? { readPaths: [dirs.common] } : {}) };
+  return { scratchDir: scratchDirOf(state), writablePaths, repository: state.intake.repoPath, ...(dirs !== undefined ? { readPaths: [dirs.common] } : {}) };
 }
 
 /**

@@ -2,7 +2,8 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -345,6 +346,12 @@ export function confineWorker(options: {
   /** The operator's Go settings, when known; the job then gets a run-scoped module cache reading through the operator's. */
   operatorGo?: OperatorGo;
   /**
+   * A directory shared by the checkouts of one repository (and by its runs): the Go build and module caches and
+   * golangci-lint's cache live there instead of in the run's scratch directory, and it is bound read-write
+   * (docs/design-typescript-core.md, shared build caches). Created private (mode 0700).
+   */
+  sharedCacheDir?: string;
+  /**
    * Host control socket groups the job may reach (runner config `confinement.exposeHostSockets`). Default: none,
    * so the Docker, containerd and Podman sockets and the hub's control socket read as missing.
    */
@@ -381,21 +388,40 @@ export function confineWorker(options: {
   }
   env.GOENV = goEnv;
   const go = options.operatorGo;
+  const shared = options.sharedCacheDir !== undefined ? path.resolve(options.sharedCacheDir) : undefined;
+  if (shared !== undefined) {
+    ensurePrivateDir(shared);
+    for (const rel of SHARED_CACHE_DIRS) ensureRealDirBelow(shared, rel, 0o700);
+  }
+  // Where the module cache lives: the shared directory when there is one, else the run's scratch directory.
+  const modRoot = shared ?? scratch;
+  const modRel = shared !== undefined ? SHARED_CACHE_DIRS[1] : path.join("go", "mod");
   if (go?.redirect === true) {
     // Cached modules are copied from the operator's cache through a file:// proxy, uncached ones download
     // into the run's cache; -modcacherw keeps the copies deletable. Nothing is written to the operator's cache.
-    env.GOMODCACHE = path.join(scratch, "go", "mod");
+    env.GOMODCACHE = path.join(modRoot, modRel);
     const operatorProxy = go.proxy === "" ? "https://proxy.golang.org,direct" : go.proxy;
     env.GOPROXY = `${pathToFileURL(path.join(go.modCache, "cache", "download")).href.replaceAll(",", "%2C")},${operatorProxy}`;
     env.GOFLAGS = `${go.flags} -modcacherw`.trim();
     // Checksum verification needs the operator's checksum-database evidence, which lives in their cache.
-    seedSumdb(path.join(go.modCache, "cache", "download", "sumdb"), scratch, path.join("go", "mod", "cache", "download", "sumdb"));
+    seedSumdb(path.join(go.modCache, "cache", "download", "sumdb"), modRoot, path.join(modRel, "cache", "download", "sumdb"));
+  }
+  if (shared !== undefined) {
+    env.GOCACHE = path.join(shared, SHARED_CACHE_DIRS[0]);
+    env.GOLANGCI_LINT_CACHE = path.join(shared, SHARED_CACHE_DIRS[2]);
   }
 
   for (const dir of options.writable) {
     if (lstatSync(dir).isSymbolicLink()) throw new Error(`${dir} is a symbolic link; a confined job's writable path must be a real directory`);
   }
-  const binds = [...new Set([...options.writable, ...(options.trustedWritable ?? []), scratch].map((p) => path.resolve(p)))];
+  const binds = [...new Set([...options.writable, ...(options.trustedWritable ?? []), scratch, ...(shared !== undefined ? [shared] : [])].map((p) => path.resolve(p)))];
+  if (shared !== undefined) {
+    // A cache the job's own environment already names and the job can write is the operator's choice: kept.
+    for (const name of ["GOCACHE", "GOMODCACHE", "GOLANGCI_LINT_CACHE"] as const) {
+      const own = options.env[name];
+      if (own !== undefined && path.isAbsolute(own) && binds.some((b) => under(path.resolve(own), b))) env[name] = own;
+    }
+  }
   // A writable path that is missing would silently stay read-only, so the job fails later and obscurely.
   const missing = binds.filter((p) => !existsSync(p));
   if (missing.length > 0) throw new Error(`confined job needs writable paths that do not exist: ${missing.join(", ")}`);
@@ -496,15 +522,41 @@ export function ensureRealDir(dir: string): void {
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`${dir} must be a real directory the runner owns`);
 }
 
+/** The caches a shared cache directory holds: Go's build cache, Go's module cache, golangci-lint's cache. */
+export const SHARED_CACHE_DIRS = ["go-build", "go-mod", "golangci-lint"] as const;
+
+/**
+ * The shared cache directory of one repository below the operator's cache root: a readable name and a digest
+ * of the repository's resolved path, so two checkouts of one repository share and two repositories never do.
+ */
+export function sharedCacheDirFor(root: string, repository: string): string {
+  const resolved = realOrSame(path.resolve(repository));
+  const name = path.basename(resolved).replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "") || "repository";
+  return path.join(path.resolve(root), `${name}-${createHash("sha256").update(resolved).digest("hex").slice(0, 12)}`);
+}
+
+/** `dir` exists as a real directory only its owner can use (mode 0700), created with its parents if absent. */
+export function ensurePrivateDir(dir: string): void {
+  const stat = lstatOrUndefined(dir);
+  if (stat === undefined) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  else if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`${dir} must be a real directory the runner owns`);
+  chmodSync(dir, 0o700);
+}
+
 /** Make `rel` below `root` real directories one component at a time, replacing any link or file a job left in the way. */
-export function ensureRealDirBelow(root: string, rel: string): void {
+export function ensureRealDirBelow(root: string, rel: string, mode?: number): void {
   let current = root;
   for (const part of rel.split(path.sep)) {
     current = path.join(current, part);
     const stat = lstatOrUndefined(current);
     if (stat !== undefined && !stat.isDirectory()) unlinkSync(current);
     else if (stat !== undefined) continue;
-    mkdirSync(current);
+    try {
+      mkdirSync(current, mode !== undefined ? { mode } : undefined);
+    } catch (error) {
+      // Another job of a shared directory created it between the check and here: fine if it is a real directory.
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST" || !lstatOrUndefined(current)?.isDirectory()) throw error;
+    }
   }
 }
 

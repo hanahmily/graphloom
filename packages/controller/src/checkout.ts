@@ -193,7 +193,7 @@ export async function runInCheckout(args: {
       artifactDir: args.artifactDir,
       ...(args.runScratchDir !== undefined ? { scratchDir: args.runScratchDir } : {}),
       signal: args.signal,
-      ...(args.scratchDir !== undefined ? { confinement: { scratchDir: args.scratchDir, writablePaths: [dir], ...(sourceGitDir !== undefined ? { readPaths: [sourceGitDir] } : {}) } } : {}),
+      ...(args.scratchDir !== undefined ? { confinement: { scratchDir: args.scratchDir, writablePaths: [dir], repository: args.repoPath, ...(sourceGitDir !== undefined ? { readPaths: [sourceGitDir] } : {}) } } : {}),
       ...(args.source !== undefined ? { executorSource: args.source } : {}),
     });
     const record = (phase: CheckoutRecord["phase"], prepared: boolean, mutations: string[]): CheckoutRecord => ({
