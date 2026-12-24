@@ -47,16 +47,21 @@ export function parseStageLabels(raw: unknown): StageLabelsConfig | { problem: s
 /** The key the executor reconciles a transition by: the head and the target, so a retry is the same write. */
 export const transitionKey = (graph: string, head: string, to: string): string => `${graph}-${head.slice(0, 12)}-${to === "" ? "consumed" : to.replace(/^gl:/, "")}`;
 
-/** The one write: move `from` (the label the loop consumed) to `to`, bound to `head`; an empty `to` removes `from` (the consumed trigger label). */
-export function transitionJob(stageId: string, pr: { owner: string; repo: string; number: number; head: string }, graph: string, from: string, to: string): JobSpec {
+/**
+ * The one write: move `from` (the label the loop consumed) to `to`, bound to `pr.head`; an empty `to` removes `from` (the consumed
+ * trigger label). `reviewedHead` is the head the run reviewed when `pr.head` is a later head that is the same change (a base merge,
+ * kit/samechange.ts): the idempotency key stays the reviewed head's, so a retry is the same write.
+ */
+export function transitionJob(stageId: string, pr: { owner: string; repo: string; number: number; head: string }, graph: string, from: string, to: string, reviewedHead: string = pr.head): JobSpec {
+  const bound = `bound to head ${pr.head.slice(0, 12)}${reviewedHead !== pr.head ? ` (the reviewed ${reviewedHead.slice(0, 12)} plus a merge of the base branch)` : ""}`;
   return {
     stageId,
     kind: "command",
     purpose: "diagnostic",
     effect: "write",
-    instruction: to === "" ? `Remove ${from} from pull request #${pr.number}, bound to head ${pr.head.slice(0, 12)}` : `Move pull request #${pr.number} from ${from || "no stage label"} to ${to}, bound to head ${pr.head.slice(0, 12)}`,
+    instruction: to === "" ? `Remove ${from} from pull request #${pr.number}, ${bound}` : `Move pull request #${pr.number} from ${from || "no stage label"} to ${to}, ${bound}`,
     executor: TRANSITION_STAGE_LABEL,
-    input: { owner: pr.owner, repo: pr.repo, number: pr.number, from, to, expectedHead: pr.head, idempotencyKey: transitionKey(graph, pr.head, to) },
+    input: { owner: pr.owner, repo: pr.repo, number: pr.number, from, to, expectedHead: pr.head, idempotencyKey: transitionKey(graph, reviewedHead, to) },
     onFailure: "return",
   };
 }

@@ -495,9 +495,45 @@ older head because the author pushed mid-run is `stale`: its review stays on the
 pull request (its marker names the head it reviewed), but no label is set for the
 new head.
 
+### 6.1 A head that moved only by a merge of the base is the same change
+
+An author who merges the base branch into the pull request moves the head and leaves
+the change alone (#1573: reviewed at `1860797e24a7`, then a plain merge of `main` to
+`1642fc99c164`). Treating that as a new head left the review's trigger label on the
+pull request (the consume write found it `stale`) and would have made the loop review
+the same change again. The review graphs therefore decide it themselves, with the
+predicate of the review kit's `samechange.ts`, and the executor's guard stays strict.
+
+- **Identity.** The pull request's own diff as GitHub serves it for each head: for every
+  changed file its path, previous path, status and its added and removed lines in
+  order. Context lines, hunk headers and line numbers are not part of it (a merge of
+  the base shifts them). Two heads are the same change when the two file lists are equal
+  under that identity. The identity is content, not ancestry: a rebase or force-push
+  whose diff holds the same lines is the same change, one that edits a line is not,
+  and a merge that resolves a conflict inside the change is not.
+- **Fail closed.** Unsure is changed: a patch GitHub omitted (binary, too large), a
+  list not read whole, an empty list, a read that failed twice, or a head that moved
+  again while the files were read.
+- **Where it applies.** When a run consumes its trigger label (`stageLabels.consume`), after the
+  review is posted and recorded it reads the pull request's head. A head other than the
+  reviewed one makes it read the files at that head (and the metadata once more, which
+  must show the same head) and compare them with the files of its own Fetch snapshot. For the same
+  change the write is bound to the new head (`expectedHead` is the head the check
+  judged, so a push after it still finds the label's head `stale`); the idempotency key
+  stays the reviewed head's. Otherwise the write keeps the reviewed head, finds it
+  `stale`, leaves the label, and the loop reviews the new head as a new subject.
+  The review itself is posted at the reviewed head (its marker names it, unchanged).
+- **Not built.** The loop hook does not skip a still-labelled pull request whose last
+  review is of the same change: the hook has the listing only (no review marker, no
+  patches), the maintainer's label is the trigger, and the consume above removes the
+  label after every posted review, so a base merge leaves nothing to re-list. A run
+  that did not consume (a failed write) can still review a later head again.
+
 **A head that changes after a pass.** `gl:review-passed` certifies one head. Triage's
 hook lists a pull request labelled `gl:review-passed` whose head differs from the
-head named in the latest review marker, and moves it to `gl:awaiting-author` with one
+head named in the latest review marker (and is not the same change by
+[§6.1](#61-a-head-that-moved-only-by-a-merge-of-the-base-is-the-same-change), the
+same predicate, so a merge of the base alone does not clear the pass), and moves it to `gl:awaiting-author` with one
 comment ("the head changed after the review of <sha>: re-request review to run
 again"). No review runs on a push alone, as agreed ([§7](#7-re-review)); the label
 simply stops claiming what it no longer knows. The stage labels `gl:intake-review`

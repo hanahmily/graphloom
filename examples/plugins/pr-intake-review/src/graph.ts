@@ -91,6 +91,7 @@ import { harnessName, parseProfile, ProfileError, ROLES, DISTINCT_PAIRS, type Pr
 import { COMMENTS_READ, REVIEWS_READ } from "./kit/post.js";
 import { requestedPull, type PullRequest } from "./kit/request.js";
 import { secretFindings } from "./kit/secrets.js";
+import { headMove } from "./kit/samechange.js";
 import { readInput, snapshotState, type PullFile, type ReadSpec } from "./kit/snapshot.js";
 import { appendixWriteCommands, htmlWriteCommands, partCommands, recordCommands, recordedAppendix, recordedHtml, reportWriteCommands } from "./kit/parts.js";
 import { MAX_PUBLISH_ATTEMPTS, planReport, reportStatus } from "./kit/reportpages.js";
@@ -1250,7 +1251,12 @@ function stageTransition(ctx: Context, view: RunView, plan: ReviewPlan): GraphDe
   // Consuming (stageLabels.consume): the maintainer's label triggered this run; remove it, once, and chain to nothing. A run with another label (or none) leaves labels alone.
   if (ctx.profile.stageLabels.consume) {
     if (from !== STAGE_INTAKE_REVIEW) return undefined;
-    return withPrivate(dispatch(transitionJob(PUBLISH_STAGE, pr, "design", from, ""), `consume ${from}: the review is posted, and a push or a restart must not start another`));
+    // A head that moved while the review ran by a merge of the base branch alone is the same change: the write is bound to it (kit/samechange.ts); any other move leaves the label alone.
+    const analysis = analyze(view.evidence, ctx.profile, pr);
+    const reviewed = analysis.state === "ready" ? analysis.analysis.snapshot.files : [];
+    const move = headMove(view.evidence, pr, reviewed);
+    if (move.state === "read") return withPrivate(dispatch(githubJob(move.spec, readInput(move.spec, pr, move.cursor), PUBLISH_STAGE), move.why));
+    return withPrivate(dispatch(transitionJob(PUBLISH_STAGE, { ...pr, head: move.head }, "design", from, "", pr.head), `consume ${from}: the review is posted, and a push or a restart must not start another${move.moved ? `; ${move.reason}${move.same ? "" : " (the write stays bound to the reviewed head and will find it stale)"}` : ""}`));
   }
   const to = designTarget(plan);
   return withPrivate(dispatch(transitionJob(PUBLISH_STAGE, pr, "design", from, to), `move the stage label to ${to}: ${plan.open === 0 ? "nothing is open" : `${plan.open} open item${plan.open === 1 ? "" : "s"}`}`));

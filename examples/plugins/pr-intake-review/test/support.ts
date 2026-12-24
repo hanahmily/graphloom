@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { validateResultShape, type EvidenceRecord, type GraphDecision, type JobSpec, type Receipt, type RehearsalScenario, type RunView } from "@graphloom/sdk";
 import { advancePullRequest, definitionFor } from "../src/graph.js";
-import { CODING_AGENT, CREATE_PULL_REVIEW, GET_VIEWER, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, PUBLISH_REPORT, PUBLISH_STAGE } from "../src/kit/constants.js";
+import { CODING_AGENT, CREATE_PULL_REVIEW, GET_PULL, GET_VIEWER, LIST_PULL_FILES, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, PUBLISH_REPORT, PUBLISH_STAGE } from "../src/kit/constants.js";
 import { parseProfile, type Profile } from "../src/kit/profile.js";
 import { TRANSITION_STAGE_LABEL } from "../src/kit/stagelabels.js";
 import { REHEARSAL_HEAD_FILES, REHEARSAL_REQUEST, rehearsal } from "../src/rehearsal.js";
@@ -88,6 +88,12 @@ interface Options {
   reviews?: FakeReview[];
   /** What the Publish stage's `create-pull-review` does: `post` (the default); `lost` fails without posting; `posted-then-failed` posts and then reports an ambiguous failure. A list gives one outcome per attempt. */
   create?: Array<"post" | "lost" | "posted-then-failed">;
+  /**
+   * Where the pull request stands when the Publish stage looks at it again (kit/samechange.ts): `heads` is the head each read of
+   * its metadata shows, in order (the last one repeats; absent, the head the scenario's own read shows), `files` the files it
+   * lists at the moved head (absent, the scenario's own), and `fail` makes the reads of that executor fail.
+   */
+  live?: { heads?: string[]; files?: unknown[]; fail?: "pull" | "files" };
   /** What the Publish stage's `transition-stage-label` job reports: `updated` (the default), `stale`, `moved`, or `lost` (an ambiguous failure). */
   transition?: "updated" | "stale" | "moved" | "lost";
   /** What the Publish stage's `publish-report` does: `publish` (the default) or `fail` (refused). A list gives one outcome per attempt. */
@@ -181,6 +187,7 @@ function* simulationSteps(options: Options = {}): Generator<undefined, Simulatio
   const github: FakeGithub = { creates: [], transitions: [], reports: [], reviews: [...(options.reviews ?? [])] };
   let nextReviewId = 7000;
   let commentReads = 0;
+  let liveReads = 0;
   let nextCommentId = 9000;
   let written: Simulation["written"];
   let qa: Simulation["qa"];
@@ -316,6 +323,17 @@ function* simulationSteps(options: Options = {}): Generator<undefined, Simulatio
         }
         const last = github.reviews.at(-1)!;
         out = how === "post" ? { outcome: "created", review: { id: last.id, state: last.state, url: last.url, commitId: last.commitId, author: "graphloom-bot" } } : { outcome: "ambiguous" };
+      } else if (job.executor.id === GET_PULL.id || job.executor.id === LIST_PULL_FILES.id) {
+        const isPull = job.executor.id === GET_PULL.id;
+        const own = (scenario.reads?.[job.executor.id] ?? []) as Array<Record<string, unknown>>;
+        if (options.live?.fail === (isPull ? "pull" : "files")) out = {};
+        else if (isPull) {
+          const item = structuredClone(own.at(-1)!.item as { head: Record<string, unknown> });
+          const heads = options.live?.heads;
+          if (heads !== undefined) item.head = { ...item.head, sha: heads[Math.min(liveReads, heads.length - 1)] };
+          liveReads += 1;
+          out = { item };
+        } else out = { items: options.live?.files ?? own.flatMap((r) => r.items as unknown[]), page };
       } else if (job.executor.id === TRANSITION_STAGE_LABEL.id) {
         const input = job.input as Record<string, unknown>;
         github.transitions.push(input);

@@ -1,6 +1,6 @@
 {
   "graphId": "issue-fix",
-  "version": "0.37.15",
+  "version": "0.37.16",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -23,10 +23,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "b0c9b9f3dc9d2de7fbce5e77a4245249f12aa24d03c895a557310a9dd618ecd5",
+    "sourceTree": "4e97124f05aad33bf8fcb768cadf507f0b6fe04fad1c723f2116253bafca96b6",
     "packageLock": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
     "files": {
-      "package.json": "a694598a546b16ffb430f1574f3ef6af3f60e92cd50ff914b5711d446a35e08c",
+      "package.json": "c56d7dd54d6d0b39211398ed2676c905e6843b18ec4e3c725d1ff34f0cc480ce",
       "package-lock.json": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
       "tsconfig.json": "3bafb75902b6084b621c996ae838dbfb87088cf095ce411be9809ce79bf3916b",
       "profiles/banyandb-ql.json": "04adc2de673a92724269946a40c78c4c4f3df068ef47a8e939ae88ed8e49bdde",
@@ -49,7 +49,7 @@
       "src/findings.ts": "0bd07bb30c8804495e46e2202f5e0d612d98b46a8a4eb4ae9f6216c2f28b91bf",
       "src/fit-assignment.ts": "3dbc253bcc3bda74ad143329e29aabab3e52fa4b7d583bb2cd0792d840c276c7",
       "src/format.ts": "8a8c0ad43536e36912dc9d458cc4788d60464a6953fdf5f00128ebc231a2e496",
-      "src/graph.ts": "6cff54ee565a8515ecf3e2f006fc87561d6a80ac923456664db7eb0fccff5e6d",
+      "src/graph.ts": "308767c3d3f5b34ea4a0cbb514bc085db4f90db248f4d9e9317abe7827395f49",
       "src/index.ts": "a692b798860b827eb20584c39081e990016bcae19b24ae23f7e65e8095664582",
       "src/integrate.ts": "3c49d0177f998616f2d8ec796a2eb83ce5de731182afc11e24cad2e168d87a43",
       "src/issues.ts": "719afea3420dc0e3cc8e24fb37d4b9ec8fcd1fef65a26f8becb6cd205b8ffc00",
@@ -127,13 +127,14 @@
       "src/kit/runners/select.ts": "6fe7ac16f4ffa47bd65b322d782ddbe0297be5ed722aad6ee63021a9e55c4648",
       "src/kit/runners/types.ts": "cfca4559b1b9db0caa7ba62901e800fb56f390ba5d18ecd814a800edfa92cd35",
       "src/kit/runners/vitest.ts": "693c5722d62719505d21dee949d39a75f14e9368a11f5084f4bc36c95381171b",
+      "src/kit/samechange.ts": "445bc54b798fa5c97ac9c8249dce86dc0fbdb10d9bfff1d51ab25018bc839e2b",
       "src/kit/scope.ts": "5ff35cfb50e12d60afbffb80e71d5cb0fd660524b360b2c5155487a3affab3a6",
       "src/kit/searches.ts": "0b32232015a72657157ea56bc2e00ace1955392b0b8c9b42a69bba428e1d3d14",
       "src/kit/secrets.ts": "35de234cdaf23788bdae1c1ed33e947276246bdedea60929b37e2881eb46edb0",
       "src/kit/similarity.ts": "2c0dc231912aca81e04e0785f1b57f00a4258bf9508ec02b64184f420257d022",
       "src/kit/snapshot.ts": "9938a8b05c4c02865b814338676c57b533def34a41b27d5c874ad08e5c34a031",
       "src/kit/stack.ts": "330bb7ddd2e44985961b00049216d0aa4a94b50c9713404cb94d806324d60c61",
-      "src/kit/stagelabels.ts": "2e201a5dba4ee797f736421c0f707cfc9123d0161c0a75d93aef830174fa6d3d",
+      "src/kit/stagelabels.ts": "86b6f1a00101696c43f5d80bdcfcc6898d8008cc37bcc143f520f89366cacab5",
       "src/kit/statecandidates.ts": "0d40b977003750a81d1407545e0344e4cfd21d8475bd420d1f2eec2f72363395",
       "src/kit/symbols.ts": "87317ee66ce07dc4512724d01deda2112d3a1167bd2d920a83cbc29d373a1350",
       "src/kit/taskplan.ts": "065b9ce8c1f3eeac4d10965c142d7005927b2ba21342eb8a307b011630afd3d0",
