@@ -65,8 +65,8 @@ export function snapshotOf(state: DurableRunState, observedAt: string): MonitorS
     recorded.set(producer.operationId, job);
   }
   jobs.push(...recorded.values());
-  const pending = state.pendingDispatch;
-  if (pending !== undefined && !jobs.some((job) => job.id === pending.operationId)) jobs.push({
+  // A batch in flight shows each of its unsettled jobs, in index order, as a job of its own.
+  for (const pending of [...(state.pendingDispatch !== undefined ? [state.pendingDispatch] : []), ...(state.pendingBatch?.entries ?? [])]) if (!jobs.some((job) => job.id === pending.operationId)) jobs.push({
     id: pending.operationId, stageId: pending.stageId, attempt: state.current.attempt, status: pending.status,
     label: pending.job.purpose, instruction: pending.job.instruction, workspace: state.worktreePath,
     ...(pending.job.executor !== undefined ? { executor: pending.job.executor.id } : {}),

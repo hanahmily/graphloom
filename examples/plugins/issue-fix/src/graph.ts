@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import {
   dispatch,
+  dispatchBatch,
   RUN_ID_ENV,
   executorFailureOf,
   MAX_EXECUTOR_INPUT_BYTES,
@@ -34,6 +35,7 @@ import {
   type ValidationResult,
   type ValidatorBinding,
 } from "@graphloom/sdk";
+import { splitInOrder, verificationConcurrency, verificationTag } from "./verify-split.js";
 import {
   ARBITER_JOB,
   ARBITRATE_STAGE,
@@ -263,7 +265,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.37.21";
+export const GRAPH_VERSION = "0.38.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -1348,23 +1350,36 @@ function review(ctx: Context, view: RunView, issue: number, state: FixPrivateSta
     if (paths.length > 0) return withPrivate(observe({ paths }, "observe the lines a refutation quotes on the current change"), state);
     const pending = toVerify(ledger, digest);
     if (pending.length === 0) return undefined;
-    const assignment = verificationInstruction(profile, {
-      findings: pending,
-      background,
-      changed: green?.checkout?.paths ?? [],
-      context: contextDocuments(view.evidence, profile),
-      rulings: holdingRulings(ledger),
-      // The criteria a finding may cite (A1, A2, …) and the pinned issue they come from, as the arbiter gets them.
-      acceptance: acceptanceItems(plannerRecord(view.evidence)),
-      issueText: pinnedIssueText(view, profile, issue),
+    // Split by finding order alone, never by timing or the runner's capacity: the same pending findings always give the same jobs.
+    const groups = splitInOrder(pending, verificationConcurrency(view.config));
+    const decisions = groups.map((group) => {
+      const assignment = verificationInstruction(profile, {
+        findings: group,
+        background,
+        changed: green?.checkout?.paths ?? [],
+        context: contextDocuments(view.evidence, profile),
+        rulings: holdingRulings(ledger),
+        // The criteria a finding may cite (A1, A2, …) and the pinned issue they come from, as the arbiter gets them.
+        acceptance: acceptanceItems(plannerRecord(view.evidence)),
+        issueText: pinnedIssueText(view, profile, issue),
+      });
+      return dispatchAgent(
+        view,
+        verificationJob(profile, assignment, group.map((f) => f.id)),
+        `verify ${group.map((f) => f.id).join(", ")} with a fresh read-only ${harnessName(profile.roles.verifier)} session`,
+        state,
+      );
     });
-    return dispatchAgent(
-      view,
-      verificationJob(profile, assignment),
-      `verify ${pending.map((f) => f.id).join(", ")} with a fresh read-only ${harnessName(profile.roles.verifier)} session`,
-      state,
-    );
+    // One job is today's single dispatch. A job that cannot be sent (its input does not fit, a spill to write) is answered first, whole.
+    const first = decisions[0]!;
+    if (decisions.length === 1) return first;
+    const blocked = decisions.find((d) => d.action.type !== "dispatch");
+    if (blocked !== undefined) return blocked;
+    const jobs = decisions.map((d) => (d.action as { type: "dispatch"; job: JobSpec }).job);
+    const verified = groups.map((g) => g.map((f) => f.id).join(", ")).join("; ");
+    return withPrivate(dispatchBatch(jobs, `verify ${pending.length} findings in ${jobs.length} read-only ${harnessName(profile.roles.verifier)} sessions, ${verified}`), state);
   };
+
   // The aspects in turn (a verify-only round: one pass of every aspect), each with its sweep: a pass, the verification of what it
   // raised, and another pass while one of its findings survived, up to MAX_SWEEP_PASSES. An unusable pass (incomplete coverage, a
   // crash, a non-read-only run, lead statuses that do not read) is run again the same way, bounded by the same cap.
@@ -2752,13 +2767,15 @@ function codeReviewJob(profile: Profile, assignment: string): JobSpec {
 }
 
 /** A fresh read-only session, on another model family than the reviewer, that has never written the change. */
-function verificationJob(profile: Profile, assignment: string): JobSpec {
+function verificationJob(profile: Profile, assignment: string, findingIds: readonly string[]): JobSpec {
   return {
     stageId: REVIEW_STAGE,
     kind: "agent",
     purpose: "diagnostic",
     readOnly: true,
     instruction: "Verify the code review findings",
+    // The ledger reads from the evidence which findings this job judged.
+    tag: verificationTag(findingIds),
     resultSchema: VERIFICATION_CONTRACT,
     executor: CODING_AGENT,
     input: { assignment, harness: profile.roles.verifier },

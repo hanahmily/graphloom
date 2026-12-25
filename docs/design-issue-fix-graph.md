@@ -77,6 +77,8 @@ Version 0.37.20, 2026-12-24, tells the implementer to run only targeted tests (a
 
 Version 0.37.21, 2026-12-24, asks for a fix of the whole class when a finding comes back twice (an issue-fix run on apache/skywalking#14397: one finding survived four Fix attempts and another was reopened three times, each Fix patching the path in the reviewer's example while the next review found another path past the same rule, at 30 to 90 minutes a Fix and 25 to 30 a review round): from an issue's second `reopened` event in the issues file's history (the reviewer found its fix still present, or the verifier confirmed it again) the Fix feedback for that issue also asks the implementer to state the rule the finding enforces, to route every path that can break it through one helper and make the other paths impossible, and to add a test that covers the class, not only the reported example. The first reopening keeps the wording. The topology is unchanged.
 
+Version 0.38.0, 2026-12-25, [verifies a round's findings in parallel](#verifying-findings-in-parallel-0380) (an issue-fix run on apache/skywalking#14397: each review round took 25 to 30 minutes, most of it verification sessions that ran back to back): the pending findings are split by finding order into at most `verification.concurrency` (default 1, so nothing changes until it is raised) read-only verification jobs sent as one `dispatch_batch` ([core design §4.8](design-typescript-core.md#batch-dispatch)), whose verdicts are joined in finding order. The runner's `maxConcurrentAgentJobs` (default 1) decides how many run at once, so nothing runs side by side until the operator raises both it and `verification.concurrency`. The topology is unchanged.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -128,6 +130,7 @@ The profile supplies, as data:
 | `harnesses` | Optional `implementer`, `reviewer`, `verifier`; the verifier must differ from the reviewer | Claude Code, Codex, Claude Code | same |
 | `supervisor` | Optional supervisor preference: `harnesses` (an order of `pi`, `claude-code`, `codex`), optional `models` hints per harness, optional `required`. `describe` declares it as `GraphDefinition.supervisor`; the CLI resolves it against the operator's enabled harnesses and pins one at intake ([supervisor harnesses §7](design-supervisor-harnesses.md#7-selection-and-pinning); since 0.16.0). Independent of `harnesses` | `pi`, `claude-code`, `codex` | same |
 | `agent` | Optional `timeoutMs`: the wall clock every coding-agent job asks for instead of the operator's default (one hour), clamped to the operator's `maxTimeoutMs` (default four hours); optional `timeoutContinuations` (default 1, at most 3, 0 off): how many times per implement attempt (each implement dispatch and the continuations chained from it) the controller continues the implementer's own session after a timeout that changed the worktree, before a supervisor episode (since 0.13.0; see [timeout continuation](design-typescript-core.md#job-wall-clock-and-timeout-continuation)) | operator default (`banyandb-ql`: 3 h), 1 continuation | operator default, 1 continuation |
+| `verification` | Optional (since 0.38.0): `concurrency`, a whole number from 1 to 8, how many verification jobs a round's pending findings are split over ([verifying in parallel](#verifying-findings-in-parallel-0380)); the runner's `maxConcurrentAgentJobs` decides how many run at once | 1 | 1 |
 | `budgets` | Optional run budgets (`agentInvocations`, `jobs`, `decisions`, `corrections`, `waitMs`, `activeMs`, `recoveryReserve`, `probes`), positive integers. `describe` declares them as `defaultBudgets`; intake applies them over the controller's defaults and under the task's own `budgets` ([budgets](budgets.md)) | 6,000 agent calls, 250 jobs, 500 decisions, 100 corrections, 20 h active | 1,800, 250, 350, 30, 10 h |
 | `format` | Optional formatters (since 0.30.0): a list of `{ paths, argv }`, `paths` repository-relative globs (`**` crosses directories; a glob without a slash also matches the base name) and `argv` a command naming `{file}`, which formats that file in place in a prepared checkout. Every matching entry runs, in order. Used on [pinned tests](#formatting-testing-rules-and-pinned-tests-0300); absent, a pin compares exact bytes | none | none |
 | `testing` | Optional (since 0.30.0): `rules`, the repository's testing rules (at most 32 texts), which the planner, the implementer and the arbiter follow and an independent check holds every proof test to; `integration`, `{ names, wrapper, convention }`: a regular expression an integration test's name matches, the argv the regression runner's argv is appended to for such a test (it starts the services the test needs and cleans up), and how integration tests are written, for the agents ([testing rules](#testing-rules-and-integration-tests)); with `regression.runners`, an integration runner is an entry of that list instead | none | none |
@@ -893,6 +896,37 @@ Dismissed findings never reach the planner or the implementer. The pull request
 body lists each dismissed P0 or P1 with its refutation, so a human can overrule
 a wrong dismissal.
 
+### Verifying findings in parallel (0.38.0)
+
+One verification job per round made the wall clock grow with the findings. From
+0.38.0 the pending findings (`toVerify`) are split into groups by their order
+alone: `verification.concurrency` groups at most (optional profile field, a whole
+number from 1 to 8, default 1), of consecutive findings, the earlier groups taking
+the extra finding when they do not divide evenly, and never more groups than
+findings. Each group is one read-only `diagnostic` verification job with its own
+assignment, and the groups go out as one `dispatch_batch`. A split that gives a
+single group keeps the single `dispatch` of before. Neither timing nor the
+runner's capacity enters the split, so the same pending findings always give the
+same jobs.
+
+The controller settles a batch's jobs in job order, whatever order they finish
+in, so the evidence is the same on every run and every replay. Each job carries a
+`tag` (`verify:F1-F2,F4`, runs of consecutive ids as ranges) that the controller copies unread into its evidence
+producer; the ledger reads from it which findings a job was given, and judges
+only those: a finding another job of the round was given is not disputed for a
+missing verdict here. A verification run from before the tag was given every
+pending finding, and the ledger still reads it so.
+
+How many jobs run at once is the operator's: the runner config's
+`maxConcurrentAgentJobs` (default 1) bounds a batch, so with the default the jobs
+run in turn. Raising it multiplies the
+run's memory by the sessions at once, which the hub's per-launch accounting does
+not count (see [the hub design](design-run-hub.md)). The jobs budget is charged
+per job, so a round that splits into three costs three jobs and three agent
+invocations where one verification job cost one, with no wall-clock gain unless the
+runner runs them side by side. That is why the default is 1: raise
+`verification.concurrency` and the runner's `maxConcurrentAgentJobs` together.
+
 ### Executable confirmations (second phase)
 
 For a behaviour defect, the verifier can write a Go test that the controller
@@ -966,7 +1000,8 @@ as a `Makefile` fragment.
 ### Cost and budgets
 
 A clean round costs one pass. A failed round costs up to four passes and four
-verification jobs, all read-only. The controller's `agentInvocations` budget
+verification jobs (up to `4 × verification.concurrency` since 0.38.0, default 1, which splits
+a round's findings over jobs), all read-only. The controller's `agentInvocations` budget
 counts model requests, not jobs: harnesses reserve each request, Codex once at
 the start and once after each command it runs, and supervisor calls draw from
 the same budget. A small Codex review used 7 requests at low effort; a review of

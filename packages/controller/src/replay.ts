@@ -101,6 +101,8 @@ export function replayAdmission(recorded: DurableRunState, action: GraphAction):
   switch (action.type) {
     case "dispatch":
       return nodeAdmission(state, action.job.stageId);
+    case "dispatch_batch":
+      return nodeAdmission(state, action.jobs[0]?.stageId ?? "");
     case "validate":
       return nodeAdmission(state, action.validate.stageId);
     case "refresh_base":

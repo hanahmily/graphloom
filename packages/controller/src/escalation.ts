@@ -113,6 +113,8 @@ function stageForAction(action: GraphAction): string | undefined {
   switch (action.type) {
     case "dispatch":
       return action.job.stageId;
+    case "dispatch_batch":
+      return action.jobs[0]?.stageId;
     case "validate":
       return action.validate.stageId;
     case "reenter":
@@ -129,6 +131,7 @@ function specForHash(action: GraphAction): unknown {
   const key = ACTION_SPEC_KEYS[action.type]!;
   const spec = (action as unknown as Record<string, unknown>)[key];
   if (spec === null || typeof spec !== "object") return spec;
+  if (Array.isArray(spec)) return spec.map((job) => (job !== null && typeof job === "object" ? specForHash({ type: "dispatch", job } as GraphAction) : job));
   const { reason: _reason, instruction: _instruction, ...rest } = spec as Record<string, unknown>;
   return rest;
 }
@@ -163,6 +166,8 @@ function describeAction(decision: GraphDecision): string {
   switch (action.type) {
     case "dispatch":
       return `dispatch of ${action.job.purpose} for ${action.job.stageId}`;
+    case "dispatch_batch":
+      return `dispatch of ${action.jobs.length} ${action.jobs[0]?.purpose ?? "diagnostic"} jobs for ${action.jobs[0]?.stageId}`;
     case "validate":
       return `validate of ${action.validate.stageId}`;
     case "reenter":

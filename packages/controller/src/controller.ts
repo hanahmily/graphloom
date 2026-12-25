@@ -67,7 +67,7 @@ import {
   readOwnerClaim,
   reapOwnerProcesses,
 } from "./owner.js";
-import { isUnsettled, reconcilePendingDispatch } from "./reconcile.js";
+import { hasUnsettledDispatch, reconcilePendingDispatch } from "./reconcile.js";
 import { reconcileChildOperations } from "./children.js";
 import { wipeAgentSessions } from "./agent-sessions.js";
 import { applyExecutorRepin, currentExecutorGrants, diagnoseEntryChanged, pinExecutorCatalog, verifyExecutorCatalog, type ExecutorRepin } from "./executor-catalog.js";
@@ -1015,7 +1015,7 @@ export function createController(): Controller {
           await saveRunState(state);
           return;
         }
-        if (state.pendingDispatch !== undefined && isUnsettled(state.pendingDispatch)) {
+        if (hasUnsettledDispatch(state)) {
           const reconciled = await reconcilePendingDispatch(state);
           state = reconciled.state;
           if (!reconciled.settled) {

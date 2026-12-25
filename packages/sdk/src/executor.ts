@@ -268,6 +268,9 @@ export const MAX_JOB_TIMEOUT_MS = 24 * 60 * 60_000;
  */
 export const MAX_TIMEOUT_CONTINUATIONS = 3;
 
+/** Most characters of a job's `tag`. */
+export const MAX_JOB_TAG_CHARS = 4096;
+
 /** Built-in agent executor id — legacy `kind: "agent"` jobs pin to this. */
 export const BUILTIN_AGENT_EXECUTOR_ID = "graphloom.agent/run";
 
@@ -427,6 +430,9 @@ export function pinJobExecutor(job: JobSpec): JobSpec {
       throw new Error(`job timeoutContinuations must be a whole number from 0 to ${MAX_TIMEOUT_CONTINUATIONS}`);
     }
     if (n > 0 && job.kind !== "agent") throw new Error(`only agent jobs carry sessions; a ${job.kind} job cannot set timeoutContinuations`);
+  }
+  if (job.tag !== undefined && (typeof job.tag !== "string" || job.tag.length > MAX_JOB_TAG_CHARS)) {
+    throw new Error(`job tag must be a string of at most ${MAX_JOB_TAG_CHARS} characters`);
   }
   if (job.onFailure !== undefined && job.onFailure !== "recover" && job.onFailure !== "return") {
     throw new Error(`job onFailure must be "recover" or "return"; got ${JSON.stringify(job.onFailure)}`);

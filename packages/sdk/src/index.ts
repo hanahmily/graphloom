@@ -173,6 +173,7 @@ export {
   MAX_SESSION_REF_CHARS,
   MAX_JOB_TIMEOUT_MS,
   MAX_TIMEOUT_CONTINUATIONS,
+  MAX_JOB_TAG_CHARS,
   MAX_TOOL_BINDINGS,
   assertBoundedJson,
   assertToolBindings,
@@ -192,6 +193,7 @@ export { assertConfinement, confinementProblem, READONLY_SANDBOX_ENV, SCRATCH_MO
 export {
   activateRepair,
   dispatch,
+  dispatchBatch,
   enter,
   observe,
   qualifyRepair,
@@ -205,6 +207,8 @@ export {
 
 export {
   ACTION_SPEC_KEYS,
+  MAX_DISPATCH_BATCH_JOBS,
+  batchProblem,
   WireValidationError,
   assertGraphAction,
   assertGraphDecision,

@@ -12,7 +12,7 @@ import type { DurableRunState } from "./state.js";
 import { loadRunState, saveRunState } from "./state.js";
 import { withDirectoryLock } from "./lock.js";
 import { reconcileChildOperations } from "./children.js";
-import { isUnsettled, reconcilePendingDispatch } from "./reconcile.js";
+import { hasUnsettledDispatch, reconcilePendingDispatch } from "./reconcile.js";
 import { openQuestion } from "./questions.js";
 import { classifyStop } from "./stop-class.js";
 import { pendingApprovals } from "./approvals.js";
@@ -197,7 +197,7 @@ export function observeContinuation(state: DurableRunState): HubContinuation {
 }
 
 function continuationFingerprint(state: DurableRunState, cause: string): string {
-  const job = state.pendingDispatch?.job ?? state.executorRetry?.job;
+  const job = state.pendingDispatch?.job ?? state.pendingBatch?.entries[0]?.job ?? state.executorRetry?.job;
   return createHash("sha256").update(JSON.stringify({
     cause, stage: state.current.stageId, executor: job?.executor, purpose: job?.purpose,
     instruction: job?.instruction, activeVersion: state.activeVersion, bundle: state.intake.bundle,
@@ -248,7 +248,7 @@ export async function reconcileManagedRun(stateDir: string, grant: ManagedRunGra
     const children = reconcileChildOperations(state);
     state = children.state;
     let reason = children.settled ? undefined : children.reason;
-    if (reason === undefined && state.pendingDispatch !== undefined && isUnsettled(state.pendingDispatch)) {
+    if (reason === undefined && hasUnsettledDispatch(state)) {
       const pending = await reconcilePendingDispatch(state);
       state = pending.state;
       if (!pending.settled) reason = pending.reason;

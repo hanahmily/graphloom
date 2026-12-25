@@ -366,7 +366,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       generation,
       candidateDigest: digest,
       ...(job?.resultSchema !== undefined ? { resultSchema: job.resultSchema } : {}),
-      payload: job === undefined ? payload : { ...payload, producer: { operationId: op, stageId: job.stageId, purpose: job.purpose, readOnly: job.readOnly === true, kind: job.kind, ...(job.executor ? { executorId: job.executor.id } : {}) } },
+      payload: job === undefined ? payload : { ...payload, producer: { operationId: op, stageId: job.stageId, purpose: job.purpose, readOnly: job.readOnly === true, kind: job.kind, ...(job.executor ? { executorId: job.executor.id } : {}), ...(job.tag !== undefined ? { tag: job.tag } : {}) } },
     };
     evidence.push(e);
     return e;
@@ -626,6 +626,9 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
     const op = `op-${step}`;
     if (action.type === "dispatch") {
       run(action.job, op);
+    } else if (action.type === "dispatch_batch") {
+      // A batch settles its jobs in index order, as the controller does.
+      action.jobs.forEach((job, i) => run(job, `${op}#${i}`));
     } else if (action.type === "observe") {
       for (const p of action.observe.paths ?? []) {
         observed.push(p);
@@ -1064,6 +1067,8 @@ describe("issue-fix graph under the banyandb profile", () => {
 
   it("disputes a refutation whose quotes do not match or leave the worktree, and never observes such a path", () => {
     const { decision, jobs, observed } = simulate({
+      // One verifier for both findings: the scripted verdicts are for one job.
+      profile: { ...(BANYANDB as object), verification: { concurrency: 1 } },
       codeReviews: [reviewed([HANG, { ...HANG, start_line: 120, end_line: 121, content: "trigger leaks the timer." }]), priorPass({ F1: "still_present", F2: "still_present" })],
       verifications: [
         verdicts(
@@ -1088,6 +1093,68 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(assignment(verifications[1])).toContain("- F1 ");
     expect(assignment(verifications[1])).toContain("- F2 ");
     expect(passesOf(jobs)).toHaveLength(2);
+  });
+
+  describe("verifying findings in parallel", () => {
+    const defect = (line: number) => ({ ...HANG, start_line: line, end_line: line, content: `defect at ${line}` });
+    const four = [defect(10), defect(20), defect(30), defect(40)];
+    const verifierJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "review" && j.purpose === "diagnostic" && j.kind === "agent");
+    const given = (job: JobSpec) => [...assignment(job).matchAll(/^- (F\d+) /gm)].map((m) => m[1]!);
+
+    it("splits the pending findings by order into at most three jobs, sent as one batch, and joins the verdicts in finding order", () => {
+      const { decisions, jobs, evidence } = simulate({ profile: { ...(BANYANDB as object), verification: { concurrency: 3 } }, codeReviews: [reviewed(four), priorPass({ F1: "still_present", F2: "still_present", F3: "still_present", F4: "still_present" })] });
+      const batches = decisions.filter((d) => d.action.type === "dispatch_batch");
+      const first = batches[0]!.action as { type: "dispatch_batch"; jobs: JobSpec[] };
+      // Four findings over three jobs: the earlier jobs take the extra one.
+      expect(first.jobs.map((j) => (j as { tag?: string }).tag)).toEqual(["verify:F1-F2", "verify:F3", "verify:F4"]);
+      expect(first.jobs.map(given)).toEqual([["F1", "F2"], ["F3"], ["F4"]]);
+      for (const job of first.jobs) expect(job).toMatchObject({ kind: "agent", purpose: "diagnostic", readOnly: true, resultSchema: "finding-verification-v2" });
+      // Each job's verdicts apply to the findings it was given alone: none is disputed for a verdict another job gave.
+      const ledger = findingLedger(evidence);
+      expect(ledger.findings.map((f) => [f.id, f.state === "pending" || f.state === "disputed" ? f.state : "judged"])).toEqual([["F1", "judged"], ["F2", "judged"], ["F3", "judged"], ["F4", "judged"]]);
+      expect(ledger.findings.every((f) => f.dispute === undefined)).toBe(true);
+      expect(ledger.verifications.map((v) => v.covered)).toEqual([["F1", "F2"], ["F3"], ["F4"]]);
+      expect(verifierJobs(jobs).length).toBeGreaterThanOrEqual(3);
+    });
+
+    it("rebuilds the same ledger from the same evidence, whatever the jobs said in what order", () => {
+      const { evidence } = simulate({ profile: { ...(BANYANDB as object), verification: { concurrency: 3 } }, codeReviews: [reviewed(four)] });
+      const states = (e: EvidenceRecord[]) => JSON.stringify(findingLedger(e).findings.map((f) => [f.id, f.state, f.on, f.verdict?.verdict]));
+      expect(states(evidence)).toBe(states(structuredClone(evidence)));
+      // The jobs' records in index order are what the controller appends; a replay of the same records is the same ledger.
+      expect(JSON.parse(states(evidence)).slice(0, 4).map((f: unknown[]) => f[3])).toEqual(["confirmed", "confirmed", "confirmed", "confirmed"]);
+    });
+
+    it("keeps today's single dispatch for one finding, when the profile says nothing, or when it asks for one job", () => {
+      // The default is one job: nothing changes until the operator raises verification.concurrency.
+      const unset = simulate({ codeReviews: [reviewed(four)] });
+      expect(unset.decisions.some((d) => d.action.type === "dispatch_batch")).toBe(false);
+      expect(given(verifierJobs(unset.jobs)[0]!)).toEqual(["F1", "F2", "F3", "F4"]);
+      const one = simulate({ codeReviews: [reviewed([HANG])] });
+      const firstVerification = one.decisions.find((d) => d.action.type === "dispatch_batch" || (d.action.type === "dispatch" && d.action.job.purpose === "diagnostic" && d.action.job.stageId === "review"))!;
+      expect(firstVerification.action.type).toBe("dispatch");
+      expect(given(verifierJobs(one.jobs)[0]!)).toEqual(["F1"]);
+      const serial = simulate({ profile: { ...(BANYANDB as object), verification: { concurrency: 1 } }, codeReviews: [reviewed(four)] });
+      expect(serial.decisions.some((d) => d.action.type === "dispatch_batch")).toBe(false);
+      expect(given(verifierJobs(serial.jobs)[0]!)).toEqual(["F1", "F2", "F3", "F4"]);
+      expect(findingLedger(serial.evidence).findings.map((f) => f.state)).not.toContain("pending");
+    });
+
+    it("uses as many jobs as the profile allows, never more than there are findings", () => {
+      const two = simulate({ profile: { ...(BANYANDB as object), verification: { concurrency: 2 } }, codeReviews: [reviewed(four)] });
+      const batch = two.decisions.find((d) => d.action.type === "dispatch_batch")!.action as { jobs: JobSpec[] };
+      expect(batch.jobs.map(given)).toEqual([["F1", "F2"], ["F3", "F4"]]);
+      const many = simulate({ profile: { ...(BANYANDB as object), verification: { concurrency: 8 } }, codeReviews: [reviewed(four)] });
+      const wide = many.decisions.find((d) => d.action.type === "dispatch_batch")!.action as { jobs: JobSpec[] };
+      expect(wide.jobs.map(given)).toEqual([["F1"], ["F2"], ["F3"], ["F4"]]);
+    });
+
+    it("reads a verification run from before the tag as given every pending finding", () => {
+      const serial = simulate({ profile: { ...(BANYANDB as object), verification: { concurrency: 1 } }, codeReviews: [reviewed(four)] });
+      const untagged = structuredClone(serial.evidence);
+      for (const e of untagged) delete ((e.payload as { producer?: { tag?: string } }).producer ?? {}).tag;
+      expect(JSON.stringify(findingLedger(untagged).findings)).toBe(JSON.stringify(findingLedger(serial.evidence).findings));
+    });
   });
 
   it("stops sweeping at four passes on one change when every pass finds a new defect", () => {

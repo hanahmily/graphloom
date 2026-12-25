@@ -1217,7 +1217,9 @@ only. The agent runs with your user permissions; credentials come from the
 harness login. Optional claude/codex/pi settings select the executable, model,
 provider, agent or Codex home directory, and environment names. "timeoutMs"
 bounds one agent job (default 1h); "maxTimeoutMs" is the most a job may ask for
-with its own timeoutMs (default 4h).
+with its own timeoutMs (default 4h). "maxConcurrentAgentJobs" (1 to 8, default 1)
+is how many jobs of one graph batch (verifications, say) run at once; each is an
+agent session, so raising it multiplies the run's memory.
 "harnesses": ["claude-code", "pi", "codex"] lets a job choose any of them with
 input.harness. Command jobs run as you in the job's workspace ("command":
 { "timeoutMs": ... } bounds one job). "github": { "tokenEnv": "GITHUB_TOKEN" }

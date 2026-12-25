@@ -211,7 +211,7 @@ function simulate(s: Scenario) {
       payload:
         job === undefined
           ? payload
-          : { ...payload, producer: { operationId: op, stageId: job.stageId, attempt: attempts[job.stageId] ?? 1, purpose: job.purpose, readOnly: job.readOnly === true, kind: job.kind, ...(job.executor !== undefined ? { executorId: job.executor.id } : {}) } },
+          : { ...payload, producer: { operationId: op, stageId: job.stageId, attempt: attempts[job.stageId] ?? 1, purpose: job.purpose, readOnly: job.readOnly === true, kind: job.kind, ...(job.executor !== undefined ? { executorId: job.executor.id } : {}), ...(job.tag !== undefined ? { tag: job.tag } : {}) } },
     };
     evidence.push(e);
     return e;
@@ -430,6 +430,8 @@ function simulate(s: Scenario) {
     const action = decision.action;
     const op = `op-${step}`;
     if (action.type === "dispatch") run(action.job, op);
+    // A batch settles its jobs in index order, as the controller does.
+    else if (action.type === "dispatch_batch") action.jobs.forEach((job, i) => run(job, `${op}#${i}`));
     else if (action.type === "observe") {
       for (const p of action.observe.paths ?? []) push("file", { path: p, bytes: files[p] ?? "" });
     } else if (action.type === "refresh_base") {

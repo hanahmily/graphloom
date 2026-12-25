@@ -18,7 +18,7 @@ import { continuedOperations, earlierToolCallRefusal } from "./agent-sessions.js
 import { resolveExecutorPin } from "./executor-catalog.js";
 import { boundedRetryAfter, recordExecutorFailure } from "./executor-failure.js";
 import { withDirectoryLock } from "./lock.js";
-import { loadRunState, saveRunState, type ChildOperationRecord, type DurableRunState } from "./state.js";
+import { loadRunState, pendingRecord, saveRunState, updatePendingRecord, type ChildOperationRecord, type DurableRunState } from "./state.js";
 
 const MAX_TOOL_CALL_ID = 128;
 
@@ -92,8 +92,8 @@ export function createChildPort(parent: ParentJob, deps: ChildPortDeps): Control
     if (closed) return "parent job ended";
     if (state.status !== "running") return "run is not running";
     if (state.generation !== parent.generation) return `generation ${parent.generation} != ${state.generation}`;
-    const pending = state.pendingDispatch;
-    if (pending?.operationId !== parent.operationId || pending.status !== "pending") {
+    const pending = pendingRecord(state, parent.operationId);
+    if (pending === undefined || pending.status !== "pending") {
       return "parent job is no longer outstanding";
     }
     if (await deps.shouldStop()) return "stop requested";
@@ -322,20 +322,24 @@ export function createChildPort(parent: ParentJob, deps: ChildPortDeps): Control
         // (including a metered supervisor's own decide() call) always has
         // budget to act; recovery-mode calls may spend down to zero.
         const floor = state.mode === "recovery" ? 0 : (state.budgets.recoveryReserve ?? 0);
-        if (state.budgets.agentInvocations <= floor) {
-          lastRefusal = { cause: "budget", detail: `agentInvocations ${state.budgets.agentInvocations} left${floor > 0 ? `, at or below the recovery reserve of ${floor}` : ""}` };
+        // A batch admitted each of its jobs one invocation: a sibling that has reserved none yet keeps its own.
+        const siblings = (state.pendingBatch?.entries ?? []).filter((e) => e.operationId !== parent.operationId && e.job.kind === "agent" && (e.modelCalls ?? 0) === 0).length;
+        if (state.budgets.agentInvocations <= floor + siblings) {
+          lastRefusal = {
+            cause: "budget",
+            detail: `agentInvocations ${state.budgets.agentInvocations} left${floor > 0 ? `, at or below the recovery reserve of ${floor}` : ""}${siblings > 0 ? `${floor > 0 ? " and" : ", at or below"} the ${siblings} the batch's other jobs are owed` : ""}`,
+          };
           return false;
         }
-        const pending = state.pendingDispatch!;
+        const pending = pendingRecord(state, parent.operationId)!;
         const stageId = pending.stageId;
         await saveRunState({
-          ...state,
+          ...updatePendingRecord(state, parent.operationId, (p) => ({ ...p, modelCalls: (p.modelCalls ?? 0) + 1 })),
           budgets: { ...state.budgets, agentInvocations: state.budgets.agentInvocations - 1 },
           agentInvocationsByStage: {
             ...state.agentInvocationsByStage,
             [stageId]: (state.agentInvocationsByStage?.[stageId] ?? 0) + 1,
           },
-          pendingDispatch: { ...pending, modelCalls: (pending.modelCalls ?? 0) + 1 },
           stateRevision: state.stateRevision + 1,
         });
         return true;

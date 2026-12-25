@@ -162,6 +162,12 @@ export interface Runner {
     drain(runId: string, stateDir?: string): Promise<{ drained: boolean; resources: string[] }>;
   };
   runJob(job: JobSpec, ctx: JobContext): Promise<JobResult>;
+  /**
+   * Most jobs of one run this runner may have running at once, for the jobs of
+   * a `dispatch_batch`. Absent means 1: a batch then runs one job at a time.
+   * It bounds a batch whatever limit the graph asks for.
+   */
+  maxConcurrentJobs?: number;
   /** Executors this runner (and its fallbacks) serve, for pinning at intake and checking on resume. */
   describeExecutors?(): Promise<ExecutorDescriptor[]>;
   /**
