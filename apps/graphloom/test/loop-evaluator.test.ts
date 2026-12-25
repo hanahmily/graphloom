@@ -176,6 +176,17 @@ describe("parseEvaluatorResult", () => {
     expect(parseEvaluatorResult(result({ stdout: line({ kind: "candidates", candidates: [] }) }))).toMatchObject({ kind: "candidates", candidates: [] });
   });
 
+  it("keeps a candidate's exclusivity group, checked, through to the engine's one start per group", async () => {
+    const { decide, parseLoopDefinition } = await import("@graphloom/loop");
+    const candidates = [{ key: "a", taskArgs: [], exclusive: "merge-live" }, { key: "b", taskArgs: [], exclusive: "merge-live" }, { key: "c", taskArgs: [] }];
+    const out = parseEvaluatorResult(result({ stdout: line({ kind: "candidates", candidates }) })) as { candidates: unknown[] };
+    expect(out.candidates).toEqual(candidates);
+    const loop = parseLoopDefinition({ name: "L", every: "1m", graph: "g", profile: "p", sink: "hub", limits: { maxStartsPerTick: 10, maxLiveRuns: 10, maxStartsPerDay: 10 } });
+    const ds = decide({ loop, now: "2026-01-01T00:00:00Z", candidates: out.candidates as never, knownKeys: new Map(), liveRunCount: 0, startsToday: 0 });
+    expect(ds.map((d) => d.action)).toEqual(["start", "skip", "start"]);
+    for (const bad of ["", 3]) expect(() => parseEvaluatorResult(result({ stdout: line({ kind: "candidates", candidates: [{ key: "a", taskArgs: [], exclusive: bad }] }) }))).toThrow(/malformed candidate/);
+  });
+
   it("keeps the plugin's skipped subjects with their reasons, checked", () => {
     const skipped = [{ key: "github:o/r#2", reason: "blocked by #20 (open)" }];
     expect(parseEvaluatorResult(result({ stdout: line({ kind: "candidates", candidates: [], skipped }) }))).toMatchObject({ kind: "candidates", candidates: [], skipped });

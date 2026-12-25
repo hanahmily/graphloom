@@ -1181,7 +1181,7 @@ type LoopCandidatesReply =
 
 interface LoopRead { id: string; executor: string; input: Record<string, unknown> }
 interface LoopReadResult { id: string; ok: boolean; output?: unknown; error?: string }
-interface LoopCandidate { key: string; taskArgs: string[]; observedState?: string }
+interface LoopCandidate { key: string; taskArgs: string[]; observedState?: string; exclusive?: string }
 interface LoopSkipped { key: string; reason: string }
 ```
 
@@ -1191,6 +1191,7 @@ interface LoopSkipped { key: string; reason: string }
   `{args}` (joined with spaces) in the definition's `task.request`. They are not
   passed to `prepareTask`, which cannot serve a graph that needs no repository.
 - `observedState`: reserved, ignored in v1 (section 7).
+- `exclusive`: an exclusivity group name. At most one candidate of a group starts per tick, in candidate order, and only one that can start (a key the hub already knows, a held subject or a cap does not use the slot); the others are skipped as `deferred: one "<group>" start per tick (<subject> started first); offered again next tick`, not stopped. The loop compares the name and knows nothing else about it (pr-maintain puts its real merges in one group, so a repository that requires up-to-date branches gets one merge per tick).
 - **Order is priority.** The engine starts the first survivors up to
   `maxStartsPerTick`; the hook should return the oldest work first.
 - At most 500 candidates per reply. Beyond that, the reply is refused as

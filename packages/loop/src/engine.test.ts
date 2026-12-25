@@ -32,6 +32,18 @@ describe("decide", () => {
     expect((ds[1] as { reason: string }).reason).toBe("duplicate subject in this tick");
   });
 
+  it("starts at most one candidate of an exclusivity group per tick, counting only one that can start; the rest are deferred, not stopped", () => {
+    const g = (key: string) => ({ key, taskArgs: [], exclusive: "merge" });
+    // The first is already known (succeeded without merging): it does not use the slot, the second starts, the third is deferred.
+    const ds = decide(input({ candidates: [g("a"), g("b"), g("c"), { key: "d", taskArgs: [] }], knownKeys: new Map([["loop:L:a:0", { state: "succeeded" as const, generation: 0 }]]) }));
+    expect(ds.map((d) => d.action)).toEqual(["skip", "start", "skip", "start"]);
+    expect((ds[0] as { reason: string }).reason).toMatch(/already succeeded/);
+    expect((ds[2] as { reason: string }).reason).toBe('deferred: one "merge" start per tick (b started first); offered again next tick');
+    // A candidate the caps block does not use the slot either; a failed first one hands it on.
+    const next = decide(input({ candidates: [g("a"), g("b")], knownKeys: new Map([["loop:L:a:0", { state: "failed" as const, generation: 0 }]]) }));
+    expect(next.map((d) => d.action)).toEqual(["skip", "start"]);
+  });
+
   it("accepts a plain record for known keys", () => {
     const [d] = decide(input({ knownKeys: { "loop:L:a:0": { state: "failed", generation: 0 } } }));
     expect(d!.action).toBe("skip");

@@ -183,6 +183,24 @@ describe("the contributor loop's selection (holds: label)", () => {
     expect(loopCandidates(round1(set({ enabled: false }), items))).toMatchObject({ candidates: [{ key: `${key(1)}-merge` }] });
   });
 
+  it("lists every real merge in one exclusivity group, lowest pull request number first, so the loop starts one per tick; other work is in no group", () => {
+    const set = profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] }, merge: { enabled: true } });
+    const fields = (n: number) => ({ ...ok, author: "maintainer", mergeState: "clean", labels: ["bug"], reviews: [{ user: "maintainer", state: "approved", commit: sha(String(n)) }], checkSuites: [{ status: "completed", conclusion: "success" }] });
+    const ready = (n: number) => pull(n, fields(n));
+    const behindApproved = pull(4, { ...ok, author: "maintainer", mergeState: "behind", labels: ["bug"], reviews: [{ user: "maintainer", state: "approved", commit: sha("4") }] });
+    const first = loopCandidates(round1(set, [ready(3), ready(2), behindApproved])) as { candidates: { key: string; exclusive?: string }[] };
+    expect(first.candidates.filter((c) => c.exclusive !== undefined).map((c) => [c.key, c.exclusive])).toEqual([[`${key(2)}-merge-live`, "merge-live"], [`${key(3)}-merge-live`, "merge-live"]]);
+    // The update of #4 is listed and is in no group.
+    expect(first.candidates.find((c) => c.key === key(4, "b"))).toEqual({ key: key(4, "b"), taskArgs: expect.any(Array) });
+    // A dry run writes nothing and is not grouped.
+    const dry = loopCandidates(round1(profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] }, merge: { enabled: true, dryRun: true } }), [ready(3), ready(2)])) as { candidates: { exclusive?: string }[] };
+    expect(dry.candidates.every((c) => c.exclusive === undefined)).toBe(true);
+    // Next tick: #2 merged (gone), the base moved, so #3 is behind: an update, judged normally.
+    expect(loopCandidates(round1(set, [pull(3, { ...fields(3), mergeState: "behind" })]))).toMatchObject({ candidates: [{ key: key(3, "b") }] });
+    // Or the base did not move: #3 is still clean and is the one merge.
+    expect(loopCandidates(round1(set, [ready(3)]))).toMatchObject({ candidates: [{ key: `${key(3)}-merge-live`, exclusive: "merge-live" }] });
+  });
+
   it("merge.selfApproval: a committer's approval of the maintainer's own pull request makes it merge-ready, and keeps it current when behind", () => {
     const set = (merge: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] }, merge });
     const byMember = (n: number) => ({ reviews: [{ user: "wankai", state: "approved", commit: sha(String(n)), association: "MEMBER" }] });

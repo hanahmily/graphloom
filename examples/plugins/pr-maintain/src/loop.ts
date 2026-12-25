@@ -57,6 +57,8 @@ interface PullState {
   reviews: { user: string; state: string | null; commit: string | null; association: string | null }[];
 }
 
+/** The exclusivity group of real merges: at most one starts per tick. */
+const MERGE_GROUP = "merge-live";
 const clean = (text: string): string => text.replace(/[\r\n\0]+/g, " ").slice(0, 300);
 
 export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply {
@@ -173,6 +175,7 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
   const documents = (m.documents ?? []).map(globToRegExp);
   const candidates: LoopCandidate[] = [];
   const skipped: LoopSkipped[] = [];
+  const mergeLive: Array<{ number: number; key: string; taskArgs: string[] }> = [];
   const seen = new Set<number>();
   for (const p of items) {
     if (seen.has(p.number)) continue;
@@ -229,7 +232,14 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
     // Routing's own subject names the CI state it saw and whether it writes, so a CI that settles later lists the head again and a dry run never stands for the real routing.
     const routeKey = `${head}-route-${routeCi}${m.route?.dryRun === true ? "" : "-live"}`;
     const key = routeReady ? routeKey : mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${head}-merge-live` : `${head}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}` : head;
-    if (candidates.length < MAX_CANDIDATES) candidates.push({ key, taskArgs: [`${ref} at ${p.headSha}`] });
+    // One real merge per tick (docs/design-pr-maintain.md §14.2): every merge moves the base, and a repository that requires
+    // up-to-date branches refuses the next one (405). `-merge-live` subjects share an exclusivity group, lowest pull request
+    // number first, so the loop starts the first that can start (one the hub already ran does not use the slot) and defers the
+    // rest, which are offered again next tick on the new base.
+    if (key.endsWith("-merge-live")) mergeLive.push({ number: p.number, key, taskArgs: [`${ref} at ${p.headSha}`] });
+    else if (candidates.length < MAX_CANDIDATES) candidates.push({ key, taskArgs: [`${ref} at ${p.headSha}`] });
   }
+  mergeLive.sort((a, b) => a.number - b.number);
+  for (const m of mergeLive) if (candidates.length < MAX_CANDIDATES) candidates.push({ key: m.key, taskArgs: m.taskArgs, exclusive: MERGE_GROUP });
   return skipped.length > 0 ? { candidates, skipped } : { candidates };
 }
