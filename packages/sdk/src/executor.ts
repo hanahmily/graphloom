@@ -269,7 +269,7 @@ export const MAX_JOB_TIMEOUT_MS = 24 * 60 * 60_000;
 export const MAX_TIMEOUT_CONTINUATIONS = 3;
 
 /** Most characters of a job's `tag`. */
-export const MAX_JOB_TAG_CHARS = 1024;
+export const MAX_JOB_TAG_CHARS = 4096;
 
 /** Built-in agent executor id — legacy `kind: "agent"` jobs pin to this. */
 export const BUILTIN_AGENT_EXECUTOR_ID = "graphloom.agent/run";

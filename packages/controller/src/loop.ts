@@ -3502,6 +3502,7 @@ async function settleBatchEntry(
       worktreeChanged: outcome.worktreeChanged,
       confined: false,
       hostChange: false,
+      deferPacing: remaining.length > 0,
     });
     syncRevision(deps, state);
     if ((await stopRequested(deps)) && state.status === "running") {
@@ -3814,6 +3815,8 @@ function applyDispatchResult(
     /** Whether the job ran confined to the run's scope, and whether it ran outside it as a host change; a recheck runs it again the same way. */
     confined?: boolean;
     hostChange?: boolean;
+    /** Not the last job of a batch: its pacing is judged when the last settles. */
+    deferPacing?: boolean;
   },
 ): DurableRunState {
   const { job, operationId, generation, isCorrection, result, candidateDigest } = args;
@@ -3951,7 +3954,7 @@ function applyDispatchResult(
     if (retried.state !== undefined) return retried.state;
     const rest = retried.cleared;
     if (returnsFailure(state, job, result, args.supervisorWorkDispatch)) {
-      return returnFailure(rest, job, result, failureRef, retried.exhausted, args.canRecover);
+      return returnFailure(rest, job, result, failureRef, retried.exhausted, args.canRecover, args.deferPacing === true);
     }
     if (args.canRecover) {
       const executorId = job.executor?.id ?? job.kind;
@@ -4006,7 +4009,9 @@ function applyDispatchResult(
     void pendingDispatch;
     const contractMessage = contractViolationStreakMessage(next, job);
     if (contractMessage !== undefined) return enterRecovery(rest, "contract_violation", contractMessage);
-    const pacingMessage = stagePacingMessage(next, job);
+    // A job of a batch is judged for pacing only when the last one settles: before that, the model calls its
+    // siblings have reserved so far depend on timing, and which receipts the run keeps must not.
+    const pacingMessage = args.deferPacing === true ? undefined : stagePacingMessage(next, job);
     if (pacingMessage !== undefined) return enterRecovery(rest, "stalled", pacingMessage);
   }
 
@@ -4048,6 +4053,7 @@ function returnFailure(
   failureRef: string,
   exhausted: string | undefined,
   canRecover: boolean,
+  deferPacing = false,
 ): DurableRunState {
   const executorId = job.executor?.id ?? job.kind;
   // Settled like a success: the next job of this stage, purpose and executor starts with its own retry allowance.
@@ -4066,7 +4072,7 @@ function returnFailure(
     detail: boundText(result.summary),
   });
   if (canRecover) {
-    const pacingMessage = stagePacingMessage(next, job);
+    const pacingMessage = deferPacing ? undefined : stagePacingMessage(next, job);
     if (pacingMessage !== undefined) return enterRecovery(next, "stalled", pacingMessage);
   }
   return next;

@@ -25,6 +25,12 @@ describe("splitting findings over verification jobs", () => {
   it("names the findings a job was given in its tag, and reads an untagged run as given them all", () => {
     expect(verificationTag(["F1", "F3"])).toBe("verify:F1,F3");
     expect(taggedFindings("verify:F1,F3")).toEqual(["F1", "F3"]);
+    expect(verificationTag(["F1", "F2", "F3", "F5"])).toBe("verify:F1-F3,F5");
+    expect(taggedFindings("verify:F1-F3,F5")).toEqual(["F1", "F2", "F3", "F5"]);
+    // A long run of consecutive findings stays well inside a tag's bound.
+    const many = Array.from({ length: 400 }, (_, i) => `F${i + 1}`);
+    expect(verificationTag(many)).toBe("verify:F1-F400");
+    expect(taggedFindings(verificationTag(many))).toEqual(many);
     expect(taggedFindings(undefined)).toBeUndefined();
     expect(taggedFindings("something-else")).toBeUndefined();
   });

@@ -54,10 +54,26 @@ export function splitInOrder<T>(items: readonly T[], jobs: number): T[][] {
 
 const TAG = "verify:";
 
-/** The job tag naming the findings a verification job was given, copied by the controller into its evidence. */
-export const verificationTag = (ids: readonly string[]): string => `${TAG}${ids.join(",")}`;
+/** The job tag naming the findings a verification job was given, copied by the controller into its evidence. Runs of consecutive `F<n>` ids are written as ranges, `F3-F9`. */
+export function verificationTag(ids: readonly string[]): string {
+  const parts: string[] = [];
+  for (let i = 0; i < ids.length; ) {
+    const n = /^F(\d+)$/.exec(ids[i]!)?.[1];
+    let j = i;
+    while (n !== undefined && j + 1 < ids.length && ids[j + 1] === `F${Number(n) + (j + 1 - i)}`) j += 1;
+    parts.push(j > i ? `${ids[i]}-${ids[j]}` : ids[i]!);
+    i = j + 1;
+  }
+  return `${TAG}${parts.join(",")}`;
+}
 
 /** The findings a verification run's tag names, or undefined for a run from before the tag (it was given every pending finding). */
 export function taggedFindings(tag: string | undefined): string[] | undefined {
-  return tag !== undefined && tag.startsWith(TAG) ? tag.slice(TAG.length).split(",").filter((id) => id !== "") : undefined;
+  if (tag === undefined || !tag.startsWith(TAG)) return undefined;
+  return tag.slice(TAG.length).split(",").filter((part) => part !== "").flatMap((part) => {
+    const range = /^F(\d+)-F(\d+)$/.exec(part);
+    if (range === null) return [part];
+    const [from, to] = [Number(range[1]), Number(range[2])];
+    return Array.from({ length: Math.max(0, to - from + 1) }, (_, k) => `F${from + k}`);
+  });
 }

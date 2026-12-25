@@ -911,7 +911,7 @@ same jobs.
 
 The controller settles a batch's jobs in job order, whatever order they finish
 in, so the evidence is the same on every run and every replay. Each job carries a
-`tag` (`verify:F1,F3`) that the controller copies unread into its evidence
+`tag` (`verify:F1-F2,F4`, runs of consecutive ids as ranges) that the controller copies unread into its evidence
 producer; the ledger reads from it which findings a job was given, and judges
 only those: a finding another job of the round was given is not disputed for a
 missing verdict here. A verification run from before the tag was given every

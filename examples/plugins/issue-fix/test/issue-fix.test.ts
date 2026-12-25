@@ -1106,7 +1106,7 @@ describe("issue-fix graph under the banyandb profile", () => {
       const batches = decisions.filter((d) => d.action.type === "dispatch_batch");
       const first = batches[0]!.action as { type: "dispatch_batch"; jobs: JobSpec[] };
       // Four findings over three jobs: the earlier jobs take the extra one.
-      expect(first.jobs.map((j) => (j as { tag?: string }).tag)).toEqual(["verify:F1,F2", "verify:F3", "verify:F4"]);
+      expect(first.jobs.map((j) => (j as { tag?: string }).tag)).toEqual(["verify:F1-F2", "verify:F3", "verify:F4"]);
       expect(first.jobs.map(given)).toEqual([["F1", "F2"], ["F3"], ["F4"]]);
       for (const job of first.jobs) expect(job).toMatchObject({ kind: "agent", purpose: "diagnostic", readOnly: true, resultSchema: "finding-verification-v2" });
       // Each job's verdicts apply to the findings it was given alone: none is disputed for a verdict another job gave.

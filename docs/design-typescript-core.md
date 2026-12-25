@@ -755,7 +755,7 @@ The action carries no plugin vocabulary and the controller reads none from it.
   is charged once.
 - **One operation per job**, with the ids `<decision operation id>#<index>`: each
   is recorded in `outstanding` and in `pendingBatch`, and its evidence producer
-  carries the id. A job's `tag`, an opaque label of at most 1,024 characters, is
+  carries the id. A job's `tag`, an opaque label of at most 4,096 characters, is
   copied into the producer unread, so a graph can tell from the evidence alone what
   a job was given.
 - **Running.** At most `min(limit, runner maximum, jobs)` run at once. The runner's
