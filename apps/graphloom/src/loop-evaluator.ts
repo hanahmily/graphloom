@@ -98,9 +98,10 @@ function oneLine(text: string, max = 300): string { return text.replace(/\s+/g, 
 function candidates(value: unknown): LoopCandidate[] {
   if (!Array.isArray(value) || value.length > MAX_CANDIDATES) throw new Error(`the evaluator reported ${Array.isArray(value) ? value.length : "no"} candidates (at most ${MAX_CANDIDATES})`);
   return value.map((item): LoopCandidate => {
-    const c = item as { key?: unknown; taskArgs?: unknown };
+    const c = item as { key?: unknown; taskArgs?: unknown; exclusive?: unknown };
     if (typeof c !== "object" || c === null || typeof c.key !== "string" || c.key === "" || !Array.isArray(c.taskArgs) || c.taskArgs.some((a) => typeof a !== "string")) throw new Error("the evaluator reported a malformed candidate");
-    return { key: c.key, taskArgs: c.taskArgs as string[] };
+    if (c.exclusive !== undefined && (typeof c.exclusive !== "string" || c.exclusive === "")) throw new Error("the evaluator reported a malformed candidate");
+    return { key: c.key, taskArgs: c.taskArgs as string[], ...(c.exclusive !== undefined ? { exclusive: c.exclusive } : {}) };
   });
 }
 
