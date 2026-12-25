@@ -353,7 +353,7 @@ export function confineWorker(options: {
   sharedCacheDir?: string;
   /**
    * Host control socket groups the job may reach (runner config `confinement.exposeHostSockets`). Default: none,
-   * so the Docker, containerd and Podman sockets and the hub's control socket read as missing.
+   * so the Docker, containerd and Podman sockets, the hub's control socket, the buses and the credential agents' sockets read as missing.
    */
   exposeHostSockets?: readonly HostSocketGroup[];
   /** The socket paths to consider (tests); default `hostSocketPaths` of the process and job environments. */
@@ -429,6 +429,11 @@ export function confineWorker(options: {
   // used only when nothing the job reads lives there; otherwise /tmp stays read-only.
   const needed = [...(options.readPaths ?? []), options.cwd, ...(go !== undefined ? [go.modCache] : [])];
   const privateTmp = hasPrivateTmp(needed);
+  // Credential agents are not reachable, so the job is not told where they were (the sockets are masked below).
+  if (!(options.exposeHostSockets ?? []).includes("agents")) {
+    delete env.SSH_AUTH_SOCK;
+    delete env.GPG_AGENT_INFO;
+  }
   const own = options.sandbox !== undefined ? sandboxMounts(options.sandbox, { needed, binds, home: os.homedir() }) : undefined;
   return {
     command: "bwrap",
@@ -447,7 +452,12 @@ export function confineWorker(options: {
       ...binds.flatMap((p) => ["--bind", p, p]),
       ...(own?.after ?? []),
       // Last, so nothing above can reopen a socket: a Unix socket is not reached through the network namespace.
-      ...hostSocketMasks(options.hostSocketPaths ?? hostSocketPaths([process.env, options.env]), options.exposeHostSockets),
+      ...hostSocketMasks(
+        options.hostSocketPaths ?? hostSocketPaths([process.env, options.env], undefined, [os.homedir()]),
+        options.exposeHostSockets,
+        // A socket directory a job's own paths or declared binds touch is not hidden whole.
+        [...binds, ...needed, options.cwd, ...(options.sandbox?.binds ?? []).map((b) => expandHome(b.path, os.homedir()))],
+      ),
       "--chdir", options.cwd,
       "--",
       options.command,

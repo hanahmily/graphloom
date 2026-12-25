@@ -49,14 +49,14 @@ describe("operator runner configuration", () => {
     expect(parseRunnerConfig({ harness: "claude-code", allowUnrestricted: true, github: { tokenEnv: "GITHUB_TOKEN", pushTokenEnv: "GRAPHLOOM_GITHUB_PUSH_TOKEN" } }).github).toEqual({ tokenEnv: "GITHUB_TOKEN", pushTokenEnv: "GRAPHLOOM_GITHUB_PUSH_TOKEN" });
   });
 
-  it("accepts confinement.exposeHostSockets from docker, hub and bus only, and exposes nothing by default", () => {
+  it("accepts confinement.exposeHostSockets from docker, hub, bus and agents only, and exposes nothing by default", () => {
     const base = { harness: "claude-code", allowUnrestricted: true };
     expect(parseRunnerConfig(base).confinement).toBeUndefined();
     expect(parseRunnerConfig({ ...base, confinement: {} }).confinement).toEqual({});
     expect(parseRunnerConfig({ ...base, confinement: { exposeHostSockets: [] } }).confinement).toEqual({ exposeHostSockets: [] });
-    expect(parseRunnerConfig({ ...base, confinement: { exposeHostSockets: ["docker", "hub", "bus", "docker"] } }).confinement).toEqual({ exposeHostSockets: ["docker", "hub", "bus"] });
-    expect(() => parseRunnerConfig({ ...base, confinement: { exposeHostSockets: ["dbus"] } })).toThrow(/"dbus" is not one of docker, hub, bus/);
-    expect(() => parseRunnerConfig({ ...base, confinement: { exposeHostSockets: "docker" } })).toThrow(/expected a list of docker, hub, bus/);
+    expect(parseRunnerConfig({ ...base, confinement: { exposeHostSockets: ["docker", "hub", "bus", "agents", "docker"] } }).confinement).toEqual({ exposeHostSockets: ["docker", "hub", "bus", "agents"] });
+    expect(() => parseRunnerConfig({ ...base, confinement: { exposeHostSockets: ["dbus"] } })).toThrow(/"dbus" is not one of docker, hub, bus, agents/);
+    expect(() => parseRunnerConfig({ ...base, confinement: { exposeHostSockets: "docker" } })).toThrow(/expected a list of docker, hub, bus, agents/);
     expect(() => parseRunnerConfig({ ...base, confinement: { exposeHostSockets: [1] } })).toThrow(/exposeHostSockets/);
     expect(() => parseRunnerConfig({ ...base, confinement: { exposeSockets: ["docker"] } })).toThrow();
   });
