@@ -173,6 +173,7 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
   const documents = (m.documents ?? []).map(globToRegExp);
   const candidates: LoopCandidate[] = [];
   const skipped: LoopSkipped[] = [];
+  const mergeLive: Array<{ number: number; head: string; key: string; taskArgs: string[] }> = [];
   const seen = new Set<number>();
   for (const p of items) {
     if (seen.has(p.number)) continue;
@@ -229,7 +230,16 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
     // Routing's own subject names the CI state it saw and whether it writes, so a CI that settles later lists the head again and a dry run never stands for the real routing.
     const routeKey = `${head}-route-${routeCi}${m.route?.dryRun === true ? "" : "-live"}`;
     const key = routeReady ? routeKey : mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${head}-merge-live` : `${head}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}` : head;
-    if (candidates.length < MAX_CANDIDATES) candidates.push({ key, taskArgs: [`${ref} at ${p.headSha}`] });
+    if (key.endsWith("-merge-live")) mergeLive.push({ number: p.number, head, key, taskArgs: [`${ref} at ${p.headSha}`] });
+    else if (candidates.length < MAX_CANDIDATES) candidates.push({ key, taskArgs: [`${ref} at ${p.headSha}`] });
   }
+  // One real merge per tick (docs/design-pr-maintain.md §14): every merge moves the base, and a repository that requires
+  // up-to-date branches refuses the next one (405). The lowest pull request number goes first; the others are deferred, not
+  // stopped: they are listed again next tick, when the first has merged and the next one is judged on the new base.
+  mergeLive.sort((a, b) => a.number - b.number);
+  mergeLive.forEach((m, i) => {
+    if (i === 0) { if (candidates.length < MAX_CANDIDATES) candidates.push({ key: m.key, taskArgs: m.taskArgs }); return; }
+    if (skipped.length < MAX_CANDIDATES) skipped.push({ key: m.head, reason: `deferred: one merge per tick (merging #${mergeLive[0]!.number} first; this one is judged again on the next tick, on the new base)` });
+  });
   return skipped.length > 0 ? { candidates, skipped } : { candidates };
 }
