@@ -73,6 +73,8 @@ export function decide(input: DecideInput): Decision[] {
   ];
   let started = 0;
   const seen = new Set<string>();
+  // An exclusivity group's one start per tick (LoopCandidate.exclusive): the subject that took it.
+  const groupStarted = new Map<string, string>();
   return candidates.map((candidate): Decision => {
     const subject = candidate.key;
     const duplicate = seen.has(subject);
@@ -85,9 +87,12 @@ export function decide(input: DecideInput): Decision[] {
     const locked = input.subjectLocks?.get(subject);
     if (locked !== undefined) return { action: "skip", subject, key, generation, reason: locked };
     if (input.held !== undefined) return { action: "skip", subject, key, generation, reason: `held by ${input.held.subject} (${input.held.outcome})` };
+    const taken = candidate.exclusive !== undefined ? groupStarted.get(candidate.exclusive) : undefined;
+    if (taken !== undefined) return { action: "skip", subject, key, generation, reason: `deferred: one ${JSON.stringify(candidate.exclusive)} start per tick (${taken} started first); offered again next tick` };
     const blocking = caps.find((c) => c.room - started <= 0);
     if (blocking) return { action: "skip", subject, key, generation, reason: `${blocking.name} reached` };
     started += 1;
+    if (candidate.exclusive !== undefined) groupStarted.set(candidate.exclusive, subject);
     return { action: "start", subject, key, generation, taskArgs: [...candidate.taskArgs] };
   });
 }

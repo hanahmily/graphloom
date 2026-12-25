@@ -1038,7 +1038,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
 | 0.8.4 (built) | The stage label `gl:review-ready` is renamed `gl:code-review` (executor-github 0.11.1), parallel to `gl:design-review`: the stage whose graph runs next. Nothing had written the old label yet (Route is still dry-run) |
 | 0.12.2 (built) | The run's own pull request snapshot is Inspect's read only: Route's (and Merge's) read again no longer takes its place. Route's read, made after GitHub had computed the merge state as `behind`, turned Describe's route from Approve to Update, and the graph asked for the Update node from a tail Route, an edge it does not declare (apache/skywalking-banyandb #1564 blocked) |
-| 0.13.2 (built) | The contributor loop starts at most one `-merge-live` run per tick (lowest pull request number first); the other merge-ready pull requests are deferred with the decision reason "deferred: one merge per tick" (§14.2). Found on #1563: two merges in one tick, the second refused with 405. (The handoff named 0.12.2; main was at 0.13.1.) |
+| 0.13.2 (built) | The contributor loop starts at most one `-merge-live` run per tick (lowest pull request number first, counting only one that can start); the other merge-ready pull requests are deferred by the loop engine (candidate field `exclusive`, SDK and loop) with the reason `deferred: one "merge-live" start per tick` (§14.2). Found on #1563: two merges in one tick, the second refused with 405. (The handoff named 0.12.2; main was at 0.13.1.) |
 | 0.13.1 (built) | Optional `ci.protectedPaths` (§13.7): replaces the issue-fix profile's `protectedPaths` for the CI-approval diff check (condition 4) only; unset, behaviour is unchanged. `.github/`, local actions and scripts the trusted workflows run hold regardless. No kit change |
 | 0.13.0 (built) | pr-maintain applies no `gl:needs-maintainer` label any more (decided 2026-12-24; the label stayed after its cause was gone, kept the pull request out of the loop, and with a second stage label made the loops skip it as ambiguous, found on #1575). **Hold** posts its one comment per head and reason (idempotent by its marker) and nothing else; the run still ends `held`. **Route** does not route a documents-only pull request (`route-waiting`, no write). The contributor loop no longer skips a pull request for carrying the label: a later head or base is a new subject and is re-evaluated; `loop.labels.none` excludes a label the operator wants out. The label stays in `STAGE_LABELS` (a maintainer may still set it by hand; the other graphs still count it as a stage label) and the profile value `holds: "label"` keeps its name |
 | 0.12.3 (built) | Kit change only: the review kit gained `samechange.ts` (a head that moved by a merge of the base alone is the same change; [triage loop §6.1](design-pr-triage-loop.md#61-a-head-that-moved-only-by-a-merge-of-the-base-is-the-same-change)) and `transitionJob` a `reviewedHead` argument; pr-maintain uses neither |
@@ -1245,16 +1245,19 @@ aggregate.
 
 **One real merge per tick (0.13.2).** Every merge moves the base, and a repository that
 requires up-to-date branches refuses the next merge of the same tick (HTTP 405, found on
-apache/skywalking-banyandb#1563). The contributor loop therefore lists at most one
-`-merge-live` subject per tick: the lowest pull request number. The other merge-ready pull
-requests are deferred, not stopped: each is reported skipped under its head key with the reason
-"deferred: one merge per tick (merging #N first; ...)" (`loop decisions`), is never marked
-succeeded, and is judged again on the next tick, which the loop's retick after a `merged` run
-brings forward: on the new base it is behind, so it is updated, and merged once CI is green
-(or merged as it is when the base did not move). Update, Approve, Describe and Route work is
-not limited. `-merge` (a dry run or merging off) writes nothing and is not limited either.
-The hook cannot see runs of earlier ticks: a merge run still live from an earlier tick is held
-back only by the loop's own caps (`maxLiveRuns`, a skip, never a stop).
+apache/skywalking-banyandb#1563). The contributor loop lists its `-merge-live` subjects in one
+exclusivity group (`exclusive: "merge-live"`, a generic candidate field the loop engine reads only
+to compare; lowest pull request number first), and the engine starts the first candidate of a
+group that can actually start: a subject the hub already ran to completion (for instance a merge
+that ended `merge-waiting` on a block label) or one that failed does not use the slot, so it
+cannot starve the others. The rest are deferred, not stopped: each is skipped with the decision
+reason `deferred: one "merge-live" start per tick (<subject> started first); offered again next
+tick` (`loop decisions`), is never marked succeeded, and is offered again on the next tick, which
+the loop's retick after a `merged` run brings forward: on the new base it is behind, so it is
+updated, and merged once CI is green (or merged as it is when the base did not move). Update,
+Approve, Describe and Route work is in no group and not limited. `-merge` (a dry run or merging
+off) writes nothing and is not grouped. A merge run still live from an earlier tick is held back
+only by the loop's own caps (`maxLiveRuns`, a skip, never a stop).
 
 ### 14.3 The commit message
 

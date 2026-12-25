@@ -12,7 +12,7 @@ describe("validateLoopReply", () => {
   it("accepts each of the three reply shapes", () => {
     expect(validateLoopReply({ refused: "no" }, limits)).toEqual({ refused: "no" });
     expect(validateLoopReply({ reads: [read("a")] }, limits)).toEqual({ reads: [read("a")] });
-    const c = { candidates: [cand("k:1#a/b@c.d_e-f", { observedState: "s", taskArgs: ["x"] }), cand("k2")] };
+    const c = { candidates: [cand("k:1#a/b@c.d_e-f", { observedState: "s", taskArgs: ["x"] }), cand("k2", { exclusive: "merge" })] };
     expect(validateLoopReply(c, limits)).toEqual(c);
     expect(validateLoopReply({ candidates: [] }, limits)).toEqual({ candidates: [] });
   });
@@ -45,6 +45,7 @@ describe("validateLoopReply", () => {
     ["non-string task arg", { candidates: [cand("a", { taskArgs: [1] })] }, /array of strings/],
     ["missing task args", { candidates: [{ key: "a" }] }, /array of strings/],
     ["bad observedState", { candidates: [cand("a", { observedState: 1 })] }, /observedState/],
+    ["bad exclusive", { candidates: [cand("a", { exclusive: "" })] }, /exclusive/],
     ["9 reads", { reads: Array.from({ length: 9 }, (_, i) => read(`r${i}`)) }, /more than 8/],
     ["501 candidates", { candidates: Array.from({ length: 501 }, (_, i) => cand(`k${i}`)) }, /more than 500/],
     ["read without executor", { reads: [{ id: "a", input: {} }] }, /executor/],
