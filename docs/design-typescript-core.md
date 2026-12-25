@@ -407,41 +407,65 @@ nothing may keep the controller from exiting.
 **Host control sockets.** A Unix socket is reached through the filesystem, not the network
 namespace, so a read-only bind of `/` (and `--unshare-net`) leaves every socket under `/run`
 usable. Reaching some of them is a way out of the sandbox: the Docker daemon (root-equivalent
-for the `docker` group), the hub's control socket (archive, purge, cancel as the operator), and
-the session bus or systemd's private socket, through which a job starts a unit under the user's
-systemd manager, which runs outside `bwrap` and reaches Docker, the hub and everything the
-operator can write. So every launch `confineWorker` builds, for a job under the run scope or its
-own `bwrap` confinement and for an agent worker alike, masks the well-known sockets of three
-groups that exist, after the root bind, as a sandbox's file masks are masked
-(`--ro-bind /dev/null <path>`; `connect()` then fails with `ECONNREFUSED`/`ENXIO`). Paths are
-resolved through links, and come from the runner's environment and the job's:
-- `docker`: `/run/docker.sock`, `/var/run/docker.sock`, `/run/containerd/containerd.sock`,
-  `/run/podman/podman.sock`, `<runtime>/docker.sock` and `<runtime>/podman/podman.sock`
-  (rootless; `<runtime>` is `$XDG_RUNTIME_DIR` and `/run/user/<uid>`), `$DOCKER_HOST` when it is
-  a `unix://` path, and the LXD sockets (`/run/lxd-installer.socket`, `/var/lib/lxd/unix.socket`,
-  `/var/snap/lxd/common/lxd/unix.socket`; LXD group membership is root-equivalent).
-- `hub`: `$GRAPHLOOM_HUB_SOCKET` (a run the hub launches carries it) and `<runtime>/graphloom/hub.sock`.
-- `bus`: `<runtime>/bus`, `<runtime>/systemd/private`, `/run/dbus/system_bus_socket`,
-  `/run/systemd/private`, and the `unix:path=` of `$DBUS_SESSION_BUS_ADDRESS`.
+for the `docker` group), the hub's control socket (archive, purge, cancel as the operator), the
+session bus or systemd's private socket (a job starts a unit under the user's systemd manager,
+which runs outside `bwrap` and reaches Docker, the hub and everything the operator can write),
+and the credential agents (gpg-agent, ssh-agent), which sign and decrypt as the operator. So every
+launch `confineWorker` builds, for a job under the run scope or its own `bwrap` confinement and
+for an agent worker (supervisor harnesses and `session open` included) alike, hides the
+well-known sockets of four groups, after the root bind and after every declared bind. Two forms:
+- A **directory** that holds nothing but sockets and their state is replaced by an empty read-only
+  tmpfs (`--tmpfs <dir> --remount-ro <dir>`), so a socket the host creates or replaces there
+  during the job is hidden too. It is applied only when the directory exists at job start and
+  neither holds nor sits under one of the job's own paths (writable, read, working directory,
+  declared binds, or a socket of a group the operator exposed); then the sockets inside are masked as
+  files instead. A link in a hidden directory to a socket outside it has its target masked as a file.
+- A **socket file** whose directory also holds things jobs need is replaced by an empty file
+  (`--ro-bind /dev/null <path>`) when it exists at job start. `connect()` then fails with
+  `ECONNREFUSED`/`ENXIO`.
+
+Paths are resolved through links, and come from the runner's environment and the job's:
+- `docker`: directories `/run/docker`, `/run/containerd`, `/run/podman`, `<runtime>/docker`,
+  `<runtime>/podman` (`<runtime>` is `$XDG_RUNTIME_DIR` and `/run/user/<uid>`); files
+  `/run/docker.sock`, `/var/run/docker.sock` (both directly in `/run`, which stays shared),
+  `<runtime>/docker.sock`, `$DOCKER_HOST` when it is a `unix://` path, and the LXD sockets
+  (`/run/lxd-installer.socket`, `/var/lib/lxd/unix.socket`, `/var/snap/lxd/common/lxd/unix.socket`;
+  LXD group membership is root-equivalent).
+- `hub`: directory `<runtime>/graphloom`; file `$GRAPHLOOM_HUB_SOCKET` (a run the hub launches
+  carries it; its directory is the operator's choice, so only the file is masked).
+- `bus`: directory `/run/dbus`; files `<runtime>/bus`, `<runtime>/systemd/private`,
+  `/run/systemd/private` (`/run/systemd` holds name resolution, so it stays) and the `unix:path=`
+  of `$DBUS_SESSION_BUS_ADDRESS`.
+- `agents`: directory `<runtime>/gnupg` (gpg-agent and its ssh, extra and browser sockets,
+  dirmngr, keyboxd) and a `/tmp/ssh-<id>` directory of `$SSH_AUTH_SOCK`; files `$SSH_AUTH_SOCK`,
+  `S.gpg-agent`, `S.gpg-agent.ssh`, `S.gpg-agent.extra`, `S.gpg-agent.browser`, `S.dirmngr` and
+  `S.keyboxd` in `~/.gnupg` and `$GNUPGHOME`, and `<runtime>/openssh_agent`,
+  `<runtime>/ssh-agent.socket`, `<runtime>/keyring/ssh`, `<runtime>/gcr/ssh`. Unless `agents` is
+  exposed, `SSH_AUTH_SOCK` and `GPG_AGENT_INFO` are also removed from the job's environment.
 
 `/run` itself is not masked: DNS (`/run/systemd/resolve`), `/run/lock` and a user's runtime
 toolchains stay. The runner config's `confinement.exposeHostSockets` lists groups to leave
-reachable (`docker`, `hub`, `bus`); it is validated strictly (an unknown value is refused,
-naming the allowed ones), defaults to none, and is applied by the runner, never the controller.
-A job that deliberately runs `docker` inside such a confinement (a supervisor-originated command
-in recovery, a graph job with its own `bwrap` confinement) needs
-`"confinement": { "exposeHostSockets": ["docker"] }`. Docker-confined command jobs are not
-affected: the `docker run` is made by the executor process, outside the job's confinement.
+reachable (`docker`, `hub`, `bus`, `agents`); it is validated strictly (an unknown value is
+refused, naming the allowed ones), defaults to none, and is applied by the runner, never the
+controller. A job that deliberately runs `docker` inside such a confinement (a
+supervisor-originated command in recovery, a graph job with its own `bwrap` confinement) needs
+`"confinement": { "exposeHostSockets": ["docker"] }`; one that signs with the operator's key
+needs `"agents"`. Docker-confined command jobs are not affected: the `docker run` is made by the
+executor process, outside the job's confinement.
 
-What this does **not** cover (issue #378 is narrowed, not closed):
-- Other sockets under `$XDG_RUNTIME_DIR`: `gpg-agent`, `ssh-agent`, `dirmngr` and `keyboxd`
-  (credentials: a data risk), `snapd` and `snapd-session-agent`, and any other tool's socket.
-- Sockets of other tools in `/tmp`: a job that reads under `/tmp` keeps the host's `/tmp`
-  (for example another agent's daemon socket).
+What this does **not** cover (issue #378):
+- A socket **file** is masked by a bind of the file that exists at job start: `/run/docker.sock`,
+  `/var/run/docker.sock`, the systemd and session-bus sockets and the sockets an environment
+  variable names are not in a directory of their own, so one the host replaces (unlinks and
+  re-creates) or creates during a job is not covered.
+- A masked directory that does not exist at job start (Docker not yet running) is not masked,
+  and one a job's own paths touch falls back to the file masks above.
+- Sockets of other tools: `snapd` and `snapd-session-agent`, other tools' sockets in `/tmp` (a job
+  that reads under `/tmp` keeps the host's `/tmp`), and any socket at a path no list names,
+  including an `$SSH_AUTH_SOCK` or `GRAPHLOOM_HUB_SOCKET` the job's environment does not name
+  and `hub.json` moved.
 - Abstract Unix sockets (`unix:abstract=`) and localhost TCP services when a job has network: a
   job with network enabled shares the host network namespace (a broader, older gap).
-- Sockets at paths no list names, and a hub socket that `hub.json` moves when the job's
-  environment does not name it.
 
 Two behaviours follow from a mask being a bind mount of the file that exists when the job
 starts. A socket created later is not masked. A socket replaced (unlinked and re-created) while a

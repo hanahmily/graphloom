@@ -107,7 +107,9 @@ describe("the Claude Code supervisor's launch", () => {
     mkdirSync(own);
     const launched = claudeConfinement(scratch).launch("claude", ["-p"], { PATH: "/usr/bin" }, os.homedir(), { writable: [], trustedWritable: [own], readPaths: [os.homedir()] });
     expect(launched.command).toBe("bwrap");
-    expect(launched.args).not.toContain("--tmpfs");
+    // No private /tmp: a tmpfs only ever covers a masked host-socket directory, never /tmp or an ancestor of it.
+    const tmpfsTargets = launched.args.flatMap((arg, i) => (arg === "--tmpfs" ? [launched.args[i + 1]!] : []));
+    expect(tmpfsTargets.filter((target) => target === "/" || target === "/tmp" || "/tmp/".startsWith(`${target}/`))).toEqual([]);
     expect(launched.args).not.toContain("--json-status-fd");
     expect(launched.args.join(" ")).toContain(`--bind ${own} ${own}`);
     expect(launched.args.slice(-3)).toEqual(["--", "claude", "-p"]);
