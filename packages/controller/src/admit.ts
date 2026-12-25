@@ -609,6 +609,8 @@ export interface EvidenceProducer {
   kind: string;
   /** Pinned executor identity that produced this evidence, when known. */
   executorId?: string;
+  /** The job's own opaque `tag`, copied unread so a graph can tell from the evidence what the job was given. */
+  tag?: string;
   /** For child operations: the agent job that requested it, and its tool call. */
   parentOperationId?: string;
   toolCallId?: string;

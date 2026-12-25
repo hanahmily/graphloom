@@ -15,6 +15,7 @@ import { worktreeChangeFingerprints } from "./worktree.js";
 export async function reconcilePendingDispatch(
   state: DurableRunState,
 ): Promise<{ state: DurableRunState; settled: boolean; reason: string }> {
+  if (state.pendingBatch !== undefined) return reconcilePendingBatch(state);
   const pending = state.pendingDispatch;
   if (pending?.status === "waiting") {
     return {
@@ -90,6 +91,40 @@ export async function reconcilePendingDispatch(
 
 export function isUnsettled(pending: PendingDispatch): boolean {
   return pending.status === "pending" || pending.status === "waiting";
+}
+
+/** Whether a dispatch, or a batch of them, is outstanding and needs `reconcilePendingDispatch` before the run goes on. */
+export function hasUnsettledDispatch(state: DurableRunState): boolean {
+  return state.pendingBatch !== undefined || (state.pendingDispatch !== undefined && isUnsettled(state.pendingDispatch));
+}
+
+/**
+ * An interrupted batch reconciles per operation, as single dispatches do. Its
+ * jobs are read-only diagnostics (admission guarantees it), so one with no
+ * receipt yet cannot have changed anything: each is dropped and the graph
+ * dispatches what is still owed afresh. The jobs that settled before the
+ * interruption are already receipts and stay.
+ */
+function reconcilePendingBatch(state: DurableRunState): { state: DurableRunState; settled: boolean; reason: string } {
+  const batch = state.pendingBatch!;
+  const { pendingBatch: _b, ...rest } = state;
+  void _b;
+  const ids = new Set(batch.entries.map((e) => e.operationId));
+  // A wait the batch had charged and never used is given back, and the executor's retry time kept.
+  const waiting = batch.entries.filter((e) => e.status === "waiting" && e.notBefore !== undefined);
+  const unspent = waiting.length > 0 ? Math.max(0, Date.parse(waiting[0]!.notBefore!) - Date.now()) : 0;
+  const retryAt = { ...state.executorRetryAt };
+  for (const e of waiting) if (e.executor !== undefined) retryAt[e.executor.id] = e.notBefore!;
+  return {
+    state: {
+      ...rest,
+      outstanding: state.outstanding.filter((o) => !ids.has(o.operationId)),
+      budgets: { ...state.budgets, waitMs: (state.budgets.waitMs ?? 0) + unspent },
+      ...(Object.keys(retryAt).length > 0 ? { executorRetryAt: retryAt } : {}),
+    },
+    settled: true,
+    reason: `batch ${batch.decisionId}: ${batch.entries.length} of ${batch.size} read-only jobs had no receipt and are dropped to run again; the ${batch.size - batch.entries.length} settled stay`,
+  };
 }
 
 /**

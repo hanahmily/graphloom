@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import { batchProblem } from "./validate.js";
 import type {
   ActivateRepairSpec,
   EnterSpec,
@@ -22,6 +23,20 @@ export function dispatch(job: JobSpec, reason: string, privateState?: string): G
     throw new Error(`only agent jobs carry sessions; a ${job.kind} job cannot continue ${job.continueFrom}`);
   }
   return decide({ type: "dispatch", job }, reason, privateState);
+}
+
+/**
+ * One decision for several independent read-only diagnostic jobs of one stage
+ * (see `GraphAction`): the controller settles them in the order given.
+ */
+export function dispatchBatch(jobs: JobSpec[], reason: string, options: { limit?: number; privateState?: string } = {}): GraphDecision {
+  const problem = batchProblem(jobs, options.limit);
+  if (problem !== undefined) throw new Error(problem);
+  return decide(
+    { type: "dispatch_batch", jobs, ...(options.limit !== undefined ? { limit: options.limit } : {}) },
+    reason,
+    options.privateState,
+  );
 }
 
 export function observe(

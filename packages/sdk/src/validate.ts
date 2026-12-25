@@ -633,11 +633,44 @@ export function assertGraphDecision(value: unknown): GraphDecision {
   return obj as unknown as GraphDecision;
 }
 
+/** Most jobs one `dispatch_batch` carries. */
+export const MAX_DISPATCH_BATCH_JOBS = 8;
+
+/**
+ * Why `jobs` is not a batch the controller admits, or undefined: one to
+ * `MAX_DISPATCH_BATCH_JOBS` independent jobs of one stage, each a read-only
+ * diagnostic (concurrent writers would race on one worktree) that runs in the
+ * run's own worktree with no tools, checkout or session to continue.
+ */
+export function batchProblem(jobs: unknown, limit?: unknown): string | undefined {
+  if (!Array.isArray(jobs) || jobs.length === 0 || jobs.length > MAX_DISPATCH_BATCH_JOBS) {
+    return `dispatch_batch.jobs must list 1-${MAX_DISPATCH_BATCH_JOBS} jobs`;
+  }
+  if (limit !== undefined && (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1)) {
+    return "dispatch_batch.limit must be a whole number of at least 1";
+  }
+  let stageId: unknown;
+  for (const [i, raw] of jobs.entries()) {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return `dispatch_batch.jobs[${i}] must be a job object`;
+    const job = raw as Record<string, unknown>;
+    if (i === 0) stageId = job["stageId"];
+    if (job["stageId"] !== stageId) return `dispatch_batch.jobs[${i}] is for stage ${String(job["stageId"])}, not ${String(stageId)}: the jobs of a batch share one stage`;
+    if (job["readOnly"] !== true || job["purpose"] !== "diagnostic") {
+      return `dispatch_batch.jobs[${i}] must be a read-only diagnostic job (readOnly true, purpose "diagnostic"); a batch of writers would race on one worktree`;
+    }
+    if (job["checkout"] !== undefined || job["tools"] !== undefined || job["continueFrom"] !== undefined) {
+      return `dispatch_batch.jobs[${i}] must run in the run's worktree with no checkout, tools or continued session`;
+    }
+  }
+  return undefined;
+}
+
 export function assertGraphAction(value: unknown): GraphAction {
   const obj = asObject(value, "action");
   const type = requireString(obj, "type");
   const allowed = new Set([
     "dispatch",
+    "dispatch_batch",
     "observe",
     "validate",
     "reenter",
@@ -654,6 +687,11 @@ export function assertGraphAction(value: unknown): GraphAction {
   }
   if (type === "accept") {
     throw new WireValidationError("malformed", "Accept is not a plugin/supervisor action");
+  }
+  if (type === "dispatch_batch") {
+    const problem = batchProblem(obj["jobs"], obj["limit"]);
+    if (problem !== undefined) throw new WireValidationError("malformed", problem);
+    return obj as unknown as GraphAction;
   }
   const key = ACTION_SPEC_KEYS[type]!;
   const spec = obj[key];
@@ -776,6 +814,7 @@ function assertRefreshBaseSpec(spec: Record<string, unknown>): void {
 /** The property that holds each action type's spec. */
 export const ACTION_SPEC_KEYS: Record<string, string> = {
   dispatch: "job",
+  dispatch_batch: "jobs",
   observe: "observe",
   validate: "validate",
   reenter: "reenter",

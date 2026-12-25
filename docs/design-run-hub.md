@@ -1038,7 +1038,12 @@ A launch holds its controller and plugin worker (a few hundred MiB), the agent
 CLIs of its parallel jobs (each several hundred MiB), and command jobs' builds
 and tests run on the host (a Go or Node test suite takes a few GiB); 6 GiB
 holds that with room, and two default slots (12 GiB) leave most of a 32 GiB
-host to everything else on it. A limit needs the memory
+host to everything else on it. The limits are per launch, not per job: the runner
+config's `maxConcurrentAgentJobs` (default 1) lets a graph's batch of read-only jobs
+([core design](design-typescript-core.md#batch-dispatch)) run side by side, and each
+running job is an agent session of several hundred MiB inside the same launch, so
+raising it multiplies that part of a launch's memory and the hub does not count it:
+raise the launch limits with it. A limit needs the memory
 controller delegated to the user manager: with a limit configured, the probe
 refuses to start the hub (naming the cgroup and its controllers) when `memory` is
 not delegated to `cgroupRoot`, and a launch whose unit cannot start with its limits

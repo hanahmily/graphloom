@@ -143,6 +143,18 @@ describe("owning-runtime monitoring projection", () => {
     }
   });
 
+  it("shows each unsettled job of a batch in flight as a job of its own, in index order", async () => {
+    const run = await state();
+    run.status = "running";
+    const job = (i: number) => ({ stageId: "review", kind: "agent" as const, purpose: "diagnostic" as const, readOnly: true, instruction: `probe-${i}` });
+    run.pendingBatch = {
+      decisionId: "op-9-abcd", stageId: "review", limit: 2, size: 3,
+      entries: [1, 2].map((i) => ({ index: i, operationId: `op-9-abcd#${i}`, generation: run.generation, stageId: "review", job: job(i), status: i === 1 ? "pending" as const : "waiting" as const })),
+    };
+    const jobs = snapshotOf(run, observedAt).jobs!.filter((j) => j.id.startsWith("op-9-abcd#"));
+    expect(jobs.map((j) => [j.id, j.status, j.instruction])).toEqual([["op-9-abcd#1", "pending", "probe-1"], ["op-9-abcd#2", "waiting", "probe-2"]]);
+  });
+
   it("separates accepted receipts from running work and preserves recorded operation attempts", async () => {
     const run = await state();
     run.status = "running";

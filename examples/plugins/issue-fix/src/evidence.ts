@@ -13,6 +13,8 @@ export interface Producer {
   readOnly: boolean;
   kind: string;
   executorId?: string;
+  /** The job's own `tag`, copied by the controller: what the job was given. */
+  tag?: string;
 }
 
 export interface CommandOutcome {

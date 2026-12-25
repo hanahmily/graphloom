@@ -77,6 +77,7 @@ import {
   type RulingDecision,
 } from "./rulings.js";
 
+import { taggedFindings } from "./verify-split.js";
 import { describeAttempt, describeTest, parseReproduction, pinRedProblem, pinRedRun, redProblem, redRun, pinRedArgv, regressionState, reproductionRuns, testProblem, type FindingTest } from "./test-first.js";
 
 export {
@@ -1062,7 +1063,9 @@ function recheckDismissal(f: Finding, digest: string, files: FileIndex): void {
 }
 
 function applyVerification(ledger: FindingLedger, run: AgentRun, digest: string, files: FileIndex, ctx: EventContext): void {
-  const covered = toVerify(ledger, digest);
+  // A job of a split round was given some of the pending findings, named in its tag; one without a tag, every one.
+  const given = taggedFindings(run.producer.tag);
+  const covered = toVerify(ledger, digest).filter((f) => given === undefined || given.includes(f.id));
   const before = new Map(covered.map((f) => [f.id, f.state]));
   const parsed = run.status === "completed" ? parseVerification(run.output) : { problem: `the verifier did not finish (${run.status})` };
   ledger.verifications.push({ run, digest, covered: covered.map((f) => f.id), ...("problem" in parsed ? { problem: parsed.problem } : {}) });

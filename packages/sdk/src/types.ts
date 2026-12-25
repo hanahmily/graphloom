@@ -673,6 +673,12 @@ export interface JobSpec {
   purpose: JobPurpose;
   /** Agent prompt or command argv description. */
   instruction: string;
+  /**
+   * An opaque label (at most `MAX_JOB_TAG_CHARS`) the controller copies into the
+   * producer of the job's evidence, so a graph can tell from the evidence alone
+   * what the job was given. The controller does not read it.
+   */
+  tag?: string;
   resultSchema?: string;
   /** Paths the job may change: `path`, `.` for the whole workspace, `!path` to forbid one. */
   writeScope?: string[];
@@ -1102,6 +1108,14 @@ export interface StopQuestionSpec {
 
 export type GraphAction =
   | { type: "dispatch"; job: JobSpec }
+  /**
+   * Several independent read-only diagnostic jobs of one stage, admitted
+   * together and settled together: the controller appends their receipts in
+   * job order, whatever order they finish in, and the next decision sees the
+   * whole batch. At most `MAX_DISPATCH_BATCH_JOBS` jobs; `limit` asks for fewer
+   * at once, and the runner's own maximum bounds it either way.
+   */
+  | { type: "dispatch_batch"; jobs: JobSpec[]; limit?: number }
   | { type: "observe"; observe: ObserveSpec }
   | { type: "validate"; validate: ValidateSpec }
   | { type: "reenter"; reenter: ReenterSpec }

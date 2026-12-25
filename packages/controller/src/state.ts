@@ -88,6 +88,47 @@ export interface PendingDispatch {
 }
 
 /**
+ * One job of an admitted `dispatch_batch`, its own operation (`<decision>#<index>`)
+ * with the record a single dispatch keeps, until it settles.
+ */
+export interface PendingBatchEntry extends PendingDispatch {
+  index: number;
+}
+
+/**
+ * A `dispatch_batch` admitted whole and not yet settled in full. Entries leave
+ * as they settle, in index order; a job that finished early waits (in memory
+ * only) for every earlier index.
+ */
+export interface PendingBatch {
+  /** The decision's operation id, the prefix of every entry's own. */
+  decisionId: string;
+  stageId: string;
+  /** Most jobs run at once: the decision's limit under the runner's maximum. */
+  limit: number;
+  /** Jobs the batch held, settled or not. */
+  size: number;
+  entries: PendingBatchEntry[];
+}
+
+/** The unsettled operation `operationId` names: the run's single dispatch or an entry of its batch. */
+export function pendingRecord(state: DurableRunState, operationId: string): PendingDispatch | undefined {
+  if (state.pendingDispatch?.operationId === operationId) return state.pendingDispatch;
+  return state.pendingBatch?.entries.find((e) => e.operationId === operationId);
+}
+
+/** `state` with the record `pendingRecord` finds replaced by `update` of it. */
+export function updatePendingRecord(state: DurableRunState, operationId: string, update: (p: PendingDispatch) => PendingDispatch): DurableRunState {
+  if (state.pendingDispatch?.operationId === operationId) return { ...state, pendingDispatch: update(state.pendingDispatch) };
+  const batch = state.pendingBatch;
+  if (batch === undefined) return state;
+  return {
+    ...state,
+    pendingBatch: { ...batch, entries: batch.entries.map((e) => (e.operationId === operationId ? { ...e, ...update(e), index: e.index } : e)) },
+  };
+}
+
+/**
  * A settled read-only command job a recheck may run again (docs/design-typescript-core.md §6,
  * "Re-running a check"): the job as admitted, minus its executor digest, which a re-run
  * resolves again against the run's current pins.
@@ -570,6 +611,8 @@ export interface DurableRunState {
   evidence: EvidenceRecord[];
   outstanding: OutstandingOperation[];
   pendingDispatch?: PendingDispatch;
+  /** A `dispatch_batch` in flight; never together with `pendingDispatch`. */
+  pendingBatch?: PendingBatch;
   childOperations?: ChildOperationRecord[];
   agentSessions?: AgentSessionRecord[];
   /** Executors pinned at intake (absent for runs whose runner cannot describe its executors). */

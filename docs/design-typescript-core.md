@@ -52,7 +52,7 @@ Every plugin step must be declared at intake; dynamically invented or optional
 repair steps cannot evade this fixed-step contract.
 
 The first complete release is a local Linux CLI, a Pi SDK supervisor backend with
-multiple configured model providers, serial jobs, and an isolated Git worktree.
+multiple configured model providers, one job at a time (a graph may send a [batch of read-only diagnostic jobs](#batch-dispatch) that the runner runs side by side, one at a time by default), and an isolated Git worktree.
 Claude Code and Codex supervisor harnesses, selected by the plugin as data, are
 implemented by the [supervisor harnesses design](design-supervisor-harnesses.md).
 The example is **Write → Review**, producing a local file change. It includes bounded recovery and one tested plugin-repair transition.
@@ -727,6 +727,60 @@ live path ends at a terminal node and every node on it is accepted; nodes off th
 path, supervisor-only nodes included, are never required
 ([topology §4.6](design-graph-topology.md#46-completion),
 [§6](design-graph-topology.md#6-operations)).
+
+### Batch dispatch
+
+A decision dispatches one job, and the loop waits for its receipt before it asks the
+graph again. `{ type: "dispatch_batch"; jobs: JobSpec[]; limit?: number }` is the one
+exception: several independent jobs of one stage, admitted together and settled
+together, for work whose wall clock otherwise grows with its parts (issue-fix's
+verification of a review round's findings, [design](design-issue-fix-graph.md#verifying-findings-in-parallel-0380)).
+The action carries no plugin vocabulary and the controller reads none from it.
+
+- **Shape.** One to eight jobs (`MAX_DISPATCH_BATCH_JOBS`), all for the same stage,
+  each `readOnly` with purpose `diagnostic`: concurrent writers would race on one
+  worktree. A job of a batch runs in the run's worktree, with no checkout, no tools
+  and no session to continue (concurrent jobs would share a tool-call journal and a
+  session). The SDK's `dispatchBatch` and the wire check refuse anything else, and
+  the controller refuses it again at admission. A batch is a normal-mode decision: a
+  recovery episode dispatches one job at a time.
+- **Admission is whole.** The controller admits every job's preconditions (executor
+  pin, stage, contract), then checks the batch against the budgets together: `jobs`
+  for the sum of the jobs' costs, `agentInvocations` for every agent job and the
+  recovery reserve above them. A batch that does not fit is refused whole, with the
+  blocker a single dispatch gets (`budgets exhausted`, `jobs`, or the agent
+  invocation count, or the recovery trigger when the reserve is reached), and
+  nothing runs. Nothing is charged at admission, as for one job: each job is
+  charged when it settles. An executor's retry time waits once, for the latest, and
+  is charged once.
+- **One operation per job**, with the ids `<decision operation id>#<index>`: each
+  is recorded in `outstanding` and in `pendingBatch`, and its evidence producer
+  carries the id. A job's `tag`, an opaque label of at most 1,024 characters, is
+  copied into the producer unread, so a graph can tell from the evidence alone what
+  a job was given.
+- **Running.** At most `min(limit, runner maximum, jobs)` run at once. The runner's
+  `maxConcurrentJobs` (the runner config's `maxConcurrentAgentJobs`, 1 to 8) is the
+  operator's bound and defaults to 1, so a batch runs its jobs one at a time until
+  the operator raises it; a plugin's `limit` can only lower it. Each running job is
+  an agent session of its own: the hub's launch memory limits are per launch, so
+  raising the maximum multiplies a run's memory by the sessions at once.
+- **Receipts in index order.** A job that finishes early waits, in memory, until every
+  earlier index has settled; each then settles under the run lock exactly as a single
+  dispatch does (budgets, evidence, failure handling), in index order. The next graph
+  decision therefore sees the whole batch, and the evidence order is the same on every
+  run and every replay. A job that fails settles as its own failure at its index (a
+  definite failure of a job that declared `onFailure: "return"` goes back to the graph
+  as its result). A settlement that leaves the run anywhere but plainly running (a
+  stop, a recovery episode, a retry or session continuation queued for the job, a quota
+  hold) ends the batch: the jobs after it are dropped unsettled and the graph
+  dispatches what is still owed when the run is back, as it would after one job.
+- **Recovery.** An interrupted batch reconciles per operation, as single dispatches
+  do: its jobs are read-only, so one with no receipt cannot have changed anything and
+  is dropped to run again, a wait it had charged and not used is refunded, and the
+  receipts of the jobs that settled stay. The graph's next decision, a function of the
+  evidence, asks again for what is still owed.
+- **What shows.** The hub's run monitor lists each unsettled job of a batch as a
+  job of its own, in index order.
 
 ### A failure the graph handles
 

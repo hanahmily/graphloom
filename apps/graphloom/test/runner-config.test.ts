@@ -242,4 +242,15 @@ describe("operator runner configuration", () => {
     expect(() => parse({ maxTimeoutMs: 0 })).toThrow("maxTimeoutMs: expected positive integer milliseconds");
     expect(() => createCliRunner(parse({ maxTimeoutMs: 6 * 3_600_000 }))).not.toThrow();
   });
+
+  it("reads how many jobs of a batch may run at once, 1 to 8, absent meaning one", () => {
+    const parse = (config: Record<string, unknown>) => parseRunnerConfig({ harness: "claude-code", allowUnrestricted: true, ...config });
+    expect(parse({}).maxConcurrentAgentJobs).toBeUndefined();
+    expect(createCliRunner(parse({})).maxConcurrentJobs).toBeUndefined();
+    expect(parse({ maxConcurrentAgentJobs: 3 }).maxConcurrentAgentJobs).toBe(3);
+    expect(createCliRunner(parse({ maxConcurrentAgentJobs: 3 })).maxConcurrentJobs).toBe(3);
+    for (const bad of [0, 9, 1.5, "2"]) {
+      expect(() => parse({ maxConcurrentAgentJobs: bad })).toThrow("maxConcurrentAgentJobs must be a whole number from 1 to 8");
+    }
+  });
 });

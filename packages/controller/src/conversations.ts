@@ -63,11 +63,12 @@ function continuedLineage(state: DurableRunState, from: string | undefined): Set
 
 /** Whether the job that owns `record`, or a continuation of it, has not settled. */
 function ownerRunning(state: DurableRunState, record: AgentSessionRecord): boolean {
-  const pending = state.pendingDispatch;
-  if (pending === undefined || !isUnsettled(pending)) return false;
-  if (pending.operationId === record.operationId) return true;
-  const carried = pending.job.continueFrom;
-  return carried !== undefined && continuedLineage(state, carried).has(record.operationId);
+  const running = [...(state.pendingDispatch !== undefined ? [state.pendingDispatch] : []), ...(state.pendingBatch?.entries ?? [])].filter(isUnsettled);
+  return running.some((pending) => {
+    if (pending.operationId === record.operationId) return true;
+    const carried = pending.job.continueFrom;
+    return carried !== undefined && continuedLineage(state, carried).has(record.operationId);
+  });
 }
 
 /** Why `record` cannot be opened, as a row reads it; `ok` when it can. */

@@ -51,6 +51,9 @@ export function withoutLauncher<T extends SessionLauncherSettings>(settings: T):
   return rest;
 }
 
+/** The most `maxConcurrentAgentJobs` may be: the size of the largest batch a graph may send. */
+export const MAX_CONCURRENT_AGENT_JOBS = 8;
+
 /** Operator consent and nonsecret settings; the harness uses its existing login. */
 export interface RunnerConfig {
   /** Harness for agent jobs that do not choose one. */
@@ -62,6 +65,12 @@ export interface RunnerConfig {
   timeoutMs?: number;
   /** Most wall clock (ms) a coding-agent job may ask for with its own `timeoutMs`. Default four hours, or `timeoutMs` when longer. */
   maxTimeoutMs?: number;
+  /**
+   * Most jobs of one run's `dispatch_batch` this runner runs at once (1 to 8). Default 1: a batch runs one job at a
+   * time. Each running job is an agent session of its own, so raising it multiplies the run's memory by the sessions
+   * at once; the hub's per-launch memory limits do not count them.
+   */
+  maxConcurrentAgentJobs?: number;
   claude?: Omit<ClaudeCodeBindingOptions, "apiKey"> & SessionLauncherSettings;
   /** Codex serves read-only jobs only, with its own login. */
   codex?: CodexBindingOptions & SessionLauncherSettings;
@@ -214,7 +223,7 @@ function expandHome(p: string): string {
 }
 
 export function parseRunnerConfig(value: unknown, source = "runner config"): RunnerConfig {
-  const obj = settings(value, source, ["harness", "harnesses", "allowUnrestricted", "timeoutMs", "maxTimeoutMs", "maxConversationBytes", "claude", "codex", "pi", "github", "hubMaintenance", "command", "diagnose", "docker", "confinement", "notify", "autoUpdate", "repositories"]);
+  const obj = settings(value, source, ["harness", "harnesses", "allowUnrestricted", "timeoutMs", "maxTimeoutMs", "maxConcurrentAgentJobs", "maxConversationBytes", "claude", "codex", "pi", "github", "hubMaintenance", "command", "diagnose", "docker", "confinement", "notify", "autoUpdate", "repositories"]);
   if (!isHarness(obj.harness)) throw new Error(`${source}: harness must be one of ${HARNESS_NAMES.join(", ")}`);
   if (obj.allowUnrestricted !== true) throw new Error(`${source}: allowUnrestricted must be true to run an agent with your user permissions`);
   const config: RunnerConfig = { harness: obj.harness, allowUnrestricted: true };
@@ -231,6 +240,13 @@ export function parseRunnerConfig(value: unknown, source = "runner config"): Run
     if (config.maxTimeoutMs < (config.timeoutMs ?? DEFAULT_CODING_TIMEOUT_MS)) {
       throw new Error(`${source}: maxTimeoutMs must be at least timeoutMs (${config.timeoutMs ?? DEFAULT_CODING_TIMEOUT_MS} ms)`);
     }
+  }
+  if (obj.maxConcurrentAgentJobs !== undefined) {
+    const n = obj.maxConcurrentAgentJobs;
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1 || n > MAX_CONCURRENT_AGENT_JOBS) {
+      throw new Error(`${source}: maxConcurrentAgentJobs must be a whole number from 1 to ${MAX_CONCURRENT_AGENT_JOBS}`);
+    }
+    config.maxConcurrentAgentJobs = n;
   }
   if (obj.maxConversationBytes !== undefined) config.maxConversationBytes = milliseconds(obj.maxConversationBytes, `${source}: maxConversationBytes`, false);
   if (obj.autoUpdate !== undefined) {

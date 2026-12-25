@@ -276,6 +276,7 @@ export function createCliRunner(
   };
   return {
     managed: combinedManaged([...agents.values(), others]),
+    ...(config.maxConcurrentAgentJobs !== undefined ? { maxConcurrentJobs: config.maxConcurrentAgentJobs } : {}),
     async describeExecutors() {
       // The shape shown for the coding agent is what a job's input must carry; route() takes
       // the harness choice out of it before the executor sees it, so it is added here.

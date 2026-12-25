@@ -94,7 +94,8 @@ import {
 import { isUnsettled, reconcilePendingDispatch } from "./reconcile.js";
 import { createChildPort, reconcileChildOperations } from "./children.js";
 import { agentSessionViews, continuationRefusal, recordAgentSession, sessionForDispatch, wipeAgentSessions } from "./agent-sessions.js";
-import { citedEvidence, loadRunState, nextStageAttempt, type ProbeRecord, NO_PROGRESS_STOP_REASON, MAX_HOST_CHANGE_RECORDS, recordRemedy, type DurableRunState, saveRunState } from "./state.js";
+import { batchProblem } from "@graphloom/sdk";
+import { citedEvidence, loadRunState, nextStageAttempt, pendingRecord, updatePendingRecord, type PendingBatchEntry, type ProbeRecord, NO_PROGRESS_STOP_REASON, MAX_HOST_CHANGE_RECORDS, recordRemedy, type DurableRunState, saveRunState } from "./state.js";
 import { stopMarkOf } from "./stop-class.js";
 import { carryToTerminal, completionProblem, forwardRefusal, latestAttempt, moveTo, pathIndex, reenterPath, reentryRefusal, sideVisitOf, startPath, topologyView, UNDECLARED_EDGE } from "./traversal.js";
 import { closeSideVisit, enterNode, enterRefusal, recordSettlement, requiredEntryRefusal, settledSideVisit, settledTrigger, sideVisitRefusal, supervisorNodes, SUPERVISOR_NODE_SETTLED } from "./supervisor-node.js";
@@ -1235,6 +1236,21 @@ async function runNormalLoopSteps(
         return { done: true as const, state };
       }
 
+      if (decision.action.type === "dispatch_batch") {
+        const prepared = prepareBatch(state, decision, deps);
+        prepared.state = escalateUndeclaredEdge(prepared.state, deps);
+        if (deps.managed === true && prepared.batch?.notBefore !== undefined && Date.parse(prepared.batch.notBefore) > Date.now()) {
+          prepared.state = await stopRequested(deps)
+            ? { ...prepared.state, status: "stopped", ...stopCause(deps) }
+            : { ...prepared.state, status: "stopped", stopReason: "managed scheduling yield", blocker: `waiting until ${prepared.batch.notBefore}`, managedContinuation: { cause: "executor-retry", notBefore: prepared.batch.notBefore }, stateRevision: prepared.state.stateRevision + 1 };
+        }
+        await saveRunState(prepared.state);
+        syncRevision(deps, prepared.state);
+        if (prepared.state.status !== "running") return { done: true as const, state: prepared.state };
+        if (prepared.batch === undefined) return { done: false as const, state: prepared.state };
+        return { done: false as const, state: prepared.state, pendingBatch: prepared.batch };
+      }
+
       if (decision.action.type === "dispatch") {
         const prepared = await prepareDispatch(state, decision, deps, retryFlags, recheckFlags);
         prepared.state = escalateUndeclaredEdge(prepared.state, deps);
@@ -1308,122 +1324,18 @@ async function runNormalLoopSteps(
       return state;
     }
 
+    if (turn.pendingBatch) {
+      const ran = await runBatch(state, turn.pendingBatch, deps, owner);
+      state = ran.state;
+      owner = ran.owner;
+      if (state.status !== "running") return state;
+      continue;
+    }
+
     if (turn.pendingJob) {
       const { job, operationId, generation, isCorrection, graphCorrectionTrial, supervisorWorkDispatch, confined, hostChange, source, notBefore, session, recheck } =
         turn.pendingJob;
-      const abort = new AbortController();
-      const stopWatch = watchForStop(state.stateDir, deps, abort);
-      let result: Awaited<ReturnType<Runner["runJob"]>>;
-      let children: ReturnType<typeof createChildPort> | undefined;
-      let before: Map<string, string> | undefined;
-      let checkedDigest: string | undefined;
-      let staleIdentity: string | undefined;
-      try {
-        if (notBefore !== undefined) {
-          // A wait on the clock is charged to waitMs when admitted, not to active time.
-          const resumeClock = deps.activeClock?.pause();
-          try {
-            await sleepUntil(notBefore, abort.signal);
-          } finally {
-            resumeClock?.();
-          }
-        }
-        const unchanged = abort.signal.aborted ? undefined : await worktreeChangeFingerprints(state.worktreePath);
-        if (!abort.signal.aborted && !(await startDispatch(state, operationId, deps))) abort.abort();
-        if (abort.signal.aborted) {
-          result = { status: "failed", summary: "executor cancelled before start", runId: state.runId, operationId, generation };
-        } else {
-          before = unchanged;
-          // A job that asks for a bwrap sandbox runs within the run's scope too: its writes stay in the workspace.
-          const confinedRun = confined || job.confinement?.kind === "bwrap";
-          const confinement = confinedRun ? await jobConfinement(state) : undefined;
-          children =
-            job.kind === "agent" || job.tools !== undefined
-              ? createChildPort(
-                  { job, operationId, generation },
-                  {
-                    stateDir: state.stateDir,
-                    runner: deps.runner,
-                    shouldStop: () => stopRequested(deps),
-                    signal: abort.signal,
-                    ...(confinement !== undefined ? { confinement } : {}),
-                  },
-                )
-              : undefined;
-          if (job.checkout !== undefined) {
-            const ran = await runInCheckout({
-              job: job as JobSpec & { checkout: CheckoutSpec },
-              operationId,
-              generation,
-              runId: state.runId,
-              repoPath: state.intake.repoPath,
-              worktreePath: state.worktreePath,
-              pinnedHead: runBaseCommit(state),
-              ...(runBaseCommit(state) !== state.intake.pinnedHead ? { identityBase: runBaseCommit(state) } : {}),
-              stateDir: state.stateDir,
-              artifactDir: state.artifactDir,
-              ...(confinedRun ? { scratchDir: scratchDirOf(state) } : {}),
-              runScratchDir: scratchDirOf(state),
-              checks: state.definition.environment?.checks ?? [],
-              prepare: state.definition.environment?.prepare ?? [],
-              bundlePath: state.intake.bundle.bundlePath,
-              runner: deps.runner,
-              signal: abort.signal,
-              ...(source !== undefined ? { source } : {}),
-            });
-            result = ran.result;
-            checkedDigest = ran.candidateDigest;
-            staleIdentity = ran.staleIdentity;
-          } else {
-            const resultContract = resolveResultContract(state, job);
-            result = await deps.runner.runJob(job, {
-              runId: state.runId,
-              operationId,
-              generation,
-              worktreePath: state.worktreePath,
-              artifactDir: state.artifactDir,
-              scratchDir: scratchDirOf(state),
-              signal: abort.signal,
-              ...(confinement !== undefined ? { confinement } : {}),
-              ...(children !== undefined ? { children } : {}),
-              ...(source !== undefined ? { executorSource: source } : {}),
-              ...(session !== undefined ? { session } : {}),
-              ...(resultContract !== undefined ? { resultContract } : {}),
-            });
-          }
-        }
-      } finally {
-        // A parent that stopped, timed out, or returned early can leave a child running.
-        await children?.close();
-        stopWatch();
-      }
-      if (hostChange) {
-        result = {
-          ...result,
-          evidence: [
-            ...(result.evidence ?? []),
-            {
-              kind: "other",
-              payload: {
-                hostChange: { operationId, executorId: job.executor?.id ?? job.kind, reason: "ran outside the run's scope under the operator's hostRepair grant" },
-              },
-            },
-          ],
-        };
-      }
-      // Executors may run unconfined, so scope is checked against what actually changed.
-      let outOfScope: string[] = [];
-      // Whether the job changed the worktree at all: a timed-out agent that did made progress worth continuing.
-      let worktreeChanged: boolean | undefined;
-      if (before !== undefined) {
-        const changed = changedPaths(before, await worktreeChangeFingerprints(state.worktreePath));
-        worktreeChanged = changed.length > 0;
-        // New means absent before the job: neither dirty in the pre-job
-        // snapshot nor a clean file tracked at HEAD.
-        const tracked = job.readOnly === true ? await trackedAtHead(state.worktreePath, changed) : new Set<string>();
-        outOfScope = pathsOutsideWriteScope(changed, job, (rel) => !before.has(rel) && !tracked.has(rel));
-      }
-      const afterDigest = await liveCandidateDigest(state);
+      const { result, outOfScope, worktreeChanged, checkedDigest, staleIdentity, afterDigest } = await executePendingJob(state, turn.pendingJob, deps);
 
       state = await withRunLock(state.stateDir, async () => {
         state = chargeActiveTime(await reloadRunState(state), deps);
@@ -1518,6 +1430,142 @@ async function runNormalLoopSteps(
   }
 }
 
+/** What running one admitted job to its end produced, before the run records it. */
+interface JobOutcome {
+  result: Awaited<ReturnType<Runner["runJob"]>>;
+  outOfScope: string[];
+  worktreeChanged: boolean | undefined;
+  checkedDigest: string | undefined;
+  staleIdentity: string | undefined;
+  afterDigest: string | undefined;
+}
+
+/**
+ * Run one admitted job through the runner and judge what it changed against its
+ * scope. No run lock is held while it runs; recording the outcome is the caller's.
+ */
+async function executePendingJob(state: DurableRunState, pending: PendingJob, deps: LoopDeps, outer?: AbortSignal): Promise<JobOutcome> {
+  const { job, operationId, generation, confined, hostChange, source, notBefore, session, recheck } = pending;
+  void recheck;
+  const abort = new AbortController();
+  // A job of a batch also ends when the batch does.
+  if (outer?.aborted) abort.abort();
+  else outer?.addEventListener("abort", () => abort.abort(), { once: true });
+  const stopWatch = watchForStop(state.stateDir, deps, abort);
+  let result: Awaited<ReturnType<Runner["runJob"]>>;
+  let children: ReturnType<typeof createChildPort> | undefined;
+  let before: Map<string, string> | undefined;
+  let checkedDigest: string | undefined;
+  let staleIdentity: string | undefined;
+  try {
+    if (notBefore !== undefined) {
+      // A wait on the clock is charged to waitMs when admitted, not to active time.
+      const resumeClock = deps.activeClock?.pause();
+      try {
+        await sleepUntil(notBefore, abort.signal);
+      } finally {
+        resumeClock?.();
+      }
+    }
+    const unchanged = abort.signal.aborted ? undefined : await worktreeChangeFingerprints(state.worktreePath);
+    if (!abort.signal.aborted && !(await startDispatch(state, operationId, deps))) abort.abort();
+    if (abort.signal.aborted) {
+      result = { status: "failed", summary: "executor cancelled before start", runId: state.runId, operationId, generation };
+    } else {
+      before = unchanged;
+      // A job that asks for a bwrap sandbox runs within the run's scope too: its writes stay in the workspace.
+      const confinedRun = confined || job.confinement?.kind === "bwrap";
+      const confinement = confinedRun ? await jobConfinement(state) : undefined;
+      children =
+        job.kind === "agent" || job.tools !== undefined
+          ? createChildPort(
+              { job, operationId, generation },
+              {
+                stateDir: state.stateDir,
+                runner: deps.runner,
+                shouldStop: () => stopRequested(deps),
+                signal: abort.signal,
+                ...(confinement !== undefined ? { confinement } : {}),
+              },
+            )
+          : undefined;
+      if (job.checkout !== undefined) {
+        const ran = await runInCheckout({
+          job: job as JobSpec & { checkout: CheckoutSpec },
+          operationId,
+          generation,
+          runId: state.runId,
+          repoPath: state.intake.repoPath,
+          worktreePath: state.worktreePath,
+          pinnedHead: runBaseCommit(state),
+          ...(runBaseCommit(state) !== state.intake.pinnedHead ? { identityBase: runBaseCommit(state) } : {}),
+          stateDir: state.stateDir,
+          artifactDir: state.artifactDir,
+          ...(confinedRun ? { scratchDir: scratchDirOf(state) } : {}),
+          runScratchDir: scratchDirOf(state),
+          checks: state.definition.environment?.checks ?? [],
+          prepare: state.definition.environment?.prepare ?? [],
+          bundlePath: state.intake.bundle.bundlePath,
+          runner: deps.runner,
+          signal: abort.signal,
+          ...(source !== undefined ? { source } : {}),
+        });
+        result = ran.result;
+        checkedDigest = ran.candidateDigest;
+        staleIdentity = ran.staleIdentity;
+      } else {
+        const resultContract = resolveResultContract(state, job);
+        result = await deps.runner.runJob(job, {
+          runId: state.runId,
+          operationId,
+          generation,
+          worktreePath: state.worktreePath,
+          artifactDir: state.artifactDir,
+          scratchDir: scratchDirOf(state),
+          signal: abort.signal,
+          ...(confinement !== undefined ? { confinement } : {}),
+          ...(children !== undefined ? { children } : {}),
+          ...(source !== undefined ? { executorSource: source } : {}),
+          ...(session !== undefined ? { session } : {}),
+          ...(resultContract !== undefined ? { resultContract } : {}),
+        });
+      }
+    }
+  } finally {
+    // A parent that stopped, timed out, or returned early can leave a child running.
+    await children?.close();
+    stopWatch();
+  }
+  if (hostChange) {
+    result = {
+      ...result,
+      evidence: [
+        ...(result.evidence ?? []),
+        {
+          kind: "other",
+          payload: {
+            hostChange: { operationId, executorId: job.executor?.id ?? job.kind, reason: "ran outside the run's scope under the operator's hostRepair grant" },
+          },
+        },
+      ],
+    };
+  }
+  // Executors may run unconfined, so scope is checked against what actually changed.
+  let outOfScope: string[] = [];
+  // Whether the job changed the worktree at all: a timed-out agent that did made progress worth continuing.
+  let worktreeChanged: boolean | undefined;
+  if (before !== undefined) {
+    const changed = changedPaths(before, await worktreeChangeFingerprints(state.worktreePath));
+    worktreeChanged = changed.length > 0;
+    // New means absent before the job: neither dirty in the pre-job
+    // snapshot nor a clean file tracked at HEAD.
+    const tracked = job.readOnly === true ? await trackedAtHead(state.worktreePath, changed) : new Set<string>();
+    outOfScope = pathsOutsideWriteScope(changed, job, (rel) => !before.has(rel) && !tracked.has(rel));
+  }
+  const afterDigest = await liveCandidateDigest(state);
+  return { result, outOfScope, worktreeChanged, checkedDigest, staleIdentity, afterDigest };
+}
+
 const STOP_POLL_MS = 200;
 
 /** Resolve at `until`, or as soon as the run stops. */
@@ -1553,12 +1601,12 @@ export const MAX_TIMER_MS = 2 ** 31 - 1;
 async function startDispatch(state: DurableRunState, operationId: string, deps: LoopDeps): Promise<boolean> {
   return withRunLock(state.stateDir, async () => {
     const current = await reloadRunState(state);
-    const pending = current.pendingDispatch;
-    if (current.status !== "running" || pending?.operationId !== operationId || pending.status !== "waiting") {
+    const pending = pendingRecord(current, operationId);
+    if (current.status !== "running" || pending === undefined || pending.status !== "waiting") {
       return false;
     }
     if (await stopRequested(deps)) return false;
-    const started: DurableRunState = { ...current, pendingDispatch: { ...pending, status: "pending" } };
+    const started: DurableRunState = updatePendingRecord(current, operationId, (p) => ({ ...p, status: "pending" }));
     await saveRunState(started);
     syncRevision(deps, started);
     return true;
@@ -2547,7 +2595,8 @@ async function applyDecision(
   const action = decision.action;
   switch (action.type) {
     case "dispatch":
-      // Handled by prepareDispatch / applyDispatchResult in the loop so the
+    case "dispatch_batch":
+      // Handled by prepareDispatch / prepareBatch and applyDispatchResult in the loop so the
       // exec lock is not held across runner.runJob.
       throw new Error("dispatch must be prepared outside applyDecision");
     case "observe":
@@ -3136,6 +3185,335 @@ async function prepareDispatch(
   };
 }
 
+/** An admitted batch on its way to the runner: the jobs in index order, and how many run at once. */
+interface PendingBatchRun {
+  decisionId: string;
+  limit: number;
+  notBefore?: string;
+  entries: PendingJob[];
+}
+
+/**
+ * Admit a `dispatch_batch` whole or not at all: every job's preconditions, then
+ * the jobs and agent-invocation budgets for all of them together, so a batch that
+ * does not fit stops the run with the blocker a single dispatch gets. Each job is
+ * its own operation, `<decision id>#<index>`; nothing is charged until it settles.
+ */
+function prepareBatch(state: DurableRunState, decision: GraphDecision, deps: LoopDeps): { state: DurableRunState; batch?: PendingBatchRun } {
+  const priorPrivateState = state.privateState;
+  if (decision.privateState !== undefined && state.mode !== "recovery") {
+    state = { ...state, privateState: decision.privateState };
+  }
+  state = {
+    ...state,
+    budgets: { ...state.budgets, decisions: Math.max(0, state.budgets.decisions - 1) },
+    stateRevision: state.stateRevision + 1,
+  };
+  const action = decision.action;
+  if (action.type !== "dispatch_batch") throw new Error("prepareBatch requires a dispatch_batch action");
+  if (state.mode === "recovery") {
+    return { state: inadmissible(state, { precondition: "recovery dispatch rejected", detail: "a recovery episode dispatches one job at a time, not a batch" }) };
+  }
+  const problem = batchProblem(action.jobs, action.limit);
+  if (problem !== undefined) return { state: inadmissible(state, { precondition: "batch rejected", detail: problem }) };
+
+  const jobs: JobSpec[] = [];
+  const sources: (ExecutorSourceOverride | undefined)[] = [];
+  for (const raw of action.jobs) {
+    const admitted = dispatchPreconditions(state, raw);
+    if ("precondition" in admitted) return { state: inadmissible(state, admitted) };
+    const shape = jobShapeRefusal(admitted.job);
+    if (shape !== undefined) return { state: inadmissible(state, shape) };
+    jobs.push(admitted.job);
+    sources.push(admitted.source);
+  }
+  const stageId = jobs[0]!.stageId;
+
+  // Executors that asked for a wait: the batch starts after the latest, and the wait is charged once.
+  let notBefore: string | undefined;
+  const retryAts = jobs.flatMap((j) => {
+    const at = state.executorRetryAt?.[j.executor!.id];
+    return at !== undefined ? [{ id: j.executor!.id, at }] : [];
+  });
+  if (retryAts.length > 0) {
+    const latest = retryAts.map((r) => r.at).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1)!;
+    const waitMs = Math.max(0, Date.parse(latest) - Date.now());
+    const remaining = state.budgets.waitMs ?? 0;
+    if (waitMs > remaining) {
+      return {
+        state: {
+          ...state,
+          status: "stopped",
+          stopReason: "wait budget exhausted",
+          blocker: `executor ${retryAts[0]!.id} asks to wait ${Math.ceil(waitMs / 1000)}s; ${Math.floor(remaining / 1000)}s of the run's wait budget remain`,
+        },
+      };
+    }
+    const retryLeft = { ...state.executorRetryAt };
+    for (const r of retryAts) delete retryLeft[r.id];
+    state = { ...state, budgets: { ...state.budgets, waitMs: remaining - waitMs }, executorRetryAt: retryLeft };
+    if (waitMs > 0) notBefore = latest;
+  }
+
+  // The whole batch has to fit.
+  const cost = jobs.reduce((n, j) => n + jobCost(state, j), 0);
+  if (state.budgets.jobs < cost) {
+    return { state: { ...state, status: "stopped", stopReason: "budgets exhausted", blocker: "jobs" } };
+  }
+  const agents = jobs.filter((j) => j.kind === "agent").length;
+  if (agents > 0 && state.budgets.agentInvocations < agents) {
+    return {
+      state: { ...state, status: "stopped", stopReason: "budgets exhausted", blocker: budgetExhaustionBlocker(state, stageId, "diagnostic") },
+    };
+  }
+  if (agents > 0 && state.budgets.agentInvocations - agents < (state.budgets.recoveryReserve ?? 0)) {
+    return {
+      state: enterRecovery(
+        state,
+        "recovery_budget_reached",
+        `agentInvocations (${state.budgets.agentInvocations}) cannot cover ${agents} jobs and stay at the recovery reserve (${state.budgets.recoveryReserve ?? 0}); normal-mode dispatch stops here so recovery still has budget to act`,
+      ),
+    };
+  }
+
+  const decisionId = `op-${state.stateRevision}-${randomUUID().slice(0, 8)}`;
+  const moved = moveTo(state, stageId, state.current.attempt, "dispatch");
+  if ("refusal" in moved) return { state: inadmissible(state, moved.refusal) };
+  const cap = Math.max(1, Math.floor(deps.runner.maxConcurrentJobs ?? 1));
+  const limit = Math.min(action.limit ?? jobs.length, cap, jobs.length);
+  const entries: PendingJob[] = [];
+  const records: PendingBatchEntry[] = [];
+  for (const [index, job] of jobs.entries()) {
+    const operationId = `${decisionId}#${index}`;
+    const session = sessionForDispatch(state, job, operationId);
+    const source = sources[index];
+    entries.push({
+      job,
+      operationId,
+      generation: state.generation,
+      isCorrection: false,
+      graphCorrectionTrial: false,
+      supervisorWorkDispatch: false,
+      confined: false,
+      hostChange: false,
+      ...(source !== undefined ? { source } : {}),
+      ...(notBefore !== undefined ? { notBefore } : {}),
+      ...(session !== undefined ? { session } : {}),
+    });
+    records.push({
+      index,
+      operationId,
+      generation: state.generation,
+      stageId,
+      job,
+      status: "waiting",
+      ...(job.executor !== undefined ? { executor: job.executor } : {}),
+      ...(notBefore !== undefined ? { notBefore } : {}),
+      ...(session !== undefined ? { session } : {}),
+    });
+  }
+  void priorPrivateState;
+  return {
+    state: {
+      ...moved.state,
+      outstanding: [...state.outstanding, ...records.map((r) => ({ operationId: r.operationId, kind: "dispatch" as const, stageId }))],
+      pendingBatch: { decisionId, stageId, limit, size: jobs.length, entries: records },
+      current: { stageId, attempt: state.current.attempt },
+      stageAttempts: { ...state.stageAttempts, [stageId]: Math.max(state.stageAttempts?.[stageId] ?? 0, state.current.attempt) },
+    },
+    batch: { decisionId, limit, ...(notBefore !== undefined ? { notBefore } : {}), entries },
+  };
+}
+
+/**
+ * Run an admitted batch: at most `limit` jobs at once, each settled into the run
+ * exactly as a single dispatch is, but in job index order whatever order the jobs
+ * finish in. A job that finishes early waits in memory for every earlier index, so
+ * the receipts and evidence are the same on every run. A settlement that leaves the
+ * run anywhere but plainly running (a stop, a recovery episode, a retry or a session
+ * continuation queued for the job) ends the batch: the jobs after it are dropped
+ * unsettled and the graph dispatches what is still owed once the run is back.
+ */
+async function runBatch(
+  initial: DurableRunState,
+  batch: PendingBatchRun,
+  deps: LoopDeps,
+  owner: RunOwnerClaim | undefined,
+): Promise<{ state: DurableRunState; owner: RunOwnerClaim | undefined }> {
+  const { entries } = batch;
+  const outcomes = new Map<number, JobOutcome>();
+  const abort = new AbortController();
+  const stopWatch = watchForStop(initial.stateDir, deps, abort);
+  let state = initial;
+  let halted = false;
+  let failure: unknown;
+  let next = 0;
+  let settling = 0;
+  let settlement: Promise<void> = Promise.resolve();
+
+  const settleReady = (): Promise<void> => {
+    settlement = settlement.then(async () => {
+      while (!halted && settling < entries.length && outcomes.has(settling)) {
+        const index = settling;
+        settling += 1;
+        const outcome = outcomes.get(index)!;
+        outcomes.delete(index);
+        const settled = await settleBatchEntry(state, entries[index]!, outcome, deps, owner);
+        state = settled.state;
+        owner = settled.owner;
+        if (settled.halt) {
+          halted = true;
+          abort.abort();
+        }
+      }
+    });
+    return settlement;
+  };
+
+  const worker = async (): Promise<void> => {
+    while (!halted && !abort.signal.aborted && failure === undefined) {
+      const index = next;
+      if (index >= entries.length) return;
+      next += 1;
+      try {
+        // The wait for an executor's retry time is the batch's, taken once before the first job starts.
+        const { notBefore: _waited, ...entry } = entries[index]!;
+        void _waited;
+        outcomes.set(index, await executePendingJob(state, entry, deps, abort.signal));
+        await settleReady();
+      } catch (err) {
+        failure ??= err;
+        abort.abort();
+      }
+    }
+  };
+
+  try {
+    if (batch.notBefore !== undefined) {
+      const resumeClock = deps.activeClock?.pause();
+      try {
+        await sleepUntil(batch.notBefore, abort.signal);
+      } finally {
+        resumeClock?.();
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(batch.limit, entries.length) }, () => worker()));
+    await settlement;
+  } finally {
+    stopWatch();
+  }
+  if (failure !== undefined) throw failure;
+  // Jobs cut short by a stop or a halt are left as they are: the run's state says which settled.
+  return { state: await finishBatch(state, deps), owner };
+}
+
+/** The batch is over (settled in full, halted, or stopped): drop what never settled when the run goes on, and save. */
+async function finishBatch(state: DurableRunState, deps: LoopDeps): Promise<DurableRunState> {
+  return withRunLock(state.stateDir, async () => {
+    const current = await reloadRunState(state);
+    const batch = current.pendingBatch;
+    if (batch === undefined) return current;
+    // A run that stopped keeps its batch as the stop found it: a resume reconciles it.
+    if (current.status !== "running") return current;
+    const ids = new Set(batch.entries.map((e) => e.operationId));
+    const { pendingBatch: _b, ...rest } = current;
+    void _b;
+    const dropped: DurableRunState = {
+      ...rest,
+      outstanding: current.outstanding.filter((o) => !ids.has(o.operationId)),
+      stateRevision: current.stateRevision + 1,
+    };
+    await saveRunState(dropped);
+    syncRevision(deps, dropped);
+    return dropped;
+  });
+}
+
+/**
+ * Record one batch job's outcome under the run lock, as a single dispatch's is:
+ * the entry leaves the batch and becomes the run's one settling dispatch, so the
+ * receipt path is the same for both. `halt` is set when the run is not plainly
+ * running afterwards.
+ */
+async function settleBatchEntry(
+  initial: DurableRunState,
+  pending: PendingJob,
+  outcome: JobOutcome,
+  deps: LoopDeps,
+  ownerIn: RunOwnerClaim | undefined,
+): Promise<{ state: DurableRunState; owner: RunOwnerClaim | undefined; halt: boolean }> {
+  let owner = ownerIn;
+  const { job, operationId, generation } = pending;
+  const state = await withRunLock(initial.stateDir, async () => {
+    let state = chargeActiveTime(await reloadRunState(initial), deps);
+    syncRevision(deps, state);
+    const stopped = async (): Promise<DurableRunState> => {
+      if (state.status === "running") {
+        state = { ...state, status: "stopped", ...stopCause(deps) };
+        await saveRunState(state);
+      }
+      return state;
+    };
+    if ((await stopRequested(deps)) || state.status !== "running") return stopped();
+    const renewed = await tryRenewOwner(state.stateDir, owner, deps.host.childPid);
+    if (!renewed) {
+      if (state.status === "running") {
+        state = { ...state, status: "stopped", stopReason: "operator stop", blocker: "run owner lease cleared" };
+        await saveRunState(state);
+      }
+      return state;
+    }
+    owner = renewed;
+    if (state.generation !== generation) {
+      state = { ...state, status: "stopped", stopReason: "stale job result identity", blocker: `generation ${generation} != ${state.generation}` };
+      await saveRunState(state);
+      return state;
+    }
+    const batch = state.pendingBatch;
+    const entry = batch?.entries.find((e) => e.operationId === operationId);
+    if (batch === undefined || entry === undefined) return state;
+    // The entry becomes the settling dispatch, atomically with leaving the batch.
+    const { pendingBatch: _b, ...rest } = state;
+    void _b;
+    const remaining = batch.entries.filter((e) => e.operationId !== operationId);
+    const { index: _i, ...record } = entry;
+    void _i;
+    const settling: DurableRunState = {
+      ...rest,
+      ...(remaining.length > 0 ? { pendingBatch: { ...batch, entries: remaining } } : {}),
+      pendingDispatch: { ...record, status: "pending" },
+    };
+    state = applyDispatchResult(withCandidateDigest(settling, outcome.afterDigest), {
+      job,
+      operationId,
+      generation,
+      isCorrection: false,
+      graphCorrectionTrial: false,
+      supervisorWorkDispatch: false,
+      result: outcome.outOfScope.length > 0 ? scopeViolation(outcome.result, job, outcome.outOfScope) : outcome.result,
+      canRecover: deps.supervisor !== undefined,
+      candidateDigest: outcome.checkedDigest ?? outcome.afterDigest,
+      worktreeChanged: outcome.worktreeChanged,
+      confined: false,
+      hostChange: false,
+    });
+    syncRevision(deps, state);
+    if ((await stopRequested(deps)) && state.status === "running") {
+      state = { ...state, status: "stopped", ...stopCause(deps) };
+    }
+    await saveRunState(state);
+    return state;
+  });
+  const plain =
+    state.status === "running" &&
+    state.mode === "normal" &&
+    state.pendingDispatch === undefined &&
+    state.executorRetry === undefined &&
+    state.quotaHold === undefined &&
+    state.reconciliationRequired === undefined;
+  return { state, owner, halt: !plain };
+}
+
 /**
  * Dispatch preconditions decided by state alone: the executor pin resolves,
  * the stage is declared (and current, in recovery), the contract and
@@ -3499,6 +3877,7 @@ function applyDispatchResult(
     readOnly: job.readOnly === true,
     kind: job.kind,
     ...(job.executor?.id !== undefined ? { executorId: job.executor.id } : {}),
+    ...(job.tag !== undefined ? { tag: job.tag } : {}),
   };
 
   // A work dispatch settling — success or failure both count — is this
