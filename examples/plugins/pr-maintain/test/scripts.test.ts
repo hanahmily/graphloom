@@ -51,7 +51,9 @@ function run(dir: string, script: string, name: string, args: string[]): { repor
   }
 }
 
-describe("the git scripts", () => {
+// Every test runs dozens of synchronous git and sh processes (a repository, its commits, the scripts): on a loaded CI runner the
+// conflict test outran vitest's default 5 s although nothing was wrong (run 50051220497).
+describe("the git scripts", { timeout: 60_000 }, () => {
   it("pr-status: a head that contains its base is not behind; one that does not is, with the files a rebase conflicts in", () => {
     const r = repo();
     r.write({ "a.txt": "one\ntwo\nthree\n", "b.txt": "b\n" });
