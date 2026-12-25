@@ -3229,6 +3229,27 @@ function prepareBatch(state: DurableRunState, decision: GraphDecision, deps: Loo
   }
   const stageId = jobs[0]!.stageId;
 
+  // The whole batch has to fit, before anything is charged for waiting.
+  const cost = jobs.reduce((n, j) => n + jobCost(state, j), 0);
+  if (state.budgets.jobs < cost) {
+    return { state: { ...state, status: "stopped", stopReason: "budgets exhausted", blocker: "jobs" } };
+  }
+  const agents = jobs.filter((j) => j.kind === "agent").length;
+  if (agents > 0 && state.budgets.agentInvocations < agents) {
+    return {
+      state: { ...state, status: "stopped", stopReason: "budgets exhausted", blocker: budgetExhaustionBlocker(state, stageId, "diagnostic") },
+    };
+  }
+  if (agents > 0 && state.budgets.agentInvocations - agents < (state.budgets.recoveryReserve ?? 0)) {
+    return {
+      state: enterRecovery(
+        state,
+        "recovery_budget_reached",
+        `agentInvocations (${state.budgets.agentInvocations}) cannot cover ${agents} jobs and stay at the recovery reserve (${state.budgets.recoveryReserve ?? 0}); normal-mode dispatch stops here so recovery still has budget to act`,
+      ),
+    };
+  }
+
   // Executors that asked for a wait: the batch starts after the latest, and the wait is charged once.
   let notBefore: string | undefined;
   const retryAts = jobs.flatMap((j) => {
@@ -3253,27 +3274,6 @@ function prepareBatch(state: DurableRunState, decision: GraphDecision, deps: Loo
     for (const r of retryAts) delete retryLeft[r.id];
     state = { ...state, budgets: { ...state.budgets, waitMs: remaining - waitMs }, executorRetryAt: retryLeft };
     if (waitMs > 0) notBefore = latest;
-  }
-
-  // The whole batch has to fit.
-  const cost = jobs.reduce((n, j) => n + jobCost(state, j), 0);
-  if (state.budgets.jobs < cost) {
-    return { state: { ...state, status: "stopped", stopReason: "budgets exhausted", blocker: "jobs" } };
-  }
-  const agents = jobs.filter((j) => j.kind === "agent").length;
-  if (agents > 0 && state.budgets.agentInvocations < agents) {
-    return {
-      state: { ...state, status: "stopped", stopReason: "budgets exhausted", blocker: budgetExhaustionBlocker(state, stageId, "diagnostic") },
-    };
-  }
-  if (agents > 0 && state.budgets.agentInvocations - agents < (state.budgets.recoveryReserve ?? 0)) {
-    return {
-      state: enterRecovery(
-        state,
-        "recovery_budget_reached",
-        `agentInvocations (${state.budgets.agentInvocations}) cannot cover ${agents} jobs and stay at the recovery reserve (${state.budgets.recoveryReserve ?? 0}); normal-mode dispatch stops here so recovery still has budget to act`,
-      ),
-    };
   }
 
   const decisionId = `op-${state.stateRevision}-${randomUUID().slice(0, 8)}`;
@@ -3413,8 +3413,14 @@ async function finishBatch(state: DurableRunState, deps: LoopDeps): Promise<Dura
     const current = await reloadRunState(state);
     const batch = current.pendingBatch;
     if (batch === undefined) return current;
-    // A run that stopped keeps its batch as the stop found it: a resume reconciles it.
+    // A run that stopped keeps its batch as the stop found it: a resume reconciles it, and refunds a wait it never served.
     if (current.status !== "running") return current;
+    if (await stopRequested(deps)) {
+      const stopped: DurableRunState = { ...current, status: "stopped", ...stopCause(deps), stateRevision: current.stateRevision + 1 };
+      await saveRunState(stopped);
+      syncRevision(deps, stopped);
+      return stopped;
+    }
     const ids = new Set(batch.entries.map((e) => e.operationId));
     const { pendingBatch: _b, ...rest } = current;
     void _b;

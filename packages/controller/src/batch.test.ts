@@ -78,7 +78,7 @@ interface Track {
  * A runner whose jobs finish in the order `finishOrder` lists their probe names, whatever order
  * they start in; a probe in `failing` reports a definite failure, one in `crash` throws.
  */
-function gated(options: { max?: number; holdMs?: number; finishOrder?: string[]; failing?: string[]; crash?: string[]; track?: Track }): Runner {
+function gated(options: { max?: number; holdMs?: number; metered?: boolean[]; finishOrder?: string[]; failing?: string[]; crash?: string[]; track?: Track }): Runner {
   const track = options.track ?? { started: [], running: 0, peak: 0 };
   const order = options.finishOrder;
   const waiters = new Map<string, () => void>();
@@ -106,6 +106,10 @@ function gated(options: { max?: number; holdMs?: number; finishOrder?: string[];
           releaseNext();
           // Jobs the limit keeps back start later; whoever is next in the finish order is released when it has started.
           await Promise.race([turn, new Promise<void>((resolve) => setTimeout(resolve, 2_000))]);
+        }
+        // A metered job reserves model calls as a harness does, one per request, until refused.
+        if (name === "probe-0" && options.metered !== undefined) {
+          for (let i = 0; i < 8; i += 1) options.metered.push((await ctx.children?.reserveModelCall()) ?? false);
         }
         if (options.holdMs !== undefined) await new Promise((resolve) => setTimeout(resolve, options.holdMs));
         if (options.crash?.includes(name)) throw new Error(`controller died during ${name}`);
@@ -219,6 +223,19 @@ describe("dispatch_batch", () => {
     expect(state.budgets.jobs).toBe(state.intake.budgets.jobs);
     expect(state.mode).toBe("recovery");
     expect(state.recoveryTrigger?.code).toBe("recovery_budget_reached");
+  }, 60_000);
+
+  it("keeps each job of a batch the invocation it was admitted with when a sibling meters its model calls", async () => {
+    // Four invocations, a reserve of one: three jobs fit exactly. The first job may not spend the others' share.
+    const env = await makeEnv({ agentInvocations: 4, recoveryReserve: 1 });
+    const metered: boolean[] = [];
+    const plugin = createScriptedGraph({ definition, advances: [dispatchBatch([probe(0), probe(1), probe(2)], "probe three"), done] });
+    const report = await createController().run({ taskPath: env.taskPath, plugin, validators, runner: gated({ max: 1, metered }), stateRoot: env.stateRoot, runId: "batch-metered" });
+    expect(report.status, `${report.stopReason}: ${report.blocker}`).toBe("stopped");
+    expect(metered.filter(Boolean)).toHaveLength(1);
+    const state = await loadRunState(report.stateDir);
+    expect(state.budgets.agentInvocations).toBe(1);
+    expect(probed(state.evidence)).toEqual(["probe-0", "probe-1", "probe-2"]);
   }, 60_000);
 
   it("refuses a batch whole when the jobs budget cannot cover it, with a single dispatch's blocker", async () => {

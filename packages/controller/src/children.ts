@@ -322,8 +322,13 @@ export function createChildPort(parent: ParentJob, deps: ChildPortDeps): Control
         // (including a metered supervisor's own decide() call) always has
         // budget to act; recovery-mode calls may spend down to zero.
         const floor = state.mode === "recovery" ? 0 : (state.budgets.recoveryReserve ?? 0);
-        if (state.budgets.agentInvocations <= floor) {
-          lastRefusal = { cause: "budget", detail: `agentInvocations ${state.budgets.agentInvocations} left${floor > 0 ? `, at or below the recovery reserve of ${floor}` : ""}` };
+        // A batch admitted each of its jobs one invocation: a sibling that has reserved none yet keeps its own.
+        const siblings = (state.pendingBatch?.entries ?? []).filter((e) => e.operationId !== parent.operationId && e.job.kind === "agent" && (e.modelCalls ?? 0) === 0).length;
+        if (state.budgets.agentInvocations <= floor + siblings) {
+          lastRefusal = {
+            cause: "budget",
+            detail: `agentInvocations ${state.budgets.agentInvocations} left${floor > 0 ? `, at or below the recovery reserve of ${floor}` : ""}${siblings > 0 ? `${floor > 0 ? " and" : ", at or below"} the ${siblings} the batch's other jobs are owed` : ""}`,
+          };
           return false;
         }
         const pending = pendingRecord(state, parent.operationId)!;
