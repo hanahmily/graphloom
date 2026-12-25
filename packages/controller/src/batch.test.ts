@@ -17,11 +17,12 @@ import {
   type GraphDecision,
   type GraphDefinition,
   type JobSpec,
+  BUILTIN_AGENT_EXECUTOR_ID,
   type RunView,
   type ScriptedAdvance,
 } from "@graphloom/sdk";
 import type { JobContext, JobResult, Runner } from "@graphloom/runner";
-import { createController, loadRunState } from "./index.js";
+import { createController, loadRunState, saveRunState } from "./index.js";
 import { HELLO_VERSION } from "./testing/hello-version.js";
 
 const execFileAsync = promisify(execFile);
@@ -236,6 +237,79 @@ describe("dispatch_batch", () => {
     const state = await loadRunState(report.stateDir);
     expect(state.budgets.agentInvocations).toBe(1);
     expect(probed(state.evidence)).toEqual(["probe-0", "probe-1", "probe-2"]);
+  }, 60_000);
+
+  /** A run stopped before it did anything, with the agent executor asked to wait `waitS` seconds before it runs again. */
+  async function waitingRun(env: { taskPath: string; stateRoot: string }, runId: string, waitS: number): Promise<{ stateDir: string; retryAt: string; waitMs: number }> {
+    const first = await createController().run({
+      taskPath: env.taskPath,
+      plugin: createScriptedGraph({ definition, advances: [stop({ reason: "paused", blocker: "none" }, "pause")] }),
+      validators,
+      runner: gated({}),
+      stateRoot: env.stateRoot,
+      runId,
+    });
+    const state = await loadRunState(first.stateDir);
+    const retryAt = new Date(Date.now() + waitS * 1000).toISOString();
+    await saveRunState({ ...state, executorRetryAt: { [BUILTIN_AGENT_EXECUTOR_ID]: retryAt }, stateRevision: state.stateRevision + 1 });
+    return { stateDir: first.stateDir, retryAt, waitMs: state.budgets.waitMs ?? 0 };
+  }
+
+  it("leaves the wait budget and the executor's retry time untouched when the batch is refused for budget", async () => {
+    const env = await makeEnv({ jobs: 2 });
+    const before = await waitingRun(env, "batch-refused-wait", 30);
+    const track: Track = { started: [], running: 0, peak: 0 };
+    const report = await createController().resume({
+      runRef: before.stateDir,
+      plugin: createScriptedGraph({ definition, advances: [dispatchBatch([probe(0), probe(1), probe(2)], "probe three"), done] }),
+      validators,
+      runner: gated({ max: 3, track }),
+      stateRoot: env.stateRoot,
+    });
+    expect(report.blocker).toBe("jobs");
+    expect(track.started).toEqual([]);
+    const state = await loadRunState(report.stateDir);
+    expect(state.budgets.waitMs ?? 0).toBe(before.waitMs);
+    expect(state.executorRetryAt).toEqual({ [BUILTIN_AGENT_EXECUTOR_ID]: before.retryAt });
+  }, 60_000);
+
+  it("leaves the batch for resume when a stop lands during its initial wait, and resume refunds the wait", async () => {
+    const env = await makeEnv({ waitMs: 600_000 });
+    const before = await waitingRun(env, "batch-stop-wait", 20);
+    const controller = createController();
+    const track: Track = { started: [], running: 0, peak: 0 };
+    const running = controller.resume({
+      runRef: before.stateDir,
+      plugin: createScriptedGraph({ definition, advances: [dispatchBatch([probe(0), probe(1)], "probe two"), done] }),
+      validators,
+      runner: gated({ max: 2, track }),
+      stateRoot: env.stateRoot,
+    });
+    // The batch is admitted and waiting for the executor's retry time when the operator stops the run.
+    for (let i = 0; i < 100 && (await loadRunState(before.stateDir)).pendingBatch === undefined; i += 1) await new Promise((r) => setTimeout(r, 50));
+    await controller.stop(before.stateDir);
+    const stopped = await running;
+    expect(stopped.status).toBe("stopped");
+    expect(track.started).toEqual([]);
+    const held = await loadRunState(before.stateDir);
+    expect(held.pendingBatch?.entries.map((e) => e.index)).toEqual([0, 1]);
+    const charged = held.budgets.waitMs ?? 0;
+    expect(charged).toBeLessThan(before.waitMs);
+
+    const resumed = await controller.resume({
+      runRef: before.stateDir,
+      plugin: createScriptedGraph({ definition, advances: [done] }),
+      validators,
+      runner: gated({ track }),
+      stateRoot: env.stateRoot,
+    });
+    expect(resumed.status, `${resumed.stopReason}: ${resumed.blocker}`).toBe("stopped");
+    const state = await loadRunState(resumed.stateDir);
+    expect(state.pendingBatch).toBeUndefined();
+    expect(state.outstanding).toEqual([]);
+    // The wait it never served is given back and the executor still has to wait.
+    expect(state.budgets.waitMs ?? 0).toBeGreaterThan(charged);
+    expect(state.executorRetryAt?.[BUILTIN_AGENT_EXECUTOR_ID]).toBeDefined();
   }, 60_000);
 
   it("refuses a batch whole when the jobs budget cannot cover it, with a single dispatch's blocker", async () => {

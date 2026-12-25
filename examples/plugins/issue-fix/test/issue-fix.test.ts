@@ -1102,7 +1102,7 @@ describe("issue-fix graph under the banyandb profile", () => {
     const given = (job: JobSpec) => [...assignment(job).matchAll(/^- (F\d+) /gm)].map((m) => m[1]!);
 
     it("splits the pending findings by order into at most three jobs, sent as one batch, and joins the verdicts in finding order", () => {
-      const { decisions, jobs, evidence } = simulate({ codeReviews: [reviewed(four), priorPass({ F1: "still_present", F2: "still_present", F3: "still_present", F4: "still_present" })] });
+      const { decisions, jobs, evidence } = simulate({ profile: { ...(BANYANDB as object), verification: { concurrency: 3 } }, codeReviews: [reviewed(four), priorPass({ F1: "still_present", F2: "still_present", F3: "still_present", F4: "still_present" })] });
       const batches = decisions.filter((d) => d.action.type === "dispatch_batch");
       const first = batches[0]!.action as { type: "dispatch_batch"; jobs: JobSpec[] };
       // Four findings over three jobs: the earlier jobs take the extra one.
@@ -1118,14 +1118,18 @@ describe("issue-fix graph under the banyandb profile", () => {
     });
 
     it("rebuilds the same ledger from the same evidence, whatever the jobs said in what order", () => {
-      const { evidence } = simulate({ codeReviews: [reviewed(four)] });
+      const { evidence } = simulate({ profile: { ...(BANYANDB as object), verification: { concurrency: 3 } }, codeReviews: [reviewed(four)] });
       const states = (e: EvidenceRecord[]) => JSON.stringify(findingLedger(e).findings.map((f) => [f.id, f.state, f.on, f.verdict?.verdict]));
       expect(states(evidence)).toBe(states(structuredClone(evidence)));
       // The jobs' records in index order are what the controller appends; a replay of the same records is the same ledger.
       expect(JSON.parse(states(evidence)).slice(0, 4).map((f: unknown[]) => f[3])).toEqual(["confirmed", "confirmed", "confirmed", "confirmed"]);
     });
 
-    it("keeps today's single dispatch for one finding, or when the profile asks for one job", () => {
+    it("keeps today's single dispatch for one finding, when the profile says nothing, or when it asks for one job", () => {
+      // The default is one job: nothing changes until the operator raises verification.concurrency.
+      const unset = simulate({ codeReviews: [reviewed(four)] });
+      expect(unset.decisions.some((d) => d.action.type === "dispatch_batch")).toBe(false);
+      expect(given(verifierJobs(unset.jobs)[0]!)).toEqual(["F1", "F2", "F3", "F4"]);
       const one = simulate({ codeReviews: [reviewed([HANG])] });
       const firstVerification = one.decisions.find((d) => d.action.type === "dispatch_batch" || (d.action.type === "dispatch" && d.action.job.purpose === "diagnostic" && d.action.job.stageId === "review"))!;
       expect(firstVerification.action.type).toBe("dispatch");

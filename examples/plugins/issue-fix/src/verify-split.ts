@@ -11,8 +11,8 @@ import { ProfileError } from "./profile.js";
  * is the same on every run and every replay.
  */
 
-/** Verification jobs one round holds at most when the profile says nothing. */
-export const DEFAULT_VERIFICATION_CONCURRENCY = 3;
+/** Verification jobs one round holds at most when the profile says nothing: one, as before 0.38.0. */
+export const DEFAULT_VERIFICATION_CONCURRENCY = 1;
 /** The most a profile may ask for: a batch is at most this many jobs. */
 export const MAX_VERIFICATION_CONCURRENCY = 8;
 
