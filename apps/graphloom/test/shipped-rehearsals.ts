@@ -17,6 +17,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { HubRehearsalVerdict } from "@graphloom/sdk";
 import { createGitRepo, createTaskWorkspace, exampleBundle, goVersion, issueFixRepoFiles, repoRoot, type TestScope } from "@graphloom/testkit";
+import { buildOnce } from "./build-once.js";
 import { execFileAsync } from "./cli-env.js";
 import { fakeRunnerConfig, writeFakeCodingAgents } from "./fixtures/fake-coding-agents.js";
 
@@ -103,6 +104,9 @@ async function scenarioNames(graph: string, config?: unknown): Promise<string[]>
 
 /** A rehearsal task for one shipped graph, in a scope directory. */
 export async function shippedTask(scope: TestScope, graph: ShippedGraph): Promise<ShippedTask> {
+  // Other test files rebuild these two plugins' dist/ (once per run, behind buildOnce's lock); a rehearsal that imports or
+  // loads it meanwhile reads a half-written module ("./coverage.js does not provide an export named 'coverageState'").
+  if (graph === "pr-review" || graph === "pr-intake-review") await buildOnce(`@graphloom/plugin-${graph}`);
   let dir: string;
   let taskPath: string;
   let config: unknown;

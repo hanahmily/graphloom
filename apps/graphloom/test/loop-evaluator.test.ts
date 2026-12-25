@@ -26,6 +26,17 @@ async function request(): Promise<LoopEvaluationRequest> {
   return { name: "n", definition, directory: dir, loopDir: dir, profileFile: path.join(dir, "profile.json"), bundle: { path: path.join(dir, "bundle"), manifestDigest: "a".repeat(64), version: "1.0.0" } };
 }
 const env = { HOME: "/home/x", PATH: "/usr/bin" };
+
+/** Polls until the condition holds: the evaluator prepares its directory before it runs, which takes a variable time on a loaded host. */
+async function until(condition: () => boolean, what: string, ms = 20_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+/** A short settle after the awaited state, so an evaluator that wrongly ran beyond the cap would have started by now. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
 const config = { loopEvaluatorMemory: 512 * 1024 * 1024, loopEvaluators: 1 };
 
 describe("the child's environment", () => {
@@ -144,12 +155,13 @@ describe("the contained evaluator", () => {
     const one = evaluator(run);
     const first = one.evaluate(a, "2026-11-30T10:00:00Z");
     const second = one.evaluate(b, "2026-11-30T10:00:00Z");
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await until(() => order.length >= 1, "the first evaluator to start");
+    await settle();
     expect(active).toBe(1);
     expect(order).toEqual([path.join(a.directory, "eval")]);
     releases.shift()!();
     await first;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await until(() => order.length >= 2, "the second evaluator to start after the first");
     expect(order).toEqual([path.join(a.directory, "eval"), path.join(b.directory, "eval")]);
     releases.shift()!();
     await second;
@@ -157,7 +169,7 @@ describe("the contained evaluator", () => {
     active = 0; peak = 0; releases.length = 0;
     const two = evaluator(run, { config: { ...config, loopEvaluators: 2 } });
     const both = [two.evaluate(a, "2026-11-30T10:00:00Z"), two.evaluate(b, "2026-11-30T10:00:00Z")];
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await until(() => active === 2, "both evaluators to run at once");
     expect(peak).toBe(2);
     releases.forEach((release) => release());
     await Promise.all(both);

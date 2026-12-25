@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { spawn, execFile } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -99,11 +99,28 @@ async function startBootstrap(argv: string[], env: NodeJS.ProcessEnv, actualMain
   else await eventually(async () => expect(stdout, stderr).toContain("ready"));
   const connections: LaunchControl[] = [];
   /** A hub's connection to the launch's control socket, retried until the bootstrap has bound it. */
-  const connect = async (options: { secret?: string; retry?: boolean } = {}) => { const control = await connectToLaunch(hubDirectory, submissionId, options); connections.push(control); return control; };
+  const connect = async (options: { secret?: string; retry?: boolean } = {}) => {
+    try { const control = await connectToLaunch(hubDirectory, submissionId, options); connections.push(control); return control; }
+    catch (error) {
+      // A bootstrap that exited never binds its socket: say so, with what it printed, instead of a bare ENOENT.
+      if (child.exitCode !== null) throw new Error(`${error instanceof Error ? error.message : String(error)} (the bootstrap exited with ${child.exitCode}: ${stderr.trim() || "no stderr"})`);
+      throw error;
+    }
+  };
   let current: LaunchControl | undefined;
   const send = async (value: unknown) => { if (current === undefined || current.channel.closed) current = await connect(); await current.send(value as Record<string, unknown>); };
   const disconnect = () => { for (const control of connections.splice(0)) control.close(); current = undefined; };
   return { child, done, send, connect, disconnect, stdout: () => stdout, stderr: () => stderr };
+}
+/**
+ * Replaces a file the running bootstrap reads, atomically. A plain `writeFile` truncates first, so a bootstrap reading the
+ * hub's `scheduler.json` at that moment sees an empty or partial record, fails to parse it and exits before it binds its
+ * control socket (the `connect ENOENT .../control.sock` flake).
+ */
+async function replaceFile(file: string, content: string): Promise<void> {
+  const temporary = `${file}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
+  await writeFile(temporary, content);
+  await rename(temporary, file);
 }
 async function eventuallyValue<T>(fn: () => Promise<T>): Promise<T> {
   let failure: unknown;
@@ -264,7 +281,7 @@ describe("managed CLI control-socket bootstrap", () => {
     const f = await fixture("resume"); const snapshot = JSON.parse(await readFile(f.snapshotFile, "utf8"));
     snapshot.submissions[f.submission.id].launch.automatic = true;
     snapshot.submissions[f.submission.id].launch.command = { id: "unsafe", kind: "resume", acceptedAt: new Date().toISOString(), remedy: { reconciled: true } };
-    await writeFile(f.snapshotFile, JSON.stringify(snapshot)); await f.send({ ...f.grant, automatic: true });
+    await replaceFile(f.snapshotFile, JSON.stringify(snapshot)); await f.send({ ...f.grant, automatic: true });
     expect(await f.done).toMatchObject({ code: 1, stderr: expect.stringMatching(/operator remedies/) });
     await expect(readFile(f.marker)).rejects.toMatchObject({ code: "ENOENT" });
   });
@@ -353,7 +370,7 @@ describe("a managed launch's report of its own end (docs/design-run-hub.md §6.1
   it("reports any other failure as an error, and a resume the run never applied as not applied", async () => {
     const f = await fixture("resume", false, false, false, "await context.grant.verify();", approve("cmd-held"));
     // The pause lands as the launch starts (written beside the live hub, which keeps the fixture's command on the launch).
-    const stored = JSON.parse(await readFile(f.snapshotFile, "utf8")); stored.submissions[f.submission.id].desiredAction = "hold"; await writeFile(f.snapshotFile, JSON.stringify(stored));
+    const stored = JSON.parse(await readFile(f.snapshotFile, "utf8")); stored.submissions[f.submission.id].desiredAction = "hold"; await replaceFile(f.snapshotFile, JSON.stringify(stored));
     await f.send(f.grant);
     const result = await f.done; expect(result).toMatchObject({ code: 1, stderr: expect.stringContaining(`graphloom: run ${f.submission.runId} error: managed launch grant is absent, stale, or withdrawn`) });
     const report = await readLaunchReport(f.hubDirectory, f.submission.id, { id: f.grant.launchId, generation: 1 });
