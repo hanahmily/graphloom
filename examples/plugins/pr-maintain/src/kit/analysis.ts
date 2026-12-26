@@ -10,6 +10,8 @@ import { largeContext, largeReportFlow } from "./large.js";
 import { withRecordedClaimChecks } from "./claimrecord.js";
 import { pinnedTexts } from "./pinned.js";
 import { detectStateCandidates } from "./statecandidates.js";
+import { PUBLISH_STAGE } from "./constants.js";
+import { producer } from "./evidence.js";
 import { READS, readResult, snapshotState, type Snapshot } from "./snapshot.js";
 import type { Profile } from "./profile.js";
 import type { ReportContext } from "./report.js";
@@ -28,11 +30,14 @@ export interface Analysis {
  * The pull request the evidence itself holds: the recorded `get-pull`'s number
  * and head. A validator has no request to read; the graph only reads the
  * pull request its request names, and Fetch's own requirements tie the
- * checkout to this same head.
+ * checkout to this same head. The Publish stage's own reads of the pull request (the head-move check before the stage label
+ * is consumed, kit/samechange.ts) are not the pull request the run reviewed: the head is the one Fetch pinned, or a head
+ * that moved by a merge of the base would make every validator ask for the later head and fail the stage after the review
+ * was posted (pr-review 1.5.7).
  */
 export function evidencePull(evidence: readonly EvidenceRecord[], profile: Pick<Profile, "owner" | "repo">): PullRequest | undefined {
   const spec = READS.find((r) => r.key === "pull")!;
-  const item = readResult(evidence, spec)?.item;
+  const item = readResult(evidence.filter((e) => producer(e)?.stageId !== PUBLISH_STAGE), spec)?.item;
   const head = item !== undefined && typeof item.head === "object" && item.head !== null ? (item.head as { sha?: unknown }).sha : undefined;
   if (item === undefined || typeof item.number !== "number" || typeof head !== "string") return undefined;
   return { mode: "report", owner: profile.owner, repo: profile.repo, number: item.number, head };

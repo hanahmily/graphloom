@@ -1,6 +1,6 @@
 {
   "graphId": "issue-fix",
-  "version": "0.38.1",
+  "version": "0.38.2",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -23,10 +23,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "d2f2e2b7caf011683f28abaf019a7565af997d32901a31b96324788fdadb336b",
+    "sourceTree": "a5fd6bc6c7b9d8426450734d2bf291d7d748695fc08e3dbb274e748651c00b88",
     "packageLock": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
     "files": {
-      "package.json": "891964937b71f6a95d042dd794e362b38164c74a2cd1ab9615eaf17a3d23c935",
+      "package.json": "4820d5b5388ff0a961d147260360e68b746bbb353e4f0351d4cfda1f96cacb92",
       "package-lock.json": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
       "tsconfig.json": "3bafb75902b6084b621c996ae838dbfb87088cf095ce411be9809ce79bf3916b",
       "profiles/banyandb-ql.json": "04adc2de673a92724269946a40c78c4c4f3df068ef47a8e939ae88ed8e49bdde",
@@ -49,11 +49,11 @@
       "src/findings.ts": "d24edc8552936da057db2dfc9a9e92979190ffeb1517d6570b739104bf242536",
       "src/fit-assignment.ts": "3dbc253bcc3bda74ad143329e29aabab3e52fa4b7d583bb2cd0792d840c276c7",
       "src/format.ts": "8a8c0ad43536e36912dc9d458cc4788d60464a6953fdf5f00128ebc231a2e496",
-      "src/graph.ts": "a6b9d88ae6a2a57bab0865f0b70d8be67b56648a70171bc73dd69f289828f26b",
+      "src/graph.ts": "2fc4aa800a33708fd01f8828fadb58def442fc803727e6a32eeb747fb7509106",
       "src/index.ts": "fe1cebc8e0bc5d6bec8b3d8c0fa1968c100b2a153f05c00d8ee492ba7b5ce40c",
       "src/integrate.ts": "3c49d0177f998616f2d8ec796a2eb83ce5de731182afc11e24cad2e168d87a43",
       "src/issues.ts": "bf99ecce8acdd1d0b0518b6a14c53ea2f6e19ba5888fcdbc24b5921f66d42c69",
-      "src/kit/analysis.ts": "f31f0fe8370a0d674c9e3de1d8e0904be50141aa24d55f1603c999e9e229cf4f",
+      "src/kit/analysis.ts": "ba23f0e13b8be0497e4e63c18fbdcd46cf2bb84d07dc514862c634e9b27d01c0",
       "src/kit/answertext.ts": "6bea1ec706ae22d177b3d76f4a747c33fe406d22b5a73a5ea3277fd1726db2a3",
       "src/kit/areas.ts": "660a2790e2d233fd9a6583ea6e81eaf099b5e14ec1e1bb41362e1a73b896982a",
       "src/kit/aspects.ts": "4d182d6f87aaaa7f8b82823d8d7db8107207ecdc8389dee81c7db16641e1af83",

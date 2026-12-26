@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { rehearsal, REHEARSAL_HEAD } from "../src/rehearsal.js";
+import { evidencePull } from "../src/kit/analysis.js";
 import { sameChange } from "../src/kit/samechange.js";
 import { pullFile } from "../src/kit/snapshot.js";
 import { BANYANDB, simulate, type Simulation } from "./support.js";
@@ -60,6 +61,14 @@ describe("the trigger label is consumed when the head moved only by a merge of t
     expect(bound(run({ heads: [MERGED], fail: "files" }))).toEqual([REHEARSAL_HEAD]);
     expect(bound(run({ heads: [MERGED], fail: "pull" }))).toEqual([REHEARSAL_HEAD]);
     expect(bound(run({ heads: [MERGED, "c".repeat(40)] }))).toEqual([REHEARSAL_HEAD]);
+  });
+  it("the run still validates: the Publish stage's own read of the moved head is not the pull request the run reviewed (s-3100a03b: a posted review ended blocked)", () => {
+    const sim = run({ heads: [MERGED] });
+    expect(sim.final).toMatchObject({ action: { type: "stop", stop: { reason: "complete" } } });
+    expect(sim.receipts.filter((r) => r.stageId === "publish").length).toBeGreaterThan(0);
+    expect(sim.receipts.every((r) => r.valid)).toBe(true);
+    // The validators' pull request is the pinned one, not the later head the Publish stage read.
+    expect(evidencePull(sim.evidence, { owner: "apache", repo: "skywalking-banyandb" })?.head).toBe(REHEARSAL_HEAD);
   });
   it("reads no files when the head did not move", () => {
     const sim = run();
