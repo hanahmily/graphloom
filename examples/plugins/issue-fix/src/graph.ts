@@ -240,7 +240,7 @@ import {
   type FindingTest,
 } from "./test-first.js";
 import { describeReuse, inputsComputed, inputsJob } from "./final-reuse.js";
-import { cleanRun, codeReview, finalRun, implementerRecord, latestImplementerRecord, plannerRecord, reportText, resolvedFinalRun, validatorById, verifiedChecks } from "./validators.js";
+import { cleanRun, codeReview, finalRun, hasContractBoundWork, implementerRecord, latestImplementerRecord, plannerRecord, reportText, resolvedFinalRun, validatorById, verifiedChecks } from "./validators.js";
 import { MAX_FAILED_REVERT_READS, REVERT_PATCH_FILE, revertPatchReadJob, revertPatchState, type RevertPatchState } from "./revert-patch.js";
 import { loopCandidates } from "./loop.js";
 import {
@@ -265,7 +265,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.38.0";
+export const GRAPH_VERSION = "0.38.1";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -890,6 +890,13 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
   const test = record?.test;
   const results = evaluateFix(ctx, view, current, digest);
   const decisions = results.find((r) => r.requirementId === REQUIREMENT_DECISIONS)!;
+  // The implementer's record is an earlier candidate's, and only free-form work (a supervisor's repair job, which
+  // carries no result contract) has run on this one: no implementer answered for it. Ask it to confirm or update its
+  // record for the change as it is. That is not a correction (nothing failed), so it spends none; the answer is bound
+  // to the contract and dated by the digest it ends on, so it cannot repeat for the same candidate.
+  if (record !== undefined && decisions.result.status === "inconclusive" && !hasContractBoundWork(current) && agentRuns(current, FIX_STAGE, "work").length > 0) {
+    return implementer(implementJob(ctx, view, issue, record, [confirmRecordAsk(record)]), "ask the implementer to confirm or update its decision record: recovery work changed the change after it", state);
+  }
   if (record !== undefined && test !== undefined && decisions.result.status === "passed") {
     const changes = profile.changelog?.path;
     if (changes !== undefined && latestFile(current, changes, digest) === undefined) {
@@ -2671,6 +2678,18 @@ function staleRevertPatch(revert: RevertPatchState, recordedDigest: string | und
     return `it does not apply (in reverse) to the current candidate: ${failure.error.slice(0, 300)}`;
   }
   return undefined;
+}
+
+/** Feedback asking the implementer to record its decisions for a change that others (recovery work) edited after its record. */
+function confirmRecordAsk(record: DecisionRecord): string {
+  return [
+    "Recovery work changed the files after your last decision record, so the record no longer speaks for the change as it is now.",
+    "Read the current change (the diff against the base) and return your decision record for it: keep every decision, the test, and the coverage that still hold and update what the edits made stale (the test's name or package, files, the revert patch).",
+    "Change files only if the edits broke something you decided; otherwise change none.",
+    record.test !== undefined ? `Your last record named the regression test ${record.test.name}.` : "",
+  ]
+    .filter((t) => t !== "")
+    .join(" ");
 }
 
 /** Feedback asking the implementer for a patch undoing just this round's behavioral change. */
