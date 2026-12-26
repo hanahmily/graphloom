@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { describe, expect, it } from "vitest";
-import { holdReleasable, MAX_RUN_KEY_BYTES, mapHubState, parseLoopDefinition, tickDecisions, type KeyView, type TickDecisionsInput } from "./index.js";
+import { blockedSubjects, holdReleasable, scanOutcomes, MAX_RUN_KEY_BYTES, mapHubState, parseLoopDefinition, tickDecisions, type KeyView, type TickDecisionsInput } from "./index.js";
 
 const loop = (limits: object = {}, name = "L") => parseLoopDefinition({ name, every: "1m", graph: "g", profile: "p", sink: "hub", limits: { maxStartsPerTick: 10, maxLiveRuns: 10, maxStartsPerDay: 10, ...limits } });
 const cand = (key: string) => ({ key, taskArgs: [`arg-${key}`] });
@@ -50,7 +50,7 @@ describe("tickDecisions", () => {
     [{ state: "starting", archived: false }, /^live: already running/],
     [{ state: "paused", archived: false }, /^live: already waiting/],
     [{ state: "queued", archived: false }, /^live: already queued/],
-    [{ state: "blocked", archived: false }, /needs the operator/],
+    [{ state: "blocked", archived: false }, /waiting for the operator/],
     [{ state: "failed", archived: false }, /needs the operator/],
     [{ state: "succeeded", archived: false }, /already succeeded/],
     [{ state: "canceled", archived: false }, /already canceled/],
@@ -133,5 +133,26 @@ describe("tickDecisions", () => {
 
   it("treats __proto__ as an ordinary subject", () => {
     expect(reasons(tickDecisions(input({ outcome: { kind: "candidates", candidates: [cand("__proto__")] }, generations: Object.create(null) })))).toEqual([["__proto__", "start", ""]]);
+  });
+});
+
+describe("a loop that holds by subject", () => {
+  const rec = (subject: string, key: string, at: string) => [key, { subject, key, generation: 0, intentAt: at, runId: `run-${subject}` }] as const;
+  const state = { generations: {}, submissions: Object.fromEntries([rec("a", "k:a", "1"), rec("b", "k:b", "2"), rec("c", "k:c", "3")]) };
+  const views: Record<string, KeyView> = { "k:a": { state: "blocked", archived: false, id: "s-a" }, "k:b": { state: "succeeded", archived: false }, "k:c": { state: "failed", archived: false } };
+  const lookup = (key: string) => views[key];
+
+  it("leaves a blocked run unrecorded and unheld; a failed one still holds; the default holds on the first bad outcome", () => {
+    const subject = scanOutcomes(state, lookup, { hold: "subject" });
+    expect(subject.settled.map((s) => s.key)).toEqual(["k:b", "k:c"]);
+    expect(subject.first).toMatchObject({ subject: "c", outcome: "failed" });
+    expect(scanOutcomes(state, lookup).first).toMatchObject({ subject: "a", outcome: "blocked" });
+    expect(scanOutcomes(state, lookup, { hold: "loop" }).settled.map((s) => s.key)).toEqual(["k:a", "k:b", "k:c"]);
+  });
+
+  it("lists the blocked subjects from the hub's answer, never an archived, resumed or finished one", () => {
+    expect(blockedSubjects(state, lookup)).toEqual([{ subject: "a", key: "k:a", runId: "run-a", submissionId: "s-a" }]);
+    expect(blockedSubjects(state, (key) => (key === "k:a" ? { state: "blocked", archived: true } : undefined))).toEqual([]);
+    expect(blockedSubjects(state, (key) => (key === "k:a" ? { state: "running", archived: false } : undefined))).toEqual([]);
   });
 });

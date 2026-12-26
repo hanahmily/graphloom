@@ -9,7 +9,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { graphloomHome } from "./auto-update.js";
 import { IntakeError, isToolchainDeclaration, parseTaskYaml, TOOLCHAIN_NAME, toolchainFromFile } from "@graphloom/controller";
-import { atomicWrite, expandTaskRequest, hasControlCharacter, LoopDefinitionError, LoopStore, LoopStoreError, holdReleasable, mapHubState, nextDue, nextTickAfter, parseLoopDefinition, retickPlan, runKey, scanOutcomes, TaskRequestError, tickDecisions, type Decision, type EvaluateOutcome, type KeyView, type LoopDefinition, type LoopHold, type LoopRelease, type LoopState, type TickResult } from "@graphloom/loop";
+import { atomicWrite, expandTaskRequest, hasControlCharacter, LoopDefinitionError, LoopStore, LoopStoreError, holdReleasable, mapHubState, nextDue, nextTickAfter, parseLoopDefinition, blockedSubjects, retickPlan, runKey, scanOutcomes, TaskRequestError, tickDecisions, type Decision, type EvaluateOutcome, type KeyView, type LoopDefinition, type LoopHold, type LoopHoldMode, type LoopRelease, type LoopState, type TickResult } from "@graphloom/loop";
 import type { HubInput, HubKeyLookup, HubRehearsal, HubSubjectHolder } from "@graphloom/sdk";
 import { HubSubjectHeldError } from "@graphloom/hub";
 import { HubHttpError } from "./hub-client.js";
@@ -154,6 +154,8 @@ export interface LoopSummaryComplete {
   definitionDigest: string;
   /** Present while the loop is held (docs/design-loop.md section 8.1): it starts nothing until `graphloom loop release`. */
   held?: LoopHeld;
+  /** Present while a run of the loop is blocked: its subjects, read from the hub. With `hold: "subject"` they are skipped and nothing else waits; with `hold: "loop"` the loop is held as well. */
+  blockedSubjects?: LoopBlockedSubject[];
   /** Present while an enabled loop's latest tick was blocked: it starts nothing until the reason is dealt with (docs/design-loop.md section 11.1). */
   blocked?: { reason: string; at: string };
 }
@@ -162,6 +164,8 @@ export interface LoopSummaryComplete {
  * held all the same: the next tick records it, and a release lifts it).
  */
 export interface LoopHeld { subject: string; key: string; runId: string; submissionId?: string; outcome: string; at?: string; recorded: boolean }
+/** A subject whose run is blocked (the hub needs the operator): the run is skipped on later ticks until the operator resolves it. */
+export interface LoopBlockedSubject { subject: string; key: string; runId: string; submissionId?: string }
 export interface LoopSummaryIncomplete { name: string; complete: false; reason: string }
 export type LoopSummary = LoopSummaryComplete | LoopSummaryIncomplete;
 
@@ -234,7 +238,7 @@ export interface HubLoopsOptions {
   busy?: (name: string) => boolean;
   /** The hub's key view: what a run key is in the hub, and how many of a loop's submissions are live. Without it a tick is refused. */
   hub?: {
-    lookupKey(key: string, rehearsal: boolean): HubKeyLookup | undefined; countLive(prefix: string, rehearsal?: boolean): number;
+    lookupKey(key: string, rehearsal: boolean): HubKeyLookup | undefined; countLive(prefix: string, rehearsal?: boolean, options?: { excludeBlocked?: boolean }): number;
     /** The loop's blocked submissions that stopped final as their plugin's defect. */
     pluginDefects?(prefix: string, rehearsal?: boolean): string[];
     /** The hub's subject lock (docs/design-run-hub.md §3.4): a candidate whose subject another submission holds is skipped. Absent: no lock is consulted. */
@@ -336,6 +340,8 @@ export interface TickReport {
   detail?: string;
   /** The loop was held when the tick decided (docs/design-loop.md section 8.1): every candidate that would have started was skipped. */
   held?: { subject: string; outcome: string };
+  /** The subjects whose run is blocked when the tick decided (docs/design-loop.md section 8.1): each is skipped, and with `hold: "subject"` nothing else waits for it. */
+  blockedSubjects?: LoopBlockedSubject[];
   /** This tick lifted the loop's hold by itself: the run that held it had since succeeded, or the operator canceled or archived it (docs/design-loop.md section 8.1). */
   autoReleased?: { subject: string; outcome: string; submissionId?: string; why: string };
   /** The tick found a version-only bundle change and accepted it (docs/design-loop.md section 11): the versions it moved between. */
@@ -365,6 +371,8 @@ export interface LoopsHealth {
   next?: { loop: string; at: string };
   /** The loops that are held, with the run that holds each. */
   held?: Array<{ loop: string; subject: string; outcome: string; recorded: boolean }>;
+  /** The subjects whose run is blocked, per loop (a loop with `hold: "subject"` skips each; one with `hold: "loop"` is held as well). */
+  blockedSubjects?: Array<{ loop: string } & LoopBlockedSubject>;
   /** The enabled loops whose latest tick was blocked, with the reason: `hub status` names each until a tick is not blocked. */
   blocked?: Array<{ loop: string; reason: string; at: string }>;
 }
@@ -800,20 +808,29 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     ...(found.outcome !== undefined ? { outcome: found.outcome } : {}), ...(found.memoryKilled === true ? { memoryKilled: true } : {}),
   });
   /** What the loop's runs became since it last looked, by the hub's answer for each key; the first bad one is the hold it triggers. */
-  const scan = (state: LoopState, rehearsal: boolean) => scanOutcomes(state, (key) => {
+  const scan = (state: LoopState, rehearsal: boolean, hold: LoopHoldMode | undefined) => scanOutcomes(state, (key) => {
+    const found = options.hub?.lookupKey(key, rehearsal);
+    return found === undefined ? undefined : keyView(found);
+  }, { hold: hold ?? "loop" });
+  /** The subjects of a loop whose run is blocked now, read from the hub (never recorded); shown whether the loop holds by loop or by subject. */
+  const blockedOf2 = (state: LoopState, rehearsal: boolean): LoopBlockedSubject[] => options.hub === undefined ? [] : blockedSubjects(state, (key) => {
     const found = options.hub?.lookupKey(key, rehearsal);
     return found === undefined ? undefined : keyView(found);
   });
   /** The hold in force for a loop's state: the recorded one, else the first bad outcome no tick has recorded yet. */
-  const heldOf = (state: LoopState, rehearsal: boolean): LoopHeld | undefined => {
+  const heldOf = (state: LoopState, rehearsal: boolean, hold: LoopHoldMode | undefined): LoopHeld | undefined => {
     if (state.hold !== undefined) return { ...state.hold, recorded: true };
     if (options.hub === undefined) return undefined;
-    const found = scan(state, rehearsal).first;
+    const found = scan(state, rehearsal, hold).first;
     return found === undefined ? undefined : { ...found, recorded: false };
   };
   /** The hold of a loop in `mode`, read without the store's lock; undefined when there is none or the state cannot be read. */
-  const heldNow = async (name: string, mode: LoopMode): Promise<LoopHeld | undefined> => {
-    try { return heldOf(await LoopStore.peek(storeDirectory(name, mode === "rehearsal")), mode === "rehearsal"); } catch { return undefined; }
+  const heldNow = async (name: string, mode: LoopMode, hold: LoopHoldMode | undefined): Promise<LoopHeld | undefined> => {
+    try { return heldOf(await LoopStore.peek(storeDirectory(name, mode === "rehearsal")), mode === "rehearsal", hold); } catch { return undefined; }
+  };
+  /** The blocked subjects of a loop in `mode`, read without the store's lock; empty when there are none or the state cannot be read. */
+  const blockedNow = async (name: string, mode: LoopMode): Promise<LoopBlockedSubject[]> => {
+    try { return blockedOf2(await LoopStore.peek(storeDirectory(name, mode === "rehearsal")), mode === "rehearsal"); } catch { return []; }
   };
 
   /** An enabled loop whose latest tick was blocked: the reason, shown by `loop list`, `loop status` and `hub status` until a tick is not blocked. */
@@ -854,17 +871,19 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     let generations: Record<string, number> = {};
     let stateError: string | undefined;
     let held: LoopHeld | undefined;
+    let blockedSubjectsNow: LoopBlockedSubject[] = [];
     let lastRelease: LoopRelease | undefined;
     try {
       const state = await LoopStore.peek(storeDirectory(name, control.mode === "rehearsal"));
       const today = now().toISOString().slice(0, 10);
       startsToday = Object.values(state.submissions).filter((r) => r.abandonedAt === undefined && r.intentAt.startsWith(today)).length;
       generations = { ...state.generations };
-      held = heldOf(state, control.mode === "rehearsal");
+      held = heldOf(state, control.mode === "rehearsal", definition.hold);
+      blockedSubjectsNow = blockedOf2(state, control.mode === "rehearsal");
       lastRelease = state.lastRelease;
     } catch (error) { stateError = (error instanceof Error ? error.message : String(error)).slice(0, 1024); }
     let liveRuns: number | null = null;
-    try { liveRuns = options.hub?.countLive(`loop:${name}:`, control.mode === "rehearsal") ?? null; } catch { liveRuns = null; }
+    try { liveRuns = options.hub?.countLive(`loop:${name}:`, control.mode === "rehearsal", { excludeBlocked: definition.hold === "subject" }) ?? null; } catch { liveRuns = null; }
     let pluginDefects: string[] = [];
     try { pluginDefects = options.hub?.pluginDefects?.(`loop:${name}:`, control.mode === "rehearsal") ?? []; } catch { pluginDefects = []; }
     const due = nextDue(definition, control, now(), () => 0);
@@ -876,7 +895,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       disablePending: pendingDisable.has(name),
     };
     return {
-      ...(summary(name, loaded) as LoopSummaryComplete), ...(held !== undefined ? { held } : {}), ...(lastRelease !== undefined ? { lastRelease } : {}), definition, source: record.source, loopDir: record.loopDir, pluginLink: record.pluginLink,
+      ...(summary(name, loaded) as LoopSummaryComplete), ...(held !== undefined ? { held } : {}), ...(blockedSubjectsNow.length > 0 ? { blockedSubjects: blockedSubjectsNow } : {}), ...(lastRelease !== undefined ? { lastRelease } : {}), definition, source: record.source, loopDir: record.loopDir, pluginLink: record.pluginLink,
       profileDigest: record.profile.digest, profileSource: record.profile.source, capturedAt: record.capturedAt, ...(record.repository !== undefined ? { repository: record.repository } : {}), bundle, startsToday, generations,
       ...(stateError !== undefined ? { stateError } : {}), liveRuns, ...(pluginDefects.length > 0 ? { pluginDefects } : {}), latest: await latestDecisions(path.join(root, name), control.mode === "rehearsal"), schedule,
     };
@@ -1330,6 +1349,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     let candidates = 0;
     /** The loop's hold when the tick decided (docs/design-loop.md section 8.1). */
     let held: { subject: string; outcome: string } | undefined;
+    let blockedSubjectsTick: LoopBlockedSubject[] = [];
     let autoReleased: TickReport["autoReleased"];
     let pendingRelease: LoopReleaseReply | undefined;
     // A live tick starts from a recovered loop: unfinished intents of an earlier tick are settled before anything is looked up.
@@ -1392,7 +1412,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           let holdError: string | undefined;
           if (!("error" in read)) {
             if (store !== undefined) {
-              const found = scan(read.state, rehearsal);
+              const found = scan(read.state, rehearsal, definition.hold);
               try {
                 const hold = await store.observe(found.settled, at, found.first);
                 if (hold !== undefined) held = { subject: hold.subject, outcome: hold.outcome };
@@ -1412,19 +1432,20 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
                 }
               } catch (error) { holdError = clip(`state.json: recording what the loop's runs became failed: ${error instanceof Error ? error.message : String(error)}`); }
             } else {
-              const found = heldOf(read.state, rehearsal);
+              const found = heldOf(read.state, rehearsal, definition.hold);
               if (found !== undefined) held = { subject: found.subject, outcome: found.outcome };
             }
           }
           if ("error" in read) result = { kind: "blocked", reason: clip(`state.json unreadable: ${read.error}`) };
           else if (holdError !== undefined) result = { kind: "blocked", reason: holdError };
           else {
+            blockedSubjectsTick = blockedOf2(store !== undefined ? store.snapshot() : read.state, rehearsal);
             const today = at.slice(0, 10);
             const startsToday = Object.values(read.state.submissions).filter((r) => r.abandonedAt === undefined && r.intentAt.startsWith(today)).length;
             const decided: TickResult = tickDecisions({
               loop: definition, now: at, outcome,
               lookup: (key) => { const found = hub.lookupKey(key, rehearsal); return found === undefined ? undefined : keyView(found); },
-              generations: read.state.generations, liveRunCount: hub.countLive(`loop:${name}:`, rehearsal), startsToday,
+              generations: read.state.generations, liveRunCount: hub.countLive(`loop:${name}:`, rehearsal, { excludeBlocked: definition.hold === "subject" }), startsToday,
               ...(hub.lookupSubject !== undefined ? { lookupSubject: (subject: string) => { const holder = hub.lookupSubject!(subject, rehearsal); return holder === undefined ? undefined : { id: holder.id, state: holder.state }; } } : {}),
               ...(held !== undefined ? { held } : {}),
             });
@@ -1457,6 +1478,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       decisions: shown, droppedDecisions: all.length - shown.length, ...(live ? { submissions: submissions.slice(0, 100) } : {}),
       ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
       ...(held !== undefined ? { held: { subject: clip(held.subject, MAX_SUBJECT_CHARS), outcome: held.outcome } } : {}),
+      ...(blockedSubjectsTick.length > 0 ? { blockedSubjects: blockedSubjectsTick.slice(0, 50).map((b) => ({ ...b, subject: clip(b.subject, MAX_SUBJECT_CHARS) })) } : {}),
       ...(autoReleased !== undefined ? { autoReleased: { subject: clip(autoReleased.subject, MAX_SUBJECT_CHARS), outcome: autoReleased.outcome, why: autoReleased.why, ...(autoReleased.submissionId !== undefined ? { submissionId: autoReleased.submissionId } : {}) } } : {}),
       ...(versionOnly !== undefined ? { versionOnly } : {}),
       ...(releaseAccepted !== undefined ? { releaseAccepted } : {}),
@@ -1475,6 +1497,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       tickId, dryRun: !live, ...(rehearsal ? { rehearsal: true } : {}), now: at, result, decisions: kept, droppedDecisions: all.length - kept.length, ...(live ? { submissions } : {}),
       ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
       ...(held !== undefined ? { held } : {}),
+      ...(blockedSubjectsTick.length > 0 ? { blockedSubjects: blockedSubjectsTick } : {}),
       ...(autoReleased !== undefined ? { autoReleased } : {}),
       ...(versionOnly !== undefined ? { versionOnly } : {}),
       ...(releaseAccepted !== undefined ? { releaseAccepted } : {}),
@@ -1573,7 +1596,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
             const rehearsal = loaded.control.mode === "rehearsal";
             const state = await LoopStore.peek(storeDirectory(name, rehearsal)).catch(() => undefined);
             if (state !== undefined) {
-              const settled = scan(state, rehearsal).settled;
+              const settled = scan(state, rehearsal, loaded.definition.hold).settled;
               const seen = retickSeen.get(name) ?? new Set<string>();
               const plan = retickPlan(loaded.definition, settled, seen, loaded.control, due.at, now());
               // Only keys still unrecorded are kept, so the memory is as large as the runs ended since the last tick.
@@ -1626,7 +1649,9 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       if (loaded.kind === "absent") continue;
       out.total++;
       if (loaded.kind !== "complete") { out.incomplete++; continue; }
-      const held = await heldNow(name, loaded.control.mode);
+      const held = await heldNow(name, loaded.control.mode, loaded.definition.hold);
+      const subjects = await blockedNow(name, loaded.control.mode);
+      if (subjects.length > 0) (out.blockedSubjects ??= []).push(...subjects.map((b) => ({ loop: name, ...b })));
       if (held !== undefined) (out.held ??= []).push({ loop: name, subject: held.subject, outcome: held.outcome, recorded: held.recorded });
       if (!loaded.control.enabled) continue;
       const stuck = blockedOf(loaded).blocked;
@@ -1716,7 +1741,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           }
           // A bad outcome no tick has recorded yet is recorded now, so the unpark (which hides the old generation from the scan)
           // cannot lift the hold it causes: only a release does.
-          const outcomes = scan(state, rehearsal);
+          const outcomes = scan(state, rehearsal, loaded.definition.hold);
           if (outcomes.settled.length > 0) await store.observe(outcomes.settled, at, outcomes.first);
           let generation: number;
           try { generation = await store.unpark(subject); }
@@ -1753,7 +1778,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           const recovered = await recoverStore(name, store, at, rehearsal);
           if (recovered.length > 0) await logRecovery(name, at, recovered, rehearsal).catch(() => undefined);
           const state = store.snapshot();
-          const outcomes = scan(state, rehearsal);
+          const outcomes = scan(state, rehearsal, loaded.definition.hold);
           if (state.hold === undefined && outcomes.first === undefined) return bad(`loop ${name} is not held: none of its runs ended other than in success since it was last released`, 409);
           let released: LoopRelease;
           try { released = await store.release(who, at, outcomes.settled, outcomes.first); }
@@ -1938,8 +1963,9 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           try { return await load(name); } catch (error) { return { kind: "incomplete", reason: error instanceof Error ? error.message : String(error) } as Loaded; }
         });
         if (loaded.kind === "absent") continue;
-        const held = loaded.kind === "complete" ? await heldNow(name, loaded.control.mode) : undefined;
-        loops.push({ ...summary(name, loaded), ...(held !== undefined ? { held } : {}) } as LoopSummary);
+        const held = loaded.kind === "complete" ? await heldNow(name, loaded.control.mode, loaded.definition.hold) : undefined;
+        const subjects = loaded.kind === "complete" ? await blockedNow(name, loaded.control.mode) : [];
+        loops.push({ ...summary(name, loaded), ...(held !== undefined ? { held } : {}), ...(subjects.length > 0 ? { blockedSubjects: subjects } : {}) } as LoopSummary);
       }
       return { loops };
     },
@@ -2032,6 +2058,9 @@ export function loopChecks(health: LoopsHealth): Array<{ section: "host"; name: 
   const blocked = (health.blocked ?? []).map((b) => ({ section: "host" as const, name: "loop blocked", status: "warn" as const, detail: `loop ${b.loop} has been blocked since ${b.at}: ${b.reason}`, fix: `graphloom loop status ${b.loop}; a bundle change is accepted with graphloom loop add <file> --replace, then graphloom loop enable ${b.loop}` }));
   // A held loop starts nothing: loud in the doctor as in `hub status`, until its run succeeds or is canceled (the next tick lifts it) or the operator releases it.
   const held = (health.held ?? []).map((h) => ({ section: "host" as const, name: "loop held", status: "warn" as const, detail: `loop ${h.loop} is held by ${h.subject} (${h.outcome}) and starts nothing`, fix: `graphloom loop status ${h.loop}; graphloom hub inspect <submission>; once the run is dealt with: graphloom loop release ${h.loop}` }));
-  if (blocked.length > 0 || held.length > 0) return [...blocked, ...held];
+  // A loop that holds by subject goes on without a blocked run's subject: loud all the same, so a block is never silent.
+  const heldLoops = new Set((health.held ?? []).map((x) => x.loop));
+  const subjects = (health.blockedSubjects ?? []).filter((b) => !heldLoops.has(b.loop)).map((b) => ({ section: "host" as const, name: "subject blocked", status: "warn" as const, detail: `loop ${b.loop}: ${b.subject} is blocked (run ${b.runId}) and skipped; the loop goes on with the other subjects`, fix: `graphloom hub inspect ${b.submissionId ?? b.runId}; resume (graphloom hub resume ...) or cancel it, or archive it; graphloom loop status ${b.loop}` }));
+  if (blocked.length > 0 || held.length > 0 || subjects.length > 0) return [...blocked, ...held, ...subjects];
   return health.enabled > 0 ? [{ section: "host" as const, name: "loops", status: "pass" as const, detail: `${health.enabled} enabled loop${health.enabled === 1 ? "" : "s"}, none blocked` }] : [];
 }

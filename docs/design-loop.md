@@ -179,6 +179,7 @@ task:                           # how a tick builds a submission's task
   toolchains: { go: "1.27.4", node: "24.22.3" } # optional: exact versions (or "from:go.mod"), as a task file's toolchains block
   baseSource: local              # optional: remote (the default: fetched at each start) or local (the clone's HEAD)
 retick: { on: [merged], after: 1m }  # optional: tick again soon after a run ends `merged` (section 6.2)
+hold: loop | subject              # optional, default loop: what a blocked run does (section 8.1)
 ```
 
 `loop add` reads the definition as JSON in this release (the YAML above shows the
@@ -260,7 +261,7 @@ profile cannot be looped.
 
 | Field | Owner |
 |---|---|
-| `name`, `every`, `graph`, `profile`, `sink`, `limits.*`, `retick`; optional `repo` override | loop |
+| `name`, `every`, `graph`, `profile`, `sink`, `limits.*`, `retick`, `hold`; optional `repo` override | loop |
 | `issues.*`, `loop.*` (assignee, labels, state), PR check | issue-fix profile and graph |
 
 **A loop is not bound to a repository**, because a graph is not (the janitor
@@ -838,7 +839,35 @@ submission, run and time, and the last release; `loop list` marks a held loop;
 `loop decisions` prints `held by ...` on each tick's line and each skip's reason;
 `hub status` prints a `Loop held:` line per held loop (`loops.held` in its JSON).
 
-**Not configurable.** The rule is always on; there is no per-loop switch.
+**By subject (`hold: "subject"`).** The whole-loop hold exists because a fault that fails fast
+recurs for every subject, and the loop has no way to tell that from one bad subject. A *blocked* run is different from a
+failed one: the hub is waiting for the operator, its slot is not the issue, and for review loops the cause is usually the
+one subject (a head that moved, a PR the run cannot validate: #1575 held `banyandb-pr-review` for 18 hours). So a loop file may
+say `"hold": "subject"`. Then:
+
+- a run that becomes **blocked** holds nothing. Its subject's key is known to the hub, so every later tick skips that
+  subject with `blocked: waiting for the operator, subject skipped (resume or cancel the run, or unpark the subject)`, and
+  starts no new run at that key until the operator resumes, cancels or archives the run (or `loop unpark`s the subject); the
+  other subjects start normally. A new head is a new subject, so a pull request with a pushed head is looked at again;
+- a blocked run holds no slot of the loop: `maxLiveRuns` does not count it (the hub's own concurrency slot it occupies is the
+  hub's, unchanged), so a loop with `maxLiveRuns: 1` is not stopped by it;
+- the run is not recorded as settled while it is blocked, so its later end is read when it comes: resumed and `succeeded` it is
+  recorded as success; `failed` or `canceled` it holds the loop as in the default. A run that ends **failed or canceled** holds
+  the whole loop in either mode (that is the systemic-fault signal; the per-tick, per-day caps bound the rest);
+- nothing is silent: `loop status` prints `SUBJECT BLOCKED: <subject>: run …` (with the submission and the commands), `loop list`
+  `N subject(s) BLOCKED`, a tick's output and its decision log (`blockedSubjects`) name them, `hub status` prints a
+  `Loop subject blocked:` line, `hub doctor` warns `subject blocked`, and the hub raises one `loop.subject-blocked` attention event
+  (once per change of the set of blocked subjects). The state is read from the hub at each look, never stored, so a resolved
+  run drops out by itself.
+
+The default, for a file that does not say (and `"hold": "loop"`), is the whole-loop hold above: **issue-fix and any loop whose
+failures may be systemic keep it** (a plugin defect, an undeclared edge or a broken token blocks every subject alike, and
+an issue-fix loop may run in strict milestone order, where starting the next issue past an unresolved one would break the order). The shipped
+review loops set `"hold": "subject"`: `examples/plugins/pr-review/loops/banyandb-pr-review.json` and
+`examples/plugins/pr-intake-review/loops/banyandb-intake-review.json`. The pr-maintain loop (`banyandb-prs`) has no shipped file;
+its live file wants the same line. A live loop file is a captured copy: after editing the file, `graphloom loop add <file> --replace`
+(then `loop enable` as before) captures the new definition; the engine and the hub that read `hold` must be a release that knows
+it, and an older hub refuses the file (`unknown property "hold"`), so release first and edit the file second.
 
 **Events.** A hold, and its release, are also hub events (below), so a session
 listening with `graphloom hub wait --loop <name>` hears of it without reading
@@ -861,6 +890,7 @@ each with a severity and the exact commands the operator runs next:
 | `loop.started` | info | A tick submitted a run: one per start, with the loop, the subject, the submission and the run | `graphloom hub wait --submission <s>`, `graphloom hub inspect <s>` |
 | `loop.blocked` | attention | A tick was blocked (preflight failed, bundle changed (not a version-only change, section 11) or missing, the repository or a toolchain no longer resolves, recovery, the evaluator or `state.json` failed) or the tick itself failed. Raised once per reason: a loop blocked again for the same reason raises nothing until a tick that is not blocked | `graphloom loop status <name>`, then `graphloom hub doctor` (a preflight) or `graphloom loop add <definition> --replace` (a bundle change), then `graphloom loop tick <name>` |
 | `loop.held` | attention | A tick found the loop held (section 8.1), naming the loop, the subject, the held submission and its blocker. Raised once per hold: a tick still held by the same run raises nothing. `hub status` prints `Loop held:` and `hub doctor` warns `loop held` for every held loop | `graphloom loop status <name>`, `graphloom hub inspect <s>`, `graphloom loop release <name>` |
+| `loop.subject-blocked` | attention | A run of a loop with `hold: "subject"` is blocked: the subject is skipped and the loop goes on. Raised once per change of the set of blocked subjects (not while the loop is also held) | `graphloom loop status <name>`, `graphloom hub inspect <s>` |
 | `loop.released` | info | The operator released the hold, or a tick lifted it because the blocked run that held it succeeded or was canceled or archived (`by` is `hub (auto: …)`) | `graphloom loop status <name>` |
 
 A skip whose reason did not change raises nothing; skips are in `loop decisions`.

@@ -17,7 +17,7 @@ describe("decide", () => {
 
   it.each<[SubmissionState, RegExp]>([
     ["queued", /^live/], ["running", /^live/], ["waiting", /^live/],
-    ["blocked", /needs the operator/], ["failed", /needs the operator/],
+    ["blocked", /waiting for the operator, subject skipped/], ["failed", /needs the operator/],
     ["succeeded", /already succeeded/], ["canceled", /already canceled/],
     ["archived", /archived/],
   ])("never restarts a %s key", (state, reason) => {

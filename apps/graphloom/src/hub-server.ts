@@ -310,6 +310,13 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
       message: `loop ${name} is held (stop the line): ${held.subject} ended ${held.outcome}${holder?.blocker ? `: ${holder.blocker}` : ""}; it starts nothing until it is released, or the run succeeds or is canceled (the next tick lifts the hold)`.slice(0, 1500),
       next: [`graphloom loop status ${name}`, ...(holder !== undefined ? [`graphloom hub inspect ${holder.id}`] : []), `graphloom loop release ${name}`],
     });
+    // A loop that holds by subject keeps going when a run blocks: the event says which subject waits, once per change of the set.
+    const waiting = report.held === undefined ? report.blockedSubjects ?? [] : [];
+    await events.loopMark(name, "subjects", waiting.length === 0 ? undefined : waiting.map((b) => b.submissionId ?? b.runId).sort().join("\n"), waiting.length === 0 ? undefined : {
+      ...common, type: "loop.subject-blocked", severity: "attention", subject: waiting[0]!.subject, ...(waiting[0]!.submissionId !== undefined ? { submissionId: waiting[0]!.submissionId } : {}), runId: waiting[0]!.runId,
+      message: `loop ${name}: ${waiting.length} subject(s) blocked, waiting for the operator: ${waiting.slice(0, 5).map((b) => b.subject).join(", ")}${waiting.length > 5 ? ", ..." : ""}; each is skipped until its run is resumed, canceled or archived; the loop goes on with the others`.slice(0, 1500),
+      next: [`graphloom loop status ${name}`, ...(waiting[0]!.submissionId !== undefined ? [`graphloom hub inspect ${waiting[0]!.submissionId}`] : [])],
+    });
   };
   const releaseEvents = async (reply: LoopReleaseReply) => {
     await events.loopMark(reply.name, "held", undefined);

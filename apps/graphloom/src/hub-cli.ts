@@ -527,6 +527,7 @@ export function formatHubStatus(health: HubHealth, socket: string): string {
     ...(health.archiveIndexError ? [`Archive index error: ${safeText(health.archiveIndexError)}`] : []),
     ...(health.loops?.blocked ?? []).map((b) => `Loop blocked: ${b.loop} since ${b.at}: ${safeText(b.reason)}: it starts nothing; graphloom loop status ${b.loop}`),
     ...(health.loops?.held ?? []).map((h) => `Loop held: ${h.loop} by ${safeText(h.subject)} (${safeText(h.outcome)})${h.recorded ? "" : ", recorded at its next tick"}: it starts nothing until graphloom loop release ${h.loop}`),
+    ...(health.loops?.blockedSubjects ?? []).filter((b) => !(health.loops?.held ?? []).some((h) => h.loop === b.loop)).map((b) => `Loop subject blocked: ${b.loop}: ${safeText(b.subject)} (run ${b.runId}) waits for the operator and is skipped; the loop goes on with the others (graphloom loop status ${b.loop})`),
     ...(health.draining ? ["Draining: every launch is asked to yield; the hub exits afterwards (graphloom hub drain)"] : []),
     ...(health.environment ? environmentLines(health.environment) : []),
     ...(health.memory ? memoryLines(health.memory) : []),
