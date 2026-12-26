@@ -53,6 +53,7 @@ export {
 export { agentExecutables, resolveOwnStateDirs } from "./registry.js";
 export { assertSandboxSupported, packageClosure, packageRootOf } from "./sandbox.js";
 export { HOST_SOCKET_GROUPS, hostSocketMasks, hostSocketPaths, type HostSocketGroup, type HostSocketPaths } from "./host-sockets.js";
+export { cgroupMemoryLimit, goMemoryLimitValue, DEFAULT_GO_MEMORY_FRACTION, GO_MEMORY_LIMIT, type GoMemoryLimitSetting } from "./go-memory-limit.js";
 export { sharedCacheDirFor, SHARED_CACHE_DIRS, confineWorker, confinementUnsupported, expandHome, hasPrivateTmp, operatorGoSettings, type BwrapSandbox, type ConfinedWorker, type OperatorGo } from "./confine.js";
 export {
   createBuiltinExecutorRunner,

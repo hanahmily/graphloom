@@ -496,6 +496,22 @@ poisons the cache can affect a later job of the same repository (a job already r
 repository's code, and the cache is never shared across repositories). Docker-confined command jobs
 are not affected. The directory grows without bound; delete it to reset it.
 
+**Go heap limit under a launch's memory limit.** The hub runs each launch in a cgroup with `memory.high`
+(two thirds of `launchMemoryMax` by default) and stops a launch that stays throttled. Go does not read
+cgroup limits: a Go program (golangci-lint on a large repository, a `go test` binary) lets its heap grow
+past `memory.high`, anonymous memory cannot be reclaimed, and the kernel then throttles every thread of
+the program instead of the Go collector working harder. A lint that takes seconds to minutes with a
+heap under the limit then runs until its own timeout and winds down for tens of minutes (BanyanDB's
+`make lint` in `banyand/`, peak heap 2.9 GiB under a 2.7 GiB `memory.high`: over 28 minutes
+throttled, 63 seconds with `GOMEMLIMIT=2000MiB`). A confined job therefore gets `GOMEMLIMIT` set to
+75% of the tightest numeric `memory.high` or `memory.max` of the runner's own cgroup and its
+ancestors (cgroup v2 only; nothing is set when none is limited). A `GOMEMLIMIT` the job's
+environment already carries is kept. The limit is soft, per Go process: two Go processes running at
+once each get the whole value. Runner config `confinement.goMemoryLimit`: `false` sets nothing,
+`{ "fraction": 0.5 }` changes the share, `{ "limit": "2GiB" }` is used as is (a Go memory limit with
+an optional `B`, `KiB`, `MiB`, `GiB` or `TiB` suffix). The Claude Code and Codex supervisors' confined
+launches always use the default; `session open` sets none.
+
 A job may also ask for confinement beyond the run's scope with `JobSpec.confinement`, as data
 the SDK validates when the job is pinned. The runner enforces it, and refuses the job, in-turn and
 again at run time, where the machine cannot (no bubblewrap, no Docker, an executor it does not

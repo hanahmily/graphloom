@@ -74,6 +74,17 @@ describe("operator runner configuration", () => {
     expect(sharedCachesOf(parseRunnerConfig({ ...base, confinement: { sharedCaches: false } }), home)).toBeUndefined();
   });
 
+  it("accepts confinement.goMemoryLimit (false, a fraction of the cgroup limit, or an explicit Go limit)", () => {
+    const base = { harness: "claude-code", allowUnrestricted: true } as const;
+    expect(parseRunnerConfig(base).confinement).toBeUndefined();
+    expect(parseRunnerConfig({ ...base, confinement: { goMemoryLimit: false } }).confinement).toEqual({ goMemoryLimit: false });
+    expect(parseRunnerConfig({ ...base, confinement: { goMemoryLimit: { fraction: 0.5 } } }).confinement).toEqual({ goMemoryLimit: { fraction: 0.5 } });
+    expect(parseRunnerConfig({ ...base, confinement: { goMemoryLimit: { limit: "2GiB" } } }).confinement).toEqual({ goMemoryLimit: { limit: "2GiB" } });
+    for (const fraction of [0, 1.5, "half"]) expect(() => parseRunnerConfig({ ...base, confinement: { goMemoryLimit: { fraction } } })).toThrow(/goMemoryLimit\.fraction/);
+    for (const limit of ["2 GB", "lots", 2, "0MiB"]) expect(() => parseRunnerConfig({ ...base, confinement: { goMemoryLimit: { limit } } })).toThrow(/goMemoryLimit\.limit/);
+    expect(() => parseRunnerConfig({ ...base, confinement: { goMemoryLimit: { size: "2GiB" } } })).toThrow();
+  });
+
   it("accepts docker.maxMemory, the ceiling on each docker-confined container's memory", () => {
     expect(parseRunnerConfig({ harness: "claude-code", allowUnrestricted: true, docker: { maxMemory: "6g" } }).docker).toEqual({ maxMemory: "6g" });
     for (const maxMemory of ["6 GB", "lots", 6, "0g"]) expect(() => parseRunnerConfig({ harness: "claude-code", allowUnrestricted: true, docker: { maxMemory } })).toThrow(/docker\.maxMemory/);

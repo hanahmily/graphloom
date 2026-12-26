@@ -34,6 +34,9 @@ const BASE_ENV = new Set([
   "GOMODCACHE",
   "GOPROXY",
   "GOFLAGS",
+  "GOLANGCI_LINT_CACHE",
+  // Keeps a Go program the agent starts (a lint, a test binary) under the launch's memory limit (runner go-memory-limit.ts).
+  "GOMEMLIMIT",
   "npm_config_cache",
   "YARN_CACHE_FOLDER",
   "PIP_CACHE_DIR",

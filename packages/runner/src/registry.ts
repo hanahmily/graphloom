@@ -41,6 +41,7 @@ import {
 } from "./confine.js";
 import { digestExecutorSource } from "./digest.js";
 import type { HostSocketGroup } from "./host-sockets.js";
+import type { GoMemoryLimitSetting } from "./go-memory-limit.js";
 import { withDockerConfinement, type DockerSandboxOptions } from "./sandbox-docker.js";
 import { assertSandboxSupported, packageClosure, packageRootOf, sandboxNodeArgs } from "./sandbox.js";
 import { LAUNCH_CGROUP_ENV, openJobContainment, usableLaunchCgroup } from "./job-containment.js";
@@ -135,6 +136,8 @@ export interface ChildExecutorRunnerOptions {
    * read-write. Off by default here; the CLI turns it on.
    */
   sharedCaches?: { dir: string };
+  /** GOMEMLIMIT for confined jobs (runner config `confinement.goMemoryLimit`); default 75% of the runner's cgroup memory limit, `false` sets none. */
+  goMemoryLimit?: false | GoMemoryLimitSetting;
   /**
    * The run's toolchain directories (docs/design-toolchains.md): a confined job reads them, read-only, even
    * under a sandbox that hides the home directory, and they keep /tmp shared when they live under it.
@@ -788,6 +791,7 @@ export function createChildExecutorRunner(
             keepUserState: options.ownState !== undefined,
             ...(goSettings !== undefined ? { operatorGo: goSettings } : {}),
             ...(sharedCacheDir !== undefined ? { sharedCacheDir } : {}),
+            ...(options.goMemoryLimit !== undefined ? { goMemoryLimit: options.goMemoryLimit } : {}),
             ...(options.exposeHostSockets !== undefined ? { exposeHostSockets: options.exposeHostSockets } : {}),
           });
           // Set only here, where the workspace really was mounted read-only under the job's own bwrap sandbox, and

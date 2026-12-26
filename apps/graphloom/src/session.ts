@@ -281,6 +281,8 @@ async function open(rest: string[], io: SessionIo): Promise<number> {
         trustedWritable: [setup.store, ...stateDirs],
         readPaths: [...agentExecutables(env), ...launcherPaths(bin), process.execPath, ...toolchainDirs(toolchains)],
         keepUserState: true,
+        // An operator's own terminal: no cgroup-derived heap limit on what they run in it.
+        goMemoryLimit: false,
         ...(sandbox !== undefined ? { sandbox } : {}),
       });
     } catch (err) {

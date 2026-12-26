@@ -99,6 +99,7 @@ export function createCliRunner(
     ...(config.confinement?.exposeHostSockets !== undefined ? { exposeHostSockets: config.confinement.exposeHostSockets } : {}),
     ...(toolchainDirs.length > 0 ? { toolchainDirs } : {}),
     ...(sharedCaches !== undefined ? { sharedCaches } : {}),
+    ...(config.confinement?.goMemoryLimit !== undefined ? { goMemoryLimit: config.confinement.goMemoryLimit } : {}),
   };
   const agents = new Map<HarnessName, Runner>(
     enabledHarnesses(config).map((harness) => [
