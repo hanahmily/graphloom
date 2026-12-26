@@ -5,7 +5,7 @@ import { constants } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { HOST_SOCKET_GROUPS, type HostSocketGroup } from "@graphloom/runner";
+import { GO_MEMORY_LIMIT, HOST_SOCKET_GROUPS, type HostSocketGroup } from "@graphloom/runner";
 import { MAX_JOB_TIMEOUT_MS } from "@graphloom/sdk";
 import {
   CLAUDE_BIN_ENV,
@@ -115,7 +115,7 @@ export interface RunnerConfig {
    * purge or cancel runs as the operator), `bus` the D-Bus buses and systemd's private sockets (a job can then start a
    * unit under the user's systemd manager, outside the sandbox: a full escape).
    */
-  confinement?: { exposeHostSockets?: HostSocketGroup[]; sharedCaches?: false | { dir?: string } };
+  confinement?: { exposeHostSockets?: HostSocketGroup[]; sharedCaches?: false | { dir?: string }; goMemoryLimit?: false | { fraction?: number; limit?: string } };
   /**
    * Local checkouts by project slug (the profile's top-level `project`, e.g. `apache/skywalking-banyandb`), absolute paths or `~/`
    * paths: the per-machine place a hub loop for a graph that needs a repository finds its task repository (docs/design-loop.md section 6).
@@ -326,7 +326,7 @@ export function parseRunnerConfig(value: unknown, source = "runner config"): Run
   }
   if (obj.confinement !== undefined) {
     const nested = `${source}: confinement`;
-    const c = settings(obj.confinement, nested, ["exposeHostSockets", "sharedCaches"]);
+    const c = settings(obj.confinement, nested, ["exposeHostSockets", "sharedCaches", "goMemoryLimit"]);
     const allowed = `expected a list of ${HOST_SOCKET_GROUPS.join(", ")}`;
     if (c.exposeHostSockets !== undefined) {
       if (!Array.isArray(c.exposeHostSockets)) throw new Error(`${nested}.exposeHostSockets: ${allowed}`);
@@ -343,6 +343,22 @@ export function parseRunnerConfig(value: unknown, source = "runner config"): Run
           throw new Error(`${nested}.sharedCaches.dir must be an absolute path or start with ~/`);
         }
         config.confinement.sharedCaches = sc.dir !== undefined ? { dir: sc.dir as string } : {};
+      }
+    }
+    if (c.goMemoryLimit !== undefined) {
+      if (c.goMemoryLimit === false) config.confinement.goMemoryLimit = false;
+      else {
+        const g = settings(c.goMemoryLimit, `${nested}.goMemoryLimit`, ["fraction", "limit"]);
+        if (g.fraction !== undefined && (typeof g.fraction !== "number" || !(g.fraction > 0 && g.fraction <= 1))) {
+          throw new Error(`${nested}.goMemoryLimit.fraction must be a number above 0 and at most 1`);
+        }
+        if (g.limit !== undefined && (typeof g.limit !== "string" || !GO_MEMORY_LIMIT.test(g.limit))) {
+          throw new Error(`${nested}.goMemoryLimit.limit must be a Go memory limit such as 2GiB or 1500MiB`);
+        }
+        config.confinement.goMemoryLimit = {
+          ...(g.fraction !== undefined ? { fraction: g.fraction as number } : {}),
+          ...(g.limit !== undefined ? { limit: g.limit as string } : {}),
+        };
       }
     }
   }

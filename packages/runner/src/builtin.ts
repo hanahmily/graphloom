@@ -3,6 +3,7 @@
 
 import type { ExecutorBinding, ExecutorPackageManifest } from "@graphloom/sdk";
 import type { HostSocketGroup } from "./host-sockets.js";
+import type { GoMemoryLimitSetting } from "./go-memory-limit.js";
 import { BUILTIN_EXECUTOR_NAMESPACE, createChildExecutorRunner } from "./registry.js";
 import { assertSandboxSupported, packageRootOf } from "./sandbox.js";
 import type { DockerSandboxOptions } from "./sandbox-docker.js";
@@ -36,6 +37,8 @@ export interface BuiltinExecutorRunnerOptions {
   exposeHostSockets?: readonly HostSocketGroup[];
   /** Share build caches between a repository's confined jobs (runner config `confinement.sharedCaches`); default none. */
   sharedCaches?: { dir: string };
+  /** GOMEMLIMIT for confined jobs (runner config `confinement.goMemoryLimit`); default 75% of the runner's cgroup memory limit. */
+  goMemoryLimit?: false | GoMemoryLimitSetting;
   /** The run's toolchain directories, which confined jobs read (docs/design-toolchains.md); default none. */
   toolchainDirs?: readonly string[];
 }
@@ -107,6 +110,7 @@ export function createBuiltinExecutorRunner(options: BuiltinExecutorRunnerOption
       ...(options.docker !== undefined ? { docker: options.docker } : {}),
       ...(options.exposeHostSockets !== undefined ? { exposeHostSockets: options.exposeHostSockets } : {}),
       ...(options.sharedCaches !== undefined ? { sharedCaches: options.sharedCaches } : {}),
+      ...(options.goMemoryLimit !== undefined ? { goMemoryLimit: options.goMemoryLimit } : {}),
       ...(options.toolchainDirs !== undefined && options.toolchainDirs.length > 0 ? { toolchainDirs: options.toolchainDirs } : {}),
     });
   }, options.fallback);

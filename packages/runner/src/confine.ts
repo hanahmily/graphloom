@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { REHEARSAL_SCENARIO_ENV } from "@graphloom/sdk";
+import { cgroupMemoryLimit, goMemoryLimitValue, type GoMemoryLimitSetting } from "./go-memory-limit.js";
 import { hostSocketMasks, hostSocketPaths, type HostSocketGroup, type HostSocketPaths } from "./host-sockets.js";
 
 /**
@@ -352,6 +353,13 @@ export function confineWorker(options: {
    */
   sharedCacheDir?: string;
   /**
+   * Keep the job's Go programs' heaps under the memory limit of the cgroup the runner is in (GOMEMLIMIT): Go does
+   * not read cgroup limits, so a Go process (golangci-lint on a large repository) grows past `memory.high` and the
+   * kernel then throttles it instead of the collector working harder. Default: 75% of that limit when there is one;
+   * `false` sets nothing. A GOMEMLIMIT the job's environment already carries is kept.
+   */
+  goMemoryLimit?: false | GoMemoryLimitSetting;
+  /**
    * Host control socket groups the job may reach (runner config `confinement.exposeHostSockets`). Default: none,
    * so the Docker, containerd and Podman sockets, the hub's control socket, the buses and the credential agents' sockets read as missing.
    */
@@ -409,6 +417,11 @@ export function confineWorker(options: {
   if (shared !== undefined) {
     env.GOCACHE = path.join(shared, SHARED_CACHE_DIRS[0]);
     env.GOLANGCI_LINT_CACHE = path.join(shared, SHARED_CACHE_DIRS[2]);
+  }
+
+  if (options.env.GOMEMLIMIT === undefined || options.env.GOMEMLIMIT === "") {
+    const goMemoryLimit = goMemoryLimitValue(options.goMemoryLimit, options.goMemoryLimit === false ? undefined : cgroupMemoryLimit());
+    if (goMemoryLimit !== undefined) env.GOMEMLIMIT = goMemoryLimit;
   }
 
   for (const dir of options.writable) {
