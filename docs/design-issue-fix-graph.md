@@ -79,6 +79,8 @@ Version 0.37.21, 2026-12-24, asks for a fix of the whole class when a finding co
 
 Version 0.38.0, 2026-12-25, [verifies a round's findings in parallel](#verifying-findings-in-parallel-0380) (an issue-fix run on apache/skywalking#14397: each review round took 25 to 30 minutes, most of it verification sessions that ran back to back): the pending findings are split by finding order into at most `verification.concurrency` (default 1, so nothing changes until it is raised) read-only verification jobs sent as one `dispatch_batch` ([core design §4.8](design-typescript-core.md#batch-dispatch)), whose verdicts are joined in finding order. The runner's `maxConcurrentAgentJobs` (default 1) decides how many run at once, so nothing runs side by side until the operator raises both it and `verification.concurrency`. The topology is unchanged.
 
+Version 0.38.1, 2026-12-26, makes [a decision record follow a supervisor's repair](#a-decision-record-follows-a-supervisors-repair-0381) (hub run `hub-f1a4ff6e`: the implementer's valid records belonged to the first candidate, the supervisor's free-form work jobs then rewrote files, and `decisions-recorded` stayed inconclusive with "the result is not an object" through four rechecks, because nothing dispatched the implementer again): the validator says that no implementer answered on the current change and what would satisfy it, and Fix asks the implementer to confirm or update its record for the change as it is, outside the corrections budget. The topology and the contracts are unchanged, so a 0.38.0 run moves onto it with `--update-plugin`.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -699,6 +701,39 @@ is [fitted whole](#every-assignment-fits-the-executors-bound-0290) into
 `.graphloom/review/assignment-<digest>.md`. The code reviewer's background, which
 open-code-review bounds to 2,000 characters, says where it cuts the issue and that
 the plan's acceptance items are the planner's reading of the whole issue.
+
+### A decision record follows a supervisor's repair (0.38.1)
+
+`decisions-recorded` judges the implementer's decision record on the current
+candidate's evidence. A record is evidence of the candidate it ended on, so a
+supervisor's repair that changes the files moves the candidate and leaves every
+earlier record in the history, which a validator may not pass from
+([core design](design-typescript-core.md)). The supervisor's own work jobs carry
+no `resultSchema`: they are not the implementer's answer, and the validator
+skips them. After such a repair no contract-bound work run is left on the
+candidate, and before 0.38.1 the requirement said "the implementer's decision
+record is invalid: the result is not an object", which described the free-form
+run's missing output, not what was missing, and a recheck, which only reruns a
+check, could never satisfy it (hub run `hub-f1a4ff6e`: four identical rechecks).
+
+- The validator names the gap: "no implementer decision record for the current
+  change: only free-form work ran on it", the latest record's evidence ref when
+  it belongs to an earlier version of the change, and what satisfies the
+  requirement: a work job with `resultSchema decision-record-v2` asking the
+  implementer to confirm or update its record, or a reentry of Fix.
+- In normal mode Fix does that itself. When a valid record is on record, the
+  validator is inconclusive and only free-form work ran on the candidate, Fix
+  dispatches the implementer's work job (the decision-record contract, the
+  implementer's session) with an assignment saying that recovery work changed the
+  files after the record: read the change, keep the decisions that hold, update
+  what the edits made stale, change files only if the edits broke something.
+  Nothing failed, so it spends no correction. Its answer is a contract-bound run
+  stamped with the candidate it ended on, so the step cannot repeat for one
+  candidate; a failed or invalid answer is judged as any implementer pass is.
+- In recovery the supervisor has the same two actions: `reenter` Fix, or a
+  `dispatch` of a work job naming the `decision-record-v2` contract (the
+  supervisor's `dispatch` already takes `resultSchema`). The controller and the
+  supervisor learn nothing plugin-specific: the reason text is the plugin's.
 
 ## Review convergence
 

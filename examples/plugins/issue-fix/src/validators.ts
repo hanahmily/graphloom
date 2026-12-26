@@ -52,24 +52,33 @@ function profiled(evaluate: (input: ValidationInput, profile: Profile) => Valida
   };
 }
 
+/** The decision-record result contract the implementer's work job carries (graph.ts `implementJob`). */
+const DECISION_RECORD_CONTRACT = "decision-record-v2";
+
 /**
  * The implementer's latest decision record in this evidence. A work run that
  * was never held to the decision-record contract (a supervisor's free-form
  * work dispatch carries no `resultSchema`) is not an implementer answer and is
  * skipped; the latest contract-bound run that fails to parse is the problem.
+ * When every work run is free-form, no implementer ever answered on this
+ * evidence, and the problem says what would satisfy the requirement.
  */
 export function implementerRecord(evidence: EvidenceRecord[]): { record?: DecisionRecord; problem?: string; run?: AgentRun } {
   const runs = agentRuns(evidence, FIX_STAGE, "work");
   if (runs.length === 0) return { problem: "the implementer has not run" };
-  let freeForm: string | undefined;
   for (const run of [...runs].reverse()) {
     const parsed = parseDecisionRecord(run.output);
     if ("record" in parsed) return { record: parsed.record, run };
     if (run.record.resultSchema !== undefined) return { problem: `the implementer's decision record is invalid: ${parsed.problem}` };
-    freeForm ??= parsed.problem;
   }
-  return { problem: `the implementer's decision record is invalid: ${freeForm ?? "none was recorded"}` };
+  return { problem: `no implementer decision record for the current change: only free-form work ran on it (a supervisor's repair job, which carries no result contract); ${HOW_TO_RECORD}` };
 }
+
+const HOW_TO_RECORD = `have the implementer record its decisions for the change as it is now: dispatch a work job with resultSchema ${DECISION_RECORD_CONTRACT} that asks it to confirm or update its decision record (the change under review, its test and its revert patch), or reenter Fix, whose implementer pass does the same`;
+
+/** True when a work run in `evidence` was held to the decision-record contract (it answered as the implementer). */
+export const hasContractBoundWork = (evidence: EvidenceRecord[]): boolean =>
+  agentRuns(evidence, FIX_STAGE, "work").some((r) => r.record.resultSchema !== undefined);
 
 /**
  * The implementer run whose decision record first gave the current
@@ -82,6 +91,11 @@ export function implementerRecord(evidence: EvidenceRecord[]): { record?: Decisi
 export function revertPatchSince(evidence: EvidenceRecord[]): EvidenceRecord | undefined {
   const state = revertPatchState(evidence);
   return state.kind === "patch" ? state.since : undefined;
+}
+
+/** The latest work run in `evidence` whose output is a valid decision record. */
+function latestRecordRun(evidence: EvidenceRecord[]): AgentRun | undefined {
+  return [...agentRuns(evidence, FIX_STAGE, "work")].reverse().find((r) => "record" in parseDecisionRecord(r.output));
 }
 
 /** The latest valid decision record from any work run, however later runs answered: what later stages may rely on. */
@@ -107,7 +121,11 @@ export function plannerRecord(evidence: EvidenceRecord[]): DecisionRecord | unde
  */
 function decisionsOf(input: ValidationInput): { record?: DecisionRecord; problem?: string } {
   const own = implementerRecord(input.evidence);
-  if (agentRuns(input.evidence, FIX_STAGE, "work").length > 0) return own;
+  if (agentRuns(input.evidence, FIX_STAGE, "work").length > 0) {
+    // Only free-form work on this change (a supervisor's repair, which moved the candidate): say where the last record is.
+    const earlier = own.record === undefined && !hasContractBoundWork(input.evidence) ? latestRecordRun(input.history ?? []) : undefined;
+    return earlier === undefined ? own : { problem: `${own.problem}; the latest decision record (${earlier.record.ref}) belongs to an earlier version of the change` };
+  }
   const all = chronological([...(input.history ?? []), ...input.evidence]);
   const lastWork = all.reduce((at, e, i) => (agentRuns([e], FIX_STAGE, "work").length > 0 ? i : at), -1);
   const lastMove = refreshes(all).filter((r) => r.payload.moved).at(-1);

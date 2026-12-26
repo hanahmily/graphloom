@@ -193,6 +193,12 @@ interface Scenario {
    * shape of op-571 in run 4e89a0e1-a16, issue #191).
    */
   supervisorWorkAfterFix?: boolean;
+  /**
+   * After the implementer's record and before Fix's first check job, a supervisor's free-form work job changes the
+   * candidate (a new digest, no decision-record contract): the live run hub-f1a4ff6e, where the supervisor rewrote
+   * test files while the only contract-bound records belonged to the earlier candidate.
+   */
+  supervisorRepairBeforeChecks?: boolean;
   issueBody?: string;
   /** Fields the get-issue item carries beside the body (the executor's `bodyTruncated`, `bodyLength`). */
   issueItem?: Record<string, unknown>;
@@ -337,6 +343,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
   let failedDeliveries = 0;
   let resumedDelivery = false;
   let reenteredAfterFinal = false;
+  let repaired = false;
   let refreshed = 0;
   let answered = 0;
   let resolved = 0;
@@ -625,6 +632,12 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
     const action = decision.action;
     const op = `op-${step}`;
     if (action.type === "dispatch") {
+      if (scenario.supervisorRepairBeforeChecks === true && !repaired && action.job.stageId === "fix" && action.job.purpose === "check") {
+        repaired = true;
+        digest = `d${++changed}`;
+        const free: JobSpec = { stageId: "fix", kind: "agent", purpose: "work", instruction: "supervisor repair", readOnly: false };
+        record("other", { codingAgent: { harness: "claude-code", status: "completed", output: null } }, free, `op-sup-${step}`);
+      }
       run(action.job, op);
     } else if (action.type === "dispatch_batch") {
       // A batch settles its jobs in index order, as the controller does.
@@ -1503,6 +1516,41 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(deliverArgs(jobs).body).toContain(`- ${TEST} in \`./pkg/timestamp\` fails by assertion on base-sha`);
   });
 
+  it("asks the implementer to record its decisions again when a supervisor's repair changed the candidate (live run hub-f1a4ff6e)", () => {
+    const { decision, jobs, evidence } = simulate({ supervisorRepairBeforeChecks: true, corrections: 0 });
+    // The graph re-dispatches the implementer, bound to the decision-record contract, and that is not a correction: none were left.
+    const passes = jobs.filter((j) => j.stageId === "fix" && j.purpose === "work");
+    expect(passes).toHaveLength(2);
+    expect(passes[1]).toMatchObject({ resultSchema: "decision-record-v2", instruction: "Implement the fix" });
+    expect(assignment(passes[1])).toContain("Recovery work changed the files after your last decision record");
+    // Its answer is a contract-bound record on the current candidate, so decisions-recorded passes and the run finishes.
+    expect(decision.action, JSON.stringify(decision.action).slice(0, 600)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(evidence.filter((e) => e.resultSchema === "decision-record-v2" && (e.payload as { producer?: { purpose?: string } }).producer?.purpose === "work")).toHaveLength(2);
+  });
+
+  it("says what is missing when only free-form work ran on the candidate, and where the last record is", () => {
+    const work = (ref: string, digest: string, output: unknown, resultSchema?: string): EvidenceRecord => ({
+      ref,
+      kind: "other",
+      generation: 1,
+      candidateDigest: digest,
+      ...(resultSchema !== undefined ? { resultSchema } : {}),
+      payload: { codingAgent: { harness: "claude-code", status: "completed", output }, producer: { operationId: ref, stageId: "fix", purpose: "work", readOnly: false, kind: "agent" } },
+    });
+    const earlier = work("ev-g1-41", "d1", PLAN, "decision-record-v2");
+    const free = work("ev-g3-87", "d2", null);
+    const result = validatorById("decisions-recorded")!.evaluate({ requirementId: "decisions-recorded", statement: "s", evidence: [free], history: [earlier], candidateDigest: "d2", config: BANYANDB }) as { status: string; reason: string };
+    expect(result.status).toBe("inconclusive");
+    expect(result.reason).not.toContain("not an object");
+    expect(result.reason).toContain("no implementer decision record for the current change");
+    expect(result.reason).toContain("resultSchema decision-record-v2");
+    expect(result.reason).toContain("ev-g1-41");
+    // Once the implementer answers on the current candidate the requirement judges that record.
+    const confirmed = work("ev-g4-1", "d2", PLAN, "decision-record-v2");
+    const again = validatorById("decisions-recorded")!.evaluate({ requirementId: "decisions-recorded", statement: "s", evidence: [free, confirmed], history: [earlier], candidateDigest: "d2", config: BANYANDB }) as { status: string; reason: string };
+    expect(again.status).toBe("passed");
+  });
+
   it("picks the latest valid decision record, and reports a problem rather than a record when none is valid (#191)", () => {
     const run = (output: unknown, resultSchema?: string): EvidenceRecord => ({
       ref: "ev-1",
@@ -1512,7 +1560,7 @@ describe("issue-fix graph under the banyandb profile", () => {
       payload: { codingAgent: { harness: "claude-code", status: "completed", output }, producer: { operationId: "op-1", stageId: "fix", purpose: "work", readOnly: false, kind: "agent" } },
     });
     expect(latestImplementerRecord([run(null)])).toBeUndefined();
-    expect(implementerRecord([run(null)]).problem).toMatch(/invalid/);
+    expect(implementerRecord([run(null)]).problem).toMatch(/no implementer decision record/);
     // A later free-form run is skipped; a later contract-bound invalid one is the problem.
     expect(implementerRecord([run(PLAN), run(null)]).record).toBeDefined();
     expect(implementerRecord([run(PLAN), run(null, "decision-record-v2")]).record).toBeUndefined();
