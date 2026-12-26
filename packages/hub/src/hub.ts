@@ -196,9 +196,10 @@ export class Hub {
    * `submit` scopes keys. A blocked, paused or waiting submission is live: it still needs someone. Archived
    * submissions are terminal and never counted.
    */
-  countLive(prefix: string, rehearsal = false): number {
+  countLive(prefix: string, rehearsal = false, options: { excludeBlocked?: boolean } = {}): number {
     const scoped = rehearsal ? `${HUB_REHEARSAL_KEY_PREFIX}${prefix}` : prefix;
-    return Object.values(this.snapshot.submissions).filter((s) => s.key !== undefined && s.key.startsWith(scoped) && !["succeeded", "failed", "canceled"].includes(s.state)).length;
+    const final = options.excludeBlocked === true ? ["succeeded", "failed", "canceled", "blocked"] : ["succeeded", "failed", "canceled"];
+    return Object.values(this.snapshot.submissions).filter((s) => s.key !== undefined && s.key.startsWith(scoped) && !final.includes(s.state)).length;
   }
   /** The ids of the blocked submissions, keyed as `prefix` says (as `countLive`), whose run stopped final as its plugin's defect (continuation cause `plugin-defect`). */
   pluginDefects(prefix: string, rehearsal = false): string[] {

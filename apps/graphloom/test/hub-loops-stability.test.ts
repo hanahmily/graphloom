@@ -11,7 +11,7 @@ import type { HubHealth, HubObservation, HubSubmission } from "@graphloom/sdk";
 import { formatHubStatus, hubCommand } from "../src/hub-cli.js";
 import { hubRequest, type HubHttpError } from "../src/hub-client.js";
 import { inputDigest } from "../src/hub-input.js";
-import { createHubLoops, type HubLoops, type HubLoopsOptions, type LoopStatus, type LoopSummary } from "../src/hub-loops.js";
+import { createHubLoops, loopChecks, type HubLoops, type HubLoopsOptions, type LoopStatus, type LoopSummary } from "../src/hub-loops.js";
 import { loopCommand } from "../src/loop-cli.js";
 import { fakeInput, socketEnvironment } from "./hub-test-env.js";
 
@@ -373,5 +373,76 @@ describe("retick: a run that ends with a declared outcome brings the next tick f
     await plain.end("loop:nightly:a:0", "merged");
     clock.t = T0 + 3_600_000;
     expect(await plain.loops.pollSchedule()).toEqual({ started: [], failed: [] });
+  });
+});
+
+describe('a loop with hold: "subject" (docs/design-loop.md section 8.1): a blocked run stops only its own subject', () => {
+  it("skips the blocked subject with a clear reason, starts the others, counts the blocked run against no slot, and shows it everywhere", async () => {
+    const w = await world(["nightly"], { hold: "subject", limits: { maxStartsPerTick: 1, maxLiveRuns: 1, maxStartsPerDay: 20 } });
+    w.state.next = cands("a");
+    await w.tick();
+    await w.end("loop:nightly:a:0", "blocked");
+    w.state.next = cands("a", "b", "c");
+    const next = await w.tick();
+    expect(next.held).toBeUndefined();
+    expect(next.blockedSubjects).toEqual([expect.objectContaining({ subject: "a", key: "loop:nightly:a:0", submissionId: w.id("loop:nightly:a:0") })]);
+    // maxLiveRuns is 1 and a blocked run is live to the hub, yet b starts: the blocked run holds no slot of the loop.
+    expect(reasons(next.decisions)).toEqual([["a", "blocked: waiting for the operator, subject skipped (resume or cancel the run, or unpark the subject)"], ["b", "start"], ["c", "maxStartsPerTick reached"]]);
+    expect((await w.peek()).hold).toBeUndefined();
+    // Never silent: status, list, health, doctor, hub status and the decision log.
+    const status = await w.status();
+    expect(status.held).toBeUndefined();
+    expect(status.blockedSubjects).toEqual([expect.objectContaining({ subject: "a", runId: expect.any(String) })]);
+    expect(((await w.loops.listLoops()).loops[0] as LoopSummary & { blockedSubjects?: unknown[] }).blockedSubjects).toHaveLength(1);
+    const health = await w.loops.health();
+    expect(health.held).toBeUndefined();
+    expect(health.blockedSubjects).toEqual([expect.objectContaining({ loop: "nightly", subject: "a" })]);
+    expect(loopChecks(health)).toEqual([expect.objectContaining({ name: "subject blocked", status: "warn", detail: expect.stringContaining("nightly: a is blocked") })]);
+    expect(formatHubStatus({ hubId: "h-1", maxConcurrentRuns: 1, occupiedSlots: 0, submissions: [], loops: health } as unknown as HubHealth, "/s")).toContain("Loop subject blocked: nightly: a");
+    expect((await w.loops.decisions("nightly", 1)).entries[0]).toMatchObject({ blockedSubjects: [{ subject: "a" }] });
+  });
+
+  it("frees the subject when the operator resolves the run: resumed and succeeded it is done, canceled it stays recorded, and nothing is held at any step", async () => {
+    const w = await world(["nightly"], { hold: "subject" });
+    w.state.next = cands("a");
+    await w.tick();
+    await w.end("loop:nightly:a:0", "blocked");
+    // Only the blocked subject is offered, so no other run takes the hub's one slot here.
+    expect((await w.tick()).held).toBeUndefined();
+    await w.hub.resume(w.id("loop:nightly:a:0"));
+    await w.end("loop:nightly:a:0", "succeeded");
+    w.state.next = cands("a", "b");
+    const after = await w.tick();
+    expect(after.held).toBeUndefined();
+    expect(after.blockedSubjects).toBeUndefined();
+    expect(reasons(after.decisions)).toContainEqual(["a", "already succeeded; not restarted"]);
+    expect((await w.peek()).submissions["loop:nightly:a:0"]!.settled).toMatchObject({ outcome: "succeeded", bad: false });
+    expect((await w.loops.health()).blockedSubjects).toBeUndefined();
+  });
+
+  it("still holds the loop when a run ends failed or canceled, and a loop that says nothing (or hold: loop) holds on a blocked run as before", async () => {
+    const failing = await world(["nightly"], { hold: "subject" });
+    failing.state.next = cands("a");
+    await failing.tick();
+    await failing.end("loop:nightly:a:0", "failed");
+    failing.state.next = cands("b");
+    expect((await failing.tick()).held).toEqual({ subject: "a", outcome: "failed" });
+    for (const over of [{}, { hold: "loop" }]) {
+      const w = await world(["nightly"], over);
+      w.state.next = cands("a");
+      await w.tick();
+      await w.end("loop:nightly:a:0", "blocked");
+      w.state.next = cands("b");
+      const held = await w.tick();
+      expect(held.held).toEqual({ subject: "a", outcome: "blocked" });
+      expect(reasons(held.decisions)).toContainEqual(["b", "held by a (blocked)"]);
+    }
+  });
+
+  it("validates the loop file's hold", async () => {
+    const w = await world(["nightly"], { hold: "subject" });
+    const file = path.join(w.work, "bad.json");
+    await writeFile(file, JSON.stringify({ name: "bad", every: "1d", graph: "g", profile: "p", sink: "hub", limits: { maxLiveRuns: 1, maxStartsPerDay: 1 }, hold: "everything" }));
+    await expect(w.loops.addLoop(file)).rejects.toThrow(/hold must be "loop".*"subject"/);
   });
 });

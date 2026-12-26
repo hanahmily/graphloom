@@ -70,7 +70,7 @@ export interface ScanState {
  * started, unsettled run of its subject's current generation is looked at: an older generation was unparked, so the operator
  * has seen it. A key the hub does not know, or a live one, is left for a later scan.
  */
-export function scanOutcomes(state: ScanState, lookup: (key: string) => KeyView | undefined): { settled: Array<{ key: string; outcome: string; bad: boolean }>; first?: { subject: string; key: string; runId: string; submissionId?: string; outcome: string } } {
+export function scanOutcomes(state: ScanState, lookup: (key: string) => KeyView | undefined, options: { hold?: "loop" | "subject" } = {}): { settled: Array<{ key: string; outcome: string; bad: boolean }>; first?: { subject: string; key: string; runId: string; submissionId?: string; outcome: string } } {
   const records = Object.values(state.submissions)
     .filter((r) => r.runId !== undefined && r.abandonedAt === undefined && r.settled === undefined && r.generation === (Object.hasOwn(state.generations, r.subject) ? state.generations[r.subject]! : 0))
     .sort((a, b) => (a.intentAt < b.intentAt ? -1 : a.intentAt > b.intentAt ? 1 : a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -81,10 +81,31 @@ export function scanOutcomes(state: ScanState, lookup: (key: string) => KeyView 
     if (view === undefined) continue;
     const end = runOutcome(view);
     if (end === undefined) continue;
+    // A loop that holds by subject leaves a blocked run unrecorded and unheld: only its own subject waits (the engine skips its key),
+    // and its later end (resumed and succeeded, failed, canceled) is read when it comes.
+    if (options.hold === "subject" && !view.archived && view.state === "blocked") continue;
     settled.push({ key: r.key, ...end });
     if (end.bad && first === undefined) first = { subject: r.subject, key: r.key, runId: r.runId!, ...(view.id !== undefined ? { submissionId: view.id } : {}), outcome: end.outcome };
   }
   return { settled, ...(first !== undefined ? { first } : {}) };
+}
+
+/**
+ * Pure: the subjects whose run is blocked now (a live, non-final run the hub needs the operator for), oldest intent first. Read
+ * from the hub's answer at each call, never recorded: a resumed, canceled or archived run drops out by itself. Only a started run
+ * of its subject's current generation counts (an older one was unparked, so the operator has seen it).
+ */
+export function blockedSubjects(state: ScanState, lookup: (key: string) => KeyView | undefined): Array<{ subject: string; key: string; runId: string; submissionId?: string }> {
+  const out: Array<{ subject: string; key: string; runId: string; submissionId?: string }> = [];
+  const records = Object.values(state.submissions)
+    .filter((r) => r.runId !== undefined && r.abandonedAt === undefined && r.generation === (Object.hasOwn(state.generations, r.subject) ? state.generations[r.subject]! : 0))
+    .sort((a, b) => (a.intentAt < b.intentAt ? -1 : a.intentAt > b.intentAt ? 1 : a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  for (const r of records) {
+    const view = lookup(r.key);
+    if (view === undefined || view.archived || view.state !== "blocked") continue;
+    out.push({ subject: r.subject, key: r.key, runId: r.runId!, ...(view.id !== undefined ? { submissionId: view.id } : {}) });
+  }
+  return out;
 }
 
 /**

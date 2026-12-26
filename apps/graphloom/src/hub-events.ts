@@ -15,7 +15,7 @@ export type HubEventSeverity = "attention" | "info";
  */
 export const HUB_EVENT_TYPES = [
   "hub.capacity", "submission.moved", "submission.blocked", "submission.plugin-defect", "submission.succeeded", "submission.failed", "submission.canceled", "submission.memory-killed", "submission.disk-low",
-  "loop.started", "loop.blocked", "loop.held", "loop.released",
+  "loop.started", "loop.blocked", "loop.held", "loop.subject-blocked", "loop.released",
 ] as const;
 export type HubEventType = typeof HUB_EVENT_TYPES[number];
 /** The types `--until done` adds to attention: a submission's end, a skip included. */
@@ -78,7 +78,7 @@ const REPLY_EVENTS = 100;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
 interface Seen { state: string; blocker?: string; oom?: string; disk?: string }
-interface LoopMarks { blocked?: string; held?: string }
+interface LoopMarks { blocked?: string; held?: string; subjects?: string }
 interface State {
   version: 2; hubId: string; sequence: number;
   /** Events with a sequence at or below it may have been dropped: a cursor below it has a gap. */

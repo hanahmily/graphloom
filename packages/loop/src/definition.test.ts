@@ -114,6 +114,17 @@ describe("parseLoopDefinition", () => {
     expect(() => parseLoopDefinition(value)).toThrow(rule);
   });
 
+  describe("hold", () => {
+    it('is "loop" (the whole-loop hold) when the file says nothing, and "subject" or "loop" when it does', () => {
+      expect(parseLoopDefinition(good).hold).toBeUndefined();
+      expect(parseLoopDefinition({ ...good, hold: "subject" }).hold).toBe("subject");
+      expect(parseLoopDefinition({ ...good, hold: "loop" }).hold).toBe("loop");
+    });
+    it("refuses anything else", () => {
+      for (const hold of ["both", "", 1, true]) expect(() => parseLoopDefinition({ ...good, hold })).toThrow(/hold must be "loop"/);
+    });
+  });
+
   describe("retick", () => {
     it("keeps the outcome labels, `after` defaulting to 1m", () => {
       expect(parseLoopDefinition({ ...good, retick: { on: ["merged", "merged", "pushed"] } }).retick).toEqual({ on: ["merged", "pushed"], after: "1m", afterMs: 60_000 });

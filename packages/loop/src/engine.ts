@@ -50,6 +50,7 @@ function existingReason(state: SubmissionState): string {
     case "waiting":
       return `live: already ${state}`;
     case "blocked":
+      return "blocked: waiting for the operator, subject skipped (resume or cancel the run, or unpark the subject)";
     case "failed":
       return `${state}: needs the operator (unpark)`;
     case "succeeded":

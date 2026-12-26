@@ -50,7 +50,16 @@ export interface LoopDefinition {
   repo?: string;
   task?: LoopTask;
   retick?: LoopRetick;
+  /**
+   * What a run that becomes `blocked` does to the loop (docs/design-loop.md section 8.1). `loop` (the default, and what a file
+   * that does not say gets): the first bad outcome holds the whole loop until the operator has looked. `subject`: a blocked run
+   * stops only its own subject, which is skipped until the operator resolves the run; the other subjects start normally. A run
+   * that ends `failed` or `canceled` holds the loop either way.
+   */
+  hold?: LoopHoldMode;
 }
+
+export type LoopHoldMode = "loop" | "subject";
 
 export class LoopDefinitionError extends Error {
   constructor(message: string) {
@@ -66,7 +75,7 @@ const UNIT_MS = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
 /** setTimeout's largest delay is 2^31-1 ms (about 24.8 days); an interval must stay below it. */
 const MIN_EVERY_MS = 60_000;
 const MAX_EVERY_MS = 2_147_483_647;
-const TOP = ["name", "every", "graph", "profile", "sink", "limits", "version", "repo", "task", "retick"];
+const TOP = ["name", "every", "graph", "profile", "sink", "limits", "version", "repo", "task", "retick", "hold"];
 const RETICK = ["on", "after"];
 const OUTCOME_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const MAX_RETICK_OUTCOMES = 8;
@@ -203,5 +212,9 @@ export function parseLoopDefinition(value: unknown): LoopDefinition {
   if (o.repo !== undefined) definition.repo = text(o, "repo");
   if (o.task !== undefined) definition.task = parseTask(o.task);
   if (o.retick !== undefined) definition.retick = parseRetick(o.retick, everyMs);
+  if (o.hold !== undefined) {
+    if (o.hold !== "loop" && o.hold !== "subject") fail('hold must be "loop" (a blocked run holds the whole loop, the default) or "subject" (it stops only its own subject)');
+    definition.hold = o.hold;
+  }
   return definition;
 }

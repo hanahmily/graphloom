@@ -12,6 +12,7 @@ import { hubRequest } from "../src/hub-client.js";
 import { blockerCommands, HubEvents, shellQuote, type HubAckReply, type HubEvent, type HubInboxReply, type HubWaitReply } from "../src/hub-events.js";
 import { missingApprovalInputs, serveHub } from "../src/hub-server.js";
 import { hubCommand } from "../src/hub-cli.js";
+import { loopCommand } from "../src/loop-cli.js";
 import { cursorFile, HUB_WAIT_TIMEOUT_EXIT, hubAcknowledge, hubInbox, hubWait, type WaitOptions } from "../src/hub-wait.js";
 import { fakeInput, passingDoctor, socketEnvironment } from "./hub-test-env.js";
 
@@ -224,10 +225,11 @@ const changedManifest = (original: string, version: string) => original.replace(
 const transcript = { protocol: 1 as const, now: "", rounds: [] };
 const candidates = (...keys: string[]): EvaluateOutcome => ({ kind: "candidates", candidates: keys.map((key): LoopCandidate => ({ key, taskArgs: [] })), transcript });
 
-async function loopHub() {
+async function loopHub(over: Record<string, unknown> = {}, slots = 0) {
   const next = { outcome: candidates("a") };
-  const env = await socketEnvironment(cleanups, 0, undefined, fakeInput, undefined, undefined, { loopEvaluate: async () => next.outcome, loopTimer: { every: () => () => undefined } });
+  const env = await socketEnvironment(cleanups, slots, undefined, fakeInput, undefined, undefined, { loopEvaluate: async () => next.outcome, loopTimer: { every: () => () => undefined } });
   const { file, manifest } = await loopWork();
+  if (Object.keys(over).length > 0) await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), ...over }));
   await hubRequest("POST", "/v1/loops", { definitionPath: file }, env.socket);
   await hubRequest("POST", "/v1/loops/nightly/enable", {}, env.socket);
   const tick = async () => {
@@ -242,6 +244,38 @@ async function loopHub() {
   const all = async () => (await hubRequest<HubWaitReply>("GET", "/v1/events/wait?all=1&until=moves&since=0&timeoutMs=0", undefined, env.socket)).events;
   return { ...env, next, file, manifest, tick, all };
 }
+
+describe("a blocked run of a loop with hold: subject (docs/design-loop.md section 8.1)", () => {
+  it("raises one attention event naming the subject, holds nothing, and is not raised again for the same run", async () => {
+    const h = await loopHub({ hold: "subject" }, 1);
+    await h.tick();
+    const started = (await h.all()).find((event) => event.type === "loop.started")!;
+    const sid = started.submissionId!;
+    const hub = h.service.hub;
+    for (let i = 0; i < 100 && hub.inspect(sid).launch?.phase !== "granted"; i++) { await hub.tick(); await new Promise((r) => setTimeout(r, 5)); }
+    const seen = { protocolVersion: 1, observedAt: new Date().toISOString(), stateRevision: 1, progressRevision: 1, status: "stopped", continuation: { kind: "operator", cause: "question", evidenceRefs: [] } };
+    h.driver.executions.set(hub.inspect(sid).launch!.id, { execution: "drained", ownerGone: true, externalStopped: true, observation: seen } as never);
+    for (let i = 0; i < 100 && hub.inspect(sid).state !== "blocked"; i++) { await hub.tick(); await new Promise((r) => setTimeout(r, 5)); }
+    expect(hub.inspect(sid).state).toBe("blocked");
+    await h.tick(); await h.tick();
+    const events = await h.all();
+    expect(events.filter((event) => event.type === "loop.held")).toEqual([]);
+    expect(events.filter((event) => event.type === "loop.subject-blocked")).toEqual([expect.objectContaining({ severity: "attention", loop: "nightly", subject: "a", submissionId: sid, next: ["graphloom loop status nightly", `graphloom hub inspect ${sid}`], message: expect.stringContaining("the loop goes on with the others") })]);
+    // The loop's own commands say it plainly: a subject is blocked, the loop is not held.
+    const status: string[] = [];
+    expect(await loopCommand(["status", "nightly", "--socket", h.socket], (l) => status.push(l), () => undefined)).toBe(0);
+    expect(status.join("\n")).toContain(`SUBJECT BLOCKED: a: run `);
+    expect(status.join("\n")).not.toContain("HELD by");
+    const list: string[] = [];
+    await loopCommand(["list", "--socket", h.socket], (l) => list.push(l), () => undefined);
+    expect(list.join("\n")).toContain("1 subject(s) BLOCKED");
+    const text: string[] = [];
+    const log = console.log;
+    console.log = (line: string) => { text.push(line); };
+    try { await hubCommand(["status", "--socket", h.socket]); } finally { console.log = log; }
+    expect(text.join("\n")).toContain("Loop subject blocked: nightly: a");
+  });
+});
 
 describe("loop events on a real hub", () => {
   it("records a start, a hold and its release, and a block only when it is new", async () => {

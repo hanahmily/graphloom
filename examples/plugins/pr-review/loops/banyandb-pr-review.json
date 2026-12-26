@@ -6,5 +6,6 @@
   "sink": "hub",
   "repo": "/mnt/d/banyandb-wt-14282",
   "limits": { "maxStartsPerTick": 1, "maxLiveRuns": 1, "maxStartsPerDay": 4 },
+  "hold": "subject",
   "task": { "request": "Review on {args}." }
 }

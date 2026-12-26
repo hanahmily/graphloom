@@ -358,7 +358,7 @@ function heldText(h: LoopHeld): string {
 function formatLoopList(loops: LoopSummary[]): string {
   if (loops.length === 0) return "no loops";
   return loops.map((l) => (l.complete
-    ? `${l.name}  ${l.graph}/${l.profile}  every ${l.every}  ${l.enabled ? `enabled (${l.mode})` : "disabled"}  ${l.definitionDigest.slice(0, 12)}${l.held !== undefined ? `  ${heldText(l.held)}` : ""}${l.blocked !== undefined ? `  BLOCKED: ${l.blocked.reason}` : ""}`
+    ? `${l.name}  ${l.graph}/${l.profile}  every ${l.every}  ${l.enabled ? `enabled (${l.mode})` : "disabled"}  ${l.definitionDigest.slice(0, 12)}${l.held !== undefined ? `  ${heldText(l.held)}` : ""}${l.held === undefined && (l.blockedSubjects?.length ?? 0) > 0 ? `  ${l.blockedSubjects!.length} subject(s) BLOCKED` : ""}${l.blocked !== undefined ? `  BLOCKED: ${l.blocked.reason}` : ""}`
     : `${l.name}  incomplete: ${l.reason} (graphloom loop add <file> --replace repairs it, graphloom loop rm ${l.name} removes it)`)).join("\n");
 }
 
@@ -373,6 +373,7 @@ function formatOutcome(result: TickReport["result"], decisions: TickReport["deci
 function formatTick(name: string, t: TickReport): string {
   const lines = [`${t.dryRun ? "dry-run tick" : t.rehearsal === true ? "rehearsal tick" : "tick"} ${t.tickId} of loop ${name} at ${t.now}: ${formatOutcome(t.result, t.decisions)}`];
   if (t.held !== undefined) lines.push(`the loop is held by ${t.held.subject} (${t.held.outcome}): it starts nothing until graphloom loop release ${name}`);
+  if (t.held === undefined) for (const b of t.blockedSubjects ?? []) lines.push(`subject blocked: ${b.subject} (submission ${b.submissionId ?? "?"}) waits for the operator and is skipped; the loop goes on with the others`);
   if (t.autoReleased !== undefined) lines.push(`released: held submission ${t.autoReleased.submissionId ?? "?"} ${t.autoReleased.why}; the hold of ${t.autoReleased.subject} (${t.autoReleased.outcome}) is lifted by the tick`);
   if (t.releaseAccepted !== undefined) lines.push(`bundle: accepted ${t.releaseAccepted.from} → ${t.releaseAccepted.to} from release ${t.releaseAccepted.release}; the loop keeps its state`);
   if (t.versionOnly !== undefined) lines.push(`bundle: version-only change ${t.versionOnly.from} → ${t.versionOnly.to} (code unchanged); accepted automatically`);
@@ -398,6 +399,7 @@ function formatLoopStatus(l: LoopStatusReply): string {
     `loop ${l.name}: ${l.enabled ? "enabled" : "disabled"} (${l.mode})`,
     ...(l.blocked !== undefined ? [`BLOCKED since ${l.blocked.at}: ${l.blocked.reason}; it starts nothing until this is dealt with (graphloom loop decisions ${l.name}, graphloom hub inbox)`] : []),
     ...(l.held !== undefined ? [`${heldText(l.held)}: ${l.held.key}${l.held.submissionId !== undefined ? `, submission ${l.held.submissionId}` : ""}, run ${l.held.runId}${l.held.at !== undefined ? `, since ${l.held.at}` : ""}; it starts nothing until graphloom loop release ${l.name}`] : []),
+    ...(l.held === undefined ? (l.blockedSubjects ?? []).map((b) => `SUBJECT BLOCKED: ${b.subject}: run ${b.runId}${b.submissionId !== undefined ? `, submission ${b.submissionId}` : ""} waits for the operator; the subject is skipped until it is resumed, canceled or archived (graphloom hub inspect ${b.submissionId ?? b.runId}); the loop goes on with the others`) : []),
     ...(l.lastRelease !== undefined ? [`last released by ${l.lastRelease.by} at ${l.lastRelease.at} (it was held by ${l.lastRelease.hold.subject} (${l.lastRelease.hold.outcome}))`] : []),
     `graph ${l.graph}, profile ${l.profile} (digest ${l.profileDigest.slice(0, 12)}), every ${l.every}`,
     `definition ${l.definitionDigest.slice(0, 12)} from ${l.source}, captured ${l.capturedAt}`,

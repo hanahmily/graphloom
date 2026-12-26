@@ -203,7 +203,7 @@ hub's GraphLoom version, the limit, occupied slots, per-state submission counts
 (and, apart, the rehearsal submissions' per-state counts, [§12](#12-rehearsal-submissions)),
 an `Exiting:` line per `exiting` submission ([§6.3](#63-the-launch-watchdog)), a `Loop held:` line per
 loop held by a run that ended badly ([loop design §8.1](design-loop.md#81-stop-the-line);
-`loops.held` in the JSON), the archive index's size, and any fault, retention, monitoring or archive-index
+`loops.held` in the JSON), a `Loop subject blocked:` line per blocked subject of a loop that holds by subject (`loops.blockedSubjects`), the archive index's size, and any fault, retention, monitoring or archive-index
 error. It is the reachability check for scripts and agent skills: exit 0 when the
 hub answers without a fault, 1 when nothing answers on the socket, 3 when it
 answers with a persistence fault or is shutting down. A retention, monitoring or
@@ -1610,7 +1610,7 @@ controller revision when present. The hub records:
 | `submission.disk-low` | attention | A queued launch is held because a volume it writes has less than `minFreeDiskGiB` free (§6.4); raised once per hold, not per poll, and the launch starts by itself when space is back | `hub status`, `hub doctor`, `hub inspect` |
 | `submission.moved` | info | Any other observed change: queued, starting, running, a new progress or controller revision, waiting, paused | none |
 | `hub.capacity` | info | The limit, the occupied slots or the fault changed | none |
-| `loop.started`, `loop.blocked`, `loop.held`, `loop.released` | info, attention, attention, info | A loop's live tick and the operator's release ([loop design §8.2](design-loop.md#82-events-a-loop-emits)) | as there |
+| `loop.started`, `loop.blocked`, `loop.held`, `loop.subject-blocked`, `loop.released` | info, attention, attention, attention, info | A loop's live tick and the operator's release ([loop design §8.2](design-loop.md#82-events-a-loop-emits)) | as there |
 
 Submission events come from the hub's own state, compared at each capture (at most
 every second, and before each event request); the states each submission was last
