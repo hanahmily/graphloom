@@ -1164,7 +1164,7 @@ the run's executors list it.
 third identical proposal is refused. A **recheck** runs the requirement's check
 again instead:
 
-- **What runs.** The newest read-only command job (`kind: "command"`,
+- **What runs.** By default the newest read-only command job (`kind: "command"`,
   `readOnly: true`, no tools; never a `diagnostic`-purpose or diagnostic-executor job) settled in the stage that
   declares the requirement, dispatched again unchanged on the current candidate
   (a `checkout` of the candidate is made afresh), under a new operation id, with
@@ -1173,13 +1173,21 @@ again instead:
   needs Docker still reaches it). The controller keeps the last eight such jobs
   (`checkJobs`); which job belongs to a requirement is the graph's declaration
   (the stage that names it) and the run's own record, never a field the
-  controller reads in the job. Then the controller validates the stage, as
-  `validate` would, on the evidence the rerun recorded.
-- **The supervisor's.** `validate` with `rerun: { requirementId }` (the stage
+  controller reads in the job. `rerun.operationId` names another of the stage's
+  recorded check jobs instead (an evidence-producing job that is not the newest,
+  say the lint run of a stage whose newest check was a regression test). Then the
+  controller validates the stage, as `validate` would, on the evidence the rerun
+  recorded.
+- **The supervisor's.** `validate` with `rerun: { requirementId, operationId? }` (the stage
   must be the requirement's and the one it is recovering): queued, it runs
   before the next decision; the settlement the supervisor reads next says what
   ran and what validation found. `RunView.recheckable` lists the requirements a
-  rerun can serve now. A graph never proposes it (a graph dispatches its own
+  rerun can serve now, and `RunView.recheckJobs` gives, per requirement, the job
+  it would run exactly as the graph recorded it (instruction and input, each string
+  past 600 characters cut and marked with how much is left out), the stage's other
+  recorded check jobs (`otherJobs`, newest first, one per instruction), the
+  requirement's latest recheck outcome and, when one applies, why a rerun is
+  refused now. The supervisor's prompt shows it. A graph never proposes it (a graph dispatches its own
   checks): its `validate` with `rerun` stops the run as a plugin defect.
 - **The operator's.** `graphloom resume <run> --recheck <requirement>` and
   `graphloom hub resume <submission> --recheck <requirement>` queue the same at
@@ -1190,10 +1198,42 @@ again instead:
 - **Bounded.** A rerun is a re-execution within the existing stage: no new node
   or edge, charged as a job (its checkout's environment setup as another, as for
   any checkout job), with every budget and admission rule of a dispatch. A rerun
-  that records new evidence changes the progress mark, so it is not a repeat; one
-  whose evidence repeats byte for byte is. A recheck whose dispatch a stop or
+  that records new evidence changes the progress mark, so the generic repeat count
+  does not see it; the repeat rule below does. A recheck whose dispatch a stop or
   crash cut off (or a managed yield held before it ran) is queued again when its
   pending dispatch is reconciled, so the resume still runs it first.
+- **Repeated rechecks.** Each recheck that ran and validated records its *basis*:
+  the candidate digest plus the *epoch* (the active plugin version and bundle
+  digest, the run's generation, the host build, the environment re-pins and the
+  supervisor's host changes). A supervisor's recheck of a requirement's check job
+  is refused, with the reason, when the newest recheck of that requirement and job
+  was not accepted and ran on the same basis: the same job on the same candidate
+  and epoch repeats its outcome. The refusal quotes that outcome's reason and what
+  could change it: edit the candidate (work for the cause), a plugin or validator
+  repair (`qualify_repair`), or stopping for the operator, whose resume starts a
+  new generation. A candidate that changed is never refused, however often the
+  outcome repeated before (whether the edit fixed the cause is what the recheck
+  tells). Rechecks of different jobs are judged apart, a failed job (no
+  validation) is not a verdict, and the operator's `--recheck` is never refused by
+  this. A refusal costs nothing, where counting the repeat as no progress would
+  only stop it after the job ran.
+- **Verbatim checks.** A supervisor needs a graph's check again by rerunning the
+  graph's own job, never by composing a command. The controller refuses
+  (`graph check recomposed`) a supervisor `dispatch` of a command job on the
+  built-in command executor when one of its commands runs the same program as a
+  command of a check job recorded for its stage and every other argument is
+  either one of that command's arguments or a path at or above one of its paths
+  (`make lint` against `make -C api lint`; `go test -v ./...` against `go test
+  ./api/...`; the same command again; flags are ignored). The refusal names the graph's job and the
+  `rerun` that runs it. `job.justification` (at most 1,000 characters; ignored
+  elsewhere) says what the graph's command does not cover and admits the job.
+  Diagnostic jobs, agent jobs and other executors are not matched, so editing
+  work stays free, and a command wrapped in its own `sh -c` script is another
+  command (an argv heuristic, not a proof: the prompt steers the rest); and the check runs in the supervisor's own turn too, as the
+  tools run the same admission. A supervisor's agent job (not a retry) also gets,
+  appended to its instruction, the graph's own words for its stage: each
+  requirement's statement with its latest recheck outcome, and the recorded check
+  jobs with their commands, so the work targets what the validators read.
 - **Shown.** `graphloom inspect` lists `recheckable` (each requirement with the
   job a recheck would run), `pendingRecheck` and `rechecks` (what each did: the
   job, its evidence, the validation); each is also a remedy record, which

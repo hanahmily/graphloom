@@ -467,6 +467,32 @@ describe("buildRecoveryPrompt", () => {
     expect(prompt).toContain("repairAuthority.grants.hostRepair");
   });
 
+  it("lists the graph's own recheckable jobs verbatim per requirement and steers checks to rerun, not to composed commands", () => {
+    const input = sampleInput();
+    input.view.recheckable = ["lint-clean"];
+    input.view.recheckJobs = [
+      {
+        requirementId: "lint-clean",
+        stageId: "write",
+        operationId: "op-7-aa",
+        instruction: "Cheap candidate checks",
+        input: { commands: [{ id: "lint", argv: ["make", "-C", "api", "lint"] }] },
+        latest: { status: "failed", reason: "lint reported 2 issues" },
+        refused: "a recheck of lint-clean already ran on this candidate",
+      },
+    ];
+    const prompt = buildRecoveryPrompt(input);
+    expect(prompt).toContain('"instruction": "Cheap candidate checks"');
+    expect(prompt).toContain('"make",');
+    expect(prompt).toContain('"lint reported 2 issues"');
+    expect(prompt).toContain("recheckJobs lists, per requirement, that job's instruction and input exactly as the graph recorded it");
+    expect(prompt).toContain("graph check recomposed");
+    expect(prompt).toContain("job.justification");
+    expect(prompt).toContain("a second recheck of the same job on a candidate (and plugin, generation and host) the first one already judged");
+    // With nothing to rerun, none of it is said.
+    expect(buildRecoveryPrompt(sampleInput())).not.toContain("recheckJobs");
+  });
+
   it("builds with an executor that declares an effect but no input shape, and shows its grant", () => {
     const input = sampleInput();
     input.view.executors = [

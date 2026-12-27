@@ -744,10 +744,13 @@ function assertRecheckSpec(value: unknown): void {
   if (value === undefined) return;
   const rerun = asObject(value, "validate.rerun");
   for (const key of Object.keys(rerun)) {
-    if (key !== "requirementId") throw new WireValidationError("malformed", `validate.rerun has an unknown field ${key}`);
+    if (key !== "requirementId" && key !== "operationId") throw new WireValidationError("malformed", `validate.rerun has an unknown field ${key}`);
   }
   if (typeof rerun["requirementId"] !== "string" || rerun["requirementId"].trim() === "") {
     throw new WireValidationError("malformed", "validate.rerun.requirementId must be a non-empty string");
+  }
+  if (rerun["operationId"] !== undefined && (typeof rerun["operationId"] !== "string" || rerun["operationId"].trim() === "")) {
+    throw new WireValidationError("malformed", "validate.rerun.operationId must be a non-empty string");
   }
 }
 

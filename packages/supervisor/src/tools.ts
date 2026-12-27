@@ -96,6 +96,11 @@ const ACTION_TOOLS: Record<GraphLoomSupervisorAction, ActionTool> = {
       {
         writeScope: STRINGS,
         readOnly: { type: "boolean" },
+        justification: {
+          type: "string",
+          description:
+            "A command job that runs the same program as a command of a recorded graph check, at the same or a wider scope, is refused; rerun the graph's own job with validate rerun instead. Say here what that command does not cover to dispatch yours anyway.",
+        },
         executor: spec({ id: STRING }, { version: STRING }),
         input: {
           description:
@@ -131,7 +136,13 @@ const ACTION_TOOLS: Record<GraphLoomSupervisorAction, ActionTool> = {
           type: "object",
           description:
             "Run the requirement's check again first (after an environment fix, say): a re-execution within the stage, charged as a job. Refused when no read-only command job of the stage has settled in this run.",
-          properties: { requirementId: STRING },
+          properties: {
+            requirementId: STRING,
+            operationId: {
+              type: "string",
+              description: "Which recorded check job of the stage to run, from the view's recheckJobs (its operationId or an otherJobs entry's). Omit for the newest one.",
+            },
+          },
           required: ["requirementId"],
           additionalProperties: false,
         },

@@ -306,9 +306,17 @@ the confinement and recorded as evidence), and the inspection tool
 "kubectl/pods.txt", "offset": 0 } }`), which pages through a file an evidence
 record cites (a check's kept artifacts, a diagnostic job's whole output) past
 `get_evidence`'s 8,000-character cut. After an environment fix, `validate`
-with `rerun: { "requirementId" }` runs that requirement's check again
-([core §6](design-typescript-core.md#re-running-a-check)) instead of
-re-reading the failed run.
+with `rerun: { "requirementId", "operationId"? }` runs that requirement's check
+again ([core §6](design-typescript-core.md#re-running-a-check)) instead of
+re-reading the failed run. The prompt's `recheckJobs` list gives each such graph
+job verbatim (its `operationId` and the stage's `otherJobs` choose among them) and
+the requirement's latest recheck outcome; a command `dispatch` that duplicates or
+broadens one of those commands is refused (`graph check recomposed`) unless the
+job's optional `justification` says what the graph's command does not cover, and a
+rerun that cannot change the outcome (the same job on the same candidate, plugin,
+generation and host) is refused with the reason. All three
+harnesses see the same text and the same refusals: the check is the controller's
+admission, not a tool of one harness.
 
 Entering a supervisor-only node is a decision like any other,
 `{ "action": { "type": "enter", "enter": { "stageId": "arb", "reason": "…" } }, … }`,

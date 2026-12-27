@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+import { describe, expect, it } from "vitest";
+import type { JobSpec } from "@graphloom/sdk";
+import { commandBroadens, jobKeyOf, recheckJobsView, recheckTarget, composedCheckRefusal, recheckBasis, recheckEpoch, repeatedRecheckRefusal } from "./recheck.js";
+import type { DurableRunState, RecheckRecord } from "./state.js";
+
+const commandJob = (argv: string[], over: Partial<JobSpec> = {}): JobSpec => ({
+  stageId: "fix",
+  kind: "command",
+  purpose: "check",
+  readOnly: true,
+  instruction: "Cheap candidate checks",
+  executor: { id: "graphloom.command/run" },
+  input: { commands: [{ id: "c", argv }] },
+  ...over,
+});
+
+function stateWith(extra: Partial<DurableRunState> = {}): DurableRunState {
+  return {
+    activeVersion: "g@1",
+    generation: 1,
+    candidateDigest: "d1",
+    intake: { bundle: { manifestDigest: "m", entryDigest: "e" } },
+    definition: { stages: [{ id: "fix", name: "Fix", requirementIds: ["lint-clean"] }], requirements: [{ id: "lint-clean", statement: "lint is clean", evidenceSchema: "x" }] },
+    checkJobs: [
+      { operationId: "op-1", stageId: "fix", job: commandJob(["make", "-C", "api", "lint"]), confined: true, settledAt: "t", evidenceRefs: [] },
+      { operationId: "op-2", stageId: "fix", job: commandJob(["go", "test", "-run", "TestX", "./api/data"], { instruction: "Regression" }), confined: true, settledAt: "t", evidenceRefs: [] },
+    ],
+    ...extra,
+  } as unknown as DurableRunState;
+}
+
+describe("commandBroadens", () => {
+  it("is true for the same command and for the same program at a wider scope, false for another command", () => {
+    const graph = ["make", "-C", "api", "lint"];
+    expect(commandBroadens(["make", "-C", "api", "lint"], graph)).toBe(true);
+    expect(commandBroadens(["make", "lint"], graph)).toBe(true);
+    expect(commandBroadens(["make"], graph)).toBe(true);
+    expect(commandBroadens(["make", "build"], graph)).toBe(false);
+    expect(commandBroadens(["make", "lint", "extra-target"], graph)).toBe(false);
+    expect(commandBroadens(["golangci-lint", "run"], graph)).toBe(false);
+    expect(commandBroadens(["go", "test", "./..."], ["go", "test", "./api/..."])).toBe(true);
+    expect(commandBroadens(["go", "test", "./api/..."], ["go", "test", "./api/data"])).toBe(true);
+    expect(commandBroadens(["go", "test", "./other/..."], ["go", "test", "./api/data"])).toBe(false);
+    expect(commandBroadens(["go", "test", "-v", "./..."], ["go", "test", "./api/..."])).toBe(true);
+    expect(commandBroadens(["sh", "-c", "other script"], ["sh", "-c", "the graph's script"])).toBe(false);
+  });
+});
+
+describe("composedCheckRefusal", () => {
+  const state = stateWith();
+  it("refuses a command job that duplicates or broadens a recorded graph command, naming the job and the rerun", () => {
+    const refusal = composedCheckRefusal(state, commandJob(["make", "lint"], { instruction: "Run make lint in the repository root" }));
+    expect(refusal).toMatch(/duplicates or broadens the graph's own check "Cheap candidate checks" \(op-1, command c\)/);
+    // op-1 is not the stage's newest check job: the rerun names it.
+    expect(refusal).toContain('validate {"rerun": {"requirementId": "lint-clean", "operationId": "op-1"}}');
+    expect(refusal).toContain("job.justification");
+    const newest = composedCheckRefusal(state, commandJob(["go", "test", "./..."]));
+    expect(newest).toMatch(/"Regression" \(op-2/);
+    expect(newest).toContain('validate {"rerun": {"requirementId": "lint-clean"}}');
+  });
+  it("admits a justified one, other commands, other stages, diagnostics, agent work and non-command executors", () => {
+    expect(composedCheckRefusal(state, commandJob(["make", "lint"], { justification: "also covers the docs module the graph's command skips" }))).toBeUndefined();
+    expect(composedCheckRefusal(state, commandJob(["make", "build"]))).toBeUndefined();
+    expect(composedCheckRefusal(state, commandJob(["make", "lint"], { stageId: "other" }))).toBeUndefined();
+    expect(composedCheckRefusal(state, commandJob(["make", "lint"], { purpose: "diagnostic" }))).toBeUndefined();
+    expect(composedCheckRefusal(state, { stageId: "fix", kind: "agent", purpose: "work", instruction: "Fix the typo, then run make lint", writeScope: ["."] })).toBeUndefined();
+    expect(composedCheckRefusal(state, commandJob(["make", "lint"], { executor: { id: "acme.other/run" } }))).toBeUndefined();
+  });
+});
+
+describe("repeatedRecheckRefusal", () => {
+  const failed = (state: DurableRunState, reason = "lint reported 2 issues"): RecheckRecord => {
+    const validation = { accepted: false, reason: `not accepted: ${reason}`, requirements: [{ requirementId: "lint-clean", status: "failed", reason }] };
+    return {
+      requirementId: "lint-clean",
+      stageId: "fix",
+      by: "supervisor",
+      sourceOperationId: "op-1",
+      at: "t",
+      settledAt: "t",
+      job: "ok",
+      evidenceRefs: [],
+      validation,
+      basis: recheckBasis(state),
+      epoch: recheckEpoch(state),
+    };
+  };
+
+  it("refuses a second recheck on the same candidate, quoting the outcome and what could change it", () => {
+    const base = stateWith();
+    expect(repeatedRecheckRefusal(base, "lint-clean")).toBeUndefined();
+    const once = { ...base, rechecks: [failed(base)] };
+    const refusal = repeatedRecheckRefusal(once, "lint-clean")!;
+    expect(refusal).toMatch(/already ran on this candidate and returned failed: lint reported 2 issues/);
+    expect(refusal).toMatch(/edit the candidate.*qualify_repair.*new generation/);
+  });
+
+  it("allows it once the candidate changed, a new generation started, or the outcome was accepted", () => {
+    const base = stateWith();
+    const once = { ...base, rechecks: [failed(base)] };
+    expect(repeatedRecheckRefusal({ ...once, candidateDigest: "d2" }, "lint-clean")).toBeUndefined();
+    expect(repeatedRecheckRefusal({ ...once, generation: 2 }, "lint-clean")).toBeUndefined();
+    const accepted = { ...failed(base), validation: { accepted: true, reason: "ok" } };
+    expect(repeatedRecheckRefusal({ ...base, rechecks: [accepted] }, "lint-clean")).toBeUndefined();
+  });
+
+  it("never refuses a changed candidate, however often the outcome repeated, and a host change lifts the refusal", () => {
+    const at = (digest: string) => ({ ...stateWith(), candidateDigest: digest });
+    const rechecks = ["d1", "d2", "d3"].map((d) => failed(at(d)));
+    expect(repeatedRecheckRefusal({ ...at("d4"), rechecks }, "lint-clean")).toBeUndefined();
+    const same = { ...at("d3"), rechecks };
+    expect(repeatedRecheckRefusal(same, "lint-clean")).toMatch(/already ran on this candidate/);
+    expect(repeatedRecheckRefusal({ ...same, hostChanges: [{}] } as unknown as DurableRunState, "lint-clean")).toBeUndefined();
+    expect(repeatedRecheckRefusal({ ...same, activeVersion: "g@2" }, "lint-clean")).toBeUndefined();
+  });
+});
+
+describe("choosing which recorded check job to run again", () => {
+  const state = stateWith();
+  it("runs the newest by default, any recorded job of the stage by operationId, and refuses an unknown one", () => {
+    expect(recheckTarget(state, "lint-clean")).toMatchObject({ stageId: "fix", record: { operationId: "op-2" } });
+    expect(recheckTarget(state, "lint-clean", "op-1")).toMatchObject({ record: { operationId: "op-1" } });
+    expect(recheckTarget(state, "lint-clean", "op-99")).toEqual({ refusal: expect.stringMatching(/no check job op-99 of stage fix is recorded \(recorded: op-1, op-2\)/) });
+  });
+
+  it("lists the newest job verbatim with the stage's other recorded jobs, long strings cut and marked", () => {
+    const long = "x".repeat(700);
+    const withLong = stateWith();
+    withLong.checkJobs![1]!.job = commandJob(["sh", "-c", long], { instruction: "Regression" });
+    const [entry] = recheckJobsView(withLong);
+    expect(entry).toMatchObject({ requirementId: "lint-clean", operationId: "op-2", instruction: "Regression" });
+    expect(JSON.stringify(entry!.input)).toContain("…(+100 chars)");
+    expect(entry!.otherJobs).toEqual([{ operationId: "op-1", instruction: "Cheap candidate checks", input: { commands: [{ id: "c", argv: ["make", "-C", "api", "lint"] }] } }]);
+  });
+
+  it("keeps a repeat verdict per job: another job's recheck is not a repeat of this one's", () => {
+    const base = stateWith();
+    const [lint, tests] = base.checkJobs!.map((r) => jobKeyOf(r.job));
+    const validation = { accepted: false, reason: "not accepted", requirements: [{ requirementId: "lint-clean", status: "failed", reason: "bad" }] };
+    const record = { requirementId: "lint-clean", stageId: "fix", by: "supervisor", sourceOperationId: "op-1", at: "t", settledAt: "t", job: "ok", evidenceRefs: [], validation, jobKey: lint, basis: recheckBasis(base), epoch: recheckEpoch(base) } as RecheckRecord;
+    const ran = { ...base, rechecks: [record] };
+    expect(repeatedRecheckRefusal(ran, "lint-clean", lint)).toMatch(/already ran on this candidate/);
+    expect(repeatedRecheckRefusal(ran, "lint-clean", tests)).toBeUndefined();
+  });
+});

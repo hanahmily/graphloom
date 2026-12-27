@@ -1201,6 +1201,10 @@ export function buildRecoveryPrompt(
     ...(candidates.length > MAX_PROMPT_CANDIDATES ? { olderRepairCandidates: candidates.length - MAX_PROMPT_CANDIDATES } : {}),
     // Only sessions a dispatch may still continue (none has continued them yet).
     agentSessions: sessions.slice(-MAX_PROMPT_LIST),
+    // The graph's own recorded checks, verbatim, per requirement: what validate with rerun would run.
+    ...((input.view.recheckJobs ?? []).length > 0
+      ? { recheckJobs: input.view.recheckJobs!.slice(0, MAX_PROMPT_LIST).map((j) => ({ ...j, ...(j.refused !== undefined ? { refused: clipText(j.refused, MAX_SUMMARY_CHARS) } : {}) })) }
+      : {}),
     // Each executor's declared input shape, so a dispatch's job.input can be composed before it is refused.
     ...(input.view.executors !== undefined && input.view.executors.length > 0
       ? {
@@ -1280,6 +1284,8 @@ export function buildRecoveryPrompt(
     ...((input.view.recheckable ?? []).length > 0
       ? [
           `validate only re-reads evidence. Once the environment a check failed on changed, validate with rerun {"requirementId"} runs that check again on the current candidate (one job), then validates; recheckable: ${input.view.recheckable!.join(", ")}.`,
+          "Run a check a requirement's validator reads only through validate with rerun: it runs the graph's own recorded job verbatim, where your own command (a wider build, lint or test of the whole repository, say) is not the check the validator reads and can exhaust the host. The view's recheckJobs lists, per requirement, that job's instruction and input exactly as the graph recorded it (and the stage's other recorded check jobs, otherJobs, which rerun takes by operationId) and the requirement's latest recheck outcome. A command job that runs the same program as one of those commands at the same or a wider scope is refused (graph check recomposed) unless job.justification says what the graph's command does not cover. Work that edits code is yours to write; it carries the graph's own requirement statements and check commands after your instruction.",
+          "A rerun that cannot change anything is refused with the reason: a second recheck of the same job on a candidate (and plugin, generation and host) the first one already judged. The refusal names what could change the outcome; act on that, not on the same recheck.",
         ]
       : []),
     "reenter starts a new attempt but runs nothing. To have the graph run that attempt's own jobs (its instructions, result schemas and write scopes), return after reentering; dispatch only work the graph would not run itself.",

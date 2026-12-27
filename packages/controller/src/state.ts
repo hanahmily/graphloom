@@ -157,6 +157,8 @@ export interface RecheckRequest {
   by: "supervisor" | "operator";
   /** The check job run again. */
   sourceOperationId: string;
+  /** A digest of that job as it is dispatched again: two rechecks of the same job share it. */
+  jobKey?: string;
   at: string;
 }
 
@@ -175,6 +177,10 @@ export interface RecheckRecord extends RecheckRequest {
   evidenceRefs: string[];
   /** The validation of the stage after the job; absent when the job did not run or its run stopped. */
   validation?: { accepted: boolean; reason: string; requirements?: Array<{ requirementId: string; status: string; reason: string }> };
+  /** What could change the outcome when it ran: the candidate plus everything else the check reads (see `recheckEpoch`). */
+  basis?: string;
+  /** The part of `basis` other than the candidate: plugin version and bytes, generation, host build, environment re-pins, host changes. */
+  epoch?: string;
 }
 
 /** Most recheck records a run keeps. */

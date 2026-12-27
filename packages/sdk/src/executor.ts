@@ -271,6 +271,9 @@ export const MAX_TIMEOUT_CONTINUATIONS = 3;
 /** Most characters of a job's `tag`. */
 export const MAX_JOB_TAG_CHARS = 4096;
 
+/** Most characters of a job's `justification`. */
+export const MAX_JOB_JUSTIFICATION_CHARS = 1000;
+
 /** Built-in agent executor id — legacy `kind: "agent"` jobs pin to this. */
 export const BUILTIN_AGENT_EXECUTOR_ID = "graphloom.agent/run";
 
@@ -433,6 +436,9 @@ export function pinJobExecutor(job: JobSpec): JobSpec {
   }
   if (job.tag !== undefined && (typeof job.tag !== "string" || job.tag.length > MAX_JOB_TAG_CHARS)) {
     throw new Error(`job tag must be a string of at most ${MAX_JOB_TAG_CHARS} characters`);
+  }
+  if (job.justification !== undefined && (typeof job.justification !== "string" || job.justification.length > MAX_JOB_JUSTIFICATION_CHARS)) {
+    throw new Error(`job justification must be a string of at most ${MAX_JOB_JUSTIFICATION_CHARS} characters`);
   }
   if (job.onFailure !== undefined && job.onFailure !== "recover" && job.onFailure !== "return") {
     throw new Error(`job onFailure must be "recover" or "return"; got ${JSON.stringify(job.onFailure)}`);

@@ -210,12 +210,12 @@ describe("re-running a requirement's check (validate with rerun)", () => {
     expect(inspected.recheckable).toEqual([expect.objectContaining({ requirementId: "independent-review", stageId: "review" })]);
   }, 60_000);
 
-  it("is not a repeat while each rerun records new evidence, and a refused rerun is rejected in-turn with its reason", async () => {
+  it("refuses a second recheck on a candidate the first one already judged, and says what could change the outcome", async () => {
     const env = await makeEnv();
     const controller = createController();
-    const ran = recordingRunner([writes, e2e(1, 100), e2e(1, 200), e2e(1, 300), e2e(1, 400)]);
+    const ran = recordingRunner([writes, e2e(1, 100), e2e(1, 200)]);
     const rejections: string[] = [];
-    const proposals: SupervisorProposal[] = [rerun("greeting-bytes", "write"), rerun("independent-review"), rerun("independent-review"), rerun("independent-review")];
+    const proposals: SupervisorProposal[] = [rerun("greeting-bytes", "write"), rerun("independent-review"), rerun("independent-review")];
     const report = await controller.run({
       taskPath: env.taskPath,
       plugin: graph(failsThenSupervises).plugin,
@@ -238,14 +238,75 @@ describe("re-running a requirement's check (validate with rerun)", () => {
     });
     expect(report.status).toBe("stopped");
     expect(report.stopReason).toBe("the e2e check keeps failing");
+    expect(rejections).toHaveLength(2);
     // Write has no read-only command job to run again: refused before anything ran.
-    expect(rejections).toHaveLength(1);
     expect(rejections[0]).toMatch(/recheck rejected.*no read-only command job of stage write has settled/);
-    // Three identical proposals, each admitted: every rerun recorded new evidence, so none was a repeat.
+    // The second recheck of the requirement would repeat the first: refused, with the reason and what could change it.
+    expect(rejections[1]).toMatch(/recheck rejected.*already ran on this candidate and returned failed: e2e exited 1.*cannot change that.*edit the candidate.*repair the plugin or validator/);
     const state = await loadRunState(report.stateDir);
-    expect(state.rechecks?.map((r) => r.validation?.accepted)).toEqual([false, false, false]);
-    expect(e2eRuns(state.evidence)).toHaveLength(4);
-    expect(ran.jobs).toHaveLength(5);
+    expect(state.rechecks?.map((r) => r.validation?.accepted)).toEqual([false]);
+    expect(e2eRuns(state.evidence)).toHaveLength(2);
+    expect(ran.jobs).toHaveLength(3);
+  }, 60_000);
+
+  it("allows a recheck again once the candidate changed, and carries the graph's own words into the supervisor's work job", async () => {
+    const env = await makeEnv();
+    const controller = createController();
+    const rewrites: ScriptedJobHandler = async (_job, ctx: JobContext) => {
+      await writeFile(path.join(ctx.worktreePath, "GREETING.txt"), "Hello, GraphLoom! (fixed)\n");
+      return { status: "ok", summary: "edited" };
+    };
+    const ran = recordingRunner([writes, e2e(1, 100), rewrites, e2e(0, 200)]);
+    const rejections: string[] = [];
+    const views: RunView[] = [];
+    const workJob: JobSpec = { stageId: "review", kind: "agent", purpose: "work", instruction: "Fix what the e2e check reports", writeScope: ["GREETING.txt"] };
+    const broadened: JobSpec = {
+      stageId: "review",
+      kind: "command",
+      purpose: "check",
+      readOnly: true,
+      instruction: "Run the whole e2e suite",
+      input: { commands: [{ id: "wide", argv: ["make"] }] },
+    };
+    const note = (input: SupervisorInput) => {
+      views.push(input.view);
+      if (input.rejection !== undefined) rejections.push(input.rejection.reason);
+    };
+    const report = await controller.run({
+      taskPath: env.taskPath,
+      plugin: graph(failsThenSupervises).plugin,
+      validators,
+      runner: ran.runner,
+      stateRoot: env.stateRoot,
+      runId: "verbatim",
+      supervisor: createScriptedSupervisor({
+        decisions: [
+          // Re-composing the graph's check at a wider scope is refused in-turn; the editing job that follows is admitted.
+          (input): SupervisorProposal => (note(input), { reason: "lint everything", action: { type: "dispatch", job: broadened } }),
+          (input): SupervisorProposal => (note(input), { reason: "edit the greeting", action: { type: "dispatch", job: workJob } }),
+          (input): SupervisorProposal => (note(input), rerun("independent-review")),
+          (input): SupervisorProposal => (note(input), stop({ reason: "complete", blocker: "none" }, "the rerun passed")),
+        ],
+      }),
+    });
+    // The edit made the write stage's receipt stale, so the run ends at the supervisor's stop, not at success.
+    expect(report.stopReason).toBe("complete");
+    expect(rejections).toHaveLength(1);
+    expect(rejections[0]).toMatch(/graph check recomposed.*"Final e2e check".*validate \{"rerun": \{"requirementId": "independent-review"\}\}.*job\.justification/);
+    // The case file names the graph's job per requirement, verbatim.
+    expect(views[0]!.recheckJobs).toEqual([
+      expect.objectContaining({ requirementId: "independent-review", stageId: "review", instruction: "Final e2e check", input: { commands: [{ id: "e2e", argv: ["make", "e2e"] }] } }),
+    ]);
+    // The supervisor's work job carries the graph's own requirement statement and check command after its instruction.
+    const work = ran.jobs[2]!;
+    expect(work.instruction.startsWith("Fix what the e2e check reports")).toBe(true);
+    expect(work.instruction).toContain("Requirement independent-review: An independent read-only reviewer approves");
+    expect(work.instruction).toContain('Graph check "Final e2e check"');
+    expect(work.instruction).toContain('e2e: ["make","e2e"]');
+    // The candidate changed, so the same check ran again and its outcome was judged afresh.
+    const state = await loadRunState(report.stateDir);
+    expect(state.rechecks?.map((r) => r.job)).toEqual(["ok"]);
+    expect(ran.jobs.map((j) => j.stageId)).toEqual(["write", "review", "review", "review"]);
   }, 60_000);
 
   it("is a supervisor action: a graph that proposes it is stopped as a plugin defect", async () => {
