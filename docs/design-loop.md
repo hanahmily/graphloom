@@ -171,7 +171,7 @@ sink: hub                       # first release: hub only
 limits:
   maxStartsPerTick: 1
   maxLiveRuns: 2
-  maxStartsPerDay: 5
+  maxStartsPerDay: 5            # optional: omit it for no daily cap (section 8)
 version: ">=0.17 <0.18"          # optional guard on the bundle (parsed, not checked yet; section 11)
 task:                           # how a tick builds a submission's task
   request: "Fix {key} ({args})"  # 1 to 2000 characters; one line; {key} and {args} only
@@ -703,7 +703,7 @@ pull requests, only that a run of the loop ended with an outcome label the defin
 - **Bounded.** One ended run asks at most once (the scheduler remembers the keys it already
   answered until a tick records them), and a tick is at least `after` apart, so extra ticks
   come no oftener than runs end and never faster than once per `after`. A tick that ends no run
-  with a named outcome asks for nothing. A dry-run loop records no outcomes, so it never reticks. The loop's own limits (`maxStartsPerTick`, `maxLiveRuns`, `maxStartsPerDay`), the
+  with a named outcome asks for nothing. A dry-run loop records no outcomes, so it never reticks. The loop's own limits (`maxStartsPerTick`, `maxLiveRuns`, `maxStartsPerDay` when declared), the
   hold and the subject lock apply to the extra tick as to any other; a deferral (`deferred until`)
   still holds it back.
 - **Changing it** with `loop add --replace` keeps an enabled loop enabled, like `every`.
@@ -764,8 +764,16 @@ Reuse the hub's semantics: the same key and task returns the same submission.
   rule), supplied by the loop definition's `task.grants` (a task plan cannot set
   grants).
 - A new loop starts **disabled**; `loop enable --dry-run` records decisions only, and a plain `loop enable` makes it live (its ticks submit runs).
-- Hard caps: `maxStartsPerTick`, `maxLiveRuns`, `maxStartsPerDay`; also a global
-  kill switch (`loop disable --all`: it does not interrupt a tick in flight).
+- Hard caps: `maxStartsPerTick` and `maxLiveRuns` (required), and `maxStartsPerDay` (**optional**); also a global
+  kill switch (`loop disable --all`: it does not interrupt a tick in flight). A loop that omits `maxStartsPerDay` has no daily
+  cap and `loop status` shows only `starts today: n`; a loop that declares it behaves as before. The daily cap protects an
+  unattended loop that picks its own work (issue-fix, pr-maintain, the housekeeping loop) from burning through everything it
+  matches in a day. The review loops (`pr-review`, `pr-intake-review`) omit it: a maintainer's label triggers each review, so the
+  cap only delayed work somebody asked for (#1576 and #1598 waited about ten hours each behind `maxStartsPerDay: 4`), while
+  `maxStartsPerTick: 1` and `maxLiveRuns: 1` already bound how fast they run. A cap that does skip is not quiet: when the latest live
+  tick of today skipped subjects for `maxStartsPerDay reached`, `loop status` prints `DAILY CAP: N subject(s) skipped …`, `hub doctor`
+  warns `daily cap` with the count, and the skips are in `loop decisions`; the subjects start after 00:00 UTC, or when the cap is raised
+  or removed (`loop add <file> --replace`).
 - The loop never answers a run's approvals, resumes, or raises budgets. Stopped
   runs stay the supervisor's and operator's concern; a run that is still live
   counts as live, and the first that becomes blocked or ends badly stops the line

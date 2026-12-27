@@ -44,6 +44,16 @@ describe("decide", () => {
     expect(next.map((d) => d.action)).toEqual(["skip", "start"]);
   });
 
+  it("an absent maxStartsPerDay never limits; a declared one still does", () => {
+    const withoutCap = parseLoopDefinition({ name: "L", every: "1m", graph: "g", profile: "p", sink: "hub", limits: { maxStartsPerTick: 100, maxLiveRuns: 100 } });
+    expect(withoutCap.limits.maxStartsPerDay).toBeUndefined();
+    const many = Array.from({ length: 30 }, (_, i) => ({ key: `s${i}`, taskArgs: [] }));
+    expect(decide({ ...input(), loop: withoutCap, candidates: many, startsToday: 1_000_000 }).every((d) => d.action === "start")).toBe(true);
+    const capped = decide(input({ limits: { maxStartsPerDay: 3 }, candidates: many.slice(0, 5), startsToday: 1 }));
+    expect(capped.map((d) => d.action)).toEqual(["start", "start", "skip", "skip", "skip"]);
+    expect((capped[2] as { reason: string }).reason).toBe("maxStartsPerDay reached");
+  });
+
   it("accepts a plain record for known keys", () => {
     const [d] = decide(input({ knownKeys: { "loop:L:a:0": { state: "failed", generation: 0 } } }));
     expect(d!.action).toBe("skip");

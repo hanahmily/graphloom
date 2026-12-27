@@ -12,7 +12,9 @@ const json = (file: string): Record<string, unknown> => JSON.parse(readFileSync(
 describe("the shipped pr-review loop", () => {
   it("is the documented definition, over the shipped profile, and the plugin publishes loops/", () => {
     const definition = json("loops/banyandb-pr-review.json");
-    expect(definition).toMatchObject({ name: "banyandb-pr-review", graph: "pr-review", profile: "banyandb", sink: "hub", limits: { maxStartsPerTick: 1, maxLiveRuns: 1, maxStartsPerDay: 4 }, task: { request: "Review on {args}." } });
+    expect(definition).toMatchObject({ name: "banyandb-pr-review", graph: "pr-review", profile: "banyandb", sink: "hub", limits: { maxStartsPerTick: 1, maxLiveRuns: 1 }, hold: "subject", task: { request: "Review on {args}." } });
+    // No daily cap: a maintainer's label triggers each review (docs/design-loop.md section 8).
+    expect((definition.limits as Record<string, unknown>).maxStartsPerDay).toBeUndefined();
     expect((json("package.json") as { files: string[] }).files).toContain("loops");
   });
 
