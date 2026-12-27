@@ -508,7 +508,7 @@ describe("loop.maxAwaitingReview: the review backlog holds the loop", () => {
         if (r.executor === "graphloom.github/list-pulls") {
           expect(r.input).toMatchObject({ owner: "apache", repo: "skywalking-banyandb", state: "open" });
           if (opts.failPulls) return { id: r.id, ok: false, error: "boom" };
-          const items = pulls.map((p) => ({ number: p.number, state: p.state ?? "open", merged: p.merged ?? false, draft: p.draft ?? false, author: p.author, ...(p.closes === null ? {} : { closes: p.closes ?? [] }) }));
+          const items = pulls.map((p) => ({ number: p.number, state: p.state === undefined ? "open" : p.state, merged: p.merged ?? false, draft: p.draft ?? false, author: p.author, ...(p.closes === null ? {} : { closes: p.closes ?? [] }) }));
           return { id: r.id, ok: true, output: { github: { items, page: { complete: opts.incomplete !== true } } } };
         }
         const perPage = r.input.perPage as number;
