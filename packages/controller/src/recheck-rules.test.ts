@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { JobSpec } from "@graphloom/sdk";
-import { commandBroadens, jobKeyOf, recheckJobsView, recheckTarget, composedCheckRefusal, outcomeKeyOf, recheckBasis, recheckEpoch, repeatedRecheckRefusal } from "./recheck.js";
+import { commandBroadens, jobKeyOf, recheckJobsView, recheckTarget, composedCheckRefusal, recheckBasis, recheckEpoch, repeatedRecheckRefusal } from "./recheck.js";
 import type { DurableRunState, RecheckRecord } from "./state.js";
 
 const commandJob = (argv: string[], over: Partial<JobSpec> = {}): JobSpec => ({
@@ -44,6 +44,7 @@ describe("commandBroadens", () => {
     expect(commandBroadens(["go", "test", "./..."], ["go", "test", "./api/..."])).toBe(true);
     expect(commandBroadens(["go", "test", "./api/..."], ["go", "test", "./api/data"])).toBe(true);
     expect(commandBroadens(["go", "test", "./other/..."], ["go", "test", "./api/data"])).toBe(false);
+    expect(commandBroadens(["go", "test", "-v", "./..."], ["go", "test", "./api/..."])).toBe(true);
     expect(commandBroadens(["sh", "-c", "other script"], ["sh", "-c", "the graph's script"])).toBe(false);
   });
 });
@@ -85,7 +86,6 @@ describe("repeatedRecheckRefusal", () => {
       validation,
       basis: recheckBasis(state),
       epoch: recheckEpoch(state),
-      outcomeKey: outcomeKeyOf(validation),
     };
   };
 
@@ -107,16 +107,14 @@ describe("repeatedRecheckRefusal", () => {
     expect(repeatedRecheckRefusal({ ...base, rechecks: [accepted] }, "lint-clean")).toBeUndefined();
   });
 
-  it("refuses after three identical outcomes across candidate edits, until the plugin or generation moves", () => {
+  it("never refuses a changed candidate, however often the outcome repeated, and a host change lifts the refusal", () => {
     const at = (digest: string) => ({ ...stateWith(), candidateDigest: digest });
     const rechecks = ["d1", "d2", "d3"].map((d) => failed(at(d)));
-    const now = { ...at("d4"), rechecks };
-    expect(repeatedRecheckRefusal(now, "lint-clean")).toMatch(/last 3 rechecks of lint-clean all returned failed: lint reported 2 issues, across candidate changes/);
-    expect(repeatedRecheckRefusal({ ...now, generation: 2 }, "lint-clean")).toBeUndefined();
-    expect(repeatedRecheckRefusal({ ...now, activeVersion: "g@2" }, "lint-clean")).toBeUndefined();
-    // A changed outcome in the window is progress.
-    const changed = [failed(at("d1")), failed(at("d2"), "lint reported 1 issue"), failed(at("d3"))];
-    expect(repeatedRecheckRefusal({ ...at("d4"), rechecks: changed }, "lint-clean")).toBeUndefined();
+    expect(repeatedRecheckRefusal({ ...at("d4"), rechecks }, "lint-clean")).toBeUndefined();
+    const same = { ...at("d3"), rechecks };
+    expect(repeatedRecheckRefusal(same, "lint-clean")).toMatch(/already ran on this candidate/);
+    expect(repeatedRecheckRefusal({ ...same, hostChanges: [{}] } as unknown as DurableRunState, "lint-clean")).toBeUndefined();
+    expect(repeatedRecheckRefusal({ ...same, activeVersion: "g@2" }, "lint-clean")).toBeUndefined();
   });
 });
 
@@ -142,7 +140,7 @@ describe("choosing which recorded check job to run again", () => {
     const base = stateWith();
     const [lint, tests] = base.checkJobs!.map((r) => jobKeyOf(r.job));
     const validation = { accepted: false, reason: "not accepted", requirements: [{ requirementId: "lint-clean", status: "failed", reason: "bad" }] };
-    const record = { requirementId: "lint-clean", stageId: "fix", by: "supervisor", sourceOperationId: "op-1", at: "t", settledAt: "t", job: "ok", evidenceRefs: [], validation, jobKey: lint, basis: recheckBasis(base), epoch: recheckEpoch(base), outcomeKey: outcomeKeyOf(validation) } as RecheckRecord;
+    const record = { requirementId: "lint-clean", stageId: "fix", by: "supervisor", sourceOperationId: "op-1", at: "t", settledAt: "t", job: "ok", evidenceRefs: [], validation, jobKey: lint, basis: recheckBasis(base), epoch: recheckEpoch(base) } as RecheckRecord;
     const ran = { ...base, rechecks: [record] };
     expect(repeatedRecheckRefusal(ran, "lint-clean", lint)).toMatch(/already ran on this candidate/);
     expect(repeatedRecheckRefusal(ran, "lint-clean", tests)).toBeUndefined();

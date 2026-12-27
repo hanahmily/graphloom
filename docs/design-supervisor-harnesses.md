@@ -313,8 +313,8 @@ job verbatim (its `operationId` and the stage's `otherJobs` choose among them) a
 the requirement's latest recheck outcome; a command `dispatch` that duplicates or
 broadens one of those commands is refused (`graph check recomposed`) unless the
 job's optional `justification` says what the graph's command does not cover, and a
-rerun that cannot change the outcome (the same job on the same candidate, or a
-fourth identical outcome across edits) is refused with the reason. All three
+rerun that cannot change the outcome (the same job on the same candidate, plugin,
+generation and host) is refused with the reason. All three
 harnesses see the same text and the same refusals: the check is the controller's
 admission, not a tool of one harness.
 

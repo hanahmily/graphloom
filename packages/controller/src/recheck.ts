@@ -120,29 +120,21 @@ export function recheckRefusal(state: DurableRunState, requirementId: string, by
 
 /** Most characters of one string of a job's input shown verbatim in the supervisor's view and context. */
 export const MAX_RECHECK_INPUT_STRING = 600;
-/** Identical outcomes in a row, across candidate changes, after which another recheck is refused until the epoch moves. */
-export const MAX_IDENTICAL_RECHECK_OUTCOMES = 3;
 
 /**
  * Everything but the candidate that a check's outcome can depend on and that
  * changes only by a decision: the active plugin version and bundle bytes, the
  * run's generation (a resume starts one, where an operator may have fixed the
  * environment or updated executors, toolchains or the plugin), the host build,
- * and the environment re-pins.
+ * the environment re-pins and the supervisor's host changes (`hostRepair`).
  */
 export function recheckEpoch(state: DurableRunState): string {
-  return stableHash([state.activeVersion, pluginDigest(state), state.generation, state.hostBuild ?? null, state.environmentRepins?.length ?? 0]);
+  return stableHash([state.activeVersion, pluginDigest(state), state.generation, state.hostBuild ?? null, state.environmentRepins?.length ?? 0, state.hostChanges?.length ?? 0]);
 }
 
 /** What a recheck could produce again: the candidate and the epoch. */
 export function recheckBasis(state: DurableRunState): string {
   return stableHash([state.candidateDigest ?? null, recheckEpoch(state)]);
-}
-
-/** A digest of a recheck's outcome: its requirements' ids, statuses and reasons, or the stage's acceptance and reason. */
-export function outcomeKeyOf(validation: NonNullable<RecheckRecord["validation"]>): string {
-  const rows = (validation.requirements ?? []).map((r) => [r.requirementId, r.status, r.reason]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-  return stableHash(rows.length > 0 ? rows : [validation.accepted, validation.reason]);
 }
 
 /** The requirement's line of a recheck's validation, or the stage's reason. */
@@ -159,13 +151,10 @@ function outcomeOf(record: RecheckRecord, requirementId: string): { status: stri
  *
  * - P was not accepted and ran on the same basis (candidate and epoch): running
  *   the same job on the same candidate again repeats P's outcome.
- * - The newest MAX_IDENTICAL_RECHECK_OUTCOMES records all have the same outcome
- *   and the epoch has not moved since P: candidate edits alone have not changed
- *   it, so the check does not read what was edited.
- *
- * What lifts it: a new candidate (first rule), a plugin or validator repair,
- * an operator resume (new generation), or an environment re-pin. The operator's
- * `resume --recheck` is never refused by this.
+ * A candidate that changed is never refused: whether the edit fixed the cause is
+ * what the recheck tells. What lifts the rule: a new candidate, a plugin or
+ * validator repair, an operator resume (new generation), an environment re-pin or
+ * a host change. The operator's `resume --recheck` is never refused by this.
  */
 export function repeatedRecheckRefusal(state: DurableRunState, requirementId: string, jobKey?: string): string | undefined {
   const ran = (state.rechecks ?? []).filter(
@@ -177,14 +166,6 @@ export function repeatedRecheckRefusal(state: DurableRunState, requirementId: st
   const lifts = "what could change it: edit the candidate (dispatch work for the cause), repair the plugin or validator (qualify_repair), or stop for the operator, whose resume starts a new generation";
   if (latest.basis === recheckBasis(state)) {
     return `a recheck of ${requirementId} already ran on this candidate and returned ${outcome.status}: ${outcome.reason}; running ${latest.sourceOperationId} again cannot change that. ${lifts}`;
-  }
-  const lastN = ran.slice(-MAX_IDENTICAL_RECHECK_OUTCOMES);
-  if (
-    lastN.length === MAX_IDENTICAL_RECHECK_OUTCOMES &&
-    lastN.every((r) => r.outcomeKey === latest.outcomeKey) &&
-    latest.epoch === recheckEpoch(state)
-  ) {
-    return `the last ${MAX_IDENTICAL_RECHECK_OUTCOMES} rechecks of ${requirementId} all returned ${outcome.status}: ${outcome.reason}, across candidate changes, so the edits did not touch what the check reads. ${lifts}`;
   }
   return undefined;
 }
@@ -268,7 +249,8 @@ function tokenCovers(token: string, other: string): boolean {
  */
 export function commandBroadens(wide: string[], recorded: string[]): boolean {
   if (wide.length === 0 || wide[0] !== recorded[0]) return false;
-  return wide.slice(1).every((t) => recorded.slice(1).some((r) => tokenCovers(t, r)));
+  // An extra flag (`-v`, `--race`) neither narrows nor makes it another command.
+  return wide.slice(1).every((t) => (t.startsWith("-") && t.length > 1 && !recorded.includes(t) ? true : recorded.slice(1).some((r) => tokenCovers(t, r))));
 }
 
 /**
@@ -391,7 +373,7 @@ export function describeRecheck(record: RecheckRecord): string {
 export function recordRecheck(state: DurableRunState, raw: RecheckRecord, detail?: string): DurableRunState {
   const record: RecheckRecord =
     raw.validation !== undefined
-      ? { ...raw, basis: recheckBasis(state), epoch: recheckEpoch(state), outcomeKey: outcomeKeyOf(raw.validation) }
+      ? { ...raw, basis: recheckBasis(state), epoch: recheckEpoch(state) }
       : raw;
   const line = describeRecheck(record);
   const withRecord: DurableRunState = { ...state, rechecks: [...(state.rechecks ?? []), record].slice(-MAX_RECHECK_RECORDS) };

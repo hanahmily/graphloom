@@ -179,10 +179,8 @@ export interface RecheckRecord extends RecheckRequest {
   validation?: { accepted: boolean; reason: string; requirements?: Array<{ requirementId: string; status: string; reason: string }> };
   /** What could change the outcome when it ran: the candidate plus everything else the check reads (see `recheckEpoch`). */
   basis?: string;
-  /** The part of `basis` other than the candidate: plugin version and bytes, generation, host build, environment re-pins. */
+  /** The part of `basis` other than the candidate: plugin version and bytes, generation, host build, environment re-pins, host changes. */
   epoch?: string;
-  /** A digest of the outcome (requirement ids, statuses, reasons) for comparing rechecks; set with `validation`. */
-  outcomeKey?: string;
 }
 
 /** Most recheck records a run keeps. */

@@ -1202,35 +1202,34 @@ again instead:
   does not see it; the repeat rule below does. A recheck whose dispatch a stop or
   crash cut off (or a managed yield held before it ran) is queued again when its
   pending dispatch is reconciled, so the resume still runs it first.
-- **Repeated rechecks.** Each recheck that ran and validated records its *basis*
-  (the candidate digest plus the *epoch*: the active plugin version and bundle
-  digest, the run's generation, the host build and the environment re-pins) and an
-  *outcome key* (a digest of the validation's requirement ids, statuses and reasons;
-  the stage's acceptance and reason when it lists none). A supervisor's recheck of a
-  requirement's check job is refused, with the reason, when the newest recheck of
-  that requirement and job (a) was not accepted and ran on the same basis, since the
-  same job on the same candidate repeats it, or (b) is one of the last three
-  rechecks of that requirement, all with the same outcome key although the candidate
-  changed, and the epoch has not moved since: the edits did not touch what the check
-  reads. The refusal quotes the outcome's reason and what could change it: edit the
-  candidate (work for the cause), a plugin or validator repair (`qualify_repair`), or
-  stopping for the operator, whose resume starts a new generation (rule (a) is also
-  lifted by a candidate change, rule (b) only by an epoch change). Rechecks of
-  different jobs are judged apart, a failed job (no validation) is not a verdict, and
-  the operator's `--recheck` is never refused by this. Counting an identical outcome
-  as no progress would not stop it before the job ran, which is what costs.
+- **Repeated rechecks.** Each recheck that ran and validated records its *basis*:
+  the candidate digest plus the *epoch* (the active plugin version and bundle
+  digest, the run's generation, the host build, the environment re-pins and the
+  supervisor's host changes). A supervisor's recheck of a requirement's check job
+  is refused, with the reason, when the newest recheck of that requirement and job
+  was not accepted and ran on the same basis: the same job on the same candidate
+  and epoch repeats its outcome. The refusal quotes that outcome's reason and what
+  could change it: edit the candidate (work for the cause), a plugin or validator
+  repair (`qualify_repair`), or stopping for the operator, whose resume starts a
+  new generation. A candidate that changed is never refused, however often the
+  outcome repeated before (whether the edit fixed the cause is what the recheck
+  tells). Rechecks of different jobs are judged apart, a failed job (no
+  validation) is not a verdict, and the operator's `--recheck` is never refused by
+  this. A refusal costs nothing, where counting the repeat as no progress would
+  only stop it after the job ran.
 - **Verbatim checks.** A supervisor needs a graph's check again by rerunning the
   graph's own job, never by composing a command. The controller refuses
   (`graph check recomposed`) a supervisor `dispatch` of a command job on the
   built-in command executor when one of its commands runs the same program as a
   command of a check job recorded for its stage and every other argument is
   either one of that command's arguments or a path at or above one of its paths
-  (`make lint` against `make -C api lint`; `go test ./...` against `go test
-  ./api/...`; the same command again). The refusal names the graph's job and the
+  (`make lint` against `make -C api lint`; `go test -v ./...` against `go test
+  ./api/...`; the same command again; flags are ignored). The refusal names the graph's job and the
   `rerun` that runs it. `job.justification` (at most 1,000 characters; ignored
   elsewhere) says what the graph's command does not cover and admits the job.
   Diagnostic jobs, agent jobs and other executors are not matched, so editing
-  work stays free; and the check runs in the supervisor's own turn too, as the
+  work stays free, and a command wrapped in its own `sh -c` script is another
+  command (an argv heuristic, not a proof: the prompt steers the rest); and the check runs in the supervisor's own turn too, as the
   tools run the same admission. A supervisor's agent job (not a retry) also gets,
   appended to its instruction, the graph's own words for its stage: each
   requirement's statement with its latest recheck outcome, and the recorded check

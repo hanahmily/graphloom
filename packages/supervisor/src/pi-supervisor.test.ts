@@ -488,7 +488,7 @@ describe("buildRecoveryPrompt", () => {
     expect(prompt).toContain("recheckJobs lists, per requirement, that job's instruction and input exactly as the graph recorded it");
     expect(prompt).toContain("graph check recomposed");
     expect(prompt).toContain("job.justification");
-    expect(prompt).toContain("a second recheck on a candidate the first one already judged");
+    expect(prompt).toContain("a second recheck of the same job on a candidate (and plugin, generation and host) the first one already judged");
     // With nothing to rerun, none of it is said.
     expect(buildRecoveryPrompt(sampleInput())).not.toContain("recheckJobs");
   });
