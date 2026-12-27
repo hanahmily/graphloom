@@ -14,6 +14,7 @@ import { access, chmod, mkdir, open, rename, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { CLAUDE_BIN_ENV, CODEX_BIN_ENV } from "@graphloom/executor-coding-agent";
+import { LAUNCHES_SLICE } from "@graphloom/hub";
 import type { HubEnvironmentSummary, HubEnvironmentTool, HubEnvironmentVariable } from "@graphloom/sdk";
 import type { DoctorReport } from "./doctor.js";
 import type { HubServiceConfig } from "./hub-config.js";
@@ -273,6 +274,12 @@ export function tokensDropIn(tokenEnvFile: string, at?: Date): string {
 export function dropInPath(name: "environment.conf" | "tokens.conf" | "10-limits.conf", env: NodeJS.ProcessEnv = process.env): string {
   const config = env.XDG_CONFIG_HOME || path.join(env.HOME ?? os.homedir(), ".config");
   return path.join(config, "systemd", "user", "graphloom-hub.service.d", name);
+}
+
+/** Where the launches slice's limits go: a drop-in of the slice every launch unit runs in (docs/design-run-hub.md §6.2). */
+export function launchesDropInPath(env: NodeJS.ProcessEnv = process.env): string {
+  const config = env.XDG_CONFIG_HOME || path.join(env.HOME ?? os.homedir(), ".config");
+  return path.join(config, "systemd", "user", `${LAUNCHES_SLICE}.d`, "10-limits.conf");
 }
 
 /** Writes `file` owner-only (0600) through a temporary sibling renamed into place. */

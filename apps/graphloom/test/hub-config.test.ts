@@ -60,7 +60,9 @@ describe("hub configuration", () => {
     expect(await loadHubConfig((await config({ cgroupRoot: "delegated", launchMemoryHigh: 3 * GiB, launchMemoryMax: "3.5G", serviceMemoryHigh: "10G", serviceMemoryMax: "max" })).file))
       .toMatchObject({ launchMemoryHigh: 3 * GiB, launchMemoryMax: 3.5 * GiB, serviceMemoryHigh: 10 * GiB, serviceMemoryMax: null });
     expect(await loadHubConfig((await config({ cgroupRoot: "delegated", launchMemoryMax: "max" })).file)).toMatchObject({ launchMemoryHigh: null, launchMemoryMax: null });
-    for (const value of [{ launchMemoryHigh: "8G", launchMemoryMax: "6G" }, { launchMemoryMax: "lots" }, { launchMemoryMax: "1M" }, { serviceMemoryHigh: "9G", serviceMemoryMax: "8G" }]) {
+    expect(await loadHubConfig((await config({ cgroupRoot: "delegated", launchesMemoryHigh: "6G", launchesMemoryMax: "8G" })).file)).toMatchObject({ launchesMemoryHigh: 6 * GiB, launchesMemoryMax: 8 * GiB });
+    expect(await loadHubConfig((await config({ cgroupRoot: "delegated" })).file)).not.toHaveProperty("launchesMemoryMax");
+    for (const value of [{ launchesMemoryHigh: "9G", launchesMemoryMax: "8G" }, { launchMemoryHigh: "8G", launchMemoryMax: "6G" }, { launchMemoryMax: "lots" }, { launchMemoryMax: "1M" }, { serviceMemoryHigh: "9G", serviceMemoryMax: "8G" }]) {
       await expect(loadHubConfig((await config({ cgroupRoot: "delegated", ...value })).file)).rejects.toThrow(/Memory/);
     }
   });

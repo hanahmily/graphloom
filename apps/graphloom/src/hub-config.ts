@@ -32,6 +32,13 @@ export interface HubServiceConfig extends HubConfig {
   serviceMemoryHigh?: number | null;
   serviceMemoryMax?: number | null;
   /**
+   * MemoryHigh / MemoryMax of the slice every launch unit runs in (docs/design-run-hub.md §6.2, §9.1): the launches' aggregate
+   * bound, which the service's own limits do not give (launches are units beside the service, not in it). Absent: the first
+   * hub start writes them from the service's limits (or the derived ones); null is `infinity`.
+   */
+  launchesMemoryHigh?: number | null;
+  launchesMemoryMax?: number | null;
+  /**
    * `memory.max` in bytes of each loop evaluator child's own cgroup (docs/design-loop.md section 14.9); null is `max`, no
    * limit. Absent: DEFAULT_LOOP_EVALUATOR_MEMORY (512 MiB).
    */
@@ -57,7 +64,7 @@ export async function loadHubConfig(file?: string, env: NodeJS.ProcessEnv = proc
   try { raw = JSON.parse(await readFile(source, "utf8")); }
   catch (error) { if (file !== undefined || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   const value = object(raw, "hub configuration");
-  const allowed = new Set(["maxConcurrentRuns", "retry", "pollIntervalMs", "shutdownGraceMs", "directory", "socket", "cgroupRoot", "runnerConfig", "supervisorConfig", "launchMemoryHigh", "launchMemoryMax", "serviceMemoryHigh", "serviceMemoryMax", "loopEvaluatorMemory", "loopEvaluators", "watchdog", "minFreeDiskGiB", "diskGateExemptLoops"]);
+  const allowed = new Set(["maxConcurrentRuns", "retry", "pollIntervalMs", "shutdownGraceMs", "directory", "socket", "cgroupRoot", "runnerConfig", "supervisorConfig", "launchMemoryHigh", "launchMemoryMax", "serviceMemoryHigh", "serviceMemoryMax", "launchesMemoryHigh", "launchesMemoryMax", "loopEvaluatorMemory", "loopEvaluators", "watchdog", "minFreeDiskGiB", "diskGateExemptLoops"]);
   for (const key of Object.keys(value)) if (!allowed.has(key)) throw new Error(`unknown hub configuration field: ${key}`);
   const retry = object(value.retry ?? {}, "hub retry policy");
   for (const key of Object.keys(retry)) if (!["automatic", "maxAutomaticResumes", "maxElapsedMs", "baseDelayMs", "maxDelayMs"].includes(key)) throw new Error(`unknown hub retry field: ${key}`);
@@ -100,12 +107,15 @@ export async function loadHubConfig(file?: string, env: NodeJS.ProcessEnv = proc
     launchMemoryHigh: value.launchMemoryHigh !== undefined ? parseMemorySize(value.launchMemoryHigh, "launchMemoryHigh") : launchMemoryMax === null ? null : Math.floor(launchMemoryMax * 2 / 3),
     ...(value.serviceMemoryHigh !== undefined ? { serviceMemoryHigh: parseMemorySize(value.serviceMemoryHigh, "serviceMemoryHigh") } : {}),
     ...(value.serviceMemoryMax !== undefined ? { serviceMemoryMax: parseMemorySize(value.serviceMemoryMax, "serviceMemoryMax") } : {}),
+    ...(value.launchesMemoryHigh !== undefined ? { launchesMemoryHigh: parseMemorySize(value.launchesMemoryHigh, "launchesMemoryHigh") } : {}),
+    ...(value.launchesMemoryMax !== undefined ? { launchesMemoryMax: parseMemorySize(value.launchesMemoryMax, "launchesMemoryMax") } : {}),
     loopEvaluatorMemory: value.loopEvaluatorMemory === undefined ? DEFAULT_LOOP_EVALUATOR_MEMORY : parseMemorySize(value.loopEvaluatorMemory, "loopEvaluatorMemory"),
     loopEvaluators: integer(value.loopEvaluators ?? DEFAULT_LOOP_EVALUATORS, "loopEvaluators", 1, 8),
   };
   // A launchMemoryHigh above launchMemoryMax never throttles: the kernel kills first.
   if (config.launchMemoryHigh != null && config.launchMemoryMax != null && config.launchMemoryHigh > config.launchMemoryMax) throw new Error("launchMemoryHigh must not exceed launchMemoryMax");
   if (config.serviceMemoryHigh != null && config.serviceMemoryMax != null && config.serviceMemoryHigh > config.serviceMemoryMax) throw new Error("serviceMemoryHigh must not exceed serviceMemoryMax");
+  if (config.launchesMemoryHigh != null && config.launchesMemoryMax != null && config.launchesMemoryHigh > config.launchesMemoryMax) throw new Error("launchesMemoryHigh must not exceed launchesMemoryMax");
   if (config.retry.maxDelayMs < config.retry.baseDelayMs) throw new Error("maxDelayMs must be at least baseDelayMs");
   if (Buffer.byteLength(config.socket) > 100) throw new Error("hub socket path exceeds 100 bytes; choose a shorter socket path");
   return config;

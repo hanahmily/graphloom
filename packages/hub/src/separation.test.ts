@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { installFakeSystemd, type FakeSystemd } from "./fake-systemd.js";
 import { openHub, type Hub } from "./hub.js";
 import { createLinuxHubDriver } from "./linux.js";
+import { LAUNCHES_SLICE, showSlice } from "./unit.js";
 import type { HubDriver, HubSubmitRequest } from "./types.js";
 
 /** The hub and its launches, end to end on the fake systemd: restarting, stopping or crashing the hub never stops a run. */
@@ -75,6 +76,10 @@ describe("runs outlive the hub", () => {
     const launchId = first.inspect(submission.id).launch!.id;
     await first.close({ detach: true });
     expect(await f.fake.unitNames()).toHaveLength(1);
+    // The launch is in the launches slice, a unit of its own: the hub's stop leaves the slice and the launch in it.
+    expect((await f.fake.unit((await f.fake.unitNames())[0]!))!.slice).toBe(LAUNCHES_SLICE);
+    expect(await showSlice()).toMatchObject({ active: true, controlGroup: `/${LAUNCHES_SLICE}` });
+    expect((await f.fake.calls()).filter((call) => /\bstop\b.*graphloom-launches/.test(call))).toEqual([]);
     expect(JSON.parse(await readFile(path.join(f.directory, "shutdown.json"), "utf8"))).toHaveProperty("reason");
     const second = await f.open();
     const after = second.inspect(submission.id);

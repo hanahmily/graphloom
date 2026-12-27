@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HubLaunch, HubSubmission } from "@graphloom/sdk";
 import { createLinuxHubDriver } from "./linux.js";
 import { installFakeSystemd, type FakeSystemd } from "./fake-systemd.js";
-import { newLaunchUnit } from "./unit.js";
+import { LAUNCHES_SLICE, listLaunchUnits, newLaunchUnit, showSlice } from "./unit.js";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { HubDriver } from "./types.js";
@@ -145,6 +145,19 @@ describe("launch units (docs/design-hub-run-separation.md)", () => {
     expect(JSON.parse((await readFile(`${f.marker}.grants`, "utf8")).trim())).toMatchObject({ protocolVersion: 2, type: "grant", launchId: f.launch.id });
     expect((await driver.inspect(f.launch, f.submission)).execution).toBe("live");
     expect((await stat(f.launch.unit!.socket)).mode & 0o777).toBe(0o600);
+  });
+
+  it("runs each launch unit in the launches slice, whose limits bound them together, and still finds it by its unit name", async () => {
+    const f = await unitFixture({ high: 2 * 1024 ** 3, max: 3 * 1024 ** 3 });
+    await f.fake.setSliceLimits(LAUNCHES_SLICE, { MemoryHigh: "6442450944", MemoryMax: "8589934592" });
+    await started(f, f.make());
+    const record = await f.fake.unit(f.launch.unit!.name);
+    expect(record!.slice).toBe(LAUNCHES_SLICE);
+    expect(record!.cgroup).toBe(`/${LAUNCHES_SLICE}/${f.launch.unit!.name}.service`);
+    expect((await f.fake.calls()).find((call) => call.startsWith("systemd-run"))).toContain(`--slice=${LAUNCHES_SLICE}`);
+    expect(await showSlice()).toEqual({ loaded: true, active: true, memoryHigh: 6 * 1024 ** 3, memoryMax: 8 * 1024 ** 3, controlGroup: `/${LAUNCHES_SLICE}` });
+    // The units keep their names, so the start-up reconcile (list-units by the hub's prefix) finds them in the slice.
+    expect(await listLaunchUnits(f.hubId)).toEqual([f.launch.unit!.name]);
   });
 
   it("a new driver re-attaches to a running launch: same launch, one grant, and a stop reaches it", async () => {

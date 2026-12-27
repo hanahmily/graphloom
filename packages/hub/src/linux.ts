@@ -11,7 +11,7 @@ import type { HubLaunch, HubProcessIdentity, HubSubmission } from "@graphloom/sd
 import { HubContainmentUnavailable, type HubContainedResult, type HubContainedSpec, type HubDriver, type HubExecutionObservation, type HubPrepared } from "./types.js";
 import { formatBytes, parseMemoryEvents, readLaunchMemory, readLaunchPressure, validLaunchMemory, type HubLaunchMemory, type HubMemoryLimits } from "./memory.js";
 import { connectLaunch, CONTROL_PROTOCOL, type LaunchChannel, type LaunchControlMessage } from "./control.js";
-import { killUnit, listLaunchUnits, probeSystemd, showUnit, startUnit, stopUnit } from "./unit.js";
+import { LAUNCHES_SLICE, killUnit, listLaunchUnits, probeSystemd, showUnit, startUnit, stopUnit } from "./unit.js";
 
 export interface HubCommandSpec { executable: string; args: string[]; cwd?: string; env?: NodeJS.ProcessEnv; }
 export interface HubGrantMessage {
@@ -43,6 +43,8 @@ export interface LinuxHubDriverOptions {
    * Absent or both null: no limit.
    */
   memory?: HubMemoryLimits;
+  /** The systemd slice each launch unit runs in (default `graphloom-launches.slice`); its limits bound the launches together (§6.2). */
+  slice?: string;
   /** Where cgroup paths systemd reports are mounted; tests point it at a fixture. */
   cgroupMount?: string;
   /** How long a control connection is awaited (a launch that has just started is still binding its socket). */
@@ -288,7 +290,7 @@ export function createLinuxHubDriver(options: LinuxHubDriverOptions): HubDriver 
         await startUnit({
           unit: unit.name, executable: command.executable, args: command.args, ...(command.cwd !== undefined ? { cwd: command.cwd } : {}),
           env: { ...(command.env ?? process.env), GRAPHLOOM_LAUNCH_ID: launch.id },
-          memoryHigh: limits.high, memoryMax: limits.max, stdout, stderr,
+          memoryHigh: limits.high, memoryMax: limits.max, stdout, stderr, slice: options.slice ?? LAUNCHES_SLICE,
         });
         const state = await showUnit(unit.name);
         if (!state.active || state.invocationId === undefined || state.mainPid === undefined) throw new Error(`unit ${unit.name} did not start (${state.activeState})`);

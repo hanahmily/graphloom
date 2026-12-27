@@ -653,8 +653,13 @@ export interface HubLoopsSummary {
  * §6.2, §9.1). Bytes; `null` is no limit (`max`/`infinity`); absent is unreadable.
  */
 export interface HubMemorySummary {
-  /** The hub service's own cgroup (the delegated `cgroupRoot`): its MemoryHigh/MemoryMax and use. */
+  /** The hub service's own cgroup (the delegated `cgroupRoot`): its MemoryHigh/MemoryMax and use. It holds the hub process, not the launches. */
   service: { cgroup: string; high?: number | null; max?: number | null; current?: number; peak?: number; error?: string };
+  /**
+   * The slice every launch unit runs in (`graphloom-launches.slice`): the aggregate MemoryHigh/MemoryMax of all launches and their
+   * use. Absent when the hub does not read it (no systemd driver); `error` when systemd could not be asked.
+   */
+  slice?: { name: string; cgroup?: string; high?: number | null; max?: number | null; current?: number; peak?: number; error?: string };
   /** What the hub writes on each launch cgroup (hub.json `launchMemoryHigh`/`launchMemoryMax`). */
   launch: { high: number | null; max: number | null };
   maxConcurrentRuns: number;
@@ -665,7 +670,7 @@ export interface HubMemorySummary {
    * submission's latest launch): how close launches come to `launchMemoryMax`.
    */
   recorded?: HubRecordedMemory;
-  /** Unset or infinite limits, and launch limits the service limit cannot hold together. */
+  /** Unset or infinite limits, and launch limits the launches slice's limit cannot hold together. */
   warnings: string[];
 }
 /** The distribution of recorded launch peaks `hub status` reports, for tuning `launchMemoryMax`. */
