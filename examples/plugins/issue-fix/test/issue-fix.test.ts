@@ -5077,7 +5077,7 @@ describe("a requirement the read cut stops the run (0.37.0)", () => {
   });
 });
 
-describe("two-step acceptance of the delivery (0.39.0)", () => {
+describe("two-step acceptance of the delivery (0.40.0)", () => {
   const checkJobs = (jobs: JobSpec[]) => jobs.filter((j) => (j.input as { commands?: Array<{ id: string }> }).commands?.[0]?.id === "delivery-check");
   const readerJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.resultSchema === "issue-acceptance-v1");
   const delivers = (jobs: JobSpec[]) => jobs.filter((j) => (j.input as { commands?: Array<{ id: string }> }).commands?.[0]?.id === COMMAND.deliver);

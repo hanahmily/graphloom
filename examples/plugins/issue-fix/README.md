@@ -207,7 +207,7 @@ about ten minutes; its commands allow 45.
 GRAPHLOOM_GITHUB_LIVE_TOKEN="$(gh auth token)" node ../apps/graphloom/dist/main.js run issue-fix-graphloom-task.yaml
 ```
 
-## Delivery acceptance (0.39.0)
+## Delivery acceptance (0.40.0)
 
 A run no longer ends the moment the deliver command exits 0. It first checks the
 delivery without a model (the branch `fix/<issue>` holds a commit over the
@@ -223,7 +223,7 @@ either step sends the run back to Fix with the reason, silently, within the revi
 reentry cap and the corrections budget; past them the supervisor decides. The
 reader costs one agent invocation per read. The run's outcome is then `delivered`
 with `delivery` `{ branch, commit, bodyArtifact }`, which the run hub's success
-event names. Design: [delivery acceptance](../../../docs/design-issue-fix-graph.md#delivery-acceptance-0390).
+event names. Design: [delivery acceptance](../../../docs/design-issue-fix-graph.md#delivery-acceptance-0400).
 
 ## A maintainer's answer binds the run (0.36.0)
 

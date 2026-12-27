@@ -83,6 +83,8 @@ Version 0.38.1, 2026-12-26, makes [a decision record follow a supervisor's repai
 
 Version 0.39.0, 2026-12-27, adds the [review backlog](#looping-listing-built-in-0190-triage-built-in-0200) rule to the profile's `loop` section: `maxAwaitingReview` starts no new issue while that many delivered pull requests (open, not draft, by `loop.assignee`, closing a tracker issue) await review (executor-github 0.14.0 adds `closes` to `list-pulls`); the graph is unchanged. The manifest's `loop.reads` grows by `graphloom.github/list-pulls`, so a loop over 0.38 needs `loop add --replace`.
 
+Version 0.40.0, 2026-12-27, adds [two-step delivery acceptance](#delivery-acceptance-0400): a mechanical check of the delivered branch (always on) and a read-only agent that judges the delivered change against the issue's own words (`delivery.acceptanceCheck`, default on); either sends what fails back to Fix without interrupting the operator. The run reports its delivery (`branch`, `commit`, the pull request body artifact) as data, which the hub's succeeded event prints ([#522](https://github.com/hanahmily/graphloom/issues/522)).
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -134,7 +136,7 @@ The profile supplies, as data:
 | `harnesses` | Optional `implementer`, `reviewer`, `verifier`; the verifier must differ from the reviewer | Claude Code, Codex, Claude Code | same |
 | `supervisor` | Optional supervisor preference: `harnesses` (an order of `pi`, `claude-code`, `codex`), optional `models` hints per harness, optional `required`. `describe` declares it as `GraphDefinition.supervisor`; the CLI resolves it against the operator's enabled harnesses and pins one at intake ([supervisor harnesses §7](design-supervisor-harnesses.md#7-selection-and-pinning); since 0.16.0). Independent of `harnesses` | `pi`, `claude-code`, `codex` | same |
 | `agent` | Optional `timeoutMs`: the wall clock every coding-agent job asks for instead of the operator's default (one hour), clamped to the operator's `maxTimeoutMs` (default four hours); optional `timeoutContinuations` (default 1, at most 3, 0 off): how many times per implement attempt (each implement dispatch and the continuations chained from it) the controller continues the implementer's own session after a timeout that changed the worktree, before a supervisor episode (since 0.13.0; see [timeout continuation](design-typescript-core.md#job-wall-clock-and-timeout-continuation)) | operator default (`banyandb-ql`: 3 h), 1 continuation | operator default, 1 continuation |
-| `delivery` | Optional (since 0.39.0): `acceptanceCheck`, `true` (the default) or `false`: whether, after the mechanical check of the delivered branch (always on), one read-only agent judges the delivered change against the issue's own words, and sends any item not met back to Fix ([delivery acceptance](#delivery-acceptance-0390); costs one agent invocation per read). `parseProfile` does not know the section; the graph checks it, and `describe` refuses any other key or a non-boolean value | on | on |
+| `delivery` | Optional (since 0.40.0): `acceptanceCheck`, `true` (the default) or `false`: whether, after the mechanical check of the delivered branch (always on), one read-only agent judges the delivered change against the issue's own words, and sends any item not met back to Fix ([delivery acceptance](#delivery-acceptance-0400); costs one agent invocation per read). `parseProfile` does not know the section; the graph checks it, and `describe` refuses any other key or a non-boolean value | on | on |
 | `verification` | Optional (since 0.38.0): `concurrency`, a whole number from 1 to 8, how many verification jobs a round's pending findings are split over ([verifying in parallel](#verifying-findings-in-parallel-0380)); the runner's `maxConcurrentAgentJobs` decides how many run at once | 1 | 1 |
 | `budgets` | Optional run budgets (`agentInvocations`, `jobs`, `decisions`, `corrections`, `waitMs`, `activeMs`, `recoveryReserve`, `probes`), positive integers. `describe` declares them as `defaultBudgets`; intake applies them over the controller's defaults and under the task's own `budgets` ([budgets](budgets.md)) | 6,000 agent calls, 250 jobs, 500 decisions, 100 corrections, 20 h active | 1,800, 250, 350, 30, 10 h |
 | `format` | Optional formatters (since 0.30.0): a list of `{ paths, argv }`, `paths` repository-relative globs (`**` crosses directories; a glob without a slash also matches the base name) and `argv` a command naming `{file}`, which formats that file in place in a prepared checkout. Every matching entry runs, in order. Used on [pinned tests](#formatting-testing-rules-and-pinned-tests-0300); absent, a pin compares exact bytes | none | none |
@@ -2674,11 +2676,11 @@ regression runners (`runners/`) moved there too. issue-fix re-exports them from 
 own modules, unchanged, and [pr-maintain](design-pr-maintain.md) uses the same code to
 rebase an open pull request after delivery.
 
-## Delivery acceptance (0.39.0)
+## Delivery acceptance (0.40.0)
 
 A run used to end `succeeded` the moment the deliver command exited 0. Nothing
 looked at what that command left, and nothing asked whether the change did what
-the issue said. 0.39.0 adds two steps between the two, both inside the existing
+the issue said. 0.40.0 adds two steps between the two, both inside the existing
 nodes: delivery still belongs to the end of Integrate's tail (the deliver command
 is dispatched under Review's stage id, as before), and there is no new node, edge
 or requirement. A failure of either step is a reentry of Fix along the declared
