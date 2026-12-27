@@ -113,6 +113,11 @@ export interface LoopSelection {
    * supply candidates, and issues with no milestone only when no milestone has an open issue. Default off.
    */
   milestones?: "in-order";
+  /**
+   * Start nothing while this many pull requests the loop delivered are open and awaiting review (a whole number >= 0; absent:
+   * no limit). Counted in the delivery repository: open, not draft, authored by `assignee`, closing an issue of `issues`.
+   */
+  maxAwaitingReview?: number;
 }
 
 /** The profile JSON, as the task's config file holds it. */
@@ -854,7 +859,7 @@ function checkLoop(raw: unknown, issues: Record<string, unknown>): void {
   for (const key of ["owner", "repo"]) need(typeof issues[key] === "string" && NAME_PART.test(issues[key] as string), `issues.${key} must match ${NAME_PART} for a loop`);
   need(isObject(raw), 'loop must be an object such as { "assignee": "<login>" }');
   const l = raw as Record<string, unknown>;
-  for (const key of Object.keys(l)) need(["assignee", "state", "labels", "since", "skipBlocked", "skipUmbrellas", "milestones"].includes(key), `loop.${key} is not a loop setting; they are assignee, state, labels, since, skipBlocked, skipUmbrellas and milestones`);
+  for (const key of Object.keys(l)) need(["assignee", "state", "labels", "since", "skipBlocked", "skipUmbrellas", "milestones", "maxAwaitingReview"].includes(key), `loop.${key} is not a loop setting; they are assignee, state, labels, since, skipBlocked, skipUmbrellas, milestones and maxAwaitingReview`);
   need(typeof l.assignee === "string" && LOGIN.test(l.assignee) && l.assignee !== "none", "loop.assignee is required: a GitHub login (the loop runs only for that user's issues)");
   need(l.state === undefined || l.state === "open" || l.state === "closed" || l.state === "all", "loop.state must be open, closed or all");
   if (l.labels !== undefined) {
@@ -869,6 +874,7 @@ function checkLoop(raw: unknown, issues: Record<string, unknown>): void {
   need(l.since === undefined || (typeof l.since === "string" && sinceMs(l.since) !== undefined), "loop.since must be a date such as 2026-11-01 or an instant such as 2026-11-01T00:00:00Z");
   for (const key of ["skipBlocked", "skipUmbrellas"]) need(l[key] === undefined || typeof l[key] === "boolean", `loop.${key} must be true or false`);
   need(l.milestones === undefined || l.milestones === "in-order", 'loop.milestones must be "in-order" (or absent: milestones do not order the loop)');
+  need(l.maxAwaitingReview === undefined || (Number.isSafeInteger(l.maxAwaitingReview) && (l.maxAwaitingReview as number) >= 0), "loop.maxAwaitingReview must be a whole number of at least 0 (or absent: no limit)");
 }
 
 /** `review.arbiter`, checked, or the default model and effort. */

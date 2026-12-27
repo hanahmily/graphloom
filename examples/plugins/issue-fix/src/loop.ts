@@ -3,11 +3,16 @@
 
 import type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopRead, LoopReadResult, LoopSkipped } from "@graphloom/sdk";
 import { issueRef, ProfileError, parseProfile, sinceMs, type LoopSelection, type Profile } from "./profile.js";
+import { pullsRepository } from "./triage.js";
 
 export const LIST_ISSUES = "graphloom.github/list-issues";
 /** The selection rules' reads (`loop.skipBlocked`, `loop.skipUmbrellas`, `loop.milestones`). */
 export const LIST_ISSUE_RELATIONS = "graphloom.github/list-issue-relations";
 export const LIST_MILESTONE_OPEN_ISSUES = "graphloom.github/list-milestone-open-issues";
+/** The review-backlog rule's read (`loop.maxAwaitingReview`): the delivery repository's open pull requests. */
+export const LIST_PULLS = "graphloom.github/list-pulls";
+/** The pulls read: this many pages of 100 open pull requests, newest first. */
+const PULLS_PAGES = 3;
 /** Issues per page. */
 const PER_PAGE = 100;
 /** The wide listing: this many reads of `PAGES_PER_READ` pages each, from the first page. */
@@ -81,19 +86,72 @@ export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply 
   const loop = parsed.loop!;
   const rules: Rules = { blocked: loop.skipBlocked === true, umbrellas: loop.skipUmbrellas === true, milestones: loop.milestones === "in-order" };
 
-  if (input.round === 0) return { reads: [read("first", parsed, loop, 1, 1)] };
+  if (input.round === 0) return { reads: [read("first", parsed, loop, 1, 1), ...backlogReads(parsed, loop)] };
 
   if (input.round === 1) {
-    const first = listing(input.results, 1);
-    if (first.complete) return listed(parsed, loop, rules, first.items);
-    return { reads: Array.from({ length: WIDE_READS }, (_, i) => read(`wide${i + 1}`, parsed, loop, 1 + i * PAGES_PER_READ, PAGES_PER_READ)) };
+    const { pulls, rest } = splitBacklog(input.results);
+    const first = listing(rest, 1);
+    if (first.complete) return listed(parsed, loop, rules, first.items, pulls);
+    // The pulls read is asked again: a round sees only the one before it, and the backlog is judged where the listing completes.
+    return { reads: [...Array.from({ length: WIDE_READS }, (_, i) => read(`wide${i + 1}`, parsed, loop, 1 + i * PAGES_PER_READ, PAGES_PER_READ)), ...backlogReads(parsed, loop)] };
   }
 
   if (input.results[0]?.id.startsWith("rel") === true) return applyRules(parsed, loop, rules, input.results);
 
-  const wide = listing(input.results, WIDE_READS);
+  const { pulls, rest } = splitBacklog(input.results);
+  const wide = listing(rest, WIDE_READS);
   if (!wide.complete) return { refused: `profile ${name}: more than ${MAX_LISTED} issues and pull requests match on GitHub (pull requests count); only a single loop.labels.any label or fewer issues assigned to ${loop.assignee} narrows the listing` };
-  return listed(parsed, loop, rules, wide.items);
+  return listed(parsed, loop, rules, wide.items, pulls);
+}
+
+const BACKLOG_ID = "pulls";
+
+/** The review-backlog rule's one read; none when `loop.maxAwaitingReview` is unset or 0 (0 holds the loop whatever is open). */
+function backlogReads(profile: Profile, loop: LoopSelection): LoopRead[] {
+  if (loop.maxAwaitingReview === undefined || loop.maxAwaitingReview === 0) return [];
+  return [{ id: BACKLOG_ID, executor: LIST_PULLS, input: { ...pullsRepository(profile), state: "open", perPage: PER_PAGE, maxPages: PULLS_PAGES } }];
+}
+
+function splitBacklog(results: LoopReadResult[]): { pulls: LoopReadResult | undefined; rest: LoopReadResult[] } {
+  return { pulls: results.find((r) => r.id === BACKLOG_ID), rest: results.filter((r) => r.id !== BACKLOG_ID) };
+}
+
+/**
+ * The review-backlog rule: the delivered pull requests that await review, or undefined while under the limit. A pull
+ * request counts when it is open (not merged), not a draft, authored by `loop.assignee` (the account the loop delivers
+ * as, compared without case) and its title or body closes an issue of the profile's issue repository with a GitHub
+ * closing keyword (the `closes` list of the executor, as Triage reads it). The read fails closed: a failed or malformed
+ * read, a pull request with no `closes`, or a listing cut short while the count is still under the limit throws,
+ * which blocks the tick, since the limit could not be shown to hold.
+ */
+function backlog(profile: Profile, loop: LoopSelection, result: LoopReadResult | undefined): string | undefined {
+  const limit = loop.maxAwaitingReview;
+  if (limit === undefined) return undefined;
+  if (limit === 0) return "review backlog: loop.maxAwaitingReview is 0, so no issue is started";
+  if (result === undefined) throw new Error("reading delivered pull requests: the read is missing");
+  if (!result.ok) throw new Error(`reading delivered pull requests failed (${result.id}): ${(result.error ?? "no reason given").slice(0, REFUSAL_CHARS)}`);
+  const output = githubOf(result) as { items?: unknown; page?: { complete?: unknown } } | undefined;
+  if (output === undefined || output === null || typeof output !== "object" || !Array.isArray(output.items) || typeof output.page?.complete !== "boolean") {
+    throw new Error("reading delivered pull requests returned no items and page");
+  }
+  const author = loop.assignee.toLowerCase();
+  const prefix = `${profile.issues.owner}/${profile.issues.repo}#`.toLowerCase();
+  const awaiting = new Set<number>();
+  for (const raw of output.items as unknown[]) {
+    const item = raw as { number?: unknown; state?: unknown; merged?: unknown; draft?: unknown; author?: unknown; closes?: unknown } | null;
+    if (item === null || typeof item !== "object" || !Number.isSafeInteger(item.number)) throw new Error("reading delivered pull requests returned a malformed item");
+    if (typeof item.author !== "string" || item.author.toLowerCase() !== author) continue;
+    if (item.state !== "open" || item.merged === true || item.draft === true) continue;
+    if (!Array.isArray(item.closes)) throw new Error("reading delivered pull requests returned no closing references (an executor-github older than 0.14.0); update the executors");
+    if (item.closes.some((ref) => typeof ref === "string" && ref.toLowerCase().startsWith(prefix))) awaiting.add(item.number as number);
+  }
+  if (awaiting.size < limit) {
+    if (!output.page.complete) throw new Error(`reading delivered pull requests stopped after ${PULLS_PAGES * PER_PAGE} open pull requests with ${awaiting.size} awaiting review, under the limit of ${limit}, so the rest cannot be ruled out`);
+    return undefined;
+  }
+  const numbers = [...awaiting].sort((a, b) => a - b);
+  const named = numbers.slice(0, NAMED).map((n) => `#${n}`).join(", ");
+  return `review backlog: ${numbers.length} delivered pull request${numbers.length === 1 ? "" : "s"} await${numbers.length === 1 ? "s" : ""} review (${named}${numbers.length > NAMED ? ` and ${numbers.length - NAMED} more` : ""}), limit ${limit}${output.page.complete ? "" : "; more open pull requests were not read"}`;
 }
 
 function read(id: string, profile: Profile, loop: LoopSelection, page: number, pages: number): LoopRead {
@@ -147,8 +205,13 @@ function githubOf(result: LoopReadResult): unknown {
 }
 
 /** The answer to a complete listing: the candidates, or with a selection rule on, the reads the rules need. */
-function listed(profile: Profile, loop: LoopSelection, rules: Rules, items: IssueItem[]): LoopCandidatesReply {
+function listed(profile: Profile, loop: LoopSelection, rules: Rules, items: IssueItem[], pulls?: LoopReadResult): LoopCandidatesReply {
   const kept = select(loop, items);
+  // The review backlog holds every candidate, before any rule's further read.
+  const held = backlog(profile, loop, pulls);
+  if (held !== undefined) {
+    return { candidates: [], skipped: kept.slice(0, MAX_CANDIDATES).map((n) => ({ key: candidate(profile, n).key, reason: cut(held) })) };
+  }
   if (!rules.blocked && !rules.umbrellas && !rules.milestones) return { candidates: kept.slice(0, MAX_CANDIDATES).map((n) => candidate(profile, n)) };
   if (kept.length === 0) return { candidates: [] };
   // Refused, never cut: a skipped issue stays in the listing, so the oldest MAX_RELATED could be skipped on every tick

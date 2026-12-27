@@ -100,7 +100,7 @@ describe("the manifest declares the hook's reads", () => {
   it("lists list-issues and the selection rules' two reads at protocol 1, in package.json and the generated manifest", () => {
     const manifest = JSON.parse(readFileSync(path.join(here, "..", "graphloom.manifest.json"), "utf8")) as { loop: unknown };
     const pkg = JSON.parse(readFileSync(path.join(here, "..", "package.json"), "utf8")) as { graphloom: { loop: unknown } };
-    expect(validateLoopManifest(manifest.loop)).toEqual({ protocol: 1, reads: ["graphloom.github/list-issues", "graphloom.github/list-issue-relations", "graphloom.github/list-milestone-open-issues"] });
+    expect(validateLoopManifest(manifest.loop)).toEqual({ protocol: 1, reads: ["graphloom.github/list-issues", "graphloom.github/list-issue-relations", "graphloom.github/list-milestone-open-issues", "graphloom.github/list-pulls"] });
     expect(manifest.loop).toEqual(pkg.graphloom.loop);
   });
 });
@@ -484,5 +484,121 @@ describe("the loop's selection rules", () => {
   it("is deterministic: the same reads give the same reply", () => {
     const loop = profileWith({ ...LOOP, skipBlocked: true, skipUmbrellas: true, milestones: "in-order" });
     expect(JSON.stringify(play(loop, rich).reply)).toBe(JSON.stringify(play(loop, rich).reply));
+  });
+});
+
+describe("loop.maxAwaitingReview: the review backlog holds the loop", () => {
+  interface Pull { number: number; author?: string; state?: string; merged?: boolean; draft?: boolean; closes?: string[] | null }
+  const tracker = `${owner}/${repo}`.toLowerCase();
+  const delivered = (number: number, extra: Partial<Pull> = {}): Pull => ({ number, author: "hanahmily", state: "open", closes: [`${tracker}#${number + 100}`], ...extra });
+  const LIMITED = (limit: number) => profileWith({ ...LOOP, maxAwaitingReview: limit });
+  const ISSUES: Issue[] = [{ number: 1, createdAt: "2026-10-01T00:00:00Z" }, { number: 2, createdAt: "2026-10-02T00:00:00Z" }];
+
+  /** Plays the evaluator: issues come as `drive` serves them, the pulls read from `pulls` (or fails / is cut short). */
+  function play(profile: unknown, pulls: Pull[], opts: { failPulls?: boolean; incomplete?: boolean; issues?: Issue[] } = {}) {
+    const all = opts.issues ?? ISSUES;
+    const asked: string[] = [];
+    let results: LoopReadResult[] = [];
+    for (let round = 0; round < 5; round++) {
+      const reply = loopCandidates({ protocol: 1, profile, now: NOW, round, results: structuredClone(results) });
+      validateLoopReply(reply, { maxReadsPerRound: 8, maxCandidates: 500 });
+      if (!("reads" in reply)) return { reply, asked };
+      results = reply.reads.map((r): LoopReadResult => {
+        asked.push(`${round}:${r.executor}`);
+        if (r.executor === "graphloom.github/list-pulls") {
+          expect(r.input).toMatchObject({ owner: "apache", repo: "skywalking-banyandb", state: "open" });
+          if (opts.failPulls) return { id: r.id, ok: false, error: "boom" };
+          const items = pulls.map((p) => ({ number: p.number, state: p.state ?? "open", merged: p.merged ?? false, draft: p.draft ?? false, author: p.author, ...(p.closes === null ? {} : { closes: p.closes ?? [] }) }));
+          return { id: r.id, ok: true, output: { github: { items, page: { complete: opts.incomplete !== true } } } };
+        }
+        const perPage = r.input.perPage as number;
+        const first = r.input.cursor === undefined ? 1 : Number(r.input.cursor);
+        const maxPages = r.input.maxPages as number;
+        const items = all.slice((first - 1) * perPage, (first - 1 + maxPages) * perPage).map((i) => ({ number: i.number, labels: i.labels ?? [], createdAt: i.createdAt }));
+        return { id: r.id, ok: true, output: { github: { items, page: { complete: (first - 1 + maxPages) * perPage >= all.length } } } };
+      });
+    }
+    throw new Error("the hook never answered");
+  }
+  const skippedOf = (r: LoopCandidatesReply) => ("skipped" in r && r.skipped !== undefined ? r.skipped.map((s) => [s.key, s.reason]) : []);
+
+  it("is parsed: a whole number of at least 0, or absent", () => {
+    expect(parseProfile(LIMITED(2)).loop?.maxAwaitingReview).toBe(2);
+    expect(parseProfile(LIMITED(0)).loop?.maxAwaitingReview).toBe(0);
+    for (const bad of [-1, 1.5, "2", null, true]) expect(() => parseProfile(profileWith({ ...LOOP, maxAwaitingReview: bad }))).toThrow(/loop\.maxAwaitingReview must be a whole number/);
+  });
+
+  it("unset: no pulls read and the same candidates as before", () => {
+    const out = play(profileWith(LOOP), [delivered(1), delivered(2), delivered(3)]);
+    expect(out.asked.every((a) => !a.endsWith("list-pulls"))).toBe(true);
+    expect(candidates(out.reply).map((c) => c.key)).toHaveLength(2);
+  });
+
+  it("under the limit: starts as before", () => {
+    const out = play(LIMITED(2), [delivered(1577)]);
+    expect(out.asked.filter((a) => a.endsWith("list-pulls"))).toHaveLength(1);
+    expect(candidates(out.reply)).toHaveLength(2);
+    expect("skipped" in out.reply).toBe(false);
+  });
+
+  it("at the limit: starts nothing, and every candidate's reason names the pull requests", () => {
+    const out = play(LIMITED(2), [delivered(1592), delivered(1577)]);
+    expect(candidates(out.reply)).toEqual([]);
+    const reason = "review backlog: 2 delivered pull requests await review (#1577, #1592), limit 2";
+    expect(skippedOf(out.reply)).toEqual([[`github:${tracker}#1`, reason], [`github:${tracker}#2`, reason]]);
+  });
+
+  it("over the limit, one pull request, and many: singular wording, and five named then a count", () => {
+    expect(skippedOf(play(LIMITED(1), [delivered(5)]).reply)[0]![1]).toBe("review backlog: 1 delivered pull request awaits review (#5), limit 1");
+    const many = [1, 2, 3, 4, 5, 6, 7].map((n) => delivered(n));
+    expect(skippedOf(play(LIMITED(3), many).reply)[0]![1]).toBe("review backlog: 7 delivered pull requests await review (#1, #2, #3, #4, #5 and 2 more), limit 3");
+  });
+
+  it("counts only open, non-draft pull requests by the assignee that close a tracker issue", () => {
+    const pulls = [
+      delivered(1, { author: "someone-else" }),
+      delivered(2, { merged: true }),
+      delivered(3, { state: "closed" }),
+      delivered(4, { draft: true }),
+      delivered(5, { closes: [] }),
+      delivered(6, { closes: ["other/repo#7"] }),
+      delivered(7, { author: "HanAhmily", closes: [`${tracker.toUpperCase()}#9`, "x/y#1"] }),
+    ];
+    const out = play(LIMITED(2), pulls);
+    expect(candidates(out.reply)).toHaveLength(2);
+    expect(skippedOf(play(LIMITED(1), pulls).reply)[0]![1]).toBe("review backlog: 1 delivered pull request awaits review (#7), limit 1");
+  });
+
+  it("limit 0 holds the loop without a read", () => {
+    const out = play(LIMITED(0), []);
+    expect(out.asked.every((a) => !a.endsWith("list-pulls"))).toBe(true);
+    expect(candidates(out.reply)).toEqual([]);
+    expect(skippedOf(out.reply)[0]![1]).toMatch(/^review backlog: loop\.maxAwaitingReview is 0/);
+  });
+
+  it("holds before the selection rules read anything more, and still works past one page of issues", () => {
+    const rules = profileWith({ ...LOOP, maxAwaitingReview: 1, skipBlocked: true });
+    const held = play(rules, [delivered(8)]);
+    expect(held.asked.some((a) => a.endsWith("list-issue-relations"))).toBe(false);
+    expect(candidates(held.reply)).toEqual([]);
+    const many = Array.from({ length: 150 }, (_, i): Issue => ({ number: i + 1, createdAt: "2026-10-01T00:00:00Z" }));
+    const wide = play(LIMITED(1), [delivered(8)], { issues: many });
+    expect(skippedOf(wide.reply)).toHaveLength(150);
+    expect(candidates(play(LIMITED(2), [delivered(8)], { issues: many }).reply)).toHaveLength(150);
+  });
+
+  it("with a selection rule under the limit, the rule still applies", () => {
+    const out = play(profileWith({ ...LOOP, maxAwaitingReview: 2, skipUmbrellas: true }), [delivered(8)]);
+    expect(out.asked.some((a) => a.endsWith("list-issue-relations"))).toBe(true);
+  });
+
+  it("fails closed: a failed, malformed or cut-short read blocks the tick instead of ignoring the limit", () => {
+    expect(() => play(LIMITED(2), [], { failPulls: true })).toThrow(/reading delivered pull requests failed \(pulls\): boom/);
+    expect(() => play(LIMITED(2), [delivered(1, { closes: null })])).toThrow(/no closing references.*0\.14\.0/);
+    expect(() => play(LIMITED(2), [delivered(1)], { incomplete: true })).toThrow(/cannot be ruled out/);
+    // A listing cut short that already reaches the limit is still a backlog.
+    expect(skippedOf(play(LIMITED(1), [delivered(1)], { incomplete: true }).reply)[0]![1]).toMatch(/limit 1; more open pull requests were not read$/);
+    // Another author's pull request without closes is not held against the loop.
+    expect(candidates(play(LIMITED(2), [delivered(1, { author: "bob", closes: null })]).reply)).toHaveLength(2);
   });
 });

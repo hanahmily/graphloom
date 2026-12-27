@@ -1,6 +1,6 @@
 {
   "name": "@graphloom/plugin-issue-fix",
-  "version": "0.38.2",
+  "version": "0.39.0",
   "description": "Fix \u2192 Review graph plugin for bug issues in any repository, driven by a repository profile",
   "license": "Apache-2.0",
   "type": "module",
@@ -53,7 +53,8 @@
       "reads": [
         "graphloom.github/list-issues",
         "graphloom.github/list-issue-relations",
-        "graphloom.github/list-milestone-open-issues"
+        "graphloom.github/list-milestone-open-issues",
+        "graphloom.github/list-pulls"
       ]
     }
   }

@@ -97,6 +97,23 @@ describe("graphloom.github/get-pull", () => {
   });
 });
 
+describe("graphloom.github/list-pulls", () => {
+  it("names the issues each pull request's title and body close, as get-pull does", async () => {
+    const server = await startFakeGitHub({
+      pulls: [
+        { number: 7, title: "Add feature", state: "open", head: "acme:a", base: "main", body: "Fixes apache/skywalking#14111 and mentions #5", author: "alice", labels: [], headSha: HEAD, baseSha: HEAD },
+        { number: 8, title: "Closes #3", state: "open", head: "acme:b", base: "main", body: "see #9", author: "alice", labels: [], headSha: HEAD, baseSha: HEAD },
+        { number: 9, title: "Plain", state: "open", head: "acme:c", base: "main", body: "", author: "bob", labels: [], headSha: HEAD, baseSha: HEAD },
+      ],
+    });
+    cleanups.push(() => server.close());
+    const result = await run(server, "list-pulls", { owner: "acme", repo: "app", state: "open" });
+    expect(result.status).toBe("ok");
+    const items = github(result).items as Array<{ number: number; closes: string[] }>;
+    expect(items.map((i) => [i.number, i.closes])).toEqual([[7, ["apache/skywalking#14111"]], [8, ["acme/app#3"]], [9, []]]);
+  });
+});
+
 describe("graphloom.github/get-viewer", () => {
   it("returns the login the credential authenticates as", async () => {
     const server = await fake();

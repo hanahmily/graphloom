@@ -350,7 +350,8 @@ export const listPulls = defineExecutor<ListPullsInput, JobOutput>({
       const params = new URLSearchParams({ state: query.state, per_page: String(query.perPage) });
       if (input.base !== undefined) params.set("base", input.base);
       const pages = await fetchPages<RawPull>(client, `/repos/${repoPath(input)}/pulls`, params, input);
-      const items = pages.items.map(summarizePull);
+      // `closes`, as in get-pull: the issues each pull request's title and body close with GitHub's closing keywords.
+      const items = pages.items.map((pull) => ({ ...summarizePull(pull), closes: closingReferences(`${pull.title ?? ""}\n${pull.body ?? ""}`, pull.base?.repo?.full_name ?? `${input.owner}/${input.repo}`, webHost(pull.html_url)) }));
       return {
         summary: `listed ${items.length} pull requests from ${pages.page.pagesFetched} page(s); ${
           pages.page.complete ? "complete" : `more after cursor ${pages.page.nextCursor}`
