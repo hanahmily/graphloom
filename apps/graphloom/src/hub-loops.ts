@@ -942,7 +942,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       if (!plain(entry) || entry.dryRun === true || (entry.rehearsal === true) !== rehearsal || typeof entry.tickId !== "string" || typeof entry.at !== "string" || !Array.isArray(entry.decisions)) continue;
       // The newest live tick decides: a later tick that skipped none (a new day, a raised cap) clears it.
       if (!entry.at.startsWith(today)) return undefined;
-      const skipped = (entry.decisions as unknown[]).filter((d) => plain(d) && d.action === "skip" && typeof d.reason === "string" && d.reason.startsWith("maxStartsPerDay reached")).length;
+      const skipped = typeof entry.cappedSkipped === "number" ? entry.cappedSkipped : 0;
       return skipped > 0 ? { cap, startsToday: startsToday ?? 0, skipped, tickId: entry.tickId, at: entry.at } : undefined;
     }
     return undefined;
@@ -1498,10 +1498,12 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       }
     }
     // The log line stays within 64 KiB: at most 500 decisions, fewer when their text is long.
+    // Counted over every decision, before the line is cut to its size: the daily-cap warning must not depend on what was kept.
+    const cappedSkipped = decisions.filter((d) => d.action === "skip" && d.reason.startsWith("maxStartsPerDay reached")).length;
     const all = decisions.map(logged);
     let kept = all.slice(0, MAX_LOGGED_DECISIONS);
     const entry = (shown: LoggedDecision[]) => ({
-      tickId, at, dryRun: !live, ...(rehearsal ? { rehearsal: true } : {}), result, candidates, started: decisions.filter((d) => d.action === "start").length, skipped: decisions.filter((d) => d.action === "skip").length,
+      tickId, at, dryRun: !live, ...(rehearsal ? { rehearsal: true } : {}), result, candidates, started: decisions.filter((d) => d.action === "start").length, skipped: decisions.filter((d) => d.action === "skip").length, ...(cappedSkipped > 0 ? { cappedSkipped } : {}),
       decisions: shown, droppedDecisions: all.length - shown.length, ...(live ? { submissions: submissions.slice(0, 100) } : {}),
       ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
       ...(held !== undefined ? { held: { subject: clip(held.subject, MAX_SUBJECT_CHARS), outcome: held.outcome } } : {}),

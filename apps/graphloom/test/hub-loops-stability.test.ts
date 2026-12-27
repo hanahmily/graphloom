@@ -450,6 +450,13 @@ describe('a loop with hold: "subject" (docs/design-loop.md section 8.1): a block
 describe("the daily start cap is optional (docs/design-loop.md section 8)", () => {
   const limits = (extra: Record<string, unknown>) => ({ limits: { maxStartsPerTick: 5, maxLiveRuns: 50, ...extra } });
 
+  it("counts the skipped subjects over every decision, not the part of them the tick's log line keeps", async () => {
+    const w = await world(["nightly"], limits({ maxStartsPerDay: 1 }));
+    w.state.next = cands(...Array.from({ length: 700 }, (_, i) => `s${i}`));
+    await w.tick();
+    expect((await w.status()).dailyCap).toMatchObject({ cap: 1, skipped: 699 });
+  });
+
   it("a loop without it starts every candidate tick after tick, and prints and warns about no cap", async () => {
     const w = await world(["nightly"], limits({}));
     w.state.next = cands("a", "b", "c");
