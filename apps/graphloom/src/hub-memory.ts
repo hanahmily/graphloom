@@ -65,10 +65,13 @@ type LaunchesLimits = Pick<HubServiceConfig, "launchesMemoryHigh" | "launchesMem
  */
 export function launchesMemoryLimits(config: LaunchesLimits): { high: number | null; max: number | null } {
   const service = serviceMemoryLimits(config);
-  return {
-    high: config.launchesMemoryHigh !== undefined ? config.launchesMemoryHigh : service.high,
-    max: config.launchesMemoryMax !== undefined ? config.launchesMemoryMax : service.max,
-  };
+  let high = config.launchesMemoryHigh !== undefined ? config.launchesMemoryHigh : service.high;
+  let max = config.launchesMemoryMax !== undefined ? config.launchesMemoryMax : service.max;
+  // As the service's pair: a derived value never inverts it. A derived high under an explicit max is three quarters of it
+  // (launchesMemoryMax 8G alone: MemoryHigh 6G); a derived max under an explicit high is that high.
+  if (config.launchesMemoryHigh === undefined && max !== null && (high === null || high > max)) high = Math.floor(max * 3 / 4);
+  else if (config.launchesMemoryMax === undefined && max !== null && high !== null && high > max) max = high;
+  return { high, max };
 }
 
 /** The drop-in `graphloom-launches.slice.d/10-limits.conf`: every launch unit's aggregate memory limits. */
@@ -96,14 +99,21 @@ export interface EnsuredSlice { action: "kept" | "written" | "unchanged"; file: 
  * Makes sure the launches slice has limits before the hub starts a launch in it (docs/design-run-hub.md §9.1). Explicit
  * `launchesMemoryHigh`/`launchesMemoryMax` in hub.json are written (when they differ from the file). Otherwise a drop-in the
  * operator already has stays as it is; with none, the first start migrates: the slice takes the service cgroup's current
- * MemoryHigh/MemoryMax (what bounded the launches until now, however it was set), else the derived limits. A written drop-in
- * is loaded with `systemctl --user daemon-reload`, which applies it to a slice already running.
+ * MemoryHigh/MemoryMax (what bounded the launches until now, however it was set), else the derived limits. Every start ends with
+ * `systemctl --user daemon-reload`, which loads a written drop-in and applies it to a slice already running (and retries a reload
+ * that failed after an earlier write).
  */
 export async function ensureLaunchesSlice(config: Pick<HubServiceConfig, "cgroupRoot"> & LaunchesLimits, deps: { env?: NodeJS.ProcessEnv; systemctl?: (args: string[]) => Promise<SystemctlResult> } = {}): Promise<EnsuredSlice> {
   const file = launchesDropInPath(deps.env ?? process.env);
   const explicit = config.launchesMemoryHigh !== undefined || config.launchesMemoryMax !== undefined;
   const existing = await readFile(file, "utf8").then((text) => text, () => undefined);
-  if (existing !== undefined && !explicit) return { action: "kept", file };
+  // Every start loads the drop-ins: a reload that failed after a write would otherwise never be retried, and an active slice
+  // would run on stale limits.
+  const reload = async () => {
+    const result = await (deps.systemctl ?? systemctl)(["daemon-reload"]);
+    if (result.code !== 0) throw new Error(`${file}: systemctl --user daemon-reload failed (${result.stderr.trim().split("\n")[0] ?? result.code}): the launches slice may have no limits until it reloads`);
+  };
+  if (existing !== undefined && !explicit) { await reload(); return { action: "kept", file }; }
   let limits = launchesMemoryLimits(config);
   let source = explicit ? "hub.json launchesMemoryHigh/launchesMemoryMax, the rest as the service's derived limits" : "derived from launchMemoryHigh/launchMemoryMax x maxConcurrentRuns + 1 GiB";
   if (!explicit) {
@@ -113,11 +123,10 @@ export async function ensureLaunchesSlice(config: Pick<HubServiceConfig, "cgroup
   const text = launchesDropIn(limits, source);
   if (existing !== undefined) {
     const have = dropInLimits(existing), want = dropInLimits(text);
-    if (have.high === want.high && have.max === want.max) return { action: "unchanged", file, limits, source };
+    if (have.high === want.high && have.max === want.max) { await reload(); return { action: "unchanged", file, limits, source }; }
   }
   await writeOwnerOnly(file, text);
-  const reload = await (deps.systemctl ?? systemctl)(["daemon-reload"]);
-  if (reload.code !== 0) throw new Error(`wrote ${file}, but systemctl --user daemon-reload failed (${reload.stderr.trim().split("\n")[0] ?? reload.code}): the launches slice has no limits until it reloads`);
+  await reload();
   return { action: "written", file, limits, source };
 }
 

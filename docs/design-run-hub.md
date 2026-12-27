@@ -1886,8 +1886,9 @@ it writes them when the slice's drop-in differs. Without them, an existing
 slice drop-in stays as it is (the operator's); with none, the first start under this
 version writes one from the service cgroup's current `memory.high`/`memory.max`
 (however they were set, drop-in or `set-property`), else from the derived limits, and
-runs `systemctl --user daemon-reload`. A reload that fails stops the start: a slice
-without limits would leave the launches unbounded. Launches already running when the
+runs `systemctl --user daemon-reload`; every start reloads, so a reload that failed
+after a write is retried. A reload that fails stops the start: a slice without
+limits would leave the launches unbounded. Launches already running when the
 version is installed stay where they are (outside the slice) until they restart.
 
 `hub status` shows a `Launches slice:` line (the slice's MemoryHigh, MemoryMax,

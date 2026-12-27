@@ -105,6 +105,9 @@ describe("the launches slice's limits: launchesMemoryLimits and ensureLaunchesSl
     expect(launchesMemoryLimits(base)).toEqual({ high: 9 * GiB, max: 13 * GiB });
     expect(launchesMemoryLimits({ ...base, serviceMemoryHigh: 6 * GiB, serviceMemoryMax: 8 * GiB })).toEqual({ high: 6 * GiB, max: 8 * GiB });
     expect(launchesMemoryLimits({ ...base, launchesMemoryHigh: 6 * GiB, launchesMemoryMax: 8 * GiB, serviceMemoryMax: 20 * GiB })).toEqual({ high: 6 * GiB, max: 8 * GiB });
+    // A partial pair is never inverted: a derived high under an explicit max is three quarters of it, a derived max under an explicit high is that high.
+    expect(launchesMemoryLimits({ ...base, launchesMemoryMax: 8 * GiB })).toEqual({ high: 6 * GiB, max: 8 * GiB });
+    expect(launchesMemoryLimits({ ...base, launchesMemoryHigh: 20 * GiB })).toEqual({ high: 20 * GiB, max: 20 * GiB });
     expect(launchesDropIn({ high: 6 * GiB, max: 8 * GiB }, "test")).toContain("[Slice]\nMemoryAccounting=yes\nMemoryHigh=6G\nMemoryMax=8G\n");
   });
 
@@ -117,9 +120,10 @@ describe("the launches slice's limits: launchesMemoryLimits and ensureLaunchesSl
     expect(text).toContain("MemoryHigh=6G\nMemoryMax=8G\n");
     expect(statSync(at.file).mode & 0o777).toBe(0o600);
     expect(reloads).toEqual([["daemon-reload"]]);
-    // The next start leaves what is there: no write, no reload.
+    // The next start leaves what is there (no write), and reloads again: a reload that failed earlier is retried.
     expect(await ensureLaunchesSlice({ ...base, cgroupRoot: root }, { env: at.env, systemctl: stub })).toMatchObject({ action: "kept" });
-    expect(reloads).toHaveLength(1);
+    expect(readFileSync(at.file, "utf8")).toBe(text);
+    expect(reloads).toHaveLength(2);
   });
 
   it("migrates from the derived limits when the service has none", async () => {
@@ -134,16 +138,21 @@ describe("the launches slice's limits: launchesMemoryLimits and ensureLaunchesSl
     const config = { ...base, cgroupRoot: root, launchesMemoryHigh: 5 * GiB, launchesMemoryMax: 10 * GiB };
     expect(await ensureLaunchesSlice(config, { env: at.env, systemctl: stub })).toMatchObject({ action: "written", limits: { high: 5 * GiB, max: 10 * GiB } });
     expect(await ensureLaunchesSlice(config, { env: at.env, systemctl: stub })).toMatchObject({ action: "unchanged" });
-    expect(reloads).toHaveLength(1);
+    expect(reloads).toHaveLength(2);
     expect(await ensureLaunchesSlice({ ...config, launchesMemoryMax: 12 * GiB }, { env: at.env, systemctl: stub })).toMatchObject({ action: "written" });
     expect(readFileSync(at.file, "utf8")).toContain("MemoryMax=12G\n");
-    expect(reloads).toHaveLength(2);
+    expect(reloads).toHaveLength(3);
   });
 
   it("fails clearly when the reload fails: the slice would run unlimited", async () => {
     const root = await cgroupFixture({ high: String(6 * GiB), max: String(8 * GiB) });
     const at = await where();
-    await expect(ensureLaunchesSlice({ ...base, cgroupRoot: root }, { env: at.env, systemctl: async () => ({ code: 1, stdout: "", stderr: "Failed to connect to bus" }) })).rejects.toThrow(/daemon-reload failed.*no limits until it reloads/);
+    const failing = async (): Promise<SystemctlResult> => ({ code: 1, stdout: "", stderr: "Failed to connect to bus" });
+    await expect(ensureLaunchesSlice({ ...base, cgroupRoot: root }, { env: at.env, systemctl: failing })).rejects.toThrow(/daemon-reload failed.*no limits until it reloads/);
+    // The drop-in is on disk now, and the next start still reloads (and fails again, rather than accepting the file as applied).
+    await expect(ensureLaunchesSlice({ ...base, cgroupRoot: root }, { env: at.env, systemctl: failing })).rejects.toThrow(/daemon-reload failed/);
+    expect(await ensureLaunchesSlice({ ...base, cgroupRoot: root }, { env: at.env, systemctl: stub })).toMatchObject({ action: "kept" });
+    expect(reloads).toEqual([["daemon-reload"]]);
   });
 });
 
