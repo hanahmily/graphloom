@@ -186,6 +186,14 @@ function submissionEvent(item: HubSubmission, previous: Seen | undefined, curren
       return { ...base, type: "submission.succeeded", severity: "info", ...(outcome !== undefined ? { outcome: outcome.label } : {}),
         message: clip(`${line}${outcome !== undefined ? ` (${outcome.label}): ${outcome.summary}` : ""}; nothing to deliver`, 1500), next: [inspect, `graphloom hub archive ${item.id}`] };
     }
+    // What the run reported as delivered (`StopSpec.delivery`) is named as is; the run's own worktree branch only when it reported none.
+    const delivery = outcome?.delivery;
+    if (delivery !== undefined) {
+      const repo = shellQuote(item.input.repoPath);
+      return { ...base, type: "submission.succeeded", severity: "attention", outcome: outcome!.label,
+        message: clip(`${line} (${outcome!.label}): ${outcome!.summary}; delivered branch ${delivery.branch} at ${delivery.commit} of ${item.input.repoPath}${delivery.bodyArtifact !== undefined ? `; report: ${delivery.bodyArtifact}` : ""}`, 1500),
+        next: [`graphloom inspect ${item.runId}`, `git -C ${repo} log --oneline ${item.observation?.runBase ?? item.input.baseCommit}..${shellQuote(delivery.branch)}`, `git -C ${repo} show --stat ${shellQuote(delivery.commit)}`, `graphloom hub archive ${item.id}`] };
+    }
     return { ...base, type: "submission.succeeded", severity: "attention", ...(outcome !== undefined ? { outcome: outcome.label } : {}),
       message: clip(`${line}${outcome !== undefined ? ` (${outcome.label}): ${outcome.summary}` : ""}; deliver branch ${branch} of ${item.input.repoPath}`, 1500),
       next: [`graphloom inspect ${item.runId}`, `git -C ${shellQuote(item.input.repoPath)} log --oneline ${item.observation?.runBase ?? item.input.baseCommit}..${branch}`, `graphloom hub archive ${item.id}`] };

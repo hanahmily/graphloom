@@ -90,14 +90,14 @@ function pauseBeforeWork(): GraphPlugin {
  * implementation that writes the fix, test and changelog entry, and a code
  * review that runs the ocr its assignment names in the worktree.
  */
-function fixRunner(env: IssueFixFixture) {
+function fixRunner(env: IssueFixFixture, wrap?: (agents: ReturnType<IssueFixFixture["agents"]>) => ReturnType<IssueFixFixture["agents"]>) {
   const agents = env.agents();
   const runner = createBuiltinExecutorRunner({
     packages: [
       { manifest: commandExecutorPackage, ...commandBinding(commandOptions(env.agentConfig as RunnerConfig)) },
       { manifest: githubExecutorPackage, ...githubBinding({ baseUrl: env.github.baseUrl, token: "fake" }) },
     ],
-    fallback: agents,
+    fallback: wrap !== undefined ? wrap(agents) : agents,
   });
   return { runner, agentJobs: agents.jobs as JobSpec[] };
 }
@@ -167,8 +167,11 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
     expect((plan!.input as { assignment: string }).assignment).toContain("A running backup is not an error");
     expect(implement!.continueFrom).toBeDefined();
     // Plan, implement, then the review: the correctness pass, the verification of what it raised, and the maintainability and security passes.
-    expect(agentJobs).toHaveLength(6);
-    expect(agentJobs.slice(4).map((j) => /Your result: `aspect` "([a-z]+)"/.exec((j.input as { assignment: string }).assignment)?.[1])).toEqual(["maintainability", "security"]);
+    // Then, after delivery and its mechanical check, one read-only reader of the delivered change against the issue's words.
+    expect(agentJobs).toHaveLength(7);
+    expect(agentJobs[6]).toMatchObject({ kind: "agent", purpose: "diagnostic", readOnly: true, resultSchema: "issue-acceptance-v1", input: { harness: "claude-code" } });
+    expect((agentJobs[6]!.input as { assignment: string }).assignment).toContain("A running backup is not an error");
+    expect(agentJobs.slice(4, 6).map((j) => /Your result: `aspect` "([a-z]+)"/.exec((j.input as { assignment: string }).assignment)?.[1])).toEqual(["maintainability", "security"]);
 
     // Claude Code verified the high comment read-only in a fresh session; the controller observed the lines it quoted, and they matched.
     expect(agentJobs[3]).toMatchObject({ stageId: "review", kind: "agent", purpose: "diagnostic", readOnly: true, resultSchema: "finding-verification-v2", input: { harness: "claude-code" } });
@@ -207,6 +210,9 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
     const deliver = state.evidence.find((e) => (e.payload as { command?: { id?: string } }).command?.id === "deliver")!;
     const body = (deliver.payload as { command: { report: { text: string } } }).command.report.text;
     expect(body).toContain(`### Fix apache/skywalking#${ISSUE}: Scheduler reports long actions as timed out`);
+    // The run reports its delivery as data: the branch, the commit on it, and where the pull request body is kept (hub's event names these).
+    expect(report.outcome).toEqual({ label: "delivered", summary: "acceptance: 1 met", delivery: { branch: `fix/${ISSUE}`, commit: git("rev-parse", `fix/${ISSUE}`).trim(), bodyArtifact: expect.stringMatching(/^artifacts\/reports\/.+\/deliver\.out$/) } });
+    expect((await readFile(path.join(report.stateDir, report.outcome!.delivery!.bodyArtifact!), "utf8")).trim()).toBe(body.trim());
     expect(body).toContain("- Should the timeout metric keep counting running actions?");
     expect(body).toContain(
       "Reviewed by Codex for correctness, maintainability and security in open-code-review's delegation mode (reviewed 3 of 3 file(s)): no critical or high finding left open (1 refuted by an independent verifier, listed below); 1 lower-severity comment(s) left for the reviewer.",
@@ -226,6 +232,50 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
     expect(env.github.requests.every((r) => r.method === "GET" || (r.method === "POST" && r.path === "/graphql"))).toBe(true);
     expect(env.github.requests.filter((r) => r.method === "POST")).toHaveLength(1);
   }, 600_000);
+
+  // Two-step acceptance of the delivery (docs/design-issue-fix-graph.md, "Delivery acceptance"), on the real controller and real Git.
+  const REWORKED = FIXED.replace("\tif minutes >= generatedLimit {", "\t// The log line names the action.\n\tif minutes >= generatedLimit {");
+  it("sends a required item the reader found not met back to Fix, delivers again over its own branch, and ends once the reader finds it met", async () => {
+    const env = await makeEnv();
+    const validators = plugin.validatorsFor(env.profile);
+    let reads = 0;
+    let works = 0;
+    let verifications = 0;
+    const { runner } = fixRunner(env, (agents) => ({
+      jobs: agents.jobs,
+      ...(agents.describeExecutors !== undefined ? { describeExecutors: agents.describeExecutors } : {}),
+      async runJob(job, ctx) {
+        if (job.resultSchema === "issue-acceptance-v1" && (reads += 1) === 1) {
+          const output = { items: [{ requirement: "The log line names the action.", verdict: "not-met", evidence: "pkg/timestamp/scheduler.go:12 logs no action name" }] };
+          return { status: "ok", summary: "judged", runId: ctx.runId, operationId: ctx.operationId, generation: ctx.generation, evidence: [{ kind: "other", payload: { codingAgent: { harness: "claude-code", status: "completed", output } } }] };
+        }
+        // The fixture's reviewer raises the same finding on the reworked change and its verifier answers the same words: that
+        // would be a repeated proposal with nothing new learned (the controller stops those), so the second verdict says more.
+        if (job.resultSchema === "finding-verification-v2" && (verifications += 1) === 2) {
+          const quotes = [{ path: "pkg/timestamp/scheduler.go", line: 7, text: "if running {" }, { path: "pkg/timestamp/scheduler.go", line: 8, text: 'return "running"' }];
+          const output = { verdicts: [{ finding: /^- (F\d+) /m.exec((job.input as { assignment: string }).assignment)?.[1] ?? "F2", verdict: "refuted", reason: "On the reworked change too, Status returns running before it checks the limit.", quotes, behavioral: false, designLevel: false, designBasis: "", ruling: "" }] };
+          return { status: "ok", summary: "verified", runId: ctx.runId, operationId: ctx.operationId, generation: ctx.generation, evidence: [{ kind: "other", payload: { codingAgent: { harness: "claude-code", status: "completed", output } } }] };
+        }
+        const result = await agents.runJob(job, ctx);
+        // The second implementer pass is the rework: the change differs from the first delivery.
+        if (job.purpose === "work" && job.stageId === "fix" && (works += 1) === 2) await writeFile(path.join(ctx.worktreePath, "pkg/timestamp/scheduler.go"), REWORKED);
+        return result;
+      },
+    }));
+    const report = await createController().run({ taskPath: env.taskPath, plugin: plugin.createGraph(), validators, runner, stateRoot: env.stateRoot, runId: "issue-fix-acceptance" });
+    expect(report.status, `${report.stopReason}: ${report.blocker}`).toBe("succeeded");
+    const state = await loadRunState(report.stateDir);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: env.repo.path, encoding: "utf8" });
+        expect(reads).toBe(2);
+    expect(works).toBe(2);
+    // The first delivery was replaced, not refused: the branch holds the reworked change, in one commit over the base.
+    expect(git("show", `fix/${ISSUE}:pkg/timestamp/scheduler.go`)).toBe(REWORKED);
+    expect(git("rev-list", "--count", `${state.intake.pinnedHead}..fix/${ISSUE}`).trim()).toBe("1");
+    expect(report.outcome).toMatchObject({ label: "delivered", delivery: { branch: `fix/${ISSUE}`, commit: git("rev-parse", `fix/${ISSUE}`).trim() } });
+    // Silent rework: no stop, no operator, no supervisor episode; one correction spent on the reentry.
+    expect(state.evidence.filter((e) => (e.payload as { command?: { id?: string } }).command?.id === "deliver")).toHaveLength(2);
+    expect(state.evidence.filter((e) => (e.payload as { command?: { id?: string } }).command?.id === "delivery-check")).toHaveLength(2);
+  }, 900_000);
 
   // Resume conformance (#145): a delivery that failed before the resume is
   // tried again; one that fails again after it stops the run, so nothing loops.
@@ -344,7 +394,7 @@ describe.skipIf(GO === undefined)("issue-fix with the banyandb profile on a Go r
         jobs: agents.jobs,
         ...(agents.describeExecutors !== undefined ? { describeExecutors: agents.describeExecutors } : {}),
         async runJob(job, ctx) {
-          if (job.stageId !== "integrate") return agents.runJob(job, ctx);
+          if (job.stageId !== "integrate" || job.resultSchema === "issue-acceptance-v1") return agents.runJob(job, ctx);
           resolvers.push(job);
           for (const [file, text] of Object.entries(resolved)) await writeFile(path.join(ctx.worktreePath, file), text);
           const output = { status: "resolved", summary: "kept the change's running check and the new base's strict limit", files: Object.keys(resolved).map((p) => ({ path: p, resolution: "both sides" })) };

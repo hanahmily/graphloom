@@ -41,6 +41,7 @@ import {
   ARBITRATE_STAGE,
   CODING_AGENT,
   COMMAND,
+  DELIVERED_OUTCOME,
   DESIGN_RULING_APPROVAL,
   REGRESSION_TEST_APPROVAL,
   FIX_STAGE,
@@ -84,6 +85,7 @@ import { PROOF_RULES_CONTRACT, PROOF_RULES_SCHEMA, proofRulesInstruction, proofR
 import { DECISION_RECORD_SCHEMA, parseDecisionRecord, writeScopeFor, type DecisionRecord } from "./decision-record.js";
 import {
   agentRuns,
+  producer,
   commandRuns,
   describeCommand,
   environmentOutput,
@@ -206,6 +208,24 @@ import {
   snapshotText,
 } from "./prompts.js";
 import { BENCH_SCHEMA } from "./bench.js";
+import {
+  ACCEPTANCE_CONTRACT,
+  ACCEPTANCE_SCHEMA,
+  acceptanceFeedback,
+  acceptanceInstruction,
+  acceptanceTag,
+  bodyProblems,
+  checkFeedback,
+  checkProblems,
+  closingLine,
+  DELIVERY_CHECK,
+  deliveredCommit,
+  deliveryCheckCommands,
+  deliveryOptions,
+  MAX_ACCEPTANCE_ATTEMPTS,
+  parseAcceptance,
+  unmet,
+} from "./delivery-acceptance.js";
 import { finalSections } from "./final.js";
 import { arbitration, judgeArbiterRun, type Arbitration } from "./arbitration.js";
 import { VERIFICATION_CONTRACT } from "./review-common.js";
@@ -265,7 +285,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.39.0";
+export const GRAPH_VERSION = "0.40.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -433,6 +453,8 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { name: PROOF_RULES_CONTRACT, schema: asSchema(PROOF_RULES_SCHEMA), evidenceKind: "other" },
       // How the resolver settled the conflicts of carrying the change onto a moved base (integrate.ts).
       { name: RESOLUTION_CONTRACT, schema: asSchema(RESOLUTION_SCHEMA), evidenceKind: "other" },
+      // The independent reader's judgement of the delivered change against the issue's own words (delivery-acceptance.ts).
+      { name: ACCEPTANCE_CONTRACT, schema: asSchema(ACCEPTANCE_SCHEMA), evidenceKind: "other" },
     ],
     // Triage, then Fix ⇄ Review, then Integrate, and Arbitrate, which only the supervisor enters and leaves (docs/design-issue-fix-graph.md, "The graph's topology").
     stages: [
@@ -556,7 +578,12 @@ export function agentRoles(profile: Profile): AgentRoleDeclaration[] {
 /** The graph: its definition and routing both come from the task's profile (`config`). */
 export function createGraph(): GraphPlugin {
   return {
-    describe: (config?: unknown) => definitionFor(parseProfile(config)),
+    describe: (config?: unknown) => {
+      const profile = parseProfile(config);
+      const delivery = deliveryOptions(profile);
+      if ("problem" in delivery) throw new ProfileError(delivery.problem);
+      return definitionFor(profile);
+    },
     advance: advanceFix,
     loopCandidates,
   };
@@ -572,6 +599,8 @@ export function advanceFix(view: RunView): GraphDecision {
     if (!(err instanceof ProfileError)) throw err;
     return stop({ reason: "incompatible task", blocker: err.message, retryable: false }, "reject a task without a usable profile");
   }
+  const delivery = deliveryOptions(profile);
+  if ("problem" in delivery) return stop({ reason: "incompatible task", blocker: delivery.problem, retryable: false }, "reject a task whose profile has an unusable delivery section");
   const issue = requestedIssue(view.task.request, profile);
   if (issue === undefined) {
     return stop({ reason: "incompatible task", blocker: `the request names no ${profile.issues.owner}/${profile.issues.repo} issue`, retryable: false }, "reject a request without an issue");
@@ -2136,23 +2165,28 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
   // operator's latest resume is tried again, since the operator resumed because something changed
   // (the deliver command, the repository, its environment). A failure since the resume stops the
   // run, so a failing delivery cannot loop.
+  // A delivery Fix's later work supersedes (the acceptance steps sent the run back to Fix) is made again, over its own branch.
+  const lastWork = lastIndexWhere(view.evidence, (e) => agentRuns([e], FIX_STAGE, "work").length > 0);
   const delivered = commandRuns(current, COMMAND.deliver)
-    .filter((r) => r.record.candidateDigest === view.candidateDigest && (succeeded(r.command) || !isStaleFailure(r.record, view)))
+    .filter((r) => r.record.candidateDigest === view.candidateDigest && (succeeded(r.command) ? indexOf(view, r.record) > lastWork : !isStaleFailure(r.record, view)))
     .at(-1);
+  // The branch this run made earlier, at `earlier`: a new delivery replaces it only while it still stands there.
+  const earlier = commandRuns(view.evidence, COMMAND.deliver).filter((r) => succeeded(r.command)).map(deliveredCommit).filter((c): c is string => c !== undefined).at(-1);
   // A rehearsal delivers under its own run's namespace: it never takes the real run's `fix/<issue>`, and a rerun finds its branch free.
   const branch = isRehearsalRunId(view.runId) ? `${rehearsalBranchScope(view.runId)}/fix-${issue}` : `fix/${issue}`;
+  const record = latestImplementerRecord(view.evidence);
+  const issueTitle = issueSnapshot(view.evidence, issue)?.issue.title ?? issueRef(profile, issue);
+  const plan = plannerRecord(view.evidence);
+  const message = record !== undefined ? commitMessage(profile, { issue, issueTitle, record, ...(plan !== undefined ? { plan } : {}) }) : undefined;
   if (delivered === undefined) {
     // Leave the final table in the worktree for the operator; it stays out of the commit.
     const ledger = ledgerOf(view, profile);
     const restore = issuesRestore(view, ledger, REVIEW_STAGE, state);
     if (restore !== undefined) return restore;
-    const record = latestImplementerRecord(view.evidence);
-    if (record === undefined) {
+    if (record === undefined || message === undefined) {
       return supervise({ reason: "no work run recorded a valid decision record for the pull request description; one is needed before delivery" }, "ask for the implementer's decision record", JSON.stringify(state));
     }
     const green = latestCheckoutRun(view.evidence, COMMAND.regression, "candidate", view.candidateDigest);
-    const issueTitle = issueSnapshot(view.evidence, issue)?.issue.title ?? issueRef(profile, issue);
-    const plan = plannerRecord(view.evidence);
     const body = pullRequestDescription(profile, {
       issue,
       issueTitle,
@@ -2178,9 +2212,9 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
           purpose: "diagnostic",
           readOnly: true,
           instruction: `Put the change on ${branch}`,
-          input: { commands: deliverCommands(branch, commitMessage(profile, { issue, issueTitle, record, ...(plan !== undefined ? { plan } : {}) }), body) },
+          input: { commands: deliverCommands(branch, message, body, earlier) },
         },
-        `put the change on the local branch ${branch} and write the pull request body`,
+        earlier !== undefined ? `put the change on the local branch ${branch} again, replacing the delivery Fix's later work supersedes, and write the pull request body` : `put the change on the local branch ${branch} and write the pull request body`,
       ),
       state,
     );
@@ -2196,10 +2230,133 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
       `could not create ${branch}`,
     );
   }
+  // Step 1 of the delivery's acceptance (delivery-acceptance.ts): the delivery is whole, checked without a model.
+  const commit = deliveredCommit(delivered);
+  const deliveredAt = indexOf(view, delivered.record);
+  if (commit === undefined) {
+    return supervise({ reason: `the deliver command printed no commit id, so the delivery cannot be checked: ${outputTail(delivered.command, 300)}`, evidenceRefs: [delivered.record.ref] }, "hand an unreadable delivery to the supervisor", JSON.stringify(state));
+  }
+  const check = commandRuns(current, DELIVERY_CHECK).filter((r) => r.record.candidateDigest === view.candidateDigest && indexOf(view, r.record) > deliveredAt).at(-1);
+  if (check === undefined) {
+    const changed = latestCheckoutRun(view.evidence, COMMAND.regression, "candidate", view.candidateDigest)?.checkout?.paths ?? [];
+    const paths = [...changed, ...(profile.changelog !== undefined ? [profile.changelog.path] : [])];
+    return withPrivate(
+      dispatch(
+        {
+          stageId: REVIEW_STAGE,
+          kind: "command",
+          purpose: "diagnostic",
+          readOnly: true,
+          instruction: `Check the delivery on ${branch}`,
+          input: { commands: deliveryCheckCommands({ branch, commit, trailer: message !== undefined ? closingLine(message) : "", paths }) },
+        },
+        `check the delivery: ${branch} holds the change over the integrated base, with no ${ISSUES_DIR} file, and the pull request body carries its closing reference`,
+      ),
+      state,
+    );
+  }
+  const problems = [...(checkProblems(check) ?? []), ...bodyProblems(profile, issue, delivered)];
+  if (problems.length > 0) {
+    return deliveryReentry(ctx, view, state, `the delivery check failed: ${problems.slice(0, 5).join("; ")}`, [delivered.record.ref, check.record.ref]);
+  }
+  // Step 2: an independent read-only agent judges the delivered change against the issue's own words.
+  let summary = "delivery checked";
+  const refs = [delivered.record.ref, check.record.ref];
+  if (acceptanceCheckOn(profile)) {
+    const tag = acceptanceTag(commit);
+    const runs = agentRuns(view.evidence, INTEGRATE_STAGE, "diagnostic").filter((r) => r.producer.tag === tag);
+    const last = runs.at(-1);
+    const judged = last !== undefined && last.status === "completed" ? parseAcceptance(last.output) : undefined;
+    if (judged !== undefined && "items" in judged) {
+      const missing = unmet(judged.items);
+      if (missing.length > 0) {
+        return deliveryReentry(
+          ctx, view, state,
+          `the independent acceptance reader found ${missing.length} required item(s) of the issue not met by the delivered change: ${missing.slice(0, 3).map((i) => clip(i.requirement, 160)).join("; ")}`,
+          [...refs, last!.record.ref],
+        );
+      }
+      refs.push(last!.record.ref);
+      const outside = judged.items.filter((i) => i.verdict === "out-of-scope").length;
+      summary = `acceptance: ${judged.items.length - outside} met${outside > 0 ? `, ${outside} out of scope by the issue's own words` : ""}`;
+    } else if (runs.length >= MAX_ACCEPTANCE_ATTEMPTS) {
+      const why = last === undefined ? "none" : judged !== undefined ? judged.problem : `the reader did not finish (${last.status})`;
+      return supervise({ reason: `the acceptance reader returned no usable judgement of ${branch} in ${runs.length} tries (${why}); judge the delivered change against the issue yourself, or send Fix back`, evidenceRefs: runs.map((r) => r.record.ref).slice(-3) }, "hand an unusable acceptance judgement to the supervisor", JSON.stringify(state));
+    } else {
+      const snapshot = issueSnapshot(view.evidence, issue);
+      const comments = issueComments(view.evidence);
+      if (snapshot === undefined || comments === undefined) {
+        return supervise({ reason: "the issue's text was not recorded, so the delivered change cannot be judged against it" }, "hand a delivery without the issue's text to the supervisor", JSON.stringify(state));
+      }
+      const text = snapshotText(profile, snapshot.issue, comments.comments, comments.complete);
+      if ("problem" in text) return partialSnapshot(text.problem, [snapshot.record.ref, comments.record.ref]);
+      const base = integrationBase(view) ?? "HEAD";
+      const job: JobSpec = {
+        stageId: INTEGRATE_STAGE,
+        kind: "agent",
+        purpose: "diagnostic",
+        readOnly: true,
+        instruction: "Judge the delivered change against the issue",
+        tag,
+        resultSchema: ACCEPTANCE_CONTRACT,
+        executor: CODING_AGENT,
+        input: { assignment: acceptanceInstruction({ ref: issueRef(profile, issue), snapshot: text.text, branch, commit, base }), harness: profile.roles.verifier },
+        ...agentClock(profile),
+      };
+      return dispatchAgent(view, job, runs.length > 0 ? `retry the independent acceptance read of ${branch}` : `have an independent reader judge ${branch} against the issue's own words (read-only)`, state);
+    }
+  }
+  const op = producer(delivered.record)?.operationId;
   return stop(
-    { reason: "complete", blocker: "none", evidenceRefs: [delivered.record.ref] },
-    `the change is on ${branch}; the pull request body is the report of evidence ${delivered.record.ref}`,
+    {
+      reason: "complete",
+      blocker: summary,
+      evidenceRefs: refs,
+      outcome: DELIVERED_OUTCOME,
+      delivery: { branch, commit, bodyArtifact: op !== undefined ? `artifacts/reports/${op}/deliver.out` : `evidence ${delivered.record.ref}` },
+    },
+    `the change is on ${branch} at ${commit.slice(0, 12)} (${summary}); the pull request body is the report of evidence ${delivered.record.ref}`,
   );
+}
+
+/** Whether the profile has the independent acceptance read on (`delivery.acceptanceCheck`, default on); the section was checked on entry. */
+function acceptanceCheckOn(profile: Profile): boolean {
+  const checked = deliveryOptions(profile);
+  return "options" in checked && checked.options.acceptanceCheck;
+}
+
+/** The commit the run's worktree stands on once the change is integrated: where the delivered commit begins. */
+function integrationBase(view: RunView): string | undefined {
+  return refreshes(view.evidence).at(-1)?.payload.base;
+}
+
+/**
+ * The delivery's checks (delivery-acceptance.ts) send Fix back along integrate → fix, a known correction like a failed
+ * final check: the same reentry cap and corrections budget apply, and past them the supervisor decides.
+ */
+function deliveryReentry(ctx: Context, view: RunView, state: FixPrivateState, reason: string, refs: string[]): GraphDecision {
+  return (
+    integrationReentry(ctx, view, state, reason, refs) ??
+    supervise({ reason: `${reason}; the reentry cap or the corrections budget leaves Fix no further pass`, evidenceRefs: refs.slice(-10) }, "hand the failed delivery acceptance to the supervisor", JSON.stringify(state))
+  );
+}
+
+/** What the delivered branch still lacks, as Fix's task: the check's reasons, or the items of the issue the reader found not met; undefined once Fix worked after the delivery or nothing is wrong. */
+function deliveryFailure(ctx: Context, view: RunView, issue: number): string[] | undefined {
+  const delivered = commandRuns(view.evidence, COMMAND.deliver).filter((r) => succeeded(r.command)).at(-1);
+  if (delivered === undefined) return undefined;
+  const at = indexOf(view, delivered.record);
+  if (lastIndexWhere(view.evidence, (e) => agentRuns([e], FIX_STAGE, "work").length > 0) > at) return undefined;
+  const check = commandRuns(view.evidence, DELIVERY_CHECK).filter((r) => indexOf(view, r.record) > at).at(-1);
+  if (check === undefined) return undefined;
+  const problems = [...(checkProblems(check) ?? []), ...bodyProblems(ctx.profile, issue, delivered)];
+  if (problems.length > 0) return checkFeedback(problems);
+  const commit = deliveredCommit(delivered);
+  const tag = commit !== undefined ? acceptanceTag(commit) : undefined;
+  const last = agentRuns(view.evidence, INTEGRATE_STAGE, "diagnostic").filter((r) => r.producer.tag === tag).at(-1);
+  const judged = last !== undefined && last.status === "completed" ? parseAcceptance(last.output) : undefined;
+  const missing = judged !== undefined && "items" in judged ? unmet(judged.items) : [];
+  return missing.length > 0 ? acceptanceFeedback(missing) : undefined;
 }
 
 /** Agents act only on the whole issue snapshot; when it cannot be supplied, the run stops rather than work from part of it. */
@@ -2346,6 +2503,8 @@ function reentryFeedback(ctx: Context, view: RunView): FeedbackItem[] {
   const unreproduced = ledger.findings
     .filter((f) => unreproducedInFix(f) && f.ruling === undefined)
     .map((f) => `${issueIdOf(f.id)} ${describeComment(f.comment)} You could not reproduce it with a test that fails on the reviewed change (${clip(describeAttempt(f.unreproduced!), 600)}). Change no code for it in this round: an independent arbiter rules on it once Fix is accepted, and you fix it only if the ruling goes against the change.`);
+  const delivery = confirmed.length === 0 ? deliveryFailure(ctx, view, requestedIssue(view.task.request, ctx.profile) ?? 0) : undefined;
+  if (delivery !== undefined) return items(delivery);
   const final = confirmed.length === 0 ? latestFinalFailure(ctx, view) : undefined;
   const integration = confirmed.length === 0 ? integrationFeedback(ctx, view) : undefined;
   if (integration !== undefined) return items([...integration, ...(final !== undefined ? ["The final checks, which run once on the reviewed change, fail on it too:", ...final] : [])]);

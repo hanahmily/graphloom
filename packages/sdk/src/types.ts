@@ -1118,6 +1118,35 @@ export interface StopSpec {
    * the outcome and never reads. Ignored on any other stop.
    */
   nothingToDeliver?: boolean;
+  /**
+   * With a `complete` stop: where the run left what it delivered, as data the
+   * controller records with the outcome and never reads (`RunDelivery`). Operator
+   * surfaces name it instead of the run's own working branch. Needs an `outcome`
+   * label to be recorded. Ignored on any other stop.
+   */
+  delivery?: RunDelivery;
+}
+
+/**
+ * What a run reports as delivered (`StopSpec.delivery`): the branch of the
+ * repository it left the change on, the commit there, and optionally a
+ * reference to the artifact holding its report (a pull request body, say).
+ * All opaque text to the controller; bounded by `MAX_DELIVERY_FIELD_CHARS`.
+ */
+export interface RunDelivery {
+  branch: string;
+  commit: string;
+  bodyArtifact?: string;
+}
+export const MAX_DELIVERY_FIELD_CHARS = 200;
+
+/** Whether `value` is a well-formed `RunDelivery` (non-empty bounded one-line strings, no other keys). */
+export function isRunDelivery(value: unknown): value is RunDelivery {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const entries = Object.entries(value as Record<string, unknown>);
+  const text = (v: unknown): boolean => typeof v === "string" && v.length > 0 && v.length <= MAX_DELIVERY_FIELD_CHARS && !/[\0\r\n]/.test(v);
+  const o = value as Record<string, unknown>;
+  return entries.every(([k]) => k === "branch" || k === "commit" || k === "bodyArtifact") && text(o["branch"]) && text(o["commit"]) && (o["bodyArtifact"] === undefined || text(o["bodyArtifact"]));
 }
 
 /** `StopSpec.outcome`: a plugin-defined label, never interpreted by the controller. */
@@ -1133,6 +1162,8 @@ export interface RunOutcome {
   summary: string;
   /** The completing stop said its success leaves nothing to deliver (`StopSpec.nothingToDeliver`). */
   nothingToDeliver?: true;
+  /** Where the completing stop said it left the delivery (`StopSpec.delivery`). */
+  delivery?: RunDelivery;
 }
 export const MAX_OUTCOME_SUMMARY_CHARS = 1_000;
 

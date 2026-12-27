@@ -307,9 +307,12 @@ export function finalJobCommands(profile: Profile): EnvironmentCommand[] {
 export const KEEP_RESOURCES_ENV = "GRAPHLOOM_KEEP_RESOURCES";
 
 const DELIVER =
-  'set -eu; branch="$1"; n="$2"; shift 2; message=""; while [ "$n" -gt 0 ]; do message="$message$1"; shift; n=$((n - 1)); done; ' +
+  'set -eu; branch="$1"; replace="$2"; n="$3"; shift 3; message=""; while [ "$n" -gt 0 ]; do message="$message$1"; shift; n=$((n - 1)); done; ' +
   'body=""; for part in "$@"; do body="$body$part"; done; ' +
-  'if git show-ref --verify --quiet "refs/heads/$branch"; then echo "branch $branch already exists" >&2; exit 1; fi; ' +
+  // A delivery made again after Fix's later work replaces the branch this run made, and only while the branch still stands at that commit.
+  'replacing=0; if git show-ref --verify --quiet "refs/heads/$branch"; then ' +
+  'if [ "$replace" != "-" ] && [ "$(git rev-parse "refs/heads/$branch")" = "$(git rev-parse "$replace^{commit}" 2>/dev/null || echo none)" ]; then replacing=1; ' +
+  'else echo "branch $branch already exists" >&2; exit 1; fi; fi; ' +
   'index="$(mktemp -u)"; trap \'rm -f "$index"\' EXIT; ' +
   // The issues file is the graph's, never part of the change, even where the repository does not ignore it.
   // After staging, that directory is put back to exactly what HEAD has (nothing, usually): naming a path
@@ -319,7 +322,8 @@ const DELIVER =
   `GIT_INDEX_FILE="$index" git rm -r -q --cached --ignore-unmatch -- ${ISSUES_DIR}; ` +
   `if git ls-tree -r --name-only HEAD -- ${ISSUES_DIR} | grep -q .; then GIT_INDEX_FILE="$index" git reset -q HEAD -- ${ISSUES_DIR}; fi; ` +
   `tree="$(GIT_INDEX_FILE="$index" git write-tree)"; ` +
-  'commit="$(printf "%s\\n" "$message" | git commit-tree "$tree" -p HEAD)"; git branch "$branch" "$commit"; ' +
+  'commit="$(printf "%s\\n" "$message" | git commit-tree "$tree" -p HEAD)"; ' +
+  'if [ "$replacing" = 1 ]; then git update-ref "refs/heads/$branch" "$commit" "$(git rev-parse "$replace^{commit}")"; else git branch "$branch" "$commit"; fi; ' +
   'printf "%s\\n" "$body" > "$GRAPHLOOM_REPORT_FILE"; echo "$commit"';
 
 function chunked(text: string): string[] {
@@ -332,10 +336,13 @@ function chunked(text: string): string[] {
  * Put the change on a local branch as one commit with `message`, without
  * touching the worktree, its index or its branch. The pull request body goes
  * to the command's report, which the controller keeps with the run's evidence.
+ * `replace`: the commit an earlier delivery of this run left on `branch`, which
+ * a delivery made again after Fix's later work moves to the new commit, only
+ * while the branch still stands there.
  */
-export function deliverCommands(branch: string, message: string, body: string): EnvironmentCommand[] {
+export function deliverCommands(branch: string, message: string, body: string, replace?: string): EnvironmentCommand[] {
   const messageChunks = chunked(message).slice(0, 4);
-  return [{ id: COMMAND.deliver, argv: ["sh", "-c", DELIVER, "deliver", branch, String(messageChunks.length), ...messageChunks, ...chunked(body).slice(0, 54)] }];
+  return [{ id: COMMAND.deliver, argv: ["sh", "-c", DELIVER, "deliver", branch, replace ?? "-", String(messageChunks.length), ...messageChunks, ...chunked(body).slice(0, 54)] }];
 }
 
 /**

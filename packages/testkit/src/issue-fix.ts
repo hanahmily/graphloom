@@ -236,7 +236,7 @@ export async function createIssueFixFixture(scope: TestScope, options: IssueFixF
  * its assignment names in the worktree (one low comment and one false
  * positive in the correctness pass, nothing in the maintainability and
  * security passes, which judge every lead they are given not an issue), and a
- * verifier that refutes the false positive.
+ * verifier that refutes the false positive, and a delivery reader that finds the issue met.
  */
 export function issueFixAgents(options: Omit<ScriptedAgentsOptions, "reply" | "executors"> = {}): ScriptedAgents {
   let session = 0;
@@ -260,6 +260,10 @@ export function issueFixAgents(options: Omit<ScriptedAgentsOptions, "reply" | "e
         const comments = aspect === "correctness" || aspect === "all" ? [ISSUE_FIX_LOW_FINDING, ISSUE_FIX_FALSE_POSITIVE] : [];
         // A contract-valid code-review-v3 result: three passes in a row of an invalid one would be a contract violation.
         return done(job, { contract: "dedupe-1", aspect, leads, comments, prior: [], summary: { total_files: 3, reviewed_files: 3, skipped: [] } });
+      }
+      // issue-fix 0.39.0: the independent reader of the delivered change finds the issue's one item met.
+      if (job.resultSchema === "issue-acceptance-v1") {
+        return done(job, { items: [{ requirement: "A scheduled action that is still running is reported as running, not as timed out.", verdict: "met", evidence: "pkg/timestamp/scheduler.go:7 returns running before the limit is checked" }] });
       }
       if (job.purpose === "diagnostic" && job.stageId === "review") {
         const quotes = [

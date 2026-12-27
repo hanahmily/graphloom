@@ -86,7 +86,7 @@ import {
 
 const execFileAsync = promisify(execFile);
 /** The banyandb profile, as a task's config carries it: every test in this file runs issue-fix under it. */
-const BANYANDB = shippedProfile("banyandb");
+const BANYANDB = shippedProfile("banyandb") as Record<string, unknown>;
 const PROFILE = parseProfile(BANYANDB);
 const ENVIRONMENT = PROFILE.environment;
 const CHANGES_PATH = "CHANGES.md";
@@ -237,6 +237,12 @@ interface Scenario {
   failDeliveries?: number;
   /** After the run stops on a failed delivery, resume once (a new generation), as an operator does after fixing it. */
   resumeAfterFailedDelivery?: boolean;
+  /** The independent acceptance reader's result for each read, in order (the last repeats); default every item met. */
+  acceptances?: Array<{ output: unknown; status?: string }>;
+  /** What each delivery check (by index, the last repeats) answers: a failing one prints its problems on stderr; default it passes. */
+  deliveryChecks?: Array<{ exitCode?: number; stderr?: string }>;
+  /** The deliver command's report (the pull request body), by delivery; default the body its argv carries. */
+  deliveryReports?: Array<string | undefined>;
   /** The run's id; default "run". */
   runId?: string;
   /** What a final command's input digest names on a candidate (hashed into the printed digest); default the candidate digest itself. */
@@ -347,6 +353,9 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
   let refreshed = 0;
   let answered = 0;
   let resolved = 0;
+  let deliveries = 0;
+  let deliveryChecks = 0;
+  let acceptances = 0;
   let base = "base-0";
   const files: Record<string, string | null> = { ...(scenario.files ?? {}) };
   let seq = 0;
@@ -432,6 +441,11 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
     if (job.executor?.id === "graphloom.github/list-issue-comments") {
       const items = scenario.comments ?? [{ author: "maintainer", createdAt: "2026-09-01", body: "It should not be an error." }];
       record("other", { github: { items, page: { complete: scenario.commentsComplete ?? true } } }, job, op);
+      return;
+    }
+    if (job.kind === "agent" && job.resultSchema === "issue-acceptance-v1") {
+      const answer = nth(scenario.acceptances, acceptances++) ?? { output: { items: [{ requirement: "Backups longer than five minutes are not reported as timed out.", verdict: "met", evidence: "pkg/timestamp/scheduler.go:90 bounds the wait" }] } };
+      record("other", { codingAgent: { harness: "claude-code", status: answer.status ?? "completed", output: answer.output } }, job, op);
       return;
     }
     if (job.kind === "agent" && job.stageId === "integrate") {
@@ -565,6 +579,15 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       } else if (c.id === COMMAND.deliver && failedDeliveries < (scenario.failDeliveries ?? 0)) {
         failedDeliveries += 1;
         record("command", commandPayload(c.id, { exitCode: 1, stderr: "The following paths are ignored by one of your .gitignore files:\n.graphloom\n" }, c.argv), job, op);
+      } else if (c.id === COMMAND.deliver) {
+        // The commit it printed, and the pull request body in its report, as the real command leaves them.
+        const n = Number(c.argv[6]);
+        const body = nth(scenario.deliveryReports, deliveries) ?? c.argv.slice(7 + n).join("");
+        deliveries += 1;
+        record("command", commandPayload(c.id, { stdout: `cafe${deliveries}000000\n`, report: body }, c.argv), job, op);
+      } else if (c.id === "delivery-check") {
+        const answer = nth(scenario.deliveryChecks, deliveryChecks++) ?? {};
+        record("command", commandPayload(c.id, answer.exitCode !== undefined && answer.exitCode !== 0 ? { exitCode: answer.exitCode, stderr: answer.stderr ?? "" } : { stdout: "ok\n" }, c.argv), job, op);
       } else if (c.id.startsWith("final-inputs-")) {
         // The final checks' input digest, on the candidate as it stands.
         const named = scenario.inputDigests?.(digest, c.id.slice("final-inputs-".length)) ?? digest;
@@ -759,8 +782,8 @@ function candidateEvidence(evidence: EvidenceRecord[], digest: string): Evidence
 const deliverArgs = (jobs: JobSpec[]) => {
   const job = jobs.find((j) => (j.input as { commands?: Array<{ id: string }> }).commands?.[0]?.id === COMMAND.deliver)!;
   const argv = (job.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv;
-  const n = Number(argv[5]);
-  return { branch: argv[4], message: argv.slice(6, 6 + n).join(""), body: argv.slice(6 + n).join("") };
+  const n = Number(argv[6]);
+  return { branch: argv[4], replace: argv[5], message: argv.slice(7, 7 + n).join(""), body: argv.slice(7 + n).join("") };
 };
 /** Candidate-checkout results for `ids`, all successful, bound to `digest`, as separate jobs of one candidate would leave them. */
 function candidateEvidenceFor(ids: string[], digest = "d1"): EvidenceRecord[] {
@@ -1481,7 +1504,7 @@ describe("issue-fix graph under the banyandb profile", () => {
     expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
     // One pass earns every Fix requirement: no repeated planning or
     // rechecking, unlike the live run's 45 generations and 0 receipts.
-    expect(jobs.filter((j) => j.purpose === "diagnostic" && j.kind === "agent")).toHaveLength(1);
+    expect(jobs.filter((j) => j.purpose === "diagnostic" && j.kind === "agent" && j.resultSchema !== "issue-acceptance-v1")).toHaveLength(1);
     expect(jobs.filter((j) => j.purpose === "work")).toHaveLength(1);
     expect(jobs.filter((j) => j.checkout?.from === "candidate" && j.purpose === "check")).toHaveLength(2);
     const fixReceipts = receipts.filter((r) => r.stageId === "fix" && r.valid);
@@ -1570,7 +1593,7 @@ describe("issue-fix graph under the banyandb profile", () => {
   it("reviews and delivers the accepted fix after a resume", () => {
     const { decision, jobs } = simulate({ resumeAfterFix: true });
     expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
-    expect(jobs.filter((j) => j.purpose === "diagnostic" && j.kind === "agent")).toHaveLength(1);
+    expect(jobs.filter((j) => j.purpose === "diagnostic" && j.kind === "agent" && j.resultSchema !== "issue-acceptance-v1")).toHaveLength(1);
     const codeReview = jobs.find((j) => j.stageId === "review" && j.purpose === "review")!;
     expect(codeReview).toMatchObject({ kind: "agent", readOnly: true, input: { harness: "codex" } });
     expect(deliverArgs(jobs).body).toContain(`- ${TEST} in \`./pkg/timestamp\` fails by assertion on base-sha`);
@@ -4672,7 +4695,7 @@ describe("the implementer's assignment after many review rounds", () => {
 describe("Integrate: the change onto the base's current head before success (0.32.0)", () => {
   const refreshDecisions = (decisions: GraphDecision[]) => decisions.filter((d) => d.action.type === "refresh_base");
   const refreshRecords = (evidence: EvidenceRecord[]) => evidence.filter((e) => (e.payload as { schema?: string }).schema === "run-base-refresh-v1");
-  const resolverJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "integrate" && j.kind === "agent");
+  const resolverJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "integrate" && j.kind === "agent" && j.resultSchema !== "issue-acceptance-v1");
   const candidateJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "fix" && j.purpose === "check" && j.instruction === "Cheap candidate checks");
   const implementJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "fix" && j.purpose === "work");
   const SCHEDULER_GO = "pkg/timestamp/scheduler.go";
@@ -5051,5 +5074,158 @@ describe("a requirement the read cut stops the run (0.37.0)", () => {
     const run = simulate({ issueBody: `${"z".repeat(4_000)}…`, issueItem: { bodyTruncated: false, bodyLength: 4_001 } });
     expect(run.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
     expect(simulate({ issueBody: "Short and complete…" }).decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+  });
+});
+
+describe("two-step acceptance of the delivery (0.40.0)", () => {
+  const checkJobs = (jobs: JobSpec[]) => jobs.filter((j) => (j.input as { commands?: Array<{ id: string }> }).commands?.[0]?.id === "delivery-check");
+  const readerJobs = (jobs: JobSpec[]) => jobs.filter((j) => j.resultSchema === "issue-acceptance-v1");
+  const delivers = (jobs: JobSpec[]) => jobs.filter((j) => (j.input as { commands?: Array<{ id: string }> }).commands?.[0]?.id === COMMAND.deliver);
+  const reentries = (decisions: GraphDecision[]) => decisions.filter((d) => d.action.type === "reenter").map((d) => (d.action as unknown as { reenter: { stageId: string; reason: string } }).reenter);
+  const NOT_MET = { output: { items: [
+    { requirement: "Backups longer than five minutes are not reported as timed out.", verdict: "met", evidence: "pkg/timestamp/scheduler.go:90" },
+    { requirement: "The log line names the action.", verdict: "not-met", evidence: "pkg/timestamp/scheduler.go:101 logs no action name" },
+    { requirement: "Renaming the metric.", verdict: "out-of-scope", evidence: "the issue says 'the metric rename is a follow-up'" },
+  ] } };
+
+  const MET = { output: { items: [{ requirement: "r", verdict: "met", evidence: "f.go:1" }] } };
+
+  it("checks the delivery without a model, then has a read-only reader judge it against the issue's words, and reports the delivery as data", () => {
+    const { decision, jobs, decisions } = simulate({ issueBody: "Acceptance: the timeout is not reported for backups.\n- [ ] The log line names the action." });
+    expect(decision.action).toMatchObject({
+      type: "stop",
+      stop: {
+        reason: "complete",
+        outcome: "delivered",
+        blocker: "acceptance: 1 met",
+        delivery: { branch: `fix/${ISSUE}`, commit: "cafe1000000" },
+      },
+    });
+    const { delivery } = (decision.action as unknown as { stop: { delivery: { bodyArtifact: string } } }).stop;
+    expect(delivery.bodyArtifact).toMatch(/^artifacts\/reports\/.+\/deliver\.out$/);
+    expect(decisions.some((d) => d.action.type === "supervise" || d.action.type === "reenter")).toBe(false);
+    // Step 1 is a read-only command job on the delivered branch and commit; its closing line and the files the change touches ride along.
+    const [check] = checkJobs(jobs);
+    expect(check).toMatchObject({ kind: "command", purpose: "diagnostic", readOnly: true });
+    const argv = (check!.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv;
+    expect(argv.slice(4, 7)).toEqual([`fix/${ISSUE}`, "cafe1000000", `Fixes apache/skywalking#${ISSUE}`]);
+    expect(argv.slice(7).join("\n").split("\n")).toEqual(expect.arrayContaining(CHANGED));
+    // Step 2 is one read-only agent on the verifier's harness, given the issue as fetched, whole, and the diff to read.
+    expect(readerJobs(jobs)).toHaveLength(1);
+    const reader = readerJobs(jobs)[0]!;
+    expect(reader).toMatchObject({ kind: "agent", purpose: "diagnostic", readOnly: true, input: { harness: "claude-code" }, tag: "acceptance:cafe1000000" });
+    expect(assignment(reader)).toContain("Acceptance: the timeout is not reported for backups.\n- [ ] The log line names the action.");
+    expect(assignment(reader)).toContain("It should not be an error.");
+    expect(assignment(reader)).toContain(`git diff base-0 cafe1000000`);
+    expect(assignment(reader)).toContain("not a code review");
+    // The order: deliver, check, reader.
+    const order = jobs.filter((j) => delivers([j]).length + checkJobs([j]).length + readerJobs([j]).length > 0).map((j) => (delivers([j]).length > 0 ? "deliver" : checkJobs([j]).length > 0 ? "check" : "reader"));
+    expect(order).toEqual(["deliver", "check", "reader"]);
+  });
+
+  it("turns the reader off with delivery.acceptanceCheck: false, keeping the mechanical check", () => {
+    const { decision, jobs } = simulate({ profile: { ...BANYANDB, delivery: { acceptanceCheck: false } } });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete", outcome: "delivered", blocker: "delivery checked", delivery: { branch: `fix/${ISSUE}` } } });
+    expect(readerJobs(jobs)).toHaveLength(0);
+    expect(checkJobs(jobs)).toHaveLength(1);
+  });
+
+  it("rejects a malformed delivery section", () => {
+    // `graphloom check` calls describe with the profile: a bad section is refused there, before any run.
+    for (const delivery of [{ acceptanceCheck: "no" }, { acceptanceChecks: true }, 7, null]) {
+      expect(() => createGraph().describe({ ...BANYANDB, delivery }), JSON.stringify(delivery)).toThrow(/delivery/);
+    }
+    expect(createGraph().describe({ ...BANYANDB, delivery: { acceptanceCheck: true } }).graphId).toBe("issue-fix");
+  });
+
+  describe("step 1: the delivery is whole", () => {
+    const failures: Array<[string, { stderr?: string; report?: string }]> = [
+      ["no commit over the base", { stderr: "the branch fix/14111 holds no commit over the integrated base base-0" }],
+      ["an empty diff", { stderr: "the delivered commit's tree is the integrated base's: the change is empty" }],
+      [".graphloom files in the commit", { stderr: "the delivered commit contains .graphloom files, which belong to the run: .graphloom/issues.json" }],
+      ["a changed file the commit lacks", { stderr: "the delivered commit does not contain CHANGES.md, which the change touches" }],
+    ];
+    for (const [name, answer] of failures) {
+      it(`sends the run back to Fix with the reason for ${name}, with no interrupt, and delivers again over its own branch`, () => {
+        const { decision, decisions, jobs } = simulate({ graphReenters: {}, deliveryChecks: [{ exitCode: 1, ...(answer.stderr === undefined ? {} : { stderr: answer.stderr }) }, {}] });
+        expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete", outcome: "delivered", delivery: { commit: "cafe2000000" } } });
+        expect(decisions.some((d) => d.action.type === "supervise")).toBe(false);
+        expect(reentries(decisions)).toHaveLength(1);
+        expect(reentries(decisions)[0]).toMatchObject({ stageId: "fix" });
+        expect(reentries(decisions)[0]!.reason).toContain(`the delivery check failed: ${answer.stderr}`);
+        // Fix gets the reason as its task.
+        const work = jobs.filter((j) => j.purpose === "work");
+        expect(work).toHaveLength(2);
+        expect(assignment(work[1])).toContain("the check failed");
+        expect(assignment(work[1])).toContain(answer.stderr!);
+        // The second delivery names the first's commit: it replaces that branch, and only while it stands there.
+        const [first, second] = delivers(jobs).map((j) => (j.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv);
+        expect(first![5]).toBe("-");
+        expect(second![5]).toBe("cafe1000000");
+        expect(checkJobs(jobs)).toHaveLength(2);
+        expect(readerJobs(jobs)).toHaveLength(1);
+      });
+    }
+
+    it("sends the run back when the pull request body artifact is missing or empty", () => {
+      const { decision, decisions, jobs } = simulate({ graphReenters: {}, deliveryReports: ["", undefined] });
+      expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(reentries(decisions)[0]!.reason).toContain("the pull request body artifact (the deliver command's report) is missing or empty");
+      expect(delivers(jobs)).toHaveLength(2);
+    });
+
+    it("sends the run back when the body lacks the closing reference the profile implies", () => {
+      const { decisions } = simulate({ graphReenters: {}, deliveryReports: ["### A title\n\nNothing that closes anything.", undefined] });
+      expect(reentries(decisions)[0]!.reason).toContain(`the pull request body does not carry its closing reference: - [x] If this pull request closes/resolves/fixes an existing issue, replace the issue number. Fixes apache/skywalking#${ISSUE}.`);
+    });
+
+    it("hands the failure to the supervisor, not the operator, when the reentry cap leaves Fix no further pass", () => {
+      const { decision, decisions, reenterDecisions } = simulate({ deliveryChecks: [{ exitCode: 1, stderr: "the change is empty" }] });
+      expect(reenterDecisions).toBe(0);
+      expect(decision.action).toMatchObject({ type: "supervise" });
+      expect(decisions.at(-1)!.action).toMatchObject({ type: "supervise", supervise: { reason: expect.stringContaining("the reentry cap or the corrections budget leaves Fix no further pass") } });
+    });
+  });
+
+  describe("step 2: the delivered change against the issue's own words", () => {
+    it("sends the items the reader found not met back to Fix as silent rework, and ends once a later read finds them met", () => {
+      const { decision, decisions, jobs } = simulate({ graphReenters: {}, acceptances: [NOT_MET, MET] });
+      expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete", outcome: "delivered", delivery: { commit: "cafe2000000" } } });
+      expect(decisions.some((d) => d.action.type === "supervise")).toBe(false);
+      const [reentry] = reentries(decisions);
+      expect(reentry).toMatchObject({ stageId: "fix" });
+      expect(reentry!.reason).toContain("found 1 required item(s) of the issue not met");
+      expect(reentry!.reason).toContain("The log line names the action.");
+      // Only the not-met item goes back; the met and the out-of-scope ones do not.
+      const correction = assignment(jobs.filter((j) => j.purpose === "work")[1]);
+      expect(correction).toContain("found these required items not met");
+      expect(correction).toContain("The log line names the action.");
+      expect(correction).toContain("pkg/timestamp/scheduler.go:101 logs no action name");
+      expect(correction).not.toContain("Renaming the metric.");
+      // The corrected change is delivered again, checked again, and read again: a new commit, a new read.
+      expect(delivers(jobs)).toHaveLength(2);
+      expect(readerJobs(jobs).map((j) => j.tag)).toEqual(["acceptance:cafe1000000", "acceptance:cafe2000000"]);
+    });
+
+    it("is bounded by the review reentry cap: a reader that keeps finding items unmet reaches the supervisor, never loops", () => {
+      const { decision, reenterDecisions } = simulate({ graphReenters: { maxReentries: 2 }, acceptances: [NOT_MET] });
+      expect(reenterDecisions).toBe(2);
+      expect(decision.action).toMatchObject({ type: "supervise" });
+    });
+
+    it("retries a reader that returned nothing usable, then hands it to the supervisor", () => {
+      const bad = { output: { items: [] } };
+      const retried = simulate({ acceptances: [bad] });
+      expect(readerJobs(retried.jobs)).toHaveLength(2);
+      expect(retried.decision.action).toMatchObject({ type: "supervise" });
+      const once = simulate({ acceptances: [bad, MET] });
+      expect(readerJobs(once.jobs)).toHaveLength(2);
+      expect(once.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete", delivery: { branch: `fix/${ISSUE}` } } });
+    });
+
+    it("does not take a verdict without its evidence", () => {
+      const run = simulate({ acceptances: [{ output: { items: [{ requirement: "r", verdict: "not-met", evidence: " " }] } }] });
+      expect(run.decision.action).toMatchObject({ type: "supervise" });
+    });
   });
 });

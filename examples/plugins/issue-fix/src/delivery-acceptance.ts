@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Hongtao Gao and the GraphLoom contributors
+
+/**
+ * Two-step acceptance of a delivery (docs/design-issue-fix-graph.md, "Delivery acceptance"). After the deliver command put
+ * the change on `fix/<issue>`, the run does not end until
+ *
+ *  1. a deterministic check (no model) finds the delivery whole: the branch holds a commit over the integrated base whose
+ *     tree differs from it, with the files the change touches, no `.graphloom/` file and the closing line of the commit
+ *     message, and the pull request body artifact is not empty and carries the closing reference the profile implies; and
+ *  2. unless the profile turns it off (`delivery.acceptanceCheck`), an independent read-only agent judged every criterion
+ *     and required scope item the issue states against the delivered diff, and none is not met.
+ *
+ * A failure of either sends Fix back with the reason (a reentry within the review reentry cap and the corrections budget).
+ * This module holds the pure parts: the profile option, the check's command and its reading, the agent's contract,
+ * assignment and verdicts, and the feedback Fix gets.
+ */
+
+import type { EnvironmentCommand } from "@graphloom/sdk";
+import type { CommandRun } from "./evidence.js";
+import { succeeded } from "./evidence.js";
+import { issueRef, type Profile } from "./profile.js";
+import { ISSUES_DIR } from "./issues.js";
+
+/** The check's command id, in the evidence. */
+export const DELIVERY_CHECK = "delivery-check";
+/** The acceptance reader's result contract. */
+export const ACCEPTANCE_CONTRACT = "issue-acceptance-v1";
+/** The prefix of the acceptance job's tag; the delivered commit follows it. */
+const ACCEPTANCE_TAG = "acceptance:";
+/** Acceptance reader runs for one delivered commit that did not return a usable judgement, before the supervisor decides. */
+export const MAX_ACCEPTANCE_ATTEMPTS = 2;
+/** Most changed paths the check names; the commit must hold each. */
+const MAX_PATH_ARG_CHARS = 4_000;
+/** The executor allows 64 arguments; the script, its name and three fixed arguments take seven. */
+const MAX_PATH_ARGS = 57;
+/** Most unmet items one correction carries. */
+const MAX_FEEDBACK_ITEMS = 20;
+
+/** `delivery` of the profile: what the run verifies before it ends. */
+export interface DeliveryOptions {
+  /** Whether an independent agent judges the delivered change against the issue's own words (default true). */
+  acceptanceCheck: boolean;
+}
+
+/** The profile's `delivery` section, checked; absent means the defaults. */
+export function deliveryOptions(profile: Profile): { options: DeliveryOptions } | { problem: string } {
+  const raw = (profile as unknown as { delivery?: unknown }).delivery;
+  if (raw === undefined) return { options: { acceptanceCheck: true } };
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return { problem: 'delivery must be an object, such as { "acceptanceCheck": false }' };
+  const entries = raw as Record<string, unknown>;
+  for (const key of Object.keys(entries)) if (key !== "acceptanceCheck") return { problem: `delivery.${key} is not a delivery setting; the only one is acceptanceCheck` };
+  if (entries["acceptanceCheck"] !== undefined && typeof entries["acceptanceCheck"] !== "boolean") return { problem: "delivery.acceptanceCheck must be true or false" };
+  return { options: { acceptanceCheck: entries["acceptanceCheck"] !== false } };
+}
+
+/**
+ * The check, in the run's worktree (its HEAD is the integrated base, the change uncommitted there): every problem is
+ * printed on stderr, one per line, and the exit code is 1 when there is any.
+ * Arguments: branch, delivered commit, the commit message's closing line ("" for none), then the paths the change touches, newline-joined into arguments of at most MAX_PATH_ARG_CHARS (the command executor bounds an argument count and size).
+ */
+const CHECK_SCRIPT = [
+  "set -u",
+  'branch="$1"; commit="$2"; trailer="$3"; shift 3',
+  'problems=""',
+  'add() { problems="$problems$1\n"; }',
+  'short() { printf "%.12s" "$1"; }',
+  'tip="$(git rev-parse --verify --quiet "refs/heads/$branch" 2>/dev/null || true)"',
+  'base="$(git rev-parse HEAD)"',
+  'if [ -z "$tip" ]; then add "the branch $branch does not exist"; else',
+  '  if [ "$tip" != "$commit" ]; then add "the branch $branch is at $(short "$tip"), not at the delivered commit $(short "$commit")"; fi',
+  '  count="$(git rev-list --count "$base..$tip" 2>/dev/null || echo 0)"',
+  '  if [ "$count" -lt 1 ]; then add "the branch $branch holds no commit over the integrated base $(short "$base")"; fi',
+  '  if ! git merge-base --is-ancestor "$base" "$tip" 2>/dev/null; then add "the branch $branch is not built on the integrated base $(short "$base")"; fi',
+  '  if [ "$(git rev-parse "$tip^{tree}")" = "$(git rev-parse "$base^{tree}")" ]; then add "the delivered commit\'s tree is the integrated base\'s: the change is empty"; fi',
+  '  files="$(git -c core.quotepath=off diff --no-renames --name-only "$base" "$tip")"',
+  `  private="$(printf '%s\\n' "$files" | grep -E '(^|/)${ISSUES_DIR.replace(".", "\\.")}(/|$)' | head -5 | tr '\\n' ' ' || true)"`,
+  '  if [ -n "$private" ]; then add "the delivered commit contains ' + ISSUES_DIR + ' files, which belong to the run: $private"; fi',
+  '  for chunk in "$@"; do',
+  '    while IFS= read -r p; do',
+  '      [ -n "$p" ] || continue',
+  `      printf '%s\\n' "$files" | grep -Fxq -- "$p" || add "the delivered commit does not contain $p, which the change touches"`,
+  '    done <<EOF_PATHS',
+  '$chunk',
+  'EOF_PATHS',
+  '  done',
+  '  if [ -n "$trailer" ]; then git log -1 --format=%B "$tip" | grep -Fxq -- "$trailer" || add "the commit message lacks its closing line: $trailer"; fi',
+  "fi",
+  'if [ -n "$problems" ]; then printf "%s" "$problems" >&2; exit 1; fi',
+  'echo "ok $tip"',
+].join("\n");
+
+/**
+ * The check's command for the delivered `commit` on `branch`. `trailer` is the commit message's closing line (`Fixes
+ * owner/repo#N`, `Implements ...`), `paths` the files the change touches, each of which the commit must hold.
+ */
+export function deliveryCheckCommands(args: { branch: string; commit: string; trailer: string; paths: readonly string[] }): EnvironmentCommand[] {
+  const paths = [...new Set(args.paths.filter((p) => p !== "" && !p.includes("\n") && p.length <= MAX_PATH_ARG_CHARS && p !== ISSUES_DIR && !p.startsWith(`${ISSUES_DIR}/`)))];
+  // Paths travel newline-joined, packed greedily into arguments the executor accepts; none is dropped.
+  const chunks: string[] = [];
+  for (const p of paths) {
+    const last = chunks.at(-1);
+    if (last !== undefined && last.length + 1 + p.length <= MAX_PATH_ARG_CHARS) chunks[chunks.length - 1] = `${last}\n${p}`;
+    else chunks.push(p);
+  }
+  return [{ id: DELIVERY_CHECK, argv: ["sh", "-c", CHECK_SCRIPT, DELIVERY_CHECK, args.branch, args.commit, args.trailer, ...chunks.slice(0, MAX_PATH_ARGS)], timeoutMs: 60_000 }];
+}
+
+/** The commit a deliver command's stdout names (its last line), when it looks like one. */
+export function deliveredCommit(run: CommandRun): string | undefined {
+  const last = run.command.stdoutTail.trim().split("\n").at(-1)?.trim() ?? "";
+  return /^[0-9a-zA-Z]{6,64}$/.test(last) ? last : undefined;
+}
+
+/** The commit message's last line, which carries the closing reference or the implements line; "" when there is none. */
+export function closingLine(message: string): string {
+  return message.split("\n").map((l) => l.trimEnd()).filter((l) => l !== "").at(-1) ?? "";
+}
+
+/** The line the body must carry for the profile: each footer line with the issue reference, or the reference; under `reference`, its implements line. */
+export function expectedClosing(profile: Profile, issue: number): string[] {
+  const ref = issueRef(profile, issue);
+  const { reference, footer } = profile.pullRequest;
+  if (reference !== undefined) return [`Implements ${reference.subject}`];
+  const closing = footer.filter((l) => l.includes("{issue}")).map((l) => l.replaceAll("{issue}", ref));
+  return closing.length > 0 ? closing : [ref];
+}
+
+/** What the pull request body artifact (the deliver command's report) lacks, as reasons; empty when it is whole. */
+export function bodyProblems(profile: Profile, issue: number, deliver: CommandRun): string[] {
+  const text = deliver.command.report?.text ?? "";
+  if (text.trim() === "") return ["the pull request body artifact (the deliver command's report) is missing or empty"];
+  // The report holds only the body's tail; the deliver command wrote the whole body, so a cut one is not searched.
+  if (deliver.command.report?.truncated === true) return [];
+  return expectedClosing(profile, issue)
+    .filter((line) => !text.includes(line))
+    .map((line) => `the pull request body does not carry its closing reference: ${line}`);
+}
+
+/** Why the deliver command's check failed: its reasons, one per line; undefined when it passed. */
+export function checkProblems(check: CommandRun): string[] | undefined {
+  if (succeeded(check.command)) return undefined;
+  const lines = [check.command.stderrTail, check.command.spawnError ?? ""].join("\n").split("\n").map((l) => l.trim()).filter((l) => l !== "");
+  if (check.command.timedOut === true) return ["the delivery check timed out"];
+  return lines.length > 0 ? lines.slice(0, 10) : [`the delivery check exited ${check.command.exitCode ?? "on a signal"}`];
+}
+
+/** The acceptance job's tag for a delivered commit. */
+export const acceptanceTag = (commit: string): string => `${ACCEPTANCE_TAG}${commit}`;
+/** The commit an acceptance job's tag names. */
+export function taggedCommit(tag: string | undefined): string | undefined {
+  return tag?.startsWith(ACCEPTANCE_TAG) === true ? tag.slice(ACCEPTANCE_TAG.length) : undefined;
+}
+
+export const ACCEPTANCE_VERDICTS = ["met", "not-met", "out-of-scope"] as const;
+export type AcceptanceVerdict = (typeof ACCEPTANCE_VERDICTS)[number];
+
+export const ACCEPTANCE_SCHEMA = JSON.stringify({
+  type: "object",
+  additionalProperties: false,
+  required: ["items"],
+  properties: {
+    items: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["requirement", "verdict", "evidence"],
+        properties: {
+          requirement: { type: "string" },
+          verdict: { type: "string", enum: [...ACCEPTANCE_VERDICTS] },
+          evidence: { type: "string" },
+        },
+      },
+    },
+  },
+});
+
+export interface AcceptanceItem {
+  requirement: string;
+  verdict: AcceptanceVerdict;
+  evidence: string;
+}
+
+/** The reader's judgement, or why it is unusable (no item, an unknown verdict, a verdict without its evidence). */
+export function parseAcceptance(output: unknown): { items: AcceptanceItem[] } | { problem: string } {
+  const items = output !== null && typeof output === "object" ? (output as { items?: unknown }).items : undefined;
+  if (!Array.isArray(items) || items.length === 0) return { problem: "the acceptance reader judged no item of the issue" };
+  const parsed: AcceptanceItem[] = [];
+  for (const [i, raw] of items.entries()) {
+    const item = raw as Record<string, unknown> | null;
+    const requirement = typeof item?.["requirement"] === "string" ? item["requirement"].trim() : "";
+    const evidence = typeof item?.["evidence"] === "string" ? item["evidence"].trim() : "";
+    const verdict = item?.["verdict"];
+    if (requirement === "" || !ACCEPTANCE_VERDICTS.includes(verdict as AcceptanceVerdict)) return { problem: `acceptance item ${i + 1} has no requirement or no valid verdict` };
+    if (evidence === "") return { problem: `acceptance item ${i + 1} (${requirement.slice(0, 80)}) gives no evidence for its verdict` };
+    parsed.push({ requirement, verdict: verdict as AcceptanceVerdict, evidence });
+  }
+  return { items: parsed };
+}
+
+/** The items the delivered change does not meet. */
+export const unmet = (items: readonly AcceptanceItem[]): AcceptanceItem[] => items.filter((i) => i.verdict === "not-met");
+
+/** The correction Fix gets for a failed check: the reasons, and what to do. */
+export function checkFeedback(problems: readonly string[]): string[] {
+  return [
+    "The run delivered your change to its local branch and checked the delivery before ending; the check failed. Fix what it reports, keeping everything that already passes. The run delivers again once Fix and Review accept the change:",
+    ...problems.map((p) => `- ${p}`),
+  ];
+}
+
+/** The correction Fix gets for items of the issue the delivered change does not meet. */
+export function acceptanceFeedback(items: readonly AcceptanceItem[]): string[] {
+  const shown = items.slice(0, MAX_FEEDBACK_ITEMS);
+  return [
+    "The run delivered your change, and an independent reader of the issue's own words found these required items not met. Meet each one (the reader's evidence follows it), keeping everything that already passes. Do not widen the change beyond what the issue states:",
+    ...shown.map((i) => `- ${i.requirement}\n  Not met: ${i.evidence}`),
+    ...(items.length > shown.length ? [`- ${items.length - shown.length} more item(s) not met; the first ${shown.length} are listed.`] : []),
+  ];
+}
+
+/** The acceptance reader's assignment: the issue as fetched, and where the delivered change is. */
+export function acceptanceInstruction(args: { ref: string; snapshot: string; branch: string; commit: string; base: string }): string {
+  return [
+    `You are an independent acceptance reader for ${args.ref}. You did not write the change, and you change nothing: read only.`,
+    "Judge the delivered change against the issue's own words. This is a scope check against what the issue asks for, not a code review: a separate review judged correctness, style and design, so do not raise those.",
+    "",
+    "The issue exactly as the run fetched it, with its comments (a later comment takes precedence over an earlier text):",
+    "",
+    args.snapshot,
+    "",
+    `The delivered change is the commit ${args.commit} on the local branch ${args.branch} of this repository, on the integrated base ${args.base}. Read it with \`git diff ${args.base} ${args.commit}\` and \`git show --stat ${args.commit}\`; read a file as delivered with \`git show ${args.commit}:<path>\`.`,
+    "",
+    "Your result is `items`: one entry for each acceptance criterion, checkbox, expected result and required scope item the issue and its comments state, each with:",
+    "- `requirement`: the item as the issue words it, quoted;",
+    "- `verdict`: met when the delivered change does it; not-met when the change does not, or does it only in part; out-of-scope only when the issue itself (a quoted sentence of the issue or a comment) places the item outside this change;",
+    "- `evidence`: for met, the file and line of the change that does it, or the test that shows it; for not-met, what is missing and the file and line where it should be; for out-of-scope, the issue's own sentence that excludes it.",
+    "Do not invent requirements the issue does not state, and do not count a nice-to-have the issue merely mentions. Judge every item; when the issue states none, judge the one thing it asks for.",
+  ].join("\n");
+}

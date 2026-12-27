@@ -32,11 +32,15 @@ import { createHash } from "node:crypto";
 import { parseProfile, type Profile } from "./profile.js";
 import { ARBITRATE_STAGE, DESIGN_RULING_APPROVAL, FIX_STAGE, INTEGRATE_STAGE, REVIEW_STAGE, TRIAGE_STAGE } from "./constants.js";
 import { pullsRepository } from "./triage.js";
+import { ACCEPTANCE_CONTRACT } from "./delivery-acceptance.js";
 import { descriptionOf, ISSUES_FILE, ISSUES_SCHEMA, severityOf, titleOf } from "./issues.js";
 
 const CHANGES_AFTER = "# Changes by Version\n\n## 0.12.0\n\n### Bug Fixes\n\n- Report long-running scheduled actions (e.g. backups) as `running` instead of incorrectly logging them as `timed out`.\n- Older fix.\n\n## 0.11.0\n\n- Old.\n";
 const SCHEDULER_FIXED = '// Licensed under the Apache License, Version 2.0.\n\npackage timestamp\n\n// Status reports a scheduled action after it has run for minutes.\nfunc Status(minutes int, running bool) string {\n\tif minutes >= generatedLimit {\n\t\tif running {\n\t\t\treturn "running"\n\t\t}\n\t\treturn "timed out"\n\t}\n\treturn "ok"\n}\n';
 const SCHEDULER_TEST = '// Licensed under the Apache License, Version 2.0.\n\npackage timestamp\n\nimport "testing"\n\nfunc TestStatus(t *testing.T) {\n\ttests := []struct {\n\t\tname    string\n\t\tminutes int\n\t\trunning bool\n\t\twant    string\n\t}{\n\t\t{"under limit", generatedLimit - 1, false, "ok"},\n\t\t{"still running at limit", generatedLimit, true, "running"},\n\t\t{"not running at limit", generatedLimit, false, "timed out"},\n\t}\n\tfor _, tt := range tests {\n\t\tt.Run(tt.name, func(t *testing.T) {\n\t\t\tif got := Status(tt.minutes, tt.running); got != tt.want {\n\t\t\t\tt.Errorf("Status(%d, %v) = %q, want %q", tt.minutes, tt.running, got, tt.want)\n\t\t\t}\n\t\t})\n\t}\n}\n';
+
+/** The delivery reader's recorded answer: the one item of the rehearsal's issue is met. */
+const ACCEPTANCE_MET = [{ output: { items: [{ requirement: "A running backup is not an error; report it as running.", verdict: "met", evidence: "pkg/timestamp/scheduler.go:8 returns running at the limit" }] } }];
 
 const GO_TEST_REHEARSAL: GraphRehearsal = {
   scenarios: {
@@ -935,6 +939,12 @@ function triageScenarios(config: unknown, happy: RehearsalScenario): Record<stri
 /** Every scenario of `rehearsal` with the issue reads, under any reads the scenario records itself, and Triage's scenarios. */
 function withIssueReads(rehearsal: GraphRehearsal, config: unknown): GraphRehearsal {
   const reads = issueReads(config);
-  const scenarios = Object.fromEntries(Object.entries(rehearsal.scenarios).map(([name, scenario]) => [name, { ...scenario, reads: { ...reads, ...scenario.reads } }]));
+  const scenarios = Object.fromEntries(
+    Object.entries(rehearsal.scenarios).map(([name, scenario]) => [
+      name,
+      // The independent reader of the delivered change finds the issue's one item met unless a scenario records its own answer.
+      { ...scenario, reads: { ...reads, ...scenario.reads }, results: { [ACCEPTANCE_CONTRACT]: ACCEPTANCE_MET, ...scenario.results } },
+    ]),
+  );
   return { scenarios: { ...scenarios, ...triageScenarios(config, scenarios.happy!) } };
 }
