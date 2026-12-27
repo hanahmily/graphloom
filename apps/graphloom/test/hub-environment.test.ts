@@ -67,7 +67,7 @@ describe("hub status: the hub's environment, names only", () => {
     expect(text.out).not.toContain("Warning: codex");
     expect(text.out).not.toContain(secret);
     // Its memory limits, read from its cgroup: this test hub has none to read (docs/design-run-hub.md §9.1).
-    expect(text.out).toContain("Memory: service MemoryHigh unreadable · MemoryMax unreadable · now unreadable");
+    expect(text.out).toContain("Hub service: MemoryHigh unreadable · MemoryMax unreadable · now unreadable");
     expect(text.out).toContain("Memory error: the service's memory controller files are not readable under /not-used");
     const json = await invoke(["status", "--json", "--socket", socket]);
     expect(json.out).not.toContain(secret);

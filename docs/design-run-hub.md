@@ -809,6 +809,7 @@ children, idempotent and tried again after a restart. The decision record is
 
 ```text
 systemd-run --user --unit=graphloom-launch-<hub id 8>-<launch id> --collect --quiet \
+  --slice=graphloom-launches.slice \
   --property=Type=exec --property=Delegate=yes --property=KillMode=control-group \
   --property=TimeoutStopSec=60 --property=OOMPolicy=kill --property=UMask=0077 \
   --property=MemoryMax=<launchMemoryMax> --property=MemoryHigh=<launchMemoryHigh> \
@@ -818,7 +819,11 @@ systemd-run --user --unit=graphloom-launch-<hub id 8>-<launch id> --collect --qu
 ```
 
 The launch's cgroup is the unit's own, a sibling of the hub's unit rather than a
-child of it, so stopping the hub touches neither the launch nor its jobs. The hub ID's
+child of it, so stopping the hub touches neither the launch nor its jobs. All
+launch units join one slice, `graphloom-launches.slice`, which is no child of the
+hub's unit either (stopping the hub leaves the slice) and carries the launches'
+aggregate memory limits (§6.2). The unit names are unchanged, so the start-up
+reconcile (`list-units 'graphloom-launch-<hub id 8>-*'`) finds them in the slice. The hub ID's
 first 8 hex digits are in the unit name, so two hubs of one user never share
 one. The environment goes by name, the values from `systemd-run`'s own environment,
 so no secret is in argv. Every launch is a unit: there is no child-process mode. The
@@ -1024,6 +1029,20 @@ user's systemd manager included, which takes the hub and its socket down with
 it. So every launch runs under memory limits, and an OOM kill is a recognised
 outcome, not a crash.
 
+**The launches slice.** A launch is a systemd unit beside the hub's, not in it, so the
+hub service's `MemoryHigh`/`MemoryMax` never bounded the launches: only each launch's
+own limit applied, and two slots of 6 GiB could take 12 GiB under a service limited to
+8. Every launch unit therefore runs in `graphloom-launches.slice`
+(`systemd-run --slice=`), and the slice carries the aggregate `MemoryHigh`/`MemoryMax`
+(`hub.json`'s `launchesMemoryHigh`/`launchesMemoryMax`; default: what the service's
+limits would be, §9.1). The service's own limits bound the hub process and its
+observe and doctor children. Before a hub starts its first launch it makes sure the
+slice has limits (§9.1 "Memory limits"): with none yet, the slice takes the
+service cgroup's current `memory.high`/`memory.max`, so a deployment that limited the
+service stays protected. The memory-pressure watchdog (§6.3) reads each launch's own
+cgroup, not the service's or the slice's, so it keeps working unchanged, and pauses
+while the hub is away like the other watchdogs.
+
 **Launch limits.** `hub.json`'s `launchMemoryHigh` and `launchMemoryMax`
 (bytes, or a systemd-style size: `512M`, `4G`, `1.5G`; `max` for none) are
 unit properties of each launch (`MemoryHigh=`, `MemoryMax=`, with
@@ -1078,7 +1097,7 @@ wrote no report of its end (§6.1) and whose cgroup records an OOM kill
 | Record | Cause | Hub behaviour |
 | --- | --- | --- |
 | `oom` > 0: the cgroup reached its own `memory.max` | `memory limit reached (<limit>): the kernel killed the launch at its cgroup's memory.max (launchMemoryMax); peak <peak>` | One automatic retry; reached again with no accepted progress between, it blocks with that cause and what to change |
-| `oom` = 0 | `killed by the out-of-memory killer outside the launch's own limit (the hub service's MemoryMax, or the host out of memory)` | An ordinary crash retry, under the normal allowance (§7) |
+| `oom` = 0 | `killed by the out-of-memory killer outside the launch's own limit (the launches slice's MemoryMax, or the host out of memory)` | An ordinary crash retry, under the normal allowance (§7) |
 
 One retry, not none: the run resumes from its last accepted state, and a peak
 made of concurrent jobs that happened to overlap need not recur. Not more: a
@@ -1787,7 +1806,7 @@ from its provider), and the runner config's token variables are missing unless
 the unit provides them, while `graphloom doctor` in the operator's shell still
 passes. `graphloom hub service` writes that environment explicitly, as two
 drop-ins beside the unit `graphloom-hub.service` (a third, `--limits`, holds
-its memory limits; below), under
+its memory limits, and the launches slice gets one of its own; below), under
 `$XDG_CONFIG_HOME/systemd/user/graphloom-hub.service.d/` (default
 `~/.config/systemd/user/...`):
 
@@ -1840,42 +1859,59 @@ re-attaches to them, but a launch keeps the environment it started with, so the
 change applies to launches started afterwards. The drop-ins are independent: refreshing the tokens leaves the captured
 environment and the limits alone, and the reverse.
 
-**Memory limits.** `--limits` adds a third drop-in, `10-limits.conf`, with
-the service's own `MemoryAccounting=yes`, `MemoryHigh=` and `MemoryMax=`
-(§6.2): `hub.json`'s `serviceMemoryHigh`/`serviceMemoryMax` when given, else
-each launch limit times `maxConcurrentRuns` (at least one) plus 1 GiB for the
-hub itself and its observe and doctor children (9G/13G with the defaults and
-two slots); a launch limit of `max` derives `infinity`, and a derived
-MemoryHigh above an explicit `serviceMemoryMax` becomes three quarters of it. Printed without
-`--write`, written (0600) with it, like the other two. Values set with
+**Memory limits.** `--limits` adds the limit drop-ins, `10-limits.conf` for the service
+and `10-limits.conf` for the launches slice, each with `MemoryAccounting=yes`,
+`MemoryHigh=` and `MemoryMax=` (§6.2). The service's (beside `graphloom-hub.service`)
+bounds the hub process and its observe and doctor children: `hub.json`'s
+`serviceMemoryHigh`/`serviceMemoryMax` when given, else each launch limit times
+`maxConcurrentRuns` (at least one) plus 1 GiB (9G/13G with the defaults and two
+slots); a launch limit of `max` derives `infinity`, and a derived MemoryHigh above
+an explicit `serviceMemoryMax` becomes three quarters of it. The slice's (in
+`graphloom-launches.slice.d/`, a `[Slice]` section) bounds all launches together:
+`hub.json`'s `launchesMemoryHigh`/`launchesMemoryMax` when given, else the same
+values the service's would be. Printed without `--write`, written (0600) with it,
+like the other two. Values set with
 `systemctl --user set-property graphloom-hub.service MemoryHigh=... MemoryMax=...`
-live in `~/.config/systemd/user.control/graphloom-hub.service.d/50-Memory*.conf`
-and take precedence: systemd applies drop-ins of every directory in file-name
-order, and `10-limits.conf` sorts first, so a set-property value wins until its
-file is removed (`--limits` says so). A `MemoryMax` change applies on
-`systemctl --user daemon-reload`; a launch limit change in `hub.json` applies
-to launches started after the hub restarts.
+(or on `graphloom-launches.slice`) live in
+`~/.config/systemd/user.control/<unit>.d/50-Memory*.conf` and take precedence:
+systemd applies drop-ins of every directory in file-name order, and
+`10-limits.conf` sorts first, so a set-property value wins until its file is
+removed (`--limits` says so). A `MemoryMax` change applies on
+`systemctl --user daemon-reload`, to a slice already running too; a launch limit
+change in `hub.json` applies to launches started after the hub restarts.
 
-`hub status` shows the service's MemoryHigh, MemoryMax, current and peak use
-(read from the delegated cgroup), the launch limits and concurrency, and each
-live launch's current and peak use against its limit, and a `Recorded launch
+**Migration.** A hub makes sure the slice has limits at start, before any launch
+(`ensureLaunchesSlice`). With `launchesMemoryHigh`/`launchesMemoryMax` in `hub.json`
+it writes them when the slice's drop-in differs. Without them, an existing
+slice drop-in stays as it is (the operator's); with none, the first start under this
+version writes one from the service cgroup's current `memory.high`/`memory.max`
+(however they were set, drop-in or `set-property`), else from the derived limits, and
+runs `systemctl --user daemon-reload`. A reload that fails stops the start: a slice
+without limits would leave the launches unbounded. Launches already running when the
+version is installed stay where they are (outside the slice) until they restart.
+
+`hub status` shows a `Launches slice:` line (the slice's MemoryHigh, MemoryMax,
+current and peak use, read from systemd and the slice's cgroup), the hub service's
+MemoryHigh, MemoryMax, current and peak use (read from the delegated cgroup), the
+launch limits and concurrency, and each live launch's current and peak use against
+its limit, and a `Recorded launch
 peaks:` line over each live and archived submission's latest finished launch
 (§6.2): the highest recorded peak (its submission, launch and time), how many
 came within 80% of the current `launchMemoryMax`, and how many had an
-OOM-killed process; `hub status --json` carries them as `memory` (the
-distribution as `memory.recorded`). Both `hub status` and `hub doctor` (a `hub memory`
-check among its host checks) warn when the service has no MemoryMax (or a
-MemoryMax but no MemoryHigh), when `launchMemoryMax` is `max`, when it
-exceeds the service's MemoryMax, and when `launchMemoryMax` times the
-concurrency limit exceeds the service's MemoryMax: launches together can then
-reach the service's limit, where the kernel kills one that is under its own
-(the warning names the `hub limit` that would fit). Docker containers are in
-none of these (§6.2).
+OOM-killed process; `hub status --json` carries them as `memory` (the slice as
+`memory.slice`, the distribution as `memory.recorded`). Both `hub status` and `hub
+doctor` (a `hub memory` check among its host checks) warn when the launches slice has no
+MemoryMax (or a MemoryMax but no MemoryHigh), when `launchMemoryMax` is `max`, when it
+exceeds the slice's MemoryMax, and when `launchMemoryMax` times the concurrency
+limit exceeds the slice's MemoryMax: launches together can then reach the slice's
+limit, where the kernel kills one that is under its own (the warning names the `hub
+limit` that would fit). The service's own limit is not compared with the launches. Docker
+containers are in none of these (§6.2).
 
 ```sh
 graphloom hub service --limits --write
 systemctl --user daemon-reload
-graphloom hub status     # Memory: and Launch limits: lines, and any warning
+graphloom hub status     # Launches slice:, Hub service: and Launch limits: lines, and any warning
 ```
 
 The hub must not use the daily-update shim as the running daemon executable.

@@ -14,11 +14,12 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import type { SliceState, SystemctlResult } from "@graphloom/hub";
 import type { HubHealth, HubLaunch, HubLaunchMemoryRecord, HubSubmission, MonitorSnapshot } from "@graphloom/sdk";
 import type { DoctorCheck } from "../src/doctor.js";
 import { formatHubStatus } from "../src/hub-cli.js";
 import { addProcessMetrics } from "../src/hub-runtime.js";
-import { limitsDropIn, memoryChecks, memoryLines, memoryWarnings, recordedMemory, recordedMemoryText, serviceMemoryLimits, summarizeHubMemory, withMemoryChecks, withRecordedMemory } from "../src/hub-memory.js";
+import { ensureLaunchesSlice, launchesDropIn, launchesMemoryLimits, limitsDropIn, memoryChecks, memoryLines, memoryWarnings, recordedMemory, recordedMemoryText, serviceMemoryLimits, summarizeHubMemory, withMemoryChecks, withRecordedMemory } from "../src/hub-memory.js";
 import { repoRoot } from "./cli-env.js";
 
 const GiB = 1024 ** 3;
@@ -86,41 +87,115 @@ describe("service memory limits: hub service --limits", () => {
     expect(readFileSync(file, "utf8")).toContain("MemoryMax=14G\n");
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(written.stderr).toContain(`wrote ${file}`);
+    // The launches slice gets the same limits: every launch unit runs in it, outside the service.
+    const sliceFile = path.join(config, "systemd", "user", "graphloom-launches.slice.d", "10-limits.conf");
+    expect(readFileSync(sliceFile, "utf8")).toContain(`[Slice]\nMemoryAccounting=yes\nMemoryHigh=${Math.floor(4 * GiB * 2 / 3) * 3 + GiB}\nMemoryMax=14G\n`);
+    expect(statSync(sliceFile).mode & 0o777).toBe(0o600);
+    expect(written.stderr).toContain(`wrote ${sliceFile}`);
   }, 60_000);
+});
+
+describe("the launches slice's limits: launchesMemoryLimits and ensureLaunchesSlice", () => {
+  const base = { launchMemoryHigh: 4 * GiB, launchMemoryMax: 6 * GiB, maxConcurrentRuns: 2 };
+  const reloads: string[][] = [];
+  const stub = async (args: string[]): Promise<SystemctlResult> => { reloads.push(args); return { code: 0, stdout: "", stderr: "" }; };
+  const where = async () => { const home = await temp("gl-hub-slice-"); reloads.length = 0; return { home, env: { HOME: home, XDG_CONFIG_HOME: path.join(home, ".config") } as NodeJS.ProcessEnv, file: path.join(home, ".config", "systemd", "user", "graphloom-launches.slice.d", "10-limits.conf") }; };
+
+  it("defaults to the service's limits, and takes hub.json's launchesMemoryHigh/Max over them", () => {
+    expect(launchesMemoryLimits(base)).toEqual({ high: 9 * GiB, max: 13 * GiB });
+    expect(launchesMemoryLimits({ ...base, serviceMemoryHigh: 6 * GiB, serviceMemoryMax: 8 * GiB })).toEqual({ high: 6 * GiB, max: 8 * GiB });
+    expect(launchesMemoryLimits({ ...base, launchesMemoryHigh: 6 * GiB, launchesMemoryMax: 8 * GiB, serviceMemoryMax: 20 * GiB })).toEqual({ high: 6 * GiB, max: 8 * GiB });
+    expect(launchesDropIn({ high: 6 * GiB, max: 8 * GiB }, "test")).toContain("[Slice]\nMemoryAccounting=yes\nMemoryHigh=6G\nMemoryMax=8G\n");
+  });
+
+  it("migrates on the first start: the slice takes the service cgroup's current limits, then daemon-reloads", async () => {
+    const root = await cgroupFixture({ high: String(6 * GiB), max: String(8 * GiB) });
+    const at = await where();
+    const result = await ensureLaunchesSlice({ ...base, cgroupRoot: root }, { env: at.env, systemctl: stub });
+    expect(result).toMatchObject({ action: "written", file: at.file, limits: { high: 6 * GiB, max: 8 * GiB } });
+    const text = readFileSync(at.file, "utf8");
+    expect(text).toContain("MemoryHigh=6G\nMemoryMax=8G\n");
+    expect(statSync(at.file).mode & 0o777).toBe(0o600);
+    expect(reloads).toEqual([["daemon-reload"]]);
+    // The next start leaves what is there: no write, no reload.
+    expect(await ensureLaunchesSlice({ ...base, cgroupRoot: root }, { env: at.env, systemctl: stub })).toMatchObject({ action: "kept" });
+    expect(reloads).toHaveLength(1);
+  });
+
+  it("migrates from the derived limits when the service has none", async () => {
+    const root = await cgroupFixture({ high: "max", max: "max" });
+    const at = await where();
+    expect(await ensureLaunchesSlice({ ...base, cgroupRoot: root }, { env: at.env, systemctl: stub })).toMatchObject({ action: "written", limits: { high: 9 * GiB, max: 13 * GiB } });
+  });
+
+  it("writes explicit hub.json limits, rewrites them when they change, and leaves them when they match", async () => {
+    const root = await cgroupFixture({ high: String(6 * GiB), max: String(8 * GiB) });
+    const at = await where();
+    const config = { ...base, cgroupRoot: root, launchesMemoryHigh: 5 * GiB, launchesMemoryMax: 10 * GiB };
+    expect(await ensureLaunchesSlice(config, { env: at.env, systemctl: stub })).toMatchObject({ action: "written", limits: { high: 5 * GiB, max: 10 * GiB } });
+    expect(await ensureLaunchesSlice(config, { env: at.env, systemctl: stub })).toMatchObject({ action: "unchanged" });
+    expect(reloads).toHaveLength(1);
+    expect(await ensureLaunchesSlice({ ...config, launchesMemoryMax: 12 * GiB }, { env: at.env, systemctl: stub })).toMatchObject({ action: "written" });
+    expect(readFileSync(at.file, "utf8")).toContain("MemoryMax=12G\n");
+    expect(reloads).toHaveLength(2);
+  });
+
+  it("fails clearly when the reload fails: the slice would run unlimited", async () => {
+    const root = await cgroupFixture({ high: String(6 * GiB), max: String(8 * GiB) });
+    const at = await where();
+    await expect(ensureLaunchesSlice({ ...base, cgroupRoot: root }, { env: at.env, systemctl: async () => ({ code: 1, stdout: "", stderr: "Failed to connect to bus" }) })).rejects.toThrow(/daemon-reload failed.*no limits until it reloads/);
+  });
 });
 
 describe("hub status and hub doctor: limits, use and warnings", () => {
   it("reads the service's and each launch's limits and use, and says nothing is wrong when they fit", async () => {
     const root = await cgroupFixture({ high: String(9 * GiB), max: String(13 * GiB) });
-    const summary = await summarizeHubMemory({ cgroupRoot: root, launchMemoryHigh: 4 * GiB, launchMemoryMax: 6 * GiB }, 2, [submission], [], root);
+    const sliceCgroup = path.join(root, "slice");
+    await mkdir(sliceCgroup);
+    await writeFile(path.join(sliceCgroup, "memory.current"), `${5 * GiB}\n`);
+    await writeFile(path.join(sliceCgroup, "memory.peak"), `${9 * GiB}\n`);
+    const readSlice = async (): Promise<SliceState> => ({ loaded: true, active: true, memoryHigh: 9 * GiB, memoryMax: 13 * GiB, controlGroup: "/slice" });
+    const summary = await summarizeHubMemory({ cgroupRoot: root, launchMemoryHigh: 4 * GiB, launchMemoryMax: 6 * GiB }, 2, [submission], [], root, readSlice);
     expect(summary).toEqual({
       service: { cgroup: root, high: 9 * GiB, max: 13 * GiB, current: 3 * GiB, peak: 7 * GiB },
+      slice: { name: "graphloom-launches.slice", cgroup: sliceCgroup, high: 9 * GiB, max: 13 * GiB, current: 5 * GiB, peak: 9 * GiB },
       launch: { high: 4 * GiB, max: 6 * GiB }, maxConcurrentRuns: 2,
       launches: [{ submissionId: submission.id, launchId: LAUNCH, current: 2 * GiB, peak: 5 * GiB, max: 6 * GiB, oomKills: 0 }],
       warnings: [],
     });
     const text = formatHubStatus({ hubId: "h", maxConcurrentRuns: 2, occupiedSlots: 1, submissions: [], counts: {}, memory: summary } as HubHealth, "/sock");
-    expect(text).toContain("Memory: service MemoryHigh 9 GiB · MemoryMax 13 GiB · now 3 GiB · peak 7 GiB");
+    expect(text).toContain("Launches slice: graphloom-launches.slice MemoryHigh 9 GiB · MemoryMax 13 GiB · now 5 GiB · peak 9 GiB");
+    expect(text).toContain("Hub service: MemoryHigh 9 GiB · MemoryMax 13 GiB · now 3 GiB · peak 7 GiB (the hub process; launches run in the slice)");
     expect(text).toContain("Launch limits: memory.high 4 GiB · memory.max 6 GiB · concurrency 2");
     expect(text).toContain(`  ${submission.id} ${LAUNCH}: now 2 GiB · peak 5 GiB of 6 GiB`);
-    expect(memoryChecks(summary)).toEqual([{ section: "host", name: "hub memory", status: "pass", detail: "service MemoryMax 13 GiB; each launch memory.max 6 GiB (memory.high 4 GiB) x 2" }]);
+    expect(memoryChecks(summary)).toEqual([{ section: "host", name: "hub memory", status: "pass", detail: "launches slice MemoryMax 13 GiB; each launch memory.max 6 GiB (memory.high 4 GiB) x 2" }]);
   });
 
-  it("warns when the service has no limit, a launch has none, or launches together exceed the service's", async () => {
+  it("warns when the launches slice has no limit, a launch has none, or launches together exceed the slice's", async () => {
     const root = await cgroupFixture({ high: "max", max: "max" });
-    const unset = await summarizeHubMemory({ cgroupRoot: root, launchMemoryHigh: null, launchMemoryMax: null }, 2, []);
+    const noLimit = async (): Promise<SliceState> => ({ loaded: true, active: true, memoryHigh: null, memoryMax: null });
+    const unset = await summarizeHubMemory({ cgroupRoot: root, launchMemoryHigh: null, launchMemoryMax: null }, 2, [], [], undefined, noLimit);
     expect(unset.warnings).toEqual([
       expect.stringMatching(/^launchMemoryMax is max: a launch has no memory limit/),
-      expect.stringMatching(/^the hub service has no MemoryMax \(infinity\).*graphloom hub service --limits --write/),
+      expect.stringMatching(/^the launches slice \(graphloom-launches.slice\) has no MemoryMax \(infinity\).*graphloom hub service --limits --write/),
     ]);
-    // The operator's set-property values: MemoryHigh=6G MemoryMax=8G, against 6 GiB launches x 2.
-    const over = memoryWarnings({ service: { cgroup: root, high: 6 * GiB, max: 8 * GiB }, launch: { high: 4 * GiB, max: 6 * GiB }, maxConcurrentRuns: 2, launches: [] });
-    expect(over).toEqual(["launchMemoryMax (6 GiB) x the concurrency limit (2) = 12 GiB exceeds the service's MemoryMax (8 GiB): launches together can reach the service's limit, where the kernel kills one that is under its own (lower launchMemoryMax, graphloom hub limit 1, or raise MemoryMax)"]);
-    expect(memoryWarnings({ service: { cgroup: root, high: 4 * GiB, max: 4 * GiB }, launch: { high: 4 * GiB, max: 6 * GiB }, maxConcurrentRuns: 1, launches: [] })[0]).toMatch(/above the service's MemoryMax/);
-    expect(memoryWarnings({ service: { cgroup: root, high: null, max: 20 * GiB }, launch: { high: 4 * GiB, max: 6 * GiB }, maxConcurrentRuns: 2, launches: [{ submissionId: "s", launchId: "l", oomKills: 2 }] }))
+    // A service with no limit is no longer a warning: the launches are not in it.
+    expect((await summarizeHubMemory({ cgroupRoot: root, launchMemoryHigh: 4 * GiB, launchMemoryMax: 6 * GiB }, 2, [], [], undefined, async () => ({ loaded: true, active: true, memoryHigh: 6 * GiB, memoryMax: 13 * GiB }))).warnings).toEqual([]);
+    const slice = (high: number | null, max: number | null) => ({ name: "graphloom-launches.slice", high, max });
+    // The operator's values: MemoryHigh=6G MemoryMax=8G, against 6 GiB launches x 2.
+    const over = memoryWarnings({ service: { cgroup: root, high: 6 * GiB, max: 8 * GiB }, slice: slice(6 * GiB, 8 * GiB), launch: { high: 4 * GiB, max: 6 * GiB }, maxConcurrentRuns: 2, launches: [] });
+    expect(over).toEqual(["launchMemoryMax (6 GiB) x the concurrency limit (2) = 12 GiB exceeds the launches slice's MemoryMax (8 GiB): launches together can reach the slice's limit, where the kernel kills one that is under its own (lower launchMemoryMax, graphloom hub limit 1, or raise the slice's MemoryMax)"]);
+    expect(memoryWarnings({ service: { cgroup: root }, slice: slice(4 * GiB, 4 * GiB), launch: { high: 4 * GiB, max: 6 * GiB }, maxConcurrentRuns: 1, launches: [] })[0]).toMatch(/above the launches slice's MemoryMax/);
+    expect(memoryWarnings({ service: { cgroup: root }, slice: slice(null, 20 * GiB), launch: { high: 4 * GiB, max: 6 * GiB }, maxConcurrentRuns: 2, launches: [{ submissionId: "s", launchId: "l", oomKills: 2 }] }))
       .toEqual([expect.stringContaining("no MemoryHigh"), "launch l of s has had 2 processes OOM-killed"]);
-    const checks = memoryChecks({ service: { cgroup: root, high: 6 * GiB, max: 8 * GiB }, launch: { high: 4 * GiB, max: 6 * GiB }, maxConcurrentRuns: 2, launches: [], warnings: over });
+    // No slice read (a hub without a systemd driver): nothing about the slice.
+    expect(memoryWarnings({ service: { cgroup: root, high: 6 * GiB, max: 8 * GiB }, launch: { high: 4 * GiB, max: 6 * GiB }, maxConcurrentRuns: 2, launches: [] })).toEqual([]);
+    const checks = memoryChecks({ service: { cgroup: root, high: 6 * GiB, max: 8 * GiB }, slice: slice(6 * GiB, 8 * GiB), launch: { high: 4 * GiB, max: 6 * GiB }, maxConcurrentRuns: 2, launches: [], warnings: over });
     expect(checks).toEqual([expect.objectContaining({ section: "host", name: "hub memory", status: "warn", fix: expect.stringContaining("graphloom hub service --limits --write") })]);
+    // systemd that cannot be asked is one warning, not a silent pass.
+    const broken = await summarizeHubMemory({ cgroupRoot: root, launchMemoryHigh: 4 * GiB, launchMemoryMax: 6 * GiB }, 2, [], [], undefined, async () => { throw new Error("systemctl --user show failed: no bus"); });
+    expect(broken.slice).toMatchObject({ error: expect.stringContaining("no bus") });
+    expect(memoryChecks(broken)).toEqual([expect.objectContaining({ status: "warn", detail: expect.stringContaining("launches slice's limits cannot be read") })]);
   });
 
   it("reports unreadable cgroup files as unreadable, and puts the memory checks after the doctor's host checks", async () => {

@@ -50,13 +50,24 @@ async function main() {
     env.INVOCATION_ID = invocation;
     const child = spawn(command[0], command.slice(1), { cwd: opt("--working-directory=")[0], env, detached: true, stdio: ["ignore", append("StandardOutput"), append("StandardError")] });
     await new Promise((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
-    fs.writeFileSync(file(name), JSON.stringify({ name, pid: child.pid, invocation, cgroup: "/fake.slice/" + name + ".service", properties: opt("--property=") }));
+    fs.writeFileSync(file(name), JSON.stringify({ name, pid: child.pid, invocation, cgroup: "/" + (opt("--slice=")[0] ?? "fake.slice") + "/" + name + ".service", slice: opt("--slice=")[0] ?? null, properties: opt("--property=") }));
     child.unref();
     return 0;
   }
   const args = argv.filter((a) => a !== "--user");
   const verb = args[0];
   if (verb === "show-environment") { if (fs.existsSync(path.join(dir, "no-manager"))) { console.error("Failed to connect to bus: No medium found"); return 1; } console.log("PATH=/usr/bin"); return 0; }
+  if (verb === "daemon-reload") return 0;
+  if (verb === "show" && args[args.length - 1].endsWith(".slice")) {
+    const props = args.filter((a) => a.startsWith("--property=")).flatMap((a) => a.slice(11).split(","));
+    const slice = args[args.length - 1];
+    let limits = {};
+    try { limits = JSON.parse(fs.readFileSync(path.join(dir, "slice-limits.json"), "utf8"))[slice] ?? {}; } catch {}
+    const members = fs.readdirSync(units).map((f) => read(f.replace(/\.json$/, ""))).filter((r) => r && r.slice === slice);
+    const values = { LoadState: members.length > 0 || limits.MemoryMax !== undefined || limits.MemoryHigh !== undefined ? "loaded" : "not-found", ActiveState: members.length > 0 ? "active" : "inactive", MemoryHigh: limits.MemoryHigh ?? "infinity", MemoryMax: limits.MemoryMax ?? "infinity", ControlGroup: members.length > 0 ? "/" + slice : "" };
+    for (const p of props) console.log(p + "=" + (values[p] ?? ""));
+    return 0;
+  }
   if (verb === "show") {
     const props = args.filter((a) => a.startsWith("--property=")).flatMap((a) => a.slice(11).split(","));
     const name = args[args.length - 1].replace(/\.service$/, "");
@@ -102,7 +113,9 @@ export interface FakeSystemd {
   /** The names of the units the fake table holds (running or not yet collected). */
   unitNames(): Promise<string[]>;
   /** Reads one unit's record (pid, InvocationID, argv properties). */
-  unit(name: string): Promise<{ name: string; pid: number; invocation: string; cgroup: string; properties: string[] } | undefined>;
+  unit(name: string): Promise<{ name: string; pid: number; invocation: string; cgroup: string; properties: string[]; slice: string | null } | undefined>;
+  /** Sets what `systemctl show <slice>` reports as the slice's configured limits (bytes or "infinity"). */
+  setSliceLimits(slice: string, limits: { MemoryHigh?: string; MemoryMax?: string }): Promise<void>;
   /** Makes `systemd-run` and `systemctl show-environment` fail as without a user manager. */
   noManager(on?: boolean): Promise<void>;
   /** Kills every unit's process and empties the table. */
@@ -129,6 +142,12 @@ export async function installFakeSystemd(directory: string): Promise<FakeSystemd
     calls: async () => (await readFile(path.join(dir, "calls.log"), "utf8").catch(() => "")).split("\n").filter(Boolean),
     unitNames: names,
     unit,
+    async setSliceLimits(slice, limits) {
+      const file = path.join(dir, "slice-limits.json");
+      const all = JSON.parse(await readFile(file, "utf8").catch(() => "{}"));
+      all[slice] = limits;
+      await writeFile(file, JSON.stringify(all));
+    },
     async noManager(on = true) { if (on) await writeFile(path.join(dir, "no-manager"), ""); else await rm(path.join(dir, "no-manager"), { force: true }); },
     async cleanup() {
       for (const name of await names()) { const record = await unit(name); if (record) { try { process.kill(-record.pid, "SIGKILL"); } catch { try { process.kill(record.pid, "SIGKILL"); } catch { /* gone */ } } } }

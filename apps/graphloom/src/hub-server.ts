@@ -30,7 +30,7 @@ import { toolchainsConfigPath } from "./toolchains.js";
 import { createHubLoops, loopChecks, validLoopName, type HubLoopsOptions, type LoopReleaseReply, type LoopTickNotice } from "./hub-loops.js";
 import { createContainedEvaluator } from "./loop-evaluator.js";
 import { diskChecks } from "./hub-disk.js";
-import { memoryChecks, summarizeHubMemory, withMemoryChecks } from "./hub-memory.js";
+import { ensureLaunchesSlice, memoryChecks, readLaunchesSlice, summarizeHubMemory, withMemoryChecks } from "./hub-memory.js";
 import { systemdCheck } from "./hub-systemd.js";
 import type { DoctorCheck } from "./doctor.js";
 
@@ -103,6 +103,9 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     ? await HubInstallationRetention.open(config.directory, [selfInstall().record.root, process.execPath], () => hub?.list().submissions)
     : undefined;
   let retentionError: string | undefined;
+  // Every launch unit runs in the launches slice, whose limits bound them together: they exist before the first launch (§6.2, §9.1).
+  const sliceReader = options.driver === undefined ? readLaunchesSlice : undefined;
+  if (options.driver === undefined) await ensureLaunchesSlice(config, { env: options.environment ?? process.env });
   const runtime = options.driver === undefined ? createHubRuntime(config, () => { void hub?.tick().catch(() => undefined); }) : undefined;
   const cache = options.cache ?? runtime?.cache ?? new Map<string, HubMonitorCache>();
   // Captured tasks are immutable, so what each one asked for is read once per submission.
@@ -371,7 +374,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
           if (item.input.rehearsal !== undefined) rehearsalCounts[item.state] = (rehearsalCounts[item.state] ?? 0) + 1;
         }
         const summary = await summarizeHubEnvironment(environment, config).catch((error: unknown) => ({ pathHead: [], pathEntries: 0, tools: [], variables: [], warnings: [], error: String(error).slice(0, 1024) }));
-        const memory = await summarizeHubMemory(config, status.maxConcurrentRuns, status.submissions, scheduler.archived());
+        const memory = await summarizeHubMemory(config, status.maxConcurrentRuns, status.submissions, scheduler.archived(), undefined, sliceReader);
         const health: HubHealth = {
           ...status, socket: config.socket, ...(version !== undefined ? { version } : {}), counts, rehearsalCounts, archivedEntries: scheduler.archived().length, environment: summary, memory,
           ...(scheduler.archiveIndexError ? { archiveIndexError: scheduler.archiveIndexError } : {}),
@@ -438,7 +441,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
           const result = await serialDoctor(() => doctor(taskPath, taskPath !== undefined ? "remote" : undefined));
           // The doctor's child cannot see the hub's cgroups as the hub does: the memory checks are the hub's own (§9.1).
           const status = scheduler.list();
-          result.report.checks = withMemoryChecks(result.report.checks, memoryChecks(await summarizeHubMemory(config, status.maxConcurrentRuns, status.submissions)));
+          result.report.checks = withMemoryChecks(result.report.checks, memoryChecks(await summarizeHubMemory(config, status.maxConcurrentRuns, status.submissions, [], undefined, sliceReader)));
           // Each launch is a systemd user unit (design-hub-run-separation §3.1): the hub's own host check, not the doctor child's.
           const systemd = await (options.systemdCheck ?? (() => systemdCheck(options.environment ?? process.env)))();
           result.report.checks = withMemoryChecks(result.report.checks, [systemd]);

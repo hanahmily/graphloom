@@ -13,9 +13,9 @@ import { HUB_REHEARSAL_STOP_AT, statusWithOutcome, type RunOutcome } from "@grap
 import { formatBytes, submissionExiting } from "@graphloom/hub";
 import { hubPaths, integer, loadHubConfig } from "./hub-config.js";
 import { hubRequest } from "./hub-client.js";
-import { captureLoginEnvironment, dropInPath, environmentDropIn, tokenEnvFileText, tokensDropIn, writeOwnerOnly, type CapturedEnvironment, type HubDoctorResult } from "./hub-environment.js";
+import { captureLoginEnvironment, dropInPath, launchesDropInPath, environmentDropIn, tokenEnvFileText, tokensDropIn, writeOwnerOnly, type CapturedEnvironment, type HubDoctorResult } from "./hub-environment.js";
 import { formatDoctor } from "./doctor.js";
-import { limitsDropIn, memoryLines } from "./hub-memory.js";
+import { launchesDropIn, launchesMemoryLimits, limitsDropIn, memoryLines } from "./hub-memory.js";
 import { loadRunnerConfig } from "./runner-config.js";
 import { blockerOf, outcomeOf, HUB_LIST_LIMIT_MAX, HUB_STATES, listQuery, type HubListFilter } from "./hub-history.js";
 import { serveHub, type HubLogPage } from "./hub-server.js";
@@ -660,9 +660,9 @@ async function hubServiceEnvironment(options: ServiceEnvironmentOptions): Promis
   const dropIns: Array<[string, string]> = [
     ...(captured ? [[dropInPath("environment.conf"), environmentDropIn({ captured, shell })] as [string, string]] : []),
     ...(tokenFile !== undefined ? [[dropInPath("tokens.conf"), tokensDropIn(tokenFile)] as [string, string]] : []),
-    ...(options.limits ? [[dropInPath("10-limits.conf"), limitsDropIn(await loadHubConfig(options.config))] as [string, string]] : []),
+    ...(options.limits ? await limitDropIns(options.config) : []),
   ];
-  if (options.limits) note("limits: a MemoryHigh/MemoryMax set with systemctl --user set-property (~/.config/systemd/user.control/graphloom-hub.service.d/50-Memory*.conf) takes precedence over 10-limits.conf; remove those files for these to apply");
+  if (options.limits) note("limits: a MemoryHigh/MemoryMax set with systemctl --user set-property (~/.config/systemd/user.control/graphloom-hub.service.d/ or graphloom-launches.slice.d/, 50-Memory*.conf) takes precedence over 10-limits.conf; remove those files for these to apply. The service's limits bound the hub process; the launches slice's bound all launches together");
   if (!options.write) {
     for (const [file, text] of dropIns) process.stdout.write(`${dropIns.length > 1 ? `# ${file}\n` : ""}${text}`);
     note(`printed only; with --write it writes ${[...dropIns.map(([file]) => file), ...(tokenFile !== undefined ? [tokenFile] : [])].join(" and ")}`);
@@ -673,6 +673,17 @@ async function hubServiceEnvironment(options: ServiceEnvironmentOptions): Promis
   for (const [file, text] of dropIns) { await writeOwnerOnly(file, text); note(`wrote ${file}`); }
   note("apply it: systemctl --user daemon-reload && systemctl --user restart graphloom-hub.service (a restart stops active runs cooperatively and continues them afterwards)");
   return 0;
+}
+
+/** The service's limits drop-in and the launches slice's (every launch unit runs in the slice), from hub.json. */
+async function limitDropIns(file: string | undefined): Promise<Array<[string, string]>> {
+  const config = await loadHubConfig(file);
+  const at = new Date();
+  const explicit = config.launchesMemoryHigh !== undefined || config.launchesMemoryMax !== undefined;
+  return [
+    [dropInPath("10-limits.conf"), limitsDropIn(config, at)],
+    [launchesDropInPath(), launchesDropIn(launchesMemoryLimits(config), explicit ? "hub.json launchesMemoryHigh/launchesMemoryMax, the rest as the service's derived limits" : "as the service's: derived from launchMemoryHigh/launchMemoryMax x maxConcurrentRuns + 1 GiB, or hub.json serviceMemoryHigh/serviceMemoryMax", at)],
+  ];
 }
 
 async function watchHub(socket: string, id: string | undefined, options: { selection: PanelSelection; json: boolean; plain: boolean; once: boolean; since?: number; width?: number }): Promise<void> {

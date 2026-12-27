@@ -124,7 +124,7 @@ export function validLaunchMemory(value: unknown): value is HubLaunchMemory {
  * How memory ended a launch, or undefined when no OOM killer touched it.
  * `limit`: the launch reached its own `memory.max` (`memory limit reached
  * (<limit>)`); `outside`: an OOM killer outside the launch's own limit (the
- * service's MemoryMax, or the host running out) killed it.
+ * launches slice's MemoryMax, or the host running out) killed it.
  */
 export function launchMemoryEnd(memory: HubLaunchMemory | undefined): { kind: "limit" | "outside"; text: string } | undefined {
   if (memory === undefined || (memory.oomKill === 0 && memory.oomGroupKill === 0)) return undefined;
@@ -132,7 +132,7 @@ export function launchMemoryEnd(memory: HubLaunchMemory | undefined): { kind: "l
   if (memory.oom > 0) {
     return { kind: "limit", text: `memory limit reached (${formatBytes(memory.maxBytes)}): the kernel killed the launch at its cgroup's memory.max (launchMemoryMax)${peak}` };
   }
-  return { kind: "outside", text: `killed by the out-of-memory killer outside the launch's own limit (the hub service's MemoryMax, or the host out of memory)${peak}` };
+  return { kind: "outside", text: `killed by the out-of-memory killer outside the launch's own limit (the launches slice's MemoryMax, or the host out of memory)${peak}` };
 }
 
 /** A launch's memory record as the hub keeps it with its submission (§6.2). */

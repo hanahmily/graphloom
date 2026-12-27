@@ -34,6 +34,13 @@ export function newLaunchUnit(directory: string, hubId: string, launchId: string
   return { name: launchUnitName(hubId, launchId), socket, secret: randomBytes(32).toString("hex") };
 }
 
+/**
+ * The systemd slice every launch unit runs in. Launches are siblings of `graphloom-hub.service`, not its children, so the
+ * service's own MemoryMax/MemoryHigh never bounded them; the slice carries their aggregate limits (docs/design-run-hub.md
+ * §6.2). A slice is no child of the service either, so stopping the hub leaves it, and the launches in it, running.
+ */
+export const LAUNCHES_SLICE = "graphloom-launches.slice";
+
 export interface SystemctlResult { code: number; stdout: string; stderr: string; }
 /** The executable `name` is on the hub's own `PATH` (never the launch's, which `systemd-run` carries on). */
 function onPath(name: string): string | undefined {
@@ -85,6 +92,28 @@ export async function showUnit(name: string): Promise<UnitState> {
     ...(group.startsWith("/") ? { controlGroup: group } : {}),
   };
 }
+/** What a slice looks like to `systemctl show`: its configured limits (bytes, null for infinity) and its cgroup. */
+export interface SliceState {
+  loaded: boolean;
+  active: boolean;
+  memoryHigh: number | null;
+  memoryMax: number | null;
+  controlGroup?: string;
+}
+export async function showSlice(name: string = LAUNCHES_SLICE): Promise<SliceState> {
+  const result = await systemctl(["show", "--property=LoadState,ActiveState,MemoryHigh,MemoryMax,ControlGroup", name]);
+  if (result.code !== 0) throw new Error(`systemctl --user show ${name} failed: ${result.stderr.trim().split("\n")[0] ?? result.code}`);
+  const values = new Map<string, string>();
+  for (const line of result.stdout.split("\n")) { const at = line.indexOf("="); if (at > 0) values.set(line.slice(0, at), line.slice(at + 1)); }
+  const limit = (key: string): number | null => { const n = Number(values.get(key)); return /^\d+$/.test(values.get(key) ?? "") && Number.isSafeInteger(n) && n < 2 ** 62 ? n : null; };
+  const group = values.get("ControlGroup") ?? "";
+  return {
+    loaded: (values.get("LoadState") ?? "not-found") !== "not-found",
+    active: values.get("ActiveState") === "active",
+    memoryHigh: limit("MemoryHigh"), memoryMax: limit("MemoryMax"),
+    ...(group.startsWith("/") ? { controlGroup: group } : {}),
+  };
+}
 /** The names of this hub's launch units systemd knows, running or not yet collected. */
 export async function listLaunchUnits(hubId: string): Promise<string[]> {
   const prefix = launchUnitPrefix(hubId);
@@ -114,11 +143,14 @@ export async function probeSystemd(): Promise<void> {
 export async function startUnit(spec: {
   unit: string; executable: string; args: string[]; cwd?: string; env: NodeJS.ProcessEnv;
   memoryHigh: number | null; memoryMax: number | null; stdout: string; stderr: string; timeoutStopSec?: number;
+  /** The slice the unit joins; its limits bound all launches together. Absent: systemd's default (the manager's user slice). */
+  slice?: string;
 }): Promise<void> {
   const names = Object.keys(spec.env).filter((name) => spec.env[name] !== undefined);
   if (names.some((name) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))) throw new Error("a launch environment variable has an invalid name");
   const args = [
     "--user", `--unit=${spec.unit}`, "--collect", "--quiet",
+    ...(spec.slice !== undefined ? [`--slice=${spec.slice}`] : []),
     "--property=Type=exec", "--property=Delegate=yes", "--property=KillMode=control-group", `--property=TimeoutStopSec=${spec.timeoutStopSec ?? 60}`,
     "--property=OOMPolicy=kill", "--property=UMask=0077",
     `--property=MemoryMax=${spec.memoryMax === null ? "infinity" : spec.memoryMax}`, `--property=MemoryHigh=${spec.memoryHigh === null ? "infinity" : spec.memoryHigh}`,
