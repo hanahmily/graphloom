@@ -598,6 +598,12 @@ describe("loop.maxAwaitingReview: the review backlog holds the loop", () => {
     expect(() => play(LIMITED(2), [delivered(1)], { incomplete: true })).toThrow(/cannot be ruled out/);
     // A listing cut short that already reaches the limit is still a backlog.
     expect(skippedOf(play(LIMITED(1), [delivered(1)], { incomplete: true }).reply)[0]![1]).toMatch(/limit 1; more open pull requests were not read$/);
+    expect(() => play(LIMITED(2), [{ number: 1, author: "hanahmily", state: null as unknown as string, closes: [] }])).toThrow(/malformed item/);
+    const cap = Array.from({ length: 50 }, (_, i) => `other/repo#${i + 1}`);
+    expect(() => play(LIMITED(2), [delivered(1, { closes: cap })])).toThrow(/50 closing references were read.*cannot be ruled out/);
+    expect(skippedOf(play(LIMITED(1), [delivered(1, { closes: [...cap.slice(1), `${tracker}#9`] })]).reply)).toHaveLength(2);
+    // A deleted account (no author) is nobody's and not malformed.
+    expect(candidates(play(LIMITED(1), [{ number: 1, author: null as unknown as string, closes: [`${tracker}#9`] }]).reply)).toHaveLength(2);
     // Another author's pull request without closes is not held against the loop.
     expect(candidates(play(LIMITED(2), [delivered(1, { author: "bob", closes: null })]).reply)).toHaveLength(2);
   });

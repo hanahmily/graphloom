@@ -105,6 +105,8 @@ export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply 
 }
 
 const BACKLOG_ID = "pulls";
+/** The executor's limit on closing references per pull request (MAX_CLOSING_REFERENCES). */
+const MAX_CLOSES = 50;
 
 /** The review-backlog rule's one read; none when `loop.maxAwaitingReview` is unset or 0 (0 holds the loop whatever is open). */
 function backlogReads(profile: Profile, loop: LoopSelection): LoopRead[] {
@@ -140,10 +142,16 @@ function backlog(profile: Profile, loop: LoopSelection, result: LoopReadResult |
   for (const raw of output.items as unknown[]) {
     const item = raw as { number?: unknown; state?: unknown; merged?: unknown; draft?: unknown; author?: unknown; closes?: unknown } | null;
     if (item === null || typeof item !== "object" || !Number.isSafeInteger(item.number)) throw new Error("reading delivered pull requests returned a malformed item");
-    if (typeof item.author !== "string" || item.author.toLowerCase() !== author) continue;
+    // A deleted account has no author (null), which is nobody's; any other shape is malformed, never skipped.
+    if (typeof item.state !== "string" || (item.author !== null && typeof item.author !== "string") || (item.draft !== undefined && typeof item.draft !== "boolean") || (item.merged !== undefined && typeof item.merged !== "boolean")) {
+      throw new Error("reading delivered pull requests returned a malformed item");
+    }
+    if (item.author === null || item.author.toLowerCase() !== author) continue;
     if (item.state !== "open" || item.merged === true || item.draft === true) continue;
     if (!Array.isArray(item.closes)) throw new Error("reading delivered pull requests returned no closing references (an executor-github older than 0.14.0); update the executors");
     if (item.closes.some((ref) => typeof ref === "string" && ref.toLowerCase().startsWith(prefix))) awaiting.add(item.number as number);
+    // The executor reports at most this many references per pull request: one that hit the cap may name more than were read.
+    else if (item.closes.length >= MAX_CLOSES) throw new Error(`reading delivered pull request #${item.number as number}: ${MAX_CLOSES} closing references were read and none is in ${prefix.slice(0, -1)}, so the rest cannot be ruled out`);
   }
   if (awaiting.size < limit) {
     if (!output.page.complete) throw new Error(`reading delivered pull requests stopped after ${PULLS_PAGES * PER_PAGE} open pull requests with ${awaiting.size} awaiting review, under the limit of ${limit}, so the rest cannot be ruled out`);
