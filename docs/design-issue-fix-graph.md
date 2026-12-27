@@ -134,6 +134,7 @@ The profile supplies, as data:
 | `harnesses` | Optional `implementer`, `reviewer`, `verifier`; the verifier must differ from the reviewer | Claude Code, Codex, Claude Code | same |
 | `supervisor` | Optional supervisor preference: `harnesses` (an order of `pi`, `claude-code`, `codex`), optional `models` hints per harness, optional `required`. `describe` declares it as `GraphDefinition.supervisor`; the CLI resolves it against the operator's enabled harnesses and pins one at intake ([supervisor harnesses §7](design-supervisor-harnesses.md#7-selection-and-pinning); since 0.16.0). Independent of `harnesses` | `pi`, `claude-code`, `codex` | same |
 | `agent` | Optional `timeoutMs`: the wall clock every coding-agent job asks for instead of the operator's default (one hour), clamped to the operator's `maxTimeoutMs` (default four hours); optional `timeoutContinuations` (default 1, at most 3, 0 off): how many times per implement attempt (each implement dispatch and the continuations chained from it) the controller continues the implementer's own session after a timeout that changed the worktree, before a supervisor episode (since 0.13.0; see [timeout continuation](design-typescript-core.md#job-wall-clock-and-timeout-continuation)) | operator default (`banyandb-ql`: 3 h), 1 continuation | operator default, 1 continuation |
+| `delivery` | Optional (since 0.39.0): `acceptanceCheck`, `true` (the default) or `false`: whether, after the mechanical check of the delivered branch (always on), one read-only agent judges the delivered change against the issue's own words, and sends any item not met back to Fix ([delivery acceptance](#delivery-acceptance-0390); costs one agent invocation per read). `parseProfile` does not know the section; the graph checks it, and `describe` refuses any other key or a non-boolean value | on | on |
 | `verification` | Optional (since 0.38.0): `concurrency`, a whole number from 1 to 8, how many verification jobs a round's pending findings are split over ([verifying in parallel](#verifying-findings-in-parallel-0380)); the runner's `maxConcurrentAgentJobs` decides how many run at once | 1 | 1 |
 | `budgets` | Optional run budgets (`agentInvocations`, `jobs`, `decisions`, `corrections`, `waitMs`, `activeMs`, `recoveryReserve`, `probes`), positive integers. `describe` declares them as `defaultBudgets`; intake applies them over the controller's defaults and under the task's own `budgets` ([budgets](budgets.md)) | 6,000 agent calls, 250 jobs, 500 decisions, 100 corrections, 20 h active | 1,800, 250, 350, 30, 10 h |
 | `format` | Optional formatters (since 0.30.0): a list of `{ paths, argv }`, `paths` repository-relative globs (`**` crosses directories; a glob without a slash also matches the base name) and `argv` a command naming `{file}`, which formats that file in place in a prepared checkout. Every matching entry runs, in order. Used on [pinned tests](#formatting-testing-rules-and-pinned-tests-0300); absent, a pin compares exact bytes | none | none |
@@ -2672,6 +2673,102 @@ graph's own description of the change (`resolutionAssignment`) are the review ki
 regression runners (`runners/`) moved there too. issue-fix re-exports them from its
 own modules, unchanged, and [pr-maintain](design-pr-maintain.md) uses the same code to
 rebase an open pull request after delivery.
+
+## Delivery acceptance (0.39.0)
+
+A run used to end `succeeded` the moment the deliver command exited 0. Nothing
+looked at what that command left, and nothing asked whether the change did what
+the issue said. 0.39.0 adds two steps between the two, both inside the existing
+nodes: delivery still belongs to the end of Integrate's tail (the deliver command
+is dispatched under Review's stage id, as before), and there is no new node, edge
+or requirement. A failure of either step is a reentry of Fix along the declared
+edge `integrate → fix`, the same correction the integrated change's failing checks
+make: the reason becomes Fix's task, the review reentry cap
+(`review.maxReentries`, default 4) and the corrections budget bound it, and past
+them the supervisor decides, never the operator.
+
+### Step 1: the delivery is whole (no model, no tokens)
+
+After the deliver command, a read-only command job (`delivery-check`, in the run's
+worktree, whose HEAD is the integrated base and which holds the change
+uncommitted) checks, with plain Git:
+
+- the delivered branch (`fix/<issue>`, or a rehearsal's own) exists and stands at
+  the commit the deliver command printed;
+- it holds at least one commit over the integrated base, built on it, whose tree
+  differs from the base's;
+- the commit holds every path the candidate's checkout recorded as changed
+  (the evidence the regression checks ran on), and the changelog file when the
+  profile has a `changelog` (its requirement says the entry is there);
+- it holds no `.graphloom/` file at any depth;
+- its message's last line is the one the graph wrote (`Fixes owner/repo#N`, or
+  the `Implements ...` line under `pullRequest.reference`).
+
+The graph then reads the pull request body, the deliver command's report
+(`artifacts/reports/<operation>/deliver.out`): it must be non-empty and carry the
+closing reference the profile's `pullRequest` settings imply: each footer line
+that has `{issue}`, rendered, else the issue reference; under
+`pullRequest.reference`, the `Implements <subject>` line.
+
+Every reason goes back to Fix at once (`the delivery check failed: ...`). Once
+Fix's work is accepted again, the deliver command runs a second time and replaces
+the branch: its first argument after the branch names the commit the run left
+there earlier, and the command moves the branch only while it still stands on that
+commit (`update-ref` with the old value), so a branch someone else made or moved is
+never touched and a first delivery over an existing branch still refuses.
+
+### Step 2: the delivered change against the issue's own words
+
+Unless the profile says `"delivery": { "acceptanceCheck": false }`, one read-only
+agent then judges the delivered commit against the issue. It is a fresh session
+on the verifier's harness (`harnesses.verifier`, Claude Code by default; Codex if
+the profile says so), diagnostic, `readOnly`, with the result contract
+`issue-acceptance-v1`. Its assignment holds the issue as Triage and Fix fetched it
+(the issue and its comments, the same text the planner got, whole: an assignment
+past the executor's bound is fitted by `fit-assignment.ts` to a file, never cut)
+and the commit to read with `git diff <base> <commit>`. It returns one item per
+acceptance criterion, checkbox, expected result and required scope item the issue
+states: `requirement` (quoted), `verdict` (`met`, `not-met`, `out-of-scope`) and
+`evidence`: file and line for `met` and `not-met`, and for `out-of-scope` the
+issue's own sentence that excludes the item. An item without evidence, no item at
+all, or an unknown verdict makes the result unusable: the graph asks once more,
+then hands it to the supervisor.
+
+Any `not-met` goes back to Fix as that run's task, with the reader's evidence and
+nothing else (the `met` and `out-of-scope` items stay out). The correction does not
+widen the change. This is a scope check against the issue, not another code review:
+Review keeps its own role, ledger and rounds. The next delivery is a new commit and
+gets a new read (the job's tag names the commit); an unchanged commit keeps its
+earlier verdict.
+
+Cost: one agent invocation per read (the budget `agentInvocations` pays it), a
+session that reads the issue text, the diff and the files it needs; with no
+rework, one read per run, and each rework adds a read plus Fix's own passes. A
+profile that wants the mechanical check only turns the read off.
+
+### What the run reports
+
+When both steps pass, the run ends with `outcome: "delivered"` and the stop's
+`delivery`: `{ branch, commit, bodyArtifact }`, and its result line (the stop's
+blocker) says what was checked (`acceptance: 3 met, 1 out of scope by the issue's
+own words`, or `delivery checked`). The controller records the outcome opaquely
+and the run hub's success event names that branch and commit instead of the run's
+own worktree branch, which holds the change uncommitted
+([core design §8](design-typescript-core.md), [run hub §8.1](design-run-hub.md);
+issue #522).
+
+### Tests
+
+Graph tests (scripted controller) cover each step 1 failure reason (no commit, an
+empty diff, `.graphloom` files, a missing changed file, a missing or empty body, a
+body without its closing reference): the run reenters Fix with the reason and no
+supervisor episode, delivers again over its own branch, and ends; a not-met item
+goes back with its evidence only and a later read finds it met; the cap hands the
+failure to the supervisor; an unusable read is retried once; the profile switch
+removes the read. Tests with real Git run the deliver and check scripts on a
+repository (every failing case, a replacement that the lease allows and refuses).
+A real-controller test (`issue-fix-e2e`) runs the same loop end to end, and the
+delivery it reports is the branch and commit Git shows.
 
 ## Migration from banyandb-fix
 

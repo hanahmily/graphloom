@@ -6,7 +6,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { hydrateOne } from "@graphloom/controller";
+import { hydrateOne, loadRunState } from "@graphloom/controller";
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { evaluateKeptRehearsal, rehearse, resumeRehearsal } from "../src/rehearsal.js";
 import { GO, useRehearsal } from "./issue-fix-rehearsal.js";
@@ -132,8 +132,10 @@ describe.skipIf(GO === undefined)("graphloom rehearse (L1) of issue-fix's Arbitr
       expect(episodes.map((r) => r.proposal?.action.type)).toEqual(["enter", "return", "reenter", "return"]);
       expect(episodes[2]!.proposal!.action.reenter!.stageId).toBe(answer.to);
       expect(episodes.map((r) => r.admission.outcome)).not.toContain("inadmissible");
-      const delivered = resumed.evidence.find((e) => (e.payload as { command?: { id?: string } } | undefined)?.command?.id === "deliver");
-      expect((delivered?.payload as { command: { report?: { text: string } } } | undefined)?.command.report?.text ?? "").toContain(answer.body);
+      // The saved state, not the report's: the delivery check and the reader recorded after the deliver command, so its report text is spilled to an artifact the saved state hydrates.
+      const delivered = (await loadRunState(stateDir!)).evidence.find((e) => (e.payload as { command?: { id?: string } } | undefined)?.command?.id === "deliver");
+      const whole = delivered === undefined ? undefined : hydrateOne(stateDir!, delivered);
+      expect((whole?.payload as { command: { report?: { text: string } } } | undefined)?.command.report?.text ?? "").toContain(answer.body);
       const { report: verdict } = await evaluateKeptRehearsal(stateDir!, path.dirname(path.dirname(stateDir!)));
       expect(verdict.verdict, JSON.stringify({ blocker: verdict.blocker, convergence: verdict.convergence })).toBe("ready");
     }, 300_000);

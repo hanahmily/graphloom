@@ -4,7 +4,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { access, open, readFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
-import { HUB_BLOCKER_BYTES, HUB_OBSERVATION_BYTES, HUB_OUTCOME_SUMMARY_CHARS, clipLines, type HubContinuation, type HubObservation } from "@graphloom/sdk";
+import { HUB_BLOCKER_BYTES, HUB_OBSERVATION_BYTES, HUB_OUTCOME_SUMMARY_CHARS, clipLines, isRunDelivery, type HubContinuation, type HubObservation } from "@graphloom/sdk";
 import type { Runner } from "@graphloom/runner";
 import type { IntakePin } from "./intake.js";
 import { isClaimStale, readOwnerClaim } from "./owner.js";
@@ -218,7 +218,7 @@ export function managedObservation(state: DurableRunState): HubObservation {
   const base: HubObservation = { protocolVersion: 1, observedAt: new Date().toISOString(), stateRevision: state.stateRevision,
     progressRevision: state.receipts.length, status: state.status, continuation: observeContinuation(state),
     // A plugin-defined outcome of a success (`skipped`, say) and its result, bounded to fit the observation.
-    ...(state.status === "succeeded" && state.outcome !== undefined ? { outcome: { label: state.outcome.label, summary: boundedSummary(state.outcome.summary), ...(state.outcome.nothingToDeliver === true ? { nothingToDeliver: true as const } : {}) } } : {}),
+    ...(state.status === "succeeded" && state.outcome !== undefined ? { outcome: { label: state.outcome.label, summary: boundedSummary(state.outcome.summary), ...(state.outcome.nothingToDeliver === true ? { nothingToDeliver: true as const } : {}), ...(isRunDelivery(state.outcome.delivery) ? { delivery: { ...state.outcome.delivery } } : {}) } } : {}),
     ...(approvals.length > 0 ? { approvals } : {}),
     // The run's current base once a refresh moved it (docs/design-typescript-core.md §21): what its own commits sit on.
     ...(state.runBase !== undefined && state.runBase.moves.length > 0 ? { runBase: state.runBase.commit } : {}) };

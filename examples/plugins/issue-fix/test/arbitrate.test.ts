@@ -190,6 +190,7 @@ function simulate(s: Scenario) {
   let current: StageAttempt = { stageId: "fix", attempt: 1 };
   let generation = 1;
   let seq = 0;
+  let deliveries = 0;
   let privateState: string | undefined;
   let candidates = 0;
   const budgets = { agentInvocations: 64, jobs: 200, decisions: 400, corrections: s.corrections ?? 8 };
@@ -325,6 +326,11 @@ function simulate(s: Scenario) {
       push("other", { github: { items: [{ author: "maintainer", createdAt: "2026-09-01", body: COMMENT }], page: { complete: true } } }, job, op);
       return;
     }
+    if (job.kind === "agent" && job.resultSchema === "issue-acceptance-v1") {
+      // The independent acceptance reader of the delivery finds the issue's items met unless a scenario says otherwise.
+      push("other", { codingAgent: { harness: "claude-code", status: "completed", output: { items: [{ requirement: "The issue's one required behaviour.", verdict: "met", evidence: "pkg/timestamp/scheduler.go:90" }] } } }, job, op);
+      return;
+    }
     if (job.kind === "agent") {
       // A review pass of the maintainability or security aspect is clean unless the scenario scripts it.
       const aspect = job.resultSchema === "code-review-v3" ? assignedAspect((job.input as { assignment: string }).assignment) : undefined;
@@ -416,7 +422,7 @@ function simulate(s: Scenario) {
         const r = groundworkAnswer(c, (p) => files[p], listing)!;
         push("command", { command: { id: c.id, argv: c.argv, exitCode: r.exitCode ?? 0, stdoutTail: r.stdout ?? "", stderrTail: r.stderr ?? "", ...(r.report !== undefined ? { report: { text: r.report, truncated: false } } : {}) } }, job, op);
       } else {
-        push("command", { command: { id: c.id, argv: c.argv, exitCode: 0, stdoutTail: c.id === "deliver" ? "abc\n" : "", stderrTail: "", ...(c.id === "deliver" ? { report: { text: c.argv.slice(6 + Number(c.argv[5])).join(""), truncated: false } } : {}) } }, job, op);
+        push("command", { command: { id: c.id, argv: c.argv, exitCode: 0, stdoutTail: c.id === "deliver" ? `cafe${++deliveries}000000\n` : "", stderrTail: "", ...(c.id === "deliver" ? { report: { text: c.argv.slice(7 + Number(c.argv[6])).join(""), truncated: false } } : {}) } }, job, op);
       }
     }
   };
@@ -485,7 +491,7 @@ function simulate(s: Scenario) {
       const deliver = jobs.find((j) => (j.input as { commands?: Array<{ id: string }> }).commands?.[0]?.id === "deliver");
       const body = deliver !== undefined ? (() => {
         const argv = (deliver.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv;
-        return argv.slice(6 + Number(argv[5])).join("");
+        return argv.slice(7 + Number(argv[6])).join("");
       })() : undefined;
       return { decision, decisions, jobs, evidence, receipts, supervised, path: pathVisits.map((p) => p.stageId), side, budgets, files, body, ledger: findingLedger(evidence, { receipts, bindings: definition.defaultValidators, profile: parseProfile(config) }) };
     }
@@ -557,6 +563,7 @@ describe("issue-fix 0.17.0 topology", () => {
       ["proof-rules-v1", "other"],
       // 0.32.0: how a resolver settled the conflicts of carrying the change onto a moved base.
       ["integration-resolution-v1", "other"],
+      ["issue-acceptance-v1", "other"],
     ]);
     expect(d.requirements.find((r) => r.id === "code-review")!.prerequisiteRequirementIds).toEqual(["design-ruling"]);
     expect(d.defaultValidators.filter((b) => ["code-review", "design-ruling"].includes(b.requirementId))).toEqual([

@@ -4,7 +4,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { mkdir, readFile, rm } from "node:fs/promises";
-import { HUB_OBSERVATION_BYTES, HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT, STOP_OUTCOME, hubStopBlocker } from "@graphloom/sdk";
+import { HUB_OBSERVATION_BYTES, HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT, STOP_OUTCOME, hubStopBlocker, isRunDelivery } from "@graphloom/sdk";
 import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubLaunchWatchdog, HubWatchdogConfig, HubContinuation, HubKeyLookup, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubStatus, HubSubjectHolder, HubSubmission, RunOutcome } from "@graphloom/sdk";
 import { acquireHubLock } from "./lock.js";
 import { diskHoldReason, freeDiskBytes, launchDiskPaths, lowFreeDisk } from "./disk.js";
@@ -1104,7 +1104,7 @@ function validObservation(observation: HubObservation): boolean {
   if (observation.blocker !== undefined && typeof observation.blocker !== "string") return false;
   if (observation.approvals !== undefined && !validApprovals(observation.approvals)) return false;
   const o = observation.outcome;
-  if (o !== undefined && (observation.status !== "succeeded" || typeof o !== "object" || o === null || typeof o.label !== "string" || !STOP_OUTCOME.test(o.label) || typeof o.summary !== "string" || (o.nothingToDeliver !== undefined && o.nothingToDeliver !== true))) return false;
+  if (o !== undefined && (observation.status !== "succeeded" || typeof o !== "object" || o === null || typeof o.label !== "string" || !STOP_OUTCOME.test(o.label) || typeof o.summary !== "string" || (o.nothingToDeliver !== undefined && o.nothingToDeliver !== true) || (o.delivery !== undefined && !isRunDelivery(o.delivery)))) return false;
   if (observation.runBase !== undefined && (typeof observation.runBase !== "string" || !/^[0-9a-f]{40,64}$/.test(observation.runBase))) return false;
   const c = observation.continuation;
   if (!c) return true;

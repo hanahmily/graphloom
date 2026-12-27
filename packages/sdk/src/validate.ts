@@ -3,7 +3,7 @@
 
 import type { GraphRehearsal, RehearsalAnswer, RehearsalExpectation, RehearsalReply, RehearsalScenario } from "./rehearsal.js";
 import { topologyProblem } from "./topology.js";
-import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_TEARDOWN_COMMANDS, MAX_TEARDOWN_TIMEOUT_MS, PROTOCOL_VERSION, STOP_OUTCOME, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, isToolchainDeclaration, type GraphAction, type GraphDecision, type GraphDefinition, type RunView, type ValidationInput, type ValidationResult, type WireRequest, type WireResponse } from "./types.js";
+import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_TEARDOWN_COMMANDS, MAX_TEARDOWN_TIMEOUT_MS, PROTOCOL_VERSION, MAX_DELIVERY_FIELD_CHARS, STOP_OUTCOME, isRunDelivery, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, isToolchainDeclaration, type GraphAction, type GraphDecision, type GraphDefinition, type RunView, type ValidationInput, type ValidationResult, type WireRequest, type WireResponse } from "./types.js";
 
 /**
  * A run's RunView grows with its evidence (command stdout/stderr tails, file
@@ -710,6 +710,10 @@ export function assertGraphAction(value: unknown): GraphAction {
   const nothing = (spec as Record<string, unknown>)["nothingToDeliver"];
   if (type === "stop" && nothing !== undefined && typeof nothing !== "boolean") {
     throw new WireValidationError("malformed", "stop.nothingToDeliver must be boolean");
+  }
+  const delivery = (spec as Record<string, unknown>)["delivery"];
+  if (type === "stop" && delivery !== undefined && !isRunDelivery(delivery)) {
+    throw new WireValidationError("malformed", `stop.delivery must be { branch, commit, bodyArtifact? }, one-line non-empty strings of at most ${MAX_DELIVERY_FIELD_CHARS} characters`);
   }
   if (type === "enter") assertEnterSpec(spec as Record<string, unknown>);
   if (type === "refresh_base") assertRefreshBaseSpec(spec as Record<string, unknown>);

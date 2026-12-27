@@ -1552,7 +1552,12 @@ summary as its result. A complete stop with an outcome may also say that its
 success leaves nothing on the run's branch to deliver (`StopSpec.nothingToDeliver`,
 recorded as the outcome's `nothingToDeliver`): pr-maintain's runs, whose effect is a
 push, or nothing. The hub's success event then reads "nothing to deliver" instead
-of naming the branch (run hub §8.1). The hub's scheduling state stays `succeeded`
+of naming the branch (run hub §8.1). A complete stop with an outcome may also report where it delivered
+(`StopSpec.delivery`: `{ branch, commit, bodyArtifact? }`, one-line strings of at most 200
+characters, recorded as the outcome's `delivery`, carried by the hub's observation): the
+hub's success event then names that branch and commit instead of the run's own working
+branch, which a graph may leave at the base with the change uncommitted. Opaque to the
+controller; absent, the event says what it always did. The hub's scheduling state stays `succeeded`
 (`--state succeeded` finds it; `--grep` matches the label and result). A
 success without a label is shown as before. The controller, SDK and CLI know no
 label: what one means is the plugin's.

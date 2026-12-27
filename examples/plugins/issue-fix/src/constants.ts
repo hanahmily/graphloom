@@ -50,6 +50,12 @@ export const DESIGN_RULING_APPROVAL = "design-ruling";
  */
 export const REGRESSION_TEST_APPROVAL = "regression-test";
 
+/**
+ * The outcome label of a run that delivered and passed the delivery's acceptance (`StopSpec.outcome`, with the `delivery`
+ * it reports): the hub's success event names the branch and commit the run reports instead of the run's own branch.
+ */
+export const DELIVERED_OUTCOME = "delivered";
+
 /** Plan, implement and corrections share this key, so each continues the previous session. */
 export const IMPLEMENTER_JOB = "implementer";
 /** The arbiter's dispatch key: a fresh session per Arbitrate visit, continued only by its own revision. */

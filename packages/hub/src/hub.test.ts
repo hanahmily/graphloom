@@ -1563,6 +1563,19 @@ describe("the subject lock (docs/design-run-hub.md §3.4)", () => {
     expect(hub.lookupKey("k", false)).toMatchObject({ state: "succeeded", outcome: "skipped" });
   });
 
+  it("carries a reported delivery in the observation's outcome, and refuses a malformed one", async () => {
+    const { hub, driver } = await fixture(2);
+    const delivery = { branch: "fix/7", commit: "869712f09abc", bodyArtifact: "artifacts/reports/op-1/deliver.out" };
+    const ok = await hub.submit(subjected("kd", "sd")) as HubSubmission;
+    const bad = await hub.submit(subjected("kb", "sb")) as HubSubmission;
+    await hub.tick();
+    driver.executions.set(hub.inspect(ok.id).launch!.id, { execution: "drained", ownerGone: true, externalStopped: true, observation: { ...observation({ kind: "complete" }), outcome: { label: "delivered", summary: "acceptance: 1 met", delivery } } });
+    driver.executions.set(hub.inspect(bad.id).launch!.id, { execution: "drained", ownerGone: true, externalStopped: true, observation: { ...observation({ kind: "complete" }), outcome: { label: "delivered", summary: "x", delivery: { branch: "", commit: "c" } as never } } });
+    await hub.tick();
+    expect(hub.inspect(ok.id)).toMatchObject({ state: "succeeded", observation: { outcome: { label: "delivered", delivery } } });
+    expect(hub.inspect(bad.id).state).not.toBe("succeeded");
+  });
+
   it("accepts an observation whose outcome leaves nothing to deliver and that names the run's moved base, and refuses malformed ones", async () => {
     const { hub, driver } = await fixture(1);
     const s = await hub.submit(subjected("k2", "s2")) as HubSubmission;
