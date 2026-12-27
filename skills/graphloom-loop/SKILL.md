@@ -71,6 +71,7 @@ the copy captured at `loop add`; an edit applies only after
 | `skipBlocked: true` | Skips an issue with an open "blocked by" issue; picked again once its blockers close |
 | `skipUmbrellas: true` | Skips an issue with sub-issues (the sub-issues are candidates) |
 | `milestones: "in-order"` | Strict: only the earliest milestone (by due date, then number) that still has any open issue supplies candidates; issues with no milestone come last |
+| `maxAwaitingReview: N` | While N or more of the loop's delivered pull requests (open, not draft, by the `assignee`, closing a tracker issue) await review, every candidate is skipped `review backlog: 2 delivered pull requests await review (#1577, #1592), limit 2`; the loop resumes once reviews or merges bring the count under N |
 
 Then the loop: a subject it already started is not started again (a new run
 needs `loop unpark`, section 6); a subject another submission holds is skipped
@@ -87,7 +88,7 @@ graphloom loop decisions <name> --limit 5
 ```
 
 The dry run evaluates now and prints each candidate's `start` or `skip` with
-its reason (`blocked by #20 (open)`, `umbrella: 15 sub-issues`, `milestone M2
+its reason (`blocked by #20 (open)`, `umbrella: 15 sub-issues`, `review backlog: ...`, `milestone M2
 waits for M1 (open: #5, #7)`, `held by ...`), writing and submitting nothing;
 it works on a disabled loop. An issue missing from it entirely failed the
 listing's filters: compare `gh issue view <n> -R <owner>/<repo> --json

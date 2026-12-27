@@ -81,6 +81,8 @@ Version 0.38.0, 2026-12-25, [verifies a round's findings in parallel](#verifying
 
 Version 0.38.1, 2026-12-26, makes [a decision record follow a supervisor's repair](#a-decision-record-follows-a-supervisors-repair-0381) (hub run `hub-f1a4ff6e`: the implementer's valid records belonged to the first candidate, the supervisor's free-form work jobs then rewrote files, and `decisions-recorded` stayed inconclusive with "the result is not an object" through four rechecks, because nothing dispatched the implementer again): the validator says that no implementer answered on the current change and what would satisfy it, and Fix asks the implementer to confirm or update its record for the change as it is, outside the corrections budget. The topology and the contracts are unchanged, so a 0.38.0 run moves onto it with `--update-plugin`.
 
+Version 0.39.0, 2026-12-27, adds the [review backlog](#looping-listing-built-in-0190-triage-built-in-0200) rule to the profile's `loop` section: `maxAwaitingReview` starts no new issue while that many delivered pull requests (open, not draft, by `loop.assignee`, closing a tracker issue) await review (executor-github 0.14.0 adds `closes` to `list-pulls`); the graph is unchanged. The manifest's `loop.reads` grows by `graphloom.github/list-pulls`, so a loop over 0.38 needs `loop add --replace`.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -2243,7 +2245,8 @@ It selects which issues the bundle's `loopCandidates` hook lists:
   "since": "2026-11-01",                   // optional: ignore older issues
   "skipBlocked": true,                     // optional (0.27.0), default off: skip an issue an open issue blocks
   "skipUmbrellas": true,                   // optional (0.27.0), default off: skip an issue with sub-issues
-  "milestones": "in-order"                 // optional (0.27.0), default off: earliest open milestone first, strictly
+  "milestones": "in-order",                // optional (0.27.0), default off: earliest open milestone first, strictly
+  "maxAwaitingReview": 2                   // optional (0.39.0), default off: start nothing while 2 delivered pull requests await review
 }
 ```
 
@@ -2301,6 +2304,36 @@ the loop records as a skip decision, so `loop decisions`, the tick file and
   else `no milestone: waits for M1 (open: ...)`. A closed milestone that still
   holds an open issue counts, as the rule names any milestone with an open
   issue; close or move that issue to release the next one.
+
+**Review backlog (0.39.0).** `loop.maxAwaitingReview` (a whole number, 0 or more;
+absent means no limit, the behaviour before) stops the loop from starting new
+issues while the human's review queue is full: the maintainer's review time is
+the scarce resource, and a queue that is fed faster than it is drained only
+grows. Before choosing candidates the hook reads the **delivery repository's**
+open pull requests (`graphloom.github/list-pulls`, `state: open`, the profile's
+`project` repository, the same repository Triage searches for the delivered
+branch; at most 300 open pull requests are read) and counts those that
+
+- are open and not merged, and **not a draft** (a draft is not yet waiting for a reviewer),
+- are authored by `loop.assignee` (compared without case): the account the loop delivers as; no separate author setting exists, and a loop whose delivered pull requests are opened by another account needs the review side of it configured elsewhere, and
+- close an issue of the profile's issue repository (`issues`) with a GitHub closing keyword in the title or body (`Fixes apache/skywalking#14111`; the executor's `closes` list, the same reading Triage uses for a cross-referencing pull request). A pull request that only mentions an issue, or closes another repository's, does not count.
+
+When the count reaches the limit the tick starts nothing and every issue that
+passed the listing's filters is returned in `skipped` with one reason, shown by
+`loop tick --dry-run`, `loop decisions` and `loop status`:
+`review backlog: 2 delivered pull requests await review (#1577, #1592), limit 2`
+(five pull requests are named, then `and N more`). The rule holds before the
+selection rules' further reads. A limit of 0 holds the loop without any read. The
+rule fails closed: a failed or malformed read, a pull request of the assignee
+with no `closes` (an executor-github older than 0.14.0, which added `closes` to
+`list-pulls`; update the executors), or a listing cut short while the count is
+still under the limit blocks the tick with the reason; the limit is never
+ignored. The loop resumes by itself once reviews, merges or closes bring the
+count under the limit. The read adds `graphloom.github/list-pulls` to the
+manifest's `loop.reads` (a loop over 0.38 needs `loop add --replace`), runs only
+when the setting is on, and uses the loop's existing read token. It is asked in
+the same round as the issue listing, again in the wide round when the listing
+spans pages, and so adds no round.
 
 Reads. With any rule on, the round that has the complete listing reads
 `graphloom.github/list-issue-relations` for the listed issues that pass the

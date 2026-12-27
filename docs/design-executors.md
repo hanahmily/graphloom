@@ -146,7 +146,7 @@ described below, but not effects elsewhere on the machine.
 
 `@graphloom/executor-github` (`executors/github`) is the first built-in package:
 
-- Reads (effect `read`): `graphloom.github/list-issues`, `list-pulls`,
+- Reads (effect `read`): `graphloom.github/list-issues`, `list-pulls` (0.14.0: each item carries `closes`, the issues its title and body close, as `get-pull` does),
   `get-issue`, `get-pull`, `get-viewer` (the authenticated login), `get-file`, `list-issue-comments`, `list-issue-timeline` (the
   `cross-referenced` and `closed` events of an issue, bounded: a cross-reference
   names its source number, state and, for a pull request, whether it merged,
