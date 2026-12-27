@@ -23,7 +23,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "efbd3cf0603160e158b9feb72d01636b22c523605f49a7a2ce9ae5cab70d2a55",
+    "sourceTree": "f8250a643b1c042a83bb251c6e65d6d3b671ac4456a8847c52428e6ba77cb1de",
     "packageLock": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
     "files": {
       "package.json": "94ca43c1e8f37ff71b98f422325f6442be5722a45f55e5159aed2fcf28380f34",
@@ -43,7 +43,7 @@
       "src/context.ts": "f9f18aee8f2dbd4fada01c3624c0043a0e4b8d9e645b2ea7669d158d91eb8ff9",
       "src/cuts.ts": "56bd80676dd7d798e705ff40b302097ee123f6ea91dd62cfa27859f7ceda7b21",
       "src/decision-record.ts": "05596a88d5de76620894481a25718d7d334249823673df502cc91299d1a1e5af",
-      "src/delivery-acceptance.ts": "cfb544b3e04cc9776d523d26b72c859ef3d27f01e94704a9143b64444f7eecba",
+      "src/delivery-acceptance.ts": "7f421abd77c5f241c9dae57a6e36fb7211b006244b7f428f2b67a6d378ce2bfb",
       "src/evidence.ts": "7bced49f6d23cf4644ef9af2a6dc07fca58a740056009ca7bae1132588f1a7ec",
       "src/final-reuse.ts": "da05501c572d8e9ffe17189ce88d96c3b6fd532cbea56117bab5e341bf5155eb",
       "src/final.ts": "45335e4c7037bf13f5ea54cf10014cac20b9d6bcc7538c7a3d7047c5c16b3bff",
@@ -176,7 +176,7 @@
       "tools/gometrics/testdata/corpus/closures.go": "454bbc3416c0183cddbf9d17cbe27f46e58b3e871518dad8d7ee357a3020c29f",
       "tools/gometrics/testdata/gocyclo-expected.json": "9c6a7cc52edfce37fb13dec96efb4b8a789ff108b0a504b6571272b49049f6b8",
       "test/arbitrate.test.ts": "80fa72a0c4c0112fb93b629f35fc0604e6c3b1f0bab99fba5ea39e2f690c55a3",
-      "test/delivery-acceptance.test.ts": "4d19f3cfe9131a3a57547960fbf3d786a255ffc2a0141dc5f1c4eb8886539146",
+      "test/delivery-acceptance.test.ts": "659c8ad13398577423675fc9a878973161713d8d1636011a13766ade1f0e79d5",
       "test/fit-assignment.test.ts": "fbf7f6103b4f42e3b3c124aa35c4ff30f4ad7ad68fa011766c92bf565ba9144e",
       "test/issue-fix.test.ts": "a15d301ceeee27c2de7223829368e6592bc756375b173f3a297499c81678a3f3",
       "test/issues.test.ts": "2002cb4156c8ee5902a90667735a5c506c9d1bb73733023e2b33f5b9ac06c82f",

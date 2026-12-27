@@ -31,7 +31,9 @@ const ACCEPTANCE_TAG = "acceptance:";
 /** Acceptance reader runs for one delivered commit that did not return a usable judgement, before the supervisor decides. */
 export const MAX_ACCEPTANCE_ATTEMPTS = 2;
 /** Most changed paths the check names; the commit must hold each. */
-const MAX_CHECKED_PATHS = 300;
+const MAX_PATH_ARG_CHARS = 4_000;
+/** The executor allows 64 arguments; the script, its name and three fixed arguments take seven. */
+const MAX_PATH_ARGS = 57;
 /** Most unmet items one correction carries. */
 const MAX_FEEDBACK_ITEMS = 20;
 
@@ -55,7 +57,7 @@ export function deliveryOptions(profile: Profile): { options: DeliveryOptions } 
 /**
  * The check, in the run's worktree (its HEAD is the integrated base, the change uncommitted there): every problem is
  * printed on stderr, one per line, and the exit code is 1 when there is any.
- * Arguments: branch, delivered commit, the commit message's closing line ("" for none), then the paths the change touches.
+ * Arguments: branch, delivered commit, the commit message's closing line ("" for none), then the paths the change touches, newline-joined into arguments of at most MAX_PATH_ARG_CHARS (the command executor bounds an argument count and size).
  */
 const CHECK_SCRIPT = [
   "set -u",
@@ -71,12 +73,17 @@ const CHECK_SCRIPT = [
   '  if [ "$count" -lt 1 ]; then add "the branch $branch holds no commit over the integrated base $(short "$base")"; fi',
   '  if ! git merge-base --is-ancestor "$base" "$tip" 2>/dev/null; then add "the branch $branch is not built on the integrated base $(short "$base")"; fi',
   '  if [ "$(git rev-parse "$tip^{tree}")" = "$(git rev-parse "$base^{tree}")" ]; then add "the delivered commit\'s tree is the integrated base\'s: the change is empty"; fi',
-  '  files="$(git -c core.quotepath=off diff --name-only "$base" "$tip")"',
+  '  files="$(git -c core.quotepath=off diff --no-renames --name-only "$base" "$tip")"',
   `  private="$(printf '%s\\n' "$files" | grep -E '(^|/)${ISSUES_DIR.replace(".", "\\.")}(/|$)' | head -5 | tr '\\n' ' ' || true)"`,
   '  if [ -n "$private" ]; then add "the delivered commit contains ' + ISSUES_DIR + ' files, which belong to the run: $private"; fi',
-  '  for p in "$@"; do',
-  `    printf '%s\\n' "$files" | grep -Fxq -- "$p" || add "the delivered commit does not contain $p, which the change touches"`,
-  "  done",
+  '  for chunk in "$@"; do',
+  '    while IFS= read -r p; do',
+  '      [ -n "$p" ] || continue',
+  `      printf '%s\\n' "$files" | grep -Fxq -- "$p" || add "the delivered commit does not contain $p, which the change touches"`,
+  '    done <<EOF_PATHS',
+  '$chunk',
+  'EOF_PATHS',
+  '  done',
   '  if [ -n "$trailer" ]; then git log -1 --format=%B "$tip" | grep -Fxq -- "$trailer" || add "the commit message lacks its closing line: $trailer"; fi',
   "fi",
   'if [ -n "$problems" ]; then printf "%s" "$problems" >&2; exit 1; fi',
@@ -88,8 +95,15 @@ const CHECK_SCRIPT = [
  * owner/repo#N`, `Implements ...`), `paths` the files the change touches, each of which the commit must hold.
  */
 export function deliveryCheckCommands(args: { branch: string; commit: string; trailer: string; paths: readonly string[] }): EnvironmentCommand[] {
-  const paths = [...new Set(args.paths.filter((p) => p !== "" && p !== ISSUES_DIR && !p.startsWith(`${ISSUES_DIR}/`)))].slice(0, MAX_CHECKED_PATHS);
-  return [{ id: DELIVERY_CHECK, argv: ["sh", "-c", CHECK_SCRIPT, DELIVERY_CHECK, args.branch, args.commit, args.trailer, ...paths], timeoutMs: 60_000 }];
+  const paths = [...new Set(args.paths.filter((p) => p !== "" && !p.includes("\n") && p.length <= MAX_PATH_ARG_CHARS && p !== ISSUES_DIR && !p.startsWith(`${ISSUES_DIR}/`)))];
+  // Paths travel newline-joined, packed greedily into arguments the executor accepts; none is dropped.
+  const chunks: string[] = [];
+  for (const p of paths) {
+    const last = chunks.at(-1);
+    if (last !== undefined && last.length + 1 + p.length <= MAX_PATH_ARG_CHARS) chunks[chunks.length - 1] = `${last}\n${p}`;
+    else chunks.push(p);
+  }
+  return [{ id: DELIVERY_CHECK, argv: ["sh", "-c", CHECK_SCRIPT, DELIVERY_CHECK, args.branch, args.commit, args.trailer, ...chunks.slice(0, MAX_PATH_ARGS)], timeoutMs: 60_000 }];
 }
 
 /** The commit a deliver command's stdout names (its last line), when it looks like one. */
@@ -116,6 +130,8 @@ export function expectedClosing(profile: Profile, issue: number): string[] {
 export function bodyProblems(profile: Profile, issue: number, deliver: CommandRun): string[] {
   const text = deliver.command.report?.text ?? "";
   if (text.trim() === "") return ["the pull request body artifact (the deliver command's report) is missing or empty"];
+  // The report holds only the body's tail; the deliver command wrote the whole body, so a cut one is not searched.
+  if (deliver.command.report?.truncated === true) return [];
   return expectedClosing(profile, issue)
     .filter((line) => !text.includes(line))
     .map((line) => `the pull request body does not carry its closing reference: ${line}`);

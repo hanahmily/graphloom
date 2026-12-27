@@ -55,6 +55,28 @@ describe("the delivery check and a delivery made again (real git)", () => {
     expect(c.stdout).toBe(`ok ${d.stdout}`);
   });
 
+  it("accepts a rename, and checks a long list of paths within the executor's argument bound", () => {
+    git("mv", "a.txt", "b.txt");
+    const files: string[] = [];
+    for (let i = 0; i < 150; i += 1) {
+      const f = `gen/${"d".repeat(40)}/file-${i}.txt`;
+      mkdirSync(path.join(repo, path.dirname(f)), { recursive: true });
+      writeFileSync(path.join(repo, f), `${i}\n`);
+      files.push(f);
+    }
+    const d = deliver();
+    expect(d.code, d.stderr).toBe(0);
+    const paths = ["a.txt", "b.txt", "CHANGES.md", ...files];
+    const command = deliveryCheckCommands({ branch: "fix/7", commit: d.stdout, trailer: "Fixes o/r#7", paths })[0]!;
+    expect(command.argv.length).toBeLessThanOrEqual(64);
+    expect(command.argv.every((a) => a.length <= 4096)).toBe(true);
+    const c = check(d.stdout, paths);
+    expect(c.code, c.stderr).toBe(0);
+    const missing = check(d.stdout, [...paths, "gen/nope.txt"]);
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toContain("does not contain gen/nope.txt");
+  });
+
   it("fails when the branch does not exist, naming it", () => {
     const c = check("0".repeat(40), ["a.txt"]);
     expect(c.code).toBe(1);
@@ -167,6 +189,8 @@ describe("delivery acceptance, pure parts", () => {
     expect(bodyProblems(PROFILE, 7, withBody("  \n"))[0]).toContain("missing or empty");
     expect(bodyProblems(PROFILE, 7, withBody("no ref"))[0]).toContain("closing reference");
     expect(bodyProblems(PROFILE, 7, withBody(expectedClosing(PROFILE, 7).join("\n")))).toEqual([]);
+    // A body longer than the report keeps only its tail: its non-empty tail is accepted, the closing line may lie before it.
+    expect(bodyProblems(PROFILE, 7, run({ report: { text: "tail only", truncated: true } }))).toEqual([]);
   });
 
   it("defaults the reader on, and refuses a section it does not know", () => {

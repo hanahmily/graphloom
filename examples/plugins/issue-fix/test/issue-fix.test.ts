@@ -5109,7 +5109,7 @@ describe("two-step acceptance of the delivery (0.39.0)", () => {
     expect(check).toMatchObject({ kind: "command", purpose: "diagnostic", readOnly: true });
     const argv = (check!.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv;
     expect(argv.slice(4, 7)).toEqual([`fix/${ISSUE}`, "cafe1000000", `Fixes apache/skywalking#${ISSUE}`]);
-    expect(argv.slice(7)).toEqual(expect.arrayContaining(CHANGED));
+    expect(argv.slice(7).join("\n").split("\n")).toEqual(expect.arrayContaining(CHANGED));
     // Step 2 is one read-only agent on the verifier's harness, given the issue as fetched, whole, and the diff to read.
     expect(readerJobs(jobs)).toHaveLength(1);
     const reader = readerJobs(jobs)[0]!;
