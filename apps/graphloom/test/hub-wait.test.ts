@@ -277,6 +277,24 @@ describe("a blocked run of a loop with hold: subject (docs/design-loop.md sectio
   });
 });
 
+describe("the daily start cap in the loop's own text", () => {
+  const statusOf = async (socket: string) => { const out: string[] = []; expect(await loopCommand(["status", "nightly", "--socket", socket], (l) => out.push(l), () => undefined)).toBe(0); return out.join("\n"); };
+  it("is named when a declared cap skipped subjects, and never printed (nor undefined) when the loop has none", async () => {
+    const capped = await loopHub({ limits: { maxStartsPerTick: 5, maxLiveRuns: 5, maxStartsPerDay: 1 } });
+    capped.next.outcome = candidates("a", "b", "c");
+    await capped.tick();
+    const text = await statusOf(capped.socket);
+    expect(text).toContain("DAILY CAP: 2 subject(s) skipped by maxStartsPerDay (1 of 1 starts today");
+    expect(text).toContain("starts today: 1,");
+    const open = await loopHub({ limits: { maxStartsPerTick: 5, maxLiveRuns: 5 } });
+    open.next.outcome = candidates("a", "b", "c");
+    await open.tick();
+    const plain = await statusOf(open.socket);
+    expect(plain).not.toMatch(/DAILY CAP|undefined/);
+    expect(plain).toContain("starts today: 3,");
+  });
+});
+
 describe("loop events on a real hub", () => {
   it("records a start, a hold and its release, and a block only when it is new", async () => {
     const h = await loopHub();

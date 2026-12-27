@@ -156,6 +156,8 @@ export interface LoopSummaryComplete {
   held?: LoopHeld;
   /** Present while a run of the loop is blocked: its subjects, read from the hub. With `hold: "subject"` they are skipped and nothing else waits; with `hold: "loop"` the loop is held as well. */
   blockedSubjects?: LoopBlockedSubject[];
+  /** Present while the latest live tick of today skipped subjects for the loop's daily cap. */
+  dailyCap?: LoopDailyCap;
   /** Present while an enabled loop's latest tick was blocked: it starts nothing until the reason is dealt with (docs/design-loop.md section 11.1). */
   blocked?: { reason: string; at: string };
 }
@@ -166,6 +168,8 @@ export interface LoopSummaryComplete {
 export interface LoopHeld { subject: string; key: string; runId: string; submissionId?: string; outcome: string; at?: string; recorded: boolean }
 /** A subject whose run is blocked (the hub needs the operator): the run is skipped on later ticks until the operator resolves it. */
 export interface LoopBlockedSubject { subject: string; key: string; runId: string; submissionId?: string }
+/** A loop with a daily cap that skipped candidates for it in its latest live tick of today (docs/design-loop.md section 8): the subjects wait until the cap resets at 00:00 UTC or is raised or removed. */
+export interface LoopDailyCap { cap: number; startsToday: number; skipped: number; tickId: string; at: string }
 export interface LoopSummaryIncomplete { name: string; complete: false; reason: string }
 export type LoopSummary = LoopSummaryComplete | LoopSummaryIncomplete;
 
@@ -373,6 +377,8 @@ export interface LoopsHealth {
   held?: Array<{ loop: string; subject: string; outcome: string; recorded: boolean }>;
   /** The subjects whose run is blocked, per loop (a loop with `hold: "subject"` skips each; one with `hold: "loop"` is held as well). */
   blockedSubjects?: Array<{ loop: string } & LoopBlockedSubject>;
+  /** The loops whose latest live tick of today skipped subjects for their daily cap: quiet skips made visible. */
+  dailyCap?: Array<{ loop: string } & LoopDailyCap>;
   /** The enabled loops whose latest tick was blocked, with the reason: `hub status` names each until a tick is not blocked. */
   blocked?: Array<{ loop: string; reason: string; at: string }>;
 }
@@ -624,7 +630,7 @@ function replaceChanges(old: { record: CaptureRecord; definition: LoopDefinition
   if (JSON.stringify(a.retick?.on) !== JSON.stringify(b.retick?.on) || a.retick?.afterMs !== b.retick?.afterMs) changes.push({ what: `retick ${a.retick === undefined ? "none" : `${a.retick.on.join(",")} after ${a.retick.after}`} -> ${b.retick === undefined ? "none" : `${b.retick.on.join(",")} after ${b.retick.after}`}`, keepsEnabled: true });
   if (a.everyMs !== b.everyMs) changes.push({ what: `every ${a.every} -> ${b.every}`, keepsEnabled: true });
   for (const limit of ["maxStartsPerTick", "maxLiveRuns", "maxStartsPerDay"] as const) {
-    if (b.limits[limit] !== a.limits[limit]) changes.push({ what: `${limit} ${a.limits[limit]} -> ${b.limits[limit]}`, keepsEnabled: true });
+    if (b.limits[limit] !== a.limits[limit]) changes.push({ what: `${limit} ${a.limits[limit] ?? "none"} -> ${b.limits[limit] ?? "none"}`, keepsEnabled: true });
   }
   return changes;
 }
@@ -886,6 +892,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     try { liveRuns = options.hub?.countLive(`loop:${name}:`, control.mode === "rehearsal", { excludeBlocked: definition.hold === "subject" }) ?? null; } catch { liveRuns = null; }
     let pluginDefects: string[] = [];
     try { pluginDefects = options.hub?.pluginDefects?.(`loop:${name}:`, control.mode === "rehearsal") ?? []; } catch { pluginDefects = []; }
+    const dailyCapNow = await dailyCapSkips(path.join(root, name), definition, control.mode === "rehearsal", startsToday);
     const due = nextDue(definition, control, now(), () => 0);
     const schedule: LoopSchedule = {
       ...(due.at !== undefined ? { nextTickAt: due.at } : {}),
@@ -895,7 +902,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       disablePending: pendingDisable.has(name),
     };
     return {
-      ...(summary(name, loaded) as LoopSummaryComplete), ...(held !== undefined ? { held } : {}), ...(blockedSubjectsNow.length > 0 ? { blockedSubjects: blockedSubjectsNow } : {}), ...(lastRelease !== undefined ? { lastRelease } : {}), definition, source: record.source, loopDir: record.loopDir, pluginLink: record.pluginLink,
+      ...(summary(name, loaded) as LoopSummaryComplete), ...(held !== undefined ? { held } : {}), ...(blockedSubjectsNow.length > 0 ? { blockedSubjects: blockedSubjectsNow } : {}), ...(dailyCapNow !== undefined ? { dailyCap: dailyCapNow } : {}), ...(lastRelease !== undefined ? { lastRelease } : {}), definition, source: record.source, loopDir: record.loopDir, pluginLink: record.pluginLink,
       profileDigest: record.profile.digest, profileSource: record.profile.source, capturedAt: record.capturedAt, ...(record.repository !== undefined ? { repository: record.repository } : {}), bundle, startsToday, generations,
       ...(stateError !== undefined ? { stateError } : {}), liveRuns, ...(pluginDefects.length > 0 ? { pluginDefects } : {}), latest: await latestDecisions(path.join(root, name), control.mode === "rehearsal"), schedule,
     };
@@ -919,6 +926,26 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       }
     }
     return latest;
+  }
+
+  /**
+   * A loop that declares `maxStartsPerDay` and whose latest live tick of today skipped candidates for it: how many (the log's kept
+   * decisions), so a quiet skip is never hidden for hours. Undefined for a loop with no daily cap, no such tick today, or an unreadable log.
+   */
+  async function dailyCapSkips(directory: string, definition: LoopDefinition, rehearsal: boolean, startsToday: number | null): Promise<LoopDailyCap | undefined> {
+    const cap = definition.limits.maxStartsPerDay;
+    if (cap === undefined) return undefined;
+    let entries: unknown[];
+    try { entries = await readDecisionLog(directory, 20, 1024 * 1024); } catch { return undefined; }
+    const today = now().toISOString().slice(0, 10);
+    for (const entry of entries) {
+      if (!plain(entry) || entry.dryRun === true || (entry.rehearsal === true) !== rehearsal || typeof entry.tickId !== "string" || typeof entry.at !== "string" || !Array.isArray(entry.decisions)) continue;
+      // The newest live tick decides: a later tick that skipped none (a new day, a raised cap) clears it.
+      if (!entry.at.startsWith(today)) return undefined;
+      const skipped = (entry.decisions as unknown[]).filter((d) => plain(d) && d.action === "skip" && typeof d.reason === "string" && d.reason.startsWith("maxStartsPerDay reached")).length;
+      return skipped > 0 ? { cap, startsToday: startsToday ?? 0, skipped, tickId: entry.tickId, at: entry.at } : undefined;
+    }
+    return undefined;
   }
 
   async function strayTemporaries(directory: string): Promise<void> {
@@ -1651,6 +1678,14 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       if (loaded.kind !== "complete") { out.incomplete++; continue; }
       const held = await heldNow(name, loaded.control.mode, loaded.definition.hold);
       const subjects = await blockedNow(name, loaded.control.mode);
+      if (loaded.control.enabled) {
+        const rehearsal = loaded.control.mode === "rehearsal";
+        const state = await LoopStore.peek(storeDirectory(name, rehearsal)).catch(() => undefined);
+        const today = now().toISOString().slice(0, 10);
+        const starts = state === undefined ? null : Object.values(state.submissions).filter((r) => r.abandonedAt === undefined && r.intentAt.startsWith(today)).length;
+        const capped = await dailyCapSkips(path.join(root, name), loaded.definition, rehearsal, starts);
+        if (capped !== undefined) (out.dailyCap ??= []).push({ loop: name, ...capped });
+      }
       if (subjects.length > 0) (out.blockedSubjects ??= []).push(...subjects.map((b) => ({ loop: name, ...b })));
       if (held !== undefined) (out.held ??= []).push({ loop: name, subject: held.subject, outcome: held.outcome, recorded: held.recorded });
       if (!loaded.control.enabled) continue;
@@ -2059,8 +2094,9 @@ export function loopChecks(health: LoopsHealth): Array<{ section: "host"; name: 
   // A held loop starts nothing: loud in the doctor as in `hub status`, until its run succeeds or is canceled (the next tick lifts it) or the operator releases it.
   const held = (health.held ?? []).map((h) => ({ section: "host" as const, name: "loop held", status: "warn" as const, detail: `loop ${h.loop} is held by ${h.subject} (${h.outcome}) and starts nothing`, fix: `graphloom loop status ${h.loop}; graphloom hub inspect <submission>; once the run is dealt with: graphloom loop release ${h.loop}` }));
   // A loop that holds by subject goes on without a blocked run's subject: loud all the same, so a block is never silent.
+  const capped = (health.dailyCap ?? []).map((c) => ({ section: "host" as const, name: "daily cap", status: "warn" as const, detail: `loop ${c.loop} skipped ${c.skipped} subject(s) for maxStartsPerDay (${c.startsToday} of ${c.cap} starts today, tick ${c.tickId}); they wait until 00:00 UTC`, fix: `graphloom loop status ${c.loop}; raise the cap or remove maxStartsPerDay from the loop file, then graphloom loop add <file> --replace` }));
   const heldLoops = new Set((health.held ?? []).map((x) => x.loop));
   const subjects = (health.blockedSubjects ?? []).filter((b) => !heldLoops.has(b.loop)).map((b) => ({ section: "host" as const, name: "subject blocked", status: "warn" as const, detail: `loop ${b.loop}: ${b.subject} is blocked (run ${b.runId}) and skipped; the loop goes on with the other subjects`, fix: `graphloom hub inspect ${b.submissionId ?? b.runId}; resume (graphloom hub resume ...) or cancel it, or archive it; graphloom loop status ${b.loop}` }));
-  if (blocked.length > 0 || held.length > 0 || subjects.length > 0) return [...blocked, ...held, ...subjects];
+  if (blocked.length > 0 || held.length > 0 || subjects.length > 0 || capped.length > 0) return [...blocked, ...held, ...subjects, ...capped];
   return health.enabled > 0 ? [{ section: "host" as const, name: "loops", status: "pass" as const, detail: `${health.enabled} enabled loop${health.enabled === 1 ? "" : "s"}, none blocked` }] : [];
 }

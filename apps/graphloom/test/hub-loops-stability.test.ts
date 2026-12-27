@@ -446,3 +446,34 @@ describe('a loop with hold: "subject" (docs/design-loop.md section 8.1): a block
     await expect(w.loops.addLoop(file)).rejects.toThrow(/hold must be "loop".*"subject"/);
   });
 });
+
+describe("the daily start cap is optional (docs/design-loop.md section 8)", () => {
+  const limits = (extra: Record<string, unknown>) => ({ limits: { maxStartsPerTick: 5, maxLiveRuns: 50, ...extra } });
+
+  it("a loop without it starts every candidate tick after tick, and prints and warns about no cap", async () => {
+    const w = await world(["nightly"], limits({}));
+    w.state.next = cands("a", "b", "c");
+    expect(reasons((await w.tick()).decisions)).toEqual([["a", "start"], ["b", "start"], ["c", "start"]]);
+    w.state.next = cands("d", "e", "f");
+    expect(reasons((await w.tick()).decisions)).toEqual([["d", "start"], ["e", "start"], ["f", "start"]]);
+    const status = await w.status();
+    expect(status.startsToday).toBe(6);
+    expect(status.dailyCap).toBeUndefined();
+    expect(status.definition.limits.maxStartsPerDay).toBeUndefined();
+    const health = await w.loops.health();
+    expect(health.dailyCap).toBeUndefined();
+    expect(loopChecks(health).map((c) => c.name)).not.toContain("daily cap");
+  });
+
+  it("a loop that declares it still stops at it, and the skip is shown in status and doctor with the number of skipped subjects", async () => {
+    const w = await world(["nightly"], limits({ maxStartsPerDay: 2 }));
+    w.state.next = cands("a", "b", "c", "d");
+    const first = await w.tick();
+    expect(reasons(first.decisions)).toEqual([["a", "start"], ["b", "start"], ["c", "maxStartsPerDay reached"], ["d", "maxStartsPerDay reached"]]);
+    const status = await w.status();
+    expect(status.dailyCap).toMatchObject({ cap: 2, startsToday: 2, skipped: 2, tickId: first.tickId });
+    const health = await w.loops.health();
+    expect(health.dailyCap).toEqual([expect.objectContaining({ loop: "nightly", cap: 2, skipped: 2 })]);
+    expect(loopChecks(health)).toContainEqual(expect.objectContaining({ name: "daily cap", status: "warn", detail: expect.stringContaining("skipped 2 subject(s) for maxStartsPerDay (2 of 2 starts today") }));
+  });
+});

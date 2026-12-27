@@ -114,6 +114,18 @@ describe("parseLoopDefinition", () => {
     expect(() => parseLoopDefinition(value)).toThrow(rule);
   });
 
+  describe("limits.maxStartsPerDay", () => {
+    const limits = (extra: Record<string, unknown>) => ({ ...good, limits: { maxStartsPerTick: 1, maxLiveRuns: 1, ...extra } });
+    it("is optional: absent means no daily cap, and a declared count is kept", () => {
+      expect(parseLoopDefinition(limits({})).limits).toEqual({ maxStartsPerTick: 1, maxLiveRuns: 1 });
+      expect(parseLoopDefinition(limits({ maxStartsPerDay: 4 })).limits.maxStartsPerDay).toBe(4);
+    });
+    it("refuses what is not a positive count, and maxLiveRuns stays required", () => {
+      for (const v of [0, -1, 1.5, "5", null, true]) expect(() => parseLoopDefinition(limits({ maxStartsPerDay: v }))).toThrow(/maxStartsPerDay must be a positive integer/);
+      expect(() => parseLoopDefinition({ ...good, limits: { maxStartsPerTick: 1 } })).toThrow(/maxLiveRuns must be a positive integer/);
+    });
+  });
+
   describe("hold", () => {
     it('is "loop" (the whole-loop hold) when the file says nothing, and "subject" or "loop" when it does', () => {
       expect(parseLoopDefinition(good).hold).toBeUndefined();

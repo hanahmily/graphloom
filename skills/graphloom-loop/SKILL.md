@@ -76,8 +76,10 @@ the copy captured at `loop add`; an edit applies only after
 Then the loop: a subject it already started is not started again (a new run
 needs `loop unpark`, section 6); a subject another submission holds is skipped
 `held by <submission> (<state>)`; a held loop skips everything; the
-definition's `limits` cap starts per tick (default 1), live runs and starts
-per day. At run time issue-fix's Triage ends a closed issue, or one a pull
+definition's `limits` cap starts per tick (default 1), live runs and, when
+declared (`maxStartsPerDay` is optional; the review loops omit it), starts
+per day. A daily-cap skip shows as `DAILY CAP:` in `loop status` and a
+`daily cap` warning in `hub doctor`. At run time issue-fix's Triage ends a closed issue, or one a pull
 request already closes, as `succeeded (skipped)`.
 
 To see it, read only:

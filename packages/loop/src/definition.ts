@@ -3,7 +3,8 @@
 
 import { checkTaskRequestTemplate, TaskRequestError } from "./task-request.js";
 
-export interface LoopLimits { maxStartsPerTick: number; maxLiveRuns: number; maxStartsPerDay: number }
+/** `maxStartsPerDay` is optional: a loop that omits it has no daily cap (its starts are bounded by the other two). */
+export interface LoopLimits { maxStartsPerTick: number; maxLiveRuns: number; maxStartsPerDay?: number }
 
 /** How a tick turns a candidate into a submission's task: the request text and the grants the task carries. */
 export interface LoopTask {
@@ -205,9 +206,9 @@ export function parseLoopDefinition(value: unknown): LoopDefinition {
     limits: {
       maxStartsPerTick: count(l, "maxStartsPerTick", 1),
       maxLiveRuns: count(l, "maxLiveRuns"),
-      maxStartsPerDay: count(l, "maxStartsPerDay"),
     },
   };
+  if (l.maxStartsPerDay !== undefined) definition.limits.maxStartsPerDay = count(l, "maxStartsPerDay");
   if (o.version !== undefined) definition.version = text(o, "version");
   if (o.repo !== undefined) definition.repo = text(o, "repo");
   if (o.task !== undefined) definition.task = parseTask(o.task);

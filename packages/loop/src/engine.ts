@@ -70,7 +70,7 @@ export function decide(input: DecideInput): Decision[] {
   const caps = [
     { name: "maxStartsPerTick", room: loop.limits.maxStartsPerTick },
     { name: "maxLiveRuns", room: loop.limits.maxLiveRuns - liveRunCount },
-    { name: "maxStartsPerDay", room: loop.limits.maxStartsPerDay - startsToday },
+    { name: "maxStartsPerDay", room: loop.limits.maxStartsPerDay === undefined ? Number.POSITIVE_INFINITY : loop.limits.maxStartsPerDay - startsToday },
   ];
   let started = 0;
   const seen = new Set<string>();
