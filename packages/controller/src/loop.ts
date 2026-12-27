@@ -146,7 +146,7 @@ import {
 } from "./inadmissible.js";
 import { citedRefs, needsReview, runReview, type OpenReviewInspection, type ProposalReviewer, type ReviewOutcome } from "./proposal-review.js";
 import { citedInvestigationEvidence, episodeInvestigation } from "./investigation.js";
-import { queueRecheck, recheckRefusal, recheckRequest, recheckTarget, recordCheckJob, recordRecheck, takeRecheck } from "./recheck.js";
+import { composedCheckRefusal, graphReference, queueRecheck, recheckJobsView, recheckRefusal, recheckRequest, recheckTarget, recordCheckJob, recordRecheck, takeRecheck } from "./recheck.js";
 import type { RecheckRecord, RecheckRequest } from "./state.js";
 import { applyBaseMove, planRefresh, runBaseCommit } from "./run-base-move.js";
 
@@ -2123,7 +2123,10 @@ export function toRunView(state: DurableRunState, options: { inline?: boolean; r
   }
   view.topology = topologyView(state);
   const recheckable = state.definition.requirements.map((r) => r.id).filter((id) => !("refusal" in recheckTarget(state, id)));
-  if (recheckable.length > 0) view.recheckable = recheckable;
+  if (recheckable.length > 0) {
+    view.recheckable = recheckable;
+    view.recheckJobs = recheckJobsView(state);
+  }
   if (state.lastResume !== undefined) {
     view.resume = { ...state.lastResume };
   }
@@ -2612,9 +2615,9 @@ async function applyDecision(
       if (undeclared) return undeclared;
       if (action.validate.rerun !== undefined) {
         // Re-running a check is the supervisor's (the graph dispatches its own checks): queued, run next.
-        const refused = rerunRefusal(state, stageId, action.validate.rerun.requirementId);
+        const refused = rerunRefusal(state, stageId, action.validate.rerun.requirementId, action.validate.rerun.operationId);
         if (refused !== undefined) return inadmissible(state, refused);
-        const queued = queueRecheck(state, action.validate.rerun.requirementId, "supervisor");
+        const queued = queueRecheck(state, action.validate.rerun.requirementId, "supervisor", action.validate.rerun.operationId);
         return noteOutcome(
           queued,
           `recheck of ${action.validate.rerun.requirementId} queued: ${queued.pendingRecheck!.sourceOperationId} runs again on the current candidate, then stage ${queued.pendingRecheck!.stageId} is validated`,
@@ -2852,15 +2855,15 @@ async function applyDecision(
 }
 
 /** Why `validate` with `rerun` is not admitted: a supervisor action, for a requirement of the named stage whose check can run again. */
-function rerunRefusal(state: DurableRunState, stageId: string, requirementId: string): Inadmissible | undefined {
+function rerunRefusal(state: DurableRunState, stageId: string, requirementId: string, operationId?: string): Inadmissible | undefined {
   if (state.mode !== "recovery") {
     return { precondition: "recheck rejected", detail: "validate with rerun is a supervisor action; a graph dispatches its own checks" };
   }
-  const target = recheckTarget(state, requirementId);
+  const target = recheckTarget(state, requirementId, operationId);
   if (!("refusal" in target) && target.stageId !== stageId) {
     return { precondition: "recheck rejected", detail: `requirement ${requirementId} belongs to stage ${target.stageId}, not ${stageId}` };
   }
-  const refused = recheckRefusal(state, requirementId, "supervisor");
+  const refused = recheckRefusal(state, requirementId, "supervisor", operationId);
   return refused !== undefined ? { precondition: "recheck rejected", detail: refused } : undefined;
 }
 
@@ -3012,6 +3015,11 @@ async function prepareDispatch(
   if ("precondition" in admitted) return { state: inadmissible(state, admitted) };
   let job = admitted.job;
   const source = admitted.source;
+  // A supervisor's agent job carries the graph's own words for its stage, verbatim, beside the supervisor's summary.
+  if (state.mode === "recovery" && retry === undefined && recheck === undefined && job.kind === "agent" && job.purpose !== "diagnostic") {
+    const reference = graphReference(state, job.stageId);
+    if (reference !== undefined) job = { ...job, instruction: `${job.instruction}\n${reference}` };
+  }
 
   // An executor that asked for a wait runs no earlier than that, and the wait spends the run's budget.
   const executorId = job.executor!.id;
@@ -3599,6 +3607,8 @@ export function supervisorAdmissionRefusal(
     case "dispatch": {
       const admitted = dispatchPreconditions(state, action.job);
       if ("precondition" in admitted) return admitted;
+      const composed = composedCheckRefusal(state, admitted.job);
+      if (composed !== undefined) return { precondition: "graph check recomposed", detail: composed };
       return jobShapeRefusal(admitted.job);
     }
     case "observe": {
@@ -3612,7 +3622,7 @@ export function supervisorAdmissionRefusal(
       return (
         undeclaredStage(state, stageId) ??
         forwardRefusal(state, stageId) ??
-        (action.validate.rerun !== undefined ? rerunRefusal(state, stageId, action.validate.rerun.requirementId) : undefined)
+        (action.validate.rerun !== undefined ? rerunRefusal(state, stageId, action.validate.rerun.requirementId, action.validate.rerun.operationId) : undefined)
       );
     }
     case "reenter": {

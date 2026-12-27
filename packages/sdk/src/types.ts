@@ -578,6 +578,36 @@ export interface RunView {
    * run). Absent when there is none.
    */
   recheckable?: RequirementId[];
+  /**
+   * For each requirement in `recheckable`, the graph's own recorded job a
+   * `validate` with `rerun` would run again, verbatim (its instruction and
+   * input, long strings cut with a marker), and the requirement's latest
+   * recheck outcome when one ran. The supervisor reads this instead of
+   * composing its own command for a check a validator reads
+   * (docs/design-typescript-core.md §6, "Re-running a check").
+   */
+  recheckJobs?: RecheckableJob[];
+}
+
+/** One entry of `RunView.recheckJobs`. */
+export interface RecheckableJob {
+  requirementId: RequirementId;
+  stageId: StageId;
+  /** The settled operation a rerun runs again. */
+  operationId: string;
+  /** The graph job's instruction, verbatim. */
+  instruction: string;
+  /** The graph job's input as recorded, each string longer than 600 characters cut and marked. */
+  input?: unknown;
+  /**
+   * The stage's other recorded check jobs, newest first, one per distinct instruction: a rerun
+   * names one with `rerun.operationId` when the requirement's evidence came from it.
+   */
+  otherJobs?: Array<{ operationId: string; instruction: string; input?: unknown }>;
+  /** The requirement's outcome in its latest recheck of this run, when one validated. */
+  latest?: { status: string; reason: string };
+  /** Why a rerun is refused now (an identical one already ran), when it is. */
+  refused?: string;
 }
 
 /** What the controller tells a graph about the operator's latest resume (docs/design-typescript-core.md §8). */
@@ -679,6 +709,14 @@ export interface JobSpec {
    * what the job was given. The controller does not read it.
    */
   tag?: string;
+  /**
+   * A supervisor's command job that runs the same program as a command of a
+   * recorded graph job at the same or a wider scope is refused (the graph's own
+   * check runs through `validate` with `rerun`); a non-empty justification
+   * (what the graph's command does not cover) admits it. Ignored elsewhere.
+   * At most `MAX_JOB_JUSTIFICATION_CHARS`.
+   */
+  justification?: string;
   resultSchema?: string;
   /** Paths the job may change: `path`, `.` for the whole workspace, `!path` to forbid one. */
   writeScope?: string[];
@@ -874,6 +912,11 @@ export interface ValidateSpec {
 /** `ValidateSpec.rerun`: the requirement whose check to run again. */
 export interface RecheckSpec {
   requirementId: RequirementId;
+  /**
+   * Which of the stage's recorded check jobs to run (`RunView.recheckJobs` lists them);
+   * absent, the newest one that settled.
+   */
+  operationId?: string;
 }
 
 export interface ReenterSpec {
