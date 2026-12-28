@@ -635,7 +635,7 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
   const told = (summary: string): string => `${summary}. ${described.reason}`;
   // A re-review check the loop listed (§16): when Describe finds no other work due, Re-review decides; otherwise that work comes
   // first, and the loop lists the pull request again at its next head.
-  if (ctx.ref.reReview === true && profile.maintain.route?.reReview?.enabled === true && described.route === "approve") return rereview(ctx, pull, told, staleUnless(REREVIEW_STAGE));
+  if (ctx.ref.reReview === true && (profile.maintain.route?.reReview?.enabled === true || profile.maintain.route?.advance?.enabled === true) && described.route === "approve") return rereview(ctx, pull, told, staleUnless(REREVIEW_STAGE));
   switch (described.route) {
     case "end":
       if (profile.maintain.route?.enabled === true) return route(ctx, pull, true, told, staleUnless(ROUTE_STAGE));
@@ -767,7 +767,7 @@ function rereview(ctx: Context, pull: PullSnapshot, told: (summary: string) => s
     if (state.kind === "failed") return stop({ needs: "environment", reason: "stage label cannot be moved", blocker: `${state.reason}. A resume tries again: the executor reads the pull request first, so a transition that went through is not made twice.`, evidenceRefs: state.refs.slice(-10), retryable: true }, "stop: asking for the re-review failed");
     return validate({ stageId: REREVIEW_STAGE }, `validate Re-review: ${state.reason}`);
   }
-  if (state.kind === "done") return complete(state.outcome === "re-review-requested" ? OUTCOME.reReviewRequested : state.outcome === "re-review-dry-run" ? OUTCOME.reReviewDryRun : state.outcome === "route-moved" ? OUTCOME.routeMoved : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.reReviewWaiting, told(state.reason), state.refs);
+  if (state.kind === "done") return complete(state.outcome === "re-review-requested" ? OUTCOME.reReviewRequested : state.outcome === "re-review-dry-run" ? OUTCOME.reReviewDryRun : state.outcome === "advanced" ? OUTCOME.advanced : state.outcome === "advance-dry-run" ? OUTCOME.advanceDryRun : state.outcome === "round-cap" ? OUTCOME.roundCap : state.outcome === "route-moved" ? OUTCOME.routeMoved : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.reReviewWaiting, told(state.reason), state.refs);
   return supervise({ reason: "Re-review is accepted, but its evidence no longer reads back" }, "escalate a Re-review that does not read back");
 }
 

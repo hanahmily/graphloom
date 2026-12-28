@@ -145,3 +145,29 @@ describe("Route's decisions", () => {
     expect(routing(fresh(), pull(), dry, true)).toMatchObject({ outcome: "route-waiting" });
   });
 });
+
+describe("route.intakeFirst: every pull request gets an intake review first (docs/design-pr-maintain.md §17.1)", () => {
+  const intake = config({ enabled: true, intakeFirst: true });
+  it("sends a fix to gl:intake-review with green CI, and a feature as before; off, a fix still goes to code review", () => {
+    expect(routing([...fresh(), ...green], pull(), intake, false)).toMatchObject({ kind: "job", job: { input: { from: "", to: "gl:intake-review", idempotencyKey: `route-${HEAD.slice(0, 12)}-intake-review` } } });
+    expect(routing([...fresh({ labels: ["enhancement"] }), ...green], pull({ labels: ["enhancement"] }), intake, false)).toMatchObject({ kind: "job", job: { input: { to: "gl:intake-review" } } });
+    expect(routing([...fresh(), ...green], pull(), live, false)).toMatchObject({ kind: "job", job: { input: { to: "gl:code-review" } } });
+  });
+  it("red CI still goes to the author and pending CI waits, whatever the kind", () => {
+    expect(routing([...fresh(), ...suites({ status: "completed", conclusion: "failure" }), ...statuses("success", 0)], pull(), intake, false)).toMatchObject({ kind: "job", job: { input: { to: "gl:awaiting-author" } } });
+    expect(routing([...fresh(), ...suites({ status: "in_progress", conclusion: null }), ...statuses("pending", 0)], pull(), intake, false)).toMatchObject({ kind: "done", outcome: "route-waiting" });
+  });
+  it("two stage labels stay ambiguous: nothing is moved", () => {
+    expect(routing([...fresh({ labels: ["bug", "gl:intake-review", "gl:code-review"] })], pull(), intake, false)).toMatchObject({ kind: "done", outcome: "route-waiting", reason: expect.stringContaining("more than one stage label") });
+  });
+  it("the profile reads intakeFirst, advance and the intake cap; each defaults off", () => {
+    expect(config({ enabled: true }).maintain.route).toMatchObject({ enabled: true });
+    expect(config({ enabled: true }).maintain.route?.intakeFirst).toBeUndefined();
+    expect(config({ enabled: true, advance: { enabled: true, dryRun: true } }).maintain.route?.advance).toEqual({ enabled: true, dryRun: true });
+    expect(config({ enabled: true, advance: {} }).maintain.route?.advance).toEqual({ enabled: false, dryRun: false });
+    expect(() => config({ enabled: true, advance: { enabled: "yes" } })).toThrow(/route.advance.enabled must be true or false/);
+    expect(() => config({ enabled: true, intakeFirst: "yes" })).toThrow(/route.intakeFirst must be true or false/);
+    expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, route: { reReview: { enabled: true, maxIntakeReviews: 2 } } })).maintain.route?.reReview?.maxIntakeReviews).toBe(2);
+    expect(() => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, route: { reReview: { maxIntakeReviews: 0 } } }))).toThrow(/maxIntakeReviews must be a whole number from 1 to 20/);
+  });
+});

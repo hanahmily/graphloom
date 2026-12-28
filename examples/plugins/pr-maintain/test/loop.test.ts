@@ -343,6 +343,7 @@ describe("the contributor loop's selection (holds: label)", () => {
       ],
     } as LoopCandidatesInput);
     const head = (n: number) => sha(String(n % 10));
+    const REVIEWED_ADV = sha("d");
     const responded = (n: number) => [commit(REVIEWED, { authoredDate: "2026-12-04T00:00:00Z" }), commit(head(n))];
     const rrKey = (n: number, live: boolean) => `${key(n)}-rereview-${REVIEWED.slice(0, 12)}${live ? "-live" : ""}`;
 
@@ -395,10 +396,12 @@ describe("the contributor loop's selection (holds: label)", () => {
       const merge = commit(head(1), { parents: [REVIEWED, sha("b")], message: "Merge branch 'main'" });
       expect(reason({ reviews: [review()], commits: [commit(REVIEWED), merge] })).toMatch(/no commit by the author since \(merges of the base and rebases do not count\)/);
       expect(reason({ reviews: [review("Review passed")], commits: responded(1) })).toMatch(/left no open item/);
-      expect(reason({ reviews: [review(undefined, "", 1), review(undefined, "", 2), review(undefined, "", 3)], commits: responded(1) })).toMatch(/3 code reviews already posted \(route.reReview.maxCodeReviews 3\)/);
-      expect(reason({ reviews: [review(undefined, "\n\n<!-- graphloom-finding: N1 -->")], commits: responded(1) })).toMatch(/necessity question N1 open: the maintainer decides/);
+      expect(reason({ reviews: [review(undefined, "\n\n<!-- graphloom-finding: N1 -->")], commits: responded(1) })).toMatch(/necessity question N1 open: held for the maintainer/);
       expect(reason({ reviews: [review()], commits: [commit(REVIEWED), commit(sha("9"))] })).toMatch(/the head moved while it was read/);
       expect(reason({ reviews: [], commits: responded(1) })).toMatch(/no review by GraphLoom \(posted as maintainer\)/);
+      // At the cap the pull request is still listed: its run posts the one hold comment (§17.4).
+      const capped = loopCandidates(round2(set(), [pull(1, commented)], { 1: { reviews: [review(undefined, "", 1), review(undefined, "", 2), review(undefined, "", 3)], commits: responded(1) } }, later)) as { candidates: { key: string }[] };
+      expect(capped.candidates.map((c) => c.key)).toEqual([`${key(1)}-rereview-${REVIEWED.slice(0, 12)}-cap-live`]);
       expect(reason({ commits: responded(1) })).toMatch(/the reviews could not be read whole \(not read\)/);
     });
 
@@ -429,11 +432,41 @@ describe("the contributor loop's selection (holds: label)", () => {
       // Describe's work (no milestone) on a reviewed pull request at the cap: no plain run, which would end in Route.
       const capped = { reviews: [review(undefined, "", 1), review(undefined, "", 2), review(undefined, "", 3)], commits: responded(1) };
       const noMilestone = loopCandidates(round2(both, [pull(1, { ...commented, milestone: null })], { 1: capped }, later)) as { candidates: unknown[]; skipped: { reason: string }[] };
-      expect(noMilestone.candidates).toEqual([]);
-      expect(noMilestone.skipped[0]!.reason).toMatch(/3 code reviews already posted/);
-      // With Route off, Describe's work still gets its plain run.
+      expect(noMilestone.candidates).toMatchObject([{ key: expect.stringContaining("-cap-live") }]);
+      // With Route off the cap run does Describe's work too (it is a re-review check run, §16.1).
       const routeOff = loopCandidates(round2(set(), [pull(1, { ...commented, milestone: null })], { 1: capped }, later)) as { candidates: { key: string }[] };
-      expect(routeOff.candidates.map((c) => c.key)).toEqual([key(1)]);
+      expect(routeOff.candidates.map((c) => c.key)).toEqual([`${key(1)}-rereview-${REVIEWED.slice(0, 12)}-cap-live`]);
+    });
+
+    describe("Advance (§17.2)", () => {
+      const adv = (advance: Record<string, unknown> = {}, route: Record<string, unknown> = {}) =>
+        profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, route: { ...route, advance: { enabled: true, ...advance } } });
+      const atHead = (n: number, extra: Record<string, unknown> = {}) => pull(n, { ...ok, mergeState: "blocked", ciState: "success", reviews: [{ user: "maintainer", state: "commented", commit: head(n) }], ...extra });
+      const clean = (n: number, graph: "intake" | "code" = "intake") => ({ id: 1, user: "maintainer", state: "COMMENTED", body: `${graph === "intake" ? "Intake review: no open items" : "Review passed"}\n<!-- graphloom-${graph === "intake" ? "intake-" : ""}review: ${head(n)} 1 -->\n`, submittedAt: AT });
+      const later = "2026-12-07T00:00:00Z";
+
+      it("reads a review of the head with no stage label, and lists a clean one under its own subject", () => {
+        const first = loopCandidates(round1(adv(), [atHead(1), atHead(2, { labels: ["bug", "gl:awaiting-author"] }), atHead(3, { labels: ["bug", "gl:code-review"] })]));
+        expect((first as { reads: { id: string }[] }).reads.map((r) => r.id)).toEqual(["pulls", "rr-reviews-1", "rr-commits-1"]);
+        const reply = loopCandidates(round2(adv(), [atHead(1)], { 1: { reviews: [clean(1)], commits: [commit(head(1))] } }, later)) as { candidates: { key: string; taskArgs: string[] }[] };
+        expect(reply.candidates).toEqual([{ key: `${key(1)}-advance-${head(1).slice(0, 12)}-live`, taskArgs: [`acme/widget#1 at ${head(1)} (re-review check)`] }]);
+        expect((loopCandidates(round2(adv({ dryRun: true }), [atHead(1)], { 1: { reviews: [clean(1, "code")], commits: [commit(head(1))] } }, later)) as { candidates: { key: string }[] }).candidates[0]!.key).toBe(`${key(1)}-advance-${head(1).slice(0, 12)}`);
+      });
+
+      it("a clean review of an older head advances only when merges of the base moved it; an author commit routes it from the start", () => {
+        const older = (n: number) => pull(n, { ...ok, mergeState: "blocked", ciState: "success", reviews: [{ user: "maintainer", state: "commented", commit: REVIEWED_ADV }] });
+        const merge = commit(head(1), { parents: [REVIEWED_ADV, sha("b")], message: "Merge branch 'main'" });
+        const cl = { ...clean(1), body: `Intake review: no open items\n<!-- graphloom-intake-review: ${REVIEWED_ADV} 1 -->\n` };
+        const same = loopCandidates(round2(adv(), [older(1)], { 1: { reviews: [cl], commits: [commit(REVIEWED_ADV, { authoredDate: "2026-12-04T00:00:00Z" }), merge] } }, later)) as { candidates: { key: string }[] };
+        expect(same.candidates.map((c) => c.key)).toEqual([`${key(1)}-advance-${REVIEWED_ADV.slice(0, 12)}-live`]);
+        const changed = loopCandidates(round2(adv({}, { enabled: true }), [older(1)], { 1: { reviews: [cl], commits: [commit(REVIEWED_ADV, { authoredDate: "2026-12-04T00:00:00Z" }), commit(head(1))] } }, later)) as { candidates: { key: string }[] };
+        // Not reviewed any more for Route's purpose: it is routed again as a new subject.
+        expect(changed.candidates.map((c) => c.key)).toEqual([`${key(1)}-route-ok-live`]);
+      });
+
+      it("is off unless enabled: a clean review of the head is read by nobody", () => {
+        expect(loopCandidates(round1(adv({ enabled: false }), [atHead(1)]))).not.toHaveProperty("reads");
+      });
     });
 
     it("off, the listing is read once and nothing changes", () => {

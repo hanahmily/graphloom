@@ -78,7 +78,7 @@ export function loopCandidates(input: LoopCandidatesInput): LoopCandidatesReply 
   }
   const listed = listing(input.results);
   if (!listed.complete) return { refused: `more than ${PER_PAGE * MAX_PAGES} open pull requests in ${profile.owner}/${profile.repo}; graphs["pr-maintain"].loop.base narrows the listing` };
-  if (profile.maintain.holds !== "label" || profile.maintain.route?.reReview?.enabled !== true) return select(profile, listed.items);
+  if (profile.maintain.holds !== "label" || (profile.maintain.route?.reReview?.enabled !== true && profile.maintain.route?.advance?.enabled !== true)) return select(profile, listed.items);
   // Re-review (docs/design-pr-maintain.md §16): a round sees only the previous round's results, so the round that reads the
   // reviews and commits of the plausible pull requests reads the listing again beside them, and the next round decides.
   const reads = reReviewReads(input.results);
@@ -270,7 +270,7 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     const reasons = [
       ...(mergeReady ? [`approved by ${loop.author}, clean and every check passed: ready to merge`] : []),
       ...(branchWork ? [conflicting ? "conflicts with its base" : scopeAll && !approved && !labels.includes(REVIEW_PASSED_LABEL) ? `behind its base (update.scope: all${inForce ? `, approved by ${loop.author}` : ", CI not approved without the maintainer's approval"})` : `behind its base and about to merge (${approved ? `approved by ${loop.author}` : REVIEW_PASSED_LABEL})`] : []),
-      ...(p.awaitingApproval && (!documentsOnly || approved) && (!scopeAll || inForce) ? ["runs await approval"] : []),
+      ...(p.awaitingApproval && (!documentsOnly || approved) && (!scopeAll || inForce || m.ci?.approveBeforeReview === true) ? ["runs await approval"] : []),
       ...(lacksKind ? ["no kind label"] : []),
       ...(lacksMilestone ? ["no milestone"] : []),
     ];
@@ -285,7 +285,10 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     // its reviews and commits are read (a later round) only once CI is green.
     const reviewer = rr !== undefined ? reviewerOf(m) : undefined;
     const reviewerComment = reviewer === undefined ? undefined : p.reviews.find((r) => r.user.toLowerCase() === reviewer.toLowerCase() && r.state === "commented");
-    const reReviewShape = reviewerComment !== undefined && reviewerComment.commit !== p.headSha && !conflicting && !branchWork && !mergeReady && !p.awaitingApproval && !documentsOnly && !approved && pending === undefined && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR));
+    const advanceOn = m.route?.advance?.enabled === true;
+    // A review of this very head is looked at only for Advance, and only with no stage label: the review graphs set `gl:awaiting-author` on open items, so a pull request waiting on its author is not read every tick.
+    const atHead = reviewerComment !== undefined && reviewerComment.commit === p.headSha;
+    const reReviewShape = reviewerComment !== undefined && (reviewerComment.commit !== p.headSha || (advanceOn && stages.length === 0)) && !conflicting && !branchWork && !mergeReady && !p.awaitingApproval && !documentsOnly && !approved && pending === undefined && (stages.length === 0 || (stages.length === 1 && stages[0] === STAGE_AWAITING_AUTHOR));
     const reReviewReady = reReviewShape && p.ciState === "success";
     if (reReviewReady) plausible.push(p.number);
     if (rr !== undefined && reReviewReady && rr.reads !== undefined) {
@@ -340,7 +343,9 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
  */
 function reReviewDecision(profile: Profile, p: PullState, read: { reviews?: LoopReadResult; commits?: LoopReadResult }, now: string): { key: string; taskArgs: string[] } | { skip: string; reviewed: boolean } {
   const m = profile.maintain;
-  const config = m.route!.reReview!;
+  const config = m.route?.reReview;
+  const reOn = config?.enabled === true;
+  const advance = m.route?.advance;
   const reviewer = reviewerOf(m)!;
   const reviews = readItems(read.reviews);
   if ("problem" in reviews || !reviews.complete) return { skip: `re-review check: the reviews could not be read whole (${"problem" in reviews ? reviews.problem : "more than 300"})`, reviewed: true };
@@ -348,19 +353,39 @@ function reReviewDecision(profile: Profile, p: PullState, read: { reviews?: Loop
   const last = posted.at(-1);
   if (last === undefined) return { skip: `no review by GraphLoom (posted as ${reviewer}) to re-review`, reviewed: false };
   const what = `GraphLoom's latest review (${last.graph === "code" ? "code" : "intake"} review of ${last.head.slice(0, 12)})`;
-  if (last.verdict !== "open") return { skip: `${what} left no open item to re-review`, reviewed: true };
-  const codeReviews = posted.filter((r) => r.graph === "code").length;
-  if (codeReviews >= config.maxCodeReviews) return { skip: `${codeReviews} code reviews already posted (route.reReview.maxCodeReviews ${config.maxCodeReviews}): the next re-review is the maintainer's to ask for`, reviewed: true };
-  if (new RegExp(`graphloom-finding: ${NECESSITY_ITEM} -->|^- ${NECESSITY_ITEM} \\(open`, "m").test(last.body)) return { skip: `${what} left the necessity question ${NECESSITY_ITEM} open: the maintainer decides`, reviewed: true };
+  const ref = `${profile.owner}/${profile.repo}#${p.number}`;
   const commits = readItems(read.commits);
-  if ("problem" in commits || !commits.complete) return { skip: `re-review check: the commits could not be read whole (${"problem" in commits ? commits.problem : "more than 300"})`, reviewed: true };
-  const list = pullCommits(commits.items);
-  if (list.at(-1)?.sha !== p.headSha) return { skip: "re-review check: the head moved while it was read; looked at again next tick", reviewed: true };
+  const commitList = (): ReturnType<typeof pullCommits> | { skip: string; reviewed: boolean } => {
+    if ("problem" in commits || !commits.complete) return { skip: `re-review check: the commits could not be read whole (${"problem" in commits ? commits.problem : "more than 300"})`, reviewed: true };
+    const list = pullCommits(commits.items);
+    if (list.at(-1)?.sha !== p.headSha) return { skip: "re-review check: the head moved while it was read; looked at again next tick", reviewed: true };
+    return list;
+  };
+  if (last.verdict === "clean") {
+    if (advance?.enabled !== true) return { skip: `${what} left no open item to re-review`, reviewed: true };
+    // Advance (§17.2): a clean review of this head, or of a head only merges of the base moved since; one subject per head and review.
+    if (p.labels.some((l) => (STAGE_LABELS as readonly string[]).includes(l.toLowerCase()))) return { skip: `${what} was clean, but the pull request carries a stage label: the next stage is already set or the maintainer's`, reviewed: true };
+    if (last.head !== p.headSha) {
+      const list = commitList();
+      if ("skip" in list) return list;
+      const response = authorResponse(list, last.head, last.submittedAt);
+      // The author changed the pull request since the clean review: a new head is a new subject, routed from the start.
+      if (response.commits.length > 0 || response.rebased) return { skip: `${what} was clean, but the head changed since (${response.rebased ? "the history was rewritten" : "the author committed"}): routed from the start`, reviewed: false };
+    }
+    return { key: `github:${ref}@${p.headSha.slice(0, 12)}-advance-${last.head.slice(0, 12)}${advance.dryRun ? "" : "-live"}`, taskArgs: [`${ref} at ${p.headSha} ${REREVIEW_SUFFIX}`] };
+  }
+  if (last.verdict !== "open") return { skip: `${what} left no open item to re-review`, reviewed: true };
+  if (!reOn || config === undefined) return { skip: `${what} left open items; route.reReview is not enabled`, reviewed: true };
+  if (new RegExp(`graphloom-finding: ${NECESSITY_ITEM} -->|^- ${NECESSITY_ITEM} \\(open`, "m").test(last.body)) return { skip: `${what} left the necessity question ${NECESSITY_ITEM} open: held for the maintainer`, reviewed: true };
+  const list = commitList();
+  if ("skip" in list) return list;
   const response = authorResponse(list, last.head, last.submittedAt);
   if (response.commits.length === 0) return { skip: `${what}: no commit by the author since (merges of the base and rebases do not count)`, reviewed: true };
   const settled = response.last === null ? undefined : Date.parse(response.last) + config.quietMinutes * 60_000;
   if (settled === undefined || Number.isNaN(settled)) return { skip: "re-review check: the author's last commit has no date", reviewed: true };
   if (Date.parse(now) < settled) return { skip: `re-review waits for the author's pushes to settle: last commit at ${response.last}, listed from ${new Date(settled).toISOString()} (route.reReview.quietMinutes ${config.quietMinutes})`, reviewed: true };
-  const ref = `${profile.owner}/${profile.repo}#${p.number}`;
-  return { key: `github:${ref}@${p.headSha.slice(0, 12)}-rereview-${last.head.slice(0, 12)}${config.dryRun ? "" : "-live"}`, taskArgs: [`${ref} at ${p.headSha} ${REREVIEW_SUFFIX}`] };
+  // The round cap (§17.4) is listed too: its run posts the one hold comment and stops.
+  const rounds = posted.filter((r) => r.graph === last.graph).length;
+  const capped = rounds >= (last.graph === "intake" ? config.maxIntakeReviews : config.maxCodeReviews);
+  return { key: `github:${ref}@${p.headSha.slice(0, 12)}-rereview-${last.head.slice(0, 12)}${capped ? "-cap" : ""}${config.dryRun ? "" : "-live"}`, taskArgs: [`${ref} at ${p.headSha} ${REREVIEW_SUFFIX}`] };
 }

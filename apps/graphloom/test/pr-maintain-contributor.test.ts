@@ -519,6 +519,58 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
     expect(stageOf(dry.github)).toEqual([]);
   }, 300_000);
 
+  it("route.intakeFirst routes a fix to gl:intake-review too (docs/design-pr-maintain.md §17.1)", async () => {
+    const { report, github } = await run("prc-route-intake-first", { route: { enabled: true, intakeFirst: true }, pull: greenCi });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(report.outcome).toMatchObject({ label: "routed" });
+    expect(stageOf(github)).toEqual(["gl:intake-review"]);
+  }, 120_000);
+
+  describe("the review pipeline: a clean review advances the pull request, the cap holds it (docs/design-pr-maintain.md §17)", () => {
+    const clean = (graph: "intake" | "code"): FakeReview[] => [{ id: 1, user: "maintainer", state: "COMMENTED", commitId: HEAD, comments: [], body: `${graph === "intake" ? "Intake review: no open items" : "Review passed"}\n<!-- graphloom-${graph === "intake" ? "intake-" : ""}review: ${HEAD} 42 -->\n` }];
+    const own: FakeCommit[] = [{ sha: HEAD, parents: ["0".repeat(40)], message: "fix: the widget", author: "contributor", committedDate: "2026-09-01T00:00:00Z" }];
+    const adv = (extra: Record<string, unknown> = {}) => ({ advance: { enabled: true, ...extra } });
+    const base = { reReviewCheck: true, pull: greenCi, commits: own };
+
+    it("a clean intake review of the head adds gl:code-review, one guarded label write", async () => {
+      const { report, github } = await run("prc-advance-intake", { ...base, reviews: clean("intake"), route: adv() });
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome).toMatchObject({ label: "advanced" });
+      expect(stageOf(github)).toEqual(["gl:code-review"]);
+      expect(writes(github).filter((r) => r.method === "PUT" && r.path.endsWith("/issues/7/labels"))).toHaveLength(1);
+    }, 120_000);
+
+    it("a clean code review adds gl:review-passed and nothing approves", async () => {
+      const { report, github } = await run("prc-advance-code", { ...base, reviews: clean("code"), route: adv() });
+      expect(report.outcome).toMatchObject({ label: "advanced" });
+      expect(stageOf(github)).toEqual(["gl:review-passed"]);
+      expect(writes(github).filter((r) => /\/reviews$/.test(r.path))).toEqual([]);
+    }, 120_000);
+
+    it("a dry run writes nothing, and with advance off a clean review moves nothing", async () => {
+      const dry = await run("prc-advance-dry", { ...base, reviews: clean("intake"), route: adv({ dryRun: true }) });
+      expect(dry.report.outcome).toMatchObject({ label: "advance-dry-run" });
+      expect(stageOf(dry.github)).toEqual([]);
+      const off = await run("prc-advance-off", { ...base, reviews: clean("intake"), route: { reReview: { enabled: true } } });
+      expect(off.report.outcome).toMatchObject({ label: "re-review-waiting" });
+      expect(stageOf(off.github)).toEqual([]);
+    }, 240_000);
+
+    it("at the round cap the pull request is held with gl:awaiting-author and one comment, written once", async () => {
+      const REVIEWED = "b".repeat(40);
+      const open = (id: number): FakeReview => ({ id, user: "maintainer", state: "COMMENTED", commitId: REVIEWED, comments: [], body: `Changes requested: 1 open\n<!-- graphloom-intake-review: ${REVIEWED} ${id} -->\n\nWhat is the cache for?\n\n<!-- graphloom-finding: Q2 -->` });
+      const commits: FakeCommit[] = [{ sha: REVIEWED, parents: ["0".repeat(40)], message: "feat: x", author: "contributor", committedDate: "2026-09-01T00:00:00Z" }, { sha: HEAD, parents: [REVIEWED], message: "fix: more", author: "contributor", committedDate: "2026-09-06T00:00:00Z" }];
+      const first = await run("prc-cap", { reReviewCheck: true, pull: greenCi, reviews: [open(1), open(2), open(3)], commits, route: { reReview: { enabled: true } } });
+      expect(first.report, `${first.report.stopReason}: ${first.report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(first.report.outcome).toMatchObject({ label: "round-cap" });
+      expect(stageOf(first.github)).toEqual(["gl:awaiting-author"]);
+      expect(writes(first.github).filter((r) => r.method === "POST" && r.path.endsWith("/issues/7/comments"))).toHaveLength(1);
+      const again = await run("prc-cap-again", { reReviewCheck: true, pull: {}, reviews: [open(1), open(2), open(3)], commits, route: { reReview: { enabled: true } } }, first.github);
+      expect(again.report.outcome).toMatchObject({ label: "round-cap" });
+      expect(writes(again.github).filter((r) => r.method === "POST" && r.path.endsWith("/issues/7/comments"))).toHaveLength(1);
+    }, 240_000);
+  });
+
   describe("route.reReview asks for a re-review once the author answered the review's open items (docs/design-pr-maintain.md §16)", () => {
     const REVIEWED = "b".repeat(40);
     const reReview = (extra: Record<string, unknown> = {}) => ({ reReview: { enabled: true, ...extra } });
@@ -885,22 +937,26 @@ describe("pr-maintain's contributor loop: every shape of run decides only nodes 
     // The #1564 shape: Inspect reads `blocked`, a later read (Approve's, Route's, ...) says `behind`.
     "blocked, behind on a later read": { mergeState: "BLOCKED", mergeable: "MERGEABLE" as const, mergeStateLater: { afterReads: 1, state: "BEHIND" } },
   };
-  type Shape = [approved: boolean, state: keyof typeof states, scope: "default" | "all", route: boolean, kind: "code" | "docs", waiting: boolean];
+  // `pipeline` (docs/design-pr-maintain.md §17): the review pipeline's options all on (intakeFirst, advance, re-review, ci.approveBeforeReview); only with Route on, where they act.
+  type Shape = [approved: boolean, state: keyof typeof states, scope: "default" | "all", route: boolean, kind: "code" | "docs", waiting: boolean, pipeline: boolean];
   const shapes: Shape[] = [];
   const names = Object.keys(states) as Array<keyof typeof states>;
   for (const approved of [false, true]) for (const state of names) for (const scope of ["default", "all"] as const) for (const route of [false, true]) {
     // A code change with runs waiting for approval or none (the #1564 path ends in Route only when nothing waits); a documents-only one needs no runs.
-    for (const waiting of [false, true]) shapes.push([approved, state, scope, route, "code", waiting]);
-    if (state !== "conflicting") shapes.push([approved, state, scope, route, "docs", false]);
+    for (const pipeline of route ? [false, true] : [false]) {
+      for (const waiting of [false, true]) shapes.push([approved, state, scope, route, "code", waiting, pipeline]);
+      if (state !== "conflicting") shapes.push([approved, state, scope, route, "docs", false, pipeline]);
+    }
   }
 
-  it.each(shapes)("approved %s, %s, update.scope %s, route %s, %s change, runs waiting %s: succeeds on declared edges", async (approved, state, scope, route, kind, waiting) => {
+  it.each(shapes)("approved %s, %s, update.scope %s, route %s, %s change, runs waiting %s, pipeline %s: succeeds on declared edges", async (approved, state, scope, route, kind, waiting, pipeline) => {
     // A run id is at most 64 characters: the shape's index names the run.
-    const id = `prc-sweep-${shapes.findIndex((x) => x[0] === approved && x[1] === state && x[2] === scope && x[3] === route && x[4] === kind && x[5] === waiting)}`;
+    const id = `prc-sweep-${shapes.findIndex((x) => x[0] === approved && x[1] === state && x[2] === scope && x[3] === route && x[4] === kind && x[5] === waiting && x[6] === pipeline)}`;
     const { report } = await run(id, {
       ...trusted,
+      ...(pipeline ? { ci: { ...trusted.ci, approveBeforeReview: true } } : {}),
       ...(approved ? { reviews: approvedBy } : {}),
-      ...(route ? { route: { enabled: true } } : {}),
+      ...(route ? { route: pipeline ? { enabled: true, intakeFirst: true, advance: { enabled: true }, reReview: { enabled: true } } : { enabled: true } } : {}),
       ...(scope === "all" ? { maintain: { update: { scope: "all" } } } : {}),
       files: kind === "docs" ? ["docs/design/x.md"] : ["server/widget.go"],
       workflowRuns: waiting ? [{ id: 501, name: "CI", path: CI_WORKFLOW, headSha: HEAD }] : [],
