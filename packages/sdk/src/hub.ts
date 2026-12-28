@@ -60,7 +60,7 @@ export interface HubLaunchWatchdog {
   detail: string;
 }
 export type HubAutomaticCause = "provider-cooldown" | "executor-retry" | "transient-provider" | "transient-launch" | "controller-crash" | "service-interruption" | "initialization-failed";
-export type HubOperatorCause = "approval" | "authority" | "budget" | "pin-drift" | "question" | "reconciliation" | "unknown" | "operator-stop" | "plugin-defect";
+export type HubOperatorCause = "approval" | "authority" | "budget" | "pin-drift" | "question" | "reconciliation" | "unknown" | "operator-stop" | "plugin-defect" | "environment" | "possible-defect";
 export type HubContinuation =
   | { kind: "complete" }
   | { kind: "automatic"; cause: HubAutomaticCause; notBefore?: string; fingerprint: string; stateRevision: number; interruptionCommandId?: string }

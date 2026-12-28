@@ -4,7 +4,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { access, open, readFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
-import { HUB_BLOCKER_BYTES, HUB_OBSERVATION_BYTES, HUB_OUTCOME_SUMMARY_CHARS, clipLines, isRunDelivery, type HubContinuation, type HubObservation } from "@graphloom/sdk";
+import { HUB_BLOCKER_BYTES, HUB_OBSERVATION_BYTES, HUB_OUTCOME_SUMMARY_CHARS, clipLines, isRunDelivery, type HubContinuation, type HubObservation, type HubOperatorCause } from "@graphloom/sdk";
 import type { Runner } from "@graphloom/runner";
 import type { IntakePin } from "./intake.js";
 import { isClaimStale, readOwnerClaim } from "./owner.js";
@@ -170,7 +170,7 @@ export async function releaseManagedRun(runner: Runner, runId: string, stateDir?
 export function observeContinuation(state: DurableRunState): HubContinuation {
   if (state.status === "succeeded") return { kind: "complete" };
   if (state.status === "failed") return { kind: "terminal", cause: "failed" };
-  const operator = (cause: "reconciliation" | "budget" | "operator-stop" | "pin-drift" | "approval" | "question" | "plugin-defect" | "unknown"): HubContinuation =>
+  const operator = (cause: Exclude<HubOperatorCause, "unknown">): HubContinuation =>
     ({ kind: "operator", cause, evidenceRefs: state.stopEvidenceRefs ?? [] });
   if (state.reconciliationRequired !== undefined || (state.childOperations ?? []).some((child) => ["pending", "ambiguous"].includes(child.status))) return operator("reconciliation");
   const pending = state.pendingDispatch;
@@ -179,7 +179,7 @@ export function observeContinuation(state: DurableRunState): HubContinuation {
   if (continuation !== undefined && state.status === "stopped" && state.stopReason === "managed scheduling yield") {
     if (!["provider-cooldown", "executor-retry", "transient-provider", "service-interruption", "controller-crash"].includes(continuation.cause) ||
       (continuation.notBefore !== undefined && !Number.isFinite(Date.parse(continuation.notBefore))) ||
-      (continuation.cause === "service-interruption" && (typeof continuation.interruptionCommandId !== "string" || continuation.interruptionCommandId.length === 0))) return operator("unknown");
+      (continuation.cause === "service-interruption" && (typeof continuation.interruptionCommandId !== "string" || continuation.interruptionCommandId.length === 0))) return operator("possible-defect");
     return { kind: "automatic", cause: continuation.cause, fingerprint: continuationFingerprint(state, continuation.cause),
       stateRevision: state.stateRevision, ...(continuation.notBefore !== undefined ? { notBefore: continuation.notBefore } : {}),
       ...(continuation.interruptionCommandId !== undefined ? { interruptionCommandId: continuation.interruptionCommandId } : {}) };
@@ -189,12 +189,37 @@ export function observeContinuation(state: DurableRunState): HubContinuation {
   if (state.stopReason === "operator stop") return operator("operator-stop");
   if (/pin mismatch|worktree mismatch|repair rehydration/.test(state.stopReason ?? "")) return operator("pin-drift");
   if (state.stopReason === "reconcile required") return operator("reconciliation");
-  // A supervisor stop that waits for the operator's answer (docs/design-typescript-core.md §19).
-  if (openQuestion(state) !== undefined) return operator("question");
-  // A final stop the controller classes as the plugin's own defect (an undeclared edge, an unsupported action, ...): no resume changes it
-  // until the plugin does, so it is named for the operator (the hub raises `submission.plugin-defect`), by class only, never by plugin notion.
-  if (classifyStop(state)?.kind === "plugin defect") return operator("plugin-defect");
-  return operator("unknown");
+  return operatorStopCause(state, operator);
+}
+
+/**
+ * Why a stop is the operator's (docs/design-typescript-core.md §8.1): it names a real decision (a declared approval, a question
+ * the run can use an answer to) or a resource only the operator controls (a stop's declared `needs`, an environment the
+ * controller found failing), or it is a possible defect. Decided from the stop's structure and the controller's own reasons,
+ * never from a plugin's words. The stops that reach here are not reconciliation, budget, the operator's own stop or pin drift.
+ */
+function operatorStopCause(state: DurableRunState, operator: (cause: Exclude<HubOperatorCause, "unknown">) => HubContinuation): HubContinuation {
+  const own = state.stopClass !== undefined && (state.stopClass.reason === undefined || state.stopClass.reason === state.stopReason) ? state.stopClass : undefined;
+  // A stop that repeats the blocker the operator already answered is a loop, not a fresh question.
+  if (own?.loop !== undefined) return operator("possible-defect");
+  if (pendingApprovals(state).length > 0) return operator("approval");
+  const open = openQuestion(state);
+  if (open !== undefined && open.implicit !== true) return operator("question");
+  if (own?.needs !== undefined) return operator(own.needs);
+  // The operator declined the question: the run stays stopped on the operator's own decision.
+  if (own?.question?.declined !== undefined) return operator("question");
+  // A final supervisor stop that named no question (answerable as `stop`) and declared no need names no decision.
+  if (open !== undefined || own !== undefined) return operator("possible-defect");
+  const kind = classifyStop(state)?.kind;
+  if (kind === "plugin defect") return operator("plugin-defect");
+  const reason = state.stopReason ?? "";
+  // The environment or a service the operator owns: a failing environment check, a spent provider quota or an unavailable
+  // provider or reviewer, a job the executor could not run, memory pressure, a delivery changed outside the run.
+  if (kind !== undefined && ["environment", "harness quota", "provider failure", "memory pressure", "job/executor failure", "rechecked on resume"].includes(kind)
+    && reason !== "stale job result identity" && reason !== "supervisor_inadmissible") return operator("environment");
+  // Everything else names no decision: a plugin host crash, a stale job identity, a supervisor that could not make an admissible
+  // proposal, a step or no-progress limit, a stop reason the controller has no class for.
+  return operator("possible-defect");
 }
 
 function continuationFingerprint(state: DurableRunState, cause: string): string {

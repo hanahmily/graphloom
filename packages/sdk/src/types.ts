@@ -1138,6 +1138,13 @@ export interface StopSpec {
    */
   question?: StopQuestionSpec;
   /**
+   * What only the operator controls, when this stop waits on it and asks no question and names no declared approval
+   * (docs/design-typescript-core.md §8.1): `authority` (a grant, a token, a permission the run lacks) or `environment`
+   * (the machine or a service the run depends on, which the operator must fix). A stop that names none of a question, an
+   * approval or a need is classed a possible defect. The controller never reads what the need is. Ignored on `complete`.
+   */
+  needs?: StopNeed;
+  /**
    * A plugin-defined label for what a `complete` stop's success amounts to
    * (`STOP_OUTCOME`: `[a-z][a-z0-9-]{0,31}`), such as `skipped` for a run that
    * delivered nothing (docs/design-typescript-core.md §8). The run still
@@ -1210,6 +1217,10 @@ export function statusWithOutcome(status: string, outcome: RunOutcome | undefine
 }
 
 /** `StopSpec.question`: what the supervisor or the graph asks the operator. */
+/** What only the operator controls (`StopSpec.needs`). */
+export type StopNeed = "authority" | "environment";
+export const STOP_NEEDS: readonly StopNeed[] = ["authority", "environment"];
+
 export interface StopQuestionSpec {
   /** The id `--answer` and `--decline` name: `[a-z][a-z0-9-]{0,31}`, not a declared approval's id. */
   id: string;

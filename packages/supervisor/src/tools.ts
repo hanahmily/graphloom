@@ -199,6 +199,12 @@ const ACTION_TOOLS: Record<GraphLoomSupervisorAction, ActionTool> = {
           description:
             "Whether an operator's resume should retry (default true). false only for a blocker no retry can clear: a resume then reports the same blocker until the plugin, the workspace change or a budget changes.",
         },
+        needs: {
+          type: "string",
+          enum: ["authority", "environment"],
+          description:
+            "What only the operator controls, when you stop without a question: authority (a grant, token or permission the run lacks) or environment (the machine or a service the run depends on, which the operator must fix). A stop that asks no question and names neither is classed a possible defect, shown to the operator as a bug to triage first, so say what the operator must change.",
+        },
         question: {
           type: "object",
           description:

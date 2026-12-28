@@ -1536,6 +1536,69 @@ names `hub inspect`. On resume:
 | final, or recovery | `undeclared edge` (a plugin defect: the graph acted for a node no declared edge reaches) | controller | final with the same blocker until the plugin changes; when the task grants `sourceRepair` (repairable bundle, repair hooks, a supervisor) it enters recovery with trigger `plugin_inadmissible` instead, where the supervisor may re-decide along the declared edges, end the run `needs-repair`, or qualify a code repair ([graph topology §4.3.1](design-graph-topology.md#431-an-undeclared-edge-in-normal-mode-final-stop-or-recovery-under-the-repair-grant-decided)) |
 | final | operator stop | controller | the resume is the operator's answer: the run runs again |
 
+Whether a stop is the operator's to decide or a possible defect is a separate
+classification, [§8.1](#81-when-a-stop-is-the-operators-real-decisions-possible-defects-loops).
+
+### 8.1 When a stop is the operator's: real decisions, possible defects, loops
+
+Decided 2026-12-28 (issue #541). A run stopped on a bug used to look like a
+decision: the supervisor wrote a plausible question (sometimes on a wrong premise:
+whether a job "can produce the RED evidence the validator needs", when the graph's
+RED check had passed and the block was elsewhere), operators answered, released or
+resumed, and the bug was routed around instead of fixed. A stop is the operator's
+only for a real decision; the controller classes every other stop as a
+**possible defect**, by data and never by a plugin's words.
+
+The continuation of a stopped run (`observeContinuation`, carried by the hub's
+observation) is `operator` with one cause, chosen in this order:
+
+| Cause | The stop | Why it is the operator's |
+|---|---|---|
+| `reconciliation` | an ambiguous effect (`reconciliation required`, a pending or ambiguous child operation, an unsettled write job, `reconcile required`) | only the operator reconciles it |
+| `budget` | `<budget> budget exhausted`, `budgets exhausted` | a finite budget only the operator raises |
+| `operator-stop` | `operator stop` | the operator's own stop |
+| `pin-drift` | `worktree mismatch`, `pin mismatch`, `executor pin mismatch`, `toolchain pin mismatch`, `repair rehydration required` | a pin the operator moved or must restore |
+| `possible-defect` (loop) | a stop whose class carries `loop`: it repeats the blocker the operator answered (below) | the answer did not move the run |
+| `approval` | the blocker names an approval the graph declares (`definition.approvals`) | a declared decision |
+| `question` | a stop with a question (`StopSpec.question`, answerable with `--answer`), or one the operator declined | a question the run can use an answer to |
+| `authority`, `environment` | a stop that declares `StopSpec.needs` (below) | a resource only the operator controls |
+| `environment` | the controller's own `environment check failed`, `environment preparation failed`, `environment changed`, `harness quota …`, `job failed: …`, `supervisor provider …`, `supervisor decide failed`, `reviewer_unavailable`, `supervisor stalled under memory pressure: …`, `delivery changed after acceptance` | the machine, a provider or a service the operator must fix; a resume checks again |
+| `plugin-defect` | `unsupported action in …`, `undeclared edge`, supervisor-only node, `enter` decided by a graph, a graph's question | final until the plugin changes |
+| `possible-defect` | everything else: a graph or supervisor stop that names no question, approval or need (a final supervisor stop answerable only as `stop`, a retryable graph stop), `plugin host: …`, `plugin host restart failed`, `stale job result identity`, `supervisor_inadmissible`, `no-progress loop`, `step limit`, a reason the controller has no class for, a malformed managed continuation | names no decision |
+
+`StopSpec.needs` (`"authority"` or `"environment"`, wire-validated, a field of the
+supervisor's stop tool) is how a stop that asks no question says what only the
+operator controls: a grant, token or permission the run lacks, or the machine or
+service it depends on. The controller never reads what the need is. A stop that
+declares none and asks no question is a possible defect, so a graph whose own final
+stop waits on the operator for such a resource declares `needs`. The hub raises
+`submission.possible-defect` (run hub §8.1), marks the row `[possible defect]` in
+`hub list` and prefixes the blocker `possible defect:` in `hub inspect`; the stop
+itself is unchanged, and the operator's remedies (cancel, resume after a fix,
+`--update-plugin`) are as for any stop. The first move is triage: read the
+evidence for the bug and fix it, not answer.
+
+**A stale verdict is refused.** A supervisor `stop` or question that cites a
+recheck's verdict (one of the recheck's evidence refs or its operation id, in the
+stop's refs or its text) is refused in the turn (`stale verdict`, as any
+inadmissible proposal) while that verdict is the requirement's latest validated
+recheck and check jobs of its stage settled after it (`RunView.recheckJobs[].latest.judgedBefore`):
+evidence the verdict never judged, with nothing having validated it since. The
+refusal names the newer jobs and the way out: `validate` with `rerun` naming one of
+them, after which the new verdict postdates them and the stop is allowed. It cannot
+trap the run: it applies only while a rerun of a newer job is admitted now (the
+recheck is not refused as a repeat, queued, out of jobs budget or outside the
+current stage); a verdict that cannot be refreshed never blocks a stop. It applies
+to the supervisor in recovery only, never to a `complete` stop.
+
+**A repeated blocker after an answer is a loop.** When a supervisor stop's reason
+equals that of a question the operator answered (`operator-answer` evidence, a decline
+excluded) and its question or blocker says the same (the same words, Jaccard at
+least 0.8, ignoring case and punctuation), the stop records `stopClass.loop`
+(`questionId`, `answerRef`) instead of a question: it is final, asks nothing again,
+its blocker opens `Possible defect, a loop: …` and keeps the question text, and its
+cause is `possible-defect`. A different question after an answer is a fresh one.
+
 ### The outcome of a success
 
 A `complete` stop may label what its success amounts to, as data the controller

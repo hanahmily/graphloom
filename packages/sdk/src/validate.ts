@@ -3,7 +3,7 @@
 
 import type { GraphRehearsal, RehearsalAnswer, RehearsalExpectation, RehearsalReply, RehearsalScenario } from "./rehearsal.js";
 import { topologyProblem } from "./topology.js";
-import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_TEARDOWN_COMMANDS, MAX_TEARDOWN_TIMEOUT_MS, PROTOCOL_VERSION, MAX_DELIVERY_FIELD_CHARS, STOP_OUTCOME, isRunDelivery, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, isToolchainDeclaration, type GraphAction, type GraphDecision, type GraphDefinition, type RunView, type ValidationInput, type ValidationResult, type WireRequest, type WireResponse } from "./types.js";
+import { GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, MAX_TEARDOWN_COMMANDS, MAX_TEARDOWN_TIMEOUT_MS, PROTOCOL_VERSION, MAX_DELIVERY_FIELD_CHARS, STOP_OUTCOME, STOP_NEEDS, isRunDelivery, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, isToolchainDeclaration, type GraphAction, type GraphDecision, type GraphDefinition, type RunView, type ValidationInput, type ValidationResult, type WireRequest, type WireResponse } from "./types.js";
 
 /**
  * A run's RunView grows with its evidence (command stdout/stderr tails, file
@@ -702,6 +702,10 @@ export function assertGraphAction(value: unknown): GraphAction {
   const retryable = (spec as Record<string, unknown>)["retryable"];
   if (type === "stop" && retryable !== undefined && typeof retryable !== "boolean") {
     throw new WireValidationError("malformed", "stop.retryable must be boolean");
+  }
+  const needs = (spec as Record<string, unknown>)["needs"];
+  if (type === "stop" && needs !== undefined && !(STOP_NEEDS as readonly unknown[]).includes(needs)) {
+    throw new WireValidationError("malformed", `stop.needs must be ${STOP_NEEDS.map((n) => JSON.stringify(n)).join(" or ")}`);
   }
   if (type === "stop") assertStopQuestion((spec as Record<string, unknown>)["question"]);
   const outcome = (spec as Record<string, unknown>)["outcome"];

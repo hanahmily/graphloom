@@ -119,6 +119,19 @@ describe("the event log", () => {
     expect(typed(events.read(0).events).map((e) => `${e.submissionId}:${e.type}`)).toEqual(["s-d:submission.plugin-defect", "s-u:submission.blocked"]);
   });
 
+  it("raises submission.possible-defect (attention, triage first, no answer command) for a block that names no decision, and resolves it when the submission leaves blocked", async () => {
+    const events = await HubEvents.open(await temporary("gl-hub-events-"), "hub-wait-test");
+    await events.capture(status());
+    const blocker = "Possible defect, a loop: this stop repeats the blocker the operator already answered (question grain, answer ev-4)";
+    const loopy = submission({ id: "s-p", runId: "r-p", state: "blocked", blocker, key: "loop:banyandb-issues:github:o/r#5:0", subject: "github:o/r#5", observation: observation("stopped", { blocker, continuation: { kind: "operator", cause: "possible-defect", evidenceRefs: [] } }) });
+    await events.capture(status(loopy));
+    const raised = typed(events.read(0).events);
+    expect(raised).toEqual([expect.objectContaining({ type: "submission.possible-defect", severity: "attention", loop: "banyandb-issues", subject: "github:o/r#5", message: expect.stringContaining("triage it as a bug"), next: ["graphloom hub inspect s-p", "graphloom inspect r-p", "graphloom hub logs s-p", "graphloom hub cancel s-p"] })]);
+    expect(raised[0]!.next!.join(" ")).not.toContain("--answer");
+    await events.capture(status(submission({ id: "s-p", runId: "r-p", state: "queued", generation: 1, key: "loop:banyandb-issues:github:o/r#5:0" })));
+    expect(typed(events.read(0).events)[0]).toMatchObject({ resolvedReason: "submission s-p is queued" });
+  });
+
   it("builds a blocked approval's commands from its declared inputs, not from the blocker's text, and keeps a long blocker's lines whole", async () => {
     const events = await HubEvents.open(await temporary("gl-hub-events-"), "hub-wait-test");
     await events.capture(status());

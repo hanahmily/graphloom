@@ -173,6 +173,17 @@ describe("the digest of a window", () => {
     expect(text).toContain("blocked again on the same blocker (2nd time)");
   });
 
+  it("counts a possible defect under needs you, ahead of ordinary blocks, with triage as its next command", () => {
+    const attention = (sequence: number, over: Partial<HubEvent>) => event(sequence, { severity: "attention", type: "submission.blocked", next: [`graphloom hub inspect s-${sequence}`], ...over });
+    const events = [attention(1, { submissionId: "s-1" }), attention(2, { submissionId: "s-2", type: "submission.possible-defect", next: ["graphloom hub inspect s-2", "graphloom inspect r-2"], message: "s-2: possible defect: the stop names no decision" })];
+    const reply = buildDigest({ hubId: "h", since: SINCE, until: UNTIL, scope: { all: true }, submissions: [], archived: [], events, floor: 0 });
+    expect(reply.needsYou).toBe(2);
+    expect(reply.groups[0]!.needsYou.map((item) => item.id)).toEqual(["e2", "e1"]);
+    const text = formatDigest(reply);
+    expect(text).toContain("Needs you: 2 open");
+    expect(text).toMatch(/submission\.possible-defect: s-2: possible defect.*\n {6}next: graphloom hub inspect s-2/);
+  });
+
   it("sums each loop's run cost (tokens, reported dollars and interventions apart), says how far the sums go, and counts unknown runs as unknown, not zero", () => {
     const cost = (over: Partial<HubRunCost> = {}): HubRunCost => ({ tokens: { input: 100, output: 50, cacheRead: 800, cacheWrite: 50, total: 1_000 }, tokensComplete: true, costUsd: 0.5, costComplete: true, interventions: 1, wallMs: 60_000, runningMs: 30_000, since: "intake", ...over });
     const withCost = (submission: HubSubmission, c: HubRunCost | undefined): HubSubmission => ({ ...submission, observation: { ...submission.observation!, ...(c !== undefined ? { cost: c } : {}) } });

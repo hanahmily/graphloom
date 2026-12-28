@@ -356,7 +356,8 @@ export function submitRehearsal(values: Record<string, string | boolean | string
 /** A rehearsal submission's marker in `hub list`: its scenario and recorded verdict. */
 /** A blocked submission whose run stopped final as its plugin's defect (the controller's stop class, not a plugin notion). */
 const isPluginDefect = (item: { state: string; observation?: { continuation?: { kind: string; cause?: string } } }): boolean => item.state === "blocked" && item.observation?.continuation?.kind === "operator" && item.observation.continuation.cause === "plugin-defect";
-const defectMark = (item: Parameters<typeof isPluginDefect>[0]): string => (isPluginDefect(item) ? "  [plugin defect]" : "");
+const isPossibleDefect = (item: Parameters<typeof isPluginDefect>[0]): boolean => item.state === "blocked" && item.observation?.continuation?.kind === "operator" && item.observation.continuation.cause === "possible-defect";
+const defectMark = (item: Parameters<typeof isPluginDefect>[0]): string => (isPluginDefect(item) ? "  [plugin defect]" : isPossibleDefect(item) ? "  [possible defect]" : "");
 function rehearsalMark(item: HubSubmission, status: HubStatus): string {
   if (item.input.rehearsal === undefined) return "";
   const verdict = status.rehearsals?.[item.id]?.verdict;
@@ -436,7 +437,7 @@ export function pointInTime(value: string, now: number, name: string): string {
 export function formatHubSearch(status: HubStatus): string {
   const one = (value: string) => safeText(value).replace(/\s+/g, " ").trim();
   const rows = [
-    ...status.submissions.map((item) => ({ at: item.acceptedAt, id: item.id, state: statusWithOutcome(item.state, outcomeOf(item)), outcome: outcomeOf(item), runId: item.runId, graph: status.summaries?.[item.id]?.graph, line: status.summaries?.[item.id]?.firstLine, blocker: blockerOf(item) !== undefined && isPluginDefect(item) ? `plugin defect: ${blockerOf(item)}` : blockerOf(item), exiting: submissionExiting(item), archived: false, purged: false, rehearsal: item.input.rehearsal !== undefined ? status.rehearsals?.[item.id]?.verdict ?? "pending" : undefined })),
+    ...status.submissions.map((item) => ({ at: item.acceptedAt, id: item.id, state: statusWithOutcome(item.state, outcomeOf(item)), outcome: outcomeOf(item), runId: item.runId, graph: status.summaries?.[item.id]?.graph, line: status.summaries?.[item.id]?.firstLine, blocker: blockerOf(item) !== undefined && isPluginDefect(item) ? `plugin defect: ${blockerOf(item)}` : blockerOf(item) !== undefined && isPossibleDefect(item) ? `possible defect: ${blockerOf(item)}` : blockerOf(item), exiting: submissionExiting(item), archived: false, purged: false, rehearsal: item.input.rehearsal !== undefined ? status.rehearsals?.[item.id]?.verdict ?? "pending" : undefined })),
     ...(status.archived ?? []).map((entry) => ({ at: entry.acceptedAt, id: entry.id, state: statusWithOutcome(entry.state, entry.outcome), outcome: entry.outcome, runId: entry.runId, graph: entry.graph, line: entry.request?.firstLine, blocker: entry.state === "succeeded" ? undefined : entry.blocker, exiting: undefined, archived: true, purged: entry.purgedAt !== undefined, rehearsal: entry.rehearsal !== undefined ? entry.rehearsalVerdict ?? "pending" : undefined })),
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id.localeCompare(a.id));
   const matched = status.matched ?? rows.length;

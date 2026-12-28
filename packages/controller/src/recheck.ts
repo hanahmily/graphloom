@@ -191,6 +191,32 @@ function latestOutcome(state: DurableRunState, record: RecheckRecord, requiremen
   return { ...outcomeOf(record, requirementId), at: record.settledAt, ...(newer.length > 0 ? { judgedBefore: newer } : {}) };
 }
 
+/**
+ * Why a supervisor stop (or question) that cites a recheck's verdict is not admitted, or undefined
+ * (docs/design-typescript-core.md §8.1). The cited verdict is stale when it is the requirement's latest validated recheck and
+ * check jobs of its stage settled after it (`judgedBefore`): evidence it never saw, and nothing has validated since. The
+ * supervisor then validates first (`validate` with `rerun` naming the newer operation), and the stop is allowed on the verdict
+ * that follows. A verdict whose rerun is refused (nothing new to run) cannot be refreshed, so it never blocks a stop.
+ * `named` is what the stop cites: evidence refs and operation ids, in its refs or its own text.
+ */
+export function staleVerdictRefusal(state: DurableRunState, named: readonly string[], text: string): string | undefined {
+  if (state.mode !== "recovery") return undefined;
+  const cites = (record: RecheckRecord): boolean =>
+    record.evidenceRefs.some((ref) => named.includes(ref) || text.includes(ref)) || (record.operationId !== undefined && (named.includes(record.operationId) || text.includes(record.operationId)));
+  for (const r of state.definition.requirements) {
+    const last = [...(state.rechecks ?? [])].reverse().find((c) => c.requirementId === r.id && c.validation !== undefined);
+    if (last === undefined || !cites(last)) continue;
+    const newer = settledAfter(state, last);
+    if (newer.length === 0) continue;
+    // Only a verdict the supervisor can refresh: a rerun of one of the newer check jobs is admitted now.
+    const target = newer.find((operationId) => recheckRefusal(state, r.id, "supervisor", operationId) === undefined);
+    if (target === undefined) continue;
+    const outcome = outcomeOf(last, r.id);
+    return `the cited verdict of ${r.id} (${outcome.status}: ${outcome.reason}) was judged at ${last.settledAt}, before check jobs of stage ${last.stageId} that settled after it (${newer.join(", ")}); nothing has validated that newer evidence. Validate first: validate with rerun {requirementId: "${r.id}", operationId: "${target}"}, then stop or ask on the verdict that returns`;
+  }
+  return undefined;
+}
+
 /** The graph's own jobs a supervisor can run again, per requirement, verbatim (`RunView.recheckJobs`). */
 export function recheckJobsView(state: DurableRunState): RecheckableJob[] {
   return state.definition.requirements.flatMap((r) => {

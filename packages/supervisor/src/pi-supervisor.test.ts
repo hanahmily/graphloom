@@ -463,7 +463,7 @@ describe("buildRecoveryPrompt", () => {
     const prompt = buildRecoveryPrompt(sampleInput());
     expect(prompt).toContain("Environment faults outside the run (a full disk, a missing tool");
     expect(prompt).toContain("not yours to repair");
-    expect(prompt).toContain("Report them to the operator as a blocker (stop, retryable false) with the evidence");
+    expect(prompt).toContain("Report them to the operator as a blocker (stop, retryable false, needs \"environment\") with the evidence");
     expect(prompt).toContain("repairAuthority.grants.hostRepair");
   });
 

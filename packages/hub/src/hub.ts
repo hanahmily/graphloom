@@ -29,7 +29,7 @@ export const DEFAULT_HUB_WATCHDOG: HubWatchdogConfig = { ownerExitGraceMs: 120_0
 /** A run status after which its controller has nothing left to do but exit. */
 const finalRunStatuses = new Set(["stopped", "succeeded", "failed"]);
 const automaticCauses = new Set(["provider-cooldown", "executor-retry", "transient-provider", "transient-launch", "controller-crash", "service-interruption", "initialization-failed"]);
-const operatorCauses = new Set(["approval", "authority", "budget", "pin-drift", "question", "reconciliation", "unknown", "operator-stop", "plugin-defect"]);
+const operatorCauses = new Set(["approval", "authority", "budget", "pin-drift", "question", "reconciliation", "unknown", "operator-stop", "plugin-defect", "environment", "possible-defect"]);
 const copy = <T>(value: T): T => structuredClone(value);
 const message = (error: unknown): string => String(error instanceof Error ? error.message : error).slice(0, 1024);
 const terminal = (s: HubSubmission): boolean => ["succeeded", "failed", "canceled"].includes(s.state);

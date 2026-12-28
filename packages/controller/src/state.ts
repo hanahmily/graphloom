@@ -15,6 +15,7 @@ import type {
   Receipt,
   RunOutcome,
   StageAttempt,
+  StopNeed,
   ValidatorBinding,
 } from "@graphloom/sdk";
 import type { SupervisorEpisodeRecord } from "@graphloom/supervisor";
@@ -579,6 +580,13 @@ export interface DurableRunState {
     reason?: string;
     /** The question a supervisor stop asked the operator (questions.ts; docs §19): the stop waits for its answer. */
     question?: StopQuestion;
+    /** What only the operator controls, as the stop declared it (`StopSpec.needs`); the stop asks no question. */
+    needs?: StopNeed;
+    /**
+     * The stop repeats the blocker the operator already answered (docs/design-typescript-core.md §8.1): a loop, so a possible
+     * defect. It asks no question again. `questionId` and `answerRef` name the answer it repeats.
+     */
+    loop?: { questionId: string; answerRef: string };
   };
   /**
    * What a final stop depends on, as it was when the run stopped: a resume

@@ -48,10 +48,10 @@ Every `graphloom hub` command talks to it over a Unix socket
 graphloom hub status
 ```
 
-Exit 0: the hub answers with no fault: `Hub <id> · healthy`, version,
-`Limit <n> · occupied <n>/<limit> · queued <n>`, per-state counts. Quote any
-`... error:`, `Installed: ...` (the operator's `graphloom hub service
---refresh` is due), `Restart pending ...` or `Loop held:` line.
+Exit 0: the hub answers, no fault: `Hub <id> · healthy`, version, limit,
+occupied and queued slots, per-state counts. Quote any `... error:`,
+`Installed: ...` (the operator's `graphloom hub service --refresh` is due),
+`Restart pending ...` or `Loop held:` line.
 
 Exit 3: the hub is `FAULTED` (`Fault: ...`) or shutting down and admits
 nothing new until the operator fixes it; quote it.
@@ -64,9 +64,8 @@ systemctl --user status graphloom-hub.service
 systemctl --user start graphloom-hub.service
 ```
 
-(`journalctl --user -u graphloom-hub.service` says why it stopped).
-Meanwhile a run can start directly with graphloom-run; the user chooses.
-`--json` gives `reachable` and `healthy`.
+(`journalctl --user -u graphloom-hub.service` says why it stopped). Meanwhile
+a run can start directly with graphloom-run; the user chooses.
 
 ## 2. Submit a run
 
@@ -95,10 +94,9 @@ mkdir -p .graphloom-watch
 printf '%s\n' <submission-id> > .graphloom-watch/submission
 ```
 
-First the hub runs that doctor for the task (**preflight**): a failing check
-refuses the submission (exit 1, `preflight refused ...`, with each `fix:`);
-quote it. `--no-preflight` only when the user asks. stdout is the submission
-as JSON. After a lost reply, rerun with the same key: the same task returns
+First the hub runs that doctor (**preflight**): a failing check refuses the
+submission (exit 1, `preflight refused ...`, each with a `fix:`); quote it.
+`--no-preflight` only when the user asks. stdout is the submission as JSON. After a lost reply, rerun with the same key: the same task returns
 the same submission. Without `--key` every submit is a new run. For an issue add
 `--subject github:<owner>/<repo>#<n>`, as loops do: while another submission
 holds it the hub refuses, naming it; report that (`--force-subject` only on a
@@ -118,8 +116,7 @@ graphloom hub submit task.yaml --rehearsal --scenario operator --commands stub -
 ```
 
 `--scenario`, `--commands`, `--offline` (no GitHub: recorded reads) and
-`--stop-at <stage>` need `--rehearsal`. Its key is scoped apart; it takes a
-slot. `hub list` marks it `[rehearsal <scenario>: <verdict>]`; quote the
+`--stop-at <stage>` need `--rehearsal`. Its key is scoped apart; it takes a slot. `hub list` marks it `[rehearsal <scenario>: <verdict>]`; quote the
 blocker of a `not-ready`. A rehearsal never posts. `--stop-at` stops once that
 stage is accepted (`blocked`, verdict `ready`); `hub resume` on a yes continues it.
 
@@ -133,7 +130,7 @@ stage is accepted (`blocked`, verdict `ready`); `hub resume` on a yes continues 
 | `stopping` | A pause or cancel is draining the run |
 | `waiting` | Stopped safely; the hub continues it at `Next eligible` by itself (cooldown or automatic retry). Nothing to do |
 | `paused` | Held by an operator `hub pause`; holds no slot |
-| `blocked` | Needs a person: an approval or question, reconciliation, budget, pin drift, a failed launch, a spent retry allowance, or cleanup it cannot confirm; the blocker says which |
+| `blocked` | Needs a person: an approval or question, reconciliation, budget, pin drift, environment, a possible defect (`[possible defect]`), a failed launch, spent retries or unconfirmed cleanup; the blocker says which |
 | `succeeded`, `failed`, `canceled` | Terminal; `succeeded (skipped)`: nothing delivered, quote `result:` |
 
 ```sh
@@ -153,8 +150,7 @@ budgets, model calls, run cost, CPU/memory; `activity`: recent events; `job`,
 `--format markdown`; `--format json` for `jq`. A truncated panel names the
 `--cursor <cursor>` that continues it. Open panels on request.
 
-`graphloom hub watch [<submission>]` is the user's live view and never exits:
-suggest it. One snapshot: `graphloom hub watch <submission> --once --plain`.
+`graphloom hub watch [<submission>]` is the user's live view: suggest it. One snapshot: `graphloom hub watch <submission> --once --plain`.
 
 ## 4. Logs
 
@@ -164,8 +160,7 @@ graphloom hub logs <submission> --stream stdout
 ```
 
 The running (else latest) launch's stderr (default) or stdout, bounded;
-`--launch <id>` names an earlier one. `--follow` never exits: suggest it to
-the user, never run it.
+`--launch <id>` names an earlier one. Suggest `--follow` (never exits); never run it.
 
 ## 5. Stop: pause or cancel
 
@@ -176,9 +171,8 @@ the user, never run it.
 | Continue | `graphloom hub resume <submission>` | Only with a new submission, which is a new run |
 | Kept | Run state, worktree, budgets | Run state and worktree (no run continues them) |
 
-Pause is what the user usually means by "stop". Both reply at once (stderr:
-`command id: <id>`), show `stopping` until drained, and win over a scheduled
-automatic retry. On a hub run `graphloom stop` is `hub pause`.
+Pause is usually what "stop" means. Both reply at once, show
+`stopping` until drained, and win over a scheduled automatic retry. On a hub run `graphloom stop` is `hub pause`.
 
 ## 6. Resume
 
@@ -215,16 +209,15 @@ the run lock:
   `versions/<old>/...`; then `graphloom hub resume <submission>
   --update-plugin` (`--upgrade` moves the run's GraphLoom too); a loop's run
   follows the loop's link. A `notice` says when nothing is newer.
-- A rehearsal (2.1) resumes only as a rehearsal, at its script's next
-  decision; it refuses `--supervisor` and `--answer`.
+- A rehearsal (2.1) resumes only as a rehearsal; it refuses `--supervisor`
+  and `--answer`.
 - A remedy needs a drained submission with no pending command and a run that
   initialized; one blocked by `initialization-failed` takes only a plain
   `hub resume`. `succeeded` and `canceled` submissions cannot resume.
 
 The reply is the accepted command, not the result; follow it with `hub list`
 or graphloom-watch. `lastResume` says what became of it (`refused` with the
-run's reason; a pause keeps an unapplied one). `graphloom resume` on a hub
-run goes to the hub and refuses `--on-stop`.
+run's reason). `graphloom resume` on a hub run goes to the hub.
 
 **Retry allowance.** Automatic resumes are bounded per submission (default 5
 in 24 hours; three identical failures without progress block). One blocked
@@ -237,9 +230,8 @@ graphloom hub policy <submission> --renew
 graphloom hub policy <submission> --automatic false
 ```
 
-A blocker `memory limit reached (<limit>)`: the launch hit `launchMemoryMax`
-(retried once); `--panel usage` shows peak vs limit. Raising it in `hub.json`
-is the operator's.
+A blocker `memory limit reached (<limit>)`: the launch hit `launchMemoryMax`;
+`--panel usage` shows peak vs limit. Raising it in `hub.json` is the operator's.
 
 ## 7. Concurrency limit
 
@@ -247,9 +239,9 @@ is the operator's.
 graphloom hub limit 3
 ```
 
-Sets the hub-wide `maxConcurrentRuns` at once, durably. Lowering never kills
-a run (`occupied 4/2 · new starts held`); `0` admits nothing new; raising
-starts queued runs at once.
+Sets the hub-wide `maxConcurrentRuns` durably. Lowering never kills a run
+(`occupied 4/2 · new starts held`); `0` admits nothing new; raising starts
+queued runs at once.
 
 ## 8. Archive
 
@@ -259,7 +251,7 @@ graphloom hub archive <submission>
 
 Only a `succeeded`, `failed` or `canceled` submission whose run has drained.
 It leaves `hub list`'s queue; run state, worktree and branch stay; its key
-stays reserved; `hub list --archived` still finds it. `graphloom hub purge <submission>` (or
+stays reserved; `hub list --archived` finds it. `graphloom hub purge <submission>` (or
 `--archived` with list filters, `--before <iso|duration>`; `--dry-run` first)
 deletes its run directory, worktree and branch, keeping the entry marked
 purged.
@@ -321,12 +313,15 @@ with it is graphloom-watch's.
 
 For "how did the loops do" or "the last 10 hours", run `hub digest`
 (read-only), not `hub list`: per loop, runs started and ended
-(outcome labels verbatim), blocked, wall time, what needs the user, long and
-repeated blocks first. Default: since the last digest (first: 24h).
+(outcome labels verbatim), blocked, wall time, what needs the user (long and
+repeated blocks and possible defects first). Default: since the last digest (first: 24h).
 
 A `submission.long-blocked` event (past `longBlockedMinutes`, default 120)
 or a "blocked again on the same blocker" mark (`hub list`, `hub inspect`, the
-inbox) means a resume did not work: relay it, propose graphloom-triage.
+inbox) means a resume did not work: relay it, propose graphloom-triage. A
+`submission.possible-defect` event or `[possible defect]` mark (a stop naming no
+decision, or a repeat of an answered blocker) is a bug to triage first: never
+answer or resume it before graphloom-triage.
 
 One-shot loop reads, and actions on a yes (graphloom-loop explains a loop's
 selection and listens to it):

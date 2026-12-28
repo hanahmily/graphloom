@@ -93,7 +93,7 @@ describe("owning-runtime monitoring projection", () => {
     const legacy = await state(); legacy.status = "stopped"; legacy.stopReason = "Blocked on a user design ruling"; legacy.blocker = "the role grants are the maintainer's call";
     legacy.stopClass = { by: "supervisor", retryable: false, reason: "Blocked on a user design ruling" };
     expect(snapshotOf(legacy, observedAt).run.blocker).toBe(`the role grants are the maintainer's call Answer it as question stop: graphloom resume ${legacy.runId} --answer stop --text "<answer>"; or decline: graphloom resume ${legacy.runId} --decline stop --reason "<why>"`);
-    expect(managedObservation(legacy).continuation).toMatchObject({ kind: "operator", cause: "question" });
+    expect(managedObservation(legacy).continuation).toMatchObject({ kind: "operator", cause: "possible-defect" });
     const asked = await state(); asked.status = "stopped"; asked.stopReason = "needs maintainer decision"; asked.blocker = "grain. Answer: graphloom hub resume s --answer grain --text \"<answer>\"";
     asked.stopClass = { by: "supervisor", retryable: false, reason: "needs maintainer decision", question: { id: "grain", text: "q", askedAt: observedAt, resumeCommand: "graphloom hub resume s" } };
     expect(snapshotOf(asked, observedAt).run.blocker).toBe(asked.blocker);
@@ -412,6 +412,21 @@ describe("hub/frame composition", () => {
     const marked = formatHubList({ ...hub(item), blocks: { [item.id]: { since, occurrences: 2, repeated: true, longBlocked: true } } });
     expect(marked).toContain("[blocked for 3h 00m]  [blocked again on the same blocker (2nd time)]");
     expect(formatHubList({ ...hub(item), blocks: { [item.id]: { since, occurrences: 1 } } })).not.toContain("[blocked");
+  });
+
+  it("marks a possible defect in hub list and hub inspect, not a stop that names a decision or an authority need (core §8.1)", async () => {
+    const run = await state(); run.status = "stopped"; run.stopReason = "gave-up"; run.blocker = "the RED check cannot run";
+    run.stopClass = { by: "supervisor", retryable: false, reason: "gave-up" };
+    const item = submission(); item.state = "blocked"; item.generation = 1; item.observation = managedObservation(run); item.blocker = "the RED check cannot run";
+    expect(item.observation.continuation).toMatchObject({ cause: "possible-defect" });
+    expect(formatHubList(hub(item))).toContain("[possible defect]");
+    const report = await renderPanels(projectPanels(withHubSnapshot(snapshotOf(run, observedAt), item, hub(item), hubAt), { kinds: ["overview"] }), { format: "text", width: 200, noColor: true });
+    expect(report.output).toContain("possible defect: ");
+    // A declared need is a resource only the operator controls: no mark.
+    run.stopClass = { by: "supervisor", retryable: false, reason: "gave-up", needs: "authority" };
+    const needing = { ...item, observation: managedObservation(run) };
+    expect(needing.observation.continuation).toMatchObject({ cause: "authority" });
+    expect(formatHubList(hub(needing))).not.toContain("possible defect");
   });
 
   it("shows a launch whose run is final while its processes still exit as exiting, with when the run ended, everywhere at once", async () => {
