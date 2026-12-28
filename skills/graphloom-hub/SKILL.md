@@ -1,6 +1,6 @@
 ---
 name: graphloom-hub
-description: Drive GraphLoom runs through the run hub, the operator's systemd user service that queues submissions under a concurrency limit and continues them automatically. Checks the hub is reachable (never starts it), submits a checked task with graphloom hub submit (and rehearsals with --rehearsal), reports status with hub list and hub inspect panels, reads the events that need the user (hub inbox, one hub wait) and acknowledges them, summarizes a stretch of time with hub digest ("how did the loops do"), pauses, cancels, resumes (with --approve, --decline, --answer, --reconciled, --recheck, --update-plugin, --upgrade remedies the user chose), reads launch logs, sets the concurrency limit, archives and purges, searches past submissions with hub list filters, and runs one-shot loop commands (status, decisions, tick, release, unpark, enable, disable). Every control action only on the user's yes; never diagnoses, fixes or answers a run's questions. Use when the user wants to submit, check, stop, resume or find runs on the hub.
+description: Drive GraphLoom runs through the run hub, the operator's systemd user service that queues submissions under a concurrency limit and continues them automatically. Checks the hub is reachable (never starts it), submits a checked task with graphloom hub submit (and rehearsals with --rehearsal), reports status with hub list and hub inspect panels, reads the events that need the user (hub inbox, one hub wait) and acknowledges them, summarizes past hours with hub digest, pauses, cancels, resumes (with --approve, --decline, --answer, --reconciled, --recheck, --update-plugin, --upgrade remedies the user chose), reads launch logs, sets the concurrency limit, archives and purges, searches past submissions with hub list filters, and runs one-shot loop commands (status, decisions, tick, release, unpark, enable, disable). Every control action only on the user's yes; never diagnoses, fixes or answers a run's questions. Use when the user wants to submit, check, stop, resume or find runs on the hub.
 ---
 
 # Drive runs through the GraphLoom hub
@@ -75,19 +75,16 @@ base, `graphloom task new` for graphs that prepare their own task,
 `graphloom check task.yaml`, `graphloom doctor --task task.yaml`); confirm it
 with the user.
 
-**The hub does not take your shell's environment.** Command jobs, agent CLIs
-and logins, and the runner config's token variables (`github.tokenEnv`,
-`writeTokenEnv`, `pushTokenEnv`) come from the **hub service's environment** (its `PATH` is
-the default toolchain; a task's `toolchains:`, such as `go: from:go.mod`, overrides it per run). `graphloom hub doctor --task task.yaml` runs the doctor's
-checks inside the hub: exit 1 means one fails there even if `graphloom
-doctor` passes in your shell. `graphloom hub status` names the hub's `PATH`
-head, where `claude`/`codex` resolve, the token variables set, a `Warning:`
-per missing agent CLI. On a failure, quote it: the operator refreshes the
-service's environment (`graphloom hub service --capture-env`,
-`--token-env-file` for tokens, then a restart; never you), or the run starts
-directly with graphloom-run. A missing `CLAUDE_CONFIG_DIR`/`CODEX_HOME`
-fails agent jobs with `401 … OAuth access token is invalid`; name it, don't
-retry.
+**The hub does not take your shell's environment.** Agent CLIs, logins and
+the runner config's token variables come from the **hub service's
+environment** (a task's `toolchains:` overrides its `PATH` per run).
+`graphloom hub doctor --task task.yaml` runs the doctor inside the hub;
+`graphloom hub status` names its `PATH` head, agent CLIs and token variables.
+On a failure, quote it: the operator refreshes the service's environment
+(`graphloom hub service --capture-env`, `--token-env-file`, then a restart;
+never you), or the run starts with graphloom-run. A missing
+`CLAUDE_CONFIG_DIR`/`CODEX_HOME` fails agent jobs with `401 … OAuth access
+token is invalid`; name it, don't retry.
 
 **Submit** with a key that names the work, so a retry after an uncertain
 reply never makes a second run, and record the submission beside the task:
@@ -99,11 +96,10 @@ printf '%s\n' <submission-id> > .graphloom-watch/submission
 ```
 
 First the hub runs that doctor for the task (**preflight**): a failing check
-refuses the submission (exit 1, `preflight refused ...`, each check with its
-`fix:`), queuing nothing; quote it as above. `--no-preflight` only when the
-user asks. stdout is the submission as JSON (`id`, `runId`, `state`). After a lost reply, rerun with the
-same key: the same task returns the same submission; another task with it is
-refused. Without `--key` every submit is a new run. For an issue add
+refuses the submission (exit 1, `preflight refused ...`, with each `fix:`);
+quote it. `--no-preflight` only when the user asks. stdout is the submission
+as JSON. After a lost reply, rerun with the same key: the same task returns
+the same submission. Without `--key` every submit is a new run. For an issue add
 `--subject github:<owner>/<repo>#<n>`, as loops do: while another submission
 holds it the hub refuses, naming it; report that (`--force-subject` only on a
 yes). Inputs are captured at submission; later edits change nothing.
@@ -157,8 +153,7 @@ graph, stage and attempt, `Blocker`, `Next eligible`, slots);
 budgets, model calls, tokens, CPU/memory; `activity`: recent events; `job`,
 `output`: one job (`--job`, an operation id from `jobs`). In chat use
 `--format markdown`; `--format json` for `jq`. A truncated panel names the
-`--cursor <cursor>` that continues it. `hub list`'s line is usually enough;
-open panels on request.
+`--cursor <cursor>` that continues it. Open panels on request.
 
 `graphloom hub watch [<submission>]` is the user's live view and never exits:
 suggest it. One snapshot: `graphloom hub watch <submission> --once --plain`.
@@ -319,23 +314,17 @@ graphloom hub digest --loop <name> --since 10h
 
 `hub inbox` lists the unacknowledged attention events, oldest first (`--done`
 adds the `info` successes with nothing to deliver: skipped, no repository, a
-rehearsal); relay each with its `next`. It leaves out the events the hub
-resolved because their condition ended (a blocked run resumed, canceled or
-archived; a loop released or ticking cleanly; a disk hold cleared); `--resolved`
-lists them too, marked. Resolving is not acknowledging: `--ack <id>...`
+rehearsal); relay each with its `next`. Events the hub resolved (their
+condition ended) are left out; `--resolved` shows them. `--ack <id>...`
 (`--ack-all` for a scope) marks them seen for every session, changing no run;
 ack once the user has decided. `hub wait` blocks until an event in
 scope arrives (exit 0), or `nothing yet` at `--timeout` (exit 3); listening
 with it is graphloom-watch's.
 
-For "how did the loops do", "what happened overnight" or "a summary of the last
-10 hours", run `hub digest` (read-only) instead of building a summary from
-`hub list --json`: per loop and for runs started outside loops, how many
-started and ended (successes by the run's outcome label, quoted verbatim,
-failed, canceled), how many are blocked or in flight, the wall time, what
-still needs the user (with `next`) and how many events the hub resolved
-without them. Without `--since` it covers the time since the last digest on
-that scope (a first one: 24 hours); `--json` gives the hub's reply.
+For "how did the loops do" or "the last 10 hours", run `hub digest`
+(read-only), not `hub list`: per loop, runs started and ended
+(outcome labels verbatim), blocked, wall time, what needs the user. Default:
+since the last digest (first: 24h).
 
 One-shot loop reads, and actions on a yes (graphloom-loop explains a loop's
 selection and listens to it):
