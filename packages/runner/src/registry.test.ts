@@ -1014,6 +1014,22 @@ describe("executor pins and run-local copies", () => {
     expect((await run("acme.rl/ok")).retryAfterMs).toBeUndefined();
   });
 
+  it("passes the token usage an executor reports through, success or failure, and drops a malformed one", async () => {
+    const usage = { inputTokens: 10, outputTokens: 2, cacheReadTokens: 300, cacheWriteTokens: 4, costUsd: 0.01 };
+    const runner = createTrustedInProcessRunner({
+      executors: [
+        defineExecutor({ id: "acme.use/ok", effect: "read", execute: async () => ({ status: "ok" as const, summary: "fine", usage }) }),
+        defineExecutor({ id: "acme.use/fail", effect: "read", execute: async () => ({ status: "failed" as const, summary: "broke", usage: { ...usage, costUsd: undefined } }) }),
+        defineExecutor({ id: "acme.use/bad", effect: "read", execute: async () => ({ status: "ok" as const, summary: "fine", usage: { inputTokens: "10", outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 } }) }),
+      ],
+      fallback: createScriptedRunner({ jobs: [] }),
+    });
+    const run = (id: string) => runner.runJob({ ...echoJob(), executor: { id } }, ctx);
+    expect((await run("acme.use/ok")).usage).toEqual(usage);
+    expect((await run("acme.use/fail")).usage).toEqual({ inputTokens: 10, outputTokens: 2, cacheReadTokens: 300, cacheWriteTokens: 4 });
+    expect(await run("acme.use/bad")).not.toHaveProperty("usage");
+  });
+
   it("describes a module's executors in a child process without running them", async () => {
     expect(await describeExecutorModule({ entryModule: credentialFixture, workerModule })).toEqual([
       { id: "acme.cred/echo", version: "2", effect: "read" },

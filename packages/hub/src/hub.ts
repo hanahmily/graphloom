@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { HUB_OBSERVATION_BYTES, HUB_REHEARSAL_KEY_PREFIX, HUB_REHEARSAL_STOP_AT, STOP_OUTCOME, hubStopBlocker, isRunDelivery } from "@graphloom/sdk";
-import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubLaunchWatchdog, HubWatchdogConfig, HubContinuation, HubKeyLookup, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubStatus, HubSubjectHolder, HubSubmission, RunOutcome } from "@graphloom/sdk";
+import type { HubArchiveEntry, HubArchivedSubmission, HubCommand, HubConfig, HubLaunchWatchdog, HubWatchdogConfig, HubContinuation, HubKeyLookup, HubLaunchReport, HubObservation, HubRehearsal, HubResumeRemedy, HubRetryPolicy, HubRunCost, HubStatus, HubSubjectHolder, HubSubmission, RunOutcome } from "@graphloom/sdk";
 import { acquireHubLock } from "./lock.js";
 import { diskHoldReason, freeDiskBytes, launchDiskPaths, lowFreeDisk } from "./disk.js";
 import { formatBytes, latestLaunchMemoryRecord, launchMemoryEnd, launchMemoryRecord, validLaunchMemory, type HubLaunchMemory } from "./memory.js";
@@ -448,6 +448,8 @@ export class Hub {
         ...(described.stateDir !== undefined ? { stateDir: described.stateDir } : {}),
         ...(blocker ? { blocker } : {}),
         ...(submissionOutcome(s) !== undefined ? { outcome: submissionOutcome(s)! } : {}),
+        // What the run cost, kept from its last observation so a digest of an archived window still sums it.
+        ...(s.observation?.cost !== undefined ? { cost: s.observation.cost } : {}),
         ...(s.input.rehearsal !== undefined ? { rehearsal: s.input.rehearsal } : {}),
         ...(described.rehearsalVerdict !== undefined ? { rehearsalVerdict: described.rehearsalVerdict } : {}),
         ...(s.lastLaunchMemory !== undefined ? { lastLaunchMemory: s.lastLaunchMemory } : {}),
@@ -1105,6 +1107,13 @@ function validPluginBundle(value: unknown): value is { bundlePath: string; bundl
     && path.isAbsolute((value as { bundlePath: string }).bundlePath);
 }
 function validObservation(observation: HubObservation): boolean {
+  // The run's cost is reporting, never scheduling input: kept as its declared fields only, and a malformed one is dropped,
+  // not a reason to block the launch.
+  if (observation.cost !== undefined) {
+    const cost = projectRunCost(observation.cost);
+    if (cost === undefined) delete observation.cost;
+    else observation.cost = cost;
+  }
   if (observation.protocolVersion !== 1 || !Number.isSafeInteger(observation.stateRevision) || observation.stateRevision < 0 || !Number.isSafeInteger(observation.progressRevision) || observation.progressRevision < 0 || !Number.isFinite(Date.parse(observation.observedAt)) || typeof observation.status !== "string" || Buffer.byteLength(JSON.stringify(observation)) > HUB_OBSERVATION_BYTES) return false;
   if (observation.blocker !== undefined && typeof observation.blocker !== "string") return false;
   if (observation.approvals !== undefined && !validApprovals(observation.approvals)) return false;
@@ -1118,6 +1127,27 @@ function validObservation(observation: HubObservation): boolean {
   if (c.kind === "operator") return operatorCauses.has(c.cause) && Array.isArray(c.evidenceRefs) && c.evidenceRefs.every((e) => typeof e === "string");
   if (c.kind === "automatic" && c.cause === "initialization-failed" && (observation.status !== "initialization-failed" || observation.stateRevision !== 0 || observation.progressRevision !== 0)) return false;
   return c.kind === "automatic" && automaticCauses.has(c.cause) && typeof c.fingerprint === "string" && c.fingerprint.length > 0 && c.fingerprint.length <= 512 && c.stateRevision === observation.stateRevision && (!c.notBefore || Number.isFinite(Date.parse(c.notBefore)));
+}
+
+/**
+ * An observation's `cost` (docs/design-run-hub.md §8.3) as HubRunCost declares it, its declared fields only
+ * (finite, non-negative numbers or null); undefined for a malformed one.
+ */
+function projectRunCost(value: unknown): HubRunCost | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const c = value as Record<string, unknown>;
+  const count = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  const countOrNull = (v: unknown): v is number | null => v === null || count(v);
+  const t = c.tokens as Record<string, unknown> | null | undefined;
+  if (t !== null && (typeof t !== "object" || Array.isArray(t) || !count(t.input) || !count(t.output) || !count(t.cacheRead) || !count(t.cacheWrite) || !count(t.total))) return undefined;
+  if (typeof c.tokensComplete !== "boolean" || typeof c.costComplete !== "boolean") return undefined;
+  if (!countOrNull(c.costUsd) || !countOrNull(c.interventions) || !countOrNull(c.wallMs) || !countOrNull(c.runningMs)) return undefined;
+  if (c.since !== null && (typeof c.since !== "string" || c.since.length > 64)) return undefined;
+  return {
+    tokens: t === null ? null : { input: t.input as number, output: t.output as number, cacheRead: t.cacheRead as number, cacheWrite: t.cacheWrite as number, total: t.total as number },
+    tokensComplete: c.tokensComplete, costUsd: c.costUsd, costComplete: c.costComplete,
+    interventions: c.interventions, wallMs: c.wallMs, runningMs: c.runningMs, since: c.since as string | null,
+  };
 }
 
 /** The declared approvals an observation names: ids, inputs and texts as an SDK declaration has them. */

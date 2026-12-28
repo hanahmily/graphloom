@@ -150,7 +150,7 @@ graphloom hub inspect <submission> --panel output --job <operation-id>
 `<submission>` is the submission or run id. Default panel `overview` (status,
 graph, stage and attempt, `Blocker`, `Next eligible`, slots);
 `topology`: live path and declared graph; `stages`, `jobs`: progress; `usage`:
-budgets, model calls, tokens, CPU/memory; `activity`: recent events; `job`,
+budgets, model calls, run cost, CPU/memory; `activity`: recent events; `job`,
 `output`: one job (`--job`, an operation id from `jobs`). In chat use
 `--format markdown`; `--format json` for `jq`. A truncated panel names the
 `--cursor <cursor>` that continues it. Open panels on request.

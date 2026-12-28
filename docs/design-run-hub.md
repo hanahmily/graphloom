@@ -1766,7 +1766,7 @@ too), else to the group of submissions started outside loops. Per group:
 | `needsYou` | The open attention events (unacknowledged, unresolved), whenever raised, each with its `next` |
 | `resolvedWithoutYou` | Attention events the hub resolved in the window before the operator acknowledged them |
 | `otherEvents` | Every other retained event of the window, counted by type, not listed |
-| `cost` | Absent today: the seam for a per-run cost figure. `buildDigest` takes an optional reader (`HubDigestCostReader`: a run to its `{amount, unit}` or undefined) and, when one is wired, sums the ended runs' figures per unit and counts the runs without one (unknown is not zero, §8) |
+| `cost` | What the ended runs cost (§8.3), each run's `HubRunCost` as its observation or archive entry carries it (`HubDigestCostReader`, which the hub wires to the run's own): `tokens`, reported `costUsd` (with `runsWithCostUsd`) and `interventions`, each summed over the runs that know it, and `runs`: how many are `complete` (whole run, every execution reported usage), `partial` (whole run, some did not), `lowerBound` (the ledger began mid-run) or `unknown` (no figure; never counted as zero) |
 
 The reply also carries the totals `needsYou` and `resolvedWithoutYou`, the
 hub-wide events of the window (`hubEvents`: capacity changes) and, when retention
@@ -1783,6 +1783,59 @@ under `$XDG_STATE_HOME/graphloom/hub-digest/` (owner-only, replaced atomically, 
 `hub wait` keeps its cursor); a first digest on a scope covers the last 24 hours.
 `--since` (`10h`, `2d`, an ISO time) sets the start and the saved position still moves
 to the reply's `until`.
+
+### 8.3 The run's cost
+
+What a run truly cost comes from the controller's cost ledger
+([core design §10.1](design-typescript-core.md#101-what-a-run-cost)): the
+hub reads it, never computes it. Three views show it, and the digest sums
+it per loop (§8.2).
+
+**`hub list --json`.** Each observation the owning runtime returns carries
+`cost` (`HubRunCost`), which the hub keeps with the submission, so every entry
+of `hub list --json` has it at `submissions[].observation.cost`, flat numbers a
+digest sums; archiving a submission copies it into its archive index entry
+(`archived[].cost`), as it copies the outcome:
+
+```json
+{
+  "tokens": { "input": 6200, "output": 1000, "cacheRead": 49000, "cacheWrite": 2000, "total": 58200 },
+  "tokensComplete": false,
+  "costUsd": 0.42,
+  "costComplete": false,
+  "interventions": 2,
+  "wallMs": 3600000,
+  "runningMs": 1800000,
+  "since": "intake"
+}
+```
+
+`tokens` sums every agent job and supervisor turn that reported usage;
+`tokensComplete` says every one since intake did. `costUsd` is only what
+harnesses reported (`null` when none did, `0` for a run that made no model
+call), `costComplete` that every one did. `interventions` counts the
+operator's resumes and stops. `wallMs` runs from intake to the run's end (now
+while it runs), `runningMs` is the part the controller ran the graph (while it
+runs, as booked at its last save). `since`
+is `intake` when the figures cover the whole run, else when the run began
+keeping the ledger (each figure then a lower bound). `null` is unknown: a run
+that predates the ledger has `tokens`, `costUsd`, `interventions` and `since`
+`null`, never `0`. An entry without `cost` comes from an owning runtime that
+predates it. The hub drops a malformed `cost` rather than block the launch:
+it is reporting, not scheduling input.
+
+**The usage panel.** `hub inspect --panel usage` shows `All-job token usage`
+(agent jobs and supervisor turns together), `Agent job tokens`, `Supervisor
+tokens`, `Reported cost`, `Operator interventions`, `Wall time`, `Running` and
+`Not running (stopped, queued or down)`, each sourced with its coverage
+(`usage reported by 2 of 3 agent jobs and 1 of 1 supervisor turns (lower
+bound)`); a run that predates the ledger shows them `null` with the source
+`not recorded: the run predates the cost ledger`. The per-harness supervisor
+metrics stay.
+
+**`submission.succeeded`.** A success's event message ends with
+` · 1.2M tokens, 3 interventions` (`at least 1.2M` when not every execution
+reported usage), leaving out a figure that is unknown.
 
 ## 9. Transport and deployment
 

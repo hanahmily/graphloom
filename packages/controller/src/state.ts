@@ -21,6 +21,7 @@ import type { SupervisorEpisodeRecord } from "@graphloom/supervisor";
 import type { IntakePin } from "./intake.js";
 import { sweepEvidence } from "./evidence.js";
 import { bookBudgetUsage, rebaseBudgetUsage, type BudgetUsage } from "./budget-usage.js";
+import { bookRunClock, type RunCostLedger } from "./run-cost.js";
 import { withDirectoryLock } from "./lock.js";
 
 export type RunStatus = "running" | "succeeded" | "stopped" | "failed";
@@ -707,6 +708,12 @@ export interface DurableRunState {
    * before it existed; loading one estimates it.
    */
   budgetUsage?: BudgetUsage;
+  /**
+   * What the run cost (run-cost.ts; docs §10.1): tokens and reported cost per
+   * agent job and supervisor turn, operator interventions, and when it last
+   * stopped. Absent in runs saved before it existed: their cost is unknown.
+   */
+  runCost?: RunCostLedger;
   intake: IntakePin;
   /**
    * The run's base after a graph's `refresh_base` moved it (docs/design-typescript-core.md §21): the commit the
@@ -988,7 +995,7 @@ export function citedEvidence(state: DurableRunState, refs: readonly string[] | 
 export async function saveRunState(input: DurableRunState): Promise<void> {
   // Any evidence record not yet externalized is, and its blobs are on disk, before state.json references them.
   sweepEvidence(input.stateDir, input.evidence);
-  const state = bookBudgetUsage(input);
+  const state = bookRunClock(bookBudgetUsage(input));
   await withDirectoryLock(state.stateDir, "state.lock", async () => {
     await mkdir(state.stateDir, { recursive: true });
     const target = path.join(state.stateDir, "state.json");

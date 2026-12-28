@@ -2,11 +2,15 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { boundRejections, fitEpisodeRecord, MAX_EPISODE_RECORDS, type EpisodeOutcome, type SupervisorEpisodeRecord } from "@graphloom/supervisor";
+import { bookSupervisorTurn } from "./run-cost.js";
 import type { DurableRunState } from "./state.js";
 
-/** Append an episode record, keeping the newest MAX_EPISODE_RECORDS. */
+/**
+ * Append an episode record, keeping the newest MAX_EPISODE_RECORDS; the turn
+ * and its usage are booked in the run's cost ledger, which outlives the bound.
+ */
 export function appendEpisode(state: DurableRunState, record: SupervisorEpisodeRecord): DurableRunState {
-  return { ...state, supervisorEpisodes: [...(state.supervisorEpisodes ?? []), record].slice(-MAX_EPISODE_RECORDS) };
+  return bookSupervisorTurn({ ...state, supervisorEpisodes: [...(state.supervisorEpisodes ?? []), record].slice(-MAX_EPISODE_RECORDS) }, record.usage);
 }
 
 /**

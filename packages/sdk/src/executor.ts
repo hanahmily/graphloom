@@ -79,6 +79,36 @@ export interface ModelCallRefusal {
   detail?: string;
 }
 
+/**
+ * The provider token usage a job reported, as totals over all its model
+ * requests. An executor's result may carry it as `usage`; the controller
+ * books it in the run's cost ledger (docs/design-typescript-core.md §10.1).
+ * `costUsd` only when the harness itself reported a cost: never an estimate.
+ */
+export interface ExecutorTokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  costUsd?: number;
+}
+
+/** `value` as an ExecutorTokenUsage: four finite, non-negative token counts and an optional cost; undefined for anything else. */
+export function tokenUsageOf(value: unknown): ExecutorTokenUsage | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const v = value as Record<string, unknown>;
+  const count = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0;
+  if (!count(v.inputTokens) || !count(v.outputTokens) || !count(v.cacheReadTokens) || !count(v.cacheWriteTokens)) return undefined;
+  if (v.costUsd !== undefined && !count(v.costUsd)) return undefined;
+  return {
+    inputTokens: v.inputTokens,
+    outputTokens: v.outputTokens,
+    cacheReadTokens: v.cacheReadTokens,
+    cacheWriteTokens: v.cacheWriteTokens,
+    ...(v.costUsd !== undefined ? { costUsd: v.costUsd } : {}),
+  };
+}
+
 /** Shared run budget for model requests made inside an executor. */
 export interface ExecutorUsage {
   /** Reserve one provider request; false when the run budget is exhausted, the job is fenced, or the reservation failed. */

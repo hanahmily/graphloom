@@ -13,10 +13,11 @@ import os from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { submissionOutcome } from "@graphloom/hub";
-import type { HubArchiveEntry, HubSchedulingState, HubSubmission } from "@graphloom/sdk";
+import type { HubArchiveEntry, HubRunCost, HubSchedulingState, HubSubmission } from "@graphloom/sdk";
 import { hubRequest } from "./hub-client.js";
 import { inScope, isOpen, loopOfKey, type HubEvent, type HubEventScope } from "./hub-events.js";
 import { cursorFile, formatEvent } from "./hub-wait.js";
+import { compactTokens } from "./stats.js";
 
 /** The window of a first digest on a scope, and of a request that names no `since`. */
 export const HUB_DIGEST_DEFAULT_MS = 24 * 3_600_000;
@@ -35,16 +36,35 @@ export interface HubDigestRun {
   settledAt?: string;
   archived: boolean;
   rehearsal: boolean;
+  /** What the run cost, as its last observation (or its archive entry) carried it; absent when it carried none. */
+  cost?: HubRunCost;
 }
 
 /**
- * The seam for a per-run cost figure (docs/design-run-hub.md §8): a reader that answers a run's cost when a per-run accounting
- * records one, else undefined (unknown, never zero). The hub wires none yet; with none, a group carries no `cost`.
+ * A run's cost (docs/design-run-hub.md §8.3), else undefined (unknown, never zero). The hub reads the run's own
+ * (`digestRunCost`); with no reader, a group carries no `cost`.
  */
-export interface HubDigestRunCost { amount: number; unit: string }
-export type HubDigestCostReader = (run: HubDigestRun) => HubDigestRunCost | undefined;
-/** The summed cost of a group's ended runs, per unit, and how many of them had no figure. */
-export interface HubDigestCost { byUnit: Record<string, number>; runsWithCost: number; runsWithout: number }
+export type HubDigestCostReader = (run: HubDigestRun) => HubRunCost | undefined;
+/** The cost a run carries: its observation's, or its archive entry's copy. */
+export const digestRunCost: HubDigestCostReader = (run) => run.cost;
+/**
+ * The summed cost of a group's ended runs. Tokens, reported dollars and interventions are summed separately, each over the
+ * runs that know it; `runs` says how far the sums can be trusted.
+ */
+export interface HubDigestCost {
+  /** Tokens (all four kinds) summed over the runs that know theirs. */
+  tokens: number;
+  /** Dollars the harnesses reported, summed over the runs that reported any (`runsWithCostUsd`); never an estimate. */
+  costUsd: number;
+  runsWithCostUsd: number;
+  /** Operator interventions summed over the runs that recorded them. */
+  interventions: number;
+  /**
+   * `complete`: the run's ledger covers it whole and every execution reported usage. `partial`: covers it whole, but some
+   * executions reported no usage. `lowerBound`: the ledger began mid-run. `unknown`: no figure (a run older than the ledger).
+   */
+  runs: { complete: number; partial: number; lowerBound: number; unknown: number };
+}
 
 export interface HubDigestSucceeded {
   total: number;
@@ -116,6 +136,7 @@ export function digestRuns(submissions: readonly HubSubmission[], archived: read
       id: item.id, runId: item.runId, ...(loop !== undefined ? { loop } : {}), ...(item.subject !== undefined ? { subject: item.subject } : {}),
       state: item.state, ...(outcome !== undefined ? { outcome } : {}), acceptedAt: item.acceptedAt,
       ...(FINAL.has(item.state) || item.state === "blocked" ? { settledAt: item.updatedAt } : {}), archived: false, rehearsal: item.input.rehearsal !== undefined,
+      ...(item.observation?.cost !== undefined ? { cost: item.observation.cost } : {}),
     };
   });
   const liveIds = new Set(submissions.map((item) => item.id));
@@ -125,6 +146,7 @@ export function digestRuns(submissions: readonly HubSubmission[], archived: read
     return {
       id: entry.id, runId: entry.runId, ...(loop !== undefined ? { loop } : {}), state: entry.state, ...(outcome !== undefined ? { outcome } : {}),
       acceptedAt: entry.acceptedAt, settledAt: entry.settledAt, archived: true, rehearsal: entry.rehearsal !== undefined,
+      ...(entry.cost !== undefined ? { cost: entry.cost } : {}),
     };
   });
   return [...live, ...gone];
@@ -188,10 +210,17 @@ export function buildDigest(input: HubDigestInput): HubDigestReply {
     else group.ended.canceled++;
     group.wallTimeMs += Math.max(0, Date.parse(run.settledAt!) - Date.parse(run.acceptedAt));
     if (input.cost !== undefined) {
-      const cost = group.cost ??= { byUnit: tally(), runsWithCost: 0, runsWithout: 0 };
+      const cost = group.cost ??= { tokens: 0, costUsd: 0, runsWithCostUsd: 0, interventions: 0, runs: { complete: 0, partial: 0, lowerBound: 0, unknown: 0 } };
       const figure = input.cost(run);
-      if (figure === undefined) cost.runsWithout++;
-      else { bump(cost.byUnit, figure.unit, figure.amount); cost.runsWithCost++; }
+      if (figure?.tokens == null) cost.runs.unknown++;
+      else {
+        cost.tokens += figure.tokens.total;
+        if (figure.since !== "intake") cost.runs.lowerBound++;
+        else if (figure.tokensComplete) cost.runs.complete++;
+        else cost.runs.partial++;
+      }
+      if (figure?.costUsd != null && figure.costUsd > 0) { cost.costUsd += figure.costUsd; cost.runsWithCostUsd++; }
+      if (figure?.interventions != null) cost.interventions += figure.interventions;
     }
   }
   const hubEvents = tally();
@@ -219,6 +248,13 @@ export function buildDigest(input: HubDigestInput): HubDigestReply {
     hubEvents,
     ...(complete !== undefined && Date.parse(complete) > from ? { eventsCompleteFrom: complete } : {}),
   };
+}
+
+/** A group's cost line: `cost: 1.2M tokens, $3.40 reported by 2 runs, 5 interventions; runs: 3 complete, 1 partial, 2 unknown`. */
+export function formatDigestCost(cost: HubDigestCost): string {
+  const runs = [`${cost.runs.complete} complete`, cost.runs.partial > 0 ? `${cost.runs.partial} partial` : "", cost.runs.lowerBound > 0 ? `${cost.runs.lowerBound} lower bound` : "", cost.runs.unknown > 0 ? `${cost.runs.unknown} unknown` : ""].filter(Boolean).join(", ");
+  const known = cost.runs.complete + cost.runs.partial + cost.runs.lowerBound;
+  return `cost: ${known > 0 ? `${compactTokens(cost.tokens)} tokens` : "tokens unknown"}${cost.runsWithCostUsd > 0 ? `, $${cost.costUsd.toFixed(2)} reported by ${cost.runsWithCostUsd} run(s)` : ""}, ${cost.interventions} interventions; runs: ${runs}`;
 }
 
 /** `2d 3h`, `7h 12m`, `45m`, `30s`. */
@@ -254,7 +290,7 @@ export function formatDigest(reply: HubDigestReply, note?: string): string {
     lines.push("", `${group.loop !== undefined ? `loop ${group.loop}` : "outside loops"}: ${group.started} started; ${ended.total} ended${how ? `: ${how}` : ""}${ended.total > 0 ? `; ${formatDuration(group.wallTimeMs)} wall time` : ""}`);
     const now = [group.blocked > 0 ? `${group.blocked} blocked in the window` : "", group.inFlight > 0 ? `${group.inFlight} in flight now` : "", group.rehearsals.started + group.rehearsals.ended > 0 ? `rehearsals: ${group.rehearsals.started} started, ${group.rehearsals.ended} ended` : ""].filter(Boolean);
     if (now.length > 0) lines.push(`  ${now.join(" · ")}`);
-    if (group.cost !== undefined) lines.push(`  cost: ${Object.keys(group.cost.byUnit).length > 0 ? counts(group.cost.byUnit) : "none recorded"}${group.cost.runsWithout > 0 ? ` (${group.cost.runsWithout} run(s) without a figure)` : ""}`);
+    if (group.cost !== undefined) lines.push(`  ${formatDigestCost(group.cost)}`);
     if (group.needsYou.length > 0) {
       lines.push(`  needs you (${group.needsYou.length}):`);
       for (const event of group.needsYou) lines.push(...formatEvent(event).split("\n").map((line) => `    ${line}`));

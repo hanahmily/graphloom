@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { createScriptedGraph, dispatch, observe, stop, validate, type EvidenceRecord, type GraphDefinition, type JobSpec, type Validator } from "@graphloom/sdk";
+import { createScriptedGraph, dispatch, observe, stop, validate, type EvidenceRecord, type GraphDefinition, type ExecutorTokenUsage, type JobSpec, type Validator } from "@graphloom/sdk";
 import { createScriptedRunner, type JobContext } from "@graphloom/runner";
 import { createController, loadRunState, type DurableRunState } from "@graphloom/controller";
 import { formatRunStats, loadRunStats, runStats } from "../src/stats.js";
@@ -206,6 +206,66 @@ describe("graphloom stats on recorded runs (#150)", () => {
     expect(stats.agentInvocations).toEqual({ stages: 2, stagesExactness: "exact", outsideStages: 0, total: 2, exactness: "exact" });
     expect(stats.supervisor).toMatchObject({ episodes: 0 });
   }, 60_000);
+});
+
+describe("graphloom stats: what a run truly cost (docs/design-typescript-core.md §10.1)", () => {
+  it("sums every agent job's reported usage across harnesses, says how many reported, and reports cost only where a harness did", async () => {
+    const env = await makeCliEnv(cleanups);
+    await writeFile(path.join(env.dir, "task.yaml"), `graph: hello\nrepo: ./test-repo\nrequest: "Write the greeting."\n`);
+    // Write runs on Claude Code (tokens and a cost), review on Codex (tokens, no cost), a second review on Pi (nothing reported).
+    const claudeUsage = { inputTokens: 1_200, outputTokens: 300, cacheReadTokens: 40_000, cacheWriteTokens: 2_000, costUsd: 0.42 };
+    const codexUsage = { inputTokens: 5_000, outputTokens: 700, cacheReadTokens: 9_000, cacheWriteTokens: 0 };
+    const withUsage = (usage: ExecutorTokenUsage | undefined) => async (job: JobSpec, ctx: JobContext) => ({ ...(await agent(job, ctx)), ...(usage !== undefined ? { usage } : {}) });
+    const report = await createController().run({
+      taskPath: path.join(env.dir, "task.yaml"),
+      plugin: createScriptedGraph({ definition: helloDefinition, advances: [...completes.slice(0, 4), completes[3]!, ...completes.slice(4)] }),
+      validators,
+      runner: createScriptedRunner({ jobs: [withUsage(claudeUsage), withUsage(codexUsage), withUsage(undefined)] }),
+      stateRoot: env.stateRoot,
+      runId: "cost-stats",
+    });
+    expect(report.status, `${report.stopReason}: ${report.blocker}`).toBe("succeeded");
+    const stats = await loadRunStats(report.stateDir);
+    expect(stats.cost).toMatchObject({
+      source: "ledger",
+      since: "intake",
+      tokens: {
+        total: { inputTokens: 6_200, outputTokens: 1_000, cacheReadTokens: 49_000, cacheWriteTokens: 2_000, total: 58_200 },
+        jobs: { total: 58_200 },
+        supervisor: { total: 0 },
+        exactness: "lower bound",
+      },
+      coverage: { jobs: { ran: 3, reported: 2 }, supervisorTurns: { ran: 0, reported: 0 } },
+      cost: { costUsd: 0.42, reported: 1, of: 3 },
+      interventions: { count: 0, byKind: {}, resumes: 0, exactness: "exact" },
+      outcome: { status: "succeeded", stopReason: "complete" },
+      wall: { exactness: "exact" },
+    });
+    expect(stats.cost.wall.totalMs).toBeGreaterThanOrEqual(stats.cost.wall.runningMs!);
+    const text = formatRunStats(stats);
+    expect(text).toContain("  tokens: 58,200 (6,200 in, 1,000 out, 49,000 cache read, 2,000 cache write) (lower bound)");
+    expect(text).toContain("  usage reported by 2 of 3 agent jobs and 0 of 0 supervisor turns");
+    expect(text).toContain("  reported cost: $0.42, cost reported for 1 of 3 (1 of 3 jobs, 0 of 0 supervisor turns); not an estimate");
+    expect(text).toContain("  operator interventions: 0 (exact); 0 resumes recorded, automatic ones included");
+    expect(text).toMatch(/^ {2}wall time: .* \(exact\): .* running, .* waiting on a clock, .* not running/m);
+
+    // The same through the CLI, as JSON.
+    const json = JSON.parse((await execFileAsync(process.execPath, [cli, "stats", report.stateDir, "--json"])).stdout) as { cost: { tokens: { total: { total: number } }; coverage: unknown } };
+    expect(json.cost.tokens.total.total).toBe(58_200);
+    expect(json.cost.coverage).toEqual({ jobs: { ran: 3, reported: 2 }, supervisorTurns: { ran: 0, reported: 0 } });
+  }, 60_000);
+
+  it("reports an old run's tokens and interventions as unknown, never as zero", async () => {
+    const stats = await loadRunStats(path.join(fixtures, "395ec998-6e4"));
+    expect(stats.cost).toMatchObject({ source: "none", tokens: { exactness: "unknown" }, interventions: { resumes: 1, exactness: "unknown" }, outcome: { status: "succeeded" } });
+    expect(stats.cost.tokens.total).toBeUndefined();
+    expect(stats.cost.interventions.count).toBeUndefined();
+    expect(stats.cost.wall).toMatchObject({ totalMs: Date.parse("2026-10-18T11:43:22.301Z") - Date.parse("2026-10-18T04:34:24.311Z"), exactness: "estimate" });
+    const text = formatRunStats(stats);
+    expect(text).toContain("  tokens: unknown (the run predates the cost ledger)");
+    expect(text).toContain("  operator interventions: unknown (the run predates the cost ledger); 1 resumes recorded, automatic ones included");
+    expect(text).not.toMatch(/tokens: 0/);
+  });
 });
 
 describe("graphloom stats and inspect on a resumed run (#166)", () => {

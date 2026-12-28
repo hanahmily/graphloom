@@ -2,10 +2,11 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import path from "node:path";
-import type { ApprovalDeclaration, HubStatus, HubSubmission } from "@graphloom/sdk";
+import type { ApprovalDeclaration, HubRunCost, HubStatus, HubSubmission } from "@graphloom/sdk";
 import { HUB_REHEARSAL_KEY_PREFIX, approvalCommands, stableHash } from "@graphloom/sdk";
 import { submissionOutcome } from "@graphloom/hub";
 import { boundedText, writePrivateJsonOrText } from "./hub-input.js";
+import { compactTokens } from "./stats.js";
 
 /** How much an event asks of the operator (docs/design-run-hub.md §8.1): `attention` waits in the inbox until acknowledged. */
 export type HubEventSeverity = "attention" | "info";
@@ -153,6 +154,18 @@ export function blockerCommands(blocker: string, submissionId: string): string[]
 /** Most characters of one next command: enough for an approval's approve with its 8 inputs and their patterns, whole. */
 const MAX_NEXT_CHARS = 2_000;
 function clip(text: string, max: number): string { return text.length > max ? `${text.slice(0, max - 1)}…` : text; }
+
+/**
+ * A success's message within 1,500 characters, ending with what the run cost when the run reported it
+ * (`observation.cost`, docs/design-run-hub.md §8.3): ` · 1.2M tokens, 3 interventions`. Unknown figures are left out.
+ */
+export function withCost(message: string, cost: HubRunCost | undefined): string {
+  const parts: string[] = [];
+  if (cost?.tokens != null) parts.push(`${cost.tokensComplete ? "" : "at least "}${compactTokens(cost.tokens.total)} tokens`);
+  if (cost?.interventions != null) parts.push(`${cost.interventions} ${cost.interventions === 1 ? "intervention" : "interventions"}`);
+  const suffix = parts.length > 0 ? ` · ${parts.join(", ")}` : "";
+  return `${clip(message, 1500 - suffix.length)}${suffix}`;
+}
 /** `text` within `max` characters, cut at a line boundary (a command on its own line is whole or absent), saying where the rest is. */
 function clipAtLine(text: string, max: number, submissionId: string): string {
   if (text.length <= max) return text;
@@ -199,25 +212,25 @@ function submissionEvent(item: HubSubmission, previous: Seen | undefined, curren
   if (item.state === "succeeded") {
     // A success its graph says leaves nothing to deliver (`StopSpec.nothingToDeliver`), and issue-fix's `skipped` of old.
     if (outcome?.label === "skipped" || outcome?.nothingToDeliver === true) {
-      return { ...base, type: "submission.succeeded", severity: "info", outcome: outcome.label, message: clip(`${line} (${outcome.label}): ${outcome.summary}${outcome.label === "skipped" ? "" : "; nothing to deliver"}`, 1500), next: [inspect, `graphloom hub archive ${item.id}`] };
+      return { ...base, type: "submission.succeeded", severity: "info", outcome: outcome.label, message: withCost(`${line} (${outcome.label}): ${outcome.summary}${outcome.label === "skipped" ? "" : "; nothing to deliver"}`, item.observation?.cost), next: [inspect, `graphloom hub archive ${item.id}`] };
     }
     const repository = item.input.rehearsal === undefined && hints.repository?.(item) !== false;
     const branch = `graphloom/${item.runId}`;
     // Nothing to deliver (a graph with no repository, a rehearsal): news, not a call for the operator.
     if (!repository) {
       return { ...base, type: "submission.succeeded", severity: "info", ...(outcome !== undefined ? { outcome: outcome.label } : {}),
-        message: clip(`${line}${outcome !== undefined ? ` (${outcome.label}): ${outcome.summary}` : ""}; nothing to deliver`, 1500), next: [inspect, `graphloom hub archive ${item.id}`] };
+        message: withCost(`${line}${outcome !== undefined ? ` (${outcome.label}): ${outcome.summary}` : ""}; nothing to deliver`, item.observation?.cost), next: [inspect, `graphloom hub archive ${item.id}`] };
     }
     // What the run reported as delivered (`StopSpec.delivery`) is named as is; the run's own worktree branch only when it reported none.
     const delivery = outcome?.delivery;
     if (delivery !== undefined) {
       const repo = shellQuote(item.input.repoPath);
       return { ...base, type: "submission.succeeded", severity: "attention", outcome: outcome!.label,
-        message: clip(`${line} (${outcome!.label}): ${outcome!.summary}; delivered branch ${delivery.branch} at ${delivery.commit} of ${item.input.repoPath}${delivery.bodyArtifact !== undefined ? `; report: ${delivery.bodyArtifact}` : ""}`, 1500),
+        message: withCost(`${line} (${outcome!.label}): ${outcome!.summary}; delivered branch ${delivery.branch} at ${delivery.commit} of ${item.input.repoPath}${delivery.bodyArtifact !== undefined ? `; report: ${delivery.bodyArtifact}` : ""}`, item.observation?.cost),
         next: [`graphloom inspect ${item.runId}`, `git -C ${repo} log --oneline ${item.observation?.runBase ?? item.input.baseCommit}..${shellQuote(delivery.branch)}`, `git -C ${repo} show --stat ${shellQuote(delivery.commit)}`, `graphloom hub archive ${item.id}`] };
     }
     return { ...base, type: "submission.succeeded", severity: "attention", ...(outcome !== undefined ? { outcome: outcome.label } : {}),
-      message: clip(`${line}${outcome !== undefined ? ` (${outcome.label}): ${outcome.summary}` : ""}; deliver branch ${branch} of ${item.input.repoPath}`, 1500),
+      message: withCost(`${line}${outcome !== undefined ? ` (${outcome.label}): ${outcome.summary}` : ""}; deliver branch ${branch} of ${item.input.repoPath}`, item.observation?.cost),
       next: [`graphloom inspect ${item.runId}`, `git -C ${shellQuote(item.input.repoPath)} log --oneline ${item.observation?.runBase ?? item.input.baseCommit}..${branch}`, `graphloom hub archive ${item.id}`] };
   }
   if (item.state === "failed" || item.state === "canceled") {

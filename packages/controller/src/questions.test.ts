@@ -208,6 +208,8 @@ describe("a supervisor stop that asks the operator a question (§19)", () => {
     });
     expect(done.status, `${done.stopReason}: ${done.blocker}`).toBe("succeeded");
     expect(second.jobs.map((j) => j.stageId)).toEqual(["review"]);
+    // One intervention, the answer; both supervisor turns and both agent jobs are in the cost ledger.
+    expect((await loadRunState(report.stateDir)).runCost).toMatchObject({ interventions: { count: 1, byKind: { answer: 1 } }, jobs: { count: 2 }, supervisor: { count: 2 } });
 
     // The supervisor's episode started with the question and the answer.
     expect(seen).toHaveLength(1);
@@ -283,6 +285,11 @@ describe("a supervisor stop that asks the operator a question (§19)", () => {
     await expect(controller.resume({ runRef: report.stateDir, plugin: idle.plugin, validators, runner: countingRunner().runner, answer: { questionId: "grain", decision: "answer", text: "per row" } })).rejects.toThrow(/waits for no answer/);
     expect((await controller.resume({ runRef: report.stateDir, plugin: idle.plugin, validators, runner: countingRunner().runner })).status).toBe("stopped");
     expect(idle.views).toEqual([]);
+    // The run's cost ledger (docs §10.1): the write job and the supervisor's turn ran, neither reported usage
+    // (scripted), and the operator stepped in twice: the decline, then a plain resume the final stop held.
+    const ledger = (await loadRunState(report.stateDir)).runCost!;
+    expect(ledger).toMatchObject({ since: "intake", jobs: { count: 1, withUsage: 0 }, supervisor: { count: 1, withUsage: 0 }, interventions: { count: 2, byKind: { decline: 1, resume: 1 } } });
+    expect(ledger.stoppedAt).toEqual(expect.any(String));
   }, 60_000);
 
   it("answers a final supervisor stop that asked no question (an older run's) as question stop", async () => {

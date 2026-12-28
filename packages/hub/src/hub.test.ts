@@ -1585,6 +1585,34 @@ describe("the subject lock (docs/design-run-hub.md §3.4)", () => {
     await hub.tick();
     expect(hub.inspect(s.id)).toMatchObject({ state: "succeeded", observation: { outcome: { nothingToDeliver: true }, runBase: "b".repeat(40) } });
   });
+
+  it("carries the run's cost in the submission's list entry, and drops a malformed one without blocking the launch (§8.3)", async () => {
+    const { hub, driver } = await fixture(2);
+    const ok = await hub.submit(subjected("kc", "sc")) as HubSubmission;
+    const bad = await hub.submit(subjected("kx", "sx")) as HubSubmission;
+    await hub.tick();
+    const cost = { tokens: { input: 6200, output: 1000, cacheRead: 49000, cacheWrite: 2000, total: 58200 }, tokensComplete: false, costUsd: 0.42, costComplete: false, interventions: 2, wallMs: 3_600_000, runningMs: 1_800_000, since: "intake" };
+    driver.executions.set(hub.inspect(ok.id).launch!.id, { execution: "drained", ownerGone: true, externalStopped: true, observation: { ...observation({ kind: "complete" }), cost } });
+    driver.executions.set(hub.inspect(bad.id).launch!.id, { execution: "drained", ownerGone: true, externalStopped: true, observation: { ...observation({ kind: "complete" }), cost: { ...cost, tokens: { total: -1 } } as never } });
+    await hub.tick();
+    const entry = (id: string) => hub.list().submissions.find((item) => item.id === id)!;
+    expect(entry(ok.id)).toMatchObject({ state: "succeeded", observation: { cost } });
+    expect(entry(bad.id).state).toBe("succeeded");
+    expect(entry(bad.id).observation).not.toHaveProperty("cost");
+    // Archived, the entry keeps it: a digest of an archived window still sums it.
+    await hub.archive(ok.id);
+    await hub.archive(bad.id);
+    expect(hub.archived().find((e) => e.id === ok.id)).toMatchObject({ cost });
+    expect(hub.archived().find((e) => e.id === bad.id)).not.toHaveProperty("cost");
+
+    // Fields it does not declare are not kept, so an oversized extra can neither block the launch nor grow the record.
+    const extra = await hub.submit(subjected("ke", "se")) as HubSubmission;
+    await hub.tick();
+    driver.executions.set(hub.inspect(extra.id).launch!.id, { execution: "drained", ownerGone: true, externalStopped: true, observation: { ...observation({ kind: "complete" }), cost: { ...cost, tokens: { ...cost.tokens, note: "y" }, debug: "x".repeat(8192) } as never } });
+    await hub.tick();
+    expect(hub.inspect(extra.id)).toMatchObject({ state: "succeeded" });
+    expect(hub.inspect(extra.id).observation!.cost).toEqual(cost);
+  });
 });
 
 describe("launch gate on free disk (docs/design-run-hub.md §6.4)", () => {

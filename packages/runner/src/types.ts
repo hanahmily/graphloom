@@ -107,6 +107,12 @@ export interface JobResult {
   /** The job's agent session, which a later job may continue. */
   sessionRef?: string;
   /**
+   * Token usage the executor reported for the job (its harness's totals over
+   * every model request, `costUsd` only when the harness reported one); the
+   * controller books it in the run's cost ledger. Absent: not reported.
+   */
+  usage?: import("@graphloom/sdk").ExecutorTokenUsage;
+  /**
    * Coarse reason category a recovery trigger can read instead of parsing
    * `summary`. "contract_violation": the job failed after its agent could
    * not produce a result satisfying its declared contract within the

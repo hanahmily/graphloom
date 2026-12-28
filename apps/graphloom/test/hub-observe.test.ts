@@ -192,6 +192,45 @@ describe("owning-runtime monitoring projection", () => {
     expect(snapshot.sources).toContainEqual(expect.objectContaining({ id: "live-output", status: "unavailable", observedAt: null }));
   });
 
+  it("shows every job's and the supervisor's tokens with their coverage, reported cost, interventions and wall time, and carries them in the observation (docs §10.1)", async () => {
+    const run = await state();
+    const tally = (count: number, withUsage: number, withCost: number, tokens: [number, number, number, number], costUsd: number) =>
+      ({ count, withUsage, withCost, inputTokens: tokens[0], outputTokens: tokens[1], cacheReadTokens: tokens[2], cacheWriteTokens: tokens[3], costUsd });
+    run.runCost = {
+      since: "intake",
+      jobs: tally(3, 2, 1, [6_200, 1_000, 49_000, 2_000], 0.42),
+      supervisor: tally(1, 1, 0, [800, 100, 0, 0], 0),
+      interventions: { count: 2, byKind: { answer: 1, resume: 1 } },
+      stoppedAt: "2026-10-18T11:43:22.301Z",
+    };
+    run.budgetUsage = { ...run.budgetUsage!, since: "intake" };
+    const metrics = snapshotOf(run, observedAt).usage!.metrics;
+    const metric = (id: string) => metrics.find((m) => m.id === id);
+    expect(metric("tokens")).toMatchObject({ label: "All-job token usage", value: 59_100, unit: "tokens", exactness: "settled", source: "run cost ledger: usage reported by 2 of 3 agent jobs and 1 of 1 supervisor turns (lower bound)" });
+    expect(metric("tokens:jobs")).toMatchObject({ value: 58_200 });
+    expect(metric("tokens:supervisor")).toMatchObject({ value: 900 });
+    expect(metric("cost-usd")).toMatchObject({ value: 0.42, unit: "USD", exactness: "reported", source: "reported by the harnesses for 1 of 4 agent jobs and supervisor turns; never estimated" });
+    expect(metric("interventions")).toMatchObject({ value: 2, unit: "count" });
+    const wallMs = Date.parse("2026-10-18T11:43:22.301Z") - Date.parse("2026-10-18T04:34:24.311Z");
+    expect(metric("wall-ms")).toMatchObject({ value: wallMs, unit: "ms", exactness: "settled" });
+    expect(metric("running-ms")!.value! + metric("not-running-ms")!.value!).toBeLessThanOrEqual(wallMs);
+    const panel = (await renderPanels(projectPanels(snapshotOf(run, observedAt), { kinds: ["usage"] }), { format: "text", width: 240, noColor: true })).output;
+    expect(panel).toContain("All-job token usage: 59100 tokens; settled; source run cost ledger: usage reported by 2 of 3 agent jobs and 1 of 1 supervisor turns (lower bound)");
+    // The observation the hub keeps (and `hub list --json` shows) carries the same figures, flat.
+    expect(managedObservation(run).cost).toEqual({
+      tokens: { input: 7_000, output: 1_100, cacheRead: 49_000, cacheWrite: 2_000, total: 59_100 }, tokensComplete: false,
+      costUsd: 0.42, costComplete: false, interventions: 2, wallMs, runningMs: expect.any(Number), since: "intake",
+    });
+
+    // A run that predates the ledger: unknown, not zero, in the panel and the observation alike.
+    const old = await state();
+    const legacy = snapshotOf(old, observedAt).usage!.metrics;
+    for (const id of ["tokens", "tokens:jobs", "tokens:supervisor", "cost-usd", "interventions"]) {
+      expect(legacy.find((m) => m.id === id), id).toMatchObject({ value: null, source: "not recorded: the run predates the cost ledger" });
+    }
+    expect(managedObservation(old).cost).toMatchObject({ tokens: null, costUsd: null, interventions: null, since: null });
+  });
+
   it("labels the owning controller's derived legacy path without inventing recorded visit history", async () => {
     const run = await state();
     const snapshot = snapshotOf(run, observedAt);

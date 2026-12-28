@@ -16,6 +16,7 @@ import { hasUnsettledDispatch, reconcilePendingDispatch } from "./reconcile.js";
 import { openQuestion } from "./questions.js";
 import { classifyStop } from "./stop-class.js";
 import { pendingApprovals } from "./approvals.js";
+import { hubRunCost, runCostSummary } from "./run-cost.js";
 
 /** The hub binding is deliberately separate from mutable execution state. */
 export interface ManagedRunBinding {
@@ -221,7 +222,9 @@ export function managedObservation(state: DurableRunState): HubObservation {
     ...(state.status === "succeeded" && state.outcome !== undefined ? { outcome: { label: state.outcome.label, summary: boundedSummary(state.outcome.summary), ...(state.outcome.nothingToDeliver === true ? { nothingToDeliver: true as const } : {}), ...(isRunDelivery(state.outcome.delivery) ? { delivery: { ...state.outcome.delivery } } : {}) } } : {}),
     ...(approvals.length > 0 ? { approvals } : {}),
     // The run's current base once a refresh moved it (docs/design-typescript-core.md §21): what its own commits sit on.
-    ...(state.runBase !== undefined && state.runBase.moves.length > 0 ? { runBase: state.runBase.commit } : {}) };
+    ...(state.runBase !== undefined && state.runBase.moves.length > 0 ? { runBase: state.runBase.commit } : {}),
+    // What the run cost so far, as flat numbers (run-cost.ts): what `hub list --json` carries for a digest to sum.
+    cost: hubRunCost(runCostSummary(state)) };
   // A succeeded run has no blocker, whatever its completion stop recorded (often "none").
   if (state.blocker === undefined || state.status === "succeeded") return base;
   // Bounded at a line boundary, never inside a command, within what the hub accepts of the whole observation.
