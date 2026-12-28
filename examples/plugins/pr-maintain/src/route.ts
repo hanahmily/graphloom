@@ -153,8 +153,9 @@ export function routing(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
       why = `CI is red (${ci.why})`;
       red = ci.why;
     } else {
-      to = feature ? STAGE_INTAKE_REVIEW : STAGE_CODE_REVIEW;
-      why = `CI is green and it is ${feature ? "a feature, which gets an intake review first" : "a fix, which goes to review"}`;
+      const intake = feature || config.intakeFirst === true;
+      to = intake ? STAGE_INTAKE_REVIEW : STAGE_CODE_REVIEW;
+      why = `CI is green and it is ${feature ? "a feature, which gets an intake review first" : intake ? "a fix, which gets an intake review first too (route.intakeFirst)" : "a fix, which goes to review"}`;
     }
   }
   // A pull request already waiting on its author, whose head changed and whose CI is still red, keeps its label: only this head's comment is new.

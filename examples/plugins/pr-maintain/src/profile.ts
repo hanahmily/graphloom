@@ -69,7 +69,7 @@ export interface MaintainSection {
    * optional) replaces the fix profile's `protectedPaths` for condition 4 (the diff check) only; unset, that list is
    * used. `.github/` and what the trusted workflows run hold the pull request whatever it says.
    */
-  ci?: { autoApprove: boolean; trustedWorkflows: string[]; protectedPaths?: string[] };
+  ci?: { autoApprove: boolean; trustedWorkflows: string[]; protectedPaths?: string[]; /** 0.17.0 (§17.3): approve a waiting pull request's runs under the trust policy without the maintainer's approval of the head, so CI runs before any review. */ approveBeforeReview?: boolean };
   /**
    * Describe's classifier (§13.3): a read-only agent job that picks the kind label a pull request lacks, among the labels
    * `routing` names, from its title, description and a bounded diff. Off unless this section is present.
@@ -87,7 +87,13 @@ export interface MaintainSection {
    * contributor loop only: absent or `enabled` false, the graph never routes. `dryRun` reads and decides and records
    * "would move it to ..." without writing a label or a comment.
    */
-  route?: { enabled: boolean; dryRun: boolean; reReview?: ReReviewConfig };
+  route?: { enabled: boolean; dryRun: boolean; /** 0.17.0 (§17): a fix goes to `gl:intake-review` first too. */ intakeFirst?: boolean; /** 0.17.0 (§17.2): a clean review of the head advances the pull request to the next stage. */ advance?: AdvanceConfig; reReview?: ReReviewConfig };
+}
+
+/** `route.advance` (§17.2): off unless `enabled`; `dryRun` records "would move it to ..." without writing. */
+export interface AdvanceConfig {
+  enabled: boolean;
+  dryRun: boolean;
 }
 
 /**
@@ -104,6 +110,8 @@ export interface ReReviewConfig {
   dryRun: boolean;
   quietMinutes: number;
   maxCodeReviews: number;
+  /** 0.17.0 (§17.4): the round cap of the intake stage, beside `maxCodeReviews` (default 3). */
+  maxIntakeReviews: number;
   allowOpen: number;
   reviewer?: string;
   judge: { harness?: string; model?: string; effort?: string; timeoutMs?: number; maxPatchBytes: number };
@@ -255,14 +263,15 @@ function describing(s: Record<string, unknown>, out: MaintainSection): void {
   if (s.ci !== undefined) {
     need(isObject(s.ci), `${where("ci")} must be { "autoApprove": true, "trustedWorkflows": [".github/workflows/<file>.yml", ...] }`);
     const c = s.ci as Record<string, unknown>;
-    onlyKeys(c, where("ci"), ["autoApprove", "trustedWorkflows", "protectedPaths"]);
+    onlyKeys(c, where("ci"), ["autoApprove", "trustedWorkflows", "protectedPaths", "approveBeforeReview"]);
+    need(c.approveBeforeReview === undefined || typeof c.approveBeforeReview === "boolean", `${where("ci.approveBeforeReview")} must be true or false (false, the default: with update.scope "all" the maintainer's approval of the head comes before CI is approved)`);
     need(c.autoApprove === undefined || typeof c.autoApprove === "boolean", `${where("ci.autoApprove")} must be true or false (false, the default: the maintainer approves contributors' workflow runs)`);
     const list = c.trustedWorkflows ?? [];
     need(
       Array.isArray(list) && list.length <= 64 && list.every((w) => typeof w === "string" && WORKFLOW_PATH.test(w)),
       `${where("ci.trustedWorkflows")} must list at most 64 workflow files as .github/workflows/<file>.yml (or .yaml)`,
     );
-    out.ci = { autoApprove: c.autoApprove === true, trustedWorkflows: [...new Set(list as string[])] };
+    out.ci = { autoApprove: c.autoApprove === true, trustedWorkflows: [...new Set(list as string[])], ...(c.approveBeforeReview === true ? { approveBeforeReview: true } : {}) };
     if (c.protectedPaths !== undefined) {
       const pp = c.protectedPaths;
       need(
@@ -318,12 +327,23 @@ function merging(s: Record<string, unknown>, out: MaintainSection): void {
 function routing(s: Record<string, unknown>, out: MaintainSection): void {
   need(isObject(s.route), `${where("route")} must be { "enabled": true } (or { "enabled": true, "dryRun": true } to decide without writing)`);
   const r = s.route as Record<string, unknown>;
-  onlyKeys(r, where("route"), ["enabled", "dryRun", "reReview"]);
+  onlyKeys(r, where("route"), ["enabled", "dryRun", "reReview", "intakeFirst", "advance"]);
+  need(r.intakeFirst === undefined || typeof r.intakeFirst === "boolean", `${where("route.intakeFirst")} must be true or false (true: a fix goes to gl:intake-review first, like a feature)`);
   need(r.enabled === undefined || typeof r.enabled === "boolean", `${where("route.enabled")} must be true or false (false, the default: the graph never routes)`);
   need(r.dryRun === undefined || typeof r.dryRun === "boolean", `${where("route.dryRun")} must be true or false (true: decide and record, write nothing)`);
   // The kind labels decide Route's target; a re-review always asks for gl:code-review, so it needs none.
   need(r.enabled !== true || out.routing !== undefined, `${where("route")} needs ${where("routing")}: the kind labels that say whether a pull request is a feature or a fix`);
   out.route = { enabled: r.enabled === true, dryRun: r.dryRun === true };
+  if (r.intakeFirst === true) out.route.intakeFirst = true;
+  if (r.advance !== undefined) {
+    need(isObject(r.advance), `${where("route.advance")} must be { "enabled": true, "dryRun": true }`);
+    const a = r.advance as Record<string, unknown>;
+    onlyKeys(a, where("route.advance"), ["enabled", "dryRun"]);
+    need(a.enabled === undefined || typeof a.enabled === "boolean", `${where("route.advance.enabled")} must be true or false (false, the default: a clean review never advances the pull request)`);
+    need(a.dryRun === undefined || typeof a.dryRun === "boolean", `${where("route.advance.dryRun")} must be true or false (true: decide and record, write nothing)`);
+    need(out.holds === "label", `${where("route.advance")} needs holds "label": only the contributor loop advances a pull request`);
+    out.route.advance = { enabled: a.enabled === true, dryRun: a.dryRun === true };
+  }
   if (r.reReview !== undefined) out.route.reReview = reReviewing(r.reReview, out);
 }
 
@@ -332,7 +352,7 @@ function reReviewing(raw: unknown, out: MaintainSection): ReReviewConfig {
   const w = (f: string): string => where(`route.reReview${f === "" ? "" : `.${f}`}`);
   need(isObject(raw), `${w("")} must be { "enabled": true, "dryRun": true } (and optionally quietMinutes, maxCodeReviews, allowOpen, reviewer, judge)`);
   const r = raw as Record<string, unknown>;
-  onlyKeys(r, w(""), ["enabled", "dryRun", "quietMinutes", "maxCodeReviews", "allowOpen", "reviewer", "judge"]);
+  onlyKeys(r, w(""), ["enabled", "dryRun", "quietMinutes", "maxCodeReviews", "maxIntakeReviews", "allowOpen", "reviewer", "judge"]);
   need(r.enabled === undefined || typeof r.enabled === "boolean", `${w("enabled")} must be true or false (false, the default: no re-review is ever asked for)`);
   need(r.dryRun === undefined || typeof r.dryRun === "boolean", `${w("dryRun")} must be true or false (true: judge and record "would add gl:code-review", write nothing)`);
   const int = (key: string, min: number, max: number, def: number, what: string): number => {
@@ -342,6 +362,7 @@ function reReviewing(raw: unknown, out: MaintainSection): ReReviewConfig {
   };
   const quietMinutes = int("quietMinutes", 0, 10_080, 60, "minutes since the author's last commit before the loop lists the pull request; default 60");
   const maxCodeReviews = int("maxCodeReviews", 1, 20, 3, "code reviews GraphLoom posted on the pull request after which a re-review is the maintainer's; default 3");
+  const maxIntakeReviews = int("maxIntakeReviews", 1, 20, 3, "intake reviews GraphLoom posted on the pull request after which a re-review is the maintainer's; default 3");
   const allowOpen = int("allowOpen", 0, 20, 0, "open items the judge may call not addressed while the re-review is still asked for; default 0");
   need(r.reviewer === undefined || (typeof r.reviewer === "string" && LOGIN.test(r.reviewer)), `${w("reviewer")} must be the GitHub login GraphLoom's reviews are posted as (default loop.author)`);
   need(out.holds === "label", `${w("")} needs holds "label": only the contributor loop asks for a re-review`);
@@ -362,7 +383,7 @@ function reReviewing(raw: unknown, out: MaintainSection): ReReviewConfig {
       maxPatchBytes: (j.maxPatchBytes as number | undefined) ?? 24_000,
     };
   }
-  return { enabled: r.enabled === true, dryRun: r.dryRun === true, quietMinutes, maxCodeReviews, allowOpen, ...(r.reviewer !== undefined ? { reviewer: r.reviewer as string } : {}), judge };
+  return { enabled: r.enabled === true, dryRun: r.dryRun === true, quietMinutes, maxCodeReviews, maxIntakeReviews, allowOpen, ...(r.reviewer !== undefined ? { reviewer: r.reviewer as string } : {}), judge };
 }
 
 /** The harnesses a classifier may run on (the issue-fix profile's own set). */

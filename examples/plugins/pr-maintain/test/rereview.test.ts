@@ -80,7 +80,7 @@ const waits = (ev: EvidenceRecord[], text: string | RegExp, profile = live, p = 
 
 describe("route.reReview in the profile", () => {
   it("defaults: off, live, an hour's quiet, three code reviews, every item answered, the reviewer harness", () => {
-    expect(config().maintain.route?.reReview).toEqual({ enabled: true, dryRun: false, quietMinutes: 60, maxCodeReviews: 3, allowOpen: 0, judge: { maxPatchBytes: 24_000 } });
+    expect(config().maintain.route?.reReview).toEqual({ enabled: true, dryRun: false, quietMinutes: 60, maxCodeReviews: 3, maxIntakeReviews: 3, allowOpen: 0, judge: { maxPatchBytes: 24_000 } });
     const off = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, route: { reReview: {} } }));
     expect(off.maintain.route?.reReview?.enabled).toBe(false);
     expect(off.maintain.route?.enabled).toBe(false);
@@ -187,7 +187,7 @@ describe("Re-review's gates, each alone", () => {
 
   it("is off unless enabled", () => {
     const off = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, route: { reReview: { enabled: false } } }));
-    waits([], "route.reReview is not enabled", off);
+    waits([], "neither route.reReview nor route.advance is enabled", off);
   });
 
   it("the pull request moved, is a draft, or carries a label that blocks", () => {
@@ -207,7 +207,8 @@ describe("Re-review's gates, each alone", () => {
     waits([...fresh(), ...reviews(review(1, intakeBody("Intake review: no open items")))], "left no open item");
     waits([...fresh(), ...reviews(review(1, codeReviewBody("Changes requested: lots")))], "not a verdict the graph reads");
     const three = [review(1, twoFindings), review(2, twoFindings), review(3, twoFindings)];
-    waits([...fresh(), ...reviews(...three)], "already posted 3 code reviews");
+    // At the cap (and once the author answered) the pull request is held for the maintainer, not asked for again (§17.4).
+    expect(rereviewing([...fresh(), ...reviews(...three), ...responded], pull(), live)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/transition-stage-label", input: { from: "", to: "gl:awaiting-author" } } });
     expect(rereviewing([...fresh(), ...reviews(...three)], pull(), config({ maxCodeReviews: 4 }))).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-pull-commits" } });
     waits([...fresh(), ...job("graphloom.github/list-pull-reviews", { items: [review(1, twoFindings)], page: { complete: false } })], "not all read");
   });
@@ -282,14 +283,14 @@ describe("the judge's answer, parsed and applied", () => {
     expect(after(undefined, "502 bad gateway")).toMatchObject({ kind: "failed" });
   });
 
-  it("the intake case: an intake review's open questions, answered, ask for gl:code-review too", () => {
+  it("the intake case: an intake review's open questions, answered, ask for gl:intake-review again (the stage that raised them)", () => {
     const intake = intakeBody("Changes requested: 1 open", REVIEWED, "\n\nWhat is the cache for?\n\n<!-- graphloom-finding: Q2 -->");
     const ev = [...fresh({ labels: ["gl:awaiting-author"] }), ...reviews(review(1, intake)), ...responded, ...green, ...threads(), ...conversation({ body: "The cache keeps the last 100 queries; see the doc comment.", author: "contributor", createdAt: "2026-12-21T07:00:00Z" }), ...files];
     const judge = rereviewing(ev, pull(), live);
     expect(judge).toMatchObject({ kind: "judge", request: { summary: expect.stringContaining("Q2 of the intake review (pr-intake-review)") } });
     expect(judge.kind === "judge" && judge.request.assignment).toContain("contributor at 2026-12-21T07:00:00Z: The cache keeps the last 100 queries");
     const answered = judged({ items: [{ id: "Q2", status: "answered", evidence: "the reply explains it" }], summary: "" });
-    expect(rereviewing([...ev, ...answered], pull(), live)).toMatchObject({ kind: "job", job: { input: { from: "gl:awaiting-author", to: "gl:code-review" } } });
+    expect(rereviewing([...ev, ...answered], pull(), live)).toMatchObject({ kind: "job", job: { input: { from: "gl:awaiting-author", to: "gl:intake-review" } } });
   });
 
   it("the assignment fences everything from the pull request as data and asks for every id", () => {
@@ -360,4 +361,97 @@ describe.skipIf(!supervisorEvidence)("supervisor evidence on Re-review (#539)", 
       expect(report.violations).toEqual([]);
     });
   }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The review pipeline (docs/design-pr-maintain.md §17): Advance, the round cap and the stage that raised the items.
+
+const advancing = (extra: Record<string, unknown> = {}, reReview: Record<string, unknown> | undefined = undefined) =>
+  parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, route: { advance: { enabled: true, ...extra }, ...(reReview !== undefined ? { reReview: { enabled: true, ...reReview } } : {}) } }));
+const cleanIntake = review(1, intakeBody("Intake review: no open items", HEAD));
+const cleanCode = review(2, codeReviewBody("Review passed", HEAD));
+const move = (to: string, key: string, from = "") => ({ kind: "job", job: { executorId: "graphloom.github/transition-stage-label", effect: "write", input: { from, to, expectedHead: HEAD, idempotencyKey: key } } });
+
+describe("Advance: a clean review of this head moves the pull request to the next stage (§17.2)", () => {
+  const ci = green;
+  it("is off unless route.advance is enabled", () => {
+    waits([...fresh(), ...reviews(cleanIntake)], "left no open item", live);
+    expect(rereviewing([...fresh(), ...reviews(cleanIntake), ...ci], pull(), parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, route: { advance: {} } })))).toMatchObject({ kind: "done", outcome: "re-review-waiting" });
+  });
+
+  it("a clean intake review goes to gl:code-review once CI is green, one guarded write bound to the head", () => {
+    const p = advancing();
+    expect(rereviewing([...fresh(), ...reviews(cleanIntake)], pull(), p)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-check-suites" } });
+    expect(rereviewing([...fresh(), ...reviews(cleanIntake), ...ci], pull(), p)).toMatchObject(move("gl:code-review", `advance-${HEAD.slice(0, 12)}-code-review`));
+    const done = rereviewing([...fresh(), ...reviews(cleanIntake), ...ci, ...job("graphloom.github/transition-stage-label", { outcome: "updated" })], pull(), p);
+    expect(done).toMatchObject({ kind: "done", outcome: "advanced", reason: expect.stringContaining("to gl:code-review") });
+  });
+
+  it("a clean code review goes to gl:review-passed and stops: nothing approves", () => {
+    const p = advancing();
+    const m = rereviewing([...fresh(), ...reviews(cleanIntake, cleanCode), ...ci], pull(), p);
+    expect(m).toMatchObject(move("gl:review-passed", `advance-${HEAD.slice(0, 12)}-review-passed`));
+    const done = rereviewing([...fresh(), ...reviews(cleanIntake, cleanCode), ...ci, ...job("graphloom.github/transition-stage-label", { outcome: "updated" })], pull(), p);
+    expect(done).toMatchObject({ outcome: "advanced", reason: expect.stringContaining("GraphLoom never approves") });
+    // The node writes one label and reads no approving-review executor: its only write is the stage label.
+    expect(JSON.stringify(m)).not.toMatch(/create-pull-review|APPROVE/);
+  });
+
+  it("dry run records what it would do and writes nothing", () => {
+    expect(rereviewing([...fresh(), ...reviews(cleanIntake), ...ci], pull(), advancing({ dryRun: true }))).toMatchObject({ kind: "done", outcome: "advance-dry-run", reason: expect.stringContaining("would move") });
+  });
+
+  it("waits for green CI, and for a pull request with no stage label", () => {
+    const p = advancing();
+    waits([...fresh(), ...reviews(cleanIntake), ...job("graphloom.github/list-check-suites", { items: [{ status: "in_progress", conclusion: null }], page: { complete: true } }), ...job("graphloom.github/list-commit-statuses", { state: "success", totalCount: 0, complete: true })], "CI of", p);
+    waits([...fresh({ labels: ["bug", "gl:review-passed"] }), ...reviews(cleanIntake), ...ci], "which the maintainer or another stage owns", p);
+  });
+
+  it("a head only merges of the base moved is the same change; an author commit is a new subject", () => {
+    const p = advancing();
+    const old = review(1, intakeBody("Intake review: no open items", REVIEWED));
+    const merge = commit(HEAD, { parents: [REVIEWED, BASE], message: "Merge branch 'main' into fix" });
+    expect(rereviewing([...fresh(), ...reviews(old), ...commits(commit(REVIEWED), merge), ...ci], pull(), p)).toMatchObject(move("gl:code-review", `advance-${HEAD.slice(0, 12)}-code-review`));
+    waits([...fresh(), ...reviews(old), ...commits(commit(REVIEWED, { authoredDate: "2026-12-19T00:00:00Z" }), commit(HEAD))], "a new head is a new subject", p);
+  });
+
+  it("an open review is not advanced, and the cap or the label of the stage is Re-review's", () => {
+    const p = advancing();
+    waits([...fresh(), ...reviews(review(1, twoFindings))], "route.reReview is not enabled", p);
+  });
+});
+
+describe("Re-review asks for the stage that raised the items, and holds at the round cap (§17.1, §17.4)", () => {
+  const intakeOpen = review(1, intakeBody("Changes requested: 1 open", REVIEWED, "\n\nWhat is the cache for?\n\n<!-- graphloom-finding: Q2 -->"));
+  it("a code review's open items come back as gl:code-review", () => {
+    const answered = judged({ items: [{ id: "F1", status: "addressed", evidence: "e" }, { id: "F2", status: "answered", evidence: "e" }], summary: "" });
+    expect(rereviewing([...gated(), ...answered], pull(), live)).toMatchObject({ kind: "job", job: { input: { to: "gl:code-review", idempotencyKey: `rereview-${HEAD.slice(0, 12)}-code-review` } } });
+  });
+
+  it("the intake cap is its own: three intake reviews hold the pull request, three code reviews do not", () => {
+    const three = [review(1, intakeBody("Changes requested: 1 open", REVIEWED, "\n\nq\n\n<!-- graphloom-finding: Q2 -->")), review(2, intakeBody("Changes requested: 1 open", REVIEWED, "\n\nq\n\n<!-- graphloom-finding: Q2 -->")), review(3, intakeBody("Changes requested: 1 open", REVIEWED, "\n\nq\n\n<!-- graphloom-finding: Q2 -->"))];
+    const base = [...fresh({ labels: ["gl:awaiting-author"] }), ...reviews(...three), ...responded];
+    // Already gl:awaiting-author: only the comment is written, once.
+    expect(rereviewing(base, pull(), live)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-issue-comments" } });
+    const noMarker = [...base, ...conversation()];
+    const post = rereviewing(noMarker, pull(), live);
+    expect(post).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/create-issue-comment", effect: "write", input: { issueNumber: 7 } } });
+    expect(post.kind === "job" && String((post.job.input as { body: string }).body)).toContain("<!-- graphloom-round-cap: intake 3 -->");
+    expect(rereviewing([...noMarker, ...job("graphloom.github/create-issue-comment", { id: 1 })], pull(), live)).toMatchObject({ kind: "done", outcome: "round-cap" });
+    // A later run finds the marker and writes nothing.
+    expect(rereviewing([...base, ...conversation({ body: "<!-- graphloom-round-cap: intake 3 -->\nx" })], pull(), live)).toMatchObject({ kind: "done", outcome: "round-cap", reason: expect.stringContaining("already there") });
+    // Three code reviews do not stop an intake review with fewer rounds: the latest is an intake review, so its stage counts.
+    expect(rereviewing([...fresh({ labels: ["gl:awaiting-author"] }), ...reviews(review(1, twoFindings), review(2, twoFindings), review(3, twoFindings), review(4, intakeBody("Changes requested: 1 open", REVIEWED, "\n\nq\n\n<!-- graphloom-finding: Q2 -->"))), ...responded], pull(), live)).toMatchObject({ kind: "job", job: { executorId: "graphloom.github/list-check-suites" } });
+  });
+
+  it("at the cap without gl:awaiting-author, the label moves first; dry run writes nothing", () => {
+    const three = [review(1, twoFindings), review(2, twoFindings), review(3, twoFindings)];
+    expect(rereviewing([...fresh(), ...reviews(...three), ...responded], pull(), live)).toMatchObject(move("gl:awaiting-author", `roundcap-${HEAD.slice(0, 12)}-code`));
+    expect(rereviewing([...fresh(), ...reviews(...three), ...responded], pull(), config({ dryRun: true }))).toMatchObject({ kind: "done", outcome: "re-review-dry-run", reason: expect.stringContaining("round cap") });
+  });
+
+  it("an open necessity question N1 stays the maintainer's", () => {
+    const n1 = review(1, intakeBody("Changes requested: 1 open", REVIEWED, "\n\nIs it needed?\n\n<!-- graphloom-finding: N1 -->"));
+    waits([...fresh({ labels: ["gl:awaiting-author"] }), ...reviews(n1), ...responded, ...green, ...threads()], "necessity question N1", live);
+  });
 });

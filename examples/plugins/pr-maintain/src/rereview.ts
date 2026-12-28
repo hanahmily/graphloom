@@ -19,6 +19,7 @@
 import type { EvidenceRecord } from "@graphloom/sdk";
 import {
   CODING_AGENT,
+  CREATE_ISSUE_COMMENT,
   GET_PULL,
   LIST_CHECK_SUITES,
   LIST_COMMIT_STATUSES,
@@ -28,6 +29,7 @@ import {
   LIST_PULL_REVIEW_COMMENTS,
   LIST_PULL_REVIEWS,
   REREVIEW_STAGE,
+  REVIEW_PASSED_LABEL,
   STAGE_AWAITING_AUTHOR,
   STAGE_CODE_REVIEW,
   STAGE_INTAKE_REVIEW,
@@ -56,7 +58,7 @@ export const REREVIEW_SCHEMA = JSON.stringify({
   },
 });
 
-export type ReReviewOutcome = "re-review-requested" | "re-review-waiting" | "re-review-dry-run" | "route-moved" | "superseded";
+export type ReReviewOutcome = "re-review-requested" | "re-review-waiting" | "re-review-dry-run" | "advanced" | "advance-dry-run" | "round-cap" | "route-moved" | "superseded";
 
 export type ReReviewing =
   | { kind: "job"; job: NextJob }
@@ -355,11 +357,14 @@ const GRAPHLOOM_TEXT = /<!-- graphloom-/;
 export function rereviewing(evidence: readonly EvidenceRecord[], p: PullSnapshot, profile: Pick<Profile, "owner" | "repo" | "maintain" | "fix">, stale: Stale = never): ReReviewing {
   const { owner, repo } = profile;
   const config: ReReviewConfig | undefined = profile.maintain.route?.reReview;
+  const advance = profile.maintain.route?.advance;
+  const reOn = config !== undefined && config.enabled;
+  const advanceOn = advance !== undefined && advance.enabled;
   const head12 = short(p.headSha);
   const refs: string[] = [];
   const read = (executorId: string, input: Record<string, unknown>, summary: string): ReReviewing => ({ kind: "job", job: { stageId: REREVIEW_STAGE, executorId, effect: "read", input: { owner, repo, ...input }, summary, onFailure: "return" } });
   const waiting = (reason: string, judgment?: ItemJudgment[]): ReReviewing => ({ kind: "done", outcome: "re-review-waiting", reason: `not asked for: ${reason}`, refs, ...(judgment !== undefined ? { judgment } : {}) });
-  if (config === undefined || !config.enabled) return waiting("route.reReview is not enabled in the profile");
+  if (!reOn && !advanceOn) return waiting("neither route.reReview nor route.advance is enabled in the profile");
   const reviewer = reviewerOf(profile.maintain);
   if (reviewer === undefined) return waiting("the profile names no reviewer login (route.reReview.reviewer or loop.author)");
 
@@ -374,6 +379,7 @@ export function rereviewing(evidence: readonly EvidenceRecord[], p: PullSnapshot
   const labels = Array.isArray(now.labels) ? now.labels.filter((l): l is string => typeof l === "string") : p.labels;
   const stage = reReviewFrom(labels, profile.maintain);
   if ("wait" in stage) return waiting(stage.wait);
+  const fromLabel = stage.from;
 
   // (2) GraphLoom's latest review: open items, and fewer code reviews than the cap.
   const reviewsRead = latestOf(evidence, LIST_PULL_REVIEWS.id, stale);
@@ -384,10 +390,12 @@ export function rereviewing(evidence: readonly EvidenceRecord[], p: PullSnapshot
   const posted = graphloomReviews(reviewItems, reviewer);
   const last = posted.at(-1);
   if (last === undefined) return waiting(`no review by GraphLoom (posted as ${reviewer}) on pull request #${p.number} to re-review`);
-  if (last.verdict === "clean") return waiting(`GraphLoom's latest review, the ${graphName(last)} of ${short(last.head)}, left no open item ("${last.firstLine}")`);
   if (last.verdict === "unknown") return waiting(`GraphLoom's latest review (${last.id}) opens with "${clip(last.firstLine, 80)}", which is not a verdict the graph reads`);
-  const codeReviews = posted.filter((r) => r.graph === "code").length;
-  if (codeReviews >= config.maxCodeReviews) return waiting(`GraphLoom already posted ${codeReviews} code review${codeReviews === 1 ? "" : "s"} on pull request #${p.number} (route.reReview.maxCodeReviews ${config.maxCodeReviews}): the next one is the maintainer's to ask for`);
+  if (last.verdict === "clean") {
+    if (!advanceOn) return waiting(`GraphLoom's latest review, the ${graphName(last)} of ${short(last.head)}, left no open item ("${last.firstLine}")`);
+    return advancing(last);
+  }
+  if (config === undefined || !config.enabled) return waiting("route.reReview is not enabled in the profile");
 
   // (3) The author's commits since that review.
   const commitsRead = latestOf(evidence, LIST_PULL_COMMITS.id, stale);
@@ -398,17 +406,15 @@ export function rereviewing(evidence: readonly EvidenceRecord[], p: PullSnapshot
   const response = authorResponse(pullCommits(commitItems), last.head, last.submittedAt);
   if (response.commits.length === 0) return waiting(`no commit by the author since the ${graphName(last)} of ${short(last.head)}${response.rebased ? " (the history was rewritten; no commit was authored after the review)" : ""}: merges of the base and rebases do not count`);
 
+  // (3b) The round cap of the stage that raised the items (§17.4): the author answered, and the next round is the maintainer's.
+  const rounds = posted.filter((r) => r.graph === last.graph).length;
+  const capKey = last.graph === "intake" ? "maxIntakeReviews" : "maxCodeReviews";
+  const cap = config[capKey];
+  if (rounds >= cap) return holdAtCap(last, rounds, `route.reReview.${capKey} ${cap}`);
+
   // (4) CI on the head, as Route reads it (§15.3).
-  const suitesRead = latestOf(evidence, LIST_CHECK_SUITES.id, stale);
-  if (suitesRead === undefined) return read(LIST_CHECK_SUITES.id, { sha: p.headSha, perPage: 100 }, `read the check suites of ${head12}: is CI green?`);
-  refs.push(suitesRead.record.ref);
-  const statusRead = latestOf(evidence, LIST_COMMIT_STATUSES.id, stale);
-  if (statusRead === undefined) return read(LIST_COMMIT_STATUSES.id, { sha: p.headSha }, `read the commit statuses of ${head12}: is CI green?`);
-  refs.push(statusRead.record.ref);
-  const suites = suitesRead.failure === undefined && Array.isArray(suitesRead.github?.items) && (suitesRead.github?.page as { complete?: unknown } | undefined)?.complete !== false ? (suitesRead.github.items as Array<{ status?: unknown; conclusion?: unknown }>) : undefined;
-  const statuses = statusRead.failure === undefined ? (statusRead.github as { state?: unknown; totalCount?: unknown; complete?: unknown } | undefined) : undefined;
-  const ci = ciState(suites, statuses);
-  if (ci.state !== "green") return waiting(`CI of ${head12} is ${ci.state} (${ci.why})`);
+  const ciHeld = ciGate();
+  if (ciHeld !== undefined) return ciHeld;
 
   // (5) The review's items and their threads.
   const threadsRead = latestOf(evidence, LIST_PULL_REVIEW_COMMENTS.id, stale);
@@ -469,21 +475,112 @@ export function rereviewing(evidence: readonly EvidenceRecord[], p: PullSnapshot
   const judged = judgmentText(answer.items);
   if (notAddressed.length > config.allowOpen) return waiting(`${notAddressed.length} of ${ids.length} open item${ids.length === 1 ? "" : "s"} of the ${graphName(last)} of ${short(last.head)} not addressed (route.reReview.allowOpen ${config.allowOpen}): ${judged}`, answer.items);
 
-  // (9) The write: one guarded transition, bound to the head.
+  // (9) The write: one guarded transition, bound to the head, to the label of the stage that raised the items (§17.1).
+  const target = last.graph === "intake" ? STAGE_INTAKE_REVIEW : STAGE_CODE_REVIEW;
   const why = `the author answered the ${graphName(last)} of ${short(last.head)} with ${response.commits.length} commit${response.commits.length === 1 ? "" : "s"} since: ${judged}`;
-  if (config.dryRun) return { kind: "done", outcome: "re-review-dry-run", refs, judgment: answer.items, reason: `would move pull request #${p.number} at ${head12} from ${stage.from || "no stage label"} to ${STAGE_CODE_REVIEW}: ${why}; route.reReview.dryRun is on, nothing was written` };
+  if (config.dryRun) return { kind: "done", outcome: "re-review-dry-run", refs, judgment: answer.items, reason: `would move pull request #${p.number} at ${head12} from ${stage.from || "no stage label"} to ${target}: ${why}; route.reReview.dryRun is on, nothing was written` };
   const move = latestOf(evidence, TRANSITION_STAGE_LABEL.id, stale);
-  if (move === undefined) return { kind: "job", job: { stageId: REREVIEW_STAGE, executorId: TRANSITION_STAGE_LABEL.id, effect: "write", input: { owner, repo, number: p.number, from: stage.from, to: STAGE_CODE_REVIEW, expectedHead: p.headSha, idempotencyKey: `rereview-${head12}-code-review` }, summary: `ask for a re-review of pull request #${p.number}: move it from ${stage.from || "no stage label"} to ${STAGE_CODE_REVIEW}`, onFailure: "return" } };
+  if (move === undefined) return { kind: "job", job: { stageId: REREVIEW_STAGE, executorId: TRANSITION_STAGE_LABEL.id, effect: "write", input: { owner, repo, number: p.number, from: stage.from, to: target, expectedHead: p.headSha, idempotencyKey: `rereview-${head12}-${target.slice(3)}` }, summary: `ask for a re-review of pull request #${p.number}: move it from ${stage.from || "no stage label"} to ${target}`, onFailure: "return" } };
   refs.push(move.record.ref);
   const outcome = typeof move.github?.outcome === "string" ? move.github.outcome : undefined;
   if (outcome === "stale") return { kind: "done", outcome: "superseded", refs, judgment: answer.items, reason: `pull request #${p.number} moved past ${head12} while asking for the re-review: its label was left alone` };
   if (outcome === "moved") return { kind: "done", outcome: "route-moved", refs, judgment: answer.items, reason: `pull request #${p.number}'s stage label was changed by someone else meanwhile (it carries ${String((move.github?.stageLabels as unknown[] | undefined)?.join(", ") || "none")}): left as it is` };
-  if (outcome !== "updated" && outcome !== "reconciled") return { kind: "failed", refs, reason: `adding ${STAGE_CODE_REVIEW} to pull request #${p.number} ended ${outcome ?? "without an outcome"}: ${clip(move.failure ?? "no outcome", 300)}` };
-  return { kind: "done", outcome: "re-review-requested", refs, judgment: answer.items, reason: `${outcome === "reconciled" ? "found" : "moved"} pull request #${p.number} at ${head12} ${outcome === "reconciled" ? "already at" : "to"} ${STAGE_CODE_REVIEW}: ${why}` };
+  if (outcome !== "updated" && outcome !== "reconciled") return { kind: "failed", refs, reason: `adding ${target} to pull request #${p.number} ended ${outcome ?? "without an outcome"}: ${clip(move.failure ?? "no outcome", 300)}` };
+  return { kind: "done", outcome: "re-review-requested", refs, judgment: answer.items, reason: `${outcome === "reconciled" ? "found" : "moved"} pull request #${p.number} at ${head12} ${outcome === "reconciled" ? "already at" : "to"} ${target}: ${why}` };
+
+  /** The CI gate (§15.3's reading): a job to read it, a waiting end, or undefined when the head's CI is green. */
+  function ciGate(): ReReviewing | undefined {
+    const suitesRead = latestOf(evidence, LIST_CHECK_SUITES.id, stale);
+    if (suitesRead === undefined) return read(LIST_CHECK_SUITES.id, { sha: p.headSha, perPage: 100 }, `read the check suites of ${head12}: is CI green?`);
+    refs.push(suitesRead.record.ref);
+    const statusRead = latestOf(evidence, LIST_COMMIT_STATUSES.id, stale);
+    if (statusRead === undefined) return read(LIST_COMMIT_STATUSES.id, { sha: p.headSha }, `read the commit statuses of ${head12}: is CI green?`);
+    refs.push(statusRead.record.ref);
+    const suites = suitesRead.failure === undefined && Array.isArray(suitesRead.github?.items) && (suitesRead.github?.page as { complete?: unknown } | undefined)?.complete !== false ? (suitesRead.github.items as Array<{ status?: unknown; conclusion?: unknown }>) : undefined;
+    const statuses = statusRead.failure === undefined ? (statusRead.github as { state?: unknown; totalCount?: unknown; complete?: unknown } | undefined) : undefined;
+    const ci = ciState(suites, statuses);
+    if (ci.state !== "green") return waiting(`CI of ${head12} is ${ci.state} (${ci.why})`);
+    return undefined;
+  }
+
+  /** One guarded transition bound to the head: the job to write it, or the end its outcome decides (`done` for a settled move). */
+  function moveLabel(from: string, to: string, key: string, done: (how: "updated" | "reconciled") => ReReviewing, judgment?: ItemJudgment[]): ReReviewing {
+    const move = latestOf(evidence, TRANSITION_STAGE_LABEL.id, stale);
+    if (move === undefined) return { kind: "job", job: { stageId: REREVIEW_STAGE, executorId: TRANSITION_STAGE_LABEL.id, effect: "write", input: { owner, repo, number: p.number, from, to, expectedHead: p.headSha, idempotencyKey: key }, summary: `move pull request #${p.number} from ${from || "no stage label"} to ${to}`, onFailure: "return" } };
+    refs.push(move.record.ref);
+    const outcome = typeof move.github?.outcome === "string" ? move.github.outcome : undefined;
+    const j = judgment !== undefined ? { judgment } : {};
+    if (outcome === "stale") return { kind: "done", outcome: "superseded", refs, ...j, reason: `pull request #${p.number} moved past ${head12} while its label was being moved: it was left alone` };
+    if (outcome === "moved") return { kind: "done", outcome: "route-moved", refs, ...j, reason: `pull request #${p.number}'s stage label was changed by someone else meanwhile (it carries ${String((move.github?.stageLabels as unknown[] | undefined)?.join(", ") || "none")}): nothing was written` };
+    if (outcome !== "updated" && outcome !== "reconciled") return { kind: "failed", refs, reason: `moving pull request #${p.number} to ${to} ended ${outcome ?? "without an outcome"}: ${clip(move.failure ?? "no outcome", 300)}` };
+    return done(outcome);
+  }
+
+  /**
+   * Advance (§17.2): GraphLoom's latest review of this head (or of a head the author has not changed since) is clean, so the pull
+   * request goes to the next stage: after an intake review `gl:code-review`, after a code review `gl:review-passed`, where it stops
+   * for the maintainer. GraphLoom never submits an approving review.
+   */
+  function advancing(rev: PostedReview): ReReviewing {
+    if (fromLabel !== "") return waiting(`a clean review advances a pull request that carries no stage label; it carries ${fromLabel}`);
+    if (rev.head !== p.headSha) {
+      const commitsRead = latestOf(evidence, LIST_PULL_COMMITS.id, stale);
+      if (commitsRead === undefined) return read(LIST_PULL_COMMITS.id, { number: p.number, perPage: 100, maxPages: 3 }, `read the commits of pull request #${p.number}: did the author change anything since the clean review of ${short(rev.head)}?`);
+      refs.push(commitsRead.record.ref);
+      const items = itemsOf(commitsRead);
+      if (items === undefined || !complete(commitsRead)) return waiting(items === undefined ? `the commits could not be read (${clip(commitsRead.failure ?? "no items", 300)})` : "the commits were not all read");
+      const response = authorResponse(pullCommits(items), rev.head, rev.submittedAt);
+      if (response.commits.length > 0 || response.rebased) return waiting(`the head moved after the clean ${graphName(rev)} of ${short(rev.head)} (${response.rebased ? "the history was rewritten" : `${response.commits.length} commit${response.commits.length === 1 ? "" : "s"} by the author`}): a new head is a new subject, routed from the start`);
+    }
+    const ciHeld = ciGate();
+    if (ciHeld !== undefined) return ciHeld;
+    const to = rev.graph === "intake" ? STAGE_CODE_REVIEW : REVIEW_PASSED_LABEL;
+    const why = `the ${graphName(rev)} of ${short(rev.head)} ended clean ("${rev.firstLine}")${rev.head === p.headSha ? "" : " and the head moved only by merges of the base since"}, CI is green`;
+    if (advance!.dryRun) return { kind: "done", outcome: "advance-dry-run", refs, reason: `would move pull request #${p.number} at ${head12} from no stage label to ${to}: ${why}; route.advance.dryRun is on, nothing was written` };
+    return moveLabel("", to, `advance-${head12}-${to.slice(3)}`, (how) => ({ kind: "done", outcome: "advanced", refs, reason: `${how === "reconciled" ? "found" : "moved"} pull request #${p.number} at ${head12} ${how === "reconciled" ? "already at" : "to"} ${to}: ${why}${to === REVIEW_PASSED_LABEL ? "; it waits for the maintainer's approval (GraphLoom never approves)" : ""}` }));
+  }
+
+  /** The round cap (§17.4): `gl:awaiting-author` and one comment, then the maintainer's. */
+  function holdAtCap(rev: PostedReview, rounds: number, setting: string): ReReviewing {
+    const why = `GraphLoom already posted ${rounds} ${rev.graph} review${rounds === 1 ? "" : "s"} on pull request #${p.number} (${setting}) and the author answered the latest's open items again: the next round is the maintainer's`;
+    if (config!.dryRun) return { kind: "done", outcome: "re-review-dry-run", refs, reason: `would hold pull request #${p.number} at ${head12} at the round cap (${why}); route.reReview.dryRun is on, nothing was written` };
+    const marker = `<!-- graphloom-round-cap: ${rev.graph} ${rounds} -->`;
+    const commentStep = (): ReReviewing => {
+      const commentsRead = latestOf(evidence, LIST_ISSUE_COMMENTS.id, stale);
+      if (commentsRead === undefined) return read(LIST_ISSUE_COMMENTS.id, { number: p.number, perPage: 100, maxPages: 10 }, `read the comments of pull request #${p.number}: is the round-cap comment there?`);
+      refs.push(commentsRead.record.ref);
+      const bodies = itemsOf(commentsRead);
+      if (bodies === undefined) return waiting(`the comments could not be read (${clip(commentsRead.failure ?? "no items", 300)})`);
+      return settle(bodies);
+    };
+    const settle = (bodies: unknown[]): ReReviewing => {
+      if (bodies.some((b) => isObj(b) && typeof b.body === "string" && b.body.includes(marker))) return { kind: "done", outcome: "round-cap", refs, reason: `${why}; its comment is already there` };
+      const comment = latestOf(evidence, CREATE_ISSUE_COMMENT.id, stale);
+      if (comment === undefined) {
+        return { kind: "job", job: { stageId: REREVIEW_STAGE, executorId: CREATE_ISSUE_COMMENT.id, effect: "write", input: { owner, repo, issueNumber: p.number, body: capComment(rev, rounds, marker, setting), idempotencyKey: `roundcap-${head12}-${rev.graph}-${rounds}` }, summary: `comment on pull request #${p.number}: the ${rev.graph} review round cap is reached`, onFailure: "return" } };
+      }
+      refs.push(comment.record.ref);
+      if (comment.failure !== undefined) return { kind: "failed", refs, reason: `the round-cap comment on pull request #${p.number} could not be posted: ${clip(comment.failure, 300)}` };
+      return { kind: "done", outcome: "round-cap", refs, reason: `${why}; it carries ${STAGE_AWAITING_AUTHOR} and one comment says so` };
+    };
+    if (fromLabel === STAGE_AWAITING_AUTHOR) return commentStep();
+    return moveLabel(fromLabel, STAGE_AWAITING_AUTHOR, `roundcap-${head12}-${rev.graph}`, () => commentStep());
+  }
+
 }
 
 function filesOf(r: JobResult): DiffFile[] {
   const items = itemsOf(r);
   if (items === undefined) return [];
   return items.flatMap((f) => (isObj(f) && typeof f.path === "string" ? [{ path: onePath(f.path), status: typeof f.status === "string" ? f.status : "modified", additions: typeof f.additions === "number" ? f.additions : 0, deletions: typeof f.deletions === "number" ? f.deletions : 0, patch: typeof f.patch === "string" ? f.patch : null }] : []));
+}
+
+/** The one comment of a pull request that reached a stage's round cap: what happened and who acts next. */
+function capComment(rev: PostedReview, rounds: number, marker: string, setting: string): string {
+  return [
+    marker,
+    `GraphLoom stopped asking for another ${rev.graph === "intake" ? "intake review" : "code review"} of this pull request: it has posted ${rounds} (${setting}) and the open items of the latest were answered again.`,
+    "",
+    `It carries \`${STAGE_AWAITING_AUTHOR}\`. The next step is the maintainer's: read the latest review and the author's replies, then add the stage label you want by hand.`,
+  ].join("\n");
 }
