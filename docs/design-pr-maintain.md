@@ -1785,3 +1785,53 @@ where the pull request is blocked, one comment:
 - A change that this section cannot make safe: the judge's reading of whether the author answered is a model's, so the
   follow-up of an open review stays behind its own dry run first; Advance reads only a verdict line and a marker, which code
   checks.
+
+## 18. CI triage: rerun an unrelated failure once (decided 2026-12-28, designed, not built)
+
+A red check today ends in `gl:awaiting-author` and one comment (§15). Many red checks are not the author's: a flaky
+test, a lost runner, a registry timeout. `ci.triage` (off by default, its own `enabled` and `dryRun`) classifies a
+failed check of the head as **related** or **unrelated** to the pull request and, for an unrelated one, reruns the
+failed jobs once. It files no issue and comments on no issue; analysing, clustering and fixing CI failures across
+pull requests is not pr-maintain's (a separate graph will own it).
+
+### 18.1 Classify (deterministic evidence first)
+
+Reads, all existing or bounded: the head's workflow runs and check runs (`list-workflow-runs`, `list-check-runs`), the
+failed jobs of a failed run (new read `list-run-jobs`), the failing job's log **tail** (new read `get-job-log`, at
+most 16 KB from the end, never the whole log, scrubbed of token-shaped strings), the pull request's files
+(`list-pull-files`) and the base branch's recent runs of the same workflow (`list-workflow-runs` on the base head).
+
+| Evidence | Verdict |
+| --- | --- |
+| Infrastructure signature in the failed job's log tail or a step that never started (runner lost, `context deadline exceeded` or a timeout in setup, registry or network error, `docker pull` failure) | unrelated |
+| The same workflow and job failed on the base branch's latest run | unrelated (known flaky or broken base) |
+| The failing test or package is named in the log and no file of the pull request is in or imported by it | unrelated |
+| The failing file, package or test is touched by the pull request | related |
+| Anything else, including an unreadable log or a partial list | **related** (the author sees it) |
+
+A model is not used: ambiguity is resolved to *related*, the conservative side. The verdict, its evidence and the
+**fingerprint** (check name, failing test or step name, the first error line normalised: digits, hashes, paths and
+timestamps removed; hashed to 12 hex) are recorded in the run's report.
+
+### 18.2 Act
+
+- **Unrelated, first time for this head and fingerprint**: rerun the failed jobs only
+  (`graphloom.github/rerun-failed-jobs`, `POST /actions/runs/{id}/rerun-failed-jobs`, bound to the head the run was
+  judged on, idempotent per head and fingerprint) and post one comment, marker
+  `<!-- graphloom-ci-rerun: <head12> <fingerprint> -->`: "check X failed, looks unrelated (reason), re-ran it". The
+  pull request waits (the next tick reads the new attempt).
+- **The rerun failed with the same fingerprint**: treated as real: `gl:awaiting-author` and one comment (§15's red
+  path), no second rerun. A different fingerprint is a new failure: classified again, still at most one rerun per
+  head and fingerprint.
+- **Daily cap** (`ci.triage.maxRerunsPerDay`, default 5, counted over the loop's runs of the day from the marker comments
+  and the loop's own subject keys): past it the pull request takes §15's red path and the hub digest lists it.
+- **Dry run** classifies, writes nothing and reports `ci-triage-dry-run` with the verdict and evidence.
+
+### 18.3 Surface
+
+Profile: `ci.triage {enabled: false, dryRun: false, maxRerunsPerDay: 5}`; requires `holds: "label"`. The write uses the
+runner config's `github.writeTokenEnv` (the same grant as `approve-workflow-run`; the token needs Actions: write);
+no new token. The plugin never sees a token. Outcomes: `ci-rerun`, `ci-triage-dry-run`, and the existing red-CI path.
+Needs the maintainer: the rerun stays red with the same fingerprint, the daily cap is reached, or GitHub refuses the
+rerun. Tests when built: classifier fixtures (related, base failure, infrastructure signature, ambiguous), log excerpt
+bound and scrub, fingerprint stability, rerun-once, daily cap, dry run writes nothing, a rehearsal with a stubbed failed run.
