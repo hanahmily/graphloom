@@ -112,7 +112,8 @@ describe("tickDecisions", () => {
       expect(at({ state: "canceled", archived: false })).toBe("start");
       expect(at({ state: "blocked", archived: false })).toBe("start");
       expect(at({ state: "running", archived: true })).toBe("start");
-      expect(at({ state: "running", archived: false }, { settled: { outcome: "succeeded", bad: false, at: "2026-01-01T00:00:00Z" } })).toBe("start");
+      // A run recorded as settled (a blocked one under hold "loop") that the operator resumed is live again and holds the group.
+      expect(at({ state: "running", archived: false }, { settled: { outcome: "blocked", bad: true, at: "2026-01-01T00:00:00Z" } })).toBe("skip");
       expect(at({ state: "queued", archived: false })).toBe("skip");
       expect(at({ state: "paused", archived: false })).toBe("skip");
       // An intent whose submit has not landed holds the group; an abandoned one, or a started run the hub forgot, does not.

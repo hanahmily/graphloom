@@ -102,7 +102,7 @@ describe("one live run per group (limits.maxLivePerGroup, issue 537)", () => {
     const next = await w.tick();
     expect(reasons(next.decisions)).toEqual([[pr("a"), "already succeeded; not restarted"], [pr("b"), "start"]]);
     expect(w.hub.lookupKey(`loop:nightly:${pr("b")}:0`, false)).toBeDefined();
-    // Once the older run is recorded as settled, it no longer holds the group even if the hub forgets it.
+    // The group is recorded with the older run (the record counts while the hub says its run is live).
     expect((await w.peek()).submissions[`loop:nightly:${pr("a")}:0`]).toMatchObject({ group: "pr:o/r#1", settled: { bad: false } });
   });
 });

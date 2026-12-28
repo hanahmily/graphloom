@@ -172,13 +172,13 @@ export interface TickDecisionsInput {
 /**
  * Pure: the runs of this loop that are live or queued now, by group. A record counts while the hub knows its key as queued,
  * running or waiting, or while its submit is still unresolved (an intent with no run id that was not abandoned); a blocked run
- * waits for the operator and holds nothing (as in `liveRunCount` under `hold: "subject"`), and an ended or archived one is over.
+ * waits for the operator and holds nothing (as in `liveRunCount` under `hold: "subject"`), and an ended or archived one is over. A recorded settlement does not matter: a blocked run the operator resumed is live again.
  */
 export function liveGroupRuns(submissions: ScanState["submissions"] | undefined, lookup: (key: string) => KeyView | undefined): Map<string, string[]> {
   const live = new Map<string, string[]>();
   if (submissions === undefined) return live;
   const records = Object.values(submissions)
-    .filter((r) => r.group !== undefined && r.abandonedAt === undefined && r.settled === undefined)
+    .filter((r) => r.group !== undefined && r.abandonedAt === undefined)
     .sort((a, b) => (a.intentAt < b.intentAt ? -1 : a.intentAt > b.intentAt ? 1 : a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   for (const r of records) {
     const view = lookup(r.key);
