@@ -105,7 +105,7 @@ const MAX_FILE_BYTES = 8 * 1024 * 1024;
 interface Seen {
   state: string; blocker?: string; oom?: string; disk?: string;
   /** While blocked: when the hub first saw this block (a new blocker text starts a new block), and whether its long-block event was raised. */
-  blockedSince?: string; long?: true;
+  blockedSince?: string; long?: true; generation?: number;
   /** How many blocks carried each blocker text (hash), kept across resumes so a repeat is known; the latest `MAX_BLOCKERS`. */
   blocks?: Record<string, number>;
 }
@@ -319,8 +319,10 @@ export class HubEvents {
         const history = { ...previous?.blocks };
         if (item.state === "blocked") {
           const hash = current.blocker!;
-          const fresh = previous?.state !== "blocked" || previous.blocker !== hash;
-          if (fresh || (history[hash] ?? 0) === 0) history[hash] = (history[hash] ?? 0) + 1;
+          // A new launch (`generation`) between two captures is a resume even when the blocker text came back the same.
+          const fresh = previous?.state !== "blocked" || previous.blocker !== hash || (previous.generation !== undefined && previous.generation !== item.generation);
+          if (fresh || (history[hash] ?? 0) === 0) { const count = (history[hash] ?? 0) + 1; delete history[hash]; history[hash] = count; }
+          current.generation = item.generation;
           // A block first seen now began now; one the hub finds on its first sight of the submission began when it last updated.
           current.blockedSince = fresh ? (previous === undefined ? item.updatedAt : new Date(this.now()).toISOString()) : previous.blockedSince ?? item.updatedAt;
           if (!fresh && previous.long === true) current.long = true;

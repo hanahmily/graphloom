@@ -304,6 +304,27 @@ describe("long and repeated blocks (docs/design-run-hub.md §8.1)", () => {
     expect(ofType(events, "submission.blocked").at(-1)).toMatchObject({ repeat: 3, message: expect.stringContaining("(3rd time)") });
   });
 
+  it("counts a resume that re-blocks on the same text between two captures as a new block, and keeps the most recently met blocker texts", async () => {
+    clock = Date.parse("2026-12-24T00:00:00.000Z");
+    const events = await open(await directory());
+    await events.capture(of(blocked("a")), LONG);
+    clock += 3 * 60 * MINUTE;
+    await events.capture(of(blocked("a")), LONG);
+    expect(ofType(events, "submission.long-blocked")).toHaveLength(1);
+    // Resumed and blocked again (a later launch) with no capture in between.
+    clock += MINUTE;
+    await events.capture(of(sub("a", { state: "blocked", blocker: "question q1: which flag?", generation: 2 })), LONG);
+    expect(events.blockMarks().a).toMatchObject({ occurrences: 2, repeated: true, since: new Date(clock).toISOString() });
+    expect(events.blockMarks().a!.longBlocked).toBeUndefined();
+    expect(ofType(events, "submission.long-blocked")[0]).toMatchObject({ resolvedReason: "the block of a that was long ended" });
+    // The history keeps the 16 texts met last: a text that recurs stays.
+    for (let index = 0; index < 16; index++) { await events.capture(of(sub("b")), LONG); await events.capture(of(blocked("b", `q${index}`)), LONG); }
+    await events.capture(of(sub("b")), LONG); await events.capture(of(blocked("b", "q0")), LONG);
+    await events.capture(of(sub("b")), LONG); await events.capture(of(blocked("b", "new")), LONG);
+    await events.capture(of(sub("b")), LONG); await events.capture(of(blocked("b", "q0")), LONG);
+    expect(events.blockMarks().b).toMatchObject({ occurrences: 3, repeated: true });
+  });
+
   it("keeps the repeat count across a restart", async () => {
     const root = await directory();
     let events = await open(root);
