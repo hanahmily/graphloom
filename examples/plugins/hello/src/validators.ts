@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import type { EvidenceRecord, ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
+import { evidenceOriginOf, type EvidenceRecord, type ValidationInput, type ValidationResult, type Validator } from "@graphloom/sdk";
 import { GREETING_BYTES, GREETING_PATH } from "./constants.js";
 
 export interface FileBytesPayload {
@@ -101,14 +101,19 @@ export function validatorById(id: string): Validator | undefined {
   }
 }
 
-/** Newest matching evidence first. */
+/**
+ * Newest matching evidence first. A record the supervisor's recovery or an operator produced (the controller's
+ * `EvidenceRecord.origin`) is not the graph's own job's: a supervisor's read-only review job returns the same verdict
+ * shape as the independent reviewer's, and reading by kind alone took it for the reviewer's. The controller's own
+ * observations (the file and the workspace manifest) carry no origin; nor does a record from before origins existed.
+ */
 export function latestEvidencePayload(
   evidence: EvidenceRecord[],
   kind: string,
 ): unknown | undefined {
   for (let i = evidence.length - 1; i >= 0; i -= 1) {
     const ev = evidence[i];
-    if (ev && ev.kind === kind && ev.payload !== undefined) {
+    if (ev && ev.kind === kind && ev.payload !== undefined && !["supervisor", "operator"].includes(evidenceOriginOf(ev))) {
       return ev.payload;
     }
   }

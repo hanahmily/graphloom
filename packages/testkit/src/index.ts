@@ -78,3 +78,26 @@ export {
   type NoRepositoryFixtureOptions,
 } from "./no-repository.js";
 export * from "./replay/index.js";
+export {
+  SUPERVISOR_WORK_KEY,
+  checkCapturedReads,
+  checkSupervisorEvidence,
+  decisionOutcome,
+  fixtureOfView,
+  stampGraphEvidence,
+  supervisorVariants,
+  validationOutcome,
+  viewWith,
+  type CapturedCheckOptions,
+  type CapturedReaders,
+  type CapturedReads,
+  type EvidenceFixture,
+  type ReaderOutcome,
+  type SupervisorEvidenceCheck,
+  type SupervisorEvidenceKind,
+  type SupervisorEvidenceMode,
+  type SupervisorEvidenceReport,
+  type SupervisorEvidenceShape,
+  type SupervisorVariant,
+  type SupervisorVariantOptions,
+} from "./supervisor-evidence.js";

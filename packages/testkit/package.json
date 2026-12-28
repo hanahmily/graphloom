@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./supervisor-evidence": {
+      "types": "./dist/supervisor-evidence.d.ts",
+      "import": "./dist/supervisor-evidence.js"
     }
   },
   "scripts": {

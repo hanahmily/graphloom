@@ -18,7 +18,11 @@ import {
   type PostedReview,
 } from "../src/index.js";
 import type { PullSnapshot } from "../src/evidence.js";
+import { existsSync } from "node:fs";
 import { profileSet } from "./fixture.js";
+
+// The supervisor-evidence harness is the repository's testkit; a bundle copied alone (a repair qualification's tree) has none beside it.
+const supervisorEvidence = existsSync(new URL("../../review-kit", import.meta.url)) ? await import("@graphloom/testkit/supervisor-evidence") : undefined;
 
 const HEAD = "a".repeat(40);
 const REVIEWED = "b".repeat(40);
@@ -326,4 +330,34 @@ describe("the Re-review validator", () => {
     const decided = rereviewedValidator.evaluate(input(`Keep acme/widget#7 at ${HEAD} (re-review check) current.`, [...fresh({ draft: true })]));
     expect(decided).toMatchObject({ status: "passed", reason: expect.stringContaining("is a draft") });
   });
+});
+
+// Supervisor evidence on the reads of Re-review (#539): recovery's jobs of the same shapes (a work job returning the
+// judge's contract, a command it composed, a rerun of a graph read), after the graph's own and in its place. The step
+// ignores it, or asks its own judge; it never takes it for the graph's and never ends or fails because of it.
+describe.skipIf(!supervisorEvidence)("supervisor evidence on Re-review (#539)", () => {
+  const outcomeOf = (s: ReturnType<typeof rereviewing>) =>
+    supervisorEvidence!.decisionOutcome({
+      action: s.kind === "done" ? { type: "stop", stop: { reason: s.outcome, blocker: s.reason, retryable: false } } : s.kind === "failed" ? { type: "supervise", supervise: { reason: s.reason } } : { type: "dispatch", job: { stageId: "rereview", kind: s.kind === "judge" ? "agent" : "command", purpose: "diagnostic", instruction: s.kind, jobId: s.kind === "judge" ? "rereview-judge" : undefined } },
+      reason: s.kind,
+    } as never);
+  const fixtures: Array<[string, () => EvidenceRecord[]]> = [
+    ["every read, the judge next", () => gated()],
+    ["a judgment that says every item addressed, the transition next", () => [...gated(), ...verdicts("addressed", "answered")]],
+    ["the transition done", () => [...gated(), ...verdicts("addressed", "answered"), ...job("graphloom.github/transition-stage-label", { outcome: "updated" })]],
+    ["a judgment with an item not addressed", () => [...gated(), ...verdicts("addressed", "not-addressed")]],
+    ["a failed judge", () => [...gated(), ...judged(undefined, "the harness refused to start")]],
+  ];
+  for (const [name, make] of fixtures) {
+    it(`is not moved by it: ${name}`, () => {
+      const report = supervisorEvidence!.checkSupervisorEvidence({ evidence: make() }, {
+        read: (f) => outcomeOf(rereviewing(f.evidence, pull(), live)),
+        // The step reads the origin the controller stamps; a record without one (a state from before origins) is read as it was.
+        readsSessions: false,
+        exempt: (v) => (v.kind === "recheck" && v.mode === "replaced" ? "a supervisor's recheck of a graph read is the controller's own rerun of it" : undefined),
+      });
+      expect(report.checked).toBeGreaterThan(2);
+      expect(report.violations).toEqual([]);
+    });
+  }
 });

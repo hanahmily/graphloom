@@ -18,7 +18,7 @@ const GROUNDWORK = /^(change-files|change-text-|review-rules-|base-defs-|search-
 import { patchPaths } from "../src/evidence.js";
 import { ASSIGNMENT_BUDGET_CHARS, MAX_ASSIGNMENT_CHARS } from "../src/kit/fit.js";
 import { definitionDigest, inputsCommand } from "../src/final-reuse.js";
-import type { AgentSessionView, BaseRefreshRecord, EvidenceRecord, GraphDecision, JobSpec, Receipt, RunView, Validator } from "@graphloom/sdk";
+import type { AgentSessionView, BaseRefreshRecord, EvidenceRecord, GraphDecision, JobSpec, Receipt, RunView, ValidationInput, Validator } from "@graphloom/sdk";
 import { integratedBase, MAX_RESOLUTIONS } from "../src/integrate.js";
 import {
   acceptanceItems,
@@ -83,6 +83,9 @@ import {
   type DecisionRecord,
   type GinkgoSpec,
 } from "../src/index.js";
+
+// The supervisor-evidence harness is the repository's testkit; a bundle copied alone (a repair qualification's tree) has none beside it.
+const supervisorEvidence = existsSyncNode(path.join(PLUGIN_ROOT, "..", "review-kit")) ? await import("@graphloom/testkit/supervisor-evidence") : undefined;
 
 const execFileAsync = promisify(execFile);
 /** The banyandb profile, as a task's config carries it: every test in this file runs issue-fix under it. */
@@ -210,6 +213,8 @@ interface Scenario {
    * view from before sessions were kept); `contract` holds them to decision-record-v2, as those were; the last one
    * changes the candidate unless `keepCandidate`.
    */
+  /** Collects what the readers were handed (the views the graph decided on, the inputs its validators ran on), for the supervisor-evidence harness. */
+  capture?: { views: RunView[]; validations: Array<{ validatorId: string; input: ValidationInput }> };
   /** Stamp every job's evidence with its origin (the controller's `EvidenceRecord.origin`), as a state recorded since 0.41.3 has it. */
   origins?: boolean;
   supervisorRecords?: Array<{ afterWork: number; outputs: unknown[]; contract?: boolean; unlisted?: boolean; keepCandidate?: boolean }>;
@@ -715,6 +720,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       ...(privateState !== undefined ? { privateState } : {}),
       ...(Object.values(openAttempt).some(Boolean) ? { openAttempt: { ...openAttempt } } : {}),
     };
+    scenario.capture?.views.push(structuredClone(view));
     const decision = advanceFix(view);
     decisions.push(decision);
     // The rule for a per-run limit in private state (design-typescript-core.md, "counting per-run limits"): a counter rises
@@ -785,7 +791,9 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       const history = evidence.filter((e) => e.candidateDigest !== undefined && e.candidateDigest !== digest);
       const results = stage.requirementIds.map((requirementId) => {
         const binding = definition.defaultValidators.find((b) => b.requirementId === requirementId)!;
-        return { requirementId, binding, result: validatorById(binding.validatorId)!.evaluate({ requirementId, statement: "s", evidence: visible, history, candidateDigest: digest, config, request }) };
+        const input: ValidationInput = { requirementId, statement: "s", evidence: visible, history, candidateDigest: digest, config, request };
+        scenario.capture?.validations.push({ validatorId: binding.validatorId, input: structuredClone(input) });
+        return { requirementId, binding, result: validatorById(binding.validatorId)!.evaluate(input) };
       });
       const failure = results.find((r) => r.result.status !== "passed");
       if (failure !== undefined) throw new Error(`validate ${stage.id} failed: ${failure.requirementId}: ${failure.result.reason}`);
@@ -5521,6 +5529,47 @@ describe("acceptance coverage on a record recovery work gave (0.41.1, live run h
         expect(works(jobs), shape).toHaveLength(4);
         expect(decisions.filter((d) => d.reason.includes(RESTATE)), shape).toHaveLength(1);
       }
+    }
+  });
+
+  // Supervisor evidence on every state the readers ran on (#539): the supervisor's work job returning the contract's
+  // schema, a check it composed, a recheck of a graph job; after the graph's own evidence and in its place; stamped
+  // with its origin and not. The graph ignores it or asks the implementer to restate. Not run when the bundle is
+  // copied alone (a repair qualification's tree has no testkit beside it).
+  describe.skipIf(!supervisorEvidence)("supervisor evidence (#539)", () => {
+    // The supervisor's own records seldom carry what the graph asks of the implementer's: no acceptance list, no coverage.
+    const withoutCoverage = (record: EvidenceRecord): EvidenceRecord => {
+      const payload = record.payload as { codingAgent?: { output?: Record<string, unknown> } };
+      const output = payload.codingAgent?.output;
+      if (output === null || typeof output !== "object") return record;
+      const { acceptance: _a, coverage: _c, ...rest } = output;
+      return { ...record, payload: { ...payload, codingAgent: { ...payload.codingAgent, output: rest } } };
+    };
+    // A supervisor's recheck of a graph check is the controller's own rerun of it: its output stands in the graph's.
+    // Later stages rely on the latest decision record of any work run, recovery's included, on purpose (validators.ts
+    // latestImplementerRecord; `answeredAsImplementer` is what asks whether the implementer itself gave it): once Fix is
+    // accepted, and for the three validators that read that record, a supervisor's record in the implementer's place counts.
+    const RECORD_VALIDATORS = ["decisions-recorded", "red-reproduces", "green-passes"];
+    const exempt = (variant: { kind: string; mode: string }, reader: { validatorId: string } | { view: RunView }): string | undefined => {
+      if (variant.kind === "recheck" && variant.mode === "replaced") return "a supervisor's recheck of a graph check is the controller's own rerun of it";
+      if (variant.kind !== "work" || variant.mode !== "replaced") return undefined;
+      const settled = "view" in reader ? reader.view.receipts.some((r) => r.stageId === "fix" && r.valid) : RECORD_VALIDATORS.includes(reader.validatorId);
+      return settled ? "later stages rely on the latest decision record of any work run on purpose" : undefined;
+    };
+    const options = { reshape: withoutCoverage, exempt };
+    const scenarios: Array<[string, () => Partial<Scenario>]> = [
+      ["the corrections spent and the implementer's record covering", () => ({ plans: [PLANNED], implement: [COVERED, COVERED, COVERED, COVERED], candidate: [LINT, LINT, {}], files: FILES, unchangedWork: [4] })],
+      ["one correction for the coverage", () => ({ plans: [PLANNED], implement: [PLANNED, COVERED], files: FILES })],
+    ];
+    for (const [name, make] of scenarios) {
+      it(`the decide step and the validators ignore it, or ask the implementer to restate: ${name}`, () => {
+        const capture: NonNullable<Scenario["capture"]> = { views: [], validations: [] };
+        simulate({ ...make(), capture });
+        expect(capture.views.length).toBeGreaterThan(5);
+        const report = supervisorEvidence!.checkCapturedReads(capture, { advance: advanceFix, validatorById }, options);
+        expect(report.checked).toBeGreaterThan(50);
+        expect([...new Set(report.violations.map((v) => v.replace(/^(view|validation) \d+ /, "$1 ").slice(0, 230)))]).toEqual([]);
+      });
     }
   });
 

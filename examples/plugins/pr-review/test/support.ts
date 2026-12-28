@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { validateResultShape, type EvidenceRecord, type GraphDecision, type JobSpec, type Receipt, type RehearsalScenario, type RunView } from "@graphloom/sdk";
+import { validateResultShape, type EvidenceRecord, type GraphDecision, type JobSpec, type Receipt, type ValidationInput, type RehearsalScenario, type RunView } from "@graphloom/sdk";
 import { advancePullRequest, definitionFor } from "../src/graph.js";
 import { TRANSITION_STAGE_LABEL } from "../src/kit/stagelabels.js";
 import { CODING_AGENT, CREATE_PULL_REVIEW, GET_PULL, GET_VIEWER, LIST_PULL_FILES, LIST_PULL_REVIEWS, LIST_PULL_REVIEW_COMMENTS, PUBLISH_STAGE } from "../src/kit/constants.js";
@@ -61,6 +61,8 @@ export interface Simulation {
 }
 
 interface Options {
+  /** Collects what the readers were handed (the views the graph decided on, the inputs its validators ran on), for the supervisor-evidence harness. */
+  capture?: { views: RunView[]; validations: Array<{ validatorId: string; input: ValidationInput }> };
   config?: Record<string, unknown>;
   scenario?: RehearsalScenario;
   scenarioName?: string;
@@ -231,6 +233,7 @@ function* simulationSteps(options: Options = {}): Generator<undefined, Simulatio
       agentSessions: sessions,
       ...(options.executors !== undefined ? { executors: options.executors } : {}),
     };
+    options.capture?.views.push(structuredClone(view));
     const decision = advancePullRequest(view);
     if (options.shadow !== undefined && step % options.shadow.every === 0) {
       const shadowDecision = advancePullRequest({ ...view, evidence: options.shadow.records(evidence) });
@@ -262,7 +265,9 @@ function* simulationSteps(options: Options = {}): Generator<undefined, Simulatio
           const who = (review?.payload as { producer?: { readOnly: boolean; purpose: string; operationId: string } } | undefined)?.producer;
           if (who === undefined || !who.readOnly || who.purpose !== "review" || who.operationId === lastWork) throw new Error(`the controller would refuse ${id}: no independent review evidence`);
         }
-        const result = validatorById(binding.validatorId)!.evaluate({ requirementId: id, statement: "", evidence: candidateEvidence(evidence, digest), candidateDigest: digest, config, request: options.request ?? REHEARSAL_REQUEST });
+        const input: ValidationInput = { requirementId: id, statement: "", evidence: candidateEvidence(evidence, digest), candidateDigest: digest, config, request: options.request ?? REHEARSAL_REQUEST };
+        options.capture?.validations.push({ validatorId: binding.validatorId, input: structuredClone(input) });
+        const result = validatorById(binding.validatorId)!.evaluate(input);
         if (options.shadow !== undefined) {
           const shadowResult = validatorById(binding.validatorId)!.evaluate({ requirementId: id, statement: "", evidence: options.shadow.records(candidateEvidence(evidence, digest)), history: [], candidateDigest: digest, config, request: options.request ?? REHEARSAL_REQUEST });
           options.shadow.compared.push({ step, what: `validate ${id}`, recorded: JSON.stringify(result), shadow: JSON.stringify(shadowResult) });

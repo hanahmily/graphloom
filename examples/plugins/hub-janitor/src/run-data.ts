@@ -72,7 +72,7 @@ export interface Applied {
 
 /** The write results the apply stage has recorded, against the batches the plan means. */
 export function loadApplied(evidence: readonly EvidenceRecord[], plan: Plan): Applied {
-  const payloads = stagePayloads(evidence, HOUSEKEEPING_STAGE).filter((p) => (WRITE_OPERATIONS as readonly string[]).includes(String(p["operation"])));
+  const payloads = stagePayloads(evidence, HOUSEKEEPING_STAGE, { recovery: true }).filter((p) => (WRITE_OPERATIONS as readonly string[]).includes(String(p["operation"])));
   const results: WriteResult[] = [];
   const problems: string[] = [];
   for (const payload of payloads) {
