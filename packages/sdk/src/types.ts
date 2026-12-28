@@ -604,8 +604,12 @@ export interface RecheckableJob {
    * names one with `rerun.operationId` when the requirement's evidence came from it.
    */
   otherJobs?: Array<{ operationId: string; instruction: string; input?: unknown }>;
-  /** The requirement's outcome in its latest recheck of this run, when one validated. */
-  latest?: { status: string; reason: string };
+  /**
+   * The requirement's outcome in its latest recheck of this run, when one validated: when it settled (`at`, ISO 8601)
+   * and, when the stage's check jobs settled after it, their operation ids (`judgedBefore`): evidence that outcome
+   * never saw, so it may be stale.
+   */
+  latest?: { status: string; reason: string; at?: string; judgedBefore?: string[] };
   /** Why a rerun is refused now (an identical one already ran), when it is. */
   refused?: string;
 }

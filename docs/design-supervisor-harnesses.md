@@ -310,7 +310,8 @@ with `rerun: { "requirementId", "operationId"? }` runs that requirement's check
 again ([core §6](design-typescript-core.md#re-running-a-check)) instead of
 re-reading the failed run. The prompt's `recheckJobs` list gives each such graph
 job verbatim (its `operationId` and the stage's `otherJobs` choose among them) and
-the requirement's latest recheck outcome; a command `dispatch` that duplicates or
+the requirement's latest recheck outcome (with `judgedBefore` naming the check jobs
+that settled after it, whose evidence it never judged); a command `dispatch` that duplicates or
 broadens one of those commands is refused (`graph check recomposed`) unless the
 job's optional `justification` says what the graph's command does not cover, and a
 rerun that cannot change the outcome (the same job on the same candidate, plugin,

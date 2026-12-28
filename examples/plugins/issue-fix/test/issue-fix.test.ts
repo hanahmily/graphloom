@@ -203,6 +203,14 @@ interface Scenario {
    * test files while the only contract-bound records belonged to the earlier candidate.
    */
   supervisorRepairBeforeChecks?: boolean;
+  /**
+   * Once this many implement passes settled, before the graph's next decision, a supervisor's work jobs settle in a
+   * row, each giving one of `outputs` (the live run hub-a48bc99c: op-111, op-137 and op-150 after the implementer's
+   * op-85). The controller keys their sessions `work:graphloom.coding-agent/run` (`unlisted`: it lists none, as a
+   * view from before sessions were kept); `contract` holds them to decision-record-v2, as those were; the last one
+   * changes the candidate unless `keepCandidate`.
+   */
+  supervisorRecords?: Array<{ afterWork: number; outputs: unknown[]; contract?: boolean; unlisted?: boolean; keepCandidate?: boolean }>;
   issueBody?: string;
   /** Fields the get-issue item carries beside the body (the executor's `bodyTruncated`, `bodyLength`). */
   issueItem?: Record<string, unknown>;
@@ -648,7 +656,21 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
   }
 
   const definition = createGraph().describe(config);
+  const supervisorRecords = [...(scenario.supervisorRecords ?? [])];
   for (let step = 0; step < (scenario.steps ?? 100); step += 1) {
+    const due = supervisorRecords.findIndex((r) => r.afterWork === implemented);
+    if (due >= 0) {
+      const { outputs, contract, unlisted, keepCandidate } = supervisorRecords.splice(due, 1)[0]!;
+      outputs.forEach((output, i) => {
+        if (i === outputs.length - 1 && keepCandidate !== true) digest = `d${++changed}`;
+        const free: JobSpec = { stageId: "fix", kind: "agent", purpose: "work", instruction: "supervisor work", readOnly: false, executor: { id: "graphloom.coding-agent/run" }, ...(contract === true ? { resultSchema: "decision-record-v2" } : {}) };
+        const sop = `op-sup-${step}-${i}`;
+        record("other", { codingAgent: { harness: "claude-code", status: "completed", output } }, free, sop);
+        if (unlisted !== true) {
+          sessions.push({ operationId: sop, stageId: "fix", attempt: 1, generation, dispatchKey: "work:graphloom.coding-agent/run", executorId: "graphloom.coding-agent/run", status: "ok", ...(i > 0 ? { continuedFrom: `op-sup-${step}-${i - 1}` } : {}) });
+        }
+      });
+    }
     const view: RunView = {
       runId: scenario.runId ?? "run",
       task: { request, repo: "../skywalking-banyandb" },
@@ -5373,5 +5395,110 @@ describe("a fresh implementer session on a long run (0.41.0)", () => {
     expect(assignment(confirm)).toContain("Recovery work changed the files after your last decision record");
     expect(assignment(confirm)).toContain(FRESH);
     expect(dispatched(decisions).get(confirm!)!.reason).toContain("ask the implementer to confirm or update its decision record: recovery work changed the change after it; fresh implementer session");
+  });
+});
+
+describe("acceptance coverage on a record recovery work gave (0.41.1, live run hub-a48bc99c)", () => {
+  const SRC = "pkg/timestamp/scheduler.go";
+  const SRC_TEST = "pkg/timestamp/scheduler_test.go";
+  const ITEMS = [
+    { id: "A1", text: "A running action is not reported as timed out." },
+    { id: "A2", text: "The action's real outcome is logged when it ends." },
+    { id: "A3", text: "A cancelled action stops waiting." },
+  ];
+  const PLANNED: DecisionRecord = { ...PLAN, acceptance: ITEMS };
+  const COVERED: DecisionRecord = {
+    ...PLANNED,
+    coverage: [
+      { id: "A1", files: [SRC], tests: [{ file: SRC_TEST, name: TEST }] },
+      { id: "A2", files: [SRC], tests: [{ file: SRC_TEST, name: "TestSchedulerLogsOutcome" }] },
+      { id: "A3", files: [SRC], tests: [{ file: SRC_TEST, name: "TestSchedulerStopsOnCancel" }] },
+    ],
+  };
+  const FILES = { [SRC]: "package timestamp\n", [SRC_TEST]: `package timestamp\n\nfunc ${TEST}(t *testing.T) {}\nfunc TestSchedulerLogsOutcome(t *testing.T) {}\nfunc TestSchedulerStopsOnCancel(t *testing.T) {}\n` };
+  const LINT = { lint: { exitCode: 2, stderr: "scheduler.go:12: unused variable" } };
+  // The supervisor's records: a decision record's fields, never the acceptance list or the coverage (op-111, op-137, op-150).
+  const { test: _test, productionCaller: _caller, title: _title, ...bare } = PLAN;
+  const SUPERVISOR = [bare, PLAN, PLAN];
+  const RESTATE = "ask the implementer to restate its decision record with the acceptance coverage for the current change";
+  const works = (jobs: JobSpec[]) => jobs.filter((j) => j.jobId === "implementer" && j.purpose === "work");
+  const corrections = (decision: GraphDecision) => (JSON.parse(decision.privateState!) as { corrections: number }).corrections;
+  /** Two corrections spent on failing lint, the implementer's third record covers A1–A3, then the supervisor's records land. */
+  const live = (over: Partial<Scenario> = {}) =>
+    simulate({ plans: [PLANNED], implement: [COVERED, COVERED, COVERED, COVERED], candidate: [LINT, LINT, {}], files: FILES, unchangedWork: [4], supervisorRecords: [{ afterWork: 3, outputs: SUPERVISOR, contract: true }], ...over });
+
+  it("asks the implementer to restate its record, spending no correction, and a complete restatement goes on to validation", () => {
+    const { decision, decisions, jobs } = live();
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const work = works(jobs);
+    expect(work).toHaveLength(4);
+    const restate = work[3]!;
+    // The implementer's own job, under its contract, continuing its own session.
+    expect(restate).toMatchObject({ jobId: "implementer", stageId: "fix", purpose: "work", resultSchema: "decision-record-v2" });
+    expect(restate.continueFrom).toBeDefined();
+    const at = decisions.findIndex((d) => d.action.type === "dispatch" && d.action.job === restate);
+    expect(decisions[at]!.reason).toContain(RESTATE);
+    // The corrections were spent (2), and the restatement spent none.
+    expect(corrections(decisions[at - 1]!)).toBe(2);
+    expect(corrections(decisions[at]!)).toBe(2);
+    const text = assignment(restate);
+    expect(text).toContain("Recovery work (a supervisor's job, not yours) gave the latest decision record for the change");
+    expect(text).toContain("A1 (A running action is not reported as timed out.) has no entry in the record's coverage");
+    expect(text).toContain("A3 (A cancelled action stops waiting.) has no entry in the record's coverage");
+    expect(text).toContain("Change no file: this asks for the record, not for code.");
+    expect(text).toContain(`Your own last record gave this coverage, perhaps for an earlier version of the change; check each entry against the change as it is: A1: files ${SRC}; tests ${SRC_TEST}: ${TEST}`);
+    // It came after the graph's own checks on the supervisor's candidate (the cheap checks with GREEN, RED on base, then
+    // the full checks: op-215 and op-217 of the live run), and never went to the supervisor.
+    const checks = jobs.filter((j) => j.stageId === "fix" && j.purpose === "check" && j.checkout !== undefined && jobs.indexOf(j) > jobs.indexOf(work[2]!));
+    expect(checks.map((j) => j.instruction)).toEqual(["Cheap candidate checks", "RED check", "Full candidate checks"]);
+    expect(jobs.indexOf(restate)).toBeGreaterThan(jobs.indexOf(checks.at(-1)!));
+    expect(decisions.some((d) => d.action.type === "supervise")).toBe(false);
+    // Then code review ran on the restated record.
+    expect(jobs.indexOf(passesOf(jobs)[0]!)).toBeGreaterThan(jobs.indexOf(restate));
+  });
+
+  it("asks the same for free-form supervisor records, with or without their sessions listed", () => {
+    for (const shape of [{ contract: false }, { contract: false, unlisted: true }]) {
+      const { decision, decisions, jobs } = live({ supervisorRecords: [{ afterWork: 3, outputs: SUPERVISOR, ...shape }] });
+      expect(decision.action, JSON.stringify(shape)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      expect(works(jobs)).toHaveLength(4);
+      expect(decisions.filter((d) => d.reason.includes(RESTATE))).toHaveLength(1);
+    }
+  });
+
+  it("takes the old path when the restated record still lacks the coverage: the supervisor, after the spent corrections", () => {
+    const { decision, decisions, jobs } = live({ implement: [COVERED, COVERED, COVERED, PLANNED] });
+    expect(decision.action.type).toBe("supervise");
+    expect(decision.reason).toContain("hand the unresolved acceptance coverage to the supervisor");
+    expect(works(jobs)).toHaveLength(4);
+    expect(decisions.filter((d) => d.reason.includes(RESTATE))).toHaveLength(1);
+    expect(passesOf(jobs)).toHaveLength(0);
+  });
+
+  it("asks once per candidate: a supervisor's record on the same candidate after the restatement takes the old path", () => {
+    const { decision, decisions, jobs } = live({
+      implement: [COVERED, COVERED, COVERED, PLANNED],
+      supervisorRecords: [
+        { afterWork: 3, outputs: SUPERVISOR, contract: true },
+        { afterWork: 4, outputs: [PLAN], contract: true, keepCandidate: true },
+      ],
+    });
+    expect(decision.action.type).toBe("supervise");
+    expect(decision.reason).toContain("hand the unresolved acceptance coverage to the supervisor");
+    expect(works(jobs)).toHaveLength(4);
+    expect(decisions.filter((d) => d.reason.includes(RESTATE))).toHaveLength(1);
+  });
+
+  it("keeps the correction for the implementer's own record without coverage, and the supervisor once they are spent", () => {
+    const { decision, decisions, jobs } = simulate({ plans: [PLANNED], implement: [PLANNED, PLANNED, PLANNED], candidate: [LINT, LINT, {}], files: FILES });
+    expect(decision.action.type).toBe("supervise");
+    expect(decision.reason).toContain("hand the unresolved acceptance coverage to the supervisor");
+    expect(works(jobs)).toHaveLength(3);
+    expect(decisions.some((d) => d.reason.includes(RESTATE))).toBe(false);
+    // With a correction left, the gap is a correction like any other.
+    const spare = simulate({ plans: [PLANNED], implement: [PLANNED, COVERED], files: FILES });
+    expect(spare.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    expect(spare.decisions.some((d) => d.reason.includes(RESTATE))).toBe(false);
+    expect(assignment(works(spare.jobs)[1])).toContain("acceptance-coverage");
   });
 });
