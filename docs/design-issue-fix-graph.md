@@ -93,6 +93,8 @@ Version 0.41.0, 2026-12-28, starts [a fresh implementer session on a long run](#
 
 Version 0.41.1, 2026-12-28, makes [the acceptance coverage follow a supervisor's record](#acceptance-coverage-on-a-record-recovery-work-gave-0411) (hub run `hub-a48bc99c`: after Fix spent its two corrections, the supervisor's work jobs, held to the decision-record contract, returned records without `acceptance` or `coverage`; the coverage check read the newest of them, found A1 to A3 uncovered, and with no correction left handed the run to the supervisor until the stalled trigger stopped it, though the candidate had the tests): when the record the check reads came from recovery work, not from the implementer (told by the controller's session key, `implementer` against `work:<executor>`, not by the contract), Fix asks the implementer to restate its record for the current change with the coverage, once per candidate and outside the corrections budget; a restated record that still lacks it takes the correction or supervisor path as before. The controller's `RunView.recheckJobs` now dates each requirement's latest recheck outcome (`latest.at`) and names the stage's check jobs that settled after it (`latest.judgedBefore`), so the supervisor can tell a stale verdict from a current one (generic: operation ids and times only). The topology and the contracts are unchanged, so a 0.40 or 0.41.0 run moves onto it with `--update-plugin`.
 
+Version 0.41.2, 2026-12-28, counts [a correction whose assignment is written to files](#every-assignment-fits-the-executors-bound-0290) once (found while fixing 0.41.1): when an implementer job's assignment did not fit inline, the write of its files carried the private state the job's dispatch set (`corrections + 1`), and the next call, reaching the same branch from that state, counted the correction again, so one correction spent two of Fix's two and the run reached the supervisor (`Fix still fails after 2 corrections`, or the acceptance coverage's, the revert patch's or a pinned regression test's) after one. A write before an agent job, and the escalation of a failed one, now keep the state as the decision found it, in the one place every agent dispatch goes through, so the counted correction, the coverage mark of 0.41.1 and any other bookkeeping of the dispatch are committed only with the job. The topology and the contracts are unchanged, so a 0.41 run moves onto it with `--update-plugin`.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -665,7 +667,13 @@ failed write going to the supervisor; `.graphloom/` is ignored by Git, so the
 files never reach the change. The files are named by their content's digest, so
 a later round never reads an older file. A file too long for one command is
 written in parts under `.graphloom/review/.parts/` and joined, whole, by one
-more command; at most 16 commands go in one job. The stop remains only for an executor whose declared bound is
+more command; at most 16 commands go in one job. The write dispatches no agent
+job, so it keeps the graph's private state as the decision found it: what the
+dispatch itself changes (a correction counted, the once-per-candidate
+[coverage mark](#acceptance-coverage-on-a-record-recovery-work-gave-0411)) is
+committed with the agent job, on the next call (before 0.41.2 the write
+committed it too, and the next call, reaching the same branch, counted again: a
+correction whose assignment did not fit inline spent two of Fix's two). The stop remains only for an executor whose declared bound is
 smaller than the one the graph fits to; it names the parts the assignment was
 built from with their sizes, and since a resume builds the same input, says to
 install an issue-fix version or an executor whose bounds agree, or to start a new
@@ -773,7 +781,7 @@ record it did not owe, until the stalled trigger stopped the run.
   not done. Nothing the implementer did failed, so it spends no correction.
 - Once per candidate: the private state keeps the digest it asked on, set by
   the job's own dispatch (a write of its assignment's files before it does not
-  set it). The
+  set it; since 0.41.2 no such write commits any of the dispatch's state). The
   restated record is the implementer's, so a gap in it is a correction, or with
   none left the supervisor, as before; so is a later supervisor record on the
   same candidate.

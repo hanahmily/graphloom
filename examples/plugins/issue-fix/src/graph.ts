@@ -288,7 +288,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.41.1";
+export const GRAPH_VERSION = "0.41.2";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -891,7 +891,7 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
   }
   // Every implementer job starts from the file as the graph last accepted it.
   const restore = issuesRestore(view, ledgerOf(view, profile), FIX_STAGE, state);
-  const implementer = (job: AgentJob, summary: string, next: FixPrivateState, writing?: FixPrivateState): GraphDecision => restore ?? dispatchAgent(view, job, summary, next, writing);
+  const implementer = (job: AgentJob, summary: string, next: FixPrivateState): GraphDecision => restore ?? dispatchAgent(view, job, summary, next);
   // Behavioral findings Review sent back are fixed test-first: their failing tests come before the implementer changes code.
   if (stalePreReentry) {
     const first = testFirstStep(ctx, view, state, restore);
@@ -1106,7 +1106,7 @@ function acceptanceStep(
   recordRun: AgentRun | undefined,
   current: EvidenceRecord[],
   digest: string,
-  implementer: (job: AgentJob, summary: string, next: FixPrivateState, writing?: FixPrivateState) => GraphDecision,
+  implementer: (job: AgentJob, summary: string, next: FixPrivateState) => GraphDecision,
 ): GraphDecision | undefined {
   const items = acceptanceItems(plan);
   if (items.length === 0 || record === undefined) return undefined;
@@ -1131,9 +1131,8 @@ function acceptanceStep(
     return implementer(
       implementJob(ctx, view, issue, record, [restateCoverageAsk(record, problems, coverageEntries(ownRecord))]),
       "ask the implementer to restate its decision record with the acceptance coverage for the current change: the record on hand came from recovery work, not from the implementer",
+      // The assignment's files are written first when it does not fit inline: the mark waits for the job itself (dispatchAgent).
       { ...state, coverageRestated: digest },
-      // The assignment's files are written first when it does not fit inline: the mark waits for the job itself.
-      state,
     );
   }
   const feedback = [coverageFeedback(problems)];
@@ -3360,9 +3359,14 @@ type AssignmentSections = Array<[string, number]>;
  * Only agent work spends an invocation; checks and validation stay open after the last one. Every agent job's assignment
  * is fitted to the executor's bound first (fit-assignment.ts): one still over it is fitted whole, and the files a fitted
  * assignment names are written before the job.
+ *
+ * `state` is the private state the job commits: what the caller changed for this dispatch (a correction counted, the
+ * once-per-candidate coverage mark) is bookkeeping of the job itself. A step before it (writing the assignment's files,
+ * or escalating a failed write) dispatches no job, so it keeps the state as this call found it: the next call reaches
+ * the same branch from that state and changes it once, with the job. Committing it with the write counted one
+ * correction twice whenever its assignment did not fit inline (0.41.2).
  */
-/** `writing`: the state a write of the assignment's files keeps, when it differs from the job's (a mark the job itself sets). */
-function dispatchAgent(view: RunView, given: JobSpec | AgentJob, summary: string, state: FixPrivateState, writing?: FixPrivateState): GraphDecision {
+function dispatchAgent(view: RunView, given: JobSpec | AgentJob, summary: string, state: FixPrivateState): GraphDecision {
   if (view.budgets.agentInvocations <= 0) {
     return stop({ reason: "budgets exhausted", blocker: "no agent invocations left", retryable: false }, `cannot ${summary}`);
   }
@@ -3394,7 +3398,7 @@ function dispatchAgent(view: RunView, given: JobSpec | AgentJob, summary: string
       `stop: the input to ${summary} does not fit an executor input`,
     );
   }
-  const written = spillsWrite(view, job.stageId, spills, summary, writing ?? state);
+  const written = spillsWrite(view, job.stageId, spills, summary, readPrivate(view));
   if (written !== undefined) return written;
   return withPrivate(dispatch(job, summary), state);
 }

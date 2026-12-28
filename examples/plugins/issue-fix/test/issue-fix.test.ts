@@ -267,6 +267,13 @@ interface Scenario {
   steps?: number;
   /** The assignment bound the coding agent declares; default its own 64,000. */
   assignmentLimit?: number;
+  /** After this write (1-based) of the files an agent's assignment points to settled, the operator resumes (a new generation). */
+  resumeAfterSpill?: number;
+  /**
+   * The controller dies after committing this write (1-based) of an assignment's files, before its job ran; on restart
+   * the job is gone (it left no evidence) and the graph is asked again from the committed private state.
+   */
+  crashAfterSpill?: number;
   /**
    * What each refresh of the run's base finds, in order (the last repeats); by default the base has not moved. A move
    * makes a new candidate; its conflicts are written into `files` with conflict markers.
@@ -289,6 +296,8 @@ interface Scenario {
 }
 
 const OCR = "/opt/open code review/bin/ocr";
+/** The instruction of the command job that writes the files a fitted agent assignment points to. */
+const SPILL_WRITE = "Write the files an agent's assignment points to";
 const reviewed = (comments: Array<Record<string, unknown>> = [], summary: object = { total_files: 3, reviewed_files: 3, skipped: [] }): { output: unknown; status?: string } => ({
   output: { comments, summary },
 });
@@ -370,6 +379,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
   let deliveries = 0;
   let deliveryChecks = 0;
   let acceptances = 0;
+  let spillWrites = 0;
   let base = "base-0";
   const files: Record<string, string | null> = { ...(scenario.files ?? {}) };
   let seq = 0;
@@ -653,6 +663,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         record("command", commandPayload(c.id, { stdout: "abc123\n" }), job, op);
       }
     }
+    if (job.instruction === SPILL_WRITE && scenario.resumeAfterSpill === spillWrites) resumeAt();
   }
 
   const definition = createGraph().describe(config);
@@ -702,7 +713,10 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
     if (decision.privateState !== undefined) privateState = decision.privateState;
     const action = decision.action;
     const op = `op-${step}`;
-    if (action.type === "dispatch") {
+    if (action.type === "dispatch" && action.job.instruction === SPILL_WRITE && ++spillWrites === scenario.crashAfterSpill) {
+      // The decision is committed, its job lost with the controller: nothing settles before the graph is asked again.
+      continue;
+    } else if (action.type === "dispatch") {
       if (scenario.supervisorRepairBeforeChecks === true && !repaired && action.job.stageId === "fix" && action.job.purpose === "check") {
         repaired = true;
         digest = `d${++changed}`;
@@ -5516,5 +5530,100 @@ describe("acceptance coverage on a record recovery work gave (0.41.1, live run h
     expect(spare.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
     expect(spare.decisions.some((d) => d.reason.includes(RESTATE))).toBe(false);
     expect(assignment(works(spare.jobs)[1])).toContain("acceptance-coverage");
+  });
+
+  it("counts a coverage correction whose assignment is written to files once (0.41.2)", () => {
+    // The implementer's own records lack the coverage, and each is too long for the assignment: every correction spills.
+    const long: DecisionRecord = { ...PLANNED, summary: `The implementer's report. ${"s".repeat(80_000)}` };
+    const { decision, decisions, jobs } = simulate({ plans: [PLANNED], implement: [long, long, long], files: FILES });
+    expect(decision.action.type).toBe("supervise");
+    expect(decision.reason).toContain("hand the unresolved acceptance coverage to the supervisor");
+    expect((decision.action as { supervise: { reason: string } }).supervise.reason).toContain("after 2 corrections");
+    // Two real corrections, so three implementer passes, each correction counted once, with its own job.
+    expect(works(jobs)).toHaveLength(3);
+    const sent = decisions.filter((d) => d.action.type === "dispatch" && d.action.job.jobId === "implementer" && d.reason.includes("the acceptance items are not all covered"));
+    expect(sent.map(corrections)).toEqual([1, 2]);
+    for (const d of sent) {
+      const write = decisions[decisions.indexOf(d) - 1]!;
+      expect(write.action.type === "dispatch" && write.action.job.instruction).toBe(SPILL_WRITE);
+      expect(corrections(write)).toBe(corrections(d) - 1);
+    }
+  });
+});
+
+describe("a correction whose assignment is written to files first (0.41.2)", () => {
+  const failing = { build: { exitCode: 1, stderr: "undefined: x" } };
+  // A decision record too long for the assignment: every correction after the first pass spills it to a file.
+  const LONG: DecisionRecord = { ...PLAN, summary: `The implementer's report. ${"s".repeat(80_000)}` };
+  const CORRECT = "correct the change with the failing evidence";
+  const works = (jobs: JobSpec[]) => jobs.filter((j) => j.jobId === "implementer" && j.purpose === "work");
+  const corrections = (d: GraphDecision) => (JSON.parse(d.privateState!) as { corrections: number }).corrections;
+  const isWrite = (d: GraphDecision) => d.action.type === "dispatch" && d.action.job.instruction === SPILL_WRITE;
+  const corrected = (decisions: GraphDecision[]) => decisions.filter((d) => d.action.type === "dispatch" && d.action.job.jobId === "implementer" && d.reason.startsWith(CORRECT));
+
+  it("counts exactly one correction per corrected pass, and the supervisor only after two", () => {
+    const { decision, decisions, jobs } = simulate({ implement: [LONG, LONG, LONG], candidate: [failing, failing, failing] });
+    expect(decision.action.type).toBe("supervise");
+    expect((decision.action as { supervise: { reason: string } }).supervise.reason).toContain("Fix still fails after 2 corrections");
+    expect(works(jobs)).toHaveLength(3);
+    // Each correction's assignment was written to files first, by a decision that kept the count from before it.
+    const sent = corrected(decisions);
+    expect(sent.map(corrections)).toEqual([1, 2]);
+    for (const d of sent) {
+      const write = decisions[decisions.indexOf(d) - 1]!;
+      expect(isWrite(write)).toBe(true);
+      expect(write.reason).toContain(CORRECT);
+      expect(corrections(write)).toBe(corrections(d) - 1);
+      // The job itself points to the file the write put there.
+      expect(assignment(d.action.type === "dispatch" ? d.action.job : undefined)).toContain(".graphloom/review/decision-record-");
+    }
+    // The count only ever rises with an implementer job dispatched.
+    let count = 0;
+    for (const d of decisions.filter((x) => x.privateState !== undefined)) {
+      const next = corrections(d);
+      if (next !== count) {
+        expect(next).toBe(count + 1);
+        expect(d.action.type === "dispatch" && d.action.job.jobId).toBe("implementer");
+      }
+      count = next;
+    }
+  });
+
+  it("leaves a correction that fits inline as it was", () => {
+    const { decision, decisions, jobs } = simulate({ candidate: [failing, failing, failing] });
+    expect(decision.action.type).toBe("supervise");
+    expect((decision.action as { supervise: { reason: string } }).supervise.reason).toContain("Fix still fails after 2 corrections");
+    expect(works(jobs)).toHaveLength(3);
+    expect(decisions.some(isWrite)).toBe(false);
+    expect(corrected(decisions).map(corrections)).toEqual([1, 2]);
+  });
+
+  it("neither counts twice nor loses the count when the operator resumes between the write and the job", () => {
+    // The resume makes the files stale (a new generation), so they are written again, and the failing check, which
+    // failed before the resume, runs once more first: one more candidate round.
+    const { decision, decisions, jobs } = simulate({ implement: [LONG, LONG, LONG], candidate: [failing, failing, failing, failing], resumeAfterSpill: 1 });
+    expect(decision.action.type).toBe("supervise");
+    expect((decision.action as { supervise: { reason: string } }).supervise.reason).toContain("Fix still fails after 2 corrections");
+    expect(works(jobs)).toHaveLength(3);
+    expect(corrected(decisions).map(corrections)).toEqual([1, 2]);
+    // The first correction's files were written twice, in two generations, both times keeping the count at 0.
+    const first = decisions.indexOf(corrected(decisions)[0]!);
+    const writes = decisions.slice(0, first).filter(isWrite);
+    expect(writes).toHaveLength(2);
+    expect(writes.map(corrections)).toEqual([0, 0]);
+  });
+
+  it("neither counts twice nor loses the count when the controller dies between the write and the job", () => {
+    const { decision, decisions, jobs } = simulate({ implement: [LONG, LONG, LONG], candidate: [failing, failing, failing], crashAfterSpill: 1 });
+    expect(decision.action.type).toBe("supervise");
+    expect((decision.action as { supervise: { reason: string } }).supervise.reason).toContain("Fix still fails after 2 corrections");
+    expect(works(jobs)).toHaveLength(3);
+    expect(corrected(decisions).map(corrections)).toEqual([1, 2]);
+    // The lost write is asked for again, from the same committed state, and then the job.
+    const first = decisions.indexOf(corrected(decisions)[0]!);
+    const writes = decisions.slice(0, first).filter(isWrite);
+    expect(writes).toHaveLength(2);
+    expect(writes.map(corrections)).toEqual([0, 0]);
+    expect(writes[1]!.action).toEqual(writes[0]!.action);
   });
 });
