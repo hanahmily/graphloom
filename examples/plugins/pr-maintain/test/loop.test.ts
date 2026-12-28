@@ -236,6 +236,19 @@ describe("the contributor loop's selection (holds: label)", () => {
     expect(loopCandidates(round1(set, [ready(3)]))).toMatchObject({ candidates: [{ key: `${key(3)}-merge-live`, exclusive: "merge-live" }] });
   });
 
+  it("merge.reapproveAfterUpdate (§14.6): a pull request whose maintainer decision is a dismissal is listed for a re-approval check, once per head; off, or with a decision still in force, it is not", () => {
+    const set = (merge: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, merge });
+    const dismissed = (n: number, extra: Record<string, unknown> = {}) => pull(n, { ...ok, mergeState: "clean", reviews: [{ user: "maintainer", state: "dismissed", commit: sha("f"), association: "MEMBER" }], ...extra });
+    const on = loopCandidates(round1(set({ enabled: true, reapproveAfterUpdate: true }), [dismissed(1), dismissed(2, { reviews: [{ user: "maintainer", state: "approved", commit: sha("2"), association: "MEMBER" }] }), dismissed(3, { reviews: [{ user: "someone", state: "dismissed", commit: sha("f") }] })])) as { candidates: { key: string; taskArgs: string[] }[] };
+    expect(on.candidates).toEqual([{ key: `${key(1)}-reapprove`, taskArgs: [`acme/widget#1 at ${sha("1")} (re-approval check)`] }]);
+    // Off (the default): the dismissal is nobody's work, as before.
+    const off = loopCandidates(round1(set({ enabled: true }), [dismissed(1)])) as { candidates: { key: string }[] };
+    expect(off.candidates.map((c) => c.key)).not.toContain(`${key(1)}-reapprove`);
+    // A conflicting pull request is the changelog merge's (and its push goes on to re-approve in that run).
+    const conflicting = loopCandidates(round1(set({ enabled: true, reapproveAfterUpdate: true }), [dismissed(4, { mergeable: "conflicting", mergeState: "dirty" })])) as { candidates: { key: string }[] };
+    expect(conflicting.candidates.map((c) => c.key)).toEqual([expect.stringContaining(key(4, "b"))]);
+  });
+
   it("merge.selfApproval: a committer's approval of the maintainer's own pull request makes it merge-ready, and keeps it current when behind", () => {
     const set = (merge: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] }, merge });
     const byMember = (n: number) => ({ reviews: [{ user: "wankai", state: "approved", commit: sha(String(n)), association: "MEMBER" }] });

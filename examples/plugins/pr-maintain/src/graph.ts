@@ -37,8 +37,10 @@ import { COMMIT_MESSAGE_CONTRACT, COMMIT_MESSAGE_SCHEMA } from "./commitmsg.js";
 import { merging, type SummarizeRequest } from "./merge.js";
 import { routing } from "./route.js";
 import { REREVIEW_CONTRACT, REREVIEW_SCHEMA, rereviewing } from "./rereview.js";
+import { reapproving, type ReapproveOutcome } from "./reapprove.js";
 import { incomingLines, INTEGRATION_QUESTION, parseResolution, RESOLUTION_CONTRACT, RESOLUTION_SCHEMA, resolutionAssignment, sourceName } from "./kit/integration.js";
 import {
+  APPROVE_PULL,
   APPROVE_STAGE,
   APPROVE_WORKFLOW_RUN,
   CHECK_STAGE,
@@ -61,6 +63,7 @@ import {
   PUSH_BRANCH,
   PUSH_STAGE,
   ROUTE_STAGE,
+  REAPPROVE_STAGE,
   REREVIEW_STAGE,
   REQUIREMENT_APPROVED,
   REQUIREMENT_CHECKED,
@@ -70,6 +73,7 @@ import {
   REQUIREMENT_INTEGRATED,
   REQUIREMENT_MERGED,
   REQUIREMENT_PUSHED,
+  REQUIREMENT_REAPPROVED,
   REQUIREMENT_REREVIEWED,
   REQUIREMENT_ROUTED,
   REQUIREMENT_UPDATED,
@@ -153,6 +157,11 @@ export function definitionFor(profile: Profile): GraphDefinition {
       evidenceSchema: "github-write-v1",
     },
     {
+      id: REQUIREMENT_REAPPROVED,
+      statement: "Re-approval (docs/design-pr-maintain.md §14.6), for a run the loop started as a re-approval check or after the changelog merge's push, with merge.reapproveAfterUpdate on: read again at Re-approval time, the pull request is open, not a draft, at the head Describe judged (or the head the push made); no reviewer's latest decision is a request for changes; the maintainer's latest decision is a dismissed approval whose timeline event carries the push's dismissal_commit_id (a dismissal by hand never qualifies); and, against the newest approval the maintainer gave themselves (no re-approval marker), the change of the head against its base, outside the changelog, has the same patch ids at both commits and the pull request's own changelog lines are the same set. Then one graphloom.github/approve-pull bound to that head (on github.approveTokenEnv) re-approved it, marker in the body. Any gate that does not hold, an anchored commit GitHub no longer serves included, is recorded with its reason and nothing is written; a missing grant or a refusal by GitHub stops for the operator.",
+      evidenceSchema: "github-write-v1",
+    },
+    {
       id: REQUIREMENT_HELD,
       statement: "The pull request carries one comment for this head naming why the graph cannot go on (no label is applied; the next head or base starts a new subject).",
       evidenceSchema: "github-write-v1",
@@ -183,6 +192,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { id: MERGE_STAGE, name: "Merge", requirementIds: [REQUIREMENT_MERGED] },
       { id: ROUTE_STAGE, name: "Route", requirementIds: [REQUIREMENT_ROUTED] },
       { id: REREVIEW_STAGE, name: "Re-review", requirementIds: [REQUIREMENT_REREVIEWED] },
+      { id: REAPPROVE_STAGE, name: "Re-approval", requirementIds: [REQUIREMENT_REAPPROVED] },
       { id: HOLD_STAGE, name: "Hold", requirementIds: [REQUIREMENT_HELD] },
     ],
     edges: [
@@ -194,6 +204,9 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { from: DESCRIBE_STAGE, to: ROUTE_STAGE },
       { from: APPROVE_STAGE, to: ROUTE_STAGE },
       { from: DESCRIBE_STAGE, to: REREVIEW_STAGE },
+      { from: DESCRIBE_STAGE, to: REAPPROVE_STAGE },
+      { from: PUSH_STAGE, to: REAPPROVE_STAGE },
+      { from: REAPPROVE_STAGE, to: APPROVE_STAGE },
       { from: DESCRIBE_STAGE, to: HOLD_STAGE },
       { from: INTEGRATE_STAGE, to: CHECK_STAGE },
       { from: INTEGRATE_STAGE, to: PUSH_STAGE },
@@ -210,7 +223,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     start: INSPECT_STAGE,
     // Inspect ends a run with nothing to do; Describe a documents-only one; Push, Update and Approve one whose work is done
     // (Update when no new head is known or the pull request moved on; otherwise it goes on to Approve); Hold one held for the maintainer.
-    terminal: [INSPECT_STAGE, DESCRIBE_STAGE, PUSH_STAGE, UPDATE_STAGE, APPROVE_STAGE, MERGE_STAGE, ROUTE_STAGE, REREVIEW_STAGE, HOLD_STAGE],
+    terminal: [INSPECT_STAGE, DESCRIBE_STAGE, PUSH_STAGE, UPDATE_STAGE, APPROVE_STAGE, MERGE_STAGE, ROUTE_STAGE, REREVIEW_STAGE, REAPPROVE_STAGE, HOLD_STAGE],
     requirements,
     defaultValidators: [
       { requirementId: REQUIREMENT_INSPECTED, validatorId: "pr-inspected", version: "1" },
@@ -223,6 +236,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { requirementId: REQUIREMENT_MERGED, validatorId: "pr-merged", version: "1" },
       { requirementId: REQUIREMENT_ROUTED, validatorId: "pr-routed", version: "1" },
       { requirementId: REQUIREMENT_REREVIEWED, validatorId: "pr-rereviewed", version: "1" },
+      { requirementId: REQUIREMENT_REAPPROVED, validatorId: "pr-reapproved", version: "1" },
       { requirementId: REQUIREMENT_HELD, validatorId: "pr-held", version: "1" },
     ],
     // The author loop: the issue-fix profile's environment (its checks and preparation), as every checkout of the rebased
@@ -636,6 +650,8 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
   // A re-review check the loop listed (§16): when Describe finds no other work due, Re-review decides; otherwise that work comes
   // first, and the loop lists the pull request again at its next head.
   if (ctx.ref.reReview === true && (profile.maintain.route?.reReview?.enabled === true || profile.maintain.route?.advance?.enabled === true) && described.route === "approve") return rereview(ctx, pull, told, staleUnless(REREVIEW_STAGE));
+  // A re-approval check the loop listed (§14.6): the same, for a dismissed approval; Describe's other work comes first (route is then not approve/end).
+  if (ctx.ref.reApproval === true && reapprovalOn(profile) && (described.route === "approve" || described.route === "end")) return reapprove(ctx, pull, told, staleUnless(REAPPROVE_STAGE));
   switch (described.route) {
     case "end":
       if (profile.maintain.route?.enabled === true) return route(ctx, pull, true, told, staleUnless(ROUTE_STAGE));
@@ -711,7 +727,33 @@ function integrateAndPush(ctx: Context, pull: PullSnapshot, approval: ApprovalSt
   if (pushed.outcome !== "pushed") return complete(OUTCOME.superseded, summary, [pushed.result.record.ref]);
   const after = pushedPull(view.evidence, pull, view.candidateDigest);
   if (after === undefined) return supervise({ reason: "Push is accepted, but its evidence no longer shows the pushed head" }, "escalate a Push that does not read back");
-  return approve(ctx, after, (text) => `${summary}. ${text}`, staleUnless, true, [pushed.result.record.ref], OUTCOME.pushed, { path: "push", approval });
+  const approveAfter = (before: string[], lead: string, now: ApprovalState = approval): GraphDecision => approve(ctx, after, (text) => `${lead}. ${text}`, staleUnless, true, [pushed.result.record.ref, ...before], OUTCOME.pushed, { path: "push", approval: now });
+  // The push replaced the head, which the repository may answer by dismissing the maintainer's approval: with merge.reapproveAfterUpdate
+  // Re-approval reads the reviews again, and approves the pushed head when the change is the one a person approved (§14.6), before CI is approved.
+  if (reapprovalOn(profile)) return reapprove(ctx, after, (text) => `${summary}. ${text}`, staleUnless(REAPPROVE_STAGE), (state) => approveAfter(state.refs, `${summary}. ${state.reason}`, state.outcome === "reapproved" ? { inForce: true, read: true, text: "the maintainer's approval was re-approved after the push" } : approval));
+  return approveAfter([], summary);
+}
+
+/** Whether the profile asks for automatic re-approval (merge.reapproveAfterUpdate) and names the maintainer whose approval it restores. */
+const reapprovalOn = (profile: Profile): boolean => profile.maintain.merge?.reapproveAfterUpdate === true && profile.maintain.loop?.author !== undefined;
+
+/**
+ * Re-approval (docs/design-pr-maintain.md §14.6): the gates, read from GitHub, then one guarded approving review. Ends the run
+ * `reapproved` or `not-reapproved` (the reason says which gate), or, after the changelog merge's push, hands over to Approve.
+ */
+function reapprove(ctx: Context, pull: PullSnapshot, told: (summary: string) => string, stale: (record: EvidenceRecord) => boolean, then?: (state: { outcome: ReapproveOutcome; reason: string; refs: string[] }) => GraphDecision): GraphDecision {
+  const { view, profile } = ctx;
+  const state = reapproving(view.evidence, pull, profile, stale, executorGranted(view, APPROVE_PULL.id) !== false);
+  if (!accepted(view, REAPPROVE_STAGE)) {
+    if (state.kind === "job") return sendJob(view, state.job);
+    if (state.kind === "not-enabled") return stop({ needs: "authority", reason: "re-approval not enabled", blocker: `${state.reason}. Set the runner config's github.approveTokenEnv and resume to approve it, or approve it yourself.`, evidenceRefs: state.refs.slice(-10), retryable: false }, "stop: the re-approval is due and the runner does not grant its write");
+    if (state.kind === "refused") return stop({ needs: "authority", reason: "re-approval refused", blocker: `${state.reason}. Nothing was approved; approve it yourself if it should be.`, evidenceRefs: state.refs.slice(-10), retryable: false }, "stop: GitHub refused the re-approval");
+    if (state.kind === "failed") return stop({ needs: "environment", reason: "re-approval outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the reviews first, so an approval that went through is not made twice.`, evidenceRefs: state.refs.slice(-10), retryable: true }, "stop: a re-approval's outcome is unknown");
+    return validate({ stageId: REAPPROVE_STAGE }, `validate Re-approval: ${state.reason}`);
+  }
+  if (state.kind !== "done") return supervise({ reason: "Re-approval is accepted, but its evidence no longer reads back" }, "escalate a Re-approval that does not read back");
+  if (then !== undefined && state.outcome !== "superseded") return then(state);
+  return complete(state.outcome === "reapproved" ? OUTCOME.reapproved : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.notReapproved, told(state.reason), state.refs);
 }
 
 /**

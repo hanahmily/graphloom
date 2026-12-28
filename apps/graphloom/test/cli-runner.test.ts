@@ -358,6 +358,20 @@ describe("configured CLI runner", () => {
     expect(push(mergeDescribed)).toMatchObject({ effectGranted: false });
     expect(JSON.stringify(mergeDescribed)).not.toContain("m3rge");
 
+    // The approve executor likewise: only its own token grants it, and its token grants nothing else.
+    const approve = (list: typeof described) => list.find((e) => e.id === "graphloom.github/approve-pull");
+    expect(approve(described)).toMatchObject({ effect: "write", effectGranted: false });
+    expect(approve(await writable.describeExecutors!())).toMatchObject({ effectGranted: false });
+    expect(approve(mergeDescribed)).toMatchObject({ effectGranted: false });
+    expect(approve(pushDescribed)).toMatchObject({ effectGranted: false });
+    const approving = createCliRunner(parseRunnerConfig({ ...base, github: { tokenEnv: "GL_TEST_GITHUB_TOKEN", approveTokenEnv: "GL_TEST_GITHUB_APPROVE" } }), { GL_TEST_GITHUB_TOKEN: "t0ken", GL_TEST_GITHUB_APPROVE: "appr0ve" });
+    const approveDescribed = await approving.describeExecutors!();
+    expect(approve(approveDescribed)).toMatchObject({ effect: "write", effectGranted: true });
+    expect(merge(approveDescribed)).toMatchObject({ effectGranted: false });
+    expect(push(approveDescribed)).toMatchObject({ effectGranted: false });
+    expect(grant(approveDescribed)).toMatchObject({ effectGranted: false });
+    expect(JSON.stringify(approveDescribed)).not.toContain("appr0ve");
+
     // The report executor likewise: only its own token grants it, and its token grants nothing else.
     const report = (list: typeof described) => list.find((e) => e.id === "graphloom.github/publish-report");
     expect(report(described)).toMatchObject({ effect: "write", effectGranted: false });

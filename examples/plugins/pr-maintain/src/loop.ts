@@ -17,12 +17,12 @@
  */
 import type { LoopCandidate, LoopCandidatesInput, LoopCandidatesReply, LoopReadResult, LoopSkipped } from "@graphloom/sdk";
 import { LIST_PULL_COMMITS, LIST_PULL_REVIEWS, LIST_PULL_STATES } from "./constants.js";
-import { approvalInForce, headApproved } from "./contributor.js";
+import { approvalInForce, headApproved, maintainerApprovalInForce } from "./contributor.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
 import { REVIEW_PASSED_LABEL, STAGE_AWAITING_AUTHOR, STAGE_LABELS } from "./constants.js";
 import { kindLabels, parseMaintainProfile, pendingReviewLabel, ProfileError, type Profile } from "./profile.js";
 import { authorResponse, graphloomReviews, NECESSITY_ITEM, pullCommits, reviewerOf } from "./rereview.js";
-import { REREVIEW_SUFFIX } from "./request.js";
+import { REAPPROVAL_SUFFIX, REREVIEW_SUFFIX } from "./request.js";
 
 const PER_PAGE = 100;
 /** Pages one read lists; more open pull requests than this are refused, never cut (the oldest would be dropped). */
@@ -264,6 +264,13 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     const branchWork = documentsOnly ? behindDue : conflicting || behindDue;
     // Merge-ready (§14): approved by the maintainer on this head, GitHub says clean, every check passed.
     const mergeReady = m.merge !== undefined && !conflicting && p.mergeState === "clean" && approved && p.suitesPassed;
+    // Re-approval (§14.6): the maintainer's latest decision is a dismissal (GitHub dismisses a stale approval on a push), nothing
+    // else is due on the branch, and the profile asks for it. Whether a push dismissed it, and whether the change is the one the
+    // person approved, are the run's to read (the listing names neither); a dismissal by hand ends such a run with its reason.
+    if (m.merge?.reapproveAfterUpdate === true && !conflicting && !branchWork && maintainerApprovalInForce(p.reviews, loop.author).decision === "dismissed") {
+      if (candidates.length < MAX_CANDIDATES) candidates.push({ key: `${head}-reapprove`, taskArgs: [`${ref} at ${p.headSha} ${REAPPROVAL_SUFFIX}`] });
+      continue;
+    }
     const lacksKind = kinds.length > 0 && !labels.some((l) => kinds.includes(l));
     const lacksMilestone = p.milestone === null;
     if (pending !== undefined && !conflicting && p.mergeState === "behind" && (scopeAll || labels.includes(REVIEW_PASSED_LABEL) || approved)) pendingSkip = `not updated: a review is pending (${pending}); updated after it posts`;

@@ -34,6 +34,8 @@ export const GITHUB_EXECUTOR_IDS = [
   "graphloom.github/list-commit-statuses",
   "graphloom.github/list-workflow-runs",
   "graphloom.github/list-commits",
+  "graphloom.github/list-review-dismissals",
+  "graphloom.github/compare-commits",
   "graphloom.github/create-issue-comment",
   "graphloom.github/create-pull",
   "graphloom.github/create-pull-review",
@@ -160,6 +162,40 @@ export function githubMergeBinding(options: GitHubMergeBindingOptions = {}): Exe
   return {
     allowedEffects: options.token !== undefined && options.token !== "" ? ["read", "write"] : ["read"],
     ...(options.token !== undefined && options.token !== "" ? { credentials: { [GITHUB_MERGE_CREDENTIAL]: options.token } } : {}),
+    ...(options.baseUrl !== undefined ? { env: { [GITHUB_API_URL_ENV]: options.baseUrl } } : {}),
+  };
+}
+
+/** The credential binding the approve executor reads (the runner config's `github.approveTokenEnv`). */
+export const GITHUB_APPROVE_CREDENTIAL = "github-approve";
+/** The approve package's executors. */
+export const GITHUB_APPROVE_EXECUTOR_IDS = ["graphloom.github/approve-pull"] as const;
+
+/**
+ * The approve package (`approve.ts`, docs/design-pr-maintain.md §14.6): an `APPROVE` review bound to a commit, the automatic
+ * re-approval of a pull request whose approval a push dismissed. GitHub API calls only, so it is sandboxed like the main package,
+ * but its own package with its own credential: the approve token reaches no other package, and no other token reaches this one.
+ */
+export const githubApproveExecutorPackage: ExecutorPackageManifest = {
+  name: "@graphloom/executor-github/approve",
+  entryModule: fileURLToPath(new URL("./approve.js", import.meta.url)),
+  executorIds: GITHUB_APPROVE_EXECUTOR_IDS,
+  credentials: [GITHUB_APPROVE_CREDENTIAL],
+  configEnv: [GITHUB_API_URL_ENV],
+};
+
+export interface GitHubApproveBindingOptions {
+  /** Token for the `github-approve` credential; without one the binding grants only the read effect, so an approval is refused. */
+  token?: string;
+  /** GitHub API base URL (GitHub Enterprise or a test server). */
+  baseUrl?: string;
+}
+
+/** The approve package's binding: writes only with a token. */
+export function githubApproveBinding(options: GitHubApproveBindingOptions = {}): ExecutorBinding {
+  return {
+    allowedEffects: options.token !== undefined && options.token !== "" ? ["read", "write"] : ["read"],
+    ...(options.token !== undefined && options.token !== "" ? { credentials: { [GITHUB_APPROVE_CREDENTIAL]: options.token } } : {}),
     ...(options.baseUrl !== undefined ? { env: { [GITHUB_API_URL_ENV]: options.baseUrl } } : {}),
   };
 }

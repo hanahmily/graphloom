@@ -16,7 +16,7 @@ import { createBuiltinExecutorRunner, type Runner } from "@graphloom/runner";
 import { createController, loadRunState, runTopology } from "@graphloom/controller";
 import { successors } from "@graphloom/sdk";
 import { commandBinding, commandExecutorPackage } from "@graphloom/executor-command";
-import { githubBinding, githubExecutorPackage, githubMergeBinding, githubMergeExecutorPackage, githubPushBinding, githubPushExecutorPackage } from "@graphloom/executor-github";
+import { githubApproveBinding, githubApproveExecutorPackage, githubBinding, githubExecutorPackage, githubMergeBinding, githubMergeExecutorPackage, githubPushBinding, githubPushExecutorPackage } from "@graphloom/executor-github";
 import { startFakeGitHub, type FakeCommit, type FakeFile, type FakeGitHub, type FakeIssue, type FakePull, type FakeReview, type FakeReviewComment, type FakeWorkflowRun } from "@graphloom/executor-github/testing";
 import { createScope, createTaskWorkspace, execFileAsync, repoRoot } from "@graphloom/testkit";
 
@@ -98,6 +98,10 @@ interface Case {
   reviews?: FakeReview[];
   /** A re-review check's request (`… (re-review check)`, §16), the pull request's commits and its review comments. */
   reReviewCheck?: boolean;
+  /** A re-approval check's request (`… (re-approval check)`, §14.6), whether the runner is granted the approve token, and a hook that seeds the fake GitHub. */
+  reApprovalCheck?: boolean;
+  approveToken?: boolean;
+  setup?: (github: FakeGitHub) => void;
   commits?: FakeCommit[];
   reviewComments?: FakeReviewComment[];
   /** Files of the base branch (workflow files). */
@@ -109,7 +113,7 @@ interface Case {
 async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ report: Awaited<ReturnType<ReturnType<typeof createController>["run"]>>; github: FakeGitHub; runner: Runner; agentJobs: JobSpec[] }> {
   const ws = await createTaskWorkspace(scope, {
     graph: "pr-maintain",
-    request: `Keep acme/widget#7 at ${HEAD}${c.reReviewCheck === true ? " (re-review check)" : ""} current.`,
+    request: `Keep acme/widget#7 at ${HEAD}${c.reReviewCheck === true ? " (re-review check)" : c.reApprovalCheck === true ? " (re-approval check)" : ""} current.`,
     config: { name: "profile.json", value: profile(c.ci, c.classify, c.merge, c.route, c.maintain) },
     files: { "go.mod": "module example.com/widget\n" },
     budgets: { jobs: 32, agentInvocations: 4 },
@@ -133,6 +137,7 @@ async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ r
     if (c.reviews !== undefined) github.reviews.set(7, c.reviews);
     if (c.commits !== undefined) github.pullCommits.set(7, c.commits);
     if (c.reviewComments !== undefined) github.reviewComments.set(7, c.reviewComments);
+    c.setup?.(github);
   }
   const agentJobs: JobSpec[] = [];
   const runner: Runner = createBuiltinExecutorRunner({
@@ -141,6 +146,7 @@ async function run(id: string, c: Case = {}, existing?: FakeGitHub): Promise<{ r
       { manifest: githubExecutorPackage, ...githubBinding({ baseUrl: github.baseUrl, token: "write-token", allowWrites: true }), timeoutMs: c.githubTimeoutMs ?? 20_000 },
       { manifest: githubPushExecutorPackage, ...githubPushBinding({ ...(c.push === false ? {} : { token: "push-token" }), baseUrl: github.baseUrl }) },
       { manifest: githubMergeExecutorPackage, ...githubMergeBinding({ ...(c.mergeToken === true ? { token: "merge-token" } : {}), baseUrl: github.baseUrl }) },
+      { manifest: githubApproveExecutorPackage, ...githubApproveBinding({ ...(c.approveToken === true ? { token: "approve-token" } : {}), baseUrl: github.baseUrl }) },
     ],
     fallback: c.classifier === undefined ? noAgents : classifierAgent(c.classifier, agentJobs),
   });
@@ -710,7 +716,7 @@ describe("pr-maintain's contributor loop (holds: label)", () => {
  * A same-repository pull request #7 (`fix` off the root, one commit of `pr`) on a clone whose `origin` is a local bare
  * repository, `main` moved on by `upstream` since, and the fake GitHub naming #7 at its head as conflicting.
  */
-async function branchRun(id: string, pr: Record<string, string>, upstream: Record<string, string>, options: { push?: boolean; fork?: boolean; maintain?: Record<string, unknown>; ci?: Record<string, unknown>; pull?: Partial<FakePull>; reviews?: FakeReview[]; githubTimeoutMs?: number; baseFiles?: FakeFile[] } = {}) {
+async function branchRun(id: string, pr: Record<string, string>, upstream: Record<string, string>, options: { push?: boolean; fork?: boolean; maintain?: Record<string, unknown>; ci?: Record<string, unknown>; pull?: Partial<FakePull>; reviews?: FakeReview[]; githubTimeoutMs?: number; baseFiles?: FakeFile[]; approve?: boolean; setup?: (github: FakeGitHub, helpers: { remote: (...args: string[]) => string }) => void } = {}) {
   const ws = await createTaskWorkspace(scope, {
     graph: "pr-maintain",
     request: "Keep acme/widget#7 current.",
@@ -765,11 +771,13 @@ async function branchRun(id: string, pr: Record<string, string>, upstream: Recor
   scope.defer(() => github.close());
   github.pullFiles.set(7, Object.keys(pr).map((filename) => ({ filename, additions: 1, deletions: 0 })));
   if (options.reviews !== undefined) github.reviews.set(7, options.reviews);
+  options.setup?.(github, { remote });
   const runner: Runner = createBuiltinExecutorRunner({
     packages: [
       { manifest: commandExecutorPackage, ...commandBinding({ timeoutMs: 60_000 }) },
       { manifest: githubExecutorPackage, ...githubBinding({ baseUrl: github.baseUrl, token: "write-token", allowWrites: true }), timeoutMs: options.githubTimeoutMs ?? 20_000 },
       { manifest: githubPushExecutorPackage, ...githubPushBinding({ ...(options.push === false ? {} : { token: "push-token" }), baseUrl: github.baseUrl, gitUrl: `file://${gitRoot}` }) },
+      { manifest: githubApproveExecutorPackage, ...githubApproveBinding({ ...(options.approve === true ? { token: "approve-token" } : {}), baseUrl: github.baseUrl }) },
     ],
     fallback: noAgents,
   });
@@ -967,4 +975,147 @@ describe("pr-maintain's contributor loop: every shape of run decides only nodes 
     const st = await loadRunState(report.stateDir);
     expect(forwardRefusalsOf(st)).toEqual([]);
   }, 180_000);
+});
+
+describe("pr-maintain's re-approval of a dismissed approval (docs/design-pr-maintain.md §14.6)", () => {
+  const ANCHOR = "d".repeat(40);
+  const MARKER = "<!-- graphloom:reapproval of ";
+  const reapprove = { reapproveAfterUpdate: true };
+  /** The person approved at ANCHOR (review 1); a push dismissed it. */
+  const dismissed: FakeReview[] = [{ id: 1, user: "maintainer", body: "LGTM", state: "DISMISSED", commitId: ANCHOR, comments: [] }];
+  const pushDismissal = { event: "review_dismissed", created_at: "2026-09-02T00:00:00Z", actor: { login: "github-actions" }, dismissed_review: { review_id: 1, state: "approved", dismissal_commit_id: HEAD } };
+  const patch = (line: string): string => `@@ -1,3 +1,4 @@\n ctx\n-old\n+${line}`;
+  const entry = { filename: "CHANGES.md", additions: 1, deletions: 0, patch: "@@ -10,3 +10,4 @@\n - x\n+- Greet the widget (#7)\n - y" };
+  const compare = (code: string) => (g: FakeGitHub) => {
+    g.viewer = "maintainer";
+    g.timeline.set(7, [pushDismissal]);
+    g.compareFiles.set(ANCHOR, [{ filename: "server/widget.go", additions: 1, deletions: 1, patch: patch("new one") }, entry]);
+    g.compareFiles.set(HEAD, [{ filename: "server/widget.go", additions: 1, deletions: 1, patch: patch(code) }, { ...entry, patch: entry.patch.replace("@@ -10,3 +10,4 @@", "@@ -77,3 +77,4 @@") }]);
+  };
+  const base = { merge: reapprove, reApprovalCheck: true, approveToken: true, reviews: dismissed, setup: compare("new one") };
+  const stageIds = async (report: { stateDir: string }) => (await loadRunState(report.stateDir)).receipts.filter((r) => r.valid).map((r) => r.stageId);
+  const submitted = (g: FakeGitHub) => g.reviews.get(7)!.filter((r) => r.state === "APPROVED");
+
+  it("a push-dismissed approval whose code and changelog entry are unchanged is approved again on the head, with the marker, on the approve token alone", async () => {
+    const { report, github } = await run("prc-reapprove", base);
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(report.outcome).toMatchObject({ label: "reapproved", nothingToDeliver: true });
+    expect(report.blocker).toContain(`approval of ${ANCHOR.slice(0, 12)} was dismissed by a push`);
+    const [review] = submitted(github);
+    expect(review).toMatchObject({ state: "APPROVED", commitId: HEAD });
+    expect(review!.body).toContain(`${MARKER}${ANCHOR} -->`);
+    expect(review!.body).toContain("patch-id equal");
+    // One review written, with the approve token; no other write.
+    const posts = writes(github).filter((r) => r.path.endsWith("/pulls/7/reviews"));
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.authorization).toBe("Bearer approve-token");
+    expect(writes(github).filter((r) => !r.path.endsWith("/pulls/7/reviews") && r.authorization === "Bearer approve-token")).toEqual([]);
+    expect(await stageIds(report)).toEqual(["inspect", "describe", "reapprove"]);
+  }, 120_000);
+
+  it("code that differs from the approved commit is not re-approved: the reason names it and nothing is written", async () => {
+    const { report, github } = await run("prc-reapprove-code", { ...base, setup: compare("a different line") });
+    expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+    expect(report.outcome).toMatchObject({ label: "not-reapproved" });
+    expect(report.blocker).toContain(`not re-approved: code differs in server/widget.go, from the approved ${ANCHOR.slice(0, 12)}`);
+    expect(submitted(github)).toEqual([]);
+    expect(writes(github).filter((r) => r.path.endsWith("/reviews"))).toEqual([]);
+  }, 120_000);
+
+  it("a manual dismissal is never undone, and a changes-requested review in force stops it too", async () => {
+    const manual = await run("prc-reapprove-manual", { ...base, setup: (g) => { compare("new one")(g); g.timeline.set(7, [{ event: "review_dismissed", actor: { login: "maintainer" }, dismissed_review: { review_id: 1, state: "approved", dismissal_message: "not yet" } }]); } });
+    expect(manual.report.outcome).toMatchObject({ label: "not-reapproved" });
+    expect(manual.report.blocker).toContain("dismissed by hand");
+    expect(submitted(manual.github)).toEqual([]);
+    const changes = await run("prc-reapprove-changes", { ...base, reviews: [...dismissed, { id: 2, user: "reviewer", body: "no", state: "CHANGES_REQUESTED", commitId: HEAD, comments: [] }] });
+    expect(changes.report.outcome).toMatchObject({ label: "not-reapproved" });
+    expect(changes.report.blocker).toContain("reviewer has a request for changes");
+    expect(submitted(changes.github)).toEqual([]);
+  }, 240_000);
+
+  it("an anchored commit GitHub no longer serves is no approval: not re-approved, with why", async () => {
+    const { report, github } = await run("prc-reapprove-gone", { ...base, refuse: [["GET", `/repos/acme/widget/compare/main...${ANCHOR}`, 404]] });
+    expect(report.outcome).toMatchObject({ label: "not-reapproved" });
+    expect(report.blocker).toContain(`approved commit ${ANCHOR.slice(0, 12)} cannot be read`);
+    expect(submitted(github)).toEqual([]);
+  }, 120_000);
+
+  it("a second update compares against the person's approval, not the automatic one", async () => {
+    const automatic: FakeReview = { id: 2, user: "maintainer", body: `Automatic re-approval.\n\n${MARKER}${ANCHOR} -->`, state: "DISMISSED", commitId: "e".repeat(40), comments: [] };
+    const { report, github } = await run("prc-reapprove-chain", { ...base, reviews: [...dismissed, automatic], setup: (g) => { compare("new one")(g); g.timeline.set(7, [pushDismissal, { ...pushDismissal, dismissed_review: { ...pushDismissal.dismissed_review, review_id: 2 } }]); } });
+    expect(report.outcome).toMatchObject({ label: "reapproved" });
+    expect(submitted(github).at(-1)).toMatchObject({ commitId: HEAD });
+    expect(submitted(github).at(-1)!.body).toContain(`${MARKER}${ANCHOR} -->`);
+    // The comparison read the person's commit, never the automatic approval's.
+    expect(github.requests.some((r) => r.path.includes(`compare/main...${"e".repeat(40)}`))).toBe(false);
+  }, 120_000);
+
+  it("the setting off is unchanged behaviour: the run is an ordinary one and nothing is approved", async () => {
+    const { report, github } = await run("prc-reapprove-off", { ...base, merge: { enabled: true } });
+    expect(report.outcome).toMatchObject({ label: "nothing-to-approve" });
+    expect(submitted(github)).toEqual([]);
+    expect(github.requests.some((r) => r.path.includes("/compare/"))).toBe(false);
+    expect(await stageIds(report)).toEqual(["inspect", "describe", "approve"]);
+  }, 120_000);
+
+  it("without the approve grant a re-approval that is due stops for the operator's authority, naming github.approveTokenEnv", async () => {
+    const { report, github } = await run("prc-reapprove-nogrant", { ...base, approveToken: false });
+    expect(report.status).toBe("stopped");
+    expect(report.stopReason).toBe("re-approval not enabled");
+    expect(report.blocker).toContain("github.approveTokenEnv");
+    expect(submitted(github)).toEqual([]);
+  }, 120_000);
+
+  it("GitHub's refusal (a protection rule that bars the pusher's own approval) stops with needs: authority, naming the rule; nothing is approved", async () => {
+    const { report, github } = await run("prc-reapprove-refused", { ...base, refuse: [["POST", "/repos/acme/widget/pulls/7/reviews", 422]] });
+    expect(report.status).toBe("stopped");
+    expect(report.stopReason).toBe("re-approval refused");
+    expect(report.blocker).toContain("most recent reviewable push");
+    expect(submitted(github)).toEqual([]);
+  }, 120_000);
+
+  it("a 5xx on the approval is read back and tried once more, never approving twice; a second one stops the run for the operator", async () => {
+    const once = await run("prc-reapprove-5xx", { ...base, refuse: [["POST", "/repos/acme/widget/pulls/7/reviews", 502]] });
+    expect(once.report.outcome).toMatchObject({ label: "reapproved" });
+    expect(submitted(once.github)).toHaveLength(1);
+    const twice = await run("prc-reapprove-5xx-twice", { ...base, refuse: [["POST", "/repos/acme/widget/pulls/7/reviews", 502], ["POST", "/repos/acme/widget/pulls/7/reviews", 502]] });
+    expect(twice.report.status).toBe("stopped");
+    expect(twice.report.stopReason).toMatch(/^job failed: approval outcome unknown/);
+    expect(submitted(twice.github)).toEqual([]);
+  }, 240_000);
+
+  describe("right after the changelog merge's push", () => {
+    const entries = [{ "greet.go": "package widget\n", "CHANGES.md": withEntry("- Greet the widget.") }, { "CHANGES.md": withEntry("- Bye parts.") }] as const;
+    const after = (g: FakeGitHub, { remote }: { remote: (...args: string[]) => string }) => {
+      // The fake GitHub does not see the git push: once the branch moves, the pull request it serves is at the pushed head.
+      g.onRequest = (req) => { if (req.method === "GET" && req.path === "/repos/acme/widget/pulls/7") g.pulls[0]!.headSha = remote("rev-parse", "fix"); };
+      g.viewer = "maintainer";
+      g.timeline.set(7, [pushDismissal]);
+      const same = [{ filename: "greet.go", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+package widget" }, { filename: "CHANGES.md", additions: 1, deletions: 0, patch: "@@ -8,3 +8,4 @@\n - Existing fix.\n+- Greet the widget.\n" }];
+      g.compareFiles.set(ANCHOR, same);
+      g.compareFiles.set("*", same);
+    };
+    const options = { reviews: dismissed, maintain: { merge: reapprove }, setup: after, approve: true };
+
+    it("reads the reviews again and approves the pushed head before CI is approved, in the same run", async () => {
+      const { report, github, remote, head } = await branchRun("prc-cl-reapprove", ...entries, options);
+      expect(report, `${report.stopReason}: ${report.blocker}`).toMatchObject({ status: "succeeded" });
+      expect(report.outcome?.label).toBe("pushed");
+      const pushed = remote("rev-parse", "fix");
+      expect(pushed).not.toBe(head);
+      const [review] = submitted(github);
+      expect(review).toMatchObject({ state: "APPROVED", commitId: pushed });
+      expect(review!.body).toContain(`${MARKER}${ANCHOR} -->`);
+      expect(report.blocker).toContain("re-approved pull request #7");
+      const state = await loadRunState(report.stateDir);
+      expect(state.receipts.filter((r) => r.valid).map((r) => r.stageId)).toEqual(["inspect", "describe", "integrate", "push", "reapprove", "approve"]);
+    }, 180_000);
+
+    it("code that changed in the push is not re-approved, and the run ends pushed as before", async () => {
+      const { report, github } = await branchRun("prc-cl-reapprove-code", ...entries, { ...options, setup: (g, h) => { after(g, h); g.compareFiles.set("*", [{ filename: "greet.go", additions: 2, deletions: 0, patch: "@@ -0,0 +1,2 @@\n+package widget\n+// changed" }]); } });
+      expect(report.outcome?.label).toBe("pushed");
+      expect(report.blocker).toContain("not re-approved: code differs");
+      expect(submitted(github)).toEqual([]);
+    }, 180_000);
+  });
 });

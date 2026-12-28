@@ -1229,7 +1229,9 @@ serves read-only GitHub executors with the token from that variable;
 token only the push executor gets (pr-maintain force-pushes a pull request's
 own head branch with a lease); "mergeTokenEnv" names a variable whose token
 only the merge executor gets (pr-maintain squash-merges a pull request the
-maintainer approved); "reportTokenEnv" names a variable whose token only the
+maintainer approved); "approveTokenEnv" names a variable whose token only the
+approve executor gets (pr-maintain re-approves a pull request whose approval a
+push dismissed, when its profile asks for it); "reportTokenEnv" names a variable whose token only the
 report executor gets (a review's HTML report published to a Pages repository);
 the graph never sees a token.
 
