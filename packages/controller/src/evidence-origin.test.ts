@@ -189,6 +189,33 @@ describe("the origin of an evidence record", () => {
     expect(originsOf(state.evidence)).toEqual([{ by: "graph", dispatchKey: CHECK_KEY }, { by: "supervisor", dispatchKey: CHECK_KEY }]);
   }, 60_000);
 
+  it("keeps a supervisor job's origin through the retry its executor asked for", async () => {
+    const env = await makeEnv();
+    const workJob: JobSpec = { stageId: "review", kind: "agent", purpose: "work", instruction: "Fix what the e2e check reports", writeScope: ["GREETING.txt"] };
+    const flaky: ScriptedJobHandler[] = [
+      () => ({ status: "failed", summary: "rate limited", retryLimit: 1 }),
+      () => ({ status: "ok", summary: "edited", evidence: [{ kind: "other", payload: { codingAgent: { status: "completed", output: { retried: true } } } }] }),
+    ];
+    const report = await createController().run({
+      taskPath: env.taskPath,
+      plugin: graph(failsThenSupervises).plugin,
+      validators,
+      runner: recordingRunner([writes, e2e(1, 100), ...flaky]).runner,
+      stateRoot: env.stateRoot,
+      runId: "retry-origin",
+      supervisor: createScriptedSupervisor({
+        decisions: [
+          (): SupervisorProposal => ({ reason: "edit the greeting", action: { type: "dispatch", job: workJob } }),
+          (): SupervisorProposal => stop({ reason: "done", blocker: "none", retryable: false }, "stop"),
+        ],
+      }),
+    });
+    const state = await loadRunState(report.stateDir);
+    const retried = state.evidence.filter((e) => JSON.stringify(e.payload).includes("retried") || (e.payload as { executorFailure?: unknown })?.executorFailure !== undefined).filter((e) => (e.payload as { producer?: { purpose?: string } }).producer?.purpose === "work");
+    expect(retried).toHaveLength(2);
+    expect(retried.map((e) => e.origin?.by)).toEqual(["supervisor", "supervisor"]);
+  }, 60_000);
+
   it("stamps a job failure with the origin of the failed job", async () => {
     const env = await makeEnv();
     const report = await createController().run({
@@ -283,4 +310,3 @@ async function makeEnv(): Promise<{ taskPath: string; stateRoot: string }> {
   await writeFile(taskPath, `graph: hello\nrepo: ./test-repo\nrequest: |\n  Create GREETING.txt.\n`, "utf8");
   return { taskPath, stateRoot: path.join(taskDir, "state") };
 }
-

@@ -1703,7 +1703,10 @@ which decision dispatched each job and stamps it on the record as a generic fact
 
 `dispatchKey` is the job's (`jobId`, or `purpose:executorId`), the same value
 `AgentSessionView.dispatchKey` carries; it is absent where no job produced the
-record. The controller stamps job results and the job-failure record; its own
+record. The controller fixes the origin at admission, so a retry, a timeout
+continuation or a resume of the job keeps its first dispatcher's. It stamps job
+results, the job-failure record and an agent's tool calls (the parent job's origin
+and key); its own
 bookkeeping records (the environment preflight, executor updates, base refreshes,
 stop text) carry none. A state from before origins existed has no origin on any
 record: a reader treats a missing origin as unknown and does what it did before.

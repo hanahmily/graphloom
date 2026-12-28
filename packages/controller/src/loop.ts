@@ -9,6 +9,7 @@ import { readStopRequest } from "./stop-request.js";
 import { promisify } from "node:util";
 import type {
   EvidenceOrigin,
+  EvidenceOriginBy,
   CaseFinding,
   CaseFindingOutcome,
   EntryOffer,
@@ -544,6 +545,7 @@ async function runNormalLoopSteps(
           limit: queuedRetry.limit,
           graphCorrectionTrial: queuedRetry.graphCorrectionTrial,
           supervisorWorkDispatch: queuedRetry.supervisorWorkDispatch,
+          ...(queuedRetry.origin !== undefined ? { origin: queuedRetry.origin } : {}),
           ...(queuedRetry.reason !== undefined ? { reason: queuedRetry.reason } : {}),
           ...(queuedRetry.timeoutChain !== undefined ? { timeoutChain: queuedRetry.timeoutChain } : {}),
         };
@@ -2984,6 +2986,8 @@ interface RetryFlags {
   limit: number;
   graphCorrectionTrial: boolean;
   supervisorWorkDispatch: boolean;
+  /** Who dispatched the job the first time, kept across its retries. */
+  origin?: EvidenceOriginBy;
   /** The dispatch reason, when the controller runs the job again for another cause than a declared-retryable failure. */
   reason?: string;
   /**
@@ -3158,6 +3162,7 @@ async function prepareDispatch(
       stageId: job.stageId,
       job,
       status: "waiting",
+      origin: admissionOrigin(state, retry, recheck),
       ...(job.executor !== undefined ? { executor: job.executor } : {}),
       ...(notBefore !== undefined ? { notBefore } : {}),
       ...(session !== undefined ? { session } : {}),
@@ -3960,6 +3965,7 @@ function applyDispatchResult(
     const retryFlags = {
       graphCorrectionTrial: args.graphCorrectionTrial,
       supervisorWorkDispatch: args.supervisorWorkDispatch,
+      origin: origin.by,
       ...(timeoutChain !== undefined ? { timeoutChain } : {}),
     };
     if (result.failureKind === "quota") {
@@ -4300,14 +4306,21 @@ export function classifyAgentResult(definition: GraphDefinition, job: JobSpec, i
   };
 }
 
+/** Who dispatches a job admitted now (see `dispatchOrigin`), unless a retry carries the first dispatch's. */
+function admissionOrigin(state: DurableRunState, retry: RetryFlags | undefined, recheck: RecheckDispatch | undefined): EvidenceOriginBy {
+  return retry?.origin ?? recheck?.request.by ?? (state.mode === "recovery" ? "supervisor" : "graph");
+}
+
 /**
- * Who dispatched the settling job, and under which dispatch key: a recheck
+ * Who dispatched the settling job, and under which dispatch key, as fixed at
+ * its admission (carried through retries and a resume): a recheck
  * is its requester's (the supervisor's `validate` with `rerun`, or the
  * operator's `resume --recheck`); anything else dispatched in recovery is the
  * supervisor's; the rest is the graph's own.
  */
 function dispatchOrigin(state: DurableRunState, job: JobSpec): EvidenceOrigin {
-  const by = state.pendingDispatch?.recheck?.by ?? (state.mode === "recovery" ? "supervisor" : "graph");
+  const pending = state.pendingDispatch;
+  const by = pending?.origin ?? pending?.retry?.origin ?? pending?.recheck?.by ?? (state.mode === "recovery" ? "supervisor" : "graph");
   return { by, dispatchKey: dispatchKey(job) };
 }
 
