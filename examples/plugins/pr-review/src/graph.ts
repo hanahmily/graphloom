@@ -102,7 +102,8 @@ import { principlesContext, principlesReadCommand, principlesReading, type Princ
 import { appendixWriteCommands, htmlWriteCommands, partCommands, recordCommands, reportWriteCommands } from "./kit/parts.js";
 import { requestedPull, type PullRequest } from "./kit/request.js";
 import { secretFindings } from "./kit/secrets.js";
-import { headMove } from "./kit/samechange.js";
+import type { HeadOutcome } from "./kit/catchup.js";
+import { CATCHUP_JOB, CATCHUP_SCHEMA, CATCHUP_SCHEMA_NAME, planCatchUp } from "./kit/catchup.js";
 import { readInput, snapshotState, type PullFile, type ReadSpec } from "./kit/snapshot.js";
 import { ledgerRead, oldValue, priorState } from "./kit/ledger.js";
 import { reproEnv, reproJob, reproRunsIn } from "./reproplan.js";
@@ -263,6 +264,8 @@ export function definitionFor(profile: Profile): GraphDefinition {
       // The review layer (design §8.1): an aspect reviewer's pass, and the verifier's verdicts on its findings. Both are read-only review jobs.
       { name: REVIEW_SCHEMA_NAME, schema: asSchema(REVIEW_SCHEMA), evidenceKind: "review", references: [...REVIEW_REFERENCES] },
       { name: VERIFY_SCHEMA_NAME, schema: asSchema(VERIFY_SCHEMA), evidenceKind: "review", references: [...VERIFY_REFERENCES] },
+      // The one catch-up of a run (kit/catchup.ts): a read-only review of the author's change since the pinned commit, at the last step before Publish.
+      { name: CATCHUP_SCHEMA_NAME, schema: asSchema(CATCHUP_SCHEMA), evidenceKind: "other" },
     ],
     stages,
     // The implicit chain's edges (each stage to the next, and back to every earlier one, which a supervisor's reentry uses), with
@@ -446,6 +449,8 @@ function fetch(ctx: Context, view: RunView): GraphDecision {
   }
   const s = snapshotState(view.evidence, pr, profile.limits, profile.questions.excludeRoots);
   if (s.state === "reading") return withPrivate(dispatch(githubJob(s.next, readInput(s.next, pr, s.cursor)), s.why));
+  // The head moved since the run started: the pinned commit's own diff is read from the Git objects (kit/localdiff.ts), not from GitHub's current file list.
+  if (s.state === "local") return withPrivate(dispatch(commandJob(FETCH_STAGE, "Read the pinned commit's own diff against its merge base (read-only git; no repository code)", { commands: s.commands, continueOnFailure: true, env: { ...GIT_ENV } }), s.why));
   if (s.state === "incompatible") return stop({ reason: "incompatible task", blocker: s.problem, evidenceRefs: s.refs.slice(-10), retryable: false }, "stop: this pull request cannot be reviewed");
   const ledger = commandState(view, COMMAND.ledger, ledgerReadCommand(pr.owner, pr.repo, pr.number));
   if (ledger.failed && !ledger.retry && ledger.run !== undefined) {
@@ -1206,6 +1211,15 @@ function publishStage(ctx: Context, view: RunView): GraphDecision {
   const p = publishPlan(view.evidence, inputs.analysis, pr, pinnedBase(view.evidence), inputs.context, inputs.m, profile);
   if (p.state === "pending") return supervise({ reason: `the review cannot be composed: ${p.reason}` }, "escalate a missing record");
   if (p.state === "failed") return supervise({ reason: p.reason, evidenceRefs: p.refs }, "escalate an unreadable record");
+  if (p.state === "head") {
+    // Posting is the operator's to enable: without the grant the draft is the result, and no catch-up is paid for.
+    if (writeWithheld(view)) return stop({ reason: POSTING_NOT_ENABLED, blocker: postingNotEnabled(inputs.context), retryable: false }, "stop: the review is ready and the runner does not grant its write");
+    if (p.check.state === "read") return withPrivate(dispatch(githubJob(p.check.spec, readInput(p.check.spec, pr, p.check.cursor), PUBLISH_STAGE), p.check.why));
+    const planned = planCatchUp({ pr, delta: p.check.delta, focus: "correctness, maintainability (reuse, complexity, tests) and security" });
+    const job = agentJob(ctx, view, { jobId: CATCHUP_JOB, stageId: PUBLISH_STAGE, purpose: "diagnostic", instruction: "Review the author's change since the reviewed commit (the catch-up, once)", schema: CATCHUP_SCHEMA_NAME, harness: profile.roles[reviewerRole("correctness")], role: reviewerRole("correctness"), assignment: planned }, [...inputs.analysis.snapshot.files, ...p.check.delta.files]);
+    if ("problem" in job) return refused(job);
+    return dispatchAgent(view, job, p.check.why);
+  }
   if (p.plan.problem !== undefined) return supervise({ reason: p.plan.problem }, "escalate a review whose items cannot all be made readable");
   const secrets = secretFindings(JSON.stringify(createInput(pr, p.plan)));
   if (secrets.length > 0) return stop({ reason: "report refused", blocker: `the review would hold what looks like a credential (${[...new Set(secrets)].slice(0, 3).join("; ")}); it was not posted`, retryable: false }, "refuse to post a review that holds a secret");
@@ -1228,7 +1242,7 @@ function publishStage(ctx: Context, view: RunView): GraphDecision {
       const input = createInput(pr, p.plan);
       const sent = Buffer.byteLength(JSON.stringify(input), "utf8");
       if (sent > MAX_EXECUTOR_INPUT_BYTES) return stop({ reason: "incompatible task", blocker: `the review is ${sent} bytes once serialized, more than the ${MAX_EXECUTOR_INPUT_BYTES} an executor input carries`, retryable: false }, "stop: the review does not fit an executor input");
-      const job: JobSpec = { stageId: PUBLISH_STAGE, kind: "command", purpose: "diagnostic", effect: "write", instruction: `Post the review (${p.plan.firstLine}) to ${pr.owner}/${pr.repo}#${pr.number} as one COMMENT review at head ${pr.head.slice(0, 12)}`, executor: CREATE_PULL_REVIEW, input };
+      const job: JobSpec = { stageId: PUBLISH_STAGE, kind: "command", purpose: "diagnostic", effect: "write", instruction: `Post the review (${p.plan.firstLine}) to ${pr.owner}/${pr.repo}#${pr.number} as one COMMENT review at commit ${(p.plan.cover ?? pr.head).slice(0, 12)}`, executor: CREATE_PULL_REVIEW, input };
       return withPrivate(dispatch(job, flow.why));
     }
     case "ledger": {
@@ -1248,7 +1262,7 @@ function publishStage(ctx: Context, view: RunView): GraphDecision {
     }
     case "done": {
       // The label that triggered the run is consumed once its review is posted and recorded (design-pr-triage-loop §6), never on a run that did not finish.
-      const consumed = profile.stageLabels.consume ? consumeTrigger(ctx, view, inputs.analysis) : undefined;
+      const consumed = profile.stageLabels.consume ? consumeTrigger(ctx, view, inputs.analysis, p.outcome) : undefined;
       if (consumed !== undefined) return consumed;
       return validateStage(ctx, view, PUBLISH_STAGE);
     }
@@ -1256,7 +1270,7 @@ function publishStage(ctx: Context, view: RunView): GraphDecision {
 }
 
 /** The one write that removes `gl:code-review`, the maintainer's trigger, after the review is posted; `undefined` when it is settled or there is nothing to remove. */
-function consumeTrigger(ctx: Context, view: RunView, analysis: Analysis): GraphDecision | undefined {
+function consumeTrigger(ctx: Context, view: RunView, analysis: Analysis, outcome: HeadOutcome): GraphDecision | undefined {
   const { pr } = ctx;
   const state = transitionState(view.evidence, PUBLISH_STAGE);
   if (state.state === "moved" || state.state === "stale" || state.state === "changed") return undefined;
@@ -1266,10 +1280,9 @@ function consumeTrigger(ctx: Context, view: RunView, analysis: Analysis): GraphD
   if (view.executors?.find((e) => e.id === TRANSITION_STAGE_LABEL.id)?.effectGranted === false) {
     return stop({ reason: POSTING_NOT_ENABLED, blocker: "the review is recorded, but the profile's stageLabels.consume asks the run to remove gl:code-review and the runner does not grant the write (set the runner config's github.writeTokenEnv and resume)", retryable: false }, "stop: the stage label's write is not granted");
   }
-  // A head that moved while the review ran by a merge of the base branch alone is the same change: the write is bound to it (kit/samechange.ts); any other move leaves the label alone.
-  const move = headMove(view.evidence, pr, analysis.snapshot.files);
-  if (move.state === "read") return withPrivate(dispatch(githubJob(move.spec, readInput(move.spec, pr, move.cursor), PUBLISH_STAGE), move.why));
-  return withPrivate(dispatch(transitionJob(PUBLISH_STAGE, { ...pr, head: move.head }, "review", from, "", pr.head), `consume ${from}: the review is posted, and a push or a restart must not start another${move.moved ? `; ${move.reason}${move.same ? "" : " (the write stays bound to the reviewed head and will find it stale)"}` : ""}`));
+  // The head check ran before the post (kit/catchup.ts): the write is bound to the head the review covers, or to a head that did not change the pull request's own diff; any other move leaves the label alone.
+  const moved = outcome.kind !== "unmoved";
+  return withPrivate(dispatch(transitionJob(PUBLISH_STAGE, { ...pr, head: outcome.consume }, "review", from, "", pr.head), `consume ${from}: the review is posted, and a push or a restart must not start another${moved ? `; ${outcome.reason}${outcome.consume === pr.head ? " (the write stays bound to the reviewed head and will find it stale)" : ""}` : ""}`));
 }
 
 /** The leads of the review's scope (design-pr-review-split §4.3), from the measurements, the groundwork and the context's report. */

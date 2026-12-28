@@ -91,7 +91,7 @@ import { harnessName, parseProfile, ProfileError, ROLES, DISTINCT_PAIRS, type Pr
 import { COMMENTS_READ, REVIEWS_READ } from "./kit/post.js";
 import { requestedPull, type PullRequest } from "./kit/request.js";
 import { secretFindings } from "./kit/secrets.js";
-import { headMove } from "./kit/samechange.js";
+import { CATCHUP_JOB, CATCHUP_SCHEMA, CATCHUP_SCHEMA_NAME, planCatchUp, type HeadOutcome } from "./kit/catchup.js";
 import { readInput, snapshotState, type PullFile, type ReadSpec } from "./kit/snapshot.js";
 import { appendixWriteCommands, htmlWriteCommands, partCommands, recordCommands, recordedAppendix, recordedHtml, reportWriteCommands } from "./kit/parts.js";
 import { MAX_PUBLISH_ATTEMPTS, planReport, reportStatus } from "./kit/reportpages.js";
@@ -256,6 +256,8 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { name: DIAGRAMS_SCHEMA_NAME, schema: asSchema(DIAGRAMS_SCHEMA), evidenceKind: "other", references: [...DIAGRAMS_REFERENCES] },
       // Kind "review": claims-checked is judged by an independent reviewer, admitted only from a read-only review job's evidence.
       { name: CLAIM_CHECK_SCHEMA_NAME, schema: asSchema(CLAIM_CHECK_SCHEMA), evidenceKind: "review", references: [...CLAIM_CHECK_REFERENCES] },
+      // The one catch-up of a run (kit/catchup.ts): a read-only review of the author's change since the pinned commit, at the last step before Publish.
+      { name: CATCHUP_SCHEMA_NAME, schema: asSchema(CATCHUP_SCHEMA), evidenceKind: "other" },
       { name: ANSWERS_SCHEMA_NAME, schema: asSchema(ANSWERS_SCHEMA), evidenceKind: "other", references: [...ANSWERS_REFERENCES] },
       { name: ANSWERS_REVISION_SCHEMA_NAME, schema: asSchema(ANSWERS_SCHEMA), evidenceKind: "other", references: [...ANSWERS_REFERENCES] },
       { name: NECESSITY_SCHEMA_NAME, schema: asSchema(NECESSITY_SCHEMA), evidenceKind: "other", references: [...NECESSITY_REFERENCES] },
@@ -504,6 +506,8 @@ function fetch(ctx: Context, view: RunView): GraphDecision {
   }
   const s = snapshotState(view.evidence, pr, profile.limits, profile.questions.excludeRoots);
   if (s.state === "reading") return withPrivate(dispatch(githubJob(s.next, readInput(s.next, pr, s.cursor)), s.why));
+  // The head moved since the run started: the pinned commit's own diff is read from the Git objects (kit/localdiff.ts), not from GitHub's current file list.
+  if (s.state === "local") return withPrivate(dispatch(commandJob(FETCH_STAGE, "Read the pinned commit's own diff against its merge base (read-only git; no repository code)", { commands: s.commands, continueOnFailure: true, env: { ...GIT_ENV } }), s.why));
   if (s.state === "incompatible") return stop({ reason: "incompatible task", blocker: s.problem, evidenceRefs: s.refs.slice(-10), retryable: false }, "stop: this pull request cannot be reported");
   const ledger = commandState(view, COMMAND.ledger, ledgerReadCommand(pr.owner, pr.repo, pr.number));
   if (ledger.failed && !ledger.retry && ledger.run !== undefined) {
@@ -1188,6 +1192,15 @@ function publishStage(ctx: Context, view: RunView): GraphDecision {
   const p = publishPlan(view.evidence, a.analysis, pr, profile.comments);
   if (p.state === "pending") return supervise({ reason: `the review cannot be composed: ${p.reason}` }, "escalate a missing record");
   if (p.state === "failed") return supervise({ reason: p.reason, evidenceRefs: p.refs }, "escalate an unreadable record");
+  if (p.state === "head") {
+    // Posting is the operator's to enable: without the grant the report is the result, and no catch-up is paid for.
+    if (writeWithheld(view)) return stop({ reason: POSTING_NOT_ENABLED, blocker: postingNotEnabled(0), retryable: false }, "stop: round 1 has a review to post and the runner does not grant its write");
+    if (p.check.state === "read") return withPrivate(dispatch(githubJob(p.check.spec, readInput(p.check.spec, pr, p.check.cursor), PUBLISH_STAGE), p.check.why));
+    const planned = planCatchUp({ pr, delta: p.check.delta, focus: "the design questions the intake review asks: is the change necessary, what each new feature is for, and whether the codebase already has it (add correctness, maintainability or security only for a defect plain in the hunks)" });
+    const job = agentJob(ctx, view, { jobId: CATCHUP_JOB, stageId: PUBLISH_STAGE, purpose: "diagnostic", instruction: "Review the author's change since the reviewed commit (the catch-up, once)", schema: CATCHUP_SCHEMA_NAME, harness: profile.roles.answerer, role: "answerer", assignment: planned }, [...a.analysis.snapshot.files, ...p.check.delta.files]);
+    if ("problem" in job) return refused(job);
+    return dispatchAgent(view, job, p.check.why);
+  }
   if (p.plan.problem !== undefined) return supervise({ reason: p.plan.problem }, "escalate a review whose items cannot all be made readable");
   if (p.plan.post) {
     const secrets = secretFindings(JSON.stringify(createInput(pr, p.plan)));
@@ -1214,7 +1227,7 @@ function publishStage(ctx: Context, view: RunView): GraphDecision {
       const input = createInput(pr, p.plan);
       const sent = Buffer.byteLength(JSON.stringify(input), "utf8");
       if (sent > MAX_EXECUTOR_INPUT_BYTES) return stop({ reason: "incompatible task", blocker: `the review is ${sent} bytes once serialized, more than the ${MAX_EXECUTOR_INPUT_BYTES} an executor input carries`, retryable: false }, "stop: the review does not fit an executor input");
-      const job: JobSpec = { stageId: PUBLISH_STAGE, kind: "command", purpose: "diagnostic", effect: "write", instruction: `Post the intake review (${p.plan.firstLine}) to ${pr.owner}/${pr.repo}#${pr.number} as one COMMENT review at head ${pr.head.slice(0, 12)}`, executor: CREATE_PULL_REVIEW, input };
+      const job: JobSpec = { stageId: PUBLISH_STAGE, kind: "command", purpose: "diagnostic", effect: "write", instruction: `Post the intake review (${p.plan.firstLine}) to ${pr.owner}/${pr.repo}#${pr.number} as one COMMENT review at commit ${(p.plan.cover ?? pr.head).slice(0, 12)}`, executor: CREATE_PULL_REVIEW, input };
       return withPrivate(dispatch(job, flow.why));
     }
     case "ledger": {
@@ -1235,7 +1248,7 @@ function publishStage(ctx: Context, view: RunView): GraphDecision {
     }
     case "done": {
       // The loop's stage-label transition (design-pr-triage-loop §6): only once the review is on the pull request and recorded, never on a run that did not finish.
-      const move = profile.stageLabels.transition || profile.stageLabels.consume ? stageTransition(ctx, view, p.plan) : undefined;
+      const move = profile.stageLabels.transition || profile.stageLabels.consume ? stageTransition(ctx, view, p.plan, p.outcome) : undefined;
       if (move !== undefined) return move;
       return validateStage(ctx, view, PUBLISH_STAGE);
     }
@@ -1243,8 +1256,8 @@ function publishStage(ctx: Context, view: RunView): GraphDecision {
 }
 
 /** The stage label a finished intake review moves the pull request to (design-pr-triage-loop §6): clean, ready for the PR review; N1 open, the maintainer's; else the author's. */
-export function designTarget(plan: Pick<ReviewPlan, "open" | "items" | "priors">): string {
-  if (plan.open === 0) return STAGE_CODE_REVIEW;
+export function designTarget(plan: Pick<ReviewPlan, "open" | "items" | "priors" | "extraOpen">): string {
+  if (plan.open + (plan.extraOpen ?? 0) === 0) return STAGE_CODE_REVIEW;
   const n1 = plan.items.some((i) => i.id === "N1") || plan.priors.some((l) => l.id === "N1" && l.status === "open");
   return n1 ? STAGE_NEEDS_MAINTAINER : STAGE_AWAITING_AUTHOR;
 }
@@ -1257,7 +1270,7 @@ function currentStage(evidence: RunView["evidence"], pr: PullRequest, profile: P
 }
 
 /** The write that moves the stage label, once, or `undefined` when it is settled and the stage may be validated. */
-function stageTransition(ctx: Context, view: RunView, plan: ReviewPlan): GraphDecision | undefined {
+function stageTransition(ctx: Context, view: RunView, plan: ReviewPlan, outcome: HeadOutcome): GraphDecision | undefined {
   const { pr } = ctx;
   const state = transitionState(view.evidence, PUBLISH_STAGE);
   if (state.state === "moved" || state.state === "stale" || state.state === "changed") return undefined;
@@ -1269,12 +1282,9 @@ function stageTransition(ctx: Context, view: RunView, plan: ReviewPlan): GraphDe
   // Consuming (stageLabels.consume): the maintainer's label triggered this run; remove it, once, and chain to nothing. A run with another label (or none) leaves labels alone.
   if (ctx.profile.stageLabels.consume) {
     if (from !== STAGE_INTAKE_REVIEW) return undefined;
-    // A head that moved while the review ran by a merge of the base branch alone is the same change: the write is bound to it (kit/samechange.ts); any other move leaves the label alone.
-    const analysis = analyze(view.evidence, ctx.profile, pr);
-    const reviewed = analysis.state === "ready" ? analysis.analysis.snapshot.files : [];
-    const move = headMove(view.evidence, pr, reviewed);
-    if (move.state === "read") return withPrivate(dispatch(githubJob(move.spec, readInput(move.spec, pr, move.cursor), PUBLISH_STAGE), move.why));
-    return withPrivate(dispatch(transitionJob(PUBLISH_STAGE, { ...pr, head: move.head }, "design", from, "", pr.head), `consume ${from}: the review is posted, and a push or a restart must not start another${move.moved ? `; ${move.reason}${move.same ? "" : " (the write stays bound to the reviewed head and will find it stale)"}` : ""}`));
+    // The head check ran before the post (kit/catchup.ts): the write is bound to the head the review covers, or to a head that did not change the pull request's own diff; any other move leaves the label alone.
+    const moved = outcome.kind !== "unmoved";
+    return withPrivate(dispatch(transitionJob(PUBLISH_STAGE, { ...pr, head: outcome.consume }, "design", from, "", pr.head), `consume ${from}: the review is posted, and a push or a restart must not start another${moved ? `; ${outcome.reason}${outcome.consume === pr.head ? " (the write stays bound to the reviewed head and will find it stale)" : ""}` : ""}`));
   }
   const to = designTarget(plan);
   return withPrivate(dispatch(transitionJob(PUBLISH_STAGE, pr, "design", from, to), `move the stage label to ${to}: ${plan.open === 0 ? "nothing is open" : `${plan.open} open item${plan.open === 1 ? "" : "s"}`}`));

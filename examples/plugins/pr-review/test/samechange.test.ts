@@ -51,11 +51,12 @@ describe("the trigger label is consumed when the head moved only by a merge of t
     expect(sim.github.creates).toHaveLength(1);
     expect(sim.github.transitions).toEqual([{ owner: "apache", repo: "skywalking-banyandb", number: 7, from: "gl:code-review", to: "", expectedHead: MERGED, idempotencyKey: `review-${REHEARSAL_HEAD.slice(0, 12)}-consumed` }]);
   });
-  it("leaves the write bound to the reviewed head, so it finds the pull request stale, when a line changed", () => {
+  it("binds the write to the head the catch-up reached when a line changed (the review covers it); a later push finds it stale", () => {
     const own = rehearsal(CONFIG).scenarios["review-layer"]!.reads!["graphloom.github/list-pull-files"]![0] as { items: Array<{ patch: string }> };
     const changed = structuredClone(own.items);
     changed[0]!.patch = changed[0]!.patch.replace("+\tif n > max && max > 0 {", "+\tif n >= max && max > 0 {");
-    expect(bound(run({ heads: [MERGED], files: changed }))).toEqual([REHEARSAL_HEAD]);
+    expect(bound(run({ heads: [MERGED], files: changed }))).toEqual([MERGED]);
+    expect(bound(run({ heads: [MERGED, MERGED, "c".repeat(40)], files: changed }))).toEqual([REHEARSAL_HEAD]);
   });
   it("fails closed when a read fails, or the head moves again while its files are read", () => {
     expect(bound(run({ heads: [MERGED], fail: "files" }))).toEqual([REHEARSAL_HEAD]);
@@ -68,7 +69,7 @@ describe("the trigger label is consumed when the head moved only by a merge of t
     expect(sim.receipts.filter((r) => r.stageId === "publish").length).toBeGreaterThan(0);
     expect(sim.receipts.every((r) => r.valid)).toBe(true);
     // The validators' pull request is the pinned one, not the later head the Publish stage read.
-    expect(evidencePull(sim.evidence, { owner: "apache", repo: "skywalking-banyandb" })?.head).toBe(REHEARSAL_HEAD);
+    expect(evidencePull(sim.evidence, { owner: "apache", repo: "skywalking-banyandb", project: "apache/skywalking-banyandb" })?.head).toBe(REHEARSAL_HEAD);
   });
   it("reads no files when the head did not move", () => {
     const sim = run();

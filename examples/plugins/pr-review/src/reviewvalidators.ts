@@ -60,7 +60,7 @@ type Run = { analysis: Analysis; pr: PullRequest; context: ContextRecord; m: Mea
 
 /** The snapshot, the recorded context and the measurements, or why a requirement cannot be judged yet. */
 function runOf(input: ValidationInput, profile: Profile): Run | ValidationResult {
-  const pr = evidencePull(input.evidence, profile);
+  const pr = evidencePull(input.evidence, profile, input.request);
   if (pr === undefined) return inconclusive("the pull request has not been read");
   const a = analyze(input.evidence, profile, pr);
   if (a.state === "pending") return inconclusive(a.reason);
@@ -380,6 +380,7 @@ export const reviewPublished: Validator = profiled((input, profile) => {
   const p = publishPlan(input.evidence, run.analysis, pr, pinnedBase(input.evidence), run.context, run.m, profile);
   if (p.state === "pending") return inconclusive(p.reason);
   if (p.state === "failed") return failed(p.reason);
+  if (p.state === "head") return inconclusive("the head check before the post has not finished");
   const plan = p.plan;
   if (!plan.body.startsWith(`${plan.firstLine}\n`)) return failed("the review body does not open with its verdict");
   if (plan.verdict === "passed" && plan.open > 0) return failed("a review with an open item is not a pass");
@@ -393,5 +394,5 @@ export const reviewPublished: Validator = profiled((input, profile) => {
   if (noId.length > 0) return failed(`the ledger holds no comment id for the inline item${noId.length === 1 ? "" : "s"} ${noId.join(", ")}`);
   const secrets = secretFindings(plan.body);
   if (secrets.length > 0) return failed(`the posted review holds what looks like a credential (${[...new Set(secrets)].slice(0, 3).join("; ")})`);
-  return passed(`one COMMENT review (${flow.posted.reviewId}, ${flow.posted.how}) at head ${pr.head.slice(0, 12)}: ${plan.firstLine} (${plan.openFindings} open finding(s)${plan.round1 !== null ? `, ${plan.round1.open.length} open round-1 item(s) as of ${plan.round1.head.slice(0, 7)}` : "; round 1 not run"}); ${plan.items.length} item(s), ${plan.comments.length} inline; its comments were read back and the ledger's review section records the review id and each item's ids`);
+  return passed(`one COMMENT review (${flow.posted.reviewId}, ${flow.posted.how}) at commit ${(plan.cover ?? pr.head).slice(0, 12)}${p.outcome.kind === "unmoved" ? "" : ` (${p.outcome.kind}: ${p.outcome.reason})`}: ${plan.firstLine} (${plan.openFindings} open finding(s)${plan.round1 !== null ? `, ${plan.round1.open.length} open round-1 item(s) as of ${plan.round1.head.slice(0, 7)}` : "; round 1 not run"}); ${plan.items.length} item(s), ${plan.comments.length} inline; its comments were read back and the ledger's review section records the review id and each item's ids`);
 });

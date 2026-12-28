@@ -8,8 +8,10 @@
  * answer from the evidence:
  *
  * - the head commit is not in the repository (guard exit 4): `refresh_base` with `ref: refs/pull/<N>/head` fetches it (read only,
- *   the base does not move) and records where the ref stands; a ref that stands at another commit than the request names means the
- *   author pushed since the loop looked, so the run ends `superseded`, a successful no-op;
+ *   the base does not move) and records where the ref stands. A review pins the commit it started on (docs/design-pr-triage-loop.md
+ *   §6.1): a ref that stands at another commit is no reason to stop, because the pinned commit came with the fetch when the head only
+ *   moved forward. The run ends `superseded`, a successful no-op, only when the guard, run again after the fetch, still finds the
+ *   pinned commit missing (a force-push replaced it);
  * - the run's base is not the head's merge base (guard exit 5, the pull request is behind its base branch): the worktree's HEAD is
  *   moved to the merge base with a soft reset (the run's branch follows, the index and files stay), so `HEAD` means what every prompt and measurement says it means (the base the change
  *   is read against) and the head's tree is then checked out over it as always.
@@ -46,21 +48,6 @@ export type LoopFetch =
 
 const index = (evidence: readonly EvidenceRecord[], record: EvidenceRecord): number => evidence.indexOf(record);
 
-/**
- * What the refresh already read says of the new head, from its newest commit's subject (no read is added, and who wrote it is
- * not known here): the head moved for a reason the loop cannot tell from the author's push, such as a merge of the base into the
- * branch by the maintainer's own update loop. Empty when the refresh listed no commit.
- */
-export function movedBy(incoming: ReadonlyArray<{ commit?: unknown; subject?: unknown }> | undefined): string {
-  const newest = Array.isArray(incoming) ? incoming[0] : undefined;
-  if (newest === undefined || typeof newest.subject !== "string") return "";
-  const subject = newest.subject.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 100);
-  if (subject === "") return "";
-  return /^Merge (?:remote-tracking )?branch '[^']+' into /.test(subject)
-    ? ` (the new head is a merge commit; its subject: "${subject}")`
-    : ` (the new head's subject: "${subject}")`;
-}
-
 /** The pull request's `refresh_base` records, oldest first. */
 function refreshes(evidence: readonly EvidenceRecord[], ref: string): Array<{ record: EvidenceRecord; payload: BaseRefreshRecord }> {
   return evidence.flatMap((record) => (isObject(record.payload) && record.payload.schema === BASE_REFRESH_SCHEMA && record.payload.stageId === FETCH_STAGE && record.payload.ref === ref ? [{ record, payload: record.payload as unknown as BaseRefreshRecord }] : []));
@@ -76,15 +63,21 @@ export function loopFetch(evidence: readonly EvidenceRecord[], pull: { number: n
     const made = refreshes(evidence, ref);
     const after = made.filter((r) => index(evidence, r.record) > at);
     if (after.length === 0) {
+      // The pinned commit is still missing after a fetch that succeeded before this guard run: GitHub's ref no longer leads to it
+      // (the head was force-pushed away), so there is nothing to review.
+      const done = made.filter((r) => index(evidence, r.record) < at && r.payload.error === undefined);
+      if (done.length > 0) {
+        const seen = done.at(-1)!;
+        return { state: "superseded", reason: `the pinned commit ${pull.head.slice(0, 12)} cannot be fetched: it is not in the repository after fetching ${ref}, which stands at ${seen.payload.head.slice(0, 12)} (the head was replaced, not merged into)`, refs: [seen.record.ref] };
+      }
       if (made.length >= MAX_TRIES) return { state: "failed", reason: `the head ${pull.head.slice(0, 12)} is still not in the repository after ${made.length} fetches of ${ref}`, refs: made.map((r) => r.record.ref), retryable: true };
       return { state: "refresh", ref, why: `the head ${pull.head.slice(0, 12)} is not in the repository: fetch ${ref}` };
     }
     const last = after.at(-1)!;
     if (last.payload.error !== undefined) return { state: "failed", reason: `${ref} could not be fetched: ${last.payload.error}`, refs: [last.record.ref], retryable: true };
-    if (last.payload.head !== pull.head) {
-      return { state: "superseded", reason: `the pull request's head moved from ${pull.head.slice(0, 12)} to ${last.payload.head.slice(0, 12)} (${ref}) before Fetch${movedBy(last.payload.incoming)}; the new head is a new subject`, refs: [last.record.ref] };
-    }
-    return { state: "again", why: `${ref} was fetched at the head the request names` };
+    // The ref may stand at another commit than the pinned one (the head moved since the request was written): the pinned commit is
+    // reviewed all the same when the fetch brought it, which the guard, run again, decides.
+    return { state: "again", why: last.payload.head === pull.head ? `${ref} was fetched at the head the request names` : `${ref} was fetched; it stands at ${last.payload.head.slice(0, 12)}, so check whether the pinned commit ${pull.head.slice(0, 12)} came with it` };
   }
   if (code === GUARD_BEHIND) {
     const mergeBase = outputTail(guard.command, 200).trim().split(/\s+/).find((w) => /^[0-9a-f]{40}$/.test(w));
@@ -130,4 +123,4 @@ export function supersededPass(evidence: readonly EvidenceRecord[], request: str
 }
 
 /** Appended to each of Fetch's requirement statements: the one case in which none of it is read (`supersededFetch`). */
-export const SUPERSEDED_CLAUSE = " Alternative: when the head the request names is not in the repository and the pull request's ref, fetched read-only, stands at another commit (it moved since the request was written, by the author or by a merge of the base), nothing is read, checked out or reviewed and the requirement holds as superseded: the run ends successful with the outcome `superseded`, and the new head is a new subject.";
+export const SUPERSEDED_CLAUSE = " Alternative: when the head the request names is not in the repository and stays absent after the pull request's ref is fetched read-only (the head was replaced by a force-push and is no longer served), nothing is read, checked out or reviewed and the requirement holds as superseded: the run ends successful with the outcome `superseded`. A head that merely moved on (a merge of the base, a later push) is not that: the commit the request names is reviewed, whatever the head is now.";

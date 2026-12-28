@@ -25,6 +25,7 @@ import type { Analysis } from "./kit/analysis.js";
 import { publishBaselines, PUBLISHED_WRITE } from "./kit/ledger.js";
 import { reviewMarkdown, type Section } from "./kit/ledgerv2.js";
 import { pinnedBase } from "./kit/commands.js";
+import { headCheck, withHeadOutcome, type HeadCheck, type HeadOutcome } from "./kit/catchup.js";
 import { intakeReviewMarker, findingMarker, markedBody, MAX_INLINE_COMMENTS, MAX_REVIEW_BODY, neutralize, postFlow, unmarkedText, verdictLine, viewerOf, type Posted, type PostFlow } from "./kit/post.js";
 import type { CommentsConfig } from "./kit/profile.js";
 import { reportLine, reportStatus } from "./kit/reportpages.js";
@@ -119,6 +120,10 @@ export interface ReviewPlan {
   listed: ClosedLine[];
   /** Why the review cannot be posted so that every item is readable; the stage escalates instead of posting ids only. */
   problem?: string;
+  /** The commit the review covers when it is not the pinned one: the head a catch-up reached (kit/catchup.ts). */
+  cover?: string;
+  /** New items the catch-up raised from the author's change since the pinned commit: open, listed in the body, not recorded in the ledger. */
+  extraOpen?: number;
 }
 
 /** The link to an earlier comment on the pull request, or to the review that holds it. */
@@ -271,8 +276,10 @@ export function planReview(i: {
 export const idempotencyKey = (head: string): string => `design-${head.slice(0, 12)}`;
 
 /** The input of the create-pull-review call: one `COMMENT` review at the pinned head. */
-export function createInput(pr: Pick<PullRequest, "owner" | "repo" | "number" | "head">, plan: Pick<ReviewPlan, "body" | "comments">): Record<string, unknown> {
-  return { owner: pr.owner, repo: pr.repo, number: pr.number, event: "COMMENT", body: plan.body, comments: plan.comments, commitId: pr.head, idempotencyKey: idempotencyKey(pr.head) };
+export function createInput(pr: Pick<PullRequest, "owner" | "repo" | "number" | "head">, plan: Pick<ReviewPlan, "body" | "comments" | "cover">): Record<string, unknown> {
+  // The review is posted on the commit it covers: the pinned one, or the head a catch-up reached.
+  const head = plan.cover ?? pr.head;
+  return { owner: pr.owner, repo: pr.repo, number: pr.number, event: "COMMENT", body: plan.body, comments: plan.comments, commitId: head, idempotencyKey: idempotencyKey(head) };
 }
 
 /** What the ledger records of this head's outcome: patched into the design section's `ledger.json` by `ledger-published`. */
@@ -364,7 +371,8 @@ const at = (evidence: readonly EvidenceRecord[], ref: string): number => evidenc
  * Where the stage stands, from the evidence alone: the post when there is one (the kit's `postFlow`), then the ledger write that
  * records this head. A clean round 1 with no note posts nothing and goes straight to the ledger write.
  */
-export function publishFlow(evidence: readonly EvidenceRecord[], plan: ReviewPlan, pr: Pick<PullRequest, "owner" | "repo" | "number" | "head">): PublishFlow {
+export function publishFlow(evidence: readonly EvidenceRecord[], plan: ReviewPlan, pinned: Pick<PullRequest, "owner" | "repo" | "number" | "head">): PublishFlow {
+  const pr = { ...pinned, head: plan.cover ?? pinned.head };
   let posted: Posted | undefined;
   let ids: Map<string, number> = new Map();
   let after = -1;
@@ -390,7 +398,11 @@ export function publishFlow(evidence: readonly EvidenceRecord[], plan: ReviewPla
 
 // ---- what the stage posts, from the records ----
 
-export type PublishPlan = { state: "ready"; plan: ReviewPlan; round1: Round1Record } | { state: "pending"; reason: string } | { state: "failed"; reason: string; refs: string[] };
+export type PublishPlan =
+  | { state: "ready"; plan: ReviewPlan; round1: Round1Record; outcome: HeadOutcome }
+  /** The head check (kit/catchup.ts) needs a read or the catch-up job before the review is final. */
+  | { state: "head"; check: Exclude<HeadCheck, { state: "settled" }> }
+  | { state: "pending"; reason: string } | { state: "failed"; reason: string; refs: string[] };
 
 /** Whether the thread that holds comment `commentId` is outdated on GitHub (the lines it was left on changed). */
 function threadOutdated(threads: readonly unknown[], commentId: number | null | undefined): boolean {
@@ -443,5 +455,11 @@ export function publishPlan(evidence: readonly EvidenceRecord[], analysis: Analy
   const nonce = viewerOf(evidence)?.nonce ?? "pending";
   const registry = registryFromEvidence(evidence);
   const prior = priorLines(registry, pr, round1.value, analysis.snapshot.threads);
-  return { state: "ready", round1: round1.value, plan: planReview({ pull: pr, head: pr.head, nonce, round1: round1.value, prior, closed: closedLines(registry, pr), comments, summary: summaryOf(evidence), ...(reported?.state === "published" ? { reportUrl: reported.url } : {}) }) };
+  // The one head check, at the last step before the post: the review pins the commit it started on (docs/design-pr-triage-loop.md §6.2).
+  const check = headCheck(evidence, pr, analysis.snapshot.files);
+  if (check.state !== "settled") return { state: "head", check };
+  const planned = planReview({ pull: pr, head: pr.head, nonce, round1: round1.value, prior, closed: closedLines(registry, pr), comments, summary: summaryOf(evidence), ...(reported?.state === "published" ? { reportUrl: reported.url } : {}) });
+  const final = withHeadOutcome(planned, check.outcome, { marker: (h) => intakeReviewMarker(h, nonce), firstLine: (open) => (open === 0 ? PASSED_LINE : verdictLine(open)), pinnedFiles: analysis.snapshot.files, dropWhenOpen: [NOTE_LINE] });
+  const { extraOpen, ...moved } = final;
+  return { state: "ready", round1: round1.value, outcome: check.outcome, plan: { ...moved, ...(extraOpen > 0 ? { extraOpen } : {}), ...(check.outcome.cover !== pr.head ? { cover: check.outcome.cover } : {}) } };
 }

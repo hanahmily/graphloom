@@ -172,8 +172,9 @@ describe("the contributor loop's selection (holds: label)", () => {
     });
   });
 
-  describe("a pending review pauses the branch update (docs/design-pr-maintain.md §13.4.1)", () => {
-    const set = (extra: Record<string, unknown> = {}) => profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, update: { scope: "all", ...extra } });
+  describe("a pending review pauses the branch update only when the profile names the labels (docs/design-pr-maintain.md §13.4.1)", () => {
+    const set = (extra: Record<string, unknown> = {}) => profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, update: { scope: "all", skipWhileLabels: ["gl:intake-review", "gl:code-review"], ...extra } });
+    const unlocked = () => profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, update: { scope: "all" } });
     const behind = { ...ok, mergeState: "behind", labels: ["bug"] };
     const reason = (label: string) => `not updated: a review is pending (${label}); updated after it posts`;
 
@@ -183,9 +184,15 @@ describe("the contributor loop's selection (holds: label)", () => {
       expect(reply.skipped).toEqual([{ key: key(1), reason: reason(label) }]);
     });
 
+    it.each(["gl:code-review", "gl:intake-review"])("by default (0.16.0) lists a behind pull request carrying %s: the review pins its commit, and the update does not wait for it", (label) => {
+      const reply = loopCandidates(round1(unlocked(), [pull(1, { ...behind, labels: ["bug", label] })])) as { candidates: { key: string }[]; skipped: unknown[] };
+      expect(reply.candidates.map((c) => c.key)).toEqual([key(1, "b")]);
+      expect(reply.skipped ?? []).toEqual([]);
+    });
+
     it("also holds back an approved one under the default scope, lists a conflicting one still, and honours update.skipWhileLabels", () => {
       const approvedBehind = { ...behind, labels: ["bug", "gl:code-review"], reviews: [{ user: "maintainer", state: "approved", commit: sha("1") }] };
-      const approvedOnly = profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] } });
+      const approvedOnly = profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, update: { skipWhileLabels: ["gl:intake-review", "gl:code-review"] } });
       expect(loopCandidates(round1(approvedOnly, [pull(1, approvedBehind)]))).toMatchObject({ candidates: [], skipped: [{ key: key(1), reason: reason("gl:code-review") }] });
       // A conflict is listed: Describe holds it for its author (or pauses a changelog-only one).
       expect(loopCandidates(round1(set(), [pull(1, { ...ok, labels: ["bug", "gl:code-review"], mergeable: "conflicting", mergeState: "dirty" })]))).toMatchObject({ candidates: [{ key: `${key(1, "b")}-review-pending` }] });

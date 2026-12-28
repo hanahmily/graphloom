@@ -111,7 +111,9 @@ the head the hook saw: `Triage <owner>/<repo>#<N> at <head>.`,
 require, with the 40-hex head). What `task new` does for the review graphs (fetch
 the head, pin it, prepare the base) the graph's **Fetch node** does itself in a
 loop start, as `pr-maintain`'s Inspect does: it fetches `refs/pull/<N>/head`,
-checks it is still `<head>` (else the run ends `superseded`, a successful no-op),
+takes the commit `<head>` the request names, whatever the ref stands at now (the run ends
+`superseded`, a successful no-op, only when that commit cannot be fetched,
+[§6.2](#62-a-review-pins-the-commit-it-started-on)),
 pins it under the graph's ref namespace and computes the merge base. That is a
 change in each review graph's Fetch, built in its own stage. Built for the intake review
 (0.3.0): the guard reports a missing head (exit 4) or a base that is not the merge base (exit 5);
@@ -522,14 +524,15 @@ predicate of the review kit's `samechange.ts`, and the executor's guard stays st
 - **Fail closed.** Unsure is changed: a patch GitHub omitted (binary, too large), a
   list not read whole, an empty list, a read that failed twice, or a head that moved
   again while the files were read.
-- **Where it applies.** When a run consumes its trigger label (`stageLabels.consume`), after the
-  review is posted and recorded it reads the pull request's head. A head other than the
-  reviewed one makes it read the files at that head (and the metadata once more, which
-  must show the same head) and compare them with the files of its own Fetch snapshot. For the same
-  change the write is bound to the new head (`expectedHead` is the head the check
+- **Where it applies.** Since pr-review 1.7.0 and pr-intake-review 0.17.0 the one head check is the
+  last step before Publish ([§6.2](#62-a-review-pins-the-commit-it-started-on)), and it is the
+  predicate's only caller besides the catch-up it decides: a head other than the pinned one makes the
+  run read the files at that head (and the metadata once more, which must show the same head) and compare
+  them with the files of its own Fetch snapshot. For the same change the review is posted as it
+  is, with the line "Reviewed at `<pinned12>`; the head has since moved to `<head12>` (no change to the pull request's own diff)",
+  and the trigger label's write is bound to the new head (`expectedHead` is the head the check
   judged, so a push after it still finds the label's head `stale`); the idempotency key
-  stays the reviewed head's. Otherwise the write keeps the reviewed head, finds it
-  `stale`, leaves the label, and the loop reviews the new head as a new subject.
+  stays the reviewed head's. Before 1.7.0 the check ran after the post, only to bind the label write.
   The review itself is posted at the reviewed head (its marker names it, unchanged).
 - **Not built.** The loop hook does not skip a still-labelled pull request whose last
   review is of the same change: the hook has the listing only (no review marker, no
@@ -547,6 +550,56 @@ again"). No review runs on a push alone, as agreed ([§7](#7-re-review)); the la
 simply stops claiming what it no longer knows. The stage labels `gl:intake-review`
 and `gl:code-review` need no sweep: a loop consumes them under a key that names
 the head.
+
+### 6.2 A review pins the commit it started on
+
+*Decided 2026-12-28 (maintainer, #536; pr-review 1.7.0, pr-intake-review 0.17.0, review kit).* A review run is started for
+one commit (`review:<owner>/<repo>#<N>@<head40>`). Before 1.7.0 its Fetch read `refs/pull/<N>/head`: a head that moved before Fetch
+ended the run `superseded` with nothing reviewed, and one that moved mid-run was followed. Heads move often without the
+author, since `pr-maintain` merges the base into a behind branch, and the stopgap that paused those updates while a review label
+was on (pr-maintain 0.14.0, [§13.4.1](design-pr-maintain.md#1341-a-pending-review-pauses-the-branch-work-0140)) was a lock
+between two loops, which is the wrong direction: a branch fell behind its base while its review waited in the queue. There is **no
+lock**: a review pins the commit it started on and finishes it, whatever happens to the head. A review of a commit that is no longer
+the head still carries real information.
+
+- **Pin.** Fetch takes the pinned commit, not the ref's current commit. The commit comes with the read-only fetch of the pull ref
+  whenever the head only moved on (a merge, a later push: the old head is in its history); a head replaced by a force-push is the
+  only case the commit may be gone. The base is the merge base of the pinned commit (the guard moves HEAD to it, as before), and the
+  pull request's own diff is computed from the Git objects when GitHub's file list no longer describes the pinned commit
+  (kit `localdiff.ts`: one manifest command, then a patch per file in read-only batches; the same fields as GitHub's, a patch too
+  large for one report omitted as GitHub omits it). The title, body, commits, reviews, threads and checks are read once, at the
+  start. The request's head, not the metadata Fetch read, is the pinned commit for every validator.
+- **One head check, at the last step before Publish** (kit `catchup.ts`). Publish's first step reads the head once (and its files
+  when it moved, then the metadata again, which must show the same head). Where the head stands decides the review:
+
+  | The head | The review |
+  |---|---|
+  | did not move | the pinned commit, as before |
+  | moved, and the pull request's own diff is the reviewed one (only base merges, or a rebase carrying the same lines: [§6.1](#61-a-head-that-moved-only-by-a-merge-of-the-base-is-the-same-change)) | published as it is, on the pinned commit, with the line `Reviewed at <pinned12>; the head has since moved to <head12> (no change to the pull request's own diff).` |
+  | moved, and the author changed the pull request's own diff | **one catch-up**: the delta is the files whose own diff at the new head differs from the pinned commit's (a base merge shifts lines and leaves the identity alone, so it is taken out), reviewed by one read-only agent job on the graph's reviewer harness; the review is published on the new head with `Reviewed at <pinned12>, caught up to <head12>.` |
+  | moved and the read cannot say whether the diff changed (a failed read, a head that kept moving, a patch GitHub omitted) | fails closed: the pinned review, with the move said |
+
+- **What the catch-up raises.** Only new items, from lines the delta added (anything else the job returns is dropped), at most ten,
+  listed in the body under the verdict and counted as open (so `Changes requested: n open` follows; a clean intake review's note stops
+  being true and is dropped). They are not recorded in the ledger: the pinned review's findings are, and the next round re-reads.
+  The pinned review's inline comments stay inline only when their file is not in the delta and the same line holds the same text at the
+  new head; the others are moved into the body, where they are still read (GitHub shows an inline comment against the commit it was
+  posted on, and a line that moved would point elsewhere). The reviewers are the graph's own: pr-review's correctness reviewer harness
+  with the three aspects as the focus, the intake review's answerer harness with the design questions as the focus.
+- **Once.** After the catch-up the head is read once more. If it moved again, the run publishes anyway, on the head the catch-up
+  reached, and says where the head now stands (`; the head has since moved again to <head12> (the next round's: there is one catch-up per run)`).
+  A later author change is the next round's (the opt-in re-review of pr-maintain 0.15.0 reads the reviewed commit from the review's marker).
+- **Publish on a commit.** The review is posted with `commit_id` set to the commit it covers (the pinned one, or the caught-up head),
+  its marker (`<!-- graphloom-review: <head> <nonce> -->`) and idempotency key name the same commit, and the trigger label's write is
+  bound to the head the review covers or to one that did not change the pull request's own diff; otherwise it stays bound to the
+  pinned head, finds it `stale` and leaves the label. The runner's write grant is checked before a catch-up job is dispatched, so a
+  run that may not post spends nothing on it.
+- **Superseded stays only for a commit that cannot be fetched.** The guard, run again after the read-only fetch of the pull ref, still
+  finds the pinned commit missing: a successful no-op with that reason, nothing read or posted. The fetch goes through the
+  controller's `refresh_base` `ref` (a `refs/...` name), so a commit GitHub still serves by hash but no longer reachable from the
+  pull ref is not fetched by hash; asking the controller to fetch a commit id directly is a follow-up.
+- **No new node.** The head check and the catch-up are reads and one job inside Publish; the graphs' nodes, edges and outcomes are
+  unchanged ([graph topology](design-graph-topology.md)).
 
 ## 7. Re-review
 

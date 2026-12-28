@@ -15,7 +15,7 @@ import { producer } from "./evidence.js";
 import { READS, readResult, snapshotState, type Snapshot } from "./snapshot.js";
 import type { Profile } from "./profile.js";
 import type { ReportContext } from "./report.js";
-import type { PullRequest } from "./request.js";
+import { requestedPull, type PullRequest } from "./request.js";
 import { reporterSections, type Section } from "./template.js";
 
 /** Everything the report's checks share, derived from the evidence and the profile alone. */
@@ -35,7 +35,12 @@ export interface Analysis {
  * that moved by a merge of the base would make every validator ask for the later head and fail the stage after the review
  * was posted (pr-review 1.5.7).
  */
-export function evidencePull(evidence: readonly EvidenceRecord[], profile: Pick<Profile, "owner" | "repo">): PullRequest | undefined {
+export function evidencePull(evidence: readonly EvidenceRecord[], profile: Pick<Profile, "owner" | "repo" | "project">, request?: string): PullRequest | undefined {
+  // The task's pinned request names the commit the run reviews: the pull request's head at Fetch is another one when it moved before Fetch read it.
+  if (request !== undefined) {
+    const named = [requestedPull(request, profile, "pr-review"), requestedPull(request, profile, "pr-intake-review")].find((r): r is PullRequest => !("problem" in r));
+    if (named !== undefined) return named;
+  }
   const spec = READS.find((r) => r.key === "pull")!;
   const item = readResult(evidence.filter((e) => producer(e)?.stageId !== PUBLISH_STAGE), spec)?.item;
   const head = item !== undefined && typeof item.head === "object" && item.head !== null ? (item.head as { sha?: unknown }).sha : undefined;
@@ -47,7 +52,7 @@ export type AnalysisResult = { state: "ready"; analysis: Analysis } | { state: "
 
 export function analyze(evidence: readonly EvidenceRecord[], profile: Profile, pr: PullRequest): AnalysisResult {
   const s = snapshotState(evidence, pr, profile.limits, profile.questions.excludeRoots);
-  if (s.state === "reading") return { state: "pending", reason: s.why };
+  if (s.state === "reading" || s.state === "local") return { state: "pending", reason: s.why };
   if (s.state === "incompatible") return s;
   const sections = reporterSections(profile);
   const facts = detectFacts(s.snapshot.files, profile);

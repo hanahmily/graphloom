@@ -55,11 +55,15 @@ describe("the trigger label is consumed when the head moved only by a merge of t
     const sim = runLive({ heads: [MERGED] });
     expect(sim.github.transitions).toMatchObject([{ from: "gl:intake-review", to: "", expectedHead: MERGED, idempotencyKey: `design-${REHEARSAL_HEAD.slice(0, 12)}-consumed` }]);
   });
-  it("keeps the reviewed head (the write finds the pull request stale) when a line changed, a read failed, or the head moved again", () => {
+  it("binds the write to the head the catch-up reached when a line changed (the review covers it)", () => {
     const own = rehearsal(CONFIG).scenarios["design-clean"]!.reads!["graphloom.github/list-pull-files"]![0] as { items: Array<{ patch: string }> };
     const changed = structuredClone(own.items);
     changed[0]!.patch = `${changed[0]!.patch}\n+// pushed`;
-    expect(bound(runLive({ heads: [MERGED], files: changed }))).toEqual([REHEARSAL_HEAD]);
+    expect(bound(runLive({ heads: [MERGED], files: changed }))).toEqual([MERGED]);
+    // A second push during the catch-up is not followed: the write stays bound to the reviewed head and finds the pull request stale.
+    expect(bound(runLive({ heads: [MERGED, MERGED, "c".repeat(40)], files: changed }))).toEqual([REHEARSAL_HEAD]);
+  });
+  it("keeps the reviewed head (the write finds the pull request stale) when a read failed, or the head moved while its files were read", () => {
     expect(bound(runLive({ heads: [MERGED], fail: "files" }))).toEqual([REHEARSAL_HEAD]);
     expect(bound(runLive({ heads: [MERGED], fail: "pull" }))).toEqual([REHEARSAL_HEAD]);
     expect(bound(runLive({ heads: [MERGED, "c".repeat(40)] }))).toEqual([REHEARSAL_HEAD]);
