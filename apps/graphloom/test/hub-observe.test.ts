@@ -403,6 +403,17 @@ describe("hub/frame composition", () => {
     expect(snapshotOf(plain, observedAt).run.outcome).toBeUndefined();
   });
 
+  it("marks a long block and a block that repeats its blocker in hub list, from the hub's block marks", async () => {
+    const item = submission(); item.state = "blocked"; item.blocker = "question q1";
+    const since = new Date(Date.now() - 3 * 3_600_000).toISOString();
+    const plain = formatHubList(hub(item));
+    expect(plain).not.toContain("blocked again");
+    expect(plain).not.toContain("blocked for");
+    const marked = formatHubList({ ...hub(item), blocks: { [item.id]: { since, occurrences: 2, repeated: true, longBlocked: true } } });
+    expect(marked).toContain("[blocked for 3h 00m]  [blocked again on the same blocker (2nd time)]");
+    expect(formatHubList({ ...hub(item), blocks: { [item.id]: { since, occurrences: 1 } } })).not.toContain("[blocked");
+  });
+
   it("shows a launch whose run is final while its processes still exit as exiting, with when the run ended, everywhere at once", async () => {
     const run = await state(); run.status = "stopped";
     const owned = snapshotOf(run, observedAt);

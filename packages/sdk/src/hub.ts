@@ -28,6 +28,11 @@ export interface HubConfig {
    * reclaims the space must be able to start when space is short. Default none.
    */
   diskGateExemptLoops?: string[];
+  /**
+   * Minutes a submission may stay blocked before the hub raises one `submission.long-blocked` attention event for that block
+   * (docs/design-run-hub.md §8.1). 0 turns it off; absent: off here, and hub.json's loader sets 120.
+   */
+  longBlockedMinutes?: number;
 }
 /**
  * When the hub stops a launch on its own (docs/design-run-hub.md §6.3). A duration
@@ -635,6 +640,21 @@ export interface HubPurgeReport {
   /** Why the archive index could not record the purge (the files are removed). */
   indexError?: string;
 }
+/**
+ * What the hub knows about a blocked submission's block, from times and blocker text only (docs/design-run-hub.md §8.1):
+ * when it began, how many times the submission has blocked on this same blocker text (after a resume or an answer), and
+ * whether it crossed the long-block threshold.
+ */
+export interface HubBlockMark {
+  /** When the current block began (first seen by the hub). */
+  since: string;
+  /** How many blocks of this submission carried this blocker text, this one included. */
+  occurrences: number;
+  /** `occurrences` is 2 or more. */
+  repeated?: true;
+  /** The block crossed `longBlockedMinutes`, so the hub raised its `submission.long-blocked` event. */
+  longBlocked?: true;
+}
 export interface HubStatus {
   hubId: string;
   maxConcurrentRuns: number;
@@ -649,6 +669,8 @@ export interface HubStatus {
   matched?: number;
   /** Each listed rehearsal submission's recorded verdict, by submission id. */
   rehearsals?: Record<string, HubRehearsalVerdict>;
+  /** Each listed blocked submission's block (when it began, repeats, long), by submission id; present once the hub has seen the block. */
+  blocks?: Record<string, HubBlockMark>;
   /** Why the hub starts no new launch until it restarts (docs/design-run-hub.md §9.2); absent: it admits as usual. */
   launchesHeld?: string;
 }

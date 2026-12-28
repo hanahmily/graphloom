@@ -32,6 +32,12 @@ describe("hub configuration", () => {
     expect(await loadHubConfig((await config({ cgroupRoot: "delegated", minFreeDiskGiB: 0 })).file)).toMatchObject({ minFreeDiskGiB: 0 });
     for (const minFreeDiskGiB of [-1, "10", 1e9]) await expect(loadHubConfig((await config({ cgroupRoot: "delegated", minFreeDiskGiB })).file)).rejects.toThrow(/minFreeDiskGiB/);
   });
+  it("raises the long-block event after longBlockedMinutes: 120 by default, 0 turns it off", async () => {
+    expect(await loadHubConfig((await config({ cgroupRoot: "delegated" })).file)).toMatchObject({ longBlockedMinutes: 120 });
+    expect(await loadHubConfig((await config({ cgroupRoot: "delegated", longBlockedMinutes: 30 })).file)).toMatchObject({ longBlockedMinutes: 30 });
+    expect(await loadHubConfig((await config({ cgroupRoot: "delegated", longBlockedMinutes: 0 })).file)).toMatchObject({ longBlockedMinutes: 0 });
+    for (const longBlockedMinutes of [-1, 1.5, "120", 1e9]) await expect(loadHubConfig((await config({ cgroupRoot: "delegated", longBlockedMinutes })).file)).rejects.toThrow(/longBlockedMinutes/);
+  });
   it("exempts the named loops from the free-disk gate; none by default", async () => {
     expect(await loadHubConfig((await config({ cgroupRoot: "delegated" })).file)).toMatchObject({ diskGateExemptLoops: [] });
     expect(await loadHubConfig((await config({ cgroupRoot: "delegated", diskGateExemptLoops: ["hub-housekeeping", "hub-housekeeping"] })).file)).toMatchObject({ diskGateExemptLoops: ["hub-housekeeping"] });

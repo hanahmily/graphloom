@@ -19,7 +19,7 @@ import { launchesDropIn, launchesMemoryLimits, limitsDropIn, memoryLines } from 
 import { loadRunnerConfig } from "./runner-config.js";
 import { blockerOf, outcomeOf, HUB_LIST_LIMIT_MAX, HUB_STATES, listQuery, type HubListFilter } from "./hub-history.js";
 import { serveHub, type HubLogPage } from "./hub-server.js";
-import type { HubEventPage } from "./hub-events.js";
+import { blockMarkText, type HubEventPage } from "./hub-events.js";
 import { parseRemedy } from "./hub-managed.js";
 import { HubHttpError } from "./hub-client.js";
 import { HubStateFormatError } from "@graphloom/hub";
@@ -363,10 +363,15 @@ function rehearsalMark(item: HubSubmission, status: HubStatus): string {
   return `  [rehearsal ${item.input.rehearsal.scenario ?? "happy"}: ${verdict ?? "verdict pending"}]`;
 }
 
+/** `hub list`'s mark for a long block or a block that repeats its blocker (docs/design-run-hub.md §8.1). */
+function blockMarks(mark: Parameters<typeof blockMarkText>[0]): string {
+  return blockMarkText(mark).map((text) => `  [${text}]`).join("");
+}
+
 export function formatHubList(status: HubStatus): string {
   return [`Hub ${status.hubId} · occupied ${status.occupiedSlots}/${status.maxConcurrentRuns}${status.occupiedSlots > status.maxConcurrentRuns ? " · new starts held" : ""}`,
     ...(status.fault ? [`Fault: ${safeText(status.fault)}`] : []),
-    ...status.submissions.map((item) => `${item.id}  ${statusWithOutcome(item.state, outcomeOf(item)).padEnd(10)}${defectMark(item)}  ${item.runId}${rehearsalMark(item, status)}${item.subject !== undefined ? `  subject ${safeText(item.subject)}` : ""}${oomMark(item.lastLaunchMemory)}${exitingMark(item)}${item.launch?.watchdog !== undefined && !item.blocker ? `  watchdog: ${safeText(item.launch.watchdog.detail).replace(/\s+/g, " ")}` : ""}${item.blocker ? `  ${safeText(item.blocker).replace(/\s+/g, " ")}` : ""}${resultMark(outcomeOf(item))}`),
+    ...status.submissions.map((item) => `${item.id}  ${statusWithOutcome(item.state, outcomeOf(item)).padEnd(10)}${defectMark(item)}  ${item.runId}${rehearsalMark(item, status)}${blockMarks(status.blocks?.[item.id])}${item.subject !== undefined ? `  subject ${safeText(item.subject)}` : ""}${oomMark(item.lastLaunchMemory)}${exitingMark(item)}${item.launch?.watchdog !== undefined && !item.blocker ? `  watchdog: ${safeText(item.launch.watchdog.detail).replace(/\s+/g, " ")}` : ""}${item.blocker ? `  ${safeText(item.blocker).replace(/\s+/g, " ")}` : ""}${resultMark(outcomeOf(item))}`),
     ...(status.submissions.length ? [] : ["No submissions."]),
   ].join("\n");
 }

@@ -45,6 +45,8 @@ export interface MonitorHub {
   rehearsal?: string;
   /** An `exiting` submission's line: when its run ended, and that its launch still holds the slot (docs/design-run-hub.md §6.3). */
   exiting?: string;
+  /** A blocked submission's line when its block is long or repeated (docs/design-run-hub.md §8.1): how long, or "blocked again on the same blocker (2nd time)". */
+  blocked?: string;
   /** The submission's base commit and where it came from (docs/design-run-hub.md §3.5), as `describeRunBase` writes it. */
   base?: string;
 }

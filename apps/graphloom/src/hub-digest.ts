@@ -15,7 +15,7 @@ import { stripVTControlCharacters } from "node:util";
 import { submissionOutcome } from "@graphloom/hub";
 import type { HubArchiveEntry, HubRunCost, HubSchedulingState, HubSubmission } from "@graphloom/sdk";
 import { hubRequest } from "./hub-client.js";
-import { inScope, isOpen, loopOfKey, type HubEvent, type HubEventScope } from "./hub-events.js";
+import { inScope, isOpen, loopOfKey, needsYouFirst, type HubEvent, type HubEventScope } from "./hub-events.js";
 import { cursorFile, formatEvent } from "./hub-wait.js";
 import { compactTokens } from "./stats.js";
 
@@ -237,8 +237,10 @@ export function buildDigest(input: HubDigestInput): HubDigestReply {
     if (inWindow(event.at)) bump(group.otherEvents, event.type);
   }
   const named = scope.all === true ? new Set<string>() : new Set(scope.loops);
+  // Long and repeated blocks come first (docs/design-run-hub.md §8.2): within a group's needs-you list, and the groups that hold one lead.
+  for (const group of groups.values()) group.needsYou.sort((a, b) => Number(needsYouFirst(b)) - Number(needsYouFirst(a)));
   const kept = [...groups.values()].filter((group) => (group.loop !== undefined && named.has(group.loop)) || busy(group))
-    .sort((a, b) => (a.loop === undefined ? 1 : 0) - (b.loop === undefined ? 1 : 0) || (a.loop ?? "").localeCompare(b.loop ?? ""));
+    .sort((a, b) => Number(b.needsYou.some(needsYouFirst)) - Number(a.needsYou.some(needsYouFirst)) || (a.loop === undefined ? 1 : 0) - (b.loop === undefined ? 1 : 0) || (a.loop ?? "").localeCompare(b.loop ?? ""));
   // Every event above the floor is retained; below it some were dropped. Counts are complete from the first event above it.
   const complete = input.floor > 0 ? input.events.find((event) => event.sequence > input.floor)?.at ?? input.until : undefined;
   return {

@@ -209,3 +209,130 @@ describe("resolution: the hub marks an attention event whose condition ended (do
     expect(events.read(0).events.some((event) => event.type === "submission.blocked")).toBe(false);
   });
 });
+
+describe("long and repeated blocks (docs/design-run-hub.md §8.1)", () => {
+  const MINUTE = 60_000;
+  const LONG = { longBlockedMs: 120 * MINUTE };
+  const sub = (id: string, over: Record<string, unknown> = {}) => ({
+    id, runId: `r-${id}`, hubId: "h", acceptedAt: "2026-12-24T00:00:00.000Z", updatedAt: "2026-12-24T00:00:00.000Z", requestDigest: "a".repeat(64), contentDigest: "b".repeat(64),
+    input: { repoPath: "/repos/x", baseCommit: "c".repeat(40) }, desiredAction: "execute", state: "running", queueSequence: 1, generation: 1, automaticResumes: 0, failureRepeats: 0, progressRevision: 0, journalBytes: 0,
+    retry: {}, ...over,
+  }) as unknown as HubSubmission;
+  const of = (...submissions: HubSubmission[]): HubStatus => ({ ...status(), submissions });
+  const blocked = (id: string, blocker = "question q1: which flag?") => sub(id, { state: "blocked", blocker });
+  const ofType = (events: HubEvents, type: string) => events.read(0).events.filter((event) => event.type === type);
+  let clock = Date.parse("2026-12-24T00:00:00.000Z");
+  const open = (root: string) => HubEvents.open(root, status().hubId, () => clock);
+
+  it("raises one long-blocked event per block once the threshold passes, never before, and resolves it when the block ends", async () => {
+    clock = Date.parse("2026-12-24T00:00:00.000Z");
+    const events = await open(await directory());
+    await events.capture(of(sub("a")), LONG);
+    await events.capture(of(blocked("a")), LONG);
+    clock += 119 * MINUTE;
+    await events.capture(of(blocked("a")), LONG);
+    expect(ofType(events, "submission.long-blocked")).toEqual([]);
+    clock += 2 * MINUTE;
+    await events.capture(of(blocked("a")), LONG);
+    const [long] = ofType(events, "submission.long-blocked");
+    expect(long).toMatchObject({ severity: "attention", submissionId: "a", next: ["graphloom hub inspect a", "graphloom hub logs a"], message: expect.stringContaining("blocked for 2h 01m") });
+    expect(long!.message).toContain("question q1");
+    for (let index = 0; index < 5; index++) { clock += 30 * MINUTE; await events.capture(of(blocked("a")), LONG); }
+    expect(ofType(events, "submission.long-blocked")).toHaveLength(1);
+    expect(events.blockMarks().a).toMatchObject({ longBlocked: true });
+    // The block ends: the event is resolved with the reason, never acknowledged.
+    await events.capture(of(sub("a")), LONG);
+    expect(ofType(events, "submission.long-blocked")[0]).toMatchObject({ resolvedReason: "submission a is running" });
+    expect(ofType(events, "submission.long-blocked")[0]!.ackedAt).toBeUndefined();
+    expect(events.inbox({ all: true }, false).events.map((event) => event.type)).toEqual(["submission.blocked"].filter(() => false));
+    // The next block is its own block: a new event after another threshold.
+    await events.capture(of(blocked("a")), LONG);
+    clock += 121 * MINUTE;
+    await events.capture(of(blocked("a")), LONG);
+    expect(ofType(events, "submission.long-blocked")).toHaveLength(2);
+  });
+
+  it("does not raise it twice across a hub restart", async () => {
+    clock = Date.parse("2026-12-24T00:00:00.000Z");
+    const root = await directory();
+    let events = await open(root);
+    await events.capture(of(blocked("a")), LONG);
+    clock += 3 * 60 * MINUTE;
+    await events.capture(of(blocked("a")), LONG);
+    await events.capture(of(blocked("a")), LONG);
+    expect(ofType(events, "submission.long-blocked")).toHaveLength(1);
+    events = await open(root);
+    clock += 60 * MINUTE;
+    await events.capture(of(blocked("a")), LONG);
+    expect(ofType(events, "submission.long-blocked")).toHaveLength(1);
+    expect(events.blockMarks().a).toMatchObject({ longBlocked: true, since: "2026-12-24T00:00:00.000Z" });
+  });
+
+  it("raises nothing when the threshold is off, and a changed blocker starts a new block that resolves the old long one", async () => {
+    clock = Date.parse("2026-12-24T00:00:00.000Z");
+    const events = await open(await directory());
+    await events.capture(of(blocked("a")), { longBlockedMs: 0 });
+    clock += 10 * 60 * MINUTE;
+    await events.capture(of(blocked("a")), { longBlockedMs: 0 });
+    expect(ofType(events, "submission.long-blocked")).toEqual([]);
+    // Turned on, a block already past the threshold is raised at the next capture.
+    await events.capture(of(blocked("a")), LONG);
+    expect(ofType(events, "submission.long-blocked")).toHaveLength(1);
+    await events.capture(of(blocked("a", "approval publish")), LONG);
+    expect(ofType(events, "submission.long-blocked")[0]).toMatchObject({ resolvedReason: "the block of a that was long ended" });
+  });
+
+  it("marks a submission that blocks again on the same blocker text after a resume or an answer, and not one with a new blocker", async () => {
+    clock = Date.parse("2026-12-24T00:00:00.000Z");
+    const events = await open(await directory());
+    await events.capture(of(sub("a")), LONG);
+    await events.capture(of(blocked("a")), LONG);
+    expect(events.blockMarks().a).toEqual({ since: new Date(clock).toISOString(), occurrences: 1 });
+    expect(ofType(events, "submission.blocked")[0]!.repeat).toBeUndefined();
+    // Resumed, then blocked on the same question again.
+    await events.capture(of(sub("a")), LONG);
+    await events.capture(of(blocked("a")), LONG);
+    expect(events.blockMarks().a).toMatchObject({ occurrences: 2, repeated: true });
+    expect(ofType(events, "submission.blocked").at(-1)).toMatchObject({ repeat: 2, message: expect.stringContaining("blocked again on the same blocker (2nd time)") });
+    // A different blocker is a first time; the first text again is the third.
+    await events.capture(of(sub("a")), LONG);
+    await events.capture(of(blocked("a", "something else")), LONG);
+    expect(events.blockMarks().a).toMatchObject({ occurrences: 1 });
+    expect(events.blockMarks().a!.repeated).toBeUndefined();
+    await events.capture(of(sub("a")), LONG);
+    await events.capture(of(blocked("a")), LONG);
+    expect(ofType(events, "submission.blocked").at(-1)).toMatchObject({ repeat: 3, message: expect.stringContaining("(3rd time)") });
+  });
+
+  it("counts a resume that re-blocks on the same text between two captures as a new block, and keeps the most recently met blocker texts", async () => {
+    clock = Date.parse("2026-12-24T00:00:00.000Z");
+    const events = await open(await directory());
+    await events.capture(of(blocked("a")), LONG);
+    clock += 3 * 60 * MINUTE;
+    await events.capture(of(blocked("a")), LONG);
+    expect(ofType(events, "submission.long-blocked")).toHaveLength(1);
+    // Resumed and blocked again (a later launch) with no capture in between.
+    clock += MINUTE;
+    await events.capture(of(sub("a", { state: "blocked", blocker: "question q1: which flag?", generation: 2 })), LONG);
+    expect(events.blockMarks().a).toMatchObject({ occurrences: 2, repeated: true, since: new Date(clock).toISOString() });
+    expect(events.blockMarks().a!.longBlocked).toBeUndefined();
+    expect(ofType(events, "submission.long-blocked")[0]).toMatchObject({ resolvedReason: "the block of a that was long ended" });
+    // The history keeps the 16 texts met last: a text that recurs stays.
+    for (let index = 0; index < 16; index++) { await events.capture(of(sub("b")), LONG); await events.capture(of(blocked("b", `q${index}`)), LONG); }
+    await events.capture(of(sub("b")), LONG); await events.capture(of(blocked("b", "q0")), LONG);
+    await events.capture(of(sub("b")), LONG); await events.capture(of(blocked("b", "new")), LONG);
+    await events.capture(of(sub("b")), LONG); await events.capture(of(blocked("b", "q0")), LONG);
+    expect(events.blockMarks().b).toMatchObject({ occurrences: 3, repeated: true });
+  });
+
+  it("keeps the repeat count across a restart", async () => {
+    const root = await directory();
+    let events = await open(root);
+    await events.capture(of(sub("a")), LONG);
+    await events.capture(of(blocked("a")), LONG);
+    await events.capture(of(sub("a")), LONG);
+    events = await open(root);
+    await events.capture(of(blocked("a")), LONG);
+    expect(events.blockMarks().a).toMatchObject({ occurrences: 2, repeated: true });
+  });
+});
