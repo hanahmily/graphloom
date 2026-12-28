@@ -272,6 +272,14 @@ interface Scenario {
   deliveryReports?: Array<string | undefined>;
   /** The deliver command's report keeps only the end of the body, as the executor's bound does for a long one. */
   truncatedReports?: boolean;
+  /** The grants the runner reports for the publishing writes (default both granted): `push` for publish-branch, `write` for create-pull. */
+  grants?: { push?: boolean; write?: boolean };
+  /** What each publish-branch job (by index, the last repeats) reports; default `created`. A failed one is a failed job with the executor's report. */
+  publishes?: Array<{ outcome?: string; status?: "ok" | "failed"; summary?: string }>;
+  /** What each create-pull job (by index, the last repeats) reports; default `created` as pull request #4242. */
+  opens?: Array<{ outcome?: string; status?: "ok" | "failed" | "conflict"; summary?: string; number?: number; noPull?: boolean }>;
+  /** After the first create-pull settles, the supervisor sends Fix back (a later delivery of the same branch). */
+  reenterAfterOpen?: boolean;
   /** The run's id; default "run". */
   runId?: string;
   /** What a final command's input digest names on a candidate (hashed into the printed digest); default the candidate digest itself. */
@@ -400,6 +408,8 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
   let deliveries = 0;
   let deliveryChecks = 0;
   let acceptances = 0;
+  let publishedJobs = 0;
+  let openedJobs = 0;
   let spillWrites = 0;
   let base = "base-0";
   const files: Record<string, string | null> = { ...(scenario.files ?? {}) };
@@ -492,6 +502,28 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
           ? { found: false, path: asked.path, ref: asked.ref ?? null, reason: "not-found" }
           : { found: true, path: asked.path, ref: asked.ref ?? null, sha: `blob-${asked.path}`.padEnd(40, "0"), size: Buffer.byteLength(served), text: served };
       record("other", { github: { operation: "get-file", query, item } }, job, op);
+      return;
+    }
+    if (job.executor?.id === "graphloom.github/publish-branch") {
+      const answer = nth(scenario.publishes, publishedJobs++) ?? {};
+      const input = job.input as { commit: string; branch: string; owner: string; repo: string };
+      const outcome = answer.outcome ?? "created";
+      record("other", { github: { operation: "publish-branch", outcome, repository: `${input.owner}/${input.repo}`, branch: input.branch, commit: input.commit } }, job, op);
+      if (answer.status === "failed") record("other", { executorFailure: { operationId: op, stageId: job.stageId, attempt: 1, status: "failed", summary: answer.summary ?? "push failed" } }, job, op);
+      return;
+    }
+    if (job.executor?.id === "graphloom.github/create-pull") {
+      const answer = nth(scenario.opens, openedJobs++) ?? {};
+      const input = job.input as { owner: string; repo: string; head: string; base: string };
+      const number = answer.number ?? 4242;
+      const pull = { number, url: `https://github.com/${input.owner}/${input.repo}/pull/${number}`, state: "open", draft: false, head: { ref: input.head.split(":")[1], label: input.head }, base: { ref: input.base } };
+      record("other", { github: { operation: "create-pull", outcome: answer.outcome ?? "created", ...(answer.noPull === true ? {} : { pull }) } }, job, op);
+      if (answer.status === "failed") record("other", { executorFailure: { operationId: op, stageId: job.stageId, attempt: 1, status: "failed", summary: answer.summary ?? "create failed" } }, job, op);
+      if (scenario.reenterAfterOpen === true && openedJobs === 1) {
+        openAttempt.fix = true;
+        generation += 1;
+        attempt += 1;
+      }
       return;
     }
     if (job.executor?.id === "graphloom.github/list-issue-comments") {
@@ -719,7 +751,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       budgets,
       validatorBindings: definition.defaultValidators,
       // What the runner hands a graph: the input shape the coding agent declares (its assignment is at most 64,000 characters).
-      executors: [{ id: "graphloom.coding-agent/run", inputShape: { schema: { type: "object", required: ["assignment"], properties: { assignment: { type: "string", minLength: 1, maxLength: scenario.assignmentLimit ?? 64_000 } } }, example: { assignment: "x" } } }],
+      executors: [{ id: "graphloom.github/publish-branch", effectGranted: scenario.grants?.push !== false }, { id: "graphloom.github/create-pull", effectGranted: scenario.grants?.write !== false }, { id: "graphloom.coding-agent/run", inputShape: { schema: { type: "object", required: ["assignment"], properties: { assignment: { type: "string", minLength: 1, maxLength: scenario.assignmentLimit ?? 64_000 } } }, example: { assignment: "x" } } }],
       generation,
       stateRevision: step,
       activeVersion: "issue-fix@0.1.0",
@@ -5252,6 +5284,117 @@ describe("two-step acceptance of the delivery (0.40.0)", () => {
       expect(() => createGraph().describe({ ...BANYANDB, delivery }), JSON.stringify(delivery)).toThrow(/delivery/);
     }
     expect(createGraph().describe({ ...BANYANDB, delivery: { acceptanceCheck: true } }).graphId).toBe("issue-fix");
+  });
+
+  describe("opening the pull request (delivery.openPullRequest, #552)", () => {
+    const OPEN = { ...BANYANDB, delivery: { openPullRequest: true } };
+    const writes = (jobs: JobSpec[], id: string) => jobs.filter((j) => j.executor?.id === id);
+    const stoppedAs = (decision: GraphDecision) => (decision.action as unknown as { stop: { reason: string; needs?: string; blocker: string; retryable?: boolean; delivery?: Record<string, unknown>; outcome?: string } }).stop;
+
+    it("pushes the delivered branch and opens a ready pull request on the project, then reports its address in the delivery", () => {
+      const { decision, jobs } = simulate({ profile: OPEN });
+      const stop = stoppedAs(decision);
+      expect(stop).toMatchObject({ reason: "complete", outcome: "delivered", delivery: { branch: `fix/${ISSUE}`, commit: "cafe1000000", url: `https://github.com/apache/skywalking-banyandb/pull/4242`, number: 4242 } });
+      expect(stop.blocker).toContain("opened https://github.com/apache/skywalking-banyandb/pull/4242");
+      const [push] = writes(jobs, "graphloom.github/publish-branch");
+      expect(push).toMatchObject({ kind: "command", effect: "write", input: { owner: "apache", repo: "skywalking-banyandb", branch: `fix/${ISSUE}`, commit: "cafe1000000" } });
+      expect((push!.input as Record<string, unknown>).replaces).toBeUndefined();
+      const [open] = writes(jobs, "graphloom.github/create-pull");
+      expect(open).toMatchObject({ kind: "command", effect: "write", input: { owner: "apache", repo: "skywalking-banyandb", head: `apache:fix/${ISSUE}`, base: "main", draft: false } });
+      const input = open!.input as { title: string; body: string };
+      expect(input.title).toBe(input.title.split("\n")[0]);
+      expect(input.body).toContain(`Fixes apache/skywalking#${ISSUE}`);
+      // The order: deliver, check, read, push, open.
+      const order = jobs.map((j) => j.executor?.id ?? (delivers([j]).length > 0 ? "deliver" : "")).filter((x) => x === "deliver" || x.startsWith("graphloom.github/p") || x.endsWith("create-pull"));
+      expect(order).toEqual(["deliver", "graphloom.github/publish-branch", "graphloom.github/create-pull"]);
+    });
+
+    it("pushes to the profile's head repository (a fork) and opens the pull request from its owner", () => {
+      const { decision, jobs } = simulate({ profile: { ...OPEN, delivery: { openPullRequest: true, headRepository: "forker/skywalking-banyandb" } } });
+      expect(stoppedAs(decision).reason).toBe("complete");
+      expect(writes(jobs, "graphloom.github/publish-branch")[0]!.input).toMatchObject({ owner: "forker", repo: "skywalking-banyandb" });
+      expect(writes(jobs, "graphloom.github/create-pull")[0]!.input).toMatchObject({ owner: "apache", repo: "skywalking-banyandb", head: `forker:fix/${ISSUE}` });
+    });
+
+    it("stops needs authority, naming each missing grant, with the delivered branch intact and nothing written", () => {
+      for (const [grants, names] of [
+        [{ push: false }, ["graphloom.github/publish-branch", "github.pushTokenEnv"]],
+        [{ write: false }, ["graphloom.github/create-pull", "github.writeTokenEnv"]],
+        [{ push: false, write: false }, ["github.pushTokenEnv", "github.writeTokenEnv"]],
+      ] as const) {
+        const { decision, jobs } = simulate({ profile: OPEN, grants });
+        const stop = stoppedAs(decision);
+        expect(stop, JSON.stringify(grants)).toMatchObject({ reason: "publishing not enabled", needs: "authority", retryable: false });
+        for (const n of names) expect(stop.blocker).toContain(n);
+        expect(stop.blocker).toContain(`local branch fix/${ISSUE} at cafe1000000`);
+        expect(writes(jobs, "graphloom.github/publish-branch")).toHaveLength(0);
+        expect(writes(jobs, "graphloom.github/create-pull")).toHaveLength(0);
+        expect(delivers(jobs)).toHaveLength(1);
+      }
+    });
+
+    it("leaves the delivery local, exactly as before, with the setting off or absent, whatever the grants", () => {
+      for (const profile of [BANYANDB, { ...BANYANDB, delivery: { openPullRequest: false } }]) {
+        const { decision, jobs } = simulate({ profile, grants: { push: false, write: false } });
+        expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete", outcome: "delivered", delivery: { branch: `fix/${ISSUE}`, commit: "cafe1000000" } } });
+        expect(stoppedAs(decision).delivery).not.toHaveProperty("url");
+        expect(writes(jobs, "graphloom.github/publish-branch")).toHaveLength(0);
+        expect(writes(jobs, "graphloom.github/create-pull")).toHaveLength(0);
+      }
+    });
+
+    it("retries an unknown push outcome, then stops retryable after three; a refusal stops for a decision at once", () => {
+      const retried = simulate({ profile: OPEN, publishes: [{ outcome: "ambiguous", status: "failed", summary: "outcome unknown" }, {}] });
+      expect(writes(retried.jobs, "graphloom.github/publish-branch")).toHaveLength(2);
+      expect(stoppedAs(retried.decision).reason).toBe("complete");
+      const spent = simulate({ profile: OPEN, publishes: [{ outcome: "ambiguous", status: "failed", summary: "outcome unknown" }] });
+      expect(writes(spent.jobs, "graphloom.github/publish-branch")).toHaveLength(3);
+      expect(stoppedAs(spent.decision)).toMatchObject({ reason: "push outcome unknown", needs: "environment", retryable: true });
+      const refused = simulate({ profile: OPEN, publishes: [{ outcome: "refused", status: "failed", summary: "publish refused: fix/14111 exists at abc and is not the run's own earlier delivery; nothing was pushed" }] });
+      expect(writes(refused.jobs, "graphloom.github/publish-branch")).toHaveLength(1);
+      expect(stoppedAs(refused.decision)).toMatchObject({ reason: "branch not published", needs: "decision", retryable: false });
+      expect(stoppedAs(refused.decision).blocker).toContain("not the run's own earlier delivery");
+      expect(writes(refused.jobs, "graphloom.github/create-pull")).toHaveLength(0);
+    });
+
+    it("never opens a second pull request: an unknown outcome is retried with the same key, a found one is taken, and another's open one stops the run", () => {
+      const again = simulate({ profile: OPEN, opens: [{ outcome: "ambiguous", status: "failed", summary: "outcome unknown", noPull: true }, { outcome: "reconciled", number: 77 }] });
+      const keys = writes(again.jobs, "graphloom.github/create-pull").map((j) => (j.input as { idempotencyKey: string }).idempotencyKey);
+      expect(keys).toHaveLength(2);
+      expect(new Set(keys).size).toBe(1);
+      expect(stoppedAs(again.decision).delivery).toMatchObject({ number: 77 });
+      expect(writes(again.jobs, "graphloom.github/publish-branch")).toHaveLength(1);
+      const foreign = simulate({ profile: OPEN, opens: [{ outcome: "conflict", status: "conflict", number: 9 }] });
+      expect(stoppedAs(foreign.decision)).toMatchObject({ reason: "pull request already open", needs: "decision" });
+      expect(stoppedAs(foreign.decision).blocker).toContain("#9");
+      expect(writes(foreign.jobs, "graphloom.github/create-pull")).toHaveLength(1);
+    });
+
+    it("makes only the final delivery's push after the reader's rework: nothing is published before the delivery is accepted", () => {
+      const { decision, jobs } = simulate({ profile: OPEN, graphReenters: {}, acceptances: [{ output: { items: [{ requirement: "x", verdict: "not-met", evidence: "f.go:1" }] } }, { output: { items: [{ requirement: "x", verdict: "met", evidence: "f.go:1" }] } }] });
+      expect(stoppedAs(decision).reason).toBe("complete");
+      expect(writes(jobs, "graphloom.github/publish-branch")).toHaveLength(1);
+      expect(writes(jobs, "graphloom.github/publish-branch")[0]!.input).toMatchObject({ commit: "cafe2000000" });
+    });
+
+    it("replaces its own earlier push when the delivery is made again, naming that commit, and opens no second pull request", () => {
+      const { decision, jobs } = simulate({ profile: OPEN, reenterAfterOpen: true, steps: 400 });
+      expect(stoppedAs(decision), JSON.stringify(decision.action).slice(0, 400)).toMatchObject({ reason: "complete", delivery: { number: 4242 } });
+      const pushes = writes(jobs, "graphloom.github/publish-branch").map((j) => j.input as { commit: string; replaces?: string });
+      expect(pushes).toHaveLength(2);
+      expect(pushes[0]!.replaces).toBeUndefined();
+      expect(pushes[1]!.replaces).toBe(pushes[0]!.commit);
+      expect(pushes[1]!.commit).not.toBe(pushes[0]!.commit);
+      expect(writes(jobs, "graphloom.github/create-pull")).toHaveLength(1);
+    });
+
+    it("refuses a profile whose delivery settings are not usable", () => {
+      for (const delivery of [{ openPullRequest: "yes" }, { headRepository: "nope" }, { headRepository: 7 }, { openPullRequest: true, other: 1 }]) {
+        expect(() => createGraph().describe({ ...BANYANDB, delivery }), JSON.stringify(delivery)).toThrow(/delivery/);
+      }
+      expect(() => createGraph().describe({ ...BANYANDB, project: "not-a-repo", delivery: { openPullRequest: true } })).toThrow(/owner\/name/);
+      expect(createGraph().describe({ ...BANYANDB, delivery: { openPullRequest: true, headRepository: "forker/x" } }).graphId).toBe("issue-fix");
+    });
   });
 
   describe("step 1: the delivery is whole", () => {

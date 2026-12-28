@@ -22,6 +22,7 @@ import { succeeded } from "./evidence.js";
 import { issueRef, type Profile } from "./profile.js";
 import { ISSUES_DIR } from "./issues.js";
 import type { StandingAnswer } from "./answers.js";
+import { REPO_FULL_NAME } from "./publish.js";
 
 /** The check's command id, in the evidence. */
 export const DELIVERY_CHECK = "delivery-check";
@@ -42,21 +43,32 @@ export const MAX_BODY_CORRECTIONS = 2;
 /** Most unmet items one correction carries. */
 const MAX_FEEDBACK_ITEMS = 20;
 
-/** `delivery` of the profile: what the run verifies before it ends. */
+/** `delivery` of the profile: what the run verifies before it ends, and whether it publishes. */
 export interface DeliveryOptions {
   /** Whether an independent agent judges the delivered change against the issue's own words (default true). */
   acceptanceCheck: boolean;
+  /** Whether the run pushes the delivered branch and opens the pull request itself (default false: the delivery stays local). */
+  openPullRequest: boolean;
+  /** The repository the branch is pushed to (a fork), `owner/name`; the project repository when absent. */
+  headRepository?: string;
 }
+
+const DELIVERY_KEYS = ["acceptanceCheck", "openPullRequest", "headRepository"];
 
 /** The profile's `delivery` section, checked; absent means the defaults. */
 export function deliveryOptions(profile: Profile): { options: DeliveryOptions } | { problem: string } {
   const raw = (profile as unknown as { delivery?: unknown }).delivery;
-  if (raw === undefined) return { options: { acceptanceCheck: true } };
+  if (raw === undefined) return { options: { acceptanceCheck: true, openPullRequest: false } };
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return { problem: 'delivery must be an object, such as { "acceptanceCheck": false }' };
   const entries = raw as Record<string, unknown>;
-  for (const key of Object.keys(entries)) if (key !== "acceptanceCheck") return { problem: `delivery.${key} is not a delivery setting; the only one is acceptanceCheck` };
+  for (const key of Object.keys(entries)) if (!DELIVERY_KEYS.includes(key)) return { problem: `delivery.${key} is not a delivery setting; they are ${DELIVERY_KEYS.join(", ")}` };
   if (entries["acceptanceCheck"] !== undefined && typeof entries["acceptanceCheck"] !== "boolean") return { problem: "delivery.acceptanceCheck must be true or false" };
-  return { options: { acceptanceCheck: entries["acceptanceCheck"] !== false } };
+  if (entries["openPullRequest"] !== undefined && typeof entries["openPullRequest"] !== "boolean") return { problem: "delivery.openPullRequest must be true or false" };
+  const head = entries["headRepository"];
+  if (head !== undefined && (typeof head !== "string" || !REPO_FULL_NAME.test(head))) return { problem: 'delivery.headRepository must be a repository, "owner/name"' };
+  const openPullRequest = entries["openPullRequest"] === true;
+  if (openPullRequest && !REPO_FULL_NAME.test(profile.project)) return { problem: `delivery.openPullRequest opens the pull request on the profile's project, which must be "owner/name"; it is ${JSON.stringify(profile.project)}` };
+  return { options: { acceptanceCheck: entries["acceptanceCheck"] !== false, openPullRequest, ...(typeof head === "string" ? { headRepository: head } : {}) } };
 }
 
 /**

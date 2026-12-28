@@ -334,6 +334,14 @@ describe("configured CLI runner", () => {
     expect(update(described)).toMatchObject({ effect: "write", effectGranted: false });
     expect(update(await writable.describeExecutors!())).toMatchObject({ effectGranted: false });
     expect(update(pushDescribed)).toMatchObject({ effect: "write", effectGranted: true });
+    // Publishing a new branch is the push package's too: the push token grants it, the write token does not, and the write token alone opens the pull request.
+    const publish = (list: typeof described) => list.find((e) => e.id === "graphloom.github/publish-branch");
+    expect(publish(described)).toMatchObject({ effect: "write", effectGranted: false });
+    expect(publish(await writable.describeExecutors!())).toMatchObject({ effectGranted: false });
+    expect(publish(pushDescribed)).toMatchObject({ effect: "write", effectGranted: true });
+    const create = (list: typeof described) => list.find((e) => e.id === "graphloom.github/create-pull");
+    expect(create(await writable.describeExecutors!())).toMatchObject({ effect: "write", effectGranted: true });
+    expect(create(pushDescribed)).toMatchObject({ effectGranted: false });
     // The push token grants no other write.
     expect(grant(pushDescribed)).toMatchObject({ effectGranted: false });
     expect(JSON.stringify(pushDescribed)).not.toContain("pu5h");

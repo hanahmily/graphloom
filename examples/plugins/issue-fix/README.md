@@ -225,6 +225,15 @@ reader costs one agent invocation per read. The run's outcome is then `delivered
 with `delivery` `{ branch, commit, bodyArtifact }`, which the run hub's success
 event names. Design: [delivery acceptance](../../../docs/design-issue-fix-graph.md#delivery-acceptance-0400).
 
+## Opening the pull request (0.43.0)
+
+With `"delivery": { "openPullRequest": true }` in the profile (off by default; optional
+`"headRepository": "owner/name"` for a fork), the run pushes `fix/<issue>` and opens a ready
+pull request itself once the delivery is accepted, and its delivery names the pull request's
+URL and number. It needs the runner config's `github.pushTokenEnv` (the branch) and
+`github.writeTokenEnv` (the pull request); without either it stops `publishing not enabled`
+with the local branch intact. Design: [opening the pull request](../../../docs/design-issue-fix-graph.md#opening-the-pull-request-0430).
+
 ## A fresh implementer session on a long run (0.41.0)
 
 Every implementer job continues the implementer's own session, so on a long run

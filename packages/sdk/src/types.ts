@@ -1195,13 +1195,19 @@ export interface StopSpec {
 /**
  * What a run reports as delivered (`StopSpec.delivery`): the branch of the
  * repository it left the change on, the commit there, and optionally a
- * reference to the artifact holding its report (a pull request body, say).
- * All opaque text to the controller; bounded by `MAX_DELIVERY_FIELD_CHARS`.
+ * reference to the artifact holding its report (a pull request body, say), and,
+ * when the run published the change, where: the URL of what it opened and its
+ * number on that service. All opaque to the controller; the text is bounded by
+ * `MAX_DELIVERY_FIELD_CHARS`.
  */
 export interface RunDelivery {
   branch: string;
   commit: string;
   bodyArtifact?: string;
+  /** Where the run published the delivery (the address of what it opened). */
+  url?: string;
+  /** The published delivery's number on that service. */
+  number?: number;
 }
 export const MAX_DELIVERY_FIELD_CHARS = 200;
 
@@ -1211,7 +1217,15 @@ export function isRunDelivery(value: unknown): value is RunDelivery {
   const entries = Object.entries(value as Record<string, unknown>);
   const text = (v: unknown): boolean => typeof v === "string" && v.length > 0 && v.length <= MAX_DELIVERY_FIELD_CHARS && !/[\0\r\n]/.test(v);
   const o = value as Record<string, unknown>;
-  return entries.every(([k]) => k === "branch" || k === "commit" || k === "bodyArtifact") && text(o["branch"]) && text(o["commit"]) && (o["bodyArtifact"] === undefined || text(o["bodyArtifact"]));
+  const number = o["number"];
+  return (
+    entries.every(([k]) => k === "branch" || k === "commit" || k === "bodyArtifact" || k === "url" || k === "number") &&
+    text(o["branch"]) &&
+    text(o["commit"]) &&
+    (o["bodyArtifact"] === undefined || text(o["bodyArtifact"])) &&
+    (o["url"] === undefined || text(o["url"])) &&
+    (number === undefined || (typeof number === "number" && Number.isSafeInteger(number) && number > 0))
+  );
 }
 
 /** `StopSpec.outcome`: a plugin-defined label, never interpreted by the controller. */

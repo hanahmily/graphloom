@@ -112,8 +112,9 @@ const remoteHead = (f: Fixture): string => git(f.worktree, "ls-remote", f.remote
 const outcome = (o: Output): unknown => o.evidence?.[0]?.payload.github.outcome;
 
 describe("push package", () => {
-  it("declares one unrestricted executor with its own credential", () => {
+  it("declares its executors in one unrestricted package with its own credential", () => {
     expect(executors.map((e) => e.id)).toEqual([...GITHUB_PUSH_EXECUTOR_IDS]);
+    expect(GITHUB_PUSH_EXECUTOR_IDS).toContain("graphloom.github/publish-branch");
     expect(executors[0]!.effect).toBe("write");
     expect(githubPushExecutorPackage.isolation).toBe("unrestricted");
     expect(githubPushExecutorPackage.credentials).toEqual([GITHUB_PUSH_CREDENTIAL]);
@@ -237,5 +238,115 @@ describe("push-branch", () => {
     expect(outcome(r)).toBe("rejected");
     expect(r.summary).toMatch(/declined by policy/);
     expect(remoteHead(f)).toBe(f.head);
+  });
+});
+
+describe("publish-branch", () => {
+  const publisher = executors.find((e) => e.id === "graphloom.github/publish-branch") as ExecutorDefinition;
+  const published = async (f: Fixture, input: Record<string, unknown> = {}, token: string | null = TOKEN): Promise<Output> => {
+    const full = { owner: OWNER, repo: REPO, branch: "fix/8", commit: f.commit, idempotencyKey: "publish-8", ...input };
+    if (publisher.inputSchema && !publisher.inputSchema(full)) return { status: "failed", summary: "input failed schema validation" };
+    process.env[GITHUB_API_URL_ENV] = f.server.baseUrl;
+    return (await publisher.execute(full, {
+      runId: "run-1",
+      operationId: `op-${seq}`,
+      generation: 1,
+      worktreePath: f.worktree,
+      artifactDir: os.tmpdir(),
+      credentials: { get: async (name) => (name === GITHUB_PUSH_CREDENTIAL && token !== null ? token : undefined) },
+    })) as Output;
+  };
+  const headOf = (f: Fixture, branch = "fix/8"): string | undefined => git(f.worktree, "ls-remote", f.remote, `refs/heads/${branch}`).split("\t")[0] || undefined;
+
+  it("creates a branch that does not exist, with the lease on its absence, and reports it", async () => {
+    const f = await fixture();
+    const r = await published(f);
+    expect(r.status).toBe("ok");
+    expect(outcome(r)).toBe("created");
+    expect(headOf(f)).toBe(f.commit);
+    expect(r.evidence?.[0]?.payload.github).toMatchObject({ operation: "publish-branch", repository: `${OWNER}/${REPO}`, branch: "fix/8", commit: f.commit });
+    expect(JSON.stringify(r)).not.toContain(TOKEN);
+    expect(f.server.requests.every((q) => !q.path.includes(TOKEN))).toBe(true);
+  });
+
+  it("reconciles a publish that already landed, and never pushes twice", async () => {
+    const f = await fixture();
+    expect(outcome(await published(f))).toBe("created");
+    const again = await published(f);
+    expect(again.status).toBe("ok");
+    expect(outcome(again)).toBe("reconciled");
+    expect(headOf(f)).toBe(f.commit);
+  });
+
+  it("moves the branch only while it stands at the commit the run left there", async () => {
+    const f = await fixture();
+    await published(f, { commit: f.head });
+    expect(headOf(f)).toBe(f.head);
+    const moved = await published(f, { replaces: f.head });
+    expect(moved.status).toBe("ok");
+    expect(outcome(moved)).toBe("replaced");
+    expect(headOf(f)).toBe(f.commit);
+  });
+
+  it("refuses a branch that exists and holds something else, with or without a replaces", async () => {
+    const f = await fixture();
+    // fix/7 exists at the pull request's head, which this run never made.
+    const bare = await published(f, { branch: "fix/7" });
+    expect(bare.status).toBe("failed");
+    expect(outcome(bare)).toBe("refused");
+    expect(bare.summary).toMatch(/not the run's own earlier delivery/);
+    const wrong = await published(f, { branch: "fix/7", replaces: "1".repeat(40) });
+    expect(outcome(wrong)).toBe("refused");
+    expect(git(f.worktree, "ls-remote", f.remote, "refs/heads/fix/7").split("\t")[0]).toBe(f.head);
+  });
+
+  it.each([
+    ["the default branch", [{ fullName: `${OWNER}/${REPO}`, defaultBranch: "fix/8" }], /default branch/],
+    ["a protected branch", [{ fullName: `${OWNER}/${REPO}`, protectedBranches: ["fix/8"] }], /protected branch/],
+  ])("refuses %s", async (_name, repositories, why) => {
+    const f = await fixture({}, repositories);
+    const r = await published(f);
+    expect(r.status).toBe("failed");
+    expect(outcome(r)).toBe("refused");
+    expect(r.summary).toMatch(why);
+    expect(headOf(f)).toBeUndefined();
+  });
+
+  it("refuses without the push credential and for a commit the run's repository does not hold", async () => {
+    const f = await fixture();
+    const none = await published(f, {}, null);
+    expect(none.status).toBe("failed");
+    expect(none.summary).toMatch(/github\.pushTokenEnv/);
+    const missing = await published(f, { commit: "1".repeat(40) });
+    expect(missing.summary).toMatch(/not in the run's repository/);
+    expect(headOf(f)).toBeUndefined();
+  });
+
+  it("pushes to the repository it is given: a fork, never the project", async () => {
+    const f = await fixture();
+    const fork = path.join(path.dirname(path.dirname(f.remote)), "forker", "demo.git");
+    execFileSync("git", ["init", "-q", "--bare", fork]);
+    const r = await published(f, { owner: "forker", repo: "demo" });
+    expect(outcome(r)).toBe("created");
+    expect(git(f.worktree, "ls-remote", fork, "refs/heads/fix/8").split("\t")[0]).toBe(f.commit);
+    expect(headOf(f)).toBeUndefined();
+  });
+
+  it("reports a push the remote rejects, with nothing created", async () => {
+    const f = await fixture();
+    writeFileSync(path.join(f.remote, "hooks", "pre-receive"), "#!/bin/sh\necho 'declined by policy' >&2\nexit 1\n", { mode: 0o755 });
+    const r = await published(f);
+    expect(r.status).toBe("failed");
+    expect(outcome(r)).toBe("rejected");
+    expect(r.summary).toMatch(/declined by policy/);
+    expect(headOf(f)).toBeUndefined();
+  });
+
+  it("refuses an input that names a branch git would read as an option, and an unknown key", () => {
+    const ok = { owner: OWNER, repo: REPO, branch: "fix/8", commit: "b".repeat(40), idempotencyKey: "k" };
+    expect(publisher.inputSchema!(ok)).toBe(true);
+    for (const branch of ["-f", "a..b", "x.lock", "a/", "a@{1}"]) expect(publisher.inputSchema!({ ...ok, branch })).toBe(false);
+    expect(publisher.inputSchema!({ ...ok, extra: 1 })).toBe(false);
+    expect(publisher.inputSchema!({ ...ok, replaces: "abc" })).toBe(false);
   });
 });

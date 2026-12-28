@@ -194,8 +194,9 @@ describe("delivery acceptance, pure parts", () => {
   });
 
   it("defaults the reader on, and refuses a section it does not know", () => {
-    expect(deliveryOptions(PROFILE)).toEqual({ options: { acceptanceCheck: true } });
-    expect(deliveryOptions({ ...PROFILE, delivery: { acceptanceCheck: false } } as never)).toEqual({ options: { acceptanceCheck: false } });
+    expect(deliveryOptions(PROFILE)).toEqual({ options: { acceptanceCheck: true, openPullRequest: false } });
+    expect(deliveryOptions({ ...PROFILE, delivery: { acceptanceCheck: false } } as never)).toEqual({ options: { acceptanceCheck: false, openPullRequest: false } });
+    expect(deliveryOptions({ ...PROFILE, delivery: { openPullRequest: true, headRepository: "forker/x" } } as never)).toEqual({ options: { acceptanceCheck: true, openPullRequest: true, headRepository: "forker/x" } });
     expect(deliveryOptions({ ...PROFILE, delivery: { other: 1 } } as never)).toEqual({ problem: expect.stringContaining("delivery.other") });
   });
 

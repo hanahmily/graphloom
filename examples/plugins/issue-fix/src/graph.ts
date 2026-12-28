@@ -62,6 +62,8 @@ import {
   LIST_ISSUE_COMMENTS,
   MAX_DISCOVERY_ROUNDS,
   MAX_FIX_CORRECTIONS,
+  CREATE_PULL,
+  PUBLISH_BRANCH,
   MAX_REPRODUCTION_RUNS,
   MAX_SWEEP_PASSES,
   REQUIREMENT_BENCH,
@@ -80,6 +82,7 @@ import { contextCommandId, contextDocumentPaths, contextDocuments, CONTEXT_CHECK
 import { formatJob } from "./format.js";
 import { pinDecisionAfter } from "./pin-conflict.js";
 import { operatorAnswers, quotesAnswer, standingAnswers, type OperatorAnswer } from "./answers.js";
+import { githubResults, MAX_PUBLISH_ATTEMPTS, NOT_ENABLED, pullOf, PUBLISHED, splitRepo, type GithubResult } from "./publish.js";
 import { cutBlocker, cutQuestionText, requirementCuts, TEXT_CUT_QUESTION, unansweredCuts, type RequirementCut } from "./cuts.js";
 import { PROOF_RULES_CONTRACT, PROOF_RULES_SCHEMA, proofRulesInstruction, proofRulesJob } from "./proof-rules.js";
 import { DECISION_RECORD_SCHEMA, parseDecisionRecord, writeScopeFor, type CoverageEntry, type DecisionRecord } from "./decision-record.js";
@@ -292,7 +295,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.42.0";
+export const GRAPH_VERSION = "0.43.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -2401,6 +2404,15 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
       return dispatchAgent(view, job, runs.length > 0 ? `retry the independent acceptance read of ${branch}` : `have an independent reader judge ${branch} against the issue's own words (read-only)`, state);
     }
   }
+  // With `delivery.openPullRequest`, the accepted delivery is pushed and its pull request opened before the run ends.
+  let pull: { number: number; url: string } | undefined;
+  if (publishOn(profile)) {
+    const published = publishStep(ctx, view, issue, state, { branch, commit, deliveredAt, message, record, plan, issueTitle, delivered: delivered.record.ref });
+    if ("decision" in published) return published.decision;
+    pull = published.pull;
+    refs.push(...published.refs);
+    summary = `${summary}; opened ${pull.url}`;
+  }
   const op = producer(delivered.record)?.operationId;
   return stop(
     {
@@ -2408,10 +2420,142 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
       blocker: summary,
       evidenceRefs: refs,
       outcome: DELIVERED_OUTCOME,
-      delivery: { branch, commit, bodyArtifact: op !== undefined ? `artifacts/reports/${op}/deliver.out` : `evidence ${delivered.record.ref}` },
+      delivery: { branch, commit, bodyArtifact: op !== undefined ? `artifacts/reports/${op}/deliver.out` : `evidence ${delivered.record.ref}`, ...(pull !== undefined ? { url: pull.url, number: pull.number } : {}) },
     },
     `the change is on ${branch} at ${commit.slice(0, 12)} (${summary}); the pull request body is the report of evidence ${delivered.record.ref}`,
   );
+}
+
+/** An executor's grant as the runner reports it: served and its write effect granted, or not; undefined when the view has no catalog. */
+function executorGranted(view: RunView, id: string): boolean | undefined {
+  if (view.executors === undefined) return undefined;
+  const found = view.executors.find((e) => e.id === id);
+  return found !== undefined && found.effectGranted !== false;
+}
+
+/** Whether the profile has the run publish the delivery (`delivery.openPullRequest`, default off); the section was checked on entry. */
+function publishOn(profile: Profile): boolean {
+  const checked = deliveryOptions(profile);
+  return "options" in checked && checked.options.openPullRequest;
+}
+
+/**
+ * Publishing an accepted delivery (docs/design-issue-fix-graph.md, "Opening the pull request"): `publish-branch` puts
+ * `fix/<issue>` on the head repository (a branch that does not exist there, or one that stands at the commit this run
+ * published earlier; any other branch is refused), then `create-pull` opens the pull request on the project repository, ready
+ * for review. Each write is read back before a retry (the executors reconcile), so a resume never pushes or opens twice. A
+ * missing grant stops the run `needs: "authority"` with the delivered local branch intact.
+ */
+function publishStep(
+  ctx: Context,
+  view: RunView,
+  issue: number,
+  state: FixPrivateState,
+  d: { branch: string; commit: string; deliveredAt: number; message: string | undefined; record: DecisionRecord | undefined; plan: DecisionRecord | undefined; issueTitle: string; delivered: string },
+): { decision: GraphDecision } | { pull: { number: number; url: string }; refs: string[] } {
+  const { profile } = ctx;
+  const { branch, commit } = d;
+  const checked = deliveryOptions(profile);
+  const headRepository = "options" in checked ? (checked.options.headRepository ?? profile.project) : profile.project;
+  const project = splitRepo(profile.project);
+  const head = splitRepo(headRepository);
+  const manual = `git push <remote of ${headRepository}> ${commit}:refs/heads/${branch}, then open a pull request from ${head.owner}:${branch} on ${profile.project}`;
+  const stopFor = (needs: "authority" | "decision" | "environment", reason: string, blocker: string, refs: string[], retryable = false): { decision: GraphDecision } => ({
+    decision: stop({ needs, reason, blocker: `The change is delivered and checked on the local branch ${branch} at ${commit.slice(0, 12)}; ${blocker} Without publishing, do it yourself: ${manual}. Or set delivery.openPullRequest to false.`, evidenceRefs: refs.slice(-10), retryable }, `stop: ${reason}`),
+  });
+  // The grants: the runner reports each executor's write effect as granted or withheld.
+  const missing: string[] = [];
+  if (executorGranted(view, PUBLISH_BRANCH.id) === false) missing.push(`${PUBLISH_BRANCH.id} (set the runner config's github.pushTokenEnv)`);
+  if (executorGranted(view, CREATE_PULL.id) === false) missing.push(`${CREATE_PULL.id} (set the runner config's github.writeTokenEnv)`);
+  if (missing.length > 0) {
+    return stopFor("authority", "publishing not enabled", `publishing is not enabled here: ${missing.join(" and ")} ${missing.length > 1 ? "are" : "is"} not granted. Set the grant and resume to publish.`, [d.delivered]);
+  }
+  const base = refreshes(view.evidence).at(-1)?.payload.branch;
+  if (base === undefined) {
+    return stopFor("environment", "pull request base unknown", "the run's base did not come from a remote branch, so the pull request's base branch is unknown.", [d.delivered]);
+  }
+  const attempts = (results: GithubResult[]): number => results.length;
+
+  // The branch.
+  const pushes = githubResults(view.evidence, PUBLISH_BRANCH, "publish-branch").filter((r) => r.index > d.deliveredAt);
+  const pushed = pushes.filter((r) => (PUBLISHED as readonly string[]).includes(r.outcome) && r.github.commit === commit).at(-1);
+  if (pushed === undefined) {
+    const last = pushes.at(-1);
+    if (last !== undefined && !isStaleFailure(last.record, view)) {
+      if (NOT_ENABLED.test(last.summary)) return stopFor("authority", "publishing not enabled", `publishing is not enabled here (${clip(last.summary, 300)}). Set the grant and resume to publish.`, [last.record.ref]);
+      if (last.outcome === "refused" || last.outcome === "rejected") {
+        return stopFor(last.outcome === "refused" ? "decision" : "authority", "branch not published", `pushing ${branch} to ${headRepository} was ${last.outcome}: ${clip(last.summary, 1_200)} Nothing was pushed.`, [last.record.ref]);
+      }
+      if (attempts(pushes) >= MAX_PUBLISH_ATTEMPTS) {
+        return stopFor("environment", "push outcome unknown", `pushing ${branch} to ${headRepository} failed or its outcome stayed unknown ${attempts(pushes)} times: ${clip(last.summary, 600)} A resume reads the remote branch first, then pushes only to a branch that does not exist or stands at the run's own earlier commit.`, [last.record.ref], true);
+      }
+    }
+    // The commit this run left on the branch earlier (a delivery made again): the only branch state it may replace.
+    const earlier = githubResults(view.evidence, PUBLISH_BRANCH, "publish-branch")
+      .filter((r) => (PUBLISHED as readonly string[]).includes(r.outcome) && typeof r.github.commit === "string" && r.github.commit !== commit)
+      .map((r) => r.github.commit as string)
+      .at(-1);
+    return {
+      decision: withPrivate(
+        dispatch(
+          {
+            stageId: INTEGRATE_STAGE,
+            kind: "command",
+            purpose: "diagnostic",
+            effect: "write",
+            instruction: `Push ${branch} to ${headRepository}`,
+            executor: PUBLISH_BRANCH,
+            input: { owner: head.owner, repo: head.repo, branch, commit, ...(earlier !== undefined ? { replaces: earlier } : {}), idempotencyKey: `publish-${issue}-${commit.slice(0, 12)}` },
+          },
+          `push ${branch} at ${commit.slice(0, 12)} to ${headRepository}: a branch that does not exist there${earlier !== undefined ? `, or stands at the run's earlier ${earlier.slice(0, 12)}` : ""}`,
+        ),
+        state,
+      ),
+    };
+  }
+
+  // The pull request.
+  // A pull request this run opened for the branch stays the run's own: a delivery made again moves the branch, which the pull
+  // request follows, so none is opened twice.
+  const everyPull = githubResults(view.evidence, CREATE_PULL, "create-pull");
+  const pulls = everyPull.filter((r) => r.index > pushed.index);
+  const opened = everyPull
+    .filter((r) => r.outcome === "created" || r.outcome === "reconciled")
+    .map((r) => ({ r, pull: pullOf(r) }))
+    .filter((x) => x.pull !== undefined && (x.pull.headRef === undefined || x.pull.headRef === branch))
+    .at(-1);
+  if (opened !== undefined) return { pull: { number: opened.pull!.number, url: opened.pull!.url }, refs: [pushed.record.ref, opened.r.record.ref] };
+  const last = pulls.at(-1);
+  if (last !== undefined && !isStaleFailure(last.record, view)) {
+    const other = pullOf(last);
+    if (last.outcome === "conflict") {
+      return stopFor("decision", "pull request already open", `an open pull request${other !== undefined ? ` (#${other.number}, ${other.url})` : ""} already exists from ${head.owner}:${branch} and this run did not open it, so it opened none.`, [last.record.ref]);
+    }
+    if (NOT_ENABLED.test(last.summary)) return stopFor("authority", "publishing not enabled", `opening the pull request is not enabled here (${clip(last.summary, 300)}). Set the grant and resume to publish.`, [last.record.ref]);
+    if (attempts(pulls) >= MAX_PUBLISH_ATTEMPTS) {
+      return stopFor("environment", "pull request outcome unknown", `opening the pull request failed or its outcome stayed unknown ${attempts(pulls)} times: ${clip(last.summary, 600)} A resume looks for the pull request before it opens one.`, [last.record.ref], true);
+    }
+  }
+  const ledger = ledgerOf(view, profile);
+  const body = d.record !== undefined ? pullRequestBody(view, profile, issue, d.issueTitle, d.record, d.plan, ledger) : "";
+  const title = clip((d.message ?? `Fix ${issueRef(profile, issue)}: ${d.issueTitle}`).split("\n")[0]!.trim(), 250);
+  return {
+    decision: withPrivate(
+      dispatch(
+        {
+          stageId: INTEGRATE_STAGE,
+          kind: "command",
+          purpose: "diagnostic",
+          effect: "write",
+          instruction: `Open the pull request for ${branch}`,
+          executor: CREATE_PULL,
+          input: { owner: project.owner, repo: project.repo, head: `${head.owner}:${branch}`, base, title, body: clip(body, 60_000), draft: false, idempotencyKey: `pull-${issue}` },
+        },
+        `open the pull request from ${head.owner}:${branch} into ${profile.project}:${base}, ready for review`,
+      ),
+      state,
+    ),
+  };
 }
 
 /** Whether the profile has the independent acceptance read on (`delivery.acceptanceCheck`, default on); the section was checked on entry. */

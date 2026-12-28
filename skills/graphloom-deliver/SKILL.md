@@ -39,6 +39,13 @@ graph delivers a local branch `fix/<issue>` in the target repository, with the
 pull request body as its delivery report. Find the branch, its base, and the
 report (the delivery evidence `inspect` lists).
 
+If the profile's `delivery.openPullRequest` is on, the run has already pushed the
+branch and opened the pull request itself: the delivery (and the hub's success
+event) names its URL and number. Do not push or open another one. Read the
+commit and body on that pull request as in step 2, and report what you find; a
+fix goes in as a new commit only on the user's yes. A run that stopped `publishing
+not enabled` left the local branch and says which grant to set.
+
 ## 2. Read the commit and the pull request body
 
 - One commit (or the profile's shape) on top of the base; the diff touches
@@ -90,6 +97,9 @@ an earlier `fix/<issue>`), the upstream pull request depends on that one:
 say which, and that it must merge first (or the PR targets that branch).
 
 ## 5. Ship, with approval
+
+(A pull request the run already opened needs no step 5: report its URL and the
+verification.)
 
 Show the user: branch, base, remote, the commit message, the PR title and
 body, and the check results. Ask. Only on an explicit yes, push and open the

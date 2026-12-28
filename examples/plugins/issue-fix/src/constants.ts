@@ -68,6 +68,10 @@ export const GET_FILE: ExecutorPin = { id: "graphloom.github/get-file", version:
 export const LIST_ISSUE_TIMELINE: ExecutorPin = { id: "graphloom.github/list-issue-timeline", version: "1" };
 export const LIST_ISSUE_CLOSING_PULLS: ExecutorPin = { id: "graphloom.github/list-issue-closing-pulls", version: "1" };
 export const LIST_PULLS: ExecutorPin = { id: "graphloom.github/list-pulls", version: "1" };
+/** The push package's write that puts the delivered branch on the head repository (`delivery.openPullRequest`). */
+export const PUBLISH_BRANCH: ExecutorPin = { id: "graphloom.github/publish-branch", version: "1" };
+/** The write that opens the pull request on the project repository. */
+export const CREATE_PULL: ExecutorPin = { id: "graphloom.github/create-pull", version: "1" };
 
 /** Corrections the graph dispatches itself in Fix before it asks the supervisor. */
 export const MAX_FIX_CORRECTIONS = 2;

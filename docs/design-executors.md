@@ -305,7 +305,7 @@ How the package behaves:
 
 **The push package.** `executors/github` also declares a second package,
 `githubPushExecutorPackage` (`@graphloom/executor-github/push`, entry `push.js`), with
-two executors, `graphloom.github/push-branch` and `graphloom.github/update-pull-branch`
+three executors, `graphloom.github/push-branch`, `graphloom.github/publish-branch` and `graphloom.github/update-pull-branch`
 (both effect `write`, below). It runs `git`, which the
 sandboxed package may not (no child processes), so it declares `isolation:
 "unrestricted"`; its binding (`githubPushBinding`) always consents, and it has its own
@@ -354,6 +354,26 @@ must already be in the run's repository (`git cat-file -e` in the worktree):
 Evidence: `{ github: { operation: "push-branch", outcome, pull, headRepository, headRef,
 expectedHead, commit, remoteHead?, gitError? } }`. The `--offline` stand-in declares
 `push-branch` like the other writes and fails it: a rehearsal never pushes.
+
+The push package also serves `graphloom.github/publish-branch` (executor-github 0.15.0)
+(effect `write`, the `github-push` credential like the others): it puts a branch the run
+made on a repository where none stands, for a pull request the graph then opens with
+`create-pull` (issue-fix's `delivery.openPullRequest`). Input `{ owner, repo, branch, commit,
+replaces?, idempotencyKey }`, `owner/repo` the repository pushed to (the project, or a fork).
+It refuses (`failed`, outcome `refused`, nothing pushed) the repository's default branch and
+a protected branch, and reads the remote head (`git ls-remote`) before pushing: already at
+`commit` is `ok`, outcome `reconciled`; absent is pushed with
+`--force-with-lease=refs/heads/<branch>:` (an empty expectation: the branch must not exist),
+outcome `created`; standing at `replaces`, the commit the run left there earlier, is pushed
+with that lease, outcome `replaced`; anything else is a foreign branch, `refused`. A failed
+push is reconciled by reading the remote again (landed: `reconciled`; moved or deleted
+meanwhile: `refused`; unchanged: `rejected` with git's words; unreadable: `ambiguous`). Git
+runs as in `push-branch`. Evidence: `{ github: { operation: "publish-branch", outcome,
+repository, branch, commit, replaces?, remoteHead?, gitError? } }`. The `--offline` stand-in
+declares it a write that fails. `create-pull` (main package, `github` credential, granted by
+`github.writeTokenEnv`) already finds a pull request it opened, by its operation marker, and
+returns it (`reconciled`) before creating one, and reports an open pull request from the same
+head that lacks its marker as `conflict`.
 
 The push package's second executor (0.6.0) is `graphloom.github/update-pull-branch`
 (effect `write`): GitHub's own "Update branch", which brings a pull request's head up to
