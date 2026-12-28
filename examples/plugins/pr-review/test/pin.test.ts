@@ -164,6 +164,19 @@ describe("an author's push before Publish: one delta review, one review on the n
   });
 });
 
+describe("a changed file whose patch GitHub did not give", () => {
+  it("fails closed: no catch-up, the pinned review, and the trigger label stays bound to the pinned head", () => {
+    const s = scenario();
+    const files = pushed(s);
+    (files[0] as { patch: string | null }).patch = null;
+    const sim = run({ heads: [MERGED, MERGED], files }, { items: [] }, s);
+    expect(catchups(sim)).toEqual([]);
+    expect(sim.github.creates[0]!.commitId).toBe(PINNED);
+    expect(String(sim.github.creates[0]!.body)).toContain("was not given, so the change cannot be reviewed");
+    expect(transitions(sim)).toEqual([PINNED]);
+  });
+});
+
 describe("a second push during the catch-up: no second catch-up", () => {
   it("publishes on the head the catch-up reached and says where the head stands", () => {
     const s = scenario();

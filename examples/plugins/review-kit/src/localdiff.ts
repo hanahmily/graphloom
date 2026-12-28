@@ -24,7 +24,7 @@ export const LOCAL_BATCH = 16;
 
 const GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false"];
 
-/** Reads `git diff --raw` and `--numstat` of base..head and prints one JSON document: the files with their paths, status and counts. */
+/** Reads `git diff --raw` and `--numstat` of base..head and writes one JSON document to the report file (the stdout tail is only 8 KB): the files with their paths, status and counts. */
 const MANIFEST = String.raw`const cp=require("child_process");const [base,head]=process.argv.slice(1);
 const git=(a)=>cp.execFileSync("git",${JSON.stringify(GIT)}.concat(a),{encoding:"utf8",maxBuffer:256<<20});
 const opts=["-z","-M","--no-ext-diff","--no-textconv"];
@@ -38,7 +38,7 @@ let k=0,f=0;
 while(f<files.length&&k<num.length&&num[k]!==""){const m=/^(\S+)\t(\S+)\t(.*)$/s.exec(num[k]);k+=1;if(!m)break;
 const isRename=m[3]==="";if(isRename)k+=2;
 files[f].additions=m[1]==="-"?0:Number(m[1]);files[f].deletions=m[2]==="-"?0:Number(m[2]);files[f].binary=m[1]==="-";f+=1;}
-process.stdout.write(JSON.stringify({base,head,files}));`;
+const doc=JSON.stringify({base,head,files});if(process.env.GRAPHLOOM_REPORT_FILE)require("fs").writeFileSync(process.env.GRAPHLOOM_REPORT_FILE,doc);else process.stdout.write(doc);`;
 
 /** The manifest of the pull request's own diff: the merge base against the pinned commit. */
 export const localManifestCommand = (base: string, head: string, node = process.execPath): EnvironmentCommand => ({ id: LOCAL_MANIFEST_ID, argv: [node, "-e", MANIFEST, base, head] });

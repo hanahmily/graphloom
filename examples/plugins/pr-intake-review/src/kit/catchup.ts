@@ -210,6 +210,8 @@ export function headCheck(allEvidence: readonly EvidenceRecord[], pr: Pick<PullR
 
   // The author changed the pull request's own diff: one catch-up over the delta, then one look at where the head stands.
   const delta = deltaOf(reviewed, liveFiles, live);
+  const unread = delta.files.filter((f) => f.patch === null && (f.patchOmitted || f.additions + f.deletions > 0));
+  if (unread.length > 0) return unestablished(live, `the patch of ${unread.map((f) => f.path).slice(0, 3).join(", ")} was not given, so the change cannot be reviewed`, refs);
   const run = agentRuns(evidence, CATCHUP_SCHEMA_NAME).filter((r) => at(r.record.ref) > lastFile).at(-1);
   if (run === undefined && delta.files.length > 0) return { state: "agent", delta, why: `the author changed the pull request's own diff: review the ${delta.files.length} file${delta.files.length === 1 ? "" : "s"} of the change since ${short(pr.head)} (base merges left out), once` };
   const after = run === undefined ? stable : pulls.find((p) => p.pos > at(run.record.ref));

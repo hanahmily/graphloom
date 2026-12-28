@@ -382,7 +382,8 @@ export function publishFlow(evidence: readonly EvidenceRecord[], plan: ReviewPla
     ({ posted, ids } = post);
     after = post.readsAt;
   }
-  const patch = ledgerPatch({ head: pr.head, base: pinnedBase(evidence) }, plan, posted, ids);
+  // The ledger's head entry is the one Answers wrote, the pinned commit; the review's own marker and commit are the cover's.
+  const patch = ledgerPatch({ head: pinned.head, base: pinnedBase(evidence) }, plan, posted, ids);
   const baselines = publishBaselines(evidence, pr);
   if ("problem" in baselines) return { state: "supervise", reason: `this head's outcome cannot be recorded in the ledger: ${baselines.problem}`, refs: [] };
   const command = ledgerPublishedCommand(pr, patch, baselines, process.execPath);
