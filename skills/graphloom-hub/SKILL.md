@@ -1,6 +1,6 @@
 ---
 name: graphloom-hub
-description: Drive GraphLoom runs through the run hub, the operator's systemd user service that queues submissions under a concurrency limit and continues them automatically. Checks the hub is reachable (never starts it), submits a checked task with graphloom hub submit (and rehearsals with --rehearsal), reports status with hub list and hub inspect panels, reads the events that need the user (hub inbox, one hub wait) and acknowledges them, pauses, cancels, resumes (with --approve, --decline, --answer, --reconciled, --recheck, --update-plugin, --upgrade remedies the user chose), reads launch logs, sets the concurrency limit, archives and purges, searches past submissions with hub list filters, and runs one-shot loop commands (status, decisions, tick, release, unpark, enable, disable). Every control action only on the user's yes; never diagnoses, fixes or answers a run's questions. Use when the user wants to submit, check, stop, resume or find runs on the hub.
+description: Drive GraphLoom runs through the run hub, the operator's systemd user service that queues submissions under a concurrency limit and continues them automatically. Checks the hub is reachable (never starts it), submits a checked task with graphloom hub submit (and rehearsals with --rehearsal), reports status with hub list and hub inspect panels, reads the events that need the user (hub inbox, one hub wait) and acknowledges them, summarizes a stretch of time with hub digest ("how did the loops do"), pauses, cancels, resumes (with --approve, --decline, --answer, --reconciled, --recheck, --update-plugin, --upgrade remedies the user chose), reads launch logs, sets the concurrency limit, archives and purges, searches past submissions with hub list filters, and runs one-shot loop commands (status, decisions, tick, release, unpark, enable, disable). Every control action only on the user's yes; never diagnoses, fixes or answers a run's questions. Use when the user wants to submit, check, stop, resume or find runs on the hub.
 ---
 
 # Drive runs through the GraphLoom hub
@@ -35,7 +35,7 @@ Every `graphloom hub` command talks to it over a Unix socket
 - Ask before anything outward-facing (push, pull request, issue, release).
 - Never print or ask for a token or secret. A hub run gets its tokens from
   the hub service's environment, not from your shell.
-- Read run state only through `graphloom hub status|list|inspect|inbox|wait`,
+- Read run state only through `graphloom hub status|list|inspect|inbox|wait|digest`,
   `graphloom inspect`, `graphloom stats` and `graphloom wait`;
   never edit `state.json` or the hub's `scheduler.json`.
 - Use only commands and flags `graphloom --help` and `graphloom hub --help` list.
@@ -310,17 +310,32 @@ The hub keeps a durable event log; each event has an id, a severity
 ```sh
 graphloom hub inbox
 graphloom hub inbox --loop <name> --submission <s> --done
+graphloom hub inbox --resolved
 graphloom hub inbox --ack <event-id>
 graphloom hub wait --submission <s> --until done --timeout 9m
+graphloom hub digest
+graphloom hub digest --loop <name> --since 10h
 ```
 
 `hub inbox` lists the unacknowledged attention events, oldest first (`--done`
 adds the `info` successes with nothing to deliver: skipped, no repository, a
-rehearsal); relay each with its `next`. `--ack <id>...` (`--ack-all` for a
-scope) marks them seen for every session, changing no run; ack once the user
-has decided. `hub wait` blocks until an event in
+rehearsal); relay each with its `next`. It leaves out the events the hub
+resolved because their condition ended (a blocked run resumed, canceled or
+archived; a loop released or ticking cleanly; a disk hold cleared); `--resolved`
+lists them too, marked. Resolving is not acknowledging: `--ack <id>...`
+(`--ack-all` for a scope) marks them seen for every session, changing no run;
+ack once the user has decided. `hub wait` blocks until an event in
 scope arrives (exit 0), or `nothing yet` at `--timeout` (exit 3); listening
 with it is graphloom-watch's.
+
+For "how did the loops do", "what happened overnight" or "a summary of the last
+10 hours", run `hub digest` (read-only) instead of building a summary from
+`hub list --json`: per loop and for runs started outside loops, how many
+started and ended (successes by the run's outcome label, quoted verbatim,
+failed, canceled), how many are blocked or in flight, the wall time, what
+still needs the user (with `next`) and how many events the hub resolved
+without them. Without `--since` it covers the time since the last digest on
+that scope (a first one: 24 hours); `--json` gives the hub's reply.
 
 One-shot loop reads, and actions on a yes (graphloom-loop explains a loop's
 selection and listens to it):

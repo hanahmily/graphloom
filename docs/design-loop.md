@@ -909,6 +909,11 @@ each with a severity and the exact commands the operator runs next:
 | `loop.released` | info | The operator released the hold, or a tick lifted it because the blocked run that held it succeeded or was canceled or archived (`by` is `hub (auto: …)`) | `graphloom loop status <name>` |
 
 A skip whose reason did not change raises nothing; skips are in `loop decisions`.
+The hub marks `loop.held`, `loop.blocked` and `loop.subject-blocked` resolved when
+their condition ends (a release, a tick that is not blocked, no subject blocked;
+[run-hub design §8.1](design-run-hub.md#81-events-waiting-and-the-inbox)): a tick
+report's `holdRead` says the tick read the hold and the blocked subjects, so a tick
+blocked before it read them leaves their events open.
 The submissions a loop started carry its name (their key is
 `loop:<name>:<subject>:<generation>`), so their own events (blocked, succeeded,
 failed, canceled, killed for memory) are in the loop's scope too: `hub wait --loop

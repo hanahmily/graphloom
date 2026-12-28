@@ -23,7 +23,7 @@ repository holds them in top-level [`skills/`](../skills):
 | `graphloom-issue` | Shapes a requirement into an issue one run handles well: one deliverable PR, acceptance criteria, context documents (issue-fix `issues.context`), split or merged to size; the private-tracker option (`pullRequest.reference`) |
 | `graphloom-run` | Refuses a request with unfilled placeholders, checks the checkout against the upstream default branch (asks before using a fresh base), writes `task.yaml`, `graphloom check`, submits to the hub (`--subject` for an issue) and listens with `hub wait --submission <s> --until done` (§1.2); without a reachable hub starts the run fully detached (`setsid nohup`, in every agent: a tool's background-command time limit would otherwise stop it as an `operator stop`) with an `--on-stop` marker file and the repository's pinned toolchain on `PATH`, and listens with `graphloom watch` |
 | `graphloom-loop` | "Run issue N", "run my ready issues", "start the loop": reads `loop status`, explains the selection (the issue-fix profile's `loop` section: assignee, labels, `skipBlocked`, `skipUmbrellas`, strict milestone order; the loop's own skips and limits) and why an issue is or is not picked (`loop tick --dry-run`, `loop decisions`), assigns an issue with `gh issue edit --add-assignee` and enables the loop live only on a yes, ticks to start now, then listens with `hub wait --loop <name>`; handles a blocked run (the user's answer), a success (graphloom-deliver), a held loop (`loop release` after the user decided, `loop unpark`) and a blocked tick (`loop add --replace`, `hub doctor`) |
-| `graphloom-watch` | The listening rules (§1.2): `hub wait` for a submission, a loop or the hub; `hub inbox` once for "check GraphLoom"; on an event relays it with its `next`, proposes one step, acts on a yes, acknowledges it with `hub inbox --ack`, listens again. `graphloom watch` (§2.1) only for a detached run outside the hub, with the same background/foreground rule |
+| `graphloom-watch` | The listening rules (§1.2): `hub wait` for a submission, a loop or the hub; `hub inbox` once for "check GraphLoom"; `hub digest` for "how did the loops do"; on an event relays it with its `next`, proposes one step, acts on a yes, acknowledges it with `hub inbox --ack`, listens again. `graphloom watch` (§2.1) only for a detached run outside the hub, with the same background/foreground rule |
 | `graphloom-triage` | A stopped run the user asks about: diagnose the cause from `inspect`, `stats` and evidence first, then choose the resume form with the user |
 | `graphloom-hub` | Drives the [run hub](design-run-hub.md) (§1.1): checks it is reachable (never starts it), submits a checked task, reports status with `hub list` and `hub inspect` panels, pauses, cancels, resumes with the remedies the user chose, reads launch logs, sets the concurrency limit, archives, purges archived run files (`hub purge`), searches past submissions with `hub list` filters (`--state`, `--repo`, `--grep`, `--since`, `--archived`, ...), reads and acknowledges events (`hub inbox`, `--ack`), and runs one-shot loop commands (`status`, `decisions`, `tick`, `release`, `unpark`, `enable`, `disable`) on a yes |
 | `graphloom-deliver` | Verifies the delivered branch (commit message, PR body, required sections), rebases onto a newer upstream base only on the user's yes, then runs the repository's checks once on a clean copy of the tree to push (helper files kept outside it), then pushes or opens the PR only with explicit approval |
@@ -148,8 +148,15 @@ use two commands ([run hub §8.1](design-run-hub.md#81-events-waiting-and-the-in
   repository, or a rehearsal) is relayed with nothing to deliver.
 - **Catch-up.** When a session (re)opens and the user says "check GraphLoom",
   the skill reads `graphloom hub inbox` once (the unacknowledged attention
-  events with their next commands), relays them, acts on a yes, and
-  acknowledges them.
+  events with their next commands, leaving out those the hub resolved because
+  their condition ended), relays them, acts on a yes, and acknowledges them.
+- **Digest.** For "how did the loops do" or a summary of a stretch of time, the
+  skills offer `graphloom hub digest [--loop <name>] [--since <duration>]`
+  ([run hub §8.2](design-run-hub.md#82-the-digest)) instead of building one
+  from `hub list --json`: what started and ended per loop (successes by the
+  run's own outcome label, quoted verbatim), what is blocked or in flight, the
+  wall time, what still needs the user, and how many events the hub resolved
+  without them. Interrupt only for a decision; everything else is in the digest.
 
 A detached run outside the hub has no hub events; graphloom-watch keeps
 `graphloom watch <run> --until report --heartbeat 24h` for it (§2.1), run the

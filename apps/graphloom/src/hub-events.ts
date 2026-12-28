@@ -18,6 +18,12 @@ export const HUB_EVENT_TYPES = [
   "loop.started", "loop.blocked", "loop.held", "loop.subject-blocked", "loop.released",
 ] as const;
 export type HubEventType = typeof HUB_EVENT_TYPES[number];
+/**
+ * The attention events that report a condition, which can end (docs/design-run-hub.md §8.1): the hub resolves them when it does.
+ * An end (`submission.succeeded`, `.failed`, `.canceled`) is a fact, not a condition: the hub never resolves it, and a success
+ * to deliver waits for the operator's delivery.
+ */
+const CONDITION_TYPES: ReadonlySet<HubEventType> = new Set(["submission.blocked", "submission.plugin-defect", "submission.memory-killed", "submission.disk-low", "loop.blocked", "loop.held", "loop.subject-blocked"]);
 /** The types `--until done` adds to attention: a submission's end, a skip included. */
 const DONE_TYPES: ReadonlySet<HubEventType> = new Set(["submission.succeeded", "submission.failed", "submission.canceled"]);
 
@@ -49,6 +55,16 @@ export interface HubEvent {
   approvals?: ApprovalDeclaration[];
   /** When the operator acknowledged it (`hub inbox --ack`); hub-wide, not per session. */
   ackedAt?: string;
+  /**
+   * When the hub saw that the condition this attention event reported had ended (docs/design-run-hub.md §8.1): the submission is
+   * no longer blocked, the loop no longer held, the disk hold cleared. Separate from `ackedAt`: acknowledgement stays the
+   * operator's, and the hub never sets it. A resolved event leaves the inbox and is never handed out by a wait.
+   */
+  resolvedAt?: string;
+  /** What showed the condition ended, in a few words (`submission s-1 is running`, `loop nightly is no longer held`). */
+  resolvedReason?: string;
+  /** The later event that ended it or took its place, when there is one (`e<sequence>`). */
+  resolvedBy?: string;
 }
 export interface HubEventPage { cursor: number; gap: boolean; events: HubEvent[]; }
 /** Which events a wait or the inbox looks at: all of them, or those of the named loops and submissions (ids or run ids). */
@@ -66,7 +82,11 @@ export interface HubWaitReply {
   timedOut: boolean;
   events: HubEvent[];
 }
-export interface HubInboxReply { hubId: string; cursor: number; events: HubEvent[]; }
+export interface HubInboxReply {
+  hubId: string; cursor: number; events: HubEvent[];
+  /** Unacknowledged attention events in scope the hub resolved, left out of `events` (`resolved=1` lists them too). */
+  resolvedHidden?: number;
+}
 export interface HubAckReply { acknowledged: string[]; already: string[]; unknown: string[]; }
 
 /** Retention (docs/design-run-hub.md §8.1): the newest moves and acknowledged events, and every unacknowledged attention event within its window. */
@@ -112,6 +132,8 @@ export function untilMatches(event: HubEvent, until: HubWaitUntil): boolean {
   return until === "done" && DONE_TYPES.has(event.type);
 }
 function inboxMatches(event: HubEvent, done: boolean): boolean { return event.severity === "attention" || (done && DONE_TYPES.has(event.type)); }
+/** An attention event that still waits for the operator: neither acknowledged nor resolved. */
+export function isOpen(event: HubEvent): boolean { return event.severity === "attention" && event.ackedAt === undefined && event.resolvedAt === undefined; }
 
 /**
  * The commands a blocker names (`graphloom hub resume <s> --answer q1 --text "<answer>"`, ...), a plain `graphloom resume <run>`
@@ -246,7 +268,9 @@ export class HubEvents {
         if (item.state === "queued" && item.diskHold !== undefined) current.disk = item.diskHold.since;
         seen[item.id] = current;
         if (copy.seeded && current.oom !== undefined && current.oom !== previous?.oom) {
-          add({ kind: "memory-killed", type: "submission.memory-killed", severity: "attention", submissionId: item.id, runId: item.runId,
+          // Attention only when the submission is blocked (the operator resumes it); otherwise the hub retries the launch by itself
+          // (`waiting`), or the submission's own end raises attention: nothing waits for the operator.
+          add({ kind: "memory-killed", type: "submission.memory-killed", severity: item.state === "blocked" ? "attention" : "info", submissionId: item.id, runId: item.runId,
             ...(loopOfKey(item.key) !== undefined ? { loop: loopOfKey(item.key)! } : {}), ...(item.subject !== undefined ? { subject: item.subject } : {}),
             message: clip(`${item.id} · ${item.runId} · launch ${current.oom} was killed for memory; the submission is ${item.state}${item.blocker ? `: ${item.blocker}` : ""}`, 1500),
             next: [`graphloom hub inspect ${item.id}`, `graphloom hub status`, ...(item.state === "blocked" ? [`graphloom hub resume ${item.id}`] : [])] });
@@ -293,7 +317,39 @@ export class HubEvents {
     }).then(() => recorded);
   }
 
-  /** Acknowledges events by id, or every unacknowledged one in `scope` the inbox shows. */
+  /** The operator's (or a tick's) release of a loop's hold: the hold mark cleared and `event` recorded in one write, so the hold's event is resolved by it. */
+  release(loop: string, event: NewEvent): Promise<HubEvent | undefined> {
+    let recorded: HubEvent | undefined;
+    return this.change((copy, add) => {
+      const marks = { ...copy.loops[loop] };
+      delete marks.held;
+      if (Object.keys(marks).length > 0) copy.loops[loop] = marks; else delete copy.loops[loop];
+      recorded = add(event);
+      return true;
+    }).then(() => recorded);
+  }
+
+  /**
+   * The hold marks squared with the loops' own durable state (`loops`: each loop's name to whether it is held now, `unknown` for
+   * one that could not be read): the mark of a loop that is not held, or no longer exists, is cleared and its open `loop.held`
+   * resolved. A loop that could not be read is left alone.
+   */
+  reconcileHolds(loops: ReadonlyMap<string, "held" | "free" | "unknown">): Promise<void> {
+    return this.change((copy) => {
+      let changed = false;
+      for (const [loop, marks] of Object.entries(copy.loops)) {
+        const now = loops.get(loop);
+        if (marks.held === undefined || now === "held" || now === "unknown") continue;
+        const rest = { ...marks };
+        delete rest.held;
+        if (Object.keys(rest).length > 0) copy.loops[loop] = rest; else delete copy.loops[loop];
+        changed = true;
+      }
+      return changed;
+    });
+  }
+
+  /** Acknowledges events by id, or every unacknowledged one in `scope` the inbox shows (a resolved one too). */
   acknowledge(request: { ids: string[] } | { scope: HubEventScope; done: boolean }): Promise<HubAckReply> {
     const reply: HubAckReply = { acknowledged: [], already: [], unknown: [] };
     return this.change((copy) => {
@@ -322,10 +378,19 @@ export class HubEvents {
     return { cursor, gap, events: since === undefined || gap ? [] : this.state.events.filter((event) => event.sequence > since && (!submissionId || event.submissionId === submissionId || !event.submissionId)) };
   }
 
-  /** Every retained unacknowledged attention event in scope (and, with `done`, a submission's end that is info: a skip), oldest first: at most what retention keeps. */
-  inbox(scope: HubEventScope, done: boolean): HubInboxReply {
-    return { hubId: this.state.hubId, cursor: this.state.sequence, events: this.state.events.filter((event) => event.ackedAt === undefined && inboxMatches(event, done) && inScope(event, scope)) };
+  /**
+   * Every retained unacknowledged attention event in scope (and, with `done`, a submission's end that is info: a skip), oldest
+   * first: at most what retention keeps. A resolved one only with `resolved`; otherwise counted in `resolvedHidden`.
+   */
+  inbox(scope: HubEventScope, done: boolean, resolved = false): HubInboxReply {
+    const unacknowledged = this.state.events.filter((event) => event.ackedAt === undefined && inboxMatches(event, done) && inScope(event, scope));
+    const events = resolved ? unacknowledged : unacknowledged.filter((event) => event.resolvedAt === undefined);
+    const hidden = unacknowledged.length - events.length;
+    return { hubId: this.state.hubId, cursor: this.state.sequence, events, ...(hidden > 0 ? { resolvedHidden: hidden } : {}) };
   }
+
+  /** The retained events, oldest first, and the floor: every event above it is retained (the digest reads them; never mutate them). */
+  history(): { events: readonly HubEvent[]; floor: number } { return { events: this.state.events, floor: this.state.floor }; }
 
   /** The matching events after `since` now, without waiting. */
   poll(request: { since?: number; hubId?: string; scope: HubEventScope; until: HubWaitUntil }): HubWaitReply {
@@ -336,7 +401,8 @@ export class HubEvents {
     // A cursor ahead of this history (an event file that was lost) or behind what retention kept: what is retained is returned, marked.
     const gap = since > cursor || since < this.state.floor;
     const from = since > cursor ? 0 : since;
-    const matching = this.state.events.filter((event) => event.sequence > from && inScope(event, request.scope) && untilMatches(event, request.until));
+    // A resolved event is never handed out: the condition it reported has already ended.
+    const matching = this.state.events.filter((event) => event.sequence > from && event.resolvedAt === undefined && inScope(event, request.scope) && untilMatches(event, request.until));
     const events = matching.slice(0, REPLY_EVENTS);
     return { hubId: this.state.hubId, cursor: events.length < matching.length ? events.at(-1)!.sequence : cursor, gap, ...(hubChanged ? { hubChanged: true as const } : {}), timedOut: false, events };
   }
@@ -363,15 +429,17 @@ export class HubEvents {
   private change(edit: (copy: State, add: (event: NewEvent) => HubEvent) => boolean): Promise<void> {
     const next = this.serial.then(async () => {
       const copy = structuredClone(this.state);
-      let added = 0;
+      const added: HubEvent[] = [];
       const add = (event: NewEvent): HubEvent => {
         const sequence = ++copy.sequence;
         const full: HubEvent = { ...event, id: `e${sequence}`, sequence, at: new Date(this.now()).toISOString(), kind: event.kind ?? event.type, next: (event.next ?? []).map((item) => clip(item, MAX_NEXT_CHARS)).slice(0, 6) };
-        copy.events.push(full); added++;
+        copy.events.push(full); added.push(full);
         return full;
       };
       const other = edit(copy, add);
-      if (added === 0 && !other) return;
+      // Each change looks again at what the open conditions report, so a resolution is recorded in the same durable write.
+      const resolved = resolveEnded(copy, added, new Date(this.now()).toISOString());
+      if (added.length === 0 && !other && resolved === 0) return;
       retain(copy, this.now());
       if (this.file !== undefined) await writePrivateJsonOrText(this.file, JSON.stringify(copy));
       this.state = copy;
@@ -382,9 +450,65 @@ export class HubEvents {
   }
 }
 
-/** Keeps every unacknowledged attention event within the window (at most `HUB_ATTENTION_KEPT`) and the newest others; raises the floor past what it drops. */
+/** Which condition an attention event reports: a later event of the same condition takes its place. */
+function conditionOf(event: HubEvent): string | undefined {
+  if (!CONDITION_TYPES.has(event.type)) return undefined;
+  if (event.type.startsWith("loop.")) return event.loop === undefined ? undefined : `${event.type}\n${event.loop}`;
+  if (event.submissionId === undefined) return undefined;
+  const kind = event.type === "submission.memory-killed" ? "memory" : event.type === "submission.disk-low" ? "disk" : "blocked";
+  return `${kind}\n${event.submissionId}`;
+}
+
+/**
+ * Marks resolved every open condition event whose condition has ended (docs/design-run-hub.md §8.1), and returns how many:
+ *
+ * - `submission.blocked`, `.plugin-defect` and a `.memory-killed` raised while blocked: the submission is no longer blocked
+ *   (resumed, canceled, ended) or is archived;
+ * - `submission.disk-low`: the submission's launch is no longer held for disk, or it is archived;
+ * - `loop.held`, `loop.blocked`, `loop.subject-blocked`: the loop's mark for it is cleared (a release, a tick that is not
+ *   blocked, no subject blocked any more);
+ * - any of them: a later event of the same condition took its place (a new blocker, another hold, another set of subjects).
+ *
+ * Read from the state kept with the log (each submission's last seen state, each loop's marks), so it is restart-safe and also
+ * resolves what an older hub left open. A submission's condition is read only once the history is seeded.
+ */
+function resolveEnded(state: State, added: readonly HubEvent[], at: string): number {
+  const latest = new Map<string, HubEvent>();
+  for (const event of state.events) { const condition = conditionOf(event); if (condition !== undefined) latest.set(condition, event); }
+  let count = 0;
+  for (const event of state.events) {
+    if (event.severity !== "attention" || event.resolvedAt !== undefined) continue;
+    const condition = conditionOf(event);
+    if (condition === undefined) continue;
+    const newer = latest.get(condition);
+    let reason: string | undefined;
+    let by: string | undefined;
+    if (newer !== undefined && newer.sequence > event.sequence) { reason = `superseded by ${newer.id}`; by = newer.id; }
+    else if (event.type.startsWith("loop.")) {
+      const marks = state.loops[event.loop!];
+      if (event.type === "loop.held" && marks?.held === undefined) reason = `loop ${event.loop} is no longer held`;
+      else if (event.type === "loop.blocked" && marks?.blocked === undefined) reason = `loop ${event.loop}'s ticks are no longer blocked`;
+      else if (event.type === "loop.subject-blocked" && marks?.subjects === undefined) reason = `no subject of loop ${event.loop} is blocked`;
+      if (reason !== undefined) by = added.filter((item) => item.loop === event.loop && item.id !== event.id).at(-1)?.id;
+    } else if (state.seeded) {
+      const seen = state.seen[event.submissionId!];
+      if (seen === undefined) reason = `submission ${event.submissionId} was archived`;
+      else if (event.type === "submission.disk-low") { if (seen.disk === undefined) reason = `the launch of ${event.submissionId} is no longer held for disk (${seen.state})`; }
+      else if (seen.state !== "blocked") reason = `submission ${event.submissionId} is ${seen.state}`;
+      if (reason !== undefined) by = added.filter((item) => item.submissionId === event.submissionId && item.id !== event.id).at(-1)?.id;
+    }
+    if (reason === undefined) continue;
+    event.resolvedAt = at;
+    event.resolvedReason = reason;
+    if (by !== undefined) event.resolvedBy = by;
+    count++;
+  }
+  return count;
+}
+
+/** Keeps every open attention event within the window (at most `HUB_ATTENTION_KEPT`) and the newest others; raises the floor past what it drops. */
 function retain(state: State, now: number): void {
-  const protectedIds = new Set(state.events.filter((event) => event.severity === "attention" && event.ackedAt === undefined && now - Date.parse(event.at) < HUB_ATTENTION_WINDOW_MS).slice(-HUB_ATTENTION_KEPT).map((event) => event.id));
+  const protectedIds = new Set(state.events.filter((event) => isOpen(event) && now - Date.parse(event.at) < HUB_ATTENTION_WINDOW_MS).slice(-HUB_ATTENTION_KEPT).map((event) => event.id));
   const others = state.events.filter((event) => !protectedIds.has(event.id)).slice(-HUB_EVENTS_KEPT);
   const kept = new Set([...protectedIds, ...others.map((event) => event.id)]);
   for (const event of state.events) if (!kept.has(event.id)) state.floor = Math.max(state.floor, event.sequence);

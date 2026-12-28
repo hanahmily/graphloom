@@ -184,7 +184,9 @@ graphloom hub inbox --ack <event-id>
   with nothing to deliver (`succeeded (skipped)`, a graph with no repository,
   a rehearsal) is only `info` and never wakes this wait; nothing to act on.
 - `submission.failed`, `submission.canceled`, `submission.memory-killed`:
-  quote the cause, offer graphloom-triage.
+  quote the cause, offer graphloom-triage. A memory kill reaches this wait only
+  once the run's retries are spent (it is blocked); one the hub retries by
+  itself is `info`.
 - `loop.held`: the loop's first bad run (blocked, failed or canceled) stopped
   the line; it starts nothing more. Say which run and why (`graphloom hub
   inspect <s>`). Once the user has dealt with that run (answered, resumed,
@@ -208,12 +210,26 @@ graphloom hub inbox --ack <event-id>
 
 ## 7. Catch up and stop
 
-When a session opens and the user says "check GraphLoom" or asks what the
-loop did, read the inbox once and handle each event as in section 6:
+When a session opens and the user says "check GraphLoom", read the inbox once
+and handle each event as in section 6:
 
 ```sh
 graphloom hub inbox --loop <name>
 ```
+
+The inbox leaves out what the hub resolved by itself (a hold released, a
+blocked run resumed, a tick no longer blocked). When the user asks how the loop
+did, or for a summary of a stretch of time, offer the digest (read-only):
+
+```sh
+graphloom hub digest --loop <name>
+graphloom hub digest --loop <name> --since 10h
+```
+
+Relay its line for the loop (started, ended by the run's own outcome label as
+printed, blocked, in flight, wall time) and its "needs you" items, handled as in
+section 6. Without `--since` it covers the time since the last digest on that
+scope (a first one: 24 hours).
 
 To stop the loop starting runs (running ones go on; pausing them is
 graphloom-hub's), on a yes: `graphloom loop disable <name>`, or every loop

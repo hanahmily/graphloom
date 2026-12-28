@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
-import type { HubStatus } from "@graphloom/sdk";
-import { HubEvents } from "../src/hub-events.js";
+import { afterEach, describe, expect, it } from "vitest";
+import type { HubStatus, HubSubmission } from "@graphloom/sdk";
+import { HubEvents, type HubEvent } from "../src/hub-events.js";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
@@ -66,4 +66,146 @@ it("raises one attention event when a launch is held for low disk, not one per p
   // It starts when space is back.
   await events.capture({ ...status(), submissions: [item({ state: "running" })] });
   expect(events.read(cursor).events.filter((event) => event.severity === "attention")).toEqual([]);
+});
+
+describe("resolution: the hub marks an attention event whose condition ended (docs/design-run-hub.md §8.1)", () => {
+  const sub = (id: string, over: Record<string, unknown> = {}) => ({
+    id, runId: `r-${id}`, hubId: "h", acceptedAt: "2026-12-24T00:00:00.000Z", updatedAt: "2026-12-24T00:00:00.000Z", requestDigest: "a".repeat(64), contentDigest: "b".repeat(64),
+    input: { repoPath: "/repos/x", baseCommit: "c".repeat(40) }, desiredAction: "execute", state: "queued", queueSequence: 1, generation: 0, automaticResumes: 0, failureRepeats: 0, progressRevision: 0, journalBytes: 0,
+    retry: {}, ...over,
+  }) as unknown as HubSubmission;
+  const of = (...submissions: HubSubmission[]): HubStatus => ({ ...status(), submissions });
+  const find = (events: HubEvents, id: string, type: string) => events.read(0).events.filter((event) => event.submissionId === id && event.type === type).at(-1)!;
+  const blocked = (id: string, blocker = "needs an answer: graphloom hub resume x --answer q1 --text \"<answer>\"") => sub(id, { state: "blocked", blocker });
+
+  it("resolves a blocked submission's event when it is resumed, canceled or archived, and when a new blocker takes its place", async () => {
+    const root = await directory();
+    const events = await HubEvents.open(root, status().hubId);
+    await events.capture(of(sub("a"), sub("b"), sub("c"), sub("d")));
+    await events.capture(of(blocked("a"), blocked("b"), blocked("c"), blocked("d")));
+    for (const id of ["a", "b", "c", "d"]) expect(find(events, id, "submission.blocked")).toMatchObject({ severity: "attention" });
+    expect(events.inbox({ all: true }, false).events.map((event) => event.submissionId)).toEqual(["a", "b", "c", "d"]);
+    // a is resumed (queued again), b canceled, c archived (gone from the queue), d blocked on something else.
+    await events.capture(of(sub("a"), sub("b", { state: "canceled" }), blocked("d", "approval publish: graphloom hub resume d --approve publish")));
+    const moved = find(events, "a", "submission.moved");
+    expect(events.read(0).events.find((event) => event.submissionId === "a" && event.type === "submission.blocked")).toMatchObject({ resolvedAt: expect.any(String), resolvedReason: "submission a is queued", resolvedBy: moved.id });
+    expect(events.read(0).events.find((event) => event.submissionId === "b" && event.type === "submission.blocked")).toMatchObject({ resolvedReason: "submission b is canceled", resolvedBy: find(events, "b", "submission.canceled").id });
+    const archived = events.read(0).events.find((event) => event.submissionId === "c" && event.type === "submission.blocked")!;
+    expect(archived).toMatchObject({ resolvedReason: "submission c was archived" });
+    expect(archived.resolvedBy).toBeUndefined();
+    const [first, second] = events.read(0).events.filter((event) => event.submissionId === "d" && event.type === "submission.blocked");
+    expect(first).toMatchObject({ resolvedReason: `superseded by ${second!.id}`, resolvedBy: second!.id });
+    expect(second!.resolvedAt).toBeUndefined();
+    // Resolution is not acknowledgement: nothing is acknowledged, and the inbox lists what still waits (b's cancel, d's new block).
+    expect(events.read(0).events.every((event) => event.ackedAt === undefined)).toBe(true);
+    expect(events.inbox({ all: true }, false)).toMatchObject({ events: [expect.objectContaining({ submissionId: "b", type: "submission.canceled" }), expect.objectContaining({ id: second!.id })], resolvedHidden: 4 });
+    expect(events.inbox({ all: true }, false, true).events).toHaveLength(6);
+    // A resolved event can still be acknowledged by the operator, and acknowledging never resolves.
+    expect(await events.acknowledge({ ids: [first!.id, second!.id] })).toMatchObject({ acknowledged: [first!.id, second!.id] });
+    expect(find(events, "d", "submission.blocked")).toMatchObject({ ackedAt: expect.any(String) });
+    expect(find(events, "d", "submission.blocked").resolvedAt).toBeUndefined();
+  });
+
+  it("resolves a plugin defect when its submission leaves blocked, a disk hold when it clears, and keeps ends (succeeded, failed, canceled) open", async () => {
+    const events = await HubEvents.open(await directory(), status().hubId);
+    const defect = sub("p", { state: "blocked", blocker: "undeclared edge", observation: { protocolVersion: 1, observedAt: "x", stateRevision: 1, progressRevision: 1, status: "stopped", continuation: { kind: "operator", cause: "plugin-defect", evidenceRefs: [] } } });
+    const hold = sub("k", { blocker: "free disk on /repos/x is 3 GiB, below minFreeDiskGiB 10", diskHold: { path: "/repos/x", freeGiB: 3, minFreeGiB: 10, since: "2026-12-24T00:00:01.000Z" } });
+    await events.capture(of(sub("p"), sub("k"), sub("s"), sub("f")));
+    await events.capture(of(defect, hold, sub("s", { state: "succeeded", observation: { protocolVersion: 1, observedAt: "x", stateRevision: 1, progressRevision: 1, status: "succeeded" } }), sub("f", { state: "failed" })));
+    expect(find(events, "p", "submission.plugin-defect")).toMatchObject({ severity: "attention" });
+    expect(find(events, "k", "submission.disk-low")).toMatchObject({ severity: "attention" });
+    await events.capture(of(sub("p", { state: "queued", generation: 1 }), sub("k", { state: "running" })));
+    expect(find(events, "p", "submission.plugin-defect")).toMatchObject({ resolvedReason: "submission p is queued" });
+    expect(find(events, "k", "submission.disk-low")).toMatchObject({ resolvedReason: "the launch of k is no longer held for disk (running)" });
+    // s and f are archived now (gone), but an end is a fact, not a condition: the delivery and the diagnosis stay the operator's.
+    expect(find(events, "s", "submission.succeeded")).toMatchObject({ severity: "attention" });
+    expect(find(events, "s", "submission.succeeded").resolvedAt).toBeUndefined();
+    expect(find(events, "f", "submission.failed").resolvedAt).toBeUndefined();
+    expect(events.inbox({ all: true }, false).events.map((event) => event.type)).toEqual(["submission.succeeded", "submission.failed"]);
+  });
+
+  it("makes a memory kill the hub retries by itself info, and one with its retries spent (blocked) attention until the submission is resumed", async () => {
+    const events = await HubEvents.open(await directory(), status().hubId);
+    const oom = (launchId: string) => ({ launchId, recordedAt: "2026-12-24T00:00:00.000Z", oom: 1, oomKills: 1 });
+    await events.capture(of(sub("m")));
+    await events.capture(of(sub("m", { state: "waiting", eligibleAt: "2026-12-24T00:01:00.000Z", lastLaunchMemory: oom("l-1") })));
+    expect(find(events, "m", "submission.memory-killed")).toMatchObject({ severity: "info" });
+    expect(events.inbox({ all: true }, false).events).toEqual([]);
+    expect(events.poll({ since: 0, scope: { all: true }, until: "attention" }).events).toEqual([]);
+    await events.capture(of(sub("m", { state: "blocked", blocker: "automatic retries spent", lastLaunchMemory: oom("l-2") })));
+    expect(find(events, "m", "submission.memory-killed")).toMatchObject({ severity: "attention", message: expect.stringContaining("launch l-2 was killed for memory") });
+    expect(events.inbox({ all: true }, false).events.map((event) => event.type)).toEqual(["submission.memory-killed", "submission.blocked"]);
+    await events.capture(of(sub("m", { state: "queued", generation: 3, lastLaunchMemory: oom("l-2") })));
+    expect(find(events, "m", "submission.memory-killed")).toMatchObject({ resolvedReason: "submission m is queued" });
+    expect(events.inbox({ all: true }, false).events).toEqual([]);
+  });
+
+  it("resolves loop.held on a release (by the release's event), loop.blocked on a clean tick or a new reason, and loop.subject-blocked when none is left", async () => {
+    const events = await HubEvents.open(await directory(), status().hubId);
+    await events.capture(status());
+    const held = await events.loopMark("nightly", "held", "a\nfailed", { type: "loop.held", severity: "attention", loop: "nightly", message: "loop nightly is held" });
+    const block1 = await events.loopMark("nightly", "blocked", "preflight: git", { type: "loop.blocked", severity: "attention", loop: "nightly", message: "blocked: preflight" });
+    const block2 = await events.loopMark("nightly", "blocked", "bundle changed", { type: "loop.blocked", severity: "attention", loop: "nightly", message: "blocked: bundle" });
+    const subjects = await events.loopMark("other", "subjects", "s-1", { type: "loop.subject-blocked", severity: "attention", loop: "other", message: "1 subject blocked" });
+    const byId = (id: string) => events.read(0).events.find((event) => event.id === id)!;
+    expect(byId(block1!.id)).toMatchObject({ resolvedBy: block2!.id, resolvedReason: `superseded by ${block2!.id}` });
+    expect(byId(held!.id).resolvedAt).toBeUndefined();
+    const released = await events.release("nightly", { type: "loop.released", severity: "info", loop: "nightly", message: "released by tester" });
+    expect(byId(held!.id)).toMatchObject({ resolvedBy: released!.id, resolvedReason: "loop nightly is no longer held" });
+    await events.loopMark("nightly", "blocked", undefined);
+    expect(byId(block2!.id)).toMatchObject({ resolvedReason: "loop nightly's ticks are no longer blocked" });
+    expect(byId(subjects!.id).resolvedAt).toBeUndefined();
+    await events.loopMark("other", "subjects", undefined);
+    expect(byId(subjects!.id)).toMatchObject({ resolvedReason: "no subject of loop other is blocked" });
+    expect(events.inbox({ all: true }, false).events).toEqual([]);
+  });
+
+  it("keeps resolutions across a restart, resolves on the first change after it what ended meanwhile, and resolves what an older hub left open", async () => {
+    const root = await directory();
+    const first = await HubEvents.open(root, status().hubId);
+    await first.capture(of(sub("a"), sub("b")));
+    await first.capture(of(blocked("a"), blocked("b")));
+    await first.capture(of(sub("a"), blocked("b")));
+    // Restarted: a's resolution was written with the log; b ended while the hub was down (archived) and is resolved at the first capture.
+    const second = await HubEvents.open(root, status().hubId);
+    expect(find(second, "a", "submission.blocked")).toMatchObject({ resolvedReason: "submission a is queued" });
+    expect(find(second, "b", "submission.blocked").resolvedAt).toBeUndefined();
+    await second.capture(of(sub("a")));
+    expect(find(second, "b", "submission.blocked")).toMatchObject({ resolvedReason: "submission b was archived" });
+    const stored = JSON.parse(await readFile(path.join(root, "events.json"), "utf8")) as { events: HubEvent[] };
+    expect(stored.events.filter((event) => event.type === "submission.blocked").every((event) => event.resolvedAt !== undefined)).toBe(true);
+    // A log an older hub wrote: a loop.held its operator released hours ago (its mark is gone) is still open, as are a block of a
+    // run that went on. The first change after the upgrade resolves both; a wait from before them hands out neither.
+    const old = await directory();
+    await writeFile(path.join(old, "events.json"), JSON.stringify({
+      version: 2, hubId: status().hubId, sequence: 3, floor: 0, seeded: true, marks: {}, seen: { x: { state: "running" } }, loops: {},
+      events: [
+        { id: "e1", sequence: 1, at: "2026-12-27T00:00:00.000Z", kind: "loop.held", type: "loop.held", severity: "attention", loop: "nightly", message: "held", next: [] },
+        { id: "e2", sequence: 2, at: "2026-12-27T00:00:00.000Z", kind: "blocked", type: "submission.blocked", severity: "attention", submissionId: "x", runId: "r-x", message: "blocked", next: [] },
+        { id: "e3", sequence: 3, at: "2026-12-27T00:00:00.000Z", kind: "loop.released", type: "loop.released", severity: "info", loop: "nightly", message: "released", next: [] },
+      ],
+    }));
+    const upgraded = await HubEvents.open(old, status().hubId);
+    expect(upgraded.inbox({ all: true }, false).events.map((event) => event.id)).toEqual(["e1", "e2"]);
+    await upgraded.capture(of(sub("x", { state: "running" })));
+    expect(upgraded.inbox({ all: true }, false)).toMatchObject({ events: [], resolvedHidden: 2 });
+    expect(upgraded.poll({ since: 0, scope: { all: true }, until: "attention" }).events).toEqual([]);
+  });
+
+  it("never hands a resolved event to a wait, in any mode, and leaves it to ordinary retention", async () => {
+    const events = await HubEvents.open(await directory(), status().hubId);
+    await events.capture(of(sub("a")));
+    const cursor = events.read().cursor;
+    await events.capture(of(blocked("a")));
+    expect(events.poll({ since: cursor, scope: { all: true }, until: "attention" }).events.map((event) => event.type)).toEqual(["submission.blocked"]);
+    await events.capture(of(sub("a", { state: "running" })));
+    // A session that missed both now hears neither the block nor (for attention) the move: the run went on without the operator.
+    for (const until of ["attention", "done"] as const) expect(events.poll({ since: cursor, scope: { all: true }, until }).events).toEqual([]);
+    expect(events.poll({ since: cursor, scope: { all: true }, until: "moves" }).events.map((event) => event.type)).toEqual(["submission.moved"]);
+    // The full trace (hub watch --json) still has it, marked.
+    expect(events.read(cursor).events.find((event) => event.type === "submission.blocked")).toMatchObject({ resolvedAt: expect.any(String) });
+    // Not kept past the move retention as an open attention event would be.
+    for (let index = 0; index < 600; index++) await events.capture({ ...of(sub("a", { state: "running" })), maxConcurrentRuns: index % 2 });
+    expect(events.read(0).events.some((event) => event.type === "submission.blocked")).toBe(false);
+  });
 });

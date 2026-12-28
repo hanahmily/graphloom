@@ -84,7 +84,8 @@ function safe(value: string): string { return stripVTControlCharacters(value).re
 
 /** An event as a person reads it: one line, then each next command. */
 export function formatEvent(event: HubEvent): string {
-  return [`[${event.severity}] ${event.id} ${event.at} ${event.type}: ${safe(event.message).replace(/\s+/g, " ").trim()}${event.ackedAt !== undefined ? ` (acknowledged ${event.ackedAt})` : ""}`,
+  const resolved = event.resolvedAt !== undefined ? ` (resolved ${event.resolvedAt}: ${safe(event.resolvedReason ?? "its condition ended")}${event.resolvedBy !== undefined ? `, ${event.resolvedBy}` : ""})` : "";
+  return [`[${event.severity}] ${event.id} ${event.at} ${event.type}: ${safe(event.message).replace(/\s+/g, " ").trim()}${resolved}${event.ackedAt !== undefined ? ` (acknowledged ${event.ackedAt})` : ""}`,
     ...(event.approvals ?? []).flatMap((approval) => describeApproval(approval).map((text) => `  ${safe(text)}`)),
     ...event.next.map((command) => `  next: ${safe(command)}`)].join("\n");
 }
@@ -162,16 +163,22 @@ export async function hubWait(options: WaitOptions): Promise<number> {
   return HUB_WAIT_TIMEOUT_EXIT;
 }
 
-/** `hub inbox`: the unacknowledged attention events in scope (with `done`, a skip too), with their next commands. */
-export async function hubInbox(options: { scope: WaitScope; done: boolean; json: boolean; socket: string; out?: (line: string) => void }): Promise<number> {
+/**
+ * `hub inbox`: the unacknowledged attention events in scope (with `done`, a skip too), with their next commands; one the hub
+ * resolved (its condition ended) only with `resolved`.
+ */
+export async function hubInbox(options: { scope: WaitScope; done: boolean; resolved?: boolean; json: boolean; socket: string; out?: (line: string) => void }): Promise<number> {
   const out = options.out ?? ((line: string) => console.log(line));
   const query = scopeQuery(options.scope);
   if (options.done) query.set("done", "1");
+  if (options.resolved === true) query.set("resolved", "1");
   const reply = await hubRequest<HubInboxReply>("GET", `/v1/inbox?${query}`, undefined, options.socket);
   if (options.json) { out(JSON.stringify(reply, null, 2)); return 0; }
-  if (reply.events.length === 0) { out("Inbox empty: nothing waits for the operator."); return 0; }
+  const hidden = reply.resolvedHidden !== undefined && reply.resolvedHidden > 0 ? ` (${reply.resolvedHidden} more the hub resolved: --resolved lists them)` : "";
+  if (reply.events.length === 0) { out(`Inbox empty: nothing waits for the operator.${hidden}`); return 0; }
   for (const event of reply.events) out(formatEvent(event));
-  out(`${reply.events.length} open; acknowledge with graphloom hub inbox --ack <event-id>... or --ack-all`);
+  const resolved = reply.events.filter((event) => event.resolvedAt !== undefined).length;
+  out(`${reply.events.length - resolved} open${resolved > 0 ? `, ${resolved} resolved by the hub` : ""}${hidden}; acknowledge with graphloom hub inbox --ack <event-id>... or --ack-all`);
   return 0;
 }
 
