@@ -1423,9 +1423,12 @@ only.
 - **Limits.** The loop lists on the latest decision `DISMISSED`; the run decides push or
   manual. A read just after a push may precede GitHub's asynchronous dismissal; the
   loop's next tick catches it. A transient read failure leaves the subject done for that
-  head until the head changes. A head that ended `not-reapproved` is not listed again for
-  another reason while the maintainer's decision stays dismissed (one subject per head);
-  the maintainer's own review or a new head moves it on. The write re-reads the reviews and
+  head until the head changes. The check is its own subject
+  (`…@<head12>-reapprove`), listed ahead of the head's other work and in one exclusivity group with it: once the
+  check has settled (any outcome; the hub knows its key and never starts it again for that head) the head's
+  behind, conflicting, Describe, Approve and routing reasons start under their own subjects as if the check were
+  not there. A pull request with branch work due is not offered the check at all (the update or the changelog
+  merge comes first, and the changelog push re-approves in its own run). The write re-reads the reviews and
   refuses when any reviewer's latest decision is a request for changes. A changelog renamed
   from or to another path is compared as an ordinary file. Tests: detection (push, manual, changes requested), the
   content comparison (equal, differing code, differing changelog entry, unreadable

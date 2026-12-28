@@ -233,6 +233,7 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
   const candidates: LoopCandidate[] = [];
   const skipped: LoopSkipped[] = [];
   const mergeLive: Array<{ number: number; key: string; taskArgs: string[] }> = [];
+  const reapproving = new Map<string, string>();
   const seen = new Set<number>();
   for (const p of items) {
     if (seen.has(p.number)) continue;
@@ -268,8 +269,14 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     // else is due on the branch, and the profile asks for it. Whether a push dismissed it, and whether the change is the one the
     // person approved, are the run's to read (the listing names neither); a dismissal by hand ends such a run with its reason.
     if (m.merge?.reapproveAfterUpdate === true && !conflicting && !branchWork && maintainerApprovalInForce(p.reviews, loop.author).decision === "dismissed") {
-      if (candidates.length < MAX_CANDIDATES) candidates.push({ key: `${head}-reapprove`, taskArgs: [`${ref} at ${p.headSha} ${REAPPROVAL_SUFFIX}`] });
-      continue;
+      // Its own subject, ahead of any other work due on the head and sharing an exclusivity group with it: the check starts first,
+      // and once it has settled (any outcome: the hub knows its key and it no longer uses the slot) the head's other reasons start
+      // as if it were not there, in the same tick or the next.
+      if (candidates.length < MAX_CANDIDATES) {
+        const group = `reapprove:${ref}`;
+        candidates.push({ key: `${head}-reapprove`, taskArgs: [`${ref} at ${p.headSha} ${REAPPROVAL_SUFFIX}`], exclusive: group });
+        reapproving.set(head, group);
+      }
     }
     const lacksKind = kinds.length > 0 && !labels.some((l) => kinds.includes(l));
     const lacksMilestone = p.milestone === null;
@@ -336,6 +343,12 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
     // rest, which are offered again next tick on the new base.
     if (key.endsWith("-merge-live")) mergeLive.push({ number: p.number, key, taskArgs: [`${ref} at ${p.headSha}`] });
     else if (candidates.length < MAX_CANDIDATES) candidates.push({ key, taskArgs: [`${ref} at ${p.headSha}`] });
+  }
+  // The other subjects of a head whose re-approval check is listed wait for it (an exclusivity group, the check first).
+  for (const c of candidates) {
+    if (c.key.endsWith("-reapprove")) continue;
+    const group = [...reapproving].find(([head, ]) => c.key === head || c.key.startsWith(`${head}-`))?.[1];
+    if (group !== undefined) c.exclusive = group;
   }
   mergeLive.sort((a, b) => a.number - b.number);
   for (const m of mergeLive) if (candidates.length < MAX_CANDIDATES) candidates.push({ key: m.key, taskArgs: m.taskArgs, exclusive: MERGE_GROUP });
