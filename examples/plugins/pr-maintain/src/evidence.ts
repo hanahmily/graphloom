@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 /** Reading the run's evidence: the pull request read, the base refreshes, the git jobs' reports, checkouts and pushes. */
-import { BASE_REFRESH_SCHEMA, executorFailureOf, type BaseRefreshRecord, type EvidenceRecord } from "@graphloom/sdk";
+import { BASE_REFRESH_SCHEMA, evidenceOriginOf, executorFailureOf, type BaseRefreshRecord, type EvidenceRecord } from "@graphloom/sdk";
 import { commandRuns, isObject, producer, succeeded, type CommandOutcome } from "./kit/evidence.js";
 import { describeCut, textCut, type TextCut } from "./kit/textcut.js";
 import { COMMAND, GET_PULL, INSPECT_STAGE, PUSH_BRANCH } from "./constants.js";
@@ -207,12 +207,18 @@ export interface JobResult {
   failure?: string;
 }
 
-/** The results of `executorId`'s jobs in node `stageId`, one per job, oldest first. */
-export function jobResults(evidence: readonly EvidenceRecord[], executorId: string, stageId: string): JobResult[] {
+/**
+ * The results of `executorId`'s jobs in node `stageId`, one per job, oldest first. With `graphOnly`, the jobs a graph decision
+ * dispatched: a supervisor's work job in the same node returns the same contract as the graph's agent job (a judge's, a
+ * classifier's), and a reader that matched by executor and node took it for the graph's own. A GitHub read is a fact whoever
+ * made it, so the reads keep every origin. A record without an origin (a state from before origins) is kept.
+ */
+export function jobResults(evidence: readonly EvidenceRecord[], executorId: string, stageId: string, graphOnly = false): JobResult[] {
   const byOp = new Map<string, JobResult>();
   evidence.forEach((record, index) => {
     const by = producer(record);
     if (by === undefined || by.executorId !== executorId || by.stageId !== stageId) return;
+    if (graphOnly && ["supervisor", "operator"].includes(evidenceOriginOf(record))) return;
     const payload = isObject(record.payload) ? record.payload : {};
     const failure = executorFailureOf(record);
     const result = byOp.get(by.operationId) ?? { record, index, operationId: by.operationId };

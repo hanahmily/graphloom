@@ -117,7 +117,7 @@ export function merging(evidence: readonly EvidenceRecord[], p: PullSnapshot, pr
   let note = "no summarizer is configured: the pull request's own title is the subject";
   if (config.summarizer !== undefined) {
     const run = agentRuns(evidence, COMMIT_MESSAGE_CONTRACT).filter((r) => r.producer.stageId === MERGE_STAGE).at(-1);
-    const result = jobResults(evidence, CODING_AGENT.id, MERGE_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record))).at(-1);
+    const result = jobResults(evidence, CODING_AGENT.id, MERGE_STAGE, true).filter((r) => !(r.failure !== undefined && stale(r.record))).at(-1);
     if (result === undefined) {
       const s = config.summarizer;
       const harnessOptions = s.model !== undefined || s.effort !== undefined ? { ...(s.model !== undefined ? { model: s.model } : {}), ...(s.effort !== undefined ? { effort: s.effort } : {}) } : undefined;

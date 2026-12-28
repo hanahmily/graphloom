@@ -435,7 +435,7 @@ export function rereviewing(evidence: readonly EvidenceRecord[], p: PullSnapshot
 
   // (8) The judge.
   const ids = open.items.map((i) => i.id);
-  const judgeResult = jobResults(evidence, CODING_AGENT.id, REREVIEW_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record))).at(-1);
+  const judgeResult = jobResults(evidence, CODING_AGENT.id, REREVIEW_STAGE, true).filter((r) => !(r.failure !== undefined && stale(r.record))).at(-1);
   if (judgeResult === undefined) {
     const judge = config.judge;
     const harnessOptions = judge.model !== undefined || judge.effort !== undefined ? { ...(judge.model !== undefined ? { model: judge.model } : {}), ...(judge.effort !== undefined ? { effort: judge.effort } : {}) } : undefined;

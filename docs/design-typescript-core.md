@@ -2153,6 +2153,42 @@ makes, and check the old version decides wrongly: extract its source with `git a
 `bundlePath` at it. Do not commit a second plugin copy. Check the fixture's size
 (`report.bytes`) before committing: keep it to what the decision reads.
 
+### 11.3 Supervisor evidence in every graph's readers
+
+A graph takes the supervisor's output for its own job's when a reader matches by shape
+(a work job returning the graph's result schema, a check with the same command, a rerun
+under the same key): live runs found it three times (#518, #524, #534). The harness in
+`@graphloom/testkit/supervisor-evidence` makes those bugs a test each shipped graph runs
+on its own fixtures, in the package's PR-tier tests.
+
+- **Variants.** From a fixture (the evidence and agent sessions a validator or the
+  decide step reads) `supervisorVariants` builds, for each of the graph's own jobs'
+  records, `work` (a supervisor work job, `work:graphloom.coding-agent/run`, returning the
+  same result schema and output), `check` (a command the supervisor composed: another
+  command id, run in the worktree, not a checkout) and `recheck` (a check command of the
+  graph run again under the graph job's own key); each `appended` after the graph's own
+  evidence and `replaced` in its place; each `stamped` (the controller's `origin`) and
+  `session-only` (no origin, the session list tells the key: the state before origins).
+  A `session-only` recheck cannot be told from the graph's own job and is not asserted.
+  A fixture may `reshape` the supervisor's records (a decision record without its
+  coverage, a failing check).
+- **Rule.** `checkSupervisorEvidence` reads the fixture and each variant with the same
+  reader and holds the answer to the graph's own evidence alone: appended, it may differ
+  only by more work (never by handing the run over, stopping it or failing a validator
+  that passed), or by asking the graph's own agent job again; replaced, it must answer as
+  if the graph's own evidence were absent, so a validator that passes on the
+  supervisor's record alone, or a decide step that goes on without its own job's result,
+  is a violation. `checkCapturedReads` runs it over every view and validator input a
+  plugin's simulation captured. A reader that counts supervisor output on purpose
+  (issue-fix's later stages rely on the latest decision record of any work run) says so
+  with a reason in `exempt`; a graph that reads the origin alone and does what it did
+  before on a record with none sets `decideReadsSessions: false` for those variants.
+- **Where it runs.** Each shipped plugin has a test next to its others that captures its
+  simulation's states (pr-review, pr-intake-review, issue-fix, hub-janitor) or builds the
+  states of its readers (pr-maintain's Re-review, Merge and Describe, hello, release), and
+  the real `issue-fix-coverage-restate` fixture runs it in `apps/graphloom`. A plugin
+  bundle copied alone has no testkit, and these tests skip there.
+
 ## 12. Implementation plan
 
 1. **M1 — TypeScript SDK and isolated plugin host.** Establish public value/wire

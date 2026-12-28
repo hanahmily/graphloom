@@ -348,7 +348,7 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
       if (classify === undefined) choices.push(`no kind label: ${why}`);
       else if (known === undefined || files === undefined || feature.length + fix.length === 0) choices.push(`no kind label: ${why}, and the classifier has no labels to choose among or no files to read`);
       else {
-        const result = jobResults(evidence, CODING_AGENT.id, DESCRIBE_STAGE).filter((r) => !(r.failure !== undefined && stale(r.record))).at(-1);
+        const result = jobResults(evidence, CODING_AGENT.id, DESCRIBE_STAGE, true).filter((r) => !(r.failure !== undefined && stale(r.record))).at(-1);
         if (result === undefined) {
           const diff = diffText(diffFilesOf(filesRead), classify.maxPatchBytes);
           const harnessOptions = classify.model !== undefined || classify.effort !== undefined ? { ...(classify.model !== undefined ? { model: classify.model } : {}), ...(classify.effort !== undefined ? { effort: classify.effort } : {}) } : undefined;

@@ -1,6 +1,6 @@
 {
   "graphId": "hello",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "sdkProtocol": 1,
   "entryPoints": {
     "createGraph": "./dist/index.js",
@@ -15,18 +15,19 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "7076e6d92e20d061c01416c5ab8deedeb6ad58a41c26a76e71c7b9ba248e6c81",
+    "sourceTree": "70992c50ffac810a5ad17e6a1b6a52d9a6b64f854a9005f3baae420197d330f6",
     "packageLock": "502db28c17ac5822213e8ee63da8ee383c4a94c6877648c396905a3e7a3aac30",
     "files": {
-      "package.json": "0a2e4d133a1b9b7697c4dacf4fd1d1a813ce0f597cf1f13e37d3f92aff69a38d",
+      "package.json": "57de000b6edda8414dc12700c197add04a9cb37113c6071bfb5cb41cc685173b",
       "package-lock.json": "502db28c17ac5822213e8ee63da8ee383c4a94c6877648c396905a3e7a3aac30",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "src/constants.ts": "c11d5212794cfe7f714a75b7c50ed38ac6881c047fdcee8e41408a5e3874d8b0",
-      "src/graph.ts": "b6a8c29d72e8f39b48768f4dfecc73a51cf3dcae138dd1aad38e328c04905a05",
+      "src/graph.ts": "218505faa4e531bbf4c5f1ce7318fb27723e8107e0eae04c59ef93a417e16b80",
       "src/index.ts": "6456247fd0f17a2ecaedf56b58e99e049b2ace9daa52300b31de2edf31587f52",
       "src/rehearsal.ts": "388c503bb9f4ad51b62398467aaaa8e2115d47b87936f80f865ce2d4f3368ff8",
-      "src/validators.ts": "092ea807e8154511a038f991e9f13d56a9cb8ea74334e7aaf13d4f529af8c4af",
-      "test/hello.test.ts": "a50abe2aa88b656325128871bfffd355e49fd3972d3b49e8bd26618719a81220"
+      "src/validators.ts": "36b7796b9f6880e38b439cb42801f6a89d3915b097ba882508577a4e9c9c15e4",
+      "test/hello.test.ts": "a50abe2aa88b656325128871bfffd355e49fd3972d3b49e8bd26618719a81220",
+      "test/supervisor-evidence.test.ts": "4a96b03066cbfae3da497b3141390a59091cca0fd9d000f12ab4752adb43c9e0"
     }
   },
   "requirements": [

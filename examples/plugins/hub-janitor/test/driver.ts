@@ -31,6 +31,8 @@ export interface DriveOptions {
   executors?: RunView["executors"];
   budgets?: Partial<RunView["budgets"]>;
   maxSteps?: number;
+  /** Collects every view the graph decided on, for the supervisor-evidence harness. */
+  capture?: RunView[];
 }
 
 export function viewOf(over: Partial<RunView>): RunView {
@@ -61,6 +63,7 @@ export function drive(options: DriveOptions): Driven {
   let jobsLeft = options.budgets?.jobs ?? 64;
   for (let step = 0; step < (options.maxSteps ?? 80); step += 1) {
     const view = viewOf({ config: options.config, evidence, receipts, budgets: { agentInvocations: 2, jobs: jobsLeft, decisions: 512, corrections: 8, ...(options.budgets ?? {}) }, ...(options.executors !== undefined ? { executors: options.executors } : {}) });
+    options.capture?.push(structuredClone(view));
     const decision = advanceJanitor(view);
     decisions.push(decision);
     last = decision;

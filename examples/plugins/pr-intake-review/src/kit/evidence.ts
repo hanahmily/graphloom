@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import type { EvidenceRecord } from "@graphloom/sdk";
+import { evidenceOriginOf, type EvidenceRecord } from "@graphloom/sdk";
 import { CODING_AGENT } from "./constants.js";
 
 /** Who produced a piece of evidence; the controller attaches it to job evidence. */
@@ -95,10 +95,17 @@ export interface AgentRun {
   contract?: NonNullable<EvidenceRecord["contract"]>;
 }
 
-/** Coding-agent results of the contract `schema`, oldest first. */
+/**
+ * Coding-agent results of the contract `schema`, oldest first. A result the supervisor's recovery or an operator produced
+ * (the controller's `EvidenceRecord.origin`) is not one of the graph's jobs: a supervisor's work job can return the same
+ * contract as a graph job (a reporter's, a checker's, a judge's), and a reader that matched by shape took it for the
+ * graph's own. A record without an origin (a state from before origins) is kept, as it was read before.
+ */
 export function agentRuns(evidence: readonly EvidenceRecord[], schema: string): AgentRun[] {
   const runs: AgentRun[] = [];
   for (const record of evidence) {
+    const by = evidenceOriginOf(record);
+    if (by === "supervisor" || by === "operator") continue;
     const p = producer(record);
     if (p === undefined || record.resultSchema !== schema) continue;
     if (p.executorId !== undefined && p.executorId !== CODING_AGENT.id) continue;

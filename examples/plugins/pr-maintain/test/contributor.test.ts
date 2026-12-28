@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import { existsSync } from "node:fs";
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
 import { parseTitlePrefix } from "../src/titlekind.js";
@@ -8,6 +9,9 @@ import { approvalGate, approving, describing, holding, holdMarker, parseMaintain
 import type { PullSnapshot } from "../src/evidence.js";
 import { CLASSIFY_CONTRACT } from "../src/classify.js";
 import { fixProfile, profileSet } from "./fixture.js";
+
+// The supervisor-evidence harness is the repository's testkit; a bundle copied alone (a repair qualification's tree) has none beside it.
+const supervisorEvidence = existsSync(new URL("../../review-kit", import.meta.url)) ? await import("@graphloom/testkit/supervisor-evidence") : undefined;
 
 const HEAD = "a".repeat(40);
 const profile = parseMaintainProfile(profileSet({
@@ -541,4 +545,40 @@ describe("update.scope: all (docs/design-pr-maintain.md §13.4)", () => {
       expect(approvalGate([], after, all, "plain", inForce)).toEqual({ kind: "open" });
     });
   });
+});
+
+// Supervisor evidence on Describe's classifier (#539): recovery's jobs of the same shapes, after the graph's own and in its
+// place. The step ignores it, or asks its own classifier; it never takes it for the graph's.
+describe.skipIf(!supervisorEvidence)("supervisor evidence on Describe's classifier (#539)", () => {
+  const withClassifier = parseMaintainProfile(profileSet({
+    holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug", "documentation"] }, milestone: { default: "0.9.0" },
+    classify: { harness: "claude-code", model: "haiku", maxPatchBytes: 2_000 },
+  }));
+  const set = { closes: [], title: "Do not mutate the shared value", body: "It was mutated; copy it first.", milestone: { number: 9, title: "0.9.0" } };
+  const read = [
+    ...labels(...REPO_LABELS),
+    ...job("graphloom.github/list-pull-files", "describe", { items: [{ path: "widget.go", status: "modified", previousPath: null, additions: 2, deletions: 1, patch: "@@ -1 +1,2 @@\n-x\n+y" }], page: { complete: true } }),
+  ];
+  const outcomeOf = (s: ReturnType<typeof describing>) =>
+    supervisorEvidence!.decisionOutcome({
+      action: s.kind === "done" ? { type: "stop", stop: { reason: "described", blocker: s.reason, retryable: false } } : { type: "dispatch", job: { stageId: "describe", kind: s.kind === "classify" ? "agent" : "command", purpose: "diagnostic", instruction: s.kind, ...(s.kind === "classify" ? { jobId: "classifier" } : {}) } },
+      reason: s.kind,
+    } as never);
+  const fixtures: Array<[string, () => EvidenceRecord[]]> = [
+    ["the classifier next", () => read],
+    ["the classifier's pick in, the label write next", () => [...read, ...classified({ label: "bug", confidence: "high", reason: "it corrects a mutation" })]],
+    ["a failed classifier", () => [...read, ...classified(undefined, "completed", "the harness failed")]],
+  ];
+  for (const [name, make] of fixtures) {
+    it(`is not moved by it: ${name}`, () => {
+      const report = supervisorEvidence!.checkSupervisorEvidence({ evidence: make() }, {
+        read: (f) => outcomeOf(describing(f.evidence, pull(set), withClassifier)),
+        // The step reads the origin the controller stamps; a record without one (a state from before origins) is read as it was.
+        readsSessions: false,
+        exempt: (v) => (v.kind === "recheck" && v.mode === "replaced" ? "a supervisor's recheck of a graph read is the controller's own rerun of it" : undefined),
+      });
+      expect(report.checked).toBeGreaterThan(2);
+      expect(report.violations).toEqual([]);
+    });
+  }
 });

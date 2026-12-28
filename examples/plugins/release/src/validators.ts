@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
-import type { EvidenceRecord, ValidationInput, ValidationResult, Validator } from "@graphloom/sdk";
+import { evidenceOriginOf, type EvidenceRecord, type ValidationInput, type ValidationResult, type Validator } from "@graphloom/sdk";
 import { CHANGELOG_PATH, VERSION_PATH } from "./constants.js";
 
 export interface ReviewVerdictPayload {
@@ -118,10 +118,15 @@ export function latestChangedPaths(evidence: EvidenceRecord[]): string[] | undef
   return undefined;
 }
 
+/**
+ * The newest review verdict of the graph's own reviewer. A verdict the supervisor's recovery or an operator produced (the
+ * controller's `EvidenceRecord.origin`) is not the independent reviewer's: a supervisor's job can return the same verdict
+ * shape. A record without an origin (a state from before origins existed) is kept, as it was read before.
+ */
 export function latestReview(evidence: EvidenceRecord[]): ReviewVerdictPayload | undefined {
   for (let i = evidence.length - 1; i >= 0; i -= 1) {
     const e = evidence[i]!;
-    if (e.kind !== "review") continue;
+    if (e.kind !== "review" || ["supervisor", "operator"].includes(evidenceOriginOf(e))) continue;
     const payload = e.payload as { verdict?: unknown; summary?: unknown } | undefined;
     if (payload?.verdict !== "approved" && payload?.verdict !== "request_changes") return undefined;
     if (payload.summary !== undefined && typeof payload.summary !== "string") return undefined;

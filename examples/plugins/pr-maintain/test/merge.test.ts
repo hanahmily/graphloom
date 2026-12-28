@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import { existsSync } from "node:fs";
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
 import { committerApproves } from "../src/contributor.js";
 import { closingLines, COMMIT_MESSAGE_CONTRACT, coAuthorLines, composeCommit, merging, parseCommitText, parseMaintainProfile } from "../src/index.js";
 import type { PullSnapshot } from "../src/evidence.js";
 import { profileSet } from "./fixture.js";
+
+// The supervisor-evidence harness is the repository's testkit; a bundle copied alone (a repair qualification's tree) has none beside it.
+const supervisorEvidence = existsSync(new URL("../../review-kit", import.meta.url)) ? await import("@graphloom/testkit/supervisor-evidence") : undefined;
 
 const HEAD = "a".repeat(40);
 const config = (merge: Record<string, unknown>) => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, merge }));
@@ -222,4 +226,32 @@ describe("a pull request's description in an agent's prompt", () => {
     expect(classifyAssignment({ ...assignment, feature: ["feature"], fix: ["bug"], diff: "" })).toContain("more characters of 7000)\n(The GitHub read returned only part of the description");
     expect(summarizeAssignment({ ...assignment, commits: [], files: [] })).toContain("for this prompt: 1000 more characters of 7000)");
   });
+});
+
+// Supervisor evidence on Merge's reads (#539): recovery's jobs of the same shapes, after the graph's own and in its place.
+// The step ignores it, or asks its own summarizer; it never takes it for the graph's and never ends because of it.
+describe.skipIf(!supervisorEvidence)("supervisor evidence on Merge (#539)", () => {
+  const outcomeOf = (s: ReturnType<typeof merging>) =>
+    supervisorEvidence!.decisionOutcome({
+      action: s.kind === "done" ? { type: "stop", stop: { reason: s.outcome, blocker: s.reason, retryable: false } } : { type: "dispatch", job: { stageId: "merge", kind: s.kind === "summarize" ? "agent" : "command", purpose: "diagnostic", instruction: s.kind, ...(s.kind === "summarize" ? { jobId: "merge-summarizer" } : {}) } },
+      reason: s.kind,
+    } as never);
+  const message = { subject: "fix(widget): copy the shared value before projecting", body: "Query mutated the shared value.\nIt now builds a copy." };
+  const fixtures: Array<[string, () => EvidenceRecord[]]> = [
+    ["the summarizer next", () => [...ready, ...labelled, ...commits]],
+    ["the summarizer's message in, the merge next", () => [...ready, ...labelled, ...commits, ...summarized(message)]],
+    ["a failed summarizer", () => [...ready, ...labelled, ...commits, ...summarized(undefined, "completed", "the harness failed")]],
+  ];
+  for (const [name, make] of fixtures) {
+    it(`is not moved by it: ${name}`, () => {
+      const report = supervisorEvidence!.checkSupervisorEvidence({ evidence: make() }, {
+        read: (f) => outcomeOf(merging(f.evidence, pull(), on, undefined, true)),
+        // The step reads the origin the controller stamps; a record without one (a state from before origins) is read as it was.
+        readsSessions: false,
+        exempt: (v) => (v.kind === "recheck" && v.mode === "replaced" ? "a supervisor's recheck of a graph read is the controller's own rerun of it" : undefined),
+      });
+      expect(report.checked).toBeGreaterThan(2);
+      expect(report.violations).toEqual([]);
+    });
+  }
 });

@@ -101,6 +101,12 @@ describe("apply-matches-plan", () => {
     expect(result).toMatchObject({ status: "failed", reason: "the profile is report-only, but 1 write job(s) ran" });
   });
 
+  it("counts a write the supervisor ran: a host effect is one whoever ran it, so a report-only profile still fails on it", () => {
+    const write = { ...evidenceOf("housekeeping", "hub-archive", applying.writes[1]!), origin: { by: "supervisor" as const, dispatchKey: "check:graphloom.command/run" } };
+    const result = evaluate("apply-matches-plan", [...fullEvidence(reportOnly), write], REPORT_ONLY);
+    expect(result).toMatchObject({ status: "failed", reason: "the profile is report-only, but 1 write job(s) ran" });
+  });
+
   it("fails when an executor acted on an id outside the plan", () => {
     const evidence = evidenceWith(applying, (w) => void (w[1]!["acted"] = [...(w[1]!["acted"] as string[]), "s-extra"]));
     expect(evaluate("apply-matches-plan", evidence, APPLYING).reason).toContain("acted on s-extra, which is not in the plan");

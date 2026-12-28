@@ -7,7 +7,7 @@
  * none throws, and none reads a clock. The only "now" the graph has is the
  * `observedAt` of `hub-health`.
  */
-import type { EvidenceRecord } from "@graphloom/sdk";
+import { evidenceOriginOf, type EvidenceRecord } from "@graphloom/sdk";
 import { DAY_MS, EXECUTOR_PREFIX, HOUR_MS, LOOKUP_FACTOR, MAX_LOOKUP_BATCH, MAX_PREVIEW_BATCH, MAX_PURGE_PAGES, SAFE_RUN_ID, WRITE_OPERATIONS, type ReadOperation } from "./constants.js";
 import type { Profile } from "./profile.js";
 
@@ -37,10 +37,17 @@ export function maintenanceOf(record: EvidenceRecord): { stageId: string | undef
   return { stageId: isRecord(producer) ? text(producer["stageId"]) : undefined, payload: payload["hubMaintenance"] };
 }
 
-/** The payloads of `stageId`'s jobs, in the order they were recorded. */
-export function stagePayloads(evidence: readonly EvidenceRecord[], stageId: string): Payload[] {
+/**
+ * The payloads of `stageId`'s jobs, in the order they were recorded. Only the janitor's own jobs speak for its observations
+ * and records: a read or a record the supervisor or an operator ran (the controller's `EvidenceRecord.origin`) is not one of
+ * its ordered observations, and counting it makes the evidence not fit the node. A record without an origin (a state from
+ * before origins) is kept, as it was read before. A write is a host effect whoever ran it: `loadApplied` asks for every one
+ * (`recovery: true`), so an effect outside the plan is never hidden.
+ */
+export function stagePayloads(evidence: readonly EvidenceRecord[], stageId: string, options: { recovery?: boolean } = {}): Payload[] {
   const out: Payload[] = [];
   for (const record of evidence) {
+    if (options.recovery !== true && ["supervisor", "operator"].includes(evidenceOriginOf(record))) continue;
     const found = maintenanceOf(record);
     if (found !== undefined && found.stageId === stageId) out.push(found.payload);
   }

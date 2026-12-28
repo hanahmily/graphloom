@@ -7,7 +7,7 @@
 
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { exampleBundle, loadReplayFixture, replayDecision, replayView } from "@graphloom/testkit";
+import { checkSupervisorEvidence, decisionOutcome, exampleBundle, fixtureOfView, loadBundlePlugin, loadReplayFixture, replayDecision, replayView, viewWith } from "@graphloom/testkit";
 import { repoRoot } from "./cli-env.js";
 
 const FIXTURES = path.join(repoRoot, "packages/testkit/fixtures/replay");
@@ -37,5 +37,25 @@ describe("replay: issue-fix, the acceptance-coverage check reads a supervisor's 
     expect(assignment).toContain("A1 ");
     // It spends no correction, and marks the candidate so the restatement is asked once.
     expect(JSON.parse(decision.privateState ?? "{}")).toMatchObject({ corrections: 2, coverageRestated: expect.any(String) });
+  });
+
+  it("is not moved by what recovery produces on top of it (#539): the real state read again with supervisor evidence added and substituted", async () => {
+    const plugin = await loadBundlePlugin(exampleBundle("issue-fix"));
+    const view = replayView(loadReplayFixture(fixture));
+    // The run is from before evidence origins: the controller's session list tells the supervisor's jobs (`work:<executor>`) from the graph's.
+    const sessions = view.agentSessions ?? [];
+    const own = (r: { payload?: unknown }) => {
+      const producer = (r.payload as { producer?: { operationId?: string; kind?: string } } | undefined)?.producer;
+      const session = sessions.find((s) => s.operationId === producer?.operationId);
+      return producer !== undefined && !(session?.dispatchKey ?? "").startsWith("work:");
+    };
+    const report = checkSupervisorEvidence(fixtureOfView(view), {
+      read: (f) => decisionOutcome(plugin.advance(viewWith(view, f)) as never),
+      options: { isGraphJob: own },
+      // A supervisor's recheck of a graph check is the controller's own rerun of it: its output stands in the graph's.
+      exempt: (v) => (v.kind === "recheck" && v.mode === "replaced" ? "a supervisor's recheck of a graph check is the controller's own rerun of it" : undefined),
+    });
+    expect(report.checked).toBeGreaterThan(5);
+    expect(report.violations).toEqual([]);
   });
 });
