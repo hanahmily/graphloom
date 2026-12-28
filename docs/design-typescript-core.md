@@ -2067,6 +2067,61 @@ when `pr-review-coverage-docker` runs, the warmed coverage caches
 and fails unless each passed; it is the one status check branch protection
 requires.
 
+### 11.2 Replay tests from real run states
+
+Some bugs show only on a long live run: corrections spent, then a supervisor's repair,
+then validation again; a stale verdict; a head another loop moved. A fixture built by
+hand approximates that state. A replay test uses the run's own: the stopped run's
+state, cut at the moment of a decision, neutralized, and given to the plugin's
+`advance` through the controller's own view builder. Every fix for a bug found on a
+live run adds its replay fixture.
+
+- **Fixture.** `packages/testkit/fixtures/replay/<name>/fixture.json`: the run's
+  `DurableRunState` (evidence inline, hydrated from the run's blob store; the
+  supervisor's episodes, case file and other bookkeeping no view reads dropped, listed
+  in `source.dropped`) with `source` (graph, plugin version, cut ref, the keys redacted).
+  Fixtures are test data, never shipped; `packages/testkit` is unpublished.
+- **Runner.** `replayDecision(fixture, { bundlePath } | { plugin })` in
+  `@graphloom/testkit` builds the view with the controller's `toRunView` (plus the
+  executors the run pinned and the pinned config, as the plugin host attaches it),
+  calls the plugin's `advance` through the in-process host and returns
+  `{ decision, view }`; it dispatches nothing and writes nothing. `bundlePath` is a
+  built plugin directory (its manifest's `createGraph`), so the same fixture runs
+  against another version's checkout. `replayView(fixture)` gives the view alone.
+  Because the view comes from the controller, a fixture follows view-shape changes.
+- **Export.** `node packages/testkit/dist/replay/cli.js export <run-state-dir> --name <name>
+  --at <evidence-ref> [--episode <id[:turn]>] [--replace from=to ...] [--redact-key k]
+  [--keep-key k] [--drop field]` (after `npm run build -w @graphloom/testkit`; also
+  `npm run replay:export -w @graphloom/testkit -- <run-state-dir> ...`). It only reads the run directory.
+  `--at` cuts the evidence at that ref, inclusive: later evidence, receipts that cite it,
+  later visits, sessions and check jobs go, and the generation is the ref's. The durable
+  state keeps only the run's latest counters, so `--episode` takes budgets, generation,
+  plugin version, receipts, private state and escalation from the view the supervisor
+  episode recorded when that decision started it (`ep-...` is its first turn).
+- **Neutralizing.** Values under `body`, `bodyText`, `title`, `request`, `comment`,
+  `commentBody` and any `--redact-key` become `[redacted: <key>]`; `--keep-key` leaves
+  a default key readable when the graph's decision parses it (issue-fix parses the issue
+  number out of `request`). `--replace` swaps literal names (repository, login, issue
+  number, as text and as a number), longest first; emails, tokens, `/home/<name>`,
+  `/Users/<name>` and `/mnt/<drive>/<dir>` are always rewritten; the run id and
+  submission id are renamed. The pinned config's digest is recomputed. Structure
+  (keys, arrays, numbers, digests, evidence refs) is kept.
+- **Privacy test.** `packages/testkit/src/replay/privacy.test.ts` scans every committed
+  fixture for emails, tokens, real home or drive paths and the strings in
+  `fixtures/replay/denylist.json` (the replaced values; public ones only, and a private
+  run's go in a file named by `GRAPHLOOM_REPLAY_DENYLIST`, outside the repository), and
+  checks that the neutralizer would change nothing in the fixture.
+
+To add a fixture for a live bug: find the evidence ref of the decision (`graphloom
+inspect`, the stop's cited evidence), copy nothing by hand, export with `--at` (and
+`--episode` when the stop started one), add the replaced names to `denylist.json`, write
+the test next to the plugin's other CLI tests (see
+`apps/graphloom/test/replay-issue-fix.test.ts`) asserting the decision the fixed plugin
+makes, and check the old version decides wrongly: extract its source with `git archive
+<commit> examples/plugins/<graph>`, build it outside the repository's tree and point
+`bundlePath` at it. Do not commit a second plugin copy. Check the fixture's size
+(`report.bytes`) before committing: keep it to what the decision reads.
+
 ## 12. Implementation plan
 
 1. **M1 — TypeScript SDK and isolated plugin host.** Establish public value/wire

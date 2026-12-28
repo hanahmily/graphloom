@@ -1,0 +1,17 @@
+{
+  "comment": "Private-looking text the committed fixtures must not contain: values the export replaced. Only public values belong here (a public issue's title and body, a public repository, the operator's login); the privacy test also reads a file named by GRAPHLOOM_REPLAY_DENYLIST (one JSON array of strings), for a fixture of a private run.",
+  "strings": [
+    "Stream ordered trace ID candidates from the secondary index",
+    "before opening payload cursors",
+    "The span pipeline needs to consume candidate IDs independently of payload loading",
+    "Extract a pull-based candidate iterator",
+    "apache/skywalking",
+    "14472",
+    "hanahmily",
+    "/home/gao",
+    "/mnt/d/",
+    "hub-a48bc99c",
+    "banyandb-wt-14282",
+    "s-7b253d73"
+  ]
+}
