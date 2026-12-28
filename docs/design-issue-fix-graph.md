@@ -771,7 +771,9 @@ record it did not owe, until the stalled trigger stopped the run.
   own last record gave, one coverage entry per acceptance item naming files and
   tests that exist in the change, and no file changed unless an item is really
   not done. Nothing the implementer did failed, so it spends no correction.
-- Once per candidate: the private state keeps the digest it asked on. The
+- Once per candidate: the private state keeps the digest it asked on, set by
+  the job's own dispatch (a write of its assignment's files before it does not
+  set it). The
   restated record is the implementer's, so a gap in it is a correction, or with
   none left the supervisor, as before; so is a later supervisor record on the
   same candidate.

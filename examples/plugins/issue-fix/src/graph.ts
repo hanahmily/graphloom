@@ -891,7 +891,7 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
   }
   // Every implementer job starts from the file as the graph last accepted it.
   const restore = issuesRestore(view, ledgerOf(view, profile), FIX_STAGE, state);
-  const implementer = (job: AgentJob, summary: string, next: FixPrivateState): GraphDecision => restore ?? dispatchAgent(view, job, summary, next);
+  const implementer = (job: AgentJob, summary: string, next: FixPrivateState, writing?: FixPrivateState): GraphDecision => restore ?? dispatchAgent(view, job, summary, next, writing);
   // Behavioral findings Review sent back are fixed test-first: their failing tests come before the implementer changes code.
   if (stalePreReentry) {
     const first = testFirstStep(ctx, view, state, restore);
@@ -1106,7 +1106,7 @@ function acceptanceStep(
   recordRun: AgentRun | undefined,
   current: EvidenceRecord[],
   digest: string,
-  implementer: (job: AgentJob, summary: string, next: FixPrivateState) => GraphDecision,
+  implementer: (job: AgentJob, summary: string, next: FixPrivateState, writing?: FixPrivateState) => GraphDecision,
 ): GraphDecision | undefined {
   const items = acceptanceItems(plan);
   if (items.length === 0 || record === undefined) return undefined;
@@ -1132,6 +1132,8 @@ function acceptanceStep(
       implementJob(ctx, view, issue, record, [restateCoverageAsk(record, problems, coverageEntries(ownRecord))]),
       "ask the implementer to restate its decision record with the acceptance coverage for the current change: the record on hand came from recovery work, not from the implementer",
       { ...state, coverageRestated: digest },
+      // The assignment's files are written first when it does not fit inline: the mark waits for the job itself.
+      state,
     );
   }
   const feedback = [coverageFeedback(problems)];
@@ -3359,7 +3361,8 @@ type AssignmentSections = Array<[string, number]>;
  * is fitted to the executor's bound first (fit-assignment.ts): one still over it is fitted whole, and the files a fitted
  * assignment names are written before the job.
  */
-function dispatchAgent(view: RunView, given: JobSpec | AgentJob, summary: string, state: FixPrivateState): GraphDecision {
+/** `writing`: the state a write of the assignment's files keeps, when it differs from the job's (a mark the job itself sets). */
+function dispatchAgent(view: RunView, given: JobSpec | AgentJob, summary: string, state: FixPrivateState, writing?: FixPrivateState): GraphDecision {
   if (view.budgets.agentInvocations <= 0) {
     return stop({ reason: "budgets exhausted", blocker: "no agent invocations left", retryable: false }, `cannot ${summary}`);
   }
@@ -3391,7 +3394,7 @@ function dispatchAgent(view: RunView, given: JobSpec | AgentJob, summary: string
       `stop: the input to ${summary} does not fit an executor input`,
     );
   }
-  const written = spillsWrite(view, job.stageId, spills, summary, state);
+  const written = spillsWrite(view, job.stageId, spills, summary, writing ?? state);
   if (written !== undefined) return written;
   return withPrivate(dispatch(job, summary), state);
 }

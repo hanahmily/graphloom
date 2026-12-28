@@ -5457,6 +5457,22 @@ describe("acceptance coverage on a record recovery work gave (0.41.1, live run h
     expect(jobs.indexOf(passesOf(jobs)[0]!)).toBeGreaterThan(jobs.indexOf(restate));
   });
 
+  it("still asks when the restatement's assignment is written to files first: the mark waits for the job itself", () => {
+    // A supervisor record too long for the assignment: the record is spilled to a file the graph writes before the job.
+    const long: DecisionRecord = { ...PLAN, summary: `The supervisor's report. ${"s".repeat(80_000)}` };
+    const { decision, decisions, jobs } = live({ supervisorRecords: [{ afterWork: 3, outputs: [bare, PLAN, long], contract: true }] });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const restate = works(jobs)[3]!;
+    expect(assignment(restate)).toContain("Recovery work (a supervisor's job, not yours)");
+    const at = decisions.findIndex((d) => d.action.type === "dispatch" && d.action.job === restate);
+    // The files were written by the decision before, which did not yet mark the candidate.
+    const write = decisions[at - 1]!;
+    expect(write.action.type === "dispatch" && write.action.job.instruction).toBe("Write the files an agent's assignment points to");
+    expect(JSON.parse(write.privateState!)).not.toHaveProperty("coverageRestated");
+    expect(decisions[at]!.reason).toContain(RESTATE);
+    expect(corrections(decisions[at]!)).toBe(2);
+  });
+
   it("asks the same for free-form supervisor records, with or without their sessions listed", () => {
     for (const shape of [{ contract: false }, { contract: false, unlisted: true }]) {
       const { decision, decisions, jobs } = live({ supervisorRecords: [{ afterWork: 3, outputs: SUPERVISOR, ...shape }] });
