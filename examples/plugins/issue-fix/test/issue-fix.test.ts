@@ -5666,9 +5666,10 @@ describe("a correction whose assignment is written to files first (0.41.2)", () 
 });
 
 // The rule of design-typescript-core.md, "Writing plugins: counting per-run limits", for every path of Fix that counts a
-// correction: through a spill (the assignment is written to files first), a resume between the write and the job, and a
+// correction the simulation reaches (a failing check, a revert patch, the acceptance coverage; the pinned regression test's
+// correction, in arbitrate.test.ts's simulation, is covered by the static check below alone): through a spill (the assignment is written to files first), a resume between the write and the job, and a
 // crash between them. The simulation fails any decision that raises the counter without dispatching the agent job it counts.
-describe("every path that counts a correction counts it once (0.41.2, #542)", () => {
+describe("the paths that count a correction through the implementer, in this simulation, count it once (0.41.2, #542)", () => {
   const failing = { build: { exitCode: 1, stderr: "undefined: x" } };
   const LONG: DecisionRecord = { ...PLAN, summary: `The implementer's report. ${"s".repeat(80_000)}` };
   const build = { exitCode: 2, report: events({ ImportPath: "p [p.test]", Action: "build-fail" }) };

@@ -310,13 +310,14 @@ describe("release graph routing", () => {
   it("counts a correction once when the run is resumed, or restarts, after its dispatch", () => {
     const corrections = (d: GraphDecision) => (JSON.parse(d.privateState!) as { corrections: number }).corrections;
     const bad = [file(VERSION_PATH, "v1.2.0\n"), workspace([VERSION_PATH])];
-    for (const generation of [1, 2]) {
+    // A crash restarts the run as a resume without a stop reason; an operator's resume names one. Both are a new generation.
+    for (const resume of [{ generation: 2, at: "2026-12-28T00:00:00Z", pluginUpdated: false }, { generation: 2, at: "2026-12-28T00:00:00Z", pluginUpdated: false, previousStopReason: "controller died" }]) {
       let s = step(step(view()).next());
       s = step(s.next({ evidence: bad }));
       expect(s.decision.action).toMatchObject({ type: "dispatch", job: { purpose: "work" } });
       expect(corrections(s.decision)).toBe(1);
-      // The job is lost with the controller (or the operator resumes): the graph is asked again from the committed state.
-      const asked = step(s.next({ evidence: bad, generation: generation + 1 }));
+      // The job is lost: the graph is asked again from the committed state, and observes before it redoes anything.
+      const asked = step(s.next({ evidence: bad, generation: 2, resume }));
       expect(asked.decision.action.type).toBe("observe");
       expect(corrections(asked.decision)).toBe(1);
     }
