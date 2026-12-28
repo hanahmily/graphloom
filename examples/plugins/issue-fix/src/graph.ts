@@ -79,7 +79,7 @@ import { acceptanceItems, coverageEntries, coverageFeedback, coverageFiles, cove
 import { contextCommandId, contextDocumentPaths, contextDocuments, CONTEXT_CHECK_SCRIPT, contextInline, contextPath, describeContext, MAX_CONTEXT_BYTES, readContext, type ContextDocument } from "./context.js";
 import { formatJob } from "./format.js";
 import { pinDecisionAfter } from "./pin-conflict.js";
-import { operatorAnswers, quotesAnswer, type OperatorAnswer } from "./answers.js";
+import { operatorAnswers, quotesAnswer, standingAnswers, type OperatorAnswer } from "./answers.js";
 import { cutBlocker, cutQuestionText, requirementCuts, TEXT_CUT_QUESTION, unansweredCuts, type RequirementCut } from "./cuts.js";
 import { PROOF_RULES_CONTRACT, PROOF_RULES_SCHEMA, proofRulesInstruction, proofRulesJob } from "./proof-rules.js";
 import { DECISION_RECORD_SCHEMA, parseDecisionRecord, writeScopeFor, type CoverageEntry, type DecisionRecord } from "./decision-record.js";
@@ -215,8 +215,12 @@ import {
   acceptanceFeedback,
   acceptanceInstruction,
   acceptanceTag,
+  BODY_CORRECTION_TAG,
+  bodyCorrectionFeedback,
   bodyProblems,
   checkFeedback,
+  MAX_BODY_CORRECTIONS,
+  onlyBodyMisses,
   checkProblems,
   closingLine,
   DELIVERY_CHECK,
@@ -2317,6 +2321,21 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
     const judged = last !== undefined && last.status === "completed" ? parseAcceptance(last.output) : undefined;
     if (judged !== undefined && "items" in judged) {
       const missing = unmet(judged.items);
+      // The change is whole and only the body's words fall short: the implementer rewrites its record, with no code change.
+      // It is no reentry and no correction (neither cap, nor the corrections budget, is spent): a body-only miss is never
+      // the reason a run escalates; its own bound is MAX_BODY_CORRECTIONS.
+      const bodyRuns = agentRuns(view.evidence, FIX_STAGE, "work").filter((r) => r.producer.tag === BODY_CORRECTION_TAG).length;
+      if (onlyBodyMisses(missing) && bodyRuns < MAX_BODY_CORRECTIONS && record !== undefined) {
+        const restore = issuesRestore(view, ledgerOf(view, profile), REVIEW_STAGE, state);
+        if (restore !== undefined) return restore;
+        const given = implementJob(ctx, view, issue, record, bodyCorrectionFeedback(missing));
+        return dispatchAgent(
+          view,
+          { ...given, job: { ...given.job, tag: BODY_CORRECTION_TAG } },
+          `send the pull request body back to the implementer: the reader found ${missing.length} item(s) the body does not state (body-only correction ${bodyRuns + 1} of ${MAX_BODY_CORRECTIONS}; no code change, no correction spent)`,
+          state,
+        );
+      }
       if (missing.length > 0) {
         return deliveryReentry(
           ctx, view, state,
@@ -2348,7 +2367,18 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
         tag,
         resultSchema: ACCEPTANCE_CONTRACT,
         executor: CODING_AGENT,
-        input: { assignment: acceptanceInstruction({ ref: issueRef(profile, issue), snapshot: text.text, branch, commit, base }), harness: profile.roles.verifier },
+        input: {
+          assignment: acceptanceInstruction({
+            ref: issueRef(profile, issue),
+            snapshot: text.text,
+            branch,
+            commit,
+            base,
+            answers: standingAnswers(view),
+            ...(delivered.command.report !== undefined ? { body: { text: delivered.command.report.text, truncated: delivered.command.report.truncated === true } } : {}),
+          }),
+          harness: profile.roles.verifier,
+        },
         ...agentClock(profile),
       };
       return dispatchAgent(view, job, runs.length > 0 ? `retry the independent acceptance read of ${branch}` : `have an independent reader judge ${branch} against the issue's own words (read-only)`, state);

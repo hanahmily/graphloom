@@ -287,6 +287,9 @@ export function implementInstruction(
     args.record ?? JSON.stringify(plan, null, 2),
     ...contextSection(args.context),
     ...answersSection(args.answers ?? []),
+    ...((args.answers ?? []).length > 0
+      ? ["The pull request body is built from your record (`change` is its Summary, then your decisions, open questions and follow-ups): when an answer asks the pull request to say something, word it in the record so the body states it."]
+      : []),
     "",
     `- Write the regression test ${plan.test?.name ?? "(name it)"} in ${plan.test?.package ?? "(the affected package)"} first. Its expected value must come from ${plan.test?.expectedValueSource ?? "the issue"}, not from the new code's output.`,
     `- Change the production caller (${plan.productionCaller ?? "name it"}) so the test passes. ${profile.implementation.conventions}`,

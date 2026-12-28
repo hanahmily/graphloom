@@ -21,6 +21,7 @@ import type { CommandRun } from "./evidence.js";
 import { succeeded } from "./evidence.js";
 import { issueRef, type Profile } from "./profile.js";
 import { ISSUES_DIR } from "./issues.js";
+import type { StandingAnswer } from "./answers.js";
 
 /** The check's command id, in the evidence. */
 export const DELIVERY_CHECK = "delivery-check";
@@ -34,6 +35,10 @@ export const MAX_ACCEPTANCE_ATTEMPTS = 2;
 const MAX_PATH_ARG_CHARS = 4_000;
 /** The executor allows 64 arguments; the script, its name and three fixed arguments take seven. */
 const MAX_PATH_ARGS = 57;
+/** The tag of the implementer job that rewrites only the pull request body's record (a body-only correction). */
+export const BODY_CORRECTION_TAG = "body-correction";
+/** Body-only corrections one run may spend, apart from the review reentry cap and the corrections budget. */
+export const MAX_BODY_CORRECTIONS = 2;
 /** Most unmet items one correction carries. */
 const MAX_FEEDBACK_ITEMS = 20;
 
@@ -155,6 +160,10 @@ export function taggedCommit(tag: string | undefined): string | undefined {
 export const ACCEPTANCE_VERDICTS = ["met", "not-met", "out-of-scope"] as const;
 export type AcceptanceVerdict = (typeof ACCEPTANCE_VERDICTS)[number];
 
+/** What a not-met item is about: the delivered change, or only the words of the pull request body (the default is the change). */
+export const ACCEPTANCE_ABOUT = ["change", "body"] as const;
+export type AcceptanceAbout = (typeof ACCEPTANCE_ABOUT)[number];
+
 export const ACCEPTANCE_SCHEMA = JSON.stringify({
   type: "object",
   additionalProperties: false,
@@ -170,6 +179,7 @@ export const ACCEPTANCE_SCHEMA = JSON.stringify({
           requirement: { type: "string" },
           verdict: { type: "string", enum: [...ACCEPTANCE_VERDICTS] },
           evidence: { type: "string" },
+          about: { type: "string", enum: [...ACCEPTANCE_ABOUT] },
         },
       },
     },
@@ -180,6 +190,8 @@ export interface AcceptanceItem {
   requirement: string;
   verdict: AcceptanceVerdict;
   evidence: string;
+  /** `body` when only the pull request body's words fall short, curable by rewording it with no file touched; otherwise `change`. */
+  about: AcceptanceAbout;
 }
 
 /** The reader's judgement, or why it is unusable (no item, an unknown verdict, a verdict without its evidence). */
@@ -194,13 +206,31 @@ export function parseAcceptance(output: unknown): { items: AcceptanceItem[] } | 
     const verdict = item?.["verdict"];
     if (requirement === "" || !ACCEPTANCE_VERDICTS.includes(verdict as AcceptanceVerdict)) return { problem: `acceptance item ${i + 1} has no requirement or no valid verdict` };
     if (evidence === "") return { problem: `acceptance item ${i + 1} (${requirement.slice(0, 80)}) gives no evidence for its verdict` };
-    parsed.push({ requirement, verdict: verdict as AcceptanceVerdict, evidence });
+    const about = item?.["about"] === "body" ? "body" : "change";
+    parsed.push({ requirement, verdict: verdict as AcceptanceVerdict, evidence, about });
   }
   return { items: parsed };
 }
 
 /** The items the delivered change does not meet. */
 export const unmet = (items: readonly AcceptanceItem[]): AcceptanceItem[] => items.filter((i) => i.verdict === "not-met");
+
+/**
+ * Whether the delivered change itself is whole and only the body's words fall short: every not-met item is about the body.
+ * Such a miss goes back as a body-only correction, which spends no reentry and no correction.
+ */
+export const onlyBodyMisses = (missing: readonly AcceptanceItem[]): boolean => missing.length > 0 && missing.every((i) => i.about === "body");
+
+/** The assignment of a body-only correction: rewrite the record the body is built from, change no file. */
+export function bodyCorrectionFeedback(items: readonly AcceptanceItem[]): string[] {
+  const shown = items.slice(0, MAX_FEEDBACK_ITEMS);
+  return [
+    "The run delivered your change, and an independent reader found the pull request body short of what the issue or the operator's answers require. The change itself is accepted: do not change any file, run nothing, and do not widen the change.",
+    "The body is built from your decision record: its Summary is `change`, then your decisions (point, chosen, basis), your open questions and your follow-ups. Return the decision-record-v2 result again with those fields worded so the body states each item below; keep everything else in the record as it is.",
+    ...shown.map((i) => `- ${i.requirement}\n  Missing from the body: ${i.evidence}`),
+    ...(items.length > shown.length ? [`- ${items.length - shown.length} more item(s); the first ${shown.length} are listed.`] : []),
+  ];
+}
 
 /** The correction Fix gets for a failed check: the reasons, and what to do. */
 export function checkFeedback(problems: readonly string[]): string[] {
@@ -221,21 +251,56 @@ export function acceptanceFeedback(items: readonly AcceptanceItem[]): string[] {
 }
 
 /** The acceptance reader's assignment: the issue as fetched, and where the delivered change is. */
-export function acceptanceInstruction(args: { ref: string; snapshot: string; branch: string; commit: string; base: string }): string {
+export function acceptanceInstruction(args: {
+  ref: string;
+  snapshot: string;
+  branch: string;
+  commit: string;
+  base: string;
+  /** The operator's answers to the run's questions, standing instructions for the delivery. */
+  answers?: readonly StandingAnswer[];
+  /** The pull request body the run wrote (the deliver command's report), and whether only its tail is on record. */
+  body?: { text: string; truncated: boolean };
+}): string {
+  const answers = args.answers ?? [];
   return [
     `You are an independent acceptance reader for ${args.ref}. You did not write the change, and you change nothing: read only.`,
-    "Judge the delivered change against the issue's own words. This is a scope check against what the issue asks for, not a code review: a separate review judged correctness, style and design, so do not raise those.",
+    answers.length > 0 || args.body !== undefined
+      ? "Judge the delivered change and its pull request body against the issue's own words and the operator's answers. This is a scope check against what the issue and the answers ask for, not a code review: a separate review judged correctness, style and design, so do not raise those."
+      : "Judge the delivered change against the issue's own words. This is a scope check against what the issue asks for, not a code review: a separate review judged correctness, style and design, so do not raise those.",
     "",
     "The issue exactly as the run fetched it, with its comments (a later comment takes precedence over an earlier text):",
     "",
     args.snapshot,
     "",
+    ...(answers.length > 0
+      ? [
+          "The operator's standing instructions. The operator answered these questions the run asked; each answer is binding for this run and is judged like the issue's own words (a later answer over an earlier text):",
+          ...answers.flatMap((a, i) => [`${i + 1}. Question (${a.questionId}): ${a.question.trim()}`, `   Answer (${a.operator}): ${a.answer.trim()}`]),
+          "",
+        ]
+      : []),
+    ...(args.body !== undefined
+      ? [
+          `The pull request body the run wrote for this commit${args.body.truncated ? " (only its end is on record; the rest is the standard sections)" : ""}:`,
+          "```",
+          args.body.text.replace(/\n$/, ""),
+          "```",
+          "",
+        ]
+      : []),
     `The delivered change is the commit ${args.commit} on the local branch ${args.branch} of this repository, on the integrated base ${args.base}. Read it with \`git diff ${args.base} ${args.commit}\` and \`git show --stat ${args.commit}\`; read a file as delivered with \`git show ${args.commit}:<path>\`.`,
     "",
     "Your result is `items`: one entry for each acceptance criterion, checkbox, expected result and required scope item the issue and its comments state, each with:",
     "- `requirement`: the item as the issue words it, quoted;",
     "- `verdict`: met when the delivered change does it; not-met when the change does not, or does it only in part; out-of-scope only when the issue itself (a quoted sentence of the issue or a comment) places the item outside this change;",
     "- `evidence`: for met, the file and line of the change that does it, or the test that shows it; for not-met, what is missing and the file and line where it should be; for out-of-scope, the issue's own sentence that excludes it.",
+    ...(answers.length > 0 || args.body !== undefined
+      ? [
+          "- `about` (optional, only for a not-met item): `body` when the change is right and only the pull request body's words fall short, so rewording the body alone would meet the item (for example an answer that asks the body to state something); omit it, or `change`, when a file must change.",
+          "An operator's answer that asks for something in the pull request body, or in the change, is an item like any other: quote the part of the answer as the requirement.",
+        ]
+      : []),
     "Do not invent requirements the issue does not state, and do not count a nice-to-have the issue merely mentions. Judge every item; when the issue states none, judge the one thing it asks for.",
   ].join("\n");
 }

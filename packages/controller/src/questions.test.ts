@@ -27,7 +27,7 @@ import {
 } from "@graphloom/sdk";
 import { createScriptedRunner, type JobContext } from "@graphloom/runner";
 import { createScriptedSupervisor, type SupervisorInput, type SupervisorProposal } from "@graphloom/supervisor";
-import { createController, loadRunState } from "./index.js";
+import { createController, loadRunState, toRunView } from "./index.js";
 import { observeContinuation } from "./managed.js";
 import { answerRefusal, repeatedAfterAnswer, sameBlockerText, IMPLICIT_QUESTION_ID, MAX_STOP_BLOCKER_CHARS, openQuestion, OPERATOR_ANSWER_TRIGGER, questionRefusal, routeQuestionDecline, type OperatorAnswerPayload } from "./questions.js";
 import { classifyStop, FINAL_STOP_HELD_REMEDY } from "./stop-class.js";
@@ -130,6 +130,10 @@ async function stoppedOnQuestion(runId: string, question: typeof asks = asks) {
   return { controller, report, firstJobs: first.jobs };
 }
 
+function first0Views(state: DurableRunState) {
+  return toRunView(state).operatorAnswers;
+}
+
 describe("a supervisor stop that asks the operator a question (§19)", () => {
   it("waits for the answer: not final in the ordinary sense, shown with the question and both commands", async () => {
     const { controller, report } = await stoppedOnQuestion("asks");
@@ -208,6 +212,11 @@ describe("a supervisor stop that asks the operator a question (§19)", () => {
     });
     expect(done.status, `${done.stopReason}: ${done.blocker}`).toBe("succeeded");
     expect(second.jobs.map((j) => j.stageId)).toEqual(["review"]);
+    // The graph reads the operator's answer from its view, as generic data; it held none before the answer.
+    expect(first0Views(before)).toBeUndefined();
+    expect(resumedGraph.views.at(-1)?.operatorAnswers).toEqual([
+      { questionId: "grain", question: QUESTION.text, answer: "Per row: batches are an implementation detail.", at: expect.any(String), operator: "maintainer" },
+    ]);
     // One intervention, the answer; both supervisor turns and both agent jobs are in the cost ledger.
     expect((await loadRunState(report.stateDir)).runCost).toMatchObject({ interventions: { count: 1, byKind: { answer: 1 } }, jobs: { count: 2 }, supervisor: { count: 2 } });
 

@@ -743,6 +743,9 @@ describe("buildRecoveryPrompt: the graph topology (docs/design-graph-topology.md
     });
     expect(prompt).toContain("This episode's trigger is operator_answer");
     expect(prompt).toContain("Do not ask the same question again");
+    // An answer asking for something the graph checks or produces goes back to the graph, never to a stop.
+    expect(prompt).toContain("an answer asking for something the graph checks or produces");
+    expect(prompt).toContain("never stop for such an answer");
     expect(prompt).toContain("- operator answer to question grain (asked in ep-1) (generation 4; ev-9): Q: Per row or per batch? A: Per row.");
     // The tool protocol carries the question's guidance in the stop tool; the reply protocol says it in the prompt.
     expect(prompt).not.toContain('stop with "question"');

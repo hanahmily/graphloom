@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { acceptanceFeedback, bodyProblems, closingLine, deliveredCommit, deliveryCheckCommands, deliveryOptions, expectedClosing, parseAcceptance, unmet } from "../src/delivery-acceptance.js";
+import { acceptanceFeedback, acceptanceInstruction, bodyCorrectionFeedback, bodyProblems, closingLine, deliveredCommit, deliveryCheckCommands, deliveryOptions, expectedClosing, onlyBodyMisses, parseAcceptance, unmet } from "../src/delivery-acceptance.js";
 import type { CommandRun } from "../src/evidence.js";
 import { shippedProfile } from "../src/index.js";
 import { parseProfile } from "../src/profile.js";
@@ -205,6 +205,27 @@ describe("delivery acceptance, pure parts", () => {
     for (const bad of [null, {}, { items: [] }, { items: [{ requirement: "a", verdict: "maybe", evidence: "x" }] }, { items: [{ requirement: "a", verdict: "met", evidence: "" }] }, { items: [{ verdict: "met", evidence: "x" }] }]) {
       expect(parseAcceptance(bad), JSON.stringify(bad)).toHaveProperty("problem");
     }
+  });
+
+  it("reads what a not-met item is about: the body's words alone, or (by default) the change", () => {
+    const read = parseAcceptance({ items: [{ requirement: "a", verdict: "not-met", evidence: "x", about: "body" }, { requirement: "b", verdict: "not-met", evidence: "y" }] });
+    expect("items" in read && read.items.map((i) => i.about)).toEqual(["body", "change"]);
+    if (!("items" in read)) throw new Error("unreadable");
+    expect(onlyBodyMisses(unmet(read.items))).toBe(false);
+    expect(onlyBodyMisses(unmet(read.items).slice(0, 1))).toBe(true);
+    expect(onlyBodyMisses([])).toBe(false);
+    expect(bodyCorrectionFeedback(unmet(read.items).slice(0, 1)).join("\n")).toContain("do not change any file");
+  });
+
+  it("puts the operator's answers and the body in the reader's assignment only when there are any", () => {
+    const args = { ref: "o/r#7", snapshot: "the issue", branch: "fix/7", commit: "c0ffee", base: "b" };
+    const plain = acceptanceInstruction(args);
+    expect(plain).not.toContain("standing instructions");
+    expect(plain).not.toContain("pull request body the run wrote");
+    const full = acceptanceInstruction({ ...args, answers: [{ questionId: "q", question: "Which?", answer: "This one.", operator: "m" }], body: { text: "### Fix\nbody\n", truncated: false } });
+    expect(full).toContain("Answer (m): This one.");
+    expect(full).toContain("```\n### Fix\nbody\n```");
+    expect(full).toContain("`about`");
   });
 
   it("gives Fix the unmet items with their evidence, bounded", () => {

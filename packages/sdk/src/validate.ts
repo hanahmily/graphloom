@@ -854,6 +854,12 @@ export function assertRunView(value: unknown): RunView {
   requireString(obj, "activeVersion");
   if (obj["resumeCommand"] !== undefined) requireString(obj, "resumeCommand");
   if (obj["agentSessions"] !== undefined) assertAgentSessions(requireArray(obj, "agentSessions"));
+  if (obj["operatorAnswers"] !== undefined) {
+    for (const item of requireArray(obj, "operatorAnswers")) {
+      const a = asObject(item, "operatorAnswers[]");
+      for (const key of ["questionId", "question", "answer", "at", "operator"]) requireString(a, key);
+    }
+  }
   if (obj["repairAuthority"] !== undefined) assertRepairAuthority(obj["repairAuthority"]);
   if (obj["resume"] !== undefined) {
     const resume = asObject(obj["resume"], "resume");
