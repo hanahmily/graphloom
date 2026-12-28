@@ -29,7 +29,7 @@ import { createScriptedRunner, type JobContext } from "@graphloom/runner";
 import { createScriptedSupervisor, type SupervisorInput, type SupervisorProposal } from "@graphloom/supervisor";
 import { createController, loadRunState } from "./index.js";
 import { observeContinuation } from "./managed.js";
-import { answerRefusal, IMPLICIT_QUESTION_ID, MAX_STOP_BLOCKER_CHARS, openQuestion, OPERATOR_ANSWER_TRIGGER, questionRefusal, routeQuestionDecline, type OperatorAnswerPayload } from "./questions.js";
+import { answerRefusal, repeatedAfterAnswer, sameBlockerText, IMPLICIT_QUESTION_ID, MAX_STOP_BLOCKER_CHARS, openQuestion, OPERATOR_ANSWER_TRIGGER, questionRefusal, routeQuestionDecline, type OperatorAnswerPayload } from "./questions.js";
 import { classifyStop, FINAL_STOP_HELD_REMEDY } from "./stop-class.js";
 import { returnToGraphOnResume } from "./resume-recovery.js";
 import type { DurableRunState } from "./state.js";
@@ -264,6 +264,55 @@ describe("a supervisor stop that asks the operator a question (§19)", () => {
     expect((await loadRunState(report.stateDir)).pendingQuestion).toBeUndefined();
   }, 60_000);
 
+  it("flags a stop that repeats the blocker after the operator's answer as a loop, not a fresh question (§8.1)", async () => {
+    const { controller, report } = await stoppedOnQuestion("loops");
+    const again = await controller.resume({
+      runRef: report.stateDir,
+      plugin: graph([]).plugin,
+      validators,
+      runner: countingRunner().runner,
+      supervisor: createScriptedSupervisor({ decisions: [asks] }),
+      answer: { questionId: "grain", decision: "answer", text: "Per row.", operator: "maintainer" },
+    });
+    expect(again).toMatchObject({ status: "stopped", stopReason: "needs maintainer decision", stopRetryable: false });
+    expect(again.openQuestion).toBeUndefined();
+    expect(again.blocker).toMatch(/^Possible defect, a loop: this stop repeats the blocker the operator already answered \(question grain, answer ev-/);
+    expect(again.blocker).toContain("Question not asked again");
+    const state = await loadRunState(report.stateDir);
+    const answerRef = state.evidence.find((e) => (e.payload as { type?: string } | undefined)?.type === "operator-answer")!.ref;
+    expect(state.stopClass).toMatchObject({ by: "supervisor", retryable: false, loop: { questionId: "grain", answerRef } });
+    expect(state.stopClass!.question).toBeUndefined();
+    expect(observeContinuation(state)).toMatchObject({ kind: "operator", cause: "possible-defect" });
+    // Nothing is left to answer.
+    await expect(controller.resume({ runRef: report.stateDir, plugin: graph([]).plugin, validators, runner: countingRunner().runner, answer: { questionId: "grain", decision: "answer", text: "again" } })).rejects.toThrow(/waits for no answer/);
+  }, 60_000);
+
+  it("compares blockers by their words: a changed number is another question, changed punctuation is the same one", () => {
+    expect(sameBlockerText("Deploy version 1?", "Deploy version 2?")).toBe(false);
+    expect(sameBlockerText("Proceed with deployment?", "Proceed with deployment.")).toBe(true);
+    const evidence = [{ ref: "ev-1", payload: { type: "operator-answer", decision: "answer", stopReason: "r", questionId: "q", question: "Deploy version 1?" } }] as never;
+    expect(repeatedAfterAnswer({ evidence }, "r", ["Deploy version 2?"])).toBeUndefined();
+    expect(repeatedAfterAnswer({ evidence }, "r", ["deploy version 1"])).toMatchObject({ questionId: "q", answerRef: "ev-1" });
+  });
+
+  it("asks a different question after an answer as a fresh one, and a stop that declares what it needs by that need", async () => {
+    const { controller, report } = await stoppedOnQuestion("fresh");
+    const other = stop({ reason: "needs maintainer decision", blocker: "the retention window is undefined", retryable: false, question: { id: "retention", text: "How many days must the audit rows be kept before they are purged?" } }, "ask something else");
+    const next = await controller.resume({
+      runRef: report.stateDir, plugin: graph([]).plugin, validators, runner: countingRunner().runner,
+      supervisor: createScriptedSupervisor({ decisions: [other] }),
+      answer: { questionId: "grain", decision: "answer", text: "Per row." },
+    });
+    expect(next.openQuestion).toMatchObject({ id: "retention" });
+    const state = await loadRunState(report.stateDir);
+    expect(state.stopClass!.loop).toBeUndefined();
+    expect(observeContinuation(state)).toMatchObject({ cause: "question" });
+    const needing = await stoppedOnQuestion("needs", stop({ reason: "needs-token", blocker: "the push token is not granted", retryable: false, needs: "authority" }, "needs a grant"));
+    expect(observeContinuation(await loadRunState(needing.report.stateDir))).toMatchObject({ kind: "operator", cause: "authority" });
+    const bare = await stoppedOnQuestion("bare", stop({ reason: "gave-up", blocker: "cannot proceed", retryable: false }, "gives up"));
+    expect(observeContinuation(await loadRunState(bare.report.stateDir))).toMatchObject({ kind: "operator", cause: "possible-defect" });
+  }, 90_000);
+
   it("declines: records the decline and leaves the run stopped, final, waiting for nothing", async () => {
     const { controller, report } = await stoppedOnQuestion("declines");
     const idle = graph([]);
@@ -282,7 +331,7 @@ describe("a supervisor stop that asks the operator a question (§19)", () => {
     const state = await loadRunState(report.stateDir);
     expect(state.evidence.at(-1)!.payload).toMatchObject({ type: "operator-answer", questionId: "grain", decision: "decline", reason: "out of scope for this issue", operator: "maintainer" });
     expect(classifyStop(state)!.kind).toBe("supervisor stop (final)");
-    expect(observeContinuation(state)).toMatchObject({ kind: "operator", cause: "unknown" });
+    expect(observeContinuation(state)).toMatchObject({ kind: "operator", cause: "question" });
     // Neither an answer nor another decline is taken now, and a plain resume holds the stop.
     await expect(controller.resume({ runRef: report.stateDir, plugin: idle.plugin, validators, runner: countingRunner().runner, answer: { questionId: "grain", decision: "answer", text: "per row" } })).rejects.toThrow(/waits for no answer/);
     expect((await controller.resume({ runRef: report.stateDir, plugin: idle.plugin, validators, runner: countingRunner().runner })).status).toBe("stopped");

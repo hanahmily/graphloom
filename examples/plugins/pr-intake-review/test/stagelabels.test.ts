@@ -56,6 +56,7 @@ describe("the stage-label transition at Publish (design-pr-triage-loop §6)", ()
     const sim = end("design-clean", { executors: [{ ...TRANSITION_GRANTED[0]!, effectGranted: false }] });
     expect(sim.github.transitions).toEqual([]);
     expect(stopOf(sim)?.reason).toBe("posting not enabled");
+    expect(stopOf(sim)?.needs).toBe("authority");
   });
 });
 

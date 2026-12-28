@@ -15,7 +15,7 @@ export type HubEventSeverity = "attention" | "info";
  * a live tick's result and the operator's release. `submission.moved` and `hub.capacity` are every other observed change.
  */
 export const HUB_EVENT_TYPES = [
-  "hub.capacity", "submission.moved", "submission.blocked", "submission.plugin-defect", "submission.succeeded", "submission.failed", "submission.canceled", "submission.memory-killed", "submission.disk-low", "submission.long-blocked",
+  "hub.capacity", "submission.moved", "submission.blocked", "submission.plugin-defect", "submission.possible-defect", "submission.succeeded", "submission.failed", "submission.canceled", "submission.memory-killed", "submission.disk-low", "submission.long-blocked",
   "loop.started", "loop.blocked", "loop.held", "loop.subject-blocked", "loop.released",
 ] as const;
 export type HubEventType = typeof HUB_EVENT_TYPES[number];
@@ -24,7 +24,7 @@ export type HubEventType = typeof HUB_EVENT_TYPES[number];
  * An end (`submission.succeeded`, `.failed`, `.canceled`) is a fact, not a condition: the hub never resolves it, and a success
  * to deliver waits for the operator's delivery.
  */
-const CONDITION_TYPES: ReadonlySet<HubEventType> = new Set(["submission.blocked", "submission.plugin-defect", "submission.memory-killed", "submission.disk-low", "submission.long-blocked", "loop.blocked", "loop.held", "loop.subject-blocked"]);
+const CONDITION_TYPES: ReadonlySet<HubEventType> = new Set(["submission.blocked", "submission.plugin-defect", "submission.possible-defect", "submission.memory-killed", "submission.disk-low", "submission.long-blocked", "loop.blocked", "loop.held", "loop.subject-blocked"]);
 /** The types `--until done` adds to attention: a submission's end, a skip included. */
 const DONE_TYPES: ReadonlySet<HubEventType> = new Set(["submission.succeeded", "submission.failed", "submission.canceled"]);
 
@@ -143,8 +143,8 @@ export function blockMarkText(mark: HubBlockMark | undefined, now: number = Date
     ...(mark.repeated === true ? [repeatedBlockText(mark.occurrences)] : []),
   ];
 }
-/** An open event the digest lists first under "needs you": a long block, or a block that repeats a blocker. */
-export function needsYouFirst(event: HubEvent): boolean { return event.type === "submission.long-blocked" || (event.repeat ?? 0) >= 2; }
+/** An open event the digest lists first under "needs you": a long block, a possible defect, or a block that repeats a blocker. */
+export function needsYouFirst(event: HubEvent): boolean { return event.type === "submission.long-blocked" || event.type === "submission.possible-defect" || (event.repeat ?? 0) >= 2; }
 
 /** The loop a submission key belongs to (`loop:<name>:<subject>:<generation>`, a rehearsal's under `rehearsal:`). */
 export function loopOfKey(key: string | undefined): string | undefined {
@@ -230,6 +230,13 @@ function submissionEvent(item: HubSubmission, previous: Seen | undefined, curren
     return { ...base, type: "submission.plugin-defect", severity: "attention",
       message: clipAtLine(`${line}: plugin defect: the graph acted outside what its plugin declares, the stop is final, and a resume stops the same way until the plugin is fixed${item.blocker ? `: ${item.blocker}` : ""}`, 3000, item.id),
       next: [inspect, `graphloom hub logs ${item.id}`, `graphloom hub resume ${item.id} --update-plugin`, `graphloom hub cancel ${item.id}`] };
+  }
+  if (item.state === "blocked" && item.observation?.continuation?.kind === "operator" && item.observation.continuation.cause === "possible-defect") {
+    // A stop that names no decision (no approval, no question, no resource only the operator controls), or a loop: triage it as a bug first
+    // (docs/design-run-hub.md §8.1). Not a question to answer: an answer or a bare resume routes the bug around instead of fixing it.
+    return { ...base, type: "submission.possible-defect", severity: "attention",
+      message: clipAtLine(`${line}: possible defect: the stop names no decision for the operator (no declared approval, no question to answer, no resource only the operator controls), or repeats a blocker already answered; triage it as a bug before answering or resuming${item.blocker ? `: ${item.blocker}` : ""}`, 3000, item.id),
+      next: [inspect, `graphloom inspect ${item.runId}`, `graphloom hub logs ${item.id}`, `graphloom hub cancel ${item.id}`] };
   }
   if (item.state === "blocked") {
     // The run's pending approvals, as data: their commands are built from the declarations, never cut from the blocker's text.
@@ -547,7 +554,7 @@ function conditionOf(event: HubEvent): string | undefined {
 /**
  * Marks resolved every open condition event whose condition has ended (docs/design-run-hub.md §8.1), and returns how many:
  *
- * - `submission.blocked`, `.plugin-defect` and a `.memory-killed` raised while blocked: the submission is no longer blocked
+ * - `submission.blocked`, `.plugin-defect`, `.possible-defect` and a `.memory-killed` raised while blocked: the submission is no longer blocked
  *   (resumed, canceled, ended) or is archived;
  * - `submission.long-blocked`: the block it reports ended (the submission left `blocked`, or blocked on another blocker);
  * - `submission.disk-low`: the submission's launch is no longer held for disk, or it is archived;

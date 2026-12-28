@@ -1,6 +1,6 @@
 {
   "graphId": "pr-maintain",
-  "version": "0.16.1",
+  "version": "0.16.2",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -24,21 +24,21 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "7c6bfc6a01d58a02303eeadeb4df3cf615a6ac11d837acf6cab65b7107806cda",
+    "sourceTree": "62b1e539da7fbdf9b19998c15fe50fb4fb66634e7213bf0fa3c7390286184139",
     "packageLock": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
     "files": {
-      "package.json": "cd563fb0c0f27d758c04559adbdf8cdba73bdf64dd957c6aa4acaa86adbe08ef",
+      "package.json": "10f8ee6594f9eae64f1d3d556e0bdbdcab9a993d197326cad29db85562bdd4f7",
       "package-lock.json": "59b2901caa92dae170ff49bdf002decf8734aec1b08ccce5afd78ab0039e094c",
       "tsconfig.json": "d166142bd5d917d1eb7d3011cf6423c652f30e2989881deec6147a997bf41597",
       "profiles/example.json": "feb999c7c483b9327c38813551b9cc59a9b71ad38d09f93c75f172d38847595d",
       "scripts/generate-manifest.mjs": "3b79b5ae8cb332e4f50725d171cfad15ff21ab9ed76897a5b4258d63eaa33f4f",
       "src/classify.ts": "0a52f29cf6494d12799176990c06ac07b94f5bc797201ceaa801b03718d58f16",
       "src/commitmsg.ts": "e1a8f58c0bcb49a4a4c44613ae1fc4ca20b65c5f34b726d4d5d8f5442de2cc1a",
-      "src/constants.ts": "be940f097ed3aaff0858267b565c6b68ea4e2fe1670397b9b30ba2cac19c7a83",
+      "src/constants.ts": "66ad42bff94695ef40756153d2e33ee8cc33cddd5d8199727fdd211f2e4c3ce1",
       "src/contributor.ts": "aed3f61c4669605f715c0befef38fa5f2dfc00b76af35c2531ed282f581dcc7c",
       "src/evidence.ts": "b09bb381419f5f72f04824c8e28ce5ad367bfe92d623e20cd26907456134f53b",
       "src/flow.ts": "f0ed6934079e768c8d397dd5dccf00bd220fee55990c0ddc21f0afcc8ebf8092",
-      "src/graph.ts": "db391fa48b9b303018a8a566ac97c99cfb482208f1552254ca61a8d151938881",
+      "src/graph.ts": "ce7b5efb78270a4b0bcab03df38165420fef75dd4e2168b8552048449aa643d5",
       "src/index.ts": "a95a7065a662433a1e8f4bdc67f15473ac67497794d8a6a54ac0803251f8863b",
       "src/kit/analysis.ts": "2223b6827469db090af27a87d2434ebad18ea88faec7698f92e08add9e26d2e6",
       "src/kit/answertext.ts": "6bea1ec706ae22d177b3d76f4a747c33fe406d22b5a73a5ea3277fd1726db2a3",

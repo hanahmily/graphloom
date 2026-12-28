@@ -105,6 +105,7 @@ Each event prints as `[attention] <id> <time> <type>: <message>`, then one
 |---|---|
 | `submission.blocked`, a question or approval | The `next` answer, approve or decline command, worded by the user |
 | `submission.long-blocked`, or `submission.blocked` marked "blocked again on the same blocker" | A block that outlasted the hub's threshold, or that a resume or answer did not end: say how long or which time in one line; graphloom-triage first, no repeat of the same resume or answer |
+| `submission.possible-defect` | A stop that names no decision (or repeats a blocker the operator already answered): a bug to triage, not a question; say so in one line, never offer an answer or a plain resume first; graphloom-triage |
 | `submission.plugin-defect` | A final stop the plugin must fix; say so in one line, no resume helps until a fixed plugin version is installed; graphloom-triage |
 | `submission.blocked`, anything else | graphloom-triage, then the resume it finds |
 | `submission.succeeded`, attention | graphloom-deliver for its branch |

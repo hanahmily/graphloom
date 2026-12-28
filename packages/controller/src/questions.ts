@@ -80,6 +80,33 @@ export function boundStopBlocker(state: DurableRunState, stopReason: string, tex
   };
 }
 
+const wordsOf = (text: string): Set<string> => new Set(text.toLowerCase().split(/[^\p{L}\p{N}_]+/u).filter((w) => w !== ""));
+
+/** Whether two texts say the same thing: the same words, within a fifth of each, ignoring case, spacing and punctuation. */
+export function sameBlockerText(a: string, b: string): boolean {
+  const x = wordsOf(a);
+  const y = wordsOf(b);
+  if (x.size === 0 || y.size === 0) return false;
+  let shared = 0;
+  for (const word of x) if (y.has(word)) shared++;
+  return shared / (x.size + y.size - shared) >= 0.8;
+}
+
+/**
+ * The operator's answer a new stop repeats, or undefined: an answered question (`operator-answer` evidence, a decline
+ * excluded) whose stop had the same reason and whose question or blocker says the same as one of `texts`. The supervisor
+ * asked, the operator answered, and the run came back to the same blocker: asking again would loop
+ * (docs/design-typescript-core.md §8.1).
+ */
+export function repeatedAfterAnswer(state: Pick<DurableRunState, "evidence">, stopReason: string, texts: readonly string[]): { questionId: string; answerRef: string } | undefined {
+  for (const record of [...state.evidence].reverse()) {
+    const payload = record.payload as Partial<OperatorAnswerPayload> | undefined;
+    if (payload?.type !== "operator-answer" || payload.decision !== "answer" || payload.stopReason !== stopReason || typeof payload.question !== "string") continue;
+    if (texts.some((t) => sameBlockerText(payload.question!, t))) return { questionId: payload.questionId!, answerRef: record.ref };
+  }
+  return undefined;
+}
+
 /** `graphloom resume <run> --answer <id> --text <answer>`, or a `--decline <id>` routed to the open question. */
 export interface AnswerRequest {
   questionId: string;
@@ -156,6 +183,8 @@ export function openQuestion(state: Pick<DurableRunState, "runId" | "status" | "
 function stopQuestion(state: Pick<DurableRunState, "runId" | "stopReason" | "stopClass" | "blocker" | "stopEvidenceRefs" | "recoveryEpisodeId"> & { definition?: { approvals?: Array<{ id: string }> } }): OpenQuestion | undefined {
   const cls = state.stopClass;
   if (cls === undefined || cls.retryable) return undefined;
+  // A stop that repeats the blocker the operator answered asks nothing again (docs/design-typescript-core.md §8.1).
+  if (cls.loop !== undefined && (cls.reason === undefined || cls.reason === state.stopReason)) return undefined;
   // A graph's stop waits for an answer only when it asked a question itself (§19); its other final stops are resumed as §8 says.
   if (cls.by !== "supervisor" && !(cls.by === "graph" && cls.question !== undefined)) return undefined;
   if (cls.reason !== undefined && cls.reason !== state.stopReason) return undefined;

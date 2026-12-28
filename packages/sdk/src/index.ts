@@ -126,6 +126,7 @@ export type {
   StageId,
   StopSpec,
   StopQuestionSpec,
+  StopNeed,
   RunOutcome,
   RunDelivery,
   SuperviseSpec,
@@ -167,7 +168,7 @@ export type {
   ToolCallResult,
 } from "./executor.js";
 
-export { BASE_REFRESH_SCHEMA, MAX_DELIVERY_FIELD_CHARS, MAX_OUTCOME_SUMMARY_CHARS, STOP_OUTCOME, isRunDelivery, statusWithOutcome } from "./types.js";
+export { BASE_REFRESH_SCHEMA, MAX_DELIVERY_FIELD_CHARS, MAX_OUTCOME_SUMMARY_CHARS, STOP_OUTCOME, STOP_NEEDS, isRunDelivery, statusWithOutcome } from "./types.js";
 export { BASE_COMMIT_ENV, DEFAULT_TEARDOWN_TIMEOUT_MS, MAX_TEARDOWN_COMMANDS, MAX_TEARDOWN_TIMEOUT_MS, RUN_ID_ENV, TEARDOWN_TRIGGER_ENV, GRAPH_BUDGET_KEYS, MAX_GRAPH_TOOLCHAINS, PLUGIN_ROOT_ENV, PROTOCOL_VERSION, SUPERVISOR_HARNESSES, TOOLCHAIN_FROM, TOOLCHAIN_NAME, TOOLCHAIN_VERSION, isToolchainDeclaration, toolchainFromFile } from "./types.js";
 
 export {

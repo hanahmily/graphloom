@@ -15,6 +15,7 @@ import type {
   EntryOffer,
   EvidenceRecord,
   ExecutorSession,
+  GraphAction,
   GraphDecision,
   GraphDefinition,
   JobSpec,
@@ -34,6 +35,7 @@ import {
   MAX_OUTCOME_SUMMARY_CHARS,
   isRunDelivery,
   MAX_TIMEOUT_CONTINUATIONS,
+  STOP_NEEDS,
   returnToNormal,
   pinJobExecutor,
   validateResultShape,
@@ -104,7 +106,7 @@ import { stopMarkOf } from "./stop-class.js";
 import { carryToTerminal, completionProblem, forwardRefusal, latestAttempt, moveTo, pathIndex, reenterPath, reentryRefusal, sideVisitOf, startPath, topologyView, UNDECLARED_EDGE } from "./traversal.js";
 import { closeSideVisit, enterNode, enterRefusal, recordSettlement, requiredEntryRefusal, settledSideVisit, settledTrigger, sideVisitRefusal, supervisorNodes, SUPERVISOR_NODE_SETTLED } from "./supervisor-node.js";
 import { bumpGeneration } from "./generation.js";
-import { boundStopBlocker, MAX_QUESTION_BLOCKER_CHARS, MAX_STOP_BLOCKER_CHARS, questionRefusal, recordQuestion } from "./questions.js";
+import { boundStopBlocker, MAX_QUESTION_BLOCKER_CHARS, MAX_STOP_BLOCKER_CHARS, questionRefusal, recordQuestion, repeatedAfterAnswer } from "./questions.js";
 import { noteGraphDecision, noteSupervisorProposal, progressMark, settleCorrectionTrial, settleSupervisorCorrection } from "./escalation.js";
 import {
   applyActivateRepair,
@@ -150,7 +152,7 @@ import {
 } from "./inadmissible.js";
 import { citedRefs, needsReview, runReview, type OpenReviewInspection, type ProposalReviewer, type ReviewOutcome } from "./proposal-review.js";
 import { citedInvestigationEvidence, episodeInvestigation } from "./investigation.js";
-import { composedCheckRefusal, graphReference, queueRecheck, recheckJobsView, recheckRefusal, recheckRequest, recheckTarget, recordCheckJob, recordRecheck, takeRecheck } from "./recheck.js";
+import { composedCheckRefusal, graphReference, queueRecheck, recheckJobsView, recheckRefusal, recheckRequest, recheckTarget, recordCheckJob, recordRecheck, staleVerdictRefusal, takeRecheck } from "./recheck.js";
 import type { RecheckRecord, RecheckRequest } from "./state.js";
 import { applyBaseMove, planRefresh, runBaseCommit } from "./run-base-move.js";
 
@@ -2824,14 +2826,18 @@ async function applyDecision(
       const bounded = complete
         ? { state: carried, blocker: statedBlocker }
         : boundStopBlocker(state, stopReason, statedBlocker, action.stop.question !== undefined ? MAX_QUESTION_BLOCKER_CHARS : MAX_STOP_BLOCKER_CHARS);
+      // §8.1: a stop that repeats the blocker the operator already answered is a loop: it asks nothing again and is a possible defect.
+      const repeated = !complete ? repeatedAfterAnswer(bounded.state, stopReason, [bounded.blocker, ...(action.stop.question !== undefined ? [action.stop.question.text] : [])]) : undefined;
       // §19: a question (the supervisor's, or the graph's own) makes the stop wait for the operator's answer (final until answered).
-      const asked = !complete && action.stop.question !== undefined
+      const asked = !complete && action.stop.question !== undefined && repeated === undefined
         ? recordQuestion(bounded.state, action.stop.question, bounded.blocker, deps.resumeCommand ?? `graphloom resume ${state.runId}`)
         : undefined;
       // A plugin-defined outcome of a success (`skipped`, say) is recorded opaquely, with the blocker as its result.
       const { outcome: _earlier, ...unlabeled } = bounded.state;
       const outcome = complete && typeof action.stop.outcome === "string" ? { label: action.stop.outcome, summary: String(action.stop.blocker ?? "").slice(0, MAX_OUTCOME_SUMMARY_CHARS), ...(action.stop.nothingToDeliver === true ? { nothingToDeliver: true as const } : {}), ...(isRunDelivery(action.stop.delivery) ? { delivery: { ...action.stop.delivery } } : {}) } : undefined;
-      const blocker = asked?.blocker ?? bounded.blocker;
+      const looped = repeated === undefined ? bounded.blocker
+        : `Possible defect, a loop: this stop repeats the blocker the operator already answered (question ${repeated.questionId}, answer ${repeated.answerRef}); it is not asked again. Triage it as a bug first (graphloom inspect ${state.runId}).\n${bounded.blocker}${action.stop.question !== undefined ? `\nQuestion not asked again: ${action.stop.question.text.slice(0, 400)}` : ""}`;
+      const blocker = asked?.blocker ?? looped;
       const stopRefs = "ref" in bounded && bounded.ref !== undefined ? [...cited, bounded.ref] : cited;
       return {
         ...unlabeled,
@@ -2846,9 +2852,11 @@ async function applyDecision(
           : {
               stopClass: {
                 by: state.mode === "recovery" ? ("supervisor" as const) : ("graph" as const),
-                retryable: asked === undefined && action.stop.retryable !== false,
+                retryable: asked === undefined && repeated === undefined && action.stop.retryable !== false,
                 reason: stopReason,
                 ...(asked !== undefined ? { question: asked.question } : {}),
+                ...(repeated !== undefined ? { loop: repeated } : {}),
+                ...(asked === undefined && repeated === undefined && STOP_NEEDS.includes(action.stop.needs as never) ? { needs: action.stop.needs! } : {}),
               },
             }),
       };
@@ -2863,6 +2871,15 @@ async function applyDecision(
       };
     }
   }
+}
+
+/** Why a supervisor's stop or question that cites a stale recheck verdict is refused, or undefined. */
+function staleVerdictStop(state: DurableRunState, decision: GraphDecision, action: GraphAction): Inadmissible | undefined {
+  if (action.type !== "stop" || action.stop.reason === "complete") return undefined;
+  const named = [...(Array.isArray(action.stop.evidenceRefs) ? action.stop.evidenceRefs : []), ...(decision.evidence ?? [])];
+  const text = [action.stop.blocker, action.stop.question?.text, decision.reason].filter((t): t is string => typeof t === "string").join("\n");
+  const detail = staleVerdictRefusal(state, named, text);
+  return detail !== undefined ? { precondition: "stale verdict", detail: `stop: ${detail}` } : undefined;
 }
 
 /** Why `validate` with `rerun` is not admitted: a supervisor action, for a requirement of the named stage whose check can run again. */
@@ -3655,7 +3672,7 @@ export function supervisorAdmissionRefusal(
     case "activate_repair":
       return activateRefusal(state, action.activate, hasRepair);
     case "stop":
-      return requiredEntryRefusal(state) ?? questionRefusal(state, action);
+      return requiredEntryRefusal(state) ?? questionRefusal(state, action) ?? staleVerdictStop(state, decision, action);
     default:
       return { precondition: "unsupported action", detail: `${action.type} is not a supervisor action in ${state.mode} mode` };
   }

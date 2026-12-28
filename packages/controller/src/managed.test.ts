@@ -87,7 +87,39 @@ describe("managed controller", () => {
     }
     // A stop that is not a defect keeps its cause: a budget, an operator stop, or an unclassed reason.
     expect(observeContinuation({ ...env.state, status: "stopped" as const, stopReason: "operator stop" })).toMatchObject({ cause: "operator-stop" });
-    expect(observeContinuation({ ...env.state, status: "stopped" as const, stopReason: "something else" })).toMatchObject({ cause: "unknown" });
+    expect(observeContinuation({ ...env.state, status: "stopped" as const, stopReason: "something else" })).toMatchObject({ cause: "possible-defect" });
+  });
+
+  it("classes each stop kind: a real decision or a resource only the operator controls, else a possible defect (core §8.1)", async () => {
+    const env = await stoppedRun();
+    const at = (patch: Record<string, unknown>) => observeContinuation({ ...env.state, status: "stopped" as const, ...patch } as never);
+    const question = { id: "grain", text: "Per row or per batch?", askedAt: "2026-01-01T00:00:00.000Z", resumeCommand: "graphloom resume managed" };
+    const supervisor = (extra: Record<string, unknown>, reason = "needs operator") => ({ stopReason: reason, blocker: "b", stopClass: { by: "supervisor" as const, retryable: false, reason, ...extra } });
+    // The controller's own reasons.
+    for (const [reason, cause] of [
+      ["operator stop", "operator-stop"], ["decisions budget exhausted", "budget"], ["pin mismatch", "pin-drift"], ["executor pin mismatch", "pin-drift"],
+      ["worktree mismatch", "pin-drift"], ["reconcile required", "reconciliation"],
+      ["environment check failed", "environment"], ["environment preparation failed", "environment"], ["environment changed", "environment"],
+      ["harness quota exhausted until tomorrow", "environment"], ["job failed: exit 1", "environment"], ["supervisor provider unavailable", "environment"],
+      ["reviewer_unavailable", "environment"], ["supervisor stalled under memory pressure: x", "environment"], ["delivery changed after acceptance", "environment"],
+      ["plugin host: crash", "possible-defect"], ["plugin host restart failed", "possible-defect"], ["stale job result identity", "possible-defect"],
+      ["supervisor_inadmissible", "possible-defect"], ["no accepted progress", "possible-defect"], ["a reason nobody classed", "possible-defect"],
+      ["unsupported action in recovery mode: x", "plugin-defect"],
+    ] as const) expect(at({ stopReason: reason, stopClass: undefined }), reason).toMatchObject({ kind: "operator", cause });
+    // A declared approval its blocker names, a question with its answer command, a declared need.
+    expect(at({ stopReason: "needs publish", blocker: "graphloom resume managed --approve publish", stopClass: { by: "graph", retryable: false, reason: "needs publish" } })).toMatchObject({ cause: "approval" });
+    expect(at(supervisor({ question }, "needs maintainer decision"))).toMatchObject({ cause: "question" });
+    expect(at({ ...supervisor({ question: { ...question, declined: { at: "x", evidenceRef: "ev-1" } } }, "needs maintainer decision") })).toMatchObject({ cause: "question" });
+    expect(at(supervisor({ needs: "authority" }))).toMatchObject({ cause: "authority" });
+    expect(at(supervisor({ needs: "environment" }))).toMatchObject({ cause: "environment" });
+    expect(at(supervisor({ needs: "decision" }))).toMatchObject({ cause: "decision" });
+    // A stop that names none of them, by the graph or the supervisor, retryable or final, and a loop.
+    expect(at(supervisor({}))).toMatchObject({ cause: "possible-defect" });
+    expect(at({ stopReason: "x", blocker: "b", stopClass: { by: "graph", retryable: false, reason: "x" } })).toMatchObject({ cause: "possible-defect" });
+    expect(at({ stopReason: "x", blocker: "b", stopClass: { by: "graph", retryable: true, reason: "x" } })).toMatchObject({ cause: "possible-defect" });
+    expect(at(supervisor({ loop: { questionId: "grain", answerRef: "ev-2" } }))).toMatchObject({ cause: "possible-defect" });
+    // A class recorded for an earlier stop reason does not count.
+    expect(at({ stopReason: "other", blocker: "b", stopClass: { by: "supervisor", retryable: false, reason: "needs operator", needs: "authority" } })).toMatchObject({ cause: "possible-defect" });
   });
 
   it("applies a hub resume's answer once under its command ID, and refuses a wrong question id without journaling (core §19)", async () => {
@@ -439,9 +471,9 @@ describe("managed controller", () => {
     const env = await environment();
     await createController().run({ taskPath: env.taskPath, stateRoot: env.stateRoot, runId: "managed", managed: env.grant, runner: runner([failure]) });
     const state = await loadRunState(env.stateDir);
-    expect(observeContinuation({ ...state, stopReason: "some new retryable reason" })).toMatchObject({ kind: "operator", cause: "unknown" });
+    expect(observeContinuation({ ...state, stopReason: "some new retryable reason" })).toMatchObject({ kind: "operator", cause: "possible-defect" });
     const unknownCause = JSON.parse(JSON.stringify({ ...state, stopReason: "managed scheduling yield", managedContinuation: { cause: "new-runtime-cause" } }));
-    expect(observeContinuation(unknownCause)).toMatchObject({ kind: "operator", cause: "unknown" });
+    expect(observeContinuation(unknownCause)).toMatchObject({ kind: "operator", cause: "possible-defect" });
     expect(observeContinuation({ ...state, stopReason: "managed scheduling yield", managedContinuation: { cause: "provider-cooldown" }, reconciliationRequired: { operationId: "old", stageId: "write", reason: "unknown effect", since: new Date().toISOString() } })).toMatchObject({ kind: "operator", cause: "reconciliation" });
     expect(await releaseManagedRun(createScriptedRunner({ jobs: [] }), "managed", env.stateDir)).toMatchObject({ drained: false });
     await expect(createController().resume({ runRef: env.stateDir, runner: runner([]), managed: { ...env.grant, generation: 2, launchId: "launch-2", automatic: true } })).rejects.toThrow("operator action");

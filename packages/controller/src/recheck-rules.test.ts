@@ -3,7 +3,8 @@
 
 import { describe, expect, it } from "vitest";
 import type { JobSpec } from "@graphloom/sdk";
-import { commandBroadens, graphReference, jobKeyOf, recheckJobsView, recheckTarget, composedCheckRefusal, recheckBasis, recheckEpoch, repeatedRecheckRefusal } from "./recheck.js";
+import { commandBroadens, graphReference, jobKeyOf, recheckJobsView, recheckTarget, composedCheckRefusal, recheckBasis, recheckEpoch, repeatedRecheckRefusal, staleVerdictRefusal } from "./recheck.js";
+import { supervisorAdmissionRefusal } from "./loop.js";
 import type { DurableRunState, RecheckRecord } from "./state.js";
 
 const commandJob = (argv: string[], over: Partial<JobSpec> = {}): JobSpec => ({
@@ -167,5 +168,58 @@ describe("a latest recheck outcome that predates newer check jobs (the live run 
     const [entry] = recheckJobsView(state);
     expect(entry!.latest).toEqual({ status: "inconclusive", reason: "no RED check ran on the current change", at: "2026-12-28T03:44:54.000Z" });
     expect(graphReference(state, "fix")).not.toContain("judged before");
+  });
+});
+
+describe("a supervisor stop that cites a stale verdict (core §8.1)", () => {
+  const validation = { accepted: false, reason: "inconclusive", requirements: [{ requirementId: "lint-clean", status: "inconclusive", reason: "no RED check ran" }] };
+  const verdict = { requirementId: "lint-clean", stageId: "fix", by: "supervisor", sourceOperationId: "op-1", operationId: "op-3", at: "2026-12-28T03:44:15.000Z", settledAt: "2026-12-28T03:44:54.000Z", job: "ok", evidenceRefs: ["ev-7"], validation } as RecheckRecord;
+  const job = (operationId: string, settledAt: string, instruction: string) => ({ operationId, stageId: "fix", job: commandJob(["make", "lint"], { instruction }), confined: true, settledAt, evidenceRefs: [] });
+  const stale = (extra: Partial<DurableRunState> = {}) => stateWith({
+    mode: "recovery", current: { stageId: "fix", attempt: 1 }, budgets: { jobs: 5 },
+    checkJobs: [job("op-1", "2026-12-28T03:42:00.000Z", "Cheap candidate checks"), job("op-3", "2026-12-28T03:44:50.000Z", "Cheap candidate checks"), job("op-215", "2026-12-28T08:35:22.000Z", "RED check")],
+    rechecks: [verdict], ...extra,
+  } as Partial<DurableRunState>);
+
+  it("is refused, naming the newer evidence and the validation that comes first", () => {
+    const refusal = staleVerdictRefusal(stale(), ["ev-7"], "");
+    expect(refusal).toMatch(/cited verdict of lint-clean \(inconclusive: no RED check ran\).*after it \(op-215\).*validate with rerun \{requirementId: "lint-clean", operationId: "op-215"\}/);
+    // The verdict is cited by its operation id in the stop's own text too.
+    expect(staleVerdictRefusal(stale(), [], "the recheck op-3 shows the RED check cannot run")).toMatch(/op-215/);
+  });
+
+  it("is allowed when it cites another record, when nothing settled after the verdict, and outside recovery", () => {
+    expect(staleVerdictRefusal(stale(), ["ev-9"], "unrelated")).toBeUndefined();
+    expect(staleVerdictRefusal(stale({ checkJobs: [job("op-1", "2026-12-28T03:42:00.000Z", "Cheap candidate checks")] }), ["ev-7"], "")).toBeUndefined();
+    expect(staleVerdictRefusal(stale({ mode: "normal" } as Partial<DurableRunState>), ["ev-7"], "")).toBeUndefined();
+  });
+
+  it("is allowed after the supervisor validated the newer evidence: the new verdict postdates it", () => {
+    const fresh = { ...verdict, operationId: "op-218", sourceOperationId: "op-215", settledAt: "2026-12-28T08:50:00.000Z", evidenceRefs: ["ev-30"], basis: "b" } as RecheckRecord;
+    const state = stale({ rechecks: [verdict, fresh], checkJobs: [...stale().checkJobs!, job("op-218", "2026-12-28T08:49:50.000Z", "RED check")] });
+    expect(staleVerdictRefusal(state, ["ev-30"], "")).toBeUndefined();
+    // The older verdict is no longer the requirement's latest: citing it is not refused either.
+    expect(staleVerdictRefusal(state, ["ev-7"], "")).toBeUndefined();
+  });
+
+  it("is allowed once the prescribed rerun was tried and failed to validate", () => {
+    const failed = { ...verdict, operationId: "op-219", sourceOperationId: "op-215", settledAt: "2026-12-28T08:50:00.000Z", evidenceRefs: ["ev-31"], job: "failed", validation: undefined } as unknown as RecheckRecord;
+    expect(staleVerdictRefusal(stale({ rechecks: [verdict, failed] }), ["ev-7"], "")).toBeUndefined();
+  });
+
+  it("never traps the run: a verdict whose rerun is refused cannot be refreshed, so the stop is allowed", () => {
+    expect(staleVerdictRefusal(stale({ budgets: { jobs: 0 } } as Partial<DurableRunState>), ["ev-7"], "")).toBeUndefined();
+    expect(staleVerdictRefusal(stale({ pendingRecheck: { requirementId: "lint-clean" } } as Partial<DurableRunState>), ["ev-7"], "")).toBeUndefined();
+  });
+
+  it("is refused at admission as a stop or an ask, and a stop that cites nothing stale passes", () => {
+    const decision = (stopSpec: Record<string, unknown>) => ({ reason: "r", action: { type: "stop", stop: stopSpec } }) as never;
+    const state = stale({ evidence: [], receipts: [] } as Partial<DurableRunState>);
+    const stopped = supervisorAdmissionRefusal(state, decision({ reason: "needs-operator", blocker: "RED cannot run", evidenceRefs: ["ev-7"] }), {}, "supervise");
+    expect(stopped).toMatchObject({ precondition: "stale verdict", detail: expect.stringContaining("Validate first") });
+    const asked = supervisorAdmissionRefusal(state, decision({ reason: "needs-operator", blocker: "b", question: { id: "red", text: "Can a job produce the RED evidence (op-3)?" } }), {}, "supervise");
+    expect(asked).toMatchObject({ precondition: "stale verdict" });
+    expect(supervisorAdmissionRefusal(state, decision({ reason: "needs-operator", blocker: "b", evidenceRefs: ["ev-9"] }), {}, "supervise")).toBeUndefined();
+    expect(supervisorAdmissionRefusal(state, decision({ reason: "complete", blocker: "none", evidenceRefs: ["ev-7"] }), {}, "supervise")).toBeUndefined();
   });
 });

@@ -82,7 +82,7 @@ function nestActionFields(value: unknown): unknown {
 }
 
 /** A stop's own fields a hand-written reply may put beside its action instead of in its stop object. */
-const STOP_FIELDS = ["question", "blocker", "retryable"] as const;
+const STOP_FIELDS = ["question", "blocker", "retryable", "needs"] as const;
 
 /**
  * A stop whose `question`, `blocker` or `retryable` sits at the decision's top

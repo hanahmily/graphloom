@@ -61,7 +61,7 @@ describe("a run of the intake review", () => {
     expect(argv[8]).toBe("design");
     // Without the grant the review is a write like any other: the run stops "posting not enabled".
     const withheld = end("design-clean", { executors: NO_GRANT });
-    expect(stopOf(withheld)).toMatchObject({ reason: "posting not enabled", blocker: expect.stringContaining("the clean intake review is still to be posted") });
+    expect(stopOf(withheld)).toMatchObject({ reason: "posting not enabled", needs: "authority", blocker: expect.stringContaining("the clean intake review is still to be posted") });
   });
 
   it("measures statically only: no Docker probe, no coverage job, no per-symbol search", () => {

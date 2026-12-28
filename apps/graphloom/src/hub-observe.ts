@@ -261,7 +261,10 @@ export function withHubSnapshot(snapshot: MonitorSnapshot | undefined, submissio
   // The hub's record of the run's own stop is a bounded copy of it: the run's whole blocker is shown instead when the run's view has it.
   const runStop = submission.blocker !== undefined && submission.observation?.blocker !== undefined && snapshot !== undefined && typeof base.run.blocker === "string"
     && submission.blocker === hubStopBlocker(submission.id, submission.observation.blocker) && base.run.blocker.startsWith(submission.observation.blocker.split("\n")[0]!);
-  const blocker = submission.state === "succeeded" ? null : runStop ? base.run.blocker! : submission.blocker ?? submission.launch?.watchdog?.detail ?? (superseded !== undefined && launching ? null : base.run.blocker ?? null);
+  const stopBlocker = submission.state === "succeeded" ? null : runStop ? base.run.blocker! : submission.blocker ?? submission.launch?.watchdog?.detail ?? (superseded !== undefined && launching ? null : base.run.blocker ?? null);
+  // A stop the controller classes a possible defect (docs/design-run-hub.md §8.1) is shown as such, to be triaged as a bug first.
+  const possibleDefect = submission.state === "blocked" && submission.observation?.continuation?.kind === "operator" && submission.observation.continuation.cause === "possible-defect";
+  const blocker = possibleDefect && stopBlocker !== null && !/^possible defect/i.test(stopBlocker) ? `possible defect: ${stopBlocker}` : stopBlocker;
   // The approvals a blocked submission waits on, as declared: the run's own view, else the hub's last observation of it.
   // Shown only while the run's stop is the submission's blocker (no launch has superseded it).
   const pendingApproval = submission.state === "succeeded" || (superseded !== undefined && launching) ? undefined : base.run.approvals ?? submission.observation?.approvals;

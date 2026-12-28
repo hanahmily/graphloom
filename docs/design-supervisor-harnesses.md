@@ -278,7 +278,7 @@ The reply is one JSON object, in a `json` code fence or bare, in one of
 these forms (a bare object may end a reply after prose, as the prompt asks,
 when that prose has no brace of its own: which object is meant is then
 certain; prose after the object, or a second object, leaves the reply
-malformed and re-asked). A stop's `question`, `blocker` or `retryable`
+malformed and re-asked). A stop's `question`, `blocker`, `retryable` or `needs`
 written beside its action, rather than in its `stop` object, is read into the
 stop object:
 
