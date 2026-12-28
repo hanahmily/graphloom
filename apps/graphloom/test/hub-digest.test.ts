@@ -272,3 +272,21 @@ describe("graphloom hub digest", () => {
     await expect(hubCommand(["inbox", "--ack-all", "--resolved"])).rejects.toThrow(/--resolved only lists them/);
   });
 });
+
+describe("the subjects behind each outcome label", () => {
+  const input = (submissions: HubSubmission[]) => ({ hubId: "h", since: SINCE, until: UNTIL, scope: { all: true, loops: [], submissions: [] }, submissions, archived: [], events: [], floor: 0 });
+  it("lists the subjects of each label, newest first, capped, and prints them", () => {
+    const many = Array.from({ length: 25 }, (_, i) => live({ key: prs(`github:o/r#${i + 100}@x`), subject: `github:o/r#${i + 100}@x`, outcome: "held", acceptedAt: at(1), updatedAt: at(2, i) }));
+    const other = live({ key: prs("github:o/r#1@a"), subject: "github:o/r#1@a", outcome: "advanced", acceptedAt: at(1), updatedAt: at(3) });
+    const bare = live({ key: prs("github:o/r#2@b"), outcome: "advanced", acceptedAt: at(1), updatedAt: at(3) });
+    const reply = buildDigest(input([...many, other, bare]));
+    const succeeded = reply.groups[0]!.ended.succeeded;
+    expect(succeeded.byOutcome).toEqual({ held: 25, advanced: 2 });
+    expect(succeeded.subjects!.held).toHaveLength(20);
+    expect(succeeded.subjects!.held![0]).toBe("github:o/r#124@x");
+    expect(succeeded.subjects!.advanced).toEqual(["github:o/r#1@a"]);
+    const text = formatDigest(reply);
+    expect(text).toMatch(/held: github:o\/r#124@x.*\(and 5 more\)/);
+    expect(text).toMatch(/advanced: github:o\/r#1@a \(and 1 more\)/);
+  });
+});
