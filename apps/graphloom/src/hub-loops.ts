@@ -812,6 +812,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
   const keyView = (found: HubKeyLookup): KeyView => ({
     ...(found.state !== undefined ? { state: found.state } : {}), archived: found.archived, id: found.id,
     ...(found.outcome !== undefined ? { outcome: found.outcome } : {}), ...(found.memoryKilled === true ? { memoryKilled: true } : {}),
+    ...(found.canceledWhileBlocked === true ? { canceledWhileBlocked: true } : {}),
   });
   /** What the loop's runs became since it last looked, by the hub's answer for each key; the first bad one is the hold it triggers. */
   const scan = (state: LoopState, rehearsal: boolean, hold: LoopHoldMode | undefined) => scanOutcomes(state, (key) => {

@@ -194,8 +194,9 @@ graphloom hub inbox --ack <event-id>
   <s>`, on its own yes).
 - `loop.subject-blocked`: a loop with `hold: "subject"` has a blocked run; only that
   subject waits and the loop goes on. Say which run (`graphloom hub inspect <s>`);
-  resume or cancel it on the user's yes, or `graphloom loop unpark <name> <subject>`
-  for a new generation. No `loop release` is needed.
+  resume or cancel it on the user's yes (a cancel of a blocked run resolves the subject and
+  does not hold the loop), or `graphloom loop unpark <name> <subject>` for a new generation.
+  No `loop release` is needed.
 - `loop.blocked`: the tick submitted nothing. `bundle changed since add`:
   offer `graphloom loop add <definition> --replace` (a replace that changes
   more than `every` and `limits`, a bundle change included, disables the loop

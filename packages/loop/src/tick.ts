@@ -13,7 +13,7 @@ export const MAX_RUN_KEY_BYTES = 256;
  * it is archived; for the outcome scan also its submission id, a succeeded run's plugin outcome label (`skipped`) and whether
  * its last launch was killed for memory.
  */
-export interface KeyView { state?: string; archived: boolean; id?: string; outcome?: string; memoryKilled?: boolean }
+export interface KeyView { state?: string; archived: boolean; id?: string; outcome?: string; memoryKilled?: boolean; canceledWhileBlocked?: boolean }
 
 /** What the hub's subject lock says of a subject: the submission holding it and its state. */
 export interface SubjectView { id: string; state: string }
@@ -22,10 +22,13 @@ export interface SubjectView { id: string; state: string }
  * What a loop's run became, as the loop's stop-the-line rule reads it (docs/design-loop.md section 8.1): undefined while it is
  * live (queued, starting, running, exiting, stopping, waiting, paused); otherwise its outcome text and whether it is bad. Bad
  * is `blocked` (the hub needs the operator), `failed` and `canceled`, live or archived; a succeeded run (`succeeded (skipped)`
- * included) is not, nor an archived one whose final state the archive index no longer holds.
+ * included) is not, nor an archived one whose final state the archive index no longer holds. With `hold: "subject"`, a run
+ * canceled while it was blocked is not bad either: the operator's cancel resolved that subject.
  */
-export function runOutcome(view: KeyView): { outcome: string; bad: boolean } | undefined {
+export function runOutcome(view: KeyView, hold: "loop" | "subject" = "loop"): { outcome: string; bad: boolean } | undefined {
   const memory = view.memoryKilled === true ? " (killed for memory)" : "";
+  // Under `hold: "subject"` an operator's cancel of a run that was blocked is how the blocked subject is resolved (§8.1): not a fault.
+  if (hold === "subject" && view.state === "canceled" && view.canceledWhileBlocked === true) return { outcome: `canceled while blocked${view.archived ? " (archived)" : ""}`, bad: false };
   if (view.archived) {
     if (view.state === "failed" || view.state === "canceled") return { outcome: `${view.state}${memory} (archived)`, bad: true };
     if (view.state === "succeeded") return { outcome: `succeeded${view.outcome !== undefined ? ` (${view.outcome})` : ""} (archived)`, bad: false };
@@ -79,7 +82,7 @@ export function scanOutcomes(state: ScanState, lookup: (key: string) => KeyView 
   for (const r of records) {
     const view = lookup(r.key);
     if (view === undefined) continue;
-    const end = runOutcome(view);
+    const end = runOutcome(view, options.hold ?? "loop");
     if (end === undefined) continue;
     // A loop that holds by subject leaves a blocked run unrecorded and unheld: only its own subject waits (the engine skips its key),
     // and its later end (resumed and succeeded, failed, canceled) is read when it comes.

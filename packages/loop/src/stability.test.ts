@@ -53,6 +53,15 @@ describe("runOutcome and scanOutcomes", () => {
     [{ archived: true }, { outcome: "archived", bad: false }],
   ])("%j is %j", (view, expected) => expect(runOutcome(view)).toEqual(expected));
 
+  it.each<[KeyView, "loop" | "subject", ReturnType<typeof runOutcome>]>([
+    [{ state: "canceled", archived: false, canceledWhileBlocked: true }, "subject", { outcome: "canceled while blocked", bad: false }],
+    [{ state: "canceled", archived: true, canceledWhileBlocked: true }, "subject", { outcome: "canceled while blocked (archived)", bad: false }],
+    [{ state: "canceled", archived: false, canceledWhileBlocked: true }, "loop", { outcome: "canceled", bad: true }],
+    [{ state: "canceled", archived: false }, "subject", { outcome: "canceled", bad: true }],
+    [{ state: "failed", archived: false, canceledWhileBlocked: true }, "subject", { outcome: "failed", bad: true }],
+    [{ state: "succeeded", archived: false, outcome: "superseded" }, "subject", { outcome: "succeeded (superseded)", bad: false }],
+  ])("%j under hold %s is %j", (view, hold, expected) => expect(runOutcome(view, hold)).toEqual(expected));
+
   const state = (over: Partial<LoopState> = {}): LoopState => ({
     schema: "graphloom-loop-v1", generations: { b: 1 },
     submissions: {
