@@ -126,6 +126,14 @@ interface CommandResult {
 }
 
 /** The profile, with the review's reentry cap set; scenarios that do not opt in get 0, so the graph hands every failure over. */
+/** The view's `operatorAnswers` as the controller builds them from the recorded answers. */
+function operatorAnswersOf(evidence: EvidenceRecord[]): NonNullable<RunView["operatorAnswers"]> {
+  return evidence.flatMap((e) => {
+    const p = e.payload as { type?: string; decision?: string; questionId: string; question: string; text: string; operator: string; at: string };
+    return p?.type === "operator-answer" && p.decision === "answer" ? [{ questionId: p.questionId, question: p.question, answer: p.text, operator: p.operator, at: p.at }] : [];
+  });
+}
+
 function withReentries(profile: unknown, graphReenters: Scenario["graphReenters"]): unknown {
   const p = structuredClone(profile) as { review: Record<string, unknown> };
   p.review.maxReentries = graphReenters === undefined ? 0 : (graphReenters.maxReentries ?? 4);
@@ -262,6 +270,8 @@ interface Scenario {
   deliveryChecks?: Array<{ exitCode?: number; stderr?: string }>;
   /** The deliver command's report (the pull request body), by delivery; default the body its argv carries. */
   deliveryReports?: Array<string | undefined>;
+  /** The deliver command's report keeps only the end of the body, as the executor's bound does for a long one. */
+  truncatedReports?: boolean;
   /** The run's id; default "run". */
   runId?: string;
   /** What a final command's input digest names on a candidate (hashed into the printed digest); default the candidate digest itself. */
@@ -434,7 +444,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
   const listing = (): string => scenario.changeListing ?? defaultListing(readFile);
   // The argv the job asked for: a regression run names its test only there.
   const commandPayload = (id: string, r: CommandResult, argv: string[] = [id]) => ({
-    command: { id, argv, exitCode: r.exitCode ?? 0, ...(r.timedOut === true ? { timedOut: true } : {}), ...(r.aborted === true ? { aborted: true } : {}), ...(r.spawnError !== undefined ? { spawnError: r.spawnError } : {}), stdoutTail: r.stdout ?? "", stderrTail: r.stderr ?? "", ...(r.report !== undefined ? { report: { text: r.report, truncated: false } } : {}) },
+    command: { id, argv, exitCode: r.exitCode ?? 0, ...(r.timedOut === true ? { timedOut: true } : {}), ...(r.aborted === true ? { aborted: true } : {}), ...(r.spawnError !== undefined ? { spawnError: r.spawnError } : {}), stdoutTail: r.stdout ?? "", stderrTail: r.stderr ?? "", ...(r.report !== undefined ? { report: { text: scenario.truncatedReports === true ? r.report.slice(-200) : r.report, truncated: scenario.truncatedReports === true } } : {}) },
   });
 
   /** A turn's start and settle times, `agentMinutes` apart, when the scenario times turns. */
@@ -716,6 +726,8 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
       config,
       candidateDigest: digest,
       ...(resume !== undefined ? { resume } : {}),
+      // The controller lists the operator's recorded answers in the view (`RunView.operatorAnswers`).
+      ...(operatorAnswersOf(evidence).length > 0 ? { operatorAnswers: operatorAnswersOf(evidence) } : {}),
       ...(sessions.length > 0 ? { agentSessions: structuredClone(sessions) } : {}),
       ...(privateState !== undefined ? { privateState } : {}),
       ...(Object.values(openAttempt).some(Boolean) ? { openAttempt: { ...openAttempt } } : {}),
@@ -5325,6 +5337,91 @@ describe("two-step acceptance of the delivery (0.40.0)", () => {
       const once = simulate({ acceptances: [bad, MET] });
       expect(readerJobs(once.jobs)).toHaveLength(2);
       expect(once.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete", delivery: { branch: `fix/${ISSUE}` } } });
+    });
+
+    describe("the operator's answers and a pull request body that falls short of them (#552)", () => {
+      const QUESTION = "Should the timeout be configurable?";
+      const SENTENCE = "The timeout stays fixed at five minutes; making it configurable is a follow-up.";
+      const ANSWER = `No, keep it fixed. State in the pull request body: ${SENTENCE}`;
+      const ask = (draftComment: string): DecisionRecord => ({ ...PLAN, status: "blocked", summary: "Blocked.", draftComment, decisions: [], openQuestions: [draftComment] });
+      const BODY_MISS = { output: { items: [
+        { requirement: "The change keeps the timeout fixed.", verdict: "met", evidence: "pkg/timestamp/scheduler.go:90" },
+        { requirement: `State in the pull request body: ${SENTENCE}`, verdict: "not-met", about: "body", evidence: "the body's Summary does not say it" },
+      ] } };
+      const CODE_MISS = { output: { items: [{ requirement: "The log line names the action.", verdict: "not-met", evidence: "pkg/timestamp/scheduler.go:101 logs no action name" }] } };
+      const worksOf = (jobs: JobSpec[]) => jobs.filter((j) => j.stageId === "fix" && j.purpose === "work");
+      const withSentence: DecisionRecord = { ...PLAN, change: SENTENCE };
+      // The first implementer pass asks, the operator answers, the next pass delivers; the later pass rewords only the record.
+      const base = { implement: [ask(QUESTION), PLAN, withSentence], answerQuestions: 1, answers: [ANSWER], answerReturns: true, unchangedWork: [3], deliveryReports: [undefined, `### Fix\n\n${SENTENCE}\n\n- [x] If this pull request closes/resolves/fixes an existing issue, replace the issue number. Fixes apache/skywalking#${ISSUE}.`] };
+      const deliveryReentries = (decisions: GraphDecision[]) => reentries(decisions).filter((r) => /acceptance reader|delivery check/.test(r.reason));
+
+      it("gives the acceptance reader the operator's answers and the pull request body it judges against", () => {
+        const { jobs } = simulate({ ...base, implement: [ask(QUESTION), PLAN] });
+        const reader = assignment(readerJobs(jobs)[0]);
+        expect(reader).toContain("Judge the delivered change and its pull request body against the issue's own words and the operator's answers.");
+        expect(reader).toContain("The operator's standing instructions.");
+        expect(reader).toContain(`Question (maintainer-decision): ${QUESTION}`);
+        expect(reader).toContain(`Answer (maintainer): ${ANSWER}`);
+        expect(reader).toContain("The pull request body the run wrote for this commit:");
+        expect(reader).toContain(`Fixes apache/skywalking#${ISSUE}`);
+      });
+
+      it("leaves the reader's assignment as it was when the operator answered nothing", () => {
+        const { jobs } = simulate({});
+        expect(assignment(readerJobs(jobs)[0])).not.toContain("standing instructions");
+      });
+
+      it("sends a miss on the body alone back as a body-only correction, with the corrections spent: no reentry, no supervisor, no correction counted, and the run delivers", () => {
+        const { decision, decisions, jobs } = simulate({ ...base, acceptances: [BODY_MISS, MET], corrections: 0, graphReenters: { maxReentries: 0 } });
+        expect(decision.action, JSON.stringify(decision.action).slice(0, 500)).toMatchObject({ type: "stop", stop: { reason: "complete", outcome: "delivered", delivery: { commit: "cafe2000000" } } });
+        expect(decisions.some((d) => d.action.type === "supervise")).toBe(false);
+        expect(deliveryReentries(decisions)).toHaveLength(0);
+        const [, , correction] = worksOf(jobs);
+        expect(correction).toMatchObject({ jobId: "implementer", tag: "body-correction" });
+        const text = assignment(correction);
+        expect(text).toContain("do not change any file");
+        expect(text).toContain("Missing from the body: the body's Summary does not say it");
+        expect(text).toContain(`Answer (maintainer): ${ANSWER}`);
+        // The body is delivered again over the run's own branch and read again: a new commit, a new read.
+        expect(delivers(jobs)).toHaveLength(2);
+        expect(readerJobs(jobs).map((j) => j.tag)).toEqual(["acceptance:cafe1000000", "acceptance:cafe2000000"]);
+        // The corrections the run counts were not spent by it.
+        const counts = decisions.map((d) => (d.privateState === undefined ? undefined : (JSON.parse(d.privateState) as { corrections?: number }).corrections)).filter((n) => n !== undefined);
+        expect(Math.max(...(counts as number[]))).toBe(0);
+        // The delivered body carries the sentence the answer asked for.
+        const second = delivers(jobs)[1]!.input as { commands: Array<{ argv: string[] }> };
+        expect(second.commands[0]!.argv.join("\n")).toContain(SENTENCE);
+        expect((delivers(jobs)[0]!.input as { commands: Array<{ argv: string[] }> }).commands[0]!.argv.join("\n")).not.toContain(SENTENCE);
+      });
+
+      it("is bounded by its own cap, not the reentry cap: a body that never satisfies the reader reaches the supervisor after two corrections", () => {
+        const { decision, jobs } = simulate({ ...base, implement: [ask(QUESTION), PLAN, withSentence, withSentence], unchangedWork: [3, 4], acceptances: [BODY_MISS], graphReenters: { maxReentries: 0 } });
+        expect(worksOf(jobs).filter((j) => j.tag === "body-correction")).toHaveLength(2);
+        expect(decision.action).toMatchObject({ type: "supervise" });
+      });
+
+      it("does not count a body-only correction against the review reentry cap: a later miss in the change still reenters Fix", () => {
+        const { decisions, jobs } = simulate({ ...base, implement: [ask(QUESTION), PLAN, withSentence, PLAN], unchangedWork: [3], acceptances: [BODY_MISS, CODE_MISS, MET], graphReenters: { maxReentries: 1 } });
+        expect(worksOf(jobs).filter((j) => j.tag === "body-correction")).toHaveLength(1);
+        expect(deliveryReentries(decisions)).toHaveLength(1);
+        expect(decisions.some((d) => d.action.type === "supervise")).toBe(false);
+      });
+
+      it("shows the reader the whole body, built again from the record, when the report keeps only its end", () => {
+        const { jobs } = simulate({ ...base, implement: [ask(QUESTION), PLAN], truncatedReports: true });
+        const reader = assignment(readerJobs(jobs)[0]);
+        expect(reader).toContain("## Summary");
+        expect(reader).toContain("## Test plan");
+        expect(reader).not.toContain("the standard sections");
+      });
+
+      it("sends a miss in the change, or in the change and the body, back to Fix as a reentry, as before", () => {
+        for (const miss of [CODE_MISS, { output: { items: [...(BODY_MISS.output.items), ...(CODE_MISS.output.items)] } }]) {
+          const { decisions, jobs } = simulate({ ...base, implement: [ask(QUESTION), PLAN, PLAN], unchangedWork: [], acceptances: [miss, MET], graphReenters: {} });
+          expect(deliveryReentries(decisions)).toHaveLength(1);
+          expect(worksOf(jobs).some((j) => j.tag === "body-correction")).toBe(false);
+        }
+      });
     });
 
     it("does not take a verdict without its evidence", () => {

@@ -3193,8 +3193,9 @@ not return to its graph: at the new generation the controller
 The supervisor's prompt for that episode names the trigger's guidance (act on
 the answer to make the graph advance from the existing state and receipts, for
 example reenter the stage whose work it settles with an instruction that
-carries the answer, then return; do not ask again) and lists the answer in the
-case file. Nothing accepted is run again unless the supervisor reenters it.
+carries the answer, then return; return when the graph can act on it itself, as it can
+on an answer asking for something the graph checks or produces; do not ask
+again) and lists the answer in the case file. Nothing accepted is run again unless the supervisor reenters it.
 When the resume's own preflight stops the run first (a worktree or pin
 mismatch, a reconciliation), nothing is recorded and the question is kept
 (`pendingQuestion`, shown as `openQuestion`), so the operator fixes that and
@@ -3214,7 +3215,10 @@ it. Nothing runs. A later resume holds it until a change, as §8 says.
 
 **A plugin's mapping.** What an answer means for a graph stays in the
 plugin. The answer is run evidence (`RunView.evidence`), so a graph may read an
-`operator-answer` record the way it reads an approval; GraphLoom maps nothing.
+`operator-answer` record the way it reads an approval, and the view lists the
+case file's answers as `RunView.operatorAnswers` (question id, question,
+answer, time, operator; the newest 8, oldest first, absent before the first) so
+a graph can hold what it produces and checks to them; GraphLoom maps nothing.
 Issue-fix keeps its own operator path for a design point inside Arbitrate (its
 `design-ruling` approval, [issue-fix](design-issue-fix-graph.md#the-operator)):
 a ruling is a graph decision with declared inputs and a validator, which a free

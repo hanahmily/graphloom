@@ -2170,6 +2170,10 @@ export function toRunView(state: DurableRunState, options: { inline?: boolean; r
   }
   const sessions = agentSessionViews(state);
   if (sessions !== undefined) view.agentSessions = sessions;
+  const answers = state.caseFile?.answers;
+  if (answers !== undefined && answers.length > 0) {
+    view.operatorAnswers = answers.map((a) => ({ questionId: a.questionId, question: a.question, answer: a.answer, at: a.at, operator: a.operator }));
+  }
   const { grants } = state.intake;
   view.repairAuthority = {
     contract: manifestRepairContract(state.intake.bundle.manifestRaw),

@@ -10,7 +10,7 @@
  * whose question quotes no answer is taken as asking an answered question again: the
  * graph sends it back with the answer instead of asking the operator twice.
  */
-import type { EvidenceRecord } from "@graphloom/sdk";
+import type { EvidenceRecord, RunView } from "@graphloom/sdk";
 
 export interface OperatorAnswer {
   record: EvidenceRecord;
@@ -45,6 +45,25 @@ export function operatorAnswers(evidence: readonly EvidenceRecord[]): OperatorAn
     });
   });
   return answers;
+}
+
+/** One operator answer as an assignment states it: the question, the answer and who gave it. */
+export interface StandingAnswer {
+  questionId: string;
+  question: string;
+  answer: string;
+  operator: string;
+}
+
+/**
+ * The operator's answers as standing instructions: from the controller's `RunView.operatorAnswers` when it supplies them,
+ * else from the run's `operator-answer` evidence (an older controller). Empty when there is none.
+ */
+export function standingAnswers(view: Pick<RunView, "operatorAnswers" | "evidence">): StandingAnswer[] {
+  if (view.operatorAnswers !== undefined) {
+    return view.operatorAnswers.filter((a) => a.answer.trim() !== "").map((a) => ({ questionId: a.questionId, question: a.question, answer: a.answer, operator: a.operator }));
+  }
+  return operatorAnswers(view.evidence).map((a) => ({ questionId: a.questionId, question: a.question, answer: a.text, operator: a.operator }));
 }
 
 /** What an assignment says about the operator's answers: each question and its answer verbatim, binding. Nothing when there are none. */

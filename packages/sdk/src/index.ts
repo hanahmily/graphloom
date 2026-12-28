@@ -121,6 +121,7 @@ export type {
   RecheckableJob,
   ReturnSpec,
   RunView,
+  OperatorAnswerView,
   StageAttempt,
   StageDefinition,
   StageId,

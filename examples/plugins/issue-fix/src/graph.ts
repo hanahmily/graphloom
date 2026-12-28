@@ -79,7 +79,7 @@ import { acceptanceItems, coverageEntries, coverageFeedback, coverageFiles, cove
 import { contextCommandId, contextDocumentPaths, contextDocuments, CONTEXT_CHECK_SCRIPT, contextInline, contextPath, describeContext, MAX_CONTEXT_BYTES, readContext, type ContextDocument } from "./context.js";
 import { formatJob } from "./format.js";
 import { pinDecisionAfter } from "./pin-conflict.js";
-import { operatorAnswers, quotesAnswer, type OperatorAnswer } from "./answers.js";
+import { operatorAnswers, quotesAnswer, standingAnswers, type OperatorAnswer } from "./answers.js";
 import { cutBlocker, cutQuestionText, requirementCuts, TEXT_CUT_QUESTION, unansweredCuts, type RequirementCut } from "./cuts.js";
 import { PROOF_RULES_CONTRACT, PROOF_RULES_SCHEMA, proofRulesInstruction, proofRulesJob } from "./proof-rules.js";
 import { DECISION_RECORD_SCHEMA, parseDecisionRecord, writeScopeFor, type CoverageEntry, type DecisionRecord } from "./decision-record.js";
@@ -215,8 +215,12 @@ import {
   acceptanceFeedback,
   acceptanceInstruction,
   acceptanceTag,
+  BODY_CORRECTION_TAG,
+  bodyCorrectionFeedback,
   bodyProblems,
   checkFeedback,
+  MAX_BODY_CORRECTIONS,
+  onlyBodyMisses,
   checkProblems,
   closingLine,
   DELIVERY_CHECK,
@@ -288,7 +292,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.41.7";
+export const GRAPH_VERSION = "0.42.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -1652,11 +1656,13 @@ function reviewReentry(profile: Profile, view: RunView, ledger: FindingLedger, l
  * The reentries so far: implementer work runs after the first review pass,
  * whoever asked for them (graph or supervisor). The count comes from evidence,
  * so a resume keeps it, and a pass that leaves the candidate unchanged still
- * counts. Review failures and final-check failures draw on the same cap.
+ * counts. Review failures and final-check failures draw on the same cap. A body-only
+ * correction (delivery-acceptance.ts) is not counted.
  */
 function reentryCount(view: RunView): { corrections: Array<{ e: EvidenceRecord; i: number }>; reentries: number } {
   const firstReview = view.evidence.findIndex((e) => agentRuns([e], REVIEW_STAGE, "review").length > 0);
-  const refs = new Set(agentRuns(view.evidence, FIX_STAGE, "work").map((r) => r.record.ref));
+  // A body-only correction rewrites the record the pull request body is built from and changes no file: it is no reentry.
+  const refs = new Set(agentRuns(view.evidence, FIX_STAGE, "work").filter((r) => r.producer.tag !== BODY_CORRECTION_TAG).map((r) => r.record.ref));
   const corrections = view.evidence.map((e, i) => ({ e, i })).filter(({ e, i }) => i > firstReview && refs.has(e.ref));
   return { corrections, reentries: firstReview < 0 ? 0 : corrections.length };
 }
@@ -2206,6 +2212,28 @@ function integrationFeedback(ctx: Context, view: RunView): string[] | undefined 
   return lines;
 }
 
+/** The pull request body the deliver command writes for the change as it stands: the record, the checks and the review's own sections. */
+function pullRequestBody(view: RunView, profile: Profile, issue: number, issueTitle: string, record: DecisionRecord, plan: DecisionRecord | undefined, ledger: FindingLedger): string {
+  const green = latestCheckoutRun(view.evidence, COMMAND.regression, "candidate", view.candidateDigest);
+  return pullRequestDescription(profile, {
+    issue,
+    issueTitle,
+    record,
+    ...(plan !== undefined ? { plan } : {}),
+    verified: verifiedChecks(view.evidence, profile, view.candidateDigest).map((c) =>
+      resolvedFinalRun(profile, forIdentity(view.evidence, view.candidateDigest), view.evidence, c.id, view.candidateDigest).reused !== undefined ? `${commandSummary(c)} (reused from an earlier review round: its inputs are unchanged)` : commandSummary(c),
+    ),
+    base: green?.checkout?.base ?? "",
+    ...(integrationLine(view.evidence, view.candidateDigest) !== undefined ? { integration: integrationLine(view.evidence, view.candidateDigest)! } : {}),
+    ...reviewSummary(profile, view),
+    sections: finalSections(profile, view.evidence, view.candidateDigest),
+    ...(ledger.issues.issues.length > 0 ? { issues: issueTableRows(ledger.issues.issues) } : {}),
+    ...(ledger.rulings.length > 0 ? { rulings: ledger.rulings.flatMap((r) => rulingSectionLines(r, issueIdOf(r.finding))) } : {}),
+    ...(ledger.deferred.length > 0 ? { openDesignQuestions: ledger.deferred.flatMap((d) => deferredSectionLines(d, issueIdOf(d.finding))) } : {}),
+    ...(regressionSectionLines(ledger).length > 0 ? { regressionTests: regressionSectionLines(ledger) } : {}),
+  });
+}
+
 function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateState): GraphDecision {
   const { profile } = ctx;
   const current = forIdentity(view.evidence, view.candidateDigest);
@@ -2234,24 +2262,7 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
     if (record === undefined || message === undefined) {
       return supervise({ reason: "no work run recorded a valid decision record for the pull request description; one is needed before delivery" }, "ask for the implementer's decision record", JSON.stringify(state));
     }
-    const green = latestCheckoutRun(view.evidence, COMMAND.regression, "candidate", view.candidateDigest);
-    const body = pullRequestDescription(profile, {
-      issue,
-      issueTitle,
-      record,
-      ...(plan !== undefined ? { plan } : {}),
-      verified: verifiedChecks(view.evidence, profile, view.candidateDigest).map((c) =>
-        resolvedFinalRun(profile, forIdentity(view.evidence, view.candidateDigest), view.evidence, c.id, view.candidateDigest).reused !== undefined ? `${commandSummary(c)} (reused from an earlier review round: its inputs are unchanged)` : commandSummary(c),
-      ),
-      base: green?.checkout?.base ?? "",
-      ...(integrationLine(view.evidence, view.candidateDigest) !== undefined ? { integration: integrationLine(view.evidence, view.candidateDigest)! } : {}),
-      ...reviewSummary(profile, view),
-      sections: finalSections(profile, view.evidence, view.candidateDigest),
-      ...(ledger.issues.issues.length > 0 ? { issues: issueTableRows(ledger.issues.issues) } : {}),
-      ...(ledger.rulings.length > 0 ? { rulings: ledger.rulings.flatMap((r) => rulingSectionLines(r, issueIdOf(r.finding))) } : {}),
-      ...(ledger.deferred.length > 0 ? { openDesignQuestions: ledger.deferred.flatMap((d) => deferredSectionLines(d, issueIdOf(d.finding))) } : {}),
-      ...(regressionSectionLines(ledger).length > 0 ? { regressionTests: regressionSectionLines(ledger) } : {}),
-    });
+    const body = pullRequestBody(view, profile, issue, issueTitle, record, plan, ledger);
     return withPrivate(
       dispatch(
         {
@@ -2317,6 +2328,21 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
     const judged = last !== undefined && last.status === "completed" ? parseAcceptance(last.output) : undefined;
     if (judged !== undefined && "items" in judged) {
       const missing = unmet(judged.items);
+      // The change is whole and only the body's words fall short: the implementer rewrites its record, with no code change.
+      // It is no reentry and no correction (neither cap, nor the corrections budget, is spent): a body-only miss is never
+      // the reason a run escalates; its own bound is MAX_BODY_CORRECTIONS.
+      const bodyRuns = agentRuns(view.evidence, FIX_STAGE, "work").filter((r) => r.producer.tag === BODY_CORRECTION_TAG).length;
+      if (onlyBodyMisses(missing) && bodyRuns < MAX_BODY_CORRECTIONS && record !== undefined) {
+        const restore = issuesRestore(view, ledgerOf(view, profile), REVIEW_STAGE, state);
+        if (restore !== undefined) return restore;
+        const given = implementJob(ctx, view, issue, record, bodyCorrectionFeedback(missing));
+        return dispatchAgent(
+          view,
+          { ...given, job: { ...given.job, tag: BODY_CORRECTION_TAG } },
+          `send the pull request body back to the implementer: the reader found ${missing.length} item(s) the body does not state (body-only correction ${bodyRuns + 1} of ${MAX_BODY_CORRECTIONS}; no code change, no correction spent)`,
+          state,
+        );
+      }
       if (missing.length > 0) {
         return deliveryReentry(
           ctx, view, state,
@@ -2348,7 +2374,28 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
         tag,
         resultSchema: ACCEPTANCE_CONTRACT,
         executor: CODING_AGENT,
-        input: { assignment: acceptanceInstruction({ ref: issueRef(profile, issue), snapshot: text.text, branch, commit, base }), harness: profile.roles.verifier },
+        input: {
+          assignment: acceptanceInstruction({
+            ref: issueRef(profile, issue),
+            snapshot: text.text,
+            branch,
+            commit,
+            base,
+            answers: standingAnswers(view),
+            // The report keeps only the body's end; a longer body is built again, whole, from the record the deliver command used.
+            ...(delivered.command.report !== undefined
+              ? {
+                  body: {
+                    text:
+                      delivered.command.report.truncated === true && record !== undefined
+                        ? pullRequestBody(view, profile, issue, issueTitle, record, plan, ledgerOf(view, profile))
+                        : delivered.command.report.text,
+                  },
+                }
+              : {}),
+          }),
+          harness: profile.roles.verifier,
+        },
         ...agentClock(profile),
       };
       return dispatchAgent(view, job, runs.length > 0 ? `retry the independent acceptance read of ${branch}` : `have an independent reader judge ${branch} against the issue's own words (read-only)`, state);

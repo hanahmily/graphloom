@@ -103,6 +103,8 @@ Version 0.41.6, 2026-12-28, declares what its operator stops wait on (`StopSpec.
 
 Version 0.41.7, 2026-12-28, carries the review kit change of pr-review 1.8.0 (the review loops' candidates name a group, [triage loop §6.3](design-pr-triage-loop.md#63-several-loops-on-one-pull-request)); issue-fix's behavior is unchanged, and a 0.41 run moves onto it with `--update-plugin`.
 
+Version 0.42.0, 2026-12-28, lets the operator's answers reach the delivery ([#552](https://github.com/hanahmily/graphloom/issues/552)): the acceptance reader judges the delivered change and the pull request body against the issue and the operator's answers (`RunView.operatorAnswers`, [core §19](design-typescript-core.md#19-questions-a-supervisor-stop-asks-the-operator)), and a miss on the body's words alone goes back as a [body-only correction](#a-miss-on-the-pull-request-bodys-words-alone) that spends no reentry and no correction.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -2944,6 +2946,27 @@ Cost: one agent invocation per read (the budget `agentInvocations` pays it), a
 session that reads the issue text, the diff and the files it needs; with no
 rework, one read per run, and each rework adds a read plus Fix's own passes. A
 profile that wants the mechanical check only turns the read off.
+
+### A miss on the pull request body's words alone
+
+The operator may answer a question of the run and, in the same answer, ask for
+something the pull request must say. The answers are standing instructions: the
+implementer's assignment quotes them (it is told that the body is built from its
+record, so an answer about the body is worded into `change`, a decision or an
+open question), and from 0.42.0 the acceptance reader gets them too, with the
+pull request body the deliver command wrote, and judges the change and the body
+against the issue's words and the answers. A `not-met` item carries an optional
+`about`: `body` when the change is right and only the body's words fall short.
+
+When every `not-met` item is about the body, the run sends no reentry: Integrate's
+tail dispatches the implementer once more, tagged `body-correction`, with the
+missing items and the instruction to change no file and restate its decision
+record. That is no correction: neither `review.maxReentries` nor the corrections
+budget counts it, so a body-only miss is never the reason a run escalates. The
+change is delivered again over its own branch with the new body, and read again.
+It has its own bound, two per run (`MAX_BODY_CORRECTIONS`); a body still short
+after them, or a miss in the change itself, goes back to Fix as any other miss.
+Without the reader (`delivery.acceptanceCheck: false`) the body is not judged.
 
 ### What the run reports
 

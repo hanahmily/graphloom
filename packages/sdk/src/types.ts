@@ -614,6 +614,26 @@ export interface RunView {
    * (docs/design-typescript-core.md §6, "Re-running a check").
    */
   recheckJobs?: RecheckableJob[];
+  /**
+   * The operator's answers to questions a stop asked, oldest first (the run's
+   * newest few): the operator's standing instructions for the rest of the run.
+   * A graph may read them and apply what they ask to what it produces or
+   * checks; the controller reads no word of them. Absent until the first.
+   */
+  operatorAnswers?: OperatorAnswerView[];
+}
+
+/** One entry of `RunView.operatorAnswers`. */
+export interface OperatorAnswerView {
+  questionId: string;
+  /** The question as asked. */
+  question: string;
+  /** The operator's answer, as given. */
+  answer: string;
+  /** When the answer was recorded (ISO 8601). */
+  at: string;
+  /** Who answered. */
+  operator: string;
 }
 
 /** One entry of `RunView.recheckJobs`. */
