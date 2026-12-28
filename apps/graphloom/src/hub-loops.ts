@@ -346,6 +346,12 @@ export interface TickReport {
   held?: { subject: string; outcome: string };
   /** The subjects whose run is blocked when the tick decided (docs/design-loop.md section 8.1): each is skipped, and with `hold: "subject"` nothing else waits for it. */
   blockedSubjects?: LoopBlockedSubject[];
+  /**
+   * The tick read the loop's hold and blocked subjects: `held` and `blockedSubjects` absent then mean none. A tick blocked before it
+   * read them (bundle, preflight of the repository or toolchains, recovery, the evaluator, `state.json`) leaves this unset, and its
+   * missing `held` says nothing about the hold (the hub keeps the hold's event open).
+   */
+  holdRead?: true;
   /** This tick lifted the loop's hold by itself: the run that held it had since succeeded, or the operator canceled or archived it (docs/design-loop.md section 8.1). */
   autoReleased?: { subject: string; outcome: string; submissionId?: string; why: string };
   /** The tick found a version-only bundle change and accepted it (docs/design-loop.md section 11): the versions it moved between. */
@@ -1378,6 +1384,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
     /** The loop's hold when the tick decided (docs/design-loop.md section 8.1). */
     let held: { subject: string; outcome: string } | undefined;
     let blockedSubjectsTick: LoopBlockedSubject[] = [];
+    let holdRead = false;
     let autoReleased: TickReport["autoReleased"];
     let pendingRelease: LoopReleaseReply | undefined;
     // A live tick starts from a recovered loop: unfinished intents of an earlier tick are settled before anything is looked up.
@@ -1468,6 +1475,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
           else if (holdError !== undefined) result = { kind: "blocked", reason: holdError };
           else {
             blockedSubjectsTick = blockedOf2(store !== undefined ? store.snapshot() : read.state, rehearsal);
+            holdRead = true;
             const today = at.slice(0, 10);
             const startsToday = Object.values(read.state.submissions).filter((r) => r.abandonedAt === undefined && r.intentAt.startsWith(today)).length;
             const decided: TickResult = tickDecisions({
@@ -1528,6 +1536,7 @@ export function createHubLoops(options: HubLoopsOptions): HubLoops {
       ...(bundle !== undefined ? { bundleDigest: bundle.manifestDigest, version: bundle.version } : {}), ...(detail !== undefined ? { detail } : {}),
       ...(held !== undefined ? { held } : {}),
       ...(blockedSubjectsTick.length > 0 ? { blockedSubjects: blockedSubjectsTick } : {}),
+      ...(holdRead ? { holdRead: true as const } : {}),
       ...(autoReleased !== undefined ? { autoReleased } : {}),
       ...(versionOnly !== undefined ? { versionOnly } : {}),
       ...(releaseAccepted !== undefined ? { releaseAccepted } : {}),

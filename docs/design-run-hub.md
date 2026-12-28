@@ -101,6 +101,9 @@ graphloom hub wait --loop issue-fix --timeout 10m
 graphloom hub wait --submission <submission> --until done
 graphloom hub inbox
 graphloom hub inbox --ack <event-id>
+graphloom hub inbox --resolved
+graphloom hub digest
+graphloom hub digest --loop banyandb-prs --since 10h
 graphloom hub limit 3
 graphloom hub pause <submission>
 graphloom hub resume <submission>
@@ -1612,11 +1615,14 @@ text output and its JSON.
 **The event log.** `<hub>/events.json` (owner-only, written atomically, version 2;
 a version 1 file is read as moves) holds the hub's sequenced events. Each has a
 stable `id` (`e<sequence>`), its `sequence` (hub-local, monotonic: the cursor), the
-time, a `type`, a `severity` (`attention`: something waits for the operator;
-`info`: news) and `next`, the exact commands the operator runs next, plus the
+time, a `type`, a `severity` (`attention`: a decision waits for the operator;
+`info`: news, nothing waits for the operator) and `next`, the exact commands the operator runs next, plus the
 submission and run, the loop (a loop event, or a submission whose key is
 `loop:<name>:...`), the subject, a succeeded run's outcome label and the
-controller revision when present. The hub records:
+controller revision when present; `ackedAt` once the operator acknowledged it, and
+`resolvedAt`, `resolvedReason` and `resolvedBy` once the hub resolved it (below). The hub
+interrupts the operator only for a decision; everything else is rolled into the
+digest (§8.2) they read when they choose. The hub records:
 
 | Type | Severity | When | `next` |
 | --- | --- | --- | --- |
@@ -1626,11 +1632,53 @@ controller revision when present. The hub records:
 | `submission.succeeded` | attention | A success whose completing stop reported its delivery as data (`StopSpec.delivery`, carried as the outcome's `delivery`: `branch`, `commit`, optional `bodyArtifact`; core §8). The message names that branch and commit (and the report reference) of the repository instead of the run's own `graphloom/<run>` branch, which a graph may leave at the base with the change uncommitted (issue #522) | `graphloom inspect <run>`, `git -C <repo> log --oneline <base>..<branch>`, `git -C <repo> show --stat <commit>`, `graphloom hub archive <s>` |
 | `submission.succeeded` | info | A success that leaves nothing to deliver: its outcome is `skipped` (`outcome: "skipped"`), its completing stop said so (`StopSpec.nothingToDeliver`, carried as the outcome's `nothingToDeliver`, such as pr-maintain's `pushed`; the message ends "nothing to deliver"), its graph has no repository (such as the hub-janitor loop's), or it is a rehearsal. Failed, canceled and blocked stay attention for every graph | `hub inspect`, `hub archive` |
 | `submission.failed`, `submission.canceled` | attention | The submission ended so | `hub inspect`, `hub logs`, `hub archive` |
-| `submission.memory-killed` | attention | Its latest launch was OOM-killed (§6.2), whatever the hub does next (an automatic retry is `waiting`) | `hub inspect`, `hub status`, and `hub resume` when blocked |
+| `submission.memory-killed` | attention when the submission is blocked, else info | Its latest launch was OOM-killed (§6.2). Attention only when the submission is `blocked` (its retries are spent: the operator raises the limit and resumes). When the hub retries the launch by itself (`waiting`) nothing waits for the operator: info, and if the retries run out the submission's `submission.blocked` raises attention | `hub inspect`, `hub status`, and `hub resume` when blocked |
 | `submission.disk-low` | attention | A queued launch is held because a volume it writes has less than `minFreeDiskGiB` free (§6.4); raised once per hold, not per poll, and the launch starts by itself when space is back | `hub status`, `hub doctor`, `hub inspect` |
 | `submission.moved` | info | Any other observed change: queued, starting, running, a new progress or controller revision, waiting, paused | none |
 | `hub.capacity` | info | The limit, the occupied slots or the fault changed | none |
 | `loop.started`, `loop.blocked`, `loop.held`, `loop.subject-blocked`, `loop.released` | info, attention, attention, attention, info | A loop's live tick and the operator's release ([loop design §8.2](design-loop.md#82-events-a-loop-emits)) | as there |
+
+**Severity review** (2026-12-28, against "a decision waits for the operator"). One
+change: `submission.memory-killed` is info unless its submission is blocked, because
+an automatic retry asks nothing of the operator. Reviewed and left as they were:
+`submission.blocked` and `.plugin-defect` (a resume or cancel waits);
+`submission.succeeded` with a delivery (the delivery is the operator's);
+`submission.failed` (a diagnosis waits); `submission.canceled` (the hub cannot tell
+who canceled, and a cancel of a running loop run holds its loop);
+`submission.disk-low` (space rarely comes back by itself: the operator frees it);
+`loop.blocked` (the hub cannot tell a transient reason from a lasting one);
+`loop.held` (only the operator releases a hold that is not lifted by itself);
+`loop.subject-blocked` (a run waits for the operator; it repeats the run's own
+`submission.blocked` in the loop's scope, but repeating is not "nothing waits", so it stays).
+
+**Resolution.** An attention event that reports a *condition* is marked resolved by
+the hub when the condition ends: `resolvedAt`, `resolvedReason` (a few words:
+`submission s-1 is queued`, `loop nightly is no longer held`) and `resolvedBy`, the
+later event that ended it or took its place when there is one (`e<sequence>`).
+Resolution is a separate state from acknowledgement: it never sets `ackedAt`, an
+operator can still acknowledge a resolved event, and an event is still never
+acknowledged by the hub. The conditions and what ends them:
+
+| Event | Resolved when |
+| --- | --- |
+| `submission.blocked`, `submission.plugin-defect` | The submission is no longer `blocked` (resumed: queued, starting, running...; canceled; failed; succeeded) or is archived; or a later block of it (a new blocker) takes its place |
+| `submission.memory-killed` (attention: raised while blocked) | As a block: the submission leaves `blocked` or is archived |
+| `submission.disk-low` | The submission's launch is no longer held for disk (it started, or left the queue) or it is archived |
+| `loop.held` | The loop's hold is lifted: `loop release`, or a tick that lifted it by itself (`resolvedBy` is the `loop.released` event), or a tick that read the hold and found none; or another hold takes its place. A tick blocked before it read the hold (a bundle change, a preflight, recovery, the evaluator, `state.json`; its report has no `holdRead`) says nothing about it. At start the hub squares the hold marks with the loops' own state, so a release whose event was never written (the hub stopped in between) resolves the hold's event then |
+| `loop.blocked` | A tick that is not blocked; or a block for another reason takes its place |
+| `loop.subject-blocked` | A tick that read the subjects found none blocked; or a changed set takes its place |
+
+An end is a fact, not a condition, and is never resolved: `submission.succeeded`
+(a success to deliver waits for the operator's delivery, whatever happens to the
+submission afterwards), `submission.failed` and `submission.canceled` stay open until
+the operator acknowledges them. The hub decides from the state it keeps with the log
+(each submission's last seen state, each loop's marks), after every change to the log
+and in the same atomic write, so a resolution survives a restart, a condition that
+ended while the hub was down is resolved at the first capture after it starts, and an
+event an older hub left open (a `loop.held` released hours ago) is resolved at the first
+change after an upgrade. A submission's conditions are read only once the log is
+seeded. A resolved event leaves the inbox, is never handed out by a wait, and falls under
+the ordinary retention: only open attention events are kept for 30 days.
 
 Submission events come from the hub's own state, compared at each capture (at most
 every second, and before each event request); the states each submission was last
@@ -1639,10 +1687,10 @@ of a log (a new one, or one upgraded from version 1) records the states it finds
 without raising them as news. Loop events come from the tick's result: a block and
 a hold are raised once per reason and per hold.
 
-**Retention.** Every unacknowledged attention event is kept for 30 days (at most
-the newest 1024); everything else, an acknowledged attention event included, the
+**Retention.** Every open attention event (unacknowledged and unresolved) is kept for 30 days (at most
+the newest 1024); everything else, an acknowledged or resolved attention event included, the
 newest 512. A cursor below what was dropped reports `gap`; the inbox still lists
-every unacknowledged attention event retention kept.
+every open attention event retention kept.
 
 **Waiting.** `GET /v1/events/wait?since=<cursor>&hubId=<id>&loop=<name>&submission=<s>&all=1&until=<attention|done|moves>&timeoutMs=<ms>`
 answers as soon as an event after the cursor is in scope and matches `until`, and at
@@ -1650,6 +1698,9 @@ the latest after `timeoutMs` (at most 25 s) with none: a long-poll, woken by the
 append itself. Scope: `loop` and `submission` (repeatable; a submission by its id or
 its run id), else the whole hub. `until=attention` matches attention events;
 `done` adds a submission's end that is info (a skip); `moves` matches every event.
+An event already resolved when the reply is built is never in it, in any mode: a
+session that missed a block the run has since left behind hears neither (`GET
+/v1/events`, which `hub watch --json` reads, still carries it, marked).
 The reply is `{hubId, cursor, gap, hubChanged?, timedOut, events}` (at most 100
 events; the cursor is then the last one returned); its `cursor` is where the next
 wait resumes, and every matching event up to it is in the reply. A `hubId` that is
@@ -1675,16 +1726,63 @@ naming the cursor to resume from. Sessions that want their own position pass
 `--since`; two sessions waiting on one scope share its saved cursor.
 
 **The inbox.** `GET /v1/inbox` (same scope parameters, `done=1` to add a skip)
-lists the unacknowledged attention events, oldest first; `graphloom hub inbox`
-prints them with their next commands. `POST /v1/inbox/ack` with `{"ids": [...]}`,
+lists the unacknowledged attention events the hub has not resolved, oldest first,
+with `resolvedHidden`, how many resolved ones it left out; `resolved=1` lists those
+too. `graphloom hub inbox [--resolved]` prints them with their next commands (a
+resolved one marked `(resolved <time>: <reason>, <event>)`). `POST /v1/inbox/ack` with `{"ids": [...]}`,
 or `{"all": true, "loops"?, "submissions"?, "done"?}` for every one in a scope,
-acknowledges them (`graphloom hub inbox --ack <id>...`, `--ack-all`), answering
+acknowledges them (`graphloom hub inbox --ack <id>...`, `--ack-all`, which takes the
+resolved ones in scope too), answering
 what it acknowledged, what already was and what it does not know. An event's id is
 `e<sequence>`; the CLI also reads a bare sequence number as its id, and splits one
 `--ack` argument holding several ids (separated by whitespace or commas, as an
 unquoted `$ids` reaches it from zsh) before it asks the hub. Acknowledgement
 is the hub's, durable and the same for every session; it changes no submission or
 loop, and an event is never acknowledged by the hub itself.
+
+### 8.2 The digest
+
+The operator's attention is the scarce resource: the hub interrupts only for a
+decision (an attention event a wait hands out) and rolls everything else into a
+digest the operator reads when they choose: "how did the loops do since this
+morning". `GET /v1/digest?since=<iso>&until=<iso>` with the inbox's scope parameters
+(`loop`, `submission`, `all=1`) answers the digest of the window `(since, until]`
+(`until` defaults to now, `since` to 24 hours before it; a `since` after a defaulted
+`until` is an empty window, two explicit bounds the wrong way round a 400).
+
+It is built from the **submission history**, the live submissions and the archive
+index (§4.1, 5,000 entries), never from the events alone, which retention bounds to
+512. A submission belongs to the loop its key names (`loop:<name>:...`, a rehearsal's
+too), else to the group of submissions started outside loops. Per group:
+
+| Field | What it counts |
+| --- | --- |
+| `started` | Submissions accepted in the window |
+| `ended` | Submissions that ended in the window (a live record's last update, an archive entry's `settledAt`): `succeeded` by outcome label (`byOutcome`, the plugin's label verbatim, never read or interpreted; `withoutOutcome` for a success that named none), `failed`, `canceled` |
+| `blocked` | Submissions now `blocked` that stopped for the operator in the window |
+| `inFlight` | Live submissions now neither ended nor blocked |
+| `wallTimeMs` | The ended submissions' time from acceptance to end, summed |
+| `rehearsals` | Rehearsal submissions started and ended, apart from the counts above |
+| `needsYou` | The open attention events (unacknowledged, unresolved), whenever raised, each with its `next` |
+| `resolvedWithoutYou` | Attention events the hub resolved in the window before the operator acknowledged them |
+| `otherEvents` | Every other retained event of the window, counted by type, not listed |
+| `cost` | Absent today: the seam for a per-run cost figure. `buildDigest` takes an optional reader (`HubDigestCostReader`: a run to its `{amount, unit}` or undefined) and, when one is wired, sums the ended runs' figures per unit and counts the runs without one (unknown is not zero, §8) |
+
+The reply also carries the totals `needsYou` and `resolvedWithoutYou`, the
+hub-wide events of the window (`hubEvents`: capacity changes) and, when retention
+dropped events in the window, `eventsCompleteFrom`: the event counts are complete
+from then on, the run counts always. A loop the scope names is listed even when
+nothing happened; otherwise a group with nothing to say is left out.
+
+`graphloom hub digest [--since <duration|iso>] [--loop <name>... | --all] [--json]`
+prints it (`--json`: the reply): the window and what needs the operator, then a few
+lines per group, the open events with their next commands. Without `--since` the
+window starts where the last digest on the same scope and hub socket ended: the
+reply's `until` is saved, with the hub's id, in a file of its own per scope and socket
+under `$XDG_STATE_HOME/graphloom/hub-digest/` (owner-only, replaced atomically, as
+`hub wait` keeps its cursor); a first digest on a scope covers the last 24 hours.
+`--since` (`10h`, `2d`, an ISO time) sets the start and the saved position still moves
+to the reply's `until`.
 
 ## 9. Transport and deployment
 

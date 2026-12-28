@@ -20,6 +20,7 @@ import { installHome, selfInstall, type SelfInstall } from "./ownership.js";
 import { purgeRunFiles } from "./hub-purge.js";
 import { HUB_WAIT_UNTIL, HubEvents, loopOfKey, shellQuote, type HubEventScope, type HubWaitUntil } from "./hub-events.js";
 import { parseListQuery, readLiveRequest, searchHub, type LiveRequest } from "./hub-history.js";
+import { buildDigest, HUB_DIGEST_DEFAULT_MS } from "./hub-digest.js";
 import { hubRunEnvironment, runHubDoctor, summarizeHubEnvironment, type HubDoctorResult } from "./hub-environment.js";
 import { environmentFingerprint, PreflightCache, preflightNote, preflightRefusal, preflightVerdict } from "./hub-preflight.js";
 import { loadRunnerConfig, runnerConfigPath } from "./runner-config.js";
@@ -306,6 +307,8 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     }
     const reason = report.result.kind === "blocked" ? report.result.reason ?? "blocked" : undefined;
     await events.loopMark(name, "blocked", reason, reason === undefined ? undefined : { ...common, type: "loop.blocked", severity: "attention", message: `loop ${name}: tick ${report.tickId} blocked: ${reason}`.slice(0, 1500), next: blockedNext(reason) });
+    // A tick blocked before it read the hold and the blocked subjects says nothing about them: their marks (and open events) stay.
+    if (report.holdRead !== true) return;
     const held = report.held;
     const holder = held === undefined ? undefined : scheduler.list().submissions.filter((item) => item.subject === held.subject && loopOfKey(item.key) === name).at(-1);
     await events.loopMark(name, "held", held === undefined ? undefined : `${held.subject}\n${held.outcome}`, held === undefined ? undefined : {
@@ -322,8 +325,8 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     });
   };
   const releaseEvents = async (reply: LoopReleaseReply) => {
-    await events.loopMark(reply.name, "held", undefined);
-    await events.record({ type: "loop.released", severity: "info", loop: reply.name, subject: reply.released.subject,
+    // One write: the hold mark cleared and the release recorded, so the hold's open event is resolved by the release.
+    await events.release(reply.name, { type: "loop.released", severity: "info", loop: reply.name, subject: reply.released.subject,
       message: `loop ${reply.name} released by ${reply.by}: the hold of ${reply.released.subject} (${reply.released.outcome}) is lifted${reply.acknowledged.length > 0 ? `, with ${reply.acknowledged.length} more run(s) acknowledged` : ""}`.slice(0, 1500),
       next: [`graphloom loop status ${reply.name}`] });
   };
@@ -359,6 +362,9 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
   });
   // Unfinished intents of a hub that stopped mid-tick are settled before anything can tick: found in the hub, or abandoned. Never re-submitted.
   await loops.recover();
+  // A release whose event was never written (the hub stopped between the loop's write and the log's) left the log's hold mark: the
+  // loops' own state says which are held, so the hold events of the others are resolved now, not at a tick that may never come.
+  await loops.listLoops().then((list) => events.reconcileHolds(new Map(list.loops.map((loop) => [loop.name, !loop.complete ? "unknown" as const : loop.held !== undefined ? "held" as const : "free" as const]))), () => undefined);
   const server = createServer((request, response) => {
     // While closing, every reply closes its connection: a client that reuses it (a wait reconnecting) cannot keep the server open.
     const closeAfter = () => { if (closing && !response.headersSent) response.setHeader("connection", "close"); };
@@ -545,7 +551,17 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
       }
       if (url.pathname === "/v1/inbox" && request.method === "GET") {
         await capture();
-        return respond(response, 200, events.inbox(eventScope(url.searchParams), url.searchParams.get("done") === "1"));
+        return respond(response, 200, events.inbox(eventScope(url.searchParams), url.searchParams.get("done") === "1", url.searchParams.get("resolved") === "1"));
+      }
+      // The digest of a window (docs/design-run-hub.md §8.2): from the submission history (live and the archive index), with the open events.
+      if (url.pathname === "/v1/digest" && request.method === "GET") {
+        await capture();
+        const until = url.searchParams.has("until") ? isoTime(url.searchParams.get("until")!, "until") : new Date().toISOString();
+        let since = url.searchParams.has("since") ? isoTime(url.searchParams.get("since")!, "since") : new Date(Date.parse(until) - HUB_DIGEST_DEFAULT_MS).toISOString();
+        // A saved position slightly ahead of the hub's clock is an empty window up to now; two explicit bounds the wrong way round are refused.
+        if (Date.parse(since) > Date.parse(until)) { if (url.searchParams.has("until")) throw new HubHttpError("since is after until", 400); since = until; }
+        const status = scheduler.list();
+        return respond(response, 200, buildDigest({ hubId: status.hubId, since, until, scope: eventScope(url.searchParams), submissions: status.submissions, archived: scheduler.archived(), ...events.history() }));
       }
       if (url.pathname === "/v1/inbox/ack" && request.method === "POST") {
         const body = await payload(request, ["ids", "all", "loops", "submissions", "done"]);
@@ -711,6 +727,10 @@ function eventScope(query: URLSearchParams): HubEventScope {
   for (const id of submissions) if (id.length === 0 || id.length > 256 || /[\u0000-\u001f]/.test(id)) throw new HubHttpError("invalid submission", 400);
   if (query.get("all") === "1" || loops.length + submissions.length === 0) return { all: true };
   return { loops, submissions };
+}
+function isoTime(value: string, name: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}/.test(value) || !Number.isFinite(Date.parse(value))) throw new HubHttpError(`${name} must be an ISO time`, 400);
+  return new Date(Date.parse(value)).toISOString();
 }
 function texts(value: unknown, name: string, min: number, max: number): string[] {
   if (!Array.isArray(value) || value.length < min || value.length > max) throw new HubHttpError(`${name} must be a list of ${min} to ${max} strings`, 400);

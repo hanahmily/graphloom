@@ -26,6 +26,7 @@ import { HubStateFormatError } from "@graphloom/hub";
 import { currentVersion, HUB_STATE_FORMAT_EXIT, hubServiceUnit, refreshHubService } from "./hub-service.js";
 import { preflightVerdict, preflightNote, preflightRefusal } from "./hub-preflight.js";
 import { hubAcknowledge, hubInbox, hubWait, parseUntil, parseWaitDuration } from "./hub-wait.js";
+import { hubDigest } from "./hub-digest.js";
 
 export { hubServiceUnit } from "./hub-service.js";
 
@@ -41,7 +42,8 @@ export const HUB_USAGE = [
   "graphloom hub watch [<submission>] [--panel <kind>] [--job <operation-id>|--follow-current] [--attempt <n>] [--stage <stage>] [--plain|--json] [--since <cursor>] [--once]",
   "graphloom hub logs <submission> [--stream <stdout|stderr>] [--follow] [--launch <id>]",
   "graphloom hub wait [--loop <name> ... | --submission <submission> ... | --all] [--until <attention|done|moves>] [--since <cursor>] [--timeout <duration>] [--json] [--socket <path>]",
-  "graphloom hub inbox [--loop <name> ... | --submission <submission> ... | --all] [--done] [--json] [--socket <path>] | --ack <event-id> [<event-id> ...] | --ack-all [--loop <name> ... | --submission <submission> ...] [--done]",
+  "graphloom hub inbox [--loop <name> ... | --submission <submission> ... | --all] [--done] [--resolved] [--json] [--socket <path>] | --ack <event-id> [<event-id> ...] | --ack-all [--loop <name> ... | --submission <submission> ...] [--done]",
+  "graphloom hub digest [--since <duration|iso>] [--loop <name> ... | --all] [--json] [--socket <path>]",
   "graphloom hub limit <n>",
   "graphloom hub policy <submission> [--automatic <true|false>] [--max-automatic-resumes <n>] [--max-elapsed-ms <n>] [--base-delay-ms <n>] [--max-delay-ms <n>] [--renew] [--command-id <id>]",
   "graphloom hub pause <submission> [--command-id <id>]",
@@ -61,8 +63,9 @@ const HUB_HELP: Record<string, string> = {
   list: "Lists submissions in queue order. Any filter, --limit or --archived searches instead, newest first:\n--state is repeatable (any of); exiting (the run is final, its launch still exiting) is its own state,\nso --state running --state exiting lists every launch holding a slot; --repo is an exact path (starting with /, . or ~) or a substring;\n--key is a substring; --since/--until bound acceptance time by an ISO time or a duration ago\n(90s, 10m, 2h, 3d, 1w); --grep is case-insensitive text in the request or the blocker (an archived\nentry keeps only the request's first line); --archived adds the archive index.",
   inspect: "Renders a submission's monitoring panels. --stage narrows to one stage's neighbourhood;\n--follow-current selects the current stage's running job (instead of --job).",
   watch: "Live view of all submissions or one; never exits without --once.",
-  wait: "Blocks until the hub records an event that needs you, then prints it with the exact commands to run next and exits 0;\nit waits in the hub (a long-poll on its socket), never polling. Each event has an id, a severity (attention or info)\nand next. --until attention (default): what needs the operator: a loop tick blocked, a loop held (stop the line), a\nsubmission blocked (a question, an approval, a recheck: the resume command is in next), succeeded with work to deliver,\nfailed, canceled, or killed for memory. --until done adds a succeeded (skipped) submission; --until moves every event (a\nloop's start, a release, each state change). Scope: --loop and --submission (repeatable; a loop's submissions belong to\nit), else --all (the default). The cursor: --since <cursor>, else where the last wait on this scope (and --until) ended,\nkept per scope and hub socket under $XDG_STATE_HOME/graphloom/hub-wait/, so an event between two waits is not missed; a first wait starts\nnow (hub inbox lists what came before). --timeout <duration> (30s, 10m, 2h) ends the wait with exit 3, printing\n\"nothing yet\" and the cursor to resume from. A hub restart mid-wait is reconnected to (for up to 2 minutes).\n--json prints {hubId, cursor, gap, timedOut, events}. Exit 0 an event, 3 the timeout, 1 the hub is unreachable or refused.",
-  inbox: "Lists the unacknowledged attention events in scope (--loop, --submission, else all), oldest first, each with its next\ncommands; --done adds a succeeded (skipped) submission. --ack <event-id>... acknowledges those events (an id is\ne<sequence>; a bare sequence number, and ids separated by spaces or commas in one argument, are read too), --ack-all\nevery one in scope; acknowledgement is the hub's (every session sees it) and durable. The hub keeps an unacknowledged\nattention event for 30 days (at most 1024), other events the newest 512. Exit 1 when an id is unknown.",
+  wait: "Blocks until the hub records an event that needs you, then prints it with the exact commands to run next and exits 0;\nit waits in the hub (a long-poll on its socket), never polling. Each event has an id, a severity (attention or info)\nand next. --until attention (default): what needs the operator: a loop tick blocked, a loop held (stop the line), a\nsubmission blocked (a question, an approval, a recheck: the resume command is in next), succeeded with work to deliver,\nfailed, canceled, or killed for memory with its retries spent (a kill the hub retries by itself is info). An event whose\ncondition already ended (the hub resolved it: the run was resumed, the loop released) is never handed out. --until done adds a succeeded (skipped) submission; --until moves every event (a\nloop's start, a release, each state change). Scope: --loop and --submission (repeatable; a loop's submissions belong to\nit), else --all (the default). The cursor: --since <cursor>, else where the last wait on this scope (and --until) ended,\nkept per scope and hub socket under $XDG_STATE_HOME/graphloom/hub-wait/, so an event between two waits is not missed; a first wait starts\nnow (hub inbox lists what came before). --timeout <duration> (30s, 10m, 2h) ends the wait with exit 3, printing\n\"nothing yet\" and the cursor to resume from. A hub restart mid-wait is reconnected to (for up to 2 minutes).\n--json prints {hubId, cursor, gap, timedOut, events}. Exit 0 an event, 3 the timeout, 1 the hub is unreachable or refused.",
+  inbox: "Lists the unacknowledged attention events in scope (--loop, --submission, else all), oldest first, each with its next\ncommands; --done adds a succeeded (skipped) submission. An event whose condition ended is resolved by the hub (a blocked\nsubmission resumed, canceled or archived; a loop released or ticking cleanly again; a disk hold cleared) and left out;\n--resolved lists those too, marked resolved. The hub never acknowledges; resolution is apart from acknowledgement. --ack <event-id>... acknowledges those events (an id is\ne<sequence>; a bare sequence number, and ids separated by spaces or commas in one argument, are read too), --ack-all\nevery one in scope (resolved ones too); acknowledgement is the hub's (every session sees it) and durable. The hub keeps an unacknowledged\nattention event for 30 days (at most 1024), other events the newest 512. Exit 1 when an id is unknown.",
+  digest: "Summarizes a window, per loop and for the submissions started outside loops: how many started, how many ended and how\n(succeeded by the run's own outcome label, failed, canceled), how many stopped for you and are still blocked, how many are in\nflight, their wall time; what still needs you (the open attention events, each with its next commands) and how many the hub\nresolved without you; every other event as a count. Built from the submission history (live and archived), not the event log.\n--since <duration|iso> (10h, 2d, 2026-12-28T08:00:00Z) sets the window's start; without it the window starts where the last\ndigest on this scope and hub socket ended (kept under $XDG_STATE_HOME/graphloom/hub-digest/), and a first digest covers the\nlast 24h. Scope: --loop (repeatable), else --all (the default). --json prints the hub's reply.",
   logs: "Reads the latest (or --launch) launch's stderr or stdout.",
   limit: "Sets the hub-wide concurrency limit.",
   policy: "Changes a submission's automatic retry policy; --renew restores its allowance.",
@@ -76,7 +79,7 @@ const PANELS: MonitorPanelKind[] = ["overview", "topology", "stages", "jobs", "a
 const FORMATS: MonitorFormat[] = ["text", "ansi", "markdown", "json"];
 const RENDERERS: ChatRenderer[] = ["auto", "plain", "katex"];
 const valueFlags = ["until", "timeout", "subject", "before", "task", "token-env-file", "config", "socket", "key", "format", "chat-renderer", "job", "attempt", "stage", "cursor", "page-size", "width", "since", "until", "graph", "repo", "grep", "limit", "stream", "launch", "command-id", "approve", "decline", "answer", "text", "recheck", "reason", "supervisor", "automatic", "max-automatic-resumes", "max-elapsed-ms", "base-delay-ms", "max-delay-ms", "scenario", "commands", "stop-at"];
-const booleanFlags = ["all", "done", "ack-all", "force-subject", "refresh", "no-preflight", "limits", "capture-env", "write-token", "push-token", "merge-token", "report-token", "write", "json", "plain", "once", "follow", "reconciled", "upgrade", "update-plugin", "update-executors", "follow-current", "renew", "archived", "rehearsal", "offline", "force", "dry-run", "help"];
+const booleanFlags = ["all", "done", "resolved", "ack-all", "force-subject", "refresh", "no-preflight", "limits", "capture-env", "write-token", "push-token", "merge-token", "report-token", "write", "json", "plain", "once", "follow", "reconciled", "upgrade", "update-plugin", "update-executors", "follow-current", "renew", "archived", "rehearsal", "offline", "force", "dry-run", "help"];
 const repeatable = ["panel", "input", "state", "toolchain", "loop", "submission", "ack"];
 
 export async function hubCommand(args: string[]): Promise<number> {
@@ -107,7 +110,8 @@ export async function hubCommand(args: string[]): Promise<number> {
     watch: ["socket", "panel", "job", "attempt", "stage", "cursor", "page-size", "width", "follow-current", "plain", "json", "once", "since"],
     logs: ["socket", "stream", "follow", "launch"],
     wait: ["socket", "loop", "submission", "all", "until", "since", "timeout", "json"],
-    inbox: ["socket", "loop", "submission", "all", "done", "json", "ack", "ack-all"],
+    inbox: ["socket", "loop", "submission", "all", "done", "resolved", "json", "ack", "ack-all"],
+    digest: ["socket", "loop", "all", "since", "json"],
     policy: ["socket", "command-id", "automatic", "max-automatic-resumes", "max-elapsed-ms", "base-delay-ms", "max-delay-ms", "renew"],
   };
   if (!allowed[command]) throw new Error(`unknown hub command ${command}`);
@@ -209,6 +213,12 @@ export async function hubCommand(args: string[]): Promise<number> {
     console.log(yes("json") ? JSON.stringify(status, null, 2) : query ? formatHubSearch(status) : formatHubList(status)); return 0;
   }
   if (command === "purge") return hubPurge(parsed.positionals.slice(1), values, socket);
+  if (command === "digest") {
+    if (parsed.positionals.length !== 1) throw new Error("hub digest takes no positional arguments");
+    const loops = (values.loop ?? []) as string[];
+    if (yes("all") && loops.length > 0) throw new Error("--all and --loop are alternative scopes");
+    return hubDigest({ scope: { all: loops.length === 0, loops }, socket, json: yes("json"), ...(flag("since") !== undefined ? { since: pointInTime(flag("since")!, Date.now(), "since") } : {}) });
+  }
   if (command === "wait" || command === "inbox") {
     const loops = (values.loop ?? []) as string[];
     const submissions = (values.submission ?? []) as string[];
@@ -222,12 +232,15 @@ export async function hubCommand(args: string[]): Promise<number> {
     }
     const acks = (values.ack ?? []) as string[];
     if (acks.length > 0) {
-      if (yes("ack-all") || loops.length + submissions.length > 0 || yes("all") || yes("done")) throw new Error("--ack names events; --ack-all acknowledges a scope");
+      if (yes("ack-all") || loops.length + submissions.length > 0 || yes("all") || yes("done") || yes("resolved")) throw new Error("--ack names events; --ack-all acknowledges a scope");
       return hubAcknowledge({ ids: [...acks, ...parsed.positionals.slice(1)], done: false, json: yes("json"), socket });
     }
     if (parsed.positionals.length !== 1) throw new Error("hub inbox takes no positional arguments (event ids go with --ack)");
-    if (yes("ack-all")) return hubAcknowledge({ scope, done: yes("done"), json: yes("json"), socket });
-    return hubInbox({ scope, done: yes("done"), json: yes("json"), socket });
+    if (yes("ack-all")) {
+      if (yes("resolved")) throw new Error("--ack-all acknowledges resolved events too; --resolved only lists them");
+      return hubAcknowledge({ scope, done: yes("done"), json: yes("json"), socket });
+    }
+    return hubInbox({ scope, done: yes("done"), resolved: yes("resolved"), json: yes("json"), socket });
   }
   if (command === "limit") {
     const limit = integer(Number(need()), "limit", 0, 1024);

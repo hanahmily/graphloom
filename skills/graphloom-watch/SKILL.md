@@ -1,6 +1,6 @@
 ---
 name: graphloom-watch
-description: Listen for what needs the user in GraphLoom work, cheaply and the same way in Claude Code, Codex, Cursor and opencode. For a hub submission or a loop, one blocking command, graphloom hub wait --until attention or done, waits in the hub and returns only with an event (a question, an approval, a blocked or failed run, a success to deliver, a held or blocked loop) and its exact next commands; Claude Code runs it as a background command, the others in the foreground and silently again on exit 3. On "check GraphLoom" it reads graphloom hub inbox once. Relays each event in one or two lines, proposes one next step, acts only on the user's yes, acknowledges it with hub inbox --ack, and listens again. For a detached run outside the hub it uses graphloom watch. No polling loops, heartbeats or stage-move chatter. Never diagnoses, fixes or resumes a run, answers its questions, or changes a budget. Use after graphloom-run or graphloom-loop, or when the user asks how their GraphLoom work is doing.
+description: Listen for what needs the user in GraphLoom work, cheaply, the same in every agent. For a hub submission or a loop, one blocking command, graphloom hub wait --until attention or done, waits in the hub and returns only with an event (a question, an approval, a blocked or failed run, a success to deliver, a held or blocked loop) and its exact next commands; Claude Code runs it as a background command, the others in the foreground and silently again on exit 3. On "check GraphLoom" it reads graphloom hub inbox once; offers graphloom hub digest for a summary of past hours. Relays each event in one or two lines, proposes one next step, acts only on the user's yes, acknowledges it with hub inbox --ack, and listens again. For a detached run outside the hub it uses graphloom watch. No polling loops, heartbeats or stage-move chatter. Never diagnoses, fixes or resumes a run, answers its questions, or changes a budget. Use after graphloom-run or graphloom-loop, or when the user asks how their GraphLoom work is doing.
 ---
 
 # Listen for GraphLoom work
@@ -20,7 +20,7 @@ session that closes misses nothing: the next one catches up from the inbox.
   release).
 - Never print or ask for a token or secret; do not dump environment variables.
 - Read state only through `graphloom hub wait`, `graphloom hub inbox`,
-  `graphloom hub status|list|inspect`, `graphloom watch`, and on request
+  `graphloom hub digest`, `graphloom hub status|list|inspect`, `graphloom watch`, and on request
   `graphloom inspect` and `graphloom stats`; never edit `state.json` or the
   hub's `scheduler.json`.
 - Use only commands and flags `graphloom --help` and `graphloom hub --help` list.
@@ -41,8 +41,11 @@ session that closes misses nothing: the next one catches up from the inbox.
 
 `--until attention` returns for what waits on the user: a submission blocked
 (a question, an approval, a recheck, spent retries, a refused launch),
-succeeded with a branch to deliver, failed, canceled or killed for memory; a
-loop tick blocked, a loop held. A success that leaves nothing to deliver (a
+succeeded with a branch to deliver, failed, canceled, or killed for memory
+with its retries spent; a loop tick blocked, a loop held. A memory kill the hub
+retries by itself is `info`, and an event whose condition already ended (the
+hub resolved it: the run was resumed, the loop released) is never handed out.
+A success that leaves nothing to deliver (a
 `succeeded (skipped)`, a graph with no repository such as the hub-janitor's,
 a rehearsal) is an `info` event: `--until done` adds it, so listening to one
 submission ends whenever it does.
@@ -111,15 +114,38 @@ Each event prints as `[attention] <id> <time> <type>: <message>`, then one
 
 ## 4. Catch up
 
-When a session (re)opens and the user says "check GraphLoom" (or asks what
-happened), read the inbox once, the unacknowledged attention events oldest
-first with their next commands, and handle each as in section 3:
+When a session (re)opens and the user says "check GraphLoom", read the inbox
+once, the open attention events oldest first with their next commands, and
+handle each as in section 3:
 
 ```sh
 graphloom hub inbox
 graphloom hub inbox --loop <name>
 graphloom hub inbox --submission <s> --done
 ```
+
+The inbox leaves out events the hub resolved (the condition ended without the
+user: a blocked run resumed, a hold released); `graphloom hub inbox --resolved`
+lists them too, marked. Resolving is not acknowledging: only the user's `--ack`
+acknowledges.
+
+When the user asks how the loops did, or for a summary of a stretch of time
+("the last 10 hours", "since this morning"), offer the digest instead of
+building one from `hub list`:
+
+```sh
+graphloom hub digest
+graphloom hub digest --loop <name>
+graphloom hub digest --since 10h
+```
+
+It prints, per loop and for runs started outside loops, what started, what
+ended and how (successes by the run's own outcome label, quoted as printed,
+never interpreted), what is still blocked or in flight, the wall time, what
+still needs the user (with next commands) and how many events the hub resolved
+without them. Without `--since` it covers the time since the last digest on the
+same scope (the first one: 24 hours). Relay its headline and the "needs you"
+items; handle those as in section 3.
 
 Do not start listening afterwards unless the user asks.
 

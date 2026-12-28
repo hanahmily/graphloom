@@ -75,7 +75,8 @@ describe("the event log", () => {
     expect(byId("s-pushed", "submission.succeeded")).toMatchObject({ severity: "info", outcome: "pushed", message: "s-pushed · r-pushed · succeeded (pushed): pushed 1234 to fix/7; nothing to deliver", next: ["graphloom hub inspect s-pushed", "graphloom hub archive s-pushed"] });
     expect(byId("s-f", "submission.failed")).toMatchObject({ severity: "attention", next: expect.arrayContaining(["graphloom hub logs s-f"]) });
     expect(byId("s-c", "submission.canceled")).toMatchObject({ severity: "attention" });
-    expect(byId("s-m", "submission.memory-killed")).toMatchObject({ severity: "attention", message: expect.stringContaining("killed for memory") });
+    // Killed for memory while the hub retries it by itself (waiting): news, nothing waits for the operator.
+    expect(byId("s-m", "submission.memory-killed")).toMatchObject({ severity: "info", message: expect.stringContaining("killed for memory") });
     expect(byId("s-q", "submission.moved")).toMatchObject({ severity: "info", next: [] });
     for (const event of all) expect(event.id).toBe(`e${event.sequence}`);
     // The same state again raises nothing; a new blocker while blocked does.
@@ -247,7 +248,8 @@ async function loopHub(over: Record<string, unknown> = {}, slots = 0) {
     }
     throw new Error("tick did not finish");
   };
-  const all = async () => (await hubRequest<HubWaitReply>("GET", "/v1/events/wait?all=1&until=moves&since=0&timeoutMs=0", undefined, env.socket)).events;
+  // The whole retained trace, resolved events included (a wait never hands out a resolved one).
+  const all = async () => (await hubRequest<{ events: HubEvent[] }>("GET", "/v1/events?since=0", undefined, env.socket)).events;
   return { ...env, next, file, manifest, tick, all };
 }
 
@@ -317,7 +319,12 @@ describe("loop events on a real hub", () => {
     const inbox = await hubRequest<HubInboxReply>("GET", "/v1/inbox?loop=nightly", undefined, h.socket);
     expect(inbox.events.map((event) => event.type)).toEqual(["submission.canceled", "loop.held"]);
     await hubRequest("POST", "/v1/loops/nightly/release", { by: "tester" }, h.socket);
-    expect((await h.all()).filter((event) => event.type === "loop.released")).toEqual([expect.objectContaining({ severity: "info", loop: "nightly", message: expect.stringContaining("released by tester") })]);
+    const released = (await h.all()).filter((event) => event.type === "loop.released");
+    expect(released).toEqual([expect.objectContaining({ severity: "info", loop: "nightly", message: expect.stringContaining("released by tester") })]);
+    // The release ended the hold: its event is resolved by the release, not acknowledged, and leaves the inbox; the cancel stays.
+    expect((await h.all()).find((event) => event.type === "loop.held")).toMatchObject({ resolvedAt: expect.any(String), resolvedBy: released[0]!.id, resolvedReason: "loop nightly is no longer held" });
+    expect((await h.all()).find((event) => event.type === "loop.held")!.ackedAt).toBeUndefined();
+    expect((await hubRequest<HubInboxReply>("GET", "/v1/inbox?loop=nightly", undefined, h.socket)).events.map((event) => event.type)).toEqual(["submission.canceled"]);
 
     // A changed bundle blocks every tick; only the first is raised, and again after a tick that was not blocked.
     const original = await readFile(h.manifest, "utf8");
@@ -334,6 +341,39 @@ describe("loop events on a real hub", () => {
     expect((await h.all()).filter((event) => event.type === "loop.blocked")).toHaveLength(2);
   });
 
+  it("keeps a hold's event open through a tick blocked before it read the hold, and resolves one whose release was never written at the next start", async () => {
+    const h = await loopHub();
+    await h.tick();
+    const started = (await h.all()).find((event) => event.type === "loop.started")!;
+    await hubRequest("POST", `/v1/submissions/${started.submissionId}/cancel`, {}, h.socket);
+    await h.tick();
+    const held = (await h.all()).find((event) => event.type === "loop.held")!;
+    expect(held.resolvedAt).toBeUndefined();
+    // A changed bundle blocks the tick before it reads the hold: that says nothing about the hold, which stays open and is not raised again.
+    const original = await readFile(h.manifest, "utf8");
+    await writeFile(h.manifest, changedManifest(original, "1.0.1"));
+    await h.tick();
+    await writeFile(h.manifest, original);
+    await h.tick();
+    expect((await h.all()).filter((event) => event.type === "loop.held")).toEqual([expect.objectContaining({ id: held.id })]);
+    expect((await h.all()).find((event) => event.id === held.id)!.resolvedAt).toBeUndefined();
+    expect((await hubRequest<HubInboxReply>("GET", "/v1/inbox?loop=nightly", undefined, h.socket)).events.map((event) => event.type)).toContain("loop.held");
+    // The operator releases; the hub stops before the log records it (simulated: the release's write undone in the log).
+    await hubRequest("POST", "/v1/loops/nightly/release", { by: "tester" }, h.socket);
+    await h.service.close();
+    const file = path.join(h.directory, "events.json");
+    const stored = JSON.parse(await readFile(file, "utf8")) as { loops: Record<string, Record<string, string>>; events: HubEvent[] };
+    stored.loops.nightly = { ...stored.loops.nightly, held: "lost" };
+    for (const event of stored.events) if (event.id === held.id) { delete event.resolvedAt; delete event.resolvedReason; delete event.resolvedBy; }
+    await writeFile(file, JSON.stringify(stored));
+    // The loops' own state says nightly is not held: the next hub resolves the hold's event as it starts, before any tick.
+    const restarted = await serveHub({ config: h.config, driver: h.driver, doctor: passingDoctor, environment: { HOME: h.directory, PATH: process.env.PATH }, captureInput: async (input) => fakeInput(input), loopEvaluate: async () => h.next.outcome, loopTimer: { every: () => () => undefined } });
+    cleanups.push(() => restarted.close());
+    const after = (await hubRequest<{ events: HubEvent[] }>("GET", "/v1/events?since=0", undefined, h.socket)).events.find((event) => event.id === held.id)!;
+    expect(after).toMatchObject({ resolvedReason: "loop nightly is no longer held" });
+    expect(after.ackedAt).toBeUndefined();
+  });
+
   it("acknowledges by id the loop.blocked events the inbox lists, however the shell passed the ids, and still reports an unknown id", async () => {
     const h = await loopHub();
     const original = await readFile(h.manifest, "utf8");
@@ -344,9 +384,12 @@ describe("loop events on a real hub", () => {
       await writeFile(h.manifest, original);
       await h.tick();
     }
-    const blocked = async () => (await hubRequest<HubInboxReply>("GET", "/v1/inbox?loop=nightly", undefined, h.socket)).events.filter((event) => event.type === "loop.blocked");
+    // Each block was resolved by the clean tick after it: the inbox leaves them out, and lists them with resolved=1.
+    expect((await hubRequest<HubInboxReply>("GET", "/v1/inbox?loop=nightly", undefined, h.socket))).toMatchObject({ events: [], resolvedHidden: 3 });
+    const blocked = async () => (await hubRequest<HubInboxReply>("GET", "/v1/inbox?loop=nightly&resolved=1", undefined, h.socket)).events.filter((event) => event.type === "loop.blocked");
     const listed = (await blocked()).map((event) => event.id);
     expect(listed).toHaveLength(3);
+    expect((await blocked()).every((event) => event.resolvedAt !== undefined && event.resolvedReason === "loop nightly's ticks are no longer blocked" && event.ackedAt === undefined)).toBe(true);
     const cli = async (...args: string[]) => {
       const printed: string[] = [];
       const log = console.log;
