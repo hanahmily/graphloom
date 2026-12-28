@@ -27,6 +27,11 @@ describe("a review superseded before Fetch", () => {
   it("declares Fetch terminal, with a valid topology", () => {
     expect(topologyProblem(definition)).toBeUndefined();
     expect(definition.terminal).toContain("fetch");
+    // The implicit chain's back edges stay, so a supervisor's reentry of an earlier stage is still admitted.
+    const edges = new Set(definition.edges!.map((e) => `${e.from}>${e.to}`));
+    expect(edges.has("publish>fetch") && edges.has("fetch>report") && edges.has("report>fetch")).toBe(true);
+    const n = definition.stages.length;
+    expect(definition.edges).toHaveLength(n - 1 + (n * (n - 1)) / 2);
     expect(definition.stages.map((s) => s.id)).toEqual(["fetch", "report", "answers", "publish"]);
   });
 

@@ -46,6 +46,21 @@ export type LoopFetch =
 
 const index = (evidence: readonly EvidenceRecord[], record: EvidenceRecord): number => evidence.indexOf(record);
 
+/**
+ * What the refresh already read says of the new head, from its newest commit's subject (no read is added, and who wrote it is
+ * not known here): the head moved for a reason the loop cannot tell from the author's push, such as a merge of the base into the
+ * branch by the maintainer's own update loop. Empty when the refresh listed no commit.
+ */
+export function movedBy(incoming: ReadonlyArray<{ commit?: unknown; subject?: unknown }> | undefined): string {
+  const newest = Array.isArray(incoming) ? incoming[0] : undefined;
+  if (newest === undefined || typeof newest.subject !== "string") return "";
+  const subject = newest.subject.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 100);
+  if (subject === "") return "";
+  return /^Merge (?:remote-tracking )?branch '[^']+' into /.test(subject)
+    ? ` (the new head's subject, "${subject}", reads as a merge of the base into the branch, not a change by the author)`
+    : ` (the new head's subject: "${subject}")`;
+}
+
 /** The pull request's `refresh_base` records, oldest first. */
 function refreshes(evidence: readonly EvidenceRecord[], ref: string): Array<{ record: EvidenceRecord; payload: BaseRefreshRecord }> {
   return evidence.flatMap((record) => (isObject(record.payload) && record.payload.schema === BASE_REFRESH_SCHEMA && record.payload.stageId === FETCH_STAGE && record.payload.ref === ref ? [{ record, payload: record.payload as unknown as BaseRefreshRecord }] : []));
@@ -67,7 +82,7 @@ export function loopFetch(evidence: readonly EvidenceRecord[], pull: { number: n
     const last = after.at(-1)!;
     if (last.payload.error !== undefined) return { state: "failed", reason: `${ref} could not be fetched: ${last.payload.error}`, refs: [last.record.ref], retryable: true };
     if (last.payload.head !== pull.head) {
-      return { state: "superseded", reason: `${ref} stands at ${last.payload.head.slice(0, 12)}, not at the ${pull.head.slice(0, 12)} the loop saw: the author pushed since, and the new head is a new subject`, refs: [last.record.ref] };
+      return { state: "superseded", reason: `the pull request's head moved from ${pull.head.slice(0, 12)} to ${last.payload.head.slice(0, 12)} (${ref}) before Fetch${movedBy(last.payload.incoming)}; the new head is a new subject`, refs: [last.record.ref] };
     }
     return { state: "again", why: `${ref} was fetched at the head the request names` };
   }
@@ -115,4 +130,4 @@ export function supersededPass(evidence: readonly EvidenceRecord[], request: str
 }
 
 /** Appended to each of Fetch's requirement statements: the one case in which none of it is read (`supersededFetch`). */
-export const SUPERSEDED_CLAUSE = " Alternative: when the head the request names is not in the repository and the pull request's ref, fetched read-only, stands at another commit (the author pushed since the request was written), nothing is read, checked out or reviewed and the requirement holds as superseded: the run ends successful with the outcome `superseded`, and the new head is a new subject.";
+export const SUPERSEDED_CLAUSE = " Alternative: when the head the request names is not in the repository and the pull request's ref, fetched read-only, stands at another commit (it moved since the request was written, by the author or by a merge of the base), nothing is read, checked out or reviewed and the requirement holds as superseded: the run ends successful with the outcome `superseded`, and the new head is a new subject.";

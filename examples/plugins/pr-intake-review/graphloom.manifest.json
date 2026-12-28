@@ -22,7 +22,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "a9bb9d285a9adfa065b8fd4a738a2074955e4d181d2766b621615e72dbeb6205",
+    "sourceTree": "8c524584f4eb1eba6bf9b4ff27c1d14e3caf72c5ad48e3f6609f4a0aee039ce3",
     "packageLock": "5b106a89ce0bdb04e89d142668e567502c302b13ad1da63df1a4a4add778002f",
     "files": {
       "package.json": "67530ed4c8a913447013439c6468c5f27609f19b61753959292673b18b05962d",
@@ -62,7 +62,7 @@
       "src/designledger.ts": "7181463bab4d74381c21443d12f54d79fc66a3626ae3c0cd56d6c06f6a2decaf",
       "src/designvalidators.ts": "46c29be9fc7cb9ac4380160f946704da6497a79cabc6a6af2637bbea6153ba3b",
       "src/diagramplan.ts": "1c7df169c3e6d89358bcc35f928a43a4c062a24abd3eadcfcc55299ab59fcd82",
-      "src/graph.ts": "1254f0dce9d0bcfffb9a0d8f8dbed583eb37fe1fa8af7de764511d787b1da5a1",
+      "src/graph.ts": "2db029641145585b0f9fec92c96aee7ccdbccdc20087a5346bb0d99d06f4fab5",
       "src/html.ts": "f9b530542dfb8afd668405ee9398dc9c012c65759d4336938f0343a9654a19a2",
       "src/incremental.ts": "49d8f344154a887a71cdb5b74eb61d15aba98da6ef050bdc059bd9b0042b9968",
       "src/index.ts": "574c04ece22f2717959c571ca86f518be1981a01f5b6bcaba8103ebbee098bff",
@@ -105,7 +105,7 @@
       "src/kit/leads.ts": "1cf2ab243c582643abd074b2843f5986ff2cce98e08560e236cbd4d43978ad9d",
       "src/kit/ledger.ts": "1285cdda7b2926724cf179d9652a9273a848754d9da669df6510c76c2dd51dcb",
       "src/kit/ledgerv2.ts": "dc88006df5351cb1598a965f6d6a61c990831d04e894f137d040a6f4c7c8c726",
-      "src/kit/loopfetch.ts": "7cc794f070f2711d8d08d59fdc4a93ae3a24cfb8a8141aa925cc5fc5b46cbf50",
+      "src/kit/loopfetch.ts": "f87945a02483ce8fa24f33c15a42158d583fa13aef365ec467db7cff6387545e",
       "src/kit/measurements.ts": "52c9ea42fdb327427706106efe8207764449f0e9e5f3bf9b8c5a0776a7355973",
       "src/kit/metrics/coverage.ts": "65286aff243c869cda09ceb4d803247f92807d4640970fcf5417ffe52ac4b5bf",
       "src/kit/metrics/crap.ts": "0b40d4785ab3b1da37a1fbc32029fb2f346930c7f23182fb1779c22df230e7eb",
@@ -194,7 +194,7 @@
       "test/lean-report.test.ts": "2e60904799420f6f8dc49ce9f48686a6cc48aa562975a06f386e6111c37d56f7",
       "test/ledgerrepo.ts": "418ef5e97fbab35c0e114f797b02610999a2aeeb2a21369071e38142ba8c818a",
       "test/loop.test.ts": "0acc5584eea4ce20901fbb99a9bc66da973b65377ea02799ef42df67a33cd865",
-      "test/loopfetch.test.ts": "1d5398175704c2514717d2186956fb4ef2671aef43f2ddba1ff9710bb52e96d0",
+      "test/loopfetch.test.ts": "b222ed4d7bbe88df03ba43caad69ad6abfb01f7aa030e180c09c65e68e3f9e2c",
       "test/manifest.test.ts": "aecd02b61a6d847c9392a341e1136e0f0d27871b3a66c67b270291865a5caa47",
       "test/measurements.test.ts": "2a00e3242c8218521c963a75b35dfca6666d441d186439a7b792f3f98ab13d26",
       "test/merged.test.ts": "9e2ef59978c4df163bd1b026bafd2b4d631430079cde06808f2449b746ac0456",
@@ -211,7 +211,7 @@
       "test/reuse.test.ts": "e4b8c9e7bbd2bfa66f1dce3a79c1642322e25c07dce2190869caae47033b4c88",
       "test/round1.test.ts": "4ea0a6f0bbd684a328a38a5bb0eced305acaacb3f47b5c848f991536871878d9",
       "test/stagelabels.test.ts": "53f52fedf674c011f914d6d9e874ee30ab524b77c08de7e8819bd72a22b7b676",
-      "test/superseded.test.ts": "25512058fb6ea1afa25190fe3863de3efd8aeae607117737c31eedeb0e4c1b55",
+      "test/superseded.test.ts": "d775f6690598e4a3853561521050e0ddeed19f9416cb8e81f08a81d8be02f3a2",
       "test/support.ts": "abdc63fb67b9d6ca3e5e5832dcca693820fed039908d8f6f171a130c9f33ddd1",
       "test/unchecked.test.ts": "61d28c06245a180f8ca673b327e363d387ed10d1c06643a0f5db4610aeab70a1",
       "test/visible-budget.test.ts": "05c1ce81874759e022ba87d6b3c3022504a051dcc156a2b676077ac39e261a35"

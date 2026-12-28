@@ -888,7 +888,7 @@ run a topology as a list. The bundle's manifest therefore states its level:
 
 ### 11.2 Existing plugins
 
-hello, release, pr-review, pr-intake-review and issue-fix 0.16 declare no
+hello, release and issue-fix 0.16 declare no
 edges, keep their `sdkProtocol: 1` manifests, and run on the engine as implicit
 chains (§3.3). They need no source change, rebuild or manifest regeneration. A
 plugin opts into a declared topology by declaring `edges` and writing

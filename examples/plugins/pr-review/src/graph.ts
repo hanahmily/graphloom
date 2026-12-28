@@ -149,6 +149,11 @@ function generatedChecks(profile: Profile): EnvironmentCommand[] {
   ];
 }
 
+/** The implicit chain's edges, declared: for each stage its forward edge, then its back edges to every earlier stage. */
+function chainEdges(ids: readonly string[]): Array<{ from: string; to: string }> {
+  return ids.flatMap((from, i) => [...(i + 1 < ids.length ? [{ from, to: ids[i + 1]! }] : []), ...ids.slice(0, i).map((to) => ({ from, to }))]);
+}
+
 /** The graph definition for a profile. The stage list is fixed per plugin version, whatever the profile or the request says. */
 export function definitionFor(profile: Profile): GraphDefinition {
   const checker = harnessName(profile.roles["report-checker"]);
@@ -237,6 +242,13 @@ export function definitionFor(profile: Profile): GraphDefinition {
     { requirementId: REQUIREMENT_LEDGER_RECORDED, validatorId: "ledger-cas", version: "1" },
     { requirementId: REQUIREMENT_PUBLISHED, validatorId: "review-published", version: "1" },
   ];
+  const stages: GraphDefinition["stages"] = [
+      { id: FETCH_STAGE, name: "Fetch", requirementIds: [REQUIREMENT_SNAPSHOT, REQUIREMENT_CHECKED_OUT, REQUIREMENT_LEDGER] },
+      { id: REPORT_STAGE, name: "Report", requirementIds: [REQUIREMENT_CONTEXT, REQUIREMENT_REPORT, REQUIREMENT_MEASUREMENTS, REQUIREMENT_CLAIMS] },
+      { id: REVIEW_STAGE, name: "Review", requirementIds: [REQUIREMENT_CODE_REVIEW, REQUIREMENT_LEADS, REQUIREMENT_FINDINGS_PROVEN] },
+      { id: DRAFT_STAGE, name: "Draft", requirementIds: [REQUIREMENT_DRAFT, REQUIREMENT_LEDGER_RECORDED] },
+      { id: PUBLISH_STAGE, name: "Publish", requirementIds: [REQUIREMENT_PUBLISHED] },
+  ];
   return {
     graphId: GRAPH_ID,
     version: GRAPH_VERSION,
@@ -252,20 +264,10 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { name: REVIEW_SCHEMA_NAME, schema: asSchema(REVIEW_SCHEMA), evidenceKind: "review", references: [...REVIEW_REFERENCES] },
       { name: VERIFY_SCHEMA_NAME, schema: asSchema(VERIFY_SCHEMA), evidenceKind: "review", references: [...VERIFY_REFERENCES] },
     ],
-    stages: [
-      { id: FETCH_STAGE, name: "Fetch", requirementIds: [REQUIREMENT_SNAPSHOT, REQUIREMENT_CHECKED_OUT, REQUIREMENT_LEDGER] },
-      { id: REPORT_STAGE, name: "Report", requirementIds: [REQUIREMENT_CONTEXT, REQUIREMENT_REPORT, REQUIREMENT_MEASUREMENTS, REQUIREMENT_CLAIMS] },
-      { id: REVIEW_STAGE, name: "Review", requirementIds: [REQUIREMENT_CODE_REVIEW, REQUIREMENT_LEADS, REQUIREMENT_FINDINGS_PROVEN] },
-      { id: DRAFT_STAGE, name: "Draft", requirementIds: [REQUIREMENT_DRAFT, REQUIREMENT_LEDGER_RECORDED] },
-      { id: PUBLISH_STAGE, name: "Publish", requirementIds: [REQUIREMENT_PUBLISHED] },
-    ],
-    // A chain, with Fetch also terminal: a pull request that moved past the request's head before Fetch read it ends there, superseded.
-    edges: [
-      { from: FETCH_STAGE, to: REPORT_STAGE },
-      { from: REPORT_STAGE, to: REVIEW_STAGE },
-      { from: REVIEW_STAGE, to: DRAFT_STAGE },
-      { from: DRAFT_STAGE, to: PUBLISH_STAGE },
-    ],
+    stages,
+    // The implicit chain's edges (each stage to the next, and back to every earlier one, which a supervisor's reentry uses), with
+    // Fetch also terminal: a pull request that moved past the request's head before Fetch read it ends there, superseded.
+    edges: chainEdges(stages.map((x) => x.id)),
     start: FETCH_STAGE,
     terminal: [FETCH_STAGE, PUBLISH_STAGE],
     requirements,
