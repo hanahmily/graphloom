@@ -14,7 +14,7 @@
 import { validateResultShape } from "@graphloom/sdk";
 import { assembleBriefing, BRIEFING_PROPERTIES, BRIEFING_REQUIRED, briefingProblems, emptyBriefing, type AreaLabel, type Briefing, type FinalBriefing } from "./briefing.js";
 import { CITE_SCHEMA, citeProblem, findFile, type Cite } from "./cites.js";
-import { CONCISE_PROPERTIES, CONCISE_REQUIRED, emptyExample, exampleProblems, readFirstProblems, summaryWordProblem, type Example, type ReadFirst } from "./concise.js";
+import { CONCISE_PROPERTIES, CONCISE_REQUIRED, emptyExample, exampleProblems, newcomerProblems, readFirstProblems, summaryWordProblem, type Example, type ReadFirst, type Term } from "./concise.js";
 import type { Fact } from "./detectors.js";
 import type { Side } from "./patch.js";
 import { quoteInPinned, type PinnedText } from "./pinned.js";
@@ -31,8 +31,8 @@ export const MAX_ITEMS_PER_SECTION = 40;
 export const MAX_LARGE_REPORTER_ITEMS = MAX_ITEMS_PER_SECTION - 2;
 export const MAX_ITEM_CHARS = 600;
 export const MAX_REPORT_BYTES = 256 * 1024;
-export const MAX_PURPOSE_CHARS = 200;
-export const MAX_OVERVIEW_CHARS = 480;
+export const MAX_PURPOSE_CHARS = 280;
+export const MAX_OVERVIEW_CHARS = 640;
 export const MAX_STATE_PER_ITEM = 6;
 export const MAX_STEPS_PER_ENTRY = 8;
 export const MAX_BEHAVIOR_PER_ITEM = 8;
@@ -115,6 +115,8 @@ export interface ReporterOutput {
   example: Example;
   /** The files a reader opens first, at most three, each with a line. */
   readFirst: ReadFirst[];
+  /** The project-specific words the first page uses, each explained in one plain sentence for a newcomer. */
+  terms: Term[];
 }
 
 const text = { type: "string" };
@@ -180,10 +182,12 @@ export interface ReportContext {
   unchecked?: boolean;
   /** The pull request is stacked on another open one (design §6.12): a change may be marked inherited. */
   stacked?: boolean;
+  /** The profile's `report.glossary` (term to meaning): a term the first page uses must be explained, with this meaning when it is here. */
+  glossary?: Readonly<Record<string, string>>;
 }
 
 /** What the deterministic rules judge: a reporter's output, or a final report in its shape (no summary check). */
-export type ReportLike = Pick<ReporterOutput, "sections" | "notes"> & Partial<Pick<ReporterOutput, "purpose" | "overview" | "example" | "readFirst" | keyof Briefing>>;
+export type ReportLike = Pick<ReporterOutput, "sections" | "notes"> & Partial<Pick<ReporterOutput, "purpose" | "overview" | "example" | "readFirst" | "terms" | keyof Briefing>>;
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
@@ -209,6 +213,8 @@ export function reportProblems(report: ReportLike, ctx: ReportContext, opts: { f
     // The concise report (design §6.12): the example's quotes against the diff, and the files to read first.
     if (report.example !== undefined) exampleProblems(report.example, ctx.files, problems);
     if (report.readFirst !== undefined) readFirstProblems(report.readFirst, ctx.files, problems);
+    // The first page is for a newcomer (concise.ts): short sentences, the problem first, a worked example, the terms explained.
+    newcomerProblems({ purpose: report.purpose?.text, overview: report.overview, example: report.example, readFirst: report.readFirst, terms: report.terms }, ctx.glossary, problems);
   }
   // The briefing fields (design §6.1): bounds, stage and flow ids, citations.
   if (report.whatsNew !== undefined && report.features !== undefined && report.check !== undefined && report.areas !== undefined) {
@@ -385,6 +391,8 @@ export interface FinalSummary {
   overview: string | null;
   /** The example, as the reporter wrote it and the diff confirmed; `kind: "none"` when there is none (a report written before the concise report has none). */
   example: Example;
+  /** The terms the first page explains (a report written before the newcomer rules has none). */
+  terms: Term[];
 }
 
 export interface FinalReport {
@@ -429,7 +437,7 @@ export const behaviorId = (item: string, row: number): string => `${item}.b${row
  * detector fact left without an item gets a plugin-written one, so coverage
  * holds without trusting a model (§6.4).
  */
-export function assembleReport(report: Pick<ReporterOutput, "sections" | "notes"> & Partial<Pick<ReporterOutput, "purpose" | "overview" | "example" | "readFirst" | keyof Briefing>>, removed: ReadonlyMap<string, string>, ctx: ReportContext): FinalReport {
+export function assembleReport(report: Pick<ReporterOutput, "sections" | "notes"> & Partial<Pick<ReporterOutput, "purpose" | "overview" | "example" | "readFirst" | "terms" | keyof Briefing>>, removed: ReadonlyMap<string, string>, ctx: ReportContext): FinalReport {
   const items = numbered(report, ctx);
   const gone: RemovedItem[] = [];
   const parts: RemovedPart[] = [];
@@ -534,7 +542,7 @@ export function assembleReport(report: Pick<ReporterOutput, "sections" | "notes"
     place("other", uncovered, "Changed, not summarised");
   }
   return {
-    summary: { purpose: purposeReason === undefined ? (report.purpose ?? null) : null, overview: overviewReason === undefined ? (report.overview ?? null) : null, example: report.example ?? emptyExample() },
+    summary: { purpose: purposeReason === undefined ? (report.purpose ?? null) : null, overview: overviewReason === undefined ? (report.overview ?? null) : null, example: report.example ?? emptyExample(), terms: report.terms ?? [] },
     sections: ctx.sections.map((s) => ({ id: s.id, title: s.title, none: bySection.get(s.id)!.length === 0, items: bySection.get(s.id)! })),
     notes: report.notes,
     removed: gone,

@@ -22,6 +22,7 @@ import type { MetricsRecord } from "./kit/metrics/record.js";
 import { prKindOf } from "./kit/prkind.js";
 import { effectivePacks } from "./kit/packs.js";
 import type { Profile } from "./kit/profile.js";
+import { designLink } from "./designlink.js";
 import { FEATURE_TYPE, finalQuestions, itemOfSymbol, pinnedTexts, quoteInPinned, requiredQuestions, type Question } from "./questions.js";
 import { highLevelId, type ReportView } from "./kit/reportview.js";
 import type { ReporterOutput } from "./kit/report.js";
@@ -117,7 +118,7 @@ const emptyProposal = { kind: "none" as const, splits: [], testFile: "", testNam
 
 const NO_FINDING = { outcome: "none" as const, case: "", command: "", observed: "", statement: "" };
 
-function defaultAnswer(q: Question, _sym: SymbolDef | undefined, _record: MetricsRecord | undefined, hasDeps: boolean): Answer {
+function defaultAnswer(q: Question, _sym: SymbolDef | undefined, _record: MetricsRecord | undefined, hasDeps: boolean, testPath?: string): Answer {
   const searches = (names: string[]): Answer["searches"] => names.map((pattern) => ({ pattern, tree: "base", paths: [], ignoreCase: false as const, hits: 0 }));
   const base: Answer = { question: q.id, answer: "", status: "answered", none_found: false, reusable: false, equivalents: [], citations: [], searches: [], inventory: [], metrics: [], proposal: { ...emptyProposal }, finding: { ...NO_FINDING } };
   switch (q.type) {
@@ -127,6 +128,12 @@ function defaultAnswer(q: Question, _sym: SymbolDef | undefined, _record: Metric
       return { ...base, answer: "The reproducing case fails on the base with the reported symptom.", citations: [], finding: { outcome: "fails-on-base", case: "func TestReproducesTheBug(t *testing.T) {\n\tif got := Reported(); got != want {\n\t\tt.Fatalf(\"got %v\", got)\n\t}\n}", command: "go test ./pkg/... -run TestReproducesTheBug", observed: "--- FAIL: TestReproducesTheBug (0.00s)\n    repro_test.go:9: got 0", statement: "" } };
     case "design-decision":
       return { ...base, answer: "No design document, comment or history says this behavior is intended.", searches: searches(["intended|by design|trade-?off", "design|decision|compromise"]), finding: { outcome: "not-a-decision", case: "", command: "", observed: "", statement: "searched the design documents, comments and history for a statement that this is intended; none" } };
+    case "test-gap":
+      return testPath !== undefined
+        ? { ...base, answer: "The nearest tests of the changed code only parse valid input. The test the pull request adds sends the input that fails and checks the error, so the gap is closed.", citations: [{ path: testPath, tree: "head", start: 7, end: 10, quote: "func TestParseTTLRejectsTrailingUnit" }], searches: searches(["func Test.*", "_test.go near the changed code"]), finding: { outcome: "gap-closed", case: "", command: "", observed: "the added test sends a trailing unit and checks that the error is returned", statement: "The existing tests only parse valid input, so none sent a trailing unit; the added test does." } }
+        : { ...base, answer: "The nearest tests of the changed code check the happy path only, and the pull request adds no test.", searches: searches(["func Test.*", "_test.go near the changed code"]), finding: { outcome: "not-closed", case: "", command: "", observed: "the pull request adds no test", statement: "The existing tests of this package only parse valid input, so none of them sends the input that fails." } };
+    case "design-match":
+      return { ...base, answer: "The change implements what the linked design asks for.", citations: [{ path: "docs/design/README.md", tree: "base", start: 1, end: 2, quote: "A change does one thing, so it can be reviewed and reverted alone." }], finding: { outcome: "matches", case: "", command: "", observed: "", statement: "Implements: the parser the design asks for.\nDeviates: none.\nLeaves out: none." } };
     case FEATURE_TYPE:
       return { ...base, answer: `The codebase has no feature or mechanism that does what ${q.item} adds (no declaration with its names or variants, its key types or its key tokens), and no declared library does it${hasDeps ? "; no dependency's source is available here to read, so that is only what the searches and the manifests show" : ""}.`, none_found: true, status: hasDeps ? "partially answered" : "answered", searches: searches([`\\b${q.item}\\b`, "func .*\\(.*\\).*", "key tokens of the change"]) };
     default:
@@ -192,7 +199,8 @@ export function qaScenario(i: QaInput): QaScenario {
     const item = p.item !== undefined ? changes.find((x) => x.id === p.item) : changes.find((c) => items.some((it) => it.section === p.section && it.text.slice(0, 220) === c.text));
     if (item !== undefined && quoteInPinned(p.quote, p.source, pinned)) stated.set(item.id, { source: p.source, quote: p.quote });
   }
-  const required = requiredQuestions({ view, groundwork, kind: prKindOf(i.labels ?? [], profile.kind).kind });
+  const design = designLink({ paths: profile.design.paths, files: i.files, pinned, repo: { owner: "apache", repo: "skywalking-banyandb" } });
+  const required = requiredQuestions({ view, groundwork, kind: prKindOf(i.labels ?? [], profile.kind).kind, ...(design !== undefined ? { design } : {}) });
   // A later head asks only some of them (design §9.3); the others are carried from an earlier head and have no reply here.
   const questions = finalQuestions(required).filter((q) => spec.asked?.(q) ?? true);
   // The answerer and its checker.
@@ -200,9 +208,10 @@ export function qaScenario(i: QaInput): QaScenario {
   const deps = declaredDependencies(parseManifests(Object.entries(manifest).map(([p, t]) => `===== graphloom manifest ${p}\n${t}`).join("\n") + "\n# end\n").files);
   const recordOf = (q: Question): MetricsRecord | undefined => (q.symbol !== undefined ? i.records.find((r) => r.function === symbols.find((s) => s.id === q.symbol)?.qualified) : i.records.find((r) => r.function === q.fn && (q.fnPath === undefined || r.path === q.fnPath)));
   const symOf = (q: Question): SymbolDef | undefined => symbols.find((s) => s.id === q.symbol);
+  const testPath = i.files.map((f) => f.path).find((path) => /_test\.go$/.test(path));
   const first: Answer[] = questions.map((q) => {
     const quoted = q.type === "purpose" ? stated.get(q.item) : undefined;
-    const dflt = quoted !== undefined ? { ...defaultAnswer(q, symOf(q), recordOf(q), deps.length > 0), answer: `The pull request's ${quoted.source} states it: "${quoted.quote}".`, status: "answered" as const } : defaultAnswer(q, symOf(q), recordOf(q), deps.length > 0);
+    const dflt = quoted !== undefined ? { ...defaultAnswer(q, symOf(q), recordOf(q), deps.length > 0, testPath), answer: `The pull request's ${quoted.source} states it: "${quoted.quote}".`, status: "answered" as const } : defaultAnswer(q, symOf(q), recordOf(q), deps.length > 0, testPath);
     return spec.answer !== undefined ? spec.answer(q, symOf(q), recordOf(q), dflt) : dflt;
   });
   const revised = spec.revise !== undefined ? questions.flatMap((q, n) => (spec.checks?.[0]?.(q, first[n]!)?.verdict === "unsupported" ? [spec.revise!(q, symOf(q), first[n]!)] : [])) : [];
@@ -263,7 +272,7 @@ export function qaScenario(i: QaInput): QaScenario {
     commands[c.id] = ok(`${names.map((n) => `${n}\t${base.sites?.[n] ?? "-"}`).join("\n")}\n# end\n`);
   }
   if (deps.some((d) => d.ecosystem === "go")) commands["dep-source-go-1"] = ok("# end\n");
-  const ctx = { questions, groundwork, view, packs, files: i.files };
+  const ctx = { questions, groundwork, view, packs, files: i.files, ...(design !== undefined ? { design } : {}) };
   // A canned verification: citations resolve, and a re-run search measures what the scenario's agent reported (a scenario
   // that wants a mismatch says so in the search's own hits and its fixture's).
   const canned = (item: VerifyItem): void => {

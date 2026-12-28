@@ -1616,8 +1616,8 @@ and pr-maintain 0.8.15.
 **A hard visible budget (0.14.0).** `review.html` shows about 600 words without
 opening a fold, and the plugin guarantees it (`pr-intake-review/src/budget.ts`):
 
-- *Plain words.* The summary text (purpose and overview, 100 words together; 200 and
-  480 characters) and the example's `request`, `beforeResult`, `result` and `label` have
+- *Plain words.* The summary text (purpose and overview, 100 words together, 120 since
+  0.16.0, [§6.13](#613-written-for-a-newcomer); 200 and 480 characters, 280 and 640 since 0.16.0) and the example's `request`, `beforeResult`, `result` and `label` have
   no code identifier: no backticks, calls, camel-case or snake-case names, dotted names,
   paths, routes or URLs (`identifierIn`; product names such as gRPC and GitHub are
   allowed). A result that has one goes back to the reporter. The example is told in
@@ -1652,6 +1652,49 @@ opening a fold, and the plugin guarantees it (`pr-intake-review/src/budget.ts`):
 The kit change of this budget ships in pr-intake-review 0.14.0, pr-review 1.3.15,
 issue-fix 0.37.12 and pr-maintain 0.9.1. The non-blocking budget (0.15.2) is plugin
 code only: no kit change.
+
+
+### 6.13 Written for a newcomer
+
+*Decided 2026-12-28 (pr-intake-review 0.16.0, pr-review 1.6.0).* The maintainer could not follow the
+published reports (apache/skywalking-banyandb#1555 and #1573): "Writes to a node that briefly overloaded no
+longer stay refused until the liaison restarts" names a "liaison" nobody introduced, "Why. A healthy node
+could stay rejected" says what happens but not to whom, and the example and the files to read were a few
+words each. The first page, the diagram labels and the answers are now written for a reader who has **never
+seen the project**, by the prompt and, where code can check it, by the plugin.
+
+The rules (`NEWCOMER_PROMPT` in the kit's `concise.ts`, given to the reporter, the briefing, the diagrams, the
+necessity answerer and every other answerer):
+
+- **The problem first.** `purpose` says who runs into what, in plain words, not what the pull request
+  does; the overview then says what changes. A purpose that opens with "This PR…" or an imperative
+  ("Add…", "Fix…") is sent back.
+- **One worked example with real-looking values**: a request, what happened before, what happens now,
+  each with a number, a name or a quoted text. The three texts are at most 45 words (was 30). An example
+  with no such value is sent back.
+- **Terms.** The reporter lists every project word a newcomer could not know in `terms` (`{term, meaning}`, at
+  most 8, the meaning one plain sentence of 3 to 30 words, no code identifier), and the plugin drops one
+  that no text of the first page uses. The page shows them as "Terms used" under the summary (folded at the
+  tight levels), `review.md` and the published review as a **Terms** line.
+- **Short sentences.** At most 25 words each in the purpose, the overview, the example and the lines to
+  read first; each `readFirst` line says what the file does in at least four words.
+- **The maintainer's glossary.** `report.glossary` in the profile ([intake §3.2](design-pr-intake-review.md#32-profile))
+  gives the project's own definitions: they are put in each agent's prompt, and a glossary term the first
+  page uses without a `terms` entry is added by code repair (`repair.ts`) with the maintainer's meaning, so
+  no model call is spent on it; a term the model neither explained nor the glossary defines goes back to the
+  reporter only when it is in the glossary.
+- **What code cannot check** (is the plain sentence true, is a project word unlisted that is not in the
+  glossary) stays the checker's and the reader's.
+
+Budgets, still non-blocking ([§6.12](#612-the-concise-report), #493): the words of the terms are not counted
+against the 120 words of the summary, since dropping an explanation to save words is the failure this removes;
+the page's visible-words budget (600) is kept by the limit levels, which now also bound the terms (24, 16, 12
+words per term at levels 0 to 2, six, four and three terms, none at level 3, where the terms are folded).
+The summary box reads: the problem, the example (you do, before, now), what the change does, terms used, the
+stack, files to read. The published review's first lines are **The problem**, **Before and after**, **What the
+change does** and **Terms**.
+
+The kit change ships in pr-intake-review 0.16.0, pr-review 1.6.0, issue-fix 0.40.2 and pr-maintain 0.14.1.
 
 
 ## 7. The review's context and leads
@@ -3636,6 +3679,7 @@ graph over time.
   validators now read the pull request Fetch pinned (Publish-stage reads are skipped, as `snapshotState`
   already did). pr-intake-review 0.15.4, issue-fix 0.38.2 and pr-maintain 0.13.3 carry the kit change.
 - **1.5.3:** A review superseded before Fetch is a successful no-op ([intake review 0.15.5](design-pr-intake-review.md)): Fetch is terminal (explicit chain edges), its validators accept a head that moved before it was read, and the graph stops `complete` with the outcome `superseded`, nothing read or posted. Before, the stop came from an unaccepted Fetch and the run landed `blocked`. The reason no longer assumes an author's push (found on #1596 and #1604, whose heads moved by the maintenance loop's own base merge): it names the old and new head and the new head's subject, read from what the refresh already listed. The manifest states `sdkProtocol: 2` (a declared topology, [graph topology §11.2](design-graph-topology.md)): a run started on an earlier version cannot move to this one with `--update-plugin` and finishes where it is. issue-fix 0.40.1 and pr-maintain 0.14.0 carry the kit change.
+- **1.6.0:** Written for a newcomer ([§6.13](#613-written-for-a-newcomer)): the reporter's `terms` (required; code repair fills the maintainer's glossary terms), the problem-first purpose, the worked example with real values, short sentences and plain `readFirst` lines, checked by `newcomerProblems`; the profile keys `report.glossary` and `design.paths` ([intake review 0.16.0](design-pr-intake-review.md)); the newcomer rules are in the briefing, diagram, answerer and necessity prompts. pr-review's own graph is unchanged otherwise; its rehearsal replies were rewritten in plain short sentences. issue-fix 0.40.2 and pr-maintain 0.14.1 carry the kit change.
 - **1.5.1:** A head that moved only by a merge of the base is the same change ([triage loop §6.1](design-pr-triage-loop.md#61-a-head-that-moved-only-by-a-merge-of-the-base-is-the-same-change)): the run that consumes its trigger label reads the pull request's head after the review is posted and, when it moved, its files at the new head; if their added and removed lines equal the reviewed head's (kit `samechange.ts`, fail closed) the label write is bound to the new head, otherwise it stays bound to the reviewed one and finds it stale. Kit change plus the consume step of pr-review (pr-intake-review 0.15.3, issue-fix 0.37.16, pr-maintain 0.12.3 vendor the kit).
 - **1.4.1:** The shipped `banyandb` profile follows the repository as of 2026-12-23: `metrics.sandbox.go.image` is `golang:1.27.5` (go.mod needs 1.27.5), pinned by digest, and the `external` section routes `go.mod`, `go.sum`, any `package.json` and any `Dockerfile*` (the UI and Docker files moved under `canopy/`, `mcp/`, `fodc/` and `banyand/`). The build tags and ginkgo label filter still match the repository's CI.
 - **1.4.0:** The PR-review loop (stage 3 of the triage loop): `loopCandidates` over the kit's shared hook lists the open, non-draft pull requests the maintainer labelled `gl:code-review` and no other `gl:` stage label (not documents-only, not the maintainer's own), subject `review:<owner>/<repo>#<N>@<head40>`, request `Review on <owner>/<repo>#<N> at <head>.`; Fetch fetches the head and moves HEAD to the merge base itself in a loop start (as the intake review does); `stageLabels.consume` removes `gl:code-review` once the review is posted and recorded. `loops/banyandb-pr-review.json` ships (`maxLiveRuns` 1, `maxStartsPerDay` 4). Context source as always: the intake report in the ledger when present, else the report-only prelude.

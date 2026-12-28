@@ -9,16 +9,33 @@
  * This module holds the contract fragments, the budgets every section answers to, their deterministic validation and the
  * prompt text. The budgets are enforced twice: by the validator, which sends a result back, and by `repair.ts`, which cuts what
  * it can cut without a model call.
+ *
+ * The reader is a newcomer: someone who has never seen the project and knows none of its background. So the first page opens with
+ * the problem in plain words, then one worked example with real-looking values, explains every project-specific term once
+ * (`terms`, with the profile's `report.glossary` as the maintainer's own definitions), keeps its sentences short and names no file
+ * without saying what it does. `newcomerProblems` checks what code can check of that.
  */
 import { CITE_SCHEMA, citeProblem, findFile, type Cite } from "./cites.js";
 import type { PullFile } from "./snapshot.js";
 
-/** The words of the summary text (the purpose and the overview together). */
-export const MAX_SUMMARY_WORDS = 100;
+/**
+ * The words of the summary text (the purpose and the overview together). Room for a plain account of the problem and of the
+ * change: the terms the text uses are explained in `terms`, which this budget does not count, so the budget never forces jargon.
+ */
+export const MAX_SUMMARY_WORDS = 120;
 /** The visible words of the whole first page (`review.html` outside every fold, diagram and header), enforced by the page writer. */
 export const VISIBLE_WORDS_BUDGET = 600;
-/** The words of the example's plain-language request and results. */
-export const MAX_EXAMPLE_PLAIN_WORDS = 30;
+/** The words of the example's plain-language request and results: room for real-looking values, not just a label. */
+export const MAX_EXAMPLE_PLAIN_WORDS = 45;
+/** How many project-specific terms the first page explains, the words of each explanation (one plain sentence) and of a term's name. */
+export const MAX_TERMS = 8;
+export const MAX_TERM_WORDS = 30;
+export const MIN_TERM_WORDS = 3;
+export const MAX_TERM_CHARS = 40;
+/** The longest sentence of the summary text, the example and a line to read first, in words: short sentences. */
+export const MAX_SENTENCE_WORDS = 25;
+/** A line to read first says what the file does: at least this many words. */
+export const MIN_READ_FIRST_WORDS = 4;
 /** The words of a change card's one line, of a risk spot, of an open item's visible answer. */
 export const MAX_CARD_WORDS = 24;
 export const MAX_SPOT_WORDS = 16;
@@ -37,6 +54,9 @@ export const SECTION_BUDGETS = {
   summaryWords: MAX_SUMMARY_WORDS,
   visibleWords: VISIBLE_WORDS_BUDGET,
   examplePlainWords: MAX_EXAMPLE_PLAIN_WORDS,
+  terms: MAX_TERMS,
+  termWords: MAX_TERM_WORDS,
+  sentenceWords: MAX_SENTENCE_WORDS,
   cardWords: MAX_CARD_WORDS,
   spotWords: MAX_SPOT_WORDS,
   exampleLabel: MAX_EXAMPLE_LABEL_CHARS,
@@ -73,6 +93,12 @@ export interface Example {
   beforeCite: Cite;
 }
 
+/** A project-specific word the first page uses and what it means, in one plain sentence for a reader who has never seen the project. */
+export interface Term {
+  term: string;
+  meaning: string;
+}
+
 /** A file to read first and why, in one line. */
 export interface ReadFirst {
   path: string;
@@ -100,8 +126,9 @@ export const CONCISE_PROPERTIES: Record<string, unknown> = {
     beforeCite: CITE_SCHEMA,
   }),
   readFirst: { type: "array", items: strict(["path", "why"], { path: text, why: text }) },
+  terms: { type: "array", items: strict(["term", "meaning"], { term: text, meaning: text }) },
 };
-export const CONCISE_REQUIRED: string[] = ["example", "readFirst"];
+export const CONCISE_REQUIRED: string[] = ["example", "readFirst", "terms"];
 
 const collapse = (s: string): string => s.replace(/\s+/g, " ").trim();
 
@@ -217,13 +244,126 @@ export function readFirstProblems(list: readonly ReadFirst[], files: readonly Pu
   });
 }
 
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Whether `term` is used in `text`: a whole word or phrase, any case, with an optional plural `s`/`es`. */
+export function usesTerm(text: string, term: string): boolean {
+  const t = collapse(term);
+  if (t === "") return false;
+  return new RegExp(`(?<![\\w-])${escapeRe(t)}(?:e?s)?(?![\\w-])`, "i").test(text);
+}
+
+/** The words of the first page a reader meets, with what each is: the texts a term must be explained for. */
+export interface NewcomerTexts {
+  purpose?: string | undefined;
+  overview?: string | undefined;
+  example?: Pick<Example, "kind" | "label" | "request" | "beforeResult" | "result"> | undefined;
+  readFirst?: readonly ReadFirst[] | undefined;
+}
+
+/** Every text of the first page that a newcomer reads, joined, for finding the terms it uses. */
+export function newcomerText(t: NewcomerTexts): string {
+  const e = t.example !== undefined && t.example.kind !== "none" ? [t.example.label, t.example.request, t.example.beforeResult, t.example.result] : [];
+  return [t.purpose ?? "", t.overview ?? "", ...e, ...(t.readFirst ?? []).map((r) => r.why)].join("\n");
+}
+
+/** The glossary terms `text` uses, in the glossary's order. */
+export const glossaryTermsUsed = (text: string, glossary: Readonly<Record<string, string>> | undefined): string[] => Object.keys(glossary ?? {}).filter((term) => usesTerm(text, term));
+
+/** The sentences of a text (a full stop, `!` or `?` followed by a space and a capital, quote or digit ends one). */
+const sentencesOf = (text: string): string[] => collapse(text).split(/(?<=[.!?])\s+(?=["'(`A-Z0-9])/).filter((x) => x !== "");
+
+/** A purpose that opens with the pull request instead of the problem: "This PR adds…", "Add support for…". */
+const OPENS_WITH_THE_CHANGE = /^(?:this|the)\s+(?:pr|pull request|change|patch|commit)\b|^(?:add|adds|fix|fixes|implement|implements|refactor|refactors|update|updates|remove|removes|introduce|introduces|support|supports)\b/i;
+
+/** A quote or a digit: the example's values are real-looking, not "some value". */
+const HAS_VALUE = /\d|["“”'‘’][^"“”'‘’]{2,}["“”'‘’]/;
+
+/** What is wrong with the terms a report explains, against the page's own words: bounds, plainness and use; each problem names the term. */
+export function termProblems(terms: readonly Term[], text: string, problems: string[]): void {
+  if (terms.length > MAX_TERMS) problems.push(`terms has ${terms.length} entries, more than ${MAX_TERMS}: keep the ones a newcomer needs`);
+  const seen = new Set<string>();
+  terms.forEach((t, i) => {
+    const at = `terms ${i + 1} (${JSON.stringify(t.term.slice(0, 40))})`;
+    if (t.term.trim() === "") { problems.push(`${at}: the term is empty`); return; }
+    if (t.term.length > MAX_TERM_CHARS) problems.push(`${at}: the term is ${t.term.length} characters, more than ${MAX_TERM_CHARS}`);
+    if (seen.has(collapse(t.term).toLowerCase())) problems.push(`${at}: the term appears twice`);
+    seen.add(collapse(t.term).toLowerCase());
+    const words = wordCount(t.meaning);
+    if (words < MIN_TERM_WORDS) problems.push(`${at}: the meaning is ${words} words: explain it in one plain sentence of at least ${MIN_TERM_WORDS}`);
+    if (words > MAX_TERM_WORDS) problems.push(`${at}: the meaning is ${words} words, more than ${MAX_TERM_WORDS}: one short sentence`);
+    if (sentencesOf(t.meaning).length > 1) problems.push(`${at}: the meaning is more than one sentence`);
+    const plain = plainProblem(`${at}: the meaning`, t.meaning);
+    if (plain !== undefined) problems.push(plain);
+    if (!usesTerm(text, t.term)) problems.push(`${at}: the summary text, the example and the lines to read first never use this term: drop it`);
+  });
+}
+
+/**
+ * What code can check of "write for a reader who has never seen this project" (the rest is the prompt's and the checker's): short
+ * sentences, a purpose that opens with the problem and not the change, an example with real-looking values, lines to read first that say
+ * what the file does, the terms explained, and every glossary term the text uses among them. The glossary is the maintainer's own
+ * definitions (`report.glossary`); a glossary term the text uses and `terms` lacks is a problem here, though `repair.ts` adds it first
+ * when it can, so the reporter is rarely sent back for it.
+ */
+export function newcomerProblems(r: NewcomerTexts & { terms?: readonly Term[] | undefined }, glossary: Readonly<Record<string, string>> | undefined, problems: string[]): void {
+  const long = (what: string, text: string | undefined): void => {
+    for (const sentence of sentencesOf(text ?? "")) {
+      const words = wordCount(sentence);
+      if (words > MAX_SENTENCE_WORDS) problems.push(`${what} has a sentence of ${words} words, more than ${MAX_SENTENCE_WORDS}: split it into short sentences ("${sentence.split(" ").slice(0, 8).join(" ")}…")`);
+    }
+  };
+  long("the purpose", r.purpose);
+  long("the overview", r.overview);
+  const e = r.example;
+  if (e !== undefined && e.kind !== "none") for (const [name, value] of [["request", e.request], ["beforeResult", e.beforeResult], ["result", e.result]] as const) long(`the example's ${name}`, value);
+  for (const [i, f] of (r.readFirst ?? []).entries()) long(`readFirst ${i + 1}`, f.why);
+  if (r.purpose !== undefined && r.purpose.trim() !== "" && OPENS_WITH_THE_CHANGE.test(collapse(r.purpose))) {
+    problems.push(`the purpose opens with the change ("${collapse(r.purpose).split(" ").slice(0, 4).join(" ")}…"): open with the problem in plain words, who runs into it and what goes wrong, and say what the change does in the overview`);
+  }
+  if (e !== undefined && e.kind !== "none" && !HAS_VALUE.test(`${e.request}\n${e.beforeResult}\n${e.result}`)) {
+    problems.push("the example has no real-looking value: use a concrete number, name or quoted text a user would see (\"a 10-row answer\", \"the error 'connection refused'\"), not \"some value\" or \"the data\"");
+  }
+  (r.readFirst ?? []).forEach((f, i) => {
+    if (wordCount(f.why) < MIN_READ_FIRST_WORDS) problems.push(`readFirst ${i + 1}: the line is ${wordCount(f.why)} words; say what the file does in a plain sentence of at least ${MIN_READ_FIRST_WORDS} words`);
+  });
+  const text = newcomerText(r);
+  termProblems(r.terms ?? [], text, problems);
+  const have = new Set((r.terms ?? []).map((t) => collapse(t.term).toLowerCase()));
+  for (const term of glossaryTermsUsed(text, glossary)) {
+    if (![...have].some((h) => h === term.toLowerCase() || usesTerm(term, h) || usesTerm(h, term))) problems.push(`the text uses "${term}", a project term the maintainer defines, without explaining it: add it to terms (the glossary says: ${collapse(glossary![term]!)})`);
+  }
+}
+
+/** The rules every agent that writes text a newcomer reads is told: the reporter, the answerers and the diagrams. */
+export const NEWCOMER_PROMPT = [
+  `The reader is a newcomer: a developer who has NEVER seen this project and knows none of its background. Write so that they understand without asking anyone.`,
+  `- Say the problem first, in plain words: who runs into it and what they see go wrong. Not "this pull request adds X".`,
+  `- Show it with ONE concrete worked example with real-looking values (numbers, names, the text a user sees), as a before and after: what the user does, what they see now, what they should see.`,
+  `- Explain every project-specific word the first time it appears, in one plain sentence, or avoid it: a component, a protocol, an internal concept, a data structure, an acronym. A word you have to look up in the code to understand is such a term. Do not assume the reader knows what a "node", "bucket", "stream", "measure" or "lifecycle" is in this project.`,
+  `- Short sentences, one idea each (at most ${MAX_SENTENCE_WORDS} words). No sentence made only of jargon. Never name a file or function without saying in the same breath what it does.`,
+  `- Be concise: a clear plain sentence beats a precise-sounding technical one.`,
+].join("\n");
+
+/** What an agent is told of the maintainer's glossary: the definitions to use, or nothing when the profile has none. */
+export function glossaryPrompt(glossary: Readonly<Record<string, string>> | undefined): string {
+  const entries = Object.entries(glossary ?? {});
+  if (entries.length === 0) return "";
+  return [
+    `The project's glossary, written by its maintainer. When your text uses one of these words, explain it with this meaning (reworded to fit is fine, but not contradicted):`,
+    ...entries.map(([term, meaning]) => `- ${term}: ${collapse(meaning)}`),
+  ].join("\n");
+}
+
 /** What the reporter is told of the concise report. */
 export const CONCISE_PROMPT = [
-  `The first page of the report is read in two minutes, so it is short and concrete. Its budgets are enforced; a result over one is sent back.`,
-  `- "purpose" and "overview" together are at most ${MAX_SUMMARY_WORDS} words, in plain words a user would say, with NO code identifier at all (no backticks, function, type, field, flag or file names, paths, routes or camel-case names): ("Clients can now receive the results of a measure query as they are produced, instead of waiting for all of them"). The overview opens with what a user or operator sees differently, then, in a sentence, how. The identifiers belong in the cites, the changes and the appendix.`,
-  `- "example": ONE concrete before/after for the pull request, told as a user would: "request" (what a user sends or does, at most ${MAX_EXAMPLE_PLAIN_WORDS} words, e.g. "Ask for a measure query and set the chunk size to 4 rows"), "result" (what they get now, e.g. "A 10-row answer arrives as three chunks, then a closing message") and, for kind "fix", "beforeResult" (what happened before, e.g. "The whole answer came back at once"). These three and "label" are plain words with no code identifier, and never a test assertion or a line of code. For a fix the example is a failing input and its wrong result; for a feature a sample request and what it returns or streams. The plugin also wants the evidence, copied exactly from the cited lines of the diff (a test's case, a command, a query, a proto message; it checks every quote, an invented or reworded one is sent back): "input" is the request as the code shows it, "after" the new expectation or output, "before" (fix only, otherwise empty) the old one, cited in beforeCite (a base-side line of a changed test or the old doc); cite holds input and after. label says in a few words what the example shows (at most ${MAX_EXAMPLE_LABEL_CHARS} characters). input is at most ${MAX_EXAMPLE_INPUT_CHARS} characters, before and after at most ${MAX_EXAMPLE_OUTPUT_CHARS}. When the diff has no such example (a refactor, a document, a change whose tests show no input), set kind "none", every text empty, and both cites with path "" and 0 and 0.`,
-  `- "readFirst": the ${MAX_READ_FIRST} files a reader should open first (fewer only when the pull request changes fewer), each with one line of at most ${MAX_READ_FIRST_CHARS} characters on why; changed files only, the core of the change before tests and docs.`,
+  `The first page of the report is read in two minutes, by a newcomer, so it is short, plain and concrete. Its budgets are enforced; a result over one is sent back.`,
+  NEWCOMER_PROMPT,
+  `- "purpose" is the PROBLEM, in plain words a user would say: who hits it and what goes wrong, not what the pull request does ("Writes to a server that was briefly overloaded keep failing, even after it has recovered"). "overview" is what changes: it opens with what a user or operator sees differently, then says in a sentence or two how. "purpose" and "overview" together are at most ${MAX_SUMMARY_WORDS} words, with NO code identifier at all (no backticks, function, type, field, flag or file names, paths, routes or camel-case names). The identifiers belong in the cites, the changes and the appendix. Terms you use are explained in "terms", which these words do not count against, so never drop an explanation to save words.`,
+  `- "example": ONE worked example that shows WHY the pull request exists, told as a user would, with real-looking values: "request" (what a user sends or does, at most ${MAX_EXAMPLE_PLAIN_WORDS} words, e.g. "Ask for a 10-row measure query and set the chunk size to 4 rows"), "result" (what they get now, e.g. "The answer arrives as three chunks of 4, 4 and 2 rows, then a closing message") and, for kind "fix", "beforeResult" (what happened before, e.g. "All 10 rows came back at once, so a slow client waited for the whole answer"). Each holds at least one concrete number, name or quoted text. These three and "label" are plain words with no code identifier, and never a test assertion or a line of code. For a fix the example is a failing input and its wrong result; for a feature a sample request and what it returns or streams. The plugin also wants the evidence, copied exactly from the cited lines of the diff (a test's case, a command, a query, a proto message; it checks every quote, an invented or reworded one is sent back): "input" is the request as the code shows it, "after" the new expectation or output, "before" (fix only, otherwise empty) the old one, cited in beforeCite (a base-side line of a changed test or the old doc); cite holds input and after. label says in a few words what the example shows (at most ${MAX_EXAMPLE_LABEL_CHARS} characters). input is at most ${MAX_EXAMPLE_INPUT_CHARS} characters, before and after at most ${MAX_EXAMPLE_OUTPUT_CHARS}. When the diff has no such example (a refactor, a document, a change whose tests show no input), set kind "none", every text empty, and both cites with path "" and 0 and 0.`,
+  `- "terms": at most ${MAX_TERMS} entries, one for every project-specific word the purpose, the overview, the example or the readFirst lines use and a newcomer could not know: {term, meaning}. The meaning is one plain sentence of ${MIN_TERM_WORDS} to ${MAX_TERM_WORDS} words, with no code identifier, saying what the thing is or does in the project ("liaison node: the server that accepts a client's writes and passes them on to the nodes that store the data"). Explain it from the code and the documents you read, never from a guess. A term that no text of the first page uses is dropped. Use the glossary meaning when the assignment gives one. An empty list only when the text uses no such word.`,
+  `- "readFirst": the ${MAX_READ_FIRST} files a reader should open first (fewer only when the pull request changes fewer), each with one plain sentence of at least ${MIN_READ_FIRST_WORDS} words and at most ${MAX_READ_FIRST_CHARS} characters saying what the file does and why to read it, so that a reader who does not know the file knows what they will find; changed files only, the core of the change before tests and docs.`,
 ].join("\n");
 
 /** The concise fields of a reporter with nothing to show: no example, nothing to read first (a test fixture, or a report of no files). */
-export const emptyConcise = (): { example: Example; readFirst: ReadFirst[] } => ({ example: emptyExample(), readFirst: [] });
+export const emptyConcise = (): { example: Example; readFirst: ReadFirst[]; terms: Term[] } => ({ example: emptyExample(), readFirst: [], terms: [] });

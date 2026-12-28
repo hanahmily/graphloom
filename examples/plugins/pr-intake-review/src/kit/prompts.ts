@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { BRIEFING_NO_AREAS_PROMPT, BRIEFING_PROMPT } from "./briefing.js";
-import { CONCISE_PROMPT, MAX_SUMMARY_WORDS } from "./concise.js";
+import { CONCISE_PROMPT, glossaryPrompt, MAX_SUMMARY_WORDS } from "./concise.js";
 import { stackPrompt } from "./stack.js";
 import { citeLabel, MAX_BEHAVIOR_PER_ITEM, MAX_ITEM_CHARS, MAX_ITEMS_PER_SECTION, MAX_OVERVIEW_CHARS, MAX_PART_CHARS, MAX_STATE_PER_ITEM, type ReporterOutput } from "./report.js";
 import type { StateCandidate } from "./statecandidates.js";
@@ -74,6 +74,8 @@ export interface ReporterAssignment {
   feedback: string[];
   /** The absolute `.graphloom/review/` directory, where the files an assignment points to are written. */
   reviewDir?: string;
+  /** The profile's `report.glossary`: the maintainer's definitions of the project's own words, which the reporter explains terms with. */
+  glossary?: Readonly<Record<string, string>>;
 }
 
 /** The characters of feedback an assignment lists (the problems of a correction, the claims a revision must fix); what does not fit is counted. */
@@ -128,6 +130,7 @@ export function planReporter(a: ReporterAssignment): Fitted {
     BRIEFING_PROMPT,
     BRIEFING_NO_AREAS_PROMPT,
     CONCISE_PROMPT,
+    ...(a.glossary !== undefined && Object.keys(a.glossary).length > 0 ? [glossaryPrompt(a.glossary)] : []),
     ...(a.snapshot.stack !== undefined ? [stackPrompt(a.snapshot.stack)] : []),
     "A cite of the briefing, like every cite below, names a changed file, the side (head or base) and lines inside the file's hunks.",
     "",

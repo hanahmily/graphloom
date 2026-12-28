@@ -9,7 +9,7 @@
  * text is cut at a sentence or a word. What is not repairable (a cite outside the hunks, a missing core file cite) still goes back.
  */
 import { findFile } from "./cites.js";
-import { MAX_EXAMPLE_INPUT_CHARS, MAX_EXAMPLE_PLAIN_WORDS, MAX_EXAMPLE_LABEL_CHARS, MAX_EXAMPLE_OUTPUT_CHARS, MAX_READ_FIRST, MAX_READ_FIRST_CHARS, MAX_SUMMARY_WORDS, wordCount } from "./concise.js";
+import { MAX_EXAMPLE_INPUT_CHARS, MAX_EXAMPLE_PLAIN_WORDS, MAX_EXAMPLE_LABEL_CHARS, MAX_EXAMPLE_OUTPUT_CHARS, MAX_READ_FIRST, MAX_READ_FIRST_CHARS, MAX_SUMMARY_WORDS, MAX_TERMS, glossaryTermsUsed, newcomerText, usesTerm, wordCount } from "./concise.js";
 import { MAX_CHANGE_SENTENCE_CHARS } from "./briefing.js";
 import { MAX_ITEM_CHARS, MAX_OVERVIEW_CHARS, MAX_PURPOSE_CHARS, type ReportContext, type ReporterOutput } from "./report.js";
 
@@ -54,7 +54,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typ
  * `output` with the repairable problems repaired, and what was repaired in words. The input is not changed; a result that is
  * not shaped as a report is returned as it came.
  */
-export function repairReporterOutput(output: ReporterOutput, ctx: Pick<ReportContext, "files"> & { stacked?: boolean }): { output: ReporterOutput; repairs: string[] } {
+export function repairReporterOutput(output: ReporterOutput, ctx: Pick<ReportContext, "files"> & { stacked?: boolean; glossary?: ReportContext["glossary"] }): { output: ReporterOutput; repairs: string[] } {
   const repairs: string[] = [];
   const o = structuredClone(output);
   // The overview of the whole change: two to four sentences are asked, more than six fail; keep the first four.
@@ -123,6 +123,25 @@ export function repairReporterOutput(output: ReporterOutput, ctx: Pick<ReportCon
         repairs.push(`a readFirst line was cut to one line of at most ${MAX_READ_FIRST_CHARS} characters`);
       }
     }
+  }
+  // The terms (concise.ts): a term no text of the first page uses is dropped, a repeated one is merged, and a glossary term the text uses
+  // and the reporter did not explain is added with the maintainer's own meaning: code settles it, so no model call is spent on it.
+  if (Array.isArray(o.terms) || ctx.glossary !== undefined) {
+    const text = newcomerText({ purpose: o.purpose?.text, overview: o.overview, example: o.example, readFirst: Array.isArray(o.readFirst) ? o.readFirst : [] });
+    const kept: typeof o.terms = [];
+    for (const t of Array.isArray(o.terms) ? o.terms : []) {
+      if (typeof t?.term !== "string" || typeof t.meaning !== "string") continue;
+      if (!usesTerm(text, t.term)) { repairs.push(`the term ${JSON.stringify(t.term.slice(0, 40))} is used nowhere on the first page; it was dropped`); continue; }
+      if (kept.some((k) => k.term.trim().toLowerCase() === t.term.trim().toLowerCase())) { repairs.push(`the term ${JSON.stringify(t.term.slice(0, 40))} appeared twice; the first was kept`); continue; }
+      kept.push(t);
+    }
+    for (const term of glossaryTermsUsed(text, ctx.glossary)) {
+      if (kept.some((k) => usesTerm(term, k.term) || usesTerm(k.term, term))) continue;
+      kept.push({ term, meaning: ctx.glossary![term]!.replace(/\s+/g, " ").trim() });
+      repairs.push(`the glossary term ${JSON.stringify(term)} is used on the first page; its meaning was added`);
+    }
+    if (kept.length > MAX_TERMS) { repairs.push(`terms had ${kept.length} entries; the first ${MAX_TERMS} are kept`); kept.length = MAX_TERMS; }
+    o.terms = kept;
   }
   // A change's overview is one sentence on one line.
   const seenFeature = new Set<string>();

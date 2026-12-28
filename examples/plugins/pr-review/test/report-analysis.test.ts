@@ -78,7 +78,7 @@ const report = (over: Partial<ReporterOutput> = {}, item: ReportItem = change())
     return { id: s.id, none: items.length === 0, items };
   }),
   notes: [],
-  ...emptyBriefing(), ...emptyConcise(), readFirst: files.slice(0, 3).map((x) => ({ path: x.path, why: "changes it" })),
+  ...emptyBriefing(), ...emptyConcise(), readFirst: files.slice(0, 3).map((x) => ({ path: x.path, why: "holds the changed lines" })),
   whatsNew: [{ text: "Reports a failed batch.", cites: [at("CHANGES.md", 4)], title: "Changelog: notes the failed-batch reply", overview: "The changelog did not mention it; now it does.", coreFiles: ["CHANGES.md"], feature: "", inherited: false }],
   ...over,
 });

@@ -2,7 +2,7 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import { briefingCite, checkLines, featureLines, whatsNewParts } from "./briefing.js";
-import type { Example, ReadFirst } from "./concise.js";
+import type { Example, ReadFirst, Term } from "./concise.js";
 import type { StackInfo } from "./stack.js";
 import type { FinalBriefing } from "./briefing.js";
 
@@ -154,6 +154,7 @@ export function reviewMarkdown(i: OutputInput): string {
     "",
     ...stackLines(i.snapshot.stack),
     ...exampleLines(i.final.summary.example),
+    ...termsLines(i.final.summary.terms),
     ...readFirstLines(i.final.readFirst),
     ...whats.brief,
     ...lookFirstLines(b),
@@ -183,6 +184,11 @@ export function reviewMarkdown(i: OutputInput): string {
 /** The stack line of the briefing: which pull request this one carries commits of, and the split. */
 export function stackLines(stack: StackInfo | undefined): string[] {
   return stack === undefined ? [] : [`**Stacked on #${stack.number}** (${oneLine(stack.title)}): ${stack.inherited} commit${stack.inherited === 1 ? "" : "s"} are carried from it, ${stack.own} ${stack.own === 1 ? "is" : "are"} this pull request's own; the changes marked inherited are not new here.`, ""];
+}
+
+/** The terms of the briefing: the project's own words the summary uses, each in one plain sentence, for a reader who has never seen the project. */
+export function termsLines(terms: readonly Term[] | undefined): string[] {
+  return terms === undefined || terms.length === 0 ? [] : ["**Terms used**", ...terms.map((t) => `- ${oneLine(t.term)}: ${oneLine(t.meaning)}`), ""];
 }
 
 /** The example of the briefing: one before/after in plain words, its evidence quoted under it; nothing when the pull request shows none. */

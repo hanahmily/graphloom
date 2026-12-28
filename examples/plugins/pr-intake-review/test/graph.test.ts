@@ -51,7 +51,8 @@ describe("a run of the intake review", () => {
     expect(lines[0]).toBe(PASSED_LINE);
     expect(lines[1]).toMatch(new RegExp(`^<!-- graphloom-intake-review: ${REHEARSAL_HEAD} \\S+ -->$`));
     expect(posted).toMatch(/\*\*Kind:\*\*/);
-    expect(posted).toMatch(/\*\*What it does:\*\* /);
+    expect(posted).toMatch(/\*\*The problem:\*\* /);
+    expect(posted).toMatch(/\*\*What the change does:\*\* /);
     expect(posted).toMatch(/\*\*Size:\*\* \d+ files?, \+\d+ −\d+; GitHub checks /);
     expect(posted).toContain(NOTE_LINE);
     const published = sim.jobs.find((j) => j.instruction.startsWith("Record this head's outcome"))!;

@@ -46,7 +46,7 @@ describe("the example of the summary", () => {
     expect(problemsOf(fix({ request: "" })).join(" ")).toMatch(/request is empty/);
     expect(problemsOf(fix({ beforeResult: "" })).join(" ")).toMatch(/needs beforeResult/);
     expect(problemsOf(fix({ kind: "feature", before: "", beforeResult: "x" })).join(" ")).toMatch(/a feature example has no beforeResult/);
-    expect(problemsOf(fix({ request: Array.from({ length: 31 }, () => "w").join(" ") })).join(" ")).toMatch(/request is 31 words, more than 30/);
+    expect(problemsOf(fix({ request: Array.from({ length: 46 }, () => "w").join(" ") })).join(" ")).toMatch(/request is 46 words, more than 45/);
     expect(problemsOf({ ...emptyExample(), request: "x" }).join(" ")).toMatch(/kind none has no text/);
   });
 
@@ -84,9 +84,9 @@ describe("the word budget of the summary", () => {
   it("counts the purpose and the overview together", () => {
     const words = (n: number): string => Array.from({ length: n }, () => "w").join(" ");
     expect(wordCount(words(5))).toBe(5);
-    expect(summaryWordProblem(words(40), words(60))).toBeUndefined();
+    expect(summaryWordProblem(words(60), words(60))).toBeUndefined();
     expect(summaryWordProblem("Clients stream results.", "It now uses `StreamQuery`.")).toMatch(/code identifier/);
-    expect(summaryWordProblem(words(40), words(61))).toMatch(new RegExp(`more than ${MAX_SUMMARY_WORDS}`));
+    expect(summaryWordProblem(words(60), words(61))).toMatch(new RegExp(`more than ${MAX_SUMMARY_WORDS}`));
   });
 });
 
@@ -99,6 +99,7 @@ describe("code repair of the concise fields", () => {
     ...emptyBriefing(),
     example: emptyExample(),
     readFirst: [],
+    terms: [],
     ...over,
   });
   it("cuts the overview to the word budget, the example to its bounds, and readFirst to three", () => {

@@ -8,6 +8,7 @@
  * measurement or a test map: those detail questions are `pr-review`'s leads. No model asks the questions (0.6.0: the questioner
  * and the `other` question type are gone). Questions carry no severity or verdict.
  */
+import type { DesignLink } from "./designlink.js";
 import type { Groundwork } from "./kit/groundwork.js";
 import type { PrKind } from "./kit/prkind.js";
 import type { ReportView, ViewItem } from "./kit/reportview.js";
@@ -18,7 +19,7 @@ export { pinnedTexts, quoteInPinned, type PinnedText } from "./kit/pinned.js";
 
 export const MAX_QUESTION_CHARS = 500;
 
-export const QUESTION_TYPES = ["necessity", "purpose", "existing-feature", "bug-real", "design-decision"] as const;
+export const QUESTION_TYPES = ["necessity", "purpose", "existing-feature", "bug-real", "design-decision", "test-gap", "design-match"] as const;
 export type QuestionType = (typeof QUESTION_TYPES)[number];
 /**
  * The feature-level question every high-level change is asked (design-pr-review-split §3.2): does the codebase already have this
@@ -32,10 +33,23 @@ export const BUG_TYPE = "bug-real";
 export const DECISION_TYPE = "design-decision";
 export const BUG_ID = "B1";
 export const DECISION_ID = "B2";
+/** B3 (0.16.0): why the existing tests did not catch the bug, and whether the pull request's own test closes that gap. */
+export const TEST_GAP_TYPE = "test-gap";
+export const TEST_GAP_ID = "B3";
+/** D1 (0.16.0): a feature linked to a design is checked against it. Asked only when a design is linked ({@link DesignLink}). */
+export const DESIGN_TYPE = "design-match";
+export const DESIGN_ID = "D1";
 export const BUG_TEXT = "Is the reported bug real? Write a reproducing test case or command, run it on the base commit and record the case and the output you observed; the case must fail there. If you cannot reproduce it, or cannot run it, say so and why.";
 export const DECISION_TEXT = "Is the behavior this change fixes a design decision or a compromise (documented, intentional, or a trade-off)? Look in the design and architecture documents, code comments, commit history and issues for a statement that this is how it is meant to work. If so the bug may not need fixing: quote the statement.";
-/** Whether a question is one of a fix's two bug questions: PR-level, with fixed ids. */
-export const isBugQuestion = (type: string): boolean => type === BUG_TYPE || type === DECISION_TYPE;
+export const TEST_GAP_TEXT = "Why did the existing tests not catch this bug? Look at the repository's tests near the code the pull request changes (the same package, the same file's neighbours, the tests of its callers): say which test, or which kind of test (unit, integration, end to end), should have caught it and what it does not check, or that no test covers this code. Then say whether the test this pull request adds closes that gap (it fails on the base because it exercises the cause) or only asserts the symptom, or that the pull request adds no test.";
+/** The text of D1, which names the design documents the pull request is linked to. */
+export const designText = (docs: readonly string[]): string => `Does the pull request match its design? It is linked to ${docs.length === 1 ? "this design document" : "these design documents"}: ${docs.join(", ")}. Read ${docs.length === 1 ? "it" : "them"} and compare: which of the design's requirements the pull request implements, which it deviates from, which it leaves out, and, for each deviation, whether it is reasonable (the code shows why, or the design leaves it open).`;
+/** Whether a question is a fix's bug question or the test-gap question: PR-level, with fixed ids, and a structured finding. */
+export const isBugQuestion = (type: string): boolean => type === BUG_TYPE || type === DECISION_TYPE || type === TEST_GAP_TYPE;
+/** Whether a question carries a structured `finding` in its answer: the bug questions and the design match. */
+export const hasFinding = (type: string): boolean => isBugQuestion(type) || type === DESIGN_TYPE;
+/** The types of the questions with a fixed id, whose stable key is the type and the id. */
+export const FIXED_ID_TYPES: readonly string[] = [BUG_TYPE, DECISION_TYPE, TEST_GAP_TYPE, DESIGN_TYPE];
 
 export interface PurposeRecord {
   item: string;
@@ -77,6 +91,8 @@ export interface QuestionInputs {
   groundwork: Groundwork;
   /** Which question set: a feature's, a fix's, or both when mixed or unsure (prkind.ts). */
   kind: PrKind;
+  /** The design documents the pull request is linked to (designlink.ts); absent when none is, and then D1 is not asked. */
+  design?: DesignLink | undefined;
 }
 
 const short = (s: string, n = 90): string => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
@@ -109,7 +125,10 @@ export function requiredQuestions(inp: QuestionInputs): RequiredQuestion[] {
   if (inp.kind !== "feature") {
     out.push({ key: BUG_TYPE, type: BUG_TYPE, item: "", text: BUG_TEXT });
     out.push({ key: DECISION_TYPE, type: DECISION_TYPE, item: "", text: DECISION_TEXT });
+    out.push({ key: TEST_GAP_TYPE, type: TEST_GAP_TYPE, item: "", text: TEST_GAP_TEXT });
   }
+  // A feature (or an unsure kind) linked to a design is asked whether it matches it; with no design linked the question is absent.
+  if (inp.kind !== "fix" && inp.design !== undefined && inp.design.docs.length > 0) out.push({ key: DESIGN_TYPE, type: DESIGN_TYPE, item: "", text: designText(inp.design.docs.map((d) => d.path)) });
   for (const change of inp.kind === "fix" ? [] : highLevelChanges(inp.view)) {
     const what = describeChange(change);
     out.push({ key: `purpose:${change.id}`, type: "purpose", item: change.id, text: `What is the purpose of this change, ${what}? Answer from the pull request's text, commit messages and linked issue when they state it (quote them), else say that none states it.` });
@@ -126,5 +145,6 @@ export function requiredQuestions(inp: QuestionInputs): RequiredQuestion[] {
 /** The questions the Q&A asks: the required ones, each with its `Q<n>` id. */
 export function finalQuestions(required: readonly RequiredQuestion[]): Question[] {
   let n = 0;
-  return required.map((r) => ({ id: r.type === BUG_TYPE ? BUG_ID : r.type === DECISION_TYPE ? DECISION_ID : `Q${(n += 1)}`, type: r.type, item: r.item, text: r.text, origin: "required" as const, key: r.key }));
+  const fixed: Record<string, string> = { [BUG_TYPE]: BUG_ID, [DECISION_TYPE]: DECISION_ID, [TEST_GAP_TYPE]: TEST_GAP_ID, [DESIGN_TYPE]: DESIGN_ID };
+  return required.map((r) => ({ id: fixed[r.type] ?? `Q${(n += 1)}`, type: r.type, item: r.item, text: r.text, origin: "required" as const, key: r.key }));
 }

@@ -71,6 +71,7 @@ describe("the briefing fields of the reporter's contract", () => {
     notes: [],
     example: emptyExample(),
     readFirst: [],
+    terms: [],
     ...over,
   });
   const shape = (o: unknown): string[] => validateResultShape(o, CHANGE_REPORT_SCHEMA as unknown as Record<string, unknown>);
@@ -266,6 +267,7 @@ describe("the card fields of a high-level change (0.25)", () => {
     sections: [],
     example: emptyExample(),
     readFirst: [],
+    terms: [],
     notes: [],
   });
   const one = (over: Partial<Change>, ctx: { large?: boolean } = {}, final = false): string[] => problems(valid({ whatsNew: [chg("Adds a retention policy.", [at("pkg/a.go", 11, 12)], over)] }), ctx, final);

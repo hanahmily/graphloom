@@ -23,13 +23,13 @@ import { coarsestChanges, highLevelId, type ViewItem } from "./kit/reportview.js
 import type { Cite } from "./kit/report.js";
 import { effectiveConclusion, brokenNote, parseNecessityRecord, NECESSITY_ID } from "./necessity.js";
 import { registryFromEvidence, type PriorItem } from "./prior.js";
-import { BUG_TYPE, DECISION_TYPE, FEATURE_TYPE } from "./questions.js";
+import { BUG_TYPE, DECISION_TYPE, DESIGN_TYPE, FEATURE_TYPE, TEST_GAP_TYPE } from "./questions.js";
 
 export const ROUND1_SCHEMA = "pr-intake-review-round1-v1";
 export const ROUND1_RECORD_ID = "round1";
 export const ROUND1_DIR = "round1";
 
-export type Round1Kind = "necessity" | "needs-author" | "partial" | "existing" | "not-reproduced" | "by-design";
+export type Round1Kind = "necessity" | "needs-author" | "partial" | "existing" | "not-reproduced" | "by-design" | "test-gap" | "design-mismatch";
 
 /** What each kind of item says to the author, the first words of its comment. */
 export const ROUND1_LABEL: Record<Round1Kind, string> = {
@@ -39,6 +39,8 @@ export const ROUND1_LABEL: Record<Round1Kind, string> = {
   existing: "the codebase or a declared library already has this",
   "not-reproduced": "the bug is not shown to fail on the base",
   "by-design": "the behavior may be a design decision or compromise",
+  "test-gap": "the existing tests did not catch this bug and the pull request's test does not close the gap",
+  "design-mismatch": "the pull request does not match its design",
 };
 
 export interface Round1Issue {
@@ -221,6 +223,8 @@ function findingText(type: string, f: { outcome: string; command: string; observ
   if (f === undefined) return "";
   if (type === BUG_TYPE) return f.outcome === "not-run" ? ` The reproduction was not run: ${clip(oneLine(f.observed), 300)}` : ` Reproduction on the base (${f.outcome}), \`${clip(oneLine(f.command), 160)}\`: ${clip(oneLine(f.observed), 400)}`;
   if (type === DECISION_TYPE && f.statement !== "") return ` ${f.outcome === "not-a-decision" ? "Searched" : "Stated"}: ${clip(oneLine(f.statement), 400)}`;
+  if (type === TEST_GAP_TYPE) return `${f.statement !== "" ? ` Why the existing tests missed it: ${clip(oneLine(f.statement), 400)}` : ""}${f.observed !== "" ? ` This pull request's test: ${clip(oneLine(f.observed), 300)}` : ""}`;
+  if (type === DESIGN_TYPE) return `${f.observed !== "" ? ` What does not match the design: ${clip(oneLine(f.observed), 500)}` : ""}${f.statement !== "" ? ` The comparison: ${clip(oneLine(f.statement), 500)}` : ""}`;
   return "";
 }
 
@@ -438,6 +442,11 @@ export function round1Record(i: Round1Input): Round1Record | undefined {
     // compromise may not need fixing; either is an item for the author, like N1.
     if (notRun) { /* noted above */ } else if (q.type === BUG_TYPE && a.finding?.outcome !== "fails-on-base" && !kinds.includes("needs-author")) kinds.push("not-reproduced");
     if (q.type === DECISION_TYPE && (a.finding?.outcome === "design-decision" || a.finding?.outcome === "compromise")) kinds.push("by-design");
+    // B3 (0.16.0): only what needs the author is published: no covering test and none added, or a test that only asserts the symptom. A gap the
+    // pull request's test closes stays in the report; an unclear answer is already needs-author or partial by its status.
+    if (q.type === TEST_GAP_TYPE && (a.finding?.outcome === "symptom-only" || a.finding?.outcome === "not-closed")) kinds.push("test-gap");
+    // D1 (0.16.0): a design mismatch the answer did not find reasonable. A match (deviations shown reasonable included) stays in the report.
+    if (q.type === DESIGN_TYPE && a.finding?.outcome === "deviates") kinds.push("design-mismatch");
     if (q.type === FEATURE_TYPE && !a.none_found && a.reusable === false) {
       // The answer says it found nothing the change could use (what it cites is related code), so it is noted, never an item.
       noted.push({ id: q.id, key: q.stable, note: NOTED_NONE });

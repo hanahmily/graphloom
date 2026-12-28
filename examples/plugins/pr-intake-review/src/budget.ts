@@ -23,6 +23,10 @@ export interface Limits {
   example: number;
   /** The line after each file to read first; 0 shows the file alone. */
   readFirst: number;
+  /** The words of each term's explanation; the terms are the newcomer's, so only the last level folds them. */
+  terms: number;
+  /** How many terms are listed above the fold; the rest are folded with the others (0 folds them all). */
+  termCount: number;
   /** A change card's one line; 0 shows its title alone. */
   card: number;
   /** A change card's title. */
@@ -44,10 +48,10 @@ export interface Limits {
 }
 
 export const LIMITS: readonly Limits[] = [
-  { overview: 70, purpose: 25, example: 30, readFirst: 14, card: 24, title: 14, spot: 16, openAnswers: 90, openItems: 6, stack: 12, evidence: 60, cites: 3, bugAnswer: 40 },
-  { overview: 50, purpose: 20, example: 20, readFirst: 8, card: 14, title: 10, spot: 10, openAnswers: 36, openItems: 6, stack: 8, evidence: 30, cites: 2, bugAnswer: 24 },
-  { overview: 30, purpose: 16, example: 12, readFirst: 0, card: 0, title: 10, spot: 0, openAnswers: 0, openItems: 6, stack: 6, evidence: 0, cites: 0, bugAnswer: 0 },
-  { overview: 20, purpose: 12, example: 0, readFirst: 0, card: 0, title: 8, spot: 0, openAnswers: 0, openItems: 4, stack: 0, evidence: 0, cites: 0, bugAnswer: 0 },
+  { overview: 96, purpose: 48, example: 45, readFirst: 20, terms: 24, termCount: 6, card: 24, title: 14, spot: 16, openAnswers: 90, openItems: 6, stack: 12, evidence: 60, cites: 3, bugAnswer: 40 },
+  { overview: 60, purpose: 30, example: 28, readFirst: 12, terms: 16, termCount: 4, card: 14, title: 10, spot: 10, openAnswers: 36, openItems: 6, stack: 8, evidence: 30, cites: 2, bugAnswer: 24 },
+  { overview: 40, purpose: 22, example: 16, readFirst: 0, terms: 12, termCount: 3, card: 0, title: 10, spot: 0, openAnswers: 0, openItems: 6, stack: 6, evidence: 0, cites: 0, bugAnswer: 0 },
+  { overview: 24, purpose: 16, example: 0, readFirst: 0, terms: 0, termCount: 0, card: 0, title: 8, spot: 0, openAnswers: 0, openItems: 4, stack: 0, evidence: 0, cites: 0, bugAnswer: 0 },
 ];
 
 /** The text a reader sees in a page: outside `<head>`, `<style>`, `<svg>` and the bodies of closed `<details>` (their summaries stay). */

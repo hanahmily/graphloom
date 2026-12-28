@@ -87,6 +87,8 @@ Version 0.40.0, 2026-12-27, adds [two-step delivery acceptance](#delivery-accept
 
 Version 0.40.1, 2026-12-28, carries the review kit change of pr-review 1.5.3 (a review superseded before Fetch ends as a successful no-op; issue-fix runs neither review Fetch, so its behavior is unchanged).
 
+Version 0.40.2, 2026-12-28, carries the review kit change of pr-review 1.6.0 (the reporter's newcomer rules and `terms`, the profile keys `report.glossary` and `design.paths`, [PR review §6.13](design-pr-review-graph.md#613-written-for-a-newcomer)); issue-fix's own graph is unchanged, and `report.sections` is optional in the shared profile parser.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose

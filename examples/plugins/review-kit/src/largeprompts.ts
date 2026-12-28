@@ -9,7 +9,7 @@
 import { MAX_EXECUTOR_INPUT_BYTES } from "@graphloom/sdk";
 import { ASSIGNMENT_BUDGET_CHARS, MAX_ASSIGNMENT_CHARS, type Fitted } from "./fit.js";
 import { BRIEFING_AREAS_PROMPT, BRIEFING_PROMPT } from "./briefing.js";
-import { CONCISE_PROMPT, MAX_SUMMARY_WORDS } from "./concise.js";
+import { CONCISE_PROMPT, glossaryPrompt, MAX_SUMMARY_WORDS } from "./concise.js";
 import { stackPrompt } from "./stack.js";
 import type { Partition } from "./areas.js";
 import type { Fact } from "./detectors.js";
@@ -38,6 +38,8 @@ export interface LargeReporterAssignment {
   kind: "first" | "correction" | "revision";
   feedback: string[];
   reviewDir?: string;
+  /** The profile's `report.glossary`: the maintainer's definitions of the project's own words. */
+  glossary?: Readonly<Record<string, string>>;
 }
 
 const jsonBytes = (s: string): number => Buffer.byteLength(JSON.stringify(s), "utf8");
@@ -111,6 +113,7 @@ export function planLargeReporter(a: LargeReporterAssignment): Fitted {
       BRIEFING_PROMPT,
       BRIEFING_AREAS_PROMPT,
       `${CONCISE_PROMPT}\nIn this large report you are given only the interface patches, so "example" is kind "none" unless an interface patch shows one.`,
+      ...(a.glossary !== undefined && Object.keys(a.glossary).length > 0 ? [glossaryPrompt(a.glossary)] : []),
       ...(a.snapshot.stack !== undefined ? [stackPrompt(a.snapshot.stack)] : []),
       "In this report the cites of the briefing (what is new, the stages and flows of the features, the check entries) may name any file of the head or of the base, also one the pull request does not change (a hop of the data's path that the change only feeds into), and lines you read in the tree: each claim's quote is verified against the file its cite names, in the tree it names. Give such a cite by repository-relative path, side and lines.",
       "",
