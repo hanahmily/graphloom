@@ -751,7 +751,14 @@ against the run, stage, attempt, generation, and dispatch key. The dispatch key
 is the job's `jobId`, or its purpose and executor id. The record is written
 whether the job succeeded or failed, because a failed attempt's context is what
 a retry lacks. `RunView.agentSessions` lists the recorded sessions without
-their refs or paths.
+their refs or paths. Each names the session it continued (`continuedFrom`),
+when its last turn settled (`settledAt`: when the job's run ended, which for a
+job of a batch is before the batch settles it in index order) and, since the
+controller records it, when that turn began (`startedAt`: the dispatch handed
+to the runner), so a
+graph can bound a continued chain by the wall time its turns ran (issue-fix's
+[fresh implementer sessions](design-issue-fix-graph.md#a-fresh-implementer-session-on-a-long-run-0410));
+a record from before it was kept has no `startedAt`.
 
 A later dispatch continues a session only when it asks for it explicitly with
 `job.continueFrom: <operationId>`. Without that field, the job starts fresh.

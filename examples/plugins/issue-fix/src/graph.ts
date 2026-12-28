@@ -200,6 +200,7 @@ import {
   deliverCommands,
   finalJobCommands,
   classFixNote,
+  bindingSections,
   implementInstruction,
   planInstruction,
   planRevisionInstruction,
@@ -227,6 +228,8 @@ import {
   unmet,
 } from "./delivery-acceptance.js";
 import { finalSections } from "./final.js";
+import { freshNote, freshSessionPolicy, implementerSessionChoice, type FreshSessionPolicy, type SessionChain, type SessionChoice } from "./fresh-session.js";
+import { handoffLines, type Handoff } from "./handoff.js";
 import { arbitration, judgeArbiterRun, type Arbitration } from "./arbitration.js";
 import { VERIFICATION_CONTRACT } from "./review-common.js";
 import {
@@ -285,7 +288,7 @@ import type { ChangelogStep } from "./kit/changelog.js";
 import { CLOSING_MAX_PAGES, CLOSING_PER_PAGE, failedReads, PULLS_MAX_PAGES, PULLS_PER_PAGE, requestWithoutOverride, SKIPPED_OUTCOME, TIMELINE_MAX_PAGES, TIMELINE_PER_PAGE, MAX_FAILED_TRIAGE_READS, triageOf, triageOverride, triageQueries, type TriageOverride } from "./triage.js";
 
 export const GRAPH_ID = "issue-fix";
-export const GRAPH_VERSION = "0.40.2";
+export const GRAPH_VERSION = "0.41.0";
 
 /** Graph bookkeeping; everything else is read back from recorded evidence. */
 export interface FixPrivateState {
@@ -582,6 +585,8 @@ export function createGraph(): GraphPlugin {
       const profile = parseProfile(config);
       const delivery = deliveryOptions(profile);
       if ("problem" in delivery) throw new ProfileError(delivery.problem);
+      const fresh = freshSessionPolicy(profile);
+      if ("problem" in fresh) throw new ProfileError(fresh.problem);
       return definitionFor(profile);
     },
     advance: advanceFix,
@@ -601,6 +606,8 @@ export function advanceFix(view: RunView): GraphDecision {
   }
   const delivery = deliveryOptions(profile);
   if ("problem" in delivery) return stop({ reason: "incompatible task", blocker: delivery.problem, retryable: false }, "reject a task whose profile has an unusable delivery section");
+  const fresh = freshSessionPolicy(profile);
+  if ("problem" in fresh) return stop({ reason: "incompatible task", blocker: fresh.problem, retryable: false }, "reject a task whose profile has an unusable implementer section");
   const issue = requestedIssue(view.task.request, profile);
   if (issue === undefined) {
     return stop({ reason: "incompatible task", blocker: `the request names no ${profile.issues.owner}/${profile.issues.repo} issue`, retryable: false }, "reject a request without an issue");
@@ -834,14 +841,17 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
   // The operator's answers to the run's questions: every planner and implementer assignment quotes them as binding.
   const answers = operatorAnswers(view.evidence);
   const planRun = agentRuns(view.evidence, FIX_STAGE, "diagnostic").filter((r) => r.status === "completed").at(-1);
+  // A plan continues the implementer's session, or, past the profile's fresh-session bounds, starts a fresh one; a
+  // revision then gets the hand-off, the plan it revises and the context documents (a first plan's assignment is whole).
+  const session = implementerSessionChoice(view, sessionPolicy(profile));
   if (planRun === undefined) {
     const revisit = agentRuns(view.evidence, FIX_STAGE, "diagnostic").some((r) => r.status === "completed");
     const changed = agentRuns(view.evidence, FIX_STAGE, "work").length > 0;
     const fitted: Fitted = revisit
-      ? fitParts({ feedback: reentryFeedback(ctx, view) }, (parts) => planRevisionInstruction(profile, { issue, feedback: parts.feedback, changed, files: parts.files, answers }))
+      ? planRevision(ctx, view, issue, session, reentryFeedback(ctx, view), changed, context.docs, answers)
       : { text: planInstruction(profile, { issue, request: requestWithoutOverride(view.task.request), snapshot: snapshotBody, context: context.docs, answers }), spills: [] };
     const sections: AssignmentSections = revisit ? [] : [["the issue snapshot (the issue and its comments)", snapshotBody.length]];
-    return dispatchAgent(view, { job: planJob(ctx, view, fitted.text), spills: fitted.spills, sections }, revisit ? "revisit the plan after returning to Fix (read-only)" : "plan the fix (read-only)", state);
+    return dispatchAgent(view, { job: planJob(ctx, fitted.text, session), spills: fitted.spills, sections, ...freshOf(session) }, revisit ? "revisit the plan after returning to Fix (read-only)" : "plan the fix (read-only)", state);
   }
   const plan = parseDecisionRecord(planRun.output);
   if ("problem" in plan) {
@@ -850,8 +860,8 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
   const planAnswered = answeredStep(view, answers, planRun, plan.record, agentRuns(view.evidence, FIX_STAGE, "diagnostic"), "the plan");
   if (planAnswered !== undefined && "feedback" in planAnswered) {
     const changed = agentRuns(view.evidence, FIX_STAGE, "work").length > 0;
-    const fitted = fitParts({ feedback: items(planAnswered.feedback) }, (parts) => planRevisionInstruction(profile, { issue, feedback: parts.feedback, changed, files: parts.files, answers }));
-    return dispatchAgent(view, { job: planJob(ctx, view, fitted.text), spills: fitted.spills, sections: [] }, "revise the plan with the operator's answer (read-only)", state);
+    const fitted = planRevision(ctx, view, issue, session, items(planAnswered.feedback), changed, context.docs, answers, plan.record);
+    return dispatchAgent(view, { job: planJob(ctx, fitted.text, session), spills: fitted.spills, sections: [], ...freshOf(session) }, "revise the plan with the operator's answer (read-only)", state);
   }
   if (planAnswered !== undefined) return supervise(planAnswered.escalate, planAnswered.summary, JSON.stringify(state));
   const blocked = notReady(plan.record, [planRun.record.ref], "the plan");
@@ -883,9 +893,10 @@ function fix(ctx: Context, view: RunView, issue: number, state: FixPrivateState)
     if (first !== undefined) return first;
   }
   if (implemented === undefined || implemented.status !== "completed" || stalePreReentry) {
+    const job = implementJob(ctx, view, issue, plan.record, stalePreReentry ? reentryFeedback(ctx, view) : undefined);
     return implementer(
-      implementJob(ctx, view, issue, plan.record, stalePreReentry ? reentryFeedback(ctx, view) : undefined),
-      implemented === undefined ? "implement the reviewed plan, continuing the plan session" : stalePreReentry ? "answer why Fix was re-entered with a fresh implementation pass" : "retry the implementation",
+      job,
+      implemented === undefined ? `implement the reviewed plan${job.fresh === undefined ? ", continuing the plan session" : ""}` : stalePreReentry ? "answer why Fix was re-entered with a fresh implementation pass" : "retry the implementation",
       state,
     );
   }
@@ -1177,12 +1188,27 @@ function testFirstStep(ctx: Context, view: RunView, state: FixPrivateState, rest
     );
   }
   const changed = latestCheckoutRun(view.evidence, COMMAND.regression, "candidate", digest)?.checkout?.paths ?? [];
+  const session = implementerSessionChoice(view, sessionPolicy(profile));
+  const record = session.fresh !== undefined ? latestImplementerRecord(view.evidence) : undefined;
   const assignment = reproductionInstruction(profile, {
     findings: here.map((f) => ({ id: issueIdOf(f.id), text: describeFinding(f, digest) })),
     changed,
     ...(runs.length > 0 ? { problems: reproductionProblems(runs.at(-1)!, here) } : {}),
+    // A fresh session is handed the run's state whole, with what binds it (the context documents, the operator's answers
+    // and the design rulings, which the continued session had from the implementer's passes); the assignment is fitted
+    // whole if that makes it too long.
+    ...(session.fresh !== undefined
+      ? {
+          handoff: [
+            ...handoffLines(handoffFor(ctx, view, session.fresh)).lines,
+            ...bindingSections({ context: contextDocuments(view.evidence, profile), answers: operatorAnswers(view.evidence), rulings: heldRulings(ledgerOf(view, profile)) }),
+            "",
+          ],
+        }
+      : {}),
+    ...(record !== undefined ? { record: JSON.stringify(record, null, 2) } : {}),
   });
-  return restore ?? dispatchAgent(view, reproductionJob(ctx, view, assignment), `ask the implementer for tests of ${ids(here)} that fail on the reviewed change, before it fixes them (read-only)`, state);
+  return restore ?? dispatchAgent(view, { job: reproductionJob(ctx, assignment, session), spills: [], ...freshOf(session) }, `ask the implementer for tests of ${ids(here)} that fail on the reviewed change, before it fixes them (read-only)`, state);
 }
 
 /** Why the last reproduction left findings without an answer. */
@@ -1193,9 +1219,9 @@ function reproductionProblems(run: AgentRun, findings: Finding[]): string[] {
   return findings.filter((f) => !parsed.entries.some((e) => e.finding === f.id)).map((f) => `no entry for ${issueIdOf(f.id)}`);
 }
 
-/** The implementer's reproduction: a read-only job continuing its own session, on its harness. */
-function reproductionJob(ctx: Context, view: RunView, assignment: string): JobSpec {
-  const from = implementerSession(view);
+/** The implementer's reproduction: a read-only job continuing its own session (or a fresh one, `session`), on its harness. */
+function reproductionJob(ctx: Context, assignment: string, session: SessionChoice): JobSpec {
+  const from = session.continueFrom;
   return {
     jobId: IMPLEMENTER_JOB,
     stageId: FIX_STAGE,
@@ -2911,9 +2937,9 @@ function correctionFeedback(profile: Profile, evidence: EvidenceRecord[], digest
 const agentClock = (profile: Profile): Pick<JobSpec, "timeoutMs"> =>
   profile.agent?.timeoutMs !== undefined ? { timeoutMs: profile.agent.timeoutMs } : {};
 
-/** A plan continues the implementer's session when there is one, so a revision keeps what the planner read. */
-function planJob(ctx: Context, view: RunView, assignment: string): JobSpec {
-  const from = implementerSession(view);
+/** A plan continues the implementer's session when there is one (`session`), so a revision keeps what the planner read. */
+function planJob(ctx: Context, assignment: string, session: SessionChoice): JobSpec {
+  const from = session.continueFrom;
   return {
     jobId: IMPLEMENTER_JOB,
     stageId: FIX_STAGE,
@@ -2966,17 +2992,21 @@ function implementJob(ctx: Context, view: RunView, issue: number, given: Decisio
   // The implementer's own record may have dropped the planner's acceptance list; the list is the planner's.
   const planned = plannerRecord(view.evidence)?.acceptance;
   const record: DecisionRecord = given.acceptance === undefined && planned !== undefined ? { ...given, acceptance: planned } : given;
-  const from = implementerSession(view);
+  // The implementer's own session, or past the profile's bounds a fresh one with the hand-off.
+  const session = implementerSessionChoice(view, sessionPolicy(profile));
+  const from = session.continueFrom;
+  const handoff = session.fresh !== undefined ? handoffFor(ctx, view, session.fresh) : undefined;
   const ledger = ledgerOf(view, profile);
   const table = ledger.issues;
-  const rulings = ledger.rulings.filter((r) => ledger.findings.some((f) => f.ruling === r.id)).map((r) => ({ text: describeRuling(r, issueIdOf(r.finding)), decision: r.decision }));
+  const rulings = heldRulings(ledger);
   // The fixer's last edits to the issues file the graph refused, so it does not repeat them.
   const rejected = rejectedSinceLastWork(view, table).map((r) => `${ISSUES_FILE}: the graph rejected your edit and restored the file: ${r.note}.`);
   const all: FeedbackItem[] = [...rejected, ...(feedback ?? [])].map((f) => (typeof f === "string" ? { text: f } : f));
   const context = contextDocuments(view.evidence, profile);
-  const fitted = fitParts({ feedback: all, record, ...(rulings.length > 0 ? { rulings } : {}) }, (parts) =>
+  const fitted = fitParts({ feedback: all, record, ...(rulings.length > 0 ? { rulings } : {}), ...(handoff !== undefined ? { handoff } : {}) }, (parts) =>
     implementInstruction(profile, {
       issue,
+      ...(parts.handoff !== undefined ? { handoff: parts.handoff } : {}),
       plan: record,
       context,
       ...(parts.feedback.length > 0 ? { feedback: parts.feedback } : {}),
@@ -2992,6 +3022,7 @@ function implementJob(ctx: Context, view: RunView, issue: number, given: Decisio
     ["the feedback to act on (review findings, failing checks)", all.reduce((n, f) => n + feedbackText(f).length + 3, 0)],
     ["the decision record", JSON.stringify(record, null, 2).length],
     ["the design rulings", rulings.reduce((n, r) => n + r.text.length + 80, 0)],
+    ...(handoff !== undefined ? [["the fresh session's hand-off", handoffLines(handoff).lines.join("\n").length] as [string, number]] : []),
   ];
   const job: JobSpec = {
     jobId: IMPLEMENTER_JOB,
@@ -3008,7 +3039,7 @@ function implementJob(ctx: Context, view: RunView, issue: number, given: Decisio
     ...(profile.timeoutContinuations > 0 ? { timeoutContinuations: profile.timeoutContinuations } : {}),
     ...(from !== undefined ? { continueFrom: from } : {}),
   };
-  return { job, spills: fitted.spills, sections };
+  return { job, spills: fitted.spills, sections, ...freshOf(session) };
 }
 
 /** Where a record sits in the run's evidence, or -1. */
@@ -3130,11 +3161,103 @@ function rejectedSinceLastWork(view: RunView, table: IssueTable): Rejection[] {
   return table.rejections.filter((r) => r.evidence === ref);
 }
 
-/** The newest implementer session, which no later job has continued. */
-function implementerSession(view: RunView): string | undefined {
-  const sessions = (view.agentSessions ?? []).filter((s) => s.stageId === FIX_STAGE && s.dispatchKey === IMPLEMENTER_JOB && s.generation <= view.generation);
-  const continued = new Set(sessions.map((s) => s.continuedFrom).filter((s) => s !== undefined));
-  return sessions.filter((s) => !continued.has(s.operationId)).at(-1)?.operationId;
+/** The design rulings that hold for a finding of the ledger, as an implementer's assignment states them. */
+function heldRulings(ledger: FindingLedger): Array<{ text: string; decision: string }> {
+  return ledger.rulings.filter((r) => ledger.findings.some((f) => f.ruling === r.id)).map((r) => ({ text: describeRuling(r, issueIdOf(r.finding)), decision: r.decision }));
+}
+
+/** The profile's fresh-session policy; the section was checked on entry. */
+function sessionPolicy(profile: Profile): FreshSessionPolicy | false {
+  const checked = freshSessionPolicy(profile);
+  return "policy" in checked ? checked.policy : false;
+}
+
+/** An agent job's note for the decision summary when the policy started its session fresh. */
+const freshOf = (session: SessionChoice): Pick<AgentJob, "fresh"> => (session.fresh !== undefined ? { fresh: freshNote(session.fresh.why) } : {});
+
+/** A plan revision: continued, it leans on the session; fresh, it gets the hand-off, the plan it revises and the context documents. */
+function planRevision(
+  ctx: Context,
+  view: RunView,
+  issue: number,
+  session: SessionChoice,
+  feedback: readonly FeedbackItem[],
+  changed: boolean,
+  context: ContextDocument[],
+  answers: readonly OperatorAnswer[],
+  given?: DecisionRecord,
+): Fitted {
+  const { profile } = ctx;
+  const handoff = session.fresh !== undefined ? handoffFor(ctx, view, session.fresh) : undefined;
+  const record = handoff !== undefined ? (given ?? plannerRecord(view.evidence)) : undefined;
+  return fitParts({ feedback, ...(record !== undefined ? { record } : {}), ...(handoff !== undefined ? { handoff } : {}) }, (parts) =>
+    planRevisionInstruction(profile, {
+      issue,
+      feedback: parts.feedback,
+      changed,
+      files: parts.files,
+      answers,
+      ...(parts.handoff !== undefined ? { handoff: parts.handoff, context } : {}),
+      ...(parts.record !== undefined ? { record: parts.record } : {}),
+    }),
+  );
+}
+
+/**
+ * What a fresh implementer session is handed from the run's durable state (handoff.ts): the issue snapshot, the
+ * candidate change's files against the base, the predecessor's last report and how its last turn ended, the regression
+ * tests pinned to the change and the review issues still open.
+ */
+function handoffFor(ctx: Context, view: RunView, fresh: { why: string; chain: SessionChain }): Handoff {
+  const { profile } = ctx;
+  const issue = requestedIssue(view.task.request, profile)!;
+  const snapshot = issueSnapshot(view.evidence, issue);
+  const comments = issueComments(view.evidence);
+  const text = snapshot !== undefined && comments !== undefined ? snapshotText(profile, snapshot.issue, comments.comments, comments.complete) : undefined;
+  // The candidate's files from its newest checkout; an earlier candidate's when the current one has not been checked yet.
+  const current = latestCheckoutRun(view.evidence, COMMAND.regression, "candidate", view.candidateDigest);
+  const checkout = current ?? commandRuns(view.evidence, COMMAND.regression).filter((r) => r.checkout?.from === "candidate" && r.checkout.reverted !== true && r.checkout.phase === "run").at(-1);
+  const ledger = ledgerOf(view, profile);
+  const pinned = ledger.findings
+    .filter((f) => f.reproduction !== undefined && (f.state === "confirmed" || f.state === "fixed"))
+    .map((f) => `${issueIdOf(f.id)}'s regression test ${describeTest(f.reproduction!.test)}`);
+  const open = ledger.issues.issues
+    .filter((i) => i.status === "open" || i.status === "reopened" || i.status === "design-conflict")
+    .map((i) => `${i.id} [${i.status}] ${i.location.path}:${i.location.startLine} (${i.severity}): ${clip(i.title, 200)}`);
+  const last = lastTurn(view, fresh.chain.head);
+  return {
+    why: fresh.why,
+    ...(text !== undefined && "text" in text ? { snapshot: text.text } : {}),
+    issueRef: issueRef(profile, issue),
+    ...(requestWithoutOverride(view.task.request).trim() !== "" ? { request: requestWithoutOverride(view.task.request) } : {}),
+    ...(checkout?.checkout?.base !== undefined ? { base: checkout.checkout.base } : {}),
+    changed: checkout?.checkout?.paths ?? [],
+    changedCurrent: current !== undefined,
+    ...(last.report !== undefined ? { previous: last.report } : {}),
+    ...(last.ended !== undefined ? { ended: last.ended } : {}),
+    pinned,
+    issuesFile: ledger.issues.issues.length > 0,
+    issues: open,
+  };
+}
+
+/** The predecessor's last turn, from the evidence its operation left: what it reported, and, when it gave no result, why. */
+function lastTurn(view: RunView, head: SessionChain["head"]): { report?: string; ended?: string } {
+  const records = view.evidence.filter((e) => producer(e)?.operationId === head.operationId);
+  const kinds: Array<[string, string]> = [["diagnostic", "plan"], ["work", "implement pass"], ["verify", "reproduction"]];
+  const run = kinds.flatMap(([purpose, name]) => agentRuns(records, FIX_STAGE, purpose).map((r) => ({ r, name }))).at(-1);
+  const parsed = run !== undefined ? parseDecisionRecord(run.r.output) : undefined;
+  const report =
+    run === undefined
+      ? undefined
+      : parsed !== undefined && "record" in parsed
+      ? `(${run.name}, status ${parsed.record.status}) ${parsed.record.summary}`
+      : run.r.status === "completed"
+      ? `(${run.name}) it returned its result; the feedback below says what follows from it`
+      : undefined;
+  const failure = records.map(executorFailureOf).find((f) => f !== undefined);
+  const ended = head.status !== "ok" || (run !== undefined && run.r.status !== "completed") ? (failure?.summary ?? `the session's turn ended ${head.status}`) : undefined;
+  return { ...(report !== undefined ? { report } : {}), ...(ended !== undefined ? { ended } : {}) };
 }
 
 function triageJob(executor: NonNullable<JobSpec["executor"]>, instruction: string, input: Record<string, unknown>): JobSpec {
@@ -3178,6 +3301,8 @@ interface AgentJob {
   job: JobSpec;
   spills: FileSpill[];
   sections?: AssignmentSections;
+  /** Set when the fresh-session policy started the job's session fresh: why, for the decision summary (fresh-session.ts). */
+  fresh?: string;
 }
 
 /** The parts an assignment is built from, each with its size in characters, as a stop names them. */
@@ -3193,6 +3318,8 @@ function dispatchAgent(view: RunView, given: JobSpec | AgentJob, summary: string
     return stop({ reason: "budgets exhausted", blocker: "no agent invocations left", retryable: false }, `cannot ${summary}`);
   }
   const agentJob: AgentJob = "job" in given ? given : { job: given, spills: [] };
+  // The fresh-session policy's choice is recorded in the decision, which `hub inspect` shows.
+  if (agentJob.fresh !== undefined) summary = `${summary}; ${agentJob.fresh}`;
   const input = agentJob.job.input as { assignment?: unknown } | undefined;
   const original = typeof input?.assignment === "string" ? input.assignment : undefined;
   const whole = original !== undefined ? fitWhole(original) : { text: "", spills: [] };

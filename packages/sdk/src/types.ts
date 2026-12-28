@@ -677,7 +677,13 @@ export interface AgentSessionView {
   status: "ok" | "failed" | "conflict";
   /** The harness's own id of the session (`claude-<uuid>`, `codex-<uuid>`), which an `operator-conversation` evidence record names as its `forkSession`. */
   sessionRef?: string;
-  /** When the session's last turn settled (ISO 8601); a conversation's `endedAt`. */
+  /**
+   * When the session's last turn began (ISO 8601): the job's dispatch handed to
+   * the runner, or a conversation's start. With `settledAt` it gives the turn's
+   * wall time. Absent on a job session recorded before it was kept.
+   */
+  startedAt?: string;
+  /** When the session's last turn settled (ISO 8601): when the job's run ended, or a conversation's `endedAt`. */
   settledAt?: string;
   /** Operation this session continued, when it was not fresh. */
   continuedFrom?: string;

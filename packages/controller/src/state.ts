@@ -76,6 +76,8 @@ export interface PendingDispatch {
   modelCalls?: number;
   /** The job starts no earlier than this (an executor asked for a wait before retrying). */
   notBefore?: string;
+  /** When the job was last handed to the runner (ISO 8601); an agent job's session records it as its `startedAt`. */
+  startedAt?: string;
   /** Session directory given to an agent job, and the session it continues. */
   session?: import("@graphloom/sdk").ExecutorSession;
   /**
@@ -232,8 +234,12 @@ export interface AgentSessionRecord {
   origin?: "operator";
   /** A conversation's parent: the record id (`operationId`) of the session it forked. */
   parent?: string;
-  /** A conversation's start, and when its agent exited (`settledAt` is the same moment). */
+  /**
+   * When the session's turn began: a job's dispatch handed to the runner, a conversation's start (ISO 8601).
+   * Absent on a job session recorded before it was kept.
+   */
   startedAt?: string;
+  /** When a conversation's agent exited (`settledAt` is the same moment). */
   endedAt?: string;
   /** The stored transcript's digest and size; `omitted` when it was over the bound and not copied. */
   transcript?: { sha256: string; bytes: number; omitted?: true };

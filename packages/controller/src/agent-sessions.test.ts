@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { JobSpec } from "@graphloom/sdk";
 import {
+  agentSessionViews,
   continuationRefusal,
   continuedOperations,
   dispatchKey,
@@ -94,6 +95,23 @@ describe("continuation admission", () => {
       result,
     });
     expect(recorded.agentSessions).toEqual([session()]);
+  });
+
+  it("records when a job's turn began, so a graph can read the session's wall time from the view", () => {
+    const result = { status: "ok" as const, summary: "ran", runId: "r1", operationId: "op-2", generation: 2, sessionRef: "s2" };
+    const args = { job: job({ continueFrom: "op-1" }), operationId: "op-2", generation: 2, session: { dir: "/state/agent-sessions/op-1", resume: "s1" }, result };
+    const running = state({ current: { stageId: "write", attempt: 1 } });
+    const timed = recordAgentSession(running, { ...args, startedAt: "2026-01-01T01:00:00.000Z" });
+    const view = agentSessionViews(timed)!.find((s) => s.operationId === "op-2")!;
+    expect(view.startedAt).toBe("2026-01-01T01:00:00.000Z");
+    expect(Date.parse(view.settledAt!)).toBeGreaterThan(Date.parse(view.startedAt!));
+    expect(view.continuedFrom).toBe("op-1");
+    // A batch entry is recorded after the entries before it; it is dated by when its own run ended.
+    const ended = recordAgentSession(running, { ...args, startedAt: "2026-01-01T01:00:00.000Z", settledAt: "2026-01-01T01:01:00.000Z" });
+    expect(agentSessionViews(ended)!.find((s) => s.operationId === "op-2")).toMatchObject({ startedAt: "2026-01-01T01:00:00.000Z", settledAt: "2026-01-01T01:01:00.000Z" });
+    // A record from before the start was kept has none, and the view says nothing rather than inventing one.
+    const untimed = agentSessionViews(recordAgentSession(running, args))!.find((s) => s.operationId === "op-2")!;
+    expect(untimed).not.toHaveProperty("startedAt");
   });
 
   it("follows a continued session back through everything it continued", () => {

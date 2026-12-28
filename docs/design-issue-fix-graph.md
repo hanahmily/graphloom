@@ -89,6 +89,8 @@ Version 0.40.1, 2026-12-28, carries the review kit change of pr-review 1.5.3 (a 
 
 Version 0.40.2, 2026-12-28, carries the review kit change of pr-review 1.6.0 (the reporter's newcomer rules and `terms`, the profile keys `report.glossary` and `design.paths`, [PR review §6.13](design-pr-review-graph.md#613-written-for-a-newcomer)); issue-fix's own graph is unchanged, and `report.sections` is optional in the shared profile parser.
 
+Version 0.41.0, 2026-12-28, starts [a fresh implementer session on a long run](#a-fresh-implementer-session-on-a-long-run-0410) (an issue-fix run on apache/skywalking#14397, whose implementer ran one continued session for 563 minutes): every implementer job continued the newest implementer session, so on a long run one session grew for hours and the harness's compaction of it could silently drop constraints. The profile's new `implementer.freshSession` (default on: 120 minutes of the continued chain's agent time or 6 continuations, whichever comes first; `false` turns it off) makes the next implementer job, past either bound, start fresh with a hand-off rebuilt from the run's durable state: the issue snapshot, the operator's request, the candidate change's files against the base and how to read it, the predecessor's last report and whether its last turn ended without a result, the regression tests pinned to the change, the review issues still open, and the decision record, rulings and operator answers every pass already gets, said to bind. The decision summary says why. The controller now records when each job's turn began (`AgentSessionView.startedAt`, generic) and dates a batch job's session by the end of its own run; on an older controller the chain is bounded by its continuations alone. The topology and the contracts are unchanged, so a 0.40 run moves onto it with `--update-plugin`.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -141,6 +143,7 @@ The profile supplies, as data:
 | `supervisor` | Optional supervisor preference: `harnesses` (an order of `pi`, `claude-code`, `codex`), optional `models` hints per harness, optional `required`. `describe` declares it as `GraphDefinition.supervisor`; the CLI resolves it against the operator's enabled harnesses and pins one at intake ([supervisor harnesses §7](design-supervisor-harnesses.md#7-selection-and-pinning); since 0.16.0). Independent of `harnesses` | `pi`, `claude-code`, `codex` | same |
 | `agent` | Optional `timeoutMs`: the wall clock every coding-agent job asks for instead of the operator's default (one hour), clamped to the operator's `maxTimeoutMs` (default four hours); optional `timeoutContinuations` (default 1, at most 3, 0 off): how many times per implement attempt (each implement dispatch and the continuations chained from it) the controller continues the implementer's own session after a timeout that changed the worktree, before a supervisor episode (since 0.13.0; see [timeout continuation](design-typescript-core.md#job-wall-clock-and-timeout-continuation)) | operator default (`banyandb-ql`: 3 h), 1 continuation | operator default, 1 continuation |
 | `delivery` | Optional (since 0.40.0): `acceptanceCheck`, `true` (the default) or `false`: whether, after the mechanical check of the delivered branch (always on), one read-only agent judges the delivered change against the issue's own words, and sends any item not met back to Fix ([delivery acceptance](#delivery-acceptance-0400); costs one agent invocation per read). `parseProfile` does not know the section; the graph checks it, and `describe` refuses any other key or a non-boolean value | on | on |
+| `implementer` | Optional (since 0.41.0): `freshSession`, `true` (the default), `false`, or `{ "afterMinutes": 120, "afterContinuations": 6 }` (whole numbers, 1 to 1,440 and 1 to 64; one left out keeps its default): past either bound on the implementer's continued session (the agent wall time its turns ran, the times it was continued), the next implementer job starts a [fresh session with a hand-off](#a-fresh-implementer-session-on-a-long-run-0410). `parseProfile` does not know the section; the graph checks it, and `describe` refuses any other key or value | on (120 min or 6 continuations) | on (120 min or 6 continuations) |
 | `verification` | Optional (since 0.38.0): `concurrency`, a whole number from 1 to 8, how many verification jobs a round's pending findings are split over ([verifying in parallel](#verifying-findings-in-parallel-0380)); the runner's `maxConcurrentAgentJobs` decides how many run at once | 1 | 1 |
 | `budgets` | Optional run budgets (`agentInvocations`, `jobs`, `decisions`, `corrections`, `waitMs`, `activeMs`, `recoveryReserve`, `probes`), positive integers. `describe` declares them as `defaultBudgets`; intake applies them over the controller's defaults and under the task's own `budgets` ([budgets](budgets.md)) | 6,000 agent calls, 250 jobs, 500 decisions, 100 corrections, 20 h active | 1,800, 250, 350, 30, 10 h |
 | `format` | Optional formatters (since 0.30.0): a list of `{ paths, argv }`, `paths` repository-relative globs (`**` crosses directories; a glob without a slash also matches the base name) and `argv` a command naming `{file}`, which formats that file in place in a prepared checkout. Every matching entry runs, in order. Used on [pinned tests](#formatting-testing-rules-and-pinned-tests-0300); absent, a pin compares exact bytes | none | none |
@@ -743,6 +746,144 @@ check, could never satisfy it (hub run `hub-f1a4ff6e`: four identical rechecks).
   `dispatch` of a work job naming the `decision-record-v2` contract (the
   supervisor's `dispatch` already takes `resultSchema`). The controller and the
   supervisor learn nothing plugin-specific: the reason text is the plugin's.
+
+## A fresh implementer session on a long run (0.41.0)
+
+Every implementer job (the plan, a [reproduction](#reproduction), each implement
+pass and correction, a confirmation after a supervisor's repair) continues the
+newest implementer session (`continueFrom`), so a revision keeps what the planner
+read and a correction keeps what the last pass did. On a long run that is one
+session for the whole run: on apache/skywalking#14397 the implementer ran one
+continued session for 563 minutes, 30 to 90 minutes a Fix pass. A session that
+long is compacted by its harness, more than once, and a compaction keeps what
+the model judged important then, not what the run requires: a pinned test's
+bytes, a ruling, a maintainer's answer, an acceptance item can drop out silently.
+GraphLoom already keeps all of these as durable state, so past a bound the
+graph rebuilds the implementer's context from that state instead of continuing.
+
+### The policy
+
+The profile's `implementer.freshSession` bounds the *continued chain*: the newest
+implementer session (stage `fix`, dispatch key `implementer`, recorded in this
+generation or an earlier one) and every session it continued, back to the one
+that started fresh. Two measures, both read from `RunView.agentSessions` alone:
+
+- **Agent wall time**: the sum over the chain's turns of `settledAt − startedAt`,
+  each turn's dispatch to the end of its run (a job of a batch is dated by its
+  own run, not by when the batch settled it in index order). The controller records `startedAt` since
+  this version (generic session data, no plugin notion); a turn recorded without
+  it adds nothing, so on an older controller the chain is judged by its
+  continuations alone, and the decision summary says the time is not recorded.
+  Time between turns (checks, reviews, an operator's stop) is not agent time and
+  is never counted.
+- **Continuations**: the chain's sessions less one. The controller's own
+  [timeout continuations](design-typescript-core.md#job-wall-clock-and-timeout-continuation)
+  count like the graph's.
+
+The next implementer job continues the chain while it is below both bounds, and
+starts fresh at or past either. The default is on, at **120 minutes or 6
+continuations, whichever comes first**. A short run (a plan, an implement pass
+and a few corrections: about 30 to 90 minutes, two to four continuations) never
+reaches it; a run in its third or fourth heavy Fix pass does, which is where the
+#14397 run had long since compacted. `false` turns it off (every job continues,
+as before 0.41.0); `{ "afterMinutes": n, "afterContinuations": m }` sets either
+bound (one left out keeps its default). The fresh session starts a new chain,
+which the next jobs continue as before.
+
+Token usage is not a measure. A job's reported usage (the [run cost](design-typescript-core.md#101-what-a-run-cost))
+sums every model request's whole prompt, cache reads included, so it grows with
+the number of calls times the context, not with the context a fresh session would
+shed; the context of a job session's last call is not recorded (only an operator
+conversation's `contextTokens` is).
+
+### The hand-off
+
+A continued session's assignment leans on what the session remembers. A fresh
+one is told it, from the run's evidence (handoff.ts), ahead of the rest of its
+assignment:
+
+- **Why**: the chain's agent time and continuations, against the bounds.
+- **The candidate change**: the base commit and the files the change touches, from
+  the newest candidate checkout (an earlier candidate's when the current one has
+  not been checked yet, saying so), and to run `git status --short` and
+  `git diff HEAD` and read the change before changing anything: build on it,
+  keep what passes.
+- **The predecessor's last report**: its decision record's `summary` and status
+  (plan, implement pass) or that its reproduction returned; and, when its last
+  turn ended without a result (a timeout or a failure), the controller's failure
+  summary and that its unfinished edits are in the worktree.
+- **The regression tests pinned to the change** (test-first findings, approved
+  pins), to keep as they are.
+- **The review issues still open** (open, reopened, contested) with their place
+  and title, and that the issues file holds them all with their history.
+- **The issue snapshot**, whole, and **the operator's request** for the run (its
+  `Decisions:` block among it), as the planner got them: no implementer
+  assignment carried either before, since the planner's session had read them.
+- That the decision record, the design rulings and the operator's answers, which
+  every implementer assignment carries, were settled earlier in the run and bind.
+
+A fresh plan revision also gets the plan it revises and the context documents,
+which a continued planner already holds; a fresh reproduction gets the decision
+record, the context documents, the operator's answers and the design rulings,
+which its assignment never carried. The rest of each assignment is what it always was: the feedback to act
+on, the decision record, the rulings, the answers, the write scope, the checks.
+
+The hand-off is fitted like the other parts ([assignment fitting](#every-assignment-fits-the-executors-bound-0290)):
+inlined whole while the assignment fits the 62,000 characters; past that, the
+snapshot and a long request are files of their own under `.graphloom/review/`
+(named, with their sizes, in the assignment's file list), never cut, and the
+lists are cut with a note of where the rest is. A reproduction's assignment is fitted whole, as before.
+
+### What is recorded
+
+The dispatch's decision summary, which `hub inspect` and `graphloom inspect`
+show, ends with the choice, for example "correct the change with the failing
+evidence; fresh implementer session: the continued session ran 134 min over 7
+continuation(s); bounds: 120 min or 6 continuations; handing off the decision
+record, the plan, the open findings and the worktree's change". A continued job's
+summary is unchanged. The fresh session is a session record like any other, so
+`graphloom session list|open` lists and opens it.
+
+### Timeouts
+
+Within one implement attempt nothing changes: a job that runs out of time after
+changing the worktree is continued by the controller (`agent.timeoutContinuations`),
+in its own session, before any recovery. That continuation finishes the same
+assignment, and the work in progress lives in that session, so the plugin does
+not interpose. Once the attempt's allowance is spent and recovery returns the run
+to the graph, the graph's next implementer job is judged like any other: below
+the bounds it continues the timed-out session, keeping its work in progress;
+past them it starts fresh, and the hand-off says the last turn ended without a
+result and points the agent at the worktree. A session that keeps running out of
+time is the strongest sign that its context is the problem, so a timeout is no
+exemption.
+
+### Invariants kept
+
+- The arbiter never runs in the implementer's session: its jobs continue only
+  their own session (`arbiter` dispatch key), the implementer's only theirs, and
+  the [independence check](#the-arbiter) refuses a ruling given in another role's
+  session as before (the qualification case "an arbiter that ran in the
+  implementer's session").
+- A decision record is asked again after a supervisor's repair
+  ([0.38.1](#a-decision-record-follows-a-supervisors-repair-0381)); a fresh
+  session gets that ask with the hand-off.
+- A resume continues the chain where it stands: a fresh session started before
+  the resume is the one continued after it; a chain past a bound when a run moves
+  onto 0.41.0 with `--update-plugin` starts fresh at its next implementer job.
+
+### Tests
+
+`test/fresh-session.test.ts`: the profile section (defaults, `false`, each bound,
+every refusal), the chain (back through what continued it, untimed turns, a
+fresh session starting it over, a later generation's sessions), the choice at and
+around each bound, and the hand-off's text and fitting. `test/issue-fix.test.ts`:
+a run that starts fresh at 140 minutes and continues the fresh session; the
+continuation bound without times; a short run and `false` never starting fresh;
+a timed-out pass kept below the bounds and handed off past them; a resume across
+the boundary; a fresh plan revision; the 0.38.1 ask in a fresh session.
+`test/arbitrate.test.ts`: a fresh reproduction, and the arbiter separate from
+fresh implementer sessions.
 
 ## Review convergence
 

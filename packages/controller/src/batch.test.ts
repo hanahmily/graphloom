@@ -187,6 +187,27 @@ describe("dispatch_batch", () => {
     expect(state.budgets.agentInvocations).toBe(state.intake.budgets.agentInvocations - 3);
   }, 60_000);
 
+  it("dates each job's agent session by its own run, not by when the batch got to settle it", async () => {
+    const env = await makeEnv();
+    const plugin = createScriptedGraph({ definition, advances: [dispatchBatch([probe(0), probe(1)], "probe two"), () => done] });
+    // probe-0 runs 600 ms, probe-1 returns at once: probe-1 is recorded after probe-0, but ran and ended first.
+    const runner: Runner = {
+      maxConcurrentJobs: 2,
+      async runJob(job: JobSpec, ctx: JobContext): Promise<JobResult> {
+        if (job.instruction === "probe-0") await new Promise((resolve) => setTimeout(resolve, 600));
+        return { runId: ctx.runId, operationId: ctx.operationId, generation: ctx.generation, status: "ok", summary: job.instruction, sessionRef: `s-${job.instruction}` };
+      },
+    };
+    const report = await createController().run({ taskPath: env.taskPath, plugin, validators, runner, stateRoot: env.stateRoot, runId: "batch-session-times" });
+    expect(report.status, `${report.stopReason}: ${report.blocker}`).toBe("stopped");
+    const sessions = (await loadRunState(report.stateDir)).agentSessions ?? [];
+    const [slow, fast] = ["s-probe-0", "s-probe-1"].map((ref) => sessions.find((x) => x.sessionRef === ref)!);
+    const ms = (x: { startedAt?: string; settledAt: string }) => Date.parse(x.settledAt) - Date.parse(x.startedAt!);
+    expect(ms(slow!)).toBeGreaterThanOrEqual(500);
+    expect(ms(fast!)).toBeLessThan(400);
+    expect(Date.parse(fast!.settledAt)).toBeLessThan(Date.parse(slow!.settledAt));
+  }, 60_000);
+
   it("runs one job at a time unless the runner allows more, and clamps a larger limit to the runner's maximum", async () => {
     for (const [max, limit, peak] of [[undefined, undefined, 1], [undefined, 8, 1], [2, 8, 2], [8, 3, 3], [8, undefined, 4]] as const) {
       const env = await makeEnv();
