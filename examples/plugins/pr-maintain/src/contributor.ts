@@ -594,6 +594,8 @@ export function approvalGate(evidence: readonly EvidenceRecord[], pull: PullSnap
   const m = profile.maintain;
   const scopeAll = m.update?.scope === "all";
   if (!scopeAll && path !== "push") return { kind: "open" };
+  // 0.17.0 (§17.3): a new pull request's CI runs before any review, so a plain Approve is the trust policy's alone even under `update.scope: "all"`.
+  if (path === "plain" && m.ci?.approveBeforeReview === true) return { kind: "open" };
   const closed = (text: string, refs: string[] = []): Gate => ({ kind: "closed", text, refs });
   if (!before.inForce) return closed(before.text);
   if (path === "plain") return { kind: "open" };

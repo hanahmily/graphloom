@@ -5,6 +5,7 @@
 import type { EvidenceRecord } from "@graphloom/sdk";
 import { describe, expect, it } from "vitest";
 import { approving, parseMaintainProfile, type NextJob } from "../src/index.js";
+import { approvalGate } from "../src/contributor.js";
 import type { PullSnapshot } from "../src/evidence.js";
 import { fixProfile, profileSet } from "./fixture.js";
 
@@ -431,5 +432,24 @@ describe("Approve after Update (§13.7): the new head's runs, waited for", () =>
   it("a refused approval holds, as before", () => {
     const { state } = after({ runs: [{ id: 21, headSha: NEW }], approve: { 21: [{ outcome: "refused", error: "403" }] } });
     expect(state).toMatchObject({ kind: "hold", hold: { id: "approval-refused" } });
+  });
+});
+
+describe("ci.approveBeforeReview: CI runs before any review (docs/design-pr-maintain.md §17.3)", () => {
+  const profile = (ci: Record<string, unknown>) => parseMaintainProfile(profileSet({ ...maintain({ autoApprove: true, trustedWorkflows: [CI], ...ci }), update: { scope: "all" } }));
+  const noApproval = { inForce: false, read: true, text: "maintainer has not approved it" };
+  const pull = { number: 7, author: "contributor" } as unknown as PullSnapshot;
+  it("under update.scope all a plain Approve waits for the maintainer's approval, unless approveBeforeReview", () => {
+    expect(approvalGate([], pull, profile({}), "plain", noApproval)).toMatchObject({ kind: "closed", text: "maintainer has not approved it" });
+    expect(approvalGate([], pull, profile({ approveBeforeReview: true }), "plain", noApproval)).toEqual({ kind: "open" });
+  });
+  it("a push or an update still needs the approval in force: it replaces the head", () => {
+    expect(approvalGate([], pull, profile({ approveBeforeReview: true }), "push", noApproval)).toMatchObject({ kind: "closed" });
+    expect(approvalGate([], pull, profile({ approveBeforeReview: true }), "update", noApproval)).toMatchObject({ kind: "closed" });
+  });
+  it("is parsed as a boolean and is off by default", () => {
+    expect(profile({}).maintain.ci?.approveBeforeReview).toBeUndefined();
+    expect(profile({ approveBeforeReview: true }).maintain.ci?.approveBeforeReview).toBe(true);
+    expect(() => profile({ approveBeforeReview: "yes" })).toThrow(/ci.approveBeforeReview must be true or false/);
   });
 });
