@@ -2,11 +2,11 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 import path from "node:path";
-import type { ApprovalDeclaration, HubRunCost, HubStatus, HubSubmission } from "@graphloom/sdk";
+import type { ApprovalDeclaration, HubBlockMark, HubRunCost, HubStatus, HubSubmission } from "@graphloom/sdk";
 import { HUB_REHEARSAL_KEY_PREFIX, approvalCommands, stableHash } from "@graphloom/sdk";
 import { submissionOutcome } from "@graphloom/hub";
 import { boundedText, writePrivateJsonOrText } from "./hub-input.js";
-import { compactTokens } from "./stats.js";
+import { compactTokens, formatDuration } from "./stats.js";
 
 /** How much an event asks of the operator (docs/design-run-hub.md §8.1): `attention` waits in the inbox until acknowledged. */
 export type HubEventSeverity = "attention" | "info";
@@ -15,7 +15,7 @@ export type HubEventSeverity = "attention" | "info";
  * a live tick's result and the operator's release. `submission.moved` and `hub.capacity` are every other observed change.
  */
 export const HUB_EVENT_TYPES = [
-  "hub.capacity", "submission.moved", "submission.blocked", "submission.plugin-defect", "submission.succeeded", "submission.failed", "submission.canceled", "submission.memory-killed", "submission.disk-low",
+  "hub.capacity", "submission.moved", "submission.blocked", "submission.plugin-defect", "submission.succeeded", "submission.failed", "submission.canceled", "submission.memory-killed", "submission.disk-low", "submission.long-blocked",
   "loop.started", "loop.blocked", "loop.held", "loop.subject-blocked", "loop.released",
 ] as const;
 export type HubEventType = typeof HUB_EVENT_TYPES[number];
@@ -24,7 +24,7 @@ export type HubEventType = typeof HUB_EVENT_TYPES[number];
  * An end (`submission.succeeded`, `.failed`, `.canceled`) is a fact, not a condition: the hub never resolves it, and a success
  * to deliver waits for the operator's delivery.
  */
-const CONDITION_TYPES: ReadonlySet<HubEventType> = new Set(["submission.blocked", "submission.plugin-defect", "submission.memory-killed", "submission.disk-low", "loop.blocked", "loop.held", "loop.subject-blocked"]);
+const CONDITION_TYPES: ReadonlySet<HubEventType> = new Set(["submission.blocked", "submission.plugin-defect", "submission.memory-killed", "submission.disk-low", "submission.long-blocked", "loop.blocked", "loop.held", "loop.subject-blocked"]);
 /** The types `--until done` adds to attention: a submission's end, a skip included. */
 const DONE_TYPES: ReadonlySet<HubEventType> = new Set(["submission.succeeded", "submission.failed", "submission.canceled"]);
 
@@ -54,6 +54,10 @@ export interface HubEvent {
    * pattern, description and required flag): what `--approve <id> --input <name>=<value>` takes.
    */
   approvals?: ApprovalDeclaration[];
+  /** A `submission.blocked` or `.long-blocked` event: how many blocks of this submission carried this same blocker text (2 or more: blocked again). */
+  repeat?: number;
+  /** A `submission.long-blocked` event: when the block it reports began; the event is resolved when that block ends. */
+  blockedSince?: string;
   /** When the operator acknowledged it (`hub inbox --ack`); hub-wide, not per session. */
   ackedAt?: string;
   /**
@@ -98,7 +102,14 @@ export const HUB_ATTENTION_WINDOW_MS = 30 * 24 * 3_600_000;
 const REPLY_EVENTS = 100;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
-interface Seen { state: string; blocker?: string; oom?: string; disk?: string }
+interface Seen {
+  state: string; blocker?: string; oom?: string; disk?: string;
+  /** While blocked: when the hub first saw this block (a new blocker text starts a new block), and whether its long-block event was raised. */
+  blockedSince?: string; long?: true;
+  /** How many blocks carried each blocker text (hash), kept across resumes so a repeat is known; the latest `MAX_BLOCKERS`. */
+  blocks?: Record<string, number>;
+}
+const MAX_BLOCKERS = 16;
 interface LoopMarks { blocked?: string; held?: string; subjects?: string }
 interface State {
   version: 2; hubId: string; sequence: number;
@@ -111,7 +122,29 @@ interface State {
 type NewEvent = Omit<HubEvent, "id" | "sequence" | "at" | "kind" | "next"> & { kind?: string; next?: string[] };
 
 /** What a submission's next step is, besides what the run's blocker names; the hub server knows whether its task has a repository. */
-export interface CaptureHints { repository?(submission: HubSubmission): boolean | undefined }
+export interface CaptureHints {
+  repository?(submission: HubSubmission): boolean | undefined;
+  /** Milliseconds a block lasts before its `submission.long-blocked` event (docs/design-run-hub.md §8.1); 0 or absent: never. */
+  longBlockedMs?: number;
+}
+
+/** `2nd`, `3rd`, `11th`. */
+function ordinal(n: number): string {
+  const tail = n % 100;
+  return `${n}${tail >= 11 && tail <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th"}`;
+}
+/** `blocked again on the same blocker (2nd time)`: the mark of a submission that blocked on the same blocker text more than once. */
+export function repeatedBlockText(occurrences: number): string { return `blocked again on the same blocker (${ordinal(occurrences)} time)`; }
+/** The mark `hub list` and `hub inspect` show for a block: its length once long, and the repeat. Empty when neither. */
+export function blockMarkText(mark: HubBlockMark | undefined, now: number = Date.now()): string[] {
+  if (mark === undefined) return [];
+  return [
+    ...(mark.longBlocked === true ? [`blocked for ${formatDuration(Math.max(0, now - Date.parse(mark.since)))}`] : []),
+    ...(mark.repeated === true ? [repeatedBlockText(mark.occurrences)] : []),
+  ];
+}
+/** An open event the digest lists first under "needs you": a long block, or a block that repeats a blocker. */
+export function needsYouFirst(event: HubEvent): boolean { return event.type === "submission.long-blocked" || (event.repeat ?? 0) >= 2; }
 
 /** The loop a submission key belongs to (`loop:<name>:<subject>:<generation>`, a rehearsal's under `rehearsal:`). */
 export function loopOfKey(key: string | undefined): string | undefined {
@@ -205,8 +238,10 @@ function submissionEvent(item: HubSubmission, previous: Seen | undefined, curren
     const named = new Set(approvals.map((a) => a.id));
     const commands = blockerCommands(item.blocker ?? "", item.id).filter((c) => !named.has(/ --(?:approve|decline) ([a-z][a-z0-9-]*)/.exec(c)?.[1] ?? ""));
     const all = [...declared, ...commands];
-    return { ...base, type: "submission.blocked", severity: "attention", message: clipAtLine(`${line}: waiting for the operator${item.blocker ? `: ${item.blocker}` : ""}`, 3000, item.id),
+    const repeat = current.blocker !== undefined ? current.blocks?.[current.blocker] : undefined;
+    return { ...base, type: "submission.blocked", severity: "attention", message: clipAtLine(`${line}: waiting for the operator${repeat !== undefined && repeat >= 2 ? ` (${repeatedBlockText(repeat)})` : ""}${item.blocker ? `: ${item.blocker}` : ""}`, 3000, item.id),
       next: [inspect, ...(all.length > 0 ? all : [`graphloom hub logs ${item.id}`, `graphloom hub resume ${item.id}`])],
+      ...(repeat !== undefined && repeat >= 2 ? { repeat } : {}),
       ...(approvals.length > 0 ? { approvals } : {}) };
   }
   if (item.state === "succeeded") {
@@ -279,7 +314,31 @@ export class HubEvents {
         const current: Seen = { state: item.state, ...(item.state === "blocked" ? { blocker: stableHash(item.blocker ?? "") } : {}), ...((memory?.oomKills ?? 0) > 0 ? { oom: memory!.launchId } : previous?.oom !== undefined ? { oom: previous.oom } : {}) };
         // A launch held for low disk (docs/design-run-hub.md §6.4): one attention event when the hold begins, none while it lasts.
         if (item.state === "queued" && item.diskHold !== undefined) current.disk = item.diskHold.since;
+        // A block (docs/design-run-hub.md §8.1): continuous time in `blocked` on one blocker text. A resume or a new blocker text
+        // starts another block; how many blocks carried each blocker text is kept so a repeat is known.
+        const history = { ...previous?.blocks };
+        if (item.state === "blocked") {
+          const hash = current.blocker!;
+          const fresh = previous?.state !== "blocked" || previous.blocker !== hash;
+          if (fresh || (history[hash] ?? 0) === 0) history[hash] = (history[hash] ?? 0) + 1;
+          // A block first seen now began now; one the hub finds on its first sight of the submission began when it last updated.
+          current.blockedSince = fresh ? (previous === undefined ? item.updatedAt : new Date(this.now()).toISOString()) : previous.blockedSince ?? item.updatedAt;
+          if (!fresh && previous.long === true) current.long = true;
+        }
+        const kept = Object.entries(history).slice(-MAX_BLOCKERS);
+        if (kept.length > 0) current.blocks = Object.fromEntries(kept);
         seen[item.id] = current;
+        const longMs = hints.longBlockedMs ?? 0;
+        if (copy.seeded && longMs > 0 && current.blockedSince !== undefined && current.long !== true && this.now() - Date.parse(current.blockedSince) >= longMs) {
+          // Once per block: `long` is kept with the log's seen-state, so a restart does not raise it twice.
+          current.long = true;
+          const repeat = current.blocks?.[current.blocker!];
+          add({ kind: "long-blocked", type: "submission.long-blocked", severity: "attention", submissionId: item.id, runId: item.runId,
+            ...(loopOfKey(item.key) !== undefined ? { loop: loopOfKey(item.key)! } : {}), ...(item.subject !== undefined ? { subject: item.subject } : {}),
+            blockedSince: current.blockedSince, ...(repeat !== undefined && repeat >= 2 ? { repeat } : {}),
+            message: clipAtLine(`${item.id} · ${item.runId} · blocked for ${formatDuration(this.now() - Date.parse(current.blockedSince))} (since ${current.blockedSince})${repeat !== undefined && repeat >= 2 ? `, ${repeatedBlockText(repeat)}` : ""}${item.blocker ? `: ${item.blocker}` : ""}`, 3000, item.id),
+            next: [`graphloom hub inspect ${item.id}`, `graphloom hub logs ${item.id}`] });
+        }
         if (copy.seeded && current.oom !== undefined && current.oom !== previous?.oom) {
           // Attention only when the submission is blocked (the operator resumes it); otherwise the hub retries the launch by itself
           // (`waiting`), or the submission's own end raises attention: nothing waits for the operator.
@@ -306,6 +365,17 @@ export class HubEvents {
       copy.seeded = true;
       return !wasSeeded;
     });
+  }
+
+  /** Each currently blocked submission's block by submission id, as the seen-state keeps it (`hub list`, `hub inspect`). */
+  blockMarks(): Record<string, HubBlockMark> {
+    const marks: Record<string, HubBlockMark> = {};
+    for (const [id, seen] of Object.entries(this.state.seen)) {
+      if (seen.state !== "blocked" || seen.blockedSince === undefined) continue;
+      const occurrences = seen.blocks?.[seen.blocker!] ?? 1;
+      marks[id] = { since: seen.blockedSince, occurrences, ...(occurrences >= 2 ? { repeated: true as const } : {}), ...(seen.long === true ? { longBlocked: true as const } : {}) };
+    }
+    return marks;
   }
 
   /** Records an event the hub observed elsewhere (a loop's tick, a release). */
@@ -468,7 +538,7 @@ function conditionOf(event: HubEvent): string | undefined {
   if (!CONDITION_TYPES.has(event.type)) return undefined;
   if (event.type.startsWith("loop.")) return event.loop === undefined ? undefined : `${event.type}\n${event.loop}`;
   if (event.submissionId === undefined) return undefined;
-  const kind = event.type === "submission.memory-killed" ? "memory" : event.type === "submission.disk-low" ? "disk" : "blocked";
+  const kind = event.type === "submission.memory-killed" ? "memory" : event.type === "submission.disk-low" ? "disk" : event.type === "submission.long-blocked" ? "long" : "blocked";
   return `${kind}\n${event.submissionId}`;
 }
 
@@ -477,6 +547,7 @@ function conditionOf(event: HubEvent): string | undefined {
  *
  * - `submission.blocked`, `.plugin-defect` and a `.memory-killed` raised while blocked: the submission is no longer blocked
  *   (resumed, canceled, ended) or is archived;
+ * - `submission.long-blocked`: the block it reports ended (the submission left `blocked`, or blocked on another blocker);
  * - `submission.disk-low`: the submission's launch is no longer held for disk, or it is archived;
  * - `loop.held`, `loop.blocked`, `loop.subject-blocked`: the loop's mark for it is cleared (a release, a tick that is not
  *   blocked, no subject blocked any more);
@@ -508,6 +579,7 @@ function resolveEnded(state: State, added: readonly HubEvent[], at: string): num
       if (seen === undefined) reason = `submission ${event.submissionId} was archived`;
       else if (event.type === "submission.disk-low") { if (seen.disk === undefined) reason = `the launch of ${event.submissionId} is no longer held for disk (${seen.state})`; }
       else if (seen.state !== "blocked") reason = `submission ${event.submissionId} is ${seen.state}`;
+      else if (event.type === "submission.long-blocked" && seen.blockedSince !== event.blockedSince) reason = `the block of ${event.submissionId} that was long ended`;
       if (reason !== undefined) by = added.filter((item) => item.submissionId === event.submissionId && item.id !== event.id).at(-1)?.id;
     }
     if (reason === undefined) continue;

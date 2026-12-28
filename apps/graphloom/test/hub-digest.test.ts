@@ -149,6 +149,30 @@ describe("the digest of a window", () => {
     expect(formatDigest(partial)).toContain(`Event counts are complete from ${at(5)}`);
   });
 
+  it("lists long-blocked and repeated-blocker submissions first under needs you, within a group and among groups", () => {
+    const attention = (sequence: number, over: Partial<HubEvent>) => event(sequence, { severity: "attention", type: "submission.blocked", next: [`graphloom hub inspect s-${sequence}`], ...over });
+    const events = [
+      attention(1, { loop: "alpha", submissionId: "s-1" }),
+      attention(2, { loop: "alpha", submissionId: "s-2", repeat: 2, message: "blocked again on the same blocker (2nd time)" }),
+      attention(3, { loop: "alpha", submissionId: "s-3", type: "submission.failed" }),
+      attention(4, { loop: "alpha", submissionId: "s-4", type: "submission.long-blocked", blockedSince: at(1) }),
+      attention(5, { loop: "beta", submissionId: "s-5", type: "submission.long-blocked", blockedSince: at(1) }),
+      attention(6, { submissionId: "s-6" }),
+      attention(7, { submissionId: "s-7", repeat: 3 }),
+    ];
+    const reply = buildDigest({ hubId: "h", since: SINCE, until: UNTIL, scope: { all: true }, submissions: [], archived: [], events, floor: 0 });
+    // Every group holds a hard block, so all lead; the order among them stays loops then outside loops.
+    expect(reply.groups.map((group) => group.loop)).toEqual(["alpha", "beta", undefined]);
+    expect(reply.groups[0]!.needsYou.map((item) => item.id)).toEqual(["e2", "e4", "e1", "e3"]);
+    expect(reply.groups[2]!.needsYou.map((item) => item.id)).toEqual(["e7", "e6"]);
+    // A group with only ordinary events follows the ones that hold a long or repeated block.
+    const mixed = buildDigest({ hubId: "h", since: SINCE, until: UNTIL, scope: { all: true }, submissions: [], archived: [], events: [attention(1, { loop: "alpha", submissionId: "s-1" }), attention(2, { loop: "beta", submissionId: "s-2", repeat: 2 })], floor: 0 });
+    expect(mixed.groups.map((group) => group.loop)).toEqual(["beta", "alpha"]);
+    const text = formatDigest(reply);
+    expect(text.indexOf("e2")).toBeLessThan(text.indexOf("e1"));
+    expect(text).toContain("blocked again on the same blocker (2nd time)");
+  });
+
   it("sums each loop's run cost (tokens, reported dollars and interventions apart), says how far the sums go, and counts unknown runs as unknown, not zero", () => {
     const cost = (over: Partial<HubRunCost> = {}): HubRunCost => ({ tokens: { input: 100, output: 50, cacheRead: 800, cacheWrite: 50, total: 1_000 }, tokensComplete: true, costUsd: 0.5, costComplete: true, interventions: 1, wallMs: 60_000, runningMs: 30_000, since: "intake", ...over });
     const withCost = (submission: HubSubmission, c: HubRunCost | undefined): HubSubmission => ({ ...submission, observation: { ...submission.observation!, ...(c !== undefined ? { cost: c } : {}) } });

@@ -12,6 +12,9 @@ export const DEFAULT_LOOP_EVALUATOR_MEMORY = 512 * 1024 * 1024;
 /** Evaluator children running at once across all loops, unless hub.json sets `loopEvaluators`. */
 export const DEFAULT_LOOP_EVALUATORS = 1;
 
+/** Minutes a block lasts before the hub raises its long-block event, unless hub.json sets `longBlockedMinutes`. */
+export const DEFAULT_LONG_BLOCKED_MINUTES = 120;
+
 export interface HubServiceConfig extends HubConfig {
   directory: string;
   socket: string;
@@ -64,7 +67,7 @@ export async function loadHubConfig(file?: string, env: NodeJS.ProcessEnv = proc
   try { raw = JSON.parse(await readFile(source, "utf8")); }
   catch (error) { if (file !== undefined || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   const value = object(raw, "hub configuration");
-  const allowed = new Set(["maxConcurrentRuns", "retry", "pollIntervalMs", "shutdownGraceMs", "directory", "socket", "cgroupRoot", "runnerConfig", "supervisorConfig", "launchMemoryHigh", "launchMemoryMax", "serviceMemoryHigh", "serviceMemoryMax", "launchesMemoryHigh", "launchesMemoryMax", "loopEvaluatorMemory", "loopEvaluators", "watchdog", "minFreeDiskGiB", "diskGateExemptLoops"]);
+  const allowed = new Set(["maxConcurrentRuns", "retry", "pollIntervalMs", "shutdownGraceMs", "directory", "socket", "cgroupRoot", "runnerConfig", "supervisorConfig", "launchMemoryHigh", "launchMemoryMax", "serviceMemoryHigh", "serviceMemoryMax", "launchesMemoryHigh", "launchesMemoryMax", "loopEvaluatorMemory", "loopEvaluators", "watchdog", "minFreeDiskGiB", "diskGateExemptLoops", "longBlockedMinutes"]);
   for (const key of Object.keys(value)) if (!allowed.has(key)) throw new Error(`unknown hub configuration field: ${key}`);
   const retry = object(value.retry ?? {}, "hub retry policy");
   for (const key of Object.keys(retry)) if (!["automatic", "maxAutomaticResumes", "maxElapsedMs", "baseDelayMs", "maxDelayMs"].includes(key)) throw new Error(`unknown hub retry field: ${key}`);
@@ -96,6 +99,8 @@ export async function loadHubConfig(file?: string, env: NodeJS.ProcessEnv = proc
     },
     // docs/design-run-hub.md §6.4; 0 turns the launch gate off.
     minFreeDiskGiB: number(value.minFreeDiskGiB ?? DEFAULT_MIN_FREE_DISK_GIB, "minFreeDiskGiB", 0, 1_000_000),
+    // docs/design-run-hub.md §8.1; 0 turns the long-block event off.
+    longBlockedMinutes: integer(value.longBlockedMinutes ?? DEFAULT_LONG_BLOCKED_MINUTES, "longBlockedMinutes", 0, 525_600),
     diskGateExemptLoops: names(value.diskGateExemptLoops ?? [], "diskGateExemptLoops"),
     directory: resolve(value.directory, defaults.directory),
     socket: resolve(value.socket, defaults.socket),

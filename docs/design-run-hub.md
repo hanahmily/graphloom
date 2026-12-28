@@ -177,6 +177,7 @@ Example configuration:
   "shutdownGraceMs": 60000,
   "minFreeDiskGiB": 10,
   "diskGateExemptLoops": ["hub-housekeeping"],
+  "longBlockedMinutes": 120,
   "watchdog": {
     "ownerExitGraceMs": 120000,
     "memoryPressureMs": 600000,
@@ -198,6 +199,7 @@ limit; default `512M`), its cgroup's `memory.max`, and `loopEvaluators` (1 to 8,
 1), how many evaluator children run at once across all loops, the rest waiting in order.
 `watchdog` holds the launch watchdog's thresholds ([§6.3](#63-the-launch-watchdog)).
 `minFreeDiskGiB` (default 10, `0` off) is the free-disk gate on a launch, and `diskGateExemptLoops` (default none) the loops it never holds ([§6.4](#64-the-free-disk-gate)).
+`longBlockedMinutes` (integer, default 120, `0` off) is how long a submission may stay blocked before the hub raises its `submission.long-blocked` event ([§8.1](#81-events-waiting-and-the-inbox)).
 
 ### 3.1 Status and history search
 
@@ -1633,6 +1635,7 @@ digest (§8.2) they read when they choose. The hub records:
 | `submission.succeeded` | info | A success that leaves nothing to deliver: its outcome is `skipped` (`outcome: "skipped"`), its completing stop said so (`StopSpec.nothingToDeliver`, carried as the outcome's `nothingToDeliver`, such as pr-maintain's `pushed`; the message ends "nothing to deliver"), its graph has no repository (such as the hub-janitor loop's), or it is a rehearsal. Failed, canceled and blocked stay attention for every graph | `hub inspect`, `hub archive` |
 | `submission.failed`, `submission.canceled` | attention | The submission ended so | `hub inspect`, `hub logs`, `hub archive` |
 | `submission.memory-killed` | attention when the submission is blocked, else info | Its latest launch was OOM-killed (§6.2). Attention only when the submission is `blocked` (its retries are spent: the operator raises the limit and resumes). When the hub retries the launch by itself (`waiting`) nothing waits for the operator: info, and if the retries run out the submission's `submission.blocked` raises attention | `hub inspect`, `hub status`, and `hub resume` when blocked |
+| `submission.long-blocked` | attention | A submission has been blocked longer than `longBlockedMinutes` (hub.json, default 120; `0` off). One per block, not per poll: a block is the submission's continuous time in `blocked` on one blocker text, and a resume or a new blocker text starts another. The message gives how long, since when, the blocker and, when it repeats one, the repeat mark (below). The event carries `blockedSince` and `repeat`; it names no plugin notion, only times, the blocker text and the resume history. A block already past the threshold when the setting is turned on, or when the hub first sees the submission, is raised at the next capture | `hub inspect`, `hub logs` |
 | `submission.disk-low` | attention | A queued launch is held because a volume it writes has less than `minFreeDiskGiB` free (§6.4); raised once per hold, not per poll, and the launch starts by itself when space is back | `hub status`, `hub doctor`, `hub inspect` |
 | `submission.moved` | info | Any other observed change: queued, starting, running, a new progress or controller revision, waiting, paused | none |
 | `hub.capacity` | info | The limit, the occupied slots or the fault changed | none |
@@ -1663,6 +1666,7 @@ acknowledged by the hub. The conditions and what ends them:
 | --- | --- |
 | `submission.blocked`, `submission.plugin-defect` | The submission is no longer `blocked` (resumed: queued, starting, running...; canceled; failed; succeeded) or is archived; or a later block of it (a new blocker) takes its place |
 | `submission.memory-killed` (attention: raised while blocked) | As a block: the submission leaves `blocked` or is archived |
+| `submission.long-blocked` | The block it reports ended: the submission is no longer `blocked` (resumed, canceled, ended) or is archived, or it blocked on another blocker text (another block) |
 | `submission.disk-low` | The submission's launch is no longer held for disk (it started, or left the queue) or it is archived |
 | `loop.held` | The loop's hold is lifted: `loop release`, or a tick that lifted it by itself (`resolvedBy` is the `loop.released` event), or a tick that read the hold and found none; or another hold takes its place. A tick blocked before it read the hold (a bundle change, a preflight, recovery, the evaluator, `state.json`; its report has no `holdRead`) says nothing about it. At start the hub squares the hold marks with the loops' own state, so a release whose event was never written (the hub stopped in between) resolves the hold's event then |
 | `loop.blocked` | A tick that is not blocked; or a block for another reason takes its place |
@@ -1679,6 +1683,8 @@ event an older hub left open (a `loop.held` released hours ago) is resolved at t
 change after an upgrade. A submission's conditions are read only once the log is
 seeded. A resolved event leaves the inbox, is never handed out by a wait, and falls under
 the ordinary retention: only open attention events are kept for 30 days.
+
+**Long and repeated blocks.** The same capture keeps, per submission and with the seen-state, when the current block began (`blockedSince`: the time the hub saw it begin, or the submission's last update when it first saw it already blocked), whether its `submission.long-blocked` event was raised (so a restart does not raise it twice) and how many blocks carried each blocker text (the latest 16 texts, kept across resumes and answers). A submission that blocks again on a blocker text it blocked on before is a **repeated blocker**: its `submission.blocked` event carries `repeat` (the count) and says `blocked again on the same blocker (2nd time)`; the hub's list reply (`blocks`, by submission id: `since`, `occurrences`, `repeated`, `longBlocked`) carries the same, so `hub list` appends `[blocked for 3h 00m]` (once long) and `[blocked again on the same blocker (2nd time)]` to the row (`hub list --json` has the data), `hub inspect`'s overview says `Blocked: ...`, and the inbox and the digest show the events. All of it is generic hub data: times, blocker text, resume history.
 
 Submission events come from the hub's own state, compared at each capture (at most
 every second, and before each event request); the states each submission was last
@@ -1767,6 +1773,8 @@ too), else to the group of submissions started outside loops. Per group:
 | `resolvedWithoutYou` | Attention events the hub resolved in the window before the operator acknowledged them |
 | `otherEvents` | Every other retained event of the window, counted by type, not listed |
 | `cost` | What the ended runs cost (§8.3), each run's `HubRunCost` as its observation or archive entry carries it (`HubDigestCostReader`, which the hub wires to the run's own): `tokens`, reported `costUsd` (with `runsWithCostUsd`) and `interventions`, each summed over the runs that know it, and `runs`: how many are `complete` (whole run, every execution reported usage), `partial` (whole run, some did not), `lowerBound` (the ledger began mid-run) or `unknown` (no figure; never counted as zero) |
+
+Long and repeated blocks lead the list: within a group's `needsYou`, `submission.long-blocked` events and events with `repeat` of 2 or more come first (otherwise in the order raised), and a group holding one is listed before the groups that hold none.
 
 The reply also carries the totals `needsYou` and `resolvedWithoutYou`, the
 hub-wide events of the window (`hubEvents`: capacity changes) and, when retention

@@ -18,7 +18,7 @@ import { HubInstallationRetention, inputReferences } from "./hub-retention.js";
 import { bundleVersion, isLoopTaskPluginLink, operatorPluginLink, resolveOperatorPlugin, submissionGraph, unchangedPluginNotice, type ResolvedPlugin } from "./hub-plugin.js";
 import { installHome, selfInstall, type SelfInstall } from "./ownership.js";
 import { purgeRunFiles } from "./hub-purge.js";
-import { HUB_WAIT_UNTIL, HubEvents, loopOfKey, shellQuote, type HubEventScope, type HubWaitUntil } from "./hub-events.js";
+import { HUB_WAIT_UNTIL, HubEvents, blockMarkText, loopOfKey, shellQuote, type HubEventScope, type HubWaitUntil } from "./hub-events.js";
 import { parseListQuery, readLiveRequest, searchHub, type LiveRequest } from "./hub-history.js";
 import { buildDigest, digestRunCost, HUB_DIGEST_DEFAULT_MS } from "./hub-digest.js";
 import { hubRunEnvironment, runHubDoctor, summarizeHubEnvironment, type HubDoctorResult } from "./hub-environment.js";
@@ -132,7 +132,9 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
       const verdict = await readHubVerdict(config.directory, item.runId);
       if (verdict !== undefined) rehearsals[item.id] = verdict;
     }
-    return Object.keys(rehearsals).length > 0 ? { ...status, rehearsals } : status;
+    const blocks = events.blockMarks();
+    const listed = Object.fromEntries(status.submissions.filter((item) => blocks[item.id] !== undefined).map((item) => [item.id, blocks[item.id]!]));
+    return { ...status, ...(Object.keys(rehearsals).length > 0 ? { rehearsals } : {}), ...(Object.keys(listed).length > 0 ? { blocks: listed } : {}) };
   };
   try { hub = await openHub({ directory: config.directory, config, driver: options.driver ?? runtime!.driver, describeArchive, ...(options.freeDiskBytes !== undefined ? { freeDiskBytes: options.freeDiskBytes } : {}) }); }
   catch (error) { await retention?.close().catch(() => undefined); throw error; }
@@ -152,7 +154,7 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
       const status = scheduler.list();
       // A success's next step depends on whether its task has a repository: read once per submission (cached), only for those.
       for (const item of status.submissions) if (item.state === "succeeded" && !requests.has(item.id)) await liveRequest(item);
-      await events.capture(status, { repository: (item) => requests.get(item.id)?.repository }); monitoringError = undefined;
+      await events.capture(status, { repository: (item) => requests.get(item.id)?.repository, longBlockedMs: (config.longBlockedMinutes ?? 0) * 60_000 }); monitoringError = undefined;
     }
     catch (error) { monitoringError = error instanceof Error ? error.message : String(error); }
     finally { capturing = false; }
@@ -187,6 +189,8 @@ export async function serveHub(options: HubServiceOptions): Promise<HubService> 
     if (submission.input.rehearsal !== undefined && snapshot.hub !== undefined) {
       snapshot.hub.rehearsal = rehearsalLine(submission.input.rehearsal, await readHubVerdict(config.directory, submission.runId));
     }
+    const blocked = blockMarkText(events.blockMarks()[submission.id]).join("; ");
+    if (blocked !== "" && snapshot.hub !== undefined) snapshot.hub.blocked = blocked;
     return snapshot;
   };
   let version: string | undefined;
