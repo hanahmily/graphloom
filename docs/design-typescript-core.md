@@ -1645,6 +1645,28 @@ applying this to an existing plugin, so a running run can adopt it with
 each retryable stop a plugin can produce, resume once, and assert it retries;
 a final stop resumes to the same blocker.
 
+### Writing plugins: counting per-run limits
+
+A per-run limit (corrections spent, attempts made) kept in the graph's private
+state changes only in the decision that dispatches the job it counts. A
+preparatory step before that job (writing the files its assignment points to,
+observing, restoring a file) dispatches nothing the counter counts, so it
+carries the private state the call started with. The next call reaches the same
+branch from the committed state and counts once, with the job. A preparatory
+step that commits the counter too makes that next call count again: issue-fix
+0.41.1 spent two corrections on one whenever the assignment was written to
+files first (fixed in 0.41.2).
+
+- `keepStartingPrivateState(view, decision)`: `decision` with `view.privateState`
+  in place of the state it set (none when the run holds none, which the
+  controller reads as no change). Wrap a preparatory decision in it, or do it in
+  the one function every dispatch goes through.
+- Prefer a count derived from the evidence (jobs settled for a dispatch key and
+  attempt) to a stored one: a derived count cannot be counted twice.
+- Test every path that counts through a preparatory step, a resume between the
+  step and the job, and a crash between them (a restart is a resume, a new
+  generation): the counter rises exactly once, with the job.
+
 ## 9. Worktree, communication, and durable state
 
 The controller creates `graphloom/<run-id>` from pinned source HEAD in an isolated

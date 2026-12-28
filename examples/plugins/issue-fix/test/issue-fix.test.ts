@@ -338,6 +338,9 @@ const defaultListing = (read: (p: string) => string | undefined): string =>
  * results, stamps evidence with the producer and the change's digest, and
  * mints receipts with the plugin's own validators.
  */
+/** The corrections the saved private state holds. */
+const counterOf = (saved: string | undefined): number => (saved === undefined ? 0 : (JSON.parse(saved) as { corrections?: number }).corrections ?? 0);
+
 function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.`) {
   const evidence: EvidenceRecord[] = [];
   const receipts: Receipt[] = [];
@@ -714,6 +717,14 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
     };
     const decision = advanceFix(view);
     decisions.push(decision);
+    // The rule for a per-run limit in private state (design-typescript-core.md, "counting per-run limits"): a counter rises
+    // only in the decision that dispatches the agent job it counts, and by one. A preparatory step (writing files) keeps it.
+    if (decision.privateState !== undefined) {
+      const was = counterOf(privateState);
+      const now = counterOf(decision.privateState);
+      const countsJob = decision.action.type === "dispatch" && decision.action.job.kind === "agent";
+      if (now > was && !(countsJob && now === was + 1)) throw new Error(`corrections went ${was} -> ${now} in a decision that does not dispatch the agent job it counts: ${decision.reason}`);
+    }
     if (decision.privateState !== undefined) privateState = decision.privateState;
     const action = decision.action;
     const op = `op-${step}`;
@@ -5651,5 +5662,73 @@ describe("a correction whose assignment is written to files first (0.41.2)", () 
     const between = decisions.slice(decisions.indexOf(writes[0]!) + 1, decisions.indexOf(writes[1]!));
     expect(between.map((d) => d.reason)).toEqual([expect.stringContaining("checks again: they failed before the operator's resume")]);
     expect(between.map(corrections)).toEqual([0]);
+  });
+});
+
+// The rule of design-typescript-core.md, "Writing plugins: counting per-run limits", for every path of Fix that counts a
+// correction: through a spill (the assignment is written to files first), a resume between the write and the job, and a
+// crash between them. The simulation fails any decision that raises the counter without dispatching the agent job it counts.
+describe("every path that counts a correction counts it once (0.41.2, #542)", () => {
+  const failing = { build: { exitCode: 1, stderr: "undefined: x" } };
+  const LONG: DecisionRecord = { ...PLAN, summary: `The implementer's report. ${"s".repeat(80_000)}` };
+  const build = { exitCode: 2, report: events({ ImportPath: "p [p.test]", Action: "build-fail" }) };
+  const STALE: DecisionRecord = { ...LONG, revertPatch: "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n" };
+  const SRC = "pkg/timestamp/scheduler.go";
+  const SRC_TEST = "pkg/timestamp/scheduler_test.go";
+  const ITEMS = [
+    { id: "A1", text: "A running action is not reported as timed out." },
+    { id: "A2", text: "The action's real outcome is logged when it ends." },
+    { id: "A3", text: "A cancelled action stops waiting." },
+  ];
+  const PLANNED: DecisionRecord = { ...PLAN, acceptance: ITEMS };
+  const FILES = { [SRC]: "package timestamp\n", [SRC_TEST]: `package timestamp\n\nfunc ${TEST}(t *testing.T) {}\nfunc TestSchedulerLogsOutcome(t *testing.T) {}\n` };
+  const works = (jobs: JobSpec[]) => jobs.filter((j) => j.jobId === "implementer" && j.purpose === "work");
+  const spills = (decisions: GraphDecision[]) => decisions.filter((d) => d.action.type === "dispatch" && d.action.job.instruction === SPILL_WRITE);
+  const raised = (decisions: GraphDecision[]) => decisions.filter((d) => d.privateState !== undefined).map((d) => counterOf(d.privateState)).filter((n, i, all) => n !== (all[i - 1] ?? 0));
+
+  // A check that failed before a resume runs once more after it, so a resumed run takes one more candidate round.
+  const paths: Array<[string, (more: number) => Scenario]> = [
+    ["a failing check", (more) => ({ implement: [LONG, LONG, LONG], candidate: Array<typeof failing>(3 + more).fill(failing) })],
+    ["a revert patch RED needs", () => ({ implement: [undefined, STALE, STALE, STALE], red: build, revertApplies: () => false })],
+    ["the acceptance coverage", () => ({ plans: [PLANNED], implement: [LONG, LONG, LONG], files: FILES })],
+  ];
+
+  for (const [name, scenario] of paths) {
+    describe(name, () => {
+      const baseOf = () => simulate({ ...scenario(0) });
+      it("spills, and counts each correction once, with its own job", () => {
+        const base = baseOf();
+        expect(spills(base.decisions).length).toBeGreaterThan(0);
+        expect(raised(base.decisions).length).toBeGreaterThan(0);
+        expect(raised(base.decisions).every((n, i) => n === i + 1)).toBe(true);
+        // The corrections the run spent are the implementer passes after the first.
+        expect(works(base.jobs)).toHaveLength(raised(base.decisions).length + 1);
+      });
+      for (const [kind, over] of [["resume", { resumeAfterSpill: 1 }], ["crash", { crashAfterSpill: 1 }]] as const) {
+        it(`counts once when the run ${kind === "resume" ? "is resumed" : "crashes"} between the write and the job`, () => {
+          const base = baseOf();
+          const sim = simulate({ ...scenario(2), ...over });
+          expect(spills(sim.decisions).length).toBeGreaterThan(0);
+          // Each correction is counted by its own job, once, one by one.
+          expect(raised(sim.decisions).every((n, i) => n === i + 1)).toBe(true);
+          expect(raised(sim.decisions)).toEqual(raised(base.decisions));
+          expect(works(sim.jobs)).toHaveLength(works(base.jobs).length);
+          expect(sim.decision.action.type).toBe(base.decision.action.type);
+        });
+      }
+    });
+  }
+
+  it("keeps every increment of a counter inside the one place a spill is written (static)", () => {
+    // A `{ ...state, corrections/coverageRestated }` literal is a dispatch's own bookkeeping: it must be the state argument of
+    // implementer()/dispatchAgent(), which commit it only with the agent job, never of a withPrivate() that a preparatory step makes.
+    const source = readFileSyncNode(path.join(PLUGIN_ROOT, "src", "graph.ts"), "utf8").split("\n");
+    const counted = source.flatMap((line, i) => (/\{ \.\.\.state, (corrections|coverageRestated)\b/.test(line) ? [i] : []));
+    expect(counted.length).toBeGreaterThan(3);
+    for (const at of counted) {
+      let owner: string | undefined;
+      for (let i = at; i >= Math.max(0, at - 14) && owner === undefined; i -= 1) owner = /\b(implementer|dispatchAgent|withPrivate)\(/.exec(source[i]!)?.[1];
+      expect(owner, `src/graph.ts:${at + 1}: ${source[at]}`).toMatch(/^(implementer|dispatchAgent)$/);
+    }
   });
 });

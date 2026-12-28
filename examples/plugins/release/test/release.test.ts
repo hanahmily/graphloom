@@ -304,4 +304,21 @@ describe("release graph routing", () => {
       stop: { reason: "incompatible task", blocker: "the request names no MAJOR.MINOR.PATCH version to release", retryable: false },
     });
   });
+
+  // release dispatches its correction as one job and keeps no preparatory step before it, so a resume or a crash between
+  // the committed dispatch and its job meets the committed count, which only the job's own decision raises (#542).
+  it("counts a correction once when the run is resumed, or restarts, after its dispatch", () => {
+    const corrections = (d: GraphDecision) => (JSON.parse(d.privateState!) as { corrections: number }).corrections;
+    const bad = [file(VERSION_PATH, "v1.2.0\n"), workspace([VERSION_PATH])];
+    for (const generation of [1, 2]) {
+      let s = step(step(view()).next());
+      s = step(s.next({ evidence: bad }));
+      expect(s.decision.action).toMatchObject({ type: "dispatch", job: { purpose: "work" } });
+      expect(corrections(s.decision)).toBe(1);
+      // The job is lost with the controller (or the operator resumes): the graph is asked again from the committed state.
+      const asked = step(s.next({ evidence: bad, generation: generation + 1 }));
+      expect(asked.decision.action.type).toBe("observe");
+      expect(corrections(asked.decision)).toBe(1);
+    }
+  });
 });

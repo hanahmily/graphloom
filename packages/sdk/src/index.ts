@@ -254,6 +254,7 @@ export {
 
 export { evidenceOriginOf, graphEvidence, isGraphOwn } from "./evidence-origin.js";
 export { executorFailureOf, failuresSinceResume, isStaleFailure, type ExecutorFailureEvidence } from "./resume.js";
+export { keepStartingPrivateState } from "./private-state.js";
 
 export { createScriptedGraph, type ScriptedAdvance, type ScriptedGraphOptions } from "./scripted.js";
 
