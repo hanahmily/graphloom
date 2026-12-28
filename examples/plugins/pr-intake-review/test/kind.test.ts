@@ -31,9 +31,9 @@ describe("the pull request's kind (design §5.1.1)", () => {
     expect(parseProfile(BANYANDB, "pr-intake-review").kind).toEqual(CFG);
   });
 
-  it("a feature asks N1, purpose and existing-feature; a fix asks N1, B1 and B2; an unlabelled one asks all", () => {
+  it("a feature asks N1, purpose and existing-feature; a fix asks N1, B1, B2 and B3; an unlabelled one asks all", () => {
     expect(kinds(run("design-clean")).every((k) => !k.startsWith("B"))).toBe(true);
-    expect(kinds(run("bug-fix-clean"))).toEqual(["N1:necessity", "B1:bug-real", "B2:design-decision"]);
+    expect(kinds(run("bug-fix-clean"))).toEqual(["N1:necessity", "B1:bug-real", "B2:design-decision", "B3:test-gap"]);
     expect(kinds(run("unlabelled-both-sets"))).toEqual(expect.arrayContaining(["B1:bug-real", "B2:design-decision", "Q1:purpose", "Q2:existing-feature"]));
   });
 });

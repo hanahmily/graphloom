@@ -693,8 +693,8 @@ function report(ctx: Context, view: RunView): GraphDecision {
         if (short !== undefined) return stop({ reason: "budgets exhausted", blocker: short, retryable: false }, "stop before the reporter: the run's budgets cannot cover large mode");
       }
       const planned = large
-        ? planLargeReporter({ pr, snapshot: analysis.snapshot, partition: analysis.snapshot.partition!, sections: analysis.sections, facts: analysis.facts, kind: flow.kind, feedback: flow.feedback, ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) })
-        : planReporter({ pr, snapshot: analysis.snapshot, sections: analysis.sections, facts: analysis.facts, candidates: analysis.ctx.candidates ?? [], kind: flow.kind, feedback: flow.feedback, ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
+        ? planLargeReporter({ ...(analysis.ctx.glossary !== undefined ? { glossary: analysis.ctx.glossary } : {}), pr, snapshot: analysis.snapshot, partition: analysis.snapshot.partition!, sections: analysis.sections, facts: analysis.facts, kind: flow.kind, feedback: flow.feedback, ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) })
+        : planReporter({ ...(analysis.ctx.glossary !== undefined ? { glossary: analysis.ctx.glossary } : {}), pr, snapshot: analysis.snapshot, sections: analysis.sections, facts: analysis.facts, candidates: analysis.ctx.candidates ?? [], kind: flow.kind, feedback: flow.feedback, ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
       const assignment = planned.text;
       const written = writeSpills(view, REPORT_STAGE, planned.spills);
       if (written !== undefined) return written;
@@ -968,7 +968,7 @@ function necessityPhase(ctx: Context, view: RunView): GraphDecision | undefined 
       return supervise({ reason: nf.reason, evidenceRefs: nf.refs }, "hand the unresolved necessity answer to the supervisor");
     case "answerer": {
       const baseDir = baseTreeDir(view, c.ctx.groundwork);
-      const planned = planNecessity({ pr, snapshot: c.ctx.analysis.snapshot, view: c.ctx.view, designDocs: c.ctx.designDocs, context: c.ctx.context, kind: nf.kind, feedback: nf.feedback, ...(c.ctx.principles !== undefined ? { principles: c.ctx.principles } : {}), ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
+      const planned = planNecessity({ glossary: c.ctx.glossary, pr, snapshot: c.ctx.analysis.snapshot, view: c.ctx.view, designDocs: c.ctx.designDocs, context: c.ctx.context, kind: nf.kind, feedback: nf.feedback, ...(c.ctx.principles !== undefined ? { principles: c.ctx.principles } : {}), ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
       const assignment = planned.text;
       const written = writeSpills(view, ANSWERS_STAGE, planned.spills);
       if (written !== undefined) return written;
@@ -1054,7 +1054,7 @@ function answerStep(ctx: Context, view: RunView, c: QaContext, rest: readonly Qu
     case "answerer": {
       const mounted = sourceDirs(c.groundwork.inventory);
       const baseDir = baseTreeDir(view, c.groundwork);
-      const planned = planAnswerer({ pr, snapshot: c.analysis.snapshot, view: c.view, groundwork: c.groundwork, questions: rest, kind: flow.kind, feedback: flow.feedback, ...(flow.only !== undefined ? { only: flow.only } : {}), mountedDirs: mounted, ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
+      const planned = planAnswerer({ glossary: c.glossary, pr, snapshot: c.analysis.snapshot, view: c.view, groundwork: c.groundwork, questions: rest, kind: flow.kind, feedback: flow.feedback, ...(flow.only !== undefined ? { only: flow.only } : {}), mountedDirs: mounted, ...(baseDir !== undefined ? { baseDir } : {}), ...(reviewDirOf(view) !== undefined ? { reviewDir: reviewDirOf(view)! } : {}) });
       const assignment = planned.text;
       const written = writeSpills(view, ANSWERS_STAGE, planned.spills);
       if (written !== undefined) return written;

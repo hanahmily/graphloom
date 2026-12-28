@@ -14,7 +14,7 @@ import type { Groundwork } from "./kit/groundwork.js";
 import { brokenNote, effectiveConclusion, NECESSITY_ID, necessityJson, SKIPPED_NOTE, supportedBreaks, type NecessityRecord } from "./necessity.js";
 import { incrementalLine, type IncrementalNote } from "./incremental.js";
 import { describeReasons, type ReviewMode } from "./kit/mode.js";
-import { BUG_TYPE, DECISION_TYPE, type PurposeRecord, type Question } from "./questions.js";
+import { BUG_TYPE, DECISION_TYPE, DESIGN_TYPE, TEST_GAP_TYPE, type PurposeRecord, type Question } from "./questions.js";
 import { itemIds, NO_OPEN_ITEMS, OPEN_ITEMS_LABEL, openItems, ROUND1_LABEL, type GateFile, type Round1Issue } from "./round1.js";
 import { searchLine, withMeasure } from "./searchview.js";
 import { questionItems, type ReportView } from "./kit/reportview.js";
@@ -131,6 +131,8 @@ function questionLines(q: Question, a: FinalAnswer | undefined): string[] {
     if (f.case.trim() !== "") lines.push("  Case:", "  ```", ...f.case.split("\n").map((l) => `  ${l}`), "  ```");
   }
   if (q.type === "design-decision" && f !== undefined && f.outcome !== "none") lines.push(`  Finding: ${f.outcome}${f.statement !== "" ? ` — ${short(oneLine(f.statement), 300)}` : ""}`);
+  if (q.type === TEST_GAP_TYPE && f !== undefined && f.outcome !== "none") lines.push(`  Test gap (${f.outcome}): ${short(oneLine(f.statement), 300)}${f.observed !== "" ? ` This pull request's test: ${short(oneLine(f.observed), 300)}` : ""}`);
+  if (q.type === DESIGN_TYPE && f !== undefined && f.outcome !== "none") lines.push(`  Design (${f.outcome}): ${short(oneLine(f.statement), 400)}${f.observed !== "" ? ` Does not match: ${short(oneLine(f.observed), 300)}` : ""}`);
   if (a.notes.length > 0) lines.push(`  Note: ${a.notes.join("; ")}.`);
   if (a.history.length > 1) lines.push(`  Statements before the ${a.check.verdict === "downgraded" ? "downgrade" : "correction"}: ${a.history.map((h, n) => `${n === 0 ? "first" : "corrected"} (${h.status}): "${short(oneLine(h.answer), 160)}"`).join("; ")}.`);
   return lines;
@@ -196,7 +198,7 @@ export function renderQa(i: QaInput): string {
   }
   const orphans = asked.filter((q) => !itemById.has(q.item));
   if (orphans.length > 0) {
-    lines.push(orphans.every((q) => q.type === "bug-real" || q.type === "design-decision") ? "### Bug questions" : "### Other questions");
+    lines.push(orphans.every((q) => q.type === "bug-real" || q.type === "design-decision" || q.type === TEST_GAP_TYPE) ? "### Bug questions" : orphans.every((q) => q.type === DESIGN_TYPE) ? "### Design question" : "### Other questions");
     for (const q of orphans) lines.push(...questionLines(q, answers.get(q.id)));
     lines.push("");
   }
@@ -289,11 +291,17 @@ export function briefingQa(i: QaInput): { verdict: string; open: string } {
   const dec = i.questions.find((q) => q.type === DECISION_TYPE);
   const bugOutcome = answers.get(bug?.id ?? "")?.finding?.outcome;
   const decOutcome = answers.get(dec?.id ?? "")?.finding?.outcome;
+  const gap = i.questions.find((q) => q.type === TEST_GAP_TYPE);
+  const gapOutcome = answers.get(gap?.id ?? "")?.finding?.outcome;
+  const design = i.questions.find((q) => q.type === DESIGN_TYPE);
+  const designOutcome = answers.get(design?.id ?? "")?.finding?.outcome;
   const verdict = [
     ...(i.kind !== undefined ? [`- Kind of change: ${i.kind.kind === "fix" ? "bug fix" : i.kind.kind === "feature" ? "new feature" : "feature or fix (the labels do not say; both question sets were asked)"}`] : []),
     `- Is it needed: ${conclusion ?? "pending"}${i.necessity !== undefined ? ` — ${short(oneLine(i.necessity.final.necessity?.rationale ?? ""), 200)}` : ""}`,
     ...(bug !== undefined ? [`- Is the bug real: ${bugOutcome === "fails-on-base" ? "reproduced (a test fails on the base)" : bugOutcome === "passes-on-base" ? "not reproduced (the test passes on the base)" : bugOutcome === "not-run" ? "not run (see the appendix for why)" : "pending"}`] : []),
     ...(dec !== undefined ? [`- Design decision or compromise: ${decOutcome === "design-decision" ? "yes, a design decision" : decOutcome === "compromise" ? "yes, a compromise" : decOutcome === "not-a-decision" ? "no" : "unclear"}`] : []),
+    ...(gap !== undefined ? [`- Why the existing tests missed the bug: ${gapOutcome === "gap-closed" ? "the test this pull request adds closes the gap" : gapOutcome === "symptom-only" ? "the test this pull request adds only asserts the symptom" : gapOutcome === "not-closed" ? "no existing test covers it and the pull request adds none" : "unclear"}`] : []),
+    ...(design !== undefined ? [`- Matches its design: ${designOutcome === "matches" ? "yes" : designOutcome === "deviates" ? "no (see the open items)" : designOutcome === "design-not-found" ? "the linked design was not found" : "unclear"}`] : []),
     `- Principles touched: ${i.necessity === undefined ? "pending" : principles.length === 0 ? "none" : principles.map((p) => `${p.id} ${p.verdict}`).join("; ")}`,
     `- ${OPEN_ITEMS_LABEL}: ${items.length}`,
     "",

@@ -155,7 +155,7 @@ The profile is parsed by the kit's parser for this graph
 [§3.2.2](design-pr-review-graph.md#322-keys-per-graph)). One profile file may
 serve both graphs. This graph reads `name`, `description`, `project`,
 `baseBranch`, `issues`, `environment` (`prepare` and `pinnedFiles` refused),
-`report`, `symbols`, `questions.excludeRoots`, `designDocs`, `principles` and
+`report` (`sections` and, since 0.16.0, `glossary`), `design` (`paths`, since 0.16.0), `symbols`, `questions.excludeRoots`, `designDocs`, `principles` and
 `incremental`, `metrics.generated` and the languages' `files`, `context`,
 `privateRepos`, `harnesses` (its roles, [§10](#10-roles-budgets-and-sessions)),
 `supervisor`, `budgets`, `limits`, `agent.timeoutMs`, and `comments.footer` and
@@ -166,6 +166,19 @@ request every changed file of which matches is never reviewed) and `stageLabels.
 (default `false`; [§9](#9-publish-and-the-runs-result)).
 It accepts `pr-review`'s keys unread and refuses `rounds` and
 `comments.questions`, each with its reason.
+
+Two keys serve the newcomer reader and the design check (0.16.0):
+
+- `report.glossary`: an object of project term to meaning, at most 80 terms. The meaning is
+  one plain sentence of 3 to 30 words with no code identifier. The reporter, the answerers and
+  the diagrams are told these definitions, and the plugin adds a glossary term to the report's
+  `terms` itself when the first page uses it ([§6.13](design-pr-review-graph.md#613-written-for-a-newcomer)).
+  Without it the reporter explains terms from the code it reads.
+- `design.paths`: repository-relative globs of the design documents. A pull request is linked to
+  a design when it changes one, or its title, body or a commit message names one
+  ([§5.1.2](#512-is-the-pull-request-linked-to-a-design)). The default is
+  `docs/design/**`, `design/**`, `docs/**/design-*.md` and `docs/**/*-design.md`; an empty list
+  turns the design question off.
 
 ## 4. Stages and requirements
 
@@ -215,31 +228,41 @@ capability)". The required set is the same in standard and large mode.
 | `necessity` | Always, first, id `N1` ([§5.6](#56-the-necessity-question-n1)) |
 | `purpose` | Every high-level change. The answerer answers from a cited code comment, design document or call site, or from the pull request's title, body or a commit message by quoting in double quotes the exact words that state it (the quote must lie in that text, whitespace collapsed); with neither it answers `needs author` |
 | `existing-feature` | Every high-level change: does the codebase already have this feature or mechanism, or does a declared library do it? One question, one answer |
-| `bug-real`, `design-decision` | A fix (or an unsure kind): `B1`, `B2`, below |
+| `bug-real`, `design-decision`, `test-gap` | A fix (or an unsure kind): `B1`, `B2`, `B3`, below |
+| `design-match` | A feature (or an unsure kind) linked to a design: `D1`, [§5.1.2](#512-is-the-pull-request-linked-to-a-design). Absent when no design is linked |
 
 A feature therefore asks N1 and two questions per high-level change, at most
-ten more; a fix asks N1, `B1` and `B2` ([§5.1.1](#511-the-question-set-depends-on-the-kind-of-change)). Questions carry no severity or verdict; N1 is the one answer that
+ten more, and `D1` when a design is linked; a fix asks N1, `B1`, `B2` and `B3` ([§5.1.1](#511-the-question-set-depends-on-the-kind-of-change)). Questions carry no severity or verdict; N1 is the one answer that
 concludes, on evidence. Missing tests, splits, CRAP, surviving mutants and
 per-symbol reuse are not asked: `pr-review` computes them as leads.
 
 #### 5.1.1 The question set depends on the kind of change
 
-*Decided 2026-12-20 (0.7.0).* The feature questions above suit a new capability. A bug
-fix is judged by two others, asked after N1:
+*Decided 2026-12-20 (0.7.0); `B3` added 2026-12-28 (0.16.0).* The feature questions above suit a new capability. A bug
+fix is judged by three others, asked after N1:
 
 | Id | Type | Asks | Open item |
 |---|---|---|---|
 | `B1` | `bug-real` | Is the bug real? The answerer writes a reproducing test case in the repository's own style and a command that runs only it, runs it on the **base** (a scratch copy of the base export, never the head) and records the case, the command and what it printed. | The finding is not `fails-on-base`: `passes-on-base` (the bug is not shown) or `not-run` (it could not be run, with why), kind `not-reproduced` |
 | `B2` | `design-decision` | Is the behavior it fixes a design decision or a compromise (documented, intentional, a trade-off)? The answerer searches the design documents, comments, history and issues and quotes any statement. | The finding is `design-decision` or `compromise`: the bug may not need fixing, kind `by-design`, like N1 |
+| `B3` | `test-gap` | Why did the existing tests not catch this bug? The answerer looks at the repository's tests near the changed code (the same package, neighbouring test files, the tests of its callers), cites the nearest and says which test, or which kind of test, should have caught it and what it does not check, or that none covers the code. It then says what the test this pull request adds checks: the cause, or only the symptom. | The finding is `symptom-only` (the added test would pass on a different cause) or `not-closed` (no test covers it and the pull request adds none), kind `test-gap`. `gap-closed` (the added test fails on the base because it exercises the cause) and `unclear` with a complete answer stay in the report |
 
-Both are PR-level (item empty, fixed ids `B1`, `B2`, stable keys `bug-real|B1`,
-`design-decision|B2`). Each answer carries a structured `finding` in `qa.json`
+All three are PR-level (item empty, fixed ids `B1`, `B2`, `B3`, stable keys `bug-real|B1`,
+`design-decision|B2`, `test-gap|B3`). Each answer carries a structured `finding` in `qa.json`
 (`outcome`, `case`, `command`, `observed`, `statement`; outcome `none` on every other
 answer), which the validators check: an answered B1 shows the failing run, a case that
 passes on the base is not "answered", a decision is quoted and cited, "not a decision"
 lists whole-repository searches. The kinds appear in the posted review as "the bug is not
 shown to fail on the base" and "the behavior may be a design decision or compromise",
-with the command and its output, or the quoted statement.
+with the command and its output, or the quoted statement, and "the tests would still miss this bug" with why the existing tests missed it and what the added test checks.
+
+**B3 is published only when it needs the author** ([§8](#8-the-gate), as in #478): a bug fixed with
+a test that checks the cause is a verified good practice, so `gap-closed` is shown in the
+report's bug check and nothing is posted; a fix whose test only asserts the symptom, or that adds
+no test, asks the author to add or sharpen one. The plugin cross-checks the outcome against the
+files the pull request changes: `gap-closed` or `symptom-only` with no test file that gains a line
+(none changed, or only deleted ones) is sent back, and the test it judged is cited at the head.
+`not-closed` is never refused for a changed test file, which may be unrelated to the bug.
 
 **Which set.** The kind is read from the pull request's own labels against the profile's
 `kind` key, the shape of pr-maintain's `routing`:
@@ -247,9 +270,9 @@ with the command and its output, or the quoted statement.
 
 | Labels | Kind | Asked |
 |---|---|---|
-| only a `fix` label | fix | N1, `B1`, `B2` |
-| only a `feature` label | feature | N1, `purpose` and `existing-feature` per high-level change |
-| both, neither, or a profile with no `kind` lists | mixed | all of them: N1, `B1`, `B2`, then the feature questions |
+| only a `fix` label | fix | N1, `B1`, `B2`, `B3` |
+| only a `feature` label | feature | N1, `D1` when a design is linked, `purpose` and `existing-feature` per high-level change |
+| both, neither, or a profile with no `kind` lists | mixed | all of them: N1, `B1`, `B2`, `B3`, `D1` when a design is linked, then the feature questions |
 
 N1 is asked for every kind: its machinery (`necessity.json`, the skip rule, the carry on a
 later head, the gate) is the intake review's first question everywhere, and for a fix it is
@@ -261,6 +284,33 @@ earlier stage (pr-maintain's Describe) is what puts the label on.
 **Limit.** B1 needs the answerer to run a test on the base. The answerer's job is a confined
 agent session; where it has no writable scratch directory or no toolchain it reports `not-run`
 and why, which is an open item rather than a silent pass.
+
+#### 5.1.2 Is the pull request linked to a design
+
+*Decided 2026-12-28 (0.16.0).* A feature that has a design should be judged against it. `D1`
+(`design-match`, fixed id `D1`, key `design-match|D1`) asks: *does the pull request match its
+design?* It exists only when plugin code finds a link, from what Fetch read, and is **absent**
+otherwise: no "not applicable" answer is asked or shown.
+
+The link is, in order, a design document (a file under `design.paths`) that the pull request
+**changes or adds**, or whose repository path, or link into this repository's tree, the title,
+body or a commit message **names**. At most four documents, the changed ones first. Round 1 reads no
+linked issue or pull request body (Fetch holds none), so a design that is only referred to by an
+issue number is not found; that is a stated limit, and the maintainer's remedy is to name the
+document's path in the pull request or add it to `design.paths`.
+
+The answerer reads each linked document, compares it with the diff and writes three labelled
+lines in `finding.statement`: `Implements:` (the requirements the pull request meets), `Deviates:`
+(where it does otherwise, and whether that is reasonable) and `Leaves out:` (requirements it does
+not meet, or none). The outcome is `matches` (everything is met, or every deviation and omission is
+reasonable and named), `deviates` (at least one is not shown reasonable; `finding.observed` lists each
+as the requirement, what the pull request does instead and why it needs the author, and the answer
+cites the deviating code at the head), `design-not-found` (the named document is not in the
+repository) or `unclear`. The answer always cites the design document.
+
+**Published only when it needs the author:** `deviates` is an open item of kind `design-mismatch`;
+`design-not-found` and `unclear` follow the generic needs-author or partially-answered rule;
+`matches` stays in the report's "Design check" and nothing is posted.
 
 ### 5.2 The `other` question (removed)
 
@@ -648,8 +698,10 @@ The last step of the Answers stage, after the ledger write, computes the open it
   of the citations no equivalent listed.
 - **An answered question is not an item.** Only what needs the author is published
   on the pull request, in the body or inline: `needs-author`, `partial`, N1's
-  `questionable`/`unnecessary`, a fix's B1 `passes-on-base` (`not-reproduced`) and
-  B2 `design-decision`/`compromise` (`by-design`), and an `existing` duplicate.
+  `questionable`/`unnecessary`, a fix's B1 `passes-on-base` (`not-reproduced`),
+  B2 `design-decision`/`compromise` (`by-design`), B3 `symptom-only`/`not-closed`
+  (`test-gap`), a linked design's D1 `deviates` (`design-mismatch`), and an `existing`
+  duplicate. B3 `gap-closed` and D1 `matches` are answered and stay in the report.
   Every other answered question stays in the report. A B1 reproduction that was
   **not run** (`finding.outcome` `not-run`, whose answer is always partial or needs
   the author because of that) is the environment's to settle: it is recorded under
@@ -797,6 +849,9 @@ and `large-artifacts` exercise the shared report. The intake review's own:
 | `answer-no-library-with-whole-repo-search` | "None found", with the whole-repository searches and every go.mod entry with its source status |
 | `answer-checker-contradicts` | The checker's own search finds an equivalent in a vendored directory: one correction |
 | `needs-author-purpose`, `purpose-stated` | A purpose nobody states is `needs author`; a stated one is recorded with its quote and not asked |
+| `bug-fix-clean` | A fix whose added test checks the cause: B1 fails on the base, B2 finds no decision, B3 `gap-closed`; clean |
+| `bug-fix-test-symptom-only`, `bug-fix-no-test` | B3 `symptom-only` (the added test asserts only the symptom) and `not-closed` (a fix with no test): one `test-gap` item each |
+| `feature-design-matches`, `feature-design-deviates` | The body names `docs/design/README.md`: D1 is asked, a match is clean, a deviation is a `design-mismatch` item; a feature that names no design (`design-clean`) asks no D1 |
 | `necessity-unnecessary`, `necessity-disputed`, `necessity-necessary` | The skip; the downgrade to `questionable` after two refutations; every question after `necessary` |
 | `necessity-principles`, `necessity-principle-broken`, `necessity-principle-unsupported` | Principle verdicts; a supported break makes N1 `questionable`; an unsupported one changes nothing |
 | `incremental-round1` | A later head: N1 carried, every other question asked |
@@ -922,6 +977,7 @@ and `large-artifacts` exercise the shared report. The intake review's own:
 - **0.15.2:** The visible-words budget of `review.html` is not a problem of the run. It was a validator problem: a report whose open item carried long evidence (a reproduction's output, a quoted statement, five citations) showed 711 words against 600, went back to the reporter three times and then stopped asking the operator which counting rule applies (apache/skywalking-banyandb#1573). Now the page writer counts that evidence: the limit levels bound the evidence, the citations and a bug check's answer above the fold and the two tightest levels fold all of it, the written page is no longer checked for its words, and a page still over after the tightest level says so in one line. The counting rule is written down (visible body text with closed folds not counted, [§6.12](design-pr-review-graph.md#612-the-concise-report)). No reporter re-run and no operator question for a budget breach.
 - **0.15.3:** A head that moved only by a merge of the base is the same change ([triage loop §6.1](design-pr-triage-loop.md#61-a-head-that-moved-only-by-a-merge-of-the-base-is-the-same-change)): the run that consumes its trigger label reads the pull request's head after the review is posted and, when it moved, its files at the new head; if their added and removed lines equal the reviewed head's (kit `samechange.ts`, fail closed) the label write is bound to the new head, otherwise it stays bound to the reviewed one and finds it stale.
 - **0.15.5:** A review superseded before Fetch is a successful no-op, not a blocked run (found on #1603, s-6ba82221: the head moved before Fetch, the run stopped `complete` from Fetch, which the controller refuses while Fetch is not accepted, so the run landed `blocked` and an operator cancel held the loop). The definition now declares Fetch terminal (explicit chain edges, `terminal: [fetch, publish]`); Fetch's three validators accept the evidence of a head that moved (the guard found the head missing and the refreshed pull ref stands elsewhere: kit `supersededFetch`); the graph then stops `complete` with the outcome `superseded` (`succeeded (superseded)`, nothing to deliver), reading nothing, reviewing nothing and posting nothing. The loop's subject is done for that head, and the new head is a new subject. The reason no longer assumes an author's push (found on #1596 and #1604, whose heads moved by the maintenance loop's own base merge): it names the old and new head and the new head's subject, read from what the refresh already listed. The manifest states `sdkProtocol: 2` (a declared topology, [graph topology §11.2](design-graph-topology.md)): a run started on an earlier version cannot move to this one with `--update-plugin` and finishes where it is.
+- **0.16.0:** Written for a newcomer, and two more questions ([PR review §6.13](design-pr-review-graph.md#613-written-for-a-newcomer)). Found on #1555 and #1573: the summary and its example read as jargon to someone who has never seen the project. The reporter now states the problem first, with one worked example with real values and a `terms` list explaining each project word, in sentences of at most 25 words, and the answerers and diagrams are told the same; code checks the sentence length, the problem-first opening, a real value in the example, plain `readFirst` lines and the terms (including those of the profile's new `report.glossary`). Summary budget 120 words (terms not counted), example texts 45 words, page limit levels retuned and still not blocking. Bug fixes ask `B3` ([§5.1.1](#511-the-question-set-depends-on-the-kind-of-change)): why the existing tests did not catch the bug and whether the added test checks the cause (published as `test-gap` only for `symptom-only` or `not-closed`). A feature (or an unsure kind) linked to a design asks `D1` ([§5.1.2](#512-is-the-pull-request-linked-to-a-design)): does it match the design (published as `design-mismatch` only for `deviates`); absent when no design is linked, found by the new profile key `design.paths`. The published review leads with **The problem**, **Before and after**, **What the change does** and **Terms**. Rehearsal scenarios `bug-fix-test-symptom-only`, `bug-fix-no-test`, `feature-design-matches`, `feature-design-deviates`; the bug scenarios now change a test file. pr-review 1.6.0, issue-fix 0.40.2, pr-maintain 0.14.1 carry the kit change.
 - **0.15.1:** The profile parser reads `comments.floor` (the PR review's posting floor) and accepts it unread; behavior unchanged.
 - **0.15.0:** `stageLabels.consume`: after its review is posted and recorded the run removes the `gl:intake-review` label that triggered it, one guarded `transition-stage-label` (`from` the label, `to` empty) bound to the head; it sets no next stage, so a clean review no longer sets `gl:code-review` (set `stageLabels.transition` for the old moves; the two are exclusive). The loop hook is the kit's shared `reviewLoopCandidates`; behavior is unchanged.
 - **0.14.0:** A hard visible budget for `review.html` (about 600 words outside folds, [§6.12](design-pr-review-graph.md#612-the-concise-report)): the summary and the example are in plain words with no code identifier (validated; the quoted evidence is folded), the page is rendered at the lightest of four limit levels that fits, the questions table and every card's detail are folded, open items above the fold are at most six, and the cards' cited code is bounded for the whole page.

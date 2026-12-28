@@ -29,7 +29,7 @@ import { describeReasons, type ModeReason } from "./kit/mode.js";
 import { exceeds, LIMITS, originOf, type Metric } from "./kit/metrics/crap.js";
 import type { MetricsRecord } from "./kit/metrics/record.js";
 import { searchWhere, type MeasuredSearch } from "./kit/searches.js";
-import type { Example, ReadFirst } from "./kit/concise.js";
+import type { Example, ReadFirst, Term } from "./kit/concise.js";
 import type { StackInfo } from "./kit/stack.js";
 import { findingHtml, type Finding } from "./summary.js";
 import { LIMITS as PAGE_LIMITS, overBudgetNote, VISIBLE_WORDS_BUDGET, visibleWords } from "./budget.js";
@@ -45,7 +45,7 @@ export interface ReportDoc {
   mode: "standard" | "large";
   modeReasons?: ModeReason[];
   areas?: Array<{ id: string; name: string; kind: "read" | "generated"; paths: string[]; bytes?: number; additions?: number; deletions?: number; items?: number; removed?: number }>;
-  summary: { purpose: { text: string; source: "stated" | "inferred"; quote: string } | null; overview: string | null; /** The one before/after example (0.13); absent in an older report. */ example?: Example };
+  summary: { purpose: { text: string; source: "stated" | "inferred"; quote: string } | null; overview: string | null; /** The one before/after example (0.13); absent in an older report. */ example?: Example; /** The terms the first page explains for a newcomer (0.16.0); absent in an older report. */ terms?: Term[] };
   /** The three files to read first, one line each (0.13); absent in an older report. */
   readFirst?: ReadFirst[];
   /** The open pull request this one is stacked on (0.13), when the head carries its commits. */

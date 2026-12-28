@@ -17,6 +17,7 @@ const REUSE_TYPE = "existing-reuse-common";
 import { lineText, parsePatch } from "./kit/patch.js";
 import type { PullFile } from "./kit/snapshot.js";
 import type { EvidenceRecord } from "@graphloom/sdk";
+import { FIXED_ID_TYPES } from "./questions.js";
 
 /**
  * The status an item carries in the ledger: open until a later head fixes it or a verifier withdraws it; `moved` and `superseded`
@@ -178,7 +179,7 @@ export function questionKeys(questions: readonly KeyQuestion[], symbols: readonl
     const base =
       q.type === "necessity"
         ? "necessity|N1"
-        : q.type === "bug-real" || q.type === "design-decision"
+        : FIXED_ID_TYPES.includes(q.type)
           ? `${q.type}|${q.id}`
           : sym !== undefined
           ? `${q.type}|sym|${sym.path}|${sym.qualified}`
@@ -202,7 +203,7 @@ export function continueIds<T extends { id: string; type: string }>(questions: r
   const out = new Map<string, string>();
   let next = registry.nextQ;
   for (const q of questions) {
-    if (q.type === "necessity" || q.type === "bug-real" || q.type === "design-decision") {
+    if (q.type === "necessity" || FIXED_ID_TYPES.includes(q.type)) {
       out.set(q.id, q.id);
       continue;
     }

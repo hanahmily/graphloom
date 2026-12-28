@@ -100,6 +100,7 @@ function salvage(output: unknown): ReporterOutput | undefined {
     overview: string(output.overview),
     example: example(output.example),
     readFirst: list(output.readFirst).flatMap((r) => (isObject(r) && typeof r.path === "string" ? [{ path: r.path, why: string(r.why) }] : [])),
+    terms: list(output.terms).flatMap((t) => (isObject(t) && typeof t.term === "string" ? [{ term: t.term, meaning: string(t.meaning) }] : [])),
     sections: output.sections.flatMap((s) => (isObject(s) && typeof s.id === "string" && Array.isArray(s.items) ? [{ id: s.id, none: s.none === true, items: s.items.flatMap(item) }] : [])),
     notes: strings(output.notes),
   };

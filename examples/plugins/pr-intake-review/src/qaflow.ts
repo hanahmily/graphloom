@@ -28,6 +28,7 @@ import { groundworkState, type Groundwork, type GroundworkState } from "./kit/gr
 import { effectivePacks } from "./kit/packs.js";
 import type { Profile } from "./kit/profile.js";
 import { prKindOf, type PrKindReading } from "./kit/prkind.js";
+import { designLink, type DesignLink } from "./designlink.js";
 import { briefingQa, qaJson, renderNecessity, renderQa, type QaInput } from "./qa.js";
 import { finalQuestions, highLevelChanges, itemOfSymbol, pinnedTexts, requiredQuestions, type PinnedText, type PurposeRecord, type Question } from "./questions.js";
 import { reportView, type ReportView } from "./kit/reportview.js";
@@ -57,6 +58,10 @@ export interface QaContext {
   unchecked?: boolean;
   /** Which question set this pull request gets, from its labels and the profile's `kind` lists (prkind.ts). */
   kind: PrKindReading;
+  /** The design documents the pull request is linked to (designlink.ts); absent when it is linked to none, and then D1 is not asked. */
+  design?: DesignLink;
+  /** The profile's `report.glossary`: the maintainer's definitions of the project's own words, which the answerers explain terms with. */
+  glossary: Readonly<Record<string, string>>;
 }
 
 export type QaContextState =
@@ -100,7 +105,9 @@ export function qaContext(evidence: readonly EvidenceRecord[], profile: Profile,
       : reads.state === "run"
         ? { state: "full", reason: "the ledger moved after Fetch read it, and the earlier Q&A of its new latest commit was not read" }
       : reads;
-  return { state: "ready", ctx: { kind: prKindOf(a.analysis.snapshot.pull.labels, profile.kind), analysis: a.analysis, mode, pr, base, view, groundwork, pinned: pinnedTexts(a.analysis.snapshot.pull, a.analysis.snapshot.commits), packs: effectivePacks(profile), refs: g.refs, prior: registry, incremental, designDocs: profile.questions.designDocs, context: profile.context, ...(profile.checkers.answer ? {} : { unchecked: true }), ...(principles !== undefined ? { principles } : {}) } };
+  const pinned = pinnedTexts(a.analysis.snapshot.pull, a.analysis.snapshot.commits);
+  const design = designLink({ paths: profile.design.paths, files: a.analysis.snapshot.files, pinned, repo: { owner: pr.owner, repo: pr.repo } });
+  return { state: "ready", ctx: { kind: prKindOf(a.analysis.snapshot.pull.labels, profile.kind), glossary: profile.glossary, ...(design !== undefined ? { design } : {}), analysis: a.analysis, mode, pr, base, view, groundwork, pinned, packs: effectivePacks(profile), refs: g.refs, prior: registry, incremental, designDocs: profile.questions.designDocs, context: profile.context, ...(profile.checkers.answer ? {} : { unchecked: true }), ...(principles !== undefined ? { principles } : {}) } };
 }
 
 export interface QuestionSet {
@@ -119,7 +126,7 @@ export interface QuestionSet {
  */
 export function questionSet(ctx: QaContext, skipped = false): QuestionSet {
   if (skipped) return { questions: [{ ...necessityQuestion(), stable: "necessity|N1" }], purposes: [], skipped: true, carried: [] };
-  const required = requiredQuestions({ view: ctx.view, groundwork: ctx.groundwork, kind: ctx.kind.kind });
+  const required = requiredQuestions({ view: ctx.view, groundwork: ctx.groundwork, kind: ctx.kind.kind, design: ctx.design });
   const purposes: PurposeRecord[] = highLevelChanges(ctx.view).map((i) => ({ item: i.id, status: "asked" }));
   const { questions, carried } = withCarried(ctx, continued(ctx, [necessityQuestion(), ...finalQuestions(required)]));
   return { questions, purposes, skipped: false, carried };
@@ -186,7 +193,7 @@ function continued(ctx: QaContext, questions: Question[]): Question[] {
   return questions.map((q) => ({ ...q, id: ids.get(q.id) ?? q.id, stable: keys.get(q.id) ?? "" }));
 }
 
-export const answerContext = (ctx: QaContext, questions: readonly Question[]): AnswerContext => ({ ...(ctx.unchecked ? { unchecked: true } : {}), questions, groundwork: ctx.groundwork, view: ctx.view, packs: ctx.packs, pinned: ctx.pinned, files: ctx.analysis.snapshot.files });
+export const answerContext = (ctx: QaContext, questions: readonly Question[]): AnswerContext => ({ ...(ctx.unchecked ? { unchecked: true } : {}), questions, groundwork: ctx.groundwork, view: ctx.view, packs: ctx.packs, pinned: ctx.pinned, files: ctx.analysis.snapshot.files, ...(ctx.design !== undefined ? { design: ctx.design } : {}) });
 
 /** N1's own answer context: the principles that apply to the change must each be judged once. */
 export const necessityContext = (ctx: QaContext): AnswerContext => ({ ...answerContext(ctx, [necessityQuestion()]), principles: ctx.principles?.applicable ?? [] });

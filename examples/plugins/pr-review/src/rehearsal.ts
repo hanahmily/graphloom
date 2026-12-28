@@ -25,7 +25,7 @@ import { goFunctionCoverage, parseCoverageReport } from "./kit/metrics/coverage.
 import type { FileIndex, MetricsRecord } from "./kit/metrics/record.js";
 import { largeContext } from "./kit/large.js";
 import type { Bullet, Briefing, Change, Feature } from "./kit/briefing.js";
-import { emptyCite, emptyExample, type Example, type ReadFirst } from "./kit/concise.js";
+import { emptyCite, emptyExample, type Example, type ReadFirst, type Term } from "./kit/concise.js";
 import { treeQuotePlan } from "./kit/treequotes.js";
 import { isTestFile } from "./kit/scope.js";
 import { partitionAreas, type Partition } from "./kit/areas.js";
@@ -434,7 +434,7 @@ function candidateEntry(c: ReturnType<typeof detectStateCandidates>[number]): St
 }
 
 /** The reporter's output without its briefing: the purpose, the overview, the sections and the notes. */
-type Core = Omit<ReporterOutput, keyof Briefing | "example" | "readFirst">;
+type Core = Omit<ReporterOutput, keyof Briefing | "example" | "readFirst" | "terms">;
 
 /** A valid report for these files and facts: one item per file with facts, a narrative item for the others, a lifecycle entry for each piece of state the scan finds. */
 function goodReport(files: readonly PullFile[], facts: readonly Fact[], sectionIds: readonly string[], notes: string[], pull: { title: string }): Core {
@@ -527,17 +527,17 @@ function retentionFeatures(files: readonly PullFile[]): Feature[] {
 }
 
 /** The concise report a reporter would give (design §6.12): the first two added lines of a file as the example (quoted from its patch), and the three largest files to read first. */
-function conciseFor(files: readonly PullFile[], large: boolean): { example: Example; readFirst: ReadFirst[] } {
-  const readFirst = [...files].sort((a, b) => b.additions + b.deletions - (a.additions + a.deletions)).slice(0, 3).map((f) => ({ path: f.path, why: `changes ${f.additions + f.deletions} lines` }));
-  if (large) return { example: emptyExample(), readFirst };
+function conciseFor(files: readonly PullFile[], large: boolean): { example: Example; readFirst: ReadFirst[]; terms: Term[] } {
+  const readFirst = [...files].sort((a, b) => b.additions + b.deletions - (a.additions + a.deletions)).slice(0, 3).map((f) => ({ path: f.path, why: `holds ${f.additions + f.deletions} of the changed lines` }));
+  if (large) return { example: emptyExample(), readFirst, terms: [] };
   for (const f of files) {
     const added = f.parsed.lines.filter((l) => l.kind === "add");
     const a = added[0];
     const b = added.find((l) => a !== undefined && l.line === a.line + 1);
     if (a === undefined || b === undefined || a.text.trim() === "" || b.text.trim() === "" || a.text.length > 120 || b.text.length > 120) continue;
-    return { example: { kind: "feature", label: "The first added lines", request: "A user opens the file after the change", beforeResult: "", result: "The file now holds the two added lines", input: a.text.trim(), before: "", after: b.text.trim(), cite: { path: f.path, side: "head", start: a.line, end: b.line, symbol: "" }, beforeCite: emptyCite() }, readFirst };
+    return { example: { kind: "feature", label: "The first added lines", request: "A user opens the file after the change and reads lines 1 and 2", beforeResult: "", result: "The file now holds the two added lines", input: a.text.trim(), before: "", after: b.text.trim(), cite: { path: f.path, side: "head", start: a.line, end: b.line, symbol: "" }, beforeCite: emptyCite() }, readFirst, terms: [] };
   }
-  return { example: emptyExample(), readFirst };
+  return { example: emptyExample(), readFirst, terms: [] };
 }
 
 /** The briefing a reporter would give for a report's items: what is new and what to check from the items, the features, and a label for each area. */
@@ -1004,8 +1004,8 @@ function streamReport(files: readonly PullFile[], sectionIds: readonly string[])
   const entry = changes.parsed.lines.find((l) => l.kind === "add")!.line;
   const changelog = item("Adds a changelog entry for the fix.", [{ path: "CHANGES.md", side: "head", start: entry, end: entry, symbol: "" }]);
   return {
-    purpose: { text: "A write batch whose events all fail was acknowledged as a success, which hid the failure from the sender; the callback now replies with the first error in that case.", source: "stated", quote: "replies with the first error when nothing was stored" },
-    overview: "Rev counts the events it stores and remembers the first failure among its three failure paths. After the batch is flushed, a batch that stored nothing and failed at least once is answered with an internal error carrying that error and the original message identifier. A batch that stored anything keeps the success reply.",
+    purpose: { text: "A write batch whose events all fail was acknowledged as a success. That hid the failure from the sender. The callback now replies with the first error in that case.", source: "stated", quote: "replies with the first error when nothing was stored" },
+    overview: "Rev counts the events it stores and remembers the first failure among its three failure paths. After the batch is flushed, a batch that stored nothing and failed at least once gets an internal error. The error carries the first failure and the original message identifier. A batch that stored anything keeps the success reply.",
     sections: sectionIds.map((id) => {
       const items = id === "features" ? [change] : id === "other" ? [changelog] : [];
       return { id, none: items.length === 0, items };

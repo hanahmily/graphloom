@@ -91,7 +91,9 @@ describe("review.html answers to its visible budget (design §6.12)", () => {
     const { pages } = renderBloated();
     expect(visibleWords(pages.review)).toBeLessThanOrEqual(VISIBLE_WORDS_BUDGET);
     // Nothing is dropped: what the page clips above the fold is in the appendix (the output up to its own cap of 1,500 characters).
-    expect(visibleText(pages.review)).not.toContain(words(100, "observed"));
+    // Each text is clipped on its own (the findings of B1, B3 and D1 sit side by side, so the text with tags removed runs them together).
+    for (const segment of pages.review.replace(/<details[\s\S]*?<\/details>/g, "").split(/<[^>]+>/)) expect(segment).not.toContain(words(100, "observed"));
+    expect(visibleWords(pages.review)).toBeLessThanOrEqual(VISIBLE_WORDS_BUDGET);
     expect(pages.appendix).toContain(words(100, "observed"));
   });
 

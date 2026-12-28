@@ -9,12 +9,12 @@
  */
 import { prose } from "./prose.js";
 import type { HtmlInput, ReportDoc } from "./html.js";
-import type { Example, ReadFirst } from "./kit/concise.js";
+import type { Example, ReadFirst, Term } from "./kit/concise.js";
 import { clip, esc } from "./kit/escape.js";
 import { clipSentences, clipWords, LIMITS, type Limits } from "./budget.js";
 import { effectiveConclusion, NECESSITY_ID } from "./necessity.js";
 import { OPEN_ITEMS_LABEL, ROUND1_LABEL, type Round1Issue, type Round1Kind } from "./round1.js";
-import { BUG_TYPE, DECISION_TYPE } from "./questions.js";
+import { BUG_TYPE, DECISION_TYPE, DESIGN_TYPE, TEST_GAP_TYPE } from "./questions.js";
 
 type Tone = "ok" | "warn" | "bad" | "grey";
 
@@ -102,6 +102,32 @@ export function verdicts(i: HtmlInput): Verdict[] {
           : { label: "By design?", value: "unclear", tone: "warn", why: "" },
     );
   }
+  const gap = questionOf(i, TEST_GAP_TYPE);
+  if (gap !== undefined) {
+    const f = findingOf(gap);
+    const o = f?.outcome;
+    out.push(
+      o === "gap-closed"
+        ? { label: "Test gap closed?", value: "yes", tone: "ok", why: f?.statement ?? "" }
+        : o === "symptom-only"
+          ? { label: "Test gap closed?", value: "only the symptom", tone: "bad", why: f?.observed ?? "" }
+          : o === "not-closed"
+            ? { label: "Test gap closed?", value: "no test", tone: "bad", why: f?.statement ?? "" }
+            : { label: "Test gap closed?", value: "unclear", tone: "warn", why: "" },
+    );
+  }
+  const design = questionOf(i, DESIGN_TYPE);
+  if (design !== undefined) {
+    const f = findingOf(design);
+    const o = f?.outcome;
+    out.push(
+      o === "matches"
+        ? { label: "Matches its design?", value: "yes", tone: "ok", why: f?.statement ?? "" }
+        : o === "deviates"
+          ? { label: "Matches its design?", value: "no", tone: "bad", why: f?.observed ?? "" }
+          : { label: "Matches its design?", value: o === "design-not-found" ? "design not found" : "unclear", tone: "warn", why: f?.statement ?? "" },
+    );
+  }
   return out;
 }
 
@@ -145,6 +171,16 @@ function readFirstHtml(list: readonly ReadFirst[] | undefined, lim: Limits): str
   return `<div class="rf"><strong>Read these first.</strong><ol>${list.map((x) => `<li><code>${esc(x.path)}</code> ${lim.readFirst === 0 ? "" : `<span class="muted">${esc(clipWords(x.why, lim.readFirst))}</span>`}</li>`).join("")}</ol></div>`;
 }
 
+/** The terms the summary text uses, each in one plain sentence, so a reader who has never seen the project can follow; folded whole when the level of the page leaves no room. */
+function termsHtml(terms: readonly Term[] | undefined, lim: Limits): string {
+  if (terms === undefined || terms.length === 0) return "";
+  const list = (items: readonly Term[]): string => `<ul class="terms">${items.map((t) => `<li><strong>${esc(t.term)}</strong>: ${esc(clipWords(t.meaning, Math.max(lim.terms, 12)))}</li>`).join("")}</ul>`;
+  if (lim.termCount === 0) return `<details class="also"><summary>Terms used (${terms.length})</summary>${list(terms)}</details>`;
+  const shown = terms.slice(0, lim.termCount);
+  const rest = terms.slice(lim.termCount);
+  return `<div class="trm"><strong>Terms used.</strong>${list(shown)}${rest.length === 0 ? "" : `<details class="also"><summary>${rest.length} more term${rest.length === 1 ? "" : "s"}</summary>${list(rest)}</details>`}</div>`;
+}
+
 /** The summary box: the kind, what the change does and why in a few sentences, the verdicts, the open-item count and the size. */
 export function summarySection(i: HtmlInput, open: readonly Round1Issue[] | undefined, files: number, added: number, deleted: number, checks: { passed: number; failed: number; pending: number; total: number }, lim: Limits = LIMITS[0]!): string {
   const r = i.report;
@@ -164,10 +200,12 @@ export function summarySection(i: HtmlInput, open: readonly Round1Issue[] | unde
   return [
     `<section class="vis sum" id="summary"><h2>Summary</h2>`,
     `<div class="tiles">${kindTile}${verdicts(i).map(tile).join("")}${openTile}${size}</div>`,
-    overview === null ? "" : `<p class="what"><strong>What it does.</strong> ${prose(clipSentences(overview, lim.overview))}</p>`,
-    purpose === null ? "" : `<p class="why"><strong>Why.</strong> ${prose(clipWords(purpose.text, lim.purpose))}${purpose.source === "stated" ? ` <span class="muted">(stated by the author)</span>` : ` <span class="muted">(inferred from the change)</span>`}</p>`,
-    stackHtml(r, lim),
+    // For a reader who has never seen the project: the problem first, one worked example of it, then what the change does and the words it uses.
+    purpose === null ? "" : `<p class="why"><strong>The problem.</strong> ${prose(clipWords(purpose.text, lim.purpose))}${purpose.source === "stated" ? ` <span class="muted">(stated by the author)</span>` : ` <span class="muted">(inferred from the change)</span>`}</p>`,
     exampleHtml(r.summary.example, lim),
+    overview === null ? "" : `<p class="what"><strong>What the change does.</strong> ${prose(clipSentences(overview, lim.overview))}</p>`,
+    termsHtml(r.summary.terms, lim),
+    stackHtml(r, lim),
     readFirstHtml(r.readFirst, lim),
     `</section>`,
   ].join("");
@@ -192,6 +230,10 @@ export function questionName(r: ReportDoc, q: Pick<QaQuestion, "id" | "type" | "
       return "Is the bug real?";
     case DECISION_TYPE:
       return "Is the behavior a design decision or compromise?";
+    case TEST_GAP_TYPE:
+      return "Why did the existing tests not catch the bug?";
+    case DESIGN_TYPE:
+      return "Does the change match its design?";
     case "purpose":
       return `Why: ${itemTitle(r, q.item)}`;
     case "existing-feature":
@@ -218,6 +260,26 @@ export function findingHtml(f: Finding, type: string, cap?: number): string {
       `</div>`,
     ].join("");
   }
+  if (type === TEST_GAP_TYPE) {
+    const tone: Tone = f.outcome === "gap-closed" ? "ok" : f.outcome === "symptom-only" || f.outcome === "not-closed" ? "bad" : "warn";
+    const words = f.outcome === "gap-closed" ? "the test this pull request adds closes the gap" : f.outcome === "symptom-only" ? "the test this pull request adds only checks the symptom" : f.outcome === "not-closed" ? "no existing test covers this and the pull request adds none" : "unclear";
+    return [
+      `<div class="evid"><p>${badge(tone, "Tests")} <strong>${esc(words)}</strong></p>`,
+      f.statement !== "" ? `<p class="k">Why the existing tests missed it</p><div class="quote">${esc(capped(f.statement, 900))}</div>` : "",
+      f.observed !== "" ? `<p class="k">What this pull request's test checks</p><div class="quote">${esc(capped(f.observed, 900))}</div>` : "",
+      `</div>`,
+    ].join("");
+  }
+  if (type === DESIGN_TYPE) {
+    const tone: Tone = f.outcome === "matches" ? "ok" : f.outcome === "deviates" ? "bad" : "warn";
+    const words = f.outcome === "matches" ? "matches its design" : f.outcome === "deviates" ? "deviates from its design in a way the author should settle" : f.outcome === "design-not-found" ? "the linked design was not found" : "unclear";
+    return [
+      `<div class="evid"><p>${badge(tone, "Design")} <strong>${esc(words)}</strong></p>`,
+      f.observed !== "" ? `<p class="k">What does not match</p><div class="quote">${esc(capped(f.observed, 900))}</div>` : "",
+      f.statement !== "" ? `<p class="k">The comparison</p><div class="quote">${esc(capped(f.statement, 900))}</div>` : "",
+      `</div>`,
+    ].join("");
+  }
   const tone: Tone = f.outcome === "design-decision" || f.outcome === "compromise" ? "bad" : f.outcome === "not-a-decision" ? "ok" : "warn";
   const words = f.outcome === "design-decision" ? "a documented design decision" : f.outcome === "compromise" ? "a documented compromise" : f.outcome === "not-a-decision" ? "not a design decision: nothing in the base says it is intended" : "unclear";
   return `<div class="evid"><p>${badge(tone, "Finding")} <strong>${esc(words)}</strong></p>${f.statement !== "" ? `<div class="quote">${esc(capped(f.statement, 900))}</div>` : ""}</div>`;
@@ -233,11 +295,11 @@ const foldedUnless = (room: boolean, name: string, html: string): string => (htm
 
 // ---- the bug check ----
 
-/** For a fix: the reproduction on the base and the design-decision finding, as evidence, when they did not leave an open item (an open item shows its own). */
+/** For a fix: the reproduction on the base, the design-decision and test-gap findings, and for a feature linked to a design its comparison, as evidence, when they did not leave an open item (an open item shows its own). */
 export function bugCheckSection(i: HtmlInput, l: SummaryLinks, open: readonly Round1Issue[] | undefined, lim: Limits = LIMITS[0]!): string {
   const shown = new Set((open ?? []).map((x) => x.id));
   // An open item already carries its evidence, so only the questions that left none are shown here.
-  const parts = [questionOf(i, BUG_TYPE), questionOf(i, DECISION_TYPE)].filter((q): q is QaQuestion => q !== undefined && !shown.has(q.id));
+  const parts = [questionOf(i, BUG_TYPE), questionOf(i, DECISION_TYPE), questionOf(i, TEST_GAP_TYPE), questionOf(i, DESIGN_TYPE)].filter((q): q is QaQuestion => q !== undefined && !shown.has(q.id));
   if (parts.length === 0) return "";
   const r = i.report;
   const body = parts.map((q) => {
@@ -251,7 +313,8 @@ export function bugCheckSection(i: HtmlInput, l: SummaryLinks, open: readonly Ro
       `<p class="muted"><a href="${esc(l.appendix)}#q-${esc(q.id)}">Full answer</a></p></div>`,
     ].join("");
   });
-  return `<section class="vis" id="bug-check"><h2>Bug check</h2>${body.join("")}</section>`;
+  const bug = parts.some((q) => q.type !== DESIGN_TYPE);
+  return `<section class="vis" id="bug-check"><h2>${bug ? "Bug check" : "Design check"}</h2>${body.join("")}</section>`;
 }
 
 // ---- open items ----
@@ -263,6 +326,8 @@ const KIND_TITLE: Record<Round1Kind, string> = {
   existing: "The codebase may already do this",
   "not-reproduced": "The bug is not shown to fail on the base",
   "by-design": "The behavior may be intended",
+  "test-gap": "The tests would still miss this bug",
+  "design-mismatch": "The change does not match its design",
 };
 
 /** What each kind asks of the author, one sentence. */
@@ -273,6 +338,8 @@ const KIND_ASK: Record<Round1Kind, string> = {
   existing: "Say why the existing code or library does not already cover this, or reuse it.",
   "not-reproduced": "Show a failing test on the base, or say why the bug cannot be reproduced.",
   "by-design": "The behavior fixed here appears intended: say why it should change anyway.",
+  "test-gap": "Add a test that fails without the fix because it exercises the cause (not only the visible symptom), or say why the existing tests are enough.",
+  "design-mismatch": "Update the change to match the design, or say why it deviates (and update the design if the design should change).",
 };
 
 /** The open items for the author, each with its question, its answer and its evidence; or the sentence that there is none. */
@@ -333,6 +400,7 @@ export function qaTableSection(i: HtmlInput, l: SummaryLinks): string {
 
 export const SUMMARY_CSS = `
 .stack{margin:6px 0}.exm{margin:8px 0}.exg{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}.exc{flex:1 1 220px;min-width:0}.exc small{color:var(--muted)}.exc pre{margin:2px 0;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f8fa;border:1px solid var(--line);border-radius:4px;padding:4px 6px}
+.trm{margin:8px 0}.trm ul.terms,details.also ul.terms{margin:2px 0 0 18px;padding:0}.trm li{margin:2px 0}
 .rf{margin:8px 0}.rf ol{margin:2px 0 0 18px;padding:0}.rf li{margin:2px 0}
 section.sum .what,section.sum .why{margin:8px 0 0;font-size:15px;line-height:1.5;max-width:70em}
 .tile.vt{min-width:96px;padding:6px 12px}.tile.vt small{font-size:11px;text-transform:none;letter-spacing:0;opacity:.85}.tile.vt strong{font-size:16px;text-transform:none}.tile.vt .sz{font-size:12px}
@@ -362,8 +430,15 @@ export function reviewSummaryLines(i: HtmlInput, checks: { passed: number; total
   const flat = (t: string): string => t.replace(/\s+/g, " ").trim();
   const head = [...(kind !== undefined ? [`**Kind:** ${KIND_NAMES[kind] ?? kind}`] : []), ...verdicts(i).map((v) => `**${v.label.replace(/\?$/, "")}:** ${v.value}`)];
   const out = [head.join(" · ")];
-  if (r.summary.overview !== null) out.push(`**What it does:** ${sentences(flat(r.summary.overview), 2)}`);
-  if (r.summary.purpose !== null) out.push(`**Why:** ${clip(flat(r.summary.purpose.text), 300)}${r.summary.purpose.source === "inferred" ? " (inferred from the change)" : ""}`);
+  // For a reader who has never seen the project: the problem, one worked example of it, what the change does, and the words it uses.
+  if (r.summary.purpose !== null) out.push(`**The problem:** ${clip(flat(r.summary.purpose.text), 320)}${r.summary.purpose.source === "inferred" ? " (inferred from the change)" : ""}`);
+  const ex = r.summary.example;
+  if (ex !== undefined && ex.kind !== "none" && ex.request !== "" && ex.result !== "") {
+    const part = (name: string, text: string): string => `${name}: ${clip(flat(text), 280).replace(/[.!?]$/, "")}.`;
+    out.push(`**${ex.kind === "fix" ? "Before and after" : "Example"}${ex.label !== "" ? ` (${clip(flat(ex.label), 80)})` : ""}:** ${[part("You do", ex.request), ...(ex.beforeResult !== "" ? [part("Before", ex.beforeResult)] : []), part(ex.kind === "fix" ? "Now" : "You get", ex.result)].join(" ")}`);
+  }
+  if (r.summary.overview !== null) out.push(`**What the change does:** ${sentences(flat(r.summary.overview), 3)}`);
+  if ((r.summary.terms ?? []).length > 0) out.push(`**Terms:** ${(r.summary.terms ?? []).map((t) => `${t.term}: ${clip(flat(t.meaning), 200)}`).join("; ")}`);
   out.push(`**Size:** ${r.files.length} file${r.files.length === 1 ? "" : "s"}, +${added} −${deleted}; GitHub checks ${checks.total === 0 ? "none" : `${checks.passed}/${checks.total} passed`}.`);
   // What the report answered that asks nothing of the author, and what was not verified here (design §round-1 gate): the review lists only what needs the author.
   const asked = (i.qa?.questions ?? []).filter((q) => q.type !== "necessity" && q.answer !== undefined);

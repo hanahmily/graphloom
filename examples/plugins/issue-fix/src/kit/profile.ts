@@ -7,6 +7,7 @@
  * controller passes it opaquely; only this module reads it. Unknown fields
  * are refused, as issue-fix's parser refuses them.
  */
+import { MAX_TERM_CHARS, MAX_TERM_WORDS, MIN_TERM_WORDS, plainProblem, wordCount } from "./concise.js";
 import { parsePrKind, type PrKindConfig } from "./prkind.js";
 import { confinementProblem, GRAPH_BUDGET_KEYS, isToolchainDeclaration, MAX_GRAPH_TOOLCHAINS, MAX_JOB_TIMEOUT_MS, SUPERVISOR_HARNESSES, TOOLCHAIN_NAME, type EnvironmentCommand, type GraphBudgetDefaults, type SupervisorPreference } from "@graphloom/sdk";
 import { ASPECTS, isAspect, type Aspect, type RuleEntry } from "./aspects.js";
@@ -216,7 +217,7 @@ export interface ProfileData {
   baseBranch?: string;
   issues?: { owner: string; repo: string };
   environment: { checks: EnvironmentCommand[] };
-  report?: { sections: SectionConfig[] };
+  report?: { sections?: SectionConfig[]; glossary?: Record<string, string> };
   symbols?: { packs: SymbolPack[] };
   questions?: { excludeRoots?: string[]; similarity?: number; maxCandidates?: number; designDocs?: string[]; principles?: { path: string; ref?: string }; incremental?: boolean };
   metrics?: Partial<MetricsConfig>;
@@ -275,6 +276,10 @@ export interface Profile {
   stageLabels: StageLabelsConfig;
   /** The intake review's kind labels (prkind.ts): which question set a pull request gets. */
   kind: PrKindConfig;
+  /** `report.glossary` (term to meaning): the maintainer's definitions of the project's own words, for a reader who has never seen the project. */
+  glossary: Record<string, string>;
+  /** `design.paths`: repository-relative globs of the design documents; a feature pull request linked to one is asked whether it matches the design. */
+  design: { paths: string[] };
   /**
    * The shared review profile as the profile states it (projectreview.ts). Its documents are also in `context` and, for the
    * intake review, `questions.designDocs`; its principles are `questions.principles`; its rules are in `review.rules`.
@@ -528,11 +533,55 @@ function checkDetector(raw: unknown, where: string): void {
   need(d.label === undefined || isString(d.label), `${where}.label must be text`);
 }
 
+/** The default `design.paths`: where a project keeps the design documents a feature pull request is checked against. */
+export const DEFAULT_DESIGN_PATHS: readonly string[] = ["docs/design/**", "design/**", "docs/**/design-*.md", "docs/**/*-design.md"];
+const MAX_GLOSSARY_TERMS = 80;
+
+/**
+ * `report.glossary`: the maintainer's definitions of the project's own words (term to meaning, one plain sentence each). The reporter and
+ * the answerers use them to explain a term to a newcomer, and a term the first page uses is explained with its meaning.
+ */
+function checkGlossary(raw: unknown): Record<string, string> {
+  if (raw === undefined) return {};
+  need(isObject(raw), "report.glossary must be an object of term to meaning");
+  const g = raw as Record<string, unknown>;
+  const keys = Object.keys(g);
+  need(keys.length <= MAX_GLOSSARY_TERMS, `report.glossary has ${keys.length} terms, more than ${MAX_GLOSSARY_TERMS}`);
+  const out: Record<string, string> = {};
+  for (const term of keys) {
+    const where = `report.glossary[${JSON.stringify(term)}]`;
+    need(term.trim() === term && term.length >= 2 && term.length <= MAX_TERM_CHARS && !/[\n\u0000]/.test(term), `${where}: the term is 2 to ${MAX_TERM_CHARS} characters of one line, without leading or trailing space`);
+    const meaning = g[term];
+    need(isString(meaning), `${where} must be text`);
+    const words = wordCount(meaning as string);
+    need(words >= MIN_TERM_WORDS && words <= MAX_TERM_WORDS, `${where} is ${words} words: a meaning is one plain sentence of ${MIN_TERM_WORDS} to ${MAX_TERM_WORDS} words`);
+    const plain = plainProblem(where, meaning as string);
+    need(plain === undefined, plain ?? "");
+    out[term] = (meaning as string).replace(/\s+/g, " ").trim();
+  }
+  return out;
+}
+
+/** `design.paths`: repository-relative globs of the design documents (default {@link DEFAULT_DESIGN_PATHS}). */
+function checkDesign(raw: unknown): { paths: string[] } {
+  if (raw === undefined) return { paths: [...DEFAULT_DESIGN_PATHS] };
+  need(isObject(raw), "design must be an object");
+  const d = raw as Record<string, unknown>;
+  onlyKeys(d, "design", ["paths"]);
+  if (d.paths === undefined) return { paths: [...DEFAULT_DESIGN_PATHS] };
+  need(isStrings(d.paths), "design.paths must be a list of repository-relative globs");
+  const paths = d.paths as string[];
+  need(paths.every((g) => !g.startsWith("/") && !g.split("/").includes("..") && !/[\n\u0000]/.test(g)), 'design.paths globs are repository-relative, without ".." or empty entries');
+  need(paths.join("\n").length <= 2_000, "design.paths is too long: at most 2,000 characters in all");
+  return { paths: [...paths] };
+}
+
 function checkSections(raw: unknown): SectionConfig[] {
   if (raw === undefined) return [];
   need(isObject(raw), "report must be an object");
   const r = raw as Record<string, unknown>;
-  onlyKeys(r, "report", ["sections"]);
+  onlyKeys(r, "report", ["sections", "glossary"]);
+  if (r.sections === undefined) return [];
   need(Array.isArray(r.sections), "report.sections must be a list");
   const seen = new Set<string>();
   const out: SectionConfig[] = [];
@@ -907,7 +956,7 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
   for (const key of design ? [] : Object.keys(p)) {
     if (LATER_FIELDS[key] !== undefined) throw new ProfileError(`${key} is not supported in this version: it belongs to ${LATER_FIELDS[key]}`);
   }
-  const common = ["name", "description", "project", "baseBranch", "issues", "environment", "report", "symbols", "questions", "metrics", "context", "projectReview", "privateRepos", "harnesses", "supervisor", "budgets", "limits", "agent", "loop", "stageLabels", "kind"];
+  const common = ["name", "description", "project", "baseBranch", "issues", "environment", "report", "symbols", "questions", "metrics", "context", "projectReview", "privateRepos", "harnesses", "supervisor", "budgets", "limits", "agent", "loop", "stageLabels", "kind", "design"];
   const toolchainsKey = design ? ["toolchains"] : [];
   onlyKeys(p, "", design ? [...common, "comments", ...toolchainsKey, ...REVIEW_ONLY_KEYS] : [...common, "comments", "review"]);
   need(isString(p.name), "name is required");
@@ -922,6 +971,8 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
   }
   const environment = checkEnvironment(p.environment);
   const sections = checkSections(p.report);
+  const glossary = checkGlossary(isObject(p.report) ? (p.report as Record<string, unknown>).glossary : undefined);
+  const designConfig = checkDesign(p.design);
   const symbols = checkSymbols(p.symbols);
   let questions: Profile["questions"] = { excludeRoots: [], similarity: 0.5, maxCandidates: 5, designDocs: [], incremental: true };
   if (p.questions !== undefined) {
@@ -1019,6 +1070,8 @@ function parseFor(config: unknown, graph: ProfileGraph): Profile {
     ...(loopParsed !== undefined && !("problem" in loopParsed) ? { loop: loopParsed } : {}),
     stageLabels: stageLabels as StageLabelsConfig,
     kind: kindParsed as PrKindConfig,
+    glossary,
+    design: designConfig,
     projectReview: shared,
   };
 }

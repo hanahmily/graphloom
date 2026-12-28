@@ -26,10 +26,11 @@ import type { MetricsRecord } from "./kit/metrics/record.js";
 import { crapRounded } from "./kit/metrics/crap.js";
 import { capSearches, effectiveConclusion, NECESSITY_ID, NECESSITY_SCHEMA, NECESSITY_REVISION_SCHEMA_NAME, NECESSITY_SCHEMA_NAME, necessityAnswer, necessityProblems, statusOf, type Necessity, type PrincipleCheck } from "./necessity.js";
 import type { Principle } from "./kit/principles.js";
-import { BUG_TYPE, DECISION_TYPE, FEATURE_TYPE, isBugQuestion, quoteInPinned, type PinnedText, type Question } from "./questions.js";
+import { BUG_TYPE, DECISION_TYPE, DESIGN_TYPE, FEATURE_TYPE, TEST_GAP_TYPE, hasFinding, quoteInPinned, type PinnedText, type Question } from "./questions.js";
 import type { ReportView } from "./kit/reportview.js";
 import { MAX_RERUN_SEARCHES, readSearchReport, searchCommand, searchKey, searchProblems, searchWhere, SEARCH_SCHEMA, type MeasuredSearch, type Search } from "./kit/searches.js";
 import { packOf, type SymbolDef } from "./kit/symbols.js";
+import type { DesignLink } from "./designlink.js";
 
 export type { MeasuredSearch, Search } from "./kit/searches.js";
 
@@ -59,17 +60,21 @@ export const ANSWER_CHECK_REFERENCES = ["verdicts[].question", "verdicts[].princ
 /** B1's outcomes (a reproduction that failed or passed on the base, or one that could not be run) and B2's (the behavior is, or is not, a design decision or compromise); `none` for every other question. */
 export const REPRODUCTION_OUTCOMES = ["fails-on-base", "passes-on-base", "not-run"] as const;
 export const DECISION_OUTCOMES = ["not-a-decision", "design-decision", "compromise", "unclear"] as const;
-export const FINDING_OUTCOMES = ["none", ...REPRODUCTION_OUTCOMES, ...DECISION_OUTCOMES];
+/** B3's outcomes (0.16.0): the pull request's test closes the gap the existing tests left; only asserts the symptom; the gap stays (no covering test, none added); or the answer could not tell. */
+export const TEST_GAP_OUTCOMES = ["gap-closed", "symptom-only", "not-closed", "unclear"] as const;
+/** D1's outcomes: the pull request matches its design (deviations, if any, are reasonable); it deviates or leaves out something that needs the author; the linked design could not be found; unclear. */
+export const DESIGN_OUTCOMES = ["matches", "deviates", "design-not-found", "unclear"] as const;
+export const FINDING_OUTCOMES = ["none", ...new Set([...REPRODUCTION_OUTCOMES, ...DECISION_OUTCOMES, ...TEST_GAP_OUTCOMES, ...DESIGN_OUTCOMES])];
 export type FindingOutcome = (typeof FINDING_OUTCOMES)[number];
 export interface Finding {
   outcome: FindingOutcome;
-  /** B1: the reproducing test case, whole. */
+  /** B1: the reproducing test case, whole. B3, D1: unused (empty). */
   case: string;
   /** B1: the command that ran it on the base. */
   command: string;
-  /** B1: what the run printed; why it could not run, for `not-run`. */
+  /** B1: what the run printed; why it could not run, for `not-run`. B3: what the pull request's own test checks, or that it adds none. D1: the deviations and omissions that need the author, each with why. */
   observed: string;
-  /** B2: the quoted statement of the design decision or compromise; what was searched, for `not-a-decision`. */
+  /** B2: the quoted statement of the design decision or compromise; what was searched, for `not-a-decision`. B3: why the existing tests missed the bug. D1: the comparison with the design (`Implements:`, `Deviates:` and `Leaves out:` lines). */
   statement: string;
 }
 
@@ -280,9 +285,11 @@ export interface AnswerContext {
    * The pull request's changed files with their patches: a reuse claim's sites must be added head lines of the diff that name
    * the equivalent (design §5.4). A claim no file here shows is sent back.
    */
-  files?: ReadonlyArray<Pick<PullFile, "path"> & Partial<Pick<PullFile, "patch" | "parsed">>>;
+  files?: ReadonlyArray<Pick<PullFile, "path"> & Partial<Pick<PullFile, "patch" | "parsed" | "status" | "additions">>>;
   /** No answer checker runs (the profile names none): every answer stands as the answerer gave it, marked `unchecked`. */
   unchecked?: boolean;
+  /** The design documents the pull request is linked to (designlink.ts): what D1 compares against and must cite. */
+  design?: DesignLink;
 }
 
 /** Whether a double-quoted passage of the answer lies inside the pull request's own text (a stated purpose is answered by quoting it). */
@@ -394,11 +401,17 @@ function answerProblemsOf(a: Answer, q: Question, ctx: AnswerContext, dirs: read
     case DECISION_TYPE:
       out.push(...decisionProblems(a, at, baseSearches));
       break;
+    case TEST_GAP_TYPE:
+      out.push(...testGapProblems(a, at, ctx));
+      break;
+    case DESIGN_TYPE:
+      out.push(...designProblems(a, at, ctx));
+      break;
     default:
       if ((a.equivalents ?? []).length > 0) out.push(`${at}: only an existing-feature answer lists equivalents: leave equivalents empty`);
       break;
   }
-  if (!isBugQuestion(q.type) && a.finding !== undefined && a.finding.outcome !== "none") out.push(`${at}: only B1 and B2 carry a finding: set finding.outcome to "none"`);
+  if (!hasFinding(q.type) && a.finding !== undefined && a.finding.outcome !== "none") out.push(`${at}: only B1, B2, B3 and D1 carry a finding: set finding.outcome to "none"`);
   // The intake review asks no detail question (design-pr-review-split §3.1): no split, test outline or assertion is proposed.
   if (a.proposal.kind !== "none") out.push(`${at}: an intake review proposes no ${a.proposal.kind} (that answered a detail question, which pr-review judges now): set proposal.kind to "none"`);
   return out;
@@ -429,6 +442,62 @@ function decisionProblems(a: Answer, at: string, baseSearches: number): string[]
   if ((f.outcome === "design-decision" || f.outcome === "compromise") && (f.statement.trim() === "" || a.citations.length === 0)) out.push(`${at}: a design decision or compromise quotes the statement in finding.statement and cites where it is made`);
   if (f.outcome === "not-a-decision" && baseSearches < 1) out.push(`${at}: "not a design decision" lists the whole-repository searches that found no such statement (design documents, comments, history; no paths)`);
   if (f.outcome === "unclear" && a.status === "answered") out.push(`${at}: an unclear finding is partially answered or needs the author`);
+  return out;
+}
+
+/** Whether a path is a test file: the profile's language packs say so, else the common names (`_test.go`, `.test.ts`, a `test/` directory, `Test.java`). */
+export function isTestFilePath(path: string, packs: readonly FullPack[] = []): boolean {
+  if (isTestPath(packs, path)) return true;
+  return /(^|\/)(?:tests?|__tests__|testdata|e2e|integration)\//i.test(path) || /(?:_test|\.test|\.spec|_spec)\.[A-Za-z]+$/.test(path) || /(?:Test|Tests|IT)\.(?:java|kt|scala|cs)$/.test(path);
+}
+
+/**
+ * B3 (design §5.1.1): why the existing tests did not catch the bug, and whether the pull request's own test closes that gap. The
+ * answer looks at the repository's tests near the changed code (a search or a cited test), says in `statement` which test should have
+ * caught it and what it does not check, and in `observed` what the pull request's test asserts, or that it adds none. The claim about
+ * the pull request's tests is checked against its changed files: a test that is not among them (a test file with an added line) cannot
+ * close the gap. A changed test file does not make `not-closed` wrong: it may be unrelated, or deleted.
+ */
+function testGapProblems(a: Answer, at: string, ctx: AnswerContext): string[] {
+  const f = a.finding;
+  if (f === undefined || !(TEST_GAP_OUTCOMES as readonly string[]).includes(f.outcome)) return [`${at}: B3's finding.outcome is one of ${TEST_GAP_OUTCOMES.join(", ")}`];
+  const out: string[] = [];
+  if (f.statement.trim().length < 20) out.push(`${at}: finding.statement says why the existing tests did not catch the bug: which test or kind of test should have, what it does not check, or that no test covers this code`);
+  if (f.observed.trim() === "") out.push(`${at}: finding.observed says what the test this pull request adds checks (the cause, or only the symptom), or that the pull request adds none`);
+  if (a.searches.length === 0 && !a.citations.some((c) => isTestFilePath(c.path, ctx.packs))) out.push(`${at}: B3 looks at the repository's tests near the changed code: list the searches run over them, or cite the nearest existing test`);
+  if (ctx.files !== undefined) {
+    // A test file the pull request adds or edits with added lines can carry the regression test; a deleted one or one with only removed lines cannot.
+    // That a test file is changed does not say it tests this bug, so `not-closed` is never refused: the answerer judges, and the head citation below pins what it judged.
+    const added = ctx.files.filter((x) => x.status !== "removed" && (x.additions ?? 1) > 0 && isTestFilePath(x.path, ctx.packs)).map((x) => x.path);
+    if ((f.outcome === "gap-closed" || f.outcome === "symptom-only") && added.length === 0) out.push(`${at}: "${f.outcome}" is about a test the pull request adds, but it adds no line to a test file: the outcome is not-closed`);
+    if ((f.outcome === "gap-closed" || f.outcome === "symptom-only") && added.length > 0 && !a.citations.some((c) => c.tree === "head" && added.includes(c.path))) out.push(`${at}: cite the test the pull request adds (a head citation in ${added.slice(0, 3).join(", ")}) that you judged`);
+  }
+  if (f.outcome === "unclear" && a.status === "answered") out.push(`${at}: an unclear finding is partially answered or needs the author`);
+  return out;
+}
+
+const DESIGN_LABELS = ["Implements:", "Deviates:", "Leaves out:"] as const;
+
+/**
+ * D1 (design §5.1.2): the pull request compared with its linked design. `statement` has three lines, `Implements:`, `Deviates:` and
+ * `Leaves out:` (each may say none); the answer cites the design document and, for a deviation, the code. `deviates` is the one outcome
+ * that needs the author: a deviation or omission that is not shown reasonable, listed in `observed` with why.
+ */
+function designProblems(a: Answer, at: string, ctx: AnswerContext): string[] {
+  const f = a.finding;
+  if (f === undefined || !(DESIGN_OUTCOMES as readonly string[]).includes(f.outcome)) return [`${at}: D1's finding.outcome is one of ${DESIGN_OUTCOMES.join(", ")}`];
+  const out: string[] = [];
+  const docs = (ctx.design?.docs ?? []).map((d) => d.path);
+  if (f.outcome === "matches" || f.outcome === "deviates") {
+    for (const label of DESIGN_LABELS) if (!new RegExp(`^\\s*${label}`, "m").test(f.statement)) out.push(`${at}: finding.statement has a line starting "${label}" (say none when there is nothing)`);
+    if (docs.length > 0 && !a.citations.some((c) => docs.includes(c.path))) out.push(`${at}: cite the design document (${docs.join(", ")}) at the requirement you compare`);
+  }
+  if (f.outcome === "deviates") {
+    if (f.observed.trim() === "") out.push(`${at}: finding.observed lists each deviation or omission that needs the author: the requirement, what the pull request does instead, and why that is not reasonable`);
+    if (!a.citations.some((c) => c.tree === "head" && !docs.includes(c.path))) out.push(`${at}: a deviation cites the code of the pull request that deviates (a head citation outside the design documents)`);
+  }
+  if ((f.outcome === "design-not-found" || f.outcome === "unclear") && a.status === "answered") out.push(`${at}: "${f.outcome}" is partially answered or needs the author`);
+  if (f.outcome === "design-not-found" && f.statement.trim() === "") out.push(`${at}: finding.statement says which linked design could not be found or read, and where it looked`);
   return out;
 }
 
