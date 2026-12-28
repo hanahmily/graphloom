@@ -22,7 +22,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "61273869af182d1543333dbe44d5dc5b00601b19c06ce6c60b441c69274c1aa1",
+    "sourceTree": "f713ed9733d47f29e529f1fbf771e42c58129dd1517d574ea0e9718a30e9ed09",
     "packageLock": "1123e4e7d6011e4d012ec8a7d176b90952dd9efc98c832e27e3c856aad263108",
     "files": {
       "package.json": "e13c8928a383d601c8925495a25b2f6351dedacbf6f0d8645dce9486d5d4dc63",
@@ -68,7 +68,7 @@
       "src/compare.ts": "8e12a957fc0411dc59947d5b09e3615a555aa3dc94c0511301be82924d3687d4",
       "src/context.ts": "f36ef85b25d2cb55b4a2a532f5882cd1d2e2a0b013640eb2f8e7ff4638100569",
       "src/draft.ts": "63015a87232cf40dbd49d662d406b8049ac35acfd4e28377634dbb4e3096593c",
-      "src/graph.ts": "ca19daeac8941af898337afb11e7e5afb7d59ab06067fd6864c09dc3aabe9a90",
+      "src/graph.ts": "c9fae3f3a9affd72a1cf758b1ef52df26e9daf0080885d7c6acb4ae7a95f0da0",
       "src/html.ts": "7c0ab923e3d6dcacab180e51327ee805a134973c2a1e2504b9b6f8799555b448",
       "src/index.ts": "c62f01881bf66aa00d4671752e54138b42a503edda58617a4c2bf5a1392c661d",
       "src/kit/analysis.ts": "ba23f0e13b8be0497e4e63c18fbdcd46cf2bb84d07dc514862c634e9b27d01c0",
@@ -110,7 +110,7 @@
       "src/kit/leads.ts": "1cf2ab243c582643abd074b2843f5986ff2cce98e08560e236cbd4d43978ad9d",
       "src/kit/ledger.ts": "1285cdda7b2926724cf179d9652a9273a848754d9da669df6510c76c2dd51dcb",
       "src/kit/ledgerv2.ts": "dc88006df5351cb1598a965f6d6a61c990831d04e894f137d040a6f4c7c8c726",
-      "src/kit/loopfetch.ts": "4baa4d7aa369ed04316f8fcf7be93df0a66afe47bec0c5ccd0d989508af231c1",
+      "src/kit/loopfetch.ts": "7cc794f070f2711d8d08d59fdc4a93ae3a24cfb8a8141aa925cc5fc5b46cbf50",
       "src/kit/measurements.ts": "52c9ea42fdb327427706106efe8207764449f0e9e5f3bf9b8c5a0776a7355973",
       "src/kit/metrics/coverage.ts": "65286aff243c869cda09ceb4d803247f92807d4640970fcf5417ffe52ac4b5bf",
       "src/kit/metrics/crap.ts": "0b40d4785ab3b1da37a1fbc32029fb2f346930c7f23182fb1779c22df230e7eb",

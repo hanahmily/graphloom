@@ -113,3 +113,6 @@ export function supersededPass(evidence: readonly EvidenceRecord[], request: str
   const moved = supersededFetch(evidence, pull);
   return moved === undefined ? undefined : `superseded before anything was read: ${moved.reason}; nothing was reviewed or posted`;
 }
+
+/** Appended to each of Fetch's requirement statements: the one case in which none of it is read (`supersededFetch`). */
+export const SUPERSEDED_CLAUSE = " Alternative: when the head the request names is not in the repository and the pull request's ref, fetched read-only, stands at another commit (the author pushed since the request was written), nothing is read, checked out or reviewed and the requirement holds as superseded: the run ends successful with the outcome `superseded`, and the new head is a new subject.";

@@ -34,7 +34,7 @@ import {
   type ValidatorBinding,
 } from "@graphloom/sdk";
 import { attemptEvidence, noteAttempt, readAttempts } from "./kit/attempt.js";
-import { loopFetch, SUPERSEDED_OUTCOME, supersededFetch } from "./kit/loopfetch.js";
+import { loopFetch, SUPERSEDED_CLAUSE, SUPERSEDED_OUTCOME, supersededFetch } from "./kit/loopfetch.js";
 import { STAGE_AWAITING_AUTHOR, STAGE_INTAKE_REVIEW, STAGE_LABELS, STAGE_NEEDS_MAINTAINER, STAGE_CODE_REVIEW, TRANSITION_STAGE_LABEL, transitionJob, transitionState } from "./kit/stagelabels.js";
 import { commandJobProblem, fitJob } from "./kit/bounds.js";
 import { analyze, reportFlowOf, type Analysis } from "./kit/analysis.js";
@@ -164,17 +164,17 @@ export function definitionFor(profile: Profile): GraphDefinition {
   const requirements: Requirement[] = [
     {
       id: REQUIREMENT_SNAPSHOT,
-      statement: `The pull request's metadata, every changed file with its patch, every commit, review, review comment and review thread (with resolution), and the head's check runs were read completely from GitHub for the one head the request names. It has at most ${profile.limits.hardMaxFiles} files and ${profile.limits.hardMaxPatchBytes} bytes of patch (past them it is refused). Over ${profile.limits.maxFiles} files or ${profile.limits.maxPatchBytes} bytes of patch it is reviewed in large mode, which is recorded with the limit passed and its value, and its changed files are partitioned into areas by a deterministic rule (by first path segment; a group over ${profile.limits.areaMaxBytes} bytes of patch splits by its next segment, or into runs of files by path; sibling groups under ${profile.limits.areaMinBytes} bytes merge; files under the profile's excludeRoots form the generated area) that is recomputed from the files; a file for which the host gave no patch is recorded as such, never a failure. It touches nothing under .graphloom/.`,
+      statement: `The pull request's metadata, every changed file with its patch, every commit, review, review comment and review thread (with resolution), and the head's check runs were read completely from GitHub for the one head the request names. It has at most ${profile.limits.hardMaxFiles} files and ${profile.limits.hardMaxPatchBytes} bytes of patch (past them it is refused). Over ${profile.limits.maxFiles} files or ${profile.limits.maxPatchBytes} bytes of patch it is reviewed in large mode, which is recorded with the limit passed and its value, and its changed files are partitioned into areas by a deterministic rule (by first path segment; a group over ${profile.limits.areaMaxBytes} bytes of patch splits by its next segment, or into runs of files by path; sibling groups under ${profile.limits.areaMinBytes} bytes merge; files under the profile's excludeRoots form the generated area) that is recomputed from the files; a file for which the host gave no patch is recorded as such, never a failure. It touches nothing under .graphloom/.${SUPERSEDED_CLAUSE}`,
       evidenceSchema: "github-read-v1",
     },
     {
       id: REQUIREMENT_CHECKED_OUT,
-      statement: "The worktree holds exactly the head's tree on the pinned merge base, materialized by `git checkout --no-overlay` with hooks off and no global or system Git configuration, so no repository code ran to produce it; .graphloom/review/ exists with its own .gitignore.",
+      statement: "The worktree holds exactly the head's tree on the pinned merge base, materialized by `git checkout --no-overlay` with hooks off and no global or system Git configuration, so no repository code ran to produce it; .graphloom/review/ exists with its own .gitignore." + SUPERSEDED_CLAUSE,
       evidenceSchema: "checkout-command-v1",
     },
     {
       id: REQUIREMENT_LEDGER,
-      statement: "The pull request's ledger ref (refs/graphloom/pr-review/<owner>/<repo>/<N>/ledger) was read, or recorded absent, and of it the design section only (or a v1 ledger, migrated in memory). When the design section holds the Q&A of an earlier head, N1's carry inputs were read with no repository code: that head's qa.json and necessity.json, the delta since it over the head files N1's answer cites (git diff -U0 between the two heads, reduced to its file and hunk headers), and for each base file N1 cites whether it differs between the two bases; or the reason N1 is asked again was recorded (no head, no necessity.json, a skipped Q&A, an earlier commit that is not in the review clone, a delta that cannot be read, or questions.incremental false). Every other question is asked on every head. No Docker image is probed: this graph never runs the sandbox.",
+      statement: "The pull request's ledger ref (refs/graphloom/pr-review/<owner>/<repo>/<N>/ledger) was read, or recorded absent, and of it the design section only (or a v1 ledger, migrated in memory). When the design section holds the Q&A of an earlier head, N1's carry inputs were read with no repository code: that head's qa.json and necessity.json, the delta since it over the head files N1's answer cites (git diff -U0 between the two heads, reduced to its file and hunk headers), and for each base file N1 cites whether it differs between the two bases; or the reason N1 is asked again was recorded (no head, no necessity.json, a skipped Q&A, an earlier commit that is not in the review clone, a delta that cannot be read, or questions.incremental false). Every other question is asked on every head. No Docker image is probed: this graph never runs the sandbox." + SUPERSEDED_CLAUSE,
       evidenceSchema: "command-report-v1",
     },
     {
