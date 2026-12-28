@@ -240,7 +240,7 @@ describe("the contributor loop's selection (holds: label)", () => {
     const set = (merge: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, merge });
     const dismissed = (n: number, extra: Record<string, unknown> = {}) => pull(n, { ...ok, mergeState: "clean", reviews: [{ user: "maintainer", state: "dismissed", commit: sha("f"), association: "MEMBER" }], ...extra });
     const on = loopCandidates(round1(set({ enabled: true, reapproveAfterUpdate: true }), [dismissed(1), dismissed(2, { reviews: [{ user: "maintainer", state: "approved", commit: sha("2"), association: "MEMBER" }] }), dismissed(3, { reviews: [{ user: "someone", state: "dismissed", commit: sha("f") }] })])) as { candidates: { key: string; taskArgs: string[] }[] };
-    expect(on.candidates).toEqual([{ key: `${key(1)}-reapprove`, taskArgs: [`acme/widget#1 at ${sha("1")} (re-approval check)`], exclusive: `reapprove:acme/widget#1` }]);
+    expect(on.candidates).toEqual([{ key: `${key(1)}-reapprove`, taskArgs: [`acme/widget#1 at ${sha("1")} (re-approval check)`], exclusive: `reapprove:acme/widget#1`, group: "pr:acme/widget#1" }]);
     // Off (the default): the dismissal is nobody's work, as before.
     const off = loopCandidates(round1(set({ enabled: true }), [dismissed(1)])) as { candidates: { key: string }[] };
     expect(off.candidates.map((c) => c.key)).not.toContain(`${key(1)}-reapprove`);
@@ -261,6 +261,7 @@ describe("the contributor loop's selection (holds: label)", () => {
     expect(both.map((c) => c.key)).toEqual([`${key(1)}-reapprove`, key(1)]);
     expect(new Set(both.map((c) => c.exclusive)).size).toBe(1);
     expect(both[0]!.exclusive).toBe("reapprove:acme/widget#1");
+    expect(both.map((c) => (c as { group?: string }).group)).toEqual(["pr:acme/widget#1", "pr:acme/widget#1"]);
     expect(list(dismissed(1, { labels: [] })).map((c) => c.key)).toEqual(both.map((c) => c.key));
     // Not reapproved at this head, then the base moves (behind): the update is listed under the base's subject, with no check.
     const behind = list(dismissed(2, { mergeState: "behind", baseSha: sha("b") }));

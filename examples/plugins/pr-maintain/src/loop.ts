@@ -274,7 +274,7 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
       // as if it were not there, in the same tick or the next.
       if (candidates.length < MAX_CANDIDATES) {
         const group = `reapprove:${ref}`;
-        candidates.push({ key: `${head}-reapprove`, taskArgs: [`${ref} at ${p.headSha} ${REAPPROVAL_SUFFIX}`], exclusive: group });
+        candidates.push({ key: `${head}-reapprove`, taskArgs: [`${ref} at ${p.headSha} ${REAPPROVAL_SUFFIX}`], exclusive: group, group: `pr:${ref}` });
         reapproving.set(head, group);
       }
     }
@@ -348,7 +348,10 @@ function selectContributors(profile: Profile, items: PullState[], rr?: { now: st
   for (const c of candidates) {
     if (c.key.endsWith("-reapprove")) continue;
     const group = [...reapproving].find(([head, ]) => c.key === head || c.key.startsWith(`${head}-`))?.[1];
-    if (group !== undefined) c.exclusive = group;
+    if (group !== undefined) {
+      c.exclusive = group;
+      c.group = `pr:${group.slice("reapprove:".length)}`;
+    }
   }
   mergeLive.sort((a, b) => a.number - b.number);
   for (const m of mergeLive) if (candidates.length < MAX_CANDIDATES) candidates.push({ key: m.key, taskArgs: m.taskArgs, exclusive: MERGE_GROUP });

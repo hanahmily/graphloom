@@ -1427,7 +1427,9 @@ only.
   (`…@<head12>-reapprove`), listed ahead of the head's other work and in one exclusivity group with it: once the
   check has settled (any outcome; the hub knows its key and never starts it again for that head) the head's
   behind, conflicting, Describe, Approve and routing reasons start under their own subjects as if the check were
-  not there. A pull request with branch work due is not offered the check at all (the update or the changelog
+  not there. The two also share the group `pr:<owner>/<repo>#<N>`, so the loop's `limits.maxLivePerGroup: 1`
+  keeps the other work from starting while the check is still running; without that limit the two may run
+  together, which is safe (the approval write is guarded by the head it compared). A pull request with branch work due is not offered the check at all (the update or the changelog
   merge comes first, and the changelog push re-approves in its own run). The write re-reads the reviews and
   refuses when any reviewer's latest decision is a request for changes. A changelog renamed
   from or to another path is compared as an ordinary file. Tests: detection (push, manual, changes requested), the
