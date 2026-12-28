@@ -23,6 +23,15 @@
 > (`kit/reviewloop.ts`), seeded from the intake report in the shared ledger when one exists, else a report-only
 > prelude. Where §3, §5 and §6 describe Route or a review graph setting a review label, this update wins.
 
+> **Update 2026-12-28: one opt-in exception, the re-review check.** With `graphs["pr-maintain"].route.reReview.enabled`
+> (pr-maintain 0.15.0, off by default, `dryRun` first) pr-maintain adds `gl:code-review` to a pull request whose latest
+> GraphLoom review left open items. It does so only when the author committed since that review (merges of the base do not
+> count), CI is green, a quiet period has passed, fewer code reviews than the cap were posted, the intake review's necessity
+> question N1 is not open (that one needs the maintainer), and a read-only judge finds every open item addressed or
+> answered. The write is one guarded `transition-stage-label` bound to the head. This is the only automatic setter of a
+> review trigger label. A finished review still sets no trigger, Route stays off or dry for the review stages, and
+> `gl:intake-review` is never set automatically ([pr-maintain §16](design-pr-maintain.md#16-re-review-asking-for-the-next-review-once-the-author-answered-decided-2026-12-28-built-in-0150)).
+
 Status: proposal, revised after an independent review (§12). `pr-maintain` is built
 through 0.4.0: the first 0.2.0 slice ([#442](https://github.com/hanahmily/graphloom/pull/442)),
 the changelog merge (0.3.0, #446) and Approve under the trust policy (0.4.0, #456);
@@ -123,7 +132,7 @@ for holds, `pr-maintain`. The graphs create a missing label. (The content labels
 | Label | Meaning | Set by | Cleared by |
 |---|---|---|---|
 | `gl:intake-review` | The maintainer asks for the intake review: `pr-intake-review` runs | the maintainer (Route only with its review stages enabled, which the live profile does not) | `pr-intake-review` consumes it once its review is posted (`stageLabels.consume`) |
-| `gl:code-review` | The maintainer asks for the PR review: `pr-review` runs | the maintainer (never `pr-intake-review`; Route only with its review stages enabled) | `pr-review` consumes it once its review is posted (`stageLabels.consume`) |
+| `gl:code-review` | The maintainer asks for the PR review: `pr-review` runs | the maintainer (never `pr-intake-review`; Route only with its review stages enabled); `pr-maintain`'s re-review check with `route.reReview.enabled` ([pr-maintain §16](design-pr-maintain.md#16-re-review-asking-for-the-next-review-once-the-author-answered-decided-2026-12-28-built-in-0150)) | `pr-review` consumes it once its review is posted (`stageLabels.consume`) |
 | `gl:awaiting-author` | The contributor's turn: open questions or findings, red CI, or a head that changed after a pass | `pr-intake-review`, `pr-review`, Route | a re-review request ([§7](#7-re-review)), a recovered CI or a new head ([§5.3](#53-red-ci-and-its-exit)), or the maintainer |
 | `gl:needs-maintainer` | The maintainer's decision. Since pr-maintain 0.13.0 pr-maintain applies it nowhere (a documents-only pull request, a branch it cannot bring current, protected paths or an untrusted CI configuration get one hold comment and no label, and its loop no longer skips a pull request for carrying it); `pr-intake-review` still sets it for an open N1 (is the change necessary), or three re-review rounds without convergence. No loop lists it | `pr-maintain`, Route, `pr-intake-review`, a re-review | the maintainer |
 | `gl:review-passed` | `pr-review` found nothing open: only the maintainer's merge decision is left | `pr-review` | the maintainer, or [§6](#6-outcome-labels-and-transitions) when the head changes |

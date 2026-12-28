@@ -36,6 +36,7 @@ import { CLASSIFY_CONTRACT, CLASSIFY_SCHEMA } from "./classify.js";
 import { COMMIT_MESSAGE_CONTRACT, COMMIT_MESSAGE_SCHEMA } from "./commitmsg.js";
 import { merging, type SummarizeRequest } from "./merge.js";
 import { routing } from "./route.js";
+import { REREVIEW_CONTRACT, REREVIEW_SCHEMA, rereviewing } from "./rereview.js";
 import { incomingLines, INTEGRATION_QUESTION, parseResolution, RESOLUTION_CONTRACT, RESOLUTION_SCHEMA, resolutionAssignment, sourceName } from "./kit/integration.js";
 import {
   APPROVE_STAGE,
@@ -60,6 +61,7 @@ import {
   PUSH_BRANCH,
   PUSH_STAGE,
   ROUTE_STAGE,
+  REREVIEW_STAGE,
   REQUIREMENT_APPROVED,
   REQUIREMENT_CHECKED,
   REQUIREMENT_DESCRIBED,
@@ -68,6 +70,7 @@ import {
   REQUIREMENT_INTEGRATED,
   REQUIREMENT_MERGED,
   REQUIREMENT_PUSHED,
+  REQUIREMENT_REREVIEWED,
   REQUIREMENT_ROUTED,
   REQUIREMENT_UPDATED,
   UPDATE_PULL_BRANCH,
@@ -145,6 +148,11 @@ export function definitionFor(profile: Profile): GraphDefinition {
       evidenceSchema: "github-write-v1",
     },
     {
+      id: REQUIREMENT_REREVIEWED,
+      statement: "Re-review (docs/design-pr-maintain.md §16), for a run the loop started as a re-review check: read again at Re-review time, the pull request is open, not a draft, at the head Describe judged, with no review pending and no stage label but gl:awaiting-author; GraphLoom's latest review on it (by the reviewer login, its head marker on the second line) left open items; GraphLoom posted fewer code reviews than route.reReview.maxCodeReviews; the author committed since that review (no merge commit counts); every check suite and commit status of the head is green; every open item was read and none is the intake review's necessity question N1. Then a read-only judge said, for each open item, addressed, answered or not addressed, and when no more than route.reReview.allowOpen are not addressed one guarded graphloom.github/transition-stage-label bound to the head moved it to gl:code-review (with route.reReview.dryRun: recorded, nothing written). A gate that holds, or a judgment short of that, is recorded with its reason and nothing is written.",
+      evidenceSchema: "github-write-v1",
+    },
+    {
       id: REQUIREMENT_HELD,
       statement: "The pull request carries one comment for this head naming why the graph cannot go on (no label is applied; the next head or base starts a new subject).",
       evidenceSchema: "github-write-v1",
@@ -160,6 +168,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { name: RESOLUTION_CONTRACT, schema: JSON.parse(RESOLUTION_SCHEMA) as Record<string, unknown>, evidenceKind: "other" },
       { name: CLASSIFY_CONTRACT, schema: JSON.parse(CLASSIFY_SCHEMA) as Record<string, unknown>, evidenceKind: "other" },
       { name: COMMIT_MESSAGE_CONTRACT, schema: JSON.parse(COMMIT_MESSAGE_SCHEMA) as Record<string, unknown>, evidenceKind: "other" },
+      { name: REREVIEW_CONTRACT, schema: JSON.parse(REREVIEW_SCHEMA) as Record<string, unknown>, evidenceKind: "other" },
     ],
     // The whole cut of docs/design-pr-maintain.md §13.2, the same for both loops and every later slice, so a run is
     // never stranded by a topology change.
@@ -173,6 +182,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { id: APPROVE_STAGE, name: "Approve", requirementIds: [REQUIREMENT_APPROVED] },
       { id: MERGE_STAGE, name: "Merge", requirementIds: [REQUIREMENT_MERGED] },
       { id: ROUTE_STAGE, name: "Route", requirementIds: [REQUIREMENT_ROUTED] },
+      { id: REREVIEW_STAGE, name: "Re-review", requirementIds: [REQUIREMENT_REREVIEWED] },
       { id: HOLD_STAGE, name: "Hold", requirementIds: [REQUIREMENT_HELD] },
     ],
     edges: [
@@ -183,6 +193,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { from: DESCRIBE_STAGE, to: MERGE_STAGE },
       { from: DESCRIBE_STAGE, to: ROUTE_STAGE },
       { from: APPROVE_STAGE, to: ROUTE_STAGE },
+      { from: DESCRIBE_STAGE, to: REREVIEW_STAGE },
       { from: DESCRIBE_STAGE, to: HOLD_STAGE },
       { from: INTEGRATE_STAGE, to: CHECK_STAGE },
       { from: INTEGRATE_STAGE, to: PUSH_STAGE },
@@ -199,7 +210,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
     start: INSPECT_STAGE,
     // Inspect ends a run with nothing to do; Describe a documents-only one; Push, Update and Approve one whose work is done
     // (Update when no new head is known or the pull request moved on; otherwise it goes on to Approve); Hold one held for the maintainer.
-    terminal: [INSPECT_STAGE, DESCRIBE_STAGE, PUSH_STAGE, UPDATE_STAGE, APPROVE_STAGE, MERGE_STAGE, ROUTE_STAGE, HOLD_STAGE],
+    terminal: [INSPECT_STAGE, DESCRIBE_STAGE, PUSH_STAGE, UPDATE_STAGE, APPROVE_STAGE, MERGE_STAGE, ROUTE_STAGE, REREVIEW_STAGE, HOLD_STAGE],
     requirements,
     defaultValidators: [
       { requirementId: REQUIREMENT_INSPECTED, validatorId: "pr-inspected", version: "1" },
@@ -211,6 +222,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { requirementId: REQUIREMENT_APPROVED, validatorId: "pr-approved", version: "1" },
       { requirementId: REQUIREMENT_MERGED, validatorId: "pr-merged", version: "1" },
       { requirementId: REQUIREMENT_ROUTED, validatorId: "pr-routed", version: "1" },
+      { requirementId: REQUIREMENT_REREVIEWED, validatorId: "pr-rereviewed", version: "1" },
       { requirementId: REQUIREMENT_HELD, validatorId: "pr-held", version: "1" },
     ],
     // The author loop: the issue-fix profile's environment (its checks and preparation), as every checkout of the rebased
@@ -225,6 +237,7 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { role: "implementer", harness: fix.roles.implementer, access: "write", setting: "harnesses.implementer" },
       ...(contributor && profile.maintain.classify !== undefined ? [{ role: "classifier", harness: profile.maintain.classify.harness, access: "read" as const, setting: 'graphs["pr-maintain"].classify.harness' }] : []),
       ...(contributor && profile.maintain.merge?.summarizer !== undefined ? [{ role: "summarizer", harness: profile.maintain.merge.summarizer.harness, access: "read" as const, setting: 'graphs["pr-maintain"].merge.summarizer.harness' }] : []),
+      ...(contributor && profile.maintain.route?.reReview?.enabled === true ? [{ role: "judge", harness: profile.maintain.route.reReview.judge.harness ?? fix.roles.reviewer, access: "read" as const, setting: profile.maintain.route.reReview.judge.harness !== undefined ? 'graphs["pr-maintain"].route.reReview.judge.harness' : "harnesses.reviewer" }] : []),
     ],
     supervisor: structuredClone(fix.supervisorPreference),
   };
@@ -620,6 +633,9 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
   }
   if (described.kind !== "done") return supervise({ reason: "Describe is accepted, but its evidence no longer reads back" }, "escalate a Describe that does not read back");
   const told = (summary: string): string => `${summary}. ${described.reason}`;
+  // A re-review check the loop listed (§16): when Describe finds no other work due, Re-review decides; otherwise that work comes
+  // first, and the loop lists the pull request again at its next head.
+  if (ctx.ref.reReview === true && profile.maintain.route?.reReview?.enabled === true && described.route === "approve") return rereview(ctx, pull, told, staleUnless(REREVIEW_STAGE));
   switch (described.route) {
     case "end":
       if (profile.maintain.route?.enabled === true) return route(ctx, pull, true, told, staleUnless(ROUTE_STAGE));
@@ -739,6 +755,20 @@ function route(ctx: Context, pull: PullSnapshot, documentsOnly: boolean, told: (
   }
   if (state.kind === "done") return complete(state.outcome === "routed" ? OUTCOME.routed : state.outcome === "route-dry-run" ? OUTCOME.routeDryRun : state.outcome === "route-moved" ? OUTCOME.routeMoved : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.routeWaiting, told(state.reason), state.refs);
   return supervise({ reason: "Route is accepted, but its evidence no longer reads back" }, "escalate a Route that does not read back");
+}
+
+/** Re-review (docs/design-pr-maintain.md §16): the deterministic gates, the judge, then one guarded label write. */
+function rereview(ctx: Context, pull: PullSnapshot, told: (summary: string) => string, stale: (record: EvidenceRecord) => boolean): GraphDecision {
+  const { view, profile } = ctx;
+  const state = rereviewing(view.evidence, pull, profile, stale);
+  if (!accepted(view, REREVIEW_STAGE)) {
+    if (state.kind === "job") return sendJob(view, state.job);
+    if (state.kind === "judge") return classifyJob(view, state.request, REREVIEW_CONTRACT, "Judge whether the author answered the review's open items");
+    if (state.kind === "failed") return stop({ reason: "stage label cannot be moved", blocker: `${state.reason}. A resume tries again: the executor reads the pull request first, so a transition that went through is not made twice.`, evidenceRefs: state.refs.slice(-10), retryable: true }, "stop: asking for the re-review failed");
+    return validate({ stageId: REREVIEW_STAGE }, `validate Re-review: ${state.reason}`);
+  }
+  if (state.kind === "done") return complete(state.outcome === "re-review-requested" ? OUTCOME.reReviewRequested : state.outcome === "re-review-dry-run" ? OUTCOME.reReviewDryRun : state.outcome === "route-moved" ? OUTCOME.routeMoved : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.reReviewWaiting, told(state.reason), state.refs);
+  return supervise({ reason: "Re-review is accepted, but its evidence no longer reads back" }, "escalate a Re-review that does not read back");
 }
 
 /** Hold: one comment naming the reason (no label), then success `held`; the loop goes on and looks again at a new head or base. */

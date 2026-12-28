@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "pr-maintain";
-export const GRAPH_VERSION = "0.14.1";
+export const GRAPH_VERSION = "0.15.0";
 export const PRIVATE_STATE_SCHEMA = "pr-maintain-private-v1";
 
 /**
@@ -20,6 +20,8 @@ export const UPDATE_STAGE = "update";
 export const APPROVE_STAGE = "approve";
 export const MERGE_STAGE = "merge";
 export const ROUTE_STAGE = "route";
+/** Re-review (§16): asks for a re-review once the author answered a review's open items. */
+export const REREVIEW_STAGE = "rereview";
 export const HOLD_STAGE = "hold";
 
 export const REQUIREMENT_INSPECTED = "inspected";
@@ -31,6 +33,7 @@ export const REQUIREMENT_UPDATED = "updated";
 export const REQUIREMENT_APPROVED = "approved";
 export const REQUIREMENT_MERGED = "merged";
 export const REQUIREMENT_ROUTED = "routed";
+export const REQUIREMENT_REREVIEWED = "rereviewed";
 export const REQUIREMENT_HELD = "held";
 
 export const CODING_AGENT: ExecutorPin = { id: "graphloom.coding-agent/run", version: "1" };
@@ -41,6 +44,7 @@ export const LIST_LABELS: ExecutorPin = { id: "graphloom.github/list-labels", ve
 export const LIST_PULL_FILES: ExecutorPin = { id: "graphloom.github/list-pull-files", version: "1" };
 export const LIST_PULL_REVIEWS: ExecutorPin = { id: "graphloom.github/list-pull-reviews", version: "1" };
 export const LIST_PULL_COMMITS: ExecutorPin = { id: "graphloom.github/list-pull-commits", version: "1" };
+export const LIST_PULL_REVIEW_COMMENTS: ExecutorPin = { id: "graphloom.github/list-pull-review-comments", version: "1" };
 export const LIST_CHECK_SUITES: ExecutorPin = { id: "graphloom.github/list-check-suites", version: "1" };
 export const MERGE_PULL_REQUEST: ExecutorPin = { id: "graphloom.github/merge-pull-request", version: "1" };
 export const LIST_COMMIT_STATUSES: ExecutorPin = { id: "graphloom.github/list-commit-statuses", version: "1" };
@@ -106,6 +110,9 @@ export const OUTCOME = {
   routeWaiting: "route-waiting",
   routeDryRun: "route-dry-run",
   routeMoved: "route-moved",
+  reReviewRequested: "re-review-requested",
+  reReviewWaiting: "re-review-waiting",
+  reReviewDryRun: "re-review-dry-run",
 } as const;
 
 /**
