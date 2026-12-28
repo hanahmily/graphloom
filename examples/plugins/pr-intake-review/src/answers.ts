@@ -285,7 +285,7 @@ export interface AnswerContext {
    * The pull request's changed files with their patches: a reuse claim's sites must be added head lines of the diff that name
    * the equivalent (design §5.4). A claim no file here shows is sent back.
    */
-  files?: ReadonlyArray<Pick<PullFile, "path"> & Partial<Pick<PullFile, "patch" | "parsed">>>;
+  files?: ReadonlyArray<Pick<PullFile, "path"> & Partial<Pick<PullFile, "patch" | "parsed" | "status" | "additions">>>;
   /** No answer checker runs (the profile names none): every answer stands as the answerer gave it, marked `unchecked`. */
   unchecked?: boolean;
   /** The design documents the pull request is linked to (designlink.ts): what D1 compares against and must cite. */
@@ -455,8 +455,8 @@ export function isTestFilePath(path: string, packs: readonly FullPack[] = []): b
  * B3 (design §5.1.1): why the existing tests did not catch the bug, and whether the pull request's own test closes that gap. The
  * answer looks at the repository's tests near the changed code (a search or a cited test), says in `statement` which test should have
  * caught it and what it does not check, and in `observed` what the pull request's test asserts, or that it adds none. The claim about
- * the pull request's tests is checked against its changed files: a test that is not among them cannot close the gap, and a changed
- * test file is never "no test added".
+ * the pull request's tests is checked against its changed files: a test that is not among them (a test file with an added line) cannot
+ * close the gap. A changed test file does not make `not-closed` wrong: it may be unrelated, or deleted.
  */
 function testGapProblems(a: Answer, at: string, ctx: AnswerContext): string[] {
   const f = a.finding;
@@ -466,9 +466,10 @@ function testGapProblems(a: Answer, at: string, ctx: AnswerContext): string[] {
   if (f.observed.trim() === "") out.push(`${at}: finding.observed says what the test this pull request adds checks (the cause, or only the symptom), or that the pull request adds none`);
   if (a.searches.length === 0 && !a.citations.some((c) => isTestFilePath(c.path, ctx.packs))) out.push(`${at}: B3 looks at the repository's tests near the changed code: list the searches run over them, or cite the nearest existing test`);
   if (ctx.files !== undefined) {
-    const added = ctx.files.map((x) => x.path).filter((p) => isTestFilePath(p, ctx.packs));
-    if (f.outcome === "not-closed" && added.length > 0) out.push(`${at}: the pull request changes test file(s) ${added.slice(0, 4).join(", ")}, so "not-closed" (no test added) is wrong: say whether that test closes the gap (gap-closed) or only asserts the symptom (symptom-only)`);
-    if ((f.outcome === "gap-closed" || f.outcome === "symptom-only") && added.length === 0) out.push(`${at}: "${f.outcome}" is about a test the pull request adds, but it changes no test file: the outcome is not-closed`);
+    // A test file the pull request adds or edits with added lines can carry the regression test; a deleted one or one with only removed lines cannot.
+    // That a test file is changed does not say it tests this bug, so `not-closed` is never refused: the answerer judges, and the head citation below pins what it judged.
+    const added = ctx.files.filter((x) => x.status !== "removed" && (x.additions ?? 1) > 0 && isTestFilePath(x.path, ctx.packs)).map((x) => x.path);
+    if ((f.outcome === "gap-closed" || f.outcome === "symptom-only") && added.length === 0) out.push(`${at}: "${f.outcome}" is about a test the pull request adds, but it adds no line to a test file: the outcome is not-closed`);
     if ((f.outcome === "gap-closed" || f.outcome === "symptom-only") && added.length > 0 && !a.citations.some((c) => c.tree === "head" && added.includes(c.path))) out.push(`${at}: cite the test the pull request adds (a head citation in ${added.slice(0, 3).join(", ")}) that you judged`);
   }
   if (f.outcome === "unclear" && a.status === "answered") out.push(`${at}: an unclear finding is partially answered or needs the author`);

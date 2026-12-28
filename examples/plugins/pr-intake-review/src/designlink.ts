@@ -26,7 +26,7 @@ export interface DesignLink {
   docs: DesignDoc[];
 }
 
-/** Path-like tokens of a text: repository paths ending in a document extension, and the path part of a link into a repository's tree. */
+/** Path-like tokens of a text: repository paths ending in a document extension (at the root too; the profile's globs decide which are designs), and the path part of a link into a repository's tree. */
 export function pathsIn(text: string, repo?: { owner: string; repo: string }): string[] {
   const found: string[] = [];
   const clean = (raw: string): string => raw.replace(/[#?].*$/, "").replace(/^\.\//, "").replace(/[)\]}>.,;:'"`]+$/, "");
@@ -36,7 +36,7 @@ export function pathsIn(text: string, repo?: { owner: string; repo: string }): s
     found.push(clean(m[3]!));
   }
   const withoutUrls = text.replace(/https?:\/\/\S+/g, " ");
-  for (const m of withoutUrls.matchAll(/(?<![\w/.-])((?:\.\/)?[\w.-]+(?:\/[\w.-]+)+\.(?:md|mdx|adoc|rst|txt))(?![\w/-])/g)) found.push(clean(m[1]!));
+  for (const m of withoutUrls.matchAll(/(?<![\w/.-])((?:\.\/)?[\w.-]+(?:\/[\w.-]+)*\.(?:md|mdx|adoc|rst|txt))(?![\w/-])/g)) found.push(clean(m[1]!));
   return [...new Set(found.filter((p) => p !== "" && !p.startsWith("/") && !p.split("/").includes("..")))];
 }
 

@@ -260,8 +260,9 @@ with the command and its output, or the quoted statement, and "the tests would s
 a test that checks the cause is a verified good practice, so `gap-closed` is shown in the
 report's bug check and nothing is posted; a fix whose test only asserts the symptom, or that adds
 no test, asks the author to add or sharpen one. The plugin cross-checks the outcome against the
-files the pull request changes: `not-closed` with a test file in the diff, and `gap-closed` or
-`symptom-only` with none, are sent back, and a judged test is cited at the head.
+files the pull request changes: `gap-closed` or `symptom-only` with no test file that gains a line
+(none changed, or only deleted ones) is sent back, and the test it judged is cited at the head.
+`not-closed` is never refused for a changed test file, which may be unrelated to the bug.
 
 **Which set.** The kind is read from the pull request's own labels against the profile's
 `kind` key, the shape of pr-maintain's `routing`:

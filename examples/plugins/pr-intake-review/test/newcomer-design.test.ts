@@ -37,6 +37,7 @@ describe("is the pull request linked to a design (design §5.1.2)", () => {
   });
 
   it("is linked by a path or a link into this repository's tree in the title, body or a commit", () => {
+    expect(designLink({ paths: ["DESIGN.md"], files: [], pinned: pin("Implements DESIGN.md"), repo })?.docs).toEqual([{ path: "DESIGN.md", how: "mentioned", source: "body" }]);
     expect(designLink({ paths: PATHS, files: [], pinned: pin("Implements docs/design/streaming.md."), repo })?.docs).toEqual([{ path: "docs/design/streaming.md", how: "mentioned", source: "body" }]);
     expect(designLink({ paths: PATHS, files: [], pinned: pin("see https://github.com/apache/skywalking-banyandb/blob/main/docs/design/x.md#L3", "commit"), repo })?.docs[0]).toMatchObject({ path: "docs/design/x.md", source: "commit" });
   });
@@ -120,10 +121,14 @@ describe("the deterministic rules of B3 and D1", () => {
 
   it("B3 checks its outcome against the test files the pull request changes", () => {
     const withTest = ctx("B3", "test-gap", ["pkg/a.go", "pkg/a_test.go"]);
-    expect(answerProblems([answer("B3", { outcome: "not-closed", statement: why, observed: "none" }, { searches: search })], withTest).join("\n")).toMatch(/changes test file.*"not-closed" \(no test added\) is wrong/);
+    // A changed test file does not say it tests this bug: not-closed stands (it may be unrelated), as it does for a deleted test.
+    expect(answerProblems([answer("B3", { outcome: "not-closed", statement: why, observed: "none" }, { searches: search })], withTest)).toEqual([]);
+    const removed = { questions: (ctx("B3", "test-gap") as any).questions, groundwork: (ctx("B3", "test-gap") as any).groundwork, view: { items: [], records: [] }, packs: [], files: [{ path: "pkg/a_test.go", status: "removed", additions: 0 }] } as never;
+    expect(answerProblems([answer("B3", { outcome: "not-closed", statement: why, observed: "none" }, { searches: search })], removed)).toEqual([]);
+    expect(answerProblems([answer("B3", { outcome: "gap-closed", statement: why, observed: "checks the cause" }, { searches: search })], removed).join("\n")).toMatch(/adds no line to a test file/);
     expect(answerProblems([answer("B3", { outcome: "gap-closed", statement: why, observed: "checks the cause" }, { searches: search })], withTest).join("\n")).toMatch(/cite the test the pull request adds/);
-    expect(answerProblems([answer("B3", { outcome: "gap-closed", statement: why, observed: "checks the cause" }, { searches: search, citations: [{ path: "pkg/a_test.go", tree: "head", start: 1, end: 2, quote: "x" }] })], withTest).join("\n")).not.toMatch(/cite the test|is wrong/);
-    expect(answerProblems([answer("B3", { outcome: "symptom-only", statement: why, observed: "the symptom" }, { searches: search })], ctx("B3", "test-gap", ["pkg/a.go"])).join("\n")).toMatch(/changes no test file/);
+    expect(answerProblems([answer("B3", { outcome: "gap-closed", statement: why, observed: "checks the cause" }, { searches: search, citations: [{ path: "pkg/a_test.go", tree: "head", start: 1, end: 2, quote: "x" }] })], withTest).join("\n")).not.toMatch(/cite the test|adds no line/);
+    expect(answerProblems([answer("B3", { outcome: "symptom-only", statement: why, observed: "the symptom" }, { searches: search })], ctx("B3", "test-gap", ["pkg/a.go"])).join("\n")).toMatch(/adds no line to a test file/);
   });
 
   it("D1 wants the three labelled lines and the design document cited, and a deviation its code and what needs the author", () => {

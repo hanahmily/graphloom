@@ -22,7 +22,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "f46f14713fe9e176076e3fdadca7ec72c1f6d21ddd743d581dc68ca8f6943309",
+    "sourceTree": "b175d04fdd8cc932877a59a1ec232f5c7d7862120c392f77704dd1de6f8a49ed",
     "packageLock": "5b106a89ce0bdb04e89d142668e567502c302b13ad1da63df1a4a4add778002f",
     "files": {
       "package.json": "67d114fe11da42130a0b9200ded8791400a8643f9b6d928bc04b6918cc671544",
@@ -57,10 +57,10 @@
       "vendor/diagram-design/references/type-state.md": "9c8ed85762d5bbb3672907bc1664ebf94bcc72850efbacf33d5ee12731053122",
       "vendor/diagram-design/scripts/self_check.py": "444851f6e53f83d50920381df17cdd5f1b7a23cfba9c0ddda27786d78e53e2de",
       "vendor/diagram-design/scripts/verify-geometry.py": "33fb89edbdc8b9cf625a388ba47147bf46ec9e8ae84b7110e240de165732001f",
-      "src/answers.ts": "cc3af258846dd602ad1547d3f78d37088014bc227599cd33cc369079b3c8027d",
+      "src/answers.ts": "3a61d75c6ec2f2a1b7931ffb4ca064c857c936adb4d8d7fa4da52d1385b64cfb",
       "src/budget.ts": "5f75a80c0783dd8808e4ac76357b347f067acfc0dde8245e7d737223939c9a27",
       "src/designledger.ts": "7181463bab4d74381c21443d12f54d79fc66a3626ae3c0cd56d6c06f6a2decaf",
-      "src/designlink.ts": "91e8e81d055eb0c6102f9c3b80c527c571bb9b635bf058ce23c47ad16b8cb542",
+      "src/designlink.ts": "2a847824d7dca5a21f54f3c7537c828252c615ece2aeeb0d89a43aa747e0b8e6",
       "src/designvalidators.ts": "46c29be9fc7cb9ac4380160f946704da6497a79cabc6a6af2637bbea6153ba3b",
       "src/diagramplan.ts": "1c7df169c3e6d89358bcc35f928a43a4c062a24abd3eadcfcc55299ab59fcd82",
       "src/graph.ts": "24fb6e5e9bfcb0a599a8ff7229af5ddada904c1f9a306d75486cad3dacbbfebe",
@@ -199,7 +199,7 @@
       "test/manifest.test.ts": "2c91cc99d27feef3fe9f548ac34f7137b8d37be8d095ccdb8a600419931ff7eb",
       "test/measurements.test.ts": "2a00e3242c8218521c963a75b35dfca6666d441d186439a7b792f3f98ab13d26",
       "test/merged.test.ts": "9e2ef59978c4df163bd1b026bafd2b4d631430079cde06808f2449b746ac0456",
-      "test/newcomer-design.test.ts": "5b373c3fa266b2b4124666439f0daa5c45f7811717b7ffe7aad50c85a95da898",
+      "test/newcomer-design.test.ts": "538b1de9ae87a86566bc65c883170d9c5fda36dd444d1ffe4caedfed5809c2a4",
       "test/open-items.test.ts": "ae8b5374eda6453ee000da254fdc3e76df1b8c2f3107585928a0749e5917ec84",
       "test/part-bounds.test.ts": "448f08d36a557df9e06b63202d46f19401eeadd0a7ba8178dbcab327460b8239",
       "test/prepare.test.ts": "0cc07164cbd477430ba9c03a5c09b2975c2b9fca7b2091000e3008de3daab914",
