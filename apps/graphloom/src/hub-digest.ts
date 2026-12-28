@@ -72,7 +72,14 @@ export interface HubDigestSucceeded {
   byOutcome: Record<string, number>;
   /** Successes whose run reported no outcome label. */
   withoutOutcome: number;
+  /**
+   * The subjects behind each outcome label (at most `DIGEST_SUBJECTS_PER_OUTCOME` per label, newest first), for the runs that
+   * have one; absent when none does. A label's count above may exceed its list.
+   */
+  subjects?: Record<string, string[]>;
 }
+/** How many subjects the digest lists under one outcome label. */
+export const DIGEST_SUBJECTS_PER_OUTCOME = 20;
 export interface HubDigestGroup {
   /** The loop; absent for the submissions started outside loops. */
   loop?: string;
@@ -157,6 +164,8 @@ export function digestRuns(submissions: readonly HubSubmission[], archived: read
  * `constructor` or `__proto__` is an ordinary key.
  */
 function tally(): Record<string, number> { return Object.create(null) as Record<string, number>; }
+/** Like `tally`, for lists. */
+function tally2(): Record<string, string[]> { return Object.create(null) as Record<string, string[]>; }
 function bump(record: Record<string, number>, key: string, by = 1): void { record[key] = (record[key] ?? 0) + by; }
 
 function emptyGroup(loop: string | undefined): HubDigestGroup {
@@ -185,7 +194,8 @@ export function buildDigest(input: HubDigestInput): HubDigestReply {
   const scope = input.scope;
   if (scope.all !== true) for (const loop of scope.loops) groupOf(loop);
   const runInScope = (run: HubDigestRun) => scope.all === true || (run.loop !== undefined && scope.loops.includes(run.loop)) || scope.submissions.some((id) => id === run.id || id === run.runId);
-  for (const run of digestRuns(input.submissions, input.archived)) {
+  const runs = digestRuns(input.submissions, input.archived).sort((a, b) => Date.parse(b.settledAt ?? b.acceptedAt) - Date.parse(a.settledAt ?? a.acceptedAt));
+  for (const run of runs) {
     if (!runInScope(run)) continue;
     const group = groupOf(run.loop);
     const final = FINAL.has(run.state);
@@ -204,7 +214,14 @@ export function buildDigest(input: HubDigestInput): HubDigestReply {
     group.ended.total++;
     if (run.state === "succeeded") {
       group.ended.succeeded.total++;
-      if (run.outcome !== undefined) bump(group.ended.succeeded.byOutcome, run.outcome);
+      if (run.outcome !== undefined) {
+        bump(group.ended.succeeded.byOutcome, run.outcome);
+        if (run.subject !== undefined) {
+          const all = group.ended.succeeded.subjects ??= tally2();
+          const list = (all[run.outcome] ??= []);
+          if (list.length < DIGEST_SUBJECTS_PER_OUTCOME && !list.includes(run.subject)) list.push(run.subject);
+        }
+      }
       else group.ended.succeeded.withoutOutcome++;
     } else if (run.state === "failed") group.ended.failed++;
     else group.ended.canceled++;
@@ -293,6 +310,10 @@ export function formatDigest(reply: HubDigestReply, note?: string): string {
     const now = [group.blocked > 0 ? `${group.blocked} blocked in the window` : "", group.inFlight > 0 ? `${group.inFlight} in flight now` : "", group.rehearsals.started + group.rehearsals.ended > 0 ? `rehearsals: ${group.rehearsals.started} started, ${group.rehearsals.ended} ended` : ""].filter(Boolean);
     if (now.length > 0) lines.push(`  ${now.join(" · ")}`);
     if (group.cost !== undefined) lines.push(`  ${formatDigestCost(group.cost)}`);
+    for (const [label, list] of Object.entries(ended.succeeded.subjects ?? {}).sort((a, b) => a[0].localeCompare(b[0]))) {
+      const more = (ended.succeeded.byOutcome[label] ?? 0) - list.length;
+      lines.push(`  ${safe(label)}: ${list.map(safe).join(", ")}${more > 0 ? ` (and ${more} more)` : ""}`);
+    }
     if (group.needsYou.length > 0) {
       lines.push(`  needs you (${group.needsYou.length}):`);
       for (const event of group.needsYou) lines.push(...formatEvent(event).split("\n").map((line) => `    ${line}`));

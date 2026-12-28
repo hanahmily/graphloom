@@ -1765,7 +1765,7 @@ too), else to the group of submissions started outside loops. Per group:
 | Field | What it counts |
 | --- | --- |
 | `started` | Submissions accepted in the window |
-| `ended` | Submissions that ended in the window (a live record's last update, an archive entry's `settledAt`): `succeeded` by outcome label (`byOutcome`, the plugin's label verbatim, never read or interpreted; `withoutOutcome` for a success that named none), `failed`, `canceled` |
+| `ended` | Submissions that ended in the window (a live record's last update, an archive entry's `settledAt`): `succeeded` by outcome label (`subjects` lists, per label, up to 20 subjects of those runs, newest first, so the operator sees *which* pull requests sit behind `held` or `advanced`; the hub still never reads the label), (`byOutcome`, the plugin's label verbatim, never read or interpreted; `withoutOutcome` for a success that named none), `failed`, `canceled` |
 | `blocked` | Submissions now `blocked` that stopped for the operator in the window |
 | `inFlight` | Live submissions now neither ended nor blocked |
 | `wallTimeMs` | The ended submissions' time from acceptance to end, summed |
