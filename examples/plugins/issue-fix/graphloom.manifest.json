@@ -1,6 +1,6 @@
 {
   "graphId": "issue-fix",
-  "version": "0.41.6",
+  "version": "0.41.7",
   "sdkProtocol": 2,
   "taskConfig": "required",
   "loop": {
@@ -24,10 +24,10 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "2b5b85e34786e9b2ca87a60a575e657f61a618fdd0f81660fae0e5d95ccf2229",
+    "sourceTree": "2f5c894057d54565f7d0d548065c60640f1421c26fec8824ca1e22807862ead4",
     "packageLock": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
     "files": {
-      "package.json": "f7c785829a44a94420938c53c7bb21b8265a549a18813c7d3c2cdf6c08219245",
+      "package.json": "bbfb8589c93c2067939ba710c65aef241682f3e7a22c85eefd7163f4e39934bf",
       "package-lock.json": "b7ea6ed8cf3c780935924d6104f5d42082a2aa2c5beb56041feb4d5b7fa1009b",
       "tsconfig.json": "3bafb75902b6084b621c996ae838dbfb87088cf095ce411be9809ce79bf3916b",
       "profiles/banyandb-ql.json": "04adc2de673a92724269946a40c78c4c4f3df068ef47a8e939ae88ed8e49bdde",
@@ -52,7 +52,7 @@
       "src/fit-assignment.ts": "af60d1ccdb5460a0799559b94badbce245e3977e9f00b46b1655f32f63c45f3f",
       "src/format.ts": "8a8c0ad43536e36912dc9d458cc4788d60464a6953fdf5f00128ebc231a2e496",
       "src/fresh-session.ts": "350bc3167c7d5e9728b6619e8b4d6f279e883cb6d89fac9127d76a6bed48592f",
-      "src/graph.ts": "f1c07c83c83d4e992a8eceeabb790d652090f32a250e4f8d421d4deacb9a2007",
+      "src/graph.ts": "004b992732a7672e4d07c115d9de03761c3e08b03b677e0450104bd7eac9baa3",
       "src/handoff.ts": "17ecef39b956839bf06edfb2fdc3ff36d087d27e53811a20d819b082cb49eddf",
       "src/index.ts": "76ed1d5bc3cf1b3da6be4c9d4800c6d8af340c4932a47148c07d2c25d9086252",
       "src/integrate.ts": "3c49d0177f998616f2d8ec796a2eb83ce5de731182afc11e24cad2e168d87a43",
@@ -127,7 +127,7 @@
       "src/kit/reportpages.ts": "d4e50d3dca6f1948890b32cc18eeccaee8a0455c29e843d9d64e547c769dd567",
       "src/kit/reportview.ts": "eab132662db1c741f029efe872a672383a1265a76acabe85673058ce357c2ac9",
       "src/kit/request.ts": "fb1990c2fadf9e99ca225a0f8823c4635d6d2e7c359eacea58bac266065e373a",
-      "src/kit/reviewloop.ts": "113c6f25463b4fb30b4bf6031a92b7ef7e08500f94788da9b6e90703cc716ea3",
+      "src/kit/reviewloop.ts": "056dc34ca21bd5c6eb8d0bb649a0193b3eba4c65ce538e317f60c3abd3f3d80e",
       "src/kit/runners/go-test.ts": "5bfa8f9234f6c39633b97f0d091f20bde2ba36bcebdac6189ce385d8b2ccc1c1",
       "src/kit/runners/index.ts": "05ae47379203096abc6047481d67ab0d4a1ed9efcbadd7bfde7d82afd8c2cadb",
       "src/kit/runners/select.ts": "6fe7ac16f4ffa47bd65b322d782ddbe0297be5ed722aad6ee63021a9e55c4648",
