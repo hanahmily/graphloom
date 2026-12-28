@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { defineExecutor, jsonSchemaProblem, type ExecutorContext, type ExecutorInputShape } from "@graphloom/sdk";
 import {
@@ -2457,6 +2458,187 @@ export const listPullStates = defineExecutor<PullStatesInput, JobOutput>({
   },
 });
 
+
+// ---------------------------------------------------------------------------
+// Re-approval reads (docs/design-pr-maintain.md §14.6): why a review was dismissed, and what a head changes against its base.
+
+interface RawDismissalEvent {
+  event?: string;
+  created_at?: string;
+  actor?: { login?: string } | null;
+  dismissed_review?: { review_id?: number; state?: string; dismissal_message?: string | null; dismissal_commit_id?: string | null } | null;
+}
+
+interface ListDismissalsInput extends NumberInput {
+  perPage?: number;
+  cursor?: string;
+  maxPages?: number;
+}
+
+/**
+ * `review_dismissed` events of a pull request's timeline: which review, who dismissed it, and what GitHub records of why. A
+ * dismissal a push caused (the repository dismisses stale approvals) carries `dismissalCommitId`, the commit that did it; one
+ * somebody made by hand carries a message and no commit. Read only; the rest of the timeline is not read.
+ */
+export const listReviewDismissals = defineExecutor<ListDismissalsInput, JobOutput>({
+  id: "graphloom.github/list-review-dismissals",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...pullSnapshotShape(),
+  inputSchema: isPullPageInput,
+  async execute(input, ctx) {
+    const query = { owner: input.owner, repo: input.repo, number: input.number, perPage: input.perPage ?? SNAPSHOT_PER_PAGE };
+    return runRead(ctx, "list-review-dismissals", query, async (client) => {
+      const params = new URLSearchParams({ per_page: String(query.perPage) });
+      const pages = await fetchPages<RawDismissalEvent>(client, `/repos/${repoPath(input)}/issues/${input.number}/timeline`, params, { ...input, perPage: query.perPage });
+      const items = pages.items.flatMap((e) =>
+        e.event === "review_dismissed" && typeof e.dismissed_review?.review_id === "number"
+          ? [
+              {
+                reviewId: e.dismissed_review.review_id,
+                state: e.dismissed_review.state ?? null,
+                dismissalCommitId: typeof e.dismissed_review.dismissal_commit_id === "string" && e.dismissed_review.dismissal_commit_id !== "" ? e.dismissed_review.dismissal_commit_id : null,
+                message: boundText(e.dismissed_review.dismissal_message).text,
+                actor: e.actor?.login ?? null,
+                createdAt: e.created_at ?? null,
+              },
+            ]
+          : [],
+      );
+      return {
+        summary: `listed ${items.length} review dismissals of #${input.number}; ${describeComplete(pages.page)}`,
+        github: { items, page: pages.page, rateLimit: pages.rateLimit },
+      };
+    });
+  },
+});
+
+interface RawCompareFile {
+  filename: string;
+  status?: string;
+  previous_filename?: string;
+  sha?: string;
+  patch?: string;
+  additions?: number;
+  deletions?: number;
+}
+
+interface RawCompare {
+  status?: string;
+  ahead_by?: number;
+  behind_by?: number;
+  merge_base_commit?: { sha?: string } | null;
+  files?: RawCompareFile[];
+}
+
+interface CompareInput extends RepoInput {
+  base: string;
+  head: string;
+  /** Files whose added and removed lines are returned in full (a changelog); every file always gets its content id. */
+  linesOf?: string[];
+  perPage?: number;
+  maxPages?: number;
+}
+
+/** Files GitHub's compare lists at most, however many pages are asked for. */
+const COMPARE_FILES_LIMIT = 300;
+const COMPARE_LINES_LIMIT = 2_000;
+
+/**
+ * The content id of one file's diff, in the way `git patch-id` makes one: the hunks' lines (context included) with their
+ * line numbers left out (trailing whitespace only is ignored: indentation and the spaces inside a line can change what code
+ * means), so the same change on a base that moved elsewhere has the same id, and any other added, removed or surrounding line
+ * has another.
+ */
+export function patchId(patch: string): string {
+  const lines = patch.replace(/\r/g, "").split("\n").map((l) => (l.startsWith("@@") ? "@@" : l.trimEnd()));
+  return createHash("sha256").update(lines.join("\n")).digest("hex");
+}
+
+/**
+ * The change a commit makes against a base (`GET /compare/{base}...{head}`: from the merge base of the two to the head), as
+ * content ids, so a caller compares two heads' changes without holding their diffs: per file its path, status, previous path,
+ * the new blob's sha and the patch's id (`patchId`; null where GitHub omitted the patch of a binary or very large diff, which a
+ * caller must then treat as unreadable). For the paths in `linesOf` the added and removed lines are returned too. `complete` is false
+ * when GitHub's file list was cut (the compare lists at most 300 files).
+ */
+export const compareCommits = defineExecutor<CompareInput, JobOutput>({
+  id: "graphloom.github/compare-commits",
+  version: GITHUB_EXECUTOR_VERSION,
+  effect: "read",
+  capabilities: ["network:github"],
+  ...readShape(
+    ["base", "head"],
+    { base: { type: "string", pattern: "^[A-Za-z0-9_./:-]{1,255}$" }, head: { type: "string", pattern: "^[A-Za-z0-9_./:-]{1,255}$" }, linesOf: { type: "array", maxItems: 5, items: { type: "string", minLength: 1, maxLength: 1000 } }, perPage: PAGE_PROPERTIES.perPage, maxPages: PAGE_PROPERTIES.maxPages },
+    { base: "main", head: "a".repeat(40), linesOf: ["CHANGES.md"] },
+  ),
+  inputSchema: (v): v is CompareInput =>
+    isRepoInput(v) &&
+    isRef(field(v, "base")) &&
+    isRef(field(v, "head")) &&
+    (field(v, "linesOf") === undefined || (Array.isArray(field(v, "linesOf")) && (field(v, "linesOf") as unknown[]).length <= 5 && (field(v, "linesOf") as unknown[]).every(isFilePath))) &&
+    isPageInput(v),
+  async execute(input, ctx) {
+    const perPage = input.perPage ?? 100;
+    const query = { owner: input.owner, repo: input.repo, base: input.base, head: input.head, perPage };
+    return runRead(ctx, "compare-commits", query, async (client) => {
+      const segment = (ref: string): string => ref.split("/").map(encodeURIComponent).join("/");
+      const maxPages = input.maxPages ?? 4;
+      const files: RawCompareFile[] = [];
+      let first: RawCompare | undefined;
+      let rateLimit: RateLimitSnapshot = {};
+      let more = true;
+      for (let page = 1; more && page <= maxPages; page += 1) {
+        const res = await githubRequest<RawCompare>(client, "GET", `/repos/${repoPath(input)}/compare/${segment(input.base)}...${segment(input.head)}?per_page=${perPage}&page=${page}`);
+        first ??= res.data;
+        rateLimit = res.rateLimit;
+        const got = res.data.files ?? [];
+        files.push(...got);
+        more = res.nextPage !== undefined && got.length > 0;
+      }
+      const linesOf = new Set(input.linesOf ?? []);
+      const items = files.map((f) => {
+        const lines = linesOf.has(f.filename) && f.patch !== undefined ? changedLines(f.patch) : undefined;
+        return {
+          path: f.filename,
+          status: f.status ?? null,
+          previousPath: f.previous_filename ?? null,
+          blobSha: f.sha ?? null,
+          patchId: f.patch !== undefined ? patchId(f.patch) : null,
+          patchOmitted: f.patch === undefined && (f.additions ?? 0) + (f.deletions ?? 0) > 0,
+          ...(linesOf.has(f.filename) ? { added: lines?.added ?? null, removed: lines?.removed ?? null } : {}),
+        };
+      });
+      const complete = !more && files.length < COMPARE_FILES_LIMIT;
+      return {
+        summary: `compared ${input.base}...${input.head.slice(0, 12)}: ${items.length} files${complete ? "" : " (the list is incomplete)"}`,
+        github: {
+          mergeBase: first?.merge_base_commit?.sha ?? null,
+          status: first?.status ?? null,
+          aheadBy: first?.ahead_by ?? null,
+          behindBy: first?.behind_by ?? null,
+          items,
+          page: { complete, pagesFetched: Math.min(maxPages, Math.ceil(files.length / perPage) || 1), perPage, limitReached: files.length >= COMPARE_FILES_LIMIT },
+          rateLimit,
+        },
+      };
+    });
+  },
+});
+
+/** The lines a patch adds and removes (their text without the leading sign), in order, bounded. */
+function changedLines(patch: string): { added: string[]; removed: string[] } | undefined {
+  const added: string[] = [];
+  const removed: string[] = [];
+  for (const line of patch.replace(/\r/g, "").split("\n")) {
+    if (line.startsWith("@@") || line.startsWith("\\")) continue;
+    if (line.startsWith("+")) added.push(line.slice(1));
+    else if (line.startsWith("-")) removed.push(line.slice(1));
+  }
+  return added.length + removed.length > COMPARE_LINES_LIMIT ? undefined : { added, removed };
+}
+
 export const executors = [
   listIssues,
   listPulls,
@@ -2482,6 +2664,8 @@ export const executors = [
   listCommitStatuses,
   listWorkflowRuns,
   listCommits,
+  listReviewDismissals,
+  compareCommits,
   createIssueComment,
   createPull,
   createPullReview,

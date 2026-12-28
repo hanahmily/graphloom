@@ -1071,6 +1071,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.12.2 (built) | The run's own pull request snapshot is Inspect's read only: Route's (and Merge's) read again no longer takes its place. Route's read, made after GitHub had computed the merge state as `behind`, turned Describe's route from Approve to Update, and the graph asked for the Update node from a tail Route, an edge it does not declare (apache/skywalking-banyandb #1564 blocked) |
 | 0.14.0 (built) | `update.skipWhileLabels` (§13.4.1): no branch update and no changelog merge for a pull request carrying a review trigger label (default `gl:intake-review`, `gl:code-review`; `[]` is off): a pending review is not superseded by the maintenance loop's own base merge. Listing skips it with `not updated: a review is pending (<label>); updated after it posts`; Describe routes `update` and `integrate` to `approve`; hold and Merge are unchanged. Kit change: the superseded reason of the review graphs names the old and new head and the new head's subject |
 | 0.16.0 (built) | `update.skipWhileLabels` defaults to `[]` (§13.4.1): no lock between the loops. A review pins the commit it started on and finishes it ([triage loop §6.2](design-pr-triage-loop.md#62-a-review-pins-the-commit-it-started-on)), so the branch update and the changelog merge no longer wait for a queued review; the option stays for an operator who wants the pause. Carries the review kit change of pr-review 1.7.0 |
+| 0.18.0 (built) | Re-approval (§14.6): `merge.reapproveAfterUpdate` (default off), `graphloom.github/approve-pull` on `github.approveTokenEnv` (executor-github 0.16.0, with `list-review-dismissals` and `compare-commits`), the `reapprove` node, the loop's `(re-approval check)` subject |
 | 0.17.0 (built) | The review pipeline (§17): `ci.approveBeforeReview` (CI approved before any review, §17.3), `route.intakeFirst` (every kind to `gl:intake-review`), `route.advance` (a clean review of the head advances to `gl:code-review`, then `gl:review-passed`, §17.2), the round cap per stage with `route.reReview.maxIntakeReviews` and a hold comment (§17.4), and Re-review asking again for the stage that raised the items. Everything off by default |
 | 0.16.3 (built) | Carries the review kit change of pr-review 1.8.0 (the review loops' candidates name a group); pr-maintain's own loop sets none: it is a writer and waits for no review ([triage loop §6.3](design-pr-triage-loop.md#63-several-loops-on-one-pull-request)). Nothing in the graph changed |
 | 0.15.0 (built) | Re-review (§16): with `route.reReview.enabled` (default off; `dryRun` first), the contributor loop lists a pull request GraphLoom's review left open items on once the author committed, CI is green and `quietMinutes` passed (`…@<head12>-rereview-<reviewedHead12>[-live]`); the run's Re-review node (edge `describe → rereview`) checks the gates again, asks a read-only judge per item (addressed, answered, not addressed), and with every item answered moves the pull request to `gl:code-review` with one guarded `transition-stage-label`. An open necessity question `N1` waits for the maintainer. Loop reads `list-pull-reviews` and `list-pull-commits`. No kit change |
@@ -1240,7 +1241,9 @@ All of these hold on the head the run reads, each recorded in the evidence:
    is GraphLoom's own (the changelog merge of §13.5 or an update-branch merge commit,
    told apart by `list-commits` authorship and by the run records of the push). Any
    later `CHANGES_REQUESTED` by the maintainer overrides it. A review is read only as
-   state; **GraphLoom never submits an approving review**, so an `APPROVED` by the
+   state; **GraphLoom never submits an approving review** except the opt-in
+   re-approval of §14.6 (0.18.0), which carries a marker and is not the person's decision
+   but a restoration of it; otherwise an `APPROVED` by the
    maintainer is the person's even though GraphLoom writes with the same account
    (its reviews are `COMMENT`s, `design-pr-review.md`).
    **`merge.selfApproval: "committer"`** (0.9.0, default off) is the answer for the
@@ -1269,7 +1272,8 @@ approval is the maintainer's, and that is the whole policy for them.
 
 If the repository dismisses approvals on a push, a head GraphLoom moved is no longer
 approved to GitHub, and its protection refuses the merge; the run records "approval
-dismissed: waiting for the maintainer" and does nothing. GraphLoom does not re-approve.
+dismissed: waiting for the maintainer" and does nothing. GraphLoom does not re-approve,
+unless `merge.reapproveAfterUpdate` is on and the dismissal qualifies (§14.6).
 
 ### 14.2 The node and the order
 
@@ -1365,6 +1369,73 @@ Decided 2026-12-17: a model picks the kind label a pull request lacks.
 - **Not decided here.** Area labels outside the `areas` globs and a milestone pick stay
   deterministic. Route (§15) waits for a kind label rather than guessing: a pull request still
   without one is not routed (the classifier, §13.11, is the usual way it gets one).
+
+### 14.6 Re-approval after an update (decided 2026-12-28, built in 0.18.0)
+
+A repository that dismisses stale approvals on a push (apache/skywalking-banyandb)
+dismisses the maintainer's approval when the CHANGES.md conflict is resolved, whether
+pr-maintain pushed the merge or the author merged the base. The maintainer's decision
+was about the code; the push changed none of it. The user decided that GraphLoom
+restores the approval in this one case. This reverses §14.1's rule for it, and for it
+only.
+
+- **Setting and grant.** `merge.reapproveAfterUpdate: true` in the profile (default off;
+  `describe` refuses a value that is not a boolean). The write is
+  `graphloom.github/approve-pull`, served on its own credential `github-approve`, filled
+  only by the runner config's `github.approveTokenEnv` (hub: `--approve-token`), separate
+  from the write, push and merge tokens. Without the grant the run stops
+  `needs: "authority"`, "re-approval not enabled".
+- **Dismissal detection.** The maintainer's latest decision (`loop.author`) is `DISMISSED`
+  and the timeline's `review_dismissed` event for that review (`list-review-dismissals`)
+  carries a `dismissal_commit_id`, which GitHub records for a push dismissal. A manual
+  dismissal (a message, no commit) never re-approves; neither does a `CHANGES_REQUESTED`
+  that is any reviewer's latest decision.
+- **The anchor.** The newest `APPROVED` review by the maintainer (or one now `DISMISSED`
+  whose event says it was an approval) whose body lacks the marker
+  `<!-- graphloom:reapproval of <sha> -->`: the commit the person approved. A later
+  update compares against that human approval, never against a re-approval, so a chain of
+  updates cannot drift.
+- **Same change.** Deterministic, no model, through the compare API (no git, no checkout):
+  `compare-commits` reads the files of `base...sha` (three-dot, from the merge base) at the
+  anchor and at the head. Every file except the profile's changelog must match by status,
+  previous path and patch id (the hunks' lines without line numbers, trailing whitespace ignored; the blob
+  sha where GitHub omits the patch). The changelog's added and removed lines are compared as
+  trimmed sets, so a different entry of the pull request is a difference. A compare that
+  fails, is incomplete (300 files) or cannot read the anchor ends `not-reapproved` with the
+  reason and writes nothing.
+- **The write.** `approve-pull` reads the pull request and the reviews, returns an existing
+  marked `APPROVED` review on that head (`reconciled`), returns `stale` for a moved head
+  without writing, else submits `APPROVE` with `commit_id` and a body naming the anchor
+  and the marker. An unknown outcome is re-read, retried once, then the run stops.
+- **Where it runs.** The contributor loop lists a pull request whose maintainer decision is
+  `DISMISSED` as a new reason, subject `github:<o>/<r>#<N>@<head12>-reapprove`, task
+  suffix `(re-approval check)`; the run ends `reapproved` or `not-reapproved` (with the
+  reason), `superseded` for a moved head. After pr-maintain's own changelog-merge push the
+  run goes to the `reapprove` node first, which reads the reviews again, and then to
+  Approve with the approval in force.
+- **Same-account refusals.** GitHub refuses an approval by the pull request's author, and
+  a branch protection with "require approval of the most recent reviewable push" refuses
+  the approver who pushed. Protection is not read ahead (it needs admin rights). A refusal
+  stops `needs: "authority"`, "re-approval refused", naming GitHub's message; nothing is guessed
+  further and Merge's own clean-state check remains the backstop.
+- **Merge.** An automatic re-approval counts as the maintainer's approval for Merge (§14.1)
+  and for the approval in force of §13.4: the maintainer decided on this code.
+- **Limits.** The loop lists on the latest decision `DISMISSED`; the run decides push or
+  manual. A read just after a push may precede GitHub's asynchronous dismissal; the
+  loop's next tick catches it. A transient read failure leaves the subject done for that
+  head until the head changes. The check is its own subject
+  (`…@<head12>-reapprove`), listed ahead of the head's other work and in one exclusivity group with it: once the
+  check has settled (any outcome; the hub knows its key and never starts it again for that head) the head's
+  behind, conflicting, Describe, Approve and routing reasons start under their own subjects as if the check were
+  not there. The two also share the group `pr:<owner>/<repo>#<N>`, so the loop's `limits.maxLivePerGroup: 1`
+  keeps the other work from starting while the check is still running; without that limit the two may run
+  together, which is safe (the approval write is guarded by the head it compared). A pull request with branch work due is not offered the check at all (the update or the changelog
+  merge comes first, and the changelog push re-approves in its own run). The write re-reads the reviews and
+  refuses when any reviewer's latest decision is a request for changes. A changelog renamed
+  from or to another path is compared as an ordinary file. Tests: detection (push, manual, changes requested), the
+  content comparison (equal, differing code, differing changelog entry, unreadable
+  anchor), the anchor chain, setting off, grant missing, refusal, an unknown outcome, the
+  executor (approve, idempotent, stale, refusal), and a rehearsal scenario.
 
 ## 15. Route: the stage label of a prepared pull request (decided 2026-12-18, built in 0.8.0)
 
@@ -1697,7 +1768,7 @@ One state per pull request head. A new head is a new subject and starts again at
 | **Intake passed** | none, a clean intake review of this head | Advance (§17.2): `gl:code-review` | **Code review** |
 | **Code review** | `gl:code-review` | `pr-review` run, which consumes the label | clean (`Review passed`): **Code passed**. Open items: **Code answered?** |
 | **Code passed** | none, a clean code review of this head | Advance: `gl:review-passed`, and it stops | **Ready for approval** |
-| **Ready for approval** | `gl:review-passed` | the maintainer approves; GraphLoom **never submits an approving review**. Merge (§14) merges by its own rules | merged |
+| **Ready for approval** | `gl:review-passed` | the maintainer approves; GraphLoom **never submits an approving review** (but for §14.6). Merge (§14) merges by its own rules | merged |
 | **Intake / code answered?** | `gl:awaiting-author` (set by the review) | the author replies or pushes; Re-review (§16) judges the answer | answered: the label of **the stage that raised the items** (`gl:intake-review` or `gl:code-review`), so the review of that stage runs again. Not answered: waits. Round cap: below |
 | **Round cap** | `gl:awaiting-author` | a hold comment, then the maintainer | the maintainer adds the next label by hand |
 

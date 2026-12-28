@@ -257,6 +257,15 @@ function configurationChecks(d: Discovery): DoctorCheck[] {
     );
   }
 
+  const approveTokenEnv = r.config?.github?.approveTokenEnv;
+  if (approveTokenEnv !== undefined) {
+    checks.push(
+      d.env[approveTokenEnv]
+        ? check("configuration", "github approve token", "pass", `${approveTokenEnv} is set: pr-maintain may re-approve a pull request whose approval a push dismissed, when its profile sets merge.reapproveAfterUpdate`)
+        : check("configuration", "github approve token", "warn", `github.approveTokenEnv names ${approveTokenEnv}, which is not set: a run that would re-approve a pull request stops before the approval`, `export ${approveTokenEnv}=<token>   (the maintainer's token with "Pull requests: read and write" on the repositories whose pull requests it re-approves; its account's approval is the one branch protection counts)`),
+    );
+  }
+
   const reportTokenEnv = r.config?.github?.reportTokenEnv;
   if (reportTokenEnv !== undefined) {
     checks.push(

@@ -506,3 +506,60 @@ describe("the contributor loop's reads", () => {
     expect(github(await run(server, "list-check-suites", { owner: "acme", repo: "demo", sha: "7".repeat(40) })).items).toEqual([]);
   });
 });
+
+describe("graphloom.github/list-review-dismissals", () => {
+  it("lists review_dismissed events with the dismissing commit: a push dismissal has one, a manual dismissal has a message and none", async () => {
+    const server = await fake();
+    server.timeline.set(7, [
+      { event: "labeled", created_at: "2026-09-01T00:00:00Z" },
+      { event: "review_dismissed", created_at: "2026-09-02T00:00:00Z", actor: { login: "github-actions" }, dismissed_review: { review_id: 11, state: "approved", dismissal_commit_id: "d".repeat(40) } },
+      { event: "review_dismissed", created_at: "2026-09-03T00:00:00Z", actor: { login: "alice" }, dismissed_review: { review_id: 12, state: "approved", dismissal_message: "not ready" } },
+    ]);
+    const r = await run(server, "list-review-dismissals", { owner: "acme", repo: "demo", number: 7, perPage: 100, maxPages: 2 });
+    expect(r.status).toBe("ok");
+    const github = (r.evidence![0]!.payload as { github: { items: Record<string, unknown>[]; page: { complete: boolean } } }).github;
+    expect(github.page.complete).toBe(true);
+    expect(github.items).toEqual([
+      { reviewId: 11, state: "approved", dismissalCommitId: "d".repeat(40), message: null, actor: "github-actions", createdAt: "2026-09-02T00:00:00Z" },
+      { reviewId: 12, state: "approved", dismissalCommitId: null, message: "not ready", actor: "alice", createdAt: "2026-09-03T00:00:00Z" },
+    ]);
+  });
+});
+
+describe("graphloom.github/compare-commits", () => {
+  const files = [
+    { filename: "a.go", additions: 2, deletions: 1, patch: "@@ -1,3 +1,4 @@\n ctx\n-old\n+new one\n+new two" },
+    { filename: "CHANGES.md", additions: 1, deletions: 0, patch: "@@ -10,3 +10,4 @@\n - x\n+- entry (#7)\n - y" },
+    { filename: "big.bin", additions: 5, deletions: 0 },
+  ];
+
+  it("returns each file's content id (the patch's id, blind to line numbers) and the changelog's own lines", async () => {
+    const server = await fake();
+    const moved = [{ ...files[0]!, patch: "@@ -41,3 +41,4 @@\n ctx\n-old\n+new one\n+new two" }, files[1]!, files[2]!];
+    server.compareFiles.set("a".repeat(40), files);
+    server.compareFiles.set("b".repeat(40), moved);
+    const read = async (sha: string) => (await run(server, "compare-commits", { owner: "acme", repo: "demo", base: "main", head: sha, linesOf: ["CHANGES.md"] })).evidence![0]!.payload as { github: { items: Record<string, unknown>[]; mergeBase: string; page: { complete: boolean } } };
+    const one = (await read("a".repeat(40))).github;
+    const two = (await read("b".repeat(40))).github;
+    expect(one.page.complete).toBe(true);
+    expect(one.mergeBase).toBe("m".repeat(40));
+    expect(one.items[0]!.patchId).toBe(two.items[0]!.patchId);
+    expect(one.items[0]!.patchId).toMatch(/^[0-9a-f]{64}$/);
+    expect(one.items[1]).toMatchObject({ path: "CHANGES.md", added: ["- entry (#7)"], removed: [] });
+    expect(one.items[0]).not.toHaveProperty("added");
+    expect(one.items[2]).toMatchObject({ path: "big.bin", patchId: null, patchOmitted: true });
+    // Another added line is another id.
+    server.compareFiles.set("c".repeat(40), [{ ...files[0]!, patch: "@@ -1,3 +1,4 @@\n ctx\n-old\n+new one\n+new three" }]);
+    expect((await read("c".repeat(40))).github.items[0]!.patchId).not.toBe(one.items[0]!.patchId);
+    // Spacing inside a line can change what code means (a string, an indentation): another id.
+    server.compareFiles.set("d".repeat(40), [{ ...files[0]!, patch: "@@ -1,3 +1,4 @@\n ctx\n-old\n+new  one\n+new two" }]);
+    expect((await read("d".repeat(40))).github.items[0]!.patchId).not.toBe(one.items[0]!.patchId);
+  });
+
+  it("an unknown commit is a failed read, not an empty change", async () => {
+    const server = await fake();
+    server.refuseNext("GET", `/repos/acme/demo/compare/main...${"e".repeat(40)}`, 404, "Not Found");
+    const r = await run(server, "compare-commits", { owner: "acme", repo: "demo", base: "main", head: "e".repeat(40) });
+    expect(r.status).toBe("failed");
+  });
+});

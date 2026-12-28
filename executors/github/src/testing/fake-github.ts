@@ -170,7 +170,7 @@ export interface FakeReview {
   /** The reviewer's `author_association` (default CONTRIBUTOR). */
   association?: string;
   body: string;
-  state: "CHANGES_REQUESTED" | "COMMENTED" | "APPROVED";
+  state: "CHANGES_REQUESTED" | "COMMENTED" | "APPROVED" | "DISMISSED";
   commitId: string;
   comments: { path: string; line: number; side?: string; body: string }[];
 }
@@ -267,6 +267,8 @@ export interface FakeGitHub {
   /** Per pull request number. */
   pullFiles: Map<number, FakePullFile[]>;
   pullCommits: Map<number, FakeCommit[]>;
+  /** Per head commit: the files `GET /compare/<base>...<sha>` lists (the change from the merge base to that commit); a commit not listed answers with the files of key "*", else none. */
+  compareFiles: Map<string, FakePullFile[]>;
   reviewComments: Map<number, FakeReviewComment[]>;
   /** Served through GraphQL, which the fake answers at `/graphql`. */
   reviewThreads: Map<number, FakeThread[]>;
@@ -281,6 +283,10 @@ export interface FakeGitHub {
   branchCommits: FakeBranchCommit[];
   /** Workflow runs, served at `/actions/runs` (filtered by `head_sha`), `/actions/runs/:id` and `/actions/runs/:id/approve`. */
   workflowRuns: FakeWorkflowRun[];
+  /** Called with each request before the fake answers it: a test moves the fake's state along with something the fake cannot see (a git push). */
+  onRequest?: (request: FakeRequest) => void;
+  /** The login of the token's account when it is not `FAKE_VIEWER`: `GET /user` names it and the reviews it submits are its own. A pull request it wrote still cannot be approved by it (`FAKE_VIEWER` is the author the fake refuses). */
+  viewer?: string;
   /** Answer the next N requests with a primary rate-limit 403. */
   rateLimitNext(count: number, resetInSeconds: number): void;
   /** Answer the next N GraphQL requests with a GraphQL error (no data), as GitHub does when a query fails. */
@@ -426,6 +432,7 @@ export async function startFakeGitHub(
   }
   const pullFiles = new Map<number, FakePullFile[]>();
   const pullCommits = new Map<number, FakeCommit[]>();
+  const compareFiles = new Map<string, FakePullFile[]>();
   const reviewComments = new Map<number, FakeReviewComment[]>();
   const reviewThreads = new Map<number, FakeThread[]>();
   const checkRuns = new Map<string, FakeCheckRun[]>();
@@ -522,6 +529,7 @@ export async function startFakeGitHub(
       authorization: req.headers.authorization,
     });
     const body = method === "POST" || method === "PATCH" || method === "PUT" ? await readJson(req) : undefined;
+    fake.onRequest?.(requests[requests.length - 1]!);
 
     if (rateLimited > 0) {
       rateLimited -= 1;
@@ -567,7 +575,7 @@ export async function startFakeGitHub(
     }
 
     if (url.pathname === "/user" && method === "GET") {
-      send(res, 200, { login: FAKE_VIEWER });
+      send(res, 200, { login: fake.viewer ?? FAKE_VIEWER });
       return;
     }
 
@@ -803,6 +811,7 @@ export async function startFakeGitHub(
         id: nextId++,
         body: input.body ?? "",
         state,
+        ...(fake.viewer !== undefined ? { user: fake.viewer } : {}),
         commitId: input.commit_id ?? "abc123",
         comments: input.comments ?? [],
       };
@@ -846,7 +855,7 @@ export async function startFakeGitHub(
       const [base = "", head = ""] = spec.split("...");
       const pull = pulls.find((p) => (p.headSha ?? "abc123") === head);
       const behind = base === head || (ancestors.get(head)?.has(base) ?? false) ? 0 : pull !== undefined && pull.base === base ? (pull.behindBy ?? 0) : 1;
-      return send(res, 200, { status: behind === 0 ? "ahead" : "diverged", behind_by: behind, ahead_by: 1 });
+      return send(res, 200, { status: behind === 0 ? "ahead" : "diverged", behind_by: behind, ahead_by: 1, merge_base_commit: { sha: "m".repeat(40) }, files: (compareFiles.get(head) ?? compareFiles.get("*") ?? []).map(rawPullFile) });
     }
     if (resource === "commits" && id === undefined && method === "GET") {
       const ref = url.searchParams.get("sha") ?? "main";
@@ -924,7 +933,7 @@ export async function startFakeGitHub(
     send(res, 404, { message: "Not Found" });
   }
 
-  return {
+  const fake: FakeGitHub = {
     baseUrl,
     requests,
     issues,
@@ -942,6 +951,7 @@ export async function startFakeGitHub(
     },
     pullFiles,
     pullCommits,
+    compareFiles,
     reviewComments,
     reviewThreads,
     checkRuns,
@@ -976,6 +986,7 @@ export async function startFakeGitHub(
         server.close(() => resolve());
       }),
   };
+  return fake;
 }
 
 function paginate(res: ServerResponse, url: URL, items: unknown[], wrap: (slice: unknown[]) => unknown = (slice) => slice): void {

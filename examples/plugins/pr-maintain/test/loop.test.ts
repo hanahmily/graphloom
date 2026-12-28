@@ -236,6 +236,44 @@ describe("the contributor loop's selection (holds: label)", () => {
     expect(loopCandidates(round1(set, [ready(3)]))).toMatchObject({ candidates: [{ key: `${key(3)}-merge-live`, exclusive: "merge-live" }] });
   });
 
+  it("merge.reapproveAfterUpdate (§14.6): a pull request whose maintainer decision is a dismissal is listed for a re-approval check, once per head; off, or with a decision still in force, it is not", () => {
+    const set = (merge: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, merge });
+    const dismissed = (n: number, extra: Record<string, unknown> = {}) => pull(n, { ...ok, mergeState: "clean", reviews: [{ user: "maintainer", state: "dismissed", commit: sha("f"), association: "MEMBER" }], ...extra });
+    const on = loopCandidates(round1(set({ enabled: true, reapproveAfterUpdate: true }), [dismissed(1), dismissed(2, { reviews: [{ user: "maintainer", state: "approved", commit: sha("2"), association: "MEMBER" }] }), dismissed(3, { reviews: [{ user: "someone", state: "dismissed", commit: sha("f") }] })])) as { candidates: { key: string; taskArgs: string[] }[] };
+    expect(on.candidates).toEqual([{ key: `${key(1)}-reapprove`, taskArgs: [`acme/widget#1 at ${sha("1")} (re-approval check)`], exclusive: `reapprove:acme/widget#1`, group: "pr:acme/widget#1" }]);
+    // Off (the default): the dismissal is nobody's work, as before.
+    const off = loopCandidates(round1(set({ enabled: true }), [dismissed(1)])) as { candidates: { key: string }[] };
+    expect(off.candidates.map((c) => c.key)).not.toContain(`${key(1)}-reapprove`);
+    // A conflicting pull request is the changelog merge's (and its push goes on to re-approve in that run).
+    const conflicting = loopCandidates(round1(set({ enabled: true, reapproveAfterUpdate: true }), [dismissed(4, { mergeable: "conflicting", mergeState: "dirty" })])) as { candidates: { key: string }[] };
+    expect(conflicting.candidates.map((c) => c.key)).toEqual([expect.stringContaining(key(4, "b"))]);
+  });
+
+  it("merge.reapproveAfterUpdate (§14.6): the check never shadows the head's other work, which waits only while the check can still start", () => {
+    const set = (merge: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, update: { scope: "all" }, merge });
+    const dismissed = (n: number, extra: Record<string, unknown> = {}) => pull(n, { ...ok, mergeState: "clean", reviews: [{ user: "maintainer", state: "dismissed", commit: sha("f"), association: "MEMBER" }], ...extra });
+    const profile = set({ enabled: true, reapproveAfterUpdate: true });
+    type C = { key: string; exclusive?: string };
+    const list = (p: ReturnType<typeof pull>) => (loopCandidates(round1(profile, [p])) as { candidates: C[] }).candidates;
+    // A head also due for Describe work (no kind label): the check first, both in one exclusivity group. Once the hub knows the
+    // check's key (any outcome) it does not use the slot and the head's own subject starts: the check is never selected again.
+    const both = list(dismissed(1, { labels: [] }));
+    expect(both.map((c) => c.key)).toEqual([`${key(1)}-reapprove`, key(1)]);
+    expect(new Set(both.map((c) => c.exclusive)).size).toBe(1);
+    expect(both[0]!.exclusive).toBe("reapprove:acme/widget#1");
+    expect(both.map((c) => (c as { group?: string }).group)).toEqual(["pr:acme/widget#1", "pr:acme/widget#1"]);
+    expect(list(dismissed(1, { labels: [] })).map((c) => c.key)).toEqual(both.map((c) => c.key));
+    // Not reapproved at this head, then the base moves (behind): the update is listed under the base's subject, with no check.
+    const behind = list(dismissed(2, { mergeState: "behind", baseSha: sha("b") }));
+    expect(behind.map((c) => c.key)).toEqual([expect.stringContaining(key(2, "b"))]);
+    expect(behind.map((c) => c.key).join()).not.toContain("-reapprove");
+    expect(behind[0]!.exclusive).toBeUndefined();
+    // Not reapproved, then the changelog conflict: the changelog merge is listed, with no check.
+    const conflict = list(dismissed(3, { mergeable: "conflicting", mergeState: "dirty" }));
+    expect(conflict.map((c) => c.key)).toEqual([expect.stringContaining(key(3, "b"))]);
+    expect(conflict.map((c) => c.key).join()).not.toContain("-reapprove");
+  });
+
   it("merge.selfApproval: a committer's approval of the maintainer's own pull request makes it merge-ready, and keeps it current when behind", () => {
     const set = (merge: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] }, merge });
     const byMember = (n: number) => ({ reviews: [{ user: "wankai", state: "approved", commit: sha(String(n)), association: "MEMBER" }] });

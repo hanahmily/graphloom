@@ -2,6 +2,10 @@
 // Copyright 2026 Hongtao Gao and the GraphLoom contributors
 
 export {
+  GITHUB_APPROVE_CREDENTIAL,
+  GITHUB_APPROVE_EXECUTOR_IDS,
+  githubApproveBinding,
+  githubApproveExecutorPackage,
   GITHUB_CREDENTIAL,
   GITHUB_EXECUTOR_IDS,
   githubBinding,
@@ -21,6 +25,7 @@ export {
   GITHUB_PUSH_EXECUTOR_IDS,
   githubPushBinding,
   githubPushExecutorPackage,
+  type GitHubApproveBindingOptions,
   type GitHubBindingOptions,
   type GitHubMergeBindingOptions,
   type GitHubReportBindingOptions,

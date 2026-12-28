@@ -11,6 +11,7 @@ import { approvalGate, approving, describing, holding, updatedPull, updating, ty
 import { checking, inspection, integration, pushedPull, pushHold, pushing } from "./flow.js";
 import { routing } from "./route.js";
 import { rereviewing } from "./rereview.js";
+import { reapproving } from "./reapprove.js";
 import { merging } from "./merge.js";
 import { loadProfile, type Profile } from "./profile.js";
 import { requestedPull, type PullRef } from "./request.js";
@@ -164,6 +165,24 @@ export const rereviewedValidator: Validator = {
   },
 };
 
+export const reapprovedValidator: Validator = {
+  evaluate(input) {
+    const t = task(input);
+    if (!("all" in t)) return t;
+    const c = contributorPull(t);
+    if (!("pull" in c)) return c;
+    if (t.profile.maintain.merge?.reapproveAfterUpdate !== true) return failed("the profile does not set merge.reapproveAfterUpdate: nothing re-approves");
+    // Re-approval follows the changelog merge's push in the same run (§14.6): then it is about the head the push made.
+    const d = describing(t.all, c.pull, t.profile);
+    const pushed = d.kind === "done" && (d.route === "update" || d.route === "integrate") ? pushedPull(t.all, c.pull, input.candidateDigest) : undefined;
+    if (pushed === undefined && t.ref.reApproval !== true) return failed("the task is not a re-approval check and no changelog merge was pushed: its request does not end with (re-approval check)");
+    const s = reapproving(t.all, pushed ?? c.pull, t.profile);
+    if (s.kind === "done") return passed(s.reason, s.refs);
+    if (s.kind === "job") return inconclusive(`Re-approval has not finished: it still needs to ${s.job.summary}`);
+    return failed(s.reason, s.refs);
+  },
+};
+
 export const approvedValidator: Validator = {
   evaluate(input) {
     const t = task(input);
@@ -178,7 +197,10 @@ export const approvedValidator: Validator = {
     // The same gate the graph applies (§13.4): CI is never approved where the maintainer's approval is not in force.
     if (d.kind === "done") {
       const path: ApprovePath = updated !== undefined ? "update" : pushed !== undefined ? "push" : "plain";
-      const gate = approvalGate(t.all, after ?? c.pull, t.profile, path, d.approval);
+      // A changelog merge's push that Re-approval then re-approved (§14.6) has the maintainer's approval in force again, as the graph's Approve takes it.
+      const re = path === "push" && t.profile.maintain.merge?.reapproveAfterUpdate === true ? reapproving(t.all, after!, t.profile) : undefined;
+      const before = re?.kind === "done" && re.outcome === "reapproved" ? { inForce: true, read: true, text: "the maintainer's approval was re-approved after the push" } : d.approval;
+      const gate = approvalGate(t.all, after ?? c.pull, t.profile, path, before);
       if (gate.kind === "closed") return failed(`CI may not be approved: no maintainer approval (${gate.text})`, gate.refs);
       if (gate.kind === "job") return failed("the maintainer's approval was not read again after the branch write, so CI may not be approved");
     }
@@ -263,6 +285,8 @@ export function validatorById(id: string): Validator | undefined {
       return routedValidator;
     case "pr-rereviewed":
       return rereviewedValidator;
+    case "pr-reapproved":
+      return reapprovedValidator;
     case "pr-held":
       return heldValidator;
     default:

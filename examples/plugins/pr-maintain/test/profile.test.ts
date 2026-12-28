@@ -59,6 +59,11 @@ describe("the profile", () => {
     expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { enabled: true, selfApproval: "committer" } })).maintain.merge).toMatchObject({ selfApproval: "committer" });
     expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { enabled: true } })).maintain.merge).not.toHaveProperty("selfApproval");
     expect(() => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { selfApproval: "anyone" } }))).toThrow(/merge.selfApproval must be "committer"/);
+    // merge.reapproveAfterUpdate (§14.6): off unless true; a bad value is refused.
+    expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { enabled: true, reapproveAfterUpdate: true } })).maintain.merge).toMatchObject({ reapproveAfterUpdate: true });
+    expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { enabled: true } })).maintain.merge).not.toHaveProperty("reapproveAfterUpdate");
+    expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { reapproveAfterUpdate: false } })).maintain.merge).not.toHaveProperty("reapproveAfterUpdate");
+    expect(() => parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" }, merge: { reapproveAfterUpdate: "yes" } }))).toThrow(/merge.reapproveAfterUpdate must be true or false/);
     expect(parseMaintainProfile(profileSet({ holds: "label", loop: { author: "m" } })).maintain.merge).toBeUndefined();
     const routed = (route: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "m" }, routing: { feature: ["enhancement"], fix: ["bug"] }, route });
     expect(parseMaintainProfile(routed({ enabled: true })).maintain.route).toEqual({ enabled: true, dryRun: false });
@@ -101,9 +106,13 @@ describe("the profile", () => {
 
   it("describes the whole cut of 0.2.0 (the same for both loops) over the issue-fix profile's environment without its ocr check", () => {
     const d = createGraph().describe(fixProfile());
-    expect(d.stages.map((s) => s.id)).toEqual(["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "route", "rereview", "hold"]);
-    expect(d.terminal).toEqual(["inspect", "describe", "push", "update", "approve", "merge", "route", "rereview", "hold"]);
-    expect(d.edges).toHaveLength(20);
+    expect(d.stages.map((s) => s.id)).toEqual(["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "route", "rereview", "reapprove", "hold"]);
+    expect(d.terminal).toEqual(["inspect", "describe", "push", "update", "approve", "merge", "route", "rereview", "reapprove", "hold"]);
+    expect(d.edges).toHaveLength(23);
+    // 0.18.0: a re-approval check goes from Describe to Re-approval, the changelog merge's push goes on to it, and it hands over to Approve (§14.6).
+    expect(d.edges).toContainEqual({ from: "describe", to: "reapprove" });
+    expect(d.edges).toContainEqual({ from: "push", to: "reapprove" });
+    expect(d.edges).toContainEqual({ from: "reapprove", to: "approve" });
     // 0.15.0: a re-review check goes from Describe to Re-review (§16).
     expect(d.edges).toContainEqual({ from: "describe", to: "rereview" });
     // 0.10.0: an update that made a new head goes on to Approve in the same run (docs/design-pr-maintain.md §13.2); every other edge stays.

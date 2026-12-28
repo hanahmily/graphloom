@@ -4,7 +4,7 @@
 import type { ExecutorPin } from "@graphloom/sdk";
 
 export const GRAPH_ID = "pr-maintain";
-export const GRAPH_VERSION = "0.17.0";
+export const GRAPH_VERSION = "0.18.0";
 export const PRIVATE_STATE_SCHEMA = "pr-maintain-private-v1";
 
 /**
@@ -22,6 +22,8 @@ export const MERGE_STAGE = "merge";
 export const ROUTE_STAGE = "route";
 /** Re-review (§16): asks for a re-review once the author answered a review's open items. */
 export const REREVIEW_STAGE = "rereview";
+/** Re-approval (§14.6): approves again, as the maintainer, a pull request whose approval a push dismissed and whose change is unchanged. */
+export const REAPPROVE_STAGE = "reapprove";
 export const HOLD_STAGE = "hold";
 
 export const REQUIREMENT_INSPECTED = "inspected";
@@ -34,6 +36,7 @@ export const REQUIREMENT_APPROVED = "approved";
 export const REQUIREMENT_MERGED = "merged";
 export const REQUIREMENT_ROUTED = "routed";
 export const REQUIREMENT_REREVIEWED = "rereviewed";
+export const REQUIREMENT_REAPPROVED = "reapproved";
 export const REQUIREMENT_HELD = "held";
 
 export const CODING_AGENT: ExecutorPin = { id: "graphloom.coding-agent/run", version: "1" };
@@ -47,6 +50,9 @@ export const LIST_PULL_COMMITS: ExecutorPin = { id: "graphloom.github/list-pull-
 export const LIST_PULL_REVIEW_COMMENTS: ExecutorPin = { id: "graphloom.github/list-pull-review-comments", version: "1" };
 export const LIST_CHECK_SUITES: ExecutorPin = { id: "graphloom.github/list-check-suites", version: "1" };
 export const MERGE_PULL_REQUEST: ExecutorPin = { id: "graphloom.github/merge-pull-request", version: "1" };
+export const APPROVE_PULL: ExecutorPin = { id: "graphloom.github/approve-pull", version: "1" };
+export const LIST_REVIEW_DISMISSALS: ExecutorPin = { id: "graphloom.github/list-review-dismissals", version: "1" };
+export const COMPARE_COMMITS: ExecutorPin = { id: "graphloom.github/compare-commits", version: "1" };
 export const LIST_COMMIT_STATUSES: ExecutorPin = { id: "graphloom.github/list-commit-statuses", version: "1" };
 export const TRANSITION_STAGE_LABEL: ExecutorPin = { id: "graphloom.github/transition-stage-label", version: "1" };
 export const GET_ISSUE: ExecutorPin = { id: "graphloom.github/get-issue", version: "1" };
@@ -116,6 +122,8 @@ export const OUTCOME = {
   advanced: "advanced",
   advanceDryRun: "advance-dry-run",
   roundCap: "round-cap",
+  reapproved: "reapproved",
+  notReapproved: "not-reapproved",
 } as const;
 
 /**

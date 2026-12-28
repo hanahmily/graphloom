@@ -394,6 +394,19 @@ with `sha: expectedHead`, so GitHub itself refuses a head that moved (409, `supe
 otherwise one retry, then `ambiguous`. Without the grant it is served with the write effect
 withheld. pr-maintain's Merge node uses it ([pr-maintain §14](design-pr-maintain.md#14-merge)).
 
+The approve package (0.16.0) is `graphloom.github/approve-pull` (effect `write`), served on its
+own credential `github-approve`, filled only by the runner config's `github.approveTokenEnv`.
+Input `{ owner, repo, number, expectedHead, anchor, body, idempotencyKey }`. It reads the pull
+request and its reviews first (a marked `APPROVED` review on the head: `reconciled`; closed or
+merged: `refused`; head moved: `stale`, nothing written), then submits `APPROVE` with
+`commit_id: expectedHead` and the body plus the marker `<!-- graphloom:reapproval of <anchor> -->`.
+A GitHub 4xx is `refused` with its message; an ambiguous failure re-reads the reviews, then one
+retry. Two read executors serve it: `list-review-dismissals` (the timeline's `review_dismissed`
+events with their `dismissalCommitId`) and `compare-commits` (the files of `base...sha` with a
+patch id per file and the added and removed lines of the paths asked for). Without the grant it is
+served with the write effect withheld. pr-maintain's re-approval uses it
+([pr-maintain §14.6](design-pr-maintain.md#146-re-approval-after-an-update-decided-2026-12-28-built-in-0180)).
+
 The report package (0.12.1) is `graphloom.github/publish-report` (effect `write`), served on its
 own credential `github-report`, filled only by the runner config's `github.reportTokenEnv`; no
 other executor gets that token and it gets no other. It publishes a review's HTML report to a
