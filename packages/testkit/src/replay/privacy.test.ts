@@ -46,7 +46,7 @@ describe("committed replay fixtures carry no private text", () => {
     it(`${name}: the neutralizer would change nothing (what it redacts is redacted, its patterns no longer match)`, () => {
       const fixture = loadReplayFixture(file);
       const redacted = new Set(fixture.source.redactedKeys);
-      const sanitizer = createSanitizer({ redactKeys: [...redacted], keepKeys: ["body", "bodyText", "title", "request", "comment", "commentBody", "message_body"].filter((k) => !redacted.has(k)) });
+      const sanitizer = createSanitizer({ replace: fixture.source.renamedTo.map((to): [string, string] => [to, to]), redactKeys: [...redacted], keepKeys: ["body", "bodyText", "title", "request", "comment", "commentBody", "message_body"].filter((k) => !redacted.has(k)) });
       expect(sanitizer.value(fixture)).toEqual(fixture);
     });
 

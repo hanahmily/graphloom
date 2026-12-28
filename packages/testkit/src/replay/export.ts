@@ -108,7 +108,12 @@ function cutState(state: DurableRunState, at: string, episode: string | undefine
   const lastOp = Math.max(0, ...evidence.map((e) => opSeq((e.payload as { producer?: { operationId?: string } } | undefined)?.producer?.operationId) ?? 0));
   const settledBy = (operationId: string | undefined): boolean => (opSeq(operationId) ?? Infinity) <= lastOp;
 
-  const visits = (state.visits ?? []).filter((v) => v.generation <= generation).map((v) => ({ ...v }));
+  // The live stage at the cut is the one that produced its last evidence: the visits end at that stage's latest visit of a
+  // generation the cut reaches (generations are not stages: one generation may hold several transitions).
+  const last = (evidence[index]!.payload as { producer?: { stageId?: string; attempt?: number } } | undefined)?.producer;
+  const reached = (state.visits ?? []).filter((v) => v.generation <= generation);
+  const tailIndex = last === undefined ? -1 : reached.map((v) => v.stageId === last.stageId && v.attempt === last.attempt).lastIndexOf(true);
+  const visits = (tailIndex >= 0 ? reached.slice(0, tailIndex + 1) : reached).map((v) => ({ ...v }));
   const tail = visits[visits.length - 1];
   if (tail !== undefined) delete (tail as { ended?: string }).ended;
   const kept = new Set(visits.map((v) => v.seq));
@@ -132,8 +137,13 @@ function cutState(state: DurableRunState, at: string, episode: string | undefine
 
   const v = recordedView(state, episode);
   const sessions = new Set((v.agentSessions ?? []).map((s) => s.operationId));
+  // A field the recorded view lacks was absent then: the run's latest value must not stand in for it.
+  const absent = { ...base } as Record<string, unknown>;
+  for (const [field, recorded] of [["privateState", v.privateState], ["candidateDigest", v.candidateDigest], ["lastResume", v.resume], ["openAttempt", v.openAttempt]] as const) {
+    if (recorded === undefined) delete absent[field];
+  }
   const overlaid: DurableRunState = {
-    ...base,
+    ...(absent as unknown as DurableRunState),
     ...(v.current !== undefined ? { current: v.current } : {}),
     ...(v.budgets !== undefined ? { budgets: v.budgets } : {}),
     ...(v.generation !== undefined ? { generation: v.generation } : {}),
@@ -187,6 +197,7 @@ export function exportReplayFixture(runState: DurableRunState, options: ExportOp
       ...(options.episode !== undefined ? { episode: options.episode } : {}),
       dropped,
       redactedKeys: sanitizer.redactedKeys(),
+      renamedTo: sanitizer.renamedTo(),
     },
     state: neutral,
   };

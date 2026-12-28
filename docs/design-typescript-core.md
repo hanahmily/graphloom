@@ -2101,11 +2101,20 @@ live run adds its replay fixture.
 - **Neutralizing.** Values under `body`, `bodyText`, `title`, `request`, `comment`,
   `commentBody` and any `--redact-key` become `[redacted: <key>]`; `--keep-key` leaves
   a default key readable when the graph's decision parses it (issue-fix parses the issue
-  number out of `request`). `--replace` swaps literal names (repository, login, issue
-  number, as text and as a number), longest first; emails, tokens, `/home/<name>`,
+  number out of `request`). A login under `author`, `operator`, `login`, `assignee(s)`
+  or `committer`, and the owner in a fork's `repository` or a pull request side's
+  `label`, becomes `user-N` (equal logins stay equal). `--replace` swaps literal names
+  (repository, login, issue number), longest first; a number-only `from` matches a whole
+  token (never inside `ev-g2-12-ab` or a digest) and, as a number, only under `number`,
+  `issue`, `pull` and similar keys, never a generation or a budget. A string that is JSON
+  (an agent's output, a report) is neutralized as data. Emails, tokens, `/home/<name>`,
   `/Users/<name>` and `/mnt/<drive>/<dir>` are always rewritten; the run id and
-  submission id are renamed. The pinned config's digest is recomputed. Structure
-  (keys, arrays, numbers, digests, evidence refs) is kept.
+  submission id are renamed. The pinned config's digest is recomputed. Structure (keys,
+  arrays, numbers, digests, evidence refs) is kept. Agent-written prose (summaries,
+  decision-record text) is kept, since graphs read it: for a private run add
+  `--redact-key` for its keys (and check the graph still decides the same), or
+  `--replace` its names. Without `--episode`, a cut keeps the run's latest budgets,
+  private state, candidate digest and resume, which may postdate the cut.
 - **Privacy test.** `packages/testkit/src/replay/privacy.test.ts` scans every committed
   fixture for emails, tokens, real home or drive paths and the strings in
   `fixtures/replay/denylist.json` (the replaced values; public ones only, and a private

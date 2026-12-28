@@ -38,6 +38,22 @@ describe("the neutralizer", () => {
     expect(sanitizer.text("cd /home/jdoe/work && ls /Users/jdoe/x /mnt/d/private-project/src /home/user/ok")).toBe("cd /home/user/work && ls /Users/user/x /work/dir/src /home/user/ok");
   });
 
+  it("turns logins into user-N (equal stay equal), and reads JSON embedded in a string as data", () => {
+    const out = sanitizer.value({ items: [{ author: "alice" }, { author: "bob" }, { author: "alice" }], operator: "carol", tail: '{"body":"Private incident details","n":1}', report: "not {json" });
+    expect(out).toEqual({ items: [{ author: "user-1" }, { author: "user-2" }, { author: "user-1" }], operator: "user-3", tail: `{"body":"${placeholder("body")}","n":1}`, report: "not {json" });
+  });
+
+  it("leaves counters, evidence refs and digests alone when an issue number is replaced", () => {
+    const numbers = createSanitizer({ replace: [["12", "1"]] });
+    expect(numbers.value({ generation: 12, number: 12, ref: "ev-g2-12-abcdef", op: "op-12-ab", text: "issue #12 and issues/12" })).toEqual({
+      generation: 12,
+      number: 1,
+      ref: "ev-g2-12-abcdef",
+      op: "op-12-ab",
+      text: "issue #1 and issues/1",
+    });
+  });
+
   it("is idempotent, so a second pass finds nothing left to change", () => {
     const once = sanitizer.value({ body: "text", path: "/home/jdoe/a", email: "a@b.io" });
     expect(sanitizer.value(once)).toEqual(once);
@@ -57,6 +73,9 @@ describe("the export", () => {
     const state = source();
     const at = gen1(state)[10]!.ref;
     const { fixture, report } = exportReplayFixture(state, { name: "cut", at });
+    // The live stage is the one that produced the evidence at the cut, though Fix was entered in the same generation.
+    expect(fixture.state.current).toEqual({ stageId: "triage", attempt: 1 });
+    expect(fixture.state.path).toEqual([1]);
     expect(fixture.state.evidence.at(-1)?.ref).toBe(at);
     expect(fixture.state.evidence).toHaveLength(report.evidenceKept);
     expect(report.evidenceDropped).toBe(state.evidence.length - report.evidenceKept);
@@ -66,6 +85,20 @@ describe("the export", () => {
     expect(fixture.source.cutRef).toBe(at);
     expect(fixture.state).not.toHaveProperty("supervisorEpisodes");
     expect(() => exportReplayFixture(state, { name: "cut", at: "ev-g9-999-nope" })).toThrow(/not in the run's state/);
+  });
+
+  it("takes the counters at the cut from an episode's recorded view, and drops what that view lacks", () => {
+    const state = source();
+    const base = loadReplayFixture(FIXTURE).state;
+    const view = { current: { stageId: "fix", attempt: 1 }, generation: 2, budgets: { ...base.budgets, corrections: 0 }, stateRevision: 7 };
+    const withEpisode = { ...state, supervisorEpisodes: [{ episodeId: "ep-x", turn: 1, input: { view } }], privateState: '{"later":true}', candidateDigest: "later", lastResume: { generation: 9, at: "later" } } as unknown as DurableRunState;
+    const { fixture } = exportReplayFixture(withEpisode, { name: "e", at: base.evidence.at(-1)!.ref, episode: "ep-x" });
+    expect(fixture.state.budgets.corrections).toBe(0);
+    expect(fixture.state.stateRevision).toBe(7);
+    expect(fixture.state).not.toHaveProperty("privateState");
+    expect(fixture.state).not.toHaveProperty("candidateDigest");
+    expect(fixture.state).not.toHaveProperty("lastResume");
+    expect(() => exportReplayFixture(state, { name: "e", episode: "ep-x" })).toThrow(/needs --at/);
   });
 
   it("neutralizes private text planted in a state and keeps the config pin consistent with its text", () => {

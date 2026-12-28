@@ -21,6 +21,8 @@ export interface ReplaySource {
   dropped: string[];
   /** The keys whose string values the export replaced with placeholders: the privacy test re-applies exactly these. */
   redactedKeys: string[];
+  /** The neutral names the export's literal replacements wrote (`example`, `example/store`): the privacy test treats them as already neutral. */
+  renamedTo: string[];
 }
 
 /**
