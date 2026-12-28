@@ -5304,6 +5304,7 @@ describe("a fresh implementer session on a long run (0.41.0)", () => {
     expect(handed).toContain(`- Your predecessor's last report: (implement pass, status ready) ${PLAN.summary}`);
     expect(handed).toContain("The issue snapshot, the authority for this run (comments posted later are not part of it):\n# apache/skywalking#14111: Scheduler reports long actions as timed out");
     expect(handed).toContain("It should not be an error.");
+    expect(handed).toContain(`The operator's request for this run (it may add answers in a Decisions: block; the issue stays the authority):\nFix apache/skywalking#${ISSUE}.`);
     expect(handed).toContain("scheduler.go:12: unused variable");
     expect(handed).toContain(`"productionCaller": "${PLAN.productionCaller}"`);
     // The fresh session is then continued as before: the bounds start over with it.

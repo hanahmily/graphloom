@@ -80,7 +80,7 @@ export async function wipeAgentSessions(state: DurableRunState): Promise<void> {
 
 export function recordAgentSession(
   state: DurableRunState,
-  args: { job: JobSpec; operationId: string; generation: number; session: ExecutorSession; result: JobResult; startedAt?: string },
+  args: { job: JobSpec; operationId: string; generation: number; session: ExecutorSession; result: JobResult; startedAt?: string; settledAt?: string },
 ): DurableRunState {
   const { job, operationId, generation, session, result, startedAt } = args;
   if (job.kind !== "agent" || result.sessionRef === undefined) return state;
@@ -97,7 +97,8 @@ export function recordAgentSession(
     ...(job.continueFrom !== undefined ? { continuedFrom: job.continueFrom } : {}),
     ...(result.failureKind === "timeout" ? { timedOut: true as const } : {}),
     ...(startedAt !== undefined ? { startedAt } : {}),
-    settledAt: new Date().toISOString(),
+    // When the job's run ended, which a batch entry settles after (in index order); now when the caller does not know.
+    settledAt: args.settledAt ?? new Date().toISOString(),
     ...(harnessOfSessionRef(result.sessionRef) !== undefined ? { harness: harnessOfSessionRef(result.sessionRef)! } : {}),
     ...(job.confinement !== undefined ? { confinement: structuredClone(job.confinement) } : {}),
     ...(oneLine(result.summary) !== "" ? { summary: oneLine(result.summary) } : {}),

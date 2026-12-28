@@ -200,6 +200,7 @@ import {
   deliverCommands,
   finalJobCommands,
   classFixNote,
+  bindingSections,
   implementInstruction,
   planInstruction,
   planRevisionInstruction,
@@ -1193,8 +1194,18 @@ function testFirstStep(ctx: Context, view: RunView, state: FixPrivateState, rest
     findings: here.map((f) => ({ id: issueIdOf(f.id), text: describeFinding(f, digest) })),
     changed,
     ...(runs.length > 0 ? { problems: reproductionProblems(runs.at(-1)!, here) } : {}),
-    // A fresh session is handed the run's state whole; the assignment is fitted whole if that makes it too long.
-    ...(session.fresh !== undefined ? { handoff: handoffLines(handoffFor(ctx, view, session.fresh)).lines } : {}),
+    // A fresh session is handed the run's state whole, with what binds it (the context documents, the operator's answers
+    // and the design rulings, which the continued session had from the implementer's passes); the assignment is fitted
+    // whole if that makes it too long.
+    ...(session.fresh !== undefined
+      ? {
+          handoff: [
+            ...handoffLines(handoffFor(ctx, view, session.fresh)).lines,
+            ...bindingSections({ context: contextDocuments(view.evidence, profile), answers: operatorAnswers(view.evidence), rulings: heldRulings(ledgerOf(view, profile)) }),
+            "",
+          ],
+        }
+      : {}),
     ...(record !== undefined ? { record: JSON.stringify(record, null, 2) } : {}),
   });
   return restore ?? dispatchAgent(view, { job: reproductionJob(ctx, assignment, session), spills: [], ...freshOf(session) }, `ask the implementer for tests of ${ids(here)} that fail on the reviewed change, before it fixes them (read-only)`, state);
@@ -2987,7 +2998,7 @@ function implementJob(ctx: Context, view: RunView, issue: number, given: Decisio
   const handoff = session.fresh !== undefined ? handoffFor(ctx, view, session.fresh) : undefined;
   const ledger = ledgerOf(view, profile);
   const table = ledger.issues;
-  const rulings = ledger.rulings.filter((r) => ledger.findings.some((f) => f.ruling === r.id)).map((r) => ({ text: describeRuling(r, issueIdOf(r.finding)), decision: r.decision }));
+  const rulings = heldRulings(ledger);
   // The fixer's last edits to the issues file the graph refused, so it does not repeat them.
   const rejected = rejectedSinceLastWork(view, table).map((r) => `${ISSUES_FILE}: the graph rejected your edit and restored the file: ${r.note}.`);
   const all: FeedbackItem[] = [...rejected, ...(feedback ?? [])].map((f) => (typeof f === "string" ? { text: f } : f));
@@ -3150,6 +3161,11 @@ function rejectedSinceLastWork(view: RunView, table: IssueTable): Rejection[] {
   return table.rejections.filter((r) => r.evidence === ref);
 }
 
+/** The design rulings that hold for a finding of the ledger, as an implementer's assignment states them. */
+function heldRulings(ledger: FindingLedger): Array<{ text: string; decision: string }> {
+  return ledger.rulings.filter((r) => ledger.findings.some((f) => f.ruling === r.id)).map((r) => ({ text: describeRuling(r, issueIdOf(r.finding)), decision: r.decision }));
+}
+
 /** The profile's fresh-session policy; the section was checked on entry. */
 function sessionPolicy(profile: Profile): FreshSessionPolicy | false {
   const checked = freshSessionPolicy(profile);
@@ -3213,6 +3229,7 @@ function handoffFor(ctx: Context, view: RunView, fresh: { why: string; chain: Se
     why: fresh.why,
     ...(text !== undefined && "text" in text ? { snapshot: text.text } : {}),
     issueRef: issueRef(profile, issue),
+    ...(requestWithoutOverride(view.task.request).trim() !== "" ? { request: requestWithoutOverride(view.task.request) } : {}),
     ...(checkout?.checkout?.base !== undefined ? { base: checkout.checkout.base } : {}),
     changed: checkout?.checkout?.paths ?? [],
     changedCurrent: current !== undefined,

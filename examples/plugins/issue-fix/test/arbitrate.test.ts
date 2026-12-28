@@ -1238,6 +1238,7 @@ describe("behavioral findings are fixed test-first (0.18.0)", () => {
     expect(repro.continueFrom).toBeUndefined();
     expect(assignmentOf(repro)).toContain("You start a fresh session: GraphLoom ended the implementer's session (the continued session ran over 1 continuation(s)");
     expect(assignmentOf(repro)).toContain("The decision record the change follows:");
+    expect(assignmentOf(repro)).toContain("The operator's request for this run");
     expect(assignmentOf(repro)).toContain("write for each finding a test that fails on the change as it is now");
     expect(opOf.get(repro)!.reason).toContain("(read-only); fresh implementer session: the continued session ran over 1 continuation(s)");
     // The fix pass that follows continues the reproduction's session.

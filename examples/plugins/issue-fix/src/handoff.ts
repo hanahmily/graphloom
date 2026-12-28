@@ -24,6 +24,8 @@ export interface Handoff {
   snapshot?: string;
   /** The issue, `owner/repo#N`, for a snapshot that is not available. */
   issueRef: string;
+  /** The operator's request for the run as the planner got it (its `Decisions:` block among it); absent when empty. */
+  request?: string;
   /** The base commit the change sits on, when a check recorded it. */
   base?: string;
   /** The files the change touches against the base, from the newest candidate checkout. */
@@ -44,6 +46,7 @@ export interface Handoff {
 
 /** The characters of the issue snapshot inlined at scale 1 once the assignment must be fitted, and of each list. */
 export const HANDOFF_SNAPSHOT_CHARS = 16_000;
+const HANDOFF_REQUEST_CHARS = 4_000;
 const HANDOFF_LIST_CHARS = 3_000;
 const HANDOFF_REPORT_CHARS = 2_000;
 /** The longest report inlined in a hand-off that fits whole. */
@@ -79,6 +82,20 @@ export function handoffLines(h: Handoff, scale?: number): FittedHandoff {
     files.push(`${where}: the issue snapshot, the authority for this run, complete (${h.snapshot.length} characters)`);
     snapshot = [`The issue snapshot, the authority for this run, is the file ${where} (${h.snapshot.length} characters): read it whole before you start.`];
   }
+  // The request, like the snapshot, is never cut: past its budget it is a file of its own.
+  let request: string[] = [];
+  if (h.request !== undefined && h.request.trim() !== "") {
+    const intro = "The operator's request for this run (it may add answers in a Decisions: block; the issue stays the authority)";
+    if (whole || h.request.length <= budget(HANDOFF_REQUEST_CHARS)) {
+      request = ["", `${intro}:`, h.request.trim()];
+    } else {
+      const spill = spillOf("operator-request", `${h.request.trim()}\n`);
+      const where = reviewFile(undefined, spill.name);
+      spills.push(spill);
+      files.push(`${where}: the operator's request for this run, complete (${h.request.length} characters)`);
+      request = ["", `${intro} is the file ${where} (${h.request.length} characters): read it whole before you start.`];
+    }
+  }
   const report = h.previous !== undefined ? clipText(h.previous, whole ? WHOLE_REPORT_CHARS : budget(HANDOFF_REPORT_CHARS)) : undefined;
   const files0 =
     h.changed.length === 0
@@ -105,6 +122,7 @@ export function handoffLines(h: Handoff, scale?: number): FittedHandoff {
     "- The decision record, the design rulings and the operator's answers in this assignment were settled earlier in this run: they bind you as they bound your predecessor.",
     "",
     ...snapshot,
+    ...request,
     "",
   ];
   return { lines, spills, files };

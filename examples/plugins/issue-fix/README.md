@@ -232,7 +232,7 @@ one session grows for hours and its harness compacts it, which can silently drop
 constraints. Past a bound on that continued session (by default 120 minutes of
 agent time over its turns, or 6 continuations, whichever comes first) the next
 implementer job starts a fresh session instead, handed the run's durable state:
-the issue snapshot, the candidate change's files against the base and how to read
+the issue snapshot and the operator's request, the candidate change's files against the base and how to read
 it, the previous session's last report (and whether its last turn ended without a
 result), the regression tests pinned to the change, the review issues still open,
 and the decision record, rulings and operator answers every pass already gets.

@@ -89,7 +89,7 @@ Version 0.40.1, 2026-12-28, carries the review kit change of pr-review 1.5.3 (a 
 
 Version 0.40.2, 2026-12-28, carries the review kit change of pr-review 1.6.0 (the reporter's newcomer rules and `terms`, the profile keys `report.glossary` and `design.paths`, [PR review §6.13](design-pr-review-graph.md#613-written-for-a-newcomer)); issue-fix's own graph is unchanged, and `report.sections` is optional in the shared profile parser.
 
-Version 0.41.0, 2026-12-28, starts [a fresh implementer session on a long run](#a-fresh-implementer-session-on-a-long-run-0410) (an issue-fix run on apache/skywalking#14397, whose implementer ran one continued session for 563 minutes): every implementer job continued the newest implementer session, so on a long run one session grew for hours and the harness's compaction of it could silently drop constraints. The profile's new `implementer.freshSession` (default on: 120 minutes of the continued chain's agent time or 6 continuations, whichever comes first; `false` turns it off) makes the next implementer job, past either bound, start fresh with a hand-off rebuilt from the run's durable state: the issue snapshot, the candidate change's files against the base and how to read it, the predecessor's last report and whether its last turn ended without a result, the regression tests pinned to the change, the review issues still open, and the decision record, rulings and operator answers every pass already gets, said to bind. The decision summary says why. The controller now records when each job's turn began (`AgentSessionView.startedAt`, generic); on an older controller the chain is bounded by its continuations alone. The topology and the contracts are unchanged, so a 0.40 run moves onto it with `--update-plugin`.
+Version 0.41.0, 2026-12-28, starts [a fresh implementer session on a long run](#a-fresh-implementer-session-on-a-long-run-0410) (an issue-fix run on apache/skywalking#14397, whose implementer ran one continued session for 563 minutes): every implementer job continued the newest implementer session, so on a long run one session grew for hours and the harness's compaction of it could silently drop constraints. The profile's new `implementer.freshSession` (default on: 120 minutes of the continued chain's agent time or 6 continuations, whichever comes first; `false` turns it off) makes the next implementer job, past either bound, start fresh with a hand-off rebuilt from the run's durable state: the issue snapshot, the operator's request, the candidate change's files against the base and how to read it, the predecessor's last report and whether its last turn ended without a result, the regression tests pinned to the change, the review issues still open, and the decision record, rulings and operator answers every pass already gets, said to bind. The decision summary says why. The controller now records when each job's turn began (`AgentSessionView.startedAt`, generic) and dates a batch job's session by the end of its own run; on an older controller the chain is bounded by its continuations alone. The topology and the contracts are unchanged, so a 0.40 run moves onto it with `--update-plugin`.
 
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
@@ -769,7 +769,8 @@ generation or an earlier one) and every session it continued, back to the one
 that started fresh. Two measures, both read from `RunView.agentSessions` alone:
 
 - **Agent wall time**: the sum over the chain's turns of `settledAt − startedAt`,
-  each turn's dispatch to its settle. The controller records `startedAt` since
+  each turn's dispatch to the end of its run (a job of a batch is dated by its
+  own run, not by when the batch settled it in index order). The controller records `startedAt` since
   this version (generic session data, no plugin notion); a turn recorded without
   it adds nothing, so on an older controller the chain is judged by its
   continuations alone, and the decision summary says the time is not recorded.
@@ -815,21 +816,23 @@ assignment:
   pins), to keep as they are.
 - **The review issues still open** (open, reopened, contested) with their place
   and title, and that the issues file holds them all with their history.
-- **The issue snapshot**, whole: no implementer assignment carried it before,
-  since the planner's session had read it.
+- **The issue snapshot**, whole, and **the operator's request** for the run (its
+  `Decisions:` block among it), as the planner got them: no implementer
+  assignment carried either before, since the planner's session had read them.
 - That the decision record, the design rulings and the operator's answers, which
   every implementer assignment carries, were settled earlier in the run and bind.
 
 A fresh plan revision also gets the plan it revises and the context documents,
 which a continued planner already holds; a fresh reproduction gets the decision
-record. The rest of each assignment is what it always was: the feedback to act
+record, the context documents, the operator's answers and the design rulings,
+which its assignment never carried. The rest of each assignment is what it always was: the feedback to act
 on, the decision record, the rulings, the answers, the write scope, the checks.
 
 The hand-off is fitted like the other parts ([assignment fitting](#every-assignment-fits-the-executors-bound-0290)):
 inlined whole while the assignment fits the 62,000 characters; past that, the
-snapshot is a file of its own under `.graphloom/review/` (named, with its size, in
-the assignment's file list) and the lists are cut with a note of where the rest
-is. A reproduction's assignment is fitted whole, as before.
+snapshot and a long request are files of their own under `.graphloom/review/`
+(named, with their sizes, in the assignment's file list), never cut, and the
+lists are cut with a note of where the rest is. A reproduction's assignment is fitted whole, as before.
 
 ### What is recorded
 

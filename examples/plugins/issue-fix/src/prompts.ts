@@ -225,6 +225,16 @@ export function issuesProtocol(): string {
   );
 }
 
+/**
+ * What binds an agent besides its decision record: the context documents, the operator's answers and the design rulings,
+ * as the implementer's assignment carries them. A fresh session of a job whose assignment does not carry them (a
+ * reproduction) gets them this way.
+ */
+export function bindingSections(args: { context?: ContextDocument[]; answers?: readonly OperatorAnswer[]; rulings?: Array<{ text: string; decision: string }> }): string[] {
+  const rulings = rulingsNote(args.rulings);
+  return [...contextSection(args.context), ...answersSection(args.answers ?? []), ...(rulings.length > 0 ? ["", ...rulings] : [])];
+}
+
 /** The design rulings the fixer is held to: a review-stands ruling confirms its finding; an implementation-stands one names code it must not change for that point. */
 function rulingsNote(rulings: Array<{ text: string; decision: string }> | undefined, more?: string): string[] {
   if ((rulings === undefined || rulings.length === 0) && more === undefined) return [];

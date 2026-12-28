@@ -1337,7 +1337,7 @@ async function runNormalLoopSteps(
     if (turn.pendingJob) {
       const { job, operationId, generation, isCorrection, graphCorrectionTrial, supervisorWorkDispatch, confined, hostChange, source, notBefore, session, recheck } =
         turn.pendingJob;
-      const { result, outOfScope, worktreeChanged, checkedDigest, staleIdentity, afterDigest } = await executePendingJob(state, turn.pendingJob, deps);
+      const { result, outOfScope, worktreeChanged, checkedDigest, staleIdentity, afterDigest, endedAt } = await executePendingJob(state, turn.pendingJob, deps);
 
       state = await withRunLock(state.stateDir, async () => {
         // What the job's model requests used, as its executor reported it, whatever becomes of its result (run-cost.ts):
@@ -1406,6 +1406,7 @@ async function runNormalLoopSteps(
           worktreeChanged,
           confined,
           hostChange,
+          endedAt,
         });
         if (recheck !== undefined) {
           // A retry the controller queued for this job carries the recheck on; the last try settles it.
@@ -1442,6 +1443,8 @@ interface JobOutcome {
   checkedDigest: string | undefined;
   staleIdentity: string | undefined;
   afterDigest: string | undefined;
+  /** When the job's run ended (ISO 8601): its session's `settledAt`, so a batch entry recorded after earlier ones is not dated by them. */
+  endedAt: string;
 }
 
 /**
@@ -1540,6 +1543,7 @@ async function executePendingJob(state: DurableRunState, pending: PendingJob, de
     await children?.close();
     stopWatch();
   }
+  const endedAt = new Date().toISOString();
   if (hostChange) {
     result = {
       ...result,
@@ -1567,7 +1571,7 @@ async function executePendingJob(state: DurableRunState, pending: PendingJob, de
     outOfScope = pathsOutsideWriteScope(changed, job, (rel) => !before.has(rel) && !tracked.has(rel));
   }
   const afterDigest = await liveCandidateDigest(state);
-  return { result, outOfScope, worktreeChanged, checkedDigest, staleIdentity, afterDigest };
+  return { result, outOfScope, worktreeChanged, checkedDigest, staleIdentity, afterDigest, endedAt };
 }
 
 const STOP_POLL_MS = 200;
@@ -3514,6 +3518,7 @@ async function settleBatchEntry(
       confined: false,
       hostChange: false,
       deferPacing: remaining.length > 0,
+      endedAt: outcome.endedAt,
     });
     syncRevision(deps, state);
     if ((await stopRequested(deps)) && state.status === "running") {
@@ -3830,6 +3835,8 @@ function applyDispatchResult(
     hostChange?: boolean;
     /** Not the last job of a batch: its pacing is judged when the last settles. */
     deferPacing?: boolean;
+    /** When the job's run ended; its agent session's `settledAt` (now when absent). */
+    endedAt?: string;
   },
 ): DurableRunState {
   const { job, operationId, generation, isCorrection, result, candidateDigest } = args;
@@ -3889,7 +3896,7 @@ function applyDispatchResult(
   const session = next.pendingDispatch?.session;
   if (session !== undefined) {
     const startedAt = next.pendingDispatch?.startedAt;
-    next = recordAgentSession(next, { job, operationId, generation, session, result, ...(startedAt !== undefined ? { startedAt } : {}) });
+    next = recordAgentSession(next, { job, operationId, generation, session, result, ...(startedAt !== undefined ? { startedAt } : {}), ...(args.endedAt !== undefined ? { settledAt: args.endedAt } : {}) });
   }
 
   const producer: EvidenceProducer = {

@@ -14,6 +14,7 @@ import {
   shippedProfile,
   type Handoff,
 } from "../src/index.js";
+import { bindingSections } from "../src/prompts.js";
 import { fitParts } from "../src/fit-assignment.js";
 import { ASSIGNMENT_BUDGET_CHARS } from "../src/kit/fit.js";
 
@@ -154,6 +155,7 @@ describe("the hand-off of a fresh session", () => {
     why: "the continued session ran 134 min over 7 continuation(s); bounds: 120 min or 6 continuations",
     snapshot: "# apache/skywalking#14111: Scheduler reports long actions as timed out\n\nBackups longer than five minutes are reported as action timed out.",
     issueRef: "apache/skywalking#14111",
+    request: "Fix apache/skywalking#14111.\n\nDecisions:\n- keep the metric name",
     base: "0123456789abcdef0123",
     changed: ["pkg/timestamp/scheduler.go", "pkg/timestamp/scheduler_test.go"],
     changedCurrent: true,
@@ -175,7 +177,18 @@ describe("the hand-off of a fresh session", () => {
     expect(text).toContain("- The run's review issues are in .graphloom/issues.json, each with its history; still open:\n  - I3 [reopened]");
     expect(text).toContain("they bind you as they bound your predecessor");
     expect(text).toContain("The issue snapshot, the authority for this run (comments posted later are not part of it):\n# apache/skywalking#14111");
+    expect(text).toContain("The operator's request for this run (it may add answers in a Decisions: block; the issue stays the authority):\nFix apache/skywalking#14111.\n\nDecisions:\n- keep the metric name");
     expect(text).not.toContain("ended without a result");
+  });
+
+  it("gives a job whose assignment does not carry them the answers, rulings and context documents that bind it", () => {
+    const text = bindingSections({
+      answers: [{ record: { ref: "ev-1", kind: "other" }, index: 0, questionId: "maintainer-decision", question: "Keep the metric?", text: "Keep TotalTasksTimeout as it is.", operator: "maintainer" }],
+      rulings: [{ text: "R1 on I2: review-stands.", decision: "review-stands" }],
+    }).join("\n");
+    expect(text).toContain("Answer (maintainer): Keep TotalTasksTimeout as it is.");
+    expect(text).toContain("- Design rulings hold in this run. Follow them:\n  - R1 on I2: review-stands. The finding stands: fix it; it cannot be contested again.");
+    expect(bindingSections({})).toEqual([]);
   });
 
   it("says when the predecessor's last turn ended without a result, and when the listed files are an earlier candidate's", () => {
@@ -195,6 +208,7 @@ describe("the hand-off of a fresh session", () => {
     const long = handoff({
       snapshot: `# apache/skywalking#14111\n\n${"The scheduler must warn and keep waiting. ".repeat(2_500)}`,
       changed: Array.from({ length: 400 }, (_, i) => `pkg/generated/file_${i}.go`),
+      request: `Fix apache/skywalking#14111.\n\nDecisions:\n${"- a decision the planner was given\n".repeat(300)}`,
     });
     const fitted = fitParts({ feedback: [{ text: "lint exited 2" }], handoff: long }, (parts) => [...(parts.handoff ?? []), ...parts.files, ...parts.feedback].join("\n"));
     expect(fitted.text.length).toBeLessThanOrEqual(ASSIGNMENT_BUDGET_CHARS);
@@ -202,6 +216,10 @@ describe("the hand-off of a fresh session", () => {
     expect(snapshotFile.text).toBe(`${long.snapshot}\n`);
     expect(fitted.text).toContain(`The issue snapshot, the authority for this run, is the file .graphloom/review/${snapshotFile.name}`);
     expect(fitted.text).toMatch(/… and \d+ more; `git status --short` lists every one/);
+    // The request is never cut either: past its budget it is a file of its own.
+    const requestFile = fitted.spills.find((s) => s.name.startsWith("operator-request-"))!;
+    expect(requestFile.text).toBe(`${long.request!.trim()}\n`);
+    expect(fitted.text).toContain(`is the file .graphloom/review/${requestFile.name}`);
     // A hand-off that fits is inlined whole, as the parts always were.
     const small = fitParts({ feedback: [], handoff: handoff() }, (parts) => (parts.handoff ?? []).join("\n"));
     expect(small.spills).toEqual([]);

@@ -683,7 +683,7 @@ export interface AgentSessionView {
    * wall time. Absent on a job session recorded before it was kept.
    */
   startedAt?: string;
-  /** When the session's last turn settled (ISO 8601); a conversation's `endedAt`. */
+  /** When the session's last turn settled (ISO 8601): when the job's run ended, or a conversation's `endedAt`. */
   settledAt?: string;
   /** Operation this session continued, when it was not fresh. */
   continuedFrom?: string;
