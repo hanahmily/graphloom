@@ -22,7 +22,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "49783a3f602f9d9a73c084630d1d178cca69bd0cdc4c2ee567053a5d93c04189",
+    "sourceTree": "270209dfd329e2e4d2ccd2a3253d7c654d507d135e7b278d60cc980a98a9c328",
     "packageLock": "1123e4e7d6011e4d012ec8a7d176b90952dd9efc98c832e27e3c856aad263108",
     "files": {
       "package.json": "e13c8928a383d601c8925495a25b2f6351dedacbf6f0d8645dce9486d5d4dc63",
@@ -110,7 +110,7 @@
       "src/kit/leads.ts": "1cf2ab243c582643abd074b2843f5986ff2cce98e08560e236cbd4d43978ad9d",
       "src/kit/ledger.ts": "1285cdda7b2926724cf179d9652a9273a848754d9da669df6510c76c2dd51dcb",
       "src/kit/ledgerv2.ts": "dc88006df5351cb1598a965f6d6a61c990831d04e894f137d040a6f4c7c8c726",
-      "src/kit/loopfetch.ts": "f87945a02483ce8fa24f33c15a42158d583fa13aef365ec467db7cff6387545e",
+      "src/kit/loopfetch.ts": "0272211bfef57ffa554e5b87ba8dc6425879fb6605b448a019482027c09377e5",
       "src/kit/measurements.ts": "52c9ea42fdb327427706106efe8207764449f0e9e5f3bf9b8c5a0776a7355973",
       "src/kit/metrics/coverage.ts": "65286aff243c869cda09ceb4d803247f92807d4640970fcf5417ffe52ac4b5bf",
       "src/kit/metrics/crap.ts": "0b40d4785ab3b1da37a1fbc32029fb2f346930c7f23182fb1779c22df230e7eb",

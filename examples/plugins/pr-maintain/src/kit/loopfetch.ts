@@ -57,7 +57,7 @@ export function movedBy(incoming: ReadonlyArray<{ commit?: unknown; subject?: un
   const subject = newest.subject.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 100);
   if (subject === "") return "";
   return /^Merge (?:remote-tracking )?branch '[^']+' into /.test(subject)
-    ? ` (the new head's subject, "${subject}", reads as a merge of the base into the branch, not a change by the author)`
+    ? ` (the new head is a merge commit; its subject: "${subject}")`
     : ` (the new head's subject: "${subject}")`;
 }
 

@@ -710,7 +710,7 @@ list); `[]` turns the pause off; a label match is case-insensitive.
 
 - **Listing (§13.6).** A behind pull request whose only branch work is the update is skipped with
   `not updated: a review is pending (gl:code-review); updated after it posts`, and is listed again by the next tick once the label is
-  gone (the run consumed it). A conflicting one is still listed: Describe decides.
+  gone (the run consumed it). A conflicting one is still listed, under its own subject `…@<head12>-<base12>-review-pending` (Describe decides; a run that paused a changelog merge must not stand for the merge once the label is gone, which is the plain `…@<head12>-<base12>` subject).
 - **Describe.** Route `update` and route `integrate` (a changelog-only conflict, which Integrate would merge and push) become `approve`,
   with the same decision text. Any other conflict still holds for its author (a hold writes one comment, not a head), and Merge is
   untouched: a clean pull request approved on its head still goes to Merge with the label, under Merge's own requirements.

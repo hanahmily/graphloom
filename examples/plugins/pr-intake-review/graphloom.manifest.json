@@ -22,7 +22,7 @@
     "vitest": "^4.1.12"
   },
   "digests": {
-    "sourceTree": "8c524584f4eb1eba6bf9b4ff27c1d14e3caf72c5ad48e3f6609f4a0aee039ce3",
+    "sourceTree": "be46cacdd59a1b225ee28053533d3d74ad9a2ecd89244f1abdde2ecd99a6f992",
     "packageLock": "5b106a89ce0bdb04e89d142668e567502c302b13ad1da63df1a4a4add778002f",
     "files": {
       "package.json": "67530ed4c8a913447013439c6468c5f27609f19b61753959292673b18b05962d",
@@ -105,7 +105,7 @@
       "src/kit/leads.ts": "1cf2ab243c582643abd074b2843f5986ff2cce98e08560e236cbd4d43978ad9d",
       "src/kit/ledger.ts": "1285cdda7b2926724cf179d9652a9273a848754d9da669df6510c76c2dd51dcb",
       "src/kit/ledgerv2.ts": "dc88006df5351cb1598a965f6d6a61c990831d04e894f137d040a6f4c7c8c726",
-      "src/kit/loopfetch.ts": "f87945a02483ce8fa24f33c15a42158d583fa13aef365ec467db7cff6387545e",
+      "src/kit/loopfetch.ts": "0272211bfef57ffa554e5b87ba8dc6425879fb6605b448a019482027c09377e5",
       "src/kit/measurements.ts": "52c9ea42fdb327427706106efe8207764449f0e9e5f3bf9b8c5a0776a7355973",
       "src/kit/metrics/coverage.ts": "65286aff243c869cda09ceb4d803247f92807d4640970fcf5417ffe52ac4b5bf",
       "src/kit/metrics/crap.ts": "0b40d4785ab3b1da37a1fbc32029fb2f346930c7f23182fb1779c22df230e7eb",
@@ -194,7 +194,7 @@
       "test/lean-report.test.ts": "2e60904799420f6f8dc49ce9f48686a6cc48aa562975a06f386e6111c37d56f7",
       "test/ledgerrepo.ts": "418ef5e97fbab35c0e114f797b02610999a2aeeb2a21369071e38142ba8c818a",
       "test/loop.test.ts": "0acc5584eea4ce20901fbb99a9bc66da973b65377ea02799ef42df67a33cd865",
-      "test/loopfetch.test.ts": "b222ed4d7bbe88df03ba43caad69ad6abfb01f7aa030e180c09c65e68e3f9e2c",
+      "test/loopfetch.test.ts": "6abcebc74ec33dca6961ab25fd2736f8a350512d7951f6c6834a32aeb80b0f12",
       "test/manifest.test.ts": "aecd02b61a6d847c9392a341e1136e0f0d27871b3a66c67b270291865a5caa47",
       "test/measurements.test.ts": "2a00e3242c8218521c963a75b35dfca6666d441d186439a7b792f3f98ab13d26",
       "test/merged.test.ts": "9e2ef59978c4df163bd1b026bafd2b4d631430079cde06808f2449b746ac0456",

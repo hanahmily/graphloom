@@ -188,7 +188,7 @@ describe("the contributor loop's selection (holds: label)", () => {
       const approvedOnly = profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] } });
       expect(loopCandidates(round1(approvedOnly, [pull(1, approvedBehind)]))).toMatchObject({ candidates: [], skipped: [{ key: key(1), reason: reason("gl:code-review") }] });
       // A conflict is listed: Describe holds it for its author (or pauses a changelog-only one).
-      expect(loopCandidates(round1(set(), [pull(1, { ...ok, labels: ["bug", "gl:code-review"], mergeable: "conflicting", mergeState: "dirty" })]))).toMatchObject({ candidates: [{ key: key(1, "b") }] });
+      expect(loopCandidates(round1(set(), [pull(1, { ...ok, labels: ["bug", "gl:code-review"], mergeable: "conflicting", mergeState: "dirty" })]))).toMatchObject({ candidates: [{ key: `${key(1, "b")}-review-pending` }] });
       expect(loopCandidates(round1(set({ skipWhileLabels: [] }), [pull(1, { ...behind, labels: ["bug", "gl:code-review"] })]))).toMatchObject({ candidates: [{ key: key(1, "b") }] });
       expect(loopCandidates(round1(set({ skipWhileLabels: ["gl:waiting"] }), [pull(1, { ...behind, labels: ["bug", "gl:waiting"] })]))).toMatchObject({ skipped: [{ reason: reason("gl:waiting") }] });
     });

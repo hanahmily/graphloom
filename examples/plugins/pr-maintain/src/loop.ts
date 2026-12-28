@@ -236,7 +236,9 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
     // A dry run's success (`-merge`) must not stand for the real merge once `merge.dryRun` is off: the real one is `-merge-live`.
     // Routing's own subject names the CI state it saw and whether it writes, so a CI that settles later lists the head again and a dry run never stands for the real routing.
     const routeKey = `${head}-route-${routeCi}${m.route?.dryRun === true ? "" : "-live"}`;
-    const key = routeReady ? routeKey : mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${head}-merge-live` : `${head}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}` : head;
+    // Branch work paused by a pending review is its own subject: the run ends without the work, and the work is still due once the label is gone.
+    const pausedConflict = conflicting && pending !== undefined;
+    const key = routeReady ? routeKey : mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${head}-merge-live` : `${head}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}${pausedConflict ? "-review-pending" : ""}` : head;
     // One real merge per tick (docs/design-pr-maintain.md §14.2): every merge moves the base, and a repository that requires
     // up-to-date branches refuses the next one (405). `-merge-live` subjects share an exclusivity group, lowest pull request
     // number first, so the loop starts the first that can start (one the hub already ran does not use the slot) and defers the

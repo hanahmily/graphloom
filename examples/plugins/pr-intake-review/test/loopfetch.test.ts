@@ -37,7 +37,7 @@ describe("Fetch in a loop start (design-pr-triage-loop §2)", () => {
     };
     const merge = said([{ commit: "c".repeat(40), subject: "Merge branch 'main' into feat/x" }, { commit: "d".repeat(40), subject: "Add x" }]);
     expect(merge).toContain(`moved from ${HEAD.slice(0, 12)} to ${"c".repeat(12)}`);
-    expect(merge).toContain("reads as a merge of the base into the branch");
+    expect(merge).toContain('the new head is a merge commit; its subject: "Merge branch \'main\' into feat/x"');
     expect(merge).not.toContain("author pushed");
     const commit = said([{ commit: "c".repeat(40), subject: "Fix the race\nsecond line" }]);
     expect(commit).toContain('the new head\'s subject: "Fix the race second line"');
