@@ -20,7 +20,7 @@ import { LIST_PULL_STATES } from "./constants.js";
 import { approvalInForce, headApproved } from "./contributor.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
 import { REVIEW_PASSED_LABEL, STAGE_AWAITING_AUTHOR, STAGE_LABELS } from "./constants.js";
-import { kindLabels, parseMaintainProfile, ProfileError, type Profile } from "./profile.js";
+import { kindLabels, parseMaintainProfile, pendingReviewLabel, ProfileError, type Profile } from "./profile.js";
 
 const PER_PAGE = 100;
 /** Pages one read lists; more open pull requests than this are refused, never cut (the oldest would be dropped). */
@@ -193,19 +193,23 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
     // A hold applies no label (docs/design-pr-maintain.md §13.9): the next head or base is a new subject and is judged afresh, and
     // the hold's comment is one per head and reason. A label the maintainer sets by hand is theirs; `loop.labels.none` names one the loop must skip.
     // A rename's old path is not in the listing, so a listing with one never calls it documents-only (Describe judges both paths).
+    let pendingSkip: string | undefined;
     const documentsOnly = documents.length > 0 && p.fileRenames === 0 && p.fileTotal !== null && p.fileTotal > 0 && p.fileTotal <= p.files.length && p.files.every((f) => documents.some((re) => re.test(f)));
     const conflicting = p.mergeable === "conflicting" || p.mergeState === "dirty";
     const approved = headApproved(p.reviews, loop.author, p.author, p.headSha, m.merge?.selfApproval);
     // `update.scope: "all"` keeps every behind pull request current, approved or not; CI is approved only where the maintainer's approval is in force (§13.4).
     const scopeAll = m.update?.scope === "all";
     const inForce = approvalInForce(p.reviews, loop.author, p.author, m.merge?.selfApproval);
-    const behindDue = !conflicting && p.mergeState === "behind" && (scopeAll || labels.includes(REVIEW_PASSED_LABEL) || approved);
+    // A pull request with a review pending (its trigger label) is not updated: the new head would supersede the review (§13.4.1).
+    const pending = pendingReviewLabel(m, labels);
+    const behindDue = !conflicting && p.mergeState === "behind" && pending === undefined && (scopeAll || labels.includes(REVIEW_PASSED_LABEL) || approved);
     // A documents-only pull request has branch work only to be brought up to date once approved (Describe ends the rest).
     const branchWork = documentsOnly ? behindDue : conflicting || behindDue;
     // Merge-ready (§14): approved by the maintainer on this head, GitHub says clean, every check passed.
     const mergeReady = m.merge !== undefined && !conflicting && p.mergeState === "clean" && approved && p.suitesPassed;
     const lacksKind = kinds.length > 0 && !labels.some((l) => kinds.includes(l));
     const lacksMilestone = p.milestone === null;
+    if (pending !== undefined && !conflicting && p.mergeState === "behind" && (scopeAll || labels.includes(REVIEW_PASSED_LABEL) || approved)) pendingSkip = `not updated: a review is pending (${pending}); updated after it posts`;
     const reasons = [
       ...(mergeReady ? [`approved by ${loop.author}, clean and every check passed: ready to merge`] : []),
       ...(branchWork ? [conflicting ? "conflicts with its base" : scopeAll && !approved && !labels.includes(REVIEW_PASSED_LABEL) ? `behind its base (update.scope: all${inForce ? `, approved by ${loop.author}` : ", CI not approved without the maintainer's approval"})` : `behind its base and about to merge (${approved ? `approved by ${loop.author}` : REVIEW_PASSED_LABEL})`] : []),
@@ -226,12 +230,15 @@ function selectContributors(profile: Profile, items: PullState[]): LoopCandidate
       skip(head, `approved by ${loop.author}, not merge-ready: GitHub says ${p.mergeState}${p.suitesPassed ? "" : ", and a check suite has not passed"}`);
       continue;
     }
+    if (reasons.length === 0 && pendingSkip !== undefined) { skip(head, pendingSkip); continue; }
     if (reasons.length === 0) { skip(head, documentsOnly ? "documents-only and described" : "nothing to prepare: labelled, with a milestone, no branch work due and no run awaiting approval"); continue; }
     // Merge work is its own subject: the head's earlier run (Describe, Approve) must not stand for it.
     // A dry run's success (`-merge`) must not stand for the real merge once `merge.dryRun` is off: the real one is `-merge-live`.
     // Routing's own subject names the CI state it saw and whether it writes, so a CI that settles later lists the head again and a dry run never stands for the real routing.
     const routeKey = `${head}-route-${routeCi}${m.route?.dryRun === true ? "" : "-live"}`;
-    const key = routeReady ? routeKey : mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${head}-merge-live` : `${head}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}` : head;
+    // Branch work paused by a pending review is its own subject: the run ends without the work, and the work is still due once the label is gone.
+    const pausedConflict = conflicting && pending !== undefined;
+    const key = routeReady ? routeKey : mergeReady ? (m.merge?.enabled === true && !m.merge.dryRun ? `${head}-merge-live` : `${head}-merge`) : branchWork && p.baseSha !== null ? `${head}-${p.baseSha.slice(0, 12)}${pausedConflict ? "-review-pending" : ""}` : head;
     // One real merge per tick (docs/design-pr-maintain.md §14.2): every merge moves the base, and a repository that requires
     // up-to-date branches refuses the next one (405). `-merge-live` subjects share an exclusivity group, lowest pull request
     // number first, so the loop starts the first that can start (one the hub already ran does not use the slot) and defers the

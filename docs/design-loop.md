@@ -801,7 +801,7 @@ so the operator has seen it), by the hub's key lookup, oldest intent first:
 | `queued`, `starting`, `running`, `exiting`, `stopping`, `waiting`, `paused` | Live: looked at again next tick. `exiting` is a run that ended whose launch still exits; its end is read once it settles. A memory kill the hub retries automatically is `waiting`, still live |
 | `succeeded`, `succeeded (<label>)` (such as issue-fix's `skipped`) | Success: recorded, no hold |
 | `blocked` | Bad: the hub needs the operator. Shown `blocked (killed for memory)` when its last launch was OOM-killed |
-| `failed`, `canceled` | Bad, live or archived |
+| `failed`, `canceled` | Bad, live or archived (with `hold: "subject"`, a cancel of a run that was blocked is not: see *By subject*) |
 | Archived, final state unknown (the index dropped it) | Recorded as `archived`, no hold |
 
 The hold triggers when a run **becomes blocked or ends** failed or canceled, not
@@ -860,8 +860,15 @@ say `"hold": "subject"`. Then:
 - a blocked run holds no slot of the loop: `maxLiveRuns` does not count it (the hub's own concurrency slot it occupies is the
   hub's, unchanged), so a loop with `maxLiveRuns: 1` is not stopped by it;
 - the run is not recorded as settled while it is blocked, so its later end is read when it comes: resumed and `succeeded` it is
-  recorded as success; `failed` or `canceled` it holds the loop as in the default. A run that ends **failed or canceled** holds
-  the whole loop in either mode (that is the systemic-fault signal; the per-tick, per-day caps bound the rest);
+  recorded as success. **An operator's cancel of a run that was blocked resolves its subject and holds nothing**: the hub records
+  that the cancel found the submission `blocked` (`canceledWhileBlocked`, kept in the archive entry too), the loop reads it as
+  `canceled while blocked`, a settled outcome that is not bad, and the key stays reserved so the subject is not started again
+  (`loop unpark` gives it a new generation). Every other end still holds the whole loop in either mode (the systemic-fault
+  signal; the per-tick, per-day caps bound the rest): a run that ends **failed** (also one that was blocked and was resumed
+  first), and a **cancel of a run that was not blocked** (queued, running, waiting or paused, so a launch was stopped), also a
+  cancel after a resume. A run canceled while blocked but archived before the hub recorded this (an older archive entry) reads
+  as an ordinary cancel. With `hold: "loop"` nothing changes: a blocked run holds the loop at once, and its later cancel lifts
+  that hold itself (above);
 - nothing is silent: `loop status` prints `SUBJECT BLOCKED: <subject>: run …` (with the submission and the commands), `loop list`
   `N subject(s) BLOCKED`, a tick's output and its decision log (`blockedSubjects`) name them, `hub status` prints a
   `Loop subject blocked:` line, `hub doctor` warns `subject blocked`, and the hub raises one `loop.subject-blocked` attention event

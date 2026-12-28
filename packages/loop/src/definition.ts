@@ -55,7 +55,8 @@ export interface LoopDefinition {
    * What a run that becomes `blocked` does to the loop (docs/design-loop.md section 8.1). `loop` (the default, and what a file
    * that does not say gets): the first bad outcome holds the whole loop until the operator has looked. `subject`: a blocked run
    * stops only its own subject, which is skipped until the operator resolves the run; the other subjects start normally. A run
-   * that ends `failed` or `canceled` holds the loop either way.
+   * that ends `failed`, or is canceled while it was not blocked, holds the loop either way; under `subject` an operator's cancel
+   * of a run that was blocked resolves its subject and holds nothing.
    */
   hold?: LoopHoldMode;
 }

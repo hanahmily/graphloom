@@ -5,8 +5,10 @@
  * The shipped plugins on the traversal engine (docs/design-graph-topology.md
  * §2, §3.3, §12 item 2): each plugin's reliances, as named cases. They
  * declare no edges and keep `sdkProtocol: 1`; the engine runs them as
- * implicit chains. issue-fix 0.17.0 is the exception: it declares its
- * topology (Fix ⇄ Review and the supervisor-only Arbitrate) at `sdkProtocol: 2`.
+ * implicit chains. issue-fix 0.17.0 is an exception: it declares its
+ * topology (Fix ⇄ Review and the supervisor-only Arbitrate) at `sdkProtocol: 2`;
+ * so do pr-review 1.5.3 and pr-intake-review 0.15.5, a chain whose Fetch is also
+ * terminal (a review superseded before Fetch ends there, successfully).
  */
 import { existsSync, readFileSync } from "node:fs";
 import { execFile } from "node:child_process";
@@ -125,14 +127,31 @@ function throughAll(ids: string[], definition: GraphDefinition = chain(ids)): Du
   return state;
 }
 
+/** The chain a review plugin declares: the old implicit chain's edges (back edges included), with Fetch also terminal. */
+function reviewTopology(ids: string[], graphId: string): GraphDefinition {
+  return { ...chain(ids, graphId), edges: normalizeTopology(chain(ids)).edges, start: "fetch", terminal: ["fetch", ids.at(-1)!] };
+}
+
 describe("the shipped plugins are implicit chains", () => {
-  for (const plugin of Object.keys(SHIPPED)) {
+  for (const plugin of ["hello", "release"]) {
     it(`${plugin} states sdkProtocol 1 and declares no topology`, () => {
       const manifest = JSON.parse(readFileSync(path.join(pluginsRoot, plugin, "graphloom.manifest.json"), "utf8")) as { sdkProtocol?: number; stages?: Array<Record<string, unknown>> };
       expect(manifest.sdkProtocol).toBe(1);
       for (const stage of manifest.stages ?? []) expect(Object.keys(stage).sort()).toEqual(["id", "name", "requirementIds"]);
       const topology = normalizeTopology(chain(SHIPPED[plugin]!));
       expect(topology).toMatchObject({ implicit: true, start: SHIPPED[plugin]![0], terminal: [SHIPPED[plugin]!.at(-1)] });
+    });
+  }
+
+  for (const plugin of ["pr-review", "pr-intake-review"]) {
+    it(`${plugin} states sdkProtocol 2 and declares its old chain's edges with Fetch also terminal`, () => {
+      const manifest = JSON.parse(readFileSync(path.join(pluginsRoot, plugin, "graphloom.manifest.json"), "utf8")) as { sdkProtocol?: number };
+      expect(manifest.sdkProtocol).toBe(2);
+      const ids = SHIPPED[plugin]!;
+      const declared = reviewTopology(ids, plugin);
+      expect(() => assertGraphDefinition(declared)).not.toThrow();
+      expect(normalizeTopology(declared)).toMatchObject({ implicit: false, start: "fetch", terminal: ["fetch", ids.at(-1)] });
+      expect(normalizeTopology(declared).edges).toEqual(normalizeTopology(chain(ids)).edges);
     });
   }
 

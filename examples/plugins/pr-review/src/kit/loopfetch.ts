@@ -16,8 +16,10 @@
  */
 import { BASE_REFRESH_SCHEMA, type BaseRefreshRecord, type EnvironmentCommand, type EvidenceRecord } from "@graphloom/sdk";
 import { GUARD_BEHIND, GUARD_NO_HEAD, GUARD_UNRELATED } from "./commands.js";
-import { FETCH_STAGE } from "./constants.js";
+import { COMMAND, FETCH_STAGE } from "./constants.js";
 import { commandRuns, isObject, outputTail, type CommandRun } from "./evidence.js";
+import type { ProfileGraph } from "./profile.js";
+import { requestedPull } from "./request.js";
 
 export const ALIGN_ID = "base-align";
 
@@ -44,6 +46,21 @@ export type LoopFetch =
 
 const index = (evidence: readonly EvidenceRecord[], record: EvidenceRecord): number => evidence.indexOf(record);
 
+/**
+ * What the refresh already read says of the new head, from its newest commit's subject (no read is added, and who wrote it is
+ * not known here): the head moved for a reason the loop cannot tell from the author's push, such as a merge of the base into the
+ * branch by the maintainer's own update loop. Empty when the refresh listed no commit.
+ */
+export function movedBy(incoming: ReadonlyArray<{ commit?: unknown; subject?: unknown }> | undefined): string {
+  const newest = Array.isArray(incoming) ? incoming[0] : undefined;
+  if (newest === undefined || typeof newest.subject !== "string") return "";
+  const subject = newest.subject.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 100);
+  if (subject === "") return "";
+  return /^Merge (?:remote-tracking )?branch '[^']+' into /.test(subject)
+    ? ` (the new head is a merge commit; its subject: "${subject}")`
+    : ` (the new head's subject: "${subject}")`;
+}
+
 /** The pull request's `refresh_base` records, oldest first. */
 function refreshes(evidence: readonly EvidenceRecord[], ref: string): Array<{ record: EvidenceRecord; payload: BaseRefreshRecord }> {
   return evidence.flatMap((record) => (isObject(record.payload) && record.payload.schema === BASE_REFRESH_SCHEMA && record.payload.stageId === FETCH_STAGE && record.payload.ref === ref ? [{ record, payload: record.payload as unknown as BaseRefreshRecord }] : []));
@@ -65,7 +82,7 @@ export function loopFetch(evidence: readonly EvidenceRecord[], pull: { number: n
     const last = after.at(-1)!;
     if (last.payload.error !== undefined) return { state: "failed", reason: `${ref} could not be fetched: ${last.payload.error}`, refs: [last.record.ref], retryable: true };
     if (last.payload.head !== pull.head) {
-      return { state: "superseded", reason: `${ref} stands at ${last.payload.head.slice(0, 12)}, not at the ${pull.head.slice(0, 12)} the loop saw: the author pushed since, and the new head is a new subject`, refs: [last.record.ref] };
+      return { state: "superseded", reason: `the pull request's head moved from ${pull.head.slice(0, 12)} to ${last.payload.head.slice(0, 12)} (${ref}) before Fetch${movedBy(last.payload.incoming)}; the new head is a new subject`, refs: [last.record.ref] };
     }
     return { state: "again", why: `${ref} was fetched at the head the request names` };
   }
@@ -84,3 +101,33 @@ export function loopFetch(evidence: readonly EvidenceRecord[], pull: { number: n
   }
   return { state: "none" };
 }
+
+/** The outcome label of a run that ended because the pull request moved past the head its request names, before anything was read. */
+export const SUPERSEDED_OUTCOME = "superseded";
+
+/**
+ * Whether Fetch ended the run superseded: the latest head guard found the head not in the repository, and the pull ref, read
+ * again, stands at another commit. Nothing was read, checked out, reviewed or posted. The graph stops `complete` with the
+ * outcome `superseded` on it, and Fetch's validators accept the same evidence, so the run's path ends at an accepted terminal
+ * Fetch (a skipped success, as issue-fix's Triage ends) and the loop treats the subject as done for that head.
+ */
+export function supersededFetch(evidence: readonly EvidenceRecord[], pull: { number: number; head: string }): Extract<LoopFetch, { state: "superseded" }> | undefined {
+  const guard = commandRuns(evidence, COMMAND.guard).at(-1);
+  if (guard === undefined || guard.command.exitCode !== GUARD_NO_HEAD) return undefined;
+  const lf = loopFetch(evidence, pull, guard);
+  return lf.state === "superseded" ? lf : undefined;
+}
+
+/**
+ * What Fetch's validators say when the run is superseded (undefined when it is not): the pull request the request names, read
+ * from the request itself because nothing was read from GitHub, and the evidence of `supersededFetch`.
+ */
+export function supersededPass(evidence: readonly EvidenceRecord[], request: string | undefined, profile: { project: string }, graph: ProfileGraph): string | undefined {
+  const pull = requestedPull(request ?? "", profile, graph);
+  if ("problem" in pull) return undefined;
+  const moved = supersededFetch(evidence, pull);
+  return moved === undefined ? undefined : `superseded before anything was read: ${moved.reason}; nothing was reviewed or posted`;
+}
+
+/** Appended to each of Fetch's requirement statements: the one case in which none of it is read (`supersededFetch`). */
+export const SUPERSEDED_CLAUSE = " Alternative: when the head the request names is not in the repository and the pull request's ref, fetched read-only, stands at another commit (it moved since the request was written, by the author or by a merge of the base), nothing is read, checked out or reviewed and the requirement holds as superseded: the run ends successful with the outcome `superseded`, and the new head is a new subject.";

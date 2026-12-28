@@ -14,7 +14,7 @@ const MB = "b".repeat(40);
 const producer = { operationId: "op", stageId: "fetch", attempt: 1, purpose: "work", readOnly: false, kind: "command" };
 
 const command = (ref: string, id: string, exitCode: number, stdoutTail = ""): EvidenceRecord => ({ ref, kind: "command", candidateDigest: "d0", payload: { producer, command: { id, argv: id === "head-guard" ? guardCommand(HEAD).argv : [id], exitCode, stdoutTail, stderrTail: "" } } });
-const refresh = (ref: string, head: string, error?: string): EvidenceRecord => ({ ref, kind: "other", payload: { schema: BASE_REFRESH_SCHEMA, stageId: "fetch", source: "remote", ref: pullRef(7), head, previous: "a".repeat(40), base: "a".repeat(40), rebase: false, moved: false, behind: true, fastForward: true, incoming: [], incomingTotal: 0, conflicts: [], conflictTotal: 0, ...(error !== undefined ? { error } : {}) } });
+const refresh = (ref: string, head: string, error?: string, incoming: Array<{ commit: string; subject: string }> = []): EvidenceRecord => ({ ref, kind: "other", payload: { schema: BASE_REFRESH_SCHEMA, stageId: "fetch", source: "remote", ref: pullRef(7), head, previous: "a".repeat(40), base: "a".repeat(40), rebase: false, moved: false, behind: true, fastForward: true, incoming, incomingTotal: 0, conflicts: [], conflictTotal: 0, ...(error !== undefined ? { error } : {}) } });
 const run = (evidence: EvidenceRecord[], at: number) => ({ record: evidence[at]!, command: (evidence[at]!.payload as { command: never }).command });
 const pull = { number: 7, head: HEAD };
 
@@ -29,7 +29,24 @@ describe("Fetch in a loop start (design-pr-triage-loop §2)", () => {
     expect(loopFetch(ev, pull, run(ev, 0)).state).toBe("again");
   });
 
-  it("ends superseded when the ref stands at another commit: the author pushed since the loop looked", () => {
+  it("says what is known of the new head, assuming no author's push", () => {
+    const said = (incoming: Array<{ commit: string; subject: string }>) => {
+      const ev = [command("g1", "head-guard", GUARD_NO_HEAD), refresh("r1", "c".repeat(40), undefined, incoming)];
+      const lf = loopFetch(ev, pull, run(ev, 0));
+      return lf.state === "superseded" ? lf.reason : lf.state;
+    };
+    const merge = said([{ commit: "c".repeat(40), subject: "Merge branch 'main' into feat/x" }, { commit: "d".repeat(40), subject: "Add x" }]);
+    expect(merge).toContain(`moved from ${HEAD.slice(0, 12)} to ${"c".repeat(12)}`);
+    expect(merge).toContain('the new head is a merge commit; its subject: "Merge branch \'main\' into feat/x"');
+    expect(merge).not.toContain("author pushed");
+    const commit = said([{ commit: "c".repeat(40), subject: "Fix the race\nsecond line" }]);
+    expect(commit).toContain('the new head\'s subject: "Fix the race second line"');
+    expect(commit).not.toContain("merge of the base");
+    // Nothing listed: the head moved, neutrally.
+    expect(said([])).toMatch(/^the pull request's head moved from \w{12} to c{12} \(refs\/pull\/7\/head\) before Fetch; the new head is a new subject$/);
+  });
+
+  it("ends superseded when the ref stands at another commit: the head moved since the loop looked", () => {
     const ev = [command("g1", "head-guard", GUARD_NO_HEAD), refresh("r1", "c".repeat(40))];
     expect(loopFetch(ev, pull, run(ev, 0))).toMatchObject({ state: "superseded", refs: ["r1"] });
   });
@@ -62,13 +79,12 @@ describe("Fetch in a loop start (design-pr-triage-loop §2)", () => {
 describe("the graph's Fetch on a loop start", () => {
   const at = (evidence: EvidenceRecord[]): RunView => viewOf({ evidence, receipts: [] } as unknown as Simulation, { task: { request: REHEARSAL_REQUEST } });
 
-  it("asks for a read-only refresh of the pull ref, then ends superseded on a moved head", () => {
+  it("asks for a read-only refresh of the pull ref, then validates Fetch on a moved head (superseded.test.ts ends the run)", () => {
     const g = command("g1", "head-guard", GUARD_NO_HEAD);
     const first = advancePullRequest(at([g]));
     expect(first.action).toMatchObject({ type: "refresh_base", refreshBase: { stageId: "fetch", ref: "refs/pull/7/head", rebase: false } });
     const moved = advancePullRequest(at([g, refresh("r1", "c".repeat(40))]));
-    expect(moved.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
-    expect(JSON.stringify(moved.action)).toContain("superseded");
+    expect(moved.action).toMatchObject({ type: "validate", validate: { stageId: "fetch" } });
   });
 
   it("dispatches the one writer job again after the fetch, with the guard first", () => {

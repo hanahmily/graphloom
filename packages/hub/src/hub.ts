@@ -170,7 +170,7 @@ export class Hub {
     const live = Object.values(this.snapshot.submissions).find((s) => s.key === scoped);
     if (live) {
       const label = submissionOutcome(live)?.label;
-      return { id: live.id, runId: live.runId, state: live.state, archived: false, ...(label !== undefined ? { outcome: label } : {}), ...((live.lastLaunchMemory?.oomKills ?? 0) > 0 ? { memoryKilled: true as const } : {}) };
+      return { id: live.id, runId: live.runId, state: live.state, archived: false, ...(label !== undefined ? { outcome: label } : {}), ...((live.lastLaunchMemory?.oomKills ?? 0) > 0 ? { memoryKilled: true as const } : {}), ...(live.state === "canceled" && live.canceledWhileBlocked === true ? { canceledWhileBlocked: true as const } : {}) };
     }
     const tombstone = this.snapshot.tombstones.find((s) => s.key === scoped);
     if (!tombstone) return undefined;
@@ -178,6 +178,7 @@ export class Hub {
     return {
       id: tombstone.id, runId: tombstone.runId, archived: true, ...(entry ? { state: entry.state } : {}), ...(entry?.purgedAt !== undefined ? { purged: true as const } : {}),
       ...(entry?.outcome !== undefined ? { outcome: entry.outcome.label } : {}), ...((entry?.lastLaunchMemory?.oomKills ?? 0) > 0 ? { memoryKilled: true as const } : {}),
+      ...(entry?.state === "canceled" && entry.canceledWhileBlocked === true ? { canceledWhileBlocked: true as const } : {}),
     };
   }
   /**
@@ -356,8 +357,11 @@ export class Hub {
         s.journalBytes = cursor;
         s.updatedAt = this.stamp();
         s.desiredAction = kind === "pause" ? "hold" : kind === "cancel" ? "cancel" : "execute";
+        // A cancel of a blocked submission (no launch to drain) resolves what the operator was asked; loops read this (design-loop §8.1).
+        if (kind === "cancel" && s.state === "blocked" && !s.launch) s.canceledWhileBlocked = true;
         delete s.blocker;
         if (kind === "resume") {
+          delete s.canceledWhileBlocked;
           if (!s.launch && s.state !== "queued") {
             s.queueSequence = ++next.sequence;
             s.state = "queued";
@@ -447,6 +451,7 @@ export class Hub {
         ...(s.input.rehearsal !== undefined ? { rehearsal: s.input.rehearsal } : {}),
         ...(described.rehearsalVerdict !== undefined ? { rehearsalVerdict: described.rehearsalVerdict } : {}),
         ...(s.lastLaunchMemory !== undefined ? { lastLaunchMemory: s.lastLaunchMemory } : {}),
+        ...(s.state === "canceled" && s.canceledWhileBlocked === true ? { canceledWhileBlocked: true as const } : {}),
       });
       await this.commit((next) => { delete next.submissions[s.id]; next.tombstones.push(tombstone); });
       return tombstone;

@@ -78,7 +78,7 @@ import {
   REVIEW_STAGE,
 } from "./kit/constants.js";
 import { claimRecordCommands } from "./kit/claimrecord.js";
-import { loopFetch } from "./kit/loopfetch.js";
+import { loopFetch, SUPERSEDED_CLAUSE, SUPERSEDED_OUTCOME, supersededFetch } from "./kit/loopfetch.js";
 import { loopCandidates } from "./loop.js";
 import { GRAPH_ID, GRAPH_VERSION } from "./version.js";
 import { checkBatch, DIAGRAMMER_JOB, DIAGRAMS_REFERENCES, DIAGRAMS_SCHEMA, DIAGRAMS_SCHEMA_NAME, diagramInputOf, planDiagrams, MAX_DIAGRAM_BYTES, MAX_DIAGRAMS, SKILL_DIR, skillMount } from "./kit/diagrams.js";
@@ -149,23 +149,28 @@ function generatedChecks(profile: Profile): EnvironmentCommand[] {
   ];
 }
 
+/** The implicit chain's edges, declared: for each stage its forward edge, then its back edges to every earlier stage. */
+function chainEdges(ids: readonly string[]): Array<{ from: string; to: string }> {
+  return ids.flatMap((from, i) => [...(i + 1 < ids.length ? [{ from, to: ids[i + 1]! }] : []), ...ids.slice(0, i).map((to) => ({ from, to }))]);
+}
+
 /** The graph definition for a profile. The stage list is fixed per plugin version, whatever the profile or the request says. */
 export function definitionFor(profile: Profile): GraphDefinition {
   const checker = harnessName(profile.roles["report-checker"]);
   const requirements: Requirement[] = [
     {
       id: REQUIREMENT_SNAPSHOT,
-      statement: `The pull request's metadata, every changed file with its patch, every commit, review, review comment and review thread (with resolution), and the head's check runs were read completely from GitHub for the one head the request names. It has at most ${profile.limits.hardMaxFiles} files and ${profile.limits.hardMaxPatchBytes} bytes of patch (past them it is refused). Over ${profile.limits.maxFiles} files or ${profile.limits.maxPatchBytes} bytes of patch it is reviewed in large mode, which is recorded with the limit passed and its value, and its changed files are partitioned into areas by a deterministic rule (by first path segment; a group over ${profile.limits.areaMaxBytes} bytes of patch splits by its next segment, or into runs of files by path; sibling groups under ${profile.limits.areaMinBytes} bytes merge; files under the profile's excludeRoots form the generated area) that is recomputed from the files; a file for which the host gave no patch is recorded as such, never a failure. It touches nothing under .graphloom/.`,
+      statement: `The pull request's metadata, every changed file with its patch, every commit, review, review comment and review thread (with resolution), and the head's check runs were read completely from GitHub for the one head the request names. It has at most ${profile.limits.hardMaxFiles} files and ${profile.limits.hardMaxPatchBytes} bytes of patch (past them it is refused). Over ${profile.limits.maxFiles} files or ${profile.limits.maxPatchBytes} bytes of patch it is reviewed in large mode, which is recorded with the limit passed and its value, and its changed files are partitioned into areas by a deterministic rule (by first path segment; a group over ${profile.limits.areaMaxBytes} bytes of patch splits by its next segment, or into runs of files by path; sibling groups under ${profile.limits.areaMinBytes} bytes merge; files under the profile's excludeRoots form the generated area) that is recomputed from the files; a file for which the host gave no patch is recorded as such, never a failure. It touches nothing under .graphloom/.${SUPERSEDED_CLAUSE}`,
       evidenceSchema: "github-read-v1",
     },
     {
       id: REQUIREMENT_CHECKED_OUT,
-      statement: "The worktree holds exactly the head's tree on the pinned merge base, materialized by `git checkout --no-overlay` with hooks off and no global or system Git configuration, so no repository code ran to produce it; .graphloom/review/ exists with its own .gitignore.",
+      statement: "The worktree holds exactly the head's tree on the pinned merge base, materialized by `git checkout --no-overlay` with hooks off and no global or system Git configuration, so no repository code ran to produce it; .graphloom/review/ exists with its own .gitignore." + SUPERSEDED_CLAUSE,
       evidenceSchema: "checkout-command-v1",
     },
     {
       id: REQUIREMENT_LEDGER,
-      statement: "The pull request's ledger ref (refs/graphloom/pr-review/<owner>/<repo>/<N>/ledger) was read, or recorded absent; a graphloom-pr-ledger-v1 ledger is migrated in memory. Its review section (the earlier findings) and its design section (the intake review's heads and open items) were read, or recorded absent. When the design section holds a head D, D's report.json, qa.json and necessity.json were read from the ledger commit, and, when D is not this head, the delta from D to this head (git diff -U0 over this head's files and the files D's report cites, reduced to its file and hunk headers) and whether D's base is in the review clone, with no repository code; or the reason they are not usable was recorded (no design head, a file missing or not of D, D and this head not of one mode, D or its base not in the review clone, a delta that is cut or does not fit). The sandbox images were checked by digest.",
+      statement: "The pull request's ledger ref (refs/graphloom/pr-review/<owner>/<repo>/<N>/ledger) was read, or recorded absent; a graphloom-pr-ledger-v1 ledger is migrated in memory. Its review section (the earlier findings) and its design section (the intake review's heads and open items) were read, or recorded absent. When the design section holds a head D, D's report.json, qa.json and necessity.json were read from the ledger commit, and, when D is not this head, the delta from D to this head (git diff -U0 over this head's files and the files D's report cites, reduced to its file and hunk headers) and whether D's base is in the review clone, with no repository code; or the reason they are not usable was recorded (no design head, a file missing or not of D, D and this head not of one mode, D or its base not in the review clone, a delta that is cut or does not fit). The sandbox images were checked by digest." + SUPERSEDED_CLAUSE,
       evidenceSchema: "command-report-v1",
     },
     {
@@ -237,6 +242,13 @@ export function definitionFor(profile: Profile): GraphDefinition {
     { requirementId: REQUIREMENT_LEDGER_RECORDED, validatorId: "ledger-cas", version: "1" },
     { requirementId: REQUIREMENT_PUBLISHED, validatorId: "review-published", version: "1" },
   ];
+  const stages: GraphDefinition["stages"] = [
+      { id: FETCH_STAGE, name: "Fetch", requirementIds: [REQUIREMENT_SNAPSHOT, REQUIREMENT_CHECKED_OUT, REQUIREMENT_LEDGER] },
+      { id: REPORT_STAGE, name: "Report", requirementIds: [REQUIREMENT_CONTEXT, REQUIREMENT_REPORT, REQUIREMENT_MEASUREMENTS, REQUIREMENT_CLAIMS] },
+      { id: REVIEW_STAGE, name: "Review", requirementIds: [REQUIREMENT_CODE_REVIEW, REQUIREMENT_LEADS, REQUIREMENT_FINDINGS_PROVEN] },
+      { id: DRAFT_STAGE, name: "Draft", requirementIds: [REQUIREMENT_DRAFT, REQUIREMENT_LEDGER_RECORDED] },
+      { id: PUBLISH_STAGE, name: "Publish", requirementIds: [REQUIREMENT_PUBLISHED] },
+  ];
   return {
     graphId: GRAPH_ID,
     version: GRAPH_VERSION,
@@ -252,13 +264,12 @@ export function definitionFor(profile: Profile): GraphDefinition {
       { name: REVIEW_SCHEMA_NAME, schema: asSchema(REVIEW_SCHEMA), evidenceKind: "review", references: [...REVIEW_REFERENCES] },
       { name: VERIFY_SCHEMA_NAME, schema: asSchema(VERIFY_SCHEMA), evidenceKind: "review", references: [...VERIFY_REFERENCES] },
     ],
-    stages: [
-      { id: FETCH_STAGE, name: "Fetch", requirementIds: [REQUIREMENT_SNAPSHOT, REQUIREMENT_CHECKED_OUT, REQUIREMENT_LEDGER] },
-      { id: REPORT_STAGE, name: "Report", requirementIds: [REQUIREMENT_CONTEXT, REQUIREMENT_REPORT, REQUIREMENT_MEASUREMENTS, REQUIREMENT_CLAIMS] },
-      { id: REVIEW_STAGE, name: "Review", requirementIds: [REQUIREMENT_CODE_REVIEW, REQUIREMENT_LEADS, REQUIREMENT_FINDINGS_PROVEN] },
-      { id: DRAFT_STAGE, name: "Draft", requirementIds: [REQUIREMENT_DRAFT, REQUIREMENT_LEDGER_RECORDED] },
-      { id: PUBLISH_STAGE, name: "Publish", requirementIds: [REQUIREMENT_PUBLISHED] },
-    ],
+    stages,
+    // The implicit chain's edges (each stage to the next, and back to every earlier one, which a supervisor's reentry uses), with
+    // Fetch also terminal: a pull request that moved past the request's head before Fetch read it ends there, superseded.
+    edges: chainEdges(stages.map((x) => x.id)),
+    start: FETCH_STAGE,
+    terminal: [FETCH_STAGE, PUBLISH_STAGE],
     requirements,
     defaultValidators: bindings,
     environment: { checks: [...structuredClone(profile.environment.checks), ...generatedChecks(profile)] },
@@ -329,6 +340,12 @@ function advance(view: RunView): GraphDecision {
   const definition = definitionFor(profile);
   const stage = definition.stages.find((s) => !s.requirementIds.every((id) => view.receipts.some((r) => r.stageId === s.id && r.requirementId === id && r.valid)) || view.openAttempt?.[s.id] === true);
   const ctx: Context = { profile, definition, pr };
+  // The pull request moved past the head the request names before Fetch read it: Fetch is accepted on that evidence and the
+  // run ends `superseded`, a success that reviewed and posted nothing; the new head is a new subject of its own run.
+  const moved = stage?.id === FETCH_STAGE ? undefined : supersededFetch(view.evidence, pr);
+  if (moved !== undefined) {
+    return withPrivate(stop({ reason: "complete", blocker: `review superseded: ${moved.reason}; nothing was reviewed or posted`, evidenceRefs: moved.refs.slice(-3), outcome: SUPERSEDED_OUTCOME, nothingToDeliver: true }, "end: the pull request moved on before its review began"));
+  }
   if (stage === undefined) return finished(ctx, view);
   switch (stage.id) {
     case FETCH_STAGE:
@@ -396,7 +413,8 @@ function fetch(ctx: Context, view: RunView): GraphDecision {
       case "align":
         return withPrivate(dispatch({ stageId: FETCH_STAGE, kind: "command", purpose: "work", writeScope: ["."], instruction: "Move HEAD to the pull request's merge base (no file changes, no hook)", input: { commands: [lf.command], env: { ...GIT_ENV } } }, lf.why));
       case "superseded":
-        return withPrivate(stop({ reason: "complete", blocker: `review superseded: ${lf.reason}; nothing was reviewed or posted`, evidenceRefs: lf.refs.slice(-3), retryable: false }, "end: the pull request moved on before its review began"));
+        // Nothing was read: the validators accept Fetch on this evidence, and the run then ends as a successful no-op (see `advance`).
+        return validateStage(ctx, view, FETCH_STAGE);
       case "failed":
         return supervise({ reason: lf.reason, evidenceRefs: lf.refs.slice(-5) }, "escalate a head that cannot be fetched or aligned");
       case "again":

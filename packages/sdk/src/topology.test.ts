@@ -256,9 +256,11 @@ function shippedStageIds(plugin: string): string[] {
   };
   walk(src);
   const graph = readFileSync(path.join(src, "graph.ts"), "utf8");
-  const open = graph.indexOf("stages: [");
-  expect(open).toBeGreaterThan(-1);
-  let end = graph.indexOf("[", open);
+  // `stages: [` inline, or `const stages: GraphDefinition["stages"] = [` when the graph derives its edges from the list.
+  const match = /\bstages(?:: |: [\w"[\]]+ = )\[/.exec(graph);
+  expect(match).not.toBeNull();
+  const open = match!.index;
+  let end = open + match![0].length - 1;
   for (let depth = 0; ; end++) {
     if (graph[end] === "[") depth++;
     else if (graph[end] === "]" && --depth === 0) break;
@@ -277,13 +279,13 @@ describe("the shipped plugins as implicit chains", () => {
   const shipped: Record<string, string[]> = {
     hello: ["write", "review"],
     release: ["bump", "changelog", "review"],
-    "pr-review": ["fetch", "report", "review", "draft", "publish"],
-    "pr-intake-review": ["fetch", "report", "answers", "publish"],
   };
   /** Plugins that declare their own topology (edges), so they are not implicit chains. */
   const declared: Record<string, string[]> = {
     "issue-fix": ["triage", "fix", "review", "integrate", "arbitrate"],
     "hub-janitor": ["housekeeping"],
+    "pr-review": ["fetch", "report", "review", "draft", "publish"],
+    "pr-intake-review": ["fetch", "report", "answers", "publish"],
     "pr-maintain": ["inspect", "describe", "integrate", "check", "push", "update", "approve", "merge", "route", "hold"],
   };
 

@@ -60,7 +60,7 @@ async function world(names: string[] = ["nightly"], over: Record<string, unknown
   }
   const id = (key: string) => hub.lookupKey(key, false)!.id;
   /** Drive the hub until the submission's launch is granted, then end it as `how` and settle it. */
-  async function end(key: string, how: "failed" | "blocked" | "oom" | "succeeded" | "skipped" | "merged" | "canceled"): Promise<HubSubmission> {
+  async function end(key: string, how: "failed" | "blocked" | "oom" | "succeeded" | "skipped" | "merged" | "superseded" | "canceled"): Promise<HubSubmission> {
     const sid = id(key);
     for (let i = 0; i < 100 && hub.inspect(sid).launch?.phase !== "granted"; i++) { await hub.tick(); await new Promise((r) => setTimeout(r, 5)); }
     if (how === "canceled") await hub.cancel(sid);
@@ -69,7 +69,7 @@ async function world(names: string[] = ["nightly"], over: Record<string, unknown
       const operator = { kind: "operator", cause: "question", evidenceRefs: [] } as HubObservation["continuation"];
       const seen = how === "failed" ? observation("failed", { kind: "terminal", cause: "failed" })
         : how === "blocked" || how === "oom" ? observation("stopped", operator)
-          : observation("succeeded", { kind: "complete" }, how === "skipped" ? { label: "skipped", summary: "a pull request closes it" } : how === "merged" ? { label: "merged", summary: "squash-merged" } : undefined);
+          : observation("succeeded", { kind: "complete" }, how === "skipped" ? { label: "skipped", summary: "a pull request closes it" } : how === "merged" ? { label: "merged", summary: "squash-merged" } : how === "superseded" ? { label: "superseded", summary: "the pull request moved on before its review began; nothing was reviewed or posted" } : undefined);
       env.driver.executions.set(hub.inspect(sid).launch!.id, { execution: "drained", ownerGone: true, externalStopped: true, observation: seen, ...(how === "oom" ? { memory: { oom: 1, oomKill: 1, oomGroupKill: 1, maxBytes: 1 << 30 } } : {}) });
     }
     for (let i = 0; i < 100 && hub.inspect(sid).launch !== undefined; i++) { await hub.tick(); await new Promise((r) => setTimeout(r, 5)); }
@@ -437,6 +437,80 @@ describe('a loop with hold: "subject" (docs/design-loop.md section 8.1): a block
       expect(held.held).toEqual({ subject: "a", outcome: "blocked" });
       expect(reasons(held.decisions)).toContainEqual(["b", "held by a (blocked)"]);
     }
+  });
+
+  it("a review superseded before it began is a success: nothing is held or blocked, the subject is done for that head, and the next head starts", async () => {
+    const w = await world(["nightly"], { hold: "subject" });
+    w.state.next = cands("a");
+    await w.tick();
+    await w.end("loop:nightly:a:0", "superseded");
+    w.state.next = cands("a", "a2");
+    const after = await w.tick();
+    expect(after.held).toBeUndefined();
+    expect(after.blockedSubjects).toBeUndefined();
+    expect(reasons(after.decisions)).toEqual([["a", "already succeeded; not restarted"], ["a2", "start"]]);
+    expect((await w.peek()).submissions["loop:nightly:a:0"]!.settled).toMatchObject({ outcome: "succeeded (superseded)", bad: false });
+    expect((await w.peek()).hold).toBeUndefined();
+  });
+
+  describe("an operator's cancel", () => {
+    it("of a blocked run resolves its subject and does not hold the loop; the subject is not started again and the others go on", async () => {
+      const w = await world(["nightly"], { hold: "subject" });
+      w.state.next = cands("a");
+      await w.tick();
+      await w.end("loop:nightly:a:0", "blocked");
+      expect((await w.tick()).blockedSubjects).toHaveLength(1);
+      await w.hub.cancel(w.id("loop:nightly:a:0"));
+      expect(w.hub.lookupKey("loop:nightly:a:0", false)).toMatchObject({ state: "canceled", canceledWhileBlocked: true });
+      w.state.next = cands("a", "b");
+      const after = await w.tick();
+      expect(after.held).toBeUndefined();
+      expect(after.blockedSubjects).toBeUndefined();
+      expect(reasons(after.decisions)).toEqual([["a", "already canceled; not restarted"], ["b", "start"]]);
+      expect((await w.peek()).submissions["loop:nightly:a:0"]!.settled).toMatchObject({ outcome: "canceled while blocked", bad: false });
+      expect((await w.peek()).hold).toBeUndefined();
+      expect((await w.status()).held).toBeUndefined();
+      // Archived, the cancel still reads as the resolution of a blocked run.
+      await w.hub.archive(w.id("loop:nightly:a:0"));
+      expect(w.hub.lookupKey("loop:nightly:a:0", false)).toMatchObject({ archived: true, state: "canceled", canceledWhileBlocked: true });
+    });
+
+    it("of a run that was running normally still holds the loop", async () => {
+      const w = await world(["nightly"], { hold: "subject" });
+      w.state.next = cands("a");
+      await w.tick();
+      await w.end("loop:nightly:a:0", "canceled");
+      expect(w.hub.lookupKey("loop:nightly:a:0", false)?.canceledWhileBlocked).toBeUndefined();
+      w.state.next = cands("b");
+      const held = await w.tick();
+      expect(held.held).toEqual({ subject: "a", outcome: "canceled" });
+      expect(reasons(held.decisions)).toEqual([["b", "held by a (canceled)"]]);
+    });
+
+    it("of a run that was blocked, resumed and canceled while running still holds the loop", async () => {
+      const w = await world(["nightly"], { hold: "subject" });
+      w.state.next = cands("a");
+      await w.tick();
+      await w.end("loop:nightly:a:0", "blocked");
+      await w.hub.resume(w.id("loop:nightly:a:0"));
+      await w.end("loop:nightly:a:0", "canceled");
+      expect(w.hub.lookupKey("loop:nightly:a:0", false)?.canceledWhileBlocked).toBeUndefined();
+      w.state.next = cands("b");
+      expect((await w.tick()).held).toEqual({ subject: "a", outcome: "canceled" });
+    });
+
+    it("of a blocked run under hold: loop is unchanged: the blocked run held the loop, and its cancel lifts that hold", async () => {
+      const w = await world(["nightly"], { hold: "loop" });
+      w.state.next = cands("a");
+      await w.tick();
+      await w.end("loop:nightly:a:0", "blocked");
+      w.state.next = cands("b");
+      expect((await w.tick()).held).toEqual({ subject: "a", outcome: "blocked" });
+      await w.hub.cancel(w.id("loop:nightly:a:0"));
+      const after = await w.tick();
+      expect(after.held).toBeUndefined();
+      expect(reasons(after.decisions)).toContainEqual(["b", "start"]);
+    });
   });
 
   it("validates the loop file's hold", async () => {

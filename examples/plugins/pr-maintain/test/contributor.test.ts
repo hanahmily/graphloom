@@ -419,6 +419,44 @@ describe("update.scope: all (docs/design-pr-maintain.md §13.4)", () => {
     expect(describing([...base, ...review("approved", OLD)], pull({ ...set, mergeableState: "clean" }), parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, merge: { enabled: true }, update: { scope: "all" } })))).toMatchObject({ kind: "done", route: "approve", approval: { inForce: true } });
   });
 
+  describe("a pending review pauses the branch work (docs/design-pr-maintain.md §13.4.1)", () => {
+    const REASON = (label: string) => `not updated: a review is pending (${label}); updated after it posts`;
+    const dirty = { ...set, mergeable: false, mergeableState: "dirty", headRepository: "acme/widget" };
+    const touching = [...base.slice(0, 1), ...files(["server/widget.go", "CHANGES.md"])];
+
+    it.each(["gl:code-review", "gl:intake-review"])("does not update a behind pull request carrying %s, says why, and updates it without the label", (label) => {
+      const labelled = { ...set, labels: ["bug", label] };
+      for (const profile of [all, approvedOnly]) {
+        const done = describing([...base, ...reviewsOf({ user: "maintainer", state: "approved", commitId: HEAD })], pull(labelled), profile);
+        expect(done).toMatchObject({ kind: "done", route: "approve", reason: expect.stringContaining(REASON(label)) });
+      }
+      expect(describing([...base, ...reviewsOf()], pull(labelled), all)).toMatchObject({ kind: "done", route: "approve", reason: expect.stringContaining(REASON(label)) });
+      expect(describing([...base, ...reviewsOf()], pull(set), all)).toMatchObject({ kind: "done", route: "update" });
+    });
+
+    it("does not merge the changelog of a conflicting pull request meanwhile, but still holds any other conflict for its author", () => {
+      const labelled = { ...dirty, labels: ["bug", "gl:code-review"] };
+      expect(describing([...touching, ...reviewsOf()], pull(labelled), all)).toMatchObject({ kind: "done", route: "approve", reason: expect.stringContaining(REASON("gl:code-review")) });
+      expect(describing([...touching, ...reviewsOf()], pull(dirty), all)).toMatchObject({ kind: "done", route: "integrate" });
+      expect(describing([...base, ...reviewsOf()], pull(labelled), all)).toMatchObject({ kind: "done", route: "hold", hold: { id: "conflict" } });
+    });
+
+    it("leaves Merge as it is: a clean pull request approved on its head still goes to Merge with the label", () => {
+      const merging = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, merge: { enabled: true }, update: { scope: "all" } }));
+      const clean = { ...set, labels: ["bug", "gl:code-review"], mergeableState: "clean" };
+      expect(describing([...base, ...review("approved")], pull(clean), merging)).toMatchObject({ kind: "done", route: "merge" });
+      expect(describing([...base, ...review("approved", OLD)], pull(clean), merging)).toMatchObject({ kind: "done", route: "approve" });
+    });
+
+    it("watches update.skipWhileLabels instead when the profile names it, and [] turns the pause off", () => {
+      const custom = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, update: { scope: "all", skipWhileLabels: ["gl:reviewing"] } }));
+      expect(describing([...base, ...reviewsOf()], pull({ ...set, labels: ["bug", "gl:reviewing"] }), custom)).toMatchObject({ kind: "done", route: "approve", reason: expect.stringContaining(REASON("gl:reviewing")) });
+      expect(describing([...base, ...reviewsOf()], pull({ ...set, labels: ["bug", "gl:code-review"] }), custom)).toMatchObject({ kind: "done", route: "update" });
+      const off = parseMaintainProfile(profileSet({ holds: "label", loop: { author: "maintainer" }, update: { scope: "all", skipWhileLabels: [] } }));
+      expect(describing([...base, ...reviewsOf()], pull({ ...set, labels: ["bug", "gl:code-review"] }), off)).toMatchObject({ kind: "done", route: "update" });
+    });
+  });
+
   it("a read of the reviews that failed leaves CI not approved, and the update still goes ahead", () => {
     expect(describing([...base, ...job("graphloom.github/list-pull-reviews", "describe", undefined, "502")], pull(set), all)).toMatchObject({ kind: "done", route: "update", approval: { inForce: false, read: false, text: expect.stringContaining("could not be read") } });
   });

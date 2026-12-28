@@ -888,7 +888,7 @@ run a topology as a list. The bundle's manifest therefore states its level:
 
 ### 11.2 Existing plugins
 
-hello, release, pr-review, pr-intake-review and issue-fix 0.16 declare no
+hello, release and issue-fix 0.16 declare no
 edges, keep their `sdkProtocol: 1` manifests, and run on the engine as implicit
 chains (§3.3). They need no source change, rebuild or manifest regeneration. A
 plugin opts into a declared topology by declaring `edges` and writing
@@ -897,6 +897,11 @@ Running runs keep their pinned definition; a run started on 0.16 cannot move to
 0.17 with `--update-plugin`, and L2 replay of a run recorded under an
 implicit chain against issue-fix 0.17.0 names the topology change instead of
 a next decision (§7.2).
+
+pr-review 1.5.3 and pr-intake-review 0.15.5 declare a chain with Fetch also terminal (and `sdkProtocol: 2`): a review whose pull
+request moved past the request's head before Fetch read it ends there, `succeeded (superseded)`, with Fetch accepted on that
+evidence (a chain's only terminal node is its last, which a run stopped at Fetch cannot reach). Their runs started on an earlier
+version keep their chain and cannot move to these with `--update-plugin`; they finish where they are, or a new run is started.
 
 ### 11.3 Durable state
 

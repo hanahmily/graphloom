@@ -85,6 +85,8 @@ Version 0.39.0, 2026-12-27, adds the [review backlog](#looping-listing-built-in-
 
 Version 0.40.0, 2026-12-27, adds [two-step delivery acceptance](#delivery-acceptance-0400): a mechanical check of the delivered branch (always on) and a read-only agent that judges the delivered change against the issue's own words (`delivery.acceptanceCheck`, default on); either sends what fails back to Fix without interrupting the operator. The run reports its delivery (`branch`, `commit`, the pull request body artifact) as data, which the hub's succeeded event prints ([#522](https://github.com/hanahmily/graphloom/issues/522)).
 
+Version 0.40.1, 2026-12-28, carries the review kit change of pr-review 1.5.3 (a review superseded before Fetch ends as a successful no-op; issue-fix runs neither review Fetch, so its behavior is unchanged).
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose

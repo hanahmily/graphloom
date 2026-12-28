@@ -498,6 +498,12 @@ export interface HubSubmission {
    * the same reason. `since` is when the hold began; `freeGiB` is refreshed only when it moves by a GiB or the volume changes.
    */
   diskHold?: { path: string; freeGiB: number; minFreeGiB: number; since: string };
+  /**
+   * Set when the operator canceled the submission while it was `blocked` (waiting for the operator, no launch to drain), so a
+   * loop can tell that cancel, which resolves a blocked run, from a cancel of a run that was running (docs/design-loop.md §8.1).
+   * Never read by the hub's own scheduling; a resume clears it.
+   */
+  canceledWhileBlocked?: true;
   /** The latest operator resume and what became of it. */
   lastResume?: HubResumeOutcome;
   /** The last failure an automatic retry answered: its cause and, when known, what the launch reported. */
@@ -520,6 +526,8 @@ export interface HubKeyLookup {
   outcome?: string;
   /** Its latest finished launch's cgroup recorded an OOM kill (docs/design-run-hub.md §6.2). */
   memoryKilled?: true;
+  /** A canceled run was canceled while it was `blocked` (`HubSubmission.canceledWhileBlocked`), also once archived. */
+  canceledWhileBlocked?: true;
 }
 /** What the subject lock finds (`Hub.lookupSubject`): the submission holding a subject. */
 export interface HubSubjectHolder { id: string; runId: string; state: HubSchedulingState; key?: string }
@@ -562,6 +570,8 @@ export interface HubArchiveEntry {
   outcome?: RunOutcome;
   /** The memory its latest finished launch recorded at its end, kept from the submission. */
   lastLaunchMemory?: HubLaunchMemoryRecord;
+  /** A canceled submission was canceled while it was `blocked`, kept from the submission. */
+  canceledWhileBlocked?: true;
   /** When `hub purge` removed the run's files (state directory, worktree, branch) (docs/design-run-hub.md §4.3). */
   purgedAt?: string;
 }

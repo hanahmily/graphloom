@@ -7,6 +7,7 @@
  * review kit (kit/fixprofile.ts), so the checks pr-maintain runs again are exactly the ones issue-fix declares; a set
  * may add pr-maintain's own settings under `graphs["pr-maintain"]`. Nothing here is read by the controller.
  */
+import { STAGE_CODE_REVIEW, STAGE_INTAKE_REVIEW } from "./constants.js";
 import { parseProfile, ProfileError as FixProfileError, type Profile as FixProfile } from "./kit/fixprofile.js";
 
 /** When a pull request needs its head brought up: `behind` (strict status checks), or only when it `conflicting` (a merge queue). */
@@ -56,8 +57,11 @@ export interface MaintainSection {
    * How GitHub updates a contributor's behind branch: a merge commit (the default) or a rebase; and which behind branches are
    * kept current (§13.4): `approved` (the default) only one the maintainer approved or `gl:review-passed` marks as about to
    * merge, `all` every behind one, with CI approved only for a pull request the maintainer's approval is in force on.
+   * `skipWhileLabels` (0.14.0): a pull request carrying one of these labels has a review queued or running, and neither the
+   * branch update nor the changelog merge moves its head meanwhile (the review would be superseded); default the review
+   * triggers `gl:intake-review` and `gl:code-review`, `[]` turns it off. See `pendingReviewLabel`.
    */
-  update?: { method: "merge" | "rebase"; scope: "approved" | "all" };
+  update?: { method: "merge" | "rebase"; scope: "approved" | "all"; skipWhileLabels?: string[] };
   /**
    * Approving contributors' workflow runs (docs/design-pr-maintain.md §13.7): off unless `autoApprove` is true, the
    * operator's statement that the repository's CI is safe to run on untrusted code; then only runs of the workflow files
@@ -223,10 +227,11 @@ function describing(s: Record<string, unknown>, out: MaintainSection): void {
   if (s.update !== undefined) {
     need(isObject(s.update), `${where("update")} must be { "method": "merge" | "rebase", "scope": "approved" | "all" }`);
     const u = s.update as Record<string, unknown>;
-    onlyKeys(u, where("update"), ["method", "scope"]);
+    onlyKeys(u, where("update"), ["method", "scope", "skipWhileLabels"]);
+    need(u.skipWhileLabels === undefined || (Array.isArray(u.skipWhileLabels) && u.skipWhileLabels.length <= 20 && u.skipWhileLabels.every((l) => typeof l === "string" && l.trim() !== "" && l.length <= 100)), `${where("update.skipWhileLabels")} must be a list of at most 20 label names (default the review triggers gl:intake-review and gl:code-review; [] turns the pause off)`);
     need(u.method === undefined || u.method === "merge" || u.method === "rebase", `${where("update.method")} must be "merge" (GitHub merges the base into the head, the default) or "rebase" (GitHub rebases the head onto the base)`);
     need(u.scope === undefined || u.scope === "approved" || u.scope === "all", `${where("update.scope")} must be "approved" (a behind pull request is updated once the maintainer approved it or it is review-passed, the default) or "all" (every behind pull request is kept current; CI is approved only where the maintainer's approval is in force)`);
-    out.update = { method: (u.method as "merge" | "rebase" | undefined) ?? "merge", scope: (u.scope as "approved" | "all" | undefined) ?? "approved" };
+    out.update = { method: (u.method as "merge" | "rebase" | undefined) ?? "merge", scope: (u.scope as "approved" | "all" | undefined) ?? "approved", ...(u.skipWhileLabels !== undefined ? { skipWhileLabels: [...(u.skipWhileLabels as string[])] } : {}) };
   }
   if (s.ci !== undefined) {
     need(isObject(s.ci), `${where("ci")} must be { "autoApprove": true, "trustedWorkflows": [".github/workflows/<file>.yml", ...] }`);
@@ -308,6 +313,17 @@ const CLASSIFY_HARNESSES = ["claude-code", "codex", "pi"];
 const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
 
 /** The kind labels the profile's `routing` names, lower-cased: a pull request carrying one has its kind. */
+/**
+ * The label that says a review of the pull request is pending, or undefined (docs/design-pr-maintain.md §13.4.1): the first of
+ * `update.skipWhileLabels` (default the maintainer's review triggers, `gl:intake-review` and `gl:code-review`) the pull request
+ * carries. A review loop starts a run only for a labelled pull request and its run removes the label once it posted, so the
+ * label means a review is queued or running on the head; moving the head now would supersede it.
+ */
+export function pendingReviewLabel(maintain: MaintainSection, labels: readonly string[]): string | undefined {
+  const watched = (maintain.update?.skipWhileLabels ?? [STAGE_INTAKE_REVIEW, STAGE_CODE_REVIEW]).map((l) => l.toLowerCase());
+  return labels.find((l) => watched.includes(l.toLowerCase()));
+}
+
 export function kindLabels(maintain: MaintainSection): string[] {
   return [...new Set([...(maintain.routing?.feature ?? []), ...(maintain.routing?.fix ?? [])].map((l) => l.toLowerCase()))];
 }
