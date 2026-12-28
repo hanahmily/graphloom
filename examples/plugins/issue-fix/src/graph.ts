@@ -607,19 +607,19 @@ export function advanceFix(view: RunView): GraphDecision {
     profile = parseProfile(view.config);
   } catch (err) {
     if (!(err instanceof ProfileError)) throw err;
-    return stop({ reason: "incompatible task", blocker: err.message, retryable: false }, "reject a task without a usable profile");
+    return stop({ needs: "environment", reason: "incompatible task", blocker: err.message, retryable: false }, "reject a task without a usable profile");
   }
   const delivery = deliveryOptions(profile);
-  if ("problem" in delivery) return stop({ reason: "incompatible task", blocker: delivery.problem, retryable: false }, "reject a task whose profile has an unusable delivery section");
+  if ("problem" in delivery) return stop({ needs: "environment", reason: "incompatible task", blocker: delivery.problem, retryable: false }, "reject a task whose profile has an unusable delivery section");
   const fresh = freshSessionPolicy(profile);
-  if ("problem" in fresh) return stop({ reason: "incompatible task", blocker: fresh.problem, retryable: false }, "reject a task whose profile has an unusable implementer section");
+  if ("problem" in fresh) return stop({ needs: "environment", reason: "incompatible task", blocker: fresh.problem, retryable: false }, "reject a task whose profile has an unusable implementer section");
   const issue = requestedIssue(view.task.request, profile);
   if (issue === undefined) {
-    return stop({ reason: "incompatible task", blocker: `the request names no ${profile.issues.owner}/${profile.issues.repo} issue`, retryable: false }, "reject a request without an issue");
+    return stop({ needs: "environment", reason: "incompatible task", blocker: `the request names no ${profile.issues.owner}/${profile.issues.repo} issue`, retryable: false }, "reject a request without an issue");
   }
   // The request's override of Triage for this run (ignorePullRequests, force), data only the plugin reads.
   const overridden = triageOverride(view.task.request);
-  if ("problem" in overridden) return stop({ reason: "incompatible task", blocker: overridden.problem, retryable: false }, "reject a request with a malformed Triage override");
+  if ("problem" in overridden) return stop({ needs: "environment", reason: "incompatible task", blocker: overridden.problem, retryable: false }, "reject a request with a malformed Triage override");
   const ctx: Context = { profile, definition: definitionFor(profile), override: overridden.override };
   const state = readPrivate(view);
   // Once Integrate moved the run's base, a receipt bound to the candidate before the move no longer holds: the
@@ -2006,7 +2006,7 @@ function integrate(ctx: Context, view: RunView, issue: number, state: FixPrivate
     // A failure recorded before the operator's latest resume is tried once more; one since then stops the run.
     if (isStaleFailure(current.record, view)) return refresh("refresh the run's base again: it could not be read before the operator's resume");
     return stop(
-      { reason: "base refresh failed", blocker: `the run's base could not be refreshed from ${sourceName(r)}, so the change cannot be integrated onto its current head: ${clip(r.error, 1_500)}`, evidenceRefs: [current.record.ref], retryable: true },
+      { needs: "environment", reason: "base refresh failed", blocker: `the run's base could not be refreshed from ${sourceName(r)}, so the change cannot be integrated onto its current head: ${clip(r.error, 1_500)}`, evidenceRefs: [current.record.ref], retryable: true },
       `could not refresh the run's base from ${sourceName(r)}`,
     );
   }
@@ -2270,7 +2270,7 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
   if (!succeeded(delivered.command)) {
     return stop(
       {
-        reason: "delivery failed",
+        needs: "environment", reason: "delivery failed",
         blocker: `${describeCommand(delivered.command)}: ${outputTail(delivered.command, 500, profile.runner.reportOutput)}`,
         evidenceRefs: [delivered.record.ref],
         retryable: true,
@@ -2423,7 +2423,7 @@ function cutStop(view: RunView, ref: string, cuts: readonly RequirementCut[], wh
 }
 
 function partialSnapshot(problem: string, refs: string[]): GraphDecision {
-  return stop({ reason: "incompatible task", blocker: problem, evidenceRefs: refs, retryable: false }, "stop: the issue snapshot cannot be handed to the agents whole");
+  return stop({ needs: "environment", reason: "incompatible task", blocker: problem, evidenceRefs: refs, retryable: false }, "stop: the issue snapshot cannot be handed to the agents whole");
 }
 
 /**
@@ -2443,13 +2443,13 @@ function contextStep(profile: Profile, view: RunView, state: FixPrivateState): {
   const reads = refs.map((ref) => ({ ref, read: readContext(view.evidence, ref) }));
   for (const { ref, read } of reads) {
     if (read.kind === "missing") {
-      return { decision: stop({ reason: "incompatible task", blocker: `the context document ${contextName(ref)} cannot be used: ${read.reason}`, evidenceRefs: [read.record.ref], retryable: false }, `stop: the context document ${contextName(ref)} is not available`) };
+      return { decision: stop({ needs: "environment", reason: "incompatible task", blocker: `the context document ${contextName(ref)} cannot be used: ${read.reason}`, evidenceRefs: [read.record.ref], retryable: false }, `stop: the context document ${contextName(ref)} is not available`) };
     }
   }
   const docs = reads.flatMap(({ read }) => (read.kind === "read" ? [read.doc] : []));
   const bytes = docs.reduce((sum, d) => sum + d.bytes, 0);
   if (bytes > MAX_CONTEXT_BYTES) {
-    return { decision: stop({ reason: "incompatible task", blocker: `the context documents are ${bytes} bytes (${describeContext(docs)}), more than the ${MAX_CONTEXT_BYTES} a run carries`, evidenceRefs: docs.map((d) => d.record.ref), retryable: false }, "stop: the context documents are too large") };
+    return { decision: stop({ needs: "environment", reason: "incompatible task", blocker: `the context documents are ${bytes} bytes (${describeContext(docs)}), more than the ${MAX_CONTEXT_BYTES} a run carries`, evidenceRefs: docs.map((d) => d.record.ref), retryable: false }, "stop: the context documents are too large") };
   }
   const unread = reads.filter(({ read }) => read.kind === "unread").map(({ ref }) => ref);
   if (unread.length === 0) return { docs: forAgents(docs) };
@@ -2486,7 +2486,7 @@ function contextRestore(view: RunView, docs: ContextDocument[], stageId: string,
     const command = writeTextFileCommand(contextCommandId(i), contextPath(docs, i), doc.text);
     if (command === undefined) {
       return stop(
-        { reason: "incompatible task", blocker: `the context document ${doc.name} (${doc.bytes} bytes) is too long to hand to the agents as a file: one command writes at most about ${MAX_EXECUTOR_INPUT_BYTES} bytes of it once serialized`, evidenceRefs: [doc.record.ref], retryable: false },
+        { needs: "environment", reason: "incompatible task", blocker: `the context document ${doc.name} (${doc.bytes} bytes) is too long to hand to the agents as a file: one command writes at most about ${MAX_EXECUTOR_INPUT_BYTES} bytes of it once serialized`, evidenceRefs: [doc.record.ref], retryable: false },
         `stop: the context document ${doc.name} cannot be written as a file`,
       );
     }
@@ -2640,7 +2640,7 @@ function notReady(record: DecisionRecord, refs: string[], who: string): GraphDec
   const reason = record.status === "blocked" ? "needs maintainer decision" : "cannot reproduce";
   const text = askedText(record);
   const question = record.status === "blocked" ? { question: { id: MAINTAINER_QUESTION, text: questionText(text) } } : {};
-  return stop({ reason, blocker: text, evidenceRefs: refs, retryable: false, ...question }, `${who} returned ${record.status}: ${record.summary.slice(0, 200)}`);
+  return stop({ reason, blocker: text, evidenceRefs: refs, retryable: false, ...question, ...(record.status === "blocked" ? {} : { needs: "decision" as const }) }, `${who} returned ${record.status}: ${record.summary.slice(0, 200)}`);
 }
 
 /** What a not-ready record asks the operator: its draft comment, else its first open question, else its summary. */

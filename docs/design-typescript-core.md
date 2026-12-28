@@ -1561,15 +1561,16 @@ observation) is `operator` with one cause, chosen in this order:
 | `possible-defect` (loop) | a stop whose class carries `loop`: it repeats the blocker the operator answered (below) | the answer did not move the run |
 | `approval` | the blocker names an approval the graph declares (`definition.approvals`) | a declared decision |
 | `question` | a stop with a question (`StopSpec.question`, answerable with `--answer`), or one the operator declined | a question the run can use an answer to |
-| `authority`, `environment` | a stop that declares `StopSpec.needs` (below) | a resource only the operator controls |
+| `authority`, `environment`, `decision` | a stop that declares `StopSpec.needs` (below) | a resource only the operator controls |
 | `environment` | the controller's own `environment check failed`, `environment preparation failed`, `environment changed`, `harness quota …`, `job failed: …`, `supervisor provider …`, `supervisor decide failed`, `reviewer_unavailable`, `supervisor stalled under memory pressure: …`, `delivery changed after acceptance` | the machine, a provider or a service the operator must fix; a resume checks again |
 | `plugin-defect` | `unsupported action in …`, `undeclared edge`, supervisor-only node, `enter` decided by a graph, a graph's question | final until the plugin changes |
-| `possible-defect` | everything else: a graph or supervisor stop that names no question, approval or need (a final supervisor stop answerable only as `stop`, a retryable graph stop), `plugin host: …`, `plugin host restart failed`, `stale job result identity`, `supervisor_inadmissible`, `no-progress loop`, `step limit`, a reason the controller has no class for, a malformed managed continuation | names no decision |
+| `possible-defect` | everything else (a graph that waits on the operator declares `needs`, below): a graph or supervisor stop that names no question, approval or need (a final supervisor stop answerable only as `stop`, a retryable graph stop), `plugin host: …`, `plugin host restart failed`, `stale job result identity`, `supervisor_inadmissible`, `no-progress loop`, `step limit`, a reason the controller has no class for, a malformed managed continuation | names no decision |
 
-`StopSpec.needs` (`"authority"` or `"environment"`, wire-validated, a field of the
+`StopSpec.needs` (`"authority"`, `"environment"` or `"decision"`, wire-validated, a field of the
 supervisor's stop tool) is how a stop that asks no question says what only the
-operator controls: a grant, token or permission the run lacks, or the machine or
-service it depends on. The controller never reads what the need is. A stop that
+operator controls: a grant, token or permission the run lacks (`authority`); the task,
+its profile, the runner config, the machine or a service it depends on (`environment`);
+or a ruling or work only a person can give (`decision`). The controller never reads what the need is. A stop that
 declares none and asks no question is a possible defect, so a graph whose own final
 stop waits on the operator for such a resource declares `needs`. The hub raises
 `submission.possible-defect` (run hub §8.1), marks the row `[possible defect]` in
@@ -1577,6 +1578,31 @@ stop waits on the operator for such a resource declares `needs`. The hub raises
 itself is unchanged, and the operator's remedies (cancel, resume after a fix,
 `--update-plugin`) are as for any stop. The first move is triage: read the
 evidence for the bug and fix it, not answer.
+
+**The shipped graphs' stops** (audited 2026-12-28, issue-fix 0.41.5, pr-maintain
+0.16.1, pr-review 1.7.1, pr-intake-review 0.17.1, hub-janitor 0.2.1; the review kit
+decides no stop itself: its failed fetches, groundwork and measurements go to the
+supervisor, whose stop declares its own need):
+
+| Graph | Stop | Class |
+|---|---|---|
+| all five | `incompatible task`: no usable profile, a request that names no issue or pull request, a malformed Triage override, an unusable delivery or implementer section | `needs: environment` (the operator fixes the task or profile) |
+| issue-fix | `incompatible task`: an issue snapshot or context document the agents cannot take whole | `environment` |
+| issue-fix | `base refresh failed`, `delivery failed` | `environment` |
+| issue-fix | `cannot reproduce` (plan or implementer) | `decision` |
+| issue-fix | `needs maintainer decision`, `issue text cut`, `integration needs the maintainer` | a question (`question`) |
+| issue-fix | `design ruling needs the operator`, `regression test pin needs the operator` | declared approvals (`approval`) |
+| issue-fix | `incompatible task`: an executor input it built too large | undeclared: `possible-defect` |
+| pr-maintain | `pushing not enabled`, `push refused` (protected branch, rejected push) | `authority` |
+| pr-maintain | `changelog check fails…`, `checks fail on the rebased pull request` | `decision` (the author must fix) |
+| pr-maintain | `rebase needs the maintainer` | a question |
+| pr-maintain | `push`/`update`/`merge`/`approval outcome unknown`, `stage label cannot be moved`, `pull request cannot be held`, a retryable flow failure | `environment` (GitHub or the remote; a resume reads first) |
+| pr-maintain | a non-retryable flow failure (a read naming no head branch, an empty compose), an executor input too large | undeclared: `possible-defect` |
+| pr-review, pr-intake-review | `posting not enabled` (the review, the stage label) | `authority` |
+| pr-review, pr-intake-review | the pull request touches `.graphloom/`, is past a profile limit, cannot be reviewed or reported; `report refused` (a credential in the text) | `decision` |
+| pr-review, pr-intake-review | `incompatible task`: agents cannot be confined, executor input too large, the Q&A or ledger files do not fit; `ledger moved` | undeclared: `possible-defect` |
+| hub-janitor | `the runner config does not serve the hub maintenance executors` | `authority` |
+| all graphs | `budgets exhausted` | `budget` (by reason) |
 
 **A stale verdict is refused.** A supervisor `stop` or question that cites a
 recheck's verdict (one of the recheck's evidence refs or its operation id, in the

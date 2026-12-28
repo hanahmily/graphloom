@@ -201,9 +201,9 @@ const ACTION_TOOLS: Record<GraphLoomSupervisorAction, ActionTool> = {
         },
         needs: {
           type: "string",
-          enum: ["authority", "environment"],
+          enum: ["authority", "environment", "decision"],
           description:
-            "What only the operator controls, when you stop without a question: authority (a grant, token or permission the run lacks) or environment (the machine or a service the run depends on, which the operator must fix). A stop that asks no question and names neither is classed a possible defect, shown to the operator as a bug to triage first, so say what the operator must change.",
+            "What only the operator controls, when you stop without a question: authority (a grant, token or permission the run lacks) environment (the task, config, machine or a service the run depends on, which the operator must fix) or decision (a ruling or work only a person can give). A stop that asks no question and names neither is classed a possible defect, shown to the operator as a bug to triage first, so say what the operator must change.",
         },
         question: {
           type: "object",

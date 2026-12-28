@@ -3412,6 +3412,8 @@ describe("context documents (#195)", () => {
         retryable: false,
       },
     });
+    // The plugin's own give-up (an executor input it built too large) declares no need: it stays a possible defect (core §8.1).
+    expect((decision.action as { stop: { needs?: string } }).stop.needs).toBeUndefined();
     expect(jobs.filter((j) => j.kind === "agent")).toEqual([]);
   });
 

@@ -336,10 +336,10 @@ function advance(view: RunView): GraphDecision {
     profile = profileOf(view.config);
   } catch (err) {
     if (!(err instanceof ProfileError)) throw err;
-    return stop({ reason: "incompatible task", blocker: err.message, retryable: false }, "reject a task without a usable profile");
+    return stop({ needs: "environment", reason: "incompatible task", blocker: err.message, retryable: false }, "reject a task without a usable profile");
   }
   const pr = requestedPull(view.task.request, profile, GRAPH_ID);
-  if ("problem" in pr) return stop({ reason: "incompatible task", blocker: pr.problem, retryable: false }, "reject a request that names no pull request of the profile's project");
+  if ("problem" in pr) return stop({ needs: "environment", reason: "incompatible task", blocker: pr.problem, retryable: false }, "reject a request that names no pull request of the profile's project");
   const definition = definitionFor(profile);
   const stage = definition.stages.find((s) => !s.requirementIds.every((id) => view.receipts.some((r) => r.stageId === s.id && r.requirementId === id && r.valid)) || view.openAttempt?.[s.id] === true);
   const ctx: Context = { profile, definition, pr };
@@ -460,7 +460,7 @@ function fetch(ctx: Context, view: RunView): GraphDecision {
   const guard = commandState(view, COMMAND.guard, guardCommand(pr.head));
   if (guard.failed && !guard.retry && guard.run !== undefined) {
     if (guard.run.command.exitCode === GUARD_REFUSED) {
-      return stop({ reason: "incompatible task", blocker: `the pull request touches .graphloom/, which holds this graph's own files and which a pull request may not change: ${outputTail(guard.run.command, 300).replace(/\s+/g, " ")}`, evidenceRefs: [guard.run.record.ref], retryable: false }, "stop: the pull request touches .graphloom/");
+      return stop({ needs: "decision", reason: "incompatible task", blocker: `the pull request touches .graphloom/, which holds this graph's own files and which a pull request may not change: ${outputTail(guard.run.command, 300).replace(/\s+/g, " ")}`, evidenceRefs: [guard.run.record.ref], retryable: false }, "stop: the pull request touches .graphloom/");
     }
   }
   // A loop starts the run with no fetched head and at the default branch's head (design-pr-triage-loop §2): the guard says which, and Fetch does what `task new` would have.
@@ -508,7 +508,7 @@ function fetch(ctx: Context, view: RunView): GraphDecision {
   if (s.state === "reading") return withPrivate(dispatch(githubJob(s.next, readInput(s.next, pr, s.cursor)), s.why));
   // The head moved since the run started: the pinned commit's own diff is read from the Git objects (kit/localdiff.ts), not from GitHub's current file list.
   if (s.state === "local") return withPrivate(dispatch(commandJob(FETCH_STAGE, "Read the pinned commit's own diff against its merge base (read-only git; no repository code)", { commands: s.commands, continueOnFailure: true, env: { ...GIT_ENV } }), s.why));
-  if (s.state === "incompatible") return stop({ reason: "incompatible task", blocker: s.problem, evidenceRefs: s.refs.slice(-10), retryable: false }, "stop: this pull request cannot be reported");
+  if (s.state === "incompatible") return stop({ needs: "decision", reason: "incompatible task", blocker: s.problem, evidenceRefs: s.refs.slice(-10), retryable: false }, "stop: this pull request cannot be reported");
   const ledger = commandState(view, COMMAND.ledger, ledgerReadCommand(pr.owner, pr.repo, pr.number));
   if (ledger.failed && !ledger.retry && ledger.run !== undefined) {
     return supervise({ reason: `the ledger read failed: ${describeCommand(ledger.run.command)}`, evidenceRefs: [ledger.run.record.ref] }, "escalate a failed ledger read");
@@ -933,7 +933,7 @@ function measureAndWrite(ctx: Context, view: RunView, analysis: Analysis, flow: 
   if ("decision" in next) return next.decision;
   const secrets = [...secretFindings(outputs.json), ...secretFindings(outputs.markdown), ...secretFindings(outputs.html), ...secretFindings(outputs.appendix)];
   if (secrets.length > 0) {
-    return stop({ reason: "report refused", blocker: `the report would hold what looks like a credential (${[...new Set(secrets)].slice(0, 3).join("; ")}); it was not written`, retryable: false }, "refuse to write a report that holds a secret");
+    return stop({ needs: "decision", reason: "report refused", blocker: `the report would hold what looks like a credential (${[...new Set(secrets)].slice(0, 3).join("; ")}); it was not written`, retryable: false }, "refuse to write a report that holds a secret");
   }
   const inert = [...writtenHtmlProblems(outputs.html, pr, pinnedBase(view.evidence)), ...writtenHtmlProblems(outputs.appendix, pr, pinnedBase(view.evidence))];
   if (inert.length > 0) return supervise({ reason: `review.html or review-appendix.html would not be self-contained and inert: ${inert.slice(0, 3).join("; ")}` }, "escalate a report file that fails its own inertness check");
@@ -954,7 +954,7 @@ function groundworkDecision(step: Extract<ReturnType<typeof qaContext>, { state:
     case "failed":
       return supervise({ reason: `the groundwork could not be read: ${step.problems.join("; ")}`, evidenceRefs: step.refs.slice(-10) }, "hand a failed groundwork read to the supervisor");
     case "incompatible":
-      return stop({ reason: "incompatible task", blocker: step.problem, retryable: false }, "stop: the pull request is past a profile limit");
+      return stop({ needs: "decision", reason: "incompatible task", blocker: step.problem, retryable: false }, "stop: the pull request is past a profile limit");
   }
 }
 
@@ -1101,7 +1101,7 @@ function writeAnswerFiles(ctx: Context, view: RunView, w: AnswerWrites, base: st
   if ("decision" in next) return next.decision;
   const secrets = [...secretFindings(w.texts.json), ...secretFindings(w.texts.markdown), ...secretFindings(w.texts.html), ...secretFindings(w.texts.appendix)];
   if (secrets.length > 0) {
-    return stop({ reason: "report refused", blocker: `the Q&A would hold what looks like a credential (${[...new Set(secrets)].slice(0, 3).join("; ")}); it was not written`, retryable: false }, "refuse to write a Q&A that holds a secret");
+    return stop({ needs: "decision", reason: "report refused", blocker: `the Q&A would hold what looks like a credential (${[...new Set(secrets)].slice(0, 3).join("; ")}); it was not written`, retryable: false }, "refuse to write a Q&A that holds a secret");
   }
   const inert = [...writtenHtmlProblems(w.texts.html, ctx.pr, base), ...writtenHtmlProblems(w.texts.appendix, ctx.pr, base)];
   if (inert.length > 0) return supervise({ reason: `review.html or review-appendix.html would not be self-contained and inert: ${inert.slice(0, 3).join("; ")}` }, "escalate a report file that fails its own inertness check");
@@ -1194,7 +1194,7 @@ function publishStage(ctx: Context, view: RunView): GraphDecision {
   if (p.state === "failed") return supervise({ reason: p.reason, evidenceRefs: p.refs }, "escalate an unreadable record");
   if (p.state === "head") {
     // Posting is the operator's to enable: without the grant the report is the result, and no catch-up is paid for.
-    if (writeWithheld(view)) return stop({ reason: POSTING_NOT_ENABLED, blocker: postingNotEnabled(0), retryable: false }, "stop: round 1 has a review to post and the runner does not grant its write");
+    if (writeWithheld(view)) return stop({ needs: "authority", reason: POSTING_NOT_ENABLED, blocker: postingNotEnabled(0), retryable: false }, "stop: round 1 has a review to post and the runner does not grant its write");
     if (p.check.state === "read") return withPrivate(dispatch(githubJob(p.check.spec, readInput(p.check.spec, pr, p.check.cursor), PUBLISH_STAGE), p.check.why));
     const planned = planCatchUp({ pr, delta: p.check.delta, focus: "the design questions the intake review asks: is the change necessary, what each new feature is for, and whether the codebase already has it (add correctness, maintainability or security only for a defect plain in the hunks)" });
     const job = agentJob(ctx, view, { jobId: CATCHUP_JOB, stageId: PUBLISH_STAGE, purpose: "diagnostic", instruction: "Review the author's change since the reviewed commit (the catch-up, once)", schema: CATCHUP_SCHEMA_NAME, harness: profile.roles.answerer, role: "answerer", assignment: planned }, [...a.analysis.snapshot.files, ...p.check.delta.files]);
@@ -1204,12 +1204,12 @@ function publishStage(ctx: Context, view: RunView): GraphDecision {
   if (p.plan.problem !== undefined) return supervise({ reason: p.plan.problem }, "escalate a review whose items cannot all be made readable");
   if (p.plan.post) {
     const secrets = secretFindings(JSON.stringify(createInput(pr, p.plan)));
-    if (secrets.length > 0) return stop({ reason: "report refused", blocker: `the review would hold what looks like a credential (${[...new Set(secrets)].slice(0, 3).join("; ")}); it was not posted`, retryable: false }, "refuse to post a review that holds a secret");
+    if (secrets.length > 0) return stop({ needs: "decision", reason: "report refused", blocker: `the review would hold what looks like a credential (${[...new Set(secrets)].slice(0, 3).join("; ")}); it was not posted`, retryable: false }, "refuse to post a review that holds a secret");
   }
   const flow = publishFlow(view.evidence, p.plan, pr);
   // Posting is the operator's to enable: without the grant the report is the result, and the run ends here instead of failing the write into the supervisor.
   if ((flow.state === "viewer" || flow.state === "reviews" || flow.state === "create") && writeWithheld(view)) {
-    return stop({ reason: POSTING_NOT_ENABLED, blocker: postingNotEnabled(p.plan.open), retryable: false }, "stop: round 1 has a review to post and the runner does not grant its write");
+    return stop({ needs: "authority", reason: POSTING_NOT_ENABLED, blocker: postingNotEnabled(p.plan.open), retryable: false }, "stop: round 1 has a review to post and the runner does not grant its write");
   }
   const base = { owner: pr.owner, repo: pr.repo, number: pr.number };
   switch (flow.state) {
@@ -1276,7 +1276,7 @@ function stageTransition(ctx: Context, view: RunView, plan: ReviewPlan, outcome:
   if (state.state === "moved" || state.state === "stale" || state.state === "changed") return undefined;
   if (state.state === "failed") return supervise({ reason: state.reason, evidenceRefs: state.refs }, "escalate a stage label that cannot be moved");
   if (view.executors?.find((e) => e.id === TRANSITION_STAGE_LABEL.id)?.effectGranted === false) {
-    return stop({ reason: POSTING_NOT_ENABLED, blocker: `the review is recorded, but the profile's stageLabels.transition asks the run to move the pull request's stage label and the runner does not grant the write (set the runner config's github.writeTokenEnv and resume)`, retryable: false }, "stop: the stage label's write is not granted");
+    return stop({ needs: "authority", reason: POSTING_NOT_ENABLED, blocker: `the review is recorded, but the profile's stageLabels.transition asks the run to move the pull request's stage label and the runner does not grant the write (set the runner config's github.writeTokenEnv and resume)`, retryable: false }, "stop: the stage label's write is not granted");
   }
   const from = currentStage(view.evidence, pr, ctx.profile);
   // Consuming (stageLabels.consume): the maintainer's label triggered this run; remove it, once, and chain to nothing. A run with another label (or none) leaves labels alone.

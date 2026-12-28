@@ -288,7 +288,7 @@ describe("publishing is idempotent across retries and runs: the reviews are read
 describe("posting is the operator's to enable", () => {
   it("stops before it dispatches anything when the write is withheld, naming the draft and the report", () => {
     const sim = run({ executors: [{ id: "graphloom.github/create-pull-review", effect: "write", effectGranted: false }] });
-    expect(stopOf(sim)).toMatchObject({ reason: "posting not enabled", retryable: false });
+    expect(stopOf(sim)).toMatchObject({ reason: "posting not enabled", retryable: false, needs: "authority" });
     expect(stopOf(sim)!.blocker).toBe("draft ready; posting is not enabled (set the runner config's github.writeTokenEnv and resume to post). The draft is .graphloom/review/draft.md and the report .graphloom/review/review.html, in the run's worktree");
     expect(writtenDraftFiles(sim.evidence).html.state).toBe("read");
     expect(publishJobs(sim)).toEqual([]);

@@ -134,7 +134,7 @@ function hold(view: RunView, requirementId: string): GraphDecision | undefined {
 export function advanceJanitor(view: RunView): GraphDecision {
   const profile = loadProfile(view.config);
   if (!profile.ok) {
-    return stop({ reason: "incompatible task", blocker: profile.reason, retryable: false }, "reject a task without a usable profile");
+    return stop({ needs: "environment", reason: "incompatible task", blocker: profile.reason, retryable: false }, "reject a task without a usable profile");
   }
   const stage = definition.stages.find((s) => !s.requirementIds.every((id) => view.receipts.some((r) => r.stageId === s.id && r.requirementId === id && r.valid)) || view.openAttempt?.[s.id] === true);
   if (stage === undefined) {
@@ -282,7 +282,7 @@ function grantStop(runId: string, keys: readonly string[], ids: readonly string[
     `cancel it with graphloom hub cancel ${runId} (the hub takes a run id as well as a submission id), then submit a NEW run with a different key suffix ` +
     `(for the daily housekeeping run loop:hub-housekeeping:day:<date>:1 instead of :0).${ids.length > 0 ? ` Not served: ${ids.map((id) => id.replace(EXECUTOR_PREFIX, "")).join(", ")}.` : ""}${detail !== "" ? ` ${detail}` : ""}`;
   return stop(
-    { reason: `the runner config does not serve the hub maintenance executors: ${keysText} not set in runner.json`, blocker, ...(evidenceRefs.length > 0 ? { evidenceRefs } : {}), retryable: false },
+    { needs: "authority", reason: `the runner config does not serve the hub maintenance executors: ${keysText} not set in runner.json`, blocker, ...(evidenceRefs.length > 0 ? { evidenceRefs } : {}), retryable: false },
     `stop before any job: ${keysText} not granted`,
   );
 }

@@ -269,9 +269,9 @@ const accepted = (view: RunView, stageId: string): boolean =>
 
 export function advanceMaintain(view: RunView): GraphDecision {
   const loaded = loadProfile(view.config);
-  if (!loaded.ok) return stop({ reason: "incompatible task", blocker: loaded.reason, retryable: false }, "reject a task without a usable profile");
+  if (!loaded.ok) return stop({ needs: "environment", reason: "incompatible task", blocker: loaded.reason, retryable: false }, "reject a task without a usable profile");
   const ref = requestedPull(view.task.request, loaded.value);
-  if ("problem" in ref) return stop({ reason: "incompatible task", blocker: ref.problem, retryable: false }, "reject a request that names no pull request");
+  if ("problem" in ref) return stop({ needs: "environment", reason: "incompatible task", blocker: ref.problem, retryable: false }, "reject a request that names no pull request");
   const ctx: Context = { view, profile: loaded.value, ref, rehearsal: isRehearsalRunId(view.runId) };
   const stale = (record: EvidenceRecord): boolean => isStaleFailure(record, view);
   const inspected = inspection(view.evidence, ref, ctx.profile, !ctx.rehearsal, stale);
@@ -306,7 +306,7 @@ function send(view: RunView, job: JobSpec, summary: string): GraphDecision {
 
 /** A failure since the operator's latest resume stops the run (one it predates was already tried again by the flow). */
 function failedStop(failure: { reason: string; refs: string[]; retryable: boolean }, title: string): GraphDecision {
-  return stop({ reason: title, blocker: clip(failure.reason, 2_000), evidenceRefs: failure.refs.slice(-10), retryable: failure.retryable }, `stop: ${title}`);
+  return stop({ reason: title, blocker: clip(failure.reason, 2_000), evidenceRefs: failure.refs.slice(-10), retryable: failure.retryable, ...(failure.retryable ? { needs: "environment" as const } : {}) }, `stop: ${title}`);
 }
 
 const gitJob = (stageId: string, instruction: string, id: string, script: string, args: string[], extra: Partial<JobSpec> = {}): JobSpec => ({
@@ -382,7 +382,7 @@ function integrate(ctx: Context, pull: PullSnapshot): GraphDecision {
     case "changelog-failed":
       return stop(
         {
-          reason: "changelog check fails on the rebased pull request",
+          needs: "decision", reason: "changelog check fails on the rebased pull request",
           blocker: clip(`${state.reason}. The rebase put the changelog's entries where the check does not accept them. Nothing was pushed: ${pull.headRef} still points at ${short(pull.headSha)}. The rebased change is in the run's worktree. Fix the changelog in the pull request and push it yourself, or resume once the cause is fixed.`, 3_500),
           evidenceRefs: state.refs.slice(-10),
           retryable: false,
@@ -512,7 +512,7 @@ function check(ctx: Context, pull: PullSnapshot): GraphDecision {
         ...lines,
         `The rebased change is in the run's worktree. Fix the pull request (or the check) and push it yourself, or resume once the cause is fixed.`,
       ].join("\n");
-      return stop({ reason: "checks fail on the rebased pull request", blocker: clip(blocker, 3_500), evidenceRefs: state.failures.map((f) => f.run.record.ref).slice(-10), retryable: false }, `stop: ${state.failures.length} check(s) fail on the rebased pull request`);
+      return stop({ needs: "decision", reason: "checks fail on the rebased pull request", blocker: clip(blocker, 3_500), evidenceRefs: state.failures.map((f) => f.run.record.ref).slice(-10), retryable: false }, `stop: ${state.failures.length} check(s) fail on the rebased pull request`);
     }
     case "done":
       return validate({ stageId: CHECK_STAGE }, `validate Check: ${state.ran.length} check(s) passed on the rebased change${state.tests.length > 0 ? `, the pull request's tests ${state.tests.map((t) => t.name).join(", ")} among them` : ""}`);
@@ -550,7 +550,7 @@ function push(ctx: Context, pull: PullSnapshot): GraphDecision {
       const notEnabled = (detail: string): GraphDecision =>
         stop(
           {
-            reason: "pushing not enabled",
+            needs: "authority", reason: "pushing not enabled",
             blocker: `Rebased and checked; pushing is not enabled (${detail}). The rebased pull request is the local branch ${compose.branch} (${compose.commit.slice(0, 12)}, ${compose.mode === "replayed" ? `the ${compose.prCommits} commit(s) replayed` : "one commit"}) in the repository the run worked on. Set the runner config's github.pushTokenEnv and resume to push, or push it yourself: ${manual}`,
             retryable: false,
           },
@@ -561,10 +561,10 @@ function push(ctx: Context, pull: PullSnapshot): GraphDecision {
         if (/github\.pushTokenEnv|does not serve executor|github-push credential/.test(last.summary)) return notEnabled(clip(last.summary, 300));
         if (last.outcome === "ambiguous" || last.outcome === "failed") {
           if (state.attempts >= MAX_PUSH_ATTEMPTS) {
-            return stop({ reason: "push outcome unknown", blocker: `pushing ${compose.commit.slice(0, 12)} to ${pull.headRef} failed or its outcome stayed unknown ${state.attempts} times: ${clip(last.summary, 600)}. A resume reads the remote head first, then pushes only with the lease ${short(pull.headSha)}.`, evidenceRefs: [last.record.ref], retryable: true }, "stop: push outcome unknown");
+            return stop({ needs: "environment", reason: "push outcome unknown", blocker: `pushing ${compose.commit.slice(0, 12)} to ${pull.headRef} failed or its outcome stayed unknown ${state.attempts} times: ${clip(last.summary, 600)}. A resume reads the remote head first, then pushes only with the lease ${short(pull.headSha)}.`, evidenceRefs: [last.record.ref], retryable: true }, "stop: push outcome unknown");
           }
         } else if (last.outcome !== "pushed" && last.outcome !== "reconciled" && last.outcome !== "lease-lost") {
-          return stop({ reason: "push refused", blocker: `pushing ${compose.commit.slice(0, 12)} to ${pull.headRef} was refused (${last.outcome}): ${clip(last.summary, 1_200)}. Nothing was pushed. Push it yourself if it should be: ${manual}`, evidenceRefs: [last.record.ref], retryable: false }, "stop: the push was refused");
+          return stop({ needs: "authority", reason: "push refused", blocker: `pushing ${compose.commit.slice(0, 12)} to ${pull.headRef} was refused (${last.outcome}): ${clip(last.summary, 1_200)}. Nothing was pushed. Push it yourself if it should be: ${manual}`, evidenceRefs: [last.record.ref], retryable: false }, "stop: the push was refused");
         }
       }
       return send(
@@ -646,7 +646,7 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
       const state = updating(view.evidence, pull, profile, staleUnless(UPDATE_STAGE), executorGranted(view, UPDATE_PULL_BRANCH.id) !== false);
       if (!accepted(view, UPDATE_STAGE)) {
         if (state.kind === "job") return sendJob(view, state.job);
-        if (state.kind === "failed") return stop({ reason: "update outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the head first, so an update that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: the branch update's outcome is unknown");
+        if (state.kind === "failed") return stop({ needs: "environment", reason: "update outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the head first, so an update that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: the branch update's outcome is unknown");
         return validate({ stageId: UPDATE_STAGE }, `validate Update: ${state.reason}`);
       }
       if (state.kind === "done" && state.outcome === "updated" && state.newHead !== undefined) {
@@ -669,7 +669,7 @@ function contributor(ctx: Context, pull: PullSnapshot): GraphDecision {
       if (!accepted(view, MERGE_STAGE)) {
         if (state.kind === "job") return sendJob(view, state.job);
         if (state.kind === "summarize") return classifyJob(view, state.request satisfies SummarizeRequest, COMMIT_MESSAGE_CONTRACT, "Write the squash commit's subject and body");
-        if (state.kind === "failed") return stop({ reason: "merge outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the pull request first, so a merge that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: a merge's outcome is unknown");
+        if (state.kind === "failed") return stop({ needs: "environment", reason: "merge outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the pull request first, so a merge that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: a merge's outcome is unknown");
         return validate({ stageId: MERGE_STAGE }, `validate Merge: ${state.reason}`);
       }
       if (state.kind === "done") return complete(state.outcome === "merged" ? OUTCOME.merged : state.outcome === "merge-ready" ? OUTCOME.mergeReady : state.outcome === "merge-dry-run" ? OUTCOME.mergeDryRun : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.mergeWaiting, told(state.reason), state.refs);
@@ -730,7 +730,7 @@ function approve(ctx: Context, pull: PullSnapshot, told: (summary: string) => st
   const state = approving(view.evidence, pull, profile, staleUnless(APPROVE_STAGE), executorGranted(view, APPROVE_WORKFLOW_RUN.id) !== false, afterUpdate);
   if (!accepted(view, APPROVE_STAGE)) {
     if (state.kind === "job") return sendJob(view, state.job);
-    if (state.kind === "failed") return stop({ reason: "approval outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the run first, so an approval that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: an approval's outcome is unknown");
+    if (state.kind === "failed") return stop({ needs: "environment", reason: "approval outcome unknown", blocker: `${state.reason}. A resume tries again: the executor reads the run first, so an approval that went through is not made twice.`, evidenceRefs: state.refs, retryable: true }, "stop: an approval's outcome is unknown");
     return validate({ stageId: APPROVE_STAGE }, `validate Approve: ${state.reason}`);
   }
   // Nothing waits for approval: the pull request is prepared, so it goes on to Route (§15) when routing is on.
@@ -750,7 +750,7 @@ function route(ctx: Context, pull: PullSnapshot, documentsOnly: boolean, told: (
   const state = routing(view.evidence, pull, profile, documentsOnly, stale);
   if (!accepted(view, ROUTE_STAGE)) {
     if (state.kind === "job") return sendJob(view, state.job);
-    if (state.kind === "failed") return stop({ reason: "stage label cannot be moved", blocker: `${state.reason}. A resume tries again: the executor reads the pull request first, so a transition that went through is not made twice.`, evidenceRefs: state.refs.slice(-10), retryable: true }, "stop: routing failed");
+    if (state.kind === "failed") return stop({ needs: "environment", reason: "stage label cannot be moved", blocker: `${state.reason}. A resume tries again: the executor reads the pull request first, so a transition that went through is not made twice.`, evidenceRefs: state.refs.slice(-10), retryable: true }, "stop: routing failed");
     return validate({ stageId: ROUTE_STAGE }, `validate Route: ${state.reason}`);
   }
   if (state.kind === "done") return complete(state.outcome === "routed" ? OUTCOME.routed : state.outcome === "route-dry-run" ? OUTCOME.routeDryRun : state.outcome === "route-moved" ? OUTCOME.routeMoved : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.routeWaiting, told(state.reason), state.refs);
@@ -764,7 +764,7 @@ function rereview(ctx: Context, pull: PullSnapshot, told: (summary: string) => s
   if (!accepted(view, REREVIEW_STAGE)) {
     if (state.kind === "job") return sendJob(view, state.job);
     if (state.kind === "judge") return classifyJob(view, state.request, REREVIEW_CONTRACT, "Judge whether the author answered the review's open items");
-    if (state.kind === "failed") return stop({ reason: "stage label cannot be moved", blocker: `${state.reason}. A resume tries again: the executor reads the pull request first, so a transition that went through is not made twice.`, evidenceRefs: state.refs.slice(-10), retryable: true }, "stop: asking for the re-review failed");
+    if (state.kind === "failed") return stop({ needs: "environment", reason: "stage label cannot be moved", blocker: `${state.reason}. A resume tries again: the executor reads the pull request first, so a transition that went through is not made twice.`, evidenceRefs: state.refs.slice(-10), retryable: true }, "stop: asking for the re-review failed");
     return validate({ stageId: REREVIEW_STAGE }, `validate Re-review: ${state.reason}`);
   }
   if (state.kind === "done") return complete(state.outcome === "re-review-requested" ? OUTCOME.reReviewRequested : state.outcome === "re-review-dry-run" ? OUTCOME.reReviewDryRun : state.outcome === "route-moved" ? OUTCOME.routeMoved : state.outcome === "superseded" ? OUTCOME.superseded : OUTCOME.reReviewWaiting, told(state.reason), state.refs);
@@ -777,7 +777,7 @@ function hold(ctx: Context, pull: PullSnapshot, reason: HoldReason, told: (summa
   const state = holding(view.evidence, pull, profile, reason, (record) => !accepted(view, HOLD_STAGE) && isStaleFailure(record, view));
   if (!accepted(view, HOLD_STAGE)) {
     if (state.kind === "job") return sendJob(view, state.job);
-    if (state.kind === "failed") return stop({ reason: "pull request cannot be held", blocker: `${state.reason}. The pull request should have a comment because ${reason.reason}. A resume tries again.`, evidenceRefs: state.refs, retryable: true }, "stop: the hold cannot be written");
+    if (state.kind === "failed") return stop({ needs: "environment", reason: "pull request cannot be held", blocker: `${state.reason}. The pull request should have a comment because ${reason.reason}. A resume tries again.`, evidenceRefs: state.refs, retryable: true }, "stop: the hold cannot be written");
     return validate({ stageId: HOLD_STAGE }, `validate Hold: ${state.reason}`);
   }
   if (state.kind !== "done") return supervise({ reason: "Hold is accepted, but its evidence no longer reads back" }, "escalate a Hold that does not read back");

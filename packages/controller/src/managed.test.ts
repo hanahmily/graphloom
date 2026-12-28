@@ -112,6 +112,7 @@ describe("managed controller", () => {
     expect(at({ ...supervisor({ question: { ...question, declined: { at: "x", evidenceRef: "ev-1" } } }, "needs maintainer decision") })).toMatchObject({ cause: "question" });
     expect(at(supervisor({ needs: "authority" }))).toMatchObject({ cause: "authority" });
     expect(at(supervisor({ needs: "environment" }))).toMatchObject({ cause: "environment" });
+    expect(at(supervisor({ needs: "decision" }))).toMatchObject({ cause: "decision" });
     // A stop that names none of them, by the graph or the supervisor, retryable or final, and a loop.
     expect(at(supervisor({}))).toMatchObject({ cause: "possible-defect" });
     expect(at({ stopReason: "x", blocker: "b", stopClass: { by: "graph", retryable: false, reason: "x" } })).toMatchObject({ cause: "possible-defect" });
