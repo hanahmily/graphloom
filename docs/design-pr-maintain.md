@@ -1722,7 +1722,7 @@ and is not approved, one guarded `transition-stage-label` bound to the head move
 `gl:code-review`, after a code review to `gl:review-passed`. Idempotency key `advance-<head12>-<stage>`. Outcomes:
 `advanced`, `advance-dry-run`, `superseded`, `route-moved`, `re-review-waiting` (with the gate's reason).
 
-The loop lists it under `github:<o>/<r>#<N>@<head12>-advance-<reviewed12>[-live]`: one subject per head and review, a dry run
+The loop lists it under `github:<o>/<r>#<N>@<head12>-advance-<intake|code>-<reviewed12>[-live]`: one subject per head and review, a dry run
 never standing for the live write.
 
 ```json

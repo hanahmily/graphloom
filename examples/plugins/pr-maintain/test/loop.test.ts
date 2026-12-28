@@ -449,8 +449,8 @@ describe("the contributor loop's selection (holds: label)", () => {
         const first = loopCandidates(round1(adv(), [atHead(1), atHead(2, { labels: ["bug", "gl:awaiting-author"] }), atHead(3, { labels: ["bug", "gl:code-review"] })]));
         expect((first as { reads: { id: string }[] }).reads.map((r) => r.id)).toEqual(["pulls", "rr-reviews-1", "rr-commits-1"]);
         const reply = loopCandidates(round2(adv(), [atHead(1)], { 1: { reviews: [clean(1)], commits: [commit(head(1))] } }, later)) as { candidates: { key: string; taskArgs: string[] }[] };
-        expect(reply.candidates).toEqual([{ key: `${key(1)}-advance-${head(1).slice(0, 12)}-live`, taskArgs: [`acme/widget#1 at ${head(1)} (re-review check)`] }]);
-        expect((loopCandidates(round2(adv({ dryRun: true }), [atHead(1)], { 1: { reviews: [clean(1, "code")], commits: [commit(head(1))] } }, later)) as { candidates: { key: string }[] }).candidates[0]!.key).toBe(`${key(1)}-advance-${head(1).slice(0, 12)}`);
+        expect(reply.candidates).toEqual([{ key: `${key(1)}-advance-intake-${head(1).slice(0, 12)}-live`, taskArgs: [`acme/widget#1 at ${head(1)} (re-review check)`] }]);
+        expect((loopCandidates(round2(adv({ dryRun: true }), [atHead(1)], { 1: { reviews: [clean(1, "code")], commits: [commit(head(1))] } }, later)) as { candidates: { key: string }[] }).candidates[0]!.key).toBe(`${key(1)}-advance-code-${head(1).slice(0, 12)}`);
       });
 
       it("a clean review of an older head advances only when merges of the base moved it; an author commit routes it from the start", () => {
@@ -458,7 +458,7 @@ describe("the contributor loop's selection (holds: label)", () => {
         const merge = commit(head(1), { parents: [REVIEWED_ADV, sha("b")], message: "Merge branch 'main'" });
         const cl = { ...clean(1), body: `Intake review: no open items\n<!-- graphloom-intake-review: ${REVIEWED_ADV} 1 -->\n` };
         const same = loopCandidates(round2(adv(), [older(1)], { 1: { reviews: [cl], commits: [commit(REVIEWED_ADV, { authoredDate: "2026-12-04T00:00:00Z" }), merge] } }, later)) as { candidates: { key: string }[] };
-        expect(same.candidates.map((c) => c.key)).toEqual([`${key(1)}-advance-${REVIEWED_ADV.slice(0, 12)}-live`]);
+        expect(same.candidates.map((c) => c.key)).toEqual([`${key(1)}-advance-intake-${REVIEWED_ADV.slice(0, 12)}-live`]);
         const changed = loopCandidates(round2(adv({}, { enabled: true }), [older(1)], { 1: { reviews: [cl], commits: [commit(REVIEWED_ADV, { authoredDate: "2026-12-04T00:00:00Z" }), commit(head(1))] } }, later)) as { candidates: { key: string }[] };
         // Not reviewed any more for Route's purpose: it is routed again as a new subject.
         expect(changed.candidates.map((c) => c.key)).toEqual([`${key(1)}-route-ok-live`]);
