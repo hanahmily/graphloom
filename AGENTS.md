@@ -73,7 +73,9 @@ intake review's report, a report-only prelude, or, with `task new pr-review …
 first line is the verdict ([PR-review design](docs/design-pr-review-graph.md)). Both
 are **maintainer-triggered**: the maintainer's `gl:intake-review` or `gl:code-review` label starts one
 (each in its own loop, `pr-review`'s since 1.4.0), nothing sets those labels
-automatically (Route stays dry run for them, no review sets the next trigger), and the run
+automatically (Route stays dry run for them, no review sets the next trigger) except
+pr-maintain's opt-in re-review (0.15.0, `route.reReview`: `gl:code-review` once the author
+answered a review's open items; [design §16](docs/design-pr-maintain.md)), and the run
 removes its trigger label once its review is posted (`stageLabels.consume`)
 ([triage loop](docs/design-pr-triage-loop.md)). Both
 share one ledger per pull request, a section per graph. Their one write, the review,
