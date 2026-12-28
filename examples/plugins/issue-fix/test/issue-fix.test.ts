@@ -270,8 +270,9 @@ interface Scenario {
   /** After this write (1-based) of the files an agent's assignment points to settled, the operator resumes (a new generation). */
   resumeAfterSpill?: number;
   /**
-   * The controller dies after committing this write (1-based) of an assignment's files, before its job ran; on restart
-   * the job is gone (it left no evidence) and the graph is asked again from the committed private state.
+   * The controller dies after committing this write (1-based) of an assignment's files, before its job ran; its restart
+   * is a resume (a new generation), the job is gone (it left no evidence), and the graph is asked again from the
+   * committed private state.
    */
   crashAfterSpill?: number;
   /**
@@ -714,7 +715,8 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
     const action = decision.action;
     const op = `op-${step}`;
     if (action.type === "dispatch" && action.job.instruction === SPILL_WRITE && ++spillWrites === scenario.crashAfterSpill) {
-      // The decision is committed, its job lost with the controller: nothing settles before the graph is asked again.
+      // The decision is committed, its job lost with the controller: nothing settles, and the restart resumes the run.
+      resumeAt();
       continue;
     } else if (action.type === "dispatch") {
       if (scenario.supervisorRepairBeforeChecks === true && !repaired && action.job.stageId === "fix" && action.job.purpose === "check") {
@@ -5614,16 +5616,19 @@ describe("a correction whose assignment is written to files first (0.41.2)", () 
   });
 
   it("neither counts twice nor loses the count when the controller dies between the write and the job", () => {
-    const { decision, decisions, jobs } = simulate({ implement: [LONG, LONG, LONG], candidate: [failing, failing, failing], crashAfterSpill: 1 });
+    // The restart is a resume: the check that failed before it runs once more, then the lost write, then the job.
+    const { decision, decisions, jobs } = simulate({ implement: [LONG, LONG, LONG], candidate: [failing, failing, failing, failing], crashAfterSpill: 1 });
     expect(decision.action.type).toBe("supervise");
     expect((decision.action as { supervise: { reason: string } }).supervise.reason).toContain("Fix still fails after 2 corrections");
     expect(works(jobs)).toHaveLength(3);
     expect(corrected(decisions).map(corrections)).toEqual([1, 2]);
-    // The lost write is asked for again, from the same committed state, and then the job.
     const first = decisions.indexOf(corrected(decisions)[0]!);
     const writes = decisions.slice(0, first).filter(isWrite);
     expect(writes).toHaveLength(2);
     expect(writes.map(corrections)).toEqual([0, 0]);
     expect(writes[1]!.action).toEqual(writes[0]!.action);
+    const between = decisions.slice(decisions.indexOf(writes[0]!) + 1, decisions.indexOf(writes[1]!));
+    expect(between.map((d) => d.reason)).toEqual([expect.stringContaining("checks again: they failed before the operator's resume")]);
+    expect(between.map(corrections)).toEqual([0]);
   });
 });
