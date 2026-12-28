@@ -697,6 +697,25 @@ a pull request about to merge). Under `all`:
   and the Approve validator share. By default (`scope: "approved"`) an update is not gated (it ran
   because the pull request was about to merge) and a push is.
 
+#### 13.4.1 A pending review pauses the branch work (0.14.0)
+
+The review loops are started by the maintainer's labels `gl:intake-review` and `gl:code-review`, and a review run removes its
+trigger label only after posting (`stageLabels.consume`). A pull request carrying one of them therefore has a review queued
+or running on its current head, and a new head made now (GitHub's update, or a changelog merge pushed by Integrate) would
+supersede that review: found on #1596 and #1604 (2026-12-28), whose queued reviews ended superseded by this graph's own base merges.
+
+So a pull request that carries a label of `update.skipWhileLabels` gets **no branch update and no changelog merge**. The default is
+`["gl:intake-review", "gl:code-review"]` (the review kit has no list of its own: its `stageLabels` is a switch, so this option is the
+list); `[]` turns the pause off; a label match is case-insensitive.
+
+- **Listing (§13.6).** A behind pull request whose only branch work is the update is skipped with
+  `not updated: a review is pending (gl:code-review); updated after it posts`, and is listed again by the next tick once the label is
+  gone (the run consumed it). A conflicting one is still listed: Describe decides.
+- **Describe.** Route `update` and route `integrate` (a changelog-only conflict, which Integrate would merge and push) become `approve`,
+  with the same decision text. Any other conflict still holds for its author (a hold writes one comment, not a head), and Merge is
+  untouched: a clean pull request approved on its head still goes to Merge with the label, under Merge's own requirements.
+- The pause is not a fault: the run ends as any run with no branch work due, and CI approval follows its own rules.
+
 ### 13.5 The changelog (built in 0.3.0)
 
 Two pull requests that each add a changelog line conflict on every merge, and a
@@ -1038,6 +1057,7 @@ a `pull_request_target` run held, through the real controller.
 | 0.5.2 (built) | The update trigger is the maintainer's approval of the head (or `gl:review-passed`); `list-pull-states` returns `reviews` (executor-github 0.8.0); an approved documents-only pull request is updated too |
 | 0.8.4 (built) | The stage label `gl:review-ready` is renamed `gl:code-review` (executor-github 0.11.1), parallel to `gl:design-review`: the stage whose graph runs next. Nothing had written the old label yet (Route is still dry-run) |
 | 0.12.2 (built) | The run's own pull request snapshot is Inspect's read only: Route's (and Merge's) read again no longer takes its place. Route's read, made after GitHub had computed the merge state as `behind`, turned Describe's route from Approve to Update, and the graph asked for the Update node from a tail Route, an edge it does not declare (apache/skywalking-banyandb #1564 blocked) |
+| 0.14.0 (built) | `update.skipWhileLabels` (§13.4.1): no branch update and no changelog merge for a pull request carrying a review trigger label (default `gl:intake-review`, `gl:code-review`; `[]` is off): a pending review is not superseded by the maintenance loop's own base merge. Listing skips it with `not updated: a review is pending (<label>); updated after it posts`; Describe routes `update` and `integrate` to `approve`; hold and Merge are unchanged. Kit change: the superseded reason of the review graphs names the old and new head and the new head's subject |
 | 0.13.4 (built) | Carries the review kit change of pr-review 1.5.3 (a review superseded before Fetch ends as a successful no-op); pr-maintain does not run a review Fetch, so its behaviour is unchanged |
 | 0.13.2 (built) | The contributor loop starts at most one `-merge-live` run per tick (lowest pull request number first, counting only one that can start); the other merge-ready pull requests are deferred by the loop engine (candidate field `exclusive`, SDK and loop) with the reason `deferred: one "merge-live" start per tick` (§14.2). Found on #1563: two merges in one tick, the second refused with 405. (The handoff named 0.12.2; main was at 0.13.1.) |
 | 0.13.1 (built) | Optional `ci.protectedPaths` (§13.7): replaces the issue-fix profile's `protectedPaths` for the CI-approval diff check (condition 4) only; unset, behaviour is unchanged. `.github/`, local actions and scripts the trusted workflows run hold regardless. No kit change |
@@ -1089,7 +1109,7 @@ Where §13.1–§13.8 leave a choice, pr-maintain 0.2.0 does this (0.2.1 makes D
   requests the contributor loop leaves to the author loop); `routing`
   (`{ "feature": [...], "fix": [...] }`, the kind labels); `areas` (path glob → area
   label); `documents` (path globs); `milestone.default` (an open milestone's title); and
-  `update.method` (`merge`, the default, or `rebase`) and, since 0.12.0, `update.scope` (`approved`, the default, or `all`, §13.4); since 0.4.0 also `ci` (§13.7). Globs are repository-relative, and
+  `update.method` (`merge`, the default, or `rebase`) and, since 0.12.0, `update.scope` (`approved`, the default, or `all`, §13.4) and, since 0.14.0, `update.skipWhileLabels` (§13.4.1); since 0.4.0 also `ci` (§13.7). Globs are repository-relative, and
   `**` crosses directories. Each field's problem is refused with its name.
 - **Inspect in the contributor loop fetches nothing.** It reads the pull request
   (`get-pull`, which now carries `mergeable`, `mergeableState`, `maintainerCanModify` and

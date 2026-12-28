@@ -172,6 +172,34 @@ describe("the contributor loop's selection (holds: label)", () => {
     });
   });
 
+  describe("a pending review pauses the branch update (docs/design-pr-maintain.md §13.4.1)", () => {
+    const set = (extra: Record<string, unknown> = {}) => profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, update: { scope: "all", ...extra } });
+    const behind = { ...ok, mergeState: "behind", labels: ["bug"] };
+    const reason = (label: string) => `not updated: a review is pending (${label}); updated after it posts`;
+
+    it.each(["gl:code-review", "gl:intake-review"])("skips a behind pull request carrying %s with the reason; without the label it is listed as before", (label) => {
+      const reply = loopCandidates(round1(set(), [pull(1, { ...behind, labels: ["bug", label] }), pull(2, behind)])) as { candidates: { key: string }[]; skipped: { key: string; reason: string }[] };
+      expect(reply.candidates.map((c) => c.key)).toEqual([key(2, "b")]);
+      expect(reply.skipped).toEqual([{ key: key(1), reason: reason(label) }]);
+    });
+
+    it("also holds back an approved one under the default scope, lists a conflicting one still, and honours update.skipWhileLabels", () => {
+      const approvedBehind = { ...behind, labels: ["bug", "gl:code-review"], reviews: [{ user: "maintainer", state: "approved", commit: sha("1") }] };
+      const approvedOnly = profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] } });
+      expect(loopCandidates(round1(approvedOnly, [pull(1, approvedBehind)]))).toMatchObject({ candidates: [], skipped: [{ key: key(1), reason: reason("gl:code-review") }] });
+      // A conflict is listed: Describe holds it for its author (or pauses a changelog-only one).
+      expect(loopCandidates(round1(set(), [pull(1, { ...ok, labels: ["bug", "gl:code-review"], mergeable: "conflicting", mergeState: "dirty" })]))).toMatchObject({ candidates: [{ key: key(1, "b") }] });
+      expect(loopCandidates(round1(set({ skipWhileLabels: [] }), [pull(1, { ...behind, labels: ["bug", "gl:code-review"] })]))).toMatchObject({ candidates: [{ key: key(1, "b") }] });
+      expect(loopCandidates(round1(set({ skipWhileLabels: ["gl:waiting"] }), [pull(1, { ...behind, labels: ["bug", "gl:waiting"] })]))).toMatchObject({ skipped: [{ reason: reason("gl:waiting") }] });
+    });
+
+    it("leaves a merge-ready pull request with the label listed for Merge", () => {
+      const merging = profileSet({ holds: "label", loop: { author: "maintainer" }, routing: { feature: ["enhancement"], fix: ["bug"] }, merge: { enabled: true, dryRun: true } });
+      const ready = { ...ok, mergeState: "clean", labels: ["bug", "gl:code-review"], reviews: [{ user: "maintainer", state: "approved", commit: sha("1") }], checkSuites: [{ status: "completed", conclusion: "success" }] };
+      expect(loopCandidates(round1(merging, [pull(1, ready)]))).toMatchObject({ candidates: [{ key: `${key(1)}-merge` }] });
+    });
+  });
+
   it("a clean, approved pull request whose checks passed is merge-ready: its own subject, `-merge` for a dry run and `-merge-live` once merging is real; one with a failing check says why it waits", () => {
     const set = (merge: Record<string, unknown>) => profileSet({ holds: "label", loop: { author: "maintainer", includeAuthor: true }, routing: { feature: ["enhancement"], fix: ["bug"] }, merge });
     const ready = { ...ok, mergeState: "clean", labels: ["bug"], reviews: [{ user: "maintainer", state: "approved", commit: sha("1") }], checkSuites: [{ status: "completed", conclusion: "success" }] };

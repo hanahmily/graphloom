@@ -79,6 +79,9 @@ describe("the profile", () => {
     expect(() => parseMaintainProfile(profileSet({ update: { method: "squash" } }))).toThrow(/update.method must be "merge"/);
     expect(() => parseMaintainProfile(profileSet({ update: { scope: "some" } }))).toThrow(/update.scope must be "approved"/);
     expect(parseMaintainProfile(profileSet({ update: { scope: "all" } })).maintain.update).toEqual({ method: "merge", scope: "all" });
+    expect(parseMaintainProfile(profileSet({ update: { skipWhileLabels: ["gl:x"] } })).maintain.update).toEqual({ method: "merge", scope: "approved", skipWhileLabels: ["gl:x"] });
+    expect(() => parseMaintainProfile(profileSet({ update: { skipWhileLabels: "gl:x" } }))).toThrow(/skipWhileLabels/);
+    expect(() => parseMaintainProfile(profileSet({ update: { skipWhileLabels: [""] } }))).toThrow(/skipWhileLabels/);
     expect(() => parseMaintainProfile(profileSet({ ci: { autoApprove: "yes" } }))).toThrow(/ci.autoApprove must be true or false/);
     expect(() => parseMaintainProfile(profileSet({ ci: { trustedWorkflows: ["ci.yml"] } }))).toThrow(/ci.trustedWorkflows must list at most 64 workflow files as .github\/workflows/);
     expect(parseMaintainProfile(profileSet({ ci: { autoApprove: true, trustedWorkflows: [".github/workflows/ci.yml"], protectedPaths: ["go.mod", "go.mod", ".github"] } })).maintain.ci).toEqual({ autoApprove: true, trustedWorkflows: [".github/workflows/ci.yml"], protectedPaths: ["go.mod", ".github"] });

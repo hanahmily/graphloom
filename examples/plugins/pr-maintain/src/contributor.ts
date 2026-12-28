@@ -52,7 +52,7 @@ import { agentRuns } from "./kit/evidence.js";
 import { classifyAssignment, CLASSIFY_CONTRACT, diffText, parseClassification, type DiffFile } from "./classify.js";
 import { jobResults, short, type JobResult, type PullSnapshot } from "./evidence.js";
 import { globToRegExp } from "./kit/metrics/generated.js";
-import { kindLabels, titleLabels, type MaintainSection, type Profile } from "./profile.js";
+import { kindLabels, pendingReviewLabel, titleLabels, type MaintainSection, type Profile } from "./profile.js";
 import { parseTitlePrefix, titleTypeTarget } from "./titlekind.js";
 import { diffProblem, judgeWorkflow, MAX_WORKFLOW_DEPTH, MAX_WORKFLOW_FILES, parseWorkflow, type ParsedWorkflow } from "./trust.js";
 import type { YamlMap } from "./yaml.js";
@@ -479,7 +479,12 @@ export function describing(evidence: readonly EvidenceRecord[], p: PullSnapshot,
     }
   } else if (state.behind && (has(p.labels, REVIEW_PASSED_LABEL) || approvedByMaintainer || scopeAll)) route = "update";
   else route = "approve";
-  const where = route === "end" ? "documents-only: nothing else to do" : route === "hold" ? "it conflicts with its base: hold" : route === "integrate" ? `it conflicts with its base and changes the changelog ${profile.fix.changelog!.path}: on to Integrate, which merges a changelog-only conflict` : route === "merge" ? `clean and approved by ${maintainer}: on to Merge` : route === "update" ? `behind ${p.baseRef}${scopeAll && !approvedByMaintainer && !has(p.labels, REVIEW_PASSED_LABEL) ? " (update.scope: all keeps every pull request current)" : ` and about to merge (${approvedByMaintainer ? `approved by ${maintainer}` : REVIEW_PASSED_LABEL})`}: update its branch` : "no branch work due: on to Approve";
+  // A review pending on the pull request (its trigger label) holds the branch work back: a new head now would supersede it (§13.4.1).
+  // Neither GitHub's update nor the changelog merge runs; an unresolvable conflict is still held for its author, and Merge is untouched.
+  const pending = pendingReviewLabel(m, p.labels);
+  const paused = pending !== undefined && (route === "update" || route === "integrate");
+  if (paused) route = "approve";
+  const where = paused ? `not updated: a review is pending (${pending}); updated after it posts` : route === "end" ? "documents-only: nothing else to do" : route === "hold" ? "it conflicts with its base: hold" : route === "integrate" ? `it conflicts with its base and changes the changelog ${profile.fix.changelog!.path}: on to Integrate, which merges a changelog-only conflict` : route === "merge" ? `clean and approved by ${maintainer}: on to Merge` : route === "update" ? `behind ${p.baseRef}${scopeAll && !approvedByMaintainer && !has(p.labels, REVIEW_PASSED_LABEL) ? " (update.scope: all keeps every pull request current)" : ` and about to merge (${approvedByMaintainer ? `approved by ${maintainer}` : REVIEW_PASSED_LABEL})`}: update its branch` : "no branch work due: on to Approve";
   return {
     kind: "done",
     documentsOnly,
