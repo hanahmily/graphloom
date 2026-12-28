@@ -268,7 +268,7 @@ function submissionEvent(item: HubSubmission, previous: Seen | undefined, curren
     if (delivery !== undefined) {
       const repo = shellQuote(item.input.repoPath);
       return { ...base, type: "submission.succeeded", severity: "attention", outcome: outcome!.label,
-        message: withCost(`${line} (${outcome!.label}): ${outcome!.summary}; delivered branch ${delivery.branch} at ${delivery.commit} of ${item.input.repoPath}${delivery.bodyArtifact !== undefined ? `; report: ${delivery.bodyArtifact}` : ""}`, item.observation?.cost),
+        message: withCost(`${line} (${outcome!.label}): ${outcome!.summary}; delivered branch ${delivery.branch} at ${delivery.commit} of ${item.input.repoPath}${delivery.url !== undefined ? `; published: ${delivery.url}${delivery.number !== undefined ? ` (#${delivery.number})` : ""}` : ""}${delivery.bodyArtifact !== undefined ? `; report: ${delivery.bodyArtifact}` : ""}`, item.observation?.cost),
         next: [`graphloom inspect ${item.runId}`, `git -C ${repo} log --oneline ${item.observation?.runBase ?? item.input.baseCommit}..${shellQuote(delivery.branch)}`, `git -C ${repo} show --stat ${shellQuote(delivery.commit)}`, `graphloom hub archive ${item.id}`] };
     }
     return { ...base, type: "submission.succeeded", severity: "attention", ...(outcome !== undefined ? { outcome: outcome.label } : {}),

@@ -146,7 +146,116 @@ export const pushBranch = defineExecutor<PushInput, JobOutput>({
   },
 });
 
-export const executors = [pushBranch, updatePullBranch];
+interface PublishInput {
+  owner: string;
+  repo: string;
+  branch: string;
+  commit: string;
+  replaces?: string;
+  idempotencyKey: string;
+}
+
+type PublishOutcome = Outcome | "created" | "replaced";
+
+const PUBLISH_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["owner", "repo", "branch", "commit", "idempotencyKey"],
+  properties: {
+    owner: { type: "string", pattern: NAME, description: "The owner of the repository the branch is pushed to (the project's, or a fork's)." },
+    repo: { type: "string", pattern: NAME },
+    branch: { type: "string", pattern: BRANCH, description: "The branch to create; the only ref this pushes." },
+    commit: { type: "string", pattern: SHA, description: "The commit, in the run's repository, the branch is set to." },
+    replaces: { type: "string", pattern: SHA, description: "The commit the run itself left on the branch earlier: the branch may move only while it stands there." },
+    idempotencyKey: { type: "string", pattern: "^[A-Za-z0-9._:-]{1,100}$" },
+  },
+};
+const PUBLISH_KEYS = new Set(Object.keys(PUBLISH_SCHEMA.properties));
+const publishExtraKey = (v: unknown): string | undefined => (v !== null && typeof v === "object" ? Object.keys(v).find((k) => !PUBLISH_KEYS.has(k)) : undefined);
+
+/**
+ * `graphloom.github/publish-branch`: puts a branch the run made on a repository where none stands, for a pull request the
+ * graph then opens. It sets `branch` to `commit` in two cases only: the branch does not exist (the push's lease says so:
+ * `--force-with-lease=refs/heads/<branch>:`, an empty expectation), or it stands at `replaces`, the commit this run left
+ * there earlier (a delivery made again), which is the push's lease. Every other state is refused and nothing is pushed:
+ * a branch that exists and holds anything else, the repository's default branch, a protected branch. It is the push
+ * package's sibling: the same unrestricted package, the same `github-push` credential and git runner, and the same
+ * reconciliation (the remote is read before the push and again after a failed one, so an unknown outcome is settled by
+ * what the remote holds, never by a blind retry).
+ */
+export const publishBranch = defineExecutor<PublishInput, JobOutput>({
+  id: "graphloom.github/publish-branch",
+  version: GITHUB_PUSH_EXECUTOR_VERSION,
+  effect: "write",
+  capabilities: ["network:github", "github:write", "git:push"],
+  inputShape: {
+    schema: PUBLISH_SCHEMA,
+    example: { owner: "octo", repo: "demo", branch: "fix/7", commit: "b".repeat(40), idempotencyKey: "publish-7" },
+  },
+  inputProblem: (v) => jsonSchemaProblem(PUBLISH_SCHEMA, v) ?? (publishExtraKey(v) !== undefined ? `${publishExtraKey(v)} is not an input of publish-branch` : undefined) ?? (isBranch(String((v as { branch?: unknown }).branch)) ? undefined : "branch is not a plain branch name"),
+  inputSchema: (v): v is PublishInput => jsonSchemaProblem(PUBLISH_SCHEMA, v) === undefined && publishExtraKey(v) === undefined && isBranch((v as PublishInput).branch),
+  async execute(input, ctx) {
+    const repository = `${input.owner}/${input.repo}`;
+    const target = { repository, branch: input.branch, commit: input.commit, ...(input.replaces !== undefined ? { replaces: input.replaces } : {}), idempotencyKey: input.idempotencyKey };
+    const result = (status: JobOutput["status"], summary: string, outcome: PublishOutcome, extra: Record<string, unknown> = {}): JobOutput =>
+      ({ status, summary, evidence: [{ kind: "other", payload: { github: { operation: "publish-branch", executor: packageIdentity, outcome, ...target, ...extra } } }] });
+    const refuse = (why: string, extra: Record<string, unknown> = {}): JobOutput => result("failed", `publish refused: ${why}; nothing was pushed`, "refused", extra);
+    const token = await ctx.credentials?.get(GITHUB_PUSH_CREDENTIAL);
+    if (!token) return { status: "failed", summary: `pushing requires the ${GITHUB_PUSH_CREDENTIAL} credential: set the runner config's github.pushTokenEnv` };
+    const client: GitHubClientOptions = { baseUrl: apiUrl(), token, ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}) };
+
+    // The branch is not one this may never create or move.
+    try {
+      const info = (await githubRequest<{ default_branch?: string }>(client, "GET", `/repos/${repository}`)).data;
+      if (info.default_branch === input.branch) return refuse(`${input.branch} is ${repository}'s default branch`);
+      let protectedBranch = false;
+      try {
+        protectedBranch = (await githubRequest<{ protected?: boolean }>(client, "GET", `/repos/${repository}/branches/${encodeURIComponent(input.branch)}`)).data.protected === true;
+      } catch (err) {
+        // A branch that does not exist yet is not protected by name (GitHub's own rules still apply to the push).
+        if (!(err instanceof GitHubHttpError && err.status === 404)) throw err;
+      }
+      if (protectedBranch) return refuse(`${input.branch} is a protected branch of ${repository}`);
+    } catch (err) {
+      if (err instanceof GitHubRateLimitError) {
+        // A limit is transient, not a refusal: the graph retries it.
+        return { ...result("failed", err.message, "ambiguous"), ...(err.rateLimit.retryAfterMs !== undefined ? { retryAfterMs: err.rateLimit.retryAfterMs } : {}) };
+      }
+      if (err instanceof GitHubHttpError && err.status === 404) return refuse(`reading ${repository}: ${err.message}`);
+      return { status: "failed", summary: `reading ${repository} before the push failed: ${message(err)}; nothing was pushed` };
+    }
+
+    const timeoutMs = Math.min(GIT_TIMEOUT_MS, ctx.timeoutMs !== undefined ? Math.floor((ctx.timeoutMs * 3) / 4) : GIT_TIMEOUT_MS);
+    const git = (args: string[]) => runGit(ctx, args, token, timeoutMs);
+    const present = await git(["cat-file", "-e", `${input.commit}^{commit}`]);
+    if (present.code !== 0) return refuse(`commit ${input.commit} is not in the run's repository`);
+
+    const url = `${gitUrl()}/${repository}.git`;
+    const before = await remoteHead(git, url, input.branch);
+    // An unreadable remote is no refusal (a reset or a timeout is transient): nothing was pushed, and a retry reads it again.
+    if ("error" in before) return result("failed", `reading ${repository}:${input.branch} before the push failed: ${before.error}; nothing was pushed`, "ambiguous", { gitError: before.error });
+    if (before.sha === input.commit) return result("ok", `${repository}:${input.branch} is already at ${short(input.commit)}`, "reconciled", { remoteHead: before.sha });
+    // The lease: absent for a new branch, or the commit the run left there. Anything else is someone else's branch.
+    const lease = before.sha === undefined ? "" : before.sha === input.replaces ? before.sha : undefined;
+    if (lease === undefined) {
+      return refuse(`${repository}:${input.branch} exists at ${short(before.sha!)} and is not the run's own earlier delivery${input.replaces !== undefined ? ` (${short(input.replaces)})` : ""}`, { remoteHead: before.sha });
+    }
+    const pushed = await git(["push", "--no-verify", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", `--force-with-lease=refs/heads/${input.branch}:${lease}`, url, `${input.commit}:refs/heads/${input.branch}`]);
+    const done = lease === "" ? "created" : "replaced";
+    const where = lease === "" ? "a new branch" : `was ${short(lease)}`;
+    if (pushed.code === 0) return result("ok", `pushed ${short(input.commit)} to ${repository}:${input.branch} (${where})`, done, { remoteHead: input.commit });
+    const gitError = clip(pushed.stderr || pushed.stdout || `git push exited ${pushed.code}`);
+    const after = await remoteHead(git, url, input.branch);
+    if ("error" in after) return result("failed", `push outcome unknown: ${gitError}; reading the remote head failed (${after.error}); a retry reads the remote head first`, "ambiguous", { gitError });
+    if (after.sha === input.commit) return result("ok", `pushed ${short(input.commit)} to ${repository}:${input.branch} (confirmed by reading the remote head after git reported: ${gitError})`, "reconciled", { remoteHead: after.sha });
+    if (after.sha !== (lease === "" ? undefined : lease)) {
+      return result("failed", `publish refused: ${repository}:${input.branch} moved to ${after.sha === undefined ? "nothing (branch deleted)" : short(after.sha)} during the push; nothing of the run was pushed`, "refused", { ...(after.sha !== undefined ? { remoteHead: after.sha } : {}), gitError });
+    }
+    return result("failed", `push rejected: ${gitError}; ${repository}:${input.branch} is unchanged`, "rejected", { ...(after.sha !== undefined ? { remoteHead: after.sha } : {}), gitError });
+  },
+});
+
+export const executors = [pushBranch, publishBranch, updatePullBranch];
 
 // ---------------------------------------------------------------------------
 

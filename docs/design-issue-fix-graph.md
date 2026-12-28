@@ -105,6 +105,8 @@ Version 0.41.7, 2026-12-28, carries the review kit change of pr-review 1.8.0 (th
 
 Version 0.42.0, 2026-12-28, lets the operator's answers reach the delivery ([#552](https://github.com/hanahmily/graphloom/issues/552)): the acceptance reader judges the delivered change and the pull request body against the issue and the operator's answers (`RunView.operatorAnswers`, [core §19](design-typescript-core.md#19-questions-a-supervisor-stop-asks-the-operator)), and a miss on the body's words alone goes back as a [body-only correction](#a-miss-on-the-pull-request-bodys-words-alone) that spends no reentry and no correction.
 
+Version 0.43.0, 2026-12-28, can [open the pull request itself](#opening-the-pull-request-0430) ([#552](https://github.com/hanahmily/graphloom/issues/552)): the profile's `delivery.openPullRequest` (off by default, so a delivery stays local) makes Integrate's tail push `fix/<issue>` with the new `graphloom.github/publish-branch` (executor-github 0.15.0, the push package, `github.pushTokenEnv`) and open a ready pull request with `graphloom.github/create-pull` (`github.writeTokenEnv`); the delivery reports the pull request's address and number. A missing grant stops `needs: authority`.
+
 Version 0.28.0, 2026-12-04, makes the `design-ruling` approval's `finding` and `ruling` inputs [required](design-typescript-core.md#17-operator-approvals-and-their-inputs), so an `--approve design-ruling` that leaves either out is refused before anything is recorded (a decline still takes none), and makes [Arbitrate](#the-operator) ask the operator again, saying what was missing, when the approval it holds for the waiting point gives no ruling (one recorded before 0.28.0), instead of validating it and failing forever; the newer complete approval then settles the point. The operator stop's blocker now names its two commands before the two cases, so a view that bounds it keeps them whole.
 
 ## Purpose
@@ -156,7 +158,7 @@ The profile supplies, as data:
 | `harnesses` | Optional `implementer`, `reviewer`, `verifier`; the verifier must differ from the reviewer | Claude Code, Codex, Claude Code | same |
 | `supervisor` | Optional supervisor preference: `harnesses` (an order of `pi`, `claude-code`, `codex`), optional `models` hints per harness, optional `required`. `describe` declares it as `GraphDefinition.supervisor`; the CLI resolves it against the operator's enabled harnesses and pins one at intake ([supervisor harnesses §7](design-supervisor-harnesses.md#7-selection-and-pinning); since 0.16.0). Independent of `harnesses` | `pi`, `claude-code`, `codex` | same |
 | `agent` | Optional `timeoutMs`: the wall clock every coding-agent job asks for instead of the operator's default (one hour), clamped to the operator's `maxTimeoutMs` (default four hours); optional `timeoutContinuations` (default 1, at most 3, 0 off): how many times per implement attempt (each implement dispatch and the continuations chained from it) the controller continues the implementer's own session after a timeout that changed the worktree, before a supervisor episode (since 0.13.0; see [timeout continuation](design-typescript-core.md#job-wall-clock-and-timeout-continuation)) | operator default (`banyandb-ql`: 3 h), 1 continuation | operator default, 1 continuation |
-| `delivery` | Optional (since 0.40.0): `acceptanceCheck`, `true` (the default) or `false`: whether, after the mechanical check of the delivered branch (always on), one read-only agent judges the delivered change against the issue's own words, and sends any item not met back to Fix ([delivery acceptance](#delivery-acceptance-0400); costs one agent invocation per read). `parseProfile` does not know the section; the graph checks it, and `describe` refuses any other key or a non-boolean value | on | on |
+| `delivery` | Optional (since 0.40.0): `acceptanceCheck`, `true` (the default) or `false`: whether, after the mechanical check of the delivered branch (always on), one read-only agent judges the delivered change against the issue's own words, and sends any item not met back to Fix ([delivery acceptance](#delivery-acceptance-0400); costs one agent invocation per read). `openPullRequest` (since 0.43.0), `true` or `false` (the default): whether the run pushes the delivered branch and opens the pull request itself ([opening the pull request](#opening-the-pull-request-0430)); `headRepository` (since 0.43.0), `owner/name`: the repository the branch is pushed to (a fork), the profile's `project` when absent. `parseProfile` does not know the section; the graph checks it, and `describe` refuses any other key, a non-boolean switch, a `headRepository` that is not `owner/name`, and `openPullRequest` for a `project` that is not `owner/name` | on, no publishing | on, no publishing |
 | `implementer` | Optional (since 0.41.0): `freshSession`, `true` (the default), `false`, or `{ "afterMinutes": 120, "afterContinuations": 6 }` (whole numbers, 1 to 1,440 and 1 to 64; one left out keeps its default): past either bound on the implementer's continued session (the agent wall time its turns ran, the times it was continued), the next implementer job starts a [fresh session with a hand-off](#a-fresh-implementer-session-on-a-long-run-0410). `parseProfile` does not know the section; the graph checks it, and `describe` refuses any other key or value | on (120 min or 6 continuations) | on (120 min or 6 continuations) |
 | `verification` | Optional (since 0.38.0): `concurrency`, a whole number from 1 to 8, how many verification jobs a round's pending findings are split over ([verifying in parallel](#verifying-findings-in-parallel-0380)); the runner's `maxConcurrentAgentJobs` decides how many run at once | 1 | 1 |
 | `budgets` | Optional run budgets (`agentInvocations`, `jobs`, `decisions`, `corrections`, `waitMs`, `activeMs`, `recoveryReserve`, `probes`), positive integers. `describe` declares them as `defaultBudgets`; intake applies them over the controller's defaults and under the task's own `budgets` ([budgets](budgets.md)) | 6,000 agent calls, 250 jobs, 500 decisions, 100 corrections, 20 h active | 1,800, 250, 350, 30, 10 h |
@@ -2991,6 +2993,39 @@ removes the read. Tests with real Git run the deliver and check scripts on a
 repository (every failing case, a replacement that the lease allows and refuses).
 A real-controller test (`issue-fix-e2e`) runs the same loop end to end, and the
 delivery it reports is the branch and commit Git shows.
+
+## Opening the pull request (0.43.0)
+
+Until 0.43.0 delivery ended at a local branch `fix/<issue>` and the pull request body
+as a report; pushing and opening the pull request was the operator's (the
+`graphloom-deliver` skill). With `"delivery": { "openPullRequest": true }` (default
+`false`, and then nothing below happens) the run does both once delivery acceptance
+passes, in Integrate's tail, inside the existing nodes:
+
+1. **Grants.** `graphloom.github/publish-branch` needs the runner config's
+   `github.pushTokenEnv` and `graphloom.github/create-pull` its `github.writeTokenEnv`
+   (the grant the review graphs post with; the plugin never sees a token). The run view
+   reports each executor's grant; a missing one stops the run `needs: "authority"`,
+   reason `publishing not enabled`, the blocker naming the missing grant and the manual
+   commands, with the accepted local branch left as it is. Set the grant and resume.
+2. **Push.** `publish-branch` sets `fix/<issue>` on the head repository
+   (`delivery.headRepository`, a fork; the project repository by default) to the
+   delivered commit. It creates the branch with the lease "absent", or moves it only
+   while it stands at the commit this run published earlier (a delivery made again);
+   it refuses every other branch (an existing foreign one, the default branch, a
+   protected one) and the run stops for a decision. It reads the remote before and
+   after, so a retry or a resume never pushes blindly ([executors](design-executors.md)).
+3. **Open.** `create-pull` opens the pull request on the project repository: head
+   `<head owner>:fix/<issue>`, base the run's base branch (the branch of its last
+   refresh), ready for review, title the commit's subject, body the delivered body.
+   The call is idempotent: its key is the issue's, the executor finds a pull request
+   it opened (operation marker) before it opens one, and the graph takes a pull
+   request this run opened earlier for the branch instead of opening another. An open
+   pull request from that head that this run did not open stops the run for a decision.
+   An unknown outcome of either write is retried twice more, then stops retryable.
+
+The run's `delivery` then also carries `url` and `number` of the pull request, and the
+hub's success event prints them. The setting adds no node, edge or requirement.
 
 ## Migration from banyandb-fix
 

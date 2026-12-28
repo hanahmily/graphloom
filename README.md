@@ -22,7 +22,7 @@ GraphLoom runs coding agents (Claude Code, Codex or Pi, with your own logins, on
 
 **Runs you can leave alone.** Each run works in its own Git worktree with fixed budgets for agent calls, jobs and time. When something fails, a recovery agent investigates and retries within those limits. `graphloom watch` tells you about progress, a status every 15 minutes, and anything that needs you.
 
-What it does not do: it does not push branches or post reviews unless you enable it, it does not approve or merge pull requests, and it does not run as a hosted service.
+What it does not do: it does not push branches, open pull requests or post reviews unless you enable it (for `issue-fix`, the profile's `delivery.openPullRequest` and the runner config's push and write tokens), it does not approve or merge pull requests, and it does not run as a hosted service.
 
 ## Demo
 

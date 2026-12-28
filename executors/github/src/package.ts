@@ -90,8 +90,8 @@ export function githubBinding(options: GitHubBindingOptions = {}): ExecutorBindi
 export const GITHUB_PUSH_CREDENTIAL = "github-push";
 /** Non-secret configuration: the base URL git pushes to (`<url>/<owner>/<name>.git`); derived from the API URL when unset. */
 export const GITHUB_GIT_URL_ENV = "GRAPHLOOM_GITHUB_GIT_URL";
-/** The push package's executors: both move a pull request's head branch, so both need the push token. */
-export const GITHUB_PUSH_EXECUTOR_IDS = ["graphloom.github/push-branch", "graphloom.github/update-pull-branch"] as const;
+/** The push package's executors: each moves or creates a branch, so each needs the push token. */
+export const GITHUB_PUSH_EXECUTOR_IDS = ["graphloom.github/push-branch", "graphloom.github/publish-branch", "graphloom.github/update-pull-branch"] as const;
 
 /**
  * The push package (`push.ts`): `git push --force-with-lease` of a pull request's own head branch, and GitHub's own

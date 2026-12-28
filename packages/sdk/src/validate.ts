@@ -718,7 +718,7 @@ export function assertGraphAction(value: unknown): GraphAction {
   }
   const delivery = (spec as Record<string, unknown>)["delivery"];
   if (type === "stop" && delivery !== undefined && !isRunDelivery(delivery)) {
-    throw new WireValidationError("malformed", `stop.delivery must be { branch, commit, bodyArtifact? }, one-line non-empty strings of at most ${MAX_DELIVERY_FIELD_CHARS} characters`);
+    throw new WireValidationError("malformed", `stop.delivery must be { branch, commit, bodyArtifact?, url?, number? }: one-line non-empty strings of at most ${MAX_DELIVERY_FIELD_CHARS} characters, and a positive integer number`);
   }
   if (type === "enter") assertEnterSpec(spec as Record<string, unknown>);
   if (type === "refresh_base") assertRefreshBaseSpec(spec as Record<string, unknown>);

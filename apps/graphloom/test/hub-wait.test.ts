@@ -55,6 +55,8 @@ describe("the event log", () => {
       submission({ id: "s-pushed", runId: "r-pushed", state: "succeeded", observation: observation("succeeded", { outcome: { label: "pushed", summary: "pushed 1234 to fix/7", nothingToDeliver: true } }) }),
       // A success whose graph reported its delivery as data: the event names that branch and commit, not the run's own worktree branch.
       submission({ id: "s-del", runId: "r-del", state: "succeeded", observation: observation("succeeded", { runBase: "c".repeat(40), outcome: { label: "delivered", summary: "acceptance: 3 met", delivery: { branch: "fix/14431", commit: "869712f09abc", bodyArtifact: "artifacts/reports/op-9/deliver.out" } } }) }),
+      // A delivery the run also published: the event names where.
+      submission({ id: "s-pub", runId: "r-pub", state: "succeeded", observation: observation("succeeded", { runBase: "c".repeat(40), outcome: { label: "delivered", summary: "acceptance: 1 met", delivery: { branch: "fix/1", commit: "869712f09abc", url: "https://github.com/o/r/pull/9", number: 9 } } }) }),
       submission({ id: "s-f", runId: "r-f", state: "failed", blocker: "terminal: budget exhausted" }),
       submission({ id: "s-c", runId: "r-c", state: "canceled" }),
       submission({ id: "s-m", runId: "r-m", state: "waiting", lastLaunchMemory: { launchId: "l-1", recordedAt: "2026-12-01T00:00:00Z", oom: 1, oomKills: 1 } as NonNullable<HubSubmission["lastLaunchMemory"]> }),
@@ -70,6 +72,7 @@ describe("the event log", () => {
       message: "s-del · r-del · succeeded (delivered): acceptance: 3 met; delivered branch fix/14431 at 869712f09abc of /repo; report: artifacts/reports/op-9/deliver.out",
       next: ["graphloom inspect r-del", `git -C /repo log --oneline ${"c".repeat(40)}..fix/14431`, "git -C /repo show --stat 869712f09abc", "graphloom hub archive s-del"] });
     expect(byId("s-del", "submission.succeeded").message).not.toContain("graphloom/r-del");
+    expect(byId("s-pub", "submission.succeeded").message).toBe("s-pub · r-pub · succeeded (delivered): acceptance: 1 met; delivered branch fix/1 at 869712f09abc of /repo; published: https://github.com/o/r/pull/9 (#9)");
     expect(byId("s-skip", "submission.succeeded")).toMatchObject({ severity: "info", outcome: "skipped", message: expect.stringContaining("a pull request already closes it") });
     expect(byId("s-moved", "submission.succeeded").next).toEqual(["graphloom inspect r-moved", `git -C /repo log --oneline ${"b".repeat(40)}..graphloom/r-moved`, "graphloom hub archive s-moved"]);
     expect(byId("s-pushed", "submission.succeeded")).toMatchObject({ severity: "info", outcome: "pushed", message: "s-pushed · r-pushed · succeeded (pushed): pushed 1234 to fix/7; nothing to deliver", next: ["graphloom hub inspect s-pushed", "graphloom hub archive s-pushed"] });

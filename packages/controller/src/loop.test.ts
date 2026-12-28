@@ -309,7 +309,7 @@ describe("a complete stop's plugin-defined outcome", () => {
 
   it("records the delivery a success reports, opaquely, with its outcome, and the managed observation carries it; a malformed one is refused at the wire", async () => {
     const env = await makeEnv();
-    const delivery = { branch: "fix/7", commit: "869712f09abc", bodyArtifact: "artifacts/reports/op-1/deliver.out" };
+    const delivery = { branch: "fix/7", commit: "869712f09abc", bodyArtifact: "artifacts/reports/op-1/deliver.out", url: "https://example.test/o/r/pull/9", number: 9 };
     const report = await createController().run({
       taskPath: env.taskPath,
       plugin: createScriptedGraph({ definition, advances: [...finish.slice(0, -1), stop({ reason: "complete", blocker: "delivery checked", outcome: "delivered", delivery }, "delivered")] }),
@@ -320,7 +320,7 @@ describe("a complete stop's plugin-defined outcome", () => {
     });
     expect(report.outcome).toEqual({ label: "delivered", summary: "delivery checked", delivery });
     expect(managedObservation(await loadRunState(report.stateDir)).outcome).toEqual({ label: "delivered", summary: "delivery checked", delivery });
-    for (const bad of [{ branch: "", commit: "c" }, { branch: "b" }, { branch: "b", commit: "c", extra: 1 }, { branch: "b\nx", commit: "c" }, { branch: "b".repeat(201), commit: "c" }, "fix/7"]) {
+    for (const bad of [{ branch: "", commit: "c" }, { branch: "b" }, { branch: "b", commit: "c", extra: 1 }, { branch: "b\nx", commit: "c" }, { branch: "b".repeat(201), commit: "c" }, "fix/7", { branch: "b", commit: "c", number: 0 }, { branch: "b", commit: "c", number: "9" }, { branch: "b", commit: "c", url: "" }]) {
       expect(() => assertGraphDecision({ action: { type: "stop", stop: { reason: "complete", blocker: "b", outcome: "delivered", delivery: bad } }, reason: "r" }), JSON.stringify(bad)).toThrow(/stop.delivery/);
     }
   });
