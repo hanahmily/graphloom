@@ -225,6 +225,25 @@ reader costs one agent invocation per read. The run's outcome is then `delivered
 with `delivery` `{ branch, commit, bodyArtifact }`, which the run hub's success
 event names. Design: [delivery acceptance](../../../docs/design-issue-fix-graph.md#delivery-acceptance-0400).
 
+## A fresh implementer session on a long run (0.41.0)
+
+Every implementer job continues the implementer's own session, so on a long run
+one session grows for hours and its harness compacts it, which can silently drop
+constraints. Past a bound on that continued session (by default 120 minutes of
+agent time over its turns, or 6 continuations, whichever comes first) the next
+implementer job starts a fresh session instead, handed the run's durable state:
+the issue snapshot, the candidate change's files against the base and how to read
+it, the previous session's last report (and whether its last turn ended without a
+result), the regression tests pinned to the change, the review issues still open,
+and the decision record, rulings and operator answers every pass already gets.
+The dispatch's decision summary says why ("fresh implementer session: the
+continued session ran 134 min over 7 continuation(s); …"), visible in
+`hub inspect`. Set the bounds with `"implementer": { "freshSession": {
+"afterMinutes": 90, "afterContinuations": 4 } }`, or turn it off with
+`"implementer": { "freshSession": false }`. Agent time needs a controller that
+records each turn's start; an older one bounds the session by its continuations
+alone. Design: [fresh implementer sessions](../../../docs/design-issue-fix-graph.md#a-fresh-implementer-session-on-a-long-run-0410).
+
 ## A maintainer's answer binds the run (0.36.0)
 
 A planner or implementer that returns `blocked` stops with the question

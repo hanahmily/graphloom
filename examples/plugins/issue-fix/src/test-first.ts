@@ -263,9 +263,21 @@ export function findingTestJob(profile: Profile, t: FindingTest, red: boolean): 
 }
 
 /** The reproduction's assignment: a failing test for each finding, or the attempt when there is none. */
-export function reproductionInstruction(profile: Profile, args: { findings: Array<{ id: string; text: string }>; changed: readonly string[]; problems?: string[] }): string {
+export function reproductionInstruction(
+  profile: Profile,
+  args: {
+    findings: Array<{ id: string; text: string }>;
+    changed: readonly string[];
+    problems?: string[];
+    /** A fresh session's hand-off (handoff.ts) and the decision record the change follows, which a continued session already holds. */
+    handoff?: string[];
+    record?: string;
+  },
+): string {
   const dirs = profile.testPaths.directories ?? [];
   return [
+    ...(args.handoff ?? []),
+    ...(args.record !== undefined ? ["The decision record the change follows:", args.record, ""] : []),
     ...(args.problems !== undefined && args.problems.length > 0 ? ["Your last reproduction could not be used:", ...args.problems.map((p) => `- ${p}`), ""] : []),
     "Code review confirmed the findings below in the change in this worktree, each with an independent verifier's witness, and judged them behavioral: about what the code does at run time. They are fixed test-first. Before any code changes, write for each finding a test that fails on the change as it is now, the change the code reviewer reviewed, and will pass once the finding is fixed.",
     "",

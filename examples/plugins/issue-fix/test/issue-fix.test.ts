@@ -130,6 +130,10 @@ function withReentries(profile: unknown, graphReenters: Scenario["graphReenters"
 }
 
 interface Scenario {
+  /** Minutes of agent wall time each implementer session's turn runs, recorded as its startedAt and settledAt; absent: no times, as an older controller records. */
+  agentMinutes?: number;
+  /** Implement passes (0-based) whose job runs out of time: no result, a failed session and the controller's failure record. */
+  timedOutWork?: number[];
   /** The planner's result for each plan job, in order; the last repeats. */
   plans?: DecisionRecord[];
   /** The implementer's result for each implement job, in order. */
@@ -318,6 +322,8 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
   const evidence: EvidenceRecord[] = [];
   const receipts: Receipt[] = [];
   const sessions: AgentSessionView[] = [];
+  // The controller's clock for agent turns, when the scenario times them.
+  let clock = Date.parse("2026-12-20T00:00:00.000Z");
   const jobs: JobSpec[] = [];
   const decisions: GraphDecision[] = [];
   const observed: string[] = [];
@@ -401,6 +407,16 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
     command: { id, argv, exitCode: r.exitCode ?? 0, ...(r.timedOut === true ? { timedOut: true } : {}), ...(r.aborted === true ? { aborted: true } : {}), ...(r.spawnError !== undefined ? { spawnError: r.spawnError } : {}), stdoutTail: r.stdout ?? "", stderrTail: r.stderr ?? "", ...(r.report !== undefined ? { report: { text: r.report, truncated: false } } : {}) },
   });
 
+  /** A turn's start and settle times, `agentMinutes` apart, when the scenario times turns. */
+  function turnTimes(): Pick<AgentSessionView, "startedAt" | "settledAt"> {
+    if (scenario.agentMinutes === undefined) return {};
+    const startedAt = new Date(clock).toISOString();
+    clock += scenario.agentMinutes * 60_000;
+    const settledAt = new Date(clock).toISOString();
+    clock += 60_000;
+    return { startedAt, settledAt };
+  }
+
   function run(job: JobSpec, op: string): void {
     jobs.push(job);
     const input = job.input as { commands?: Array<{ id: string; argv: string[] }>; number?: number } | undefined;
@@ -469,6 +485,15 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         // The plan's own identity, independent of the workspace candidate:
         // an implementer edit must not invalidate an already-accepted plan.
         planDigest = `p${planned}`;
+      } else if (job.purpose === "work" && (scenario.timedOutWork ?? []).includes(implemented)) {
+        // Out of time after editing: the worktree changed, no result, and the session is recorded failed.
+        implemented += 1;
+        digest = `d${++changed}`;
+        openAttempt[job.stageId] = false;
+        record("other", { codingAgent: { harness: "claude-code", status: "failed", output: null } }, job, op);
+        record("other", { executorFailure: { operationId: op, stageId: job.stageId, attempt: 1, status: "failed", summary: "agent job timed out after 3600000 ms" } }, job, op);
+        sessions.push({ operationId: op, stageId: job.stageId, attempt: 1, generation, dispatchKey: job.jobId!, executorId: job.executor!.id, status: "failed", ...turnTimes(), ...(job.continueFrom !== undefined ? { continuedFrom: job.continueFrom } : {}) });
+        return;
       } else if (job.purpose === "work") {
         output = scenario.implement?.[implemented] ?? nth(scenario.plans, planned - 1) ?? PLAN;
         for (const [p, text] of Object.entries(scenario.fixerFiles?.[implemented] ?? {})) files[p] = text;
@@ -507,6 +532,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
         dispatchKey: job.jobId!,
         executorId: job.executor!.id,
         status: "ok",
+        ...turnTimes(),
         ...(job.continueFrom !== undefined ? { continuedFrom: job.continueFrom } : {}),
       });
       return;
@@ -1056,6 +1082,22 @@ describe("issue-fix graph under the banyandb profile", () => {
       expect(plans).toHaveLength(2);
       expect(assignment(plans[1])).toContain(`Answer (maintainer): ${ANSWER}`);
       expect(assignment(work(jobs)[0])).toContain(`Answer (maintainer): ${ANSWER}`);
+    });
+
+    it("revises the plan in a fresh session, handed the plan it revises, once the planner's session ran past the bounds (0.41.0)", () => {
+      const { decision, decisions, jobs } = simulate({ agentMinutes: 130, plans: [blocked(QUESTION), PLAN], answerQuestions: 1, answers: [ANSWER] });
+      expect(decision.action, JSON.stringify(decision.action).slice(0, 600)).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      const plans = jobs.filter((j) => j.stageId === "fix" && j.purpose === "diagnostic" && j.kind === "agent");
+      expect(plans[1]!.continueFrom).toBeUndefined();
+      const text = assignment(plans[1]);
+      expect(text).toContain("You start a fresh session: GraphLoom ended the implementer's session (the session ran 130 min in one turn");
+      expect(text).toContain(`Revise the plan for apache/skywalking#${ISSUE}`);
+      expect(text).toContain("The plan so far, the decision record you revise:");
+      expect(text).toContain(QUESTION);
+      expect(text).toContain(`Answer (maintainer): ${ANSWER}`);
+      expect(text).toContain("The issue snapshot, the authority for this run");
+      const reason = decisions.find((d) => d.action.type === "dispatch" && d.action.job === plans[1])!.reason;
+      expect(reason).toBe("revise the plan with the operator's answer (read-only); fresh implementer session: the session ran 130 min in one turn; bounds: 120 min or 6 continuations; handing off the decision record, the plan, the open findings and the worktree's change");
     });
   });
 
@@ -5227,5 +5269,108 @@ describe("two-step acceptance of the delivery (0.40.0)", () => {
       const run = simulate({ acceptances: [{ output: { items: [{ requirement: "r", verdict: "not-met", evidence: " " }] } }] });
       expect(run.decision.action).toMatchObject({ type: "supervise" });
     });
+  });
+});
+
+describe("a fresh implementer session on a long run (0.41.0)", () => {
+  const LINT = { lint: { exitCode: 2, stderr: "scheduler.go:12: unused variable" } };
+  const implementers = (jobs: JobSpec[]) => jobs.filter((j) => j.jobId === "implementer");
+  const works = (jobs: JobSpec[]) => implementers(jobs).filter((j) => j.purpose === "work");
+  /** Each dispatched job's operation and decision reason, as the simulation named them (op-<step>). */
+  const dispatched = (decisions: GraphDecision[]) =>
+    new Map(decisions.flatMap((d, i) => (d.action.type === "dispatch" ? [[d.action.job, { op: `op-${i}`, reason: d.reason }] as const] : [])));
+  const FRESH = "You start a fresh session: GraphLoom ended the implementer's session";
+
+  it("continues below the bounds and, once the continued session ran two hours, starts fresh with the hand-off and says why", () => {
+    const { decision, decisions, jobs } = simulate({ agentMinutes: 70, candidate: [LINT, LINT, {}] });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const ops = dispatched(decisions);
+    const [plan, ...rest] = implementers(jobs);
+    const [first, second, third] = works(jobs);
+    expect(rest).toEqual([first, second, third]);
+    // The plan ran 70 minutes: the first implement pass continues it.
+    expect(first!.continueFrom).toBe(ops.get(plan!)!.op);
+    expect(assignment(first)).not.toContain(FRESH);
+    // Plan and first pass ran 140 minutes, past the default 120: the correction starts a fresh session.
+    expect(second!.continueFrom).toBeUndefined();
+    expect(ops.get(second!)!.reason).toBe(
+      "correct the change with the failing evidence; fresh implementer session: the continued session ran 140 min over 1 continuation(s); bounds: 120 min or 6 continuations; handing off the decision record, the plan, the open findings and the worktree's change",
+    );
+    // The hand-off: why, the change against the base, the last report, the issue snapshot; and everything a pass always gets.
+    const handed = assignment(second);
+    expect(handed).toContain(`${FRESH} (the continued session ran 140 min over 1 continuation(s)`);
+    expect(handed).toContain("on top of the base commit base-sha. It changes these files:\n  - CHANGES.md\n  - pkg/timestamp/scheduler.go\n  - pkg/timestamp/scheduler_test.go");
+    expect(handed).toContain("Run `git status --short` and `git diff HEAD` first");
+    expect(handed).toContain(`- Your predecessor's last report: (implement pass, status ready) ${PLAN.summary}`);
+    expect(handed).toContain("The issue snapshot, the authority for this run (comments posted later are not part of it):\n# apache/skywalking#14111: Scheduler reports long actions as timed out");
+    expect(handed).toContain("It should not be an error.");
+    expect(handed).toContain("scheduler.go:12: unused variable");
+    expect(handed).toContain(`"productionCaller": "${PLAN.productionCaller}"`);
+    // The fresh session is then continued as before: the bounds start over with it.
+    expect(third!.continueFrom).toBe(ops.get(second!)!.op);
+    expect(assignment(third)).not.toContain(FRESH);
+    expect(ops.get(third!)!.reason).not.toContain("fresh implementer session");
+  });
+
+  it("starts fresh at the continuation bound when the controller records no times", () => {
+    const profile = { ...BANYANDB, implementer: { freshSession: { afterContinuations: 2 } } };
+    const { decisions, jobs } = simulate({ profile, candidate: [LINT, LINT, LINT, {}] });
+    const ops = dispatched(decisions);
+    const [plan, first, second, third] = implementers(jobs);
+    expect(first!.continueFrom).toBe(ops.get(plan!)!.op);
+    expect(second!.continueFrom).toBe(ops.get(first!)!.op);
+    expect(third!.continueFrom).toBeUndefined();
+    expect(ops.get(third!)!.reason).toContain("fresh implementer session: the continued session ran over 2 continuation(s) (its agent time is not recorded); bounds: 120 min or 2 continuations");
+  });
+
+  it("never starts fresh on a short run, nor when the profile turns it off", () => {
+    const short = simulate({ agentMinutes: 15, candidate: [LINT, LINT, {}] });
+    const off = simulate({ agentMinutes: 70, candidate: [LINT, LINT, {}], profile: { ...BANYANDB, implementer: { freshSession: false } } });
+    for (const { decision, decisions, jobs } of [short, off]) {
+      expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+      const ops = dispatched(decisions);
+      const all = implementers(jobs);
+      all.slice(1).forEach((j, i) => expect(j.continueFrom).toBe(ops.get(all[i]!)!.op));
+      expect(decisions.some((d) => d.reason.includes("fresh implementer session"))).toBe(false);
+    }
+  });
+
+  it("after a timed-out pass, keeps the session below the bounds and starts fresh past them, saying the last turn gave no result", () => {
+    const kept = simulate({ agentMinutes: 20, timedOutWork: [0] });
+    expect(kept.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const keptOps = dispatched(kept.decisions);
+    const [timedOut, retry] = works(kept.jobs);
+    // Its work in progress is in that session: the retry continues it.
+    expect(retry!.continueFrom).toBe(keptOps.get(timedOut!)!.op);
+    expect(keptOps.get(retry!)!.reason).toBe("retry the implementation");
+
+    const fresh = simulate({ agentMinutes: 70, timedOutWork: [0] });
+    expect(fresh.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const freshOps = dispatched(fresh.decisions);
+    const [, again] = works(fresh.jobs);
+    expect(again!.continueFrom).toBeUndefined();
+    expect(freshOps.get(again!)!.reason).toContain("retry the implementation; fresh implementer session: the continued session ran 140 min over 1 continuation(s)");
+    expect(assignment(again)).toContain("- Its last turn ended without a result (agent job timed out after 3600000 ms): its unfinished edits, if any, are in the worktree; check what is done before you go on.");
+  });
+
+  it("continues the fresh session across a resume, never the chain it replaced", () => {
+    const { decision, decisions, jobs } = simulate({ agentMinutes: 70, candidate: [LINT, LINT, LINT, {}], resumeAfterCandidate: 2 });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const ops = dispatched(decisions);
+    const [, second, third] = works(jobs);
+    expect(second!.continueFrom).toBeUndefined();
+    // After the resume (a new generation) the next pass continues the fresh session the earlier generation started.
+    expect(third!.continueFrom).toBe(ops.get(second!)!.op);
+    expect(ops.get(third!)!.reason).not.toContain("fresh implementer session");
+  });
+
+  it("asks a fresh session to confirm its decision record after a supervisor's repair, with the hand-off", () => {
+    const { decision, decisions, jobs } = simulate({ agentMinutes: 130, supervisorRepairBeforeChecks: true, corrections: 0 });
+    expect(decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const [, confirm] = works(jobs);
+    expect(confirm!.continueFrom).toBeUndefined();
+    expect(assignment(confirm)).toContain("Recovery work changed the files after your last decision record");
+    expect(assignment(confirm)).toContain(FRESH);
+    expect(dispatched(decisions).get(confirm!)!.reason).toContain("ask the implementer to confirm or update its decision record: recovery work changed the change after it; fresh implementer session");
   });
 });

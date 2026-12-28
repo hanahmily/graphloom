@@ -120,10 +120,26 @@ function testFieldHelp(profile: Profile): string {
 }
 
 /** The plan went back to the planner: the code review's confirmed findings, after the supervisor re-entered Fix. */
-export function planRevisionInstruction(profile: Profile, args: { issue: number; feedback: string[]; changed: boolean; files?: string[]; answers?: readonly OperatorAnswer[] }): string {
+export function planRevisionInstruction(
+  profile: Profile,
+  args: {
+    issue: number;
+    feedback: string[];
+    changed: boolean;
+    files?: string[];
+    answers?: readonly OperatorAnswer[];
+    /** A fresh session's hand-off (handoff.ts), with the plan it revises and the context documents, which a continued session already holds. */
+    handoff?: string[];
+    record?: string;
+    context?: ContextDocument[];
+  },
+): string {
   return [
-    `Revise your plan for ${issueRef(profile, args.issue)}. Do not modify any file.`,
-    ...(args.changed ? ["The working tree holds your previous change; plan what to change in it."] : []),
+    ...(args.handoff ?? []),
+    `Revise ${args.handoff !== undefined ? "the plan" : "your plan"} for ${issueRef(profile, args.issue)}. Do not modify any file.`,
+    ...(args.changed ? [args.handoff !== undefined ? "The working tree holds the change made from it so far; plan what to change in it." : "The working tree holds your previous change; plan what to change in it."] : []),
+    ...(args.record !== undefined ? ["", "The plan so far, the decision record you revise:", args.record] : []),
+    ...contextSection(args.context),
     "",
     ...filesBlock(args.files ?? []),
     ...args.feedback.map((f) => `- ${f}`),
@@ -240,6 +256,8 @@ export function implementInstruction(
     files?: string[];
     /** The operator's answers to the run's questions, quoted verbatim as binding decisions. */
     answers?: readonly OperatorAnswer[];
+    /** A fresh session's hand-off (handoff.ts); absent when the implementer's session is continued. */
+    handoff?: string[];
   },
 ): string {
   const { plan } = args;
@@ -251,6 +269,7 @@ export function implementInstruction(
   const regenerated = regeneratedNote(profile);
   return [
     ...filesBlock(args.files ?? []),
+    ...(args.handoff ?? []),
     ...(args.feedback !== undefined && args.feedback.length > 0
       ? ["Your last change did not pass. Fix these and keep everything that already passes:", ...args.feedback.map((f) => `- ${f}`), ""]
       : []),

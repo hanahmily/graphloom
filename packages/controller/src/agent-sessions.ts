@@ -80,9 +80,9 @@ export async function wipeAgentSessions(state: DurableRunState): Promise<void> {
 
 export function recordAgentSession(
   state: DurableRunState,
-  args: { job: JobSpec; operationId: string; generation: number; session: ExecutorSession; result: JobResult },
+  args: { job: JobSpec; operationId: string; generation: number; session: ExecutorSession; result: JobResult; startedAt?: string },
 ): DurableRunState {
-  const { job, operationId, generation, session, result } = args;
+  const { job, operationId, generation, session, result, startedAt } = args;
   if (job.kind !== "agent" || result.sessionRef === undefined) return state;
   const record: AgentSessionRecord = {
     operationId,
@@ -96,6 +96,7 @@ export function recordAgentSession(
     sessionDir: session.dir,
     ...(job.continueFrom !== undefined ? { continuedFrom: job.continueFrom } : {}),
     ...(result.failureKind === "timeout" ? { timedOut: true as const } : {}),
+    ...(startedAt !== undefined ? { startedAt } : {}),
     settledAt: new Date().toISOString(),
     ...(harnessOfSessionRef(result.sessionRef) !== undefined ? { harness: harnessOfSessionRef(result.sessionRef)! } : {}),
     ...(job.confinement !== undefined ? { confinement: structuredClone(job.confinement) } : {}),
@@ -130,6 +131,7 @@ export function agentSessionViews(state: DurableRunState): AgentSessionView[] | 
     executorId: r.executorId,
     status: r.status,
     sessionRef: r.sessionRef,
+    ...(r.startedAt !== undefined ? { startedAt: r.startedAt } : {}),
     settledAt: r.settledAt,
     ...(r.continuedFrom !== undefined ? { continuedFrom: r.continuedFrom } : {}),
     ...(r.harness !== undefined ? { harness: r.harness } : {}),

@@ -41,6 +41,8 @@ import {
   verificationInstruction,
   pinnedTexts,
   pullRequestDescription,
+  QUALIFICATION_CASES,
+  qualifyValidators,
   shippedProfile,
   testingGuidance,
   validatorById,
@@ -821,6 +823,37 @@ describe("a design conflict the fixer raises", () => {
     expect(sim.body).toContain("failed by assertion on the candidate, as claimed");
   });
 
+  it("keeps the arbiter out of the implementer's sessions when the implementer starts fresh sessions (0.41.0)", () => {
+    const base = scenario(
+      ruling({ finding: "F2", ruling: "review-stands", design: [{ source: "issue", quote: "Backups over five minutes", says: "The status of elapsed time is the issue." }], code: SECOND_CITE, proofTests: [PROOF] }),
+      [{ output: RECORD, files: { [SCHEDULER_TEST]: `${TEST_FILE}// negative case\n` }, issues: (file) => {
+        const i2 = file.issues.find((i) => i.id === "I2")!;
+        i2.history.push({ actor: "fixer", from: i2.status, to: "fixed", note: "Covered a negative elapsed time." });
+        i2.status = "fixed";
+      } }],
+      [pass([], [["I1", "resolved"], ["I2", "resolved"]])],
+      [enter, back, leaveTo("fix"), back],
+    );
+    const profile = { ...(base.profile as object), implementer: { freshSession: { afterContinuations: 1 } } };
+    const sim = simulate({ ...base, profile });
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const opOf = new Map<JobSpec, string>(sim.decisions.flatMap((d, i) => (d.action.type === "dispatch" ? [[d.action.job, `op-${i}`] as [JobSpec, string]] : [])));
+    const implementerOps = new Set(sim.jobs.filter((j) => j.jobId === "implementer").map((j) => opOf.get(j)));
+    const arbiterOps = new Set(arbiterJobs(sim.jobs).map((j) => opOf.get(j)));
+    // The policy started at least one implementer session fresh, with its hand-off.
+    const fresh = sim.jobs.filter((j) => j.jobId === "implementer").slice(1).filter((j) => j.continueFrom === undefined);
+    expect(fresh.length).toBeGreaterThan(0);
+    for (const j of fresh) expect(assignmentOf(j)).toContain("You start a fresh session");
+    // The arbiter starts fresh and continues only its own session; the implementer continues only its own.
+    expect(arbiterJobs(sim.jobs)[0]!.continueFrom).toBeUndefined();
+    for (const j of arbiterJobs(sim.jobs)) if (j.continueFrom !== undefined) expect(arbiterOps.has(j.continueFrom)).toBe(true);
+    for (const j of sim.jobs.filter((x) => x.jobId === "implementer")) if (j.continueFrom !== undefined) expect(implementerOps.has(j.continueFrom)).toBe(true);
+    // And a ruling the arbiter gave in the implementer's session is still refused (the qualification case).
+    const shared = QUALIFICATION_CASES.find((c) => c.name === "an arbiter that ran in the implementer's session")!;
+    expect(shared.expected).toBe("failed");
+    expect(qualifyValidators(validatorById).candidateMismatches.filter((m) => m.includes("implementer's session"))).toEqual([]);
+  });
+
   it("implementation-stands leaves to Review as a forward move, with no correction spent (arbitrate-fixer-stands)", () => {
     let before = -1;
     const sim = simulate(
@@ -1190,6 +1223,26 @@ describe("behavioral findings are fixed test-first (0.18.0)", () => {
       });
     expect(evaluate(sim.evidence)).toMatchObject({ status: "passed" });
     expect(evaluate(sim.evidence.filter((e) => !isGreen(e)))).toMatchObject({ status: "failed" });
+  });
+
+  it("hands a fresh reproduction session the run's state when the implementer's session is past its bounds (0.41.0)", () => {
+    const base = scenario({
+      reproductions: [{ output: reproduced() }],
+      fixes: [{ output: RECORD, files: { [REGRESSION.path]: REGRESSION.content, [SCHEDULER]: FIX_AGAIN } }],
+    });
+    const sim = simulate({ ...base, profile: { ...(BANYANDB as object), implementer: { freshSession: { afterContinuations: 1 } } } });
+    expect(sim.decision.action).toMatchObject({ type: "stop", stop: { reason: "complete" } });
+    const opOf = new Map(sim.decisions.flatMap((d, i) => (d.action.type === "dispatch" ? [[d.action.job, { op: `op-${i}`, reason: d.reason }] as const] : [])));
+    // Plan, then the first pass continuing it (one continuation): the reproduction starts fresh, with the hand-off and the record.
+    const repro = sim.jobs.find((j) => j.resultSchema === "finding-reproduction-v1")!;
+    expect(repro.continueFrom).toBeUndefined();
+    expect(assignmentOf(repro)).toContain("You start a fresh session: GraphLoom ended the implementer's session (the continued session ran over 1 continuation(s)");
+    expect(assignmentOf(repro)).toContain("The decision record the change follows:");
+    expect(assignmentOf(repro)).toContain("write for each finding a test that fails on the change as it is now");
+    expect(opOf.get(repro)!.reason).toContain("(read-only); fresh implementer session: the continued session ran over 1 continuation(s)");
+    // The fix pass that follows continues the reproduction's session.
+    const works = sim.jobs.filter((j) => j.purpose === "work");
+    expect(works[1]!.continueFrom).toBe(opOf.get(repro)!.op);
   });
 
   it("sends the change back when the fix does not carry the regression test byte for byte", () => {

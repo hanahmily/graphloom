@@ -268,9 +268,12 @@ describe("continuing an agent session on reentry (#53)", () => {
         executorId: AGENT,
         status: "ok",
         sessionRef: "s-1",
+        startedAt: expect.any(String),
         settledAt: expect.any(String),
       },
     ]);
+    // When the turn began and when it settled: the session's wall time, which a graph may bound.
+    expect(Date.parse(views[0]!.agentSessions![0]!.settledAt!)).toBeGreaterThanOrEqual(Date.parse(views[0]!.agentSessions![0]!.startedAt!));
     const state = await loadRunState(report.stateDir);
     expect(state.agentSessions?.map((s) => [s.operationId, s.attempt, s.sessionRef, s.sessionDir, s.continuedFrom])).toEqual([
       [first!.operationId, 1, "s-1", dir, undefined],

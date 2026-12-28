@@ -1610,7 +1610,7 @@ async function startDispatch(state: DurableRunState, operationId: string, deps: 
       return false;
     }
     if (await stopRequested(deps)) return false;
-    const started: DurableRunState = updatePendingRecord(current, operationId, (p) => ({ ...p, status: "pending" }));
+    const started: DurableRunState = updatePendingRecord(current, operationId, (p) => ({ ...p, status: "pending", startedAt: new Date().toISOString() }));
     await saveRunState(started);
     syncRevision(deps, started);
     return true;
@@ -3888,7 +3888,8 @@ function applyDispatchResult(
   // A failed attempt's session is worth continuing too: its transcript is the context a retry lacks.
   const session = next.pendingDispatch?.session;
   if (session !== undefined) {
-    next = recordAgentSession(next, { job, operationId, generation, session, result });
+    const startedAt = next.pendingDispatch?.startedAt;
+    next = recordAgentSession(next, { job, operationId, generation, session, result, ...(startedAt !== undefined ? { startedAt } : {}) });
   }
 
   const producer: EvidenceProducer = {
