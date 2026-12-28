@@ -229,7 +229,7 @@ describe("delivery acceptance, pure parts", () => {
   });
 
   it("gives Fix the unmet items with their evidence, bounded", () => {
-    const items = Array.from({ length: 30 }, (_, i) => ({ requirement: `item ${i}`, verdict: "not-met" as const, evidence: `file.go:${i}` }));
+    const items = Array.from({ length: 30 }, (_, i) => ({ requirement: `item ${i}`, verdict: "not-met" as const, evidence: `file.go:${i}`, about: "change" as const }));
     const lines = acceptanceFeedback(items);
     expect(lines.join("\n")).toContain("item 0\n  Not met: file.go:0");
     expect(lines.at(-1)).toContain("10 more item(s) not met");
