@@ -11,6 +11,7 @@ const input = (over: Partial<TickDecisionsInput> & { limits?: object } = {}): Ti
   return { loop: loop(limits), now: "2026-01-01T00:00:00Z", outcome: { kind: "candidates", candidates: [cand("a")] }, lookup: () => undefined, liveRunCount: 0, startsToday: 0, ...rest };
 };
 const reasons = (result: ReturnType<typeof tickDecisions>) => (result.kind === "decided" ? result.decisions.map((d) => [d.subject, d.action, "reason" in d ? d.reason : ""]) : result);
+const rows = (result: ReturnType<typeof tickDecisions>): string[][] => { if (result.kind !== "decided") throw new Error(`not decided: ${result.kind}`); return result.decisions.map((d) => [d.subject, d.action, "reason" in d ? d.reason : ""]); };
 
 describe("mapHubState", () => {
   it.each([
@@ -103,7 +104,7 @@ describe("tickDecisions", () => {
     });
 
     it("picks the candidate up once the older run has ended, was archived, or is blocked on the operator; queued and waiting runs hold the group", () => {
-      const at = (view: KeyView | undefined, over: object = {}) => reasons(tickDecisions(input({
+      const at = (view: KeyView | undefined, over: object = {}) => rows(tickDecisions(input({
         limits: { maxLivePerGroup: 1 }, outcome: { kind: "candidates", candidates: [grouped("new")] },
         submissions: submissions(record("old", "pr:o/r#1", over)), lookup: (key) => (key === "loop:L:old:0" ? view : undefined),
       })))[0]![1];
@@ -126,9 +127,9 @@ describe("tickDecisions", () => {
       const asked: string[] = [];
       const outcome = { kind: "candidates" as const, candidates: [grouped("new")] };
       const lookup = (key: string) => { asked.push(key); return views[key]; };
-      expect(reasons(tickDecisions(input({ limits: { maxLivePerGroup: 1 }, outcome, submissions: submissions(record("old", "pr:o/r#9")), lookup })))[0]![1]).toBe("start");
+      expect(rows(tickDecisions(input({ limits: { maxLivePerGroup: 1 }, outcome, submissions: submissions(record("old", "pr:o/r#9")), lookup })))[0]![1]).toBe("start");
       asked.length = 0;
-      expect(reasons(tickDecisions(input({ outcome, submissions: submissions(record("old", "pr:o/r#1")), lookup })))[0]![1]).toBe("start");
+      expect(rows(tickDecisions(input({ outcome, submissions: submissions(record("old", "pr:o/r#1")), lookup })))[0]![1]).toBe("start");
       expect(asked).toEqual(["loop:L:new:0"]);
     });
   });
