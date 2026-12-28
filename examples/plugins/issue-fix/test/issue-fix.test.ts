@@ -270,6 +270,8 @@ interface Scenario {
   deliveryChecks?: Array<{ exitCode?: number; stderr?: string }>;
   /** The deliver command's report (the pull request body), by delivery; default the body its argv carries. */
   deliveryReports?: Array<string | undefined>;
+  /** The deliver command's report keeps only the end of the body, as the executor's bound does for a long one. */
+  truncatedReports?: boolean;
   /** The run's id; default "run". */
   runId?: string;
   /** What a final command's input digest names on a candidate (hashed into the printed digest); default the candidate digest itself. */
@@ -442,7 +444,7 @@ function simulate(scenario: Scenario, request = `Fix apache/skywalking#${ISSUE}.
   const listing = (): string => scenario.changeListing ?? defaultListing(readFile);
   // The argv the job asked for: a regression run names its test only there.
   const commandPayload = (id: string, r: CommandResult, argv: string[] = [id]) => ({
-    command: { id, argv, exitCode: r.exitCode ?? 0, ...(r.timedOut === true ? { timedOut: true } : {}), ...(r.aborted === true ? { aborted: true } : {}), ...(r.spawnError !== undefined ? { spawnError: r.spawnError } : {}), stdoutTail: r.stdout ?? "", stderrTail: r.stderr ?? "", ...(r.report !== undefined ? { report: { text: r.report, truncated: false } } : {}) },
+    command: { id, argv, exitCode: r.exitCode ?? 0, ...(r.timedOut === true ? { timedOut: true } : {}), ...(r.aborted === true ? { aborted: true } : {}), ...(r.spawnError !== undefined ? { spawnError: r.spawnError } : {}), stdoutTail: r.stdout ?? "", stderrTail: r.stderr ?? "", ...(r.report !== undefined ? { report: { text: scenario.truncatedReports === true ? r.report.slice(-200) : r.report, truncated: scenario.truncatedReports === true } } : {}) },
   });
 
   /** A turn's start and settle times, `agentMinutes` apart, when the scenario times turns. */
@@ -5396,6 +5398,21 @@ describe("two-step acceptance of the delivery (0.40.0)", () => {
         const { decision, jobs } = simulate({ ...base, implement: [ask(QUESTION), PLAN, withSentence, withSentence], unchangedWork: [3, 4], acceptances: [BODY_MISS], graphReenters: { maxReentries: 0 } });
         expect(worksOf(jobs).filter((j) => j.tag === "body-correction")).toHaveLength(2);
         expect(decision.action).toMatchObject({ type: "supervise" });
+      });
+
+      it("does not count a body-only correction against the review reentry cap: a later miss in the change still reenters Fix", () => {
+        const { decisions, jobs } = simulate({ ...base, implement: [ask(QUESTION), PLAN, withSentence, PLAN], unchangedWork: [3], acceptances: [BODY_MISS, CODE_MISS, MET], graphReenters: { maxReentries: 1 } });
+        expect(worksOf(jobs).filter((j) => j.tag === "body-correction")).toHaveLength(1);
+        expect(deliveryReentries(decisions)).toHaveLength(1);
+        expect(decisions.some((d) => d.action.type === "supervise")).toBe(false);
+      });
+
+      it("shows the reader the whole body, built again from the record, when the report keeps only its end", () => {
+        const { jobs } = simulate({ ...base, implement: [ask(QUESTION), PLAN], truncatedReports: true });
+        const reader = assignment(readerJobs(jobs)[0]);
+        expect(reader).toContain("## Summary");
+        expect(reader).toContain("## Test plan");
+        expect(reader).not.toContain("the standard sections");
       });
 
       it("sends a miss in the change, or in the change and the body, back to Fix as a reentry, as before", () => {

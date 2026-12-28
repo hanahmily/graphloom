@@ -259,8 +259,8 @@ export function acceptanceInstruction(args: {
   base: string;
   /** The operator's answers to the run's questions, standing instructions for the delivery. */
   answers?: readonly StandingAnswer[];
-  /** The pull request body the run wrote (the deliver command's report), and whether only its tail is on record. */
-  body?: { text: string; truncated: boolean };
+  /** The pull request body the run wrote (the deliver command's report; whole). */
+  body?: { text: string };
 }): string {
   const answers = args.answers ?? [];
   return [
@@ -282,7 +282,7 @@ export function acceptanceInstruction(args: {
       : []),
     ...(args.body !== undefined
       ? [
-          `The pull request body the run wrote for this commit${args.body.truncated ? " (only its end is on record; the rest is the standard sections)" : ""}:`,
+          "The pull request body the run wrote for this commit:",
           "```",
           args.body.text.replace(/\n$/, ""),
           "```",

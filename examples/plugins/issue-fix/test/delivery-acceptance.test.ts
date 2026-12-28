@@ -222,7 +222,7 @@ describe("delivery acceptance, pure parts", () => {
     const plain = acceptanceInstruction(args);
     expect(plain).not.toContain("standing instructions");
     expect(plain).not.toContain("pull request body the run wrote");
-    const full = acceptanceInstruction({ ...args, answers: [{ questionId: "q", question: "Which?", answer: "This one.", operator: "m" }], body: { text: "### Fix\nbody\n", truncated: false } });
+    const full = acceptanceInstruction({ ...args, answers: [{ questionId: "q", question: "Which?", answer: "This one.", operator: "m" }], body: { text: "### Fix\nbody\n" } });
     expect(full).toContain("Answer (m): This one.");
     expect(full).toContain("```\n### Fix\nbody\n```");
     expect(full).toContain("`about`");

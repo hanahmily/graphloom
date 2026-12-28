@@ -1656,11 +1656,13 @@ function reviewReentry(profile: Profile, view: RunView, ledger: FindingLedger, l
  * The reentries so far: implementer work runs after the first review pass,
  * whoever asked for them (graph or supervisor). The count comes from evidence,
  * so a resume keeps it, and a pass that leaves the candidate unchanged still
- * counts. Review failures and final-check failures draw on the same cap.
+ * counts. Review failures and final-check failures draw on the same cap. A body-only
+ * correction (delivery-acceptance.ts) is not counted.
  */
 function reentryCount(view: RunView): { corrections: Array<{ e: EvidenceRecord; i: number }>; reentries: number } {
   const firstReview = view.evidence.findIndex((e) => agentRuns([e], REVIEW_STAGE, "review").length > 0);
-  const refs = new Set(agentRuns(view.evidence, FIX_STAGE, "work").map((r) => r.record.ref));
+  // A body-only correction rewrites the record the pull request body is built from and changes no file: it is no reentry.
+  const refs = new Set(agentRuns(view.evidence, FIX_STAGE, "work").filter((r) => r.producer.tag !== BODY_CORRECTION_TAG).map((r) => r.record.ref));
   const corrections = view.evidence.map((e, i) => ({ e, i })).filter(({ e, i }) => i > firstReview && refs.has(e.ref));
   return { corrections, reentries: firstReview < 0 ? 0 : corrections.length };
 }
@@ -2210,6 +2212,28 @@ function integrationFeedback(ctx: Context, view: RunView): string[] | undefined 
   return lines;
 }
 
+/** The pull request body the deliver command writes for the change as it stands: the record, the checks and the review's own sections. */
+function pullRequestBody(view: RunView, profile: Profile, issue: number, issueTitle: string, record: DecisionRecord, plan: DecisionRecord | undefined, ledger: FindingLedger): string {
+  const green = latestCheckoutRun(view.evidence, COMMAND.regression, "candidate", view.candidateDigest);
+  return pullRequestDescription(profile, {
+    issue,
+    issueTitle,
+    record,
+    ...(plan !== undefined ? { plan } : {}),
+    verified: verifiedChecks(view.evidence, profile, view.candidateDigest).map((c) =>
+      resolvedFinalRun(profile, forIdentity(view.evidence, view.candidateDigest), view.evidence, c.id, view.candidateDigest).reused !== undefined ? `${commandSummary(c)} (reused from an earlier review round: its inputs are unchanged)` : commandSummary(c),
+    ),
+    base: green?.checkout?.base ?? "",
+    ...(integrationLine(view.evidence, view.candidateDigest) !== undefined ? { integration: integrationLine(view.evidence, view.candidateDigest)! } : {}),
+    ...reviewSummary(profile, view),
+    sections: finalSections(profile, view.evidence, view.candidateDigest),
+    ...(ledger.issues.issues.length > 0 ? { issues: issueTableRows(ledger.issues.issues) } : {}),
+    ...(ledger.rulings.length > 0 ? { rulings: ledger.rulings.flatMap((r) => rulingSectionLines(r, issueIdOf(r.finding))) } : {}),
+    ...(ledger.deferred.length > 0 ? { openDesignQuestions: ledger.deferred.flatMap((d) => deferredSectionLines(d, issueIdOf(d.finding))) } : {}),
+    ...(regressionSectionLines(ledger).length > 0 ? { regressionTests: regressionSectionLines(ledger) } : {}),
+  });
+}
+
 function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateState): GraphDecision {
   const { profile } = ctx;
   const current = forIdentity(view.evidence, view.candidateDigest);
@@ -2238,24 +2262,7 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
     if (record === undefined || message === undefined) {
       return supervise({ reason: "no work run recorded a valid decision record for the pull request description; one is needed before delivery" }, "ask for the implementer's decision record", JSON.stringify(state));
     }
-    const green = latestCheckoutRun(view.evidence, COMMAND.regression, "candidate", view.candidateDigest);
-    const body = pullRequestDescription(profile, {
-      issue,
-      issueTitle,
-      record,
-      ...(plan !== undefined ? { plan } : {}),
-      verified: verifiedChecks(view.evidence, profile, view.candidateDigest).map((c) =>
-        resolvedFinalRun(profile, forIdentity(view.evidence, view.candidateDigest), view.evidence, c.id, view.candidateDigest).reused !== undefined ? `${commandSummary(c)} (reused from an earlier review round: its inputs are unchanged)` : commandSummary(c),
-      ),
-      base: green?.checkout?.base ?? "",
-      ...(integrationLine(view.evidence, view.candidateDigest) !== undefined ? { integration: integrationLine(view.evidence, view.candidateDigest)! } : {}),
-      ...reviewSummary(profile, view),
-      sections: finalSections(profile, view.evidence, view.candidateDigest),
-      ...(ledger.issues.issues.length > 0 ? { issues: issueTableRows(ledger.issues.issues) } : {}),
-      ...(ledger.rulings.length > 0 ? { rulings: ledger.rulings.flatMap((r) => rulingSectionLines(r, issueIdOf(r.finding))) } : {}),
-      ...(ledger.deferred.length > 0 ? { openDesignQuestions: ledger.deferred.flatMap((d) => deferredSectionLines(d, issueIdOf(d.finding))) } : {}),
-      ...(regressionSectionLines(ledger).length > 0 ? { regressionTests: regressionSectionLines(ledger) } : {}),
-    });
+    const body = pullRequestBody(view, profile, issue, issueTitle, record, plan, ledger);
     return withPrivate(
       dispatch(
         {
@@ -2375,7 +2382,17 @@ function deliver(ctx: Context, view: RunView, issue: number, state: FixPrivateSt
             commit,
             base,
             answers: standingAnswers(view),
-            ...(delivered.command.report !== undefined ? { body: { text: delivered.command.report.text, truncated: delivered.command.report.truncated === true } } : {}),
+            // The report keeps only the body's end; a longer body is built again, whole, from the record the deliver command used.
+            ...(delivered.command.report !== undefined
+              ? {
+                  body: {
+                    text:
+                      delivered.command.report.truncated === true && record !== undefined
+                        ? pullRequestBody(view, profile, issue, issueTitle, record, plan, ledgerOf(view, profile))
+                        : delivered.command.report.text,
+                  },
+                }
+              : {}),
           }),
           harness: profile.roles.verifier,
         },
