@@ -208,6 +208,8 @@ export function staleVerdictRefusal(state: DurableRunState, named: readonly stri
     if (last === undefined || !cites(last)) continue;
     const newer = settledAfter(state, last);
     if (newer.length === 0) continue;
+    // A refresh already tried since (its job failed or was not run, so it validated nothing) has had its chance: the stop is allowed.
+    if ((state.rechecks ?? []).some((c) => c.requirementId === r.id && c.settledAt > last.settledAt)) continue;
     // Only a verdict the supervisor can refresh: a rerun of one of the newer check jobs is admitted now.
     const target = newer.find((operationId) => recheckRefusal(state, r.id, "supervisor", operationId) === undefined);
     if (target === undefined) continue;

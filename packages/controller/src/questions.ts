@@ -80,7 +80,7 @@ export function boundStopBlocker(state: DurableRunState, stopReason: string, tex
   };
 }
 
-const wordsOf = (text: string): Set<string> => new Set(text.toLowerCase().split(/[^\p{L}\p{N}_./:-]+/u).filter((w) => w.length > 1));
+const wordsOf = (text: string): Set<string> => new Set(text.toLowerCase().split(/[^\p{L}\p{N}_]+/u).filter((w) => w !== ""));
 
 /** Whether two texts say the same thing: the same words, within a fifth of each, ignoring case, spacing and punctuation. */
 export function sameBlockerText(a: string, b: string): boolean {

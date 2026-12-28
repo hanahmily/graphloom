@@ -202,6 +202,11 @@ describe("a supervisor stop that cites a stale verdict (core §8.1)", () => {
     expect(staleVerdictRefusal(state, ["ev-7"], "")).toBeUndefined();
   });
 
+  it("is allowed once the prescribed rerun was tried and failed to validate", () => {
+    const failed = { ...verdict, operationId: "op-219", sourceOperationId: "op-215", settledAt: "2026-12-28T08:50:00.000Z", evidenceRefs: ["ev-31"], job: "failed", validation: undefined } as unknown as RecheckRecord;
+    expect(staleVerdictRefusal(stale({ rechecks: [verdict, failed] }), ["ev-7"], "")).toBeUndefined();
+  });
+
   it("never traps the run: a verdict whose rerun is refused cannot be refreshed, so the stop is allowed", () => {
     expect(staleVerdictRefusal(stale({ budgets: { jobs: 0 } } as Partial<DurableRunState>), ["ev-7"], "")).toBeUndefined();
     expect(staleVerdictRefusal(stale({ pendingRecheck: { requirementId: "lint-clean" } } as Partial<DurableRunState>), ["ev-7"], "")).toBeUndefined();

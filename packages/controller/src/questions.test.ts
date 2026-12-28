@@ -29,7 +29,7 @@ import { createScriptedRunner, type JobContext } from "@graphloom/runner";
 import { createScriptedSupervisor, type SupervisorInput, type SupervisorProposal } from "@graphloom/supervisor";
 import { createController, loadRunState } from "./index.js";
 import { observeContinuation } from "./managed.js";
-import { answerRefusal, IMPLICIT_QUESTION_ID, MAX_STOP_BLOCKER_CHARS, openQuestion, OPERATOR_ANSWER_TRIGGER, questionRefusal, routeQuestionDecline, type OperatorAnswerPayload } from "./questions.js";
+import { answerRefusal, repeatedAfterAnswer, sameBlockerText, IMPLICIT_QUESTION_ID, MAX_STOP_BLOCKER_CHARS, openQuestion, OPERATOR_ANSWER_TRIGGER, questionRefusal, routeQuestionDecline, type OperatorAnswerPayload } from "./questions.js";
 import { classifyStop, FINAL_STOP_HELD_REMEDY } from "./stop-class.js";
 import { returnToGraphOnResume } from "./resume-recovery.js";
 import type { DurableRunState } from "./state.js";
@@ -286,6 +286,14 @@ describe("a supervisor stop that asks the operator a question (§19)", () => {
     // Nothing is left to answer.
     await expect(controller.resume({ runRef: report.stateDir, plugin: graph([]).plugin, validators, runner: countingRunner().runner, answer: { questionId: "grain", decision: "answer", text: "again" } })).rejects.toThrow(/waits for no answer/);
   }, 60_000);
+
+  it("compares blockers by their words: a changed number is another question, changed punctuation is the same one", () => {
+    expect(sameBlockerText("Deploy version 1?", "Deploy version 2?")).toBe(false);
+    expect(sameBlockerText("Proceed with deployment?", "Proceed with deployment.")).toBe(true);
+    const evidence = [{ ref: "ev-1", payload: { type: "operator-answer", decision: "answer", stopReason: "r", questionId: "q", question: "Deploy version 1?" } }] as never;
+    expect(repeatedAfterAnswer({ evidence }, "r", ["Deploy version 2?"])).toBeUndefined();
+    expect(repeatedAfterAnswer({ evidence }, "r", ["deploy version 1"])).toMatchObject({ questionId: "q", answerRef: "ev-1" });
+  });
 
   it("asks a different question after an answer as a fresh one, and a stop that declares what it needs by that need", async () => {
     const { controller, report } = await stoppedOnQuestion("fresh");
